@@ -417,6 +417,29 @@ describe('remote MCP tool executor revalidation', () => {
     expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
   });
 
+  it('lets later storage reads proceed after an aborted read is left pending', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    mocks.callRemoteMcpTool.mockResolvedValueOnce({ content: [{ text: 'ok', type: 'text' }] });
+    const abort = new AbortController();
+    const deferred = Promise.withResolvers<void>();
+    const aborted = executeAgainstStorage({
+      signal: abort.signal,
+      storageArea: {
+        getItem: () => deferred.promise,
+        setItem: () => {},
+      },
+      stored: [connectedServer()],
+    });
+
+    abort.abort();
+
+    await expect(aborted).resolves.toStrictEqual(unavailable);
+    const result = await executeAgainstStorage({ stored: [connectedServer()] });
+    expect(result).toStrictEqual({ ok: true, value: { content: [{ text: 'ok', type: 'text' }] } });
+    deferred.resolve();
+    await Promise.resolve();
+  });
+
   it('refuses when storage cannot be read', async () => {
     mocks.callRemoteMcpTool.mockClear();
 

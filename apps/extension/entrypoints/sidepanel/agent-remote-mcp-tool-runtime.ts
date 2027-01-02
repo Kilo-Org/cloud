@@ -24,30 +24,6 @@ const sameServerUrl = (left: string, right: string): boolean => {
   }
 };
 
-const loadServersWithAbort = async (
-  storageArea: RemoteMcpStorageArea,
-  signal: AbortSignal | undefined
-) => {
-  if (signal === undefined) {
-    return loadRemoteMcpStore(storageArea);
-  }
-  const load = loadRemoteMcpStore(storageArea);
-  const aborted = Promise.withResolvers<never>();
-  const onAbort = () => {
-    aborted.reject(new Error('Remote MCP revalidation aborted.'));
-  };
-  if (signal.aborted) {
-    onAbort();
-  } else {
-    signal.addEventListener('abort', onAbort, { once: true });
-  }
-  try {
-    return await Promise.race([load, aborted.promise]);
-  } finally {
-    signal.removeEventListener('abort', onAbort);
-  }
-};
-
 const getMcpErrorText = (result: CallToolResult): string => {
   const text = result.content
     .flatMap(part => (part.type === 'text' && part.text.length > 0 ? [part.text] : []))
@@ -94,7 +70,7 @@ export const executeRemoteMcpToolCall = async ({
   let currentServers = servers;
   if (storageArea !== undefined) {
     try {
-      const loaded = await loadServersWithAbort(storageArea, signal);
+      const loaded = await loadRemoteMcpStore(storageArea, signal);
       if (isAborted()) {
         return unavailable;
       }

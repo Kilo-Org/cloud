@@ -28,6 +28,39 @@ export const MAX_CACHED_TOOLS_TOTAL_BYTES = 1024 * 1024;
 
 type MaybePromise<Value> = Promise<Value> | Value;
 
+const REMOTE_MCP_LOAD_ABORTED_MESSAGE = 'Remote MCP storage load aborted.';
+
+const discardRejection = async <Value>(promise: Promise<Value>): Promise<void> => {
+  try {
+    await promise;
+  } catch {
+    // The caller already observed the abort outcome.
+  }
+};
+
+const awaitWithAbort = async <Value>(
+  promise: Promise<Value>,
+  signal: AbortSignal | undefined
+): Promise<Value> => {
+  if (signal === undefined) {
+    return promise;
+  }
+  if (signal.aborted) {
+    void discardRejection(promise);
+    throw new Error(REMOTE_MCP_LOAD_ABORTED_MESSAGE);
+  }
+  const aborted = Promise.withResolvers<never>();
+  const onAbort = () => {
+    aborted.reject(new Error(REMOTE_MCP_LOAD_ABORTED_MESSAGE));
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await Promise.race([promise, aborted.promise]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+};
+
 export interface RemoteMcpStorageArea {
   getItem(key: `local:${string}`): MaybePromise<unknown>;
   removeItem?(key: `local:${string}`): MaybePromise<void>;
@@ -604,19 +637,32 @@ const loadStoredPair = async (
   };
 };
 
-export const loadRemoteMcpStore = (storageArea: RemoteMcpStorageArea): Promise<RemoteMcpStore> => {
+export const loadRemoteMcpStore = (
+  storageArea: RemoteMcpStorageArea,
+  signal?: AbortSignal
+): Promise<RemoteMcpStore> => {
   // Capture the account's keys before the await.
   // An account switch during the read must not hand the new account the previous account's servers.
   const serverKey = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
   const toolsKey = scopedStoreKey(REMOTE_MCP_TOOLS_STORAGE_KEY);
   const generation = accountScopeGeneration();
-  return storeUpdateChain.enqueue(async () => {
+  if (signal?.aborted === true) {
+    return Promise.reject(new Error(REMOTE_MCP_LOAD_ABORTED_MESSAGE));
+  }
+  const load = storeUpdateChain.enqueue(async () => {
+    if (signal?.aborted === true) {
+      throw new Error(REMOTE_MCP_LOAD_ABORTED_MESSAGE);
+    }
     if (accountScopeGeneration() !== generation) {
       return { servers: [] };
     }
-    const { store } = await loadStoredPair(storageArea, serverKey, toolsKey);
+    const { store } = await awaitWithAbort(
+      loadStoredPair(storageArea, serverKey, toolsKey),
+      signal
+    );
     return accountScopeGeneration() === generation ? store : { servers: [] };
   });
+  return awaitWithAbort(load, signal);
 };
 
 export const loadRemoteMcpOAuthState = (

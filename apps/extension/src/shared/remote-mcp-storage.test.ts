@@ -1176,4 +1176,74 @@ describe('serialized store updates', () => {
       setAccountScope(null);
     }
   });
+
+  it('rejects a pre-aborted load without queueing behind pending storage work', async () => {
+    const pendingRead = Promise.withResolvers<unknown>();
+    let reads = 0;
+    const storage: RemoteMcpStorageArea = {
+      getItem: () => {
+        reads += 1;
+        return pendingRead.promise;
+      },
+      setItem: () => {},
+    };
+    const blockingLoad = loadRemoteMcpStore(storage);
+    await drainUntil(() => reads === 2);
+    const abort = new AbortController();
+    abort.abort();
+
+    await expect(loadRemoteMcpStore(storage, abort.signal)).rejects.toThrow(
+      'Remote MCP storage load aborted.'
+    );
+    expect(reads).toBe(2);
+
+    pendingRead.resolve(undefined);
+    await expect(blockingLoad).resolves.toStrictEqual({ servers: [] });
+    await expect(loadRemoteMcpStore(createStorage())).resolves.toStrictEqual({ servers: [] });
+  });
+
+  it('rejects when aborted while queued behind another pending load', async () => {
+    const firstRead = Promise.withResolvers<unknown>();
+    let reads = 0;
+    const storage: RemoteMcpStorageArea = {
+      getItem: () => {
+        reads += 1;
+        return firstRead.promise;
+      },
+      setItem: () => {},
+    };
+    const blockingLoad = loadRemoteMcpStore(storage);
+    await drainUntil(() => reads === 2);
+    const abort = new AbortController();
+    const queuedLoad = loadRemoteMcpStore(storage, abort.signal);
+
+    abort.abort();
+    await expect(queuedLoad).rejects.toThrow('Remote MCP storage load aborted.');
+
+    firstRead.resolve(undefined);
+    await expect(blockingLoad).resolves.toStrictEqual({ servers: [] });
+    expect(reads).toBe(2);
+  });
+
+  it('swallows a pending storage read rejection that settles after abort', async () => {
+    const pendingRead = Promise.withResolvers<unknown>();
+    let reads = 0;
+    const storage: RemoteMcpStorageArea = {
+      getItem: () => {
+        reads += 1;
+        return pendingRead.promise;
+      },
+      setItem: () => {},
+    };
+    const abort = new AbortController();
+    const pendingLoad = loadRemoteMcpStore(storage, abort.signal);
+    await drainUntil(() => reads === 2);
+
+    abort.abort();
+    await expect(pendingLoad).rejects.toThrow('Remote MCP storage load aborted.');
+    pendingRead.reject(new Error('storage failure'));
+    await Promise.resolve();
+    await Promise.resolve();
+    await expect(loadRemoteMcpStore(createStorage())).resolves.toStrictEqual({ servers: [] });
+  });
 });

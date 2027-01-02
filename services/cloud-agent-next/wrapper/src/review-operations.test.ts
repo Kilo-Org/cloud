@@ -939,6 +939,73 @@ const gh = {
 } as const;
 const gl = { platform: 'gitlab', projectPath: 'o/r', mrIid: 7, noteId: 31 } as const;
 const widgets = { ...gh, owner: 'acme', repo: 'widgets', pullNumber: 42 };
+const revisions = {
+  base_sha: 'b'.repeat(40),
+  start_sha: 'c'.repeat(40),
+  head_sha: gh.head,
+  position_type: 'text',
+} as const;
+const discussions = 'projects/o%2Fr/merge_requests/7/discussions';
+const postDiscussion = (payload: unknown) =>
+  `glab api --method POST "${discussions}" \\\n  -H "Content-Type: application/json" --input - << 'EOF'\n${JSON.stringify(payload, null, 2)}\nEOF`;
+
+// The three rendered inlineCommentsApi examples from default-prompt-template-gitlab.json.
+it.each([
+  {
+    body: '**CRITICAL:** Variable name typo - `searchTem` should be `searchTerm`\n\n```suggestion:-0+0\n  return searchTerm ? `${baseUrl}&name=${searchTerm}` : baseUrl;\n```',
+    position: { ...revisions, new_path: 'src/utils.ts', new_line: 42 },
+  },
+  {
+    body: '**CRITICAL:** Invalid code - this line should be removed\n\n```suggestion:-0+0\n```',
+    position: { ...revisions, new_path: 'src/index.js', new_line: 7 },
+  },
+  {
+    body: '**WARNING:** Potential null pointer exception\n\nThe variable `user` could be null here. Consider adding a null check.',
+    position: { ...revisions, new_path: 'src/handlers.ts', new_line: 15 },
+  },
+])('accepts GitLab inline example: $position.new_path', payload => {
+  expect(parse(postDiscussion(payload), gl)).toEqual([
+    { kind: 'discussion', endpoint: discussions, method: 'POST', body: payload },
+  ]);
+});
+it.each([
+  { old_path: 'before', old_line: 7 },
+  { old_path: 'before', old_line: 7, new_path: 'after' },
+  { old_path: 'before', new_path: 'after', new_line: 8 },
+  { old_path: 'before', old_line: 7, new_path: 'after', new_line: 8 },
+])('accepts complete GitLab line pairs: %j', lines => {
+  const payload = { body: 'Review', position: { ...revisions, ...lines } };
+  expect(parse(postDiscussion(payload), gl)[0]).toMatchObject({
+    kind: 'discussion',
+    body: payload,
+  });
+});
+it.each([
+  {},
+  { new_path: 'file' },
+  { old_line: 1 },
+  { old_path: 'file', new_line: 1 },
+  { new_path: 'file', old_line: 1 },
+  { new_path: 'file', new_line: 1, old_line: 2 },
+  { old_path: 'file', old_line: 1, new_line: 2 },
+  { new_path: 'file', new_line: 1, extra: true },
+])('rejects invalid GitLab line pairs: %j', lines => {
+  const payload = { body: 'Review', position: { ...revisions, ...lines } };
+  expect(() => parse(postDiscussion(payload), gl)).toThrow();
+});
+it('binds prompt reads to the current review', () => {
+  expect(parse('gh pr diff 7', gh)).toEqual([
+    { kind: 'read', endpoint: 'repos/o/r/pulls/7', format: 'diff' },
+  ]);
+  expect(parse('glab mr view 7 --comments', gl)).toEqual([
+    { kind: 'read', endpoint: discussions, paginate: true },
+  ]);
+});
+it('preserves literal path arguments after the Git revision separator', () => {
+  expect(parse("git diff HEAD -- 'app/(app)/[id]/page.tsx' 'two words'")).toEqual([
+    { kind: 'git', argv: ['diff', 'HEAD', '--', 'app/(app)/[id]/page.tsx', 'two words'] },
+  ]);
+});
 it.each([
   'gh api repos/x/r/pulls/7',
   'gh api repos/o/r/pulls/8',
@@ -956,6 +1023,16 @@ it.each([
   expect(() => parse(command, gh)).toThrow();
 });
 denied.push(
+  'gh pr diff 8',
+  'gh pr diff 7 --color always',
+  'glab mr view 8 --comments',
+  'glab mr view 7 --comments --web',
+  'glab mr diff 7 --comments',
+  'git branch -- new',
+  "git diff 'app/(app)/[id]/page.tsx'",
+  "git diff HEAD -- '../outside'",
+  "git diff HEAD -- '.git/config'",
+  "git diff HEAD -- '/absolute'",
   'rg --prefix "createSession" src',
   'git diff -c HEAD',
   'gh api repos/o/r/pulls/7/reviews --method GET',

@@ -1,6 +1,8 @@
 #!/usr/bin/env bun
 import { spawn } from 'node:child_process';
 import {
+  accessSync,
+  constants,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -8,9 +10,12 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
+import { SYSTEM_GIT_CONFIG_ENV } from '../../src/shared/runtime-environment';
 import {
   parseReviewOperations,
   reviewTarget,
@@ -19,8 +24,9 @@ import {
 } from './review-operations';
 
 const limit = 1024 * 1024;
+const trustedBins = ['/usr/bin', '/bin', '/usr/local/bin'];
 const environment = {
-  PATH: '/usr/bin:/bin',
+  PATH: trustedBins.join(':'),
   LC_ALL: 'C',
   HOME: '/nonexistent',
   GIT_CONFIG_NOSYSTEM: '1',
@@ -36,7 +42,25 @@ type Context = {
   target?: ReviewTarget;
   forge?: { origin: string; authorization?: string };
   refresh?: (action: 'fetch' | 'pull') => Promise<Result>;
+  timeoutMs?: number;
+  // Only an in-process test can pin a local bare remote. Not part of the launch schema.
+  localPromisorForTest?: string;
 };
+class ReviewProcessError extends Error {}
+
+export function reviewExecutable(program: string) {
+  if (!/^[a-z-]+$/.test(program)) throw new ReviewProcessError('Invalid review executable');
+  for (const dir of trustedBins) {
+    const file = join(dir, program);
+    try {
+      accessSync(file, constants.X_OK);
+      return file;
+    } catch {
+      // Try the next trusted directory, never the caller's PATH.
+    }
+  }
+  throw new ReviewProcessError(`Review executable not found in trusted directories: ${program}`);
+}
 function checkedPath(root: string, cwd: string, path: string) {
   const full = resolve(cwd, path);
   if (
@@ -54,14 +78,15 @@ function run(
   exe: string,
   argv: string[],
   input: string,
+  timeout = 15000,
   env: NodeJS.ProcessEnv = environment
 ): Promise<Result> {
   const { promise, resolve, reject } = Promise.withResolvers<Result>();
-  const child = spawn('/usr/bin/' + exe, argv, {
+  const child = spawn(reviewExecutable(exe), argv, {
     cwd,
     env,
     shell: false,
-    timeout: 15000,
+    timeout,
     killSignal: 'SIGKILL',
     stdio: 'pipe',
   });
@@ -78,21 +103,93 @@ function run(
   child.stdout.on('data', (b: Buffer) => collect(output, b));
   child.stderr.on('data', (b: Buffer) => collect(errors, b));
   child.on('error', reject);
-  child.on('close', code =>
+  child.on('close', (code, signal) => {
+    if (code === null) {
+      reject(new ReviewProcessError(`Review process terminated by signal ${signal}`));
+      return;
+    }
     resolve({
       stdout: Buffer.concat(output).toString(),
       stderr: Buffer.concat(errors).toString(),
-      code: code ?? 1,
-    })
-  );
+      code,
+    });
+  });
   child.stdin.on('error', (err: NodeJS.ErrnoException) => {
     if (err.code !== 'EPIPE') reject(err);
   });
   child.stdin.end(input);
   return promise;
 }
-// Give Git the wrapper-owned clone's data, but never load repository config, hooks or helpers.
-async function inspectGit(root: string, cwd: string, argv: string[]) {
+// Read config as data from the isolated directory. Never follow includes or load it into Git.
+async function promisorEnvironment(root: string, dir: string, context: Context) {
+  const config = join(root, '.git', 'config');
+  if (!existsSync(config)) return environment;
+  if (realpathSync(config) !== config || !lstatSync(config).isFile())
+    throw new Error('Invalid review repository');
+  const result = await run(
+    dir,
+    'git',
+    [
+      'config',
+      '--file',
+      config,
+      '--no-includes',
+      '--null',
+      '--get-regexp',
+      '^remote\\.origin\\.(url|promisor|partialclonefilter)$',
+    ],
+    '',
+    context.timeoutMs
+  );
+  if (result.code === 1) return environment;
+  if (result.code !== 0) throw new Error('Invalid review repository config');
+  const origin = new Map<string, string>();
+  for (const record of result.stdout.split('\0')) {
+    if (!record) continue;
+    const separator = record.indexOf('\n');
+    const key = record.slice(0, separator);
+    if (separator < 0 || origin.has(key)) throw new Error('Invalid review origin');
+    origin.set(key, record.slice(separator + 1));
+  }
+  if (
+    origin.get('remote.origin.promisor') !== 'true' ||
+    origin.get('remote.origin.partialclonefilter') !== 'blob:none'
+  )
+    return environment;
+
+  const raw = origin.get('remote.origin.url') ?? '';
+  const url = URL.parse(raw);
+  const local =
+    context.localPromisorForTest !== undefined &&
+    raw === pathToFileURL(realpathSync(context.localPromisorForTest)).href;
+  if (
+    !url ||
+    (!local && (url.protocol !== 'https:' || !raw.startsWith('https://'))) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    /[\s"\\]/.test(raw)
+  )
+    throw new Error('Invalid review promisor URL');
+  writeFileSync(
+    join(dir, 'config'),
+    `[extensions]\npartialClone = origin\n[remote "origin"]\nurl = "${url.href}"\npromisor = true\npartialclonefilter = blob:none\n`
+  );
+  if (local) return { ...environment, GIT_ALLOW_PROTOCOL: 'file' };
+  // Only lazy HTTPS fetches need the runtime's pinned helper, session home and egress settings.
+  return {
+    ...environment,
+    ...SYSTEM_GIT_CONFIG_ENV,
+    SESSION_HOME: process.env.SESSION_HOME || process.env.HOME,
+    GIT_SSL_CAINFO: process.env.GIT_SSL_CAINFO,
+    HTTPS_PROXY: process.env.HTTPS_PROXY,
+    https_proxy: process.env.https_proxy,
+    GIT_ALLOW_PROTOCOL: 'https',
+  };
+}
+
+async function inspectGit(root: string, cwd: string, argv: string[], context: Context) {
   const dir = mkdtempSync('/tmp/review-git-');
   try {
     for (const entry of ['HEAD', 'objects', 'refs', 'packed-refs', 'index', 'shallow']) {
@@ -102,20 +199,31 @@ async function inspectGit(root: string, cwd: string, argv: string[]) {
       if (entry === 'HEAD') copyFileSync(src, join(dir, entry));
       else symlinkSync(src, join(dir, entry));
     }
+    const env = await promisorEnvironment(root, dir, context);
     return await run(
       cwd,
       'git',
       [
         '--no-pager',
         '--no-optional-locks',
+        '--literal-pathspecs',
         '-c',
         'core.hooksPath=/dev/null',
+        '-c',
+        'core.fsmonitor=false',
+        '-c',
+        'core.sshCommand=false',
+        '-c',
+        'protocol.ext.allow=never',
+        '-c',
+        'http.followRedirects=false',
         '-c',
         'submodule.recurse=false',
         ...argv,
       ],
       '',
-      { ...environment, GIT_DIR: dir, GIT_WORK_TREE: root }
+      context.timeoutMs,
+      { ...env, GIT_DIR: dir, GIT_WORK_TREE: root }
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -138,7 +246,8 @@ async function request(
   const prefix = context.target?.platform === 'gitlab' ? '/api/v4/' : '/';
   const headers = new Headers({
     'Content-Type': 'application/json',
-    Accept: op.kind === 'read' && op.patch ? 'application/vnd.github.patch' : 'application/json',
+    Accept:
+      op.kind === 'read' && op.format ? `application/vnd.github.${op.format}` : 'application/json',
   });
   if (forge.authorization) headers.set('Authorization', forge.authorization);
   const paged = op.kind === 'read' && op.paginate;
@@ -176,7 +285,8 @@ async function request(
         !response.headers.get('link')?.includes('rel="next"'))
     ) {
       const stdout = Buffer.concat(chunks).toString();
-      if (op.kind === 'read' && op.filter) return run(cwd, 'jq', ['-rc', op.filter], stdout);
+      if (op.kind === 'read' && op.filter)
+        return run(cwd, 'jq', ['-rc', op.filter], stdout, context.timeoutMs);
       return { stdout, stderr: '', code: 0 };
     }
     chunks.push(Buffer.from('\n'));
@@ -193,10 +303,10 @@ export async function executeReview(command: string, context: Context): Promise<
   for (const op of operations) {
     switch (op.kind) {
       case 'workspace':
-        result = await run(cwd, op.program, op.argv, result.stdout);
+        result = await run(cwd, op.program, op.argv, result.stdout, context.timeoutMs);
         break;
       case 'git':
-        result = await inspectGit(root, cwd, op.argv);
+        result = await inspectGit(root, cwd, op.argv, context);
         break;
       case 'refresh':
         if (!context.refresh) throw new Error('Trusted refresh unavailable');
@@ -228,8 +338,10 @@ if (import.meta.main) {
     process.stdout.write(result.stdout);
     process.stderr.write(result.stderr);
     process.exitCode = result.code;
-  } catch {
-    console.error('Review operation refused or failed');
-    process.exitCode = 1;
+  } catch (error) {
+    console.error(
+      error instanceof ReviewProcessError ? error.message : 'Review operation refused or failed'
+    );
+    process.exitCode = 2;
   }
 }

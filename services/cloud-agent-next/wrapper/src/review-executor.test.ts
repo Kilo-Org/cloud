@@ -1,7 +1,9 @@
 import { it, expect, afterEach } from 'bun:test';
 import { rejects } from 'node:assert/strict';
 import {
+  mkdirSync,
   mkdtempSync,
+  truncateSync,
   writeFileSync,
   rmSync,
   symlinkSync,
@@ -9,7 +11,8 @@ import {
   readFileSync,
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { executeReview } from './review-executor';
+import { pathToFileURL } from 'node:url';
+import { executeReview, reviewExecutable } from './review-executor';
 
 const gh = {
   platform: 'github',
@@ -37,19 +40,36 @@ function workspace() {
   writeFileSync(root + '/file', 'two\none\n');
   return root;
 }
+function git(cwd: string, ...args: string[]) {
+  return execFileSync(
+    reviewExecutable('git'),
+    ['-c', 'user.name=Review', '-c', 'user.email=review@example.invalid', ...args],
+    {
+      cwd,
+      encoding: 'utf8',
+      env: {
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        PATH: '/usr/bin:/bin:/usr/local/bin',
+      },
+    }
+  ).trim();
+}
 it('runs direct argv, pipes only validated reads and isolates Git config', async () => {
   const root = workspace();
-  const git = (...args: string[]) => execFileSync('/usr/bin/git', args, { cwd: root });
-  git('init', '-q');
-  git('add', 'file');
-  git('config', 'core.fsmonitor', 'touch marker');
+  git(root, 'init', '-q');
+  git(root, 'add', 'file');
+  git(root, 'config', 'core.fsmonitor', 'touch marker');
+  writeFileSync(root + '/.git/ignored', '[remote "origin"]\nurl = a\nurl = b\n');
+  git(root, 'config', 'include.path', 'ignored');
   for (const [command, stdout] of [
     ['cat file | sort | head -1', 'one\n'],
     ['sed -n 2p file', 'one\n'],
     ["awk '{print $1}' file", 'two\none\n'],
     ['git ls-files', 'file\n'],
     ['git status --porcelain', 'A  file\n'],
-    ['rg -n two file', '1:two\n'],
+    ['grep -rn two file', '1:two\n'],
+    ['grep -rn two file | tail -1 | wc -l', '1\n'],
     ['find . -name file', './file\n'],
     ["echo 'a; touch marker'", 'a; touch marker\n'],
   ])
@@ -77,6 +97,94 @@ it('runs direct argv, pipes only validated reads and isolates Git config', async
   writeFileSync(root + '/large', 'a'.repeat(1100000));
   await rejects(executeReview('cat large', { root }), /limit/);
 });
+it.if(Bun.which('rg', { PATH: '/usr/bin:/bin:/usr/local/bin' }) !== null)(
+  'searches with ripgrep when installed in a trusted directory',
+  async () => {
+    expect(await executeReview('rg -n two file', { root: workspace() })).toEqual({
+      stdout: '1:two\n',
+      stderr: '',
+      code: 0,
+    });
+  }
+);
+it('reports a missing trusted executable before spawning', () => {
+  expect(() => reviewExecutable('missing-review-tool')).toThrow(
+    'Review executable not found in trusted directories: missing-review-tool'
+  );
+});
+it('distinguishes a timeout from a completed search with no match', async () => {
+  const root = workspace();
+  expect((await executeReview('grep -rn absent file', { root })).code).toBe(1);
+  // Counting words must scan the entire sparse file, not just stat its size.
+  truncateSync(root + '/file', 128 * 1024 * 1024);
+  await rejects(
+    executeReview('wc -w file', { root, timeoutMs: 1 }),
+    /terminated by signal SIGKILL/
+  );
+});
+it('diffs only the literal quoted route after --', async () => {
+  const root = workspace();
+  git(root, 'init', '-q');
+  const route = 'app/(app)/[id]/page name.tsx';
+  const other = 'app/(app)/i/page name.tsx';
+  for (const file of [route, other]) {
+    mkdirSync(root + '/' + file.slice(0, file.lastIndexOf('/')), { recursive: true });
+    writeFileSync(root + '/' + file, 'original\n');
+  }
+  git(root, 'add', 'app');
+  git(root, 'commit', '-qm', 'base');
+  writeFileSync(root + '/' + route, 'literal\n');
+  writeFileSync(root + '/' + other, 'unrelated\n');
+  const diff = await executeReview(`git diff HEAD -- '${route}'`, { root });
+  expect(diff.code).toBe(0);
+  expect(diff.stdout).toContain('+literal');
+  expect(diff.stdout).not.toContain('unrelated');
+});
+it('fetches missing base blobs only from the pinned promisor in an isolated Git directory', async () => {
+  const source = workspace();
+  git(source, 'init', '-q');
+  git(source, 'add', 'file');
+  git(source, 'commit', '-qm', 'base');
+  const baseBlob = git(source, 'rev-parse', 'HEAD:file');
+  writeFileSync(source + '/file', 'changed\n');
+  git(source, 'commit', '-qam', 'head');
+  const bare = source + '/origin.git';
+  git(source, 'clone', '-q', '--bare', '.', bare);
+  git(bare, 'config', 'uploadpack.allowFilter', 'true');
+  for (const [command, expected] of [
+    ['git diff HEAD~1...HEAD', '-two'],
+    ['git diff --stat HEAD~1', '2 deletions(-)'],
+    ['git show HEAD', '-two'],
+    ['git log --stat -2', '2 deletions(-)'],
+  ]) {
+    const root = mkdtempSync(source + '/clone-');
+    git(source, 'clone', '-q', '--filter=blob:none', pathToFileURL(bare).href, root);
+    const missing = () => git(root, 'rev-list', '--objects', '--missing=print', 'HEAD');
+    expect(missing()).toContain(`?${baseBlob}`);
+    await rejects(executeReview(command, { root }), /Invalid review promisor URL/);
+    const result = await executeReview(command, { root, localPromisorForTest: bare });
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout, command).toContain(expected);
+    expect(missing()).not.toContain(`?${baseBlob}`);
+  }
+});
+it('refuses non-HTTPS and credential-bearing promisor URLs', async () => {
+  const root = workspace();
+  git(root, 'init', '-q');
+  git(root, 'config', 'remote.origin.promisor', 'true');
+  git(root, 'config', 'remote.origin.partialclonefilter', 'blob:none');
+  for (const url of [
+    'ext::other',
+    'ssh://example.invalid/repo',
+    'git://example.invalid/repo',
+    'http://example.invalid/repo',
+    'https://user@example.invalid/repo',
+    'https://example.invalid/repo\n[core]',
+  ]) {
+    git(root, 'config', 'remote.origin.url', url);
+    await rejects(executeReview('git status', { root }), /Invalid review promisor URL/);
+  }
+});
 it('binds reads and writes to one trusted target before any request', async () => {
   const requests: unknown[] = [];
   const root = workspace();
@@ -86,6 +194,8 @@ it('binds reads and writes to one trusted target before any request', async () =
     async fetch(req) {
       const url = new URL(req.url);
       requests.push([req.method, url.pathname + url.search, await req.text()]);
+      if (req.headers.get('Accept') === 'application/vnd.github.diff')
+        return new Response('diff --git a/file b/file');
       if (url.search)
         return Response.json([{ id: Number(url.searchParams.get('page')) }], {
           headers:
@@ -115,14 +225,22 @@ it('binds reads and writes to one trusted target before any request', async () =
       'gh api repos/x/r/pulls/7',
       'gh api repos/o/r/pulls/9',
       'gh pr diff 8 --name-only',
+      'gh pr diff 8',
+      'gh pr diff 7 --color always',
       'gh pr view 7 --repo wrong/r --json headRefOid',
     ])
       await rejects(executeReview(command, github), command);
     const mr = 'projects/o%2Fr/merge_requests/7';
+    await rejects(executeReview('glab mr view 8 --comments', gitlab));
+    await rejects(executeReview('glab mr view 7 --comments --web', gitlab));
     const note = { body: '<!-- kilo-review -->\nsummary' };
     for (const path of [mr.replace('o%2Fr', 'x%2Fr'), mr.replace('/7', '/8')])
       await rejects(executeReview(write(`glab api --method POST ${path}/notes`, note), gitlab));
     expect(requests).toEqual([]);
+    expect((await executeReview('gh pr diff 7', github)).stdout).toBe('diff --git a/file b/file');
+    expect((await executeReview('glab mr view 7 --comments', gitlab)).stdout).toBe(
+      '[{"id":1}]\n[{"id":2}]'
+    );
     expect((await executeReview('gh api repos/o/r/pulls/7', github)).stdout).toContain(gh.head);
     expect((await executeReview(reviews + " --paginate --jq '.[] | {id}'", github)).stdout).toBe(
       '{"id":1}\n{"id":2}\n'
@@ -132,6 +250,9 @@ it('binds reads and writes to one trusted target before any request', async () =
     await executeReview(write(`glab api --method PUT ${mr}/notes/31`, note), gitlab);
     await executeReview(write(`glab api --method POST ${mr}/discussions`, note), gitlab);
     expect(requests).toEqual([
+      ['GET', '/repos/o/r/pulls/7', ''],
+      ['GET', `/api/v4/${mr}/discussions?per_page=100&page=1`, ''],
+      ['GET', `/api/v4/${mr}/discussions?per_page=100&page=2`, ''],
       ['GET', '/repos/o/r/pulls/7', ''],
       ['GET', '/repos/o/r/pulls/7/reviews?per_page=100&page=1', ''],
       ['GET', '/repos/o/r/pulls/7/reviews?per_page=100&page=2', ''],

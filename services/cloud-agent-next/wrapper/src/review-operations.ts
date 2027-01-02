@@ -45,17 +45,21 @@ export const reviewTarget = z.discriminatedUnion('platform', [
 export type ReviewTarget = z.input<typeof reviewTarget>;
 const message = z.string().trim().min(1);
 const note = z.strictObject({ body: message });
+const position = z.strictObject({
+  position_type: z.literal('text'),
+  base_sha: sha,
+  start_sha: sha,
+  head_sha: sha,
+});
+const added = { new_path: path, new_line: id };
+const removed = { old_path: path, old_line: id };
 const discussion = note.extend({
   position: z
-    .strictObject({
-      position_type: z.literal('text'),
-      base_sha: sha,
-      start_sha: sha,
-      head_sha: sha,
-      old_path: path,
-      new_path: path,
-      new_line: id,
-    })
+    .union([
+      position.extend({ ...added, old_path: path.optional() }),
+      position.extend({ ...removed, new_path: path.optional() }),
+      position.extend({ ...added, ...removed }),
+    ])
     .optional(),
 });
 const inline = z.strictObject({
@@ -86,7 +90,13 @@ export type ReviewOperation =
   | { kind: 'workspace'; program: z.infer<typeof programs>; argv: string[]; paths: string[] }
   | { kind: 'git'; argv: string[] }
   | { kind: 'refresh'; action: 'fetch' | 'pull' }
-  | { kind: 'read'; endpoint: string; paginate?: boolean; filter?: string; patch?: boolean }
+  | {
+      kind: 'read';
+      endpoint: string;
+      paginate?: boolean;
+      filter?: string;
+      format?: 'diff' | 'patch';
+    }
   | { kind: 'inline'; endpoint: string; body: z.infer<typeof inline> }
   | { kind: 'summary'; method: 'POST' | 'PATCH'; endpoint: string; body: z.infer<typeof note> }
   | { kind: 'note'; method: 'POST' | 'PUT'; endpoint: string; body: z.infer<typeof note> }
@@ -96,7 +106,7 @@ export type ReviewOperation =
 function words(line: string) {
   const stages: string[][] = [[]];
   const token =
-    /[ \t]+|\||(?:--grep=|-G|--field-separator=)?(?:'([^']*)'|"([^"]*)")|[^\s'"`$\\;&|<>(){}*?!~#]+(?:~\d+)?(?:\.\.HEAD)?/gy;
+    /[ \t]+|\||(?:--grep=|-G|--field-separator=)?(?:'([^']*)'|"([^"]*)")|[^\s'"`$\\;&|<>(){}*?!~#]+(?:~\d+)?(?:\.\.\.?HEAD)?/gy;
   for (let i = 0; i < line.length;) {
     const match = token.exec(line);
     requireAllowed(match);
@@ -223,8 +233,13 @@ function git([sub, ...args]: string[]): ReviewOperation {
   }
   const flags = gitFlags.get(sub);
   requireAllowed(flags);
+  let paths = false;
   for (const a of args) {
-    if (a.startsWith('-')) requireAllowed(a === '--' || flags.test(a));
+    if (paths) path.parse(a);
+    else if (a === '--') {
+      requireAllowed(['diff', 'log', 'show', 'status', 'ls-files'].includes(sub));
+      paths = true;
+    } else if (a.startsWith('-')) requireAllowed(flags.test(a));
     else
       requireAllowed(
         sub !== 'branch' &&
@@ -251,10 +266,11 @@ function github(
       requireAllowed(rest.shift() === repo);
     }
     if (endpoint === 'diff') {
+      if (!rest.length) return { kind: 'read', endpoint: pr, format: 'diff' };
       if (rest.length === 1 && rest[0] === '--name-only')
         return { kind: 'read', endpoint: pr + '/files', paginate: true, filter: '.[].filename' };
       requireAllowed(rest.length === 3 && rest.join(' ') === '--patch --color never');
-      return { kind: 'read', endpoint: pr, patch: true };
+      return { kind: 'read', endpoint: pr, format: 'patch' };
     }
     requireAllowed(endpoint === 'view' && rest.length === 2 && rest[0] === '--json');
     const fields = new Map([
@@ -321,18 +337,17 @@ function gitlab(
   data: unknown
 ): ReviewOperation {
   const base = `projects/${encodeURIComponent(t.projectPath)}/merge_requests/${t.mrIid}`;
-  if (
-    tool === 'mr' &&
-    data === undefined &&
-    args.length === 1 &&
-    args[0] === String(t.mrIid) &&
-    (action === 'view' || action === 'diff')
-  )
+  if (tool === 'mr' && data === undefined) {
+    requireAllowed(args.shift() === String(t.mrIid));
+    if (action === 'view' && args.length === 1 && args[0] === '--comments')
+      return { kind: 'read', endpoint: base + '/discussions', paginate: true };
+    requireAllowed(!args.length && (action === 'view' || action === 'diff'));
     return {
       kind: 'read',
       endpoint: base + (action === 'diff' ? '/diffs' : ''),
       paginate: action === 'diff',
     };
+  }
   requireAllowed(tool === 'api');
   const method = action === '--method' ? args.shift() : 'GET';
   const raw = action === '--method' ? args.shift() : action;
@@ -361,6 +376,13 @@ function gitlab(
   );
   return { kind: 'note', endpoint, method, body: note.parse(data) };
 }
+/**
+ * Parse data, not shell syntax. A pipeline has up to eight validated stages: a workspace
+ * or Git read, then stdin-only workspace filters. Refresh and forge operations run alone.
+ * Options are per program (e.g. rg -i/-c and wc -c, not sed -i or git -c). Forge writes
+ * take --input - with a single-quoted JSON heredoc; only bound endpoints and methods
+ * are accepted, including GitLab --method POST/PUT and legacy GitHub -X PATCH.
+ */
 export function parseReviewOperations(command: string, trusted?: ReviewTarget): ReviewOperation[] {
   requireAllowed(command.length <= 131072 && !/[\0\r]/.test(command));
   const target = trusted && reviewTarget.parse(trusted);

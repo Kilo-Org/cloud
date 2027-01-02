@@ -427,7 +427,9 @@ export type SessionSnapshotFailureKind = (typeof SESSION_SNAPSHOT_FAILURE_KINDS)
  */
 export type SessionSnapshotPageOutcome =
   | (SessionSnapshotPage & { kind: 'success' })
-  | { kind: SessionSnapshotFailureKind };
+  | {
+      [K in SessionSnapshotFailureKind]: { kind: K };
+    }[SessionSnapshotFailureKind];
 
 /**
  * Typed failure state for the manager's older-messages load. Mirrors the

@@ -31,6 +31,10 @@ import {
   parseTraceContext,
   traceHeaders,
 } from '../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
+import {
+  sandboxControlPath,
+  sandboxControlStartupFailurePath,
+} from '../sandbox-control/control-url.js';
 
 const runtimeArtifactPath = runtimeArtifactHttpPathPattern();
 const modelCatalogPath =
@@ -305,7 +309,7 @@ export async function isolatedRepositoryOutbound(input: {
     }
   } else {
     const workerOrigin = isolatedRepositoryWorkerOrigin(env.WORKER_URL);
-    const controlPath = `/sandbox-control/${encodeURIComponent(sandboxId)}`;
+    const controlPath = sandboxControlPath(sandboxId);
     const control =
       url.origin === workerOrigin &&
       path === controlPath &&
@@ -323,7 +327,7 @@ export async function isolatedRepositoryOutbound(input: {
     const startup =
       url.origin === workerOrigin &&
       ((method === 'GET' && runtimeArtifactPath.test(path)) ||
-        (method === 'POST' && path === `${controlPath}/startup-failure`));
+        (method === 'POST' && path === sandboxControlStartupFailurePath(sandboxId)));
     const inferencePath =
       url.origin === workerOrigin && runtimeProxyGatewayInferencePath('provider', method, path);
     const inference = inferencePath ? isolatedRepositoryInferenceOperation(inferencePath) : null;

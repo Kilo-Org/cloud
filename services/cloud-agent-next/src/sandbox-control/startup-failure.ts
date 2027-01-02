@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Hono } from 'hono';
 import type { HonoContext } from '../hono-context.js';
 import { requestContext } from '../request-context.js';
+import { SANDBOX_CONTROL_STARTUP_FAILURE_ROUTE_PATTERN } from './control-url.js';
 import { boundedBodyReadFailureResponse, readBoundedBytes } from './sandbox-transfer-http.js';
 import { verifySandboxLaunchAuthorization } from './socket-admission.js';
 import { getSandboxControlStub, isSandboxControlId } from './stub.js';
@@ -129,7 +130,7 @@ export const startupFailureReportSchema = z
 
 /** Check the signed launch binding before looking up a Durable Object. */
 export function registerStartupFailureRoute(app: Hono<HonoContext>): void {
-  app.post('/sandbox-control/:sandboxId/startup-failure', async c => {
+  app.post(SANDBOX_CONTROL_STARTUP_FAILURE_ROUTE_PATTERN, async c => {
     const sandboxId = c.req.param('sandboxId');
     if (!isSandboxControlId(sandboxId)) return c.text('Invalid sandboxId', 400);
     const verification = await verifySandboxLaunchAuthorization(

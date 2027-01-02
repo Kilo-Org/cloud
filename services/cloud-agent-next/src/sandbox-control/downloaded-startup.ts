@@ -5,6 +5,7 @@ import {
   type RuntimeHarness,
 } from '../shared/control-plane-runtime-contract.js';
 import type { Env } from '../types.js';
+import { sandboxControlStartupFailurePath } from './control-url.js';
 import { ProviderCreationError, type ProviderStartupCommand } from './provider.js';
 import {
   loadRuntimeRelease,
@@ -112,10 +113,7 @@ export async function downloadedStartup(input: {
       artifactBaseUrl: new URL(RUNTIME_ARTIFACT_HTTP_PREFIX, input.env.WORKER_URL).toString(),
       reportUrl:
         input.reportUrl ??
-        new URL(
-          `/sandbox-control/${encodeURIComponent(input.sandboxId)}/startup-failure`,
-          input.env.WORKER_URL
-        ).toString(),
+        new URL(sandboxControlStartupFailurePath(input.sandboxId), input.env.WORKER_URL).toString(),
       allocationId: input.allocationId,
       grant,
       deadlineAt: input.deadlineAt,

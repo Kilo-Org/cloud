@@ -1,6 +1,6 @@
 const APPLY_PATCH_FILE_HEADER_RE = /^\*\*\* (Add|Update|Delete) File: (.+?)\r?$/;
 const APPLY_PATCH_HEADER_RE =
-  /^[^\S\r\n\u2028\u2029]*(?:\*\*\* (?:(?:Add|Update|Delete) File: (.+)|Move to: (.+))|\*\*\* (Begin Patch|End Patch)[^\S\r\n\u2028\u2029]*)\r?$/gm;
+  /^(?:\*\*\* (?:(?:Add|Update|Delete) File: (.+)|Move to: (.+))|[^\S\r\n\u2028\u2029]*\*\*\* (Begin Patch|End Patch)[^\S\r\n\u2028\u2029]*)\r?$/gm;
 export type ApplyPatchFileHeader = { operation: 'add' | 'update' | 'delete'; path: string };
 export type ReadApplyPatchPathsOptions = {
   limit?: number;

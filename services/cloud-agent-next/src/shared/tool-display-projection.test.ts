@@ -269,20 +269,27 @@ describe('projectToolPartForDisplay', () => {
     expect(readApplyPatchPaths(patchText)).toEqual(['src/a.ts', 'src/b.ts']);
   });
 
-  it('accepts indented apply_patch headers, move-to lines, and envelope markers', () => {
+  it('accepts padded envelope markers and move-to lines while rejecting indented headers', () => {
     const patchText = [
       '  *** Begin Patch  ',
-      '    *** Add File: src/a.ts',
+      '*** Add File: src/a.ts',
       '*** Update File: src/b.ts',
-      '  *** Move to: src/c.ts',
+      '*** Move to: src/c.ts',
       '  *** End Patch  ',
     ].join('\n');
     expect(readApplyPatchPaths(patchText)).toEqual(['src/a.ts', 'src/b.ts', 'src/c.ts']);
     expect(readApplyPatchPaths(patchText, { requireEnvelope: true, includeMoveTo: false })).toEqual(
       ['src/a.ts', 'src/b.ts']
     );
-    expect(readApplyPatchPaths('  *** Add File: src/d.ts')).toEqual(['src/d.ts']);
-    expect(readApplyPatchPaths('  *** Move to: ')).toEqual([]);
+    expect(readApplyPatchPaths('  *** Add File: src/d.ts')).toEqual([]);
+    expect(
+      readApplyPatchPaths(
+        '*** Begin Patch\n*** Update File: src/a.ts\n *** Add File: src/fake.ts\n*** End Patch',
+        { requireEnvelope: true }
+      )
+    ).toEqual(['src/a.ts']);
+    expect(readApplyPatchPaths('  *** Move to: src/e.ts')).toEqual([]);
+    expect(readApplyPatchPaths('*** Move to:   ')).toEqual([]);
     expect(readApplyPatchPaths('*** Move to:')).toEqual([]);
   });
 

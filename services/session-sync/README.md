@@ -358,12 +358,12 @@ with `error.details.hash`, so producers discard their acknowledgement hint and u
 Readers that receive `blob_not_found` for a superseded hash re-read current session state.
 An old receipt leaving the bounded tail never makes its packet eligible to apply again.
 
-Entity pages seek on the composite `(kind, id)` key. They select identities and sizes first,
-then load only values within the 2 MiB inline-byte budget, plus a bounded identity lookahead.
-The DO returns a byte-oriented RPC stream that copies stored canonical JSON text
-directly into the HTTP response; it does not parse, revalidate, or stringify inline
-values on reads. Snapshot rows are loaded inside the transaction, so a later write
-cannot change a response already being streamed.
+Entity pages seek on the composite `(kind, id)` key. One ordered range query selects bounded
+candidate identities and inline sizes, applies the 2 MiB inline-byte budget, then joins back to
+load values only for the selected rows. The DO returns a byte-oriented RPC stream that copies
+stored canonical JSON text directly into the HTTP response; it does not reparse inline values on
+reads. Snapshot rows are loaded inside the transaction, so a later write cannot change a response
+already being streamed.
 
 A lexical pass caps whole-batch nodes and nesting **before** `JSON.parse`, including
 unknown fields and duplicate keys. Escaped strings do not count as containers.

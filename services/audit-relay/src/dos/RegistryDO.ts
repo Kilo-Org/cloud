@@ -134,10 +134,26 @@ type AxiomAckState = {
   lastPruneAt?: number;
   /** New receipts written since the last prune pass. */
   acksSincePrune?: number;
+  /**
+   * Oldest receipt `ackedAt` retained for this stream; `null` on a modern stream with no
+   * receipts yet, and absent on legacy rows that predate the anchor.
+   */
+  oldestReceiptAt?: number | null;
 };
 
 /** The per-stream receipt prune clock, kept outside an unmaterialized ack row. */
-type ReceiptPruneThrottle = { lastPruneAt?: number; acksSincePrune?: number };
+type ReceiptPruneThrottle = {
+  lastPruneAt?: number;
+  acksSincePrune?: number;
+  oldestReceiptAt?: number | null;
+};
+
+/** Carries a receipt anchor only when the row is modern (or has a receipt timestamp). */
+function oldestReceiptAtField(oldestReceiptAt: number | null | undefined): {
+  oldestReceiptAt?: number | null;
+} {
+  return oldestReceiptAt === undefined ? {} : { oldestReceiptAt };
+}
 
 type AckPruneRequest = { through: number; now: number };
 
@@ -506,14 +522,38 @@ export class RegistryDO extends DurableObject<Env> {
       const priorLastPruneAt = stored !== undefined ? stored.lastPruneAt : throttle?.lastPruneAt;
       const priorAcksSincePrune =
         stored !== undefined ? (stored.acksSincePrune ?? 0) : (throttle?.acksSincePrune ?? 0);
-      const acksSincePrune = priorAcksSincePrune + (wroteReceipt ? 1 : 0);
+      const priorOldestReceiptAt =
+        stored !== undefined
+          ? stored.oldestReceiptAt
+          : throttle !== undefined
+            ? throttle.oldestReceiptAt
+            : null;
+      const oldestReceiptAt =
+        priorOldestReceiptAt === undefined
+          ? undefined
+          : wroteReceipt && receipt !== undefined
+            ? priorOldestReceiptAt === null
+              ? receipt.ackedAt
+              : Math.min(priorOldestReceiptAt, receipt.ackedAt)
+            : priorOldestReceiptAt;
+      // Legacy rows without an anchor keep their previous prune behavior; modern rows
+      // only prune once their oldest receipt can actually be past retention.
+      const retentionElapsed =
+        oldestReceiptAt === undefined ||
+        (oldestReceiptAt !== null && now - oldestReceiptAt > RECEIPT_RETENTION_MS);
+      const acksSincePrune = priorAcksSincePrune + (wroteReceipt && retentionElapsed ? 1 : 0);
       const pruneDueForEntry =
-        priorLastPruneAt === undefined ||
-        now - priorLastPruneAt >= RECEIPT_PRUNE_INTERVAL_MS ||
-        acksSincePrune >= RECEIPT_PRUNE_ACK_INTERVAL;
+        retentionElapsed &&
+        (priorLastPruneAt === undefined ||
+          now - priorLastPruneAt >= RECEIPT_PRUNE_INTERVAL_MS ||
+          acksSincePrune >= RECEIPT_PRUNE_ACK_INTERVAL);
       // Advance the clock only after a prune pass succeeds: a failed pass leaves the
       // stream due so the next ack retries instead of suppressing it until the interval.
-      const pruneState = { lastPruneAt: priorLastPruneAt, acksSincePrune };
+      const pruneState = {
+        lastPruneAt: priorLastPruneAt,
+        acksSincePrune,
+        ...oldestReceiptAtField(oldestReceiptAt),
+      };
       const startThrough = Math.max(current.through, floor);
       let through: number;
       if (toSeq <= startThrough && current.ahead.length === 0) {
@@ -521,7 +561,8 @@ export class RegistryDO extends DurableObject<Env> {
         if (stored !== undefined) {
           if (
             stored.lastPruneAt !== pruneState.lastPruneAt ||
-            (stored.acksSincePrune ?? 0) !== pruneState.acksSincePrune
+            (stored.acksSincePrune ?? 0) !== pruneState.acksSincePrune ||
+            stored.oldestReceiptAt !== pruneState.oldestReceiptAt
           ) {
             stored = { ...stored, ...pruneState };
             rowDirty = true;
@@ -529,7 +570,8 @@ export class RegistryDO extends DurableObject<Env> {
         } else if (
           throttle === undefined ||
           throttle.lastPruneAt !== pruneState.lastPruneAt ||
-          (throttle.acksSincePrune ?? 0) !== pruneState.acksSincePrune
+          (throttle.acksSincePrune ?? 0) !== pruneState.acksSincePrune ||
+          throttle.oldestReceiptAt !== pruneState.oldestReceiptAt
         ) {
           // Below-floor acks do not materialize an ack row, so their prune clock lives
           // in its own key and still throttles repeated legacy deliveries.
@@ -873,6 +915,7 @@ export class RegistryDO extends DurableObject<Env> {
       const throttle = kv.get<ReceiptPruneThrottle>(throttleKey);
       const remaining = Math.max(0, (throttle?.acksSincePrune ?? 0) - RECEIPT_PRUNE_SCAN_LIMIT);
       kv.put(throttleKey, {
+        ...(throttle ?? {}),
         lastPruneAt: Math.max(throttle?.lastPruneAt ?? 0, now),
         acksSincePrune: remaining,
       });
@@ -926,6 +969,7 @@ export class RegistryDO extends DurableObject<Env> {
           baselineSeeded: true,
           lastPruneAt: current.lastPruneAt,
           acksSincePrune: current.acksSincePrune,
+          ...oldestReceiptAtField(current.oldestReceiptAt),
         };
         dirty = true;
       }
@@ -937,6 +981,12 @@ export class RegistryDO extends DurableObject<Env> {
         current !== undefined ? current.lastPruneAt : separateThrottle?.lastPruneAt;
       const acksSincePrune =
         current !== undefined ? current.acksSincePrune : separateThrottle?.acksSincePrune;
+      const oldestReceiptAt =
+        current !== undefined
+          ? current.oldestReceiptAt
+          : separateThrottle !== undefined
+            ? separateThrottle.oldestReceiptAt
+            : null;
       const folded = foldAck(Math.max(current?.through ?? 0, floor), current?.ahead ?? []);
       const existingThrough = folded.through;
       if (existingThrough >= holes.highSeq) {
@@ -948,6 +998,7 @@ export class RegistryDO extends DurableObject<Env> {
           baselineSeeded: true,
           lastPruneAt,
           acksSincePrune,
+          ...oldestReceiptAtField(oldestReceiptAt),
         };
       } else {
         // An unproved range is actually skipped: record the baseline separately and keep
@@ -962,6 +1013,7 @@ export class RegistryDO extends DurableObject<Env> {
           baselineSeeded: true,
           lastPruneAt,
           acksSincePrune,
+          ...oldestReceiptAtField(oldestReceiptAt),
         };
       }
       dirty = true;
@@ -993,6 +1045,7 @@ export class RegistryDO extends DurableObject<Env> {
         baselineSeeded: true,
         lastPruneAt: ackState.lastPruneAt,
         acksSincePrune: ackState.acksSincePrune,
+        ...oldestReceiptAtField(ackState.oldestReceiptAt),
       };
       dirty = true;
     }

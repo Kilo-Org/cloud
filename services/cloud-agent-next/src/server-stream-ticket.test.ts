@@ -621,6 +621,40 @@ describe('/stream WebSocket handshake', () => {
     expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
   });
 
+  it('maps a hung legacy mirror deadline on /stream to a retryable 503 after rolling back', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const { instance: shard, sqlite } = createNonceDO();
+      const legacyConsume = vi.fn().mockImplementation(() => new Promise<boolean>(() => {}));
+      const env = createEnv();
+      env.STREAM_TICKET_NONCE_DO.idFromName.mockImplementation((name: string) => name);
+      env.STREAM_TICKET_NONCE_DO.get.mockImplementation((name: string) =>
+        name.startsWith('shard:') ? shard : { consume: legacyConsume }
+      );
+      const doFetch = vi.fn();
+      env.SANDBOX_SESSION.idFromName.mockReturnValue('session-do-id');
+      env.SANDBOX_SESSION.get.mockReturnValue({ fetch: doFetch });
+
+      const pending = fetchWorker(streamRequest(signStreamTicket()), env);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(STREAM_TICKET_NONCE_LEGACY_MIRROR_TIMEOUT_MS);
+      const response = await pending;
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('1');
+      await expect(response.text()).resolves.toBe(
+        'WebSocket ticket verification temporarily unavailable'
+      );
+      expect(legacyConsume).toHaveBeenCalledOnce();
+      expect(doFetch).not.toHaveBeenCalled();
+      expect(sqlite.prepare('SELECT nonce FROM stream_ticket_nonces').all()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('returns 503 when forwarding is interrupted and leaves the ticket spent', async () => {
     const env = createEnv();
     installNonceStore(env);

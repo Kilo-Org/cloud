@@ -26,7 +26,11 @@ import { createTrpcContext } from './trpc-context.js';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
 import { FEATURE_HEADER } from '@kilocode/app-shared/platforms';
 import { parseTraceContext, runWithTraceContext } from './trace.js';
-import { createNotFoundHandler, isTransientDurableObjectFailure } from '@kilocode/worker-utils';
+import {
+  createNotFoundHandler,
+  isDurableObjectRetryDeadline,
+  isTransientDurableObjectFailure,
+} from '@kilocode/worker-utils';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
 import {
@@ -203,7 +207,7 @@ function webSocketUnavailable(
   route: '/stream' | '/terminal',
   stage: 'ticket' | 'upgrade'
 ): Response {
-  if (!isTransientDurableObjectFailure(error)) throw error;
+  if (!isTransientDurableObjectFailure(error) && !isDurableObjectRetryDeadline(error)) throw error;
 
   const message =
     stage === 'ticket'
@@ -211,7 +215,7 @@ function webSocketUnavailable(
       : 'WebSocket upgrade temporarily unavailable';
   logger.withFields({ route, stage }).warn(message);
   captureCloudAgentException(error, { operation: `${route}:${stage}` });
-  return new Response(message, { status: 503 });
+  return new Response(message, { status: 503, headers: { 'Retry-After': '1' } });
 }
 
 async function handleTerminalWebSocket(

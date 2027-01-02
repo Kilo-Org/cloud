@@ -113,22 +113,9 @@ vi.mock('@/lib/ssh/files/transfers', () => ({
   insertFixtureTransfers: vi.fn(),
   retryTransfer: vi.fn(),
 }));
-vi.mock('@/lib/ssh/files/use-file-actions', async () => {
-  const React = await import('react');
-  const { sessionTransfersSnapshot, subscribeSessionTransfers } =
-    await import('@/lib/ssh/files/transfers-state');
-  return {
-    useFileActions: () => state.actions,
-    useSessionTransfers: (sessionId: string) => {
-      const subscribe = React.useCallback(
-        (listener: () => void) => subscribeSessionTransfers(sessionId, listener),
-        [sessionId]
-      );
-      const getSnapshot = React.useCallback(() => sessionTransfersSnapshot(sessionId), [sessionId]);
-      return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-    },
-  };
-});
+vi.mock('@/lib/ssh/files/use-file-actions', () => ({
+  useFileActions: () => state.actions,
+}));
 vi.mock('@/components/ui/dialog', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn(), dialog: null }),
 }));

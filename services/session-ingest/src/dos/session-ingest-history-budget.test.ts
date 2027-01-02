@@ -64,13 +64,8 @@ describe('Kilo SDK session snapshot materialization', () => {
   it('re-reads a replaced R2-backed snapshot once under the same maximum', async () => {
     const replacement = { id: 'ses_new', title: 'latest' };
     const resolveCurrent = vi.fn(() => ({ item_data: '{}', item_data_r2_key: 'snapshot-new' }));
-    const head = vi
-      .fn()
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({
-        size: new TextEncoder().encode(JSON.stringify(replacement)).byteLength,
-      });
-    const get = vi.fn(async () => r2Body(replacement));
+    const get = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(r2Body(replacement));
+    const head = vi.fn();
     const bucket = { head, get } as unknown as R2Bucket;
 
     await expect(
@@ -86,13 +81,14 @@ describe('Kilo SDK session snapshot materialization', () => {
       byteLength: new TextEncoder().encode(JSON.stringify(replacement)).byteLength,
     });
     expect(resolveCurrent).toHaveBeenCalledTimes(1);
-    expect(get).toHaveBeenCalledWith('snapshot-new');
+    expect(get.mock.calls.map(call => call[0])).toEqual(['snapshot-old', 'snapshot-new']);
+    expect(head).not.toHaveBeenCalled();
   });
 
   it('fails deliberately after one unresolved R2 snapshot attempt', async () => {
     const resolveCurrent = vi.fn(() => ({ item_data: '{}', item_data_r2_key: 'snapshot-new' }));
-    const head = vi.fn(async () => null);
-    const get = vi.fn();
+    const head = vi.fn();
+    const get = vi.fn(async (_key: string) => null);
     const bucket = { head, get } as unknown as R2Bucket;
 
     await expect(
@@ -104,8 +100,8 @@ describe('Kilo SDK session snapshot materialization', () => {
       )
     ).resolves.toEqual({ kind: 'retryable_failure' });
     expect(resolveCurrent).toHaveBeenCalledTimes(1);
-    expect(head).toHaveBeenCalledTimes(2);
-    expect(get).not.toHaveBeenCalled();
+    expect(get.mock.calls.map(call => call[0])).toEqual(['snapshot-old', 'snapshot-new']);
+    expect(head).not.toHaveBeenCalled();
   });
 });
 
@@ -171,10 +167,10 @@ describe('Kilo SDK history materialization budget', () => {
   });
 
   it('rejects an oversized R2-backed part using metadata without consuming its body', async () => {
-    const head = vi.fn(async () => ({ size: 33 }));
-    const get = vi.fn(async () => {
-      throw new Error('oversized R2 body must not be requested');
-    });
+    const cancel = vi.fn(async () => undefined);
+    const text = vi.fn();
+    const get = vi.fn(async () => ({ size: 33, text, body: { cancel } }));
+    const head = vi.fn();
     const bucket = { head, get } as unknown as R2Bucket;
 
     await expect(
@@ -185,8 +181,30 @@ describe('Kilo SDK history materialization budget', () => {
         'page_parts'
       )
     ).resolves.toEqual({ kind: 'intrinsically_too_large' });
-    expect(head).toHaveBeenCalledWith('large-part');
-    expect(get).not.toHaveBeenCalled();
+    expect(head).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith('large-part');
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(text).not.toHaveBeenCalled();
+  });
+
+  it('issues a single R2 get without a preceding head for direct bounded reads', async () => {
+    const value = { id: 'msg_direct', time: { created: 100 } };
+    const head = vi.fn();
+    const get = vi.fn(async () => r2Body(value));
+    const bucket = { head, get } as unknown as R2Bucket;
+
+    await expect(
+      readKiloSdkHistoryItem(
+        { item_data: '{}', item_data_r2_key: 'direct-key' },
+        bucket,
+        createKiloSdkHistoryReadBudget(4096),
+        'message_scan'
+      )
+    ).resolves.toEqual({ kind: 'value', value });
+    expect(head).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith('direct-key');
   });
 
   it('re-reads a replaced R2-backed message once instead of returning empty data', async () => {
@@ -195,13 +213,8 @@ describe('Kilo SDK history materialization budget', () => {
       .fn<(_rowId: number) => { item_data: string; item_data_r2_key: string }>()
       .mockReturnValueOnce({ item_data: '{}', item_data_r2_key: 'missing-old' })
       .mockReturnValueOnce({ item_data: '{}', item_data_r2_key: 'current-new' });
-    const head = vi
-      .fn()
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({
-        size: new TextEncoder().encode(JSON.stringify(replacement)).byteLength,
-      });
-    const get = vi.fn(async () => r2Body(replacement));
+    const head = vi.fn();
+    const get = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(r2Body(replacement));
     const bucket = { head, get } as unknown as R2Bucket;
 
     await expect(
@@ -214,14 +227,14 @@ describe('Kilo SDK history materialization budget', () => {
       )
     ).resolves.toEqual({ kind: 'value', value: replacement });
     expect(resolveItem).toHaveBeenCalledTimes(2);
-    expect(get).toHaveBeenCalledTimes(1);
-    expect(get).toHaveBeenCalledWith('current-new');
+    expect(get.mock.calls.map(call => call[0])).toEqual(['missing-old', 'current-new']);
+    expect(head).not.toHaveBeenCalled();
   });
 
   it('returns body_missing when an R2-backed part still has no materialized object', async () => {
     const resolveItem = vi.fn(() => ({ item_data: '{}', item_data_r2_key: 'missing-part' }));
-    const head = vi.fn(async () => null);
-    const get = vi.fn();
+    const head = vi.fn();
+    const get = vi.fn(async () => null);
     const bucket = { head, get } as unknown as R2Bucket;
 
     await expect(
@@ -234,7 +247,9 @@ describe('Kilo SDK history materialization budget', () => {
       )
     ).resolves.toEqual({ kind: 'body_missing' });
     expect(resolveItem).toHaveBeenCalledTimes(2);
-    expect(get).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith('missing-part');
+    expect(head).not.toHaveBeenCalled();
   });
 
   it('returns a retryable failure when a missing R2-backed part moves to a new reference', async () => {
@@ -242,8 +257,8 @@ describe('Kilo SDK history materialization budget', () => {
       .fn<(_rowId: number) => { item_data: string; item_data_r2_key: string }>()
       .mockReturnValueOnce({ item_data: '{}', item_data_r2_key: 'missing-old' })
       .mockReturnValueOnce({ item_data: '{}', item_data_r2_key: 'missing-new' });
-    const head = vi.fn(async () => null);
-    const get = vi.fn();
+    const head = vi.fn();
+    const get = vi.fn(async (_key: string) => null);
     const bucket = { head, get } as unknown as R2Bucket;
 
     await expect(
@@ -256,8 +271,8 @@ describe('Kilo SDK history materialization budget', () => {
       )
     ).resolves.toEqual({ kind: 'retryable_failure', phase: 'page_parts' });
     expect(resolveItem).toHaveBeenCalledTimes(2);
-    expect(head).toHaveBeenCalledTimes(2);
-    expect(get).not.toHaveBeenCalled();
+    expect(get.mock.calls.map(call => call[0])).toEqual(['missing-old', 'missing-new']);
+    expect(head).not.toHaveBeenCalled();
   });
 
   it('returns a retryable failure when a missing R2-backed part row disappears', async () => {
@@ -265,8 +280,8 @@ describe('Kilo SDK history materialization budget', () => {
       .fn<(_rowId: number) => { item_data: string; item_data_r2_key: string } | undefined>()
       .mockReturnValueOnce({ item_data: '{}', item_data_r2_key: 'missing-part' })
       .mockReturnValueOnce(undefined);
-    const head = vi.fn(async () => null);
-    const get = vi.fn();
+    const head = vi.fn();
+    const get = vi.fn(async () => null);
     const bucket = { head, get } as unknown as R2Bucket;
 
     await expect(
@@ -279,7 +294,9 @@ describe('Kilo SDK history materialization budget', () => {
       )
     ).resolves.toEqual({ kind: 'retryable_failure', phase: 'page_parts' });
     expect(resolveItem).toHaveBeenCalledTimes(2);
-    expect(get).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith('missing-part');
+    expect(head).not.toHaveBeenCalled();
   });
 });
 
@@ -314,6 +331,134 @@ describe('latest assistant result materialization', () => {
   });
 });
 
+describe('Kilo SDK batched read work counts', () => {
+  const isPointIdSelect = (statement: string) =>
+    /where\s+"ingest_items"\."id"\s*=\s*\?/i.test(statement);
+
+  it('materializes bounded inline message and part pages without per-item SQLite point reads', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      const text = 'x'.repeat(1100);
+      seedSession(
+        sqlite,
+        Array.from({ length: 20 }, (_, index) => ({
+          id: `msg_batch_${String(index).padStart(2, '0')}`,
+          created: 100 + index,
+          parts: [{ partId: 'prt_001', text }],
+        }))
+      );
+      const statements: string[] = [];
+      const result = await readKiloSdkMessages(
+        asDrizzleDb(sqlite, statements),
+        createR2Mock({}).bucket,
+        { limit: 20 }
+      );
+      expect(result).toMatchObject({ nextCursor: null, omittedItemCount: 0 });
+      if (!result || !('messages' in result)) throw new Error('Expected messages');
+      expect(result.messages).toHaveLength(20);
+      expect(result.messages[0]?.parts[0]?.text).toBe(text);
+      expect(statements.filter(isPointIdSelect)).toEqual([]);
+      expect(statements.length).toBeLessThanOrEqual(30);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('materializes unbounded inline message and part pages without per-item SQLite point reads', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      const text = 'y'.repeat(1100);
+      seedSession(
+        sqlite,
+        Array.from({ length: 20 }, (_, index) => ({
+          id: `msg_batch_${String(index).padStart(2, '0')}`,
+          created: 100 + index,
+          parts: [{ partId: 'prt_001', text }],
+        }))
+      );
+      const statements: string[] = [];
+      const result = await readKiloSdkMessages(
+        asDrizzleDb(sqlite, statements),
+        createR2Mock({}).bucket,
+        {}
+      );
+      expect(result).toMatchObject({ nextCursor: null, omittedItemCount: 0 });
+      if (!result || !('messages' in result)) throw new Error('Expected messages');
+      expect(result.messages).toHaveLength(20);
+      expect(result.messages[0]?.parts[0]?.text).toBe(text);
+      expect(statements.filter(isPointIdSelect)).toEqual([]);
+      expect(statements.length).toBeLessThanOrEqual(30);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('measures inline UTF-8 byte lengths without allocating encoder buffers', async () => {
+    const rawBody = '{"title":"aé😀\ud800b"}';
+    const expectedBytes = new TextEncoder().encode(rawBody).byteLength;
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode').mockImplementation(() => {
+      throw new Error('inline byte length must not allocate a TextEncoder buffer');
+    });
+    try {
+      await expect(
+        readKiloSdkSessionItem(
+          { item_data: rawBody, item_data_r2_key: null },
+          () => undefined,
+          {} as R2Bucket,
+          expectedBytes
+        )
+      ).resolves.toEqual({
+        kind: 'value',
+        info: { title: 'aé😀\ud800b' },
+        byteLength: expectedBytes,
+      });
+      await expect(
+        readKiloSdkSessionItem(
+          { item_data: rawBody, item_data_r2_key: null },
+          () => undefined,
+          {} as R2Bucket,
+          expectedBytes - 1
+        )
+      ).resolves.toEqual({ kind: 'too_large', maximumBytes: expectedBytes - 1 });
+    } finally {
+      encode.mockRestore();
+    }
+  });
+
+  it('counts latest assistant text bytes without allocating encoder buffers', async () => {
+    const sqlite = createSqliteDatabase();
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode').mockImplementation(() => {
+      throw new Error('latest assistant text accounting must not allocate an encoder buffer');
+    });
+    try {
+      insertIngestItem(sqlite, {
+        itemId: 'message/msg_assistant',
+        itemType: 'message',
+        itemData: JSON.stringify({
+          id: 'msg_assistant',
+          sessionID: 'ses_test',
+          role: 'assistant',
+          time: { created: 1 },
+        }),
+        ingestedAt: 2,
+      });
+      insertIngestItem(sqlite, {
+        itemId: 'part/msg_assistant/prt_001',
+        itemType: 'part',
+        itemData: JSON.stringify(partInfo('msg_assistant', 'prt_001', 'é😀ab')),
+        ingestedAt: 3,
+      });
+
+      await expect(
+        readLatestAssistantResult(asDrizzleDb(sqlite), createR2Mock({}).bucket)
+      ).resolves.toEqual({ kind: 'value', text: 'é😀ab' });
+    } finally {
+      encode.mockRestore();
+      sqlite.close();
+    }
+  });
+});
+
 function createSqliteDatabase(): DatabaseSync {
   const sqlite = new DatabaseSync(':memory:');
   const directory = new URL('../../drizzle/', import.meta.url);
@@ -329,7 +474,7 @@ function createSqliteDatabase(): DatabaseSync {
   return sqlite;
 }
 
-function asDrizzleDb(sqlite: DatabaseSync): DrizzleSqliteDODatabase {
+function asDrizzleDb(sqlite: DatabaseSync, statements?: string[]): DrizzleSqliteDODatabase {
   const dialect = new SQLiteSyncDialect();
   const compile = (expression: unknown) => {
     const isSql = typeof expression === 'object' && expression !== null && 'toQuery' in expression;
@@ -362,6 +507,7 @@ function asDrizzleDb(sqlite: DatabaseSync): DrizzleSqliteDODatabase {
           ...compiled.params,
           ...compiledOrders.flatMap(entry => entry.params),
         ] as SQLInputValue[];
+        statements?.push(statement);
         const prepared = sqlite.prepare(statement);
         return mode === 'get' ? prepared.get(...params) : prepared.all(...params);
       };

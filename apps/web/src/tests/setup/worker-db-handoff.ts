@@ -17,6 +17,8 @@ function markWorkerDbReady(flagDir: string, workerId: string): void {
   writeFileSync(workerDbReadyFlagPath(flagDir, workerId), 'ready');
 }
 
+let preparedFlagPath: string | undefined;
+
 type PrepareWorkerDatabaseOptions = {
   flagDir: string;
   workerId: string;
@@ -34,9 +36,15 @@ export async function prepareWorkerDatabase({
   ensureTemplateDatabase,
   cloneWorkerDatabase,
 }: PrepareWorkerDatabaseOptions): Promise<'reused' | 'cloned'> {
-  if (consumeWorkerDbReady(flagDir, workerId)) return 'reused';
+  const flagPath = workerDbReadyFlagPath(flagDir, workerId);
+  preparedFlagPath = undefined;
+  if (consumeWorkerDbReady(flagDir, workerId)) {
+    preparedFlagPath = flagPath;
+    return 'reused';
+  }
   await ensureTemplateDatabase();
   await cloneWorkerDatabase();
+  preparedFlagPath = flagPath;
   return 'cloned';
 }
 
@@ -61,7 +69,10 @@ export async function releaseWorkerDatabase({
   closeConnections,
   cleanup,
 }: ReleaseWorkerDatabaseOptions): Promise<void> {
-  rmSync(workerDbReadyFlagPath(flagDir, workerId), { force: true });
+  const flagPath = workerDbReadyFlagPath(flagDir, workerId);
+  const wasPrepared = preparedFlagPath === flagPath;
+  preparedFlagPath = undefined;
+  rmSync(flagPath, { force: true });
   let failure: unknown;
   let failed = false;
   try {
@@ -81,5 +92,5 @@ export async function releaseWorkerDatabase({
     resetTouched();
   }
   if (failed) throw failure;
-  markWorkerDbReady(flagDir, workerId);
+  if (wasPrepared) markWorkerDbReady(flagDir, workerId);
 }

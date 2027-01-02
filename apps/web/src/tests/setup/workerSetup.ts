@@ -69,11 +69,6 @@ if (dbSetup) {
     const cleanupUrl = new URL(originalUrl);
     cleanupUrl.pathname = `/${workerDbName}`;
     const flagDir = getSetupFlagDir();
-    handoffContext = {
-      workerId,
-      flagDir,
-      cleanupConnectionString: cleanupUrl.toString(),
-    };
 
     // Drizzle reads the base URL and appends the worker suffix itself.
     process.env.POSTGRES_URL = originalUrl;
@@ -98,6 +93,11 @@ if (dbSetup) {
         }
       },
     });
+    handoffContext = {
+      workerId,
+      flagDir,
+      cleanupConnectionString: cleanupUrl.toString(),
+    };
     // Cloning or replacing the worker database before any test ran does not count as a test
     // touching the database.
     resetDbTouched();

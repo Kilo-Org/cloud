@@ -112,6 +112,20 @@ describe('worker database handoff', () => {
     expect(options.cloneWorkerDatabase).toHaveBeenCalledTimes(1);
   });
 
+  it('does not restore readiness when preparation fails before release', async () => {
+    const options = handoffOptions();
+    options.ensureTemplateDatabase.mockRejectedValueOnce(new Error('template failed'));
+
+    await expect(prepareWorkerDatabase(options)).rejects.toThrow('template failed');
+    await releaseWorkerDatabase(releaseOptions());
+    expect(existsSync(workerDbReadyFlagPath(flagDir, workerId))).toBe(false);
+    expect(options.cloneWorkerDatabase).not.toHaveBeenCalled();
+
+    expect(await prepareWorkerDatabase(options)).toBe('cloned');
+    expect(options.ensureTemplateDatabase).toHaveBeenCalledTimes(2);
+    expect(options.cloneWorkerDatabase).toHaveBeenCalledTimes(1);
+  });
+
   it('forces a fresh template-DB replacement after a failed cleanup', async () => {
     const options = handoffOptions();
     expect(await prepareWorkerDatabase(options)).toBe('cloned');
@@ -143,6 +157,7 @@ describe('worker database handoff', () => {
 
   it('closes active connections before cleanup and restores readiness last', async () => {
     const events: string[] = [];
+    await prepareWorkerDatabase(handoffOptions());
     await releaseWorkerDatabase(
       releaseOptions({
         wasTouched: () => true,
@@ -162,6 +177,7 @@ describe('worker database handoff', () => {
   });
 
   it('leaves the handoff dirty when closing connections fails', async () => {
+    await prepareWorkerDatabase(handoffOptions());
     const cleanup = jest.fn(() => Promise.resolve());
     const closeError = new Error('close failed');
     await expect(

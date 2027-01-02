@@ -55,11 +55,12 @@ describe('promo credit encryption', () => {
 
   test('assigns distinct stable placeholder codes to distinct ciphertexts', async () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
+    jest.spyOn(Math, 'random').mockReturnValue(0.5);
     setEnvironment('development');
     const decryption = await readPromoCodeKey();
     const ciphertext = encryptWithSymmetricKey('placeholder-stability', FIXTURE_KEY);
     const code = decryptPromoCode(ciphertext, decryption);
-    expect(code).toMatch(/^TEST-PROMO-[0-9A-Z]{6}$/);
+    expect(code).toMatch(/^TEST-PROMO-[0-9A-F]{12}$/);
     expect(decryptPromoCode(ciphertext, decryption)).toBe(code);
 
     const otherCodes = Array.from({ length: 20 }, (_, index) =>

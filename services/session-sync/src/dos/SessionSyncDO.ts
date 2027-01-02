@@ -617,6 +617,32 @@ export class SessionSyncDO extends DurableObject<Env> {
     return tracedRpc('authorizeLive', rpcMetadata, () => this.authorizeLiveImpl(input));
   }
 
+  /**
+   * Read-only liveness recheck for an already authorized live lease. It skips the admission
+   * queue, write transaction, and durable relay activation that `authorizeLive` requires.
+   */
+  async revalidateLive(
+    input: unknown,
+    rpcMetadata?: RpcTraceMetadata
+  ): Promise<Result<{ role: 'owner' }>> {
+    return tracedRpc('revalidateLive', rpcMetadata, async () => this.revalidateLiveImpl(input));
+  }
+
+  private revalidateLiveImpl(input: unknown): Result<{ role: 'owner' }> {
+    const parsed = parse(stateInput, input);
+    if (!parsed.ok) return parsed;
+    const { principal, sessionID } = parsed.value;
+    const missing = this.missingSession();
+    if (missing) return missing;
+    try {
+      session.live(this.db, principal, sessionID);
+      return ok({ role: 'owner' as const });
+    } catch (error) {
+      if (error instanceof session.SyncFailure) return { ok: false, error: error.error };
+      throw error;
+    }
+  }
+
   private async authorizeLiveImpl(input: unknown): Promise<Result<{ role: 'owner' }>> {
     const parsed = parse(stateInput, input);
     if (!parsed.ok) return parsed;
@@ -1818,11 +1844,8 @@ export class SessionSyncDO extends DurableObject<Env> {
       if (!meta || meta.deleted_at === null || !this.relayUsed || this.relayPurged) return ok(null);
       if (Date.now() >= this.relayPurgeRetryAt) {
         try {
-          await getRelayStub(
-            this.env,
-            { type: meta.tenant_type, id: meta.tenant_id },
-            meta.session_id
-          ).purge();
+          const tenant = { type: meta.tenant_type, id: meta.tenant_id };
+          await getRelayStub(this.env, tenant, meta.session_id).purge();
           await this.ctx.storage.put({ relayPurged: true, relayPurgeRetryAt: 0 });
           this.relayPurged = true;
           this.relayPurgeRetryAt = 0;

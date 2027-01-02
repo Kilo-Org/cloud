@@ -1,4 +1,4 @@
-import { asc, sql } from 'drizzle-orm';
+import { and, asc, eq, lte, or, sql } from 'drizzle-orm';
 
 import { entities } from '../../db/sqlite-schema';
 import { LIMITS, encodeCursor, kindSchema, type Cursor, type Principal } from '../../protocol';
@@ -53,35 +53,78 @@ export function read(
   }
 
   const after = input.cursor;
-  const rows = db
-    .select()
+  const candidates = db
+    .select({
+      kind: entities.kind,
+      id: entities.id,
+      inline_bytes: entities.inline_bytes,
+    })
     .from(entities)
     .where(
       after ? sql`(${entities.kind}, ${entities.id}) > (${after.kind}, ${after.id})` : undefined
     )
     .orderBy(asc(entities.kind), asc(entities.id))
     .limit(input.limit + 1)
+    .as('candidates');
+  const budgeted = db
+    .select({
+      kind: candidates.kind,
+      id: candidates.id,
+      ordinal: sql<number>`row_number() over (order by ${candidates.kind}, ${candidates.id})`.as(
+        'ordinal'
+      ),
+      bytes:
+        sql<number>`sum(${candidates.inline_bytes}) over (order by ${candidates.kind}, ${candidates.id} rows between unbounded preceding and current row)`.as(
+          'bytes'
+        ),
+      candidate_count: sql<number>`count(*) over ()`.as('candidate_count'),
+    })
+    .from(candidates)
+    .as('budgeted');
+  const selected = db
+    .select({
+      kind: budgeted.kind,
+      id: budgeted.id,
+      candidate_count: budgeted.candidate_count,
+    })
+    .from(budgeted)
+    .where(
+      and(
+        lte(budgeted.ordinal, input.limit),
+        or(eq(budgeted.ordinal, 1), lte(budgeted.bytes, LIMITS.pageBytes))
+      )
+    )
+    .as('selected');
+  const rows = db
+    .select({
+      kind: entities.kind,
+      id: entities.id,
+      revision: entities.revision,
+      value: entities.value,
+      blob_hash: entities.blob_hash,
+      blob_bytes: entities.blob_bytes,
+      inline_bytes: entities.inline_bytes,
+      candidate_count: selected.candidate_count,
+    })
+    .from(selected)
+    .crossJoin(entities)
+    .where(and(eq(entities.kind, selected.kind), eq(entities.id, selected.id)))
+    .orderBy(asc(entities.kind), asc(entities.id))
     .all();
 
-  const selected: Row[] = [];
-  let bytes = 0;
-  for (const row of rows.slice(0, input.limit)) {
-    if (selected.length > 0 && bytes + row.inline_bytes > LIMITS.pageBytes) break;
-    bytes += row.inline_bytes;
-    selected.push(row);
-  }
-  for (const row of selected) {
+  for (const row of rows) {
     if (row.value === null && (row.blob_hash === null || row.blob_bytes === null)) {
       throw new Error(`Stored entity ${row.kind}/${row.id} has neither a value nor a blob`);
     }
   }
 
-  const last = selected.at(-1);
+  const last = rows.at(-1);
+  const candidateCount = rows[0]?.candidate_count ?? 0;
   const next =
-    last && selected.length < rows.length
+    last && rows.length < candidateCount
       ? encodeCursor({ kind: kindSchema.parse(last.kind), id: last.id })
       : null;
-  const chunks = pageChunks(sessionID, meta.revision, meta.position, selected, next);
+  const chunks = pageChunks(sessionID, meta.revision, meta.position, rows, next);
   const encoder = new TextEncoder();
   return new ReadableStream({
     type: 'bytes',

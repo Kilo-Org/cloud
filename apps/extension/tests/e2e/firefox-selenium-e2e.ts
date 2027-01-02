@@ -420,7 +420,7 @@ const startKiloApiServer = async (): Promise<KiloApiHandle> => {
           );
 
           if (chatCall === 1 && options.observeFirstChatAbort !== undefined) {
-            request.once('close', () => {
+            response.once('close', () => {
               if (!response.writableEnded) {
                 options.observeFirstChatAbort?.();
               }
@@ -435,7 +435,7 @@ const startKiloApiServer = async (): Promise<KiloApiHandle> => {
             await options.beforeFirstCompletion();
           }
 
-          if (response.writableEnded) {
+          if (response.writableEnded || response.destroyed) {
             return;
           }
 
@@ -471,8 +471,14 @@ const startKiloApiServer = async (): Promise<KiloApiHandle> => {
         response.writeHead(404);
         response.end('not found');
       } catch (error) {
-        response.writeHead(500);
-        response.end(error instanceof Error ? error.message : String(error));
+        if (!response.destroyed) {
+          if (!response.headersSent) {
+            response.writeHead(500);
+            response.end(error instanceof Error ? error.message : String(error));
+          } else if (!response.writableEnded) {
+            response.end();
+          }
+        }
       }
     })();
   });

@@ -49,6 +49,7 @@ function harness(
   const adapter = createControlPlaneWorktreeChanges({
     emit: frame => frames.push(frame),
     isPrepared: () => true,
+    allowUnseparatedIdentityForTest: true,
     ...overrides,
   });
   return { adapter, frames };

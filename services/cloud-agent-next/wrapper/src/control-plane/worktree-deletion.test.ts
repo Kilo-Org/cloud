@@ -117,6 +117,7 @@ describe('worktree changes refresh cache invalidation', () => {
     let fetchCalls = 0;
     const executor = createWorktreeGitExecutor({
       directory,
+      allowUnseparatedIdentityForTest: true,
       now: () => 1_000,
       runGit: async args => {
         if (!args.includes('fetch')) throw new Error(`unexpected git ${args.join(' ')}`);

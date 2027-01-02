@@ -14,12 +14,18 @@ import {
   type WorkloadIdentity,
 } from '../control-plane/workload-identity.js';
 import { isMissingRemoteRef } from '../git-errors.js';
-import { isStrippedRepositorySelectionGitEnvVar } from '../../../src/shared/runtime-environment.js';
+import {
+  CONTROL_RUNTIME_RESERVED_ENV_VARS,
+  EXECUTION_RESERVED_ENV_VAR_PREFIXES,
+  EXECUTION_RESERVED_ENV_VARS,
+  isStrippedRepositorySelectionGitEnvVar,
+} from '../../../src/shared/runtime-environment.js';
 import {
   closePinnedDescriptor,
   createPinnedExclusiveFileAt,
   lstatPinnedChildAt,
   openPinnedDirectory,
+  openPinnedDirectoryAtResult,
   openPinnedFileAtResult,
   renameTrustedEntryAt,
   unlinkPinnedEntryAt,
@@ -32,6 +38,106 @@ const PENDING_RESTACK_VERSION = 1;
 const MAX_PENDING_RESTACK_BYTES = 16 * 1024;
 const DEFAULT_GIT_TIMEOUT_MS = 60_000;
 const NETWORK_GIT_TIMEOUT_MS = 120_000;
+const MAX_WORKTREE_GIT_CONFIG_BYTES = 256 * 1024;
+const MAX_WORKTREE_GIT_POINTER_BYTES = 4096;
+
+const WORKTREE_GIT_HARDENED_CONFIG_ARGS = [
+  ...WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
+  '-c',
+  'core.attributesFile=/dev/null',
+  '-c',
+  'core.pager=cat',
+  '-c',
+  'core.editor=false',
+  '-c',
+  'sequence.editor=false',
+  '-c',
+  'core.gitProxy=',
+  '-c',
+  'core.askPass=false',
+  '-c',
+  'diff.external=false',
+  '-c',
+  'filter.lfs.clean=cat',
+  '-c',
+  'filter.lfs.smudge=cat',
+  '-c',
+  'filter.lfs.process=',
+  '-c',
+  'filter.lfs.required=false',
+  '-c',
+  'credential.helper=',
+  '-c',
+  'gpg.program=false',
+  '-c',
+  'gpg.ssh.program=false',
+  '-c',
+  'gpg.ssh.defaultKeyCommand=false',
+  '-c',
+  'http.extraHeader=',
+  '-c',
+  'http.cookieFile=/dev/null',
+  '-c',
+  'http.saveCookies=false',
+  '-c',
+  'http.sslVerify=true',
+  '-c',
+  'submodule.recurse=false',
+  '-c',
+  'fetch.recurseSubmodules=false',
+  '-c',
+  'rebase.autoStash=false',
+  '-c',
+  'rebase.autoSquash=false',
+  '-c',
+  'remote.origin.proxy=',
+  '-c',
+  'remote.origin.uploadpack=git-upload-pack',
+  '-c',
+  'remote.origin.receivepack=git-receive-pack',
+] as const;
+
+const WORKTREE_PINNED_GIT_ENV: Readonly<Record<string, string>> = {
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_ATTR_NOSYSTEM: '1',
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_NO_REPLACE_OBJECTS: '1',
+  GIT_LFS_SKIP_SMUDGE: '1',
+};
+
+const WORKTREE_STRIPPED_GIT_ENV_VARS: ReadonlySet<string> = new Set([
+  'GIT_CONFIG',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_SYSTEM',
+  'GIT_SSH',
+  'GIT_SSH_COMMAND',
+  'GIT_EXTERNAL_DIFF',
+  'GIT_PAGER',
+  'GIT_EDITOR',
+  'GIT_SEQUENCE_EDITOR',
+  'GIT_ASKPASS',
+  'SSH_ASKPASS',
+  'SSH_ASKPASS_REQUIRE',
+  'GIT_PROXY_COMMAND',
+  'GIT_ATTR_GLOBAL',
+  'GIT_ATTR_SOURCE',
+  'GIT_ATTR_SYSTEM',
+  'EDITOR',
+  'VISUAL',
+  'PAGER',
+  ...CONTROL_RUNTIME_RESERVED_ENV_VARS,
+  ...EXECUTION_RESERVED_ENV_VARS.filter(name => name !== 'PATH'),
+]);
+
+const WORKTREE_PRESERVED_ENV_CONFIG_KEYS: ReadonlySet<string> = new Set([
+  'credential.helper',
+  'credential.usehttppath',
+  'gpg.format',
+  'user.signingkey',
+  'commit.gpgsign',
+  'gpg.ssh.program',
+]);
 
 export const CHANGES_REMOTE_REFRESH_TTL_MS = 15_000;
 export const CHANGES_REMOTE_REFRESH_CACHE_MAX_ENTRIES = 64;
@@ -65,12 +171,35 @@ function canonicalDirectory(directory: string): string {
   return path.resolve(directory);
 }
 
-function stripRepositorySelectionGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const sanitized: NodeJS.ProcessEnv = { ...env };
-  for (const name of Object.keys(sanitized)) {
-    if (isStrippedRepositorySelectionGitEnvVar(name)) delete sanitized[name];
+function sanitizeWorktreeGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+    if (
+      WORKTREE_STRIPPED_GIT_ENV_VARS.has(name) ||
+      isStrippedRepositorySelectionGitEnvVar(name) ||
+      EXECUTION_RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix))
+    ) {
+      continue;
+    }
+    sanitized[name] = value;
   }
   return sanitized;
+}
+
+function preservedEnvConfigArgs(env: NodeJS.ProcessEnv): string[] {
+  const rawCount = env.GIT_CONFIG_COUNT;
+  if (rawCount === undefined || !/^\d+$/.test(rawCount)) return [];
+  const count = Number(rawCount);
+  if (!Number.isSafeInteger(count) || count > 1024) return [];
+  const args: string[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const key = env[`GIT_CONFIG_KEY_${index}`];
+    if (key === undefined || !WORKTREE_PRESERVED_ENV_CONFIG_KEYS.has(key.toLowerCase())) continue;
+    const value = env[`GIT_CONFIG_VALUE_${index}`] ?? '';
+    args.push('-c', `${key}=${value}`);
+  }
+  return args;
 }
 
 function isStrictlyInsideDirectory(directory: string, candidate: string): boolean {
@@ -212,6 +341,430 @@ export class WorktreeGitError extends Error {
   }
 }
 
+type ParsedGitConfigEntry = {
+  section: string;
+  subsection: string | undefined;
+  key: string;
+  value: string;
+};
+
+function parseGitConfig(text: string): ParsedGitConfigEntry[] {
+  const entries: ParsedGitConfigEntry[] = [];
+  let section = '';
+  let subsection: string | undefined;
+  let index = 0;
+  const length = text.length;
+  const unescapeQuoted = (value: string): string => {
+    let result = '';
+    for (let offset = 0; offset < value.length; offset += 1) {
+      const char = value[offset];
+      if (char === '\\' && offset + 1 < value.length) {
+        offset += 1;
+        const next = value[offset];
+        if (next === 'n') result += '\n';
+        else if (next === 't') result += '\t';
+        else if (next === 'b') result += '\b';
+        else result += next;
+      } else {
+        result += char;
+      }
+    }
+    return result;
+  };
+  while (index < length) {
+    while (index < length && /\s/.test(text[index])) index += 1;
+    if (index >= length) break;
+    const char = text[index];
+    if (char === '#' || char === ';') {
+      while (index < length && text[index] !== '\n') index += 1;
+      continue;
+    }
+    if (char === '[') {
+      index += 1;
+      let name = '';
+      while (index < length && !/[\s\]"]/.test(text[index])) {
+        name += text[index];
+        index += 1;
+      }
+      while (index < length && (text[index] === ' ' || text[index] === '\t')) index += 1;
+      let sub: string | undefined;
+      if (text[index] === '"') {
+        index += 1;
+        let raw = '';
+        while (index < length && text[index] !== '"') {
+          if (text[index] === '\\' && index + 1 < length) {
+            raw += text[index];
+            raw += text[index + 1];
+            index += 2;
+          } else {
+            raw += text[index];
+            index += 1;
+          }
+        }
+        if (text[index] === '"') index += 1;
+        sub = unescapeQuoted(raw);
+      }
+      while (index < length && text[index] !== ']' && text[index] !== '\n') index += 1;
+      if (text[index] === ']') index += 1;
+      while (index < length && text[index] !== '\n') index += 1;
+      if (name.includes('.')) {
+        const dot = name.indexOf('.');
+        sub = name.slice(dot + 1);
+        name = name.slice(0, dot);
+      }
+      section = name.toLowerCase();
+      subsection = sub;
+      continue;
+    }
+    let key = '';
+    while (index < length && !/[\s=]/.test(text[index])) {
+      key += text[index];
+      index += 1;
+    }
+    while (index < length && (text[index] === ' ' || text[index] === '\t')) index += 1;
+    let value = '';
+    if (text[index] === '=') {
+      index += 1;
+      while (index < length && (text[index] === ' ' || text[index] === '\t')) index += 1;
+      let quoted = false;
+      while (index < length) {
+        const current = text[index];
+        if (current === '\\') {
+          if (text[index + 1] === '\n') {
+            index += 2;
+            continue;
+          }
+          if (text[index + 1] === '\r' && text[index + 2] === '\n') {
+            index += 3;
+            continue;
+          }
+          if (index + 1 < length) {
+            const next = text[index + 1];
+            if (next === 'n') value += '\n';
+            else if (next === 't') value += '\t';
+            else if (next === 'b') value += '\b';
+            else value += next;
+            index += 2;
+            continue;
+          }
+        }
+        if (current === '"') {
+          quoted = !quoted;
+          index += 1;
+          continue;
+        }
+        if (!quoted && (current === '#' || current === ';')) {
+          while (index < length && text[index] !== '\n') index += 1;
+          break;
+        }
+        if (current === '\n') break;
+        if (current === '\r') {
+          index += 1;
+          continue;
+        }
+        value += current;
+        index += 1;
+      }
+      value = value.replace(/[ \t]+$/, '');
+    } else {
+      value = 'true';
+      while (index < length && text[index] !== '\n') index += 1;
+    }
+    if (key.length > 0) {
+      entries.push({ section, subsection, key: key.toLowerCase(), value });
+    }
+    if (text[index] === '\n') index += 1;
+  }
+  return entries;
+}
+
+function isPathWithinOrEqual(directory: string, candidate: string): boolean {
+  const relative = path.relative(directory, candidate);
+  return (
+    relative === '' ||
+    (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+  );
+}
+
+function readPinnedConfigText(dirFd: number, name: string, maxBytes: number): string | null {
+  const opened = openPinnedFileAtResult(dirFd, name);
+  if (!opened.ok) {
+    if (opened.code === 'ENOENT' || opened.code === 'ENOTDIR') return null;
+    if (opened.code === 'ELOOP') {
+      throw new WorktreeGitError(
+        'Repository git config must not be a symbolic link',
+        'git_failed',
+        false
+      );
+    }
+    throw new WorktreeGitError('Unable to inspect repository git config', 'git_failed', false);
+  }
+  const fd = opened.fd;
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      throw new WorktreeGitError(
+        'Repository git config must be a regular file',
+        'git_failed',
+        false
+      );
+    }
+    if (stat.size > maxBytes) {
+      throw new WorktreeGitError('Repository git config is too large', 'git_failed', false);
+    }
+    const buffer = Buffer.alloc(maxBytes + 1);
+    let offset = 0;
+    for (;;) {
+      const bytes = readSync(fd, buffer, offset, buffer.length - offset, null);
+      if (bytes === 0) break;
+      offset += bytes;
+      if (offset > maxBytes) {
+        throw new WorktreeGitError('Repository git config is too large', 'git_failed', false);
+      }
+    }
+    return buffer.toString('utf8', 0, offset);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+type RepositoryConfigGuard = {
+  filterNames: string[];
+  remoteNames: string[];
+};
+
+function hasForbiddenConfigSubsectionChar(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x20 || code === 0x7f) return true;
+    const char = value[index];
+    if (char === '=' || char === '"' || char === '\\') return true;
+  }
+  return false;
+}
+
+function analyzeRepositoryConfig(
+  text: string,
+  gitDirectory: string,
+  worktreeDirectory: string,
+  guard: RepositoryConfigGuard
+): void {
+  const filterNames = new Set(guard.filterNames);
+  const remoteNames = new Set(guard.remoteNames);
+  for (const entry of parseGitConfig(text)) {
+    if (entry.section === 'include' || entry.section === 'includeif') {
+      if (entry.key === 'path') {
+        throw new WorktreeGitError(
+          'Repository git config includes are not allowed',
+          'git_failed',
+          false
+        );
+      }
+      continue;
+    }
+    if (entry.section === 'merge' && entry.subsection !== undefined && entry.key === 'driver') {
+      throw new WorktreeGitError(
+        'Repository git merge drivers are not allowed',
+        'git_failed',
+        false
+      );
+    }
+    if (
+      entry.section === 'diff' &&
+      entry.subsection !== undefined &&
+      (entry.key === 'command' || entry.key === 'textconv')
+    ) {
+      throw new WorktreeGitError(
+        'Repository git diff drivers are not allowed',
+        'git_failed',
+        false
+      );
+    }
+    if (entry.section === 'core' && entry.key === 'worktree' && entry.value.length > 0) {
+      const value = entry.value;
+      if (value.includes('\0') || value.startsWith('~')) {
+        throw new WorktreeGitError(
+          'Repository core.worktree points outside the worktree',
+          'git_failed',
+          false
+        );
+      }
+      const resolved = path.isAbsolute(value)
+        ? path.resolve(value)
+        : path.resolve(gitDirectory, value);
+      let contained = isPathWithinOrEqual(worktreeDirectory, resolved);
+      if (contained) {
+        try {
+          const realWorktree = realpathSync(worktreeDirectory);
+          const realResolved = realpathSync(resolved);
+          contained = isPathWithinOrEqual(realWorktree, realResolved);
+        } catch {
+          // A missing path is still validated lexically above.
+        }
+      }
+      if (!contained) {
+        throw new WorktreeGitError(
+          'Repository core.worktree points outside the worktree',
+          'git_failed',
+          false
+        );
+      }
+      continue;
+    }
+    if (entry.section === 'filter' && entry.subsection !== undefined) {
+      if (hasForbiddenConfigSubsectionChar(entry.subsection)) {
+        throw new WorktreeGitError('Repository git config is invalid', 'git_failed', false);
+      }
+      filterNames.add(entry.subsection);
+      continue;
+    }
+    if (entry.section === 'remote' && entry.subsection !== undefined) {
+      if (hasForbiddenConfigSubsectionChar(entry.subsection)) {
+        throw new WorktreeGitError('Repository git config is invalid', 'git_failed', false);
+      }
+      remoteNames.add(entry.subsection);
+    }
+  }
+  guard.filterNames = [...filterNames];
+  guard.remoteNames = [...remoteNames];
+}
+
+function inspectRepositoryGitConfig(directory: string): RepositoryConfigGuard {
+  const guard: RepositoryConfigGuard = { filterNames: [], remoteNames: [] };
+  const rootFd = openPinnedDirectory(directory, '');
+  if (rootFd === null) return guard;
+  try {
+    const dotGit = lstatPinnedChildAt(rootFd, '.git');
+    if (!dotGit.ok) {
+      if (dotGit.code === 'ENOENT' || dotGit.code === 'ENOTDIR') return guard;
+      throw new WorktreeGitError('Unable to inspect repository git directory', 'git_failed', false);
+    }
+    if (dotGit.stat.isSymbolicLink()) return guard;
+    if (dotGit.stat.isDirectory()) {
+      const gitDir = openPinnedDirectoryAtResult(rootFd, '.git');
+      if (!gitDir.ok) {
+        if (gitDir.code === 'ENOENT' || gitDir.code === 'ENOTDIR') return guard;
+        throw new WorktreeGitError(
+          'Unable to inspect repository git directory',
+          'git_failed',
+          false
+        );
+      }
+      try {
+        const gitDirectoryPath = path.join(directory, '.git');
+        const config = readPinnedConfigText(gitDir.fd, 'config', MAX_WORKTREE_GIT_CONFIG_BYTES);
+        if (config !== null) {
+          analyzeRepositoryConfig(config, gitDirectoryPath, directory, guard);
+        }
+        const worktreeConfig = readPinnedConfigText(
+          gitDir.fd,
+          'config.worktree',
+          MAX_WORKTREE_GIT_CONFIG_BYTES
+        );
+        if (worktreeConfig !== null) {
+          analyzeRepositoryConfig(worktreeConfig, gitDirectoryPath, directory, guard);
+        }
+      } finally {
+        closePinnedDescriptor(gitDir.fd);
+      }
+      return guard;
+    }
+    if (!dotGit.stat.isFile()) return guard;
+    const pointer = readPinnedConfigText(rootFd, '.git', MAX_WORKTREE_GIT_POINTER_BYTES);
+    if (pointer === null) return guard;
+    const firstLine = pointer.split(/\r?\n/, 1)[0] ?? '';
+    const match = /^gitdir:[ \t]*(.+?)[ \t]*$/.exec(firstLine);
+    if (match === null) return guard;
+    const target = match[1];
+    if (target.includes('\0')) {
+      throw new WorktreeGitError('Repository git pointer is invalid', 'git_failed', false);
+    }
+    const resolvedGitDirectory = path.isAbsolute(target)
+      ? path.resolve(target)
+      : path.resolve(directory, target);
+    if (!isStrictlyInsideDirectory(directory, resolvedGitDirectory)) return guard;
+    const relativeGitDirectory = path.relative(directory, resolvedGitDirectory);
+    const gitDirFd = openPinnedDirectory(directory, relativeGitDirectory);
+    if (gitDirFd === null) {
+      throw new WorktreeGitError(
+        'Unable to inspect contained linked worktree git directory',
+        'git_failed',
+        false
+      );
+    }
+    try {
+      const worktreeConfig = readPinnedConfigText(
+        gitDirFd,
+        'config.worktree',
+        MAX_WORKTREE_GIT_CONFIG_BYTES
+      );
+      if (worktreeConfig !== null) {
+        analyzeRepositoryConfig(worktreeConfig, resolvedGitDirectory, directory, guard);
+      }
+      const commonDirText = readPinnedConfigText(
+        gitDirFd,
+        'commondir',
+        MAX_WORKTREE_GIT_POINTER_BYTES
+      );
+      if (commonDirText === null) return guard;
+      const commonTarget = commonDirText.trim();
+      if (commonTarget.length === 0 || commonTarget.includes('\0')) return guard;
+      const resolvedCommonDir = path.resolve(resolvedGitDirectory, commonTarget);
+      if (!isPathWithinOrEqual(directory, resolvedCommonDir)) return guard;
+      const relativeCommonDir = path.relative(directory, resolvedCommonDir);
+      if (relativeCommonDir.length === 0) return guard;
+      const commonDirFd = openPinnedDirectory(directory, relativeCommonDir);
+      if (commonDirFd === null) {
+        throw new WorktreeGitError(
+          'Unable to inspect contained linked worktree common directory',
+          'git_failed',
+          false
+        );
+      }
+      try {
+        const config = readPinnedConfigText(commonDirFd, 'config', MAX_WORKTREE_GIT_CONFIG_BYTES);
+        if (config !== null) {
+          analyzeRepositoryConfig(config, resolvedGitDirectory, directory, guard);
+        }
+      } finally {
+        closePinnedDescriptor(commonDirFd);
+      }
+    } finally {
+      closePinnedDescriptor(gitDirFd);
+    }
+    return guard;
+  } finally {
+    closePinnedDescriptor(rootFd);
+  }
+}
+
+function dynamicRepositoryConfigArgs(guard: RepositoryConfigGuard): string[] {
+  const args: string[] = [];
+  for (const name of guard.filterNames) {
+    args.push(
+      '-c',
+      `filter.${name}.clean=cat`,
+      '-c',
+      `filter.${name}.smudge=cat`,
+      '-c',
+      `filter.${name}.process=`,
+      '-c',
+      `filter.${name}.required=false`
+    );
+  }
+  for (const name of guard.remoteNames) {
+    args.push(
+      '-c',
+      `remote.${name}.proxy=`,
+      '-c',
+      `remote.${name}.uploadpack=git-upload-pack`,
+      '-c',
+      `remote.${name}.receivepack=git-receive-pack`
+    );
+  }
+  return args;
+}
+
 type RemoteFetch = { kind: 'ok' } | { kind: 'missing' } | { kind: 'failed'; message: string };
 
 type SyncPrefetch = {
@@ -231,6 +784,8 @@ export type WorktreeGitOptions = {
   configArgs?: readonly string[];
   /** Unprivileged workload identity to drop privileges to when invoking git. */
   workload?: WorkloadIdentity;
+  /** Test-only opt-in for unit tests that intentionally run without a workload identity. */
+  allowUnseparatedIdentityForTest?: boolean;
   runGit?: (args: string[], options?: ProcessOptions) => Promise<ExecResult>;
   signal?: AbortSignal;
   /** Clock used for bounded cache expiry; defaults to the current time. */
@@ -317,47 +872,54 @@ export function lastKnownRemoteRef(branch: string): string {
 
 export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
   const runGit = options.runGit ?? git;
+  const allowUnseparatedIdentityForTest = options.allowUnseparatedIdentityForTest === true;
+  if (options.workload !== undefined) {
+    if (
+      !allowUnseparatedIdentityForTest &&
+      (options.workload.uid === 0 ||
+        options.workload.gid === 0 ||
+        !separatesFromWrapper(options.workload))
+    ) {
+      throw new WorktreeGitError(
+        'Workload isolation is unavailable for git operations',
+        'git_failed',
+        false
+      );
+    }
+  } else if (!allowUnseparatedIdentityForTest && process.getuid?.() === 0) {
+    throw new WorktreeGitError(
+      'Workload isolation is unavailable for git operations',
+      'git_failed',
+      false
+    );
+  }
   const workload =
     options.workload !== undefined && separatesFromWrapper(options.workload)
       ? options.workload
       : undefined;
   const workloadSpawn = workload === undefined ? undefined : createWorkloadSpawn(workload);
+  const baseEnv = options.env;
   const prefix = [
     '--no-pager',
     '-c',
     'color.ui=false',
-    ...WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
-    ...(workload === undefined ? [] : ['-c', 'safe.directory=*']),
+    ...WORKTREE_GIT_HARDENED_CONFIG_ARGS,
     ...(options.configArgs ?? []),
+    ...(baseEnv === undefined ? [] : preservedEnvConfigArgs(baseEnv)),
+    ...(workload === undefined ? [] : ['-c', 'safe.directory=*']),
   ];
-  const baseEnv = options.env;
   const hardenedEnv: NodeJS.ProcessEnv =
     baseEnv !== undefined
       ? {
-          ...stripRepositorySelectionGitEnv(baseEnv),
+          ...sanitizeWorktreeGitEnv(baseEnv),
           ...(baseEnv.HOME === undefined && workload !== undefined ? { HOME: workload.home } : {}),
-          GIT_CONFIG_NOSYSTEM: '1',
-          GIT_CONFIG_GLOBAL: '/dev/null',
-          GIT_TERMINAL_PROMPT: '0',
-          GIT_SSH: undefined,
-          GIT_SSH_COMMAND: undefined,
+          ...WORKTREE_PINNED_GIT_ENV,
         }
-      : workload !== undefined
-        ? {
-            PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
-            HOME: workload.home,
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_CONFIG_GLOBAL: '/dev/null',
-            GIT_TERMINAL_PROMPT: '0',
-          }
-        : {
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_CONFIG_GLOBAL: '/dev/null',
-            GIT_TERMINAL_PROMPT: '0',
-            GIT_SSH: undefined,
-            GIT_SSH_COMMAND: undefined,
-          };
-  const inheritEnv = baseEnv === undefined && workload === undefined;
+      : {
+          PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+          ...(workload === undefined ? {} : { HOME: workload.home }),
+          ...WORKTREE_PINNED_GIT_ENV,
+        };
   const directory = canonicalDirectory(options.directory);
   const now = options.now ?? (() => Date.now());
   let cachedRealDirectory: string | null | undefined;
@@ -470,11 +1032,12 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
   }
 
   async function exec(args: string[], limitMs = DEFAULT_GIT_TIMEOUT_MS): Promise<ExecResult> {
-    return runGit([...prefix, ...args], {
+    const dynamicConfigArgs = dynamicRepositoryConfigArgs(inspectRepositoryGitConfig(directory));
+    return runGit([...prefix, ...dynamicConfigArgs, ...args], {
       cwd: options.directory,
       ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
       env: hardenedEnv,
-      ...(inheritEnv ? {} : { inheritEnv: false }),
+      inheritEnv: false,
       timeoutMs: limitMs,
       signal: options.signal,
     });

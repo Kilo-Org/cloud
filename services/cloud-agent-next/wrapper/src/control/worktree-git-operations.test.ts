@@ -18,7 +18,7 @@ import path from 'node:path';
 import {
   CHANGES_REMOTE_REFRESH_CACHE_MAX_ENTRIES,
   CHANGES_REMOTE_REFRESH_TTL_MS,
-  createWorktreeGitExecutor,
+  createWorktreeGitExecutor as createWorktreeGitExecutorRaw,
   invalidateChangesRemoteRefreshCache,
   lastKnownRemoteRef,
   refreshChangesRemotes,
@@ -29,6 +29,10 @@ import {
 import { git, type ExecResult } from '../utils.js';
 
 const roots: string[] = [];
+
+function createWorktreeGitExecutor(options: Parameters<typeof createWorktreeGitExecutorRaw>[0]) {
+  return createWorktreeGitExecutorRaw({ allowUnseparatedIdentityForTest: true, ...options });
+}
 
 beforeEach(() => {
   invalidateChangesRemoteRefreshCache();
@@ -2720,6 +2724,333 @@ describe('worktree git branch validation', () => {
     }
     const synced = await runWorktreeSync(executor, { baseBranch: 'feat/c++' });
     expect(synced.status).toBe('unchanged');
+  });
+});
+
+describe('worktree git executor isolation hardening', () => {
+  function identity(uid: number, gid: number) {
+    return { uid, gid, user: 'kilo-workload', home: '/home/kilo-workload' };
+  }
+
+  async function makeConfigDirectory(): Promise<string> {
+    const directory = await mkdtemp(path.join(tmpdir(), 'kilo-git-config-guard-'));
+    roots.push(directory);
+    await mkdir(path.join(directory, '.git'), { recursive: true });
+    return directory;
+  }
+
+  function captureExecutor(directory: string, env?: NodeJS.ProcessEnv) {
+    const calls: Array<{ args: string[]; options: Parameters<typeof git>[1] }> = [];
+    const executor = createWorktreeGitExecutorRaw({
+      directory,
+      allowUnseparatedIdentityForTest: true,
+      ...(env === undefined ? {} : { env }),
+      runGit: async (args, options) => {
+        calls.push({ args, options });
+        return { exitCode: 0, stdout: 'main\n', stderr: '' };
+      },
+    });
+    return { executor, calls };
+  }
+
+  it('fails closed for root, gid 0, wrapper-UID, and unseparated root identities', () => {
+    const directory = '/tmp/kilo-git-isolation-check';
+    const wrapperUid = process.getuid?.() ?? 0;
+    const separatedUid = wrapperUid === 10001 ? 10002 : 10001;
+
+    expect(() =>
+      createWorktreeGitExecutorRaw({ directory, workload: identity(0, separatedUid) })
+    ).toThrow(WorktreeGitError);
+    expect(() =>
+      createWorktreeGitExecutorRaw({ directory, workload: identity(separatedUid, 0) })
+    ).toThrow(WorktreeGitError);
+    expect(() =>
+      createWorktreeGitExecutorRaw({ directory, workload: identity(wrapperUid, separatedUid) })
+    ).toThrow(WorktreeGitError);
+    expect(() =>
+      createWorktreeGitExecutorRaw({ directory, workload: identity(separatedUid, separatedUid) })
+    ).not.toThrow();
+
+    const originalGetuid = process.getuid;
+    Object.defineProperty(process, 'getuid', {
+      value: () => 0,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(() => createWorktreeGitExecutorRaw({ directory })).toThrow(WorktreeGitError);
+      expect(() =>
+        createWorktreeGitExecutorRaw({ directory, allowUnseparatedIdentityForTest: true })
+      ).not.toThrow();
+    } finally {
+      Object.defineProperty(process, 'getuid', {
+        value: originalGetuid,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it('never inherits the wrapper env and builds a minimal env when options.env is omitted', async () => {
+    const directory = await makeConfigDirectory();
+    process.env.KILO_GIT_HARDENING_SENTINEL = 'wrapper-secret';
+    try {
+      const { executor, calls } = captureExecutor(directory);
+      await executor.currentBranch();
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.options?.inheritEnv).toBe(false);
+      const env = calls[0]?.options?.env ?? {};
+      expect(env).not.toHaveProperty('KILO_GIT_HARDENING_SENTINEL');
+      expect(env.PATH).toBe(process.env.PATH);
+      expect(env.GIT_CONFIG_NOSYSTEM).toBe('1');
+      expect(env.GIT_CONFIG_GLOBAL).toBe('/dev/null');
+      expect(env.GIT_ATTR_NOSYSTEM).toBe('1');
+      expect(env.GIT_TERMINAL_PROMPT).toBe('0');
+      expect(env.GIT_NO_REPLACE_OBJECTS).toBe('1');
+      expect(env.GIT_LFS_SKIP_SMUDGE).toBe('1');
+      expect(Object.keys(env).sort()).toEqual(
+        [
+          'PATH',
+          'GIT_CONFIG_NOSYSTEM',
+          'GIT_CONFIG_GLOBAL',
+          'GIT_ATTR_NOSYSTEM',
+          'GIT_TERMINAL_PROMPT',
+          'GIT_NO_REPLACE_OBJECTS',
+          'GIT_LFS_SKIP_SMUDGE',
+        ].sort()
+      );
+    } finally {
+      delete process.env.KILO_GIT_HARDENING_SENTINEL;
+    }
+  });
+
+  it('strips git override, loader, and control-runtime env vars while preserving platform keys and slots', async () => {
+    const directory = await makeConfigDirectory();
+    const preparedEnv: NodeJS.ProcessEnv = {
+      HOME: '/tmp/kilo-worktree-home',
+      PATH: process.env.PATH,
+      GIT_AUTHOR_NAME: 'Kilo Test',
+      GIT_COMMITTER_EMAIL: 'kilo-test@example.com',
+      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_KEY_0: 'credential.helper',
+      GIT_CONFIG_VALUE_0: '!kilo-credential-helper',
+      GIT_CONFIG_KEY_1: 'credential.useHttpPath',
+      GIT_CONFIG_VALUE_1: 'false',
+      GIT_CONFIG_PARAMETERS: "'credential.helper=!evil'",
+      GIT_CONFIG: '/tmp/evil-config',
+      GIT_CONFIG_SYSTEM: '/tmp/evil-system-config',
+      GIT_SSH: 'sh',
+      GIT_SSH_COMMAND: 'sh',
+      GIT_EXTERNAL_DIFF: 'sh',
+      GIT_PAGER: 'sh',
+      GIT_EDITOR: 'sh',
+      GIT_SEQUENCE_EDITOR: 'sh',
+      GIT_ASKPASS: 'sh',
+      SSH_ASKPASS: 'sh',
+      SSH_ASKPASS_REQUIRE: 'force',
+      GIT_PROXY_COMMAND: 'sh',
+      GIT_ATTR_GLOBAL: '/tmp/evil-attr',
+      GIT_ATTR_SOURCE: '/tmp/evil-attr',
+      GIT_ATTR_SYSTEM: '/tmp/evil-attr',
+      EDITOR: 'sh',
+      VISUAL: 'sh',
+      PAGER: 'sh',
+      GIT_DIR: '/tmp/other-repository',
+      LD_PRELOAD: '/tmp/evil.so',
+      BASH_FUNC_evil: '() { :; }',
+      NODE_OPTIONS: '--require=/tmp/evil.js',
+      SANDBOX_CONTROL_CREDENTIAL: 'secret',
+    };
+    const { executor, calls } = captureExecutor(directory, preparedEnv);
+    await executor.currentBranch();
+
+    const env = calls[0]?.options?.env ?? {};
+    for (const name of [
+      'GIT_CONFIG_PARAMETERS',
+      'GIT_CONFIG',
+      'GIT_CONFIG_SYSTEM',
+      'GIT_SSH',
+      'GIT_SSH_COMMAND',
+      'GIT_EXTERNAL_DIFF',
+      'GIT_PAGER',
+      'GIT_EDITOR',
+      'GIT_SEQUENCE_EDITOR',
+      'GIT_ASKPASS',
+      'SSH_ASKPASS',
+      'SSH_ASKPASS_REQUIRE',
+      'GIT_PROXY_COMMAND',
+      'GIT_ATTR_GLOBAL',
+      'GIT_ATTR_SOURCE',
+      'GIT_ATTR_SYSTEM',
+      'EDITOR',
+      'VISUAL',
+      'PAGER',
+      'GIT_DIR',
+      'LD_PRELOAD',
+      'BASH_FUNC_evil',
+      'NODE_OPTIONS',
+      'SANDBOX_CONTROL_CREDENTIAL',
+    ]) {
+      expect(env).not.toHaveProperty(name);
+    }
+    expect(env).toMatchObject({
+      HOME: '/tmp/kilo-worktree-home',
+      PATH: process.env.PATH,
+      GIT_AUTHOR_NAME: 'Kilo Test',
+      GIT_COMMITTER_EMAIL: 'kilo-test@example.com',
+      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_KEY_0: 'credential.helper',
+      GIT_CONFIG_VALUE_0: '!kilo-credential-helper',
+      GIT_CONFIG_KEY_1: 'credential.useHttpPath',
+      GIT_CONFIG_VALUE_1: 'false',
+    });
+    expect(calls[0]?.args).toContain('credential.helper=!kilo-credential-helper');
+    expect(calls[0]?.args).toContain('credential.useHttpPath=false');
+  });
+
+  it('applies all static hardened git config overrides to every invocation', async () => {
+    const directory = await makeConfigDirectory();
+    const { executor, calls } = captureExecutor(directory);
+    await executor.currentBranch();
+
+    const required = [
+      'core.hooksPath=/dev/null',
+      'core.fsmonitor=false',
+      'core.sshCommand=false',
+      'protocol.ext.allow=never',
+      'core.attributesFile=/dev/null',
+      'core.pager=cat',
+      'core.editor=false',
+      'sequence.editor=false',
+      'core.gitProxy=',
+      'core.askPass=false',
+      'diff.external=false',
+      'filter.lfs.clean=cat',
+      'filter.lfs.smudge=cat',
+      'filter.lfs.process=',
+      'filter.lfs.required=false',
+      'credential.helper=',
+      'gpg.program=false',
+      'gpg.ssh.program=false',
+      'gpg.ssh.defaultKeyCommand=false',
+      'http.extraHeader=',
+      'http.cookieFile=/dev/null',
+      'http.saveCookies=false',
+      'http.sslVerify=true',
+      'submodule.recurse=false',
+      'fetch.recurseSubmodules=false',
+      'rebase.autoStash=false',
+      'rebase.autoSquash=false',
+      'remote.origin.proxy=',
+      'remote.origin.uploadpack=git-upload-pack',
+      'remote.origin.receivepack=git-receive-pack',
+    ];
+    for (const config of required) {
+      expect(calls[0]?.args).toContain(config);
+    }
+  });
+
+  it('neutralizes arbitrary filter and remote execution keys from .git/config', async () => {
+    const directory = await makeConfigDirectory();
+    await writeFile(
+      path.join(directory, '.git', 'config'),
+      [
+        '[filter "evil"]',
+        '\tclean = sh -c "touch marker"',
+        '\tsmudge = sh -c "touch marker"',
+        '\tprocess = sh -c "touch marker"',
+        '[remote "evil"]',
+        '\tuploadpack = sh -c "touch marker"',
+        '\treceivepack = sh -c "touch marker"',
+        '\tproxy = sh -c "touch marker"',
+      ].join('\n')
+    );
+    const { executor, calls } = captureExecutor(directory);
+    await executor.currentBranch();
+
+    for (const config of [
+      'filter.evil.clean=cat',
+      'filter.evil.smudge=cat',
+      'filter.evil.process=',
+      'filter.evil.required=false',
+      'remote.evil.proxy=',
+      'remote.evil.uploadpack=git-upload-pack',
+      'remote.evil.receivepack=git-receive-pack',
+    ]) {
+      expect(calls[0]?.args).toContain(config);
+    }
+  });
+
+  it.each([
+    ['include path', '[include]\n\tpath = /tmp/outside-config\n'],
+    ['includeIf path', '[includeIf "gitdir:./"]\n\tpath = /tmp/outside-config\n'],
+    ['merge driver', '[merge "evil"]\n\tdriver = sh -c "touch marker"\n'],
+    ['diff command', '[diff "evil"]\n\tcommand = sh -c "touch marker"\n'],
+    ['diff textconv', '[diff "evil"]\n\ttextconv = sh -c "touch marker"\n'],
+    ['out-of-tree core.worktree', '[core]\n\tworktree = ../../outside\n'],
+  ])('refuses %s in .git/config without invoking git', async (_label, config) => {
+    const directory = await makeConfigDirectory();
+    await writeFile(path.join(directory, '.git', 'config'), config);
+    const { executor, calls } = captureExecutor(directory);
+    expect(await executor.currentBranch().catch((error: unknown) => error)).toBeInstanceOf(
+      WorktreeGitError
+    );
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses symlinked and oversized repository config files', async () => {
+    const directory = await makeConfigDirectory();
+    const target = path.join(directory, 'outside-config');
+    await writeFile(target, '[core]\n\tbare = false\n');
+    await symlink(target, path.join(directory, '.git', 'config'));
+    const symlinked = captureExecutor(directory);
+    expect(
+      await symlinked.executor.currentBranch().catch((error: unknown) => error)
+    ).toBeInstanceOf(WorktreeGitError);
+    expect(symlinked.calls).toHaveLength(0);
+
+    const oversizedDirectory = await makeConfigDirectory();
+    await writeFile(
+      path.join(oversizedDirectory, '.git', 'config'),
+      `#${'x'.repeat(300 * 1024)}\n`
+    );
+    const oversized = captureExecutor(oversizedDirectory);
+    expect(
+      await oversized.executor.currentBranch().catch((error: unknown) => error)
+    ).toBeInstanceOf(WorktreeGitError);
+    expect(oversized.calls).toHaveLength(0);
+  });
+
+  it('inspects contained linked worktree config.worktree and commondir config', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'kilo-git-linked-config-'));
+    roots.push(directory);
+    const linkedGitDirectory = path.join(directory, '.gitdir', 'worktrees', 'feature');
+    const commonDirectory = path.join(directory, '.gitdir', 'common');
+    await mkdir(linkedGitDirectory, { recursive: true });
+    await mkdir(commonDirectory, { recursive: true });
+    await writeFile(path.join(directory, '.git'), 'gitdir: .gitdir/worktrees/feature\n');
+    await writeFile(path.join(linkedGitDirectory, 'commondir'), '../../../.gitdir/common\n');
+    await writeFile(
+      path.join(commonDirectory, 'config'),
+      '[merge "evil"]\n\tdriver = sh -c "touch marker"\n'
+    );
+    const commonGuard = captureExecutor(directory);
+    expect(
+      await commonGuard.executor.currentBranch().catch((error: unknown) => error)
+    ).toBeInstanceOf(WorktreeGitError);
+    expect(commonGuard.calls).toHaveLength(0);
+
+    await writeFile(path.join(commonDirectory, 'config'), '[core]\n\tbare = false\n');
+    await writeFile(
+      path.join(linkedGitDirectory, 'config.worktree'),
+      '[diff "evil"]\n\ttextconv = sh -c "touch marker"\n'
+    );
+    const worktreeGuard = captureExecutor(directory);
+    expect(
+      await worktreeGuard.executor.currentBranch().catch((error: unknown) => error)
+    ).toBeInstanceOf(WorktreeGitError);
+    expect(worktreeGuard.calls).toHaveLength(0);
   });
 });
 

@@ -1026,6 +1026,177 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     );
   });
 
+  it('reuses a prefetched control token and admission without re-signing or refetching', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
+    vi.mocked(triageSecurityFinding).mockResolvedValue(existingTriage);
+    const cloudAgentFetch = vi.fn(async (request: Request) => {
+      if (request.url.includes('/trpc/prepareSession')) return prepareSessionResponse();
+      return Response.json({ result: { data: { executionId: 'exec-123' } } });
+    });
+
+    await expect(
+      startSecurityAnalysis({
+        ...createParams(false, cloudAgentFetch as never),
+        prefetchedCreditAdmission: Promise.resolve({
+          controlToken: 'prefetched-control-token',
+          admission: { outcome: 'admitted' },
+        }),
+      })
+    ).resolves.toMatchObject({ started: true, triageOnly: false });
+
+    expect(generateControlToken).not.toHaveBeenCalled();
+    expect(readAnalysisCreditAdmission).not.toHaveBeenCalled();
+    const [prepare] = requestsTo(cloudAgentFetch.mock.calls, '/trpc/prepareSession');
+    expect(prepare?.headers.get('authorization')).toBe('Bearer prefetched-control-token');
+    const [initiate] = requestsTo(
+      cloudAgentFetch.mock.calls,
+      '/trpc/initiateFromKilocodeSessionV2'
+    );
+    expect(initiate?.headers.get('authorization')).toBe('Bearer prefetched-control-token');
+  });
+
+  it('uses the prefetched control token for cleanup interrupts', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
+    vi.mocked(triageSecurityFinding).mockResolvedValue(existingTriage);
+    const cloudAgentFetch = vi
+      .fn()
+      .mockResolvedValueOnce(prepareSessionResponse('agent-session-prefetched'))
+      .mockResolvedValueOnce(new Response('initiate unavailable', { status: 503 }))
+      .mockResolvedValue(new Response('', { status: 200 }));
+
+    await expect(
+      startSecurityAnalysis({
+        ...createParams(false, cloudAgentFetch as never),
+        prefetchedCreditAdmission: Promise.resolve({
+          controlToken: 'prefetched-control-token',
+          admission: { outcome: 'admitted' },
+        }),
+      })
+    ).resolves.toEqual({
+      started: false,
+      error: 'initiate unavailable',
+      failureNeedsLifecycleTransition: true,
+    });
+
+    expect(generateControlToken).not.toHaveBeenCalled();
+    expect(readAnalysisCreditAdmission).not.toHaveBeenCalled();
+    expect(interruptAnalysisCloudAgentSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        authToken: 'prefetched-control-token',
+        cloudAgentSessionId: 'agent-session-prefetched',
+      })
+    );
+  });
+
+  it('throws insufficient credits from a prefetched admission before paid work', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
+    const cloudAgentFetch = vi.fn();
+
+    await expect(
+      startSecurityAnalysis({
+        ...createParams(false, cloudAgentFetch as never),
+        prefetchedCreditAdmission: Promise.resolve({
+          controlToken: 'prefetched-control-token',
+          admission: {
+            outcome: 'insufficient_credits',
+            message: 'Insufficient credits: $1 minimum required',
+          },
+        }),
+      })
+    ).rejects.toBeInstanceOf(InsufficientCreditsError);
+
+    expect(generateControlToken).not.toHaveBeenCalled();
+    expect(readAnalysisCreditAdmission).not.toHaveBeenCalled();
+    expect(triageSecurityFinding).not.toHaveBeenCalled();
+    expect(cloudAgentFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      admission: {
+        outcome: 'refused' as const,
+        message: 'Cloud Agent credit admission was refused',
+      },
+      expected: {
+        started: false,
+        error: 'Cloud Agent credit admission was refused',
+        failureNeedsLifecycleTransition: true,
+        failureCode: 'PERMISSION_DENIED_PERMANENT',
+      },
+    },
+    {
+      admission: {
+        outcome: 'unavailable' as const,
+        message: 'Cloud Agent credit admission returned HTTP 503',
+      },
+      expected: {
+        started: false,
+        error: 'Cloud Agent credit admission returned HTTP 503',
+        failureNeedsLifecycleTransition: true,
+        failureCode: 'REQUEUE_TEMPORARY_PRECONDITION',
+      },
+    },
+  ])(
+    'maps a prefetched $admission.outcome admission without paid work',
+    async ({ admission, expected }) => {
+      vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
+      const cloudAgentFetch = vi.fn();
+
+      await expect(
+        startSecurityAnalysis({
+          ...createParams(false, cloudAgentFetch as never),
+          prefetchedCreditAdmission: Promise.resolve({
+            controlToken: 'prefetched-control-token',
+            admission,
+          }),
+        })
+      ).resolves.toEqual(expected);
+
+      expect(generateControlToken).not.toHaveBeenCalled();
+      expect(readAnalysisCreditAdmission).not.toHaveBeenCalled();
+      expect(triageSecurityFinding).not.toHaveBeenCalled();
+      expect(cloudAgentFetch).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['resolves undefined', () => Promise.resolve(undefined)],
+    ['rejects', () => Promise.reject(new Error('prefetch failed'))],
+  ])('falls back to minting and reading when the prefetch %s', async (_label, createPrefetched) => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
+    vi.mocked(readAnalysisCreditAdmission).mockResolvedValue({ outcome: 'admitted' });
+    const cloudAgentFetch = vi.fn(async (request: Request) => {
+      if (request.url.includes('/trpc/prepareSession')) return prepareSessionResponse();
+      return Response.json({ result: { data: { executionId: 'exec-123' } } });
+    });
+
+    await expect(
+      startSecurityAnalysis({
+        ...createParams(false, cloudAgentFetch as never),
+        prefetchedCreditAdmission: createPrefetched(),
+      })
+    ).resolves.toMatchObject({ started: true, triageOnly: false });
+
+    expect(generateControlToken).toHaveBeenCalledTimes(1);
+    expect(readAnalysisCreditAdmission).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not wait on the prefetched admission when the lease is rejected', async () => {
+    vi.mocked(tryAcquireAnalysisStartLease).mockResolvedValue(false);
+    vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
+    const never = new Promise<never>(() => {});
+
+    await expect(
+      startSecurityAnalysis({
+        ...createParams(false, vi.fn() as never),
+        prefetchedCreditAdmission: never,
+      })
+    ).resolves.toEqual({ started: false, error: 'Analysis already in progress' });
+
+    expect(generateControlToken).not.toHaveBeenCalled();
+    expect(readAnalysisCreditAdmission).not.toHaveBeenCalled();
+  });
+
   it('applies the credit admission before triage and session preparation', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
     vi.mocked(readAnalysisCreditAdmission).mockResolvedValue({

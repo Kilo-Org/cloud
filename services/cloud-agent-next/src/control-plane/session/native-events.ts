@@ -24,6 +24,12 @@ import {
   storedPartWriteSchema as partSchema,
   storedRemovalWriteSchema as removalSchema,
 } from './stored-event-payload.js';
+import {
+  conflictsWithOwner,
+  hasConflictingMessagePartOwner,
+  hasOwner,
+  partSessionId,
+} from './session-owner.js';
 
 const record = z.record(z.string(), z.unknown());
 const deltaSchema = z.object({
@@ -45,32 +51,6 @@ const persistedNames = new Set([
   'permission.asked',
   'permission.replied',
 ]);
-
-function hasOwner(owner: unknown): boolean {
-  return typeof owner === 'string' && owner.length > 0;
-}
-
-function conflictsWithOwner(owner: unknown, sessionId: string): boolean {
-  return hasOwner(owner) && owner !== sessionId;
-}
-
-function partSessionId(part: Record<string, unknown>): unknown {
-  return part.sessionID;
-}
-
-function hasConflictingMessagePartOwner(
-  queries: SessionEventQueries,
-  partText: PartTextBuffer,
-  messageId: string,
-  sessionId: string
-): boolean {
-  if (partText.partSessionIds(messageId).some(owner => conflictsWithOwner(owner, sessionId))) {
-    return true;
-  }
-  return queries
-    .findPayloadsByEntityPrefix(`part/${messageId}/`)
-    .some(payload => conflictsWithOwner(storedEventSessionId(payload), sessionId));
-}
 
 export const nativeEventPayloadSchema = storedEventEnvelopeSchema;
 
@@ -284,14 +264,14 @@ export function persistSessionEvent(input: {
     const parsed = deltaSchema.safeParse(properties);
     if (!parsed.success) return liveOnly();
     entityId = `part/${parsed.data.messageID}/${parsed.data.partID}`;
+    const parentEntityId = getMessageItemIdentity(parsed.data.messageID);
+    const bufferedParent = input.partText.get(parentEntityId, 'message');
+    const bufferedParentOwner = bufferedParent?.properties.sessionID;
+    if (conflictsWithOwner(bufferedParentOwner, parsed.data.sessionID)) {
+      return null;
+    }
     let buffered = input.partText.get(entityId, 'part');
     if (buffered === undefined) {
-      const parentEntityId = getMessageItemIdentity(parsed.data.messageID);
-      const bufferedParent = input.partText.get(parentEntityId, 'message');
-      const bufferedParentOwner = bufferedParent?.properties.sessionID;
-      if (conflictsWithOwner(bufferedParentOwner, parsed.data.sessionID)) {
-        return null;
-      }
       const parent = queries.findByEntityId(parentEntityId);
       const parentOwner = parent === null ? undefined : storedEventSessionId(parent.payload);
       if (conflictsWithOwner(parentOwner, parsed.data.sessionID)) {

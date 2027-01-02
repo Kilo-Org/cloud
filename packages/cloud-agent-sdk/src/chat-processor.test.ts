@@ -1236,8 +1236,8 @@ describe('createChatProcessor', () => {
     });
   });
 
-  describe('session ownership isolation', () => {
-    it('rejects mutations from another session and preserves the owning message and part', () => {
+  describe('session id scoping', () => {
+    it('ignores mutations from another session and preserves the message and part it wrote', () => {
       const storage = createMemoryStorage();
       const processor = createChatProcessor(storage);
       const owner = makeAssistantMsg('msg-1', 'msg-user');
@@ -1296,7 +1296,7 @@ describe('createChatProcessor', () => {
       expect((storage.getPart('msg-1', 'part-1') as Part & TextPart).text).toBe('owned!');
     });
 
-    it('does not let another session pollute version tracking or tombstones', () => {
+    it('does not let another session change version tracking or tombstones', () => {
       const storage = createMemoryStorage();
       const processor = createChatProcessor(storage);
       const info = makeUserMsg('msg-1');
@@ -1327,7 +1327,7 @@ describe('createChatProcessor', () => {
       expect(storage.getMessageInfo('msg-1')).toEqual(info);
     });
 
-    it('treats unowned seed text parts as claimable by a session', () => {
+    it('lets a session fill seed text parts that have no sessionID', () => {
       const storage = createMemoryStorage();
       const processor = createChatProcessor(storage);
       const seed = { ...makeTextPart('msg-1-text', 'msg-1', ''), sessionID: '' };
@@ -1342,7 +1342,7 @@ describe('createChatProcessor', () => {
       expect((storage.getPart('msg-1', 'msg-1-text') as Part & TextPart).text).toBe('claimed');
     });
 
-    it('rejects events with an empty sessionID when another session owns the message or part', () => {
+    it('ignores events with an empty sessionID when another session wrote the message or part', () => {
       const storage = createMemoryStorage();
       const processor = createChatProcessor(storage);
       const owner = makeAssistantMsg('msg-1', 'msg-user');
@@ -1390,7 +1390,7 @@ describe('createChatProcessor', () => {
       expect(storageVersions.get(storage)).toBeUndefined();
     });
 
-    it('rejects an empty-session message update when only stored orphan parts have an owner', () => {
+    it('ignores an empty-session message update when stored orphan parts name another session', () => {
       const storage = createMemoryStorage();
       const processor = createChatProcessor(storage);
       const orphan = makeTextPart('part-1', 'msg-orphan', 'owned', 'ses-1');
@@ -1406,7 +1406,7 @@ describe('createChatProcessor', () => {
       expect(storage.getParts('msg-orphan')).toEqual([orphan]);
     });
 
-    it('rejects a message update when only stored orphan parts name another owner', () => {
+    it('ignores a message update when only stored orphan parts name another session', () => {
       const storage = createMemoryStorage();
       const processor = createChatProcessor(storage);
       const orphan = makeTextPart('part-1', 'msg-orphan', 'owned', 'ses-1');
@@ -1422,7 +1422,7 @@ describe('createChatProcessor', () => {
       expect(storage.getParts('msg-orphan')).toEqual([orphan]);
     });
 
-    it('rejects session events when an unowned info row coexists with foreign-owned parts', () => {
+    it('ignores session events when a row without a sessionID coexists with parts from another session', () => {
       const storage = createMemoryStorage();
       const processor = createChatProcessor(storage);
       const unowned = makeUserMsg('msg-1', '');
@@ -1452,7 +1452,7 @@ describe('createChatProcessor', () => {
       expect(storage.getParts('msg-1')).toEqual([part]);
     });
 
-    it('does not synthesize a queued message when another session owns orphan parts', () => {
+    it('does not synthesize a queued message when orphan parts belong to another session', () => {
       const storage = createMemoryStorage();
       const processor = createChatProcessor(storage);
       const orphan = makeTextPart('part-1', 'msg-queued', 'owned', 'ses-1');
@@ -1468,7 +1468,7 @@ describe('createChatProcessor', () => {
       expect(storage.getParts('msg-queued')).toEqual([orphan]);
     });
 
-    it('does not synthesize a queued message when another session owns version entries', () => {
+    it('does not synthesize a queued message when version entries belong to another session', () => {
       const storage = createMemoryStorage();
       const processor = createChatProcessor(storage);
       const part = makeTextPart('part-1', 'msg-queued', 'owned');
@@ -1750,7 +1750,7 @@ describe('createChatProcessor', () => {
       expect(storageVersions.get(storage)?.knownSessionIds.size).toBe(1);
     });
 
-    it('accepts a message update when only stored orphan parts are owned by an alias', () => {
+    it('accepts a message update when only stored orphan parts belong to an alias', () => {
       const storage = createMemoryStorage();
       const aliases = new Set(['route-1', 'native-1']);
       const processor = createChatProcessor(storage, {
@@ -1768,7 +1768,7 @@ describe('createChatProcessor', () => {
       expect(storage.getMessageInfo('msg-orphan')?.sessionID).toBe('native-1');
     });
 
-    it('synthesizes a queued message when only stored orphan parts are owned by an alias', () => {
+    it('synthesizes a queued message when only stored orphan parts belong to an alias', () => {
       const storage = createMemoryStorage();
       const aliases = new Set(['route-1', 'native-1']);
       const processor = createChatProcessor(storage, {

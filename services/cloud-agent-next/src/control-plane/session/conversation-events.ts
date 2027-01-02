@@ -23,6 +23,7 @@ import {
   storedConversationMessagePayloadSchema,
   storedEventSessionId,
 } from './stored-event-payload.js';
+import { conflictsWithOwner, hasConflictingMessagePartOwner, hasOwner } from './session-owner.js';
 
 const textEventSchema = z.object({
   assistantMessageID: z.string().max(KILO2_IDENTIFIER_MAX_LENGTH),
@@ -157,13 +158,24 @@ export function persistConversationEvent(input: {
     if (!parsed.success) return null;
     entityId = getMessageItemIdentity(parsed.data.message.id);
     const buffered = input.partText.get(entityId, 'message');
-    if (buffered && conflictsWithOwner(buffered.properties.sessionID, parsed.data.sessionID)) {
+    const bufferedOwner = buffered?.properties.sessionID;
+    if (buffered && conflictsWithOwner(bufferedOwner, parsed.data.sessionID)) {
       return null;
     }
     const previous = queries.findByEntityId(entityId);
+    const previousOwner = previous === null ? undefined : storedEventSessionId(previous.payload);
+    if (previous !== null && conflictsWithOwner(previousOwner, parsed.data.sessionID)) {
+      return null;
+    }
     if (
-      previous !== null &&
-      conflictsWithOwner(storedEventSessionId(previous.payload), parsed.data.sessionID)
+      !hasOwner(bufferedOwner) &&
+      !hasOwner(previousOwner) &&
+      hasConflictingMessagePartOwner(
+        queries,
+        input.partText,
+        parsed.data.message.id,
+        parsed.data.sessionID
+      )
     ) {
       return null;
     }
@@ -307,10 +319,6 @@ export function persistConversationEvent(input: {
 
 function payload(name: string, data: Record<string, unknown>) {
   return JSON.stringify({ type: name, event: name, properties: data });
-}
-
-function conflictsWithOwner(owner: unknown, sessionId: string): boolean {
-  return typeof owner === 'string' && owner.length > 0 && owner !== sessionId;
 }
 
 function parseStoredMessage(payload: string) {

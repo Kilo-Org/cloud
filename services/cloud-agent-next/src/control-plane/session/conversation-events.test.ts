@@ -702,7 +702,7 @@ it('restores the buffered message when a .done upsert throws inside the transact
   ]);
 });
 
-it('checks existing row ownership when message.updated already has a finite created time', async () => {
+it('checks the existing row session when message.updated already has a finite created time', async () => {
   const { statements, publish } = await fixture();
   statements.length = 0;
   const stored = publish({
@@ -1553,7 +1553,7 @@ it('reads legacy partial v1 turn answers when info.sessionID is omitted or non-s
   ).toEqual({ finalAnswer: third, recentAnswers: [first, second, third] });
 });
 
-it('rejects an overwrite from another Kilo session and preserves the owning row', async () => {
+it('ignores an update from another Kilo session and preserves the existing row', async () => {
   const { queries, publish } = await fixture();
   const entityId = 'message/msg_assistant_2';
   publish(assistantUpdate('msg_assistant_2', 'Other answer', userMessageId, 'ses_other'));
@@ -1585,7 +1585,7 @@ it('rejects an overwrite from another Kilo session and preserves the owning row'
   });
 });
 
-it('rejects native message updates from another Kilo session and accepts the owner', async () => {
+it('keeps native message updates to the session that wrote them', async () => {
   const { queries, publish } = await fixture();
   const update = (sessionID: string, created: number) => ({
     type: 'message.updated' as const,
@@ -1612,7 +1612,7 @@ it('rejects native message updates from another Kilo session and accepts the own
   });
 });
 
-it('rejects conversation message updates that collide with another Kilo session', async () => {
+it('keeps conversation message updates to the session that wrote them', async () => {
   const { queries, publish } = await fixture();
   publish(assistantUpdate('msg_shared_native', 'Native answer'));
   expect(
@@ -1654,7 +1654,7 @@ it('rejects conversation message updates that collide with another Kilo session'
   });
 });
 
-it('rejects native part mutations from another Kilo session and accepts the owner', async () => {
+it('keeps native part updates to the session that wrote them', async () => {
   const { queries, partText, publish } = await fixture();
   publish({
     type: 'message.updated',
@@ -1786,7 +1786,7 @@ it('rejects native part mutations from another Kilo session and accepts the owne
   );
 });
 
-it('does not adopt omitted part text from an unowned buffered part', async () => {
+it('does not adopt omitted part text from a buffered part without a sessionID', async () => {
   const { queries, partText, publish } = await fixture();
   const entityId = 'part/msg_unowned_part_text/prt_unowned_text';
   const storedPart = {
@@ -1835,7 +1835,53 @@ it('does not adopt omitted part text from an unowned buffered part', async () =>
   expect(payload.properties?.part?.text).not.toBe('unowned draft');
 });
 
-it('rejects buffered-message mutations from another Kilo session without flushing the owner', async () => {
+it('keeps a conversation message write scoped by an existing part session', async () => {
+  const { queries, publish } = await fixture();
+  const messageId = 'msg_conversation_part_scope';
+  expect(
+    publish({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'prt_conversation_part_scope',
+          messageID: messageId,
+          sessionID: 'ses_other',
+          type: 'text',
+          text: 'Part',
+        },
+      },
+    })
+  ).not.toBeNull();
+
+  expect(publish(assistantUpdate(messageId, 'Other', undefined, kiloSessionId))).toBeNull();
+  expect(queries.findByEntityId(`message/${messageId}`)).toBeNull();
+  expect(publish(assistantUpdate(messageId, 'Same', undefined, 'ses_other'))).not.toBeNull();
+});
+
+it('keeps a conversation message write scoped by a buffered part session', async () => {
+  const { queries, partText, publish } = await fixture();
+  const messageId = 'msg_conversation_buffered_part_scope';
+  const partEntityId = `part/${messageId}/prt_conversation_buffered_scope`;
+  partText.set(partEntityId, {
+    kind: 'part',
+    rowId: 1,
+    sessionId,
+    timestamp: 1,
+    part: {
+      id: 'prt_conversation_buffered_scope',
+      messageID: messageId,
+      sessionID: 'ses_other',
+      type: 'text',
+    },
+    text: 'Draft',
+  });
+
+  expect(publish(assistantUpdate(messageId, 'Other', undefined, kiloSessionId))).toBeNull();
+  expect(queries.findByEntityId(`message/${messageId}`)).toBeNull();
+  expect(partText.get(partEntityId, 'part')?.text).toBe('Draft');
+});
+
+it('ignores buffered-message updates from another Kilo session without flushing the buffered row', async () => {
   const { queries, partText, publish } = await fixture();
   const messageId = 'msg_buffered_owner_paths';
   const ownerSessionId = 'ses_other';
@@ -1902,7 +1948,7 @@ it('rejects buffered-message mutations from another Kilo session without flushin
   expectOwnerBuffered();
 });
 
-it('rejects native part mutations when the owning message is only buffered', async () => {
+it('ignores native part updates when the message is only buffered for another session', async () => {
   const { queries, partText, publish } = await fixture();
   const parentId = 'msg_buffered_owner';
   const ownerSessionId = 'ses_other';
@@ -1969,7 +2015,57 @@ it('rejects native part mutations when the owning message is only buffered', asy
   expect(partText.get(`message/${parentId}`, 'message')?.properties.sessionID).toBe(ownerSessionId);
 });
 
-it('rejects message-level writes and new parts under a message owned only by another session’s part', async () => {
+it('checks the buffered parent session before appending to a buffered part', async () => {
+  const { queries, partText, publish } = await fixture();
+  const messageId = 'msg_buffered_part_parent_scope';
+  const partEntityId = `part/${messageId}/prt_buffered_part_parent_scope`;
+  partText.set(`message/${messageId}`, {
+    kind: 'message',
+    rowId: 1,
+    sessionId,
+    timestamp: 1,
+    properties: {
+      sessionID: 'ses_other',
+      source: { ...source, version: 'v2', session: { ...source.session, id: 'ses_other' } },
+      message: {
+        id: messageId,
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Other draft' }],
+      },
+    },
+  });
+  partText.set(partEntityId, {
+    kind: 'part',
+    rowId: 2,
+    sessionId,
+    timestamp: 1,
+    part: {
+      id: 'prt_buffered_part_parent_scope',
+      messageID: messageId,
+      sessionID: kiloSessionId,
+      type: 'text',
+    },
+    text: 'Draft',
+  });
+
+  expect(
+    publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: messageId,
+        sessionID: kiloSessionId,
+        partID: 'prt_buffered_part_parent_scope',
+        field: 'text',
+        delta: ' more',
+      },
+    })
+  ).toBeNull();
+  expect(partText.get(partEntityId, 'part')?.text).toBe('Draft');
+  expect(queries.findByEntityId(partEntityId)).toBeNull();
+});
+
+it('ignores message-level writes and new parts when only a part from another session exists', async () => {
   const { queries, publish } = await fixture();
   const messageId = 'msg_part_only_owner';
   expect(
@@ -2050,7 +2146,7 @@ it('rejects message-level writes and new parts under a message owned only by ano
   expect(publish(messageUpdate('ses_other'))).not.toBeNull();
 });
 
-it('rejects message-level writes and new parts when only a buffered part is owned by another session', async () => {
+it('ignores message-level writes and new parts when only a buffered part belongs to another session', async () => {
   const { queries, partText, publish } = await fixture();
   const messageId = 'msg_buffered_part_only';
   partText.set(`part/${messageId}/prt_buffered_foreign`, {

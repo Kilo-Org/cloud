@@ -109,7 +109,7 @@ function conflictsWithSessionOwner(
     if (owner !== undefined) return conflictsWithOwner(owner, incoming, matchesSessionId);
     return hasConflictingStoredPart(sessionStorage, messageId, incoming, matchesSessionId);
   }
-  // A same-session tracked version already proves ownership; skip scanning
+  // A same-session tracked version already names the session; skip scanning
   // parts so versioned streaming stays snapshot-free.
   if (trackedMatch) return false;
   return hasConflictingStoredPart(sessionStorage, messageId, incoming, matchesSessionId);

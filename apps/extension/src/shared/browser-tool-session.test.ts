@@ -4203,6 +4203,22 @@ describe('browser tool session scripting backend', () => {
     });
   });
 
+  it('withholds a granted frame that reports an opaque origin spelling, whatever its url says', async () => {
+    const { pay, session } = createFramedScriptingSession();
+
+    Object.defineProperty(pay.window, 'origin', { configurable: true, value: '://' });
+
+    await expect(
+      session.callTool('browser_snapshot', {}, { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN] })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: [
+        '- button "Top" [ref=e1]',
+        '- iframe [ref=e2] [origin withheld: https://pay.example.com]',
+      ].join('\n'),
+    });
+  });
+
   it('does not advance the snapshot ref count for a frame that navigated to an ungranted origin', async () => {
     const { session } = createFramedScriptingSession('https://evil.example.com/');
 

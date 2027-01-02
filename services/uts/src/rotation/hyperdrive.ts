@@ -52,7 +52,8 @@ export function directTarget(origin: HyperdriveOrigin): DirectTarget {
 
 /** A timeout or transport failure, preserving whether the request timed out. */
 function transportFailure(error: unknown): HyperdriveFailure {
-  const timedOut = error instanceof Error && error.name === 'TimeoutError';
+  const timedOut =
+    (error instanceof Error || error instanceof DOMException) && error.name === 'TimeoutError';
   return {
     status: 'unreachable',
     detail: timedOut ? 'cloudflare request timed out' : 'cloudflare request failed',

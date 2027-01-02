@@ -10,6 +10,7 @@ import {
   KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE,
   RETIRED_SANDBOX_ALLOCATION_MESSAGE,
   assertSandboxAllocationAvailable,
+  eligibleSavedSandboxAllocations,
   getSandboxSelectionCapabilities,
   isSandboxAllocationAvailable,
 } from './sandbox-selection.js';
@@ -45,6 +46,36 @@ const availableOptions = (capabilities: Capabilities) =>
 beforeEach(() => {
   assertOrganizationMembershipMock.mockReset();
   assertOrganizationMembershipMock.mockResolvedValue(undefined);
+});
+
+describe('eligibleSavedSandboxAllocations', () => {
+  it('keeps eligible saved allocations in repository-before-context order', () => {
+    expect(
+      eligibleSavedSandboxAllocations(
+        ['cloudflare-containers-standard-4', 'cloudflare-containers-standard-3'],
+        undefined
+      )
+    ).toEqual(['cloudflare-containers-standard-4', 'cloudflare-containers-standard-3']);
+    expect(
+      eligibleSavedSandboxAllocations(
+        ['cloudflare-single', 'made-up-allocation', 'cloudflare-containers-standard-4'],
+        undefined
+      )
+    ).toEqual(['cloudflare-containers-standard-4']);
+  });
+
+  it('drops saved allocations whose provider cannot enforce the requested egress policy', () => {
+    expect(
+      eligibleSavedSandboxAllocations(['cloudflare-single', 'cloudflare-containers-standard-4'], {
+        egressMode: 'allowlist',
+      })
+    ).toEqual(['cloudflare-containers-standard-4']);
+    expect(
+      eligibleSavedSandboxAllocations(['cloudflare-single', 'cloudflare-containers-standard-4'], {
+        egressAudit: true,
+      })
+    ).toEqual(['cloudflare-containers-standard-4']);
+  });
 });
 
 describe('sandbox selection policy', () => {

@@ -51,9 +51,9 @@ import {
   requireRunning,
   sendTurn,
   sessionSandboxObservation,
+  startPacedHoldTurn,
   trackCreations,
   waitForTerminalWithReplay,
-  waitForPacedProgress,
   waitForPresentAllocation,
   type InFlightCreations,
   type ScenarioDeadline,
@@ -776,38 +776,22 @@ async function runWorktreeMultiChat(
     );
     if (rootAllocation === null) throw new Error('multi-chat root did not expose an allocation');
 
-    pacedStream = await deadline.within('paced stream', signal =>
-      openConnectedStream(scenarioConfig, rootId, false, undefined, signal)
-    );
-    const pacedRequestsBefore = await deadline.within('paced request baseline', () =>
-      fetchFakeRequests(scenarioConfig.fakeLlmUrl)
-    );
-    const paced = await deadline.within(
-      'paced send',
-      signal =>
-        sendMessage(
-          scenarioConfig,
-          { cloudAgentSessionId: rootId, prompt: fakeDirective('slow:90:1000:32'), signal },
-          'unified'
-        ),
-      TURN_BUDGET_MS
-    );
-    rootMessageIds.push(paced.messageId);
     // Readiness requires a correlated part on the paced turn's own stream and a
     // bounded increase in the fake's aggregate `chatCompletions` counter,
     // attributed to the paced request under the documented assumption that no
     // auxiliary/title request is in flight in this window. It does not prove the
     // increase was the paced primary request, so the laziness baseline below is
     // only as good as that assumption.
-    await waitForPacedProgress(
-      scenarioConfig,
-      pacedStream,
-      paced.messageId,
-      pacedRequestsBefore.chatCompletions,
+    const paced = await startPacedHoldTurn({
       deadline,
-      PACED_PROGRESS_BUDGET_MS,
-      'paced root progress'
-    );
+      config: scenarioConfig,
+      cloudAgentSessionId: rootId,
+      directive: 'slow:90:1000:32',
+      label: 'paced root',
+      budgetMs: PACED_PROGRESS_BUDGET_MS,
+    });
+    pacedStream = paced.stream;
+    rootMessageIds.push(paced.messageId);
 
     const before = await deadline.within('fake requests before', () =>
       fetchFakeRequests(scenarioConfig.fakeLlmUrl)
@@ -1287,30 +1271,16 @@ async function runWorktreeMultiChat(
       'interrupt before',
       HOT_ALLOCATION_BUDGET_MS
     );
-    aHoldStream = await deadline.within('root hold stream', signal =>
-      openConnectedStream(scenarioConfig, rootId, false, undefined, signal)
-    );
-    const aHoldBaseline = await deadline.within('root hold baseline', signal =>
-      fetchFakeRequests(scenarioConfig.fakeLlmUrl, signal)
-    );
-    const aHold = await deadline.within('root hold send', signal =>
-      sendMessage(
-        scenarioConfig,
-        { cloudAgentSessionId: rootId, prompt: fakeDirective(ACTIVE_HOLD_DIRECTIVE), signal },
-        'unified'
-      )
-    );
-    rootMessageIds.push(aHold.messageId);
-    await waitForPacedProgress(
-      scenarioConfig,
-      aHoldStream,
-      aHold.messageId,
-      aHoldBaseline.chatCompletions,
+    const aHold = await startPacedHoldTurn({
       deadline,
-      PACED_PROGRESS_BUDGET_MS,
-      'root hold'
-    );
-    await requireRunning(scenarioConfig, rootId, aHold.messageId, deadline, 'root hold');
+      config: scenarioConfig,
+      cloudAgentSessionId: rootId,
+      directive: ACTIVE_HOLD_DIRECTIVE,
+      label: 'root hold',
+      budgetMs: PACED_PROGRESS_BUDGET_MS,
+    });
+    aHoldStream = aHold.stream;
+    rootMessageIds.push(aHold.messageId);
 
     siblingTurnStream = await deadline.within('sibling interrupt stream', signal =>
       openConnectedStream(scenarioConfig, siblingId, false, undefined, signal)
@@ -1402,30 +1372,16 @@ async function runWorktreeMultiChat(
 
     // --- Targeted delete of the sibling leaves the root accepting turns.
     aHoldStream?.close();
-    aHoldStream = await deadline.within('delete hold stream', signal =>
-      openConnectedStream(scenarioConfig, rootId, false, undefined, signal)
-    );
-    const deleteHoldBaseline = await deadline.within('delete hold baseline', signal =>
-      fetchFakeRequests(scenarioConfig.fakeLlmUrl, signal)
-    );
-    const deleteHold = await deadline.within('delete hold send', signal =>
-      sendMessage(
-        scenarioConfig,
-        { cloudAgentSessionId: rootId, prompt: fakeDirective(ACTIVE_HOLD_DIRECTIVE), signal },
-        'unified'
-      )
-    );
-    rootMessageIds.push(deleteHold.messageId);
-    await waitForPacedProgress(
-      scenarioConfig,
-      aHoldStream,
-      deleteHold.messageId,
-      deleteHoldBaseline.chatCompletions,
+    const deleteHold = await startPacedHoldTurn({
       deadline,
-      PACED_PROGRESS_BUDGET_MS,
-      'delete hold'
-    );
-    await requireRunning(scenarioConfig, rootId, deleteHold.messageId, deadline, 'delete hold');
+      config: scenarioConfig,
+      cloudAgentSessionId: rootId,
+      directive: ACTIVE_HOLD_DIRECTIVE,
+      label: 'delete hold',
+      budgetMs: PACED_PROGRESS_BUDGET_MS,
+    });
+    aHoldStream = deleteHold.stream;
+    rootMessageIds.push(deleteHold.messageId);
     const deleted = await deadline.within('delete sibling', signal =>
       deleteSession(scenarioConfig, siblingId, signal)
     );

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from '@jest/globals';
+import { IOS_BUNDLE_IDENTIFIER } from '@kilocode/app-shared/universal-links';
 import { ORGANIZATION_TRIAL_DURATION_DAYS } from '@kilocode/organization-entitlement';
 import type * as ConstantsModule from './constants';
 
@@ -74,6 +75,27 @@ describe('allow_fake_login', () => {
         VERCEL_TARGET_ENV: 'production',
       }).allow_fake_login
     ).toBe(false);
+  });
+});
+
+describe('DEFAULT_APPLE_APP_BUNDLE_ID', () => {
+  it('equals the canonical iOS bundle identifier', () => {
+    expect(loadConstants({}).DEFAULT_APPLE_APP_BUNDLE_ID).toBe(IOS_BUNDLE_IDENTIFIER);
+  });
+
+  it('tracks the universal-links bundle identifier instead of hardcoding a copy', () => {
+    let loaded!: typeof ConstantsModule;
+    try {
+      jest.isolateModules(() => {
+        jest.doMock('@kilocode/app-shared/universal-links', () => ({
+          IOS_BUNDLE_IDENTIFIER: 'com.example.tracked',
+        }));
+        loaded = jest.requireActual<typeof ConstantsModule>('./constants');
+      });
+    } finally {
+      jest.dontMock('@kilocode/app-shared/universal-links');
+    }
+    expect(loaded.DEFAULT_APPLE_APP_BUNDLE_ID).toBe('com.example.tracked');
   });
 });
 

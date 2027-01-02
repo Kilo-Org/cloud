@@ -15,7 +15,7 @@ import {
   getKiloPassStateForUser,
   type KiloPassSubscriptionState,
 } from '@kilocode/web-shared/lib/kilo-pass/state';
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 import { closePauseEvent } from '@kilocode/web-shared/lib/kilo-pass/pause-events';
 import { releaseScheduledChangeForSubscription } from '@/lib/kilo-pass/scheduled-change-release';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
@@ -144,7 +144,7 @@ export async function cancelAndRefundKiloPassForUser({
     return { status: 'skipped', reason: { kind: 'no_subscription' } };
   }
 
-  if (isStripeSubscriptionEnded(subscription.status)) {
+  if (isKiloPassSubscriptionEndedStatus(subscription.status)) {
     return { status: 'skipped', reason: { kind: 'already_canceled' } };
   }
 

@@ -472,8 +472,14 @@ export async function readBoundedJson(
     bytes.set(slab.bytes.subarray(0, slab.used), offset);
     offset += slab.used;
   }
+  let text: string;
   try {
-    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+  } catch {
+    throw classifyHttpFailure(response, `STS answered a ${answer} body with invalid UTF-8`);
+  }
+  try {
+    return JSON.parse(text) as unknown;
   } catch (cause) {
     throw bodyReadError(response, cause, answer);
   }

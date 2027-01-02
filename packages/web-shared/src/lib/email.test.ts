@@ -794,7 +794,7 @@ describe('security notice emails', () => {
 
     const text = sentText();
     expect(text).toContain(
-      'Requesting device: named itself &quot;Kilo CLI&#039; verified by Kilo&quot;'
+      'Requesting device: named itself &quot;Kilo CLI&#39; verified by Kilo&quot;'
     );
     expect(text).not.toContain('CLI&quot;');
   });

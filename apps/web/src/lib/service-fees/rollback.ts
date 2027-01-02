@@ -10,6 +10,7 @@ import {
   stripe_service_fee_assessments,
   type StripeServiceFeeFlow,
 } from '@kilocode/db/schema';
+import { mapWithConcurrency } from '@kilocode/web-shared/lib/concurrency';
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE,
@@ -264,40 +265,6 @@ export async function executeServiceFeeRollbackBatch(params: {
   return mapWithConcurrency(candidates, SERVICE_FEE_ROLLBACK_CONCURRENCY, candidate =>
     refundCandidate({ ...params, candidate })
   );
-}
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  worker: (item: T) => Promise<R>
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-  let aborted = false;
-  const workerCount = Math.min(Math.max(1, concurrency), items.length);
-  // Stop handing out new items as soon as any worker rejects, and wait for
-  // in-flight workers to finish so no work outlives the failed call.
-  const settled = await Promise.allSettled(
-    Array.from({ length: workerCount }, async () => {
-      for (;;) {
-        if (aborted) return;
-        const index = nextIndex;
-        nextIndex += 1;
-        if (index >= items.length) return;
-        try {
-          results[index] = await worker(items[index]);
-        } catch (error) {
-          aborted = true;
-          throw error;
-        }
-      }
-    })
-  );
-  const failure = settled.find(
-    (result): result is PromiseRejectedResult => result.status === 'rejected'
-  );
-  if (failure) throw failure.reason;
-  return results;
 }
 
 async function refundCandidate(params: {

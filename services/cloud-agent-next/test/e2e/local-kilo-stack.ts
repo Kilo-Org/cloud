@@ -9,6 +9,7 @@ import { z } from 'zod';
 import type { TestUser } from './auth.js';
 import type { DriverConfig } from './client.js';
 import { discoverLocalStack } from './fixture-stack.js';
+import { workspaceCatalogPages } from './local-kilo-catalog.js';
 import { openKiloSse, type KiloEvent, type startLocalKilo } from './local-kilo.js';
 import { createMessageId } from '../../src/session/message-id.js';
 
@@ -278,20 +279,16 @@ export function createKiloClient(input: {
   const list = async () => record((await request(`${HOST}/workspace?limit=50`)).value);
 
   const findWorkspace = async (matches: (item: Record<string, unknown>) => boolean) => {
-    let page = await list();
-    const cursors = new Set<string>();
-    for (let index = 0; index < 20; index++) {
-      const found = z.array(object).parse(page.items).find(matches);
-      if (found) return workspaceDetail.parse(found);
-      if (typeof page.cursor !== 'string') return undefined;
-      assert(!cursors.has(page.cursor), 'Workspace pagination repeated its cursor');
-      cursors.add(page.cursor);
-      page = record(
-        (await request(`${HOST}/workspace?limit=50&cursor=${encodeURIComponent(page.cursor)}`))
-          .value
-      );
+    for await (const item of workspaceCatalogPages(async cursor => {
+      const route =
+        cursor === undefined
+          ? `${HOST}/workspace?limit=50`
+          : `${HOST}/workspace?limit=50&cursor=${encodeURIComponent(cursor)}`;
+      return (await request(route)).value;
+    })) {
+      if (matches(item)) return workspaceDetail.parse(item);
     }
-    throw new Error('Workspace catalog exceeded the integration pagination bound');
+    return undefined;
   };
 
   const getWorkspace = async (workspaceID: string) =>

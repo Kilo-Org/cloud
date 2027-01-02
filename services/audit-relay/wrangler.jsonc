@@ -64,7 +64,7 @@
     "consumers": [
       {
         "queue": "kilo-audit",
-        "max_batch_size": 10,
+        "max_batch_size": 100,
         "max_batch_timeout": 5,
         // Actual sink failures retry; delivery never waits for sequence order.
         "max_retries": 24,

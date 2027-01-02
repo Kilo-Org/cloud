@@ -774,11 +774,6 @@ export function isStartableGlanceableWork(counts: GlanceableCounts): boolean {
   return counts.running + counts.needsInput + counts.scheduled > 0;
 }
 
-/** True when every connected agent is idle: eligible work, but nothing happening. */
-export function isIdleOnlyGlanceableWork(counts: GlanceableCounts): boolean {
-  return isEligibleGlanceableWork(counts) && !isStartableGlanceableWork(counts);
-}
-
 /**
  * True when `incoming` must be discarded in favour of `current`: a strictly
  * lower revision, or the same revision with an older `updatedAt`. The tie is

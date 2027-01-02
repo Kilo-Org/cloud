@@ -3,7 +3,6 @@ import { useRouter } from 'expo-router';
 import { type ReactNode, useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
-import { toast } from 'sonner-native';
 
 import {
   namedSessionTitle,
@@ -21,6 +20,7 @@ import { Eyebrow } from '@/components/ui/eyebrow';
 import { Download, Plus, Server } from '@/components/ui/icons';
 import { MenuSheet, type MenuSheetOption } from '@/components/ui/menu-sheet';
 import { Skeleton } from '@/components/ui/skeleton';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { CLOUD_AGENT_CONNECTION_ID } from '@/lib/active-sessions-live';
 import { useActiveSessions } from '@/lib/active-sessions-query';
 import { type SshHost } from '@/lib/ssh/hosts';
@@ -110,7 +110,7 @@ export function SshHostsScreen() {
       onConfirm: () => {
         remove.mutate(host.id, {
           onError: () => {
-            toast.error(t('ssh.hosts.deleteFailed'));
+            announcingToast.error(t('ssh.hosts.deleteFailed'));
           },
         });
       },

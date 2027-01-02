@@ -814,6 +814,57 @@ describe('profile failure history (production migrations and real SQLite)', () =
     expect(stored().failure_attempts).toBe(2);
   });
 
+  it('projects only the case result columns run finalization reads', async () => {
+    insertRun('projected', iso(T0));
+    insertResult('projected', { latency_ms: 7, retried: false, route_hit: true });
+
+    const probe = captureStatements();
+    db = probe.db;
+    const rows = await getCaseResults(db, 'projected');
+    const snapshot = await getCaseResultsWithCopiedSlots(db, {
+      runId: 'projected',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+    });
+
+    const projectedKeys = [
+      'cached_input_tokens',
+      'case_id',
+      'copied_from_prior',
+      'cost_usd',
+      'error',
+      'exit_code',
+      'input_tokens',
+      'latency_ms',
+      'model',
+      'output_tokens',
+      'reasoning_tokens',
+      'rep',
+      'route_hit',
+      'route_key',
+      'score',
+      'timed_out',
+      'variant',
+    ];
+    expect(Object.keys(rows[0] ?? {}).sort()).toEqual(projectedKeys);
+    expect(Object.keys(snapshot.rows[0] ?? {}).sort()).toEqual(projectedKeys);
+    expect(rows[0]).toMatchObject({ route_hit: true });
+    expect(snapshot.rows[0]).toMatchObject({ route_hit: true });
+    expect(rows[0]).not.toHaveProperty('retried');
+    expect(rows[0]).not.toHaveProperty('output_prefix');
+
+    const [resultsSql, snapshotResultsSql] = probe.statements;
+    for (const sql of [resultsSql, snapshotResultsSql]) {
+      expect(sql).not.toMatch(/\bselect\s+\*/i);
+      expect(sql).not.toContain('output_prefix');
+      expect(sql).not.toContain('last_event_types');
+      expect(sql).not.toContain('tool_names');
+      expect(sql).not.toContain('final_finish_reason');
+      expect(sql).not.toContain('fallback_reason');
+      expect(sql).not.toContain('retried');
+    }
+  });
+
   it('recognises a copied row from the same D1 snapshot as the results', async () => {
     insertRun('source', iso(T0), 'completed');
     insertResult('source', { latency_ms: 7, retried: false, route_hit: true });
@@ -832,10 +883,10 @@ describe('profile failure history (production migrations and real SQLite)', () =
       router: 'efficient',
       engineIdentity: ENGINE,
     });
-    // The batch decodes the two boolean columns exactly like the Drizzle path the rest of
-    // the run reads results with, so signatures and copy detection compare like for like.
+    // The batch decodes `route_hit` exactly like the Drizzle path the rest of the run reads
+    // results with, so signatures and copy detection compare like for like.
     expect(snapshot.rows).toEqual(await getCaseResults(db, 'copy'));
-    expect(snapshot.rows[0]).toMatchObject({ retried: false, route_hit: true });
+    expect(snapshot.rows[0]).toMatchObject({ route_hit: true });
     expect(snapshot.copiedSlots.size).toBe(1);
 
     const settled = await settleProfileRunAttempts(db, {
@@ -1199,6 +1250,164 @@ describe('profile failure history (production migrations and real SQLite)', () =
 
     expect(stored('vendor/before-marker').failure_attempts).toBe(1);
     expect(stored('vendor/after-marker').failure_attempts).toBe(2);
+  });
+
+  it('updates only profiles still owned by the run and in running status', async () => {
+    claimProfile('owner-run');
+    const settled = await settleProfileRunAttempts(db, {
+      runId: 'settle-run',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: [],
+      attempts: [{ entry: { model: MODEL, variant: null }, failure: providerDown }],
+    });
+    expect(settled[0]).toMatchObject({ outcome: 'failed', permanent: false });
+    expect(stored()).toMatchObject({
+      status: 'running',
+      failure_class: null,
+      failure_attempts: 0,
+      model_failure_attempts: 0,
+    });
+    expect(
+      Number(
+        sqlite
+          .prepare(`SELECT COUNT(*) AS n FROM profile_attempt_history WHERE run_id = 'settle-run'`)
+          .get()?.n
+      )
+    ).toBe(1);
+
+    const readyModel = 'vendor/ready';
+    claimProfile('settle-run', { model: readyModel });
+    sqlite
+      .prepare(`UPDATE benchmark_profiles SET status = 'ready' WHERE model = ?`)
+      .run(readyModel);
+    await settleProfileRunAttempts(db, {
+      runId: 'settle-run',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: [],
+      attempts: [{ entry: { model: readyModel, variant: null }, failure: providerDown }],
+    });
+    expect(stored(readyModel)).toMatchObject({
+      status: 'ready',
+      failure_class: null,
+      failure_attempts: 0,
+    });
+  });
+
+  it('keeps the first applicable update when duplicate pairs are settled together', async () => {
+    claimProfile('duplicates');
+    const settled = await settleProfileRunAttempts(db, {
+      runId: 'duplicates',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: [],
+      attempts: [
+        { entry: { model: MODEL, variant: null }, failure: providerDown },
+        {
+          entry: { model: MODEL, variant: null },
+          failure: { failureClass: 'model_not_found', reason: 'Exact model unavailable.' },
+        },
+      ],
+    });
+    expect(settled.map(item => item.outcome)).toEqual(['failed', 'failed']);
+    expect(stored()).toMatchObject({
+      status: 'failed',
+      failure_class: 'provider_unavailable',
+      failure_attempts: 1,
+    });
+    expect(attemptCount()).toBe(1);
+  });
+
+  it('returns permanent flags on redelivery and for sibling settled entries', async () => {
+    const terminal = {
+      failureClass: 'model_not_found' as const,
+      reason: 'Exact model unavailable.',
+    };
+    await settleFailure(1, { failure: terminal });
+    const redelivered = await settleProfileRunAttempts(db, {
+      runId: 'run-1',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + 2 * HOUR),
+      rows: [],
+      attempts: [{ entry: { model: MODEL, variant: null }, failure: terminal }],
+    });
+    expect(redelivered[0]).toMatchObject({ outcome: 'failed', permanent: true });
+    expect(attemptCount()).toBe(1);
+
+    claimProfile('siblings');
+    const sibling = await settleProfileRunAttempts(db, {
+      runId: 'siblings',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + 2 * HOUR),
+      rows: [],
+      attempts: [
+        { entry: { model: MODEL, variant: null }, failure: terminal },
+        { entry: { model: MODEL, variant: null }, failure: providerDown, cancelled: true },
+      ],
+    });
+    expect(sibling.map(item => item.permanent)).toEqual([true, true]);
+    expect(sibling[1]).toMatchObject({ outcome: 'skip', reason: 'cancelled' });
+  });
+
+  it('settles wide runs with one bounded batch and statement count', async () => {
+    const observed: { batchSizes: number[]; statementCount: number }[] = [];
+    for (const count of [2, 160]) {
+      const runId = `wide-${count}`;
+      const models = Array.from({ length: count }, (_, index) => `vendor/wide-${count}-${index}`);
+      for (const model of models) claimProfile(runId, { model });
+      const probe = captureStatements();
+      db = probe.db;
+      const settled = await settleProfileRunAttempts(db, {
+        runId,
+        router: 'efficient',
+        engineIdentity: ENGINE,
+        repetitions: 1,
+        nowIso: iso(T0 + HOUR),
+        rows: [],
+        attempts: models.map(model => ({
+          entry: { model, variant: null },
+          failure: providerDown,
+        })),
+      });
+      expect(settled).toHaveLength(count);
+      expect(settled.every(item => item.outcome === 'failed' && !item.permanent)).toBe(true);
+      expect(
+        Number(
+          sqlite
+            .prepare('SELECT COUNT(*) AS n FROM profile_attempt_history WHERE run_id = ?')
+            .get(runId)?.n
+        )
+      ).toBe(count);
+      expect(
+        Number(
+          sqlite
+            .prepare(
+              `SELECT COUNT(*) AS n FROM benchmark_profiles
+               WHERE run_id = ? AND status = 'failed' AND failure_attempts = 1`
+            )
+            .get(runId)?.n
+        )
+      ).toBe(count);
+      observed.push({
+        batchSizes: probe.batchSizes,
+        statementCount: probe.statements.length,
+      });
+    }
+    expect(observed).toEqual([
+      { batchSizes: [3], statementCount: 3 },
+      { batchSizes: [3], statementCount: 3 },
+    ]);
   });
 
   it('serves failure streaks and permanent-unavailable lookups from covering indexes', async () => {

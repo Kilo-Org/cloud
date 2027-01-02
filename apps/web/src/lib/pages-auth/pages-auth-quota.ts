@@ -4,7 +4,7 @@ import type { EffectiveOrganizationSsoPolicy } from '@kilocode/app-shared/organi
 import type { OrganizationEntitlementSettings } from '@kilocode/organization-entitlement';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 import { classifyOrganizationEntitlement } from '@kilocode/web-shared/lib/organizations/trial-utils';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
@@ -41,7 +41,7 @@ export async function loadHasActiveKiloPass(
 ): Promise<boolean> {
   try {
     const state = await getKiloPassStateForUser(fromDb, userId);
-    return state !== null && !isStripeSubscriptionEnded(state.status);
+    return state !== null && !isKiloPassSubscriptionEndedStatus(state.status);
   } catch (error) {
     warnExceptInTest(
       '[pages-auth/quota] Kilo Pass lookup failed; continuing without Kilo Pass tier:',

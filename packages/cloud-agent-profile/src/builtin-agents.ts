@@ -155,6 +155,22 @@ export const BuiltinAgentSettingsInputSchema = BuiltinAgentSettingsSchema.superR
 );
 
 /**
+ * Define an own property so a `__proto__` key is data, not a prototype change.
+ */
+function setOwnProperty(target: object, key: string, value: unknown): void {
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    return;
+  }
+  (target as Record<string, unknown>)[key] = value;
+}
+
+/**
  * Drop empty rows and disallowed disable flags so an empty control never
  * persists as an override. Unknown slugs are already rejected by the schema.
  */
@@ -169,7 +185,9 @@ export function normalizeBuiltinAgentSettings(
     if (override.model !== undefined) next.model = override.model;
     if (override.variant !== undefined) next.variant = override.variant;
     if (override.disable === true && definition.canDisable) next.disable = true;
-    if (Object.keys(next).length > 0) normalized[slug as CloudAgentBuiltinAgentSlug] = next;
+    if (Object.keys(next).length > 0) {
+      setOwnProperty(normalized, slug, next);
+    }
   }
   return normalized;
 }
@@ -190,7 +208,7 @@ export function parsePersistedBuiltinAgentSettings(value: unknown): BuiltinAgent
     if (!getCloudAgentBuiltinAgent(slug)) continue;
     const override = PersistedBuiltinAgentOverrideSchema.safeParse(rawOverride);
     if (!override.success) continue;
-    parsed[slug as CloudAgentBuiltinAgentSlug] = override.data;
+    setOwnProperty(parsed, slug, override.data);
   }
   return normalizeBuiltinAgentSettings(parsed);
 }
@@ -216,7 +234,7 @@ export function mergeBuiltinAgentSettingsPreservingUnknown(
   const merged: Record<string, unknown> = {};
   for (const [slug, raw] of Object.entries(existingRecord)) {
     if (!getCloudAgentBuiltinAgent(slug)) {
-      merged[slug] = raw;
+      setOwnProperty(merged, slug, raw);
     }
   }
   for (const [slug, override] of Object.entries(normalized)) {
@@ -224,10 +242,10 @@ export function mergeBuiltinAgentSettingsPreservingUnknown(
     const preserved: Record<string, unknown> = {};
     if (isPlainRecord(existingOverride)) {
       for (const [key, value] of Object.entries(existingOverride)) {
-        if (!KNOWN_OVERRIDE_KEYS.has(key)) preserved[key] = value;
+        if (!KNOWN_OVERRIDE_KEYS.has(key)) setOwnProperty(preserved, key, value);
       }
     }
-    merged[slug] = { ...preserved, ...override };
+    setOwnProperty(merged, slug, { ...preserved, ...override });
   }
   return merged;
 }

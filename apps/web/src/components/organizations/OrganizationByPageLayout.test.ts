@@ -72,6 +72,11 @@ import {
   QueryClientProvider,
   hydrate,
 } from '@tanstack/react-query';
+import {
+  collectElements,
+  type TestElement,
+  type TestElementProps,
+} from '@/tests/helpers/react-tree.helper';
 import type {
   getAuthorizedOrgContext,
   getAuthorizedOrgContextOrSupport,
@@ -147,9 +152,6 @@ const trialStatusQueryKey = (organizationId: string) => [
   { input: { organizationId }, type: 'query' },
 ];
 
-type TestElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
-type TestElement = React.ReactElement<TestElementProps>;
-
 function stripDeferredHydration(node: React.ReactNode): React.ReactNode {
   if (!React.isValidElement<TestElementProps>(node)) return node;
   if (node.type === React.Suspense) return null;
@@ -162,11 +164,6 @@ function renderWithQueryClient(element: React.ReactElement) {
   return renderToStaticMarkup(
     React.createElement(QueryClientProvider, { client }, stripDeferredHydration(element))
   );
-}
-
-function collectElements(node: React.ReactNode): TestElement[] {
-  if (!React.isValidElement<TestElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
 }
 
 async function resolveDeferredHydration(node: React.ReactNode): Promise<TestElement> {

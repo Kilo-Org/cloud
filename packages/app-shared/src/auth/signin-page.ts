@@ -101,9 +101,7 @@ body {
   padding: 2rem 1rem;
   font-size: 0.875rem;
   overflow-wrap: anywhere;
-  background:
-    radial-gradient(640px 320px at 50% 0%, #ffffff06, transparent 70%),
-    var(--background);
+  background: var(--background);
 }
 .auth-shell { inline-size: min(100%, 28rem); min-inline-size: 0; }
 .brand {
@@ -195,7 +193,7 @@ button.is-busy, button[aria-busy='true'] {
 }
 .button-outline {
   border-color: var(--border-strong);
-  background: #ffffff05;
+  background: var(--secondary);
   color: var(--foreground);
   font-weight: 500;
 }

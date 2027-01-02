@@ -14,6 +14,7 @@ import {
   dropTargetSchema,
   maskSnapshotLineName,
   originPatternMatches,
+  parseBrowserRef,
   STALE_REF_ERROR,
   toBrowserOrigin,
   webMcpCallArgumentError,
@@ -904,9 +905,6 @@ const domGetDocumentResponseSchema = z.object({
 const domQuerySelectorAllResponseSchema = z.object({ nodeIds: z.array(z.number()) });
 const injectedNumberSchema = z.number();
 
-const refPattern = /^(?:ref=)?((?:f\d+)?e\d+)$/u;
-const parseRef = (target: string): string | undefined => refPattern.exec(target.trim())?.[1];
-
 const truncateText = (text: string): string =>
   text.length > MAX_BROWSER_TOOL_MESSAGE_TEXT_LENGTH
     ? `${text.slice(0, MAX_BROWSER_TOOL_MESSAGE_TEXT_LENGTH)}...`
@@ -1551,7 +1549,7 @@ const resolveScriptingTarget = (
       readonly selector: string;
     }
   | { readonly error: string; readonly kind: 'error' } => {
-  const ref = parseRef(target);
+  const ref = parseBrowserRef(target);
 
   if (ref === undefined) {
     return { description: target, frameId: undefined, kind: 'ok', selector: target };
@@ -3783,7 +3781,7 @@ export const createBrowserToolSession = ({
     targetText: string,
     refs: ReadonlyMap<string, BrowserToolRefEntry>
   ): Promise<BrowserToolResolvedTarget | undefined> => {
-    const ref = parseRef(targetText);
+    const ref = parseBrowserRef(targetText);
 
     if (ref === undefined) {
       return resolveSelector(targetText);

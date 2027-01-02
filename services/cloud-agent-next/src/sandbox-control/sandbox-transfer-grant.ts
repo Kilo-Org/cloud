@@ -11,8 +11,7 @@ import {
   type ControlLogIdentity,
   type SandboxTransferScope,
 } from '../shared/control-diagnostics.js';
-
-const maximumAuthorizationLength = 4096;
+import { verifyGrant as verifySignedGrant } from './grant-verification.js';
 
 const transferGrantSchema = z
   .object({
@@ -84,40 +83,17 @@ function verifyGrant(
   authorization: string | null,
   secret: string | null
 ): VerifiedGrant | undefined {
-  if (!secret || !authorization || authorization.length > maximumAuthorizationLength)
-    return undefined;
-  const match = /^Bearer (\S+)$/.exec(authorization);
-  if (!match) return undefined;
-  try {
-    const parsed = grantSchema.safeParse(
-      jwt.verify(match[1], secret, { algorithms: ['HS384', 'HS256'] })
-    );
-    if (!parsed.success) return undefined;
-    const { iat, exp } = parsed.data;
-    const maximumLifetime =
-      parsed.data.type === 'sandbox_transfer'
+  return verifySignedGrant(authorization, secret, grantSchema, {
+    maximumLifetimeSeconds: grant =>
+      grant.type === 'sandbox_transfer'
         ? SANDBOX_TRANSFER_GRANT_SECONDS
-        : CONTROL_LOG_GRANT_SECONDS;
-    if (exp <= iat || exp - iat > maximumLifetime || iat > Date.now() / 1000 + 30) {
-      return undefined;
-    }
-    return parsed.data;
-  } catch {
-    return undefined;
-  }
+        : CONTROL_LOG_GRANT_SECONDS,
+  });
 }
 
 function toTransferGrant(grant: VerifiedGrant): SandboxTransferGrant | undefined {
   if (grant.type !== 'sandbox_transfer') return undefined;
   return { identity: grant.identity, scopes: grant.scopes, expiresAt: grant.exp * 1000 };
-}
-
-export function validateSandboxTransferGrant(
-  authorization: string | null,
-  secret: string | null
-): SandboxTransferGrant | undefined {
-  const grant = verifyGrant(authorization, secret);
-  return grant ? toTransferGrant(grant) : undefined;
 }
 
 /**
@@ -150,12 +126,4 @@ export function mintControlLogUploadGrant(identity: ControlLogIdentity, secret: 
       expiresIn: CONTROL_LOG_GRANT_SECONDS,
     }
   );
-}
-
-export function validateControlLogUploadGrant(
-  authorization: string | null,
-  secret: string | null
-): ControlLogIdentity | undefined {
-  const grant = verifyGrant(authorization, secret);
-  return grant?.type === 'control_log_upload' ? grant.identity : undefined;
 }

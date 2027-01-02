@@ -209,6 +209,20 @@ export type BriefingContextSetting = {
   maxSpendMicrodollars: number;
 };
 
+function briefingContextSetting(
+  context: BriefingContext,
+  setting: BriefingContextPreferenceRow | undefined
+): BriefingContextSetting {
+  return {
+    context,
+    enabled: setting?.enabled ?? false,
+    model: setting?.model ?? DEFAULT_BRIEFING_MODEL,
+    maxDurationSeconds: setting?.max_duration_seconds ?? DEFAULT_BRIEFING_MAX_DURATION_SECONDS,
+    maxSpendMicrodollars:
+      setting?.max_spend_microdollars ?? DEFAULT_BRIEFING_MAX_SPEND_MICRODOLLARS,
+  };
+}
+
 function normalizeOrganizationId(organizationId: string | null | undefined): string | null {
   return organizationId === undefined || organizationId === null
     ? null
@@ -262,14 +276,7 @@ export function briefingContextSettingFromState(
   if (!context)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Briefing context is no longer accessible' });
   const setting = state.settings.find(value => value.context_key === context.id);
-  return {
-    context,
-    enabled: setting?.enabled ?? false,
-    model: setting?.model ?? DEFAULT_BRIEFING_MODEL,
-    maxDurationSeconds: setting?.max_duration_seconds ?? DEFAULT_BRIEFING_MAX_DURATION_SECONDS,
-    maxSpendMicrodollars:
-      setting?.max_spend_microdollars ?? DEFAULT_BRIEFING_MAX_SPEND_MICRODOLLARS,
-  };
+  return briefingContextSetting(context, setting);
 }
 
 export function formatBriefingPreferences(
@@ -287,17 +294,9 @@ export function formatBriefingPreferences(
     language: row?.language ?? language,
     notificationsEnabled: row?.notifications_enabled ?? false,
     defaultModel: DEFAULT_BRIEFING_MODEL,
-    contexts: contexts.map(context => {
-      const setting = settingsByContext.get(context.id);
-      return {
-        context,
-        enabled: setting?.enabled ?? false,
-        model: setting?.model ?? DEFAULT_BRIEFING_MODEL,
-        maxDurationSeconds: setting?.max_duration_seconds ?? DEFAULT_BRIEFING_MAX_DURATION_SECONDS,
-        maxSpendMicrodollars:
-          setting?.max_spend_microdollars ?? DEFAULT_BRIEFING_MAX_SPEND_MICRODOLLARS,
-      };
-    }),
+    contexts: contexts.map(context =>
+      briefingContextSetting(context, settingsByContext.get(context.id))
+    ),
   };
 }
 
@@ -408,15 +407,7 @@ export async function briefingContextSettings(
   const context = contexts.find(value => value.organizationId === canonicalOrganizationId);
   if (!context)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Briefing context is no longer accessible' });
-  const setting = settings[0];
-  return {
-    context,
-    enabled: setting?.enabled ?? false,
-    model: setting?.model ?? DEFAULT_BRIEFING_MODEL,
-    maxDurationSeconds: setting?.max_duration_seconds ?? DEFAULT_BRIEFING_MAX_DURATION_SECONDS,
-    maxSpendMicrodollars:
-      setting?.max_spend_microdollars ?? DEFAULT_BRIEFING_MAX_SPEND_MICRODOLLARS,
-  };
+  return briefingContextSetting(context, settings[0]);
 }
 export type BriefingSourceSession = Pick<
   typeof cli_sessions_v2.$inferSelect,

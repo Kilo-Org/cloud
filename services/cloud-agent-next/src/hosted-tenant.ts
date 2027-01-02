@@ -76,5 +76,8 @@ export function expectedSessionOrganizationId(ctx: TRPCContext): string | null |
   if (ctx.personalRuntimeControl || ctx.utsPersonalSessionReader === true) return null;
   if (ctx.cloudAgentAuthority) return ctx.cloudAgentAuthority.organizationId;
   if (ctx.utsSessionReaderOrganizationId !== undefined) return ctx.utsSessionReaderOrganizationId;
+  // An unbound write bearer gets its payer from the session resolved by the write middleware,
+  // so it is not pinned to the personal tenant.
+  if (ctx.utsSessionReaderUserId !== undefined && ctx.utsWriteBearer === undefined) return null;
   return effectiveHostedTenant(ctx)?.organizationId;
 }

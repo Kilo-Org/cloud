@@ -1,5 +1,5 @@
 import { agent_environment_profiles } from '@kilocode/db/schema';
-import { count, eq, and, sql } from 'drizzle-orm';
+import { count, eq, and, or, sql, type SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { TRPCError } from '@trpc/server';
 import { MAX_OWNER_PROFILES } from './contracts/profiles';
@@ -12,6 +12,59 @@ export function buildOwnershipCondition(owner: ProfileOwner) {
   return owner.type === 'user'
     ? eq(agent_environment_profiles.owned_by_user_id, owner.id)
     : eq(agent_environment_profiles.owned_by_organization_id, owner.id);
+}
+
+export type EffectiveDefaultLookupOptions = {
+  owner: ProfileOwner;
+  personalUserId?: string;
+  /** Defaults to true; organization-scoped credentials set false. */
+  includePersonalDefault?: boolean;
+};
+
+export type EffectiveDefaultLookup = {
+  condition: SQL;
+  orderBy: SQL | null;
+};
+
+/**
+ * Single precedence rule for effective-default profile lookup.
+ *
+ * A personal default only participates when the owner is an organization, a
+ * personal user id is supplied, and personal defaults are not excluded. When
+ * it participates it is ordered ahead of the organization default; otherwise
+ * only the owner's own default is selected.
+ */
+export function buildEffectiveDefaultLookup(
+  options: EffectiveDefaultLookupOptions
+): EffectiveDefaultLookup {
+  const { owner } = options;
+  const personalUserId =
+    owner.type === 'organization' &&
+    options.personalUserId !== undefined &&
+    options.includePersonalDefault !== false
+      ? options.personalUserId
+      : undefined;
+
+  if (personalUserId === undefined) {
+    return {
+      condition: and(
+        eq(agent_environment_profiles.is_default, true),
+        buildOwnershipCondition(owner)
+      ) as SQL,
+      orderBy: null,
+    };
+  }
+
+  return {
+    condition: and(
+      eq(agent_environment_profiles.is_default, true),
+      or(
+        eq(agent_environment_profiles.owned_by_user_id, personalUserId),
+        eq(agent_environment_profiles.owned_by_organization_id, owner.id)
+      )
+    ) as SQL,
+    orderBy: sql`case when ${agent_environment_profiles.owned_by_user_id} = ${personalUserId} then 0 else 1 end`,
+  };
 }
 
 /**
@@ -78,6 +131,22 @@ export async function verifyProfileOwnership(
 }
 
 /**
+ * Take a transaction-scoped advisory lock keyed on the owner and scope.
+ * Organization IDs are normalized to lowercase; user IDs keep their spelling.
+ */
+export async function lockOwnerScope(
+  db: ProfileTransaction,
+  scope: string,
+  owner: ProfileOwner
+): Promise<void> {
+  const ownerId = owner.type === 'organization' ? owner.id.toLowerCase() : owner.id;
+  const key = `${scope}:${owner.type}:${ownerId}`;
+  await db.execute(
+    sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`
+  );
+}
+
+/**
  * Serialize owner-scoped profile writes that need the whole owner ordered:
  * profile creation (including the owner profile limit check) and default-profile
  * selection. A transaction-scoped advisory lock keyed on the owner, so the count
@@ -92,11 +161,7 @@ export async function lockProfileCreation(
   db: ProfileTransaction,
   owner: ProfileOwner
 ): Promise<void> {
-  const ownerId = owner.type === 'organization' ? owner.id.toLowerCase() : owner.id;
-  const key = `agent-environment-profile-creation:${owner.type}:${ownerId}`;
-  await db.execute(
-    sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`
-  );
+  await lockOwnerScope(db, 'agent-environment-profile-creation', owner);
 }
 
 /**

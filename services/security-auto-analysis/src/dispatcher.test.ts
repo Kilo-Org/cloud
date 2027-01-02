@@ -125,24 +125,28 @@ describe('dispatchDueOwners telemetry', () => {
     const stageTags = loggerMock.withTags.mock.calls
       .map(([tags]) => tags)
       .filter(tags => tags.event_name === 'security_auto_analysis.dispatcher_stage_succeeded');
-    expect(stageTags.map(tags => tags.dispatcher_stage)).toEqual([
-      'stale_analysis_queue_reconciliation',
-      'stale_command_reconciliation',
-      'stale_remediation_launch_reconciliation',
-      'retained_command_deletion',
-      'due_owner_discovery',
-      'owner_queue_sends',
-      'remediation_attempt_discovery',
-      'remediation_queue_sends',
-    ]);
-    expect(stageTags[0]).toMatchObject({
+    expect(stageTags).toHaveLength(8);
+    expect(new Set(stageTags.map(tags => tags.dispatcher_stage))).toEqual(
+      new Set([
+        'stale_analysis_queue_reconciliation',
+        'stale_command_reconciliation',
+        'stale_remediation_launch_reconciliation',
+        'retained_command_deletion',
+        'due_owner_discovery',
+        'owner_queue_sends',
+        'remediation_attempt_discovery',
+        'remediation_queue_sends',
+      ])
+    );
+    const stageTagsByName = new Map(stageTags.map(tags => [tags.dispatcher_stage, tags]));
+    expect(stageTagsByName.get('stale_analysis_queue_reconciliation')).toMatchObject({
       dispatch_id: result.dispatchId,
       worker_environment: 'test',
       worker_version: 'version-123',
       requeued_pending_count: 1,
       failed_running_count: 2,
     });
-    expect(stageTags[2]).toMatchObject({
+    expect(stageTagsByName.get('stale_remediation_launch_reconciliation')).toMatchObject({
       requeued_stale_remediation_launch_count: 2,
       failed_stale_remediation_launch_count: 1,
       cancelled_stale_remediation_launch_count: 1,
@@ -301,8 +305,230 @@ describe('dispatchDueOwners telemetry', () => {
   });
 });
 
-function stageError(): Error {
-  const error = new Error('secret-token SELECT * FROM users WHERE owner_id=sensitive-owner-id');
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 10; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+describe('dispatchDueOwners stage overlap', () => {
+  it('runs unrelated reconciliation and discovery stages while owner queue sends are in flight', async () => {
+    const ownerSend = deferred<void>();
+    const remediationSend = deferred<void>();
+    ownerQueueSend.mockReturnValueOnce(ownerSend.promise);
+    remediationQueueSend.mockReturnValueOnce(remediationSend.promise);
+
+    const dispatchPromise = dispatchDueOwners(env(), 'dispatch-123');
+
+    await vi.waitFor(() => {
+      expect(recoverStaleRemediationLaunchAttempts).toHaveBeenCalled();
+      expect(discoverQueuedRemediationAttempts).toHaveBeenCalled();
+      expect(remediationQueueSend).toHaveBeenCalled();
+      expect(deleteRetainedSecurityAgentCommands).toHaveBeenCalled();
+    });
+
+    let settled = false;
+    void dispatchPromise.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+
+    ownerSend.resolve();
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+
+    remediationSend.resolve();
+    await expect(dispatchPromise).resolves.toMatchObject({
+      dispatchId: 'dispatch-123',
+      enqueuedMessages: 1,
+      enqueuedRemediationMessages: 1,
+    });
+  });
+
+  it('does not start due owner discovery before stale analysis reconciliation settles', async () => {
+    const reconciliation = deferred<{ requeuedPendingCount: number; failedRunningCount: number }>();
+    vi.mocked(reconcileStaleAnalysisQueueRows).mockReturnValueOnce(reconciliation.promise);
+
+    const dispatchPromise = dispatchDueOwners(env(), 'dispatch-123');
+    await flushMicrotasks();
+
+    expect(discoverDueOwners).not.toHaveBeenCalled();
+    expect(ownerQueueSend).not.toHaveBeenCalled();
+    expect(recoverStaleRemediationLaunchAttempts).not.toHaveBeenCalled();
+
+    reconciliation.resolve({ requeuedPendingCount: 1, failedRunningCount: 2 });
+    await dispatchPromise;
+    expect(discoverDueOwners).toHaveBeenCalled();
+  });
+
+  it('does not start remediation discovery or sends before stale remediation launch reconciliation settles', async () => {
+    const recovery = deferred<{
+      requeuedCount: number;
+      failedCount: number;
+      cancelledCount: number;
+    }>();
+    vi.mocked(recoverStaleRemediationLaunchAttempts).mockReturnValueOnce(recovery.promise);
+
+    const dispatchPromise = dispatchDueOwners(env(), 'dispatch-123');
+    await vi.waitFor(() => expect(recoverStaleRemediationLaunchAttempts).toHaveBeenCalled());
+    await flushMicrotasks();
+
+    expect(discoverQueuedRemediationAttempts).not.toHaveBeenCalled();
+    expect(remediationQueueSend).not.toHaveBeenCalled();
+
+    recovery.resolve({ requeuedCount: 2, failedCount: 1, cancelledCount: 1 });
+    await dispatchPromise;
+    const recoveryOrder = vi.mocked(recoverStaleRemediationLaunchAttempts).mock
+      .invocationCallOrder[0]!;
+    const discoveryOrder = vi.mocked(discoverQueuedRemediationAttempts).mock
+      .invocationCallOrder[0]!;
+    const sendOrder = remediationQueueSend.mock.invocationCallOrder[0]!;
+    expect(recoveryOrder).toBeLessThan(discoveryOrder);
+    expect(discoveryOrder).toBeLessThan(sendOrder);
+  });
+
+  it('preserves the stage dependency order', async () => {
+    await dispatchDueOwners(env(), 'dispatch-123');
+
+    const analysisOrder = vi.mocked(reconcileStaleAnalysisQueueRows).mock.invocationCallOrder[0]!;
+    const ownerDiscoveryOrder = vi.mocked(discoverDueOwners).mock.invocationCallOrder[0]!;
+    const ownerSendOrder = ownerQueueSend.mock.invocationCallOrder[0]!;
+    const commandReconciliationOrder = vi.mocked(reconcileStaleSecurityAgentCommands).mock
+      .invocationCallOrder[0]!;
+    const deletionOrder = vi.mocked(deleteRetainedSecurityAgentCommands).mock
+      .invocationCallOrder[0]!;
+
+    expect(analysisOrder).toBeLessThan(ownerDiscoveryOrder);
+    expect(ownerDiscoveryOrder).toBeLessThan(ownerSendOrder);
+    expect(commandReconciliationOrder).toBeLessThan(deletionOrder);
+  });
+});
+
+describe('dispatchDueOwners overlapped failure handling', () => {
+  it('rethrows a database stage failure after in-flight queue sends settle', async () => {
+    const ownerSend = deferred<void>();
+    ownerQueueSend.mockReturnValueOnce(ownerSend.promise);
+    const dbError = stageError();
+    vi.mocked(deleteRetainedSecurityAgentCommands).mockRejectedValueOnce(dbError);
+
+    const dispatchPromise = dispatchDueOwners(env(), 'dispatch-123');
+    const rejectionAssertion = expect(dispatchPromise).rejects.toThrow(dbError.message);
+    let settled = false;
+    void dispatchPromise.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+
+    await vi.waitFor(() => {
+      const failureTags = loggerMock.withTags.mock.calls
+        .map(([tags]) => tags as Record<string, unknown>)
+        .find(
+          tags =>
+            tags.event_name === 'security_auto_analysis.dispatcher_failed' &&
+            tags.dispatcher_stage === 'retained_command_deletion'
+        );
+      expect(failureTags).toBeDefined();
+    });
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+
+    ownerSend.resolve();
+    await rejectionAssertion;
+  });
+
+  it('rethrows a queue send failure after remaining work settles', async () => {
+    const ownerError = stageError();
+    ownerQueueSend.mockRejectedValueOnce(ownerError);
+    const remediationSend = deferred<void>();
+    remediationQueueSend.mockReturnValueOnce(remediationSend.promise);
+    const deletion = deferred<number>();
+    vi.mocked(deleteRetainedSecurityAgentCommands).mockReturnValueOnce(deletion.promise);
+
+    const dispatchPromise = dispatchDueOwners(env(), 'dispatch-123');
+    const rejectionAssertion = expect(dispatchPromise).rejects.toThrow(ownerError.message);
+    let settled = false;
+    void dispatchPromise.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+
+    await vi.waitFor(() => expect(deleteRetainedSecurityAgentCommands).toHaveBeenCalled());
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+
+    deletion.resolve(3);
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+
+    remediationSend.resolve();
+    await rejectionAssertion;
+  });
+
+  it('rethrows the database stage failure when a pending queue send also rejects', async () => {
+    const ownerSend = deferred<void>();
+    ownerQueueSend.mockReturnValueOnce(ownerSend.promise);
+    const dbError = stageError('database failure');
+    const ownerError = stageError('queue failure');
+    vi.mocked(deleteRetainedSecurityAgentCommands).mockRejectedValueOnce(dbError);
+
+    const dispatchPromise = dispatchDueOwners(env(), 'dispatch-123');
+    const rejectionAssertion = expect(dispatchPromise).rejects.toThrow(dbError.message);
+    let settled = false;
+    void dispatchPromise.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+
+    await vi.waitFor(() => {
+      const failureTags = loggerMock.withTags.mock.calls
+        .map(([tags]) => tags as Record<string, unknown>)
+        .find(
+          tags =>
+            tags.event_name === 'security_auto_analysis.dispatcher_failed' &&
+            tags.dispatcher_stage === 'retained_command_deletion'
+        );
+      expect(failureTags).toBeDefined();
+    });
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+
+    ownerSend.reject(ownerError);
+    await rejectionAssertion;
+  });
+});
+
+function stageError(
+  message = 'secret-token SELECT * FROM users WHERE owner_id=sensitive-owner-id'
+): Error {
+  const error = new Error(message);
   error.name = 'SensitiveDatabaseError';
   return error;
 }

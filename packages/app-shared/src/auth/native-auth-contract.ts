@@ -100,21 +100,6 @@ export const PENDING_LINK_FAILURES = {
   linkingFailed: PENDING_LINK_FAILURE_LINKING_FAILED,
 } as const;
 
-/** The generic reason shown when a wire reason is not recognized by this build. */
-export const PENDING_LINK_FAILURE_FALLBACK: PendingLinkFailureReason =
-  PENDING_LINK_FAILURE_LINKING_FAILED;
-
-/**
- * Coerce a pending-link failure reason from the wire. A reason this build does
- * not know still tells the person the link did not happen, as a generic
- * linking failure.
- */
-export function parsePendingLinkFailureReason(value: unknown): PendingLinkFailureReason {
-  return (
-    PENDING_LINK_FAILURE_REASONS.find(reason => reason === value) ?? PENDING_LINK_FAILURE_FALLBACK
-  );
-}
-
 /** The refusal codes the frozen native refresh route returns with HTTP 401. */
 export const REFRESH_REFUSAL_CODES = [
   'INVALID_REFRESH_TOKEN',

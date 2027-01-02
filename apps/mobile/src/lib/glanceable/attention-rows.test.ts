@@ -48,8 +48,7 @@ describe('resolveAnsweredRaises', () => {
   });
 
   it('does not reclassify a non-attention row the ack store still holds', () => {
-    ackSessionAttention('s1', 'permission');
-    reconcileSessionAttention('s1', 'permission', 'R1');
+    ackSessionAttention('s1', 'busy');
 
     expect(resolveAnsweredRaises([{ id: 's1', status: 'busy' }])).toEqual([
       { id: 's1', status: 'busy' },

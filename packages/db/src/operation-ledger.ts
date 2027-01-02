@@ -256,6 +256,86 @@ export function isTerminalOperationStatus(status: string): status is TerminalOpe
   return (OPERATION_TERMINAL_STATUSES as readonly string[]).includes(status);
 }
 
+export type ExistingOperationClassification =
+  | { classification: 'replace_expired' }
+  | { classification: 'organization_mismatch' }
+  | { classification: 'canonical_mismatch' }
+  | { classification: 'failed_retry' }
+  | { classification: 'duplicate_in_flight' }
+  | { classification: 'admitted_lease_expired' }
+  | { classification: 'duplicate_reconcile_in_progress' }
+  | { classification: 'reconcile_claimable' }
+  | { classification: 'duplicate_settled' };
+
+export type ClassifyExistingOperationInput = {
+  organizationId?: string | null;
+  expectedCanonicalField?: { key: string; value: string };
+  retryFailed?: boolean;
+  nowMs?: number;
+};
+
+type ClassifiableOperationRow = Pick<
+  OperationLedgerRow,
+  | 'domain'
+  | 'intent'
+  | 'organization_id'
+  | 'canonical_result'
+  | 'status'
+  | 'expires_at'
+  | 'lease_expires_at'
+>;
+
+/**
+ * Pure classification of an existing ledger row for an admission attempt. Shared by
+ * `admitOperation` and read-only idempotency fast paths so both agree on expiry, live sandbox
+ * claims, scope, canonical fields, retries, leases, and the settled fallback.
+ */
+export function classifyExistingOperation(
+  row: ClassifiableOperationRow,
+  options: ClassifyExistingOperationInput = {}
+): ExistingOperationClassification {
+  const nowMs = options.nowMs ?? Date.now();
+  const leaseExpiresAt = new Date(row.lease_expires_at).getTime();
+  const hasLiveSandboxClaim =
+    row.domain === 'sandbox_v1' &&
+    OPERATION_NON_TERMINAL_STATUSES.some(status => status === row.status) &&
+    leaseExpiresAt >= nowMs;
+  if (
+    !isGenerationPinnedSessionDeleteRow(row) &&
+    !hasLiveSandboxClaim &&
+    new Date(row.expires_at).getTime() < nowMs
+  ) {
+    return { classification: 'replace_expired' };
+  }
+
+  if (row.organization_id !== (options.organizationId ?? null)) {
+    return { classification: 'organization_mismatch' };
+  }
+
+  const expected = options.expectedCanonicalField;
+  if (expected && row.canonical_result?.[expected.key] !== expected.value) {
+    return { classification: 'canonical_mismatch' };
+  }
+
+  if (row.status === OPERATION_STATUS_FAILED && options.retryFailed) {
+    return { classification: 'failed_retry' };
+  }
+
+  if (row.status === OPERATION_STATUS_ADMITTED) {
+    return leaseExpiresAt >= nowMs
+      ? { classification: 'duplicate_in_flight' }
+      : { classification: 'admitted_lease_expired' };
+  }
+
+  if (row.status === OPERATION_STATUS_RECONCILE_PENDING) {
+    return hasLiveSandboxClaim || leaseExpiresAt > nowMs
+      ? { classification: 'duplicate_reconcile_in_progress' }
+      : { classification: 'reconcile_claimable' };
+  }
+
+  return { classification: 'duplicate_settled' };
+}
+
 // ----- connection types ------------------------------------------------------
 
 export type LedgerTransaction = PgTransaction<
@@ -891,108 +971,98 @@ async function evaluateExistingRow(
   now: Date
 ): Promise<AdmitOperationResult> {
   const nowMs = now.getTime();
-  const leaseExpiresAt = new Date(row.lease_expires_at).getTime();
-  const hasLiveSandboxClaim =
-    row.domain === 'sandbox_v1' &&
-    OPERATION_NON_TERMINAL_STATUSES.some(status => status === row.status) &&
-    leaseExpiresAt >= nowMs;
-  if (
-    !isGenerationPinnedSessionDeleteRow(row) &&
-    !hasLiveSandboxClaim &&
-    new Date(row.expires_at).getTime() < nowMs
-  ) {
-    await tx.delete(operation_ledgers).where(eq(operation_ledgers.id, row.id));
-    const [fresh] = await tx
-      .insert(operation_ledgers)
-      .values(admissionInsertValues(input, now))
-      .returning();
-    if (!fresh) {
-      throw new Error('Operation ledger re-insert returned no row');
+  const classification = classifyExistingOperation(row, {
+    organizationId: input.orgId,
+    expectedCanonicalField: input.expectedCanonicalField,
+    retryFailed: input.retryFailed,
+    nowMs,
+  }).classification;
+
+  switch (classification) {
+    case 'replace_expired': {
+      await tx.delete(operation_ledgers).where(eq(operation_ledgers.id, row.id));
+      const [fresh] = await tx
+        .insert(operation_ledgers)
+        .values(admissionInsertValues(input, now))
+        .returning();
+      if (!fresh) {
+        throw new Error('Operation ledger re-insert returned no row');
+      }
+      return { admission: 'admitted', row: fresh };
     }
-    return { admission: 'admitted', row: fresh };
-  }
-
-  // An operation's identity includes its organization scope, which the
-  // uniqueness key does not. A row stored in another scope belongs to a
-  // different operation, so it is reported before any status is classified.
-  if (row.organization_id !== (input.orgId ?? null)) {
-    return { admission: 'organization_mismatch' };
-  }
-
-  const expected = input.expectedCanonicalField;
-  if (expected && row.canonical_result?.[expected.key] !== expected.value) {
-    if (row.domain === 'sandbox_v1') logSandboxLedgerRefusal('admit', 'canonical_mismatch');
-    return { admission: 'canonical_mismatch', row };
-  }
-
-  if (row.status === OPERATION_STATUS_FAILED && input.retryFailed) {
-    // The row lock serializes retries, so only one can clear the failure.
-    const [retried] = await tx
-      .update(operation_ledgers)
-      .set({
-        status: OPERATION_STATUS_ADMITTED,
-        outcome_code: null,
-        settled_at: null,
-        lease_expires_at: new Date(nowMs + input.leaseSeconds * 1000).toISOString(),
-        canonical_result: claimedCanonicalResult(row, input.claimToken),
-      })
-      .where(eq(operation_ledgers.id, row.id))
-      .returning();
-    return { admission: 'takeover', row: retried };
-  }
-
-  if (row.status === OPERATION_STATUS_ADMITTED) {
-    if (leaseExpiresAt >= nowMs) {
+    case 'organization_mismatch':
+      // An operation's identity includes its organization scope, which the
+      // uniqueness key does not. A row stored in another scope belongs to a
+      // different operation, so it is reported before any status is classified.
+      return { admission: 'organization_mismatch' };
+    case 'canonical_mismatch':
+      if (row.domain === 'sandbox_v1') logSandboxLedgerRefusal('admit', 'canonical_mismatch');
+      return { admission: 'canonical_mismatch', row };
+    case 'failed_retry': {
+      // The row lock serializes retries, so only one can clear the failure.
+      const [retried] = await tx
+        .update(operation_ledgers)
+        .set({
+          status: OPERATION_STATUS_ADMITTED,
+          outcome_code: null,
+          settled_at: null,
+          lease_expires_at: new Date(nowMs + input.leaseSeconds * 1000).toISOString(),
+          canonical_result: claimedCanonicalResult(row, input.claimToken),
+        })
+        .where(eq(operation_ledgers.id, row.id))
+        .returning();
+      return { admission: 'takeover', row: retried };
+    }
+    case 'duplicate_in_flight':
       return { admission: 'duplicate_in_flight', row };
-    }
-    // Compare-and-set lease takeover: renew only while the lease is still expired.
-    const renewedLease = new Date(nowMs + input.leaseSeconds * 1000).toISOString();
-    const [renewed] = await tx
-      .update(operation_ledgers)
-      .set({
-        lease_expires_at: renewedLease,
-        canonical_result: claimedCanonicalResult(row, input.claimToken),
-      })
-      .where(
-        and(
-          eq(operation_ledgers.id, row.id),
-          eq(operation_ledgers.status, OPERATION_STATUS_ADMITTED),
-          sql`${operation_ledgers.lease_expires_at} < ${now.toISOString()}::timestamptz`
+    case 'admitted_lease_expired': {
+      // Compare-and-set lease takeover: renew only while the lease is still expired.
+      const renewedLease = new Date(nowMs + input.leaseSeconds * 1000).toISOString();
+      const [renewed] = await tx
+        .update(operation_ledgers)
+        .set({
+          lease_expires_at: renewedLease,
+          canonical_result: claimedCanonicalResult(row, input.claimToken),
+        })
+        .where(
+          and(
+            eq(operation_ledgers.id, row.id),
+            eq(operation_ledgers.status, OPERATION_STATUS_ADMITTED),
+            sql`${operation_ledgers.lease_expires_at} < ${now.toISOString()}::timestamptz`
+          )
         )
-      )
-      .returning();
-    return { admission: 'takeover', row: renewed ?? row };
-  }
-
-  if (row.status === OPERATION_STATUS_RECONCILE_PENDING) {
-    // A live reconciliation lease means another retry already claimed it and
-    // is reconciling; the caller must surface an in-progress response and must
-    // not run the effect.
-    if (hasLiveSandboxClaim || leaseExpiresAt > nowMs) {
+        .returning();
+      return { admission: 'takeover', row: renewed ?? row };
+    }
+    case 'duplicate_reconcile_in_progress':
+      // A live reconciliation lease means another retry already claimed it and
+      // is reconciling; the caller must surface an in-progress response and must
+      // not run the effect.
       return { admission: 'duplicate_reconcile_in_progress', row };
-    }
-    // Compare-and-set lease claim: reconcile only while the lease is still
-    // claimable. The row lock serializes concurrent claims; the CAS guards a
-    // claim renewed between the read and the update.
-    const claimedLease = new Date(nowMs + input.leaseSeconds * 1000).toISOString();
-    const [claimed] = await tx
-      .update(operation_ledgers)
-      .set({
-        lease_expires_at: claimedLease,
-        canonical_result: claimedCanonicalResult(row, input.claimToken),
-      })
-      .where(
-        and(
-          eq(operation_ledgers.id, row.id),
-          eq(operation_ledgers.status, OPERATION_STATUS_RECONCILE_PENDING),
-          sql`${operation_ledgers.lease_expires_at} <= ${now.toISOString()}::timestamptz`
+    case 'reconcile_claimable': {
+      // Compare-and-set lease claim: reconcile only while the lease is still
+      // claimable. The row lock serializes concurrent claims; the CAS guards a
+      // claim renewed between the read and the update.
+      const claimedLease = new Date(nowMs + input.leaseSeconds * 1000).toISOString();
+      const [claimed] = await tx
+        .update(operation_ledgers)
+        .set({
+          lease_expires_at: claimedLease,
+          canonical_result: claimedCanonicalResult(row, input.claimToken),
+        })
+        .where(
+          and(
+            eq(operation_ledgers.id, row.id),
+            eq(operation_ledgers.status, OPERATION_STATUS_RECONCILE_PENDING),
+            sql`${operation_ledgers.lease_expires_at} <= ${now.toISOString()}::timestamptz`
+          )
         )
-      )
-      .returning();
-    return { admission: 'duplicate_reconcile_pending', row: claimed ?? row };
+        .returning();
+      return { admission: 'duplicate_reconcile_pending', row: claimed ?? row };
+    }
+    case 'duplicate_settled':
+      return { admission: 'duplicate_settled', row };
   }
-
-  return { admission: 'duplicate_settled', row };
 }
 
 // ----- progress and provider reference ------------------------------------------

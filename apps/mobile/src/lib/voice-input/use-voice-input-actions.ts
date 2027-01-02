@@ -202,10 +202,7 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
   // action button and the engine's own feedback reach the same root.
   const feedbackNavigation: VoiceInputFeedbackNavigation = { openTranscriptionModelPicker };
 
-  const abort = async (): Promise<boolean> => {
-    const result = await controller.abort(getOwner());
-    return result;
-  };
+  const abort = (): Promise<boolean> => controller.abort(getOwner());
 
   const settleBeforeSubmit = async (): Promise<boolean> => {
     const owner = getOwner();
@@ -280,6 +277,9 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
       // to the Kilo gateway, so no OS network-recognition disclosure applies.
       // The chosen model is resolved by the engine (the stored choice, else
       // the first model the gateway catalogue offers).
+      if (!isGatewayTranscriptionEnabled()) {
+        return;
+      }
       await startWith(false);
       return;
     }

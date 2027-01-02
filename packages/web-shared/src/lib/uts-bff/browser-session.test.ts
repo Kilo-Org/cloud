@@ -250,6 +250,12 @@ describe('safeReturnPath', () => {
   ])('%s -> %s', (candidate, expected) => {
     expect(safeReturnPath(candidate)).toBe(expected);
   });
+
+  test('enforces the 2048-character maximum length', () => {
+    expect(safeReturnPath(`/${'a'.repeat(512)}`)).toBe(`/${'a'.repeat(512)}`);
+    expect(safeReturnPath(`/${'a'.repeat(2047)}`)).toBe(`/${'a'.repeat(2047)}`);
+    expect(safeReturnPath(`/${'a'.repeat(2048)}`)).toBeNull();
+  });
 });
 
 describe('startBrowserSignIn', () => {

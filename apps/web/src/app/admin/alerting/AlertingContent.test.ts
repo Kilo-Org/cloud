@@ -205,6 +205,7 @@ describe('AlertingContent', () => {
       });
       expect(mockRemoveDraft).toHaveBeenCalledTimes(1);
       expect(mockRemoveDraft).toHaveBeenCalledWith('dirty');
+      expect(mockRemoveDraft).not.toHaveBeenCalledWith('clean');
     } finally {
       if (root) act(() => root?.unmount());
       cleanup();

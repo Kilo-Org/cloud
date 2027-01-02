@@ -1,6 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 
-import { getEffectiveKiloPassThreshold } from './threshold';
+import { getEffectiveKiloPassThreshold } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 
 describe('getEffectiveKiloPassThreshold', () => {
   test('returns null for null input', () => {

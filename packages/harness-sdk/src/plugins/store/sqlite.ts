@@ -147,14 +147,16 @@ const storeOn = (connection: Connection): SessionStoreService => {
       ),
 
     read: sessionId =>
-      attempt('read', async () => {
-        const rows = await db.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1);
-        return Option.map(Option.fromNullishOr(assertSessions(rows)[0]), asStoredSession);
-      }),
+      attempt('read', () =>
+        connection.read(async () => {
+          const rows = await db.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+          return Option.map(Option.fromNullishOr(assertSessions(rows)[0]), asStoredSession);
+        })
+      ),
 
     append: exchange => attempt('append', () => insertExchange(connection, db, exchange)),
 
-    load: sessionId => attempt('load', () => selectTurns(db, sessionId)),
+    load: sessionId => attempt('load', () => connection.read(() => selectTurns(db, sessionId))),
 
     flush: () => Effect.void,
   };
@@ -182,7 +184,7 @@ const layerSqliteStore = (driver: SqlDriver): Layer.Layer<SessionStore, StoreErr
           close === undefined ? Effect.void : Effect.ignore(Effect.tryPromise(() => close()))
         );
         return yield* attempt('create', async () => {
-          await connection.write(() => driver('PRAGMA foreign_keys = ON', [], 'run'));
+          await connection.write(() => connection.driver('PRAGMA foreign_keys = ON', [], 'run'));
           await migrate(connection);
           return storeOn(connection);
         });

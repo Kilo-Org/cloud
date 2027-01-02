@@ -1,6 +1,3 @@
-import { z } from 'zod';
-import { BoundedJsonTooLargeError } from '@/lib/auth/bounded-json';
-import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
 import {
   KFactoryDocumentCursorError,
   MAX_KFACTORY_DOCUMENT_REQUEST_BYTES,
@@ -8,19 +5,20 @@ import {
   listKFactoryDocumentsInputSchema,
 } from '@/lib/kfactory/documents';
 import {
-  kfactoryBrowserWriteRefusal,
   kfactoryErrorResponse,
   kfactoryHeadNotAllowed,
   kfactoryJsonResponse,
-  readOptionalKFactoryJsonBody,
 } from '@/lib/kfactory/http';
-import { kfactoryIdempotencyKeySchema } from '@/lib/kfactory/idempotency';
+import {
+  admitKFactoryRoute,
+  kfactoryStorageUnavailable,
+  parseKFactoryRouteIds,
+  validateKFactoryWriteRequest,
+} from '@/lib/kfactory/route-handlers';
 import {
   createKFactoryDocumentForOwner,
   listKFactoryDocumentsForOwner,
 } from '@/lib/kfactory/runtime';
-
-const TaskId = z.uuid();
 
 export function HEAD(): Response {
   return kfactoryHeadNotAllowed('GET, POST, OPTIONS');
@@ -30,11 +28,11 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ taskId: string }> }
 ): Promise<Response> {
-  const admission = await admitKFactoryApiRequest(request);
-  if (!admission.allowed) return admission.response;
+  const admitted = await admitKFactoryRoute(request);
+  if (!admitted.ok) return admitted.response;
 
-  const taskId = TaskId.safeParse((await params).taskId);
-  if (!taskId.success) return kfactoryErrorResponse(404, 'not_found');
+  const parsedIds = await parseKFactoryRouteIds(params, ['taskId']);
+  if (!parsedIds.ok) return parsedIds.response;
 
   const query = new URL(request.url).searchParams;
   const limit = query.get('limit');
@@ -50,8 +48,8 @@ export async function GET(
 
   try {
     const result = await listKFactoryDocumentsForOwner(
-      admission.ownerId,
-      taskId.data,
+      admitted.admission.ownerId,
+      parsedIds.ids.taskId,
       filters.data
     );
     if (result.status === 'invalid_request') return kfactoryErrorResponse(400, 'invalid_request');
@@ -64,8 +62,7 @@ export async function GET(
     if (error instanceof KFactoryDocumentCursorError) {
       return kfactoryErrorResponse(400, 'invalid_cursor');
     }
-    console.warn('KFactory documents read unavailable');
-    return kfactoryErrorResponse(503, 'unavailable');
+    return kfactoryStorageUnavailable('KFactory documents read unavailable');
   }
 }
 
@@ -73,40 +70,23 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ taskId: string }> }
 ): Promise<Response> {
-  const admission = await admitKFactoryApiRequest(request);
-  if (!admission.allowed) return admission.response;
-
-  const writeRefusal = kfactoryBrowserWriteRefusal(request, admission.credential);
-  if (writeRefusal) return writeRefusal;
-
-  const taskId = TaskId.safeParse((await params).taskId);
-  if (!taskId.success) return kfactoryErrorResponse(404, 'not_found');
-
-  const idempotencyKey = kfactoryIdempotencyKeySchema.safeParse(
-    request.headers.get('idempotency-key')
-  );
-  if (!idempotencyKey.success) return kfactoryErrorResponse(400, 'invalid_idempotency_key');
-
-  let body;
-  try {
-    body = await readOptionalKFactoryJsonBody(request, MAX_KFACTORY_DOCUMENT_REQUEST_BYTES);
-  } catch (error) {
-    if (error instanceof BoundedJsonTooLargeError) {
-      return kfactoryErrorResponse(413, 'payload_too_large');
-    }
-    throw error;
-  }
-  if (body.status !== 'json') return kfactoryErrorResponse(400, 'invalid_request');
-  const parsed = createKFactoryDocumentInputSchema.safeParse(body.value);
-  if (!parsed.success) return kfactoryErrorResponse(400, 'invalid_request');
+  const validated = await validateKFactoryWriteRequest({
+    request,
+    params,
+    paramKeys: ['taskId'],
+    schema: createKFactoryDocumentInputSchema,
+    maxBytes: MAX_KFACTORY_DOCUMENT_REQUEST_BYTES,
+    bodyMode: 'optional-json',
+  });
+  if (!validated.ok) return validated.response;
 
   try {
     const result = await createKFactoryDocumentForOwner(
-      admission.ownerId,
-      admission.actorUserId,
-      taskId.data,
-      idempotencyKey.data,
-      parsed.data
+      validated.admission.ownerId,
+      validated.admission.actorUserId,
+      validated.ids.taskId,
+      validated.idempotencyKey,
+      validated.body
     );
     if (result.status === 'invalid_request') return kfactoryErrorResponse(400, 'invalid_request');
     if (result.status === 'not_found') return kfactoryErrorResponse(404, 'not_found');
@@ -117,7 +97,6 @@ export async function POST(
       status: result.status === 'applied' ? 201 : 200,
     });
   } catch {
-    console.warn('KFactory document write unavailable');
-    return kfactoryErrorResponse(503, 'unavailable');
+    return kfactoryStorageUnavailable('KFactory document write unavailable');
   }
 }

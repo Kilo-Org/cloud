@@ -219,7 +219,7 @@ export async function readBoundedJson(response: Response): Promise<unknown> {
 async function boundedText(response: Response): Promise<string | null> {
   const declared = Number(response.headers.get('content-length') ?? '0');
   if (declared > DELEGATION_RESPONSE_MAX_BYTES) {
-    await response.body?.cancel().catch(() => undefined);
+    void response.body?.cancel().catch(() => undefined);
     return null;
   }
   if (response.body === null) return '';
@@ -236,7 +236,7 @@ async function boundedText(response: Response): Promise<string | null> {
         !(chunk instanceof Uint8Array) ||
         (bytes += chunk.byteLength) > DELEGATION_RESPONSE_MAX_BYTES
       ) {
-        await reader.cancel().catch(() => undefined);
+        void reader.cancel().catch(() => undefined);
         return null;
       }
       text += decoder.decode(chunk, { stream: true });
@@ -465,7 +465,7 @@ export async function revokeRuntimeDelegation(
   );
   if (response?.status === 204) return { status: 'revoked' };
   if (response === null) return { status: 'refused' };
-  await response.body?.cancel().catch(() => undefined);
+  void response.body?.cancel().catch(() => undefined);
   if (response.status === 401 || response.status === 400) {
     return { status: 'refused' };
   }

@@ -9,7 +9,6 @@ import {
   RUNTIME_SKILLS_CACHE_WALK_CONCURRENCY,
   RUNTIME_SKILLS_CACHE_WALK_MAX_DEPTH,
   RUNTIME_SKILLS_CACHE_WALK_MAX_ENTRIES,
-  invalidateRuntimeSkillsPnpmCache,
   writeRuntimeSkills,
 } from './runtime-skills.js';
 import type { ExecResult, ProcessOptions } from './utils.js';
@@ -504,13 +503,24 @@ describe('skills.sh container installation', () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-test-'));
     const previousCa = process.env.NODE_EXTRA_CA_CERTS;
     const previousToken = process.env.KILOCODE_TOKEN;
+    const previousNetwork = {
+      REQUESTS_CA_BUNDLE: process.env.REQUESTS_CA_BUNDLE,
+      SSL_CERT_DIR: process.env.SSL_CERT_DIR,
+      NODE_USE_ENV_PROXY: process.env.NODE_USE_ENV_PROXY,
+    };
     process.env.NODE_EXTRA_CA_CERTS = '/test/intercept-ca.pem';
+    process.env.REQUESTS_CA_BUNDLE = '/test/intercept-ca.pem';
+    process.env.SSL_CERT_DIR = '/test/certs';
+    process.env.NODE_USE_ENV_PROXY = '1';
     process.env.KILOCODE_TOKEN = 'must-not-reach-installer';
     try {
       await writeRuntimeSkills(home, [{ name: 'find-skills', source: 'vercel-labs/skills' }], {
         pnpmCacheDir: path.join(home, 'pnpm-cache'),
         run: async (_command, _args, options) => {
           expect(options?.env?.NODE_EXTRA_CA_CERTS).toBe('/test/intercept-ca.pem');
+          expect(options?.env?.REQUESTS_CA_BUNDLE).toBe('/test/intercept-ca.pem');
+          expect(options?.env?.SSL_CERT_DIR).toBe('/test/certs');
+          expect(options?.env?.NODE_USE_ENV_PROXY).toBe('1');
           expect(options?.env?.KILOCODE_TOKEN).toBeUndefined();
           await installFixture(options);
           return success;
@@ -519,6 +529,10 @@ describe('skills.sh container installation', () => {
     } finally {
       if (previousCa === undefined) delete process.env.NODE_EXTRA_CA_CERTS;
       else process.env.NODE_EXTRA_CA_CERTS = previousCa;
+      for (const [key, value] of Object.entries(previousNetwork)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
       if (previousToken === undefined) delete process.env.KILOCODE_TOKEN;
       else process.env.KILOCODE_TOKEN = previousToken;
       await fs.rm(home, { recursive: true, force: true });
@@ -605,7 +619,7 @@ describe('skills.sh container installation', () => {
     }
   });
 
-  it('reuses a persistent pnpm cache across batches and supports invalidation', async () => {
+  it('reuses a persistent pnpm cache across batches', async () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-test-'));
     const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-'));
     const environments: NodeJS.ProcessEnv[] = [];
@@ -637,8 +651,6 @@ describe('skills.sh container installation', () => {
         expect(env.XDG_CACHE_HOME).not.toBe(env.HOME);
       }
       expect(await fs.readFile(path.join(cacheDir, 'marker'), 'utf8')).toBe('cached');
-      await invalidateRuntimeSkillsPnpmCache(cacheDir);
-      expect(existsSync(cacheDir)).toBe(false);
     } finally {
       await fs.rm(home, { recursive: true, force: true });
       await fs.rm(cacheDir, { recursive: true, force: true });
@@ -733,90 +745,6 @@ describe('skills.sh container installation', () => {
     }
   });
 
-  it('waits for active installs before invalidating the pnpm cache', async () => {
-    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-test-'));
-    const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-'));
-    const started = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    let invalidated = false;
-    try {
-      const installing = writeRuntimeSkills(home, [{ name: 'first', source: 'acme/first' }], {
-        pnpmCacheDir: cacheDir,
-        run: async (_command, args, options) => {
-          await fs.writeFile(path.join(cacheDir, 'active-marker'), 'active');
-          started.resolve();
-          await release.promise;
-          expect(existsSync(path.join(cacheDir, 'active-marker'))).toBe(true);
-          await installNamedFixture(options, args[5]);
-          return success;
-        },
-      });
-      await started.promise;
-      const invalidation = invalidateRuntimeSkillsPnpmCache(cacheDir).then(() => {
-        invalidated = true;
-      });
-      await new Promise<void>(resolve => setTimeout(resolve, 50));
-      expect(invalidated).toBe(false);
-      expect(existsSync(cacheDir)).toBe(true);
-      release.resolve();
-      await installing;
-      await invalidation;
-      expect(invalidated).toBe(true);
-      expect(existsSync(cacheDir)).toBe(false);
-    } finally {
-      release.resolve();
-      await fs.rm(home, { recursive: true, force: true });
-      await fs.rm(cacheDir, { recursive: true, force: true });
-    }
-  });
-
-  it('serializes invalidation with installs started while the cache is being removed', async () => {
-    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-test-'));
-    const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-'));
-    const rmStarted = Promise.withResolvers<void>();
-    const releaseRm = Promise.withResolvers<void>();
-    const installStarted = Promise.withResolvers<void>();
-    let intercepted = false;
-    const originalRm = fs.rm.bind(fs);
-    const rmSpy = spyOn(fs, 'rm').mockImplementation(async (target, options) => {
-      if (!intercepted && path.resolve(String(target)) === path.resolve(cacheDir)) {
-        intercepted = true;
-        rmStarted.resolve();
-        await releaseRm.promise;
-      }
-      return originalRm(target, options);
-    });
-    try {
-      const invalidation = invalidateRuntimeSkillsPnpmCache(cacheDir);
-      await rmStarted.promise;
-      const installing = writeRuntimeSkills(home, [{ name: 'first', source: 'acme/first' }], {
-        pnpmCacheDir: cacheDir,
-        run: async (_command, args, options) => {
-          installStarted.resolve();
-          await installNamedFixture(options, args[5]);
-          return success;
-        },
-      });
-      const startedWhileRemoving = await Promise.race([
-        installStarted.promise.then(() => true),
-        new Promise<boolean>(resolve => setTimeout(() => resolve(false), 50)),
-      ]);
-      releaseRm.resolve();
-      const results = await Promise.allSettled([invalidation, installing]);
-      expect(startedWhileRemoving).toBe(false);
-      expect(results.map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
-      expect(existsSync(cacheDir)).toBe(true);
-      expect(await fs.readFile(path.join(home, '.kilocode/skills/first/SKILL.md'), 'utf8')).toBe(
-        '# first'
-      );
-    } finally {
-      releaseRm.resolve();
-      rmSpy.mockRestore();
-      await fs.rm(home, { recursive: true, force: true });
-      await fs.rm(cacheDir, { recursive: true, force: true });
-    }
-  });
-
   it('returns successful installs while cache maintenance is gated', async () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-gated-prune-'));
     const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-'));
@@ -869,7 +797,7 @@ describe('skills.sh container installation', () => {
     }
   });
 
-  it('serializes subsequent installs and invalidation behind maintenance and aborts waiters', async () => {
+  it('serializes subsequent installs behind maintenance and aborts waiters', async () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-serialized-prune-'));
     const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-'));
     const maintenanceStarted = Promise.withResolvers<void>();
@@ -877,7 +805,6 @@ describe('skills.sh container installation', () => {
     let gated = false;
     let secondInstalls = 0;
     let thirdInstalls = 0;
-    let invalidated = false;
     const cacheIdentity = directoryIdentity(cacheDir);
     const originalOpendir = fs.opendir.bind(fs);
     const opendirSpy = spyOn(fs, 'opendir').mockImplementation(((
@@ -911,9 +838,6 @@ describe('skills.sh container installation', () => {
           return success;
         },
       });
-      const invalidation = invalidateRuntimeSkillsPnpmCache(cacheDir).then(() => {
-        invalidated = true;
-      });
       const aborted = writeRuntimeSkills(home, [{ name: 'third', source: 'acme/third' }], {
         signal: controller.signal,
         pnpmCacheDir: cacheDir,
@@ -930,14 +854,10 @@ describe('skills.sh container installation', () => {
       await new Promise(resolve => setTimeout(resolve, 50));
       expect(secondInstalls).toBe(0);
       expect(thirdInstalls).toBe(0);
-      expect(invalidated).toBe(false);
       releaseMaintenance.resolve();
       await second;
-      await invalidation;
       expect(secondInstalls).toBe(1);
       expect(thirdInstalls).toBe(0);
-      expect(invalidated).toBe(true);
-      expect(existsSync(cacheDir)).toBe(false);
     } finally {
       releaseMaintenance.resolve();
       opendirSpy.mockRestore();
@@ -1169,7 +1089,6 @@ describe('skills.sh container installation', () => {
     } finally {
       fstatatSpy.mockRestore();
       errnoSpy.mockRestore();
-      await invalidateRuntimeSkillsPnpmCache(cacheDir);
       await fs.rm(home, { recursive: true, force: true });
       await fs.rm(cacheDir, { recursive: true, force: true });
     }
@@ -1255,7 +1174,6 @@ describe('skills.sh container installation', () => {
     } finally {
       fstatatSpy.mockRestore();
       opendirSpy.mockRestore();
-      await invalidateRuntimeSkillsPnpmCache(cacheDir);
       await fs.rm(home, { recursive: true, force: true });
       await fs.rm(cacheDir, { recursive: true, force: true });
     }

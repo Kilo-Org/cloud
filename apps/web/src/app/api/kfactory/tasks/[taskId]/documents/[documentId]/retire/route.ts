@@ -1,21 +1,17 @@
-import { z } from 'zod';
-import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
-import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
 import {
   MAX_KFACTORY_DOCUMENT_REQUEST_BYTES,
   retireKFactoryDocumentInputSchema,
 } from '@/lib/kfactory/documents';
 import {
-  kfactoryBrowserWriteRefusal,
   kfactoryErrorResponse,
   kfactoryHeadNotAllowed,
   kfactoryJsonResponse,
 } from '@/lib/kfactory/http';
-import { kfactoryIdempotencyKeySchema } from '@/lib/kfactory/idempotency';
+import {
+  kfactoryStorageUnavailable,
+  validateKFactoryWriteRequest,
+} from '@/lib/kfactory/route-handlers';
 import { retireKFactoryDocumentForOwner } from '@/lib/kfactory/runtime';
-
-const TaskId = z.uuid();
-const DocumentId = z.uuid();
 
 export function HEAD(): Response {
   return kfactoryHeadNotAllowed('POST, OPTIONS');
@@ -25,44 +21,23 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ taskId: string; documentId: string }> }
 ): Promise<Response> {
-  const admission = await admitKFactoryApiRequest(request);
-  if (!admission.allowed) return admission.response;
-
-  const writeRefusal = kfactoryBrowserWriteRefusal(request, admission.credential);
-  if (writeRefusal) return writeRefusal;
-
-  const resolved = await params;
-  const taskId = TaskId.safeParse(resolved.taskId);
-  const documentId = DocumentId.safeParse(resolved.documentId);
-  if (!taskId.success || !documentId.success) {
-    return kfactoryErrorResponse(404, 'not_found');
-  }
-
-  const idempotencyKey = kfactoryIdempotencyKeySchema.safeParse(
-    request.headers.get('idempotency-key')
-  );
-  if (!idempotencyKey.success) return kfactoryErrorResponse(400, 'invalid_idempotency_key');
-
-  let body: unknown;
-  try {
-    body = await readBoundedJson(request, MAX_KFACTORY_DOCUMENT_REQUEST_BYTES);
-  } catch (error) {
-    if (error instanceof BoundedJsonTooLargeError) {
-      return kfactoryErrorResponse(413, 'payload_too_large');
-    }
-    throw error;
-  }
-  const parsed = retireKFactoryDocumentInputSchema.safeParse(body);
-  if (!parsed.success) return kfactoryErrorResponse(400, 'invalid_request');
+  const validated = await validateKFactoryWriteRequest({
+    request,
+    params,
+    paramKeys: ['taskId', 'documentId'],
+    schema: retireKFactoryDocumentInputSchema,
+    maxBytes: MAX_KFACTORY_DOCUMENT_REQUEST_BYTES,
+  });
+  if (!validated.ok) return validated.response;
 
   try {
     const result = await retireKFactoryDocumentForOwner(
-      admission.ownerId,
-      admission.actorUserId,
-      taskId.data,
-      documentId.data,
-      idempotencyKey.data,
-      parsed.data
+      validated.admission.ownerId,
+      validated.admission.actorUserId,
+      validated.ids.taskId,
+      validated.ids.documentId,
+      validated.idempotencyKey,
+      validated.body
     );
     if (result.status === 'not_found') return kfactoryErrorResponse(404, 'not_found');
     if (result.status === 'stale_version') return kfactoryErrorResponse(409, 'stale_version');
@@ -72,7 +47,6 @@ export async function POST(
     if (result.status === 'conflict') return kfactoryErrorResponse(409, 'idempotency_conflict');
     return kfactoryJsonResponse(result.response);
   } catch {
-    console.warn('KFactory document write unavailable');
-    return kfactoryErrorResponse(503, 'unavailable');
+    return kfactoryStorageUnavailable('KFactory document write unavailable');
   }
 }

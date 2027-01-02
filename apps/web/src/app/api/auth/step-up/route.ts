@@ -2,6 +2,8 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
+import type { PasskeyOptionsEnvelope } from '@kilocode/app-shared/auth';
+
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { checkFirewallRateLimit, firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
 import { authenticationResponseSchema } from '@/lib/auth/passkey-response';
@@ -133,7 +135,10 @@ export async function POST(request: NextRequest) {
         actionClass,
         binding,
       });
-      return NextResponse.json({ challengeId, options });
+      return NextResponse.json({
+        challengeId,
+        options,
+      } satisfies PasskeyOptionsEnvelope<typeof options>);
     }
 
     const proof = await verifyStepUp({

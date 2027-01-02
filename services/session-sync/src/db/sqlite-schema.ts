@@ -129,5 +129,8 @@ export const blobs = sqliteTable(
     index('blobs_cleanup_idx')
       .on(table.deadline, table.hash)
       .where(sql`${table.state} <> 'ready'`),
+    index('blobs_pending_epoch_idx')
+      .on(table.producer_epoch, table.bytes)
+      .where(sql`${table.state} = 'pending'`),
   ]
 );

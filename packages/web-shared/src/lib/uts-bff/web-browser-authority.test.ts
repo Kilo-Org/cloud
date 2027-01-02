@@ -30,7 +30,6 @@ import {
   readBrowserAuthority,
   readBrowserAuthorityWithUser,
   recoverBrowserAuthority,
-  replaceOAuthStartWithVerification,
   resetBrowserAuthorityReportForTest,
   registerOpenAiConnectIntent,
   restoreBrowserContinuation,
@@ -1281,94 +1280,78 @@ test.each(['recovery first', 'recovery last'] as const)(
   }
 );
 
-test.each(['store', 'replace'] as const)(
-  '%s requires a matched live subject but permits absent optional CAPTCHA',
-  async action => {
-    const { row } = await bootstrap();
-    const userId = 'oauth/google/fixture';
-    const captcha = 'c35250a3-523c-4aac-a4dc-9d952824bc83';
-    const dialect = new PgDialect();
-    const operations: string[] = [];
-    let users: { id: string; blockedReason: string | null }[] = [];
-    const tx = {
-      select: () => ({
-        from: (table: unknown) => ({
-          where: (predicate: SQL) => ({
-            orderBy: () => ({
-              for: async (mode: string) => {
-                expect(table).toBe(kilocode_users);
-                expect(mode).toBe('share');
-                expect(dialect.sqlToQuery(predicate).params).toContain(captcha);
-                operations.push('user');
-                return users;
-              },
-            }),
+test('store requires a matched live subject but permits absent optional CAPTCHA', async () => {
+  const { row } = await bootstrap();
+  const userId = 'oauth/google/fixture';
+  const captcha = 'c35250a3-523c-4aac-a4dc-9d952824bc83';
+  const dialect = new PgDialect();
+  const operations: string[] = [];
+  let users: { id: string; blockedReason: string | null }[] = [];
+  const tx = {
+    select: () => ({
+      from: (table: unknown) => ({
+        where: (predicate: SQL) => ({
+          orderBy: () => ({
             for: async (mode: string) => {
-              expect(table).toBe(web_browser_authorities);
-              expect(mode).toBe('no key update');
-              expect(dialect.sqlToQuery(predicate).params).toEqual(
-                expect.arrayContaining([row.binding_hash, row.generation])
-              );
-              operations.push('authority');
-              return [row];
+              expect(table).toBe(kilocode_users);
+              expect(mode).toBe('share');
+              expect(dialect.sqlToQuery(predicate).params).toContain(captcha);
+              operations.push('user');
+              return users;
             },
           }),
+          for: async (mode: string) => {
+            expect(table).toBe(web_browser_authorities);
+            expect(mode).toBe('no key update');
+            expect(dialect.sqlToQuery(predicate).params).toEqual(
+              expect.arrayContaining([row.binding_hash, row.generation])
+            );
+            operations.push('authority');
+            return [row];
+          },
         }),
       }),
-      insert: (table: unknown) => ({
-        values: async () => {
-          expect(table).toBe(web_browser_continuations);
-          operations.push('write');
-        },
-      }),
-      update: (table: unknown) => ({
-        set: () => ({
-          where: () => ({
-            returning: async () => {
-              expect(table).toBe(web_browser_continuations);
-              operations.push('write');
-              return [{ hash: 'synthetic' }];
-            },
-          }),
-        }),
-      }),
-    };
-    jest
-      .spyOn(db, 'transaction')
-      .mockImplementation((async (work: (connection: typeof tx) => Promise<unknown>) =>
-        work(tx)) as never);
-    const submit = (subject: string | null) =>
-      action === 'store'
-        ? storeBrowserContinuation('proof', row, {
-            kind: 'legacy_sign_in',
-            user_id: subject,
-            captcha_guid: captcha,
-          })
-            .then(() => true)
-            .catch(() => false)
-        : replaceOAuthStartWithVerification('state', 'proof', row, {}, captcha, subject);
+    }),
+    insert: (table: unknown) => ({
+      values: async () => {
+        expect(table).toBe(web_browser_continuations);
+        operations.push('write');
+      },
+    }),
+  };
+  jest
+    .spyOn(db, 'transaction')
+    .mockImplementation((async (work: (connection: typeof tx) => Promise<unknown>) =>
+      work(tx)) as never);
+  const submit = (subject: string | null) =>
+    storeBrowserContinuation('proof', row, {
+      kind: 'legacy_sign_in',
+      user_id: subject,
+      captcha_guid: captcha,
+    })
+      .then(() => true)
+      .catch(() => false);
 
-    for (const observed of [
-      [],
-      [{ id: captcha, blockedReason: null }],
-      [{ id: userId, blockedReason: createDeletionInProgressBlockedReason() }],
-      [{ id: userId, blockedReason: createSoftDeletedBlockedReason() }],
-    ]) {
-      users = observed;
-      operations.length = 0;
-      expect(await submit(userId)).toBe(false);
-      expect(operations).toEqual(['user']);
-    }
-    users = [{ id: userId, blockedReason: null }];
+  for (const observed of [
+    [],
+    [{ id: captcha, blockedReason: null }],
+    [{ id: userId, blockedReason: createDeletionInProgressBlockedReason() }],
+    [{ id: userId, blockedReason: createSoftDeletedBlockedReason() }],
+  ]) {
+    users = observed;
     operations.length = 0;
-    expect(await submit(userId)).toBe(true);
-    expect(operations).toEqual(['user', 'authority', 'write']);
-    users = [];
-    operations.length = 0;
-    expect(await submit(null)).toBe(true);
-    expect(operations).toEqual(['user', 'authority', 'write']);
+    expect(await submit(userId)).toBe(false);
+    expect(operations).toEqual(['user']);
   }
-);
+  users = [{ id: userId, blockedReason: null }];
+  operations.length = 0;
+  expect(await submit(userId)).toBe(true);
+  expect(operations).toEqual(['user', 'authority', 'write']);
+  users = [];
+  operations.length = 0;
+  expect(await submit(null)).toBe(true);
+  expect(operations).toEqual(['user', 'authority', 'write']);
+});
 
 test('a successor publication consumes the deletion sentinel instead of carrying it into a later end', async () => {
   const { result, row } = await bootstrap();

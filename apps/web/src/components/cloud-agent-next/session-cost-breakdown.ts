@@ -1,4 +1,4 @@
-import type { StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { getSessionUsageSummary, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 
 const COST_RECONCILIATION_EPSILON_USD = 1e-6;
 const MICRODOLLARS_PER_DISPLAY_UNIT = 10_000;
@@ -75,31 +75,10 @@ export function getSessionCostBreakdown(
   const persistedCostMicrodollars = sanitizeNonNegativeCost(persistedTotalCostMicrodollars);
   const liveCostUsd = sanitizeNonNegativeCost(liveTotalCostUsd);
   const liveCostMicrodollars = Math.round(liveCostUsd * 1_000_000);
-  let rootCostUsd = 0;
-
-  for (const message of messages) {
-    if (message.info.role !== 'assistant') {
-      continue;
-    }
-
-    let hasStepFinishPart = false;
-    let hasTaskToolPart = false;
-
-    for (const part of message.parts) {
-      if (part.type === 'step-finish' && Number.isFinite(part.cost) && part.cost >= 0) {
-        hasStepFinishPart = true;
-        rootCostUsd += part.cost;
-      }
-
-      if (part.type === 'tool' && part.tool === 'task') {
-        hasTaskToolPart = true;
-      }
-    }
-
-    if (!hasStepFinishPart && !hasTaskToolPart) {
-      rootCostUsd += sanitizeNonNegativeCost(message.info.cost);
-    }
-  }
+  const rootCostUsd = getSessionUsageSummary(messages).models.reduce(
+    (total, model) => total + model.costUsd,
+    0
+  );
 
   const subagentResidualUsd = liveCostUsd - rootCostUsd;
   const olderActivityResidualUsd = (persistedCostMicrodollars - liveCostMicrodollars) / 1_000_000;

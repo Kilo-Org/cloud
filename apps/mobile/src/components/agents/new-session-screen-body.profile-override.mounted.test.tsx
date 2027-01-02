@@ -3,6 +3,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
+import { type InstancePickerInstance } from '@/lib/picker-bridge';
 
 import { NewSessionScreenBody } from './new-session-screen-body';
 
@@ -39,6 +40,8 @@ type CapturedFormProps = {
   onSelectProfile: (id: string | null) => void;
   onModeChange: (mode: string) => void;
   onChangeRunOnInstance: (next: { connectionId: string } | null) => void;
+  runOnInstance: InstancePickerInstance | null;
+  instanceList: InstancePickerInstance[];
 };
 
 const routerPush = vi.hoisted(() => vi.fn());
@@ -96,6 +99,7 @@ const fixture = vi.hoisted(() => {
     initialMode: 'code' as string,
     profileListLoading: false as boolean,
     cliAgents: [] as { slug: string; name: string }[],
+    listInstancesData: undefined as { instances: InstancePickerInstance[] } | undefined,
     balance: 1 as number | undefined,
     models: [] as FixtureModelOption[],
     defaultModelView,
@@ -132,6 +136,9 @@ vi.mock('@tanstack/react-query', () => ({
     }
     if (key === 'agentProfiles.listCombined') {
       return idleQuery();
+    }
+    if (key === 'activeSessions.listInstances') {
+      return idleQuery(fixture.listInstancesData);
     }
     return idleQuery();
   },
@@ -497,15 +504,6 @@ vi.mock('@/lib/session-display-title', () => ({
   sessionDisplayTitle: (value: string | null) => value ?? 'Session',
 }));
 
-vi.mock('@/lib/run-on-destination', () => ({
-  followLiveRunOn: (row: unknown) => row,
-  PRESELECT_CLOUD_RUN_ON: 'cloud',
-  PRESELECT_COMPUTER_RUN_ON: 'computer',
-  readPreselectRunOn: () => null,
-  resolvePersistedRunOn: () => null,
-  shouldRestorePersistedRunOn: () => false,
-}));
-
 vi.mock('@/lib/remote-spawn-admission', () => ({
   startPlanRefusal: () => null,
 }));
@@ -622,6 +620,7 @@ afterEach(() => {
   fixture.initialMode = 'code';
   fixture.profileListLoading = false;
   fixture.cliAgents = [];
+  fixture.listInstancesData = undefined;
   fixture.balance = 1;
   fixture.models = [];
   fixture.modelView = { ...fixture.defaultModelView };
@@ -855,6 +854,41 @@ describe('NewSessionScreenBody profile override', () => {
     expect(formProps.current?.eligibilityNotice).toBeNull();
     expect(formProps.current?.isStartDisabled).toBe(false);
     expect(formProps.current?.startBlockedReason).toBeNull();
+  });
+
+  it('follows a refreshed live row with the same connection id and settles', () => {
+    const live: InstancePickerInstance = {
+      connectionId: 'conn-1',
+      name: 'MacBook',
+      projectName: 'kilo',
+      kind: 'cli',
+      startedAt: null,
+      gitBranch: 'main',
+    };
+    fixture.listInstancesData = { instances: [live] };
+    act(() => {
+      renderer = TestRenderer.create(<NewSessionScreenBody />);
+    });
+
+    const staleSnapshot: InstancePickerInstance = {
+      ...live,
+      gitBranch: null,
+      version: '0.9.0',
+    };
+    act(() => {
+      formProps.current?.onChangeRunOnInstance(staleSnapshot);
+    });
+
+    expect(formProps.current?.runOnInstance).toBe(live);
+    const settledInstance = formProps.current?.runOnInstance;
+    const settledList = formProps.current?.instanceList;
+
+    act(() => {
+      renderer?.update(<NewSessionScreenBody />);
+    });
+
+    expect(formProps.current?.runOnInstance).toBe(settledInstance);
+    expect(formProps.current?.instanceList).toBe(settledList);
   });
 
   it('does not offer the Cloud override profile agents on a computer target', () => {

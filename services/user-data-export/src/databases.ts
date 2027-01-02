@@ -461,11 +461,12 @@ export function createStateDb(binding: HyperdriveBinding) {
       `);
       return rows.rows;
     },
-    async markExpired(exportId: string): Promise<void> {
+    async markExportsExpired(exportIds: string[]): Promise<void> {
+      if (exportIds.length === 0) return;
       await db.execute(sql`
         UPDATE user_data_exports
         SET status = 'expired', r2_object_key = NULL, r2_etag = NULL, updated_at = now()
-        WHERE id = ${exportId} AND status = 'ready' AND expires_at <= now()
+        WHERE id = ANY(${sql.param(exportIds)}::uuid[]) AND status = 'ready' AND expires_at <= now()
       `);
     },
     async failedMultipartUploads(): Promise<MultipartUpload[]> {
@@ -478,11 +479,12 @@ export function createStateDb(binding: HyperdriveBinding) {
       `);
       return rows.rows;
     },
-    async clearMultipartUpload(exportId: string): Promise<void> {
+    async clearMultipartUploads(exportIds: string[]): Promise<void> {
+      if (exportIds.length === 0) return;
       await db.execute(sql`
         UPDATE user_data_exports
         SET multipart_upload_id = NULL, updated_at = now()
-        WHERE id = ${exportId} AND status = 'failed'
+        WHERE id = ANY(${sql.param(exportIds)}::uuid[]) AND status = 'failed'
       `);
     },
     async pendingObjectDeletions(): Promise<ObjectDeletion[]> {

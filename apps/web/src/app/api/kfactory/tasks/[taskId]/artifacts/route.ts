@@ -1,14 +1,10 @@
 import { z } from 'zod';
-import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
-import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
+import { kfactoryDocumentUnitIdSchema } from '@/lib/kfactory/documents';
 import {
-  kfactoryBrowserWriteRefusal,
   kfactoryErrorResponse,
   kfactoryHeadNotAllowed,
   kfactoryJsonResponse,
 } from '@/lib/kfactory/http';
-import { kfactoryIdempotencyKeySchema } from '@/lib/kfactory/idempotency';
-import { kfactoryDocumentUnitIdSchema } from '@/lib/kfactory/documents';
 import { kfactoryWorkflowNameSchema } from '@/lib/kfactory/workflows';
 import {
   KFactoryArtifactCursorError,
@@ -20,8 +16,13 @@ import {
   listKFactoryArtifactsForOwner,
   publishKFactoryArtifactForOwner,
 } from '@/lib/kfactory/handoff-runtime';
+import {
+  admitKFactoryRoute,
+  kfactoryStorageUnavailable,
+  parseKFactoryRouteIds,
+  validateKFactoryWriteRequest,
+} from '@/lib/kfactory/route-handlers';
 
-const TaskId = z.uuid();
 const ListLimit = z.coerce.number().int().min(1).max(MAX_KFACTORY_ARTIFACT_LIST_LIMIT);
 
 export function HEAD(): Response {
@@ -32,11 +33,11 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ taskId: string }> }
 ): Promise<Response> {
-  const admission = await admitKFactoryApiRequest(request);
-  if (!admission.allowed) return admission.response;
+  const admitted = await admitKFactoryRoute(request);
+  if (!admitted.ok) return admitted.response;
 
-  const taskId = TaskId.safeParse((await params).taskId);
-  if (!taskId.success) return kfactoryErrorResponse(404, 'not_found');
+  const parsedIds = await parseKFactoryRouteIds(params, ['taskId']);
+  if (!parsedIds.ok) return parsedIds.response;
 
   const url = new URL(request.url);
   const limitParam = url.searchParams.get('limit');
@@ -77,14 +78,18 @@ export async function GET(
   const cursorParam = url.searchParams.get('cursor');
 
   try {
-    const result = await listKFactoryArtifactsForOwner(admission.ownerId, taskId.data, {
-      ...(producerUnitId !== undefined ? { producerUnitId } : {}),
-      ...(consumerUnitId !== undefined ? { consumerUnitId } : {}),
-      ...(documentId !== undefined ? { documentId } : {}),
-      ...(role !== undefined ? { role } : {}),
-      ...(limit !== undefined ? { limit } : {}),
-      ...(cursorParam !== null ? { cursor: cursorParam } : {}),
-    });
+    const result = await listKFactoryArtifactsForOwner(
+      admitted.admission.ownerId,
+      parsedIds.ids.taskId,
+      {
+        ...(producerUnitId !== undefined ? { producerUnitId } : {}),
+        ...(consumerUnitId !== undefined ? { consumerUnitId } : {}),
+        ...(documentId !== undefined ? { documentId } : {}),
+        ...(role !== undefined ? { role } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(cursorParam !== null ? { cursor: cursorParam } : {}),
+      }
+    );
     if (result.status === 'invalid_request') return kfactoryErrorResponse(400, 'invalid_request');
     if (result.status === 'not_found') return kfactoryErrorResponse(404, 'not_found');
     return kfactoryJsonResponse({
@@ -95,8 +100,7 @@ export async function GET(
     if (error instanceof KFactoryArtifactCursorError) {
       return kfactoryErrorResponse(400, 'invalid_cursor');
     }
-    console.warn('KFactory artifacts read unavailable');
-    return kfactoryErrorResponse(503, 'unavailable');
+    return kfactoryStorageUnavailable('KFactory artifacts read unavailable');
   }
 }
 
@@ -104,39 +108,22 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ taskId: string }> }
 ): Promise<Response> {
-  const admission = await admitKFactoryApiRequest(request);
-  if (!admission.allowed) return admission.response;
-
-  const writeRefusal = kfactoryBrowserWriteRefusal(request, admission.credential);
-  if (writeRefusal) return writeRefusal;
-
-  const taskId = TaskId.safeParse((await params).taskId);
-  if (!taskId.success) return kfactoryErrorResponse(404, 'not_found');
-
-  const idempotencyKey = kfactoryIdempotencyKeySchema.safeParse(
-    request.headers.get('idempotency-key')
-  );
-  if (!idempotencyKey.success) return kfactoryErrorResponse(400, 'invalid_idempotency_key');
-
-  let body: unknown;
-  try {
-    body = await readBoundedJson(request, MAX_KFACTORY_ARTIFACT_REQUEST_BYTES);
-  } catch (error) {
-    if (error instanceof BoundedJsonTooLargeError) {
-      return kfactoryErrorResponse(413, 'payload_too_large');
-    }
-    throw error;
-  }
-  const parsed = publishKFactoryArtifactInputSchema.safeParse(body);
-  if (!parsed.success) return kfactoryErrorResponse(400, 'invalid_request');
+  const validated = await validateKFactoryWriteRequest({
+    request,
+    params,
+    paramKeys: ['taskId'],
+    schema: publishKFactoryArtifactInputSchema,
+    maxBytes: MAX_KFACTORY_ARTIFACT_REQUEST_BYTES,
+  });
+  if (!validated.ok) return validated.response;
 
   try {
     const result = await publishKFactoryArtifactForOwner(
-      admission.ownerId,
-      admission.actorUserId,
-      taskId.data,
-      idempotencyKey.data,
-      parsed.data
+      validated.admission.ownerId,
+      validated.admission.actorUserId,
+      validated.ids.taskId,
+      validated.idempotencyKey,
+      validated.body
     );
     if (result.status === 'invalid_request') return kfactoryErrorResponse(400, 'invalid_request');
     if (result.status === 'not_found') return kfactoryErrorResponse(404, 'not_found');
@@ -149,7 +136,6 @@ export async function POST(
       status: result.status === 'applied' ? 201 : 200,
     });
   } catch {
-    console.warn('KFactory artifact write unavailable');
-    return kfactoryErrorResponse(503, 'unavailable');
+    return kfactoryStorageUnavailable('KFactory artifact write unavailable');
   }
 }

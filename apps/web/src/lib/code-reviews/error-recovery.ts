@@ -1,5 +1,5 @@
 import { getGitLabIntegrationHref } from './action-required-shared';
-import { isGitLabReviewCredentialRejectedMessage } from './errors';
+import { isGitLabReviewCredentialRejectedMessage } from '@kilocode/app-shared/code-review';
 
 export type CodeReviewFailureRecovery = {
   href: string;

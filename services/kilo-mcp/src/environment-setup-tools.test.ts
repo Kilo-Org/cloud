@@ -268,18 +268,17 @@ describe('environment setup tool execution', () => {
       expect(tool.inputSchema.properties).not.toHaveProperty('runId');
       expect(tool.inputSchema.required).not.toContain('runId');
       expect(tool.inputSchema.additionalProperties).toBe(false);
+      const operation = environmentSetupOperations.find(entry => entry.name === tool.name)!;
+      expect(tool.inputSchema).toEqual(
+        cloudAgentAuthorityInputSchema(authority, environmentSetupProcedure(operation.procedure))
+      );
       if (tool.name === 'update_environment_draft') {
         expect(tool.inputSchema.properties).not.toHaveProperty('requiredHosts');
-      } else {
-        const operation = environmentSetupOperations.find(entry => entry.name === tool.name)!;
-        expect(tool.inputSchema).toEqual(
-          cloudAgentAuthorityInputSchema(authority, environmentSetupProcedure(operation.procedure))
-        );
       }
     }
   });
 
-  it('resolves only the invoked tool schema once while warm and never converts updateDraft through the authority builder', async () => {
+  it('resolves only the invoked canonical tool schema once while warm', async () => {
     clearEnvironmentSetupToolSchemaCache();
     const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
     try {
@@ -289,8 +288,9 @@ describe('environment setup tool execution', () => {
       expect(resolver).toHaveBeenCalledTimes(1);
       resolver.mockClear();
       await run('update_environment_draft', { expectedRevision: 1, script: 'true' });
+      expect(resolver).toHaveBeenCalledTimes(1);
       await run('update_environment_draft', { expectedRevision: 1, script: 'true' });
-      expect(resolver).not.toHaveBeenCalled();
+      expect(resolver).toHaveBeenCalledTimes(1);
     } finally {
       resolver.mockRestore();
     }

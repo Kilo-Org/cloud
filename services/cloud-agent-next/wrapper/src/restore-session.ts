@@ -21,11 +21,11 @@ import {
   unlinkPinnedEntryAt,
   unlinkTrustedFileAt,
 } from './control-plane/sandbox-files.js';
+import { ISOLATED_GIT_CONFIG_ARGS, ISOLATED_GIT_ENV } from './control-plane/git-isolation.js';
 import {
   createWorkloadSpawn,
   grantWorkloadReadAccess,
   separatesFromWrapper,
-  WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
   type WorkloadIdentity,
 } from './control-plane/workload-identity.js';
 import {
@@ -40,15 +40,6 @@ import {
   logToFile,
   runProcess,
 } from './utils.js';
-
-const ISOLATED_GIT_ENV: NodeJS.ProcessEnv = {
-  GIT_CONFIG_NOSYSTEM: '1',
-  GIT_CONFIG_GLOBAL: '/dev/null',
-  GIT_ATTR_NOSYSTEM: '1',
-  GIT_TERMINAL_PROMPT: '0',
-  GIT_NO_REPLACE_OBJECTS: '1',
-  GIT_LFS_SKIP_SMUDGE: '1',
-};
 
 const STRIPPED_GIT_ENV_KEYS = new Set([
   'GIT_DIR',
@@ -73,17 +64,7 @@ const STRIPPED_GIT_ENV_KEYS = new Set([
 const ISOLATED_GIT_GLOBAL_ARGS = [
   '--no-pager',
   '--no-optional-locks',
-  ...WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
-  '-c',
-  'core.attributesFile=/dev/null',
-  '-c',
-  'filter.lfs.smudge=',
-  '-c',
-  'filter.lfs.clean=',
-  '-c',
-  'filter.lfs.process=',
-  '-c',
-  'filter.lfs.required=false',
+  ...ISOLATED_GIT_CONFIG_ARGS,
 ] as const;
 
 function isolatedGitEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {

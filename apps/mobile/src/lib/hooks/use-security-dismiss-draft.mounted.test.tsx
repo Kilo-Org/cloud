@@ -1210,5 +1210,6 @@ describe('securityDismissFailureCopy stored refusal', () => {
     expect(securityDismissFailureCopy({ lastError: 'boom', lastErrorKey: null }, true)).toBe(
       'boom'
     );
+    expect(securityDismissFailureCopy({ lastError: 'boom' }, true)).toBe('boom');
   });
 });

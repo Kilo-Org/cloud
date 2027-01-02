@@ -15,6 +15,7 @@ import { kfactoryPgConfig, type KFactoryDatabase } from './database';
 import { createKFactoryDocument, reviseKFactoryDocument } from './documents';
 import { publishKFactoryHandoff } from './handoffs';
 import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
+import { memoryStore } from '@/tests/helpers/kfactory.helper';
 import { createKFactoryMessage } from './messages';
 import { kfactoryJournal, taskRevisions } from './schema';
 import {
@@ -40,23 +41,6 @@ import {
   prdDrivenWorkflow,
   quickFixWorkflow,
 } from './workflows.fixture';
-
-function memoryStore() {
-  const objects = new Map<string, string>();
-  const store: KFactoryBlobStore = {
-    put: async (key, text) => {
-      objects.set(key, text);
-    },
-    get: async key => {
-      const text = objects.get(key);
-      return text === undefined ? null : new Response(text).body;
-    },
-    delete: async key => {
-      objects.delete(key);
-    },
-  };
-  return { objects, store };
-}
 
 async function createConfigurationPin(
   db: KFactoryDatabase,

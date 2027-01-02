@@ -7,7 +7,7 @@ import {
   resolveSettledInvoicePayment,
 } from './stripe-handlers-utils';
 import { addOneMonthToIssueMonth, getPreviousIssueMonth } from './issue-month';
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 
 describe('addOneMonthToIssueMonth', () => {
   it('adds one month to a mid-year month', () => {
@@ -497,37 +497,37 @@ describe('resolveSettledInvoicePayment', () => {
   });
 });
 
-describe('isStripeSubscriptionEnded', () => {
+describe('isKiloPassSubscriptionEndedStatus', () => {
   it('returns true for canceled status', () => {
-    expect(isStripeSubscriptionEnded('canceled')).toBe(true);
+    expect(isKiloPassSubscriptionEndedStatus('canceled')).toBe(true);
   });
 
   it('returns true for unpaid status', () => {
-    expect(isStripeSubscriptionEnded('unpaid')).toBe(true);
+    expect(isKiloPassSubscriptionEndedStatus('unpaid')).toBe(true);
   });
 
   it('returns true for incomplete_expired status', () => {
-    expect(isStripeSubscriptionEnded('incomplete_expired')).toBe(true);
+    expect(isKiloPassSubscriptionEndedStatus('incomplete_expired')).toBe(true);
   });
 
   it('returns false for active status', () => {
-    expect(isStripeSubscriptionEnded('active')).toBe(false);
+    expect(isKiloPassSubscriptionEndedStatus('active')).toBe(false);
   });
 
   it('returns false for trialing status', () => {
-    expect(isStripeSubscriptionEnded('trialing')).toBe(false);
+    expect(isKiloPassSubscriptionEndedStatus('trialing')).toBe(false);
   });
 
   it('returns false for past_due status', () => {
-    expect(isStripeSubscriptionEnded('past_due')).toBe(false);
+    expect(isKiloPassSubscriptionEndedStatus('past_due')).toBe(false);
   });
 
   it('returns false for incomplete status', () => {
-    expect(isStripeSubscriptionEnded('incomplete')).toBe(false);
+    expect(isKiloPassSubscriptionEndedStatus('incomplete')).toBe(false);
   });
 
   it('returns false for paused status', () => {
-    expect(isStripeSubscriptionEnded('paused')).toBe(false);
+    expect(isKiloPassSubscriptionEndedStatus('paused')).toBe(false);
   });
 });
 

@@ -8,6 +8,7 @@ import {
   kilo2AssetKey,
 } from './kilo2-source-messages';
 import {
+  kilo2FileContentSchema,
   kilo2MessageSchema,
   kilo2PartId,
   type Kilo2Message,
@@ -1221,6 +1222,48 @@ describe('canonical native snapshot projection', () => {
         .find(message => message.info.id === 'msg_remote_result')
         ?.parts.filter(part => part.type === 'file')
     ).toEqual([]);
+  });
+
+  it('parses completed tool file entries once per message across snapshot guards and projection', () => {
+    const message: Kilo2Message = {
+      id: 'msg_single_parse',
+      type: 'assistant',
+      time: { created: 1, completed: 2 },
+      content: [
+        {
+          type: 'tool',
+          id: 'call_single_parse',
+          name: 'read',
+          state: {
+            status: 'completed',
+            input: {},
+            content: [
+              { type: 'file', uri: 'data:image/png;base64,AQID', mime: 'image/png' },
+              {
+                type: 'file',
+                uri: 'data:application/pdf;base64,JVBERg==',
+                mime: 'application/pdf',
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const snapshot = {
+      position: 20,
+      revision: 4,
+      session: nativeSession,
+      messages: [{ seq: 1, message }],
+      entities: [],
+    };
+    const parse = jest.spyOn(kilo2FileContentSchema, 'safeParse');
+    try {
+      const projection = projectNativeSnapshot(snapshot);
+      expect(projection.messages[0]?.parts.filter(part => part.type === 'file')).toHaveLength(2);
+      expect(parse).toHaveBeenCalledTimes(2);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it('retains incomplete native metadata but does not project it as an empty complete answer', async () => {

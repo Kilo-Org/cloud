@@ -1,11 +1,11 @@
 import { useRouter } from 'expo-router';
-import { type RefObject, useContext, useEffect, useRef } from 'react';
+import { type RefObject, useEffect, useRef } from 'react';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
-import { NavigationContext } from '@/lib/navigation/navigation-context';
+import { useNavigationFocusRead } from '@/lib/navigation/route-focus';
 import { useMutedDisabledInk, useThemeColors } from '@/lib/hooks/use-theme-colors';
 
 /**
@@ -35,19 +35,15 @@ export function SettingsSaveButton({
   skipNextGuardRef: RefObject<boolean>;
 }>) {
   const router = useRouter();
+  const isRouteFocused = useNavigationFocusRead();
   const colors = useThemeColors();
   const mutedDisabledInk = useMutedDisabledInk();
   const { t } = useTranslation();
-  // A save that settles after this screen is gone must not pop the stack from
-  // behind: the discard path of the screen's back guard, or the disabled-config
-  // replace, can unmount this instance while its mutation is still in flight.
-  // The unmount flag covers the pop and the conditional renders; the focus read
-  // covers the route that blurred without unmounting (a screen replaced over
-  // this one). Same context object as `useRouteFocused`, read at settle time —
-  // the route can blur after the last render and before the promise resolves,
-  // so the render-time value is not trustworthy. A caller outside a navigator
-  // (and a harness with a partial expo-router mock) has no navigation object:
-  // the read is `undefined` and degrades to "current".
+  // A save that settles after this screen unmounts or its route blurs must not
+  // pop the stack or arm the guard bypass behind the user's back. The unmount
+  // flag covers the pop; `useNavigationFocusRead` covers a route replaced
+  // without unmounting by reading focus at settle time (the render-time value
+  // can go stale), and degrades to focused outside a navigator.
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -55,7 +51,6 @@ export function SettingsSaveButton({
       mountedRef.current = false;
     };
   }, []);
-  const navigation = useContext(NavigationContext) as { isFocused?: () => boolean } | undefined;
   // Admission is not owned here. Every caller's `onSave` runs through
   // `useSettingsSaveFeedback().run`, whose `surface-feedback.begin()` is the
   // family's one admission authority — it refuses a save while another is in
@@ -92,7 +87,7 @@ export function SettingsSaveButton({
             // the guard bypass and the pop — a skip flag set without the
             // navigation it was armed for would swallow the next genuine
             // back confirmation on whatever screen is on top now.
-            if (mountedRef.current && (navigation?.isFocused?.() ?? true)) {
+            if (mountedRef.current && isRouteFocused()) {
               skipNextGuardRef.current = true;
               router.back();
             }

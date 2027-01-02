@@ -4,6 +4,8 @@ const ADDED_WAIT_BUDGET_MS = 500;
 const TIMER_DISPATCH_RESERVE_MS = 25;
 
 export interface DOReplayBudget {
+  readonly signal?: AbortSignal;
+  readonly callerDeadlineAt?: number;
   replay<T>(operation: () => Promise<T>, rejectedAt: number): Promise<ReplayResult<T>>;
 }
 type ReplayResult<T> = { addedWaitMs: number } & (
@@ -24,6 +26,8 @@ export function createDOReplayBudget(
   let activeSince: number | undefined;
 
   return {
+    ...(signal === undefined ? {} : { signal }),
+    callerDeadlineAt,
     async replay<T>(operation: () => Promise<T>, rejectedAt: number): Promise<ReplayResult<T>> {
       const now = Date.now();
       const activeElapsedMs = activeSince === undefined ? 0 : now - activeSince;
@@ -44,13 +48,28 @@ export function createDOReplayBudget(
           { deadlineAt, ...(signal === undefined ? {} : { signal }) },
           async scopeSignal => {
             const waited = Promise.withResolvers<void>();
-            setTimeout(waited.resolve, jitterMs);
-            await waited.promise;
-            scopeSignal.throwIfAborted();
+            const onAbort = () => {
+              clearTimeout(timer);
+              scopeSignal.removeEventListener('abort', onAbort);
+              waited.resolve();
+            };
+            const timer = setTimeout(() => {
+              scopeSignal.removeEventListener('abort', onAbort);
+              waited.resolve();
+            }, jitterMs);
+            scopeSignal.addEventListener('abort', onAbort, { once: true });
+            if (scopeSignal.aborted) onAbort();
             try {
-              return await operation();
-            } catch (cause) {
-              throw new Error('Durable Object replay RPC failed', { cause });
+              await waited.promise;
+              scopeSignal.throwIfAborted();
+              try {
+                return await operation();
+              } catch (cause) {
+                throw new Error('Durable Object replay RPC failed', { cause });
+              }
+            } finally {
+              clearTimeout(timer);
+              scopeSignal.removeEventListener('abort', onAbort);
             }
           }
         );

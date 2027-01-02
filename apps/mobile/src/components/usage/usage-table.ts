@@ -2,6 +2,7 @@
 import { inferenceProviderName } from '@kilocode/app-shared/inference-provider-names';
 import {
   createEmptyUsageFilters,
+  USAGE_DIMENSION_FILTER_FIELDS,
   USAGE_FILTER_KEYS,
   USAGE_UI_DIMENSIONS,
 } from '@kilocode/app-shared/utils';
@@ -70,6 +71,17 @@ export const USAGE_TABLE_ROW_LIMIT = 10_000;
 
 const EncodedUsageFiltersSchema = z.record(z.string(), z.array(z.string()));
 
+const LEGACY_USAGE_FILTER_KEY_FALLBACKS = [
+  [
+    USAGE_DIMENSION_FILTER_FIELDS.provider.include,
+    USAGE_DIMENSION_FILTER_FIELDS.inferenceProvider.include,
+  ],
+  [
+    USAGE_DIMENSION_FILTER_FIELDS.provider.exclude,
+    USAGE_DIMENSION_FILTER_FIELDS.inferenceProvider.exclude,
+  ],
+] as const;
+
 function firstQueryValue(value: string | string[] | undefined): string | undefined {
   const first = Array.isArray(value) ? value[0] : value;
   return first === undefined || first === '' ? undefined : first;
@@ -98,6 +110,12 @@ function filtersFromRecord(record: Record<string, string[]>): UsageFilters {
     const values = record[key];
     if (values !== undefined) {
       filters[key] = values;
+    }
+  }
+  for (const [legacyKey, canonicalKey] of LEGACY_USAGE_FILTER_KEY_FALLBACKS) {
+    const legacyValues = record[legacyKey];
+    if (record[canonicalKey] === undefined && legacyValues !== undefined) {
+      filters[canonicalKey] = legacyValues;
     }
   }
   return filters;

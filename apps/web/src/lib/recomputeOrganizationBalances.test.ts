@@ -382,7 +382,7 @@ describe('recomputeOrganizationBalances', () => {
     const org = await createTestOrg(ownerId, {
       total_microdollars_acquired: 5_000_000,
       microdollars_used: 1_000_000,
-      microdollars_balance: 4_000_000,
+      microdollars_balance: 1_234_567,
     });
     orgId = org.id;
 
@@ -396,14 +396,28 @@ describe('recomputeOrganizationBalances', () => {
       created_at: '2024-01-01T00:00:00Z',
     });
 
-    await recomputeOrganizationBalances({ organizationId: orgId });
+    await db.insert(microdollar_usage).values({
+      kilo_user_id: ownerId,
+      organization_id: orgId,
+      cost: 1_000_000,
+      input_tokens: 100,
+      output_tokens: 50,
+      cache_write_tokens: 0,
+      cache_hit_tokens: 0,
+      created_at: '2024-01-02T00:00:00Z',
+    });
+
+    const result = await recomputeOrganizationBalances({ organizationId: orgId });
+    expect(result.success).toBe(true);
+    if (!result.success) throw new Error(result.error);
+    expect(result.accounting_error_mUsd).toBe(0);
 
     const updatedOrg = await db.query.organizations.findFirst({
       where: eq(organizations.id, orgId),
     });
-    expect(updatedOrg!.microdollars_balance).toBe(
-      updatedOrg!.total_microdollars_acquired - updatedOrg!.microdollars_used
-    );
+    expect(updatedOrg!.total_microdollars_acquired).toBe(5_000_000);
+    expect(updatedOrg!.microdollars_used).toBe(1_000_000);
+    expect(updatedOrg!.microdollars_balance).toBe(4_000_000);
   });
 
   it('includes Exa charged usage in recomputed microdollars_used', async () => {

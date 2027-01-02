@@ -7,18 +7,18 @@ import type { SandboxSessionV2 } from '../../src/control-plane/session/session-d
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
 import { createMessageId } from '../../src/session/message-id.js';
-import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
-import type {
-  ControlPlanePromptPayload,
-  ControlPlaneWrapperFrame,
-} from '../../src/shared/control-plane-protocol.js';
+import type { ControlPlaneWrapperFrame } from '../../src/shared/control-plane-protocol.js';
 import { FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
 import { createFakeProvider, type FakeProvider } from './helpers/fake-provider.js';
+import {
+  buildFacadePromptPayload,
+  buildFacadeSessionMetadata,
+  clearFacadeRoots,
+  seedFacadeRoots,
+} from './helpers/kilo-facade-fixture.js';
 import { connectAndHello, installSandbox, startWrapperPump } from './helpers/sandbox-fixture.js';
 import { createSseDataReader, readSseUntil } from './helpers/sse-reader.js';
 import {
-  clearTestSessionIngestState,
-  writeTestSessionIngestState,
   TEST_SESSION_INGEST_ROOTS_KEY,
   type TestSessionIngestRoot,
 } from './helpers/session-ingest-double.js';
@@ -48,32 +48,16 @@ const cloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
 const publicDirectory = `/cloud-agent/sessions/${kiloSessionId}`;
 
 function metadata(input: { sessionId: string; kiloSessionId: string; sandboxId: string }) {
-  return parseSessionMetadata({
-    metadataSchemaVersion: 2,
-    identity: {
-      sessionId: input.sessionId,
-      userId: USER_ID,
-      orgId: ORG_ID,
-      createdOnPlatform: 'desktop',
-    },
-    auth: { kiloSessionId: input.kiloSessionId, kilocodeToken: KILO_TOKEN },
-    agent: { mode: 'code', model: 'test/model' },
-    repository: { type: 'git', url: 'https://github.com/acme/widgets.git', platform: 'github' },
-    workspace: {
-      branchName: 'kilo/cold-runtime',
-      sandboxId: input.sandboxId,
-      sandboxProvider: 'cloudflare-containers',
-    },
-    lifecycle: { version: 1, timestamp: 1 },
+  return buildFacadeSessionMetadata({
+    sessionId: input.sessionId,
+    userId: USER_ID,
+    orgId: ORG_ID,
+    createdOnPlatform: 'desktop',
+    kiloSessionId: input.kiloSessionId,
+    kiloToken: KILO_TOKEN,
+    branchName: 'kilo/cold-runtime',
+    sandboxId: input.sandboxId,
   });
-}
-
-function promptPayload(prompt: string, messageId = createMessageId()): ControlPlanePromptPayload {
-  return {
-    messageId,
-    turn: { type: 'prompt', prompt },
-    agent: { mode: 'code', model: 'test/model' },
-  };
 }
 
 type ColdSession = {
@@ -113,17 +97,11 @@ async function readBillingContext(stub: DurableObjectStub<SandboxControlV2>): Pr
 }
 
 function seedRoot(root: TestSessionIngestRoot): Promise<void> {
-  const facade = env.USER_KILO_FACADE.get(env.USER_KILO_FACADE.idFromName(userId));
-  return runInDurableObject(facade, async (_instance, state) => {
-    await writeTestSessionIngestState(state.storage, { roots: [root] });
-  });
+  return seedFacadeRoots(USER_ID, [root]);
 }
 
 function clearRoots(): Promise<void> {
-  const facade = env.USER_KILO_FACADE.get(env.USER_KILO_FACADE.idFromName(userId));
-  return runInDurableObject(facade, async (_instance, state) => {
-    await clearTestSessionIngestState(state.storage);
-  });
+  return clearFacadeRoots(USER_ID);
 }
 
 function clearSessionSync(): Promise<void> {
@@ -331,7 +309,7 @@ describe('hosted session cold reads', { timeout: 30_000 }, () => {
   it('refuses native reads and answers once the runtime generation is lost', async () => {
     const cold = await openColdSession();
     await seedRoot({ kiloSessionId, cloudAgentSessionId, title: 'lost runtime' });
-    const message = promptPayload('start a turn');
+    const message = buildFacadePromptPayload(createMessageId(), 'start a turn');
     await cold.stub.createSessionWithInitialAdmission({
       metadata: metadata({
         sessionId: cloudAgentSessionId,
@@ -413,7 +391,7 @@ describe('hosted session cold reads', { timeout: 30_000 }, () => {
   it('keeps durable history intact and refuses a replayed intent when the provider fails', async () => {
     const cold = await openColdSession();
     cold.provider.failFirstCreate = true;
-    const firstMessage = promptPayload('first attempt');
+    const firstMessage = buildFacadePromptPayload(createMessageId(), 'first attempt');
 
     await cold.stub.createSessionWithInitialAdmission({
       metadata: metadata({

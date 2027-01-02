@@ -1,8 +1,8 @@
 import { isStalePastAlarm } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 
-const CLEANUP_INTERVAL_MS = 3_600_000; // 1 hour
 const TTL_MS = 86_400_000; // 24 hours
+const FALLBACK_CLEANUP_INTERVAL_MS = 3_600_000; // 1 hour
 const LIST_BATCH_SIZE = 1000;
 const KV_BATCH_LIMIT = 128;
 const EXP_PREFIX = 'exp:';
@@ -17,6 +17,16 @@ function msgKey(messageId: string): string {
   return `${MSG_PREFIX}${messageId}`;
 }
 
+/** Returns the padded timestamp from a well-formed `exp:<16 digits>:<id>` key. */
+function parseExpiryTimestamp(key: string): number | null {
+  if (!key.startsWith(EXP_PREFIX)) return null;
+  const rest = key.slice(EXP_PREFIX.length);
+  if (rest.length < 17 || rest[16] !== ':') return null;
+  const digits = rest.slice(0, 16);
+  if (!/^\d{16}$/.test(digits)) return null;
+  return Number(digits);
+}
+
 export class GmailPushIdempotency extends DurableObject {
   /**
    * Cached timestamp of the currently armed cleanup alarm. Treated as valid only
@@ -25,6 +35,8 @@ export class GmailPushIdempotency extends DurableObject {
   private alarmScheduledAt: number | null = null;
   /** Coalesces concurrent alarm checks so a cold object issues one get/set alarm. */
   private alarmCheckInFlight: Promise<void> | null = null;
+  /** Deadline requested by the in-flight alarm check, or null when idle. */
+  private alarmCheckDeadline: number | null = null;
   /**
    * Single-entry cache of the `exp:<padded-ts>:` prefix. Bursts of messages in the
    * same millisecond reuse the padded timestamp instead of re-formatting it.
@@ -40,28 +52,47 @@ export class GmailPushIdempotency extends DurableObject {
     return this.cachedExpPrefix;
   }
 
-  private async ensureCleanupAlarm(): Promise<void> {
-    if (this.alarmScheduledAt !== null && Date.now() < this.alarmScheduledAt) return;
-    if (this.alarmCheckInFlight) return this.alarmCheckInFlight;
+  private async ensureCleanupAlarm(deadline: number): Promise<void> {
+    for (;;) {
+      const cached = this.alarmScheduledAt;
+      if (cached !== null && Date.now() < cached && cached <= deadline) return;
 
-    this.alarmCheckInFlight = (async () => {
-      try {
-        const now = Date.now();
-        const existing = await this.ctx.storage.getAlarm();
-        if (existing !== null && !isStalePastAlarm(existing, now)) {
-          // Preserve any live pre-existing alarm (future or recently due) instead of pushing it forward.
-          if (existing > now) this.alarmScheduledAt = existing;
-          return;
-        }
-        const target = now + CLEANUP_INTERVAL_MS;
-        await this.ctx.storage.setAlarm(target);
-        this.alarmScheduledAt = target;
-      } finally {
-        this.alarmCheckInFlight = null;
+      const inFlight = this.alarmCheckInFlight;
+      if (inFlight) {
+        const inFlightDeadline = this.alarmCheckDeadline;
+        await inFlight;
+        // An in-flight check for an equal or earlier deadline already satisfies
+        // this request. A later one may have left the alarm too far out, so
+        // re-evaluate against the new deadline instead of dropping it.
+        if (inFlightDeadline !== null && inFlightDeadline <= deadline) return;
+        continue;
       }
-    })();
 
-    await this.alarmCheckInFlight;
+      this.alarmCheckDeadline = deadline;
+      this.alarmCheckInFlight = (async () => {
+        try {
+          const now = Date.now();
+          const existing = await this.ctx.storage.getAlarm();
+          if (existing !== null && !isStalePastAlarm(existing, now)) {
+            // Preserve a live alarm that fires no later than the requested deadline
+            // (future or recently due). A later alarm is pulled earlier.
+            if (existing <= now || existing <= deadline) {
+              if (existing > now) this.alarmScheduledAt = existing;
+              return;
+            }
+          }
+          const target = Math.max(deadline, now + 1);
+          await this.ctx.storage.setAlarm(target);
+          this.alarmScheduledAt = target;
+        } finally {
+          this.alarmCheckInFlight = null;
+          this.alarmCheckDeadline = null;
+        }
+      })();
+
+      await this.alarmCheckInFlight;
+      return;
+    }
   }
 
   /** Returns true if messageId was already processed. If new, marks it and returns false. */
@@ -75,13 +106,14 @@ export class GmailPushIdempotency extends DurableObject {
     entries[key] = now;
     entries[this.expPrefix(now) + messageId] = key;
     await storage.put(entries);
-    try {
-      await this.ensureCleanupAlarm();
-    } catch (error) {
-      // Housekeeping is best-effort; the message is already marked, so a scheduling
-      // failure must not reject checkAndMark and cause retries to drop the message.
-      console.warn('[gmail-push] Failed to schedule idempotency cleanup alarm', error);
-    }
+    // Housekeeping is best-effort and must not gate message acknowledgement; the
+    // message is already marked, so scheduling runs in the background and failures
+    // are contained instead of rejecting the waitUntil task.
+    this.ctx.waitUntil(
+      this.ensureCleanupAlarm(now + TTL_MS).catch(error => {
+        console.warn('[gmail-push] Failed to schedule idempotency cleanup alarm', error);
+      })
+    );
     return false;
   }
 
@@ -183,10 +215,63 @@ export class GmailPushIdempotency extends DurableObject {
       if (batch.size < LIST_BATCH_SIZE) break;
     }
 
-    const remaining = await this.ctx.storage.list({ prefix: EXP_PREFIX, limit: 1 });
-    if (remaining.size > 0) {
-      // Skips setAlarm if a concurrent checkAndMark already re-armed one during cleanup.
-      await this.ensureCleanupAlarm();
+    const now = Date.now();
+    const remaining = await this.ctx.storage.list<string>({ prefix: EXP_PREFIX, limit: 1 });
+    const earliestKey = remaining.keys().next().value;
+    if (earliestKey === undefined) return;
+
+    let earliestExpiry: number | null = null;
+    let hasRemainingKeys = false;
+    const earliestTs = parseExpiryTimestamp(earliestKey);
+    if (earliestTs !== null) {
+      earliestExpiry = earliestTs + TTL_MS;
+    } else {
+      // An unparseable `exp:` key sorts outside the sweep's bounded range and can
+      // never be deleted by it. Remove malformed keys in bounded batches so they
+      // cannot keep re-arming the alarm in a tight loop.
+      let cursor: string | undefined;
+      let remainingBudget = LIST_BATCH_SIZE;
+      while (remainingBudget > 0 && earliestExpiry === null) {
+        const batchLimit = remainingBudget;
+        const batch = await this.ctx.storage.list<string>({
+          prefix: EXP_PREFIX,
+          limit: batchLimit,
+          ...(cursor ? { startAfter: cursor } : {}),
+        });
+        if (batch.size === 0) break;
+
+        const malformed: string[] = [];
+        for (const key of batch.keys()) {
+          cursor = key;
+          remainingBudget--;
+          const ts = parseExpiryTimestamp(key);
+          if (ts !== null) {
+            earliestExpiry = ts + TTL_MS;
+            break;
+          }
+          malformed.push(key);
+        }
+
+        for (let i = 0; i < malformed.length; i += KV_BATCH_LIMIT) {
+          await this.ctx.storage.delete(malformed.slice(i, i + KV_BATCH_LIMIT));
+        }
+
+        if (earliestExpiry !== null) break;
+        if (batch.size < batchLimit) break;
+        if (remainingBudget === 0) {
+          // More malformed keys may remain; resume on the next bounded fallback wake.
+          hasRemainingKeys = true;
+        }
+      }
+    }
+
+    if (earliestExpiry !== null) {
+      // Arm at the earliest remaining entry's expiry, floored at now + 1 so a
+      // due or exact-boundary entry cannot re-arm in the past or hot-loop.
+      // A concurrent checkAndMark that armed a later alarm is pulled earlier.
+      await this.ensureCleanupAlarm(Math.max(earliestExpiry, now + 1));
+    } else if (hasRemainingKeys) {
+      await this.ensureCleanupAlarm(now + FALLBACK_CLEANUP_INTERVAL_MS);
     }
   }
 }

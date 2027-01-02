@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -67,7 +67,7 @@ test('reports Hono route handlers that parse JSON bodies without bodyLimit middl
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 37);
+  assert.equal(expected.length, 47);
   assert.equal(exitCode, 1);
 });
 
@@ -77,4 +77,83 @@ test('accepts inline and local bodyLimit middleware and ignores non-Hono, non-JS
 
   assert.deepEqual(report.diagnostics, []);
   assert.equal(exitCode, 0);
+});
+
+const repositoryRoot = path.join(fixtureDirectory, '..', '..', '..', '..');
+
+const runRepositoryOxlint = (probe: string) => {
+  const { promise, resolve } = Promise.withResolvers<{
+    exitCode: number | undefined;
+    stdout: string;
+  }>();
+  execFile(
+    oxlintBinary,
+    ['--config', '.oxlintrc.json', '--format', 'json', probe],
+    { cwd: repositoryRoot },
+    (error, stdout) => {
+      resolve({
+        exitCode: error === null ? 0 : typeof error.code === 'number' ? error.code : undefined,
+        stdout,
+      });
+    }
+  );
+  return promise;
+};
+
+const unboundedRouteProbe = `import { Hono } from 'hono';
+import type { Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+
+const app = new Hono();
+
+app.post('/unbounded', async c => {
+  const body: unknown = await c.req.json();
+  return c.json(body);
+});
+
+app.post('/bounded', bodyLimit({ maxSize: 1024 }), async c => {
+  const body: unknown = await c.req.json();
+  return c.json(body);
+});
+
+app.post('/typed-unbounded', async (c: Context<{ Bindings: { token: string } }>) => {
+  const body: unknown = await c.req.json();
+  return c.json(body);
+});
+`;
+
+test('repository config covers code-review-infra and cloud-agent-next route handlers', async () => {
+  const probes = [
+    path.join('services', 'code-review-infra', 'src', '__hono_body_limit_probe__.ts'),
+    path.join('services', 'cloud-agent-next', 'src', '__hono_body_limit_probe__.ts'),
+  ];
+  const testProbe = path.join(
+    'services',
+    'cloud-agent-next',
+    'src',
+    '__hono_body_limit_probe__.test.ts'
+  );
+  try {
+    for (const probe of [...probes, testProbe]) {
+      writeFileSync(path.join(repositoryRoot, probe), unboundedRouteProbe);
+    }
+    for (const probe of probes) {
+      const { exitCode, stdout } = await runRepositoryOxlint(probe);
+      const report = JSON.parse(stdout) as OxlintOutput;
+      const bodyLimitDiagnostics = report.diagnostics.filter(
+        diagnostic => diagnostic.code === 'hono-body-limit(require-body-limit)'
+      );
+      assert.equal(exitCode, 1);
+      assert.equal(bodyLimitDiagnostics.length, 2);
+      assert.ok(bodyLimitDiagnostics.every(diagnostic => diagnostic.message.includes('bodyLimit')));
+    }
+    const { exitCode, stdout } = await runRepositoryOxlint(testProbe);
+    const report = JSON.parse(stdout) as OxlintOutput;
+    assert.equal(exitCode, 0);
+    assert.deepEqual(report.diagnostics, []);
+  } finally {
+    for (const probe of [...probes, testProbe]) {
+      rmSync(path.join(repositoryRoot, probe), { force: true });
+    }
+  }
 });

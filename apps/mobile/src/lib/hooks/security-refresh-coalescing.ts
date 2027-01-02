@@ -254,15 +254,6 @@ function invalidateAllSecurityScopesInternal(
   invalidateKeys(queryClient, orgKeys, predicate);
 }
 
-/**
- * Invalidates every security family for every scope without touching the
- * coalescing state. Used by the lifecycle subscription's explicit full pass and
- * exposed for tests.
- */
-export function invalidateAllSecurityScopes(deps: SecurityRefreshDeps): void {
-  invalidateAllSecurityScopesInternal(deps);
-}
-
 function keyTargetsListFindings(queryKey: readonly unknown[]): boolean {
   const first = queryKey[0];
   const path = Array.isArray(first) ? first : queryKey;

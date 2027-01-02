@@ -6,9 +6,13 @@ import type { UserDataExportSessionTranscriptRequest } from '@kilocode/worker-ut
 import type { HonoExecutionContext } from '@kilocode/worker-utils/sts-sender';
 import { and, eq } from 'drizzle-orm';
 import type { Env } from '../env';
-import { getSessionIngestDO } from '../dos/SessionIngestDO';
+import { getSessionIngestDO, type StoredExportStreamResult } from '../dos/SessionIngestDO';
 import { readSessionSyncExportTranscript } from './hosted-share';
-import { resolveAccessibleKiloSession } from './session-access';
+import {
+  resolveAccessibleKiloSession,
+  verifyVerifiedKiloSessionAccess,
+  type AccessibleKiloSession,
+} from './session-access';
 import { readCommittedSessionRetirement } from './session-creation-fence';
 import { checkLegacyOrganizationSso } from './legacy-organization-sso';
 
@@ -40,6 +44,7 @@ export async function getSessionExport(
     legacyInteractive,
     legacyOrganizationId,
     legacySsoOrganizationId,
+    verifiedSession,
   }: {
     upToMessageId?: string;
     personalOnly?: boolean;
@@ -48,20 +53,37 @@ export async function getSessionExport(
     legacyInteractive?: boolean;
     legacyOrganizationId?: string;
     legacySsoOrganizationId?: string;
+    verifiedSession?: AccessibleKiloSession;
   } = {}
 ): Promise<SessionExportResult> {
-  const accessibleSession = await resolveAccessibleKiloSession(
-    env,
-    {
-      kiloUserId,
-      kiloSessionId: sessionId,
-      ...(personalOnly && { personalOnly }),
-      ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
-    },
-    executionContext
-  );
+  const accessibleSession =
+    verifiedSession && !personalOnly
+      ? await verifyVerifiedKiloSessionAccess(env, {
+          kiloUserId,
+          sessionId,
+          verifiedSession,
+        })
+      : await resolveAccessibleKiloSession(
+          env,
+          {
+            kiloUserId,
+            kiloSessionId: sessionId,
+            ...(personalOnly && { personalOnly }),
+            ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
+          },
+          executionContext
+        );
   if (!accessibleSession) {
     return { status: 'session_not_found' };
+  }
+  if (expectedOrganizationId !== undefined) {
+    const organizationMatches =
+      expectedOrganizationId === null
+        ? accessibleSession.organizationId === null
+        : accessibleSession.organizationId?.toLowerCase() === expectedOrganizationId.toLowerCase();
+    if (!organizationMatches) {
+      return { status: 'session_not_found' };
+    }
   }
   const sso = await checkLegacyOrganizationSso({
     connectionString: env.HYPERDRIVE.connectionString,
@@ -98,29 +120,16 @@ function encodedJsonStream(body: string): ReadableStream<Uint8Array> {
   });
 }
 
-type LegacyTranscriptRead =
-  | { kind: 'ok'; stream: ReadableStream<Uint8Array> }
-  | { kind: 'deleted' }
-  | { kind: 'missing' };
-
 async function readLegacySessionTranscript(
   env: Env,
   input: { sessionId: string; kiloUserId: string },
   options: { requireStoredItems?: boolean } = {}
-): Promise<LegacyTranscriptRead> {
+): Promise<StoredExportStreamResult> {
   const stub = getSessionIngestDO(env, {
     kiloUserId: input.kiloUserId,
     sessionId: input.sessionId,
   });
-  if (typeof stub.isDeleted === 'function' && (await stub.isDeleted())) {
-    return { kind: 'deleted' };
-  }
-  if (options.requireStoredItems && typeof stub.isEmpty === 'function' && (await stub.isEmpty())) {
-    return { kind: 'missing' };
-  }
-  const stream = await stub.getStoredExportStream();
-  if (stream === null) return { kind: 'missing' };
-  return { kind: 'ok', stream };
+  return stub.getStoredExportStream(options);
 }
 
 /**

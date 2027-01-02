@@ -33,6 +33,7 @@ import {
 import { organizationAccessQuery } from '@kilocode/worker-utils/organization-membership';
 import {
   admitsInteractiveOrganizationCredentialFromRow,
+  organizationSsoAuthorityRowsSql,
   organizationSsoDomainsSql,
 } from '@kilocode/worker-utils/organization-sso';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
@@ -433,6 +434,7 @@ async function checkAccount(
           id: organizations.id,
           deletedAt: organizations.deleted_at,
           domains: organizationSsoDomainsSql(organizations.id),
+          domainAuthorities: organizationSsoAuthorityRowsSql(organizations.id),
           parentOrganizationId: organizations.parent_organization_id,
           parentId: parentOrganizations.id,
           parentDeletedAt: parentOrganizations.deleted_at,
@@ -495,6 +497,9 @@ async function checkAccount(
           id: ssoOrganization.id,
           deletedAt: ssoOrganization.deletedAt ?? null,
           domains: ssoOrganization.domains ?? [],
+          ...(ssoOrganization.domainAuthorities != null && {
+            domainAuthorities: ssoOrganization.domainAuthorities,
+          }),
           parentOrganizationId: ssoOrganization.parentOrganizationId ?? null,
           parentId: ssoOrganization.parentId ?? null,
           parentDeletedAt: ssoOrganization.parentDeletedAt ?? null,
@@ -766,12 +771,13 @@ export type SyncCredential = {
   localSessionSync?: GrantLocalSessionSync;
 };
 
-/** Validates a grant and exposes its deadline without accepting raw Kilo credentials. */
-export async function verifyGrant(
+export type VerifiedLegacyGrant = { credential: SyncCredential; key: Uint8Array };
+
+async function verifyGrantWithKey(
   token: string,
   env: AuthEnv,
   ctx?: SecretsExecutionContext
-): Promise<SyncCredential | undefined> {
+): Promise<VerifiedLegacyGrant | undefined> {
   const key = await syncSigningKey(env, ctx);
   let payload: unknown;
   try {
@@ -793,15 +799,26 @@ export async function verifyGrant(
   }
   if (claims.data.env !== env.ENVIRONMENT) return undefined;
   const bound = principalSchema.safeParse({ userID: claims.data.sub, tenant: claims.data.tenant });
-  return bound.success
-    ? {
-        principal: bound.data,
-        expiresAt: claims.data.exp,
-        ...(claims.data.localSessionSync !== undefined && {
-          localSessionSync: claims.data.localSessionSync,
-        }),
-      }
-    : undefined;
+  if (!bound.success) return undefined;
+  return {
+    key,
+    credential: {
+      principal: bound.data,
+      expiresAt: claims.data.exp,
+      ...(claims.data.localSessionSync !== undefined && {
+        localSessionSync: claims.data.localSessionSync,
+      }),
+    },
+  };
+}
+
+/** Validates a grant and exposes its deadline without accepting raw Kilo credentials. */
+export async function verifyGrant(
+  token: string,
+  env: AuthEnv,
+  ctx?: SecretsExecutionContext
+): Promise<SyncCredential | undefined> {
+  return (await verifyGrantWithKey(token, env, ctx))?.credential;
 }
 
 /**
@@ -909,6 +926,32 @@ async function verifySyncToken(
     });
     return localWritePolicyDecision('unavailable');
   }
+}
+
+/**
+ * Verifies a legacy sync grant once and returns both its credential and signing key. Direct UTS
+ * bearers are refused before any revocation-feed, database, or rate-limiter work because a Worker
+ * notification ticket can only be minted from a legacy grant.
+ */
+export async function authorizeLegacySyncGrant(
+  request: Request,
+  env: AuthEnv,
+  ctx?: SecretsExecutionContext
+): Promise<VerifiedLegacyGrant | Response> {
+  const token = extractBearerToken(request.headers.get('Authorization'));
+  if (!token) return failure(401, 'unauthenticated', 'A sync grant is required');
+  const environment = requireAuthEnvironment(env);
+  if (environment instanceof Response) return environment;
+  if (userBearerFamily(token) === 'uts') {
+    return failure(401, 'invalid_grant', 'A legacy sync grant is required');
+  }
+  let verified: VerifiedLegacyGrant | undefined;
+  try {
+    verified = await verifyGrantWithKey(token, env, ctx);
+  } catch (error) {
+    return unavailable('authorize', error);
+  }
+  return verified ?? failure(401, 'invalid_grant', 'The sync grant is invalid or expired');
 }
 
 /** Verifies the credential and retains its hard expiry for downstream delegation. */

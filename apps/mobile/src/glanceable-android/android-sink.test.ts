@@ -27,7 +27,8 @@ import {
   setGlanceableActionNotice,
 } from './android-sink';
 import { _setPermissionReaderForTests, type NotificationPermissionStatus } from './permission';
-import { getCurrentWidgetProps } from './widget-render';
+import { currentWidgetSnapshot, widgetPropsFor } from './widget-render';
+import { type AndroidWidgetProps } from './widget-props';
 vi.mock('expo-localization', () => ({
   getLocales: () => [{ languageTag: 'en-US' }],
   getCalendars: () => [{ uses24hourClock: false }],
@@ -282,10 +283,10 @@ describe('androidSink start and update', () => {
     publisher.handleSessions([], CTX);
     await flushAsync();
     expect(mocks.getNotification()).toBeNull();
-    expect(getCurrentWidgetProps()?.statusLine).toBe('No agents waiting');
+    expect(currentWidgetProps()?.statusLine).toBe('No agents waiting');
     expect(subscriptions).toEqual(new Set(['scope']));
 
-    publisher.applySnapshot(snapshotFor([{ status: 'busy' }], 1), CTX);
+    publisher.handleSessions([{ status: 'busy' }], CTX);
     await flushAsync();
     expect(mocks.getNotification()).toMatchObject({ title: '1 Working', text: '' });
 
@@ -423,7 +424,7 @@ describe('androidSink start and update', () => {
     expect(mocks.native.start).not.toHaveBeenCalled();
     expect(mocks.getNotification()).toBeNull();
     // The widget is the surface that keeps showing idle work.
-    expect(getCurrentWidgetProps()?.countLines.find(line => line.kind === 'idle')?.count).toBe('1');
+    expect(currentWidgetProps()?.countLines.find(line => line.kind === 'idle')?.count).toBe('1');
   });
 
   it('alerts again when a progress card re-enters the needs-input kind', async () => {
@@ -1007,9 +1008,14 @@ describe('androidSink app-state retry', () => {
   });
 });
 
+function currentWidgetProps(): AndroidWidgetProps | null {
+  const snapshot = currentWidgetSnapshot();
+  return snapshot === null ? null : widgetPropsFor(snapshot);
+}
+
 /** The working row's count — the rows always carry all three states in order. */
 function runningCount(): string | undefined {
-  return getCurrentWidgetProps()?.countLines.find(line => line.kind === 'running')?.count;
+  return currentWidgetProps()?.countLines.find(line => line.kind === 'running')?.count;
 }
 
 describe('androidSink notification actions', () => {
@@ -1071,7 +1077,7 @@ describe('androidSink notification actions', () => {
         compactText: notification?.compactText,
       })
     ).not.toContain('ses_secret');
-    expect(getCurrentWidgetProps()?.accessibilityLabel).not.toContain('ses_secret');
+    expect(currentWidgetProps()?.accessibilityLabel).not.toContain('ses_secret');
   });
 });
 
@@ -1307,7 +1313,7 @@ describe('the Home widget Approve on the ongoing card', () => {
       androidSink.startOrUpdate(MIXED, CTX);
       await flushAsync();
 
-      expect(getCurrentWidgetProps()?.actionFeedback).toBeNull();
+      expect(currentWidgetProps()?.actionFeedback).toBeNull();
       expect(mocks.getNotification()).toMatchObject({
         title: '2 Needs input',
         text: '4 Working · 3 Idle',
@@ -1326,7 +1332,7 @@ describe('androidSink widget publish and end', () => {
     expect(mocks.requestWidgetUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ widgetName: 'ActiveAgentsWidget' })
     );
-    expect(getCurrentWidgetProps()?.statusLine).toBeNull();
+    expect(currentWidgetProps()?.statusLine).toBeNull();
     expect(runningCount()).toBe('1');
   });
 
@@ -1337,8 +1343,8 @@ describe('androidSink widget publish and end', () => {
     const privacy = snapshotFor([], MIXED.revision + 1, 'privacy');
     mocks.native.setWidgetSnapshot(JSON.stringify(privacy), 0);
 
-    expect(getCurrentWidgetProps()?.statusLine).toBe('Open Kilo to see agents');
-    expect(getCurrentWidgetProps()?.countLines).toEqual([]);
+    expect(currentWidgetProps()?.statusLine).toBe('Open Kilo to see agents');
+    expect(currentWidgetProps()?.countLines).toEqual([]);
   });
 
   it('renders a restored native snapshot immediately over an earlier publish', () => {
@@ -1349,7 +1355,7 @@ describe('androidSink widget publish and end', () => {
     mocks.native.setWidgetSnapshot(JSON.stringify(restored), Date.parse(restored.expiresAt));
 
     expect(runningCount()).toBe('1');
-    expect(getCurrentWidgetProps()?.statusLine).toBeNull();
+    expect(currentWidgetProps()?.statusLine).toBeNull();
   });
 
   it('publishes the last-known time and retained counts through the native bridge', async () => {
@@ -1367,7 +1373,7 @@ describe('androidSink widget publish and end', () => {
     expect(notification?.subText?.startsWith(head)).toBe(true);
     expect(notification?.subText?.endsWith(tail)).toBe(true);
     expect(notification?.compactText).toBe('2');
-    expect(getCurrentWidgetProps()?.accessibilityLabel).toContain(
+    expect(currentWidgetProps()?.accessibilityLabel).toContain(
       '2 Needs input, 4 Working, 3 Idle, Open agents'
     );
   });
@@ -1387,8 +1393,8 @@ describe('androidSink widget publish and end', () => {
     expect(mocks.getRequestedNotificationDeadline()).toBeNull();
     expect(mocks.getWidgetDeadline()).toBe(0);
     vi.setSystemTime(NOW + 28_800_001);
-    expect(getCurrentWidgetProps()?.statusLine).toBe(copy);
-    expect(getCurrentWidgetProps()?.countLines).toEqual([]);
+    expect(currentWidgetProps()?.statusLine).toBe(copy);
+    expect(currentWidgetProps()?.countLines).toEqual([]);
     androidSink.endImmediate();
     expect(mocks.getNotification()).toBeNull();
   });
@@ -1430,16 +1436,16 @@ describe('androidSink widget publish and end', () => {
     vi.setSystemTime(NOW + 8000);
     androidSink.publish(snapshotFor([{ status: 'idle' }], MIXED.revision + 1));
     expect(mocks.getNotification()).toBeNull();
-    expect(getCurrentWidgetProps()?.countLines.find(line => line.kind === 'idle')?.count).toBe('1');
+    expect(currentWidgetProps()?.countLines.find(line => line.kind === 'idle')?.count).toBe('1');
   });
 
   it('keeps the widget truthful after end', () => {
     androidSink.publish(snapshotFor([{ status: 'busy' }], 0));
-    expect(getCurrentWidgetProps()).not.toBeNull();
+    expect(currentWidgetProps()).not.toBeNull();
 
     androidSink.endImmediate();
     expect(mocks.native.end).toHaveBeenCalledTimes(1);
-    expect(getCurrentWidgetProps()).not.toBeNull();
+    expect(currentWidgetProps()).not.toBeNull();
     expect(runningCount()).toBe('1');
   });
 
@@ -1465,9 +1471,9 @@ describe('androidSink widget publish and end', () => {
     vi.setSystemTime(NOW + 28_799_999);
     expect(runningCount()).toBe('1');
     vi.setSystemTime(NOW + 28_800_000);
-    expect(getCurrentWidgetProps()?.statusLine).toBe('Status expired');
-    expect(getCurrentWidgetProps()?.countLines).toEqual([]);
-    expect(getCurrentWidgetProps()?.home).toMatchObject({
+    expect(currentWidgetProps()?.statusLine).toBe('Status expired');
+    expect(currentWidgetProps()?.countLines).toEqual([]);
+    expect(currentWidgetProps()?.home).toMatchObject({
       primaryKind: 'running',
       primaryCount: 1,
       stale: true,
@@ -1498,9 +1504,9 @@ describe('androidSink widget publish and end', () => {
     vi.setSystemTime(NOW + 60_000);
     androidSink.publish({ ...MIXED, status: 'stale', revision: 2 });
     expect(mocks.getWidgetDeadline()).toBe(NOW + 28_800_000);
-    expect(getCurrentWidgetProps()?.countLines.at(0)?.count).toBe('2');
+    expect(currentWidgetProps()?.countLines.at(0)?.count).toBe('2');
     vi.setSystemTime(NOW + 28_800_000);
-    expect(getCurrentWidgetProps()?.countLines).toEqual([]);
+    expect(currentWidgetProps()?.countLines).toEqual([]);
   });
 
   it('passes an eight-second terminal timeout that survives clearing JS state', async () => {

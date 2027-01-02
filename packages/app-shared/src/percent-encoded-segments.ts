@@ -54,3 +54,24 @@ export function encodePercentEncodedSegments(value: string): string {
     })
     .join('/');
 }
+
+/** Replaces unpaired UTF-16 surrogates so `encodeURIComponent` cannot throw `URIError`. */
+function toWellFormed(value: string): string {
+  return value.replaceAll(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, match =>
+    match.length === 1 ? '\uFFFD' : match
+  );
+}
+
+/**
+ * Percent-encodes a single URL path segment: replaces unpaired UTF-16
+ * surrogates with U+FFFD so `encodeURIComponent` cannot throw, and escapes
+ * `!`, `'`, `(`, `)`, and `*` in addition to what `encodeURIComponent` escapes.
+ */
+export function encodeWellFormedUrlSegment(value: string): string {
+  return encodeURIComponent(toWellFormed(value))
+    .replaceAll('!', '%21')
+    .replaceAll("'", '%27')
+    .replaceAll('(', '%28')
+    .replaceAll(')', '%29')
+    .replaceAll('*', '%2A');
+}

@@ -562,8 +562,9 @@ export const runIsolatedAgentProbe = (
     return JSON.stringify({});
   }
 
-  if (kind === 'hidden-text') {
+  if (kind === 'hidden-text' || kind === 'snapshot') {
     // Mirrors `hiddenTextProbeExpression` in `browser-agent-probes.ts`: only the printed names the snapshot is about to show are checked, and a node walk past the cap fails closed by hiding every candidate neither seen visible nor hidden.
+    const snapshot = kind === 'snapshot';
     let candidates: string[] = [];
 
     try {
@@ -584,6 +585,21 @@ export const runIsolatedAgentProbe = (
     const MAX_TEXT_NODES = 5000;
     const HIDDEN: string[] = [];
     const seen = new Set<string>();
+    const values: string[] = [];
+    const seenValues = new Set<string>();
+    const collectValues = (element: Element): void => {
+      if (!snapshot || !isSensitiveField(element)) {
+        return;
+      }
+
+      // eslint-disable-next-line typescript/no-unsafe-type-assertion -- input, textarea and select all carry value
+      const value = String((element as HTMLInputElement).value);
+
+      if (value !== '' && !seenValues.has(value)) {
+        seenValues.add(value);
+        values.push(value);
+      }
+    };
     const WHITESPACE = /\s/u;
     const boundedCollapse = (value: string, maxLength: number): string | null => {
       let out = '';
@@ -836,8 +852,8 @@ export const runIsolatedAgentProbe = (
     };
     const root: Element | null = document.body ?? document.documentElement;
 
-    if (root === null || candidateSet.size === 0) {
-      return JSON.stringify({ hidden: [] });
+    if (root === null) {
+      return JSON.stringify(snapshot ? { hidden: [], values } : { hidden: [] });
     }
 
     let candidateCount = 0;
@@ -863,7 +879,7 @@ export const runIsolatedAgentProbe = (
       }
     }
 
-    if (candidateCount === 0) {
+    if (!snapshot && candidateCount === 0) {
       return JSON.stringify({ hidden: [] });
     }
 
@@ -874,6 +890,8 @@ export const runIsolatedAgentProbe = (
     const roots: Node[] = [root];
     // An attribute names an element without painting text, so only the element's own visibility decides it, never its colour.
     const visitElement = (element: Element): void => {
+      collectValues(element);
+
       const shadow = shadowRootOf(element);
 
       if (shadow !== null) {
@@ -955,13 +973,16 @@ export const runIsolatedAgentProbe = (
     // The walk appends each shadow root it meets, so a component's content is read after the document that hosts it.
     for (const walkRoot of roots) {
       const walker = document.createTreeWalker(walkRoot, 5, filter);
-      let node: Node | null = done ? null : walker.nextNode();
+      let node: Node | null = !snapshot && done ? null : walker.nextNode();
 
-      while (node !== null && !done) {
+      while (node !== null) {
         const raw: string | null = node.nodeType === 3 ? (node.textContent ?? '') : null;
 
-        done = raw !== null && visitTextNode(raw, renderedParentOf(node));
-        node = done ? null : walker.nextNode();
+        if (!done && raw !== null) {
+          done = visitTextNode(raw, renderedParentOf(node));
+        }
+
+        node = snapshot || !done ? walker.nextNode() : null;
       }
     }
 
@@ -982,7 +1003,7 @@ export const runIsolatedAgentProbe = (
       }
     }
 
-    return JSON.stringify({ hidden: HIDDEN });
+    return JSON.stringify(snapshot ? { hidden: HIDDEN, values } : { hidden: HIDDEN });
   }
 
   if (kind === 'values') {

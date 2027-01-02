@@ -17,6 +17,7 @@ import {
 import {
   git,
   logToFile,
+  mapWithConcurrency,
   type ExecResult,
   type ProcessOptions,
   type ProcessOutputStream,
@@ -74,7 +75,8 @@ const GIT_PROGRESS_PATTERN =
  * Shared by the control-plane preparation.
  */
 export function createGitProgressReporter(
-  report: (progressText: string) => void
+  report: (progressText: string) => void,
+  onMatch?: (label: string) => void
 ): (stream: ProcessOutputStream, output: string) => void {
   let bufferedOutput = '';
   let lastReportedProgress = '';
@@ -85,6 +87,8 @@ export function createGitProgressReporter(
     const matches = [...bufferedOutput.matchAll(GIT_PROGRESS_PATTERN)];
     const latest = matches.at(-1);
     if (!latest) return;
+
+    onMatch?.(latest[1]);
 
     const progressText = `${latest[1]}: ${latest[2]}%`;
     if (progressText === lastReportedProgress) return;
@@ -265,15 +269,29 @@ function parseMaterializeTarget(
   return { parentDir, filename };
 }
 
-function writeAllSync(fd: number, data: Uint8Array): void {
-  let offset = 0;
-  while (offset < data.byteLength) {
-    const written = fsSync.writeSync(fd, data, offset, data.byteLength - offset);
-    if (written <= 0) {
-      throw new Error('Attachment write made no progress');
-    }
-    offset += written;
-  }
+function writeAll(fd: number, data: Uint8Array): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let offset = 0;
+    const writeNext = (): void => {
+      if (offset >= data.byteLength) {
+        resolve();
+        return;
+      }
+      fsSync.write(fd, data, offset, data.byteLength - offset, null, (error, written) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        if (written <= 0) {
+          reject(new Error('Attachment write made no progress'));
+          return;
+        }
+        offset += written;
+        writeNext();
+      });
+    };
+    writeNext();
+  });
 }
 
 function safeUnlinkAt(parentFd: number, filename: string, parentPath: string): void {
@@ -350,14 +368,14 @@ async function downloadBounded(
       const remaining = MAX_ATTACHMENT_DOWNLOAD_BYTES - bytesWritten;
       if (value.byteLength >= remaining) {
         const writable = MAX_ATTACHMENT_BYTES - bytesWritten;
-        writeAllSync(fd, value.subarray(0, writable));
+        await writeAll(fd, value.subarray(0, writable));
         bytesWritten += writable;
         overflowed = true;
         shouldUnlink = true;
         void reader.cancel().catch(() => {});
         break;
       }
-      writeAllSync(fd, value);
+      await writeAll(fd, value);
       signal.throwIfAborted();
       bytesWritten += value.byteLength;
     }
@@ -583,30 +601,13 @@ export async function materializeMessageAttachments(
   const attachmentRoot = deps.attachmentRoot ?? ATTACHMENT_ROOT;
 
   const attachments = message.attachments;
-  // Explicit type argument keeps the preallocated array strongly typed instead
-  // of inferring `any[]` from the length-only `Array` constructor overload.
-  const parts = new Array<WrapperPromptPart>(attachments.length);
-  let nextIndex = 0;
-  const worker = async (): Promise<void> => {
-    for (;;) {
-      deps.signal?.throwIfAborted();
-      const index = nextIndex++;
-      if (index >= attachments.length) return;
-      parts[index] = await materializeAttachment(
-        attachments[index],
-        fetchImpl,
-        deps.signal,
-        attachmentRoot,
-        deps.workloadGid
-      );
-    }
-  };
-  const workerCount = Math.min(ATTACHMENT_DOWNLOAD_CONCURRENCY, attachments.length);
-  const results = await Promise.allSettled(Array.from({ length: workerCount }, () => worker()));
-  deps.signal?.throwIfAborted();
-  for (const result of results) {
-    if (result.status === 'rejected') throw result.reason;
-  }
+  const parts = await mapWithConcurrency(
+    attachments,
+    ATTACHMENT_DOWNLOAD_CONCURRENCY,
+    (attachment, _index, signal) =>
+      materializeAttachment(attachment, fetchImpl, signal, attachmentRoot, deps.workloadGid),
+    deps.signal
+  );
 
   return {
     ...message,

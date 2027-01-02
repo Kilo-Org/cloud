@@ -130,7 +130,7 @@ describe('sign-in email', () => {
     const { html } = signInEmail({ to: 'a@example.com', link: hostile, code: null, expiresAt });
     expect(html).not.toContain('<script>');
     expect(html).toContain(
-      'href="https://uts.example/signin/email/link#t=&quot;&gt;&lt;script&gt;x&lt;/script&gt;&amp;a=&#039;b"'
+      'href="https://uts.example/signin/email/link#t=&quot;&gt;&lt;script&gt;x&lt;/script&gt;&amp;a=&#39;b"'
     );
   });
 });

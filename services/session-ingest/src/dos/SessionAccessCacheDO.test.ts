@@ -37,9 +37,11 @@ type ListCall = ListOptions & { returned: number };
 function createKv() {
   const store = new Map<string, unknown>();
   const listCalls: ListCall[] = [];
+  const putCalls: Array<{ key: string; value: unknown }> = [];
   const kv = {
     get: <T>(key: string): T | undefined => store.get(key) as T | undefined,
     put: (key: string, value: unknown) => {
+      putCalls.push({ key, value });
       store.set(key, value);
     },
     delete: (key: string) => {
@@ -60,7 +62,7 @@ function createKv() {
       return keys.map(key => [key, store.get(key) as T]);
     },
   };
-  return { kv, store, listCalls };
+  return { kv, store, listCalls, putCalls };
 }
 
 function makeDb() {
@@ -84,7 +86,7 @@ function makeDb() {
 }
 
 function makeDO() {
-  const { kv, store, listCalls } = createKv();
+  const { kv, store, listCalls, putCalls } = createKv();
   const db = makeDb();
   cacheMocks.db = db;
   const state = {
@@ -94,7 +96,7 @@ function makeDO() {
     },
   };
   const instance = new SessionAccessCacheDO(state as never, {} as never);
-  return { instance, store, listCalls, insertedRows: db.insertedRows };
+  return { instance, store, listCalls, putCalls, insertedRows: db.insertedRows };
 }
 
 beforeEach(() => {
@@ -181,6 +183,118 @@ describe('SessionAccessCacheDO tombstone pruning', () => {
 
     expect(listCalls[0]).toMatchObject({ returned: 2 });
     expect([...store.keys()].sort()).toEqual(['deletedSession/ses_live']);
+  });
+});
+
+const scopedChildAccess = {
+  sessionId: 'ses_scoped_combined',
+  organizationId: 'org_1',
+  cloudAgentSessionScopeId: 'scope_1',
+  cloudAgentWorktreeId: 'worktree_1',
+  memberRootKiloSessionId: 'ses_member_root',
+};
+
+describe('SessionAccessCacheDO scoped combined write', () => {
+  it('writes fence, scoped child, and access row with one fence scan and one fence write', async () => {
+    const { instance, store, listCalls, putCalls, insertedRows } = makeDO();
+    const now = Date.now();
+    store.set('cloudAgentScope/ses_existing', {
+      identity: JSON.stringify(['scope_old', 'org_old']),
+      expiresAt: now + 60_000,
+    });
+    store.set('deletedSession/ses_lapsed', now - 1);
+    store.set('invalidationEpoch', 2);
+
+    await instance.putScopedChildWithAccessValidated(scopedChildAccess, 2);
+
+    expect(listCalls.filter(call => call.prefix === 'cloudAgentScope/')).toHaveLength(1);
+    expect(
+      putCalls.filter(call => call.key === `cloudAgentScope/${scopedChildAccess.sessionId}`)
+    ).toHaveLength(1);
+    expect(store.get(`cloudAgentScope/${scopedChildAccess.sessionId}`)).toMatchObject({
+      identity: JSON.stringify(['scope_1', 'org_1']),
+    });
+    expect(store.get(`scopedChild/${scopedChildAccess.sessionId}`)).toMatchObject({
+      organizationId: 'org_1',
+      cloudAgentSessionScopeId: 'scope_1',
+      cloudAgentWorktreeId: 'worktree_1',
+      memberRootKiloSessionId: 'ses_member_root',
+    });
+    expect(store.has('deletedSession/ses_lapsed')).toBe(false);
+    expect(insertedRows).toHaveLength(1);
+  });
+
+  it('writes nothing when the expected epoch is stale', async () => {
+    const { instance, store, listCalls, insertedRows } = makeDO();
+    store.set('invalidationEpoch', 3);
+
+    await instance.putScopedChildWithAccessValidated(scopedChildAccess, 2);
+
+    expect(store.has(`cloudAgentScope/${scopedChildAccess.sessionId}`)).toBe(false);
+    expect(store.has(`scopedChild/${scopedChildAccess.sessionId}`)).toBe(false);
+    expect(listCalls).toHaveLength(0);
+    expect(insertedRows).toHaveLength(0);
+  });
+
+  it('writes nothing when a tombstone, conflicting fence, or conflicting child blocks the write', async () => {
+    {
+      const { instance, store, insertedRows } = makeDO();
+      store.set(`deletedSession/${scopedChildAccess.sessionId}`, Date.now() + 60_000);
+      await instance.putScopedChildWithAccessValidated(scopedChildAccess, 0);
+      expect(store.has(`cloudAgentScope/${scopedChildAccess.sessionId}`)).toBe(false);
+      expect(store.has(`scopedChild/${scopedChildAccess.sessionId}`)).toBe(false);
+      expect(insertedRows).toHaveLength(0);
+    }
+    {
+      const { instance, store, insertedRows } = makeDO();
+      store.set(`cloudAgentScope/${scopedChildAccess.sessionId}`, {
+        identity: JSON.stringify(['scope_other', 'org_1']),
+        expiresAt: Date.now() + 60_000,
+      });
+      await instance.putScopedChildWithAccessValidated(scopedChildAccess, 0);
+      expect(store.has(`scopedChild/${scopedChildAccess.sessionId}`)).toBe(false);
+      expect(insertedRows).toHaveLength(0);
+    }
+    {
+      const { instance, store, insertedRows } = makeDO();
+      store.set(`scopedChild/${scopedChildAccess.sessionId}`, {
+        organizationId: 'org_1',
+        cloudAgentSessionScopeId: 'scope_1',
+        cloudAgentWorktreeId: 'worktree_other',
+        memberRootKiloSessionId: 'ses_member_root',
+        expiresAt: Date.now() + 60_000,
+      });
+      await instance.putScopedChildWithAccessValidated(scopedChildAccess, 0);
+      expect(store.has(`cloudAgentScope/${scopedChildAccess.sessionId}`)).toBe(false);
+      expect(insertedRows).toHaveLength(0);
+    }
+  });
+
+  it('writes nothing when validation fails or invalidation occurs during lazy migration', async () => {
+    {
+      const { instance, store, insertedRows } = makeDO();
+      cacheMocks.migrate.mockImplementationOnce(() =>
+        Promise.reject(new Error('migration failed'))
+      );
+      await expect(instance.putScopedChildWithAccessValidated(scopedChildAccess)).rejects.toThrow(
+        'migration failed'
+      );
+      expect(store.has(`cloudAgentScope/${scopedChildAccess.sessionId}`)).toBe(false);
+      expect(store.has(`scopedChild/${scopedChildAccess.sessionId}`)).toBe(false);
+      expect(insertedRows).toHaveLength(0);
+    }
+    {
+      const { instance, store, insertedRows } = makeDO();
+      const pending = Promise.withResolvers<void>();
+      cacheMocks.migrate.mockImplementationOnce(() => pending.promise);
+      const write = instance.putScopedChildWithAccessValidated(scopedChildAccess, 0);
+      await instance.invalidateOrganization('org_1');
+      pending.resolve();
+      await write;
+      expect(store.has(`cloudAgentScope/${scopedChildAccess.sessionId}`)).toBe(false);
+      expect(store.has(`scopedChild/${scopedChildAccess.sessionId}`)).toBe(false);
+      expect(insertedRows).toHaveLength(0);
+    }
   });
 });
 

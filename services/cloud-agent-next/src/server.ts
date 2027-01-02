@@ -163,6 +163,10 @@ import { isReviewByocAllocationAvailable } from './sandbox-selection.js';
 import { isAllowedStreamWebSocketOrigin, isAllowedWebSocketOrigin } from './ws-origin.js';
 import { registerV1Routes } from './v1/routes.js';
 import { TRPC_MAX_BODY_BYTES } from './constants.js';
+import {
+  gitCommitSigningDenialStatus,
+  shouldLogGitCommitSigningDenial,
+} from './git-commit-signing-denial.js';
 
 export { TRPC_MAX_BODY_BYTES };
 
@@ -740,10 +744,7 @@ async function handleGitCommitSigning(
   }
   if (authorization.type === 'denied') {
     // Sandbox-level denials already logged with their provider and sandbox ids.
-    if (
-      authorization.reason === 'handle_invalid' ||
-      authorization.reason === 'runtime_binding_changed'
-    ) {
+    if (shouldLogGitCommitSigningDenial(authorization)) {
       logGitSign({
         logTag: 'cloud_agent_git_commit_sign_denied',
         reason: authorization.reason,
@@ -751,11 +752,10 @@ async function handleGitCommitSigning(
         ...(authorization.sandboxId === undefined ? {} : { sandboxId: authorization.sandboxId }),
       });
     }
-    return c.text(
-      authorization.reason === 'quota_exceeded' ? 'Signing quota exceeded' : 'Signing denied',
-      authorization.reason === 'quota_exceeded' ? 429 : 403,
-      { 'Cache-Control': 'no-store' }
-    );
+    const status = gitCommitSigningDenialStatus(authorization);
+    return c.text(status === 429 ? 'Signing quota exceeded' : 'Signing denied', status, {
+      'Cache-Control': 'no-store',
+    });
   }
   let result: Awaited<ReturnType<Env['GIT_COMMIT_SIGNER']['signGitCommit']>>;
   try {

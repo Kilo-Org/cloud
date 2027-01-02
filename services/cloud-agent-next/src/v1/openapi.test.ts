@@ -5,16 +5,44 @@ import { z } from 'zod';
 import { environmentBuildAcceptedSchema } from '../../../../packages/sandbox-sdk/src/environment-build-status';
 import { registerV1Routes } from './routes.js';
 import { invalidateV1OpenApiCache, v1OpenApiDocument, v1OpenApiJson } from './openapi.js';
+import * as sandboxContracts from '../../../../packages/sandbox-sdk/src/sandbox-v1-contracts';
 import {
+  SANDBOX_PROCESS_SIGNALS as protocolProcessSignals,
+  SANDBOX_WORKSPACE_MODES as protocolWorkspaceModes,
+} from '../shared/control-plane-protocol.js';
+import {
+  SANDBOX_PROCESS_RECORD_STATES as storeProcessStates,
+  isLiveSandboxProcess,
+} from '../control-plane/sandbox/sandbox-processes.js';
+import {
+  SANDBOX_DELETION_STATES,
+  SANDBOX_LIVE_PROCESS_STATES,
+  SANDBOX_PERSISTENCE_MODES,
+  SANDBOX_PROCESS_RECORD_STATES,
+  SANDBOX_PROCESS_SIGNALS,
+  SANDBOX_REPOSITORY_PLATFORMS,
+  SANDBOX_SIZES,
+  SANDBOX_STATUSES,
+  SANDBOX_WORKSPACE_MODES,
   factoryQuestionAcceptedSchema,
+  patchSandboxSchema,
+  processInfoSchema,
+  processStartSchema,
   rejectInteractionResponseSchema,
   replyInteractionResponseSchema,
+  repositorySchema,
+  sandboxRepositorySchema,
+  sandboxSizeSchema,
+  sandboxStatusSchema,
+  sandboxUpdateSchema,
   sendMessageResponseSchema,
+  signalSchema,
   turnSchema,
 } from './schemas.js';
 import {
   CLOUD_AGENT_MESSAGE_RESULT_STATUSES,
   CloudAgentMessageResultStatusSchema,
+  MAX_GIT_BRANCH_LENGTH,
 } from '@kilocode/session-ingest-contracts';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
@@ -48,6 +76,91 @@ afterEach(() => {
 });
 
 describe('the cached /v1 OpenAPI document', () => {
+  it('shares the canonical Sandbox v1 contracts with the standalone SDK', () => {
+    expect(sandboxRepositorySchema).toBe(sandboxContracts.sandboxRepositorySchema);
+    expect(sandboxUpdateSchema).toBe(sandboxContracts.sandboxUpdateSchema);
+    expect(SANDBOX_SIZES).toBe(sandboxContracts.SANDBOX_SIZES);
+    expect(SANDBOX_STATUSES).toBe(sandboxContracts.SANDBOX_STATUSES);
+    expect(SANDBOX_PERSISTENCE_MODES).toBe(sandboxContracts.SANDBOX_PERSISTENCE_MODES);
+    expect(SANDBOX_DELETION_STATES).toBe(sandboxContracts.SANDBOX_DELETION_STATES);
+    expect(SANDBOX_WORKSPACE_MODES).toBe(sandboxContracts.SANDBOX_WORKSPACE_MODES);
+    expect(SANDBOX_LIVE_PROCESS_STATES).toBe(sandboxContracts.SANDBOX_LIVE_PROCESS_STATES);
+    expect(SANDBOX_PROCESS_RECORD_STATES).toBe(sandboxContracts.SANDBOX_PROCESS_RECORD_STATES);
+    expect(SANDBOX_PROCESS_SIGNALS).toBe(sandboxContracts.SANDBOX_PROCESS_SIGNALS);
+    expect(SANDBOX_REPOSITORY_PLATFORMS).toBe(sandboxContracts.SANDBOX_REPOSITORY_PLATFORMS);
+    expect(protocolWorkspaceModes).toBe(sandboxContracts.SANDBOX_WORKSPACE_MODES);
+    expect(protocolProcessSignals).toBe(sandboxContracts.SANDBOX_PROCESS_SIGNALS);
+    expect(storeProcessStates).toBe(sandboxContracts.SANDBOX_PROCESS_RECORD_STATES);
+    expect(sandboxStatusSchema.options).toEqual([...sandboxContracts.SANDBOX_STATUSES]);
+    expect(sandboxSizeSchema.options).toEqual([...sandboxContracts.SANDBOX_SIZES]);
+    expect(signalSchema.shape.signal.options).toEqual([
+      ...sandboxContracts.SANDBOX_PROCESS_SIGNALS,
+    ]);
+    expect(processStartSchema.shape.status.options).toEqual([
+      ...sandboxContracts.SANDBOX_LIVE_PROCESS_STATES,
+    ]);
+    expect(processInfoSchema.shape.status.options).toEqual([
+      ...sandboxContracts.SANDBOX_PROCESS_RECORD_STATES,
+    ]);
+    expect(isLiveSandboxProcess({ status: 'starting' })).toBe(true);
+    expect(isLiveSandboxProcess({ status: 'running' })).toBe(true);
+    expect(isLiveSandboxProcess({ status: 'exited' })).toBe(false);
+  });
+
+  it('keeps repository, patch and OpenAPI request schemas on the canonical contracts', () => {
+    expect(
+      repositorySchema.safeParse({ platform: 'bitbucket', fullName: 'owner/name' }).success
+    ).toBe(true);
+    expect(
+      sandboxRepositorySchema.safeParse({ platform: 'bitbucket', fullName: 'owner/name' }).success
+    ).toBe(false);
+    expect(
+      sandboxRepositorySchema.safeParse({ platform: 'github', fullName: 'owner/a\0b' }).success
+    ).toBe(false);
+    expect(
+      repositorySchema.safeParse({
+        platform: 'github',
+        fullName: 'owner/name',
+        branch: 'a'.repeat(MAX_GIT_BRANCH_LENGTH),
+      }).success
+    ).toBe(true);
+    expect(
+      repositorySchema.safeParse({
+        platform: 'github',
+        fullName: 'owner/name',
+        branch: 'a'.repeat(MAX_GIT_BRANCH_LENGTH + 1),
+      }).success
+    ).toBe(false);
+
+    expect(patchSandboxSchema.safeParse({}).success).toBe(true);
+    expect(patchSandboxSchema.safeParse({ egressMode: 'allowlist' }).success).toBe(true);
+    expect(patchSandboxSchema.safeParse({ idleTimeoutSeconds: 60 }).success).toBe(false);
+
+    const document = v1OpenApiDocument() as unknown as OpenApiDocument;
+    const withoutSchemaUri = (schema: object) => {
+      const rest = { ...schema } as unknown as Record<string, unknown>;
+      delete rest.$schema;
+      return rest;
+    };
+    const canonical = (schema: z.ZodType) =>
+      withoutSchemaUri(z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' }));
+    const createSchema = document.paths['/v1/sandboxes']?.post?.requestBody?.content?.[
+      'application/json'
+    ]?.schema as
+      | { properties?: { repositories?: { items?: Record<string, unknown> } } }
+      | undefined;
+    const createItems = createSchema?.properties?.repositories?.items;
+    expect(createItems && withoutSchemaUri(createItems)).toEqual(
+      canonical(sandboxContracts.sandboxRepositorySchema)
+    );
+    const patchSchema =
+      document.paths['/v1/sandboxes/{id}']?.patch?.requestBody?.content?.['application/json']
+        ?.schema;
+    expect(patchSchema && withoutSchemaUri(patchSchema)).toEqual(
+      canonical(sandboxContracts.sandboxUpdateSchema)
+    );
+  });
+
   it('builds and serializes lazily once for warm reads', () => {
     const stringify = vi.spyOn(JSON, 'stringify');
     const first = v1OpenApiDocument();

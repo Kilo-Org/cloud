@@ -36,6 +36,7 @@ import type {
   ControlPlaneSandboxProcessOutputFrame,
   ControlPlaneSandboxProcessSignalFrame,
   ControlPlaneSandboxProcessStartFrame,
+  SandboxProcessSignal,
 } from '../../../src/shared/control-plane-protocol.js';
 import { BITBUCKET_TOKEN_ENV } from '../../../src/shared/bitbucket-review-target.js';
 import {
@@ -1387,7 +1388,7 @@ export class SandboxExec {
     state.killTimer = null;
   }
 
-  private terminate(state: ProcessState, signal: 'TERM' | 'KILL' | 'INT'): void {
+  private terminate(state: ProcessState, signal: SandboxProcessSignal): void {
     const mapped = signal === 'INT' ? 'SIGINT' : signal === 'KILL' ? 'SIGKILL' : 'SIGTERM';
     if (!state.reaped) this.signalProcessTree(state, mapped);
     if (signal === 'KILL') {

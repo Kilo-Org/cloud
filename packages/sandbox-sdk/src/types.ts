@@ -1,5 +1,19 @@
 import { z } from 'zod';
 import { configInput } from './config-types.js';
+import {
+  SANDBOX_DELETION_STATES,
+  SANDBOX_LIVE_PROCESS_STATES,
+  SANDBOX_PERSISTENCE_MODES,
+  SANDBOX_PROCESS_RECORD_STATES,
+  SANDBOX_PROCESS_SIGNALS,
+  SANDBOX_SIZES,
+  SANDBOX_STATUSES,
+  SANDBOX_WORKSPACE_MODES,
+  sandboxRepositorySchema,
+  sandboxUpdateSchema,
+} from './sandbox-v1-contracts.js';
+
+export * from './sandbox-v1-contracts.js';
 
 export const sandboxScopes = {
   read: 'cloud-agent-next:sandboxes.v1.read',
@@ -53,25 +67,9 @@ export type BuildLogQuery = { cursor?: number; limit?: number };
 const requestProvider = z.enum(['aws-ec2', 'kilo-managed']);
 /** Responses still name the retired `vercel` provider for sandboxes created before it retired. */
 const provider = z.enum([...requestProvider.options, 'vercel']);
-const size = z.enum(['small', 'medium', 'large']);
-const persistence = z.enum(['durable', 'ephemeral']);
+const size = z.enum(SANDBOX_SIZES);
+const persistence = z.enum(SANDBOX_PERSISTENCE_MODES);
 const repositoryPolicy = z.literal('isolated-read-only');
-const repository = z.object({
-  platform: z.enum(['github', 'gitlab']),
-  fullName: z
-    .string()
-    .min(3)
-    .max(500)
-    .regex(
-      /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/,
-      'expected a repository path with at least owner/name'
-    )
-    .refine(
-      value => value.split('/').every(segment => segment !== '.' && segment !== '..'),
-      'repository path segments must not be . or ..'
-    ),
-  branch: z.string().min(1).max(256).optional(),
-});
 const sandboxInput = z
   .strictObject({
     provider: requestProvider.optional(),
@@ -82,7 +80,7 @@ const sandboxInput = z
      * entry per repository, each a branch override for a member the environment
      * already contains.
      */
-    repositories: z.array(repository).max(100).optional(),
+    repositories: z.array(sandboxRepositorySchema).max(100).optional(),
     environmentId: z.uuid().optional(),
     profileId: z.uuid().optional(),
     idleTimeoutSeconds: z.int().min(60).max(1800).optional(),
@@ -99,23 +97,13 @@ const sandboxPreflight = z.object({
   repository: z.string(),
   model: z.string(),
 });
-const sandboxUpdate = z.strictObject({ label: z.string().min(1).max(200).nullable() });
 const sandbox = z.object({
   id: z.string(),
-  status: z.enum([
-    'starting',
-    'running',
-    'stopping',
-    'stopped',
-    'unreachable',
-    'unknown',
-    'failed',
-    'deleted',
-  ]),
+  status: z.enum(SANDBOX_STATUSES),
   provider: provider.nullable(),
   size: size.nullable(),
   persistence: persistence.nullable(),
-  workspaceMode: z.enum(['blank', 'repository', 'environment']).nullable(),
+  workspaceMode: z.enum(SANDBOX_WORKSPACE_MODES).nullable(),
   repositoryPolicy: repositoryPolicy.optional(),
   repositories: z.array(
     z.object({ platform: z.string(), fullName: z.string(), branch: z.string().nullable() })
@@ -126,7 +114,7 @@ const sandbox = z.object({
   idleTimeoutSeconds: z.number().int().nullable(),
   createdAt: z.string().nullable(),
   updatedAt: z.string().nullable(),
-  deletionState: z.enum(['active', 'deleting', 'deleted']),
+  deletionState: z.enum(SANDBOX_DELETION_STATES),
   // Why the sandbox failed. The server may add codes, so any string is accepted.
   errorCode: z.string().nullable(),
 });
@@ -184,18 +172,18 @@ const command = z.object({
 const processInput = command.extend({ detached: z.boolean().optional() });
 const processStart = z.object({
   pid: z.uuid(),
-  status: z.enum(['starting', 'running']),
+  status: z.enum(SANDBOX_LIVE_PROCESS_STATES),
   replayed: z.boolean(),
 });
 const process = z.object({
   pid: z.string().min(1),
-  status: z.enum(['starting', 'running', 'exited', 'lost']),
+  status: z.enum(SANDBOX_PROCESS_RECORD_STATES),
   exitCode: z.number().int().nullable(),
   signal: z.string().nullable(),
   startedAt: z.number().int().nullable(),
   endedAt: z.number().int().nullable(),
 });
-const processSignal = z.enum(['TERM', 'KILL', 'INT']);
+const processSignal = z.enum(SANDBOX_PROCESS_SIGNALS);
 const processChunk = z.object({
   seq: z.number().int().nonnegative(),
   stream: z.enum(['stdout', 'stderr']),
@@ -356,7 +344,7 @@ export const wire = {
 };
 export const input = {
   sandbox: sandboxInput,
-  sandboxUpdate,
+  sandboxUpdate: sandboxUpdateSchema,
   preview: previewInput,
   command,
   process: processInput,
@@ -378,7 +366,7 @@ export type SandboxPreflightInput = Omit<
   provider?: 'kilo-managed';
   repositories: [{ platform: 'github'; fullName: string; branch: string }];
 };
-export type UpdateSandboxInput = z.input<typeof sandboxUpdate>;
+export type UpdateSandboxInput = z.input<typeof sandboxUpdateSchema>;
 export type ChangeScope = z.infer<typeof changeScope>;
 export type PreviewInput = Omit<z.input<typeof previewInput>, 'port'>;
 export type CommandOptions = Omit<z.input<typeof command>, 'argv'>;

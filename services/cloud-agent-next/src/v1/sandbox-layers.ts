@@ -26,7 +26,10 @@ import {
   awsNetworkSecretReferences,
   recordEnvironmentSecretRead,
 } from '../environment-secret-reads.js';
-import type { ControlPlaneWorkspaceRoot } from '../shared/control-plane-protocol.js';
+import type {
+  ControlPlaneWorkspaceRoot,
+  SandboxWorkspaceMode,
+} from '../shared/control-plane-protocol.js';
 import {
   environmentWorkspace,
   ISOLATED_CONTAINER_WORKSPACE_PATH,
@@ -119,7 +122,7 @@ export type SandboxLayerInput = {
 export type SandboxLayerRepository = { fullName: string; branch: string };
 
 export type SandboxLayers = {
-  mode: 'blank' | 'repository' | 'environment';
+  mode: SandboxWorkspaceMode;
   directory: string;
   provider: V1Provider;
   allocation: SandboxAllocation;

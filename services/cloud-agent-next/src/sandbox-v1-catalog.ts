@@ -1,8 +1,9 @@
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
+import { SANDBOX_SIZES } from '../../../packages/sandbox-sdk/src/sandbox-v1-contracts';
 import { PROVIDER_DESCRIPTORS, type AgentSandboxProvider } from './shared/sandbox-provider.js';
 
 /** The clean public size vocabulary of the `/v1` API. */
-export const SANDBOX_SIZES = ['small', 'medium', 'large'] as const;
+export { SANDBOX_SIZES };
 export type V1Size = (typeof SANDBOX_SIZES)[number];
 
 type CatalogEntry = {

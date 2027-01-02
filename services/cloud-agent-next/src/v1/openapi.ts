@@ -20,7 +20,8 @@ import {
   meSchema,
   optionsSchema,
   sandboxPreflightSchema,
-  patchSandboxSchema,
+  sandboxRepositorySchema,
+  sandboxUpdateSchema,
   previewSchema,
   processCreateSchema,
   processInfoSchema,
@@ -29,7 +30,6 @@ import {
   processStartSchema,
   rejectInteractionSchema,
   rejectInteractionResponseSchema,
-  repositorySchema,
   replyInteractionSchema,
   replyInteractionResponseSchema,
   sendMessageResponseSchema,
@@ -162,7 +162,9 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
       provider: z.literal('kilo-managed').optional(),
       repositoryPolicy: z.literal('isolated-read-only'),
       repositories: z.tuple([
-        repositorySchema.required({ branch: true }).extend({ platform: z.literal('github') }),
+        sandboxRepositorySchema
+          .required({ branch: true })
+          .extend({ platform: z.literal('github') }),
       ]),
       environmentId: z.never().optional(),
       profileId: z.never().optional(),
@@ -174,7 +176,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
       'Create a blank, repository-backed, environment-backed or profile-backed sandbox. environmentId launches the saved environment (its repositories, branches, variables, secrets and network policy); profileId adds the saved profile on top; without either, repositories names one repository or the sandbox is blank. A size the provider does not list in options is refused with 400 unsupported_size',
     input: createSandboxSchema.extend({
       repositories: z
-        .array(repositorySchema.extend({ platform: z.enum(['github', 'gitlab']) }))
+        .array(sandboxRepositorySchema)
         .max(ENVIRONMENT_LIMITS.MAX_REPOSITORIES)
         .optional(),
     }),
@@ -189,7 +191,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   'GET /v1/sandboxes/:id': { summary: 'Read one sandbox', success: OK_SANDBOX },
   'PATCH /v1/sandboxes/:id': {
     summary: 'Update the sandbox label',
-    input: patchSandboxSchema.pick({ label: true }).required(),
+    input: sandboxUpdateSchema,
     success: OK_SANDBOX,
   },
   'DELETE /v1/sandboxes/:id': { summary: 'Delete a sandbox asynchronously', success: ACCEPTED },

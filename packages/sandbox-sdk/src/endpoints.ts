@@ -10,17 +10,27 @@ export type Endpoint = {
 const { read, use, config } = sandboxScopes;
 const passive = [read, use] as const;
 const discovery = [read, use, config] as const;
-const get = (path: string, scopes: Endpoint['scopes'] = passive): Endpoint => ({
+const get = <const Path extends string, const Scopes extends Endpoint['scopes'] = typeof passive>(
+  path: Path,
+  scopes: Scopes = passive as unknown as Scopes
+): { method: 'GET'; path: Path; scopes: Scopes } => ({
   method: 'GET',
   path,
   scopes,
 });
-const write = (
-  method: Exclude<Endpoint['method'], 'GET'>,
-  path: string,
-  scope: SandboxV1Scope = use
-): Endpoint => ({ method, path, scopes: [scope] });
-const create = (path: string, scope: SandboxV1Scope = use): Endpoint => ({
+const write = <
+  const Method extends Exclude<Endpoint['method'], 'GET'>,
+  const Path extends string,
+  const Scope extends SandboxV1Scope = typeof use,
+>(
+  method: Method,
+  path: Path,
+  scope: Scope = use as unknown as Scope
+): { method: Method; path: Path; scopes: [Scope] } => ({ method, path, scopes: [scope] });
+const create = <const Path extends string, const Scope extends SandboxV1Scope = typeof use>(
+  path: Path,
+  scope: Scope = use as unknown as Scope
+): { method: 'POST'; path: Path; scopes: [Scope]; idempotency: true } => ({
   ...write('POST', path, scope),
   idempotency: true,
 });

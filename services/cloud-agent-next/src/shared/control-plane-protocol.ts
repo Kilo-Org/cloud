@@ -48,6 +48,12 @@ import { githubReviewTargetSchema } from './github-review-target.js';
 import { AssistantUnknownSubtypeSchema } from './assistant-unknown-subtype.js';
 import { sandboxTerminalIdSchema, sandboxTerminalSizeSchema } from './sandbox-terminal-protocol.js';
 import { cloudAgentWorktreeIdSchema, workspaceAnchorSessionIdSchema } from './kilo-session-id';
+import {
+  SANDBOX_PROCESS_SIGNALS,
+  SANDBOX_WORKSPACE_MODES,
+  type SandboxProcessSignal,
+  type SandboxWorkspaceMode,
+} from '../../../../packages/sandbox-sdk/src/sandbox-v1-contracts';
 
 export const CONTROL_PLANE_PROTOCOL_VERSION = 3;
 
@@ -2489,8 +2495,8 @@ const controlPlaneHistoryResultFrameSchema = z.discriminatedUnion('ok', [
  * the workspace, runs setup, and stamps it. It starts no model runtime, because
  * no chat holds inference authority until one attaches.
  */
-export const SANDBOX_WORKSPACE_MODES = ['blank', 'repository', 'environment'] as const;
-export type SandboxWorkspaceMode = (typeof SANDBOX_WORKSPACE_MODES)[number];
+export { SANDBOX_WORKSPACE_MODES };
+export type { SandboxWorkspaceMode };
 
 export const sandboxPrepareSpecSchema = z
   .object({
@@ -2593,8 +2599,8 @@ const controlPlaneSandboxPrepareFrameSchema = z
   })
   .strict();
 
-export const SANDBOX_PROCESS_SIGNALS = ['TERM', 'KILL', 'INT'] as const;
-export type SandboxProcessSignal = (typeof SANDBOX_PROCESS_SIGNALS)[number];
+export { SANDBOX_PROCESS_SIGNALS };
+export type { SandboxProcessSignal };
 
 const sandboxBase64Schema = z
   .string()

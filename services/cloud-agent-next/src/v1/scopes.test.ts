@@ -4,10 +4,13 @@ import {
   SANDBOX_V1_ROUTE_SCOPES,
   V1_PUBLIC_ROUTE_IDS,
   V1_ROUTES,
+  normalizeV1Path,
   scopesForRoute,
   type V1RouteId,
 } from './scopes.js';
 import { v1OpenApiDocument } from './openapi.js';
+import { routes as sdkRoutes } from '../../../../packages/sandbox-sdk/src/endpoints';
+import { sandboxScopes } from '../../../../packages/sandbox-sdk/src/types';
 
 const ALL_SCOPES = new Set<string>(Object.values(SANDBOX_V1_SCOPES));
 
@@ -22,6 +25,35 @@ describe('the /v1 route-scope map', () => {
   it('registers each method and path once', () => {
     const pairs = V1_ROUTES.map(route => `${route.method} ${route.path}`);
     expect(new Set(pairs).size).toBe(pairs.length);
+  });
+
+  it('mirrors the SDK endpoint table and canonical scope names without drift', () => {
+    const sdkRouteList = Object.values(sdkRoutes).map(endpoint => {
+      const path = normalizeV1Path(endpoint.path);
+      return {
+        id: `${endpoint.method} ${path}`,
+        method: endpoint.method,
+        path,
+        scopes: endpoint.scopes,
+      };
+    });
+    expect(V1_ROUTES).toEqual([
+      { id: 'GET /v1/openapi.json', method: 'GET', path: '/v1/openapi.json' },
+      ...sdkRouteList.map(({ id, method, path }) => ({ id, method, path })),
+    ]);
+    const sdkIds = new Set(sdkRouteList.map(route => route.id));
+    expect(V1_ROUTES.filter(route => !sdkIds.has(route.id)).map(route => route.id)).toEqual([
+      'GET /v1/openapi.json',
+    ]);
+    expect(V1_PUBLIC_ROUTE_IDS).toEqual(new Set(['GET /v1/openapi.json']));
+    for (const route of sdkRouteList) {
+      expect(new Set(scopesForRoute(route.id as V1RouteId))).toEqual(new Set(route.scopes));
+    }
+    expect(sandboxScopes).toEqual({
+      read: SANDBOX_V1_SCOPES.read,
+      use: SANDBOX_V1_SCOPES.use,
+      config: SANDBOX_V1_SCOPES.config,
+    });
   });
 
   it('names only the three sandbox capabilities, without duplicates or empty writes', () => {

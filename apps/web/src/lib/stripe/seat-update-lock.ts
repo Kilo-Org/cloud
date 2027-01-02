@@ -4,6 +4,7 @@ import { seatUpdateLockPool } from '@kilocode/web-shared/lib/drizzle';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { stripeSeatUpdateLockRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { RELEASE_REDIS_LEASE_SCRIPT } from '@/lib/redis-lease';
 
 const SEAT_UPDATE_LOCK_TTL_MS = 900_000;
 const SEAT_UPDATE_LOCK_WAIT_TIMEOUT_MS = 30_000;
@@ -22,15 +23,6 @@ if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then
 end
 if redis.call('GET', KEYS[1]) == ARGV[1] then
   return 1
-end
-return 0
-`;
-
-// Deletes the lock only while this request still owns it, so a request that outlived its TTL
-// cannot release the lock a later request holds.
-const RELEASE_SEAT_UPDATE_LOCK_SCRIPT = `
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-  return redis.call('DEL', KEYS[1])
 end
 return 0
 `;
@@ -164,7 +156,7 @@ async function withRedisSeatUpdateLock<T>(
   } finally {
     if (lockMayBeHeld) {
       try {
-        await redis.eval(RELEASE_SEAT_UPDATE_LOCK_SCRIPT, [key], [token]);
+        await redis.eval(RELEASE_REDIS_LEASE_SCRIPT, [key], [token]);
       } catch {
         // The TTL releases it.
       }

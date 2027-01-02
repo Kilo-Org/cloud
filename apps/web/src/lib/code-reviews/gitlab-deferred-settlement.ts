@@ -32,7 +32,11 @@ type GitLabDeferredSettlementInput = {
   restore?: 'all' | 'is_enabled';
   failureMessage: string;
   enrollment?: {
-    options?: GitLabForgeGrantEnrollmentOptions;
+    // This helper settles in enrollment's fenced transaction and publishes retirements
+    // only after commit. Forward only partial enrollment: `throwOnEnrollmentFailure: false`
+    // could return without committing settlement, and `signal` could abort after the
+    // transaction staged retirements and rolled back.
+    options?: Pick<GitLabForgeGrantEnrollmentOptions, 'partialEnrollment'>;
     settlementOptions?: (
       skippedProjects: readonly SkippedGitLabRepository[]
     ) => SettlementOptions | undefined;

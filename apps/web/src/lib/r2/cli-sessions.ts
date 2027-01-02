@@ -6,7 +6,6 @@ import {
   HeadObjectCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import type { Readable } from 'node:stream';
 import { getR2Client, r2CliSessionsBucketName } from '@kilocode/web-shared/lib/r2/client';
 import type { CliSession } from '@kilocode/db/schema';
 
@@ -49,36 +48,6 @@ function mapResultsToBlobUrls(results: Array<{ filename: FileName; url: string |
   }
 
   return mapped as Partial<Record<BlobUrlKeys, string>>;
-}
-
-export async function uploadBlob(
-  sessionId: string,
-  userId: string,
-  folderName: FolderName,
-  filename: FileName,
-  rawContent: Readable,
-  contentLength: number
-) {
-  const key = getBlobKey(sessionId, folderName, filename);
-
-  const command = {
-    Bucket: r2CliSessionsBucketName,
-    Key: key,
-    Body: rawContent,
-    ContentType: 'application/json',
-    ContentLength: contentLength,
-    Metadata: {
-      type: filename,
-      sessionId: sessionId,
-      userId: userId,
-    },
-  };
-
-  await (await getR2Client()).send(new PutObjectCommand(command));
-
-  return {
-    [`${filename}_blob_url`]: key,
-  } as Partial<Record<BlobUrlKeys, string>>;
 }
 
 export async function generateSignedUploadUrl(

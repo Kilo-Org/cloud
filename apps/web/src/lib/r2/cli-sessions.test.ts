@@ -1,5 +1,4 @@
 import { describe, test, expect, beforeEach } from '@jest/globals';
-import { Readable } from 'node:stream';
 
 const mockR2Client = { send: jest.fn() };
 
@@ -32,7 +31,6 @@ jest.mock('@aws-sdk/client-s3', () => ({
 }));
 
 import {
-  uploadBlob,
   generateSignedUrls,
   generateSignedUploadUrl,
   deleteBlobs,
@@ -49,65 +47,6 @@ const mockGetSignedUrl = getSignedUrl as jest.Mock;
 describe('cli-sessions', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-  });
-
-  describe('uploadBlob', () => {
-    test('uploads blob with correct parameters and returns blob url mapping', async () => {
-      mockSend.mockResolvedValueOnce({});
-
-      const stream = Readable.from(['test content']);
-      const result = await uploadBlob(
-        'session-123',
-        'user-456',
-        'sessions',
-        'api_conversation_history',
-        stream,
-        12
-      );
-
-      expect(mockSend).toHaveBeenCalledTimes(1);
-      const sendCall = mockSend.mock.calls[0] as unknown[];
-      const command = sendCall?.[0] as { input: Record<string, unknown> };
-      expect(command.input).toMatchObject({
-        Bucket: 'test-bucket',
-        Key: 'sessions/session-123/api_conversation_history.json',
-        ContentType: 'application/json',
-        ContentLength: 12,
-        Metadata: {
-          type: 'api_conversation_history',
-          sessionId: 'session-123',
-          userId: 'user-456',
-        },
-      });
-
-      expect(result).toEqual({
-        api_conversation_history_blob_url: 'sessions/session-123/api_conversation_history.json',
-      });
-    });
-
-    test('uploads to shared-sessions folder correctly', async () => {
-      mockSend.mockResolvedValueOnce({});
-
-      const stream = Readable.from(['content']);
-      const result = await uploadBlob(
-        'share-789',
-        'user-123',
-        'shared-sessions',
-        'task_metadata',
-        stream,
-        7
-      );
-
-      const sendCall = mockSend.mock.calls[0] as unknown[];
-      const command = sendCall?.[0] as { input: Record<string, unknown> };
-      expect(command.input).toMatchObject({
-        Key: 'shared-sessions/share-789/task_metadata.json',
-      });
-
-      expect(result).toEqual({
-        task_metadata_blob_url: 'shared-sessions/share-789/task_metadata.json',
-      });
-    });
   });
 
   describe('generateSignedUrls', () => {

@@ -41,6 +41,7 @@ import {
   isFailureStatus,
   isNotFoundOrMethodNotAllowed,
   isSuccessStatus,
+  isTrpcRoute,
   isUuidLike,
   isWellKnownVercelRoute,
   normalizeRoute,
@@ -330,7 +331,8 @@ export function evaluateZeroSuccess(
       continue;
     }
     const worked = context.workedPrior7d.has(key);
-    const firstSeen = context.firstSeenInDeployment?.has(key) === true;
+    const firstSeen =
+      !isTrpcRoute(aggregate.route) && context.firstSeenInDeployment?.has(key) === true;
     if (!worked && !firstSeen) continue;
     findings.push(
       finding({

@@ -64,6 +64,8 @@ type CachedMessageUsage = {
   cacheWrite: unknown;
   parts: ReadonlyArray<Part>;
   partCount: number;
+  /** Reference snapshot of each part so in-place same-index replacement is detected. */
+  partRefs: ReadonlyArray<Part>;
   contribution: MessageUsageContribution;
   expiresAt: number;
 };
@@ -76,18 +78,28 @@ type SessionUsageCache = {
 
 const SESSION_USAGE_CACHE_TTL_MS = 60_000;
 const SESSION_USAGE_CACHE_MAX_SESSIONS = 64;
+const EMPTY_PART_REFS: ReadonlyArray<Part> = [];
 
 /**
  * Per-session cached message contributions keyed by `SessionUsageMessage`
  * identity. Weak keys bound memory to live messages, sessions are bounded and
  * expire on a fixed TTL, and each session can be dropped independently. Cache
- * hits compare the fixed message info fields plus the parts array identity and
- * length, so they never scan part fields and in-place info updates or
- * replacement part arrays recompute.
+ * hits compare the fixed message info fields plus the parts array identity,
+ * length, and element identities, so they never scan part fields and in-place
+ * info updates, replacement part arrays, or same-index part replacements
+ * recompute.
+ *
+ * Callers must treat each part as an immutable snapshot. Replacing a part
+ * object (in the array or via a new array) is detected, but mutating fields of
+ * a cached part object in place is not detected until TTL expiry or
+ * `clearSessionUsageSummaryCache()`.
  */
 const sessionUsageCaches = new Map<string, SessionUsageCache>();
 
-/** Drop cached message usage contributions, optionally only for one session. */
+/**
+ * Drop cached message usage contributions, optionally only for one session.
+ * Call this after mutating cached message parts in place.
+ */
 export function clearSessionUsageSummaryCache(sessionID?: string): void {
   if (sessionID === undefined) {
     sessionUsageCaches.clear();
@@ -288,7 +300,12 @@ function cachedInfoMatches(
 }
 
 function cachedPartsMatch(entry: CachedMessageUsage, parts: ReadonlyArray<Part>): boolean {
-  return entry.parts === parts && entry.partCount === parts.length;
+  if (entry.parts !== parts || entry.partCount !== parts.length) return false;
+  const partRefs = entry.partRefs;
+  for (let index = 0; index < parts.length; index += 1) {
+    if (partRefs[index] !== parts[index]) return false;
+  }
+  return true;
 }
 
 function cachedMessageUsageContribution(
@@ -327,6 +344,7 @@ function cachedMessageUsageContribution(
     cacheWrite: tokens?.cache?.write,
     parts,
     partCount: parts.length,
+    partRefs: parts.length === 0 ? EMPTY_PART_REFS : parts.slice(),
     contribution,
     expiresAt: now + SESSION_USAGE_CACHE_TTL_MS,
   });
@@ -346,6 +364,12 @@ function createZeroSummary(): SessionUsageSummary {
  * (falling back to the message info); messages without step-finish parts use a
  * single info-level step, except stepless `task` wrappers whose folded subagent
  * cost is excluded to avoid double-counting.
+ *
+ * Contributions are cached per message identity and validated by the message
+ * info fields plus the parts array reference, length, and element identities.
+ * Replacing the parts array or a part object triggers recomputation, but
+ * mutating fields of a cached part object in place may return stale usage until
+ * TTL expiry or `clearSessionUsageSummaryCache()`.
  */
 export function getSessionUsageSummary(
   messages: ReadonlyArray<SessionUsageMessage>

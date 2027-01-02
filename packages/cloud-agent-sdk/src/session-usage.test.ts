@@ -462,6 +462,77 @@ describe('getSessionUsageSummary', () => {
     expect(getSessionUsageSummary([message]).models[0]?.costUsd).toBe(0.4);
   });
 
+  it('recomputes when a part is replaced via a new same-length array', () => {
+    const text = textPart('text-1');
+    const initialStep = stepFinishPart('sf-1', { cost: 0.1 });
+    const message = { info: assistantInfo(), parts: [text, initialStep] as Part[] };
+
+    expect(getSessionUsageSummary([message]).models[0]?.costUsd).toBe(0.1);
+
+    message.parts = [text, stepFinishPart('sf-2', { cost: 0.3 })];
+    expect(getSessionUsageSummary([message]).models[0]?.costUsd).toBe(0.3);
+  });
+
+  it('recomputes when a part is assigned at the same index of the cached array', () => {
+    const message = {
+      info: assistantInfo(),
+      parts: [textPart('text-1'), stepFinishPart('sf-1', { cost: 0.1 })] as Part[],
+    };
+
+    expect(getSessionUsageSummary([message]).models[0]?.costUsd).toBe(0.1);
+
+    message.parts[1] = stepFinishPart('sf-2', { cost: 0.3 });
+    expect(getSessionUsageSummary([message]).models[0]?.costUsd).toBe(0.3);
+
+    message.parts[0] = stepFinishPart('sf-3', { cost: 0.2 });
+    expect(getSessionUsageSummary([message]).models[0]?.costUsd).toBeCloseTo(0.5, 10);
+  });
+
+  it('recomputes when each cached info field changes independently in place', () => {
+    const fields: Array<{
+      apply: (info: AssistantMessage) => void;
+      assert: (summary: ReturnType<typeof getSessionUsageSummary>) => void;
+    }> = [
+      {
+        apply: info => {
+          info.providerID = 'anthropic';
+        },
+        assert: summary => expect(summary.models[0]?.providerID).toBe('anthropic'),
+      },
+      {
+        apply: info => {
+          info.modelID = 'claude';
+        },
+        assert: summary => expect(summary.models[0]?.modelID).toBe('claude'),
+      },
+      {
+        apply: info => {
+          info.cost = 0.4;
+        },
+        assert: summary => expect(summary.models[0]?.costUsd).toBe(0.4),
+      },
+      {
+        apply: info => {
+          info.tokens.input = 7;
+        },
+        assert: summary => expect(summary.tokens.input).toBe(7),
+      },
+    ];
+
+    for (const field of fields) {
+      clearSessionUsageSummaryCache();
+      const info = assistantInfo({
+        cost: 0.1,
+        tokens: { input: 1, output: 2, reasoning: 0, cache: { read: 3, write: 4 } },
+      });
+      const message = { info, parts: [textPart('text-1')] };
+
+      getSessionUsageSummary([message]);
+      field.apply(info);
+      field.assert(getSessionUsageSummary([message]));
+    }
+  });
+
   it('recomputes when cached part objects are replaced with updated fields', () => {
     const step = stepFinishPart('sf-1', {
       cost: 0.1,

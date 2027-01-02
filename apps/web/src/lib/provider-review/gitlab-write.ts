@@ -584,26 +584,3 @@ export async function disableAutoMerge(
     throw classifyGitLabError(error);
   }
 }
-
-/**
- * Delete a project branch. A branch GitLab no longer reports is the target
- * state already, so it reports `replayed` rather than an error.
- */
-export async function deleteBranch(
-  target: GitLabMrTarget & { branchName: string } & GitLabMutationInput
-): Promise<GitLabMutationResult> {
-  const access = await targetAccess(target);
-  try {
-    await requestGitLabJson(
-      access,
-      `/api/v4/projects/${encodeURIComponent(access.projectPath)}/repository/branches/${encodeURIComponent(target.branchName)}`,
-      { method: 'DELETE' }
-    );
-    return { done: true, replayed: false };
-  } catch (error) {
-    if (error instanceof GitLabReviewError && error.kind === 'not_found') {
-      return { done: true, replayed: true };
-    }
-    throw error;
-  }
-}

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { flagPicked, flagRefused } from '@/lib/chat/chat-flag';
 
-import { kiloServerRow, mcpSettingsView, settingsToolsView } from './mcp-settings-state';
+import { mcpSettingsView, settingsToolsView } from './mcp-settings-state';
 import { saved, tool } from './mcp-settings-state.test-helpers';
 
 /**
@@ -85,7 +85,6 @@ describe('what the Kilo MCP sheet shows', () => {
       descriptionKey: 'modelChat.mcp.noneDescription',
       toolCount: 0,
       busy: false,
-      tone: 'warn',
       retry: true,
     });
   });
@@ -134,7 +133,6 @@ describe('what the Kilo MCP sheet shows', () => {
       toolCount: 0,
       retry: true,
       busy: false,
-      tone: 'warn',
     });
   });
 
@@ -165,41 +163,17 @@ describe('what the Kilo MCP sheet shows', () => {
 });
 
 describe('the settings tools switch', () => {
-  it('reads on and green when the group is sent to the model', () => {
+  it('reads on when the group is sent to the model', () => {
     expect(settingsToolsView(true)).toEqual({
       titleKey: 'modelChat.mcp.settingsToolsTitle',
       subtitleKey: 'modelChat.mcp.settingsToolsSubtitle',
       statusKey: 'modelChat.mcp.settingsToolsOn',
-      tone: 'good',
     });
   });
 
-  it('reads off and grey when the group is not sent', () => {
+  it('reads off when the group is not sent', () => {
     expect(settingsToolsView(false)).toMatchObject({
       statusKey: 'modelChat.mcp.settingsToolsOff',
-      tone: 'muted',
     });
-  });
-});
-
-describe('the Kilo row', () => {
-  it('offers enable and disable only', () => {
-    const row = kiloServerRow(mcpSettingsView({ status: 'ready', tools: [] }, saved(true)));
-
-    expect(row).toMatchObject({
-      enabled: true,
-      statusKey: 'modelChat.mcp.none',
-      canEdit: false,
-      canDelete: false,
-    });
-  });
-
-  it('carries the view it was given, so the sheet draws one row shape', () => {
-    const view = mcpSettingsView(
-      { status: 'failed', kind: 'unreachable', retryable: true },
-      saved(true)
-    );
-
-    expect(kiloServerRow(view)).toEqual({ ...view, canEdit: false, canDelete: false });
   });
 });

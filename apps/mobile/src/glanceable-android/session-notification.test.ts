@@ -142,12 +142,17 @@ describe('session notification bridge', () => {
     ]);
   });
 
-  it('answers an empty list when the native read is missing or not JSON', () => {
-    mocks.native = null;
-    expect(getStoredSessionCards()).toEqual([]);
-
-    mocks.native = { getSessionCards: mocks.getSessionCards };
+  it('answers an empty list when the native read returns invalid JSON', () => {
     mocks.getSessionCards.mockReturnValue('not json');
     expect(getStoredSessionCards()).toEqual([]);
+  });
+
+  it('answers an empty list when the native module is missing', async () => {
+    mocks.native = null;
+    vi.resetModules();
+    const { getStoredSessionCards: reloadedGetStoredSessionCards } =
+      await import('./session-notification');
+
+    expect(reloadedGetStoredSessionCards()).toEqual([]);
   });
 });

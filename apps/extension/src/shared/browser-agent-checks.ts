@@ -524,17 +524,6 @@ export interface BrowserSensitiveField {
   readonly kind: 'one-time-code' | 'password' | 'payment';
 }
 
-/**
- * One form-field probe finding: the sensitive inputs (password, one-time
- * code, payment) and whether a submit control sits in a form holding payment
- * fields. The injected expression returns this shape; `kind` drives the
- * refusal reason.
- */
-export interface BrowserSensitiveProbe {
-  readonly fields: readonly BrowserSensitiveField[];
-  readonly paymentFormSubmit: boolean;
-}
-
 export const sensitiveReasonForField = (kind: BrowserSensitiveField['kind']): string => {
   switch (kind) {
     case 'one-time-code': {

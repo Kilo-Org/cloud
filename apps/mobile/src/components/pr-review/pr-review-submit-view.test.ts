@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { GITHUB_REVIEW_CAPABILITIES } from '@kilocode/app-shared/provider-review';
+
 import {
   selectGitHubReviewEvents,
   selectPartialSubmitMessage,
@@ -27,6 +29,25 @@ describe('selectReviewEventOptions', () => {
 
   it('renders no options for an empty provider list', () => {
     expect(selectReviewEventOptions([])).toEqual([]);
+  });
+
+  it('replays an N-1 GitHub capability payload through the HEAD selector', () => {
+    const nMinusOnePayload = {
+      reviewEvents: GITHUB_REVIEW_CAPABILITIES.reviewEvents,
+    } as const;
+    expect(
+      selectReviewEventOptions(nMinusOnePayload.reviewEvents).map(option => option.event)
+    ).toEqual(['APPROVE', 'REQUEST_CHANGES', 'COMMENT']);
+  });
+
+  it('replays a newer capability payload containing an unknown event through the N-1-compatible reader', () => {
+    const newerPayload = {
+      reviewEvents: ['approve', 'request_changes', 'future_event', 'comment'],
+    } as const;
+    expect(selectReviewEventOptions(newerPayload.reviewEvents).map(option => option.event)).toEqual(
+      ['APPROVE', 'REQUEST_CHANGES', 'COMMENT']
+    );
+    expect(selectReviewEventOptions(['future_event'])).toEqual([]);
   });
 
   it('maps every ReviewEvent to its provider submit event', () => {

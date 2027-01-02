@@ -28,9 +28,9 @@ type SetupCommandFieldProps = Readonly<{
   /**
    * The gap between the label row and the field. Undefined keeps the ordinary
    * compact block (`gap-1.5`); a card that renders row controls over the label
-   * line passes `COMMAND_ROW_FIELD_GAP_CLASS`, which lands on a wrapper around
-   * the label row and the field/value box only — the pair the controls' 46 dp
-   * touch band has to clear. The block root and anything below the field (an
+   * line widens it, landing on a wrapper around the label row and the
+   * field/value box only — the pair the controls' 46 dp touch band has to
+   * clear. The block root and anything below the field (an
    * error or reserved message, the counter, the at-limit line) keep the
    * ordinary compact spacing.
    */

@@ -1696,4 +1696,164 @@ describe('linkStackedPullRequestsFromWebhook', () => {
       stack_size: 2,
     });
   });
+
+  it('logs and reports a GET stack error as a soft no-op', async () => {
+    const parentWorktree = unique('wt-parent');
+    const childWorktree = unique('wt-child');
+    await seedWorktree({ worktreeId: parentWorktree, userId: OWNER.userId });
+    await seedWorktree({
+      worktreeId: childWorktree,
+      userId: OWNER.userId,
+      parentWorktreeId: parentWorktree,
+      baseBranch: 'feature/parent',
+    });
+    await seedSession({
+      sessionId: unique('ses-parent'),
+      worktreeId: parentWorktree,
+      userId: OWNER.userId,
+      prNumber: 3401,
+      branch: 'feature/parent',
+    });
+    await seedSession({
+      sessionId: unique('ses-child'),
+      worktreeId: childWorktree,
+      userId: OWNER.userId,
+      prNumber: 3402,
+      branch: 'feature/child',
+    });
+    await seedCache({
+      userId: OWNER.userId,
+      prNumber: 3401,
+      branch: 'feature/parent',
+      stackNumber: 77,
+      stackPosition: 1,
+      stackSize: 1,
+    });
+    await seedCache({
+      userId: OWNER.userId,
+      prNumber: 3402,
+      branch: 'feature/child',
+      baseRef: 'feature/parent',
+    });
+
+    mockCaptureException.mockClear();
+    mockLogExceptInTest.mockClear();
+    const error = new Error('network down');
+    const calls: FetchCall[] = [];
+    const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init: init ?? {} });
+      throw error;
+    }) as unknown as typeof fetch;
+
+    await expect(
+      linkStackedPullRequestsFromWebhook({
+        payload: makePayload({
+          prNumber: 3402,
+          headRef: 'feature/child',
+          baseRef: 'feature/parent',
+        }),
+        owner: OWNER,
+        installationId: '98765',
+        appType: 'standard',
+        fetchImpl,
+        sleep: async () => {},
+      })
+    ).resolves.toBeUndefined();
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].init.method).toBe('GET');
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      'stack link: request failed',
+      expect.objectContaining({
+        repo: GIT_URL,
+        parent_pr: 3401,
+        child_pr: 3402,
+        operation: 'get',
+        error: 'network down',
+      })
+    );
+    expect(mockCaptureException).toHaveBeenCalledWith(error, {
+      tags: { source: 'stack_linking' },
+      extra: {
+        repo: GIT_URL,
+        parentPr: 3401,
+        childPr: 3402,
+        operation: 'get',
+      },
+    });
+    expect(await readCache(3402)).toMatchObject({ stack_number: null, stack_position: null });
+  });
+
+  it('logs a malformed GET stack response as a soft no-op', async () => {
+    const parentWorktree = unique('wt-parent');
+    const childWorktree = unique('wt-child');
+    await seedWorktree({ worktreeId: parentWorktree, userId: OWNER.userId });
+    await seedWorktree({
+      worktreeId: childWorktree,
+      userId: OWNER.userId,
+      parentWorktreeId: parentWorktree,
+      baseBranch: 'feature/parent',
+    });
+    await seedSession({
+      sessionId: unique('ses-parent'),
+      worktreeId: parentWorktree,
+      userId: OWNER.userId,
+      prNumber: 3501,
+      branch: 'feature/parent',
+    });
+    await seedSession({
+      sessionId: unique('ses-child'),
+      worktreeId: childWorktree,
+      userId: OWNER.userId,
+      prNumber: 3502,
+      branch: 'feature/child',
+    });
+    await seedCache({
+      userId: OWNER.userId,
+      prNumber: 3501,
+      branch: 'feature/parent',
+      stackNumber: 78,
+      stackPosition: 1,
+      stackSize: 1,
+    });
+    await seedCache({
+      userId: OWNER.userId,
+      prNumber: 3502,
+      branch: 'feature/child',
+      baseRef: 'feature/parent',
+    });
+
+    mockCaptureException.mockClear();
+    mockLogExceptInTest.mockClear();
+    const { fetchImpl, calls } = fetchSequence([stackResponse({ status: 200 })]);
+
+    await expect(
+      linkStackedPullRequestsFromWebhook({
+        payload: makePayload({
+          prNumber: 3502,
+          headRef: 'feature/child',
+          baseRef: 'feature/parent',
+        }),
+        owner: OWNER,
+        installationId: '98765',
+        appType: 'standard',
+        fetchImpl,
+        sleep: async () => {},
+      })
+    ).resolves.toBeUndefined();
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].init.method).toBe('GET');
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      'stack link: response carried no pull_requests array',
+      expect.objectContaining({
+        repo: GIT_URL,
+        parent_pr: 3501,
+        child_pr: 3502,
+        operation: 'get',
+      })
+    );
+    expect(mockCaptureException).not.toHaveBeenCalled();
+    expect(await readCache(3502)).toMatchObject({ stack_number: null, stack_position: null });
+  });
 });

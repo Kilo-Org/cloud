@@ -35,7 +35,7 @@ const isUsableServer = (
   server !== undefined &&
   server.enabled &&
   server.status === 'connected' &&
-  (mode !== 'safe' || server.allowInSafeMode) &&
+  (mode === 'dangerous' || server.allowInSafeMode) &&
   server.cachedTools.some(tool => tool.name === route.remoteToolName);
 
 /*
@@ -76,9 +76,10 @@ export const executeRemoteMcpToolCall = async ({
 
   let activeServer = server;
   if (storageArea !== undefined) {
-    let storedServers: readonly RemoteMcpServer[];
+    let storedServers: readonly RemoteMcpServer[] = [];
     try {
-      storedServers = (await loadRemoteMcpStore(storageArea)).servers;
+      const loaded = await loadRemoteMcpStore(storageArea);
+      storedServers = loaded.servers;
     } catch {
       return unavailable(event.name);
     }

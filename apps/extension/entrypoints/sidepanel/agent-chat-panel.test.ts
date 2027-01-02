@@ -845,16 +845,12 @@ describe('streamed conversation updates', () => {
       url: 'https://mcp.example.com/',
     };
     const resultsDeferred = Promise.withResolvers<{
-      readonly allowed: EvalTabResult;
-      readonly revoked: EvalTabResult;
+      readonly allowed: EvalTabResult | undefined;
+      readonly revoked: EvalTabResult | undefined;
     }>();
     panelFixture.loadRemoteMcpStore.mockImplementation(async () => ({ servers: [server] }));
     panelFixture.callRemoteMcpTool.mockClear();
     panelFixture.runAgentHandler = async options => {
-      const execute = options.executeRemoteMcpToolCall;
-      if (execute === undefined) {
-        return;
-      }
       const event = createRemoteMcpToolCall({
         arguments: { query: 'hi' },
         name: 'mcp_acme_search',
@@ -862,9 +858,9 @@ describe('streamed conversation updates', () => {
         serverId: server.id,
         serverName: server.displayName,
       });
-      const allowed = await execute(event);
+      const allowed = await options.executeRemoteMcpToolCall?.(event);
       store.set(remoteMcpStoreAtom, { servers: [] });
-      const revoked = await execute(event);
+      const revoked = await options.executeRemoteMcpToolCall?.(event);
       resultsDeferred.resolve({ allowed, revoked });
     };
 
@@ -884,7 +880,7 @@ describe('streamed conversation updates', () => {
       const { allowed, revoked } = await resultsDeferred.promise;
       expect(allowed).toMatchObject({ ok: true });
       expect(revoked).toMatchObject({ ok: false });
-      expect(panelFixture.callRemoteMcpTool).toHaveBeenCalledTimes(1);
+      expect(panelFixture.callRemoteMcpTool).toHaveBeenCalledOnce();
     } finally {
       panelFixture.loadRemoteMcpStore.mockImplementation(async () => ({ servers: [] }));
     }

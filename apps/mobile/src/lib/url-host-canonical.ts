@@ -1,10 +1,11 @@
 /* oxlint-disable max-lines -- IDNA, IPv4, and IPv6 host canonicalization share one parser */
+import { adaptPunycodeBias, decodePunycode } from '@kilocode/app-shared/organizations/sso-domain';
+
 import { formatHttpUrlHost, type HttpUrlAuthority } from './url-authority';
 
 const PUNYCODE_BASE = 36;
 const PUNYCODE_TMIN = 1;
 const PUNYCODE_TMAX = 26;
-const PUNYCODE_DAMP = 700;
 const PUNYCODE_INITIAL_BIAS = 72;
 const PUNYCODE_INITIAL_N = 128;
 const PUNYCODE_MAX_INT = 2_147_483_647;
@@ -46,17 +47,6 @@ function punycodeThreshold(k: number, bias: number): number {
     return PUNYCODE_TMAX;
   }
   return k - bias;
-}
-
-function adaptPunycodeBias(delta: number, numPoints: number, firstTime: boolean): number {
-  let adapted = firstTime ? Math.floor(delta / PUNYCODE_DAMP) : Math.floor(delta / 2);
-  adapted += Math.floor(adapted / numPoints);
-  let k = 0;
-  while (adapted > 455) {
-    adapted = Math.floor(adapted / (PUNYCODE_BASE - PUNYCODE_TMIN));
-    k += PUNYCODE_BASE;
-  }
-  return k + Math.floor(((PUNYCODE_BASE - PUNYCODE_TMIN + 1) * adapted) / (adapted + 38));
 }
 
 /** Encodes one non-ASCII IDNA label with RFC 3492 Punycode. */
@@ -117,87 +107,6 @@ function encodePunycodeLabel(label: string): string | null {
   }
   return output.join('');
 }
-
-/* oxlint-disable unicorn/number-literal-case -- oxfmt writes lowercase hex */
-function decodePunycodeDigit(code: number): number {
-  if (code >= 0x30 && code <= 0x39) {
-    return code - 0x16;
-  }
-  if (code >= 0x41 && code <= 0x5a) {
-    return code - 0x41;
-  }
-  if (code >= 0x61 && code <= 0x7a) {
-    return code - 0x61;
-  }
-  return -1;
-}
-
-/** Decodes an RFC 3492 Punycode label body, or null when it is malformed. */
-function decodePunycodeLabel(input: string): string | null {
-  if (input.length === 0) {
-    return null;
-  }
-  const output: number[] = [];
-  const delimiter = input.lastIndexOf('-');
-  const hasDelimiter = delimiter > 0;
-  const basicEnd = hasDelimiter ? delimiter : 0;
-  for (let index = 0; index < basicEnd; index += 1) {
-    const code = input.codePointAt(index);
-    if (code === undefined || code >= 0x80) {
-      return null;
-    }
-    output.push(code);
-  }
-  let n = PUNYCODE_INITIAL_N;
-  let bias = PUNYCODE_INITIAL_BIAS;
-  let i = 0;
-  for (let position = hasDelimiter ? delimiter + 1 : 0; position < input.length;) {
-    const oldI = i;
-    let w = 1;
-    for (let k = PUNYCODE_BASE; ; k += PUNYCODE_BASE) {
-      if (position >= input.length) {
-        return null;
-      }
-      const code = input.codePointAt(position);
-      if (code === undefined) {
-        return null;
-      }
-      const digit = decodePunycodeDigit(code);
-      position += 1;
-      if (digit < 0 || digit > Math.floor((PUNYCODE_MAX_INT - i) / w)) {
-        return null;
-      }
-      i += digit * w;
-      const threshold = punycodeThreshold(k, bias);
-      if (digit < threshold) {
-        break;
-      }
-      if (w > Math.floor(PUNYCODE_MAX_INT / (PUNYCODE_BASE - threshold))) {
-        return null;
-      }
-      w *= PUNYCODE_BASE - threshold;
-    }
-    const outLength = output.length + 1;
-    bias = adaptPunycodeBias(i - oldI, outLength, oldI === 0);
-    const quotient = Math.floor(i / outLength);
-    if (quotient > 0x10ffff - n) {
-      return null;
-    }
-    n += quotient;
-    i %= outLength;
-    if (n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff)) {
-      return null;
-    }
-    output.splice(i, 0, n);
-    i += 1;
-  }
-  let result = '';
-  for (const codePoint of output) {
-    result += String.fromCodePoint(codePoint);
-  }
-  return result;
-}
-/* oxlint-enable unicorn/number-literal-case */
 
 function parseIpv4Number(part: string): number | null {
   if (part === '') {
@@ -539,7 +448,7 @@ function validatePunycodeLabel(label: string): string | null {
     return null;
   }
   const body = label.slice(4);
-  const decoded = decodePunycodeLabel(body);
+  const decoded = decodePunycode(body);
   if (decoded === null || decoded === '' || isAsciiLabel(decoded)) {
     return null;
   }

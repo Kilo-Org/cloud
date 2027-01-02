@@ -1113,8 +1113,8 @@ describe('CliLiveTransport unified user web connection', () => {
     frame('commands.available', { commands: [] });
     frame('session.status', { sessionID: KILO_SESSION_ID, status: { type: 'busy' } });
     frame('session.error', { error: 'missing session id' });
-    frame('session.error', { error: 'root spoof', sessionID: KILO_SESSION_ID });
-    frame('session.error', { error: 'other child spoof', sessionID: 'other-child' });
+    frame('session.error', { error: 'root mismatch', sessionID: KILO_SESSION_ID });
+    frame('session.error', { error: 'sibling session', sessionID: 'other-child' });
     expect(serviceEvents).toEqual([]);
 
     frame('session.status', { sessionID: child, status: { type: 'busy' } });
@@ -1183,11 +1183,13 @@ describe('CliLiveTransport unified user web connection', () => {
       frame('commands.available', { commands: [] });
       frame('session.status', { sessionID: KILO_SESSION_ID, status: { type: 'busy' } });
       frame('session.error', { error: 'missing session id' });
-      frame('session.error', { error: 'root spoof', sessionID: KILO_SESSION_ID });
+      frame('session.error', { error: 'root mismatch', sessionID: KILO_SESSION_ID });
       expect(serviceEvents).toEqual([]);
 
       frame('session.status', { sessionID: child, status: { type: 'busy' } });
       frame('session.error', { error: 'recovered child error', sessionID: child });
+      frame('question.asked', { id: 'recovered-question' });
+      frame('question.replied', { requestID: 'recovered-question' });
       expect(serviceEvents).toEqual([
         expect.objectContaining({ type: 'session.status', sessionId: child }),
         expect.objectContaining({
@@ -1195,6 +1197,8 @@ describe('CliLiveTransport unified user web connection', () => {
           error: 'recovered child error',
           sessionId: child,
         }),
+        { type: 'question.unreadable', requestId: 'recovered-question' },
+        { type: 'question.replied', requestId: 'recovered-question' },
       ]);
 
       childRead.resolve(makeLivePage({ id: child }));
@@ -1203,6 +1207,77 @@ describe('CliLiveTransport unified user web connection', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('forwards child interactive prompts and matches each resolution to its session', () => {
+    const { userWebConnection, transport, serviceEvents } = createTransportWithSinks();
+    transport.connect();
+    const child = kiloId(`ses_${'2'.repeat(26)}`);
+    const sibling = kiloId(`ses_${'3'.repeat(26)}`);
+    const frame = (sessionId: string, event: string, data: unknown) =>
+      userWebConnection.emitCli({
+        sessionId,
+        ...(sessionId === KILO_SESSION_ID ? {} : { parentSessionId: KILO_SESSION_ID }),
+        event,
+        data,
+      });
+    const question = {
+      question: 'Continue?',
+      header: 'Continue',
+      options: [{ label: 'Yes', description: 'Continue the run' }],
+    };
+
+    frame(KILO_SESSION_ID, 'question.asked', {
+      id: 'root-question',
+      questions: [question],
+    });
+    frame(child, 'question.asked', {
+      id: 'child-question',
+      questions: [question],
+    });
+    frame(child, 'permission.asked', {
+      id: 'child-permission',
+      permission: 'bash',
+      patterns: ['ls'],
+      metadata: {},
+      always: [],
+    });
+    frame(child, 'question.asked', { id: 'child-unreadable' });
+    frame(child, 'permission.asked', { id: 'child-permission-unreadable' });
+
+    // A child frame cannot replace an existing request or resolve a request
+    // opened by the root or a sibling session.
+    frame(child, 'question.asked', {
+      id: 'root-question',
+      questions: [question],
+    });
+    frame(child, 'question.replied', { requestID: 'root-question' });
+    frame(sibling, 'question.replied', { requestID: 'child-question' });
+    frame(sibling, 'permission.replied', { requestID: 'child-permission' });
+    expect(serviceEvents.map(event => event.type)).toEqual([
+      'question.asked',
+      'question.asked',
+      'permission.asked',
+      'question.unreadable',
+      'permission.unreadable',
+    ]);
+
+    frame(child, 'question.replied', { requestID: 'child-question' });
+    frame(child, 'question.rejected', { requestID: 'child-unreadable' });
+    frame(child, 'permission.replied', { requestID: 'child-permission' });
+    frame(child, 'permission.replied', { requestID: 'child-permission-unreadable' });
+    expect(serviceEvents.map(event => event.type)).toEqual([
+      'question.asked',
+      'question.asked',
+      'permission.asked',
+      'question.unreadable',
+      'permission.unreadable',
+      'question.replied',
+      'question.rejected',
+      'permission.replied',
+      'permission.replied',
+    ]);
+    transport.destroy();
   });
 
   it('stops only when the known owner disconnects or drops the tracked session', () => {

@@ -4,7 +4,14 @@
  */
 import { RELAY_ERROR_CODES } from '@kilocode/session-ingest-contracts';
 
-import { normalizeCliEvent, isChatEvent, type ChatEvent, type NormalizedEvent } from './normalizer';
+import {
+  normalizeCliEvent,
+  isChatEvent,
+  type ChatEvent,
+  type NormalizedEvent,
+  type ServiceEvent,
+} from './normalizer';
+import { setBounded } from './bounded-map';
 import {
   replaySnapshotPage,
   replayStoredMessages,
@@ -127,6 +134,10 @@ export const REMOTE_MODEL_DISCOVERY_MAX_ATTEMPTS = 4;
 export const REMOTE_MODEL_DISCOVERY_RETRY_BASE_DELAY_MS = 1000;
 const EMPTY_REMOTE_MODEL_CATALOG_ERROR = 'Remote model catalog is empty';
 
+// Upper bound for pending question/permission ownership tracked per transport,
+// so a long-lived connection cannot retain an unbounded interaction history.
+const MAX_TRACKED_INTERACTIONS = 1024;
+
 /**
  * Deep-copy a list of validated remote slash commands.
  *
@@ -207,6 +218,29 @@ function createDiscoveryRequestSlot(
   };
 }
 
+type InteractionIdentity = {
+  key: string;
+  resolution: boolean;
+};
+
+function interactionIdentity(event: ServiceEvent): InteractionIdentity | null {
+  switch (event.type) {
+    case 'question.asked':
+    case 'question.unreadable':
+      return { key: `question:${event.requestId}`, resolution: false };
+    case 'question.replied':
+    case 'question.rejected':
+      return { key: `question:${event.requestId}`, resolution: true };
+    case 'permission.asked':
+    case 'permission.unreadable':
+      return { key: `permission:${event.requestId}`, resolution: false };
+    case 'permission.replied':
+      return { key: `permission:${event.requestId}`, resolution: true };
+    default:
+      return null;
+  }
+}
+
 function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactory {
   return (sink: TransportSink) => {
     let generation = 0;
@@ -214,6 +248,10 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
     let sessionStopped = false;
     let ownerConnectionId: string | null = null;
     let lastForwardedHeartbeatStatus: string | null = null;
+    // Origin session of each pending question/permission request, keyed by kind
+    // and request id. Child-session frames may add and resolve only their own
+    // prompts, never a root or sibling session's prompt.
+    const interactionOwners = new Map<string, string>();
     /**
      * Latest per-session capabilities observed in a `sessions.heartbeat` or
      * `sessions.list` payload for this session. `undefined` means the CLI
@@ -588,7 +626,27 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         sink.onChatEvent(normalized);
         return;
       }
+      const interaction = interactionIdentity(normalized);
       if (sessionId === config.kiloSessionId) {
+        if (interaction) {
+          if (interaction.resolution) {
+            interactionOwners.delete(interaction.key);
+          } else {
+            setBounded(interactionOwners, interaction.key, sessionId, MAX_TRACKED_INTERACTIONS);
+          }
+        }
+        sink.onServiceEvent(normalized);
+        return;
+      }
+      if (interaction) {
+        const owner = interactionOwners.get(interaction.key);
+        if (interaction.resolution) {
+          if (owner !== sessionId) return;
+          interactionOwners.delete(interaction.key);
+        } else {
+          if (owner !== undefined && owner !== sessionId) return;
+          setBounded(interactionOwners, interaction.key, sessionId, MAX_TRACKED_INTERACTIONS);
+        }
         sink.onServiceEvent(normalized);
         return;
       }
@@ -790,6 +848,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
     // rejected.
     function detach(): void {
       generation += 1;
+      interactionOwners.clear();
       setOwnerConnectionId(null);
       releaseConnection();
     }
@@ -801,6 +860,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         releaseConnection();
         sessionStopped = false;
         lastForwardedHeartbeatStatus = null;
+        interactionOwners.clear();
         const previousOwnerConnectionId = ownerConnectionId;
         ownerConnectionId = null;
         resetOwnerState(previousOwnerConnectionId);

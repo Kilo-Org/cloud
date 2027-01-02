@@ -403,6 +403,19 @@ const schemeOf = (url: string | undefined): string | undefined => {
   return scheme === undefined ? undefined : scheme.toLowerCase();
 };
 
+/** Every non-empty url the item reports: the browser may keep the request url and a redirect's url separately. */
+const urlsOf = (item: DownloadHoldItem): readonly string[] => {
+  const urls: string[] = [];
+
+  for (const url of [item.url, item.finalUrl]) {
+    if (url !== undefined && url !== '' && !urls.includes(url)) {
+      urls.push(url);
+    }
+  }
+
+  return urls;
+};
+
 /** The target a refused step's download had: what its approval buys. */
 export const targetOf = (url: string): DownloadTarget => {
   const scheme = schemeOf(url);
@@ -487,8 +500,10 @@ type OpenAnnouncement = DownloadHoldAnnouncement & {
 interface SettledFile {
   /** Chrome's identity for the download, once an announcement named it: another guid is another download. */
   readonly guid?: string | undefined;
-  /** The url the browser named for the item, exactly: the one identity an announcement and an item share. */
-  readonly url: string;
+  /** Whether this settled file has already been matched to an announcement, named or consumed. */
+  readonly matched: boolean;
+  /** Every non-empty url the browser named for the item, exactly: the identity an announcement and an item share. */
+  readonly urls: readonly string[];
   /** When the hold decided it, so only an announcement that arrives afterwards can be that late arrival. */
   readonly since: number;
 }
@@ -611,16 +626,25 @@ export const createDownloadHold = ({
    * name is not enough — a page that downloads `report.txt` twice has two files — and the page is not either, since
    * a page that regenerates its link downloads a different file the hold has not decided.
    */
-  const noteSettled = (tabId: number, file: SettledFile): void => {
-    if (file.url === '') {
+  const noteSettled = (tabId: number, file: Omit<SettledFile, 'matched'>): void => {
+    const urls = file.urls.filter(url => url !== '');
+
+    if (urls.length === 0) {
       return;
     }
 
+    const guid = file.guid === undefined || file.guid === '' ? undefined : file.guid;
+    const settled: SettledFile = {
+      guid,
+      matched: guid !== undefined,
+      since: file.since,
+      urls,
+    };
     const live = (settledFiles.get(tabId) ?? []).filter(
-      entry => entry.since + timingOf('announcementTtlMs', ANNOUNCEMENT_TTL_MS) >= file.since
+      entry => entry.since + timingOf('announcementTtlMs', ANNOUNCEMENT_TTL_MS) >= settled.since
     );
 
-    settledFiles.set(tabId, [...live, file]);
+    settledFiles.set(tabId, [...live, settled]);
   };
 
   /**
@@ -635,28 +659,40 @@ export const createDownloadHold = ({
   ): boolean => {
     const { startedAt, tabId } = download;
     const guid = download.guid === '' ? undefined : download.guid;
-    const files = settledFiles.get(tabId) ?? [];
-    const near = files.filter(
-      entry =>
-        entry.url === download.url &&
-        Math.abs(startedAt - entry.since) <= timingOf('announcementTtlMs', ANNOUNCEMENT_TTL_MS)
-    );
+    const url = download.url === undefined || download.url === '' ? undefined : download.url;
 
-    if (guid === undefined || near.some(entry => entry.guid === guid)) {
-      return near.length > 0;
-    }
-
-    const unnamed = near.find(entry => entry.guid === undefined);
-
-    if (unnamed === undefined) {
+    if (url === undefined) {
       return false;
     }
 
-    const named: SettledFile = { guid, since: unnamed.since, url: unnamed.url };
+    const files = settledFiles.get(tabId) ?? [];
+    const near = files.filter(
+      entry =>
+        entry.urls.includes(url) &&
+        Math.abs(startedAt - entry.since) <= timingOf('announcementTtlMs', ANNOUNCEMENT_TTL_MS)
+    );
+
+    // A duplicate announcement of a download this tab already named is that same download's own event.
+    if (guid !== undefined && near.some(entry => entry.guid === guid)) {
+      return true;
+    }
+
+    // A guid-less announcement, or one naming a new guid, may only consume a settled file that has not matched yet.
+    const unmatched = near.find(entry => !entry.matched);
+
+    if (unmatched === undefined) {
+      return false;
+    }
+
+    const consumed: SettledFile = {
+      ...unmatched,
+      guid: guid ?? unmatched.guid,
+      matched: true,
+    };
 
     settledFiles.set(
       tabId,
-      files.map(entry => (entry === unnamed ? named : entry))
+      files.map(entry => (entry === unmatched ? consumed : entry))
     );
 
     return true;
@@ -708,23 +744,30 @@ export const createDownloadHold = ({
     if (entry.swallowed) {
       return (
         url !== undefined &&
+        url !== '' &&
+        entry.url !== undefined &&
+        entry.url !== '' &&
         entry.url === url &&
-        now() - entry.startedAt <= timingOf('tripwireMs', TRIPWIRE_MS)
+        now() - entry.startedAt <= timingOf('announcementTtlMs', ANNOUNCEMENT_TTL_MS)
       );
     }
 
-    return (
-      url === undefined ||
-      entry.url === undefined ||
-      entry.url === url ||
-      pageOf(entry.url) === pageOf(url)
-    );
+    if (url === undefined || entry.url === undefined || entry.url === url) {
+      return url !== '' || entry.url !== '';
+    }
+
+    const entryPage = pageOf(entry.url);
+    const urlPage = pageOf(url);
+
+    return entryPage !== undefined && urlPage !== undefined && entryPage === urlPage;
   };
 
   /** The announcement this item claims, marked claimed: the strongest attribution there is. */
   const claim = (item: DownloadHoldItem, tabId: number): OpenAnnouncement | undefined => {
-    const url = item.url === undefined || item.url === '' ? undefined : item.url;
-    const open = (announcements.get(tabId) ?? []).filter(entry => claimable(entry, url));
+    const urls = urlsOf(item);
+    const open = (announcements.get(tabId) ?? []).filter(entry =>
+      urls.length === 0 ? claimable(entry, undefined) : urls.some(url => claimable(entry, url))
+    );
     // The tripwire watches an announcement of its own, so that one goes before a swallowed one.
     const found = open.findLast(entry => !entry.swallowed) ?? open.at(-1);
 
@@ -784,13 +827,17 @@ export const createDownloadHold = ({
    * download — no expectation on its tab — still passes as foreign.
    */
   const tabByNavigation = (item: DownloadHoldItem, at: number): number | undefined => {
-    const named = pageOf(item.url) ?? pageOf(item.finalUrl);
+    const pages = urlsOf(item)
+      .map(url => pageOf(url))
+      .filter((page): page is string => page !== undefined);
     const live = [...navigations.entries()].filter(
       ([tabId, navigation]) => navigation.until >= at && tabs.has(tabId)
     );
-    const matched = live.find(
-      ([, navigation]) => named !== undefined && pageOf(navigation.url) === named
-    );
+    const matched = live.find(([, navigation]) => {
+      const page = pageOf(navigation.url);
+
+      return page !== undefined && pages.includes(page);
+    });
 
     if (matched !== undefined) {
       return matched[0];
@@ -831,9 +878,9 @@ export const createDownloadHold = ({
    * that has no referrer to name its page.
    */
   const tabByAnnouncement = (item: DownloadHoldItem): number | undefined => {
-    const url = item.url === undefined || item.url === '' ? undefined : item.url;
+    const urls = urlsOf(item);
 
-    if (url === undefined) {
+    if (urls.length === 0) {
       return undefined;
     }
 
@@ -842,8 +889,7 @@ export const createDownloadHold = ({
     return tabAnnouncing(
       (entry, tabId) =>
         tabs.has(tabId) &&
-        entry.url === url &&
-        claimable(entry, url) &&
+        urls.some(url => entry.url === url && claimable(entry, url)) &&
         !(referred && entry.swallowed)
     );
   };
@@ -1029,7 +1075,7 @@ export const createDownloadHold = ({
 
   /** What carries a file no approval asked for: the step whose download it is. */
   const ownerOf = (tab: DownloadHoldTab, item: DownloadHoldItem): ApprovalNeed | undefined => {
-    const url = item.url === undefined || item.url === '' ? undefined : item.url;
+    const url = urlsOf(item)[0];
 
     return url === undefined
       ? undefined
@@ -1045,11 +1091,13 @@ export const createDownloadHold = ({
 
   /** Waits up to {@link ATTRIBUTION_WAIT_MS} for an announcement to name the item's tab. */
   const waitForAnnouncement = async (item: DownloadHoldItem): Promise<number | undefined> => {
-    const url = item.url === undefined || item.url === '' ? undefined : item.url;
+    const urls = urlsOf(item);
     const until = now() + timingOf('attributionWaitMs', ATTRIBUTION_WAIT_MS);
 
     for (;;) {
-      const tabId = tabAnnouncing(entry => claimable(entry, url));
+      const tabId = tabAnnouncing(entry =>
+        urls.length === 0 ? claimable(entry, undefined) : urls.some(url => claimable(entry, url))
+      );
 
       if (tabId !== undefined) {
         return tabId;
@@ -1078,7 +1126,7 @@ export const createDownloadHold = ({
   ): boolean => {
     const announcement = claim(item, tab.tabId);
     const filename = nameOfItem(item, announcement);
-    const url = item.url === undefined || item.url === '' ? undefined : item.url;
+    const url = urlsOf(item)[0];
     const armed = armedFor(tab, item, announcement);
     const need = armed ?? ownerOf(tab, item);
 
@@ -1101,7 +1149,9 @@ export const createDownloadHold = ({
 
     // Remember the file as decided before the async cancel below: the browser can announce the very same
     // download while the cancel is still in flight, and that announcement is this item's own event.
-    if (state.url !== undefined) {
+    const settledUrls = urlsOf(item);
+
+    if (settledUrls.length > 0) {
       noteSettled(state.tabId, {
         // A swallowed announcement already names another settled file, so this one still takes its own.
         guid:
@@ -1109,7 +1159,7 @@ export const createDownloadHold = ({
             ? undefined
             : announcement?.guid,
         since: state.since,
-        url: state.url,
+        urls: settledUrls,
       });
     }
     tracked.set(item.id, state);

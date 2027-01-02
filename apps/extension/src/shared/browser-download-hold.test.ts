@@ -475,6 +475,41 @@ describe('navigate expectations', () => {
     expect(downloads.order).toStrictEqual(['suggest']);
     expect(reports).toStrictEqual([]);
   });
+
+  it('matches a redirected item’s final url against a live expectation instead of the newest one', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+
+    hold.tab(agentTab());
+    hold.tab(agentTab({ page: 'https://app.example/other', session: 'session-2', tabId: 8 }));
+    hold.navigate({
+      attempt: 'attempt-1',
+      session: 'session-1',
+      tabId: 7,
+      until: Date.now() + 4000,
+      url: attachment,
+    });
+    hold.navigate({
+      attempt: 'attempt-2',
+      session: 'session-2',
+      tabId: 8,
+      until: Date.now() + 6000,
+      url: 'https://app.example/other',
+    });
+
+    hold.handle(
+      {
+        finalUrl: attachment,
+        id: 1,
+        url: 'https://app.example/reports/redirect',
+      },
+      () => {}
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.tracked(1)?.tabId).toBe(7);
+    expect(hold.tracked(1)?.kind).toBe('blocked');
+  });
 });
 
 describe('foreign downloads', () => {
@@ -616,6 +651,31 @@ describe('foreign downloads', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(downloads.order.indexOf('cancel')).toBeLessThan(downloads.order.indexOf('suggest'));
+    expect(reports).toStrictEqual(['stopped:q4.pdf']);
+  });
+
+  it('does not match malformed urls solely because neither has a page', async () => {
+    const downloads = makeDownloads();
+    const { hold, reports } = makeHold(downloads);
+
+    hold.tab(agentTab());
+    hold.announce({
+      suggestedFilename: 'wrong.bin',
+      tabId: 7,
+      url: '::not a url::',
+    });
+
+    hold.handle(
+      {
+        filename: 'q4.pdf',
+        id: 1,
+        referrer: page,
+        url: 'also not a url',
+      },
+      () => {}
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
     expect(reports).toStrictEqual(['stopped:q4.pdf']);
   });
 });
@@ -987,6 +1047,114 @@ describe('a download announced after its own item', () => {
     expect(hold.tracked(2)?.kind).toBe('blocked');
   });
 
+  it('owns a repeat whose item trails its swallowed announcement past the tripwire window', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+
+    hold.tab(agentTab());
+    hold.handle({ id: 1, referrer: page, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    hold.drain('session-1');
+    hold.announce({ guid: 'repeat', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    await vi.advanceTimersByTimeAsync(2000);
+    hold.handle({ id: 2, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.tracked(2)?.kind).toBe('blocked');
+  });
+
+  it('reports a guid-less repeat announcement after a named settled file', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+
+    hold.tab(agentTab());
+    hold.announce({ guid: 'first', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.handle({ id: 1, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hold.tracked(1)?.kind).toBe('blocked');
+    hold.drain('session-1');
+
+    hold.announce({ suggestedFilename: 'q4.pdf', tabId: 7, url });
+    await vi.advanceTimersByTimeAsync(TRIPWIRE_MS + 20);
+
+    expect(hold.drain('session-1').map(one => one.kept)).toEqual([true]);
+  });
+
+  it('owns a guid-less repeat announcement after a named settled file even with a referrer', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+
+    hold.tab(agentTab());
+    hold.announce({ guid: 'first', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.handle({ id: 1, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hold.tracked(1)?.kind).toBe('blocked');
+    hold.drain('session-1');
+
+    hold.announce({ suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.handle({ id: 2, referrer: 'https://other.example/page', url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.tracked(2)?.kind).toBe('blocked');
+  });
+
+  it('reports a second guid-less announcement after one unnamed settled file', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+
+    hold.tab(agentTab());
+    hold.handle({ id: 1, referrer: page, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    hold.drain('session-1');
+
+    hold.announce({ suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.announce({ suggestedFilename: 'q4.pdf', tabId: 7, url });
+    await vi.advanceTimersByTimeAsync(TRIPWIRE_MS + 20);
+
+    expect(hold.drain('session-1').map(one => one.kept)).toEqual([true]);
+  });
+
+  it('reports a named announcement after a guid-less announcement consumed the settled file', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+
+    hold.tab(agentTab());
+    hold.handle({ id: 1, referrer: page, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    hold.drain('session-1');
+
+    hold.announce({ suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.announce({ guid: 'repeat', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    await vi.advanceTimersByTimeAsync(TRIPWIRE_MS + 20);
+
+    expect(hold.drain('session-1').map(one => one.kept)).toEqual([true]);
+  });
+
+  it('swallows duplicate announcements naming an already-settled download guid', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+
+    hold.tab(agentTab());
+    hold.announce({ guid: 'same', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.handle({ id: 1, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hold.tracked(1)?.kind).toBe('blocked');
+    hold.drain('session-1');
+
+    await vi.advanceTimersByTimeAsync(2000);
+    hold.announce({ guid: 'same', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.announce({ guid: 'same', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    await vi.advanceTimersByTimeAsync(TRIPWIRE_MS + 20);
+
+    expect(hold.drain('session-1')).toEqual([]);
+  });
+
   it('gives an unreferred file to the tab that announces it, not to one that settled its url before', async () => {
     const downloads = makeDownloads();
     const { hold } = makeHold(downloads);
@@ -1102,6 +1270,87 @@ describe('a download announced after its own item', () => {
     await vi.advanceTimersByTimeAsync(TRIPWIRE_MS + 20);
 
     expect(reports).toEqual(['stopped:q4.pdf', 'may-have-saved:q4.pdf']);
+  });
+});
+
+describe('a redirected download', () => {
+  const attachment = 'https://files.example/q4.pdf';
+  const initial = 'https://app.example/reports/redirect';
+
+  it('claims an announcement matching its final url', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+
+    hold.tab(agentTab());
+    hold.announce({
+      guid: 'redirected',
+      suggestedFilename: 'q4.pdf',
+      tabId: 7,
+      url: attachment,
+    });
+
+    hold.handle({ finalUrl: attachment, id: 1, url: initial }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.tracked(1)?.kind).toBe('blocked');
+    expect(downloads.order).toContain('cancel');
+  });
+
+  it('is claimed by an announcement matching its final url while awaiting attribution', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+
+    hold.tab(agentTab());
+    hold.handle({ finalUrl: attachment, id: 1, url: initial }, () => {
+      downloads.order.push('suggest');
+    });
+    expect(downloads.order).not.toContain('suggest');
+
+    hold.announce({
+      guid: 'redirected',
+      suggestedFilename: 'q4.pdf',
+      tabId: 7,
+      url: attachment,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(downloads.order.indexOf('cancel')).toBeGreaterThan(-1);
+    expect(downloads.order.indexOf('cancel')).toBeLessThan(downloads.order.indexOf('suggest'));
+    expect(hold.tracked(1)?.kind).toBe('blocked');
+  });
+
+  it('decides a final-url-only owned item and reports the stop', async () => {
+    const downloads = makeDownloads();
+    const { hold, reports } = makeHold(downloads);
+
+    hold.tab(agentTab());
+    hold.handle({ finalUrl: attachment, id: 1, referrer: page }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.tracked(1)?.kind).toBe('blocked');
+    expect(reports).toStrictEqual(['stopped:q4.pdf']);
+  });
+
+  it('swallows a late announcement matching the final url of its settled file', async () => {
+    const downloads = makeDownloads();
+    const { hold, reports } = makeHold(downloads);
+
+    hold.tab(agentTab());
+    hold.handle({ finalUrl: attachment, id: 1, referrer: page, url: initial }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hold.tracked(1)?.kind).toBe('blocked');
+    hold.drain('session-1');
+
+    hold.announce({
+      guid: 'late',
+      suggestedFilename: 'q4.pdf',
+      tabId: 7,
+      url: attachment,
+    });
+    await vi.advanceTimersByTimeAsync(TRIPWIRE_MS + 20);
+
+    expect(hold.drain('session-1')).toEqual([]);
+    expect(reports).toStrictEqual(['stopped:redirect']);
   });
 });
 

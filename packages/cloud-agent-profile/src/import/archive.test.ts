@@ -1,5 +1,5 @@
 import { Deflate } from 'fflate';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import {
   decodeConfigArchive,
   decodeSkillBundleArchive,
@@ -204,6 +204,22 @@ type DeflatedZipEntry = {
   compressed: Uint8Array;
   originalSize: number;
 };
+
+function deflateRaw(data: Uint8Array): Uint8Array {
+  const deflator = new Deflate();
+  const chunks: Uint8Array[] = [];
+  deflator.ondata = chunk => {
+    chunks.push(chunk);
+  };
+  deflator.push(data, true);
+  const output = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    output.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return output;
+}
 
 function buildDeflatedZip(entries: DeflatedZipEntry[]): Uint8Array {
   const encoder = new TextEncoder();
@@ -873,6 +889,157 @@ describe('decodeConfigArchive', () => {
     const issue = decoded.issues.find(candidate => candidate.code === 'unreadable-entry');
     expect(issue?.severity).toBe('warning');
     expect(issue?.path).toBe('agent/binary.bin');
+  });
+
+  test('reports invalid UTF-8 in a deflated member and still decodes later entries', () => {
+    const badBytes = new Uint8Array([0xff, 0xfe, 0x00, 0x01]);
+    const goodBytes = new TextEncoder().encode('Good.');
+    const zip = buildDeflatedZip([
+      {
+        path: 'agent/bad.bin',
+        compressed: deflateRaw(badBytes),
+        originalSize: badBytes.length,
+      },
+      {
+        path: 'agent/good.md',
+        compressed: deflateRaw(goodBytes),
+        originalSize: goodBytes.length,
+      },
+    ]);
+
+    const decoded = decodeConfigArchive(zip);
+    expect(decoded.entries).toEqual([{ path: 'agent/good.md', content: 'Good.' }]);
+    const issue = decoded.issues.find(candidate => candidate.code === 'unreadable-entry');
+    expect(issue?.severity).toBe('warning');
+    expect(issue?.path).toBe('agent/bad.bin');
+  });
+
+  test('strips a UTF-8 BOM from stored and deflated members', () => {
+    for (const zip of [
+      buildStoredZip([{ path: 'agent/bom.md', content: '\uFEFFHello' }]),
+      buildZip({ 'agent/bom.md': '\uFEFFHello' }),
+    ]) {
+      const decoded = decodeConfigArchive(zip);
+      expect(decoded.entries).toEqual([{ path: 'agent/bom.md', content: 'Hello' }]);
+    }
+  });
+
+  test('decodes stored members from a subarray of the input archive without copying', () => {
+    const content = 'Review.';
+    const contentBytes = new TextEncoder().encode(content);
+    const zip = buildStoredZip([{ path: 'agent/reviewer.md', content }]);
+    const decodeSpy = vi.spyOn(TextDecoder.prototype, 'decode');
+    try {
+      const decoded = decodeConfigArchive(zip);
+      expect(decoded.entries).toEqual([{ path: 'agent/reviewer.md', content }]);
+      const memberCall = decodeSpy.mock.calls.find(call => {
+        const input = call[0];
+        return input instanceof Uint8Array && input.byteLength === contentBytes.byteLength;
+      });
+      expect(memberCall).toBeDefined();
+      const input = memberCall?.[0] as Uint8Array;
+      expect(input.buffer).toBe(zip.buffer);
+      expect(input.byteOffset).toBeGreaterThan(0);
+    } finally {
+      decodeSpy.mockRestore();
+    }
+  });
+
+  test('streams deflated members through bounded decoder and inflate chunks', () => {
+    const alphabet = [
+      'a',
+      'b',
+      'c',
+      'd',
+      'e',
+      'f',
+      'g',
+      'h',
+      'i',
+      'j',
+      'k',
+      'l',
+      'm',
+      'n',
+      'o',
+      'p',
+      'q',
+      'r',
+      's',
+      't',
+      'u',
+      'v',
+      'w',
+      'x',
+      'y',
+      'z',
+      'A',
+      'B',
+      'C',
+      'D',
+      'E',
+      'F',
+      'G',
+      'H',
+      'I',
+      'J',
+      'K',
+      'L',
+      'M',
+      'N',
+      'O',
+      'P',
+      'Q',
+      'R',
+      'S',
+      'T',
+      'U',
+      '"',
+      '\\',
+      '\n',
+      'é',
+      '中',
+      '😀',
+    ];
+    const chars: string[] = [];
+    let state = 123456789;
+    for (let index = 0; index < 80_000; index += 1) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      chars.push(alphabet[state % alphabet.length] ?? 'a');
+    }
+    const content = chars.join('');
+    const contentByteLength = new TextEncoder().encode(content).byteLength;
+    const zip = buildZip({ 'agent/large.md': content });
+
+    const originalSubarray = Uint8Array.prototype.subarray;
+    let inputSubarrayCalls = 0;
+    const subarraySpy = vi.spyOn(Uint8Array.prototype, 'subarray').mockImplementation(function (
+      this: Uint8Array,
+      start?: number,
+      end?: number
+    ) {
+      if (this === zip) inputSubarrayCalls += 1;
+      return originalSubarray.call(this, start, end);
+    });
+    const decodeSpy = vi.spyOn(TextDecoder.prototype, 'decode');
+    try {
+      const decoded = decodeConfigArchive(zip);
+      expect(decoded.entries).toEqual([{ path: 'agent/large.md', content }]);
+      expect(inputSubarrayCalls).toBeGreaterThan(1);
+      expect(inputSubarrayCalls).toBeLessThan(20);
+      const streamCalls = decodeSpy.mock.calls.filter(
+        call => (call[1] as { stream?: boolean } | undefined)?.stream === true
+      );
+      expect(streamCalls.length).toBeGreaterThan(1);
+      for (const call of streamCalls) {
+        const input = call[0];
+        expect(input instanceof Uint8Array).toBe(true);
+        expect((input as Uint8Array).byteLength).toBeLessThan(contentByteLength);
+      }
+    } finally {
+      decodeSpy.mockRestore();
+      subarraySpy.mockRestore();
+    }
   });
 
   test('rejects an archive over the derived compressed cap', () => {

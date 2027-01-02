@@ -145,3 +145,37 @@ export function guardReassignedInsideLoopAfterWrite(key: string, next: string, i
   }
   return record;
 }
+
+export function copyObjectKeysSafe(source: Record<string, unknown>, value: unknown) {
+  const defined: Record<string, unknown> = {};
+  for (const key of Object.keys(source)) {
+    Object.defineProperty(defined, key, {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  }
+  const nullProto = Object.create(null) as Record<string, unknown>;
+  for (const key of Object.keys(source)) {
+    nullProto[key] = value;
+  }
+  return { defined, nullProto };
+}
+
+export function copyObjectEntriesSafe(source: Record<string, unknown>) {
+  const defined: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(source)) {
+    Object.defineProperty(defined, key, {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  }
+  const nullProto = Object.create(null) as Record<string, unknown>;
+  for (const [key, value] of Object.entries(source)) {
+    nullProto[key] = value;
+  }
+  return { defined, nullProto };
+}

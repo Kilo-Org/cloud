@@ -40,7 +40,12 @@ function normalizeValue(value: unknown): unknown {
     let fieldValue = OPAQUE_FIELDS.has(key) ? rawValue : normalizeValue(rawValue);
     if (REPEATED_FIELDS.has(key) && isRecord(fieldValue)) fieldValue = [fieldValue];
     // Google rejects a request naming a field in both spellings, so either one may win here.
-    normalized[key] = fieldValue;
+    Object.defineProperty(normalized, key, {
+      value: fieldValue,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
   }
   return normalized;
 }

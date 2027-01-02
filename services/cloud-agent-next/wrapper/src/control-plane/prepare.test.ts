@@ -835,6 +835,7 @@ function createHarness(
   options: {
     hasGit?: boolean;
     beforeEnsure?: () => Promise<void>;
+    onRemove?: () => void;
     homeRoot?: string;
     allocationId?: string;
     realWorkspaceStamps?: boolean;
@@ -1031,6 +1032,7 @@ function createHarness(
     remove: key => {
       removeCalls.push(key);
       runtimeKeys.delete(key);
+      options.onRemove?.();
     },
     release: key => {
       releaseCalls.push(key);
@@ -4063,6 +4065,41 @@ describe('createPreparationManager', () => {
       reason: 'workspace_setup_failed',
       step: 'kilo_runtime',
     });
+  });
+
+  it('issues a fresh v2 wakeup secret after removing a failed runtime', async () => {
+    const previous = process.env.KILO_RUNTIME_HARNESS;
+    let harness: Harness;
+    let activeSecret: string | undefined;
+    let issued = 0;
+    try {
+      process.env.KILO_RUNTIME_HARNESS = 'kilo2';
+      harness = createHarness(FAST_TIMERS, {
+        runtimeEnvironment: async (_spec, env) => {
+          activeSecret ??= `wakeup-${++issued}`;
+          return { ...env, KILO_CLOUD_WAKEUP_SECRET: activeSecret };
+        },
+        onRemove: () => {
+          activeSecret = undefined;
+        },
+        beforeEnsure: async () => {
+          if (harness.ensureCalls() === 1) throw new Error('first start failed');
+        },
+      });
+    } finally {
+      if (previous === undefined) delete process.env.KILO_RUNTIME_HARNESS;
+      else process.env.KILO_RUNTIME_HARNESS = previous;
+    }
+    const spec = routeSpec({ cloudWakeup: 'snapshot' });
+    await harness.manager.prepare(spec);
+
+    expect(harness.removeCalls).toEqual([spec.directory]);
+    expect(harness.ensureInputs.map(input => input.env.KILO_CLOUD_WAKEUP_SECRET)).toEqual([
+      'wakeup-1',
+      'wakeup-2',
+    ]);
+    expect(activeSecret).toBe('wakeup-2');
+    expect(lastFrame(harness.frames)?.type).toBe('session.ready');
   });
 
   it('retries the Kilo runtime start once before failing the step', async () => {

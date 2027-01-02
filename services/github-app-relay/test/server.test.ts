@@ -259,4 +259,48 @@ describe('the relay server', () => {
     expect((await send(port, { path: '/migration-proxy/x' })).status).toBe(200);
     expect(lines).toHaveLength(0);
   });
+
+  it('records traceId in internal error logs for valid trace context without logging tracestate', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const traceparent = `00-${traceId}-00f067aa0ba902b7-01`;
+    const tracestate = 'vendor=v1,other=v2';
+    const lines: RelayInternalErrorLog[] = [];
+    const { port } = await start(
+      async () => {
+        throw new Error('boom');
+      },
+      { onInternalError: line => lines.push(line) }
+    );
+    const answer = await send(port, {
+      path: '/sts-github-app/unknown',
+      headers: { traceparent, tracestate },
+    });
+    expect(answer.status).toBe(500);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.traceId).toBe(traceId);
+    expect(JSON.stringify(lines)).not.toContain(tracestate);
+  });
+
+  it.each([
+    ['absent', {}],
+    ['malformed traceparent', { traceparent: 'not-a-traceparent', tracestate: 'vendor=v1' }],
+    [
+      'zero trace id',
+      {
+        traceparent: '00-00000000000000000000000000000000-00f067aa0ba902b7-01',
+      },
+    ],
+  ])('omits traceId in internal error logs when traceparent is %s', async (_label, headers) => {
+    const lines: RelayInternalErrorLog[] = [];
+    const { port } = await start(
+      async () => {
+        throw new Error('boom');
+      },
+      { onInternalError: line => lines.push(line) }
+    );
+    expect((await send(port, { path: '/sts-github-app/unknown', headers })).status).toBe(500);
+    expect(lines).toHaveLength(1);
+    expect('traceId' in (lines[0] ?? {})).toBe(false);
+    expect(JSON.stringify(lines)).not.toContain('vendor=v1');
+  });
 });

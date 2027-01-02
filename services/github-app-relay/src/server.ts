@@ -7,6 +7,10 @@ import {
   type StsGithubAppRoute,
 } from './sts-github-app';
 import type { RelayRequest } from './relay';
+import {
+  parseTraceContext,
+  traceLogFields,
+} from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 
 /** Caddy sends the whole request head at once; a GET has no body to wait for. */
 const HEADERS_TIMEOUT_MS = 10_000;
@@ -36,6 +40,7 @@ export type RelayInternalErrorLog = {
   reason: 'internal_error';
   errorName: string;
   ms: number;
+  traceId?: string;
 };
 
 export type RelayServerOptions = {
@@ -74,6 +79,8 @@ export function createRelayServer(
     res.on('close', () => {
       if (!res.writableFinished) controller.abort();
     });
+    const headers = webHeaders(req.headers);
+    const traceContext = parseTraceContext(headers);
     const length = req.headers['content-length'];
     const hasBody =
       req.headers['transfer-encoding'] !== undefined || (length !== undefined && length !== '0');
@@ -102,7 +109,7 @@ export function createRelayServer(
         response = await handle({
           method,
           target,
-          headers: webHeaders(req.headers),
+          headers,
           hasBody,
           readBody,
           signal: controller.signal,
@@ -116,6 +123,7 @@ export function createRelayServer(
           reason: 'internal_error',
           errorName: classifyError(error),
           ms: now() - startedAt,
+          ...traceLogFields(traceContext),
         });
         response = Response.json({ error: 'internal_error' }, { status: 500 });
       } finally {

@@ -20,6 +20,10 @@ import {
   type GithubRelayedInstallationReply,
   type StsGithubAppRelayInstallationName,
 } from '@kilocode/sts-contracts';
+import {
+  traceHeaders,
+  type TraceContext,
+} from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 
 export type {
   AccessTokenValidationDetail,
@@ -600,7 +604,8 @@ async function forwardGithubError(
 async function revokeUnverifiedToken(
   fetchImpl: (url: string, init: RequestInit) => Promise<Response>,
   githubOrigin: string,
-  token: string
+  token: string,
+  traceContext?: TraceContext
 ): Promise<void> {
   const controller = new AbortController();
   const timeout = setTimeout(() => {
@@ -614,6 +619,7 @@ async function revokeUnverifiedToken(
         accept: 'application/vnd.github+json',
         'x-github-api-version': GITHUB_API_VERSION,
         'user-agent': 'kilo-github-app-relay (sts)',
+        ...traceHeaders(traceContext),
       },
       redirect: 'manual',
       signal: controller.signal,
@@ -643,6 +649,7 @@ export async function forwardStsGithubAppRequest(options: {
   signal: AbortSignal;
   now: () => number;
   waitUntil?: (promise: Promise<unknown>) => void;
+  traceContext?: TraceContext;
 }): Promise<StsUpstreamResult> {
   const { route, githubOrigin, githubAuthorization, mintRequest, signal, now } = options;
   const headers: Record<string, string> = {
@@ -650,6 +657,7 @@ export async function forwardStsGithubAppRequest(options: {
     accept: 'application/vnd.github+json',
     'x-github-api-version': GITHUB_API_VERSION,
     'user-agent': 'kilo-github-app-relay (sts)',
+    ...traceHeaders(options.traceContext),
   };
   if (mintRequest !== null) headers['content-type'] = 'application/json';
 
@@ -770,9 +778,12 @@ export async function forwardStsGithubAppRequest(options: {
   const scheduleRevocation = (token: string): void => {
     // The 502 does not depend on revocation; keep the in-flight slot and response off the
     // compensation path while its independent deadline still bounds the attempt.
-    const revocation = revokeUnverifiedToken(options.fetch, githubOrigin, token).catch(
-      () => undefined
-    );
+    const revocation = revokeUnverifiedToken(
+      options.fetch,
+      githubOrigin,
+      token,
+      options.traceContext
+    ).catch(() => undefined);
     options.waitUntil?.(revocation);
   };
   if (!validated.ok) {

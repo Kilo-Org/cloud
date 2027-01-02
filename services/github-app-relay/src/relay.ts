@@ -6,6 +6,10 @@ import {
   STS_INTERNAL_WORKLOAD,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
+import {
+  parseTraceContext,
+  traceLogFields,
+} from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 import { failureResponse, type Verifier } from '@kilocode/verify';
 import {
   BodyTooLargeError,
@@ -58,6 +62,7 @@ export type RelayLog = {
   reason: string | null;
   detail?: AccessTokenValidationDetail;
   ms: number;
+  traceId?: string;
 };
 
 export type StsVerifier = {
@@ -126,6 +131,9 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
     if (request.method === 'GET' && request.target === '/healthz') {
       return new Response('ok\n', { headers: { 'cache-control': 'no-store' } });
     }
+
+    const traceContext = parseTraceContext(request.headers);
+    Object.assign(line, traceLogFields(traceContext));
 
     const stsMatch = matchStsGithubAppTarget(request.target);
     if (!stsMatch.matched || !stsMatch.allowed || productionSts === undefined) {
@@ -231,6 +239,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
         signal: stop.signal,
         now,
         waitUntil,
+        traceContext,
       });
       return finish(response, reason, detail);
     } finally {

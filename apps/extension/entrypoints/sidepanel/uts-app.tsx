@@ -134,31 +134,12 @@ async function operate(
 const grantOf = (status: UtsSessionStatus): AccountGrant | null =>
   status.kind === 'signedIn' ? { grantId: status.grantId, subject: status.subject } : null;
 
-const endedState = (status: UtsSessionStatus): ConfirmedAccountState => {
-  switch (status.kind) {
-    case 'signedOut': {
-      return {
-        kind: 'signedOut',
-        ...(status.reason === undefined ? {} : { reason: status.reason }),
-      };
-    }
-    case 'revocationPending': {
-      return { grant: status.grantId ?? null, kind: 'revocationPending' };
-    }
-    case 'signedIn': {
-      return signedInState(status);
-    }
-    case 'unavailable': {
-      return {
-        action: 'check',
-        canSignOut: status.canSignOut,
-        grant: null,
-        kind: 'unavailable',
-        ...(status.storage === undefined ? {} : { reset: true }),
-      };
-    }
-  }
-};
+const endedState = (
+  status: Extract<UtsSessionStatus, { kind: 'signedOut' }>
+): ConfirmedAccountState => ({
+  kind: 'signedOut',
+  ...(status.reason === undefined ? {} : { reason: status.reason }),
+});
 
 type OwnerRead =
   | { readonly kind: 'grant'; readonly owner: AccountGrant | null }
@@ -893,8 +874,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         }
         const { owner: storedOwner } = ownerRead;
         const hadGrant = previousGrant !== null || storedOwner !== null;
-        const reason: CleanupReason =
-          status.kind === 'signedOut' && status.reason === 'expired' ? 'expired' : 'absent';
+        const reason: CleanupReason = status.reason === 'expired' ? 'expired' : 'absent';
         if (hadGrant) {
           return runBarrierLocked(
             {

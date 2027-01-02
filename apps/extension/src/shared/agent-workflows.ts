@@ -179,14 +179,23 @@ const MAX_PATH_DECODE_PASSES = 5;
 const normalizePathSeparators = (value: string): string =>
   value.replaceAll('\\', '/').replaceAll(/\/{2,}/g, '/');
 
-const stripControlCharacters = (value: string): string =>
-  value.replaceAll(/[\s\S]/g, character => {
-    const code = character.codePointAt(0) ?? 0;
-    return code > 31 && code !== 127 ? character : '';
-  });
+const isIgnorableSegmentCharacter = (character: string): boolean => {
+  const code = character.codePointAt(0) ?? 0;
+  return (
+    code <= 31 || (code >= 127 && code <= 159) || /\s/u.test(character) || /\p{Cf}/u.test(character)
+  );
+};
 
-const dotSegmentStem = (segment: string): string =>
-  stripControlCharacters(segment.split(';', 1)[0] ?? '').replaceAll(/ +$/g, '');
+const dotSegmentStem = (segment: string): string => {
+  const head = segment.split(';', 1)[0] ?? '';
+  let stem = '';
+  for (const character of head) {
+    if (!isIgnorableSegmentCharacter(character)) {
+      stem += character;
+    }
+  }
+  return stem;
+};
 
 const resolveDotSegments = (value: string): string => {
   const resolved: string[] = [];

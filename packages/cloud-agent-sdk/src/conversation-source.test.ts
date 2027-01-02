@@ -12,6 +12,7 @@ import {
   readKilo2Messages,
 } from './kilo2-source-messages';
 import {
+  kilo2FileContentSchema,
   kilo2MessageSchema,
   kilo2PartFileId,
   kilo2PartId,
@@ -786,6 +787,142 @@ describe('versioned native conversation sources', () => {
       type: 'message.part.updated',
       part: expect.objectContaining({ text: 'third' }),
     });
+  });
+
+  it('does not re-parse an unchanged tool item while a sibling text item streams', () => {
+    const reader = createConversationSourceReader();
+    const tool = {
+      type: 'tool',
+      id: 'call_read',
+      name: 'read',
+      state: {
+        status: 'completed',
+        input: { path: 'image.png' },
+        content: [
+          {
+            type: 'file',
+            uri: 'data:image/png;base64,AQID',
+            mime: 'image/png',
+            name: 'image.png',
+          },
+        ],
+      },
+    };
+    const send = (text: string) =>
+      reader.read(
+        wire('conversation.message.updated', {
+          sessionID: session.id,
+          source,
+          message: {
+            id: 'msg_stream_tool',
+            type: 'assistant',
+            time: { created: 2 },
+            content: [{ type: 'text', text }, tool],
+          },
+        })
+      ).events;
+    const parse = jest.spyOn(kilo2FileContentSchema, 'safeParse');
+    try {
+      const first = send('before');
+      expect(first.filter(event => event.type === 'message.part.updated')).toHaveLength(3);
+      expect(parse).toHaveBeenCalled();
+      parse.mockClear();
+
+      const streamed = send('after');
+      expect(streamed).toHaveLength(1);
+      expect(streamed[0]).toMatchObject({
+        type: 'message.part.updated',
+        part: { id: 'msg_stream_tool_000000', type: 'text', text: 'after' },
+      });
+      expect(parse).not.toHaveBeenCalled();
+
+      expect(send('after')).toEqual([]);
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('removes stale tool attachments so a returning attachment re-emits', () => {
+    const reader = createConversationSourceReader();
+    const message = (withFile: boolean) => ({
+      id: 'msg_attachment',
+      type: 'assistant',
+      time: { created: 2 },
+      content: [
+        {
+          type: 'tool',
+          id: 'call_attach',
+          name: 'read',
+          state: {
+            status: 'completed',
+            input: {},
+            content: withFile
+              ? [{ type: 'file', uri: 'data:image/png;base64,AQID', mime: 'image/png' }]
+              : [{ type: 'text', text: 'no file' }],
+          },
+        },
+      ],
+    });
+    const send = (withFile: boolean) =>
+      reader.read(
+        wire('conversation.message.updated', {
+          sessionID: session.id,
+          source,
+          message: message(withFile),
+        })
+      ).events;
+    expect(
+      send(true).filter(
+        event => event.type === 'message.part.updated' && event.part.type === 'file'
+      )
+    ).toHaveLength(1);
+    expect(
+      send(false).filter(
+        event => event.type === 'message.part.updated' && event.part.type === 'file'
+      )
+    ).toEqual([]);
+    const restored = send(true).filter(
+      event => event.type === 'message.part.updated' && event.part.type === 'file'
+    );
+    expect(restored).toHaveLength(1);
+    expect(restored[0]).toMatchObject({
+      type: 'message.part.updated',
+      part: { id: kilo2PartFileId('msg_attachment', 0, 0), type: 'file' },
+    });
+  });
+
+  it('rejects a live update adding an unresolved attachment without mutating cached emissions', () => {
+    const reader = createConversationSourceReader();
+    const valid = {
+      id: 'msg_guard',
+      type: 'assistant',
+      time: { created: 2 },
+      content: [{ type: 'text', text: 'stable' }],
+    };
+    const send = (message: unknown) =>
+      reader.read(wire('conversation.message.updated', { sessionID: session.id, source, message }))
+        .events;
+    expect(send(valid)).toHaveLength(2);
+    expect(send(valid)).toEqual([]);
+    const unresolved = {
+      ...valid,
+      content: [
+        ...valid.content,
+        {
+          type: 'tool',
+          id: 'call_media',
+          name: 'read',
+          state: {
+            status: 'completed',
+            input: {},
+            content: [{ type: 'file', uri: `media:${'a'.repeat(64)}`, mime: 'image/png' }],
+          },
+        },
+      ],
+    };
+    expect(send(unresolved)).toEqual([]);
+    expect(send(valid)).toEqual([]);
   });
 
   it('invalidates a live-event part so the next snapshot reconciles only that part', () => {

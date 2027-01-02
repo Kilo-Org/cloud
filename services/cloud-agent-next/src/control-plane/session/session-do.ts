@@ -429,6 +429,7 @@ import {
   parseMessageSettlement,
   serializeMessageSettlement,
   withMessageSettlements,
+  type ControlPlaneReportFacts,
   type MessageSettlement,
 } from './message-settlement.js';
 import { setupCommandLabel } from './setup-command-label.js';
@@ -473,11 +474,7 @@ import type {
 import { isTerminalSessionEligible } from '../../terminal/access.js';
 import type { ListPreviewServicesOutput } from '../../shared/preview-services.js';
 import { readWorktreeChildSessions } from './worktree-child-sessions.js';
-import {
-  buildControlPlaneMessageReport,
-  reportAnchorForQueue,
-  type ControlPlaneReportFacts,
-} from './reports.js';
+import { buildControlPlaneMessageReport, reportAnchorForQueue } from './reports.js';
 import { computeAccountLimitCodeEnabled } from '../../telemetry/control-plane-failure.js';
 import {
   logOrganizationUnavailableCause,

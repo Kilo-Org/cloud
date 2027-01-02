@@ -90,7 +90,7 @@ vi.mock('@/components/pr-review/pr-form-sheet-chrome', () => ({
 vi.mock('@/components/pr-review/pr-review-comment-composer-parts', () => ({
   CommentBodyField: 'CommentBodyField',
 }));
-vi.mock('@/components/pr-review/discussion/reply-input', () => ({
+vi.mock('@/lib/pr-review/ugc-terms-gate', () => ({
   ensureTermsAcceptedOutcome: gate.ensureTermsAcceptedOutcome,
 }));
 vi.mock('@/lib/pr-review/discussion/use-review-discussion-mutations', () => ({

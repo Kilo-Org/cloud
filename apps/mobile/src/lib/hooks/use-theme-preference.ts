@@ -34,10 +34,7 @@ function applyThemePreference(pref: ThemePreference): void {
 }
 
 function applyColorScheme(scheme: 'light' | 'dark' | 'unspecified'): void {
-  // Partial test mocks may omit the method; production always provides it.
-  // Optional call only guards the absent method; failures inside it still surface.
-  const appearance = Appearance as Partial<typeof Appearance> | undefined;
-  appearance?.setColorScheme?.(scheme);
+  Appearance.setColorScheme(scheme);
 }
 
 /** The stored theme preference for callers with no React tree (the settings registry). */

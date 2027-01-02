@@ -1,4 +1,5 @@
 import { ServiceFetchTimeoutError } from '@kilocode/web-shared/lib/service-fetch-timeout';
+import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
 import {
   connectFailureCode,
   connectRetryDecision,
@@ -12,7 +13,7 @@ import {
   type WorkerConnectRetryCall,
 } from '@kilocode/web-shared/lib/worker-connect-retry';
 
-export { ServiceFetchTimeoutError };
+export { ServiceFetchTimeoutError, untilAborted };
 
 /**
  * Time budget for one internal-service (control-plane upstream) fetch.
@@ -47,24 +48,6 @@ export async function withinBudget<T>(
     return await Promise.race([work, expired.promise]);
   } finally {
     clearTimeout(timer);
-  }
-}
-
-export async function untilAborted<T>(
-  work: Promise<T>,
-  signal: AbortSignal,
-  reason: () => unknown = () => signal.reason
-): Promise<T> {
-  const aborted = Promise.withResolvers<never>();
-  const onAbort = () => aborted.reject(reason());
-  signal.addEventListener('abort', onAbort, { once: true });
-  if (signal.aborted) onAbort();
-  // A work that rejects after the abort won must not surface as an unhandled rejection.
-  void work.catch(() => undefined);
-  try {
-    return await Promise.race([work, aborted.promise]);
-  } finally {
-    signal.removeEventListener('abort', onAbort);
   }
 }
 

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as SecretsModule from '../secrets.js';
+import type * as SharedStreamTicket from '../shared/stream-ticket.js';
 
 const mocks = vi.hoisted(() => ({
   assertWorkspaceEntitled: vi.fn(),
@@ -238,6 +239,33 @@ describe('createPreview', () => {
       });
     }
   );
+
+  it('validates the ticket claims through the shared stream ticket payload schema', async () => {
+    vi.resetModules();
+    vi.doMock('../shared/stream-ticket.js', async importOriginal => {
+      const actual = await importOriginal<typeof SharedStreamTicket>();
+      const streamTicketPayloadSchema = {
+        parse: () => {
+          throw new Error('sentinel schema parse');
+        },
+      } as unknown as typeof actual.streamTicketPayloadSchema;
+      return { ...actual, streamTicketPayloadSchema };
+    });
+    try {
+      const freshPreviews = await import('./previews.js');
+      await expect(
+        freshPreviews.createPreview(
+          makeEnv({ CLOUD_AGENT_STREAM_TICKET_SECRET: DEDICATED_SECRET }),
+          makeAuth(),
+          makeHandle(),
+          { port: PORT }
+        )
+      ).rejects.toThrow('sentinel schema parse');
+    } finally {
+      vi.doUnmock('../shared/stream-ticket.js');
+      vi.resetModules();
+    }
+  });
 
   it('fails closed in production when STS serves NEXTAUTH_SECRET without CLOUD_AGENT_STREAM_TICKET_SECRET', async () => {
     const getBundle = vi.fn(async () => ({

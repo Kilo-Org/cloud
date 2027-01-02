@@ -101,4 +101,35 @@ describe('signStreamTicket', () => {
     expect(decoded.utsGrantKid).toBe('fixture-key');
     expect(decoded.exp! - decoded.iat!).toBe(60);
   });
+
+  it('rejects malformed payload claims before signing', async () => {
+    await expect(
+      signStreamTicket({
+        userId: 'u',
+        cloudAgentSessionId: 's',
+        utsGrantId: 'not-a-uuid',
+      } as unknown as StreamTicketPayload)
+    ).rejects.toThrow();
+  });
+
+  it('validates through the shared stream ticket payload schema', async () => {
+    jest.resetModules();
+    jest.doMock('@cloud-agent-shared/stream-ticket', () => ({
+      ...jest.requireActual('@cloud-agent-shared/stream-ticket'),
+      streamTicketPayloadSchema: {
+        parse: () => {
+          throw new Error('sentinel schema parse');
+        },
+      },
+    }));
+    try {
+      const fresh = await import('./stream-ticket');
+      await expect(
+        fresh.signStreamTicket({ userId: 'u', cloudAgentSessionId: 's' })
+      ).rejects.toThrow('sentinel schema parse');
+    } finally {
+      jest.dontMock('@cloud-agent-shared/stream-ticket');
+      jest.resetModules();
+    }
+  });
 });

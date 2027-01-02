@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type * as UtsContracts from '@kilocode/uts-contracts';
+import type * as SharedStreamTicket from './shared/stream-ticket.js';
 import jwt from 'jsonwebtoken';
 import {
   mintPreviewSessionToken,
@@ -473,5 +474,38 @@ describe('validateStreamTicket', () => {
       success: false,
       error: 'Ticket not active',
     });
+  });
+
+  it('validates through the shared stream ticket payload schema', async () => {
+    const safeParse = vi.fn(() => ({ success: false as const, error: { issues: [] } }));
+    vi.resetModules();
+    vi.doMock('./shared/stream-ticket.js', async importOriginal => {
+      const actual = await importOriginal<typeof SharedStreamTicket>();
+      const streamTicketPayloadSchema = {
+        safeParse,
+      } as unknown as typeof actual.streamTicketPayloadSchema;
+      return { ...actual, streamTicketPayloadSchema };
+    });
+    try {
+      const freshAuth = await import('./auth.js');
+      const ticket = jwt.sign(
+        {
+          type: 'stream_ticket',
+          userId: 'user-1',
+          cloudAgentSessionId: 'session-1',
+        },
+        secret,
+        { algorithm: 'HS256', expiresIn: '1 minute', audience: 'cloud-agent-stream' }
+      );
+
+      expect(freshAuth.validateStreamTicket(ticket, secret, 'cloud-agent-stream')).toEqual({
+        success: false,
+        error: 'Invalid ticket payload',
+      });
+      expect(safeParse).toHaveBeenCalled();
+    } finally {
+      vi.doUnmock('./shared/stream-ticket.js');
+      vi.resetModules();
+    }
   });
 });

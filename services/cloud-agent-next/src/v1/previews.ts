@@ -9,6 +9,7 @@ import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import { SignJWT } from 'jose';
 import { readCloudAgentStreamTicketSecret } from '../secrets.js';
 import { isReservedPreviewPort } from '../shared/reserved-ports.js';
+import { streamTicketPayloadSchema } from '../shared/stream-ticket.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { Env } from '../types.js';
 import type { SandboxHandle } from './workspaces.js';
@@ -91,7 +92,7 @@ export async function createPreview(
   }
   const issuedAt = Math.floor(Date.now() / 1000);
   const expiresAt = Math.min(issuedAt + UTS_TICKET_LIFETIME_SECONDS, auth.previewCredential.exp);
-  const ticket = await new SignJWT({
+  const claims = streamTicketPayloadSchema.parse({
     type: 'stream_ticket',
     purpose: 'preview',
     userId: handle.row.userId,
@@ -101,10 +102,11 @@ export async function createPreview(
     allocationGeneration: target.allocationGeneration,
     credential: auth.previewCredential,
     nonce: crypto.randomUUID(),
-  })
+    iat: issuedAt,
+    exp: expiresAt,
+  });
+  const ticket = await new SignJWT(claims)
     .setProtectedHeader({ alg: 'HS384', typ: 'JWT' })
-    .setIssuedAt(issuedAt)
-    .setExpirationTime(expiresAt)
     .setAudience(UTS_PREVIEW_TICKET_AUDIENCE)
     .sign(new TextEncoder().encode(secret));
   const url = new URL(UTS_PREVIEW_OPEN_PATH, env.WORKER_URL);

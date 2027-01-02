@@ -10,10 +10,17 @@ import {
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { createPatString, PAT_LOOKUP_TIMEOUT_MS } from '@kilocode/verify';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
+import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import type * as KiloTokenAuth from '@kilocode/worker-utils/kilo-token-auth';
 import type { Env } from '../types.js';
 import { logger } from '../logger.js';
-import { authenticateV1 } from './auth.js';
+import { authenticateV1, clearAccountRevalidationCache, v1InvalidTokenChallenge } from './auth.js';
 import { V1Failure } from './errors.js';
+
+vi.mock('@kilocode/worker-utils/kilo-token-auth', async importActual => {
+  const actual = await importActual<typeof KiloTokenAuth>();
+  return { ...actual, findKiloUserPepper: vi.fn() };
+});
 
 const ASKED = { incompleteSigners: true };
 
@@ -313,6 +320,51 @@ describe('the /v1 UTS trust sources', () => {
     expect(failure.options.retryable).toBe(true);
     expect(asked.some(call => call.method === 'jwks')).toBe(true);
     for (const call of asked) expect(call.options).toEqual(ASKED);
+  });
+
+  it('builds a 401 invalid_token challenge naming metadata only when metadata is served', () => {
+    const resourceOrigin = resourceOriginOf(fixture.environment, 'cloud-agent-next');
+    expect(resourceOrigin).not.toBeNull();
+    expect(v1InvalidTokenChallenge(env)).toBe(
+      `Bearer error="invalid_token", resource_metadata="${resourceOrigin}${UTS_PROTECTED_RESOURCE_METADATA_PATH}"`
+    );
+    expect(v1InvalidTokenChallenge({ ENVIRONMENT: 'development' } as unknown as Env)).toBe(
+      'Bearer error="invalid_token"'
+    );
+    expect(v1InvalidTokenChallenge({ ENVIRONMENT: 'test', UTS_FEED: feed } as unknown as Env)).toBe(
+      'Bearer error="invalid_token"'
+    );
+  });
+
+  it('includes invalid_token and resource metadata on a post-gate 401', async () => {
+    clearAccountRevalidationCache();
+    const resourceOrigin = resourceOriginOf(fixture.environment, 'cloud-agent-next');
+    expect(resourceOrigin).not.toBeNull();
+    const token = await fixture.mint({
+      aud: 'cloud-agent-next',
+      scope: SANDBOX_V1_SCOPES.config,
+      sub: 'post-gate-missing-account',
+    });
+    vi.mocked(findKiloUserPepper).mockResolvedValueOnce(undefined);
+    const targetEnv = {
+      ENVIRONMENT: 'development',
+      UTS_FEED: feed,
+      HYPERDRIVE: { connectionString: 'postgres://synthetic' },
+    } as unknown as Env;
+    const request = new Request('https://example.test/v1/me', {
+      headers: { authorization: `Bearer ${token}` },
+    });
+
+    const failure = await authenticateV1(targetEnv, request, 'GET /v1/me').catch(
+      (error: unknown) => error
+    );
+    expect(failure).toBeInstanceOf(V1Failure);
+    if (!(failure instanceof V1Failure)) return;
+    expect(failure.status).toBe(401);
+    expect(failure.code).toBe('unauthorized');
+    expect(failure.response().headers.get('www-authenticate')).toBe(
+      `Bearer error="invalid_token", resource_metadata="${resourceOrigin}${UTS_PROTECTED_RESOURCE_METADATA_PATH}"`
+    );
   });
 
   it('preserves the gate invalid_token challenge on explicit 401 refusals', async () => {

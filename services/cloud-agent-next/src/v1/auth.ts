@@ -11,11 +11,14 @@ import {
   SANDBOX_V1_SCOPES,
   UTS_ENDPOINTS,
   UTS_PAT_LOOKUP_PATH,
+  UTS_PROTECTED_RESOURCE_METADATA_PATH,
   UtsPatLookupResultSchema,
+  resourceOriginOf,
   type SandboxV1Scope,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
+import { bearerChallengeHeader } from '@kilocode/sts-contracts/service-names';
 import { readBoundedStream, withTimeoutSignal } from '@kilocode/worker-utils';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { getWorkerDb } from '@kilocode/db/client';
@@ -104,6 +107,19 @@ function logRefusal(routeId: V1RouteId, reason: string, extra: Record<string, un
 function utsEnvironment(env: Env): UtsEnvironment | null {
   const value = env.ENVIRONMENT;
   return value === 'production' || value === 'development' ? value : null;
+}
+
+/** RFC 6750 challenge for a 401 refused after the auth gate, naming RFC 9728 metadata when served. */
+export function v1InvalidTokenChallenge(env: Env): string {
+  const environment = utsEnvironment(env);
+  const resourceOrigin = environment === null ? null : resourceOriginOf(environment, AUDIENCE);
+  let resourceMetadataUrl: string | null = null;
+  if (resourceOrigin !== null && env.UTS_FEED !== undefined) {
+    const url = new URL(resourceOrigin);
+    const path = url.pathname === '/' ? '' : url.pathname;
+    resourceMetadataUrl = `${url.origin}${UTS_PROTECTED_RESOURCE_METADATA_PATH}${path}`;
+  }
+  return bearerChallengeHeader({ error: 'invalid_token', resourceMetadataUrl });
 }
 
 function gateEnvOf(env: Env, ctx?: HonoExecutionContext, traceContext?: TraceContext): GateEnv {
@@ -543,7 +559,11 @@ async function workerTokenFor(
   factoryGrantId?: string
 ): Promise<string> {
   const account = await readCachedAccount(env, userId, ctx);
-  if (account.status === 'missing') throw unauthorized('Invalid or expired token');
+  if (account.status === 'missing') {
+    throw unauthorized('Invalid or expired token', {
+      wwwAuthenticate: v1InvalidTokenChallenge(env),
+    });
+  }
   if (account.status === 'blocked' && !V1_ENTITLEMENT_EXEMPT_ROUTES.has(routeId)) {
     throw forbidden('account_blocked', 'The account cannot use sandbox compute');
   }
@@ -839,7 +859,11 @@ export async function authenticateV1(
 
   if (decision.credential === 'pat') {
     const remaining = Math.min(decision.pat.expiresAt - Math.floor(Date.now() / 1000), 600);
-    if (remaining <= 0) throw unauthorized('Invalid or expired token');
+    if (remaining <= 0) {
+      throw unauthorized('Invalid or expired token', {
+        wwwAuthenticate: v1InvalidTokenChallenge(env),
+      });
+    }
     const workerToken = await workerTokenFor(env, userId, orgId, remaining, routeId, ctx);
     const patId = decision.pat.patId;
     const patProof: UtsAuthOrgProof = {
@@ -889,10 +913,16 @@ export async function authenticateV1(
     kid === undefined ||
     (claims.workflow_grant === true) !== (factory !== undefined)
   ) {
-    throw unauthorized('Invalid or expired token');
+    throw unauthorized('Invalid or expired token', {
+      wwwAuthenticate: v1InvalidTokenChallenge(env),
+    });
   }
   const remaining = claims.exp - Math.floor(Date.now() / 1000);
-  if (remaining <= 0) throw unauthorized('Invalid or expired token');
+  if (remaining <= 0) {
+    throw unauthorized('Invalid or expired token', {
+      wwwAuthenticate: v1InvalidTokenChallenge(env),
+    });
+  }
   const workerToken = await workerTokenFor(
     env,
     userId,

@@ -49,6 +49,11 @@ describe('the /v1 route-scope map', () => {
     for (const route of sdkRouteList) {
       expect(new Set(scopesForRoute(route.id as V1RouteId))).toEqual(new Set(route.scopes));
     }
+    expect(scopesForRoute('GET /v1/me')).toEqual([
+      SANDBOX_V1_SCOPES.use,
+      SANDBOX_V1_SCOPES.read,
+      SANDBOX_V1_SCOPES.config,
+    ]);
     expect(sandboxScopes).toEqual({
       read: SANDBOX_V1_SCOPES.read,
       use: SANDBOX_V1_SCOPES.use,

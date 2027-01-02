@@ -19,9 +19,10 @@ import {
   interactionsResponse,
   meSchema,
   optionsSchema,
+  SANDBOX_REPOSITORY_PLATFORMS,
   sandboxPreflightSchema,
-  sandboxRepositorySchema,
   sandboxUpdateSchema,
+  repositorySchema,
   previewSchema,
   processCreateSchema,
   processInfoSchema,
@@ -162,9 +163,10 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
       provider: z.literal('kilo-managed').optional(),
       repositoryPolicy: z.literal('isolated-read-only'),
       repositories: z.tuple([
-        sandboxRepositorySchema
+        repositorySchema
           .required({ branch: true })
-          .extend({ platform: z.literal('github') }),
+          .extend({ platform: z.literal('github') })
+          .describe('One repository to clone into the workspace'),
       ]),
       environmentId: z.never().optional(),
       profileId: z.never().optional(),
@@ -176,7 +178,11 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
       'Create a blank, repository-backed, environment-backed or profile-backed sandbox. environmentId launches the saved environment (its repositories, branches, variables, secrets and network policy); profileId adds the saved profile on top; without either, repositories names one repository or the sandbox is blank. A size the provider does not list in options is refused with 400 unsupported_size',
     input: createSandboxSchema.extend({
       repositories: z
-        .array(sandboxRepositorySchema)
+        .array(
+          repositorySchema
+            .extend({ platform: z.enum(SANDBOX_REPOSITORY_PLATFORMS) })
+            .describe('One repository to clone into the workspace')
+        )
         .max(ENVIRONMENT_LIMITS.MAX_REPOSITORIES)
         .optional(),
     }),

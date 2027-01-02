@@ -127,15 +127,25 @@ const use = SANDBOX_V1_SCOPES.use;
 const read = SANDBOX_V1_SCOPES.read;
 const config = SANDBOX_V1_SCOPES.config;
 const SERVER_SCOPE_ORDER = [use, config, read] as const;
+/** Keep the established preferred-scope order for routes that predate the shared order. */
+const SERVER_SCOPE_ORDER_OVERRIDES: Readonly<Record<string, readonly SandboxV1Scope[]>> = {
+  'GET /v1/me': [use, read, config],
+};
 
-function serverRouteScopes(scopes: readonly SandboxV1Scope[]): readonly SandboxV1Scope[] {
+function serverRouteScopes(
+  id: string,
+  scopes: readonly SandboxV1Scope[]
+): readonly SandboxV1Scope[] {
+  const override = SERVER_SCOPE_ORDER_OVERRIDES[id];
+  if (override !== undefined) return override;
   return SERVER_SCOPE_ORDER.filter(scope => scopes.includes(scope));
 }
 
 const routeScopes: Record<string, readonly SandboxV1Scope[]> = Object.fromEntries(
   Object.values(sdkRoutes).map(endpoint => {
     const path = sdkRoutePath(endpoint);
-    return [`${endpoint.method} ${path}`, serverRouteScopes(endpoint.scopes)];
+    const id = `${endpoint.method} ${path}`;
+    return [id, serverRouteScopes(id, endpoint.scopes)];
   })
 );
 routeScopes[OPENAPI_ROUTE.id] = [];

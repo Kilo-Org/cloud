@@ -269,6 +269,34 @@ export const glanceableAgentsSnapshotSchema =
 
 export type GlanceableAgentsSnapshot = z.infer<typeof glanceableAgentsSnapshotSchema>;
 
+const GLANCEABLE_SNAPSHOT_FIELDS = Object.keys(
+  glanceableAgentsSnapshotShape
+) as (keyof GlanceableAgentsSnapshot)[];
+/** Frame metadata ignored when comparing the user-visible content of two snapshots. */
+const GLANCEABLE_CONTENT_FRAME_FIELDS = new Set<keyof GlanceableAgentsSnapshot>([
+  'schemaVersion',
+  'revision',
+  'updatedAt',
+  'expiresAt',
+  'scopeKey',
+  'accountEpoch',
+  'organizationBound',
+]);
+
+/** Compare canonical shape fields; content mode skips frame metadata. */
+export function isSameGlanceableSnapshot(
+  a: GlanceableAgentsSnapshot,
+  b: GlanceableAgentsSnapshot,
+  mode: 'full' | 'content' = 'full'
+): boolean {
+  return GLANCEABLE_SNAPSHOT_FIELDS.every(field => {
+    if (mode === 'content' && GLANCEABLE_CONTENT_FRAME_FIELDS.has(field)) {
+      return true;
+    }
+    return ((a[field] as unknown) ?? null) === ((b[field] as unknown) ?? null);
+  });
+}
+
 export type GlanceableCounts = {
   running: number;
   needsInput: number;

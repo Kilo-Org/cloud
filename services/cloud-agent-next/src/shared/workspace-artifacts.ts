@@ -8,6 +8,9 @@ export const WORKSPACE_ARTIFACT_MAX_TOTAL_BYTES = 500 * 1024 * 1024;
 export const WORKSPACE_ARTIFACT_MAX_DEPTH = 16;
 export const WORKSPACE_ARTIFACT_SCAN_INTERVAL_MS = 4_000;
 export const WORKSPACE_ARTIFACT_TRANSFER_TIMEOUT_MS = 120_000;
+/** Server deadline leaves headroom so a stalled upload returns 408 before the client aborts. */
+export const WORKSPACE_ARTIFACT_UPLOAD_DEADLINE_MS =
+  WORKSPACE_ARTIFACT_TRANSFER_TIMEOUT_MS - 30_000;
 export const WORKSPACE_ARTIFACT_RESERVATION_TTL_MS = 10 * 60 * 1_000;
 /** Bounds active uploads; slack above the wrapper's parallel limit absorbs abandoned attempts. */
 export const WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS = 8;

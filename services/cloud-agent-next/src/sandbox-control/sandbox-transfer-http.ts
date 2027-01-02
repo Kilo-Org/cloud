@@ -8,6 +8,7 @@ import {
   type ControlLogIdentity,
   type SandboxTransferScope,
 } from '../shared/control-diagnostics.js';
+import { WORKSPACE_ARTIFACT_UPLOAD_DEADLINE_MS } from '../shared/workspace-artifacts.js';
 import { validateSandboxTransferAuthorization } from './sandbox-transfer-grant.js';
 
 export type SandboxTransferAuthorization = {
@@ -219,6 +220,7 @@ export type StreamToBucketOptions = {
   sha256: string;
   contentType: string;
   customMetadata?: Record<string, string>;
+  deadlineMs?: number;
 };
 
 export type StreamToBucketResult =
@@ -228,6 +230,8 @@ export type StreamToBucketResult =
   | { status: 'too_large' }
   | { status: 'missing_body' }
   | { status: 'hash_mismatch' }
+  | { status: 'timeout' }
+  | { status: 'aborted' }
   | { status: 'storage_unavailable'; error?: unknown };
 
 /**
@@ -245,18 +249,90 @@ export async function streamToBucket(
   if (length === undefined) return { status: 'missing_length' };
   if (length === 'invalid') return { status: 'invalid_length' };
   if (length > options.maxBytes) return { status: 'too_large' };
-  if (request.body === null) return { status: 'missing_body' };
+  const signal = request.signal;
+  const requestBody: ReadableStream<Uint8Array> | null = request.body;
+  if (signal?.aborted) {
+    void requestBody?.cancel().catch(() => undefined);
+    return { status: 'aborted' };
+  }
+  if (requestBody === null) return { status: 'missing_body' };
+
+  const fixed = new FixedLengthStream(length);
+  const body = fixed.readable;
+  const reader: ReadableStreamDefaultReader<Uint8Array> = requestBody.getReader();
+  const writer = fixed.writable.getWriter();
+  let interrupted: 'timeout' | 'aborted' | null = null;
+  let streamsInterrupted = false;
+  let rejectInterruption!: (reason: 'timeout' | 'aborted') => void;
+  // One interruption promise races the whole put, never individual chunks, so the deadline
+  // stays fixed at the start of the upload and listener reactions cannot accumulate per chunk.
+  const interruption = new Promise<never>((_, reject) => {
+    rejectInterruption = reject;
+  });
+  interruption.catch(() => undefined);
+
+  const interruptStreams = (reason: unknown) => {
+    if (streamsInterrupted) return;
+    streamsInterrupted = true;
+    // Cancel the request source and the R2-facing stream without awaiting either: a stalled
+    // source or a storage client can leave cancellation pending forever.
+    void reader.cancel(reason).catch(() => undefined);
+    void writer.abort(reason).catch(() => undefined);
+    void body.cancel(reason).catch(() => undefined);
+  };
+  const cancelFor = (reason: 'timeout' | 'aborted') => {
+    if (interrupted !== null) return;
+    interrupted = reason;
+    interruptStreams(reason);
+    rejectInterruption(reason);
+  };
+  const abortHandler = () => cancelFor('aborted');
+  signal?.addEventListener('abort', abortHandler, { once: true });
+  const deadlineTimer = setTimeout(
+    () => cancelFor('timeout'),
+    options.deadlineMs ?? WORKSPACE_ARTIFACT_UPLOAD_DEADLINE_MS
+  );
+
+  // Preserve streaming and backpressure: each chunk is read before it is written, and the
+  // FixedLengthStream fails the upload at the first byte past the declared length.
+  const pump = (async () => {
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        await writer.write(value);
+      }
+      await writer.close();
+    } catch (error) {
+      void writer.abort(error).catch(() => undefined);
+      void reader.cancel(error).catch(() => undefined);
+    }
+  })();
+  void pump.catch(() => undefined);
+
+  let stored = false;
   try {
-    const body = request.body.pipeThrough(new FixedLengthStream(length));
-    const object = await bucket.put(key, body, {
+    const put = bucket.put(key, body, {
       sha256: options.sha256,
       httpMetadata: { contentType: options.contentType },
       onlyIf: { etagDoesNotMatch: '*' },
       ...(options.customMetadata === undefined ? {} : { customMetadata: options.customMetadata }),
     });
-    if (object === null) return { status: 'storage_unavailable' };
-    return { status: 'stored', object };
+    // A timed-out or aborted put may settle after streamToBucket has returned. Consume its
+    // late outcome so it neither commits nor becomes an unhandled rejection; the reservation
+    // release leaves the orphan row for the sweep to delete any object it stored.
+    void put.catch(() => undefined);
+    const outcome = await Promise.race([put.then(object => ({ object })), interruption]);
+    if (outcome.object === null) {
+      interruptStreams(new Error('storage_unavailable'));
+      return { status: 'storage_unavailable' };
+    }
+    stored = true;
+    return { status: 'stored', object: outcome.object };
   } catch (error) {
+    if (interrupted === 'timeout') return { status: 'timeout' };
+    if (interrupted === 'aborted' || signal?.aborted) return { status: 'aborted' };
+    interruptStreams(error);
     if (error instanceof Error) {
       if (/sha-?256|checksum/i.test(error.message)) return { status: 'hash_mismatch' };
       if (/too many bytes/i.test(error.message)) return { status: 'too_large' };
@@ -265,5 +341,11 @@ export async function streamToBucket(
       }
     }
     return { status: 'storage_unavailable', error };
+  } finally {
+    clearTimeout(deadlineTimer);
+    signal?.removeEventListener('abort', abortHandler);
+    if (!stored && interrupted === null && !streamsInterrupted) {
+      interruptStreams(new Error('stream_to_bucket_aborted'));
+    }
   }
 }

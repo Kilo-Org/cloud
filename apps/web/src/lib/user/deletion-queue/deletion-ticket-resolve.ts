@@ -56,14 +56,15 @@ export function customerEmailFromPylonIssue(
   const appRelay = firstMessageAppRelayReplyToEmail(requester, messages);
   if (appRelay.kind !== 'absent') return appRelay;
 
-  const messageEmail: ExternalEmailResult =
-    requester && !isInternalOrRelayEmail(requester)
-      ? { kind: 'resolved', email: requester }
-      : requesterEmailFromMessages(messages);
-  if (messageEmail.kind !== 'resolved') {
-    return { kind: 'attention', code: 'ticket_unresolved' };
+  if (requester && !isInternalOrRelayEmail(requester)) {
+    return { kind: 'attention', code: 'ticket_requester_unverified' };
   }
-  return { kind: 'resolved', email: normalizeDeletionEmail(messageEmail.email) };
+
+  const messageEmail = requesterEmailFromMessages(messages);
+  if (messageEmail.kind === 'resolved') {
+    return { kind: 'attention', code: 'ticket_requester_unverified' };
+  }
+  return { kind: 'attention', code: 'ticket_unresolved' };
 }
 
 function firstMessageAppRelayReplyToEmail(

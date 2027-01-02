@@ -2590,6 +2590,34 @@ describe('upsertDirectoryUser', () => {
     expect(row.external_id).toBe(`directory_user_A_${suffix}`);
   });
 
+  test('binds an unbound legacy account whose null normalized email is an alias', async () => {
+    await seedOrganizationWithDomain('example.test');
+    const directoryEmail = `legacy-alias-${suffix}@example.test`;
+    const legacy = await insertTestUser({
+      google_user_email: `legacy-alias-${suffix}+old@example.test`,
+      google_user_name: 'Legacy Aliased',
+      normalized_email: null,
+    });
+    createdUserIds.push(legacy.id);
+
+    const result = await upsertDirectoryUser(externalId, {
+      directoryId,
+      email: directoryEmail,
+      firstName: 'Legacy',
+      lastName: 'Aliased',
+    });
+
+    expect(result).toEqual({ id: legacy.id, created: false });
+    const shadow = await db
+      .select({ id: kilocode_users.id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.google_user_email, directoryEmail));
+    expect(shadow).toHaveLength(0);
+    const [row] = await db.select().from(kilocode_users).where(eq(kilocode_users.id, legacy.id));
+    expect(row.external_id).toBe(externalId);
+    expect(row.google_user_email).toBe(`legacy-alias-${suffix}+old@example.test`);
+  });
+
   test('keeps the refused address out of the error it returns', async () => {
     const organizationId = await seedOrganization();
     await db.insert(organization_sso_domains).values({

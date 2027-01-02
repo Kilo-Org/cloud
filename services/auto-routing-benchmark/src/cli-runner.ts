@@ -11,7 +11,6 @@ import {
   exceedsUtf8ByteLimit,
   isBenchmarkCaseStopReason,
   resolveVariantIdentity,
-  type BenchmarkCaseStopReason,
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
 import type { PaidExecutionKey } from './scheduler';
@@ -64,13 +63,6 @@ export const CliRunResultSchema = z.object({
 });
 
 export type CliRunResult = z.infer<typeof CliRunResultSchema>;
-
-export {
-  BENCHMARK_CASE_STOP_HEADER,
-  BENCHMARK_CASE_STOP_REASONS,
-  isBenchmarkCaseStopReason,
-  type BenchmarkCaseStopReason,
-};
 
 /**
  * The trusted stop a response carries, or null.

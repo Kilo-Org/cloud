@@ -63,6 +63,7 @@ describe('KiloPassAwardingCreditsClient polling', () => {
       getCheckoutReturnPollInterval,
       startPollTimeoutController,
     } = clientModule;
+    mockRouter.replace.mockClear();
     mockUseMutation.mockReturnValue({ mutate: jest.fn(), isPending: false });
     mockUseQuery.mockReturnValue({
       data: undefined,
@@ -446,6 +447,103 @@ describe('KiloPassAwardingCreditsClient polling', () => {
           });
           expect(container.textContent).toContain('Redirecting in 4 seconds');
           expect(statusRegion?.textContent).toContain('Redirecting in 5 seconds');
+        } finally {
+          await act(async () => root.unmount());
+        }
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('redirects to profile once the countdown finishes for standard checkouts', async () => {
+    jest.useFakeTimers();
+    try {
+      await withDom(async container => {
+        const { KiloPassAwardingCreditsClient } = await loadClient();
+        mockUseQuery.mockReturnValue({
+          data: { creditsAwarded: true },
+          isError: false,
+          isFetching: false,
+          refetch: jest.fn(),
+        });
+        const { createRoot } = await import('react-dom/client');
+        const root = createRoot(container);
+        try {
+          await act(async () => {
+            root.render(createElement(KiloPassAwardingCreditsClient));
+          });
+          await act(async () => {
+            jest.advanceTimersByTime(4999);
+          });
+          expect(mockRouter.replace).not.toHaveBeenCalled();
+          await act(async () => {
+            jest.advanceTimersByTime(1);
+          });
+          expect(mockRouter.replace).toHaveBeenCalledTimes(1);
+          expect(mockRouter.replace).toHaveBeenCalledWith('/profile');
+        } finally {
+          await act(async () => root.unmount());
+        }
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('waits for hosting activation before redirecting to claw after the countdown', async () => {
+    jest.useFakeTimers();
+    try {
+      type ActivationResult = {
+        outcome: 'activated' | 'not_requested' | 'failed';
+        reason?: 'credits_not_settled';
+      };
+      await withDom(async container => {
+        const { KiloPassAwardingCreditsClient } = await loadClient();
+        let mutationOptions: { onSuccess?: (result: ActivationResult) => void } = {};
+        mockUseMutation.mockImplementation(
+          (options: { onSuccess?: (result: ActivationResult) => void }) => {
+            mutationOptions = options;
+            return { mutate: jest.fn(), isPending: false };
+          }
+        );
+        mockUseQuery.mockReturnValue({
+          data: { creditsAwarded: true, hostingIntent: 'auto' },
+          isError: false,
+          isFetching: false,
+          refetch: jest.fn(),
+        });
+        const { createRoot } = await import('react-dom/client');
+        const root = createRoot(container);
+        try {
+          await act(async () => {
+            root.render(createElement(KiloPassAwardingCreditsClient));
+          });
+          await act(async () => {
+            jest.advanceTimersByTime(10_000);
+          });
+          expect(mockRouter.replace).not.toHaveBeenCalled();
+
+          await act(async () => {
+            mutationOptions.onSuccess?.({ outcome: 'failed', reason: 'credits_not_settled' });
+          });
+          await act(async () => {
+            jest.advanceTimersByTime(10_000);
+          });
+          expect(mockRouter.replace).not.toHaveBeenCalled();
+
+          await act(async () => {
+            mutationOptions.onSuccess?.({ outcome: 'activated' });
+          });
+          await act(async () => {
+            jest.advanceTimersByTime(4999);
+          });
+          expect(mockRouter.replace).not.toHaveBeenCalled();
+          await act(async () => {
+            jest.advanceTimersByTime(1);
+          });
+          expect(mockRouter.replace).toHaveBeenCalledTimes(1);
+          expect(mockRouter.replace).toHaveBeenCalledWith('/claw');
         } finally {
           await act(async () => root.unmount());
         }

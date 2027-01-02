@@ -7,7 +7,7 @@ import {
 } from './wrapper-launch-env.js';
 import {
   validateControlLogUploadGrant,
-  validateSandboxTransferGrant,
+  validateSandboxTransferAuthorization,
 } from './sandbox-transfer-grant.js';
 
 const input = {
@@ -99,7 +99,10 @@ describe('buildControlWrapperLaunchEnv', () => {
       `https://worker.example/sandbox-logs/${sandboxId}/${allocationId}/${wrapperInstanceId}`
     );
 
-    const transfer = validateSandboxTransferGrant(`Bearer ${env.SANDBOX_TRANSFER_GRANT}`, secret);
+    const transfer = validateSandboxTransferAuthorization(
+      `Bearer ${env.SANDBOX_TRANSFER_GRANT}`,
+      secret
+    );
     expect(transfer?.identity).toEqual({ sandboxId, allocationId, wrapperInstanceId });
     expect(transfer?.scopes).toEqual(['logs', 'workspace_artifacts']);
 

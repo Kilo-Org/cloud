@@ -11,6 +11,11 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import {
+  exceedsDeclaredContentLength,
+  NonByteStreamChunkError,
+  readBoundedReaderBytes,
+} from '../bounded-body';
+import {
   delegatedApiScope,
   type KiloApiDelegation,
   type KiloApiDelegationResult,
@@ -59,30 +64,19 @@ function contractError(body: unknown): ContractError | 'other' {
 
 /** The body as text, or null when it is over `max` bytes (the rest is cancelled, never read). */
 async function boundedText(response: Response, max: number): Promise<string | null> {
-  const declared = Number(response.headers.get('content-length') ?? '0');
-  if (declared > max) {
+  if (exceedsDeclaredContentLength(response.headers, max)) {
     await response.body?.cancel();
     return null;
   }
   if (response.body === null) return '';
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let bytes = 0;
-  let text = '';
-  try {
-    for (;;) {
-      const read = await reader.read();
-      if (read.done) return text + decoder.decode();
-      const chunk: unknown = read.value;
-      if (!(chunk instanceof Uint8Array) || (bytes += chunk.byteLength) > max) {
-        await reader.cancel();
-        return null;
-      }
-      text += decoder.decode(chunk, { stream: true });
-    }
-  } finally {
-    reader.releaseLock();
+  const reader = response.body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
+  const read = await readBoundedReaderBytes(reader, max);
+  if (!read.ok) {
+    if (read.reason === 'too_large') return null;
+    if (read.error instanceof NonByteStreamChunkError) return null;
+    throw read.error;
   }
+  return new TextDecoder().decode(read.bytes);
 }
 
 function parseJson(text: string): unknown {

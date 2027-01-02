@@ -6,10 +6,11 @@ import {
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { SHARED_OPERATION_DEADLINE_MS } from '../../src/db/client';
+import { IdentityStoreError, SHARED_OPERATION_DEADLINE_MS } from '../../src/db/client';
 import type * as DbClient from '../../src/db/client';
+import { newExchangeWindows } from '../../src/exchange/limits';
 import type { AuthorityPorts, OrgsDirectory, SsoAuthority } from '../../src/sso-authority/ports';
-import { exchangeWorkSource } from '../../src/workflow-grants/work-source';
+import { exchangeWorkSource, handleWorkSourceDerive } from '../../src/workflow-grants/work-source';
 import { workSources } from '../../src/workflow-grants/work-source-store';
 
 /**
@@ -167,6 +168,7 @@ let selectLogs: {
   lockMode: string | null;
 }[] = [];
 let executeLogs: { sql: string; params: unknown[]; text: string }[] = [];
+let fenceMode: 'ok' | 'contended' | 'fenced' = 'ok';
 
 function compile(value: unknown): { sql: string; params: unknown[] } {
   if (value !== null && typeof value === 'object' && 'queryChunks' in value)
@@ -245,9 +247,9 @@ function fakeTx() {
       const statement = statementText(query);
       executeLogs.push(statement);
       if (statement.text.includes('pg_try_advisory_xact_lock_shared')) {
-        return { rows: [{ locked: true }] };
+        return { rows: [{ locked: fenceMode !== 'contended' }] };
       }
-      if (statement.text.includes('fenced')) return { rows: [{ fenced: false }] };
+      if (statement.text.includes('fenced')) return { rows: [{ fenced: fenceMode === 'fenced' }] };
       return { rows: [] };
     },
   };
@@ -330,6 +332,7 @@ beforeEach(() => {
   lockIndex = 0;
   selectLogs = [];
   executeLogs = [];
+  fenceMode = 'ok';
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.withIdentityStore.mockImplementation(
     async (
@@ -524,6 +527,115 @@ describe('work source exchange optimization', () => {
     ).toHaveLength(1);
     expect(executeLogs.filter(entry => entry.text.includes('fenced'))).toHaveLength(1);
   });
+
+  it.each(['contended', 'fenced'] as const)(
+    'rejects findRoot with a retryable conflict when the authority fence is %s and recovers on retry',
+    async mode => {
+      const binding = {
+        accountId: ACCOUNT_ID,
+        orgId: ORG_ID,
+        ssoConnectionId: CONNECTION_ID,
+        primaryEmail: 'alice@example.com',
+      };
+      mocks.workSourceChain.mockResolvedValue([binding]);
+      lockRows = [childRow({ parentGrantId: null, root: null })];
+      const { value } = ports('owner');
+      const { store } = workStore(value);
+      const lookup = {
+        environment: 'development' as const,
+        grantId: GRANT_ID,
+        actor,
+        rule,
+      };
+
+      fenceMode = mode;
+      const failure = await store.findRoot(lookup).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(IdentityStoreError);
+      expect(failure).toMatchObject({ failure: 'retryable', sqlState: '40001' });
+
+      fenceMode = 'ok';
+      lockIndex = 0;
+      await expect(store.findRoot(lookup)).resolves.toEqual({ target, org_id: ORG_ID });
+    }
+  );
+
+  it('serves derive as 503 with Retry-After on a fenced root without downstream callbacks, then 200 on retry', async () => {
+    const binding = {
+      accountId: ACCOUNT_ID,
+      orgId: ORG_ID,
+      ssoConnectionId: CONNECTION_ID,
+      primaryEmail: 'alice@example.com',
+    };
+    mocks.workSourceChain.mockResolvedValue([binding]);
+    lockRows = [childRow({ target: root, parentGrantId: null, root: null })];
+    const { value } = ports('owner');
+    const { store } = workStore(value);
+    const derive = vi.fn(async () => GRANT_ID);
+    const validateLink = vi.fn(async () => 'valid' as const);
+    const windows = newExchangeWindows();
+    const deps = {
+      config: {
+        environment: 'development',
+        endpoints: UTS_ENDPOINTS.development,
+      } as never,
+      callers: async () => ({ status: 'verified' as const, workload: actor }),
+      store: { ...store, derive },
+      validateLink,
+      windows,
+    };
+    const request = () =>
+      new Request('https://uts.example/oauth/work-grant/derive', {
+        method: 'POST',
+        body: JSON.stringify({ grant_id: GRANT_ID, target, scope }),
+      });
+
+    fenceMode = 'fenced';
+    const unavailable = await handleWorkSourceDerive(request(), deps);
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('Retry-After')).not.toBeNull();
+    expect(await unavailable.json()).toMatchObject({ error: 'temporarily_unavailable' });
+    expect(validateLink).not.toHaveBeenCalled();
+    expect(derive).not.toHaveBeenCalled();
+
+    fenceMode = 'ok';
+    lockIndex = 0;
+    const recovered = await handleWorkSourceDerive(request(), deps);
+    expect(recovered.status).toBe(200);
+    expect(await recovered.json()).toMatchObject({ grant_id: GRANT_ID });
+    expect(validateLink).toHaveBeenCalledTimes(1);
+    expect(derive).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['contended', 'fenced'] as const)(
+    'serves exchange as 503 with Retry-After when the authority fence is %s, then 200 on retry',
+    async mode => {
+      mocks.workSourceExchangeCandidate.mockResolvedValue(candidate());
+      lockRows = [parentRow(), childRow()];
+      const { value } = ports('owner');
+      const validateLink = vi.fn(async () => 'valid' as const);
+      const resolvePrincipal = vi.fn(async () => ({
+        status: 'resolved' as const,
+        subject: RESOLVED_ID,
+      }));
+      const sign = vi.fn(async () => ({ status: 'signed' as const, tokens: ['signed.token'] }));
+      const { store } = workStore(value);
+      const input = () => exchangeRequestInput({ store, validateLink, resolvePrincipal }, { sign });
+
+      fenceMode = mode;
+      const unavailable = await exchangeWorkSource(input());
+      expect(unavailable.status).toBe(503);
+      expect(unavailable.headers.get('Retry-After')).not.toBeNull();
+      expect(await unavailable.json()).toMatchObject({ error: 'temporarily_unavailable' });
+      expect(sign).not.toHaveBeenCalled();
+
+      fenceMode = 'ok';
+      lockIndex = 0;
+      const recovered = await exchangeWorkSource(input());
+      expect(recovered.status).toBe(200);
+      expect(await recovered.json()).toMatchObject({ access_token: 'signed.token', scope });
+      expect(sign).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('returns invalid_grant for a missing or revoked candidate before callbacks, RPCs or a transaction', async () => {
     mocks.workSourceExchangeCandidate.mockResolvedValue(null);

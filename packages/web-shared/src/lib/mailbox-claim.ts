@@ -1,12 +1,13 @@
-import { kilocode_users } from '@kilocode/db/schema';
+import { kilocode_users, normalizedEmailSql } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
-import type { AnyColumn, SQL } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
 type PrimaryMailboxColumns = {
-  normalized_email: AnyColumn;
-  google_user_email: AnyColumn;
+  normalized_email: AnyPgColumn;
+  google_user_email: AnyPgColumn;
 };
 
 export async function lockPrimaryMailbox(
@@ -29,7 +30,7 @@ export function primaryMailboxMatch(
 ): SQL {
   return sql`(${eq(table.normalized_email, normalizedEmail)} OR (${isNull(
     table.normalized_email
-  )} AND lower(${table.google_user_email}) = lower(${email.trim()})))`;
+  )} AND ${eq(normalizedEmailSql(table.google_user_email), normalizedEmail)}))`;
 }
 
 /** Set-based form of {@link primaryMailboxMatch} for conflict lookups across many emails. */
@@ -38,10 +39,9 @@ export function primaryMailboxesMatch(
   table: PrimaryMailboxColumns = kilocode_users
 ): SQL {
   const normalizedEmails = [...new Set(emails.map(normalizeEmail))];
-  const lowerEmails = [...new Set(emails.map(email => email.toLowerCase().trim()))];
   return sql`(${inArray(table.normalized_email, normalizedEmails)} OR (${isNull(
     table.normalized_email
-  )} AND ${inArray(sql`lower(${table.google_user_email})`, lowerEmails)}))`;
+  )} AND ${inArray(normalizedEmailSql(table.google_user_email), normalizedEmails)}))`;
 }
 
 export async function lockAndFindConflictingPrimaryMailbox(

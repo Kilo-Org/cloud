@@ -7,7 +7,7 @@ import { Archive } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { formatDate } from '@/lib/format';
-import { parseTimestamp } from '@/lib/utils';
+import { lookup, parseTimestamp } from '@/lib/utils';
 import { i18n } from '@/i18n';
 
 type DataExport = inferRouterOutputs<MobileRouter>['userExports']['list']['exports'][number];
@@ -34,6 +34,7 @@ export function ExportRow({
   // Only a ready artifact has anything to fetch; the export worker owns every
   // other status and no retry here can move it along.
   const ready = dataExport.status === 'ready';
+  const statusKey = lookup(STATUS_KEYS, dataExport.status) ?? 'common.failed';
 
   return (
     <ConfigureRow
@@ -41,7 +42,7 @@ export function ExportRow({
       title={t('profile.dataExport.requestedOn', {
         date: formatDate(parseTimestamp(dataExport.requestedAt), i18n.language),
       })}
-      subtitle={dataExport.failureMessage ?? i18n.t(STATUS_KEYS[dataExport.status])}
+      subtitle={dataExport.failureMessage ?? t(statusKey)}
       subtitleNumberOfLines={2}
       trailing={
         ready ? (

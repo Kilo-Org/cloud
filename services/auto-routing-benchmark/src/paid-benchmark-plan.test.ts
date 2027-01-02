@@ -59,23 +59,19 @@ const CATALOG = {
   ],
 };
 
-const CONFIG = {
+const CONFIG: BenchmarkConfig = {
   router: 'efficient',
-  deciderModels: [],
+  classifierModels: ['typesafe/jev-1.13'],
+  deciderModels: [{ id: 'vendor/platform' }],
   minAccuracy: 0.7,
   accuracyNoiseBand: 0.05,
-  classifierRepetitions: 1,
-  classifierMaxP95LatencyMs: null,
   switchHorizonTurns: 3,
-  switchCostFactor: 1,
-  bestAccuracySwitchThreshold: 0,
-  lowConfidenceThreshold: 0,
   benchmarkUserId: 'bench-user',
   benchmarkOrgId: 'bench-org',
   updatedAt: '2026-01-01T00:00:00.000Z',
   updatedBy: null,
   productionTokenProfile: null,
-} as unknown as BenchmarkConfig;
+};
 
 const ENGINE = 'engine-test';
 const ROUTER_ID = '11111111-1111-4111-8111-111111111111';

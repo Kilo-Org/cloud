@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   checkSshEvents,
+  checkTerminalEvents,
   generateKotlinSource,
   generateSwiftSource,
   generateTypeScriptSource,
@@ -36,6 +37,45 @@ const kotlinRegistrySource = readFileSync(
 );
 const typesSource = readFileSync(new URL('src/ReactNativeSsh.types.ts', import.meta.url), 'utf8');
 const sftpSource = readFileSync(new URL('src/sftp.ts', import.meta.url), 'utf8');
+
+const terminalFixtureSources = {
+  swiftModule: readFileSync(
+    new URL('ios/Terminal/ReactNativeSshTerminalModule.swift', import.meta.url),
+    'utf8'
+  ),
+  swiftView: readFileSync(
+    new URL('ios/Terminal/ReactNativeSshTerminalView.swift', import.meta.url),
+    'utf8'
+  ),
+  swiftFeedSource: readFileSync(new URL('ios/Terminal/FeedSource.swift', import.meta.url), 'utf8'),
+  kotlinModule: readFileSync(
+    new URL(
+      'android/src/main/java/ai/kilo/reactnativessh/terminal/ReactNativeSshTerminalModule.kt',
+      import.meta.url
+    ),
+    'utf8'
+  ),
+  kotlinView: readFileSync(
+    new URL(
+      'android/src/main/java/ai/kilo/reactnativessh/terminal/ReactNativeSshTerminalView.kt',
+      import.meta.url
+    ),
+    'utf8'
+  ),
+  kotlinFeedSource: readFileSync(
+    new URL('android/src/main/java/ai/kilo/reactnativessh/terminal/FeedSource.kt', import.meta.url),
+    'utf8'
+  ),
+  typescriptModule: readFileSync(
+    new URL('src/terminal/ReactNativeSshTerminalModule.ts', import.meta.url),
+    'utf8'
+  ),
+  typescriptFeedSource: readFileSync(
+    new URL('src/terminal/feedSource.ts', import.meta.url),
+    'utf8'
+  ),
+  typescriptTypes: readFileSync(new URL('src/terminal/terminal.types.ts', import.meta.url), 'utf8'),
+};
 
 function toLowerCamel(name: string): string {
   return name.charAt(0).toLowerCase() + name.slice(1);
@@ -141,5 +181,135 @@ describe('SSH bridge event catalog parity', () => {
     expect(() => validateSshEvents(['onFoo', 'onFOO'])).toThrow(
       /both derive the Kotlin identifier "EVENT_FOO"/
     );
+  });
+});
+
+describe('ReactNativeSshTerminal event contract parity', () => {
+  it('keeps FeedSource and terminal view event contracts aligned across Swift, Kotlin, and TypeScript', () => {
+    expect(checkTerminalEvents()).toEqual([]);
+    expect(checkTerminalEvents(terminalFixtureSources)).toEqual([]);
+  });
+
+  it('accepts multiple FeedSource emit call sites for the same event', () => {
+    const swiftFeedSource = terminalFixtureSources.swiftFeedSource.replace(
+      '    emit(event: "onInput", payload: bytes)',
+      '    emit(event: "onInput", payload: bytes)\n    emit(event: "onInput", payload: bytes)'
+    );
+    expect(swiftFeedSource).not.toBe(terminalFixtureSources.swiftFeedSource);
+    expect(checkTerminalEvents({ swiftFeedSource })).toEqual([]);
+  });
+
+  it('does not require a Swift FeedSource Events declaration and validates Swift emitters against Kotlin', () => {
+    const swiftModule = terminalFixtureSources.swiftModule.replace(
+      /\n\s*Events\("onInput", "onResize"\)\n/,
+      '\n'
+    );
+    expect(checkTerminalEvents({ swiftModule })).toEqual([]);
+
+    const swiftFeedSource = terminalFixtureSources.swiftFeedSource.replace(
+      'emit(event: "onInput", payload: bytes)',
+      'emit(event: "onInput", payload: bytes)\n    emit(event: "onUnexpected", payload: bytes)'
+    );
+    expect(swiftFeedSource).not.toBe(terminalFixtureSources.swiftFeedSource);
+    const errors = checkTerminalEvents({ swiftModule, swiftFeedSource });
+    expect(
+      errors.some(error => error.includes('undeclared') && error.includes('onUnexpected'))
+    ).toBe(true);
+  });
+
+  it('still rejects duplicate declared FeedSource events', () => {
+    const kotlinModule = terminalFixtureSources.kotlinModule.replace(
+      'Events("onInput", "onResize")',
+      'Events("onInput", "onResize", "onResize")'
+    );
+    expect(kotlinModule).not.toBe(terminalFixtureSources.kotlinModule);
+    const errors = checkTerminalEvents({ kotlinModule });
+    expect(
+      errors.some(
+        error => error.includes('FeedSource Events') && error.includes('duplicate event name')
+      )
+    ).toBe(true);
+  });
+
+  it('ignores braces inside comments and strings when parsing view props', () => {
+    const commentBeforeBrace = terminalFixtureSources.typescriptTypes.replace(
+      'export type NativeTerminalViewProps = Omit<',
+      'export type NativeTerminalViewProps = /* { */ Omit<'
+    );
+    expect(commentBeforeBrace).not.toBe(terminalFixtureSources.typescriptTypes);
+    expect(checkTerminalEvents({ typescriptTypes: commentBeforeBrace })).toEqual([]);
+
+    const closingBraceInComment = terminalFixtureSources.typescriptTypes.replace(
+      '  theme?: NativeTerminalTheme;',
+      '  // unbalanced } in comment\n  theme?: NativeTerminalTheme;'
+    );
+    expect(closingBraceInComment).not.toBe(terminalFixtureSources.typescriptTypes);
+    expect(checkTerminalEvents({ typescriptTypes: closingBraceInComment })).toEqual([]);
+
+    const openingBraceInString = terminalFixtureSources.typescriptTypes.replace(
+      '  onClosed?: (event: { nativeEvent: TerminalCloseNotice }) => void;',
+      "  onClosed?: (event: { nativeEvent: TerminalCloseNotice }) => void;\n  placeholder?: '{';"
+    );
+    expect(openingBraceInString).not.toBe(terminalFixtureSources.typescriptTypes);
+    expect(checkTerminalEvents({ typescriptTypes: openingBraceInString })).toEqual([]);
+  });
+
+  it('rejects a missing Kotlin FeedSource Events declaration', () => {
+    const kotlinModule = terminalFixtureSources.kotlinModule.replace(
+      /\n\s*Events\("onInput", "onResize"\)\n/,
+      '\n'
+    );
+    expect(kotlinModule).not.toBe(terminalFixtureSources.kotlinModule);
+    const errors = checkTerminalEvents({ kotlinModule });
+    expect(
+      errors.some(error =>
+        error.includes('Class(FeedSource::class) is missing an Events declaration')
+      )
+    ).toBe(true);
+  });
+
+  it('rejects a drifted terminal View Events declaration', () => {
+    const kotlinModule = terminalFixtureSources.kotlinModule.replace('        "onBell",\n', '');
+    expect(kotlinModule).not.toBe(terminalFixtureSources.kotlinModule);
+    const errors = checkTerminalEvents({ kotlinModule });
+    expect(errors.some(error => error.includes('View Events') && error.includes('onBell'))).toBe(
+      true
+    );
+  });
+
+  it('rejects an undeclared FeedSource emitter', () => {
+    const swiftFeedSource = terminalFixtureSources.swiftFeedSource.replace(
+      'emit(event: "onInput", payload: bytes)',
+      'emit(event: "onInput", payload: bytes)\n    emit(event: "onUnexpected", payload: bytes)'
+    );
+    expect(swiftFeedSource).not.toBe(terminalFixtureSources.swiftFeedSource);
+    const errors = checkTerminalEvents({ swiftFeedSource });
+    expect(
+      errors.some(error => error.includes('undeclared') && error.includes('onUnexpected'))
+    ).toBe(true);
+  });
+
+  it('rejects TypeScript terminal view and feed listener contract drift', () => {
+    const typescriptTypes = terminalFixtureSources.typescriptTypes.replace(
+      '  onLinkPress?: (event: { nativeEvent: { url: string } }) => void;\n  onBell?: () => void;\n',
+      '  onLinkPress?: (event: { nativeEvent: { url: string } }) => void;\n'
+    );
+    expect(typescriptTypes).not.toBe(terminalFixtureSources.typescriptTypes);
+    const viewErrors = checkTerminalEvents({ typescriptTypes });
+    expect(
+      viewErrors.some(
+        error => error.includes('NativeTerminalViewProps') && error.includes('onBell')
+      )
+    ).toBe(true);
+
+    const typescriptFeedSource = terminalFixtureSources.typescriptFeedSource.replace(
+      "native.addListener('onResize', listener)",
+      "native.addListener('onResizeChanged', listener)"
+    );
+    expect(typescriptFeedSource).not.toBe(terminalFixtureSources.typescriptFeedSource);
+    const feedErrors = checkTerminalEvents({ typescriptFeedSource });
+    expect(
+      feedErrors.some(error => error.includes('feedSource.ts') && error.includes('onResize'))
+    ).toBe(true);
   });
 });

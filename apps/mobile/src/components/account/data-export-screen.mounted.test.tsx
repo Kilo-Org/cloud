@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { act } from '@/test/renderer';
 
 import {
+  announcingToast,
   button,
   BUTTON,
   type Export,
@@ -24,6 +25,7 @@ function readyExport(): Export[] {
 
 beforeEach(() => {
   resetDataExportHarness();
+  vi.mocked(announcingToast.error).mockClear();
 });
 
 afterEach(() => {
@@ -31,6 +33,19 @@ afterEach(() => {
 });
 
 describe('DataExportScreen', () => {
+  it('announces a rejected export request', async () => {
+    await mount();
+
+    act(() => {
+      (state.mutations.request as { onError: (error: Error) => void }).onError(
+        new Error('Export unavailable.')
+      );
+    });
+
+    expect(announcingToast.error).toHaveBeenCalledWith('Export unavailable.');
+    expect(state.toastError).not.toHaveBeenCalled();
+  });
+
   it('requests an export from the empty list', async () => {
     const root = await mount();
 
@@ -79,6 +94,9 @@ describe('DataExportScreen', () => {
     // The message renders where the request was raised, with no code field on
     // screen: the old copy could only paint inside the open challenge.
     expect(texts(root)).toContain('Too many codes requested.');
+    expect(
+      root.findAll(node => Object.is(node.type, 'AccessibleStatus')).map(node => node.props.message)
+    ).toContain('Too many codes requested.');
     expect(root.findAll(node => Object.is(node.type, 'FormField'))).toHaveLength(0);
   });
 

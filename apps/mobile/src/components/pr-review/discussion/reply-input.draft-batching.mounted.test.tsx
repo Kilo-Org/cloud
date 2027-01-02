@@ -13,7 +13,7 @@ import { act } from '@/test/renderer';
 import { ReplyInput } from './reply-input';
 import { field, mount, typeBody, unmountAll } from './reply-input.test-helpers';
 import { type useReplyToCommentMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
-import { providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
+import { providerPrRefKey, ProviderPrScopeProvider } from '@/lib/pr-review/provider-pr-ref';
 import { prReplyDraftKey, resetDraftTimersForTests } from '@/lib/persist/drafts';
 import { resetReplyDraftCacheForTests } from '@/lib/persist/reply-draft-cache';
 import { clearUgcTermsAcceptanceCache } from '@/lib/pr-review/ugc-terms-cache';
@@ -255,7 +255,7 @@ describe('ReplyInput draft batching', () => {
 
   it('keeps provider and account scopes separate', async () => {
     const githubKey = prReplyDraftKey('octocat', 'hello', 1, baseProps.commentId);
-    const gitlabKey = `${githubKey}@${providerPrRefKey(GITLAB_REF)}`;
+    const gitlabKey = `${githubKey}@${providerPrRefKey(GITLAB_REF)}@org:null`;
     seedStoredValue('draft:u1', githubKey, JSON.stringify('github-draft'));
     seedStoredValue('draft:u1', gitlabKey, JSON.stringify('gitlab-draft'));
     seedStoredValue('draft:u2', githubKey, JSON.stringify('other-account-draft'));
@@ -310,6 +310,62 @@ describe('ReplyInput draft batching', () => {
     expect(field(renderer).props.defaultValue).toBe('second-account');
     expect(kvMock.getItems).toHaveBeenCalledTimes(2);
     expect(kvMock.getItems).toHaveBeenLastCalledWith('draft:u2', [key]);
+  });
+
+  it('isolates unhinted GitLab reply drafts across organization scopes', async () => {
+    const githubKey = prReplyDraftKey('octocat', 'hello', 1, baseProps.commentId);
+    const baseKey = `${githubKey}@${providerPrRefKey(GITLAB_REF)}`;
+    const personalKey = `${baseKey}@org:null`;
+    const orgAKey = `${baseKey}@org:${JSON.stringify('org-a')}`;
+    const orgBKey = `${baseKey}@org:${JSON.stringify('org-b')}`;
+    seedStoredValue('draft:u1', baseKey, JSON.stringify('legacy-unscoped-draft'));
+    seedStoredValue('draft:u1', personalKey, JSON.stringify('personal-draft'));
+    seedStoredValue('draft:u1', orgAKey, JSON.stringify('org-a-draft'));
+    seedStoredValue('draft:u1', orgBKey, JSON.stringify('org-b-draft'));
+
+    const provider = { ref: GITLAB_REF, threadId: 'D-77', commentNodeId: '9001' };
+    const renderForScope = (organizationId: string | null) => (
+      <ProviderPrScopeProvider value={{ ref: GITLAB_REF, organizationId }}>
+        {createElement(ReplyInput, { ...baseProps, reply: readyReply, provider })}
+      </ProviderPrScopeProvider>
+    );
+
+    const renderer = await mount(renderForScope(null));
+    await flushAsync();
+    expect(field(renderer).props.defaultValue).toBe('personal-draft');
+
+    act(() => {
+      renderer.update(renderForScope('org-a'));
+    });
+    await flushAsync();
+    expect(field(renderer).props.defaultValue).toBe('org-a-draft');
+
+    act(() => {
+      renderer.update(renderForScope('org-b'));
+    });
+    await flushAsync();
+    expect(field(renderer).props.defaultValue).toBe('org-b-draft');
+    expect(kvMock.getItems).toHaveBeenLastCalledWith('draft:u1', [orgBKey]);
+  });
+
+  it('does not reuse a pre-upgrade unscoped provider draft in personal scope', async () => {
+    const githubKey = prReplyDraftKey('octocat', 'hello', 1, baseProps.commentId);
+    const baseKey = `${githubKey}@${providerPrRefKey(GITLAB_REF)}`;
+    seedStoredValue('draft:u1', baseKey, JSON.stringify('legacy-unscoped-draft'));
+
+    const renderer = await mount(
+      <ProviderPrScopeProvider value={{ ref: GITLAB_REF, organizationId: null }}>
+        {createElement(ReplyInput, {
+          ...baseProps,
+          reply: readyReply,
+          provider: { ref: GITLAB_REF, threadId: 'D-77', commentNodeId: '9001' },
+        })}
+      </ProviderPrScopeProvider>
+    );
+    await flushAsync();
+
+    expect(field(renderer).props.defaultValue).toBe('');
+    expect(kvMock.getItems).toHaveBeenCalledWith('draft:u1', [`${baseKey}@org:null`]);
   });
 
   it('waits for a pending draft write before reading on remount', async () => {

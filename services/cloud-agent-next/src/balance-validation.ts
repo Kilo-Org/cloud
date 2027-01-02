@@ -14,6 +14,7 @@ import {
   RUNTIME_PROXY_ATTESTATION_HEADER,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { readCloudAgentNextSecret, secretReadFailure } from './secrets.js';
+import { hasRuntimeAuthorizationClaim } from './session/runtime-authorization-persistence.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
@@ -107,7 +108,7 @@ export async function validateBalanceOnly(
     });
   const balancePath = isControlToken ? '/api/cloud-agent-next/balance' : '/api/profile/balance';
   let runtimeSecret: string | undefined;
-  if (claims !== null && typeof claims === 'object' && claims.runtimeAuthorization !== undefined) {
+  if (hasRuntimeAuthorizationClaim(claims)) {
     const runtimeBalanceFailure = {
       success: false,
       status: 500,
@@ -447,31 +448,6 @@ export function extractBalanceRequestScope(procedure: string, input: unknown): B
     typeof input.cloudAgentSessionId === 'string' ? input.cloudAgentSessionId : undefined;
 
   return { orgId, sessionId };
-}
-
-/**
- * Extracts organization ID from tRPC input in URL query params.
- * For GET requests (subscriptions), input is JSON-encoded in the 'input' query param.
- */
-export function extractOrgIdFromUrl(url: URL): string | undefined {
-  const inputParam = url.searchParams.get('input');
-  if (!inputParam) return undefined;
-
-  try {
-    const input: unknown = JSON.parse(inputParam);
-    if (input && typeof input === 'object' && 'kilocodeOrganizationId' in input) {
-      const value = (input as Record<string, unknown>).kilocodeOrganizationId;
-      if (typeof value === 'string') {
-        return value;
-      }
-    }
-  } catch (error) {
-    throw new Error(
-      `Failed to parse tRPC input: ${error instanceof Error ? error.message : String(error)}`
-    );
-  }
-
-  return undefined;
 }
 
 /**

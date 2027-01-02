@@ -38,7 +38,9 @@ export function getOpenRouterAliasTarget(
   models: GatewayModelMap,
   modelId: string
 ): string | undefined {
-  return isLatestAliasId(modelId) ? models[modelId]?.alias_target?.slug : undefined;
+  return isLatestAliasId(modelId) && Object.hasOwn(models, modelId)
+    ? models[modelId]?.alias_target?.slug
+    : undefined;
 }
 
 export const NO_ENDPOINTS_RESOURCE = 'no-endpoints-resource';

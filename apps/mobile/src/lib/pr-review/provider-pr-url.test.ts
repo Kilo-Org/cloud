@@ -140,6 +140,66 @@ describe('parseProviderPrUrl — GitLab', () => {
     });
   });
 
+  it('uses the last legacy marker and falls back when a trailing marker has a non-numeric iid', () => {
+    expect(
+      parseProviderPrUrl(
+        'https://gitlab.com/g/r/merge_requests/1/merge_requests/2/merge_requests/3'
+      )
+    ).toEqual({
+      platform: 'gitlab',
+      projectPath: 'g/r/merge_requests/1/merge_requests/2',
+      mrIid: 3,
+      instanceHint: 'https://gitlab.com',
+    });
+    expect(
+      parseProviderPrUrl('https://gitlab.com/g/r/merge_requests/1/merge_requests/abc')
+    ).toEqual({
+      platform: 'gitlab',
+      projectPath: 'g/r',
+      mrIid: 1,
+      instanceHint: 'https://gitlab.com',
+    });
+  });
+
+  it('stops scanning at an invalid segment while keeping an earlier valid marker', () => {
+    expect(
+      parseProviderPrUrl('https://gitlab.com/g/r/merge_requests/1/../merge_requests/2')
+    ).toEqual({
+      platform: 'gitlab',
+      projectPath: 'g/r',
+      mrIid: 1,
+      instanceHint: 'https://gitlab.com',
+    });
+    expect(parseProviderPrUrl('https://gitlab.com/g/r/merge_requests/1/-/issues/2')).toEqual({
+      platform: 'gitlab',
+      projectPath: 'g/r',
+      mrIid: 1,
+      instanceHint: 'https://gitlab.com',
+    });
+  });
+
+  it('parses thousands of repeated merge_requests segments in linear time', () => {
+    const count = 10_000;
+    const pairs = Array.from({ length: count }, () => 'merge_requests/1');
+    const repeated = pairs.join('/');
+    const prefix = `https://gitlab.com/g/r/${repeated}`;
+    const prefixProjectPath = `g/r/${pairs.slice(0, count - 1).join('/')}`;
+    const startedAt = performance.now();
+    expect(parseProviderPrUrl(prefix)).toEqual({
+      platform: 'gitlab',
+      projectPath: prefixProjectPath,
+      mrIid: 1,
+      instanceHint: 'https://gitlab.com',
+    });
+    expect(parseProviderPrUrl(`${prefix}/-/merge_requests/42`)).toEqual({
+      platform: 'gitlab',
+      projectPath: `g/r/${repeated}`,
+      mrIid: 42,
+      instanceHint: 'https://gitlab.com',
+    });
+    expect(performance.now() - startedAt).toBeLessThan(1_000);
+  });
+
   it('tolerates trailing subpaths, queries and fragments', () => {
     expect(
       parseProviderPrUrl('https://gitlab.com/g/r/-/merge_requests/5/diffs?w=1#note_2')

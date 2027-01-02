@@ -719,6 +719,7 @@ export async function sameDirectory(left: string, right: string): Promise<boolea
 }
 
 export type KiloSessionMetadata = { id: string; directory: string; parentID?: string };
+export const KILO_ACTIVITY_DIRECTORY_LIMIT = 64;
 export const KILO_ACTIVITY_MESSAGE_LIMIT = 32;
 export const KILO_ACTIVITY_DISCOVERY_LIMIT = 1_000;
 

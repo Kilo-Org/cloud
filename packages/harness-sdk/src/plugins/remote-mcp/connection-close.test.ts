@@ -163,12 +163,15 @@ interface AbortedRequest {
 
 const runAborted = async ({ server, base, caller, fetch }: AbortedRequest): Promise<void> => {
   await run(
-    withServer(server, { ...base, fetch, signal: caller.signal }, () =>
-      Effect.sync(() => {
-        caller.abort();
-        return 'done';
-      })
-    )
+    withServer({
+      server,
+      deps: { ...base, fetch, signal: caller.signal },
+      use: () =>
+        Effect.sync(() => {
+          caller.abort();
+          return 'done';
+        }),
+    })
   );
 };
 

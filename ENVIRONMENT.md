@@ -826,7 +826,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `CI_DEPLOY_GATE` | `github:repo` | — | `shadow` | Deploy gate mode ('off' disables; 'shadow' reports only, with CI printing the full inventory and production jobs ungated; 'hold' stops new source, including automatic production migrations; 'enforce' runs the full inventory on every main push, gates production migrations on its verdict and requires admitted source). Also set a manual hold here before the next variable sync. |
 | `CI_EXECUTION_RECORDS` | `github:repo` | — | `1` | Emit bounded per-file CI execution records to job logs ('0' disables). |
 | `CI_LEGACY_GHA_SHARDS` | `github:repo` | — | `false` | Emergency rollback for the legacy inner-CI shard jobs in ci.yml ('true' re-enables them; unset or 'false' keeps them skipped because native KWF CI runs the shards). The GHA-delegated jobs stay active regardless. |
-| `CI_PACK_AGENT_LANES` | `github:repo` | — | `on` | Run packed Cloud Agent worker rows as two concurrent lanes on warm pull-request and merge-group jobs ('off' keeps every row sequential). |
 | `CI_PACK_TESTS` | `github:repo` | — | `on` | Pack workspace test matrix rows into bounded bins on pull requests and merge groups ('off' keeps one job per row). |
 | `CLAUDE_BILLING_ASSERTION_AUDIENCE` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://auth.claude.com` | Production non-secret Vercel config for CLAUDE_BILLING_ASSERTION_AUDIENCE. |
 | `CLAUDE_BILLING_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `clid_01BrGh9dj8XafvpnfX21Zysy` | Production non-secret Vercel config for CLAUDE_BILLING_CLIENT_ID. |
@@ -970,14 +969,9 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `KILO_SESSION_INGEST_URL_CLOUD_AGENT_NEXT` | `worker:cloud-agent-next` (`KILO_SESSION_INGEST_URL`) | — | `https://ingest.kilosessions.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_SESSION_INGEST_URL`. |
 | `KILO_WEB_API_BASE_URL` | `worker:auto-routing`, `worker:auto-routing-benchmark`, `worker:notifications` | — | `https://app.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_WEB_API_BASE_URL`. |
 | `KILO_WEB_CLIENT_JWKS` | `worker:uts` | — | `{"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"si…` | Cloudflare Worker Wrangler non-secret variable `KILO_WEB_CLIENT_JWKS`. |
-| `KWF_BAKED_TOOLS` | `github:repo` | — | `on` | Use matching preinstalled pnpm and Bun versions on warm Linux CI runners ('on' enables; 'off' keeps vendor setup). |
 | `KWF_CI_SEED_PUBLISH` | `github:repo` | — | `1` | Publish the pnpm seed to the regional seed buckets ('0' skips both publish-ci-pnpm-seed jobs; '1' enables the first manual proof and the regular publication). |
-| `KWF_FAST_RUNNER_LABEL` | `github:repo` | — | `kwf-ss-fast-16vcpu` | Dedicated fast-lane scale set runner label for sidecar-free merge_group/main gate and aggregator jobs ('disabled' falls back to KWF_WARM_RUNNER_LABEL). |
 | `KWF_IOS_UPLOAD_SERVICE_ACCOUNT` | `github:repo` | — | `kwf-explorer-ios-upload@kilocode.iam.gserviceaccount.com` | Google service account used by the KWF iOS upload workflow. |
 | `KWF_IOS_WORKLOAD_IDENTITY_PROVIDER` | `github:repo` | — | `projects/1000529458754/locations/global/workloadIdentityPools…` | Workload Identity Provider resource for KWF iOS uploads. |
-| `KWF_PR_FAST_RUNNER_LABEL` | `github:repo` | — | `kwf-ss-pr-fast-16vcpu` | Dedicated fast-lane scale set runner label for sidecar-free same-repo PR gate and aggregator jobs ('disabled' falls back to KWF_PR_WARM_RUNNER_LABEL). |
-| `KWF_PR_WARM_RUNNER_LABEL` | `github:repo` | — | `kwf-ss-pr-warm-16vcpu` | Warm 16-vCPU scale set runner label for same-repo PR CI jobs ('disabled' falls back to Blacksmith). |
-| `KWF_WARM_RUNNER_LABEL` | `github:repo` | — | `kwf-ss-warm-16vcpu` | Warm 16-vCPU scale set runner label for merge_group and main CI jobs. |
 | `LINEAR_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `2862ce1d510393e7b853f24d11cc12ec` | Production non-secret Vercel config for LINEAR_CLIENT_ID. |
 | `LINKEDIN_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `78089xi7ptev4z` | Production non-secret Vercel config for LINKEDIN_CLIENT_ID. |
 | `LOCAL_MOBILE_API_BASE_URL` | `local:mobile` (`API_BASE_URL`) | `http://localhost:3000` | — | Local Next.js API base URL for Expo mobile dev client. |
@@ -1131,7 +1125,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `RUNNER_DEFAULT_LABEL` | `github:repo` | — | `blacksmith-2vcpu-ubuntu-2404-arm` | Default GitHub Actions runner label. |
 | `RUNNER_LARGE_LABEL` | `github:repo` | — | `blacksmith-8vcpu-ubuntu-2404-arm` | Large GitHub Actions runner label. |
 | `RUNNER_MEDIUM_LABEL` | `github:repo` | — | `blacksmith-4vcpu-ubuntu-2404-arm` | Medium GitHub Actions runner label. |
-| `RUNNER_X64_LABEL` | `github:repo` | — | `blacksmith-4vcpu-ubuntu-2404` | Linux x64 runner label for jobs that must build x86_64 artifacts such as pnpm seed preparation; temporary Blacksmith label until KWF replaces all allowlisted runners. Run the variable sync after merge. |
+| `RUNNER_X64_LABEL` | `github:repo` | — | `blacksmith-4vcpu-ubuntu-2404` | Linux x64 runner label for jobs that must build x86_64 artifacts such as pnpm seed preparation. |
 | `RUNTIME_HANDLE_ISSUER` | `worker:cloud-agent-next` | — | `legacy` | Cloudflare Worker Wrangler non-secret variable `RUNTIME_HANDLE_ISSUER`. |
 | `SANDBOX_GRANT_ISSUER` | `worker:cloud-agent-next` | — | `legacy` | Cloudflare Worker Wrangler non-secret variable `SANDBOX_GRANT_ISSUER`. |
 | `SANDBOX_SELECTION_IDS` | `worker:cloud-agent-next-dev` | — | `*` | Cloudflare Worker Wrangler non-secret variable `SANDBOX_SELECTION_IDS`. |

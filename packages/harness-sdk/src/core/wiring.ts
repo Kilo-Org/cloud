@@ -8,7 +8,6 @@ import {
   type ModelClientService,
   type ModelError,
   type ModelUsage,
-  zeroUsage,
 } from './model.js';
 import { PromptAssembler, type PromptAssemblerService } from './prompt.js';
 import { type Continued, makePending, type Pending } from './queue.js';
@@ -36,7 +35,6 @@ interface Wiring extends Omit<SessionOptions, 'tools'> {
   readonly client: ModelClientService;
   readonly store: Option.Option<SessionStoreService>;
   readonly state: Ref.Ref<Session>;
-  readonly totals: Ref.Ref<ModelUsage>;
   readonly modelTotals: Ref.Ref<ReadonlyMap<string, ModelUsage>>;
   /** What the last request put in front of the model. Drives compaction. */
   readonly prompted: Ref.Ref<number>;
@@ -167,7 +165,6 @@ const wiringFor = (
       facts: yield* Ref.make<Option.Option<FactsOutcome>>(Option.none()),
       store: yield* Effect.serviceOption(SessionStore),
       state: yield* Ref.make(session),
-      totals: yield* Ref.make(zeroUsage),
       modelTotals: yield* Ref.make<ReadonlyMap<string, ModelUsage>>(new Map()),
       prompted: yield* Ref.make(prompted),
       rounds: yield* Ref.make(0),

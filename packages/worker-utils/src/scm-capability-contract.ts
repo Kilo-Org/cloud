@@ -35,22 +35,34 @@ export function hasCurrentCapabilityPrefix(value: string): boolean {
   return Object.values(CURRENT_CAPABILITY_PREFIX).some(prefix => value.startsWith(prefix));
 }
 
-export const GITHUB_CAPABILITY_HOSTS = [
-  'api.github.com',
-  'github.com',
-  'uploads.github.com',
-  'npm.pkg.github.com',
-] as const;
+export type ScmTarget = 'github-api' | 'github-git' | 'gitlab' | 'bitbucket' | 'other';
+
+/** Canonical host-to-diagnostic-target grouping for hosted SCM destinations. */
+export const SCM_HOST_TARGETS = {
+  'api.github.com': 'github-api',
+  'github.com': 'github-git',
+  'uploads.github.com': 'github-api',
+  'npm.pkg.github.com': 'github-api',
+  'gitlab.com': 'gitlab',
+  'bitbucket.org': 'bitbucket',
+  'api.bitbucket.org': 'bitbucket',
+} as const satisfies Record<string, Exclude<ScmTarget, 'other'>>;
+
+type ScmHost = keyof typeof SCM_HOST_TARGETS;
+type GithubCapabilityHost = {
+  [K in ScmHost]: (typeof SCM_HOST_TARGETS)[K] extends `github-${string}` ? K : never;
+}[ScmHost];
+
+export const GITHUB_CAPABILITY_HOSTS: readonly GithubCapabilityHost[] = Object.freeze(
+  (Object.keys(SCM_HOST_TARGETS) as ScmHost[]).filter((host): host is GithubCapabilityHost =>
+    SCM_HOST_TARGETS[host].startsWith('github-')
+  )
+);
 
 export const BITBUCKET_GIT_ORIGIN = 'https://bitbucket.org';
 export const BITBUCKET_API_ORIGIN = 'https://api.bitbucket.org';
 
 /** Standard hosted SCM destinations recognized by the managed egress broker. */
 export const STANDARD_SCM_HOSTS: readonly string[] = Object.freeze(
-  [
-    ...GITHUB_CAPABILITY_HOSTS,
-    'gitlab.com',
-    new URL(BITBUCKET_GIT_ORIGIN).hostname,
-    new URL(BITBUCKET_API_ORIGIN).hostname,
-  ].sort()
+  Object.keys(SCM_HOST_TARGETS).sort()
 );

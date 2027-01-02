@@ -11,6 +11,7 @@ import { generateSandboxId } from '../../src/sandbox-id.js';
 import type { CallbackJob } from '../../src/callbacks/types.js';
 import { FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
+import { setEnv } from './helpers/sandbox-control.js';
 import { waitFor } from './wait-for.js';
 
 const sessions = (env as unknown as { SANDBOX_SESSION: DurableObjectNamespace<SandboxSessionV2> })
@@ -58,16 +59,18 @@ function diagnosticRecords(logs: ReturnType<typeof vi.spyOn>): DiagnosticRecord[
 async function installCapturedQueues(stub: DurableObjectStub<SandboxSessionV2>): Promise<Captured> {
   const captured: Captured = { reports: [], callbacks: [] };
   await runInDurableObject(stub, instance => {
-    instance.env.CLOUD_AGENT_REPORT_QUEUE = {
-      send: async (report: CloudAgentQueueReport) => {
-        captured.reports.push(report);
+    setEnv(instance, {
+      CLOUD_AGENT_REPORT_QUEUE: {
+        send: async (report: CloudAgentQueueReport) => {
+          captured.reports.push(report);
+        },
       },
-    } as never;
-    instance.env.CALLBACK_QUEUE = {
-      send: async (job: CallbackJob) => {
-        captured.callbacks.push(job);
+      CALLBACK_QUEUE: {
+        send: async (job: CallbackJob) => {
+          captured.callbacks.push(job);
+        },
       },
-    } as never;
+    });
   });
   return captured;
 }

@@ -1,14 +1,14 @@
 import { useQuery } from '@tanstack/react-query';
-import { useRouter } from 'expo-router';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
-import { CenteredState } from '@/components/centered-state';
 import { DetailScreenScrollView } from '@/components/detail-screen';
 import { EmptyState } from '@/components/empty-state';
-import { SheetHeader } from '@/components/sheet-header';
-import { Button } from '@/components/ui/button';
+import {
+  KiloPassErrorState,
+  KiloPassModalFrame,
+} from '@/components/kilo-pass/kilo-pass-sheet-shell';
 import { UserPlus } from '@/components/ui/icons';
 import { KvRow } from '@/components/ui/kv-row';
 import { RowGroup } from '@/components/ui/row-group';
@@ -18,7 +18,6 @@ import { SectionHeaderSkeleton } from '@/components/ui/section-header-skeleton';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { isolateLtrBidiText } from '@/lib/bidi';
-import { modalSheetSurfaceClass } from '@/lib/form-sheet';
 import {
   formatKiloPassReferralDate,
   formatKiloPassReferralUsd,
@@ -33,26 +32,10 @@ import {
 } from '@/lib/kilo-pass/referrals';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useTRPC } from '@/lib/trpc';
-import { cn } from '@/lib/utils';
 
 function KiloPassReferralsFrame({ children }: Readonly<{ children: ReactNode }>) {
   const { t } = useTranslation();
-  const router = useRouter();
-  const surfaceClass = modalSheetSurfaceClass();
-  return (
-    <View className={cn('flex-1', surfaceClass)}>
-      <SheetHeader
-        title={t('kiloPass.referrals.title')}
-        variant="close"
-        topInset="android-window-top"
-        surfaceClassName={surfaceClass}
-        onDone={() => {
-          router.back();
-        }}
-      />
-      {children}
-    </View>
-  );
+  return <KiloPassModalFrame title={t('kiloPass.referrals.title')}>{children}</KiloPassModalFrame>;
 }
 
 function KiloPassReferralsLoadingScreen() {
@@ -91,19 +74,12 @@ function KiloPassReferralsErrorScreen({ onRetry }: Readonly<{ onRetry: () => voi
   const { t } = useTranslation();
   return (
     <KiloPassReferralsFrame>
-      <CenteredState>
-        <View className="items-center gap-3 px-4">
-          <Text className="text-center font-semibold text-foreground">
-            {t('kiloPass.referrals.errorTitle')}
-          </Text>
-          <Text variant="muted" className="text-center text-sm">
-            {t('kiloPass.loadFailedRetry')}
-          </Text>
-          <Button accessibilityLabel={t('common.retry')} onPress={onRetry} variant="outline">
-            <Text>{t('common.retry')}</Text>
-          </Button>
-        </View>
-      </CenteredState>
+      <KiloPassErrorState
+        title={t('kiloPass.referrals.errorTitle')}
+        description={t('kiloPass.loadFailedRetry')}
+        retryAccessibilityLabel={t('common.retry')}
+        onRetry={onRetry}
+      />
     </KiloPassReferralsFrame>
   );
 }

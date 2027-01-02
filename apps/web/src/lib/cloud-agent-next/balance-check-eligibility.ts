@@ -23,6 +23,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { getOpenAiChatGptCandidateModel } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import { openAiChatGptConnectorGone } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector';
+import { isOpenAiModelServed } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models';
+import { readOpenAiChatGptPartnerKey } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/upstream';
 import {
   getOpenAiChatGptStoredConnection,
   openAiChatGptOwnerKey,
@@ -253,8 +255,16 @@ function createOwnerBillingContext(params: {
     }
     return available;
   };
+  let chatGptPartnerKey: Promise<string | null> | undefined;
+  const hasChatGptPartnerKey = async () => {
+    chatGptPartnerKey ??= readOpenAiChatGptPartnerKey();
+    return (await chatGptPartnerKey) !== null;
+  };
   const hasChatGptAvailableForModel = async (modelId: string) => {
-    if (!(await getOpenAiChatGptCandidateModel('responses', modelId))) return false;
+    const upstreamModel = await getOpenAiChatGptCandidateModel('responses', modelId);
+    if (!upstreamModel) return false;
+    if (!(await hasChatGptPartnerKey())) return false;
+    if (!(await isOpenAiModelServed(upstreamModel, { partnerKeyVerified: true }))) return false;
 
     const owners: OpenAiChatGptOwner[] = [];
     if (includeSharedServicesConnection && organizationId) {

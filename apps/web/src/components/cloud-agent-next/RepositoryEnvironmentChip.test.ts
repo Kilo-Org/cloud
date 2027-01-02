@@ -23,7 +23,6 @@ jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
   useEnvironmentSetupEnabled: () => ({ data: { enabled: false, canStart: false } }),
   useOpenEnvironmentSetupRuns: () => ({ data: [] }),
   openSetupRunEnvironmentIds: () => new Set<string>(),
-  useEnvironmentSetupRunsForEnvironment: () => ({ data: [] }),
   useEnvironmentSetupRunMutations: () => ({
     resolveSecretRequests: { isPending: false, mutateAsync: jest.fn() },
   }),

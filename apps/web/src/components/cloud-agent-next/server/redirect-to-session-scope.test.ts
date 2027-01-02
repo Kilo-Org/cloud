@@ -295,8 +295,9 @@ it('stays without seeding when the user cannot open the owning organization', as
 });
 
 it('stays without seeding when the scope lookup fails', async () => {
+  const failure = new Error('database unavailable');
   mockSelect.mockImplementation(() => {
-    throw new Error('database unavailable');
+    throw failure;
   });
 
   const prefetched = await redirectToSessionScope({
@@ -308,6 +309,7 @@ it('stays without seeding when the scope lookup fails', async () => {
 
   expect(prefetched).toBeNull();
   expect(mockRedirect).not.toHaveBeenCalled();
+  expect(mockCaptureException).toHaveBeenCalledWith(failure);
 });
 
 it('keeps the page rendered and skips seeding when the fallback lookup fails', async () => {

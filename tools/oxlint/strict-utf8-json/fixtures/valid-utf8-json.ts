@@ -31,3 +31,40 @@ export const parsedString = JSON.parse(String(bytes));
 export const unrelatedDecode = { decode: (value: string) => value };
 export const parsedUnrelated = JSON.parse(unrelatedDecode.decode('{}'));
 export const ignoredOptions = nonFatalOptions;
+
+const buffer = Buffer.from(bytes);
+declare function readEncoding(): string;
+const count = 123;
+const customObject = { toString: () => '{}' };
+
+export const bufferBase64 = JSON.parse(buffer.toString('base64'));
+export const bufferBase64Url = JSON.parse(buffer.toString('base64url'));
+export const bufferLatin1 = JSON.parse(buffer.toString('latin1'));
+export const bufferHex = JSON.parse(buffer.toString('hex'));
+export const bufferUtf16le = JSON.parse(buffer.toString('utf16le'));
+export const bufferDynamicEncoding = JSON.parse(buffer.toString(readEncoding()));
+export const numberString = JSON.parse(count.toString());
+export const numberStringUndefined = JSON.parse(count.toString(undefined));
+export const urlString = JSON.parse(new URL('https://example.test').toString());
+export const objectString = JSON.parse(customObject.toString());
+export const objectStringUndefined = JSON.parse(customObject.toString(undefined));
+export const bufferTextNotParsed = buffer.toString('utf8');
+export const bufferTextLength = buffer.toString().length;
+export const fatalBufferDecode = JSON.parse(
+  new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+);
+
+declare function parseSchema(value: unknown): unknown;
+declare function readStatus(): number;
+export const schemaWrappedFatal = parseSchema(
+  JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes))
+);
+const branchFatalText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+let conditionallyParsedFatal: unknown;
+if (readStatus() === 404) {
+  conditionallyParsedFatal = JSON.parse(branchFatalText);
+}
+export const conditionalFatalParse = conditionallyParsedFatal;
+export const unknownAssertionFatal = JSON.parse(
+  new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
+) as unknown;

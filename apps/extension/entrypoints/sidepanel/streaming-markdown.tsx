@@ -8,7 +8,8 @@ import remarkGfm from 'remark-gfm';
 // Hoisted so the array reference is stable (react-perf) across renders.
 const remarkPlugins = [remarkGfm];
 
-const hasMarkdownDefinition = (text: string): boolean => /\[[^\]\n]+\]:/u.test(text);
+const hasMarkdownDefinition = (text: string): boolean =>
+  /\[(?:[^\]\\\n]|\\.|\n(?![ \t]*(?:\n|$)))+\]:/u.test(text);
 
 let markdownInputWork = 0;
 
@@ -21,7 +22,7 @@ export const resetMarkdownWorkCount = (): void => {
   markdownInputWork = 0;
 };
 
-/** Number of markdown characters handed to the markdown parser since the last reset. */
+/** Number of markdown characters processed by the streaming renderer since the last reset. */
 export const getMarkdownWorkCount = (): number => markdownInputWork;
 
 interface CacheEntry<T> {
@@ -96,6 +97,14 @@ export class BoundedMarkdownRenderCache<T> {
     }
   }
 
+  deleteWhere(predicate: (key: string) => boolean): void {
+    for (const key of [...this.entries.keys()]) {
+      if (predicate(key)) {
+        this.delete(key);
+      }
+    }
+  }
+
   clear(): void {
     this.entries.clear();
     this.retainedBytes = 0;
@@ -133,6 +142,12 @@ export const markdownRenderCache = new BoundedMarkdownRenderCache<ReactNode>(
 /** Explicit cache invalidation hook for row teardown and stream resets. */
 export const invalidateMarkdownRenderCache = (): void => {
   markdownRenderCache.clear();
+};
+
+/** Drops cached rows for one conversation when its atoms are evicted. */
+export const invalidateConversationMarkdownCache = (conversationId: string): void => {
+  const marker = `|${conversationId}:`;
+  markdownRenderCache.deleteWhere(key => key.includes(marker));
 };
 
 const InlineParagraph: Components['p'] = ({ children }) => <Fragment>{children}</Fragment>;
@@ -197,31 +212,50 @@ const getCachedNode = (cacheKey: string, bytes: number, render: () => ReactEleme
 const renderInlineText = (
   text: string,
   components: Components,
-  cacheKeyPrefix: string
-): ReactNode =>
-  getCachedNode(`${cacheKeyPrefix}inline|${text}`, Math.max(1, text.length * 2), () => (
+  cacheKeyPrefix: string,
+  cache = true
+): ReactNode => {
+  const render = (): ReactElement => (
     <TrackedReactMarkdown components={components} inline>
       {text}
     </TrackedReactMarkdown>
-  ));
+  );
+  return cache
+    ? getCachedNode(`${cacheKeyPrefix}inline|${text}`, Math.max(1, text.length * 2), render)
+    : render();
+};
 
 const renderParagraphText = (
   text: string,
   components: Components,
-  cacheKeyPrefix: string
-): ReactNode =>
-  getCachedNode(`${cacheKeyPrefix}paragraph|${text}`, Math.max(1, text.length * 2), () => (
+  cacheKeyPrefix: string,
+  cache = true
+): ReactNode => {
+  const render = (): ReactElement => (
     <TrackedReactMarkdown components={components} inline>
       {text}
     </TrackedReactMarkdown>
-  ));
+  );
+  return cache
+    ? getCachedNode(`${cacheKeyPrefix}paragraph|${text}`, Math.max(1, text.length * 2), render)
+    : render();
+};
 
-const renderBlockText = (text: string, components: Components, cacheKeyPrefix: string): ReactNode =>
-  getCachedNode(`${cacheKeyPrefix}block|${text}`, Math.max(1, text.length * 2), () => (
+const renderBlockText = (
+  text: string,
+  components: Components,
+  cacheKeyPrefix: string,
+  cache = true
+): ReactNode => {
+  const render = (): ReactElement => (
     <TrackedReactMarkdown components={components} inline={false}>
       {text}
     </TrackedReactMarkdown>
-  ));
+  );
+  return cache
+    ? getCachedNode(`${cacheKeyPrefix}block|${text}`, Math.max(1, text.length * 2), render)
+    : render();
+};
 
 type BlockKind = 'paragraph' | 'block';
 
@@ -236,6 +270,7 @@ interface FenceOpenTail {
   readonly startLineEnd: number;
   readonly fenceChar: '`' | '~';
   readonly fenceLength: number;
+  readonly indent: number;
   readonly info: string;
 }
 
@@ -325,20 +360,27 @@ const skipBlankLines = (text: string, cursor: number, finalized: boolean): numbe
 interface FenceOpenInfo {
   readonly char: '`' | '~';
   readonly length: number;
+  readonly indent: number;
   readonly info: string;
 }
 
 const matchFenceOpen = (line: string): FenceOpenInfo | undefined => {
-  const match = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+  const match = /^( {0,3})(`{3,}|~{3,})(.*)$/u.exec(line);
   if (match === null) {
     return undefined;
   }
-  const marker = match[1] ?? '';
-  const info = match[2] ?? '';
+  const indent = match[1] ?? '';
+  const marker = match[2] ?? '';
+  const info = match[3] ?? '';
   if (marker[0] === '`' && info.includes('`')) {
     return undefined;
   }
-  return { char: marker[0] === '`' ? '`' : '~', info, length: marker.length };
+  return {
+    char: marker[0] === '`' ? '`' : '~',
+    indent: indent.length,
+    info,
+    length: marker.length,
+  };
 };
 
 const isFenceClose = (line: string, fence: FenceOpenInfo): boolean => {
@@ -354,7 +396,23 @@ const isAtxHeading = (line: string): boolean => /^ {0,3}#{1,6}(?:[ \t]|$)/u.test
 const isThematicBreak = (line: string): boolean =>
   /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/u.test(line);
 const isBlockquote = (line: string): boolean => /^ {0,3}>/u.test(line);
-const isIndentedCode = (line: string): boolean => /^(?: {4}|\t)/u.test(line);
+const leadingIndentColumns = (line: string): number => {
+  let columns = 0;
+  let index = 0;
+  while (index < line.length) {
+    const char = line.charAt(index);
+    if (char === ' ') {
+      columns += 1;
+    } else if (char === '\t') {
+      columns += 4 - (columns % 4);
+    } else {
+      break;
+    }
+    index += 1;
+  }
+  return columns;
+};
+const isIndentedCode = (line: string): boolean => leadingIndentColumns(line) >= 4;
 const isSetextUnderline = (line: string): boolean => /^ {0,3}(?:=+|-+)[ \t]*$/u.test(line);
 const isTableDelimiter = (line: string): boolean =>
   line.includes('|') &&
@@ -370,6 +428,17 @@ const looksLikePotentialBlockStart = (line: string): boolean =>
   isSetextUnderline(line) ||
   isTableDelimiter(line) ||
   /^ {0,3}[|=>_`~<]/u.test(line);
+
+const isMarkdownBlockStartLine = (line: string): boolean =>
+  isAtxHeading(line) ||
+  isThematicBreak(line) ||
+  matchFenceOpen(line) !== undefined ||
+  isBlockquote(line) ||
+  isListBlockStart(line) ||
+  isIndentedCode(line) ||
+  isHtmlLine(line) ||
+  isSetextUnderline(line) ||
+  isTableDelimiter(line);
 
 interface ListMarkerMatch {
   readonly ordered: boolean;
@@ -437,6 +506,7 @@ const scanGenericBlock = (
 ): ScanResult => {
   let cursor = start;
   let lastContentEnd = start;
+  let sawTableDelimiter = false;
   while (cursor < text.length) {
     const line = readLine(text, cursor);
     const content = text.slice(line.start, line.contentEnd);
@@ -448,6 +518,12 @@ const scanGenericBlock = (
         return genericTailFrom(text, start, commitAtBlank);
       }
       return completeBlock(text, start, lastContentEnd, line.start, 'block');
+    }
+    if (sawTableDelimiter && !isTableDelimiter(content) && isMarkdownBlockStartLine(content)) {
+      return completeBlock(text, start, lastContentEnd, line.start, 'block');
+    }
+    if (!sawTableDelimiter && isTableDelimiter(content) && line.start !== start) {
+      sawTableDelimiter = true;
     }
     lastContentEnd = line.contentEnd;
     if (!line.hasNewline && !finalized) {
@@ -509,7 +585,7 @@ const scanParagraph = (text: string, start: number, finalized: boolean): ScanRes
     }
 
     if (isSetextUnderline(nextContent)) {
-      return scanGenericBlock(text, start, finalized, true);
+      return completeBlock(text, start, nextLine.contentEnd, nextLine.next, 'block');
     }
 
     if (isTableDelimiter(nextContent)) {
@@ -568,6 +644,7 @@ const scanFence = (text: string, start: number, finalized: boolean): ScanResult 
     tail: {
       fenceChar: openInfo.char,
       fenceLength: openInfo.length,
+      indent: openInfo.indent,
       info: openInfo.info,
       kind: 'fenceOpen',
       start,
@@ -579,6 +656,7 @@ const scanFence = (text: string, start: number, finalized: boolean): ScanResult 
 const scanBlockquote = (text: string, start: number, finalized: boolean): ScanResult => {
   let cursor = start;
   let lastContentEnd = start;
+  let lazyAllowed = true;
   while (cursor < text.length) {
     const line = readLine(text, cursor);
     const content = text.slice(line.start, line.contentEnd);
@@ -588,6 +666,11 @@ const scanBlockquote = (text: string, start: number, finalized: boolean): ScanRe
       }
       return completeBlock(text, start, lastContentEnd, line.start, 'block');
     }
+    if (!isBlockquote(content) && (!lazyAllowed || isMarkdownBlockStartLine(content))) {
+      return completeBlock(text, start, lastContentEnd, line.start, 'block');
+    }
+    const inner = isBlockquote(content) ? content.replace(/^ {0,3}> ?/u, '') : content;
+    lazyAllowed = !isBlankLine(inner) && !isMarkdownBlockStartLine(inner) && !isBlockquote(inner);
     lastContentEnd = line.contentEnd;
     if (!line.hasNewline && !finalized) {
       return genericTailFrom(text, start, false);
@@ -610,13 +693,13 @@ const scanList = (text: string, start: number, finalized: boolean): ScanResult =
       if (!line.hasNewline && !finalized) {
         return genericTailFrom(text, start, false);
       }
-      let lookahead = line.next;
-      while (lookahead < text.length) {
+      let continuation = -1;
+      for (let lookahead = line.next; lookahead < text.length;) {
         const nextLine = readLine(text, lookahead);
         const nextContent = text.slice(nextLine.start, nextLine.contentEnd);
         if (!isBlankLine(nextContent)) {
           if (isListContinuationLine(nextContent)) {
-            cursor = lookahead;
+            continuation = lookahead;
             break;
           }
           if (!nextLine.hasNewline && !finalized) {
@@ -625,20 +708,26 @@ const scanList = (text: string, start: number, finalized: boolean): ScanResult =
           return completeBlock(text, start, lastContentEnd, line.start, 'block');
         }
         if (!nextLine.hasNewline) {
-          if (finalized) {
-            break;
-          }
-          return genericTailFrom(text, start, false);
+          return finalized
+            ? completeBlock(text, start, lastContentEnd, text.length, 'block')
+            : genericTailFrom(text, start, false);
         }
         lookahead = nextLine.next;
       }
-      if (lookahead >= text.length) {
-        if (finalized) {
-          return completeBlock(text, start, lastContentEnd, text.length, 'block');
-        }
-        return genericTailFrom(text, start, false);
+      if (continuation <= cursor) {
+        return finalized
+          ? completeBlock(text, start, lastContentEnd, text.length, 'block')
+          : genericTailFrom(text, start, false);
       }
+      cursor = continuation;
       continue;
+    }
+    if (
+      !isListContinuationLine(content) &&
+      isMarkdownBlockStartLine(content) &&
+      line.start !== start
+    ) {
+      return completeBlock(text, start, lastContentEnd, line.start, 'block');
     }
     lastContentEnd = line.contentEnd;
     if (!line.hasNewline && !finalized) {
@@ -745,6 +834,13 @@ const buildLayout = (text: string, finalized: boolean): LayoutPlan => {
 
     const result = scanBlock(text, cursor, finalized);
     if (result.kind === 'complete') {
+      if (result.nextCursor <= cursor) {
+        return {
+          blocks,
+          committedEnd: cursor,
+          tail: { commitAtBlank: true, kind: 'generic', start: cursor, text: text.slice(cursor) },
+        };
+      }
       blocks.push(result.block);
       cursor = result.nextCursor;
       continue;
@@ -774,15 +870,19 @@ interface RowState {
   committedEnd: number;
   readonly blocks: CompleteBlock[];
   openParagraph: OpenParagraphState | undefined;
+  overLimit: boolean;
+  trackedFenceChars: number;
 }
 
 const cacheKeyPrefixFor = (scopeId: number, rowKey: string): string => `${scopeId}|${rowKey}|`;
 
 interface InlineScanState {
   codeTicks: number | undefined;
-  delimiters: { readonly char: string; readonly count: number }[];
+  delimiters: { readonly char: string; count: number }[];
   bracketDepth: number;
   parenDepth: number;
+  parenQuote: '"' | "'" | undefined;
+  parenAngle: boolean;
   pendingAngle: boolean;
   pendingAmp: boolean;
 }
@@ -791,21 +891,39 @@ const createInlineScanState = (): InlineScanState => ({
   bracketDepth: 0,
   codeTicks: undefined,
   delimiters: [],
+  parenAngle: false,
   parenDepth: 0,
+  parenQuote: undefined,
   pendingAmp: false,
   pendingAngle: false,
 });
+
+const resetInlineScanState = (state: InlineScanState): void => {
+  state.codeTicks = undefined;
+  state.delimiters.length = 0;
+  state.bracketDepth = 0;
+  state.parenDepth = 0;
+  state.parenQuote = undefined;
+  state.parenAngle = false;
+  state.pendingAngle = false;
+  state.pendingAmp = false;
+};
 
 const isInlineClosed = (state: InlineScanState): boolean =>
   state.codeTicks === undefined &&
   state.delimiters.length === 0 &&
   state.bracketDepth === 0 &&
   state.parenDepth === 0 &&
+  state.parenQuote === undefined &&
+  !state.parenAngle &&
   !state.pendingAngle &&
   !state.pendingAmp;
 
 const isMarkdownWhitespace = (char: string | undefined): boolean =>
   char === ' ' || char === '\t' || char === '\n' || char === '\r';
+
+const isDelimiterPunctuation = (char: string | undefined): boolean =>
+  char !== undefined && /[!-/:-@[-`{-~]|\p{P}|\p{S}/u.test(char);
 
 const countRun = (text: string, index: number, char: string): number => {
   let end = index;
@@ -845,6 +963,20 @@ const advanceInlineScanner = (
     return { nextIndex: index + 2, safe: false };
   }
 
+  if (state.parenQuote !== undefined) {
+    if (char === state.parenQuote) {
+      state.parenQuote = undefined;
+    }
+    return { nextIndex: index + 1, safe: false };
+  }
+
+  if (state.parenAngle) {
+    if (char === '>') {
+      state.parenAngle = false;
+    }
+    return { nextIndex: index + 1, safe: false };
+  }
+
   if (char === '`') {
     const run = countRun(text, index, '`');
     state.codeTicks = run;
@@ -855,19 +987,50 @@ const advanceInlineScanner = (
     const run = countRun(text, index, char);
     const previous = index > 0 ? text[index - 1] : undefined;
     const next = text[index + run];
-    const canOpen = next !== undefined && !isMarkdownWhitespace(next);
-    const canClose = previous !== undefined && !isMarkdownWhitespace(previous);
+    const previousWhitespace = previous === undefined || isMarkdownWhitespace(previous);
+    const nextWhitespace = next === undefined || isMarkdownWhitespace(next);
+    const previousPunctuation = isDelimiterPunctuation(previous);
+    const nextPunctuation = isDelimiterPunctuation(next);
+    const leftFlanking =
+      !nextWhitespace && (!nextPunctuation || previousWhitespace || previousPunctuation);
+    const rightFlanking =
+      !previousWhitespace && (!previousPunctuation || nextWhitespace || nextPunctuation);
+    let canOpen = leftFlanking;
+    let canClose = rightFlanking;
+    if (char === '_') {
+      canOpen = leftFlanking && (!rightFlanking || previousPunctuation);
+      canClose = rightFlanking && (!leftFlanking || nextPunctuation);
+    }
     if (canClose && state.delimiters.length > 0) {
-      const top = state.delimiters.at(-1);
-      if (top !== undefined && top.char === char && top.count === run) {
-        state.delimiters.pop();
+      let remaining = run;
+      let matched = false;
+      while (remaining > 0) {
+        const top = state.delimiters.at(-1);
+        if (top === undefined || top.char !== char) {
+          break;
+        }
+        const use = top.count >= 2 && remaining >= 2 ? 2 : 1;
+        if (top.count > use) {
+          top.count -= use;
+        } else {
+          state.delimiters.pop();
+        }
+        remaining -= use;
+        matched = true;
+      }
+      if (matched) {
+        if (remaining > 0 && canOpen) {
+          state.delimiters.push({ char, count: remaining });
+        }
         return { nextIndex: index + run, safe: false };
       }
+      if (canOpen) {
+        state.delimiters.push({ char, count: run });
+      }
+      return { nextIndex: index + run, safe: false };
     }
     if (canOpen) {
       state.delimiters.push({ char, count: run });
-    } else if (canClose && state.delimiters.at(-1)?.char === char) {
-      state.delimiters.pop();
     }
     return { nextIndex: index + run, safe: false };
   }
@@ -898,7 +1061,20 @@ const advanceInlineScanner = (
     return { nextIndex: index + 1, safe: false };
   }
 
+  if ((char === '"' || char === "'") && state.parenDepth > 0 && state.parenQuote === undefined) {
+    const previous = index > 0 ? text[index - 1] : undefined;
+    if (previous === '(' || isMarkdownWhitespace(previous)) {
+      state.parenQuote = char;
+    }
+    return { nextIndex: index + 1, safe: false };
+  }
+
   if (char === '<') {
+    const previous = index > 0 ? text[index - 1] : undefined;
+    if (state.parenDepth > 0 && (previous === '(' || isMarkdownWhitespace(previous))) {
+      state.parenAngle = true;
+      return { nextIndex: index + 1, safe: false };
+    }
     const next = text[index + 1];
     if (next !== undefined && /[A-Za-z!/?]/u.test(next)) {
       state.pendingAngle = true;
@@ -944,17 +1120,6 @@ const classifyWhitespaceRun = (run: string): WhitespaceClassification => {
   return { normalized, safe: true };
 };
 
-const isMarkdownBlockStartLine = (line: string): boolean =>
-  isAtxHeading(line) ||
-  isThematicBreak(line) ||
-  matchFenceOpen(line) !== undefined ||
-  isBlockquote(line) ||
-  isListBlockStart(line) ||
-  isIndentedCode(line) ||
-  isHtmlLine(line) ||
-  isSetextUnderline(line) ||
-  isTableDelimiter(line);
-
 // Standalone inline fragments can be reinterpreted by the block parser.
 // A lone `*` or `-`, for example, becomes an empty list, so fall back to
 // Parsing the whole open paragraph.
@@ -982,6 +1147,8 @@ const startsMarkdownBlock = (text: string): boolean => {
   }
   return false;
 };
+
+const MAX_UNCLOSED_INLINE_CHARS = 128;
 
 interface ParagraphAdvanceResult {
   readonly fallback: boolean;
@@ -1042,6 +1209,7 @@ const advanceParagraphPieces = (
     let index = cursor;
     let contentEnd = -1;
     let whitespaceEnd = -1;
+    let unclosedSince = -1;
 
     while (index < paragraphText.length) {
       const char = paragraphText.charAt(index);
@@ -1056,7 +1224,18 @@ const advanceParagraphPieces = (
         }
         break;
       }
+      const wasClosed = isInlineClosed(scanState);
       const step = advanceInlineScanner(paragraphText, index, scanState);
+      const isClosed = isInlineClosed(scanState);
+      if (isClosed) {
+        unclosedSince = -1;
+      } else if (wasClosed || unclosedSince === -1) {
+        unclosedSince = index;
+      } else if (index - unclosedSince > MAX_UNCLOSED_INLINE_CHARS) {
+        // Treat a long-unclosed construct as literal so one stray opener cannot disable incremental splitting.
+        resetInlineScanState(scanState);
+        unclosedSince = -1;
+      }
       index = step.nextIndex;
     }
 
@@ -1101,9 +1280,24 @@ const advanceParagraphPieces = (
   return partialResult(cursor, paragraphText.slice(cursor));
 };
 
-const normalizeFenceCode = (raw: string): string => {
+const normalizeFenceCode = (raw: string, indent = 0): string => {
   const normalized = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-  const withoutTrailing = normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized;
+  const lines = normalized.split('\n');
+  if (normalized.endsWith('\n')) {
+    lines.pop();
+  }
+  const stripped = lines.map(line => {
+    let removed = 0;
+    while (removed < indent && line.charAt(removed) === ' ') {
+      removed += 1;
+    }
+    return line.slice(removed);
+  });
+  // A trailing whitespace-only line without a newline is partial indentation, not code content.
+  if (!normalized.endsWith('\n') && stripped.length > 0 && isBlankLine(stripped.at(-1) ?? '')) {
+    stripped.pop();
+  }
+  const withoutTrailing = stripped.join('\n');
   return withoutTrailing.length === 0 ? '' : `${withoutTrailing}\n`;
 };
 
@@ -1129,7 +1323,7 @@ const OpenFenceView = ({
   readonly tail: FenceOpenTail;
 }): JSX.Element => {
   const raw = text.slice(tail.startLineEnd);
-  const code = normalizeFenceCode(raw);
+  const code = normalizeFenceCode(raw, tail.indent);
   const language = decodeFenceLanguage(tail.info);
   const className = language === undefined ? undefined : `language-${language}`;
   const codeElement =
@@ -1142,6 +1336,7 @@ const OpenFenceView = ({
 };
 
 interface ParagraphViewProps {
+  readonly cache?: boolean | undefined;
   readonly cacheKeyPrefix: string;
   readonly components: Components;
   readonly fullText?: string | undefined;
@@ -1149,6 +1344,7 @@ interface ParagraphViewProps {
 }
 
 const ParagraphView = ({
+  cache = true,
   cacheKeyPrefix,
   components,
   fullText,
@@ -1156,7 +1352,7 @@ const ParagraphView = ({
 }: ParagraphViewProps): JSX.Element => {
   if (partial !== undefined) {
     if (partial.fallback) {
-      return <p>{renderParagraphText(partial.fallbackText, components, cacheKeyPrefix)}</p>;
+      return <p>{renderParagraphText(partial.fallbackText, components, cacheKeyPrefix, cache)}</p>;
     }
 
     const children: ReactNode[] = [];
@@ -1165,14 +1361,14 @@ const ParagraphView = ({
         <Fragment key={`piece-${index}`}>
           {piece.kind === 'raw'
             ? piece.text
-            : renderInlineText(piece.text, components, cacheKeyPrefix)}
+            : renderInlineText(piece.text, components, cacheKeyPrefix, cache)}
         </Fragment>
       );
     });
     if (partial.tailText.length > 0) {
       children.push(
         <Fragment key="tail">
-          {renderInlineText(partial.tailText, components, cacheKeyPrefix)}
+          {renderInlineText(partial.tailText, components, cacheKeyPrefix, cache)}
         </Fragment>
       );
     }
@@ -1180,7 +1376,7 @@ const ParagraphView = ({
   }
 
   const text = fullText ?? '';
-  return <p>{renderParagraphText(text, components, cacheKeyPrefix)}</p>;
+  return <p>{renderParagraphText(text, components, cacheKeyPrefix, cache)}</p>;
 };
 
 const estimateRowBytes = (state: RowState, text: string): number => {
@@ -1205,11 +1401,10 @@ const rowStateFits = (state: RowState, text: string, now: number): boolean => {
   if (!text.startsWith(state.source)) {
     return false;
   }
+  if (state.overLimit) {
+    return true;
+  }
   return state.blocks.length <= MAX_ROW_BLOCKS && estimateRowBytes(state, text) <= MAX_ROW_BYTES;
-};
-
-const invalidateRowState = (state: RowState): void => {
-  markdownRenderCache.deletePrefix(cacheKeyPrefixFor(state.scopeId, state.rowKey));
 };
 
 interface RowAdvanceResult {
@@ -1243,6 +1438,14 @@ const advanceRowState = (state: RowState, text: string, now: number): RowAdvance
 
     const result = scanBlock(text, cursor, false);
     if (result.kind === 'complete') {
+      if (result.nextCursor <= cursor) {
+        state.committedEnd = cursor;
+        state.openParagraph = undefined;
+        return {
+          paragraph: undefined,
+          tail: { commitAtBlank: true, kind: 'generic', start: cursor, text: text.slice(cursor) },
+        };
+      }
       state.blocks.push(result.block);
       cursor = result.nextCursor;
       state.committedEnd = cursor;
@@ -1284,7 +1487,8 @@ const renderPlanBlocks = (
   components: Components,
   cacheKeyPrefix: string,
   paragraphResult: ParagraphAdvanceResult | undefined,
-  sourceText: string
+  sourceText: string,
+  cache = true
 ): JSX.Element[] => {
   const nodes: JSX.Element[] = [];
   let nodeIndex = 0;
@@ -1301,6 +1505,7 @@ const renderPlanBlocks = (
     if (block.kind === 'paragraph') {
       appendNode(
         <ParagraphView
+          cache={cache}
           cacheKeyPrefix={cacheKeyPrefix}
           components={components}
           fullText={block.text}
@@ -1309,7 +1514,9 @@ const renderPlanBlocks = (
       );
     } else {
       appendNode(
-        <Fragment key={key}>{renderBlockText(block.text, components, cacheKeyPrefix)}</Fragment>
+        <Fragment key={key}>
+          {renderBlockText(block.text, components, cacheKeyPrefix, cache)}
+        </Fragment>
       );
     }
   });
@@ -1327,6 +1534,7 @@ const renderPlanBlocks = (
   if (tail.kind === 'paragraphOpen') {
     appendNode(
       <ParagraphView
+        cache={cache}
         cacheKeyPrefix={cacheKeyPrefix}
         components={components}
         key={tailKey}
@@ -1354,7 +1562,9 @@ const renderPlanBlocks = (
   }
 
   appendNode(
-    <Fragment key={tailKey}>{renderBlockText(tail.text, components, cacheKeyPrefix)}</Fragment>
+    <Fragment key={tailKey}>
+      {renderBlockText(tail.text, components, cacheKeyPrefix, cache)}
+    </Fragment>
   );
   return nodes;
 };
@@ -1370,97 +1580,107 @@ export const StreamingMarkdown = ({
   const now = Date.now();
   const scopeId = getComponentScopeId(components);
   const cacheKeyPrefix = cacheKeyPrefixFor(scopeId, rowKey);
+  let pendingState: RowState | undefined = undefined;
+  let content: JSX.Element = <Fragment />;
 
   useEffect(
     () => () => {
-      const state = stateRef.current;
-      if (state !== undefined) {
-        invalidateRowState(state);
-        stateRef.current = undefined;
-      }
+      markdownRenderCache.deletePrefix(cacheKeyPrefixFor(scopeId, rowKey));
     },
-    []
+    [scopeId, rowKey]
   );
 
   if (!streaming) {
-    const state = stateRef.current;
-    if (state !== undefined) {
-      invalidateRowState(state);
-      stateRef.current = undefined;
-    }
-
     if (hasMarkdownDefinition(text)) {
-      return (
+      content = (
         <>
           <TrackedReactMarkdown components={components} inline={false}>
             {text}
           </TrackedReactMarkdown>
         </>
       );
+    } else {
+      const plan = buildLayout(text, true);
+      content = (
+        <Fragment>{renderPlanBlocks(plan, components, cacheKeyPrefix, undefined, text)}</Fragment>
+      );
     }
-
-    const plan = buildLayout(text, true);
-    const nodes = renderPlanBlocks(plan, components, cacheKeyPrefix, undefined, text);
-    return <Fragment>{nodes}</Fragment>;
-  }
-
-  if (hasMarkdownDefinition(text)) {
-    const state = stateRef.current;
-    if (state !== undefined) {
-      invalidateRowState(state);
-      stateRef.current = undefined;
-    }
-    return (
+  } else if (hasMarkdownDefinition(text)) {
+    content = (
       <>
         <TrackedReactMarkdown components={components} inline={false}>
           {text}
         </TrackedReactMarkdown>
       </>
     );
-  }
-
-  let state = stateRef.current;
-  if (
-    state === undefined ||
-    state.rowKey !== rowKey ||
-    state.scopeId !== scopeId ||
-    !rowStateFits(state, text, now)
-  ) {
-    if (state !== undefined) {
-      invalidateRowState(state);
+  } else {
+    let state = stateRef.current;
+    if (
+      state === undefined ||
+      state.rowKey !== rowKey ||
+      state.scopeId !== scopeId ||
+      !rowStateFits(state, text, now)
+    ) {
+      state = {
+        blocks: [],
+        committedEnd: 0,
+        lastUsed: now,
+        openParagraph: undefined,
+        overLimit: false,
+        rowKey,
+        scopeId,
+        source: text,
+        trackedFenceChars: 0,
+      };
+    } else if (state.overLimit) {
+      state = { ...state, lastUsed: now, source: text };
+    } else {
+      state = { ...state, blocks: [...state.blocks] };
     }
-    state = {
-      blocks: [],
-      committedEnd: 0,
-      lastUsed: now,
-      openParagraph: undefined,
-      rowKey,
-      scopeId,
-      source: text,
-    };
+
+    let advanced: RowAdvanceResult = { paragraph: undefined, tail: undefined };
+    if (!state.overLimit) {
+      advanced = advanceRowState(state, text, now);
+      if (state.blocks.length > MAX_ROW_BLOCKS || estimateRowBytes(state, text) > MAX_ROW_BYTES) {
+        state.overLimit = true;
+        advanced = { paragraph: undefined, tail: undefined };
+      }
+    }
+
+    if (state.overLimit) {
+      const plan = buildLayout(text, true);
+      content = (
+        <Fragment>
+          {renderPlanBlocks(plan, components, cacheKeyPrefix, undefined, text, false)}
+        </Fragment>
+      );
+    } else {
+      if (advanced.tail?.kind === 'fenceOpen') {
+        const fenceChars = text.length - advanced.tail.startLineEnd;
+        if (fenceChars > state.trackedFenceChars) {
+          trackMarkdownInput(fenceChars - state.trackedFenceChars);
+          state.trackedFenceChars = fenceChars;
+        }
+      } else {
+        state.trackedFenceChars = 0;
+      }
+      const plan: LayoutPlan = {
+        blocks: state.blocks,
+        committedEnd: state.committedEnd,
+        tail: advanced.tail,
+      };
+      const nodes = renderPlanBlocks(plan, components, cacheKeyPrefix, advanced.paragraph, text);
+      content = <Fragment>{nodes}</Fragment>;
+    }
+    pendingState = state;
   }
 
-  const advanced = advanceRowState(state, text, now);
-  const { tail } = advanced;
-  if (state.blocks.length > MAX_ROW_BLOCKS || estimateRowBytes(state, text) > MAX_ROW_BYTES) {
-    invalidateRowState(state);
-    stateRef.current = undefined;
-    const plan = buildLayout(text, true);
-    return (
-      <Fragment>{renderPlanBlocks(plan, components, cacheKeyPrefix, undefined, text)}</Fragment>
-    );
-  }
-  stateRef.current = state;
+  // Row state is committed after render so discarded or StrictMode renders cannot corrupt it.
+  useEffect(() => {
+    stateRef.current = pendingState;
+  });
 
-  const plan: LayoutPlan = {
-    blocks: state.blocks,
-    committedEnd: state.committedEnd,
-    tail,
-  };
-
-  const paragraphResult = advanced.paragraph;
-  const nodes = renderPlanBlocks(plan, components, cacheKeyPrefix, paragraphResult, text);
-  return <Fragment>{nodes}</Fragment>;
+  return content;
 };
 
 export { advanceInlineScanner };

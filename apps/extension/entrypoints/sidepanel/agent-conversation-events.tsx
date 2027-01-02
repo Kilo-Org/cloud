@@ -205,42 +205,32 @@ const MessageFrame = ({
 
 const MessageMarkdown = ({
   components,
-  eventId,
   incremental,
+  isStreaming,
   rowKey,
-  streamingAtom,
   text,
 }: {
   components: Components;
-  eventId: string;
   incremental: boolean;
+  isStreaming: boolean;
   rowKey: string;
-  streamingAtom?: Atom<StreamingTextState | undefined> | undefined;
   text: string;
-}): JSX.Element => {
-  const { isStreaming, text: renderedText } = useRenderedStreamingText(
-    eventId,
-    text,
-    streamingAtom
-  );
-
-  return (
-    <div className="agent-message-markdown">
-      {incremental ? (
-        <StreamingMarkdown
-          components={components}
-          rowKey={rowKey}
-          streaming={isStreaming}
-          text={renderedText}
-        />
-      ) : (
-        <ReactMarkdown components={components} remarkPlugins={remarkPlugins}>
-          {renderedText}
-        </ReactMarkdown>
-      )}
-    </div>
-  );
-};
+}): JSX.Element => (
+  <div className="agent-message-markdown">
+    {incremental ? (
+      <StreamingMarkdown
+        components={components}
+        rowKey={rowKey}
+        streaming={isStreaming}
+        text={text}
+      />
+    ) : (
+      <ReactMarkdown components={components} remarkPlugins={remarkPlugins}>
+        {text}
+      </ReactMarkdown>
+    )}
+  </div>
+);
 
 const MessageEvent = ({
   conversationId,
@@ -254,7 +244,12 @@ const MessageEvent = ({
   const isStreaming = event.id === streamingMessageId;
   const isUser = event.role === 'user';
   const isStreamingAssistant = !isUser && isStreaming && conversationId !== undefined;
-  const assistantComponents = isStreaming
+  const { isStreaming: isStreamingText, text: renderedText } = useRenderedStreamingText(
+    event.id,
+    event.text,
+    isStreamingAssistant ? streamingAssistantTextAtomFamily(conversationId) : undefined
+  );
+  const assistantComponents = isStreamingText
     ? assistantMarkdownComponentsStreaming
     : assistantMarkdownComponentsFinalized;
   const components = isUser ? linkMarkdownComponents : assistantComponents;
@@ -263,13 +258,10 @@ const MessageEvent = ({
     <MessageFrame isUser={isUser}>
       <MessageMarkdown
         components={components}
-        eventId={event.id}
         incremental={!isUser}
+        isStreaming={isStreamingText}
         rowKey={`${conversationId ?? 'none'}:${event.id}`}
-        streamingAtom={
-          isStreamingAssistant ? streamingAssistantTextAtomFamily(conversationId) : undefined
-        }
-        text={event.text}
+        text={renderedText}
       />
     </MessageFrame>
   );

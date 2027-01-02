@@ -17,6 +17,7 @@ import {
   withRetryOnlyOnLatestError,
 } from './agent-conversation-events';
 import {
+  evictConversationAtoms,
   streamingAssistantTextAtomFamily,
   streamingThinkingTextAtomFamily,
 } from './agent-chat-atoms';
@@ -998,6 +999,94 @@ describe('incremental streaming markdown rendering', () => {
     reference.unmount();
   });
 
+  it('matches the full renderer for block boundaries, indentation, definitions, and inline edge cases', () => {
+    // Keep the trailing-whitespace-only list case last so other regressions fail before it can loop.
+    const cases = [
+      'Title\n=====\n- a\n\n- b',
+      'Title\n---\n- a\n\n- b',
+      '| A | B |\n| - | - |\n| 1 | 2 |\n```js\nconst a = 1;\n\nconst b = 2;\n```',
+      '> q\n```js\na\n\nb\n```',
+      '- item\n```js\na\n\nb\n```',
+      ' \tfoo',
+      '  \t# h',
+      '[foo\\]]: https://example.com\n\n[foo\\]]',
+      '[foo\nbar]: https://example.com\n\n[foo bar]',
+      '***bold** italic*',
+      '[link](https://example.com "a ) b") rest',
+      '  ```js\n  const a = 1;\n  ```',
+      '- a\n\n ',
+    ];
+
+    cases.forEach((finalText, index) => {
+      const conversationId = `stream-edge-${index}`;
+      const event = createAssistantMessage(finalText);
+      setAssistantStreamingText(conversationId, event.id, '');
+      const view = render(
+        <AgentConversationItemView
+          conversationId={conversationId}
+          item={{ event, type: 'event' }}
+          streamingMessageId={event.id}
+        />
+      );
+      const reference = render(<ReferenceMarkdown kind="assistant-streaming" text="" />);
+
+      let streamed = '';
+      for (const chunk of chunksOf(finalText, 3)) {
+        streamed += chunk;
+        setAssistantStreamingText(conversationId, event.id, streamed);
+        reference.rerender(<ReferenceMarkdown kind="assistant-streaming" text={streamed} />);
+        expect(markdownHtml(view.container)).toBe(markdownHtml(reference.container));
+      }
+
+      clearAssistantStreamingText(conversationId);
+      view.rerender(
+        <AgentConversationItemView
+          conversationId={conversationId}
+          item={{ event, type: 'event' }}
+          streamingMessageId={undefined}
+        />
+      );
+      reference.rerender(<ReferenceMarkdown kind="assistant-finalized" text={finalText} />);
+      expect(markdownHtml(view.container)).toBe(markdownHtml(reference.container));
+
+      view.unmount();
+      reference.unmount();
+    });
+  });
+
+  it('keeps disallowed links and images safe through the streaming path', () => {
+    const conversationId = 'stream-safety';
+    const finalText =
+      'Run [script](javascript:alert(1)) and ![Tracking](https://evil.example/pixel.png) now.';
+    const event = createAssistantMessage(finalText);
+    setAssistantStreamingText(conversationId, event.id, '');
+    const view = render(
+      <AgentConversationItemView
+        conversationId={conversationId}
+        item={{ event, type: 'event' }}
+        streamingMessageId={event.id}
+      />
+    );
+
+    let streamed = '';
+    for (const chunk of chunksOf(finalText, 5)) {
+      streamed += chunk;
+      setAssistantStreamingText(conversationId, event.id, streamed);
+      expect(view.container.querySelector('a[href^="javascript:"]')).toBeNull();
+      expect(view.container.querySelector('img')).toBeNull();
+      expect(view.container.textContent).toContain('Run');
+    }
+
+    expect(view.container.querySelector('a')).toBeNull();
+    expect(view.container.textContent).toContain('Run script');
+    expect(view.container.textContent).toContain('now.');
+    expect(view.container.textContent).not.toContain('Tracking');
+    expect(view.container.querySelector('span')?.textContent).toBe('script');
+
+    clearAssistantStreamingText(conversationId);
+    view.unmount();
+  });
+
   it('keeps thinking markdown rendering and details mounted while streaming', () => {
     const conversationId = 'stream-thinking';
     const finalText = 'Thinking with **bold** and a [link](https://example.com).';
@@ -1049,8 +1138,9 @@ describe('incremental streaming markdown rendering', () => {
     reference.unmount();
   });
 
-  it('bounds markdown parsing work across multi-block, long paragraph, and open fence streams', () => {
+  it('bounds markdown parsing work across multi-block, long paragraph, unclosed inline, and open fence streams', () => {
     const longParagraph = 'lorem ipsum dolor sit amet '.repeat(32).trim();
+    const unclosedInline = `x<y ${'lorem ipsum dolor sit amet '.repeat(16).trim()} 2*3 tail`;
     const openFence = [
       '```ts',
       ...Array.from({ length: 48 }, (_, index) => `const value${index} = ${index};`),
@@ -1065,6 +1155,10 @@ describe('incremental streaming markdown rendering', () => {
         kind: 'long-paragraph' as const,
       },
       {
+        finalText: unclosedInline,
+        kind: 'unclosed-inline' as const,
+      },
+      {
         finalText: openFence,
         kind: 'open-fence' as const,
       },
@@ -1072,7 +1166,10 @@ describe('incremental streaming markdown rendering', () => {
 
     for (const testCase of cases) {
       const conversationId = `stream-work-${testCase.kind}`;
-      const event = createAssistantMessage(testCase.finalText);
+      const event = createAssistantMessage('');
+      setAssistantStreamingText(conversationId, event.id, '');
+      resetMarkdownWorkCount();
+      markdownRenderLog.chars = 0;
       const view = render(
         <AgentConversationItemView
           conversationId={conversationId}
@@ -1085,11 +1182,7 @@ describe('incremental streaming markdown rendering', () => {
       let streamed = '';
       let prefixSum = 0;
       let observedWork = 0;
-      resetMarkdownWorkCount();
-      const fullChunks = chunksOf(
-        testCase.finalText,
-        testCase.kind === 'long-paragraph' ? 13 : testCase.kind === 'open-fence' ? 17 : 11
-      );
+      const fullChunks = chunksOf(testCase.finalText, testCase.kind === 'multi-block' ? 11 : 13);
       fullChunks.forEach((chunk, index) => {
         streamed += chunk;
         prefixSum += streamed.length;
@@ -1105,6 +1198,10 @@ describe('incremental streaming markdown rendering', () => {
       const work = getMarkdownWorkCount();
       const totalLength = testCase.finalText.length;
       expect(prefixSum).toBeGreaterThan(totalLength * 15);
+      if (testCase.kind === 'open-fence') {
+        expect(observedWork).toBe(0);
+        expect(work).toBeGreaterThan(0);
+      }
       expect(Math.max(work, observedWork)).toBeLessThan(totalLength * 8);
 
       clearAssistantStreamingText(conversationId);
@@ -1264,8 +1361,10 @@ describe('incremental streaming markdown rendering', () => {
     expect(cache.size).toBeLessThanOrEqual(2);
     cache.set('prefix:1', '1', 1, 0);
     cache.set('prefix:2', '2', 1, 0);
+    expect(cache.size).toBe(2);
     cache.deletePrefix('prefix:');
-    expect(cache.size).toBeLessThanOrEqual(2);
+    expect(cache.size).toBe(0);
+    expect(cache.bytes).toBe(0);
     cache.clear();
     expect(cache.size).toBe(0);
 
@@ -1287,6 +1386,12 @@ describe('incremental streaming markdown rendering', () => {
     invalidateMarkdownRenderCache();
     expect(markdownRenderCache.size).toBe(0);
 
+    invalidateMarkdownRenderCache();
+    for (let index = 0; index < 1024; index += 1) {
+      markdownRenderCache.set(`filler:${index}`, 'x', 1);
+    }
+    expect(markdownRenderCache.size).toBe(1024);
+
     setAssistantStreamingText(conversationId, event.id, 'Cache paragraph words here');
     reference.rerender(
       <ReferenceMarkdown kind="assistant-streaming" text="Cache paragraph words here" />
@@ -1294,9 +1399,69 @@ describe('incremental streaming markdown rendering', () => {
     expect(markdownHtml(view.container)).toBe(markdownHtml(reference.container));
     expect(markdownRenderCache.size).toBeLessThanOrEqual(1024);
     expect(markdownRenderCache.bytes).toBeLessThanOrEqual(8_000_000);
+    expect(markdownRenderCache.get('filler:0')).toBeUndefined();
 
     view.unmount();
     reference.unmount();
     clearAssistantStreamingText(conversationId);
+    invalidateMarkdownRenderCache();
+  });
+
+  it('invalidates finalized row cache entries on unmount and conversation eviction', () => {
+    invalidateMarkdownRenderCache();
+    const conversationId = 'stream-finalized-cache';
+    const event = createAssistantMessage('Paragraph one.\n\nParagraph two.');
+    const view = render(
+      <AgentConversationItemView conversationId={conversationId} item={{ event, type: 'event' }} />
+    );
+    expect(markdownRenderCache.size).toBeGreaterThan(0);
+    view.unmount();
+    expect(markdownRenderCache.size).toBe(0);
+
+    const evictedView = render(
+      <AgentConversationItemView conversationId={conversationId} item={{ event, type: 'event' }} />
+    );
+    expect(markdownRenderCache.size).toBeGreaterThan(0);
+    act(() => {
+      evictConversationAtoms(conversationId);
+    });
+    expect(markdownRenderCache.size).toBe(0);
+    evictedView.unmount();
+    invalidateMarkdownRenderCache();
+  });
+
+  it('stops writing row cache entries once a streaming row exceeds row bounds', () => {
+    invalidateMarkdownRenderCache();
+    const conversationId = 'stream-over-limit';
+    const finalText = Array.from({ length: 900 }, (_, index) => `Paragraph ${index}.`).join('\n\n');
+    const event = createAssistantMessage('');
+    setAssistantStreamingText(conversationId, event.id, '');
+    const view = render(
+      <AgentConversationItemView
+        conversationId={conversationId}
+        item={{ event, type: 'event' }}
+        streamingMessageId={event.id}
+      />
+    );
+
+    const chunks = chunksOf(finalText, 5000);
+    let streamed = chunks[0] ?? '';
+    setAssistantStreamingText(conversationId, event.id, streamed);
+    const sizeAfterFirstChunk = markdownRenderCache.size;
+    expect(sizeAfterFirstChunk).toBeGreaterThan(0);
+
+    streamed += chunks[1] ?? '';
+    setAssistantStreamingText(conversationId, event.id, streamed);
+    const sizeAfterLimit = markdownRenderCache.size;
+    expect(sizeAfterLimit).toBe(sizeAfterFirstChunk);
+
+    streamed += chunks[2] ?? '';
+    setAssistantStreamingText(conversationId, event.id, streamed);
+    expect(markdownRenderCache.size).toBe(sizeAfterLimit);
+    expect(markdownRenderCache.bytes).toBeLessThanOrEqual(8_000_000);
+
+    view.unmount();
+    clearAssistantStreamingText(conversationId);
+    invalidateMarkdownRenderCache();
   });
 });

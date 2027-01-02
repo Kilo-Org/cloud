@@ -4148,10 +4148,11 @@ describe('SessionIngestDO clone primitives', () => {
     return row.id > cursor.id;
   }
 
-  function makeCloneHarness(seedItems: ItemRow[] = [], doName?: string) {
+  function makeCloneHarness(seedItems: ItemRow[] = [], doName?: string, failOnMetaInsert?: number) {
     const items: ItemRow[] = seedItems.map(row => ({ ...row }));
     const meta = new Map<string, string | null>();
     let nextId = items.reduce((max, row) => Math.max(max, row.id), 0) + 1;
+    let metaInsertCount = 0;
 
     type SelectKind = 'items_export' | 'items_r2' | 'meta_get' | 'other';
     let selectKind: SelectKind = 'other';
@@ -4233,6 +4234,8 @@ describe('SessionIngestDO clone primitives', () => {
             onConflictDoUpdate: vi.fn(() => ({
               run: vi.fn(() => {
                 if (values.key !== undefined) {
+                  metaInsertCount += 1;
+                  if (metaInsertCount === failOnMetaInsert) throw new Error('insert failed');
                   meta.set(values.key, values.value ?? null);
                 } else if (values.item_id !== undefined) {
                   const existing = items.find(row => row.item_id === values.item_id);
@@ -4294,7 +4297,20 @@ describe('SessionIngestDO clone primitives', () => {
 
     const deleteObject = vi.fn(async () => {});
     const deleteAlarm = vi.fn(async () => {});
-    const clearSqlite = vi.fn((fn: () => unknown) => fn());
+    const clearSqlite = vi.fn((fn: () => unknown) => {
+      const itemSnapshot = items.map(row => ({ ...row }));
+      const metaSnapshot = new Map(meta);
+      const nextIdSnapshot = nextId;
+      try {
+        return fn();
+      } catch (error) {
+        items.splice(0, items.length, ...itemSnapshot);
+        meta.clear();
+        for (const [key, value] of metaSnapshot) meta.set(key, value);
+        nextId = nextIdSnapshot;
+        throw error;
+      }
+    });
     const state = {
       ...(doName === undefined ? {} : { id: { name: doName } }),
       storage: {
@@ -4501,6 +4517,47 @@ describe('SessionIngestDO clone primitives', () => {
       })
     ).toMatchObject({ status: 'complete' });
     expect(harness.items).toHaveLength(2);
+  });
+
+  it('rolls back staged rows and metadata when a metadata insert fails partway', async () => {
+    // Fail on the third clone metadata insert, after rows and the first two metadata keys
+    // have been written inside the transaction.
+    const harness = makeCloneHarness([], undefined, 3);
+
+    await expect(
+      harness.durableObject.stageCloneBatch('usr_test', {
+        sourceSessionId: 'src',
+        destinationSessionId: 'dst',
+        rows: [
+          {
+            itemId: 'message/a',
+            itemType: 'message' as const,
+            itemData: '{}',
+            itemDataR2Key: null,
+            ingestedAt: 1,
+          },
+          {
+            itemId: 'message/b',
+            itemType: 'message' as const,
+            itemData: '{}',
+            itemDataR2Key: null,
+            ingestedAt: 2,
+          },
+        ],
+        nextCursor: { ingestedAt: 2, id: 2 },
+        rollingDigest: 'digest-failed',
+        copiedItemCount: 2,
+      })
+    ).rejects.toThrow('insert failed');
+
+    expect(harness.items).toEqual([]);
+    expect(harness.meta.size).toBe(0);
+    expect(
+      harness.durableObject.inspectCloneStage({
+        sourceSessionId: 'src',
+        destinationSessionId: 'dst',
+      })
+    ).toEqual({ status: 'empty' });
   });
 
   it('drops a destination running cost when staged rows are written', async () => {

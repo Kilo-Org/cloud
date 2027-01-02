@@ -231,7 +231,7 @@ export function useSshBackupImport(dev?: string) {
       if (!isCurrentScope(activeScope)) {
         return;
       }
-      mergeSshBackup(database, shownPlan.incoming);
+      mergeSshBackup(database, shownPlan.incoming, shownPlan.additions);
       trackSshImport('completed', null);
       await invalidate();
       if (!isCurrentScope(activeScope)) {

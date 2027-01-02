@@ -1067,4 +1067,19 @@ describe('createItemExtractor incremental UTF-8 validation', () => {
       encoder.encode(second).byteLength,
     ]);
   });
+
+  it('does not accumulate item byte spans in streaming mode', () => {
+    const first = '{"type":"m","data":{"text":"a"}}';
+    const second = '{"type":"m","data":{"text":"b"}}';
+    const payload = encoder.encode(`{"data":[${first}, ${second}]}`);
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+    });
+    writePayloadBytes(ext, payload);
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.pending).toHaveLength(2);
+    expect(ext.pendingItemByteLengths).toEqual([]);
+  });
 });

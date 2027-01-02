@@ -751,7 +751,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         (lexerItemType === 'object' || lexerItemType === 'array') &&
         lexerStack.length < lexerItemRootDepth
       ) {
-        if (!lexerByteSkipping && lexerItemType === 'object') {
+        if (!lexerByteSkipping && lexerItemType === 'object' && options.validateStructure) {
           pendingItemByteLengths.push(lexerItemBytes);
         }
         endLexerItem();

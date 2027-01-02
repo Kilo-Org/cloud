@@ -1235,6 +1235,10 @@ async function eventStreamResponse(params: {
         userId,
         cloudAgentSessionId: target.cloudAgentSessionId,
         kiloSessionId: target.kiloSessionId,
+        ...(tenant === undefined ? {} : { tenant }),
+        ...(deps?.resolveRootSessionForKiloSession === undefined
+          ? {}
+          : { resolveRootSession: deps.resolveRootSessionForKiloSession }),
         onClose: release,
       });
       opened = response.ok;

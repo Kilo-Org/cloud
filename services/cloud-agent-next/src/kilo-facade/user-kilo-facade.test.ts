@@ -930,6 +930,9 @@ describe('handleKiloFacadeRequest', () => {
   it('opens the system event feed for an owned root without waking the runtime', async () => {
     const env = envStub();
     const ctx = { waitUntil: vi.fn() };
+    const resolveRootSessionForKiloSession = vi.fn(async () => ({
+      cloudAgentSessionId: firstWorkspaceSessionId,
+    }));
     const systemFeed = vi.fn(
       async () => new Response('stream', { headers: { 'Content-Type': 'text/event-stream' } })
     );
@@ -942,9 +945,7 @@ describe('handleKiloFacadeRequest', () => {
       ctx,
       userId: 'usr_1',
       deps: {
-        resolveRootSessionForKiloSession: vi.fn(async () => ({
-          cloudAgentSessionId: firstWorkspaceSessionId,
-        })),
+        resolveRootSessionForKiloSession,
         systemFeed,
       },
     });
@@ -957,7 +958,46 @@ describe('handleKiloFacadeRequest', () => {
       userId: 'usr_1',
       cloudAgentSessionId: firstWorkspaceSessionId,
       kiloSessionId,
+      resolveRootSession: resolveRootSessionForKiloSession,
     });
+  });
+
+  it('forwards the hosted tenant and root resolver to the system event feed', async () => {
+    const env = envStub();
+    const tenant = { organizationId: groupedOrganizationId };
+    const resolveRootSessionForKiloSession = vi.fn(async () => ({
+      cloudAgentSessionId: firstWorkspaceSessionId,
+    }));
+    const systemFeed = vi.fn(
+      async () => new Response('stream', { headers: { 'Content-Type': 'text/event-stream' } })
+    );
+
+    const response = await handleKiloFacadeRequest({
+      request: new Request(
+        `http://worker.test/kilo/cloud-agent/event?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`
+      ),
+      env,
+      userId: 'usr_1',
+      tenant,
+      deps: {
+        resolveRootSessionForKiloSession,
+        systemFeed,
+      },
+    });
+
+    expect(response.status).toBe(200);
+    expect(resolveRootSessionForKiloSession).toHaveBeenCalledWith(
+      expect.objectContaining({ tenant })
+    );
+    expect(systemFeed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'usr_1',
+        cloudAgentSessionId: firstWorkspaceSessionId,
+        kiloSessionId,
+        tenant,
+        resolveRootSession: resolveRootSessionForKiloSession,
+      })
+    );
   });
 
   it('rejects unsupported system event selectors before ownership lookup', async () => {

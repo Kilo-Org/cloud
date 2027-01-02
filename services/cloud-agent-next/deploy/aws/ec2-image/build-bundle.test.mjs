@@ -1,12 +1,29 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { buildBundle, parseSystemdUnits } from './build-bundle.mjs';
+import {
+  BUNDLE_FILES,
+  BUILT_FILES,
+  RELEASE_FILES,
+  RELEASE_FILES_MANIFEST,
+  RUNTIME_FILES,
+  buildBundle,
+  parseReleaseFiles,
+  parseSystemdUnits,
+} from './build-bundle.mjs';
 import { signProxyRelease } from './sign-proxy-release.mjs';
 import {
   AWS_STACK_PROXY_VM_ADDRESS,
@@ -54,6 +71,7 @@ test('bundles the release layer and the runtime archives with a manifest that in
     assert.deepEqual(listed, bundle.files.map(name => './' + name).sort());
     assert.ok(
       listed.includes('./install') &&
+        listed.includes(`./${RELEASE_FILES_MANIFEST}`) &&
         listed.includes('./systemd-units.manifest') &&
         listed.includes('./aws-stack-proxy-constants.mjs') &&
         listed.includes('./stack-proxy.mjs') &&
@@ -236,6 +254,130 @@ test('refuses a runtime archive that does not match its release', async () => {
       buildBundle(join(root, 'bundle.tar.gz'), { root: join(root, 'store'), releases: [] }),
       /At least one runtime release/
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('derives the release-layer file lists from release-files.manifest', () => {
+  const manifest = readFileSync(new URL(`./${RELEASE_FILES_MANIFEST}`, import.meta.url), 'utf8');
+  assert.deepEqual(RELEASE_FILES, parseReleaseFiles(manifest));
+  const systemdUnits = parseSystemdUnits(
+    readFileSync(new URL('./systemd-units.manifest', import.meta.url), 'utf8')
+  );
+  assert.deepEqual(BUNDLE_FILES, [
+    ...RELEASE_FILES.filter(({ source }) => source === 'bundle').map(({ file }) => file),
+    ...systemdUnits.map(({ unit }) => unit),
+  ]);
+  assert.deepEqual(
+    RUNTIME_FILES,
+    RELEASE_FILES.filter(({ source }) => source === 'runtime').map(({ file }) => file)
+  );
+  assert.deepEqual(
+    BUILT_FILES,
+    RELEASE_FILES.filter(({ source }) => source === 'built').map(({ file }) => file)
+  );
+  assert.ok(BUNDLE_FILES.includes(RELEASE_FILES_MANIFEST));
+  const script = readFileSync(new URL('./install', import.meta.url), 'utf8')
+    .split('\n')
+    .filter(line => !line.trimStart().startsWith('#'))
+    .join('\n');
+  for (const { file, dest } of RELEASE_FILES) {
+    if (dest === '-' || file === 'install') continue;
+    assert.equal(script.includes(file), false, `install reads ${file} from the manifest`);
+  }
+});
+
+test('parseReleaseFiles rejects malformed, duplicate and incomplete manifests', () => {
+  for (const [input, pattern] of [
+    ['', /no release files listed/],
+    ['release-keys.json bundle 0644\n', /expected "<file> <source> <mode> <dest>"/],
+    ['release-keys.json bundle 0644 /opt/x extra\n', /expected/],
+    ['../release-keys.json bundle - -\n', /invalid filename/],
+    ['release-keys.json other - -\n', /invalid source/],
+    ['release-keys.json runtime - -\n', /bundle-only/],
+    ['release-keys.json bundle 07555 /opt/x\n', /invalid mode/],
+    ['release-keys.json bundle 0644 relative/x\n', /invalid destination/],
+    ['release-keys.json bundle 0644 /opt/../etc/passwd\n', /invalid destination/],
+    ['release-keys.json bundle 0644 /opt/./x\n', /invalid destination/],
+    ['release-keys.json bundle - /opt/x\n', /bundle-only/],
+    [
+      'release-keys.json bundle 0644 /opt/x\nrelease-keys.json bundle 0644 /opt/y\n',
+      /duplicate file/,
+    ],
+    ['release-keys.json bundle - -\r\n', /CRLF/],
+    ['release-keys.json bundle - -', /trailing newline/],
+  ]) {
+    assert.throws(() => parseReleaseFiles(input), pattern);
+  }
+});
+
+test('install installs release-layer manifest entries and rejects malformed rows', () => {
+  const source = readFileSync(new URL('./install', import.meta.url), 'utf8');
+  const block = source.match(
+    /^while read -r file source mode dest(?: extra)?; do\n[\s\S]*?^done < release-files\.manifest$/m
+  );
+  assert.ok(block, 'install parses release-files.manifest');
+
+  const root = mkdtempSync(join(tmpdir(), 'release-files-test-'));
+  try {
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    const log = join(root, 'calls.log');
+    const fakeInstall = join(bin, 'install');
+    writeFileSync(
+      fakeInstall,
+      [
+        '#!/bin/sh',
+        'set -eu',
+        'test "$1" = -D',
+        'test "$2" = -m',
+        'if [ ! -f "$4" ]; then',
+        '  printf \'Missing source file: %s\\n\' "$4" >&2',
+        '  exit 1',
+        'fi',
+        `printf '%s\\n' "$*" >> '${log}'`,
+        '',
+      ].join('\n')
+    );
+    chmodSync(fakeInstall, 0o755);
+    for (const name of ['kilo-role', 'stack-proxy.mjs']) {
+      writeFileSync(join(root, name), name);
+    }
+    const run = manifest => {
+      writeFileSync(join(root, 'release-files.manifest'), manifest);
+      execFileSync('sh', ['-eu', '-c', `PATH='${bin}':"$PATH"\n${block[0]}`], { cwd: root });
+    };
+
+    run(
+      [
+        'install bundle - -',
+        'kilo-role bundle 0755 /opt/kilo/aws/kilo-role',
+        'stack-proxy.mjs built 0644 /opt/kilo/proxy/stack-proxy.mjs',
+        '',
+      ].join('\n')
+    );
+    assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), [
+      '-D -m 0755 kilo-role /opt/kilo/aws/kilo-role',
+      '-D -m 0644 stack-proxy.mjs /opt/kilo/proxy/stack-proxy.mjs',
+    ]);
+
+    for (const [manifest, pattern] of [
+      ['missing bundle 0644 /opt/kilo/missing\n', /Missing source file/],
+      ['kilo-role other 0644 /opt/kilo/x\n', /Invalid release file source/],
+      ['kilo-role runtime - -\n', /Bundle-only release file row/],
+      ['kilo-role bundle 644 /opt/kilo/x\n', /Invalid release file mode/],
+      ['kilo-role bundle 0644 relative/x\n', /Invalid release file destination/],
+      ['kilo-role bundle 0644 /opt/kilo/x extra\n', /unexpected extra columns/],
+      ['kilo-role bundle - /opt/kilo/x\n', /Invalid release file mode/],
+      ['kilo-role bundle 0644 -\n', /Invalid release file destination/],
+    ]) {
+      assert.throws(
+        () => run(manifest),
+        error => error.status !== 0 && pattern.test(error.stderr),
+        manifest
+      );
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

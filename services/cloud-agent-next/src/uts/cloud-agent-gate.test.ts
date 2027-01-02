@@ -1,7 +1,20 @@
 import { Hono } from 'hono';
 import { decodeProtectedHeader } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
-import { PERSONAL_RUNTIME_CONTROL_SCOPES } from '@kilocode/uts-contracts';
+import {
+  CLOUD_AGENT_NEXT_ALLOCATION_OFFERS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_HOSTED_WORKSPACE_SESSIONS_DELETE_PERSONAL_SCOPE,
+  CLOUD_AGENT_NEXT_MESSAGE_RESULT_READ_SCOPE,
+  CLOUD_AGENT_NEXT_ORG_MESSAGE_RESULT_READ_SCOPE,
+  CLOUD_AGENT_NEXT_ORG_SESSION_HISTORY_HYDRATE_SCOPE,
+  CLOUD_AGENT_NEXT_PENDING_INTERACTIONS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_PREVIEW_OPTIONS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_SESSIONS_DELETE_SCOPE,
+  CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_SESSION_HISTORY_HYDRATE_SCOPE,
+  CLOUD_AGENT_NEXT_WORKTREES_DELETE_SOLE_SESSION_SCOPE,
+  PERSONAL_RUNTIME_CONTROL_SCOPES,
+} from '@kilocode/uts-contracts';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import type { Env } from '../types.js';
 import type { HonoContext } from '../hono-context.js';
@@ -19,11 +32,38 @@ vi.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn(() => ({})) }));
 vi.mock('@kilocode/worker-utils/user-auth-observation', () => ({ observeUserAuth: vi.fn() }));
 
-const { cloudAgentGate } = await import('./cloud-agent-gate.js');
+const { advertisedCloudAgentScopes, cloudAgentGate, operationRouteName } =
+  await import('./cloud-agent-gate.js');
 const { authMiddleware } = await import('../middleware/auth.js');
 const { hostedCliAuth } = await import('../middleware/hosted-cli-auth.js');
 const { admitPersonalRuntimeControl } = await import('../personal-runtime-control.js');
 const { checkUtsSocketRevocation } = await import('../uts-socket-revocation.js');
+
+describe('cloudAgentGate route policy', () => {
+  it('advertises canonical scopes in order and derives organization route names', () => {
+    expect(advertisedCloudAgentScopes).toEqual([
+      CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
+      CLOUD_AGENT_NEXT_SESSIONS_DELETE_SCOPE,
+      CLOUD_AGENT_NEXT_HOSTED_WORKSPACE_SESSIONS_DELETE_PERSONAL_SCOPE,
+      'cloud-agent-next:environment-build.read',
+      ...Object.values(PERSONAL_RUNTIME_CONTROL_SCOPES),
+      CLOUD_AGENT_NEXT_PENDING_INTERACTIONS_READ_SCOPE,
+      CLOUD_AGENT_NEXT_PREVIEW_OPTIONS_READ_SCOPE,
+      CLOUD_AGENT_NEXT_MESSAGE_RESULT_READ_SCOPE,
+      CLOUD_AGENT_NEXT_ORG_MESSAGE_RESULT_READ_SCOPE,
+      CLOUD_AGENT_NEXT_ALLOCATION_OFFERS_READ_SCOPE,
+      CLOUD_AGENT_NEXT_SESSION_HISTORY_HYDRATE_SCOPE,
+      CLOUD_AGENT_NEXT_ORG_SESSION_HISTORY_HYDRATE_SCOPE,
+      CLOUD_AGENT_NEXT_WORKTREES_DELETE_SOLE_SESSION_SCOPE,
+      'cloud-agent-next:worktrees.chat.create',
+    ]);
+    expect(operationRouteName('sessions.read', false)).toBe('sessions.read');
+    expect(operationRouteName('sessions.read', true)).toBe('sessions.read.org');
+    expect(operationRouteName('sessions.write', true)).toBe('sessions.write.org');
+    expect(operationRouteName('sessions.prepare', true)).toBe('sessions.prepare.org');
+    expect(operationRouteName('sessions.delete', true)).toBe('sessions.delete.org');
+  });
+});
 
 describe('cloudAgentGate', () => {
   it('shares one cold-start verifier and revocation cache across every auth path', async () => {

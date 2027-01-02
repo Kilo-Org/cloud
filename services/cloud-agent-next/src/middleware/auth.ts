@@ -9,6 +9,11 @@ import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import {
+  KILO_API_AUDIENCE,
+  KILO_API_CLOUD_AGENT_ORG_SESSION_HISTORY_HYDRATE_SCOPE,
+  KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE,
+  KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE,
+  KILO_API_CLOUD_AGENT_SESSION_HISTORY_HYDRATE_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_UTS_SCOPES,
@@ -48,7 +53,7 @@ import { PERSONAL_ENVIRONMENT_BUILD_READ_PATHS } from '../shared/personal-enviro
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 import { createWorktreeChatAdmission } from '../worktree-chat-admission.js';
 import { admitPersonalRuntimeControl } from '../personal-runtime-control.js';
-import { cloudAgentGate, operationRoute } from '../uts/cloud-agent-gate.js';
+import { cloudAgentGate, operationRoute, operationRouteName } from '../uts/cloud-agent-gate.js';
 import { hostedCliAuth } from './hosted-cli-auth.js';
 import {
   interactiveOrganizationSsoDb,
@@ -83,14 +88,6 @@ export function clearScopedAdmissionCaches() {
   scopedAdmissionSsoCache.clear();
 }
 
-/** The personal or organization-bound route name for one forwarded operation. */
-function operationRouteName(
-  operation: 'sessions.read' | 'sessions.write' | 'sessions.prepare',
-  organization: boolean
-): keyof typeof kiloApiOperationRoutes {
-  return organization ? `${operation}.org` : operation;
-}
-
 /**
  * Web forwards the caller's `kilo-api` grant, not a Worker token. Each operation admits only
  * its own scope; every other route stays on the `cloud-agent-next` gate.
@@ -98,23 +95,23 @@ function operationRouteName(
 const kiloApiOperationRoutes = {
   'allocation-offers.org': operationRoute(KILO_API_UTS_SCOPES.cloudAgentSessionsRead, 'required'),
   'review-offers.org': operationRoute(KILO_API_UTS_SCOPES.codeReviewsWrite, 'required'),
-  'sessions.read': operationRoute('kilo-api:cloud-agent.sessions.read', 'forbidden'),
-  'sessions.write': operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
+  'sessions.read': operationRoute(KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE, 'forbidden'),
+  'sessions.write': operationRoute(KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE, 'forbidden'),
   // Preparation is the one write with no session yet; it carries the same write grant and the
   // Worker records the credential for the session it creates.
-  'sessions.prepare': operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
-  'sessions.read.org': operationRoute('kilo-api:cloud-agent.sessions.read', 'required'),
-  'sessions.write.org': operationRoute('kilo-api:cloud-agent.sessions.write', 'required'),
-  'sessions.prepare.org': operationRoute('kilo-api:cloud-agent.sessions.write', 'required'),
+  'sessions.prepare': operationRoute(KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE, 'forbidden'),
+  'sessions.read.org': operationRoute(KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE, 'required'),
+  'sessions.write.org': operationRoute(KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE, 'required'),
+  'sessions.prepare.org': operationRoute(KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE, 'required'),
   // The effectful personal hydrator. Its own authority, never the passive read scope.
   'sessions.history.hydrate': operationRoute(
-    'kilo-api:cloud-agent.session-history.hydrate',
+    KILO_API_CLOUD_AGENT_SESSION_HISTORY_HYDRATE_SCOPE,
     'forbidden'
   ),
   // Organization-bound history hydration stays separate from passive reads and personal
   // hydration; the route takes the token's organization and the request organization together.
   'sessions.history.hydrate.org': operationRoute(
-    'kilo-api:cloud-agent.org-session-history.hydrate',
+    KILO_API_CLOUD_AGENT_ORG_SESSION_HISTORY_HYDRATE_SCOPE,
     'required'
   ),
 } as const satisfies Record<string, UtsUserRoute>;
@@ -157,9 +154,12 @@ function readRoutingClaims(token: string) {
  * `org: 'forbidden'` routes keep organization-bound deletes on the `cloud-agent-next` gate.
  */
 const kiloApiPersonalDeleteRoutes = {
-  deleteSession: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
-  deleteHostedWorkspaceSession: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
-  deleteWorktree: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
+  deleteSession: operationRoute(KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE, 'forbidden'),
+  deleteHostedWorkspaceSession: operationRoute(
+    KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE,
+    'forbidden'
+  ),
+  deleteWorktree: operationRoute(KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE, 'forbidden'),
 } as const satisfies Record<string, UtsUserRoute>;
 
 /**
@@ -194,7 +194,7 @@ function canonicalOrganizationId(value: string): string | null {
 }
 
 const kiloApiGate = createUtsUserGate({
-  audience: 'kilo-api',
+  audience: KILO_API_AUDIENCE,
   routes: {
     ...kiloApiOperationRoutes,
     ...orgPendingInteractionsRoutes,
@@ -426,7 +426,7 @@ function resolveScopedRoute(input: {
 
   if (family === 'uts' && token !== null && pathname === '/trpc/getPendingInteractions') {
     const routing = readRoutingClaims(token);
-    if (routing?.audienceHint === 'kilo-api') {
+    if (routing?.audienceHint === KILO_API_AUDIENCE) {
       if (c.req.method !== 'GET' || url.searchParams.has('batch')) {
         return rejectScopedRoute(
           buildTrpcErrorResponse(400, 'Expected one query', 'getPendingInteractions')
@@ -504,7 +504,8 @@ function resolveScopedRoute(input: {
     pathname === `/trpc/${procedureName}`
   ) {
     // The token's audience picks its delete gate; neither gate widens to the other's scope.
-    const kiloApiAudience = token !== null && readRoutingClaims(token)?.audienceHint === 'kilo-api';
+    const kiloApiAudience =
+      token !== null && readRoutingClaims(token)?.audienceHint === KILO_API_AUDIENCE;
     return routePlan({
       gate: kiloApiAudience
         ? { name: 'kilo-api', route: procedureName }
@@ -555,14 +556,14 @@ function resolveScopedRoute(input: {
   const kiloApiClaims = kiloApiRouting?.claims;
   const kiloApiClaimsOrg = kiloApiClaims?.org;
   const kiloApiGrantOperation =
-    kiloApiClaims === undefined || kiloApiRouting?.audienceHint !== 'kilo-api'
+    kiloApiClaims === undefined || kiloApiRouting?.audienceHint !== KILO_API_AUDIENCE
       ? null
       : kiloApiOperation;
   // sendMessage may look up the model through getSession before submitting a new turn.
   const kiloApiBaseRoute: 'sessions.read' | 'sessions.write' | 'sessions.prepare' | null =
     kiloApiGrantOperation === 'sessions.read' &&
     pathname === '/trpc/getSession' &&
-    kiloApiClaims?.scope === 'kilo-api:cloud-agent.sessions.write'
+    kiloApiClaims?.scope === KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE
       ? 'sessions.write'
       : kiloApiGrantOperation === 'sessions.read' ||
           kiloApiGrantOperation === 'sessions.write' ||
@@ -681,7 +682,7 @@ function resolveScopedRoute(input: {
   if (pathname === '/trpc/getSandboxSelectionOptions') {
     const routing = family === 'uts' && token !== null ? readRoutingClaims(token) : undefined;
     const gate: ScopedRoutePlan['gate'] =
-      routing?.audienceHint === 'kilo-api'
+      routing?.audienceHint === KILO_API_AUDIENCE
         ? {
             name: 'kilo-api',
             route:
@@ -711,7 +712,7 @@ function resolveScopedRoute(input: {
   if (environmentBuildRead !== undefined) {
     if (environmentBuildRead === 'getEnvironmentBuildStatus') {
       const routing = family === 'uts' && token !== null ? readRoutingClaims(token) : undefined;
-      if (routing?.audienceHint === 'kilo-api') {
+      if (routing?.audienceHint === KILO_API_AUDIENCE) {
         if (url.searchParams.has('batch')) return { kind: 'none' };
         const sessionReaderRoute = 'sessions.read' as const;
         return routePlan({
@@ -888,7 +889,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
         ? readRoutingClaims(botBearer)
         : undefined;
     // On shared routes the audience chooses a verifier; a refusal never retries the other one.
-    if (botOperation && isBotRouteUtsBearer && botRoute?.audienceHint !== 'kilo-api') {
+    if (botOperation && isBotRouteUtsBearer && botRoute?.audienceHint !== KILO_API_AUDIENCE) {
       let grant: BotWorkGrant;
       try {
         grant = await verifyBotWorkGrant(c.env, botBearer, botOperation, executionCtx);

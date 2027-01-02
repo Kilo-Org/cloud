@@ -1,5 +1,16 @@
 import {
+  CLOUD_AGENT_NEXT_ALLOCATION_OFFERS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_HOSTED_WORKSPACE_SESSIONS_DELETE_PERSONAL_SCOPE,
+  CLOUD_AGENT_NEXT_MESSAGE_RESULT_READ_SCOPE,
+  CLOUD_AGENT_NEXT_ORG_MESSAGE_RESULT_READ_SCOPE,
+  CLOUD_AGENT_NEXT_ORG_SESSION_HISTORY_HYDRATE_SCOPE,
+  CLOUD_AGENT_NEXT_PENDING_INTERACTIONS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_PREVIEW_OPTIONS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_SESSIONS_DELETE_SCOPE,
   CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_SESSIONS_WRITE_SCOPE,
+  CLOUD_AGENT_NEXT_SESSION_HISTORY_HYDRATE_SCOPE,
+  CLOUD_AGENT_NEXT_WORKTREES_DELETE_SOLE_SESSION_SCOPE,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
   UTS_ENDPOINTS,
   resourceOriginOf,
@@ -23,6 +34,13 @@ export function operationRoute(scope: string, org: 'forbidden' | 'required'): Ut
   return { scope, requiresSession: true, org };
 }
 
+/** The personal or organization-bound route name for one operation. */
+export function operationRouteName<
+  T extends 'sessions.read' | 'sessions.write' | 'sessions.prepare' | 'sessions.delete',
+>(operation: T, organization: boolean): T | `${T}.org` {
+  return organization ? `${operation}.org` : operation;
+}
+
 /**
  * One route per Cloud Agent control operation, and one for its organization-bound call. Each
  * request is issued exactly one of these scopes; a personal grant names no organization, an
@@ -31,101 +49,80 @@ export function operationRoute(scope: string, org: 'forbidden' | 'required'): Ut
  */
 const cloudAgentOperationRoutes = {
   'sessions.read': operationRoute(CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE, 'forbidden'),
-  'sessions.delete': operationRoute('cloud-agent-next:sessions.delete', 'forbidden'),
+  'sessions.delete': operationRoute(CLOUD_AGENT_NEXT_SESSIONS_DELETE_SCOPE, 'forbidden'),
   'sessions.read.org': operationRoute(CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE, 'required'),
-  'sessions.write': operationRoute('cloud-agent-next:sessions.write', 'forbidden'),
-  'sessions.write.org': operationRoute('cloud-agent-next:sessions.write', 'required'),
-  'sessions.delete.org': operationRoute('cloud-agent-next:sessions.delete', 'required'),
+  'sessions.write': operationRoute(CLOUD_AGENT_NEXT_SESSIONS_WRITE_SCOPE, 'forbidden'),
+  'sessions.write.org': operationRoute(CLOUD_AGENT_NEXT_SESSIONS_WRITE_SCOPE, 'required'),
+  'sessions.delete.org': operationRoute(CLOUD_AGENT_NEXT_SESSIONS_DELETE_SCOPE, 'required'),
 } as const satisfies Record<string, UtsUserRoute>;
 
 export const personalRuntimeControlRoutes = Object.fromEntries(
   Object.entries(PERSONAL_RUNTIME_CONTROL_SCOPES).map(([operation, scope]) => [
     operation,
-    { scope, requiresSession: true, org: 'forbidden' } as const,
+    operationRoute(scope, 'forbidden'),
   ])
 ) as Readonly<Record<PersonalRuntimeControl, UtsUserRoute>>;
 
 const personalDeleteRoutes = {
   deleteSession: cloudAgentOperationRoutes['sessions.delete'],
-  deleteHostedWorkspaceSession: {
-    scope: 'cloud-agent-next:hosted-workspace-sessions.delete-personal',
-    requiresSession: true,
-    org: 'forbidden',
-  },
+  deleteHostedWorkspaceSession: operationRoute(
+    CLOUD_AGENT_NEXT_HOSTED_WORKSPACE_SESSIONS_DELETE_PERSONAL_SCOPE,
+    'forbidden'
+  ),
 } as const satisfies Record<string, UtsUserRoute>;
 
-const personalEnvironmentBuildRead = {
-  scope: PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
+const personalEnvironmentBuildRead = operationRoute(
+  PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
+  'forbidden'
+);
 const environmentBuildReaderRoutes = Object.fromEntries(
   PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURE_NAMES.map(
     procedure => [procedure, personalEnvironmentBuildRead] as const
   )
 ) as Readonly<Record<PersonalEnvironmentBuildRead, typeof personalEnvironmentBuildRead>>;
 
-const pendingInteractionsRead = {
-  scope: 'cloud-agent-next:pending-interactions.read',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
+const pendingInteractionsRead = operationRoute(
+  CLOUD_AGENT_NEXT_PENDING_INTERACTIONS_READ_SCOPE,
+  'forbidden'
+);
 
-const previewOptionsRead = {
-  scope: 'cloud-agent-next:preview-options.read',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
+const previewOptionsRead = operationRoute(CLOUD_AGENT_NEXT_PREVIEW_OPTIONS_READ_SCOPE, 'forbidden');
 
-const orgMessageResultRead = {
-  scope: 'cloud-agent-next:org-message-result.read',
-  requiresSession: true,
-  org: 'required',
-} as const;
+const orgMessageResultRead = operationRoute(
+  CLOUD_AGENT_NEXT_ORG_MESSAGE_RESULT_READ_SCOPE,
+  'required'
+);
 
-const allocationOffersRead = {
-  scope: 'cloud-agent-next:allocation-offers.read',
-  requiresSession: true,
-  org: 'required',
-} as const;
+const allocationOffersRead = operationRoute(
+  CLOUD_AGENT_NEXT_ALLOCATION_OFFERS_READ_SCOPE,
+  'required'
+);
 
-const personalMessageResultRead = {
-  scope: 'cloud-agent-next:message-result.read',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
+const personalMessageResultRead = operationRoute(
+  CLOUD_AGENT_NEXT_MESSAGE_RESULT_READ_SCOPE,
+  'forbidden'
+);
 
 /** Effectful: a first page imports the session's stored history before it is read. */
-const personalSessionHistoryHydrate = {
-  scope: 'cloud-agent-next:session-history.hydrate',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
+const personalSessionHistoryHydrate = operationRoute(
+  CLOUD_AGENT_NEXT_SESSION_HISTORY_HYDRATE_SCOPE,
+  'forbidden'
+);
 
 /** Effectful organization history hydration: the caller, request and session agree on org. */
-const organizationSessionHistoryHydrate = {
-  scope: 'cloud-agent-next:org-session-history.hydrate',
-  requiresSession: true,
-  org: 'required',
-} as const;
+const organizationSessionHistoryHydrate = operationRoute(
+  CLOUD_AGENT_NEXT_ORG_SESSION_HISTORY_HYDRATE_SCOPE,
+  'required'
+);
 
-const soleWorktreeDelete = {
-  scope: 'cloud-agent-next:worktrees.delete-sole-session',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
+const soleWorktreeDelete = operationRoute(
+  CLOUD_AGENT_NEXT_WORKTREES_DELETE_SOLE_SESSION_SCOPE,
+  'forbidden'
+);
 
 const worktreeChatCreateRoutes = {
-  personal: {
-    scope: WORKTREE_CHAT_SCOPE,
-    requiresSession: true,
-    org: 'forbidden',
-  },
-  organization: {
-    scope: WORKTREE_CHAT_SCOPE,
-    requiresSession: true,
-    org: 'required',
-  },
+  personal: operationRoute(WORKTREE_CHAT_SCOPE, 'forbidden'),
+  organization: operationRoute(WORKTREE_CHAT_SCOPE, 'required'),
 } as const satisfies Record<string, UtsUserRoute>;
 
 const routes = {
@@ -152,18 +149,18 @@ const routes = {
  */
 export const advertisedCloudAgentScopes: readonly string[] = [
   CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
-  'cloud-agent-next:sessions.delete',
-  'cloud-agent-next:hosted-workspace-sessions.delete-personal',
+  CLOUD_AGENT_NEXT_SESSIONS_DELETE_SCOPE,
+  CLOUD_AGENT_NEXT_HOSTED_WORKSPACE_SESSIONS_DELETE_PERSONAL_SCOPE,
   PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
   ...Object.values(PERSONAL_RUNTIME_CONTROL_SCOPES),
-  'cloud-agent-next:pending-interactions.read',
-  'cloud-agent-next:preview-options.read',
-  'cloud-agent-next:message-result.read',
-  'cloud-agent-next:org-message-result.read',
-  'cloud-agent-next:allocation-offers.read',
-  'cloud-agent-next:session-history.hydrate',
-  'cloud-agent-next:org-session-history.hydrate',
-  'cloud-agent-next:worktrees.delete-sole-session',
+  CLOUD_AGENT_NEXT_PENDING_INTERACTIONS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_PREVIEW_OPTIONS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_MESSAGE_RESULT_READ_SCOPE,
+  CLOUD_AGENT_NEXT_ORG_MESSAGE_RESULT_READ_SCOPE,
+  CLOUD_AGENT_NEXT_ALLOCATION_OFFERS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_SESSION_HISTORY_HYDRATE_SCOPE,
+  CLOUD_AGENT_NEXT_ORG_SESSION_HISTORY_HYDRATE_SCOPE,
+  CLOUD_AGENT_NEXT_WORKTREES_DELETE_SOLE_SESSION_SCOPE,
   WORKTREE_CHAT_SCOPE,
 ];
 

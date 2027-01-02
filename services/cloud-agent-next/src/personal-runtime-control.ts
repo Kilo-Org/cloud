@@ -4,6 +4,7 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { queryPersonalRuntimeControlAccountAndTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import {
+  ORGANIZATION_ID_HEADER,
   isPersonalRuntimeControlAdmitted,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
   type PersonalRuntimeControl,
@@ -80,7 +81,7 @@ export async function admitPersonalRuntimeControl(
       org: caller.org,
       actor: claims.act,
       claims,
-      hasOrganizationHeader: c.req.header('x-kilocode-organizationid') !== undefined,
+      hasOrganizationHeader: c.req.header(ORGANIZATION_ID_HEADER) !== undefined,
     })
   )
     return buildTrpcErrorResponse(403, 'Runtime control access denied', operation);

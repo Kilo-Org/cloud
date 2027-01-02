@@ -2,7 +2,11 @@ import type { Context } from 'hono';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { z } from 'zod';
 import { FEED_REFRESH_AFTER_MS, MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
-import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
+import {
+  KILO_CLI_CLIENT_ID,
+  ORGANIZATION_ID_HEADER,
+  isInteractiveUserUtsGrant,
+} from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
@@ -13,7 +17,7 @@ import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-servi
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { userBearerFamily } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
-import { cloudAgentGate } from '../uts/cloud-agent-gate.js';
+import { cloudAgentGate, operationRouteName } from '../uts/cloud-agent-gate.js';
 import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
 import type { HostedTenant } from '../hosted-tenant.js';
 import { logger } from '../logger.js';
@@ -51,7 +55,6 @@ export function clearHostedCliAuthCaches() {
   hostedCliOrganizationAccessCache.clear();
 }
 
-const CLI_CLIENT = 'kilo-cli';
 const procedures: Readonly<Record<string, 'read' | 'write' | 'delete'>> = {
   'GET /trpc/listHostedWorkspaces': 'read',
   'GET /trpc/getHostedWorkspace': 'read',
@@ -219,7 +222,7 @@ function isHostedCliToken(token: string): boolean {
   if (userBearerFamily(token) !== 'uts') return false;
   try {
     const claims = decodeJwt(token);
-    return claims.aud === CLOUD_AGENT_NEXT_AUDIENCE && claims.client_id === CLI_CLIENT;
+    return claims.aud === CLOUD_AGENT_NEXT_AUDIENCE && claims.client_id === KILO_CLI_CLIENT_ID;
   } catch {
     return false;
   }
@@ -237,7 +240,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     logRefusal('unknown', 'operation_not_permitted');
     return refusal(403, 'Credential does not permit this hosted operation');
   }
-  const rawOrg = c.req.header('x-kilocode-organizationid');
+  const rawOrg = c.req.header(ORGANIZATION_ID_HEADER);
   const requestOrg =
     rawOrg === undefined ? undefined : organization.safeParse(rawOrg.toLowerCase()).data;
   if (rawOrg !== undefined && requestOrg === undefined) {
@@ -254,21 +257,18 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     // A request that names no organization needs a personal grant. One that names an organization
     // needs a grant bound to it: the mint checked the membership, and the gate compares the claim
     // with the request, so the derived authorization only ever carries a verified organization.
-    const decision =
-      requestOrg === undefined
-        ? await cloudAgentGate.decide(token, feedEnv, `sessions.${route.access}`, waitUntil)
-        : await cloudAgentGate.decide(
-            token,
-            feedEnv,
-            `sessions.${route.access}.org`,
-            waitUntil,
-            requestOrg
-          );
+    const decision = await cloudAgentGate.decide(
+      token,
+      feedEnv,
+      operationRouteName(`sessions.${route.access}`, requestOrg !== undefined),
+      waitUntil,
+      requestOrg
+    );
     if (decision.kind === 'refused') {
       logRefusal(route.label, decision.reason);
       return decision.response;
     }
-    if (decision.kind !== 'uts' || decision.caller.clientId !== CLI_CLIENT) {
+    if (decision.kind !== 'uts' || decision.caller.clientId !== KILO_CLI_CLIENT_ID) {
       return refusal(403, 'Credential does not permit this hosted operation');
     }
     // The verifier tolerates clock skew, so a token that expired within that window still reaches

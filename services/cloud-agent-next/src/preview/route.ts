@@ -59,7 +59,7 @@ import {
   PREVIEW_UNAVAILABLE_TEXT,
 } from './container-port-fetch.js';
 import { isPreviewReservedPath, previewReturnPath } from './return-path.js';
-import { applyPreviewUpstreamHeaders, previewUpstreamUrl } from '../shared/preview-upstream.js';
+import { applyPreviewUpstreamHeaders, previewUpstreamUrl } from '../shared/preview-headers.js';
 import { fetchPreviewUpstream } from './upstreams.js';
 import { resolveWorkspacePreviewTarget } from './workspace-target.js';
 import {

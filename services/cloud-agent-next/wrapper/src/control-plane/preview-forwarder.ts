@@ -1,6 +1,8 @@
 import net from 'node:net';
-import { PREVIEW_MARKER_PREFIX } from '../../../src/shared/preview-headers.js';
-import { applyPreviewUpstreamHeaders } from '../../../src/shared/preview-upstream.js';
+import {
+  PREVIEW_MARKER_PREFIX,
+  applyPreviewUpstreamHeaders,
+} from '../../../src/shared/preview-headers.js';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '../../../src/shared/preview-port.js';
 import { previewResponseHasNoBody } from '../../../src/shared/preview-tunnel-protocol.js';
 import { closeWebSocketQuietly as closeQuietly } from '../../../src/shared/websocket-close.js';

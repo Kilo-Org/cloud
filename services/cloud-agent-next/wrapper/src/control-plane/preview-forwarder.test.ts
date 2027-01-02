@@ -5,9 +5,9 @@ import {
   upstreamHeaders,
   type PreviewHttpRequest,
 } from './preview-forwarder.js';
+import { previewUpstreamHost, previewUpstreamOrigin } from '../../../src/shared/preview-headers.js';
 
 const originalFetch = globalThis.fetch;
-const LOOPBACK_HOSTNAME = 'localhost';
 const PORT = 43123;
 
 function asFetch(
@@ -77,13 +77,13 @@ describe('preview forwarder upstream headers', () => {
       new Headers({ host: 'preview.example', origin: 'https://preview.example' }),
       PORT
     );
-    expect(headers.get('host')).toBe(`${LOOPBACK_HOSTNAME}:${PORT}`);
-    expect(headers.get('origin')).toBe(`http://${LOOPBACK_HOSTNAME}:${PORT}`);
+    expect(headers.get('host')).toBe(previewUpstreamHost(PORT));
+    expect(headers.get('origin')).toBe(previewUpstreamOrigin(PORT));
   });
 
   it('preserves an absent origin', () => {
     const headers = upstreamHeaders(new Headers({ host: 'preview.example' }), PORT);
-    expect(headers.get('host')).toBe(`${LOOPBACK_HOSTNAME}:${PORT}`);
+    expect(headers.get('host')).toBe(previewUpstreamHost(PORT));
     expect(headers.get('origin')).toBeNull();
   });
 });

@@ -1963,4 +1963,70 @@ describe('member authorization during admission and publication', () => {
     expect(harness.store.published()).toBeNull();
     expect(calls).toHaveLength(2);
   });
+
+  it('fails a publishing build at its deadline without repeating rejected authorization lookups', async () => {
+    const { reference, input, record, repositories } = v2Fixture(2);
+    let now = NOW;
+    const lookups: string[] = [];
+    const stop = vi.fn(async () => 'terminal' as const);
+    const harness = await createHarness({
+      now: () => now,
+      boundProvider: { stop },
+      environment: {
+        reference: async () => reference,
+        buildInput: async () => input,
+        gitSource: async ({ member }) => {
+          lookups.push(member.repoFullName);
+          throw new Error('git source lookup rejected');
+        },
+      },
+    });
+    seedBuild(harness.store, {
+      state: 'publishing',
+      deadline_at: NOW + PREPARING_TICK_MS,
+      runtime_release: 'release-1',
+      input: JSON.stringify(record),
+      pin_group: JSON.stringify({
+        members: repositories.map(repository => ({
+          repoFullName: repository.repoFullName,
+          commit: 'a'.repeat(40),
+          branch: 'main',
+        })),
+      }),
+      capture_result: JSON.stringify({
+        status: 'stored',
+        snapshotId: 'snap-v2',
+        capturedAt: NOW,
+        baseImage: 'registry.example/app:1',
+      }),
+    });
+
+    await harness.coordinator.alarm();
+    expect(harness.store.build(BUILD_ID)).toMatchObject({
+      state: 'publishing',
+      failure_reason: null,
+    });
+    expect(lookups).toHaveLength(2);
+    const lookupsBeforeDeadline = lookups.length;
+
+    now = NOW + PREPARING_TICK_MS;
+    await harness.coordinator.alarm();
+    expect(harness.store.build(BUILD_ID)).toMatchObject({
+      state: 'stopping',
+      outcome: 'failed',
+      failure_reason: 'deadline',
+    });
+    expect(lookups).toHaveLength(lookupsBeforeDeadline);
+    expect(harness.store.published()).toBeNull();
+
+    await harness.coordinator.alarm();
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(harness.store.build(BUILD_ID)).toMatchObject({
+      state: 'failed',
+      outcome: 'failed',
+      failure_reason: 'deadline',
+    });
+    expect(lookups).toHaveLength(lookupsBeforeDeadline);
+    expect(harness.store.published()).toBeNull();
+  });
 });

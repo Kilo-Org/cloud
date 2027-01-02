@@ -9,6 +9,7 @@ import {
   archiveName,
   configProblems,
   packageFileProblems,
+  packageMemberProblems,
   printable,
   readArchive,
 } from './package.mjs';
@@ -175,6 +176,25 @@ function packageDirectory(t) {
 
 test('the entries of a Pages package pass', t => {
   assert.deepEqual(packageFileProblems(packageDirectory(t)), []);
+});
+
+test('packageMemberProblems reports only required members that are absent', () => {
+  const complete = new Map(goodMembers.map(([name, contents]) => [name, Buffer.from(contents)]));
+  const without = (...names) => new Map([...complete].filter(([name]) => !names.includes(name)));
+
+  assert.deepEqual(packageMemberProblems(complete), []);
+  assert.deepEqual(packageMemberProblems(without('wrangler.json', 'output/wrangler.json')), [
+    'The package has no wrangler.json',
+  ]);
+  assert.deepEqual(packageMemberProblems(without('worker/index.js')), [
+    'The package has no worker/index.js',
+  ]);
+  assert.deepEqual(packageMemberProblems(without('output/worker.js')), [
+    'The package has no output/worker.js',
+  ]);
+  assert.deepEqual(packageMemberProblems(without('output/worker.js', 'output/wrangler.json')), [
+    'The package has no output',
+  ]);
 });
 
 const refusedFiles = {

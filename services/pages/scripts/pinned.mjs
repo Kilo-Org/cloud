@@ -17,7 +17,7 @@ import {
   TAG,
   archiveName,
   configProblems,
-  packageFileProblems,
+  packageMemberProblems,
   printable,
   readArchive,
 } from './package.mjs';
@@ -74,8 +74,8 @@ export function packageJson(directory, name) {
 /** Runs `use({ staged, source, receipt })` on `archive`, extracted to a
  * temporary directory that is removed when `use` settles. Before `use` runs,
  * the archive matches `source.sha256`, every member passes `readArchive`, the
- * extracted layout passes `packageFileProblems`, and the build receipt names
- * the build that `source.tag` names. */
+ * members include every required entry, and the build receipt names the build
+ * that `source.tag` names. */
 export async function openPackage(archive, source, use) {
   const digest = sha256(archive);
   if (digest !== source.sha256)
@@ -83,6 +83,8 @@ export async function openPackage(archive, source, use) {
 
   const { files, problems } = readArchive(archive);
   if (problems.length) throw new Error(problems.join('\n'));
+  const missing = packageMemberProblems(files);
+  if (missing.length) throw new Error(missing.join('\n'));
 
   const work = mkdtempSync(path.join(tmpdir(), 'pages-package-'));
   try {
@@ -92,9 +94,6 @@ export async function openPackage(archive, source, use) {
       mkdirSync(path.dirname(file), { recursive: true });
       writeFileSync(file, bytes);
     }
-    const layout = packageFileProblems(staged);
-    if (layout.length) throw new Error(layout.join('\n'));
-
     const receipt = packageJson(staged, 'build-receipt.json');
     if (`pages-${receipt.build_id}` !== source.tag)
       throw new Error(

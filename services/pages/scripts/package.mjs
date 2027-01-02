@@ -148,55 +148,55 @@ export function configProblems(packaged, committed) {
   return problems;
 }
 
-/** Every entry in an extracted package directory that is out of place.
- * `dist/worker` is attached to the Worker as modules and `dist/public` is
- * served as assets, so a symlink there would publish a file from the machine
- * that deploys. */
+/** Required package members missing from the files `readArchive` returned. */
+export function packageMemberProblems(files) {
+  const members = [...files.keys()];
+  const missing = PACKAGE_ENTRIES.filter(
+    name => !files.has(name) && !members.some(member => member.startsWith(`${name}/`))
+  );
+  if (missing.length) return missing.map(name => `The package has no ${name}`);
+  const required = ['worker/index.js', ...OUTPUT_FILES.map(name => `${OUTPUT_DIR}/${name}`)];
+  return required.filter(name => !files.has(name)).map(name => `The package has no ${name}`);
+}
+
+/** Every entry in an extracted directory that is out of place, such as a symlink. */
 export function packageFileProblems(directory) {
   const problems = [];
-  const kind = file => {
-    const stat = lstatSync(file);
+  const kind = relative => {
+    const stat = lstatSync(path.join(directory, relative));
     return stat.isDirectory() ? 'directory' : stat.isFile() ? 'file' : 'other';
   };
+  const present = readdirSync(directory).sort();
+  const entries = new Map(present.map(name => [name, kind(name)]));
   const walk = relative => {
     for (const name of readdirSync(path.join(directory, relative)).sort()) {
       const entry = path.join(relative, name);
-      const found = kind(path.join(directory, entry));
+      const found = kind(entry);
+      entries.set(entry, found);
       if (found === 'other') problems.push(`${entry} must be a regular file or a directory`);
       else if (found === 'directory' && relative === 'worker')
         problems.push(`${entry} must be a file: worker holds only modules`);
       else if (found === 'directory') walk(entry);
     }
   };
-
-  const present = readdirSync(directory).sort();
   for (const name of present)
     if (!PACKAGE_ENTRIES.includes(name)) problems.push(`${name} is not part of a Pages package`);
   for (const name of PACKAGE_ENTRIES)
     if (!present.includes(name)) problems.push(`The package has no ${name}`);
   if (problems.length) return problems;
-
   for (const name of PACKAGE_ENTRIES) {
     const expected = name.endsWith('.json') ? 'file' : 'directory';
-    if (kind(path.join(directory, name)) !== expected)
-      problems.push(`${name} must be a ${expected}`);
+    if (entries.get(name) !== expected) problems.push(`${name} must be a ${expected}`);
   }
   if (problems.length) return problems;
-
   walk('worker');
   walk('public');
-  if (!readdirSync(path.join(directory, 'worker')).includes('index.js'))
-    problems.push('The package has no worker/index.js');
-
-  // `output/` is deployed as a Worker of its own, so it holds exactly its two
-  // files and nothing a build could pick up by accident.
-  const output = readdirSync(path.join(directory, OUTPUT_DIR)).sort();
-  for (const name of output)
-    if (!OUTPUT_FILES.includes(name))
-      problems.push(`${OUTPUT_DIR}/${name} is not part of a Pages package`);
-  for (const name of OUTPUT_FILES)
-    if (!output.includes(name)) problems.push(`The package has no ${OUTPUT_DIR}/${name}`);
-    else if (kind(path.join(directory, OUTPUT_DIR, name)) !== 'file')
-      problems.push(`${OUTPUT_DIR}/${name} must be a regular file`);
-  return problems;
+  // `output/` is deployed as a Worker of its own: exactly its two files.
+  for (const name of readdirSync(path.join(directory, OUTPUT_DIR)).sort()) {
+    const entry = `${OUTPUT_DIR}/${name}`;
+    entries.set(entry, kind(entry));
+    if (!OUTPUT_FILES.includes(name)) problems.push(`${entry} is not part of a Pages package`);
+    else if (entries.get(entry) !== 'file') problems.push(`${entry} must be a regular file`);
+  }
+  return problems.concat(packageMemberProblems(entries));
 }

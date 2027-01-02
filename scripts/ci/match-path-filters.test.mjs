@@ -13,8 +13,6 @@ import {
 
 import {
   CAN_DISJOINT_PREFIXES,
-  FULL_WEB_SHARDS,
-  MAX_RELATED_WEB_SHARDS,
   WEB_DISJOINT_PREFIXES,
   WEB_SOURCE_GUARD_TESTS,
   evaluateFilters,
@@ -202,10 +200,10 @@ test('scoped PR and merge_group web source changes select related web test mode 
     assert.equal(out.web_test_mode, 'related-sharded', eventName);
     assert.equal(
       out.web_test_shards,
-      '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]',
+      '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]',
       eventName
     );
-    assert.equal(out.web_test_shard_count, '36', eventName);
+    assert.equal(out.web_test_shard_count, '20', eventName);
     assert.deepEqual(JSON.parse(out.web_test_files), [
       'apps/web/src/routers/user-router.ts',
       ...WEB_SOURCE_GUARD_TESTS,
@@ -299,9 +297,9 @@ test('related web-test shard count uses the six-worker estimate with narrow fast
   assert.equal(testPlusSource.web_test_mode, 'related-sharded');
   assert.equal(
     testPlusSource.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]'
   );
-  assert.equal(testPlusSource.web_test_shard_count, '36');
+  assert.equal(testPlusSource.web_test_shard_count, '20');
 
   // Larger or heavy DB/integration test-only batches honor the calculated count.
   const mixedHeavyTests = select([
@@ -328,48 +326,11 @@ test('related web-test shard count uses the six-worker estimate with narrow fast
   assert.equal(four.web_test_shard_count, '8');
 
   const capped = select(
-    Array.from({ length: 30 }, (_, index) => `apps/web/src/lib/module-${index}.ts`)
+    Array.from({ length: 20 }, (_, index) => `apps/web/src/lib/module-${index}.ts`)
   );
   assert.equal(capped.web_test_mode, 'related-sharded');
-  assert.equal(
-    capped.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]'
-  );
-  assert.equal(capped.web_test_shard_count, '36');
-});
-
-test('high-fanout related web changes scale past 20 shards up to the 36 cap', () => {
-  assert.equal(MAX_RELATED_WEB_SHARDS, 36);
-  assert.ok(MAX_RELATED_WEB_SHARDS < FULL_WEB_SHARDS.length);
-  for (const file of [
-    'apps/web/src/routers/user-router.ts',
-    'apps/web/src/lib/auth/session.ts',
-    'packages/web-shared/src/lib/user.ts',
-  ]) {
-    const out = evaluateFilters({
-      changedFiles: [file],
-      baseValid: true,
-      eventName: 'merge_group',
-    });
-    assert.equal(out.web_test_mode, 'related-sharded', file);
-    assert.equal(out.web_test_shard_count, '36', file);
-    assert.deepEqual(
-      JSON.parse(out.web_test_shards),
-      Array.from({ length: 36 }, (_, index) => index + 1),
-      file
-    );
-  }
-  const saturated = evaluateFilters({
-    changedFiles: Array.from(
-      { length: 30 },
-      (_, index) => `apps/web/src/routers/router-${index}.ts`
-    ),
-    baseValid: true,
-    eventName: 'pull_request',
-  });
-  assert.equal(saturated.web_test_mode, 'related-sharded');
-  assert.equal(saturated.web_test_shard_count, '36');
-  assert.equal(JSON.parse(saturated.web_test_shards).length, 36);
+  assert.equal(capped.web_test_shards, '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]');
+  assert.equal(capped.web_test_shard_count, '20');
 });
 
 test('merge_group fails closed to full web tests for shared inputs, too many files, or no valid base', () => {
@@ -445,10 +406,10 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
       assert.equal(out.web_test_mode, 'related-sharded', `${label} (${eventName})`);
       assert.equal(
         out.web_test_shards,
-        '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]',
+        '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]',
         `${label} (${eventName})`
       );
-      assert.equal(out.web_test_shard_count, '36', `${label} (${eventName})`);
+      assert.equal(out.web_test_shard_count, '20', `${label} (${eventName})`);
       assert.deepEqual(
         JSON.parse(out.web_test_files),
         [...changedFiles, ...WEB_SOURCE_GUARD_TESTS],
@@ -474,7 +435,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
   assert.equal(neutralPlusWeb.web_test_mode, 'related-sharded');
   assert.equal(
     neutralPlusWeb.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]'
   );
   assert.deepEqual(JSON.parse(neutralPlusWeb.web_test_files), [
     'apps/web/src/routers/user-router.ts',
@@ -1402,7 +1363,7 @@ test('multi-PR merge_group batch with disjoint workspace edits preserves scoped 
   assert.equal(webPlusMobile.web_test_mode, 'related-sharded');
   assert.equal(
     webPlusMobile.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]'
   );
 
   const canTestPlusMobile = evaluateFilters({

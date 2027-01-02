@@ -54,18 +54,18 @@ export function createScreenBudget(maxUsd: number, initialSpendUsd = 0) {
 export async function runScreenWorkerPool<Job>(
   jobs: Iterable<Job>,
   concurrency: number,
-  run: (job: Job) => Promise<void>
+  run: (job: Job) => Promise<void>,
+  stop: { stopped: boolean } = { stopped: false }
 ) {
   const iterator = jobs[Symbol.iterator]();
-  let stopped = false;
   const worker = async () => {
-    while (!stopped) {
+    while (!stop.stopped) {
       const next = iterator.next();
       if (next.done) return;
       try {
         await run(next.value);
       } catch (error) {
-        stopped = true;
+        stop.stopped = true;
         throw error;
       }
     }

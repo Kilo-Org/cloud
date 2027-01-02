@@ -331,9 +331,10 @@ export async function runOfflineSweep(
   };
   const directJobs = jobs.filter(job => job.benchCase.taskType !== 'agentic_execution');
   const agenticJobs = jobs.filter(job => job.benchCase.taskType === 'agentic_execution');
+  const stop = { stopped: false };
   const results = await Promise.allSettled([
-    runScreenWorkerPool(directJobs, concurrency, runJob),
-    runScreenWorkerPool(agenticJobs, agenticConcurrency, runJob),
+    runScreenWorkerPool(directJobs, concurrency, runJob, stop),
+    runScreenWorkerPool(agenticJobs, agenticConcurrency, runJob, stop),
   ]);
   await checkpoint();
   for (const result of results) {

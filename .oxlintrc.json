@@ -129,6 +129,10 @@
     {
       "name": "no-json-stringify-equality",
       "specifier": "./tools/oxlint/no-json-stringify-equality/index.ts"
+    },
+    {
+      "name": "mobile-mutation-invalidation",
+      "specifier": "./tools/oxlint/mobile-mutation-invalidation/index.ts"
     }
   ],
   "options": {
@@ -1376,6 +1380,14 @@
       ],
       "rules": {
         "own-property-lookup/require-own-property-guard": "error"
+      }
+    },
+    {
+      // Mutation settlement must not wait for query refetches in the alerting
+      // hooks, matching the fire-and-forget delete hooks in the same module.
+      "files": ["apps/web/src/app/admin/api/alerting/hooks.ts"],
+      "rules": {
+        "mobile-mutation-invalidation/no-awaited-invalidation": "error"
       }
     },
     {

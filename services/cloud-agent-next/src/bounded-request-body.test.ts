@@ -271,4 +271,27 @@ describe('consumeBoundedRequestBodyBytes', () => {
       vi.useRealTimers();
     }
   });
+
+  it('returns undefined when abort races with an already-buffered next chunk', async () => {
+    const controller = new AbortController();
+    let pulls = 0;
+    const request = streamRequest(
+      new ReadableStream<Uint8Array>({
+        pull(streamController) {
+          pulls += 1;
+          if (pulls === 1) {
+            streamController.enqueue(new Uint8Array([1]));
+            return;
+          }
+          controller.abort(new Error('caller aborted between chunks'));
+          streamController.enqueue(new Uint8Array([2]));
+          streamController.close();
+        },
+      })
+    );
+
+    await expect(
+      consumeBoundedRequestBodyBytes(request, 1024, 30_000, controller.signal)
+    ).resolves.toBeUndefined();
+  });
 });

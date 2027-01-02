@@ -63,7 +63,7 @@ export async function consumeBoundedRequestBodyBytes(
       const raced = await Promise.race(
         aborted ? [reader.read(), deadline, aborted] : [reader.read(), deadline]
       );
-      if (raced === 'timeout' || raced === 'aborted') return undefined;
+      if (signal?.aborted || raced === 'timeout' || raced === 'aborted') return undefined;
       if (raced.done) break;
       const value = raced.value;
       if (value.byteLength === 0) {

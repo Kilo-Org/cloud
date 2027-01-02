@@ -1219,6 +1219,31 @@ describe('handleManagedScmOutbound keeps sandbox traffic on the provider route',
     expect(redeem).not.toHaveBeenCalled();
     expect(directFetch).toHaveBeenCalledOnce();
   });
+
+  it('rejects an already-aborted managed request before minting the STS token', async () => {
+    const directFetch = vi.fn(async () => new Response('direct'));
+    vi.stubGlobal('fetch', directFetch);
+    const sts = { mintTokens: vi.fn() };
+    const redeem = vi.fn();
+    const controller = new AbortController();
+    const reason = new Error('caller already aborted');
+    controller.abort(reason);
+    const request = new Request('https://api.github.com/repos/acme/repo/pulls/42', {
+      headers: { Authorization: `Bearer ${CAPABILITY}` },
+      signal: controller.signal,
+    });
+
+    await expect(
+      handleOutbound(request, {
+        GIT_TOKEN_SERVICE: { redeemGitHubSessionCapability: redeem },
+        STS: sts,
+        STS_BROKER_CALLER_HMAC_KEY: '0'.repeat(48),
+      } as unknown as Cloudflare.Env)
+    ).rejects.toBe(reason);
+    expect(sts.mintTokens).not.toHaveBeenCalled();
+    expect(redeem).not.toHaveBeenCalled();
+    expect(directFetch).not.toHaveBeenCalled();
+  });
 });
 
 describe('handleManagedScmOutbound Bitbucket', () => {

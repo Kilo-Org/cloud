@@ -141,6 +141,11 @@ export function handleManagedScmOutbound(
   if (isControlPlaneCredential(capability.capability)) {
     return handleControlPlaneOutbound(request, env, capability, ctx);
   }
+  try {
+    request.signal.throwIfAborted();
+  } catch (error) {
+    return Promise.reject(error);
+  }
   return containerOutboundForwarding(env, capability.provider, ctx.executionCtx).then(options => {
     request.signal.throwIfAborted();
     return forwardResolvedScmCapability(

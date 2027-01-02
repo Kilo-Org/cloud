@@ -2910,7 +2910,7 @@ export const CouncilFindingSchema = z.object({
     .refine(
       value =>
         (COUNCIL_FINDING_SEVERITIES as readonly string[]).includes(value.trim().toLowerCase()),
-      'severity must be one of: critical, warning, suggestion, nitpick'
+      `severity must be one of: ${COUNCIL_FINDING_SEVERITIES.join(', ')}`
     ),
   rationale: z.string().max(4000),
 });

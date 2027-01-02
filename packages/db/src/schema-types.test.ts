@@ -1,5 +1,6 @@
 import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
+  COUNCIL_FINDING_SEVERITIES,
   COUNCIL_MAX_SPECIALISTS,
 } from '@kilocode/app-shared/code-review';
 import {
@@ -64,6 +65,7 @@ import {
   ByokPrivateProviderIdSchema,
   CodeReviewCouncilConfigSchema,
   CodeReviewCouncilResultSchema,
+  CouncilFindingSchema,
   CustomLlmApiConfigSchema,
   CustomLlmDefinitionSchema,
   CustomLlmPublicIdSchema,
@@ -394,6 +396,22 @@ describe('CodeReviewCouncilConfigSchema', () => {
     expect(CodeReviewCouncilConfigSchema.safeParse({ specialists }).success).toBe(true);
     const overflow = [...specialists, specialist('overflow')];
     expect(CodeReviewCouncilConfigSchema.safeParse({ specialists: overflow }).success).toBe(false);
+  });
+});
+
+describe('CouncilFindingSchema', () => {
+  it('derives its rejection message from the canonical severity scale', () => {
+    const result = CouncilFindingSchema.safeParse({
+      path: 'a.ts',
+      severity: 'high',
+      rationale: 'not on the scale',
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0]?.message).toBe(
+        `severity must be one of: ${COUNCIL_FINDING_SEVERITIES.join(', ')}`
+      );
+    }
   });
 });
 

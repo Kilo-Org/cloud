@@ -102,8 +102,8 @@ export function reviewFailureCopy(
   return { message: t('codeReviewer.reviewDetail.reviewFailed'), namesRecovery: false };
 }
 
-// The copy and badge styling for one council finding severity. Only these four
-// labels need a key of their own; the other three English words already exist
+// The copy and badge styling for one council finding severity. Only the nitpick
+// label needs a key of its own; the other three English words already exist
 // elsewhere in the catalog, and `pnpm check:i18n` allows one key per piece of
 // copy.
 const SEVERITY_META = {

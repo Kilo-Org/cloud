@@ -48,10 +48,7 @@ const modeSchema = z.enum(['cold', 'sync', 'interrupt', 'restoration', 'all']);
 type Mode = z.infer<typeof modeSchema>;
 type Page = CloudSessionSnapshotPage;
 type PageOptions = { cursor?: string; limit?: number; kiloSessionId?: string };
-const cursorEventSchema = streamEventSchema.extend({
-  cursor: z.number().int().nonnegative().optional(),
-});
-export type CursorEvent = z.infer<typeof cursorEventSchema>;
+export type CursorEvent = z.infer<typeof streamEventSchema>;
 const nativePartSchema = z.object({
   id: z.string(),
   sessionID: z.string(),
@@ -367,7 +364,7 @@ export async function runWorkspaceHistoryAcceptance(
               ? Buffer.concat(data).toString('utf8')
               : data.toString('utf8');
         const value: unknown = JSON.parse(text);
-        const parsed = cursorEventSchema.safeParse(value);
+        const parsed = streamEventSchema.safeParse(value);
         if (parsed.success) events.push(parsed.data);
         else failure = 'Cursor stream returned an invalid frame';
       } catch {

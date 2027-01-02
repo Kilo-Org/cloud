@@ -33,6 +33,7 @@ import type { FakeScenarioStatus } from './fake-llm-server.js';
 import { workerAccessHeaders } from './worker-access.js';
 import { localDriverToken, localFakeControlToken, usesLocalFixture } from './local-workload';
 import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
+import { cloudAgentEventSchema } from '@kilocode/cloud-agent-sdk/schemas';
 
 /**
  * Which tRPC surface the driver exercises.
@@ -1165,12 +1166,8 @@ export async function waitForGateEngaged(
   return false;
 }
 
-export const streamEventSchema = z.object({
-  eventId: z.number(),
-  executionId: z.string().nullable().default(null),
-  sessionId: z.string(),
-  streamEventType: z.string(),
-  timestamp: z.string(),
+export const streamEventSchema = cloudAgentEventSchema.extend({
+  executionId: cloudAgentEventSchema.shape.executionId.unwrap().default(null),
   data: z.record(z.string(), z.unknown()),
 });
 

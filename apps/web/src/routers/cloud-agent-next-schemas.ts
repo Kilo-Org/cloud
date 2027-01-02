@@ -875,11 +875,7 @@ export const executionStatusNextSchema = CloudAgentExecutionStatusProjectionSche
 // Output schema for getSession (sanitized, no secrets)
 export const baseGetSessionNextOutputSchema = CloudAgentSessionOutputSchema.extend({
   kiloSessionId: kiloSessionIdSchema.optional(),
-  title: cloudSessionMetadataSchema.shape.title,
   associatedPr: cloudSessionMetadataSchema.shape.associatedPr,
-  totalCostMicrodollars: cloudSessionMetadataSchema.shape.totalCostMicrodollars,
-  createdOnPlatform: cloudSessionMetadataSchema.shape.createdOnPlatform,
-  profileId: cloudSessionMetadataSchema.shape.profileId,
 
   // Initial message ID for correlation
   initialMessageId: messageIdNextSchema.optional(),

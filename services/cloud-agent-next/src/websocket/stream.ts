@@ -27,7 +27,8 @@ import type {
 } from '../shared/protocol.js';
 import { logger } from '../logger.js';
 import { projectKilocodeEventForDisplay } from '../shared/tool-display-projection.js';
-import type { CloudMessageFailedPayload } from '@kilocode/cloud-agent-sdk/schemas';
+import type { QueuedMessageSnapshot } from '@kilocode/cloud-agent-sdk/schemas';
+export type { QueuedMessageSnapshot };
 import type { SandboxStatusSnapshot } from '../shared/sandbox-status.js';
 import {
   revalidateUtsSocket,
@@ -224,21 +225,6 @@ function serializeStreamEvent(
 export function createErrorMessage(code: StreamErrorCode, message: string): StreamError {
   return { type: 'error', code, message };
 }
-
-/**
- * A currently-queued user message that should be resurfaced on WebSocket
- * connect so the client can render the user bubble without waiting for
- * async preparation (or a page reload) to surface it via another event.
- */
-export type QueuedMessageSnapshot = {
-  messageId: string;
-  content: string;
-  timestamp: number;
-  delivery?: 'queued' | 'sent';
-  turnType?: 'command';
-  completedAt?: number;
-  terminalFailure?: CloudMessageFailedPayload & { timestamp: number };
-};
 
 /** Options for deriving current session state in the `connected` event. */
 export type StreamHandlerOptions = {

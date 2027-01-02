@@ -14,6 +14,7 @@ import {
   repairCompletedToolMetadata,
   CloudRuntimeAgentSchema,
   CloudRuntimeAgentsSchema,
+  CloudAgentSessionOutputSchema,
 } from '@kilocode/session-ingest-contracts';
 import { associatedPrBackwardCompatSchema } from '@kilocode/app-shared/cloud-agent';
 import { preparationAttemptBaseSchema, preparationAttemptPageSchema } from './preparation-step';
@@ -55,32 +56,32 @@ export {
 };
 export type { CloudRuntimeAgent, CloudRuntimeAgents } from '@kilocode/session-ingest-contracts';
 
-export const cloudSessionMetadataSchema = z.object({
+export const cloudSessionMetadataSchema = CloudAgentSessionOutputSchema.pick({
+  kiloSessionId: true,
+  orgId: true,
+  title: true,
+  githubRepo: true,
+  gitUrl: true,
+  branchName: true,
+  upstreamBranch: true,
+  worktreeId: true,
+  environmentId: true,
+  mode: true,
+  model: true,
+  variant: true,
+  preparedAt: true,
+  initiatedAt: true,
+  routeReady: true,
+  hostedStorageLimit: true,
+  prompt: true,
+  initialMessageId: true,
+  totalCostMicrodollars: true,
+  createdOnPlatform: true,
+  profileId: true,
+  runtimeAgents: true,
+}).extend({
   sessionId: z.string().min(1),
-  kiloSessionId: z.string().optional(),
-  orgId: z.string().optional(),
-  title: z.string().nullable().optional(),
-  githubRepo: z.string().optional(),
-  gitUrl: z.string().optional(),
-  branchName: z.string().optional(),
-  upstreamBranch: z.string().optional(),
-  worktreeId: z.string().nullable().optional(),
-  environmentId: z.string().uuid().optional(),
-  mode: z.string().optional(),
-  model: z.string().optional(),
-  variant: z.string().optional(),
-  preparedAt: z.number().optional(),
-  initiatedAt: z.number().optional(),
-  routeReady: z.boolean().optional(),
-  /** Session Sync refused hosted storage for this chat, so its history cannot be saved. */
-  hostedStorageLimit: z.boolean().optional(),
-  prompt: z.string().optional(),
-  initialMessageId: z.string().optional(),
   associatedPr: associatedPrBackwardCompatSchema.nullable().optional(),
-  totalCostMicrodollars: z.number().finite().nonnegative().nullable().optional(),
-  createdOnPlatform: z.string().nullable().optional(),
-  profileId: z.string().nullable().optional(),
-  runtimeAgents: CloudRuntimeAgentsSchema,
 });
 
 const sessionGoalSchema = z
@@ -256,6 +257,7 @@ export const queuedMessageSnapshotSchema = z.object({
   completedAt: z.number().optional(),
   terminalFailure: cloudMessageFailedPayloadSchema.extend({ timestamp: z.number() }).optional(),
 });
+export type QueuedMessageSnapshot = z.infer<typeof queuedMessageSnapshotSchema>;
 
 const cloudV1MessagesPageWireSchema = z.object({
   source: z.object({ version: z.literal('v1') }).optional(),

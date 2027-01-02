@@ -279,14 +279,7 @@ export type AgentMode =
   // eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
   | (string & {});
 
-export type StreamEventEnvelope = {
-  eventId: number;
-  executionId: string;
-  sessionId: string;
-  streamEventType: string;
-  timestamp: string;
-  data: unknown;
-};
+export type { CloudAgentEvent as StreamEventEnvelope } from '@kilocode/cloud-agent-sdk/schemas';
 
 export type StreamEventType =
   | 'message.updated'

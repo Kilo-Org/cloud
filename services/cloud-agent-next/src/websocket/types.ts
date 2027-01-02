@@ -8,6 +8,7 @@
 
 import type { ExecutionId, SessionId, EventId } from '../types/ids.js';
 import type { StreamEventType } from '../shared/protocol.js';
+import type { CloudAgentEvent } from '@kilocode/cloud-agent-sdk/schemas';
 import type { UtsSocketLivenessState } from '../uts-socket-revocation.js';
 
 // Re-export shared protocol types for convenience (except IngestEvent which has a local definition)
@@ -36,20 +37,18 @@ export type StreamExecutionId = ExecutionId | `msg_${string}`;
  * Event envelope sent to clients connected to the /stream endpoint.
  * Each event is uniquely identified and associated with an execution and session.
  */
-export type StreamEvent = {
+export type StreamEvent = Omit<
+  CloudAgentEvent,
+  'eventId' | 'executionId' | 'sessionId' | 'streamEventType'
+> & {
   /** Auto-incrementing event ID from SQLite storage */
   eventId: EventId;
-  cursor?: number;
   /** Execution this event belongs to (absent for message-based events) */
   executionId?: ExecutionId;
   /** Session this event belongs to */
   sessionId: SessionId;
   /** Type of stream event */
   streamEventType: StreamEventType;
-  /** ISO 8601 timestamp when the event occurred */
-  timestamp: string;
-  /** Event payload - structure depends on streamEventType */
-  data: unknown;
 };
 
 /**

@@ -31,7 +31,8 @@ import type {
 } from '@kilocode/app-shared/cloud-agent';
 import type * as z from 'zod';
 import type { cloudSessionMetadataSchema, CloudRuntimeAgents } from './schemas';
-import type { CloudMessageFailedPayload } from './cloud-conversation-schemas';
+import type { QueuedMessageSnapshot } from './cloud-conversation-schemas';
+export type { QueuedMessageSnapshot };
 
 export type {
   KiloSdkMessageHistory,
@@ -252,22 +253,6 @@ export type {
   PreparationStepSnapshot,
   PreparationStepStatus,
 } from './preparation-step';
-
-/**
- * One of the run's queued or failed turns, as the `connected` event replays it.
- * `terminalFailure` is the settled failure a client shows in place of the
- * message: the page's copy lets an opened session paint the question row and
- * its failure without a socket.
- */
-export type QueuedMessageSnapshot = {
-  messageId: string;
-  content: string;
-  timestamp: number;
-  delivery?: 'queued' | 'sent' | undefined;
-  turnType?: 'command' | undefined;
-  completedAt?: number | undefined;
-  terminalFailure?: (CloudMessageFailedPayload & { timestamp: number }) | undefined;
-};
 
 /** Full service state — all non-chat state in one place. */
 export type ServiceStateSnapshot = {

@@ -1,6 +1,7 @@
 import { type Href } from 'expo-router';
 
 import { type AgentSessionRouterLike } from '@/components/agents/session-router-like';
+import { encodeRouteSegment } from '@/lib/route-params';
 import { SESSION_HREF_PREFIX } from '@/lib/system-search-families';
 
 /**
@@ -27,8 +28,8 @@ export function getAgentSessionPath(
   ].filter(Boolean);
   return (
     params.length > 0
-      ? `${SESSION_HREF_PREFIX}${encodeURIComponent(kiloSessionId)}?${params.join('&')}`
-      : `${SESSION_HREF_PREFIX}${encodeURIComponent(kiloSessionId)}`
+      ? `${SESSION_HREF_PREFIX}${encodeRouteSegment(kiloSessionId)}?${params.join('&')}`
+      : `${SESSION_HREF_PREFIX}${encodeRouteSegment(kiloSessionId)}`
   ) as Href;
 }
 
@@ -82,7 +83,7 @@ export function getSpawnedAgentSessionPath(
   const base = getAgentSessionPath(kiloSessionId, organizationId) as string;
   const separator = base.includes('?') ? '&' : '?';
   const cloned = options.cloned ? '&cloned=1' : '';
-  return `${base}${separator}spawned=1${cloned}` as Href;
+  return [base, separator, 'spawned=1', cloned].join('') as Href;
 }
 
 /**

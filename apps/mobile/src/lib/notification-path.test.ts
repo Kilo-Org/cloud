@@ -71,6 +71,21 @@ describe('notificationPathForData', () => {
     ).toBe('/(app)/agent-chat/ses_1?via=push');
   });
 
+  it('encodes dot-segment and separator session ids so they stay one route segment', () => {
+    expect(
+      notificationPathForData({
+        type: 'cloud_agent_session',
+        cliSessionId: '..',
+      })
+    ).toBe('/(app)/agent-chat/%2E%2E?via=push');
+    expect(
+      notificationPathForData({
+        type: 'cloud_agent_session',
+        cliSessionId: 'ses_1/../other?tab=2',
+      })
+    ).toBe('/(app)/agent-chat/ses_1%2F..%2Fother%3Ftab%3D2?via=push');
+  });
+
   it('routes active_agents_glanceable notifications to the agents tab', () => {
     expect(
       notificationPathForData({

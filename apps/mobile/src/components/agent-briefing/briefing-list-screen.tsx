@@ -37,6 +37,7 @@ import {
   stoppedAtRetentionBound,
   withInfiniteRetention,
 } from '@/lib/query/infinite-retention';
+import { encodeRouteSegment } from '@/lib/route-params';
 import { useSideInsetStyle } from '@/lib/screen-insets';
 import { useTRPC } from '@/lib/trpc';
 
@@ -275,7 +276,7 @@ export function BriefingListScreen() {
                 className="mx-4 mb-3 active:opacity-70"
                 accessibilityRole="button"
                 onPress={() => {
-                  router.push(`${BRIEFING_PATH}/${item.id}` as Href);
+                  router.push(`${BRIEFING_PATH}/${encodeRouteSegment(item.id)}` as Href);
                 }}
               >
                 <Card>

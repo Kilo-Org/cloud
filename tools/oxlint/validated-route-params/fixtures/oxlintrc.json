@@ -1,5 +1,8 @@
 {
   "jsPlugins": [{ "name": "validated-route-params", "specifier": "../index.ts" }],
   "categories": { "correctness": "off" },
-  "rules": { "validated-route-params/require-parsed-param": "error" }
+  "rules": {
+    "validated-route-params/require-parsed-param": "error",
+    "validated-route-params/require-encoded-route-segment": "error"
+  }
 }

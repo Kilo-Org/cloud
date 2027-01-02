@@ -27,7 +27,7 @@ import { useIdentityConfirmation } from '@/components/agents/user-web-connection
 import { SessionPermanentError } from '@/components/agents/session-permanent-error';
 import { InvalidRouteState } from '@/components/invalid-route-state';
 import { ScreenHeader } from '@/components/screen-header';
-import { parseParam } from '@/lib/route-params';
+import { encodeRouteSegment, parseParam } from '@/lib/route-params';
 import { parseOrganizationScope } from '@/lib/cloud-agent-scope';
 import { AGENTS_SESSIONS_HREF } from '@/lib/agents-sessions-route';
 import { isAddressableStoredSessionId } from '@/lib/session-id-shape';
@@ -120,7 +120,7 @@ export default function SessionDetailScreen() {
   // destination this screen renders, never on the focused route's pathname: a
   // sheet or a share gate in front of this screen must not answer for it.
   const restoredOpen = useRestoredRouteOpen(
-    sessionId === null ? '' : `/(app)/agent-chat/${sessionId}`
+    sessionId === null ? '' : `/(app)/agent-chat/${encodeRouteSegment(sessionId)}`
   );
   const trpc = useTRPC();
   const queryClient = useQueryClient();

@@ -17,6 +17,7 @@ import {
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrganization } from '@/lib/organization-context';
+import { encodeRouteSegment } from '@/lib/route-params';
 import { ICON_TARGET_BOX_CLASS, ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { briefingPreviewExcerpt } from '@/lib/agent-briefing-format';
 import {
@@ -135,7 +136,7 @@ export function BriefingCard({
       })
     : preview;
   const open = () => {
-    router.push(`${BRIEFING_PATH}/${report.id}` as Href);
+    router.push(`${BRIEFING_PATH}/${encodeRouteSegment(report.id)}` as Href);
   };
   // The control's name carries the action and the three counts, in the same
   // formatted values the scorecard rows announce.

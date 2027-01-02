@@ -6,7 +6,7 @@ import {
   InvalidSecurityScopeRoute,
   useSecurityAgentScope,
 } from '@/components/security-agent/security-agent-scope-route';
-import { parseParam } from '@/lib/route-params';
+import { encodeRouteSegment, parseParam } from '@/lib/route-params';
 
 export default function SecurityAgentDismissFindingRoute() {
   const scope = useSecurityAgentScope();
@@ -17,7 +17,9 @@ export default function SecurityAgentDismissFindingRoute() {
     return <InvalidSecurityScopeRoute />;
   }
   if (!findingId) {
-    return <InvalidRouteState backTo={`/(app)/security-agent/${scope}` as Href} />;
+    return (
+      <InvalidRouteState backTo={`/(app)/security-agent/${encodeRouteSegment(scope)}` as Href} />
+    );
   }
 
   return <DismissFindingScreen key={`${scope}:${findingId}`} scope={scope} findingId={findingId} />;

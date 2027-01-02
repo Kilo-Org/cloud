@@ -201,10 +201,11 @@ export type RepoBindingsPathOptions = {
 /** The repo-to-profile default bindings screen. */
 export function getRepoBindingsPath(options: RepoBindingsPathOptions = {}): Href {
   const stack = options.stack ?? 'profileTab';
-  return `${PROFILE_ROOTS[stack]}/repo-bindings${profileContextQuery(
-    options.organizationId,
-    options.openedFrom
-  )}` as Href;
+  return [
+    PROFILE_ROOTS[stack],
+    '/repo-bindings',
+    profileContextQuery(options.organizationId, options.openedFrom),
+  ].join('') as Href;
 }
 
 /** What the create screen does after it saves, besides opening the new profile. */
@@ -248,7 +249,7 @@ export function getNewProfilePath(
   ]
     .filter(part => part.length > 0)
     .join('&');
-  return `${PROFILE_ROOTS[stack]}/new${query.length > 0 ? `?${query}` : ''}` as Href;
+  return [PROFILE_ROOTS[stack], '/new', query.length > 0 ? `?${query}` : ''].join('') as Href;
 }
 
 /**
@@ -271,7 +272,12 @@ export function getProfileOverviewPath(
   options: ProfileOverviewPathOptions = {}
 ): Href {
   const stack = options.stack ?? 'profileTab';
-  return `${PROFILE_ROOTS[stack]}/${profileId}${profileContextQuery(options.organizationId, options.openedFrom)}` as Href;
+  return [
+    PROFILE_ROOTS[stack],
+    '/',
+    encodeRouteSegment(profileId),
+    profileContextQuery(options.organizationId, options.openedFrom),
+  ].join('') as Href;
 }
 
 /** The Stack and organization a section route carries. */
@@ -291,7 +297,14 @@ function profileSectionPath(
   context: ProfileSectionContext
 ): Href {
   const { organizationId, stack } = context;
-  return `${PROFILE_ROOTS[stack]}/${profileId}/${segment}${profileContextQuery(organizationId)}` as Href;
+  return [
+    PROFILE_ROOTS[stack],
+    '/',
+    encodeRouteSegment(profileId),
+    '/',
+    encodeRouteSegment(segment),
+    profileContextQuery(organizationId),
+  ].join('') as Href;
 }
 
 /** The profile editor's Variables tab. */

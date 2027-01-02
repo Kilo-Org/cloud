@@ -12,6 +12,8 @@
 
 import { parseTimestamp } from '@kilocode/app-shared/utils';
 
+import { encodeRouteSegment } from '@/lib/route-params';
+
 /**
  * Prefix for a single session's deep link: alone it resolves to the Agents
  * tab, with an id to `/(app)/agent-chat/<id>`.
@@ -27,7 +29,7 @@ export const LAUNCHER_NEW_AGENT_URL = `${LAUNCHER_SESSION_URL_PREFIX}/new`;
  * path segment and the `/cloud/sessions/*` row still matches.
  */
 export function launcherSessionUrl(sessionId: string): string {
-  return `${LAUNCHER_SESSION_URL_PREFIX}/${encodeURIComponent(sessionId)}`;
+  return `${LAUNCHER_SESSION_URL_PREFIX}/${encodeRouteSegment(sessionId)}`;
 }
 
 export type LauncherSurfaceTargets = {

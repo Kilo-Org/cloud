@@ -1,5 +1,7 @@
 import { type Href } from 'expo-router';
 
+import { encodeRouteSegment } from '@/lib/route-params';
+
 /**
  * The route name the list settings sheet registers under in the `(app)` Stack.
  * Creating a list replaces the sheet with the new list, and the list names the
@@ -15,11 +17,11 @@ export const TODO_LIST_SETTINGS_ROUTE_NAME = 'todos/list-settings';
 export const TODO_AGENTS_TAB_ROUTE_NAME = '(tabs)';
 
 export function todoListPath(listId: string): Href {
-  return `/(app)/todos/${encodeURIComponent(listId)}` as Href;
+  return `/(app)/todos/${encodeRouteSegment(listId)}` as Href;
 }
 
 export function todoItemPath(itemId: string): Href {
-  return `/(app)/todos/item/${encodeURIComponent(itemId)}` as Href;
+  return `/(app)/todos/item/${encodeRouteSegment(itemId)}` as Href;
 }
 
 /** The list settings sheet: edits `listId`, or creates a list in `organizationId`'s context. */

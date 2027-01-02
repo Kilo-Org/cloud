@@ -141,7 +141,7 @@ export function opensAppRoutePath(path: string): boolean {
   // One href for the session route, whichever form the link carries: with the
   // group segment (dev and E2E links) or without it (a search tap).
   const sessionHref = withoutLeadingSlash.startsWith(SESSION_FAMILY_PREFIX)
-    ? `${SESSION_HREF_PREFIX}${withoutLeadingSlash.slice(SESSION_FAMILY_PREFIX.length)}`
+    ? withoutLeadingSlash.replace(SESSION_FAMILY_PREFIX, SESSION_HREF_PREFIX)
     : `/${withoutLeadingSlash}`;
   if (sessionHref.startsWith(SESSION_HREF_PREFIX)) {
     return opensDestination(sessionHref);

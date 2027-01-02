@@ -2,6 +2,7 @@ import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobil
 import { type Href } from 'expo-router';
 
 import { connectedServicesHref } from '@/lib/profile-navigation';
+import { encodeRouteSegment } from '@/lib/route-params';
 import { getSecurityAgentPath } from '@/lib/security-agent';
 
 type FeatureAdoptionOutput =
@@ -34,7 +35,7 @@ export function summarizeFeatureAdoption(
 }
 
 export function featureAdoptionHref(key: FeatureAdoptionKey, organizationId: string): Href {
-  const encodedOrganizationId = encodeURIComponent(organizationId);
+  const encodedOrganizationId = encodeRouteSegment(organizationId);
   switch (key) {
     case 'source-control-integration':
     case 'team-integration': {

@@ -25,6 +25,11 @@ import { queryClient } from '@/lib/query-client';
 import { handleRenderRecoveryFixturePath } from '@/lib/render-recovery-fixture';
 import { securityAgentSingleRouteFixtureRoute } from '@/lib/security-agent-single-route-fixture';
 
+/** Forward a fixture deep link's raw query string onto its screen route. */
+function withForwardedQuery(path: string, query: string | undefined): string {
+  return query === undefined ? path : `${path}${query}`;
+}
+
 // Composes the native-intent concerns in order: the share-extension check
 // returns early before web-path mapping (a share URL is never a web route), then
 // an app-action URL is handled by its own contract, and only what neither owns
@@ -124,7 +129,10 @@ export function redirectSystemPath({
       path
     );
     if (githubManageFixture) {
-      return `/(auth)/integrations-github-manage-fixture${githubManageFixture[1] ?? ''}`;
+      return withForwardedQuery(
+        '/(auth)/integrations-github-manage-fixture',
+        githubManageFixture[1]
+      );
     }
     // Dev-only chat conversation in a fixed state (`dev/chat-fixture/<state>`).
     const chatFixture = /(?:^|\/)dev\/chat-fixture\/([a-z]+)\/?(?:[?#].*)?$/.exec(path);
@@ -139,7 +147,7 @@ export function redirectSystemPath({
     }
     const reviewEntryFixture = /(?:^|\/)dev\/pr-review-entry-fixture\/?(\?.*)?$/.exec(path);
     if (reviewEntryFixture) {
-      return `/(app)/pr-review-entry-fixture${reviewEntryFixture[1] ?? ''}`;
+      return withForwardedQuery('/(app)/pr-review-entry-fixture', reviewEntryFixture[1]);
     }
     // Dev-only link that opens a PR-review copy surface the way the entry
     // screen's own navigation does: the app's link scheme, then the dev
@@ -163,7 +171,7 @@ export function redirectSystemPath({
     // a Hindi inspection is the default and another catalog is one link away.
     const sessionRowFixture = /(?:^|\/)dev\/session-row-fixture\/?(\?.*)?$/.exec(path);
     if (sessionRowFixture) {
-      return `/(auth)/session-row-fixture${sessionRowFixture[1] ?? ''}`;
+      return withForwardedQuery('/(auth)/session-row-fixture', sessionRowFixture[1]);
     }
     // Dev-only chat failure copy for every stable on-device refusal reason. The
     // state is the link's last segment, so it is forwarded as the route's
@@ -194,7 +202,7 @@ export function redirectSystemPath({
     }
     const partDetailFixture = /(?:^|\/)dev\/part-detail-transition-fixture\/?(\?.*)?$/.exec(path);
     if (partDetailFixture) {
-      return `/(auth)/part-detail-transition-fixture${partDetailFixture[1] ?? ''}`;
+      return withForwardedQuery('/(auth)/part-detail-transition-fixture', partDetailFixture[1]);
     }
     if (/(?:^|\/)dev\/attachment-chip-fixture\/?(?:[?#].*)?$/.test(path)) {
       return '/(app)/attachment-chip-fixture';
@@ -204,7 +212,7 @@ export function redirectSystemPath({
     // cluster), so the emulator probe can measure all three from one link.
     const headerBalanceFixture = /(?:^|\/)dev\/header-balance-fixture\/?(\?.*)?$/.exec(path);
     if (headerBalanceFixture) {
-      return `/(app)/header-balance-fixture${headerBalanceFixture[1] ?? ''}`;
+      return withForwardedQuery('/(app)/header-balance-fixture', headerBalanceFixture[1]);
     }
     if (/(?:^|\/)dev\/preparation-copy-fixture\/?(?:[?#].*)?$/.test(path)) {
       return '/(app)/preparation-copy-fixture';
@@ -216,7 +224,7 @@ export function redirectSystemPath({
       path
     );
     if (planRefusalFixture) {
-      return `/(app)/new-session-plan-refusal-fixture${planRefusalFixture[1] ?? ''}`;
+      return withForwardedQuery('/(app)/new-session-plan-refusal-fixture', planRefusalFixture[1]);
     }
     // Dev-only plan refusal on the low-balance alert sheet's form. The same
     // optional query picks the reader's state (`?billing=1` is the role that
@@ -224,7 +232,10 @@ export function redirectSystemPath({
     const lowBalanceRefusalFixture =
       /(?:^|\/)dev\/low-balance-alert-refusal-fixture\/?(\?.*)?$/.exec(path);
     if (lowBalanceRefusalFixture) {
-      return `/(app)/low-balance-alert-refusal-fixture${lowBalanceRefusalFixture[1] ?? ''}`;
+      return withForwardedQuery(
+        '/(app)/low-balance-alert-refusal-fixture',
+        lowBalanceRefusalFixture[1]
+      );
     }
     if (/(?:^|\/)dev\/transcript-failure-fixture\/?(?:[?#].*)?$/.test(path)) {
       return '/(app)/transcript-failure-fixture';
@@ -252,7 +263,7 @@ export function redirectSystemPath({
     // optional query selects the fixture's still state, so it is forwarded.
     const agentChatFixture = /(?:^|\/)dev\/agent-chat-fixture\/?(\?.*)?$/.exec(path);
     if (agentChatFixture) {
-      return `/(app)/agent-chat-fixture${agentChatFixture[1] ?? ''}`;
+      return withForwardedQuery('/(app)/agent-chat-fixture', agentChatFixture[1]);
     }
     // Dev-only auth transition: the real sign-in screen, mounted inside the
     // signed-in app, so sign-in can be exercised while an account is active.
@@ -277,7 +288,10 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/security-agent-reauthorize-fixture\/?(\?.*)?$/.exec(path);
     if (reauthorizeFixtureMatch) {
       // Keep the optional `?lang=` that the fixture reads to choose its capture language.
-      return `/(auth)/security-agent-reauthorize-fixture${reauthorizeFixtureMatch[1] ?? ''}`;
+      return withForwardedQuery(
+        '/(auth)/security-agent-reauthorize-fixture',
+        reauthorizeFixtureMatch[1]
+      );
     }
     const fixtureRoute = modelPickerFixtureRoute(path);
     if (fixtureRoute) {
@@ -342,7 +356,9 @@ export function redirectSystemPath({
     // fixture renders each fixed state without a backend.
     const sessionCompute = /(?:^|\/)dev\/session-compute-fixture(\?.*)?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
-    if (sessionCompute) return `/(auth)/session-compute-fixture${sessionCompute[1] ?? ''}`;
+    if (sessionCompute) {
+      return withForwardedQuery('/(auth)/session-compute-fixture', sessionCompute[1]);
+    }
     // Dev-only subagent callback card states
     // (`kiloapp:///dev/child-session-callback-fixture/<state>`): the fixture
     // renders the completed, failed, or interrupted card without a backend.
@@ -629,7 +645,10 @@ export function redirectSystemPath({
       path
     );
     if (githubIdentityHintFixture) {
-      return `/(auth)/github-identity-hint-fixture${githubIdentityHintFixture[1] ?? ''}`;
+      return withForwardedQuery(
+        '/(auth)/github-identity-hint-fixture',
+        githubIdentityHintFixture[1]
+      );
     }
   }
   if (handleAppActionPath({ path, initial })) {

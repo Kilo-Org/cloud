@@ -6005,6 +6005,147 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(call?.[3]).toBe('success'); // NOT 'failed'
     });
 
+    it('fails the check for an automated council review when the owner has no agent config', async () => {
+      const user = await insertTestUser();
+      try {
+        mockGetCodeReviewById.mockResolvedValue(
+          makeCouncilReview('unanimous', {
+            owned_by_user_id: user.id,
+            manual_config: null,
+          })
+        );
+        mockGetIntegrationById.mockResolvedValue(makeIntegration({ owned_by_user_id: user.id }));
+
+        const response = await POST(
+          makeRequest({
+            status: 'completed',
+            lastAssistantMessageText: councilManifest([
+              { specialistId: 'security', findings: crit },
+              { specialistId: 'performance', findings: [] },
+            ]),
+          }),
+          makeParams(REVIEW_ID)
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
+        expect(findCheckRunConclusion()).toBe('failure');
+      } finally {
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+      }
+    });
+
+    it('fails the check for an automated council review when the agent config has no council', async () => {
+      const user = await insertTestUser();
+      await db.insert(agent_configs).values({
+        owned_by_user_id: user.id,
+        agent_type: 'code_review',
+        platform: 'github',
+        config: { gate_threshold: 'off' },
+        is_enabled: true,
+        created_by: user.id,
+      });
+      try {
+        mockGetCodeReviewById.mockResolvedValue(
+          makeCouncilReview('unanimous', {
+            owned_by_user_id: user.id,
+            manual_config: null,
+          })
+        );
+        mockGetIntegrationById.mockResolvedValue(makeIntegration({ owned_by_user_id: user.id }));
+
+        const response = await POST(
+          makeRequest({
+            status: 'completed',
+            lastAssistantMessageText: councilManifest([
+              { specialistId: 'security', findings: [] },
+              { specialistId: 'performance', findings: [] },
+            ]),
+          }),
+          makeParams(REVIEW_ID)
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
+        expect(findCheckRunConclusion()).toBe('failure');
+      } finally {
+        await db.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, user.id));
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+      }
+    });
+
+    it('fails the GitLab commit status for an automated council review when the owner has no agent config', async () => {
+      const user = await insertTestUser();
+      try {
+        mockGetCodeReviewById.mockResolvedValue(
+          makeCouncilReview('unanimous', {
+            owned_by_user_id: user.id,
+            manual_config: null,
+            platform: 'gitlab',
+            platform_project_id: 42,
+            check_run_id: null,
+          })
+        );
+        mockGetIntegrationById.mockResolvedValue(
+          makeIntegration({
+            platform: 'gitlab',
+            platform_installation_id: null,
+            owned_by_user_id: user.id,
+          })
+        );
+
+        const response = await POST(
+          makeRequest({
+            status: 'completed',
+            lastAssistantMessageText: councilManifest([
+              { specialistId: 'security', findings: crit },
+              { specialistId: 'performance', findings: [] },
+            ]),
+          }),
+          makeParams(REVIEW_ID)
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
+        const call = mockSetCommitStatus.mock.calls.at(-1);
+        expect(call?.[3]).toBe('failed');
+      } finally {
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+      }
+    });
+
+    it('keeps a manual council review green when its manual config has no council', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          review_type: 'council',
+          manual_config: {
+            instructions: null,
+            outputMode: 'provider',
+            agentConfig: {
+              review_style: 'balanced',
+              focus_areas: [],
+              model_slug: 'base/model',
+            },
+          },
+        })
+      );
+
+      const response = await POST(
+        makeRequest({
+          status: 'completed',
+          lastAssistantMessageText: councilManifest([
+            { specialistId: 'security', findings: crit },
+            { specialistId: 'performance', findings: [] },
+          ]),
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
+      expect(findCheckRunConclusion()).toBe('success');
+    });
+
     it('passes the check when every specialist passes under unanimous governance', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeCouncilReview('unanimous'));
 

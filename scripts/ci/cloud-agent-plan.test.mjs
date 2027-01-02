@@ -1508,8 +1508,8 @@ test('duration packing covers each part once within the cap and its family', () 
 
   assert.deepEqual([...CLOUD_AGENT_FULL_ROWS], fullRows);
   // The pairing target bounds multi-part rows; the longest single part
-  // (workers-47, 66s) runs alone and sets the full-plan ceiling.
-  assert.equal(Math.max(...fullRows.map(row => cloudAgentRowSeconds(row))), 66);
+  // (other, 50s) runs alone and sets the full-plan ceiling.
+  assert.equal(Math.max(...fullRows.map(row => cloudAgentRowSeconds(row))), 50);
   assert.ok(
     fullRows.every(row => {
       const members = row.split('+');
@@ -1584,7 +1584,10 @@ test('laned packing partitions worker shards into two capped lanes', () => {
     'workers-1|',
   ])
     assert.equal(isValidCloudAgentRows([row]), false, row);
-  assert.equal(cloudAgentRowSeconds('workers-47|workers-42'), 66);
+  assert.equal(
+    cloudAgentRowSeconds('workers-47|workers-42'),
+    Math.max(CLOUD_AGENT_PART_SECONDS['workers-47'], CLOUD_AGENT_PART_SECONDS['workers-42'])
+  );
 });
 
 // A pid file can exist before its content lands; only a positive integer
@@ -1889,7 +1892,14 @@ function multiPartLanedRunnerFixture(t) {
 test('laned runner runs multi-part lanes concurrently and sequentially', async t => {
   const f = multiPartLanedRunnerFixture(t);
   assert.equal(isValidCloudAgentRows([f.row]), true);
-  assert.equal(cloudAgentRowSeconds(f.row), CLOUD_AGENT_ROW_CAP_SECONDS);
+  assert.equal(
+    cloudAgentRowSeconds(f.row),
+    Math.max(
+      CLOUD_AGENT_PART_SECONDS['workers-2'] + CLOUD_AGENT_PART_SECONDS['workers-44'],
+      CLOUD_AGENT_PART_SECONDS['workers-12'] + CLOUD_AGENT_PART_SECONDS['workers-42']
+    )
+  );
+  assert.ok(cloudAgentRowSeconds(f.row) <= CLOUD_AGENT_ROW_CAP_SECONDS);
   const result = spawnSync('bash', [f.script], {
     cwd: f.repoRoot,
     encoding: 'utf8',
@@ -2077,7 +2087,7 @@ test('laned rows sort by their lowest canonical part', () => {
       lanes: true,
     }
   );
-  assert.deepEqual(rows, ['workers-1', 'workers-47|workers-21', 'workers-25|workers-32']);
+  assert.deepEqual(rows, ['workers-1|workers-47', 'workers-25|workers-21', 'workers-32']);
 });
 
 test('a termination signal during lane launch still stops every lane', async t => {

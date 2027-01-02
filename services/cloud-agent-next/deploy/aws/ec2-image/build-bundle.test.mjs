@@ -12,6 +12,10 @@ import {
   AWS_STACK_PROXY_VM_ADDRESS,
   AWS_STACK_PROXY_VM_PORT,
 } from '../../../../../packages/worker-utils/src/aws-stack-proxy-constants.mjs';
+import {
+  KEY_ID_PATTERN,
+  PROXY_RELEASE_SIGNING_ALGORITHMS,
+} from '../../../../sandbox-egress/src/proxy-release.ts';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -156,6 +160,33 @@ test('refuses to bundle an empty trust store or private key material', async () 
   }
 });
 
+test('refuses invalid key IDs and validates algorithms from the shared signing contract', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ec2-image-bundle-test-'));
+  try {
+    const releaseKeys = join(root, 'test-keys.json');
+    const output = join(root, 'bundle.tar.gz');
+    const { publicKey } = generateKeyPairSync('ed25519');
+    assert.equal(KEY_ID_PATTERN.test('prod-2026-01'), true);
+    assert.equal(KEY_ID_PATTERN.test('bad id!'), false);
+    assert.deepEqual([...PROXY_RELEASE_SIGNING_ALGORITHMS], ['ed25519', 'ml-dsa-87']);
+    for (const id of ['prod-2026-01', 'bad id!']) {
+      const pem = publicKey.export({ type: 'spki', format: 'pem' });
+      writeFileSync(releaseKeys, JSON.stringify({ [id]: pem }));
+      if (KEY_ID_PATTERN.test(id)) {
+        await buildBundle(output, undefined, { releaseKeys });
+        assert.ok(existsSync(output));
+      } else {
+        await assert.rejects(
+          buildBundle(output, undefined, { releaseKeys }),
+          /Ed25519 or ML-DSA-87 public key and a valid key ID/
+        );
+      }
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('refuses unsupported SPKI public key algorithms in the release trust store', async () => {
   const root = mkdtempSync(join(tmpdir(), 'ec2-image-bundle-test-'));
   try {
@@ -169,7 +200,11 @@ test('refuses unsupported SPKI public key algorithms in the release trust store'
       generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey,
       generateKeyPairSync('ed448').publicKey,
     ];
+    for (const algorithm of ['ec', 'ed448']) {
+      assert.equal(PROXY_RELEASE_SIGNING_ALGORITHMS.includes(algorithm), false);
+    }
     for (const key of unsupported) {
+      assert.equal(PROXY_RELEASE_SIGNING_ALGORITHMS.includes(key.asymmetricKeyType), false);
       const pem = key.export({ type: 'spki', format: 'pem' });
       for (const keys of [{ unsupported: pem }, { test: ed25519Pem, unsupported: pem }]) {
         writeFileSync(releaseKeys, JSON.stringify(keys));

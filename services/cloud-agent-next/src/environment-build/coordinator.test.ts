@@ -806,13 +806,18 @@ describe('admission transaction re-checks', () => {
       status: 'canceling',
     });
 
+    // The conflict must re-arm stopping cleanup even when the earlier alarm was lost.
+    harness.alarms.length = 0;
     releases[0]!.resolve(null);
     await expect(inFlight).resolves.toEqual({
       status: 'conflict',
       reason: 'cleanup_pending',
       buildId: firstBuildId,
     });
+    expect(harness.alarms).toEqual([NOW]);
     expect(harness.store.activeBuild()?.state).toBe('stopping');
+    expect(harness.store.activeBuild()?.id).toBe(firstBuildId);
+    expect(harness.store.buildByRequest(REQUEST_ID_TWO)).toBeNull();
     expect(harness.store.latestTerminal()).toBeNull();
   });
 
@@ -837,6 +842,8 @@ describe('admission transaction re-checks', () => {
       state: 'queued',
       allocation_id: null,
     });
+    // The active build's queued wakeup was lost before the raced request arrived.
+    harness.alarms.length = 0;
     runtime.resolve(null);
 
     await expect(pending).resolves.toEqual({
@@ -844,7 +851,9 @@ describe('admission transaction re-checks', () => {
       reason: 'build_in_progress',
       buildId: OTHER_BUILD_ID,
     });
+    expect(harness.alarms).toEqual([NOW + PREPARING_TICK_MS]);
     expect(harness.store.activeBuild()?.id).toBe(OTHER_BUILD_ID);
+    expect(harness.store.buildByRequest(REQUEST_ID_TWO)).toBeNull();
   });
 
   it('returns revision_superseded instead of backoff for a superseded revision after a scope change', async () => {
@@ -1134,6 +1143,31 @@ describe('admission transaction re-checks', () => {
         buildId: admittedBuildId,
       },
     });
+  });
+
+  it('re-arms the active build wakeup when snapshot resolution needs a replacement build', async () => {
+    const harness = await createHarness();
+    seedBuild(harness.store, {
+      id: BUILD_ID,
+      request_id: REQUEST_ID,
+      revision: SCOPE.configurationRevision,
+      state: 'preparing',
+      deadline_at: NOW + 30 * 60_000,
+    });
+
+    const resolution = await harness.coordinator.resolveSnapshot({
+      reference: SCOPE,
+      actorUserId: ACTOR_USER_ID,
+      provider: 'cloudflare-containers',
+    });
+
+    expect(resolution).toMatchObject({
+      snapshot: null,
+      reason: 'missing',
+      admission: { status: 'active', buildId: BUILD_ID },
+    });
+    expect(harness.store.activeBuild()?.id).toBe(BUILD_ID);
+    expect(harness.alarms).toEqual([NOW + PREPARING_TICK_MS]);
   });
 });
 

@@ -2785,10 +2785,13 @@ export async function POST(
     // (GitHub has no check run; GitLab must not post a blocking commit status either). It drives
     // BOTH the gate result and the injected section's wording, so they can never disagree.
     // Advisory (decision `null`) never gates; a code-`block` under Unanimous/Majority fails the check.
+    // Fail closed: a completed automated council review whose result could not be computed
+    // (e.g. council config was removed while the review was in flight) gates as `fail` rather
+    // than passing with unverifiable coverage and governance.
     const isCompletedCouncil = status === 'completed' && review.review_type === 'council';
     const councilGates = isCompletedCouncil && !isManualReview;
     const effectiveGateResult = isCompletedCouncil
-      ? councilGates && councilResult && councilDecisionBlocksMerge(councilResult.decision)
+      ? councilGates && (!councilResult || councilDecisionBlocksMerge(councilResult.decision))
         ? 'fail'
         : 'pass'
       : storedFindingsBlockMerge

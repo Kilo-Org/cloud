@@ -981,8 +981,11 @@ HTTP uses `POST /v1/presence/instances/:instanceID/commands` with a sync grant a
 are accepted. The same handler returns 200
 `{commandID,instanceID,status:"replied",body}` if the runner replies within ten
 seconds, or 202 `{commandID,instanceID,status:"unknown"}` otherwise. An ambiguous
-RPC transport failure also returns 202, adding `outcome:"unknown"` instead of
-claiming execution failed. Timeout/transport loss does not prove non-execution.
+runner transport failure reports the same unknown outcome on sockets
+(`command_status {status:"unknown"}`) and HTTP instead of `instance_offline`. An
+ambiguous RPC transport failure also returns 202, adding `outcome:"unknown"`
+instead of claiming execution failed. Timeout/transport loss does not prove
+non-execution.
 Late runner `command_not_found` replies are informational: routing has expired
 or the controller left; do not retry the reply. Live request/reply needs no fake/control session.
 

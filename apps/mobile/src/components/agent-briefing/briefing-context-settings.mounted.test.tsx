@@ -596,7 +596,7 @@ it('settles the confirm flow when the dialog is dismissed', async () => {
   });
 });
 
-it('routes a failed save through the announcing toast', () => {
+it('routes a failed save through the announcing error toast', () => {
   const mounted = mount(true);
   const onError = paid.mutationOptions?.onError;
   if (!onError) {

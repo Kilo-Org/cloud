@@ -6464,7 +6464,7 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   );
   assert.equal(
     steps.find(step => step.name === 'Run tests').if.trim(),
-    `!matrix.workspace.bin && matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && matrix.workspace.name != 'cloudflare-session-sync' && matrix.workspace.name != 'cloudflare-internal-read-proxy' && matrix.workspace.name != 'kilo-extension' && ${cached}`
+    `!matrix.workspace.bin && matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && matrix.workspace.name != 'cloudflare-session-sync' && matrix.workspace.name != 'notifications' && matrix.workspace.name != 'cloudflare-internal-read-proxy' && matrix.workspace.name != 'kilo-extension' && ${cached}`
   );
   assert.equal(
     steps.find(step => step.name === 'Run kilo-extension tests').if.trim(),
@@ -7493,22 +7493,14 @@ test('the typecheck script caps the workspace concurrency', () => {
 
 test('the STS suite partitions are in the required test fan-in', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
-  // The four mint files run in one row, the rest of the Workers suite runs in
-  // twelve shards and the node suite in four shards.
+  // Each of the four mint files runs in its own row, the rest of the Workers
+  // suite runs in twenty-four shards and the node suite in four shards.
   const suites = [
-    'mint',
-    'rest-1',
-    'rest-2',
-    'rest-3',
-    'rest-4',
-    'rest-5',
-    'rest-6',
-    'rest-7',
-    'rest-8',
-    'rest-9',
-    'rest-10',
-    'rest-11',
-    'rest-12',
+    'mint-core',
+    'mint-policy',
+    'mint-ci',
+    'mint-refusals',
+    ...Array.from({ length: 24 }, (_, index) => `rest-${index + 1}`),
     'node-1',
     'node-2',
     'node-3',
@@ -7517,7 +7509,7 @@ test('the STS suite partitions are in the required test fan-in', () => {
   for (const suite of suites) {
     assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
   }
-  assert.doesNotMatch(matrix.run, /suite:"mint-/, 'the per-file mint partitions are gone');
+  assert.doesNotMatch(matrix.run, /suite:"mint"/, 'the single mint row is gone');
   const workspace = ciJobs['workspace-tests'];
   assert.deepEqual(workspace.strategy.matrix, {
     workspace: '${{ fromJson(needs.changes.outputs.workspace_matrix) }}',
@@ -7528,16 +7520,15 @@ test('the STS suite partitions are in the required test fan-in', () => {
     readFileSync(new URL('../services/sts/package.json', import.meta.url), 'utf8')
   );
   assert.equal(scripts.test, 'pnpm run test:workers && pnpm run test:node');
-  const workerTest = 'pnpm --filter cloudflare-sts run test:workers';
   const mint = workspace.steps.find(step => step.name === 'Run STS mint tests');
   assert.equal(
     mint?.if,
-    "matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'mint' && steps.check_cache.outputs.cache-hit != 'true'"
+    "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'mint-') && steps.check_cache.outputs.cache-hit != 'true'"
   );
-  assert.equal(mint?.env, undefined);
+  assert.equal(mint?.env.SUITE, '${{ matrix.workspace.suite }}');
   assert.equal(
     mint?.run,
-    `${workerTest} "test/worker/mint-core.test.ts" "test/worker/mint-policy.test.ts" "test/worker/mint-ci.test.ts" "test/worker/mint-refusals.test.ts"`
+    'pnpm --filter cloudflare-sts run test:workers "test/worker/$SUITE.test.ts"'
   );
 
   const rest = workspace.steps.find(step => step.name === 'Run remaining STS tests');
@@ -7548,7 +7539,7 @@ test('the STS suite partitions are in the required test fan-in', () => {
   assert.equal(rest?.env.SUITE, '${{ matrix.workspace.suite }}');
   assert.match(
     rest?.run,
-    /SHARD="\$\{SUITE#rest-\}"\s+pnpm --filter cloudflare-sts run test:workers --exclude 'test\/worker\/mint-\*\.test\.ts' --shard="\$SHARD\/12"/
+    /SHARD="\$\{SUITE#rest-\}"\s+pnpm --filter cloudflare-sts run test:workers --exclude 'test\/worker\/mint-\*\.test\.ts' --shard="\$SHARD\/24"/
   );
 
   const node = workspace.steps.find(step => step.name === 'Run STS repo and runtime tests');
@@ -7566,18 +7557,7 @@ test('the STS suite partitions are in the required test fan-in', () => {
 test('the UTS suite partitions are in the required test fan-in', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   const suites = [
-    'shard-1',
-    'shard-2',
-    'shard-3',
-    'shard-4',
-    'shard-5',
-    'shard-6',
-    'shard-7',
-    'shard-8',
-    'shard-9',
-    'shard-10',
-    'shard-11',
-    'shard-12',
+    ...Array.from({ length: 24 }, (_, index) => `shard-${index + 1}`),
     'repo-script-1',
     'repo-script-2',
     'repo-script-3',
@@ -7595,7 +7575,7 @@ test('the UTS suite partitions are in the required test fan-in', () => {
   assert.equal(uts?.env.SUITE, '${{ matrix.workspace.suite }}');
   assert.match(
     uts?.run,
-    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter cloudflare-uts run test:workers --shard="\$SHARD\/12"/
+    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter cloudflare-uts run test:workers --shard="\$SHARD\/24"/
   );
 });
 
@@ -7614,7 +7594,7 @@ test('the workspace matrix narrows STS and UTS to the repository suites for Work
   );
 });
 
-test('the kilo-chat suite fans out across three Vitest shards', () => {
+test('the kilo-chat suite fans out across six Vitest shards', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.match(matrix.run, /elif \$n == "kilo-chat" then/);
   const workspace = ciJobs['workspace-tests'];
@@ -7626,7 +7606,7 @@ test('the kilo-chat suite fans out across three Vitest shards', () => {
   assert.equal(run?.env.SUITE, '${{ matrix.workspace.suite }}');
   assert.match(
     run?.run,
-    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter kilo-chat exec vitest run --shard="\$SHARD\/3"/
+    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter kilo-chat exec vitest run --shard="\$SHARD\/6"/
   );
 });
 
@@ -7830,7 +7810,7 @@ test('warm check hits transfer no dependency store', () => {
       ciJobContext({
         runner: 'kwf-spot-7',
         event: 'pull_request',
-        workspace: { name: 'cloudflare-sts', suite: 'mint' },
+        workspace: { name: 'cloudflare-sts', suite: 'mint-core' },
         steps: hits,
       }),
     ],
@@ -7895,7 +7875,7 @@ test('warm check misses retain install and check', () => {
         ciJobContext({
           runner: 'kwf-spot-7',
           event: 'pull_request',
-          workspace: { name: 'cloudflare-sts', suite: 'mint' },
+          workspace: { name: 'cloudflare-sts', suite: 'mint-core' },
           steps: {
             check_key: { outputs: { cacheable: 'true', key: 'miss' } },
             check_cache: { outputs: { 'cache-hit': cacheHit } },
@@ -8360,7 +8340,7 @@ test('Blacksmith keeps its Node cache before setup', () => {
       ciJobContext({
         runner: 'ubuntu-latest',
         event: 'pull_request',
-        workspace: { name: 'cloudflare-sts', suite: 'mint' },
+        workspace: { name: 'cloudflare-sts', suite: 'mint-core' },
         steps: {
           check_key: { outputs: { cacheable: 'true', key: 'miss' } },
           check_cache: { outputs: { 'cache-hit': '' } },
@@ -8606,7 +8586,7 @@ test('Blacksmith executes the base step order for every job on hit and miss', ()
       miss: ciJobContext({
         runner,
         event: 'push',
-        workspace: { name: 'cloudflare-sts', suite: 'mint' },
+        workspace: { name: 'cloudflare-sts', suite: 'mint-core' },
         steps: {
           check_key: { outputs: { cacheable: 'true', key: 'ws' } },
           check_cache: { outputs: { 'cache-hit': '' } },
@@ -8615,7 +8595,7 @@ test('Blacksmith executes the base step order for every job on hit and miss', ()
       hit: ciJobContext({
         runner,
         event: 'push',
-        workspace: { name: 'cloudflare-sts', suite: 'mint' },
+        workspace: { name: 'cloudflare-sts', suite: 'mint-core' },
         steps: {
           check_key: { outputs: { cacheable: 'true', key: 'ws' } },
           check_cache: { outputs: { 'cache-hit': 'true' } },
@@ -9571,8 +9551,10 @@ test('packed commands and install filters match the legacy workflow steps', () =
   };
   const cases = [
     [{ name: '@kilocode/db', dir: 'packages/db' }, 'Run tests'],
-    [{ name: 'cloudflare-sts', dir: 'services/sts', suite: 'mint' }, 'Run STS mint tests'],
-    [{ name: 'cloudflare-sts', dir: 'services/sts', suite: 'rest-12' }, 'Run remaining STS tests'],
+    ...['mint-core', 'mint-policy', 'mint-ci', 'mint-refusals', 'rest-1', 'rest-24'].map(suite => [
+      { name: 'cloudflare-sts', dir: 'services/sts', suite },
+      suite.startsWith('mint-') ? 'Run STS mint tests' : 'Run remaining STS tests',
+    ]),
     [
       { name: 'cloudflare-sts', dir: 'services/sts', suite: 'node-4' },
       'Run STS repo and runtime tests',
@@ -9585,30 +9567,45 @@ test('packed commands and install filters match the legacy workflow steps', () =
       },
       'Run internal-read-proxy test shards',
     ],
-    [
-      { name: 'cloudflare-uts', dir: 'services/uts', suite: 'shard-12' },
+    ...[1, 24].map(shard => [
+      { name: 'cloudflare-uts', dir: 'services/uts', suite: `shard-${shard}` },
       'Run UTS Worker test shards',
-    ],
+    ]),
     ...[1, 2, 3, 4].map(shard => [
       { name: 'cloudflare-uts', dir: 'services/uts', suite: `repo-script-${shard}` },
       'Run UTS repo, script, and unit tests',
     ]),
-    [
-      { name: 'auto-routing-benchmark', dir: 'services/auto-routing-benchmark', suite: 'vitest-4' },
+    ...[1, 8].map(shard => [
+      {
+        name: 'auto-routing-benchmark',
+        dir: 'services/auto-routing-benchmark',
+        suite: `vitest-${shard}`,
+      },
       'Run auto-routing-benchmark vitest tests',
-    ],
-    [
-      { name: 'auto-routing-benchmark', dir: 'services/auto-routing-benchmark', suite: 'deploy' },
+    ]),
+    ...['deploy-1', 'deploy-2', 'legacy-cancel-1', 'legacy-cancel-2'].map(suite => [
+      { name: 'auto-routing-benchmark', dir: 'services/auto-routing-benchmark', suite },
       'Run auto-routing-benchmark deploy tests',
-    ],
-    [{ name: 'kilo-chat', dir: 'services/kilo-chat', suite: 'shard-3' }, 'Run kilo-chat tests'],
-    [
-      { name: 'cloudflare-session-sync', dir: 'services/session-sync', suite: 'shard-2' },
+    ]),
+    ...[1, 6].map(shard => [
+      { name: 'kilo-chat', dir: 'services/kilo-chat', suite: `shard-${shard}` },
+      'Run kilo-chat tests',
+    ]),
+    ...[1, 8].map(shard => [
+      { name: 'cloudflare-session-sync', dir: 'services/session-sync', suite: `shard-${shard}` },
       'Run session-sync vitest shards',
-    ],
+    ]),
     [
       { name: 'cloudflare-session-sync', dir: 'services/session-sync', suite: 'scripts' },
       'Run session-sync script tests',
+    ],
+    ...[1, 4].map(shard => [
+      { name: 'notifications', dir: 'services/notifications', suite: `workers-${shard}` },
+      'Run notifications Worker test shards',
+    ]),
+    [
+      { name: 'notifications', dir: 'services/notifications', suite: 'node' },
+      'Run notifications Node tests',
     ],
   ];
   for (const [member, stepName] of cases) {

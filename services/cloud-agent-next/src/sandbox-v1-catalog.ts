@@ -1,13 +1,11 @@
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
-import type { AgentSandboxProvider } from './shared/sandbox-provider.js';
+import { PROVIDER_DESCRIPTORS, type AgentSandboxProvider } from './shared/sandbox-provider.js';
 
 /** The clean public size vocabulary of the `/v1` API. */
 export const SANDBOX_SIZES = ['small', 'medium', 'large'] as const;
 export type V1Size = (typeof SANDBOX_SIZES)[number];
 
 type CatalogEntry = {
-  /** Retired providers still decode from stored rows, but start no new compute. */
-  retired: boolean;
   internalProvider: AgentSandboxProvider;
   worktreeProvider: 'aws' | 'cloudflare-containers' | 'vercel';
   allocations: Readonly<Partial<Record<V1Size, SandboxAllocation>>>;
@@ -20,7 +18,6 @@ type CatalogEntry = {
  */
 export const SANDBOX_PROVIDER_CATALOG = {
   'aws-ec2': {
-    retired: false,
     internalProvider: 'aws-ec2',
     worktreeProvider: 'aws',
     allocations: {
@@ -31,13 +28,11 @@ export const SANDBOX_PROVIDER_CATALOG = {
   },
   // Legacy decode only: Vercel compute is retired and starts nothing.
   vercel: {
-    retired: true,
     internalProvider: 'vercel',
     worktreeProvider: 'vercel',
     allocations: {},
   },
   'kilo-managed': {
-    retired: false,
     internalProvider: 'cloudflare-containers',
     worktreeProvider: 'cloudflare-containers',
     allocations: {
@@ -48,19 +43,22 @@ export const SANDBOX_PROVIDER_CATALOG = {
 } as const satisfies Record<string, CatalogEntry>;
 
 export type StoredSandboxProvider = keyof typeof SANDBOX_PROVIDER_CATALOG;
+type InternalProviderOf<Provider extends StoredSandboxProvider> =
+  (typeof SANDBOX_PROVIDER_CATALOG)[Provider]['internalProvider'];
+type IsRetired<Provider extends StoredSandboxProvider> =
+  (typeof PROVIDER_DESCRIPTORS)[InternalProviderOf<Provider>]['retired'];
+
 export type V1Provider = {
-  [
-    Provider in StoredSandboxProvider
-  ]: (typeof SANDBOX_PROVIDER_CATALOG)[Provider]['retired'] extends true ? never : Provider;
+  [Provider in StoredSandboxProvider]: IsRetired<Provider> extends true ? never : Provider;
 }[StoredSandboxProvider];
 
 export const STORED_SANDBOX_PROVIDERS = Object.keys(
   SANDBOX_PROVIDER_CATALOG
 ) as unknown as readonly [StoredSandboxProvider, ...StoredSandboxProvider[]];
 
-export const PUBLIC_SANDBOX_PROVIDERS = Object.keys(SANDBOX_PROVIDER_CATALOG).filter(
-  provider => !SANDBOX_PROVIDER_CATALOG[provider as StoredSandboxProvider].retired
-) as unknown as readonly [V1Provider, ...V1Provider[]];
+export const PUBLIC_SANDBOX_PROVIDERS = Object.entries(SANDBOX_PROVIDER_CATALOG)
+  .filter(([, entry]) => !PROVIDER_DESCRIPTORS[entry.internalProvider].retired)
+  .map(([provider]) => provider) as unknown as readonly [V1Provider, ...V1Provider[]];
 
 /**
  * The one provider table: each provider lists only the sizes that select a distinct allocation.

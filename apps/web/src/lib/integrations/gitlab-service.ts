@@ -2410,6 +2410,12 @@ async function writeStoredProjectAccessToken(
     if (!currentIntegration || readGitLabAccountId(currentIntegration) !== authorizedAccountId) {
       throw new Error('GitLab integration changed while storing project credential');
     }
+    if (!isPlatformIntegrationHealthy(currentIntegration)) {
+      throw new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: GITLAB_RECONNECT_REQUIRED_MESSAGE,
+      });
+    }
     if (unenrolledFence) {
       // Revalidate the unenrolled fallback under the integration lifecycle lock: an enrollment,
       // tombstone, reconnect or deselection that committed after the initial read must roll back
@@ -2438,7 +2444,6 @@ async function writeStoredProjectAccessToken(
         : [];
       const stillUnenrolled =
         !hasForgeGrantMetadataKey(currentMetadata, GITLAB_FORGE_GRANT_METADATA_KEY) &&
-        isPlatformIntegrationHealthy(currentIntegration) &&
         reviewerConfig !== undefined &&
         configAllowsGitLabProject(
           reviewerConfig.config,

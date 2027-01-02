@@ -569,7 +569,7 @@ function logUpstreamFetchFailure(input: {
  */
 function throwUpstreamFetchFailure(input: {
   path: string;
-  row: CatalogRow;
+  kind: CatalogRow['kind'];
   method: string;
   aborted: boolean;
   error: unknown;
@@ -577,13 +577,13 @@ function throwUpstreamFetchFailure(input: {
 }): never {
   logUpstreamFetchFailure({
     path: input.path,
-    kind: input.row.kind,
+    kind: input.kind,
     method: input.method,
     aborted: input.aborted,
     error: input.error,
     trace: input.trace,
   });
-  if (input.row.kind === 'mutation') {
+  if (input.kind === 'mutation') {
     // The request may have reached apps/web before the connection failed, so
     // the write's outcome is unknown: say so instead of telling the agent to
     // retry blindly.
@@ -924,6 +924,172 @@ function utsAuthorityRefusal(
   }
 }
 
+const MAX_CATALOG_BATCH_SIZE = 25;
+const MAX_CATALOG_BATCH_URL_LENGTH = 6_000;
+
+type CatalogRequestResult = {
+  status: number;
+  ok: boolean;
+  body: unknown;
+};
+
+/**
+ * Execute one upstream catalog HTTP request with the shared deadline, redirect,
+ * response-size, abort, tracing, and pre-dispatch 503 protections. Callers own
+ * URL/header construction and translate the parsed body into their result shape.
+ */
+async function performCatalogRequest(options: {
+  path: string;
+  kind: CatalogRow['kind'];
+  method: 'GET' | 'POST';
+  url: URL;
+  headers: Record<string, string>;
+  body?: string;
+  fetchImpl: typeof fetch;
+  maxResponseBytes: number;
+  timeoutMs: number;
+  signal?: AbortSignal;
+  trace?: TraceContext;
+  utsCredential: boolean;
+}): Promise<CatalogRequestResult> {
+  const {
+    path,
+    kind,
+    method,
+    url,
+    headers,
+    fetchImpl,
+    maxResponseBytes,
+    timeoutMs,
+    signal,
+    trace,
+  } = options;
+  const controller = new AbortController();
+  const onCallerAbort = () => {
+    controller.abort(signal?.reason);
+  };
+  if (signal?.aborted) {
+    controller.abort(signal.reason);
+  } else if (signal) {
+    signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('Upstream catalog fetch timed out', 'TimeoutError'));
+  }, timeoutMs);
+
+  // An empty POST body is a 400. Use an empty object for procedures without input.
+  // Never follow redirects: the request carries the live Kilo bearer and organization header.
+  const init: RequestInit =
+    method === 'POST'
+      ? {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          redirect: 'manual',
+          signal: controller.signal,
+          body: options.body ?? '{}',
+        }
+      : {
+          method: 'GET',
+          headers,
+          redirect: 'manual',
+          signal: controller.signal,
+        };
+
+  let response: Response;
+  let bodyRead: BoundedResponseRead;
+  try {
+    try {
+      response = await fetchImpl(url.toString(), init);
+    } catch (error) {
+      if (
+        signal?.aborted &&
+        (error === signal.reason || diagnosticErrorName(error) === 'AbortError')
+      ) {
+        throw error;
+      }
+      throwUpstreamFetchFailure({
+        path,
+        kind,
+        method,
+        aborted:
+          controller.signal.aborted === true ||
+          signal?.aborted === true ||
+          diagnosticErrorName(error) === 'AbortError' ||
+          diagnosticErrorName(error) === 'TimeoutError',
+        error,
+        trace,
+      });
+    }
+
+    if (
+      String(response.type) === 'opaqueredirect' ||
+      (response.status >= 300 && response.status < 400)
+    ) {
+      await response.body?.cancel().catch(() => {});
+      if (kind === 'mutation') {
+        throw ambiguousMutationFailure(path);
+      }
+      throw new JsonRpcFailure(
+        INTERNAL_ERROR,
+        `The Kilo API redirected "${path}" (HTTP ${response.status}); redirects are not followed.`,
+        { path, httpStatus: response.status }
+      );
+    }
+
+    bodyRead = await readBoundedResponseJson(response, maxResponseBytes, controller.signal);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onCallerAbort);
+  }
+
+  if (!bodyRead.ok) {
+    if (bodyRead.reason === 'read_error') {
+      if (signal?.aborted) {
+        throw bodyRead.error;
+      }
+      throwUpstreamFetchFailure({
+        path,
+        kind,
+        method,
+        aborted:
+          controller.signal.aborted === true ||
+          signal?.aborted === true ||
+          diagnosticErrorName(bodyRead.error) === 'AbortError' ||
+          diagnosticErrorName(bodyRead.error) === 'TimeoutError',
+        error: bodyRead.error,
+        trace,
+      });
+    }
+    if (kind === 'mutation') {
+      throw ambiguousMutationFailure(path);
+    }
+    throw new JsonRpcFailure(
+      INTERNAL_ERROR,
+      `The Kilo API response for "${path}" exceeded the maximum allowed size.`,
+      { path, ...(response.ok ? {} : { httpStatus: response.status }) }
+    );
+  }
+
+  const body: unknown = bodyRead.body;
+
+  if (
+    options.utsCredential &&
+    response.status === 503 &&
+    PreDispatchUnavailableSchema.safeParse(body).success
+  ) {
+    const retryAfterSeconds = Number(response.headers.get('retry-after'));
+    if (Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds > 0) {
+      throw new JsonRpcFailure(
+        INTERNAL_ERROR,
+        `The Kilo API could not authorize "${path}" before dispatch. Retry after ${retryAfterSeconds} seconds.`,
+        { path, httpStatus: 503, retryable: true, retryAfterSeconds }
+      );
+    }
+  }
+
+  return { status: response.status, ok: response.ok, body };
+}
+
 /**
  * The upstream forwarding path once scoped authority has already been checked
  * by the caller. Not exported: public entry points keep the fail-closed check.
@@ -978,132 +1144,23 @@ async function fetchCatalogCallAfterAuthority(options: {
     headers[ORGANIZATION_ID_HEADER] = auth.organizationId;
   }
 
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const timeoutMs = options.timeoutMs ?? CATALOG_FETCH_TIMEOUT_MS;
-  const maxResponseBytes = options.maxResponseBytes ?? MAX_CATALOG_RESPONSE_BYTES;
-  const controller = new AbortController();
-  const onCallerAbort = () => {
-    controller.abort(options.signal?.reason);
-  };
-  if (options.signal?.aborted) {
-    controller.abort(options.signal.reason);
-  } else if (options.signal) {
-    options.signal.addEventListener('abort', onCallerAbort, { once: true });
-  }
-  const timer = setTimeout(() => {
-    controller.abort(new DOMException('Upstream catalog fetch timed out', 'TimeoutError'));
-  }, timeoutMs);
+  const result = await performCatalogRequest({
+    path,
+    kind: row.kind,
+    method: postInput ? 'POST' : 'GET',
+    url,
+    headers,
+    ...(postInput ? { body: JSON.stringify(sendInput ? input : {}) } : {}),
+    fetchImpl: options.fetchImpl ?? fetch,
+    maxResponseBytes: options.maxResponseBytes ?? MAX_CATALOG_RESPONSE_BYTES,
+    timeoutMs: options.timeoutMs ?? CATALOG_FETCH_TIMEOUT_MS,
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.trace ? { trace: options.trace } : {}),
+    utsCredential: auth.credential === 'uts',
+  });
 
-  // An empty POST body is a 400. Use an empty object for procedures without input.
-  // Never follow redirects: the request carries the live Kilo bearer and organization header.
-  const init: RequestInit = postInput
-    ? {
-        method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        redirect: 'manual',
-        signal: controller.signal,
-        body: JSON.stringify(sendInput ? input : {}),
-      }
-    : {
-        method: 'GET',
-        headers,
-        redirect: 'manual',
-        signal: controller.signal,
-      };
-
-  let response: Response;
-  let bodyRead: BoundedResponseRead;
-  try {
-    try {
-      response = await fetchImpl(url.toString(), init);
-    } catch (error) {
-      if (
-        options.signal?.aborted &&
-        (error === options.signal.reason || diagnosticErrorName(error) === 'AbortError')
-      ) {
-        throw error;
-      }
-      throwUpstreamFetchFailure({
-        path,
-        row,
-        method: postInput ? 'POST' : 'GET',
-        aborted:
-          controller.signal.aborted === true ||
-          options.signal?.aborted === true ||
-          diagnosticErrorName(error) === 'AbortError' ||
-          diagnosticErrorName(error) === 'TimeoutError',
-        error,
-        trace: options.trace,
-      });
-    }
-
-    if (
-      String(response.type) === 'opaqueredirect' ||
-      (response.status >= 300 && response.status < 400)
-    ) {
-      await response.body?.cancel().catch(() => {});
-      if (row.kind === 'mutation') {
-        throw ambiguousMutationFailure(path);
-      }
-      throw new JsonRpcFailure(
-        INTERNAL_ERROR,
-        `The Kilo API redirected "${path}" (HTTP ${response.status}); redirects are not followed.`,
-        { path, httpStatus: response.status }
-      );
-    }
-
-    bodyRead = await readBoundedResponseJson(response, maxResponseBytes, controller.signal);
-  } finally {
-    clearTimeout(timer);
-    options.signal?.removeEventListener('abort', onCallerAbort);
-  }
-
-  if (!bodyRead.ok) {
-    if (bodyRead.reason === 'read_error') {
-      if (options.signal?.aborted) {
-        throw bodyRead.error;
-      }
-      throwUpstreamFetchFailure({
-        path,
-        row,
-        method: postInput ? 'POST' : 'GET',
-        aborted:
-          controller.signal.aborted === true ||
-          options.signal?.aborted === true ||
-          diagnosticErrorName(bodyRead.error) === 'AbortError' ||
-          diagnosticErrorName(bodyRead.error) === 'TimeoutError',
-        error: bodyRead.error,
-        trace: options.trace,
-      });
-    }
-    if (row.kind === 'mutation') {
-      throw ambiguousMutationFailure(path);
-    }
-    throw new JsonRpcFailure(
-      INTERNAL_ERROR,
-      `The Kilo API response for "${path}" exceeded the maximum allowed size.`,
-      { path, ...(response.ok ? {} : { httpStatus: response.status }) }
-    );
-  }
-
-  const body: unknown = bodyRead.body;
-
-  if (
-    auth.credential === 'uts' &&
-    response.status === 503 &&
-    PreDispatchUnavailableSchema.safeParse(body).success
-  ) {
-    const retryAfterSeconds = Number(response.headers.get('retry-after'));
-    if (Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds > 0) {
-      throw new JsonRpcFailure(
-        INTERNAL_ERROR,
-        `The Kilo API could not authorize "${path}" before dispatch. Retry after ${retryAfterSeconds} seconds.`,
-        { path, httpStatus: 503, retryable: true, retryAfterSeconds }
-      );
-    }
-  }
-
-  if (!response.ok) {
+  const { status, ok, body } = result;
+  if (!ok) {
     // A mutation that fails at the gateway/function layer — app.kilo.ai's
     // FUNCTION_INVOCATION_TIMEOUT 504, a 502 edge error — comes back non-2xx
     // with no tRPC error message. The POST reached the platform, so the write
@@ -1120,16 +1177,16 @@ async function fetchCatalogCallAfterAuthority(options: {
         // The app answered: a 5xx-class error can have landed the write, so it
         // is ambiguous; a 4xx-class error was raised before the write and keeps
         // the ordinary mapping below.
-        if (response.status >= 500) throw ambiguousMutationAppError(path, response.status);
+        if (status >= 500) throw ambiguousMutationAppError(path, status);
       } else {
         throw ambiguousMutationFailure(path);
       }
     }
-    throw toTrpcFailure(response.status, body as TrpcErrorBody, path);
+    throw toTrpcFailure(status, body as TrpcErrorBody, path);
   }
 
-  const result = isTrpcSuccessBody(body) ? body.result : null;
-  if (!result) {
+  const trpcResult = isTrpcSuccessBody(body) ? body.result : null;
+  if (!trpcResult) {
     // A 2xx whose body cannot be read, or is not a tRPC result, says the API
     // accepted the request but not that anything failed: for a mutation the
     // write may have landed, and reporting a failure would invite a duplicate.
@@ -1144,7 +1201,196 @@ async function fetchCatalogCallAfterAuthority(options: {
   }
   // A void procedure has no `data` key: serialize `null` so the agent gets a
   // success result instead of a false error for a write that landed.
-  return Object.prototype.hasOwnProperty.call(result, 'data') ? result.data : null;
+  return Object.prototype.hasOwnProperty.call(trpcResult, 'data') ? trpcResult.data : null;
+}
+
+export type CatalogQueryBatchMember = {
+  row: CatalogRow;
+  input: unknown;
+};
+
+export type CatalogQueryBatchOutcome =
+  | { ok: true; value: unknown }
+  | { ok: false; error: JsonRpcFailure };
+
+/**
+ * Run already-authorized catalog queries in bounded, URL-size-limited tRPC
+ * batch requests. Each member is validated before any upstream request, and
+ * mixed-success batch replies preserve per-member tRPC errors instead of
+ * failing the whole group. Whole-request failures (transport, redirect,
+ * response size, timeout, abort, malformed body) keep the query failure
+ * classification.
+ */
+export async function fetchCatalogQueriesBatch(options: {
+  queries: ReadonlyArray<CatalogQueryBatchMember>;
+  auth: ForwardedAuth;
+  webBaseUrl: string;
+  fetchImpl?: typeof fetch;
+  maxResponseBytes?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  trace?: TraceContext;
+}): Promise<CatalogQueryBatchOutcome[]> {
+  const { queries, auth, webBaseUrl } = options;
+  if (queries.length === 0) return [];
+
+  const prepared = queries.map((query, index) => {
+    if (query.row.kind !== 'query' || isMcpPostQuery(query.row.path)) {
+      throw new JsonRpcFailure(INTERNAL_ERROR, `Procedure "${query.row.path}" cannot be batched.`, {
+        path: query.row.path,
+      });
+    }
+    assertScopedCall(auth, query.row.path, query.input, query.row.kind);
+    if (auth.credential === 'uts') {
+      const refusal = utsAuthorityRefusal(query.row, query.input, auth);
+      if (refusal !== null) {
+        throw new JsonRpcFailure(JSON_RPC_ERROR_CODES.UNAUTHORIZED, refusal);
+      }
+    }
+    const sendInput = query.input !== undefined && query.input !== null;
+    let input: unknown = sendInput ? query.input : undefined;
+    if (
+      !sendInput &&
+      !isNoInputSchema(query.row.inputSchema) &&
+      query.row.inputSchema['type'] === 'object' &&
+      validatorFor(query.row.inputSchema).validate({}).valid
+    ) {
+      input = {};
+    }
+    const authPath =
+      auth.credential === 'uts' && auth.catalogScope === KILO_MCP_CATALOG_INVOKE_SCOPE
+        ? query.row.path
+        : undefined;
+    return { index, row: query.row, input, authPath };
+  });
+
+  type Prepared = (typeof prepared)[number];
+  const buildBatchUrl = (entries: ReadonlyArray<Prepared>): URL => {
+    const url = new URL(`/api/trpc/${entries.map(entry => entry.row.path).join(',')}`, webBaseUrl);
+    url.searchParams.set('batch', '1');
+    url.searchParams.set(
+      'input',
+      JSON.stringify(
+        Object.fromEntries(entries.map((entry, index) => [String(index), entry.input]))
+      )
+    );
+    return url;
+  };
+
+  // UTS invoke-scope tokens are procedure-bound, so separate batches by the
+  // authorization path; all other credentials can share one batch.
+  const buckets = new Map<string | undefined, Prepared[]>();
+  for (const entry of prepared) {
+    const bucket = buckets.get(entry.authPath);
+    if (bucket) bucket.push(entry);
+    else buckets.set(entry.authPath, [entry]);
+  }
+
+  const chunks: Array<{ entries: Prepared[]; url: URL; authPath: string | undefined }> = [];
+  const pushChunk = (entries: Prepared[]) => {
+    const first = entries[0];
+    if (!first) return;
+    chunks.push({
+      entries,
+      url: buildBatchUrl(entries),
+      authPath: first.authPath,
+    });
+  };
+  for (const bucket of buckets.values()) {
+    let current: Prepared[] = [];
+    for (const entry of bucket) {
+      const candidate = [...current, entry];
+      const candidateUrl = buildBatchUrl(candidate);
+      if (
+        current.length > 0 &&
+        (candidate.length > MAX_CATALOG_BATCH_SIZE ||
+          candidateUrl.toString().length > MAX_CATALOG_BATCH_URL_LENGTH)
+      ) {
+        pushChunk(current);
+        current = [entry];
+      } else {
+        current = candidate;
+      }
+    }
+    pushChunk(current);
+  }
+
+  const outcomes: CatalogQueryBatchOutcome[] = [];
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? CATALOG_FETCH_TIMEOUT_MS;
+  const maxResponseBytes = options.maxResponseBytes ?? MAX_CATALOG_RESPONSE_BYTES;
+
+  for (const chunk of chunks) {
+    const paths = chunk.entries.map(entry => entry.row.path);
+    const label = paths.join(',');
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      Authorization:
+        auth.credential === 'uts'
+          ? await auth.kiloApiAuthorization(chunk.authPath)
+          : auth.authorization,
+      ...traceHeaders(options.trace),
+    };
+    if (auth.organizationId) {
+      headers[ORGANIZATION_ID_HEADER] = auth.organizationId;
+    }
+
+    const result = await performCatalogRequest({
+      path: label,
+      kind: 'query',
+      method: 'GET',
+      url: chunk.url,
+      headers,
+      fetchImpl,
+      maxResponseBytes,
+      timeoutMs,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.trace ? { trace: options.trace } : {}),
+      utsCredential: auth.credential === 'uts',
+    });
+
+    if (!result.ok) {
+      throw toTrpcFailure(result.status, result.body as TrpcErrorBody, label);
+    }
+    if (!Array.isArray(result.body) || result.body.length !== chunk.entries.length) {
+      throw new JsonRpcFailure(
+        INTERNAL_ERROR,
+        `The Kilo API replied to "${label}" without a tRPC result body.`,
+        { path: label }
+      );
+    }
+
+    for (const [index, entry] of chunk.entries.entries()) {
+      const body: unknown = result.body[index];
+      if (isTrpcSuccessBody(body)) {
+        outcomes[entry.index] = {
+          ok: true,
+          value: Object.prototype.hasOwnProperty.call(body.result, 'data')
+            ? body.result.data
+            : null,
+        };
+        continue;
+      }
+      const errorValue =
+        typeof body === 'object' && body !== null && !Array.isArray(body)
+          ? (body as { error?: unknown }).error
+          : undefined;
+      if (typeof errorValue === 'object' && errorValue !== null && !Array.isArray(errorValue)) {
+        outcomes[entry.index] = {
+          ok: false,
+          error: toTrpcFailure(result.status, body as TrpcErrorBody, entry.row.path),
+        };
+        continue;
+      }
+      throw new JsonRpcFailure(
+        INTERNAL_ERROR,
+        `The Kilo API replied to "${label}" without a tRPC result body.`,
+        { path: label }
+      );
+    }
+  }
+
+  return outcomes;
 }
 
 /**

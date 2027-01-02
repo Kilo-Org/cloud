@@ -4,6 +4,7 @@ import {
   callCatalogEndpoint,
   executeProtectedCall,
   fetchCatalogCall,
+  fetchCatalogQueriesBatch,
   forwardCatalogCall,
   MAX_CATALOG_RESPONSE_BYTES,
   MAX_RESULT_BYTES,
@@ -13,6 +14,7 @@ import {
 } from './call';
 import {
   JsonRpcFailure,
+  ProtocolAuthorityFailure,
   type Catalog,
   type ForwardedAuth,
   type OtpSubmitOutcome,
@@ -1296,6 +1298,216 @@ describe('callCatalogEndpoint', () => {
         fetchImpl: fetchImpl as unknown as typeof fetch,
       })
     ).rejects.toThrow(/without a tRPC result body/);
+  });
+});
+
+describe('fetchCatalogQueriesBatch', () => {
+  it('sends one bounded tRPC batch and preserves member order, headers, and mixed outcomes', async () => {
+    const seen: Array<{ url: URL; init?: RequestInit }> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const rawUrl =
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      seen.push({ url: new URL(rawUrl), ...(init ? { init } : {}) });
+      return upstreamResponse(
+        [
+          { result: { data: { list: true } } },
+          {
+            error: {
+              message: 'Not found',
+              data: { code: 'NOT_FOUND', httpStatus: 404 },
+            },
+          },
+          { result: { data: 'echoed' } },
+        ],
+        207
+      );
+    }) as unknown as typeof fetch;
+
+    const outcomes = await fetchCatalogQueriesBatch({
+      queries: [
+        { row: testCatalog['organizations.list']!, input: {} },
+        { row: testCatalog['debug.getState']!, input: { verbose: true } },
+        { row: testCatalog['reports.echo']!, input: 'hi' },
+      ],
+      auth,
+      webBaseUrl: WEB_BASE_URL,
+      fetchImpl,
+      trace: {
+        traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        spanId: '00f067aa0ba902b7',
+      },
+    });
+
+    expect(seen).toHaveLength(1);
+    const request = seen[0]!;
+    expect(request.url.pathname).toBe('/api/trpc/organizations.list,debug.getState,reports.echo');
+    expect(request.url.searchParams.get('batch')).toBe('1');
+    expect(JSON.parse(request.url.searchParams.get('input') ?? '{}')).toEqual({
+      '0': {},
+      '1': { verbose: true },
+      '2': 'hi',
+    });
+    expect(request.init?.headers).toMatchObject({
+      Authorization: 'Bearer tok_123',
+      'x-kilocode-organizationid': 'org-uuid-1',
+      traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+    });
+    expect(outcomes[0]).toEqual({ ok: true, value: { list: true } });
+    expect(outcomes[1]).toMatchObject({
+      ok: false,
+      error: {
+        code: -32000,
+        data: { path: 'debug.getState', trpcCode: 'NOT_FOUND', httpStatus: 404 },
+      },
+    });
+    expect(outcomes[2]).toEqual({ ok: true, value: 'echoed' });
+  });
+
+  it('validates every batch member before any upstream request', async () => {
+    const fetchImpl = vi.fn();
+    const childAuth: ForwardedAuth = {
+      authorization: 'Bearer tok',
+      kiloUserId: 'u_owner',
+      clientId: 'cloud-agent',
+      cloudAgentAuthority: {
+        version: 1,
+        ownerId: 'u_owner',
+        organizationId: null,
+        parentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        authorizationId: '22222222-2222-4222-8222-222222222222',
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      },
+    };
+    const childRow = {
+      ...testCatalog['organizations.list']!,
+      path: 'cloudAgentNext.getSession',
+    };
+    await expect(
+      fetchCatalogQueriesBatch({
+        queries: [
+          {
+            row: childRow,
+            input: { cloudAgentSessionId: 'workspace_33333333-3333-4333-8333-333333333333' },
+          },
+          { row: childRow, input: {} },
+        ],
+        auth: childAuth,
+        webBaseUrl: WEB_BASE_URL,
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      })
+    ).rejects.toBeInstanceOf(ProtocolAuthorityFailure);
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    const mutationRow = {
+      ...testCatalog['organizations.list']!,
+      path: 'cloudAgentNext.interruptSession',
+      kind: 'mutation' as const,
+    };
+    await expect(
+      fetchCatalogQueriesBatch({
+        queries: [{ row: mutationRow, input: {} }],
+        auth,
+        webBaseUrl: WEB_BASE_URL,
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      })
+    ).rejects.toMatchObject({ message: /cannot be batched/ });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('splits queries into URL-size-limited batches and reassembles outcomes in order', async () => {
+    const queries = Array.from({ length: 12 }, (_, index) => ({
+      row: testCatalog['debug.getState']!,
+      input: { verbose: true, marker: `${index}-${'x'.repeat(700)}` },
+    }));
+    const urls: string[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const rawUrl =
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      urls.push(rawUrl);
+      const url = new URL(rawUrl);
+      const paths = url.pathname.slice('/api/trpc/'.length).split(',');
+      const raw = JSON.parse(url.searchParams.get('input') ?? '{}') as Record<
+        string,
+        { marker?: string }
+      >;
+      return upstreamResponse(
+        paths.map((_path, index) => ({ result: { data: raw[String(index)]?.marker } }))
+      );
+    }) as unknown as typeof fetch;
+
+    const outcomes = await fetchCatalogQueriesBatch({
+      queries,
+      auth,
+      webBaseUrl: WEB_BASE_URL,
+      fetchImpl,
+    });
+    expect(urls.length).toBeGreaterThan(1);
+    for (const url of urls) {
+      expect(url.length).toBeLessThanOrEqual(6_000);
+      const paths = new URL(url).pathname.slice('/api/trpc/'.length).split(',');
+      expect(paths.length).toBeLessThanOrEqual(25);
+    }
+    expect(outcomes.map(outcome => (outcome.ok ? outcome.value : undefined))).toEqual(
+      queries.map(query => query.input.marker)
+    );
+  });
+
+  it('keeps redirect, response-size, and abort protections for batched queries', async () => {
+    const query = { row: testCatalog['organizations.list']!, input: {} };
+    const redirectFetch = vi.fn(
+      async () => new Response(null, { status: 302, headers: { Location: 'https://evil.test' } })
+    ) as unknown as typeof fetch;
+    await expect(
+      fetchCatalogQueriesBatch({
+        queries: [query],
+        auth,
+        webBaseUrl: WEB_BASE_URL,
+        fetchImpl: redirectFetch,
+      })
+    ).rejects.toMatchObject({
+      message: expect.stringContaining('redirects are not followed'),
+      data: { httpStatus: 302 },
+    });
+
+    const oversizedBody = JSON.stringify([{ result: { data: 'x'.repeat(200) } }]);
+    const oversizedFetch = vi.fn(
+      async () =>
+        new Response(oversizedBody, {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+    ) as unknown as typeof fetch;
+    await expect(
+      fetchCatalogQueriesBatch({
+        queries: [query],
+        auth,
+        webBaseUrl: WEB_BASE_URL,
+        fetchImpl: oversizedFetch,
+        maxResponseBytes: 32,
+      })
+    ).rejects.toMatchObject({
+      message: expect.stringContaining('exceeded the maximum allowed size'),
+    });
+
+    const controller = new AbortController();
+    controller.abort();
+    const abortError = new DOMException('aborted', 'AbortError');
+    const seenAborted: boolean[] = [];
+    const abortFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seenAborted.push(init?.signal?.aborted === true);
+      throw abortError;
+    }) as unknown as typeof fetch;
+    await expect(
+      fetchCatalogQueriesBatch({
+        queries: [query],
+        auth,
+        webBaseUrl: WEB_BASE_URL,
+        fetchImpl: abortFetch,
+        signal: controller.signal,
+      })
+    ).rejects.toBe(abortError);
+    expect(seenAborted).toEqual([true]);
   });
 });
 

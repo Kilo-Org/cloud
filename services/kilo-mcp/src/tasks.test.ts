@@ -3,7 +3,9 @@ import catalogJson from '../catalog.json';
 import { createMcpHandler } from './index';
 import {
   getMcpTask,
+  getMcpTaskModern,
   getMcpTaskResult,
+  listMcpTasks,
   mapExecutionStatus,
   RELATED_TASK_META_KEY,
   TASKS_EXTENSION_ID,
@@ -102,6 +104,58 @@ function realMessageResultPayload(
       : {}),
     ...(opts.failure ? { failure: opts.failure } : {}),
   };
+}
+
+/**
+ * Wrap a single-procedure mock so the same handler answers both individual
+ * tRPC GETs and tRPC HTTP batch GETs (`?batch=1&input={"0":...}`).
+ */
+function batchAwareFetch(
+  handler: (url: URL, init?: RequestInit) => Response | Promise<Response>
+): typeof fetch {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(
+      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    );
+    if (url.searchParams.get('batch') !== '1') {
+      return handler(url, init);
+    }
+    const paths = url.pathname.slice('/api/trpc/'.length).split(',');
+    const rawInput = JSON.parse(url.searchParams.get('input') ?? '{}') as Record<string, unknown>;
+    const results = await Promise.all(
+      paths.map(async (path, index) => {
+        const singleUrl = new URL(`/api/trpc/${path}`, url);
+        const inputValue = rawInput[String(index)];
+        if (inputValue !== undefined) {
+          singleUrl.searchParams.set('input', JSON.stringify(inputValue));
+        }
+        const response = await handler(singleUrl, init);
+        const body = await response.json().catch(() => null);
+        if (response.ok && body && typeof body === 'object' && 'result' in body) {
+          return body as unknown;
+        }
+        return {
+          error: (body as { error?: unknown } | null)?.error ?? {
+            message: 'Upstream failure',
+            data: { httpStatus: response.status },
+          },
+        };
+      })
+    );
+    const hasError = results.some(
+      result => typeof result === 'object' && result !== null && 'error' in result
+    );
+    return new Response(JSON.stringify(results), {
+      status: hasError ? 207 : 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as unknown as typeof fetch;
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let index = 0; index < 30; index += 1) {
+    await Promise.resolve();
+  }
 }
 
 describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
@@ -220,10 +274,7 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
       }),
     };
 
-    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
-      const url = new URL(
-        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      );
+    const fetchImpl = batchAwareFetch(async url => {
       if (url.pathname === '/api/trpc/cloudAgentNext.listChildSessions') {
         return new Response(
           JSON.stringify({
@@ -280,7 +331,7 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
         );
       }
       return new Response('not found', { status: 404 });
-    }) as unknown as typeof fetch;
+    });
 
     const handler = createMcpHandler({
       catalog: CATALOG,
@@ -412,10 +463,7 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
   });
 
   it('skips NOT_FOUND children in tasks/list but propagates 500 upstream errors instead of returning empty tasks', async () => {
-    const notFoundFetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = new URL(
-        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      );
+    const notFoundFetch = batchAwareFetch(async url => {
       if (url.pathname === '/api/trpc/cloudAgentNext.listChildSessions') {
         return new Response(
           JSON.stringify({
@@ -432,7 +480,7 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
         }),
         { status: 404, headers: { 'Content-Type': 'application/json' } }
       );
-    }) as unknown as typeof fetch;
+    });
 
     const notFoundHandler = createMcpHandler({
       catalog: CATALOG,
@@ -451,10 +499,7 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     ).json()) as { result: { tasks: unknown[] } };
     expect(skipped.result.tasks).toEqual([]);
 
-    const errorFetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = new URL(
-        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      );
+    const errorFetch = batchAwareFetch(async url => {
       if (url.pathname === '/api/trpc/cloudAgentNext.listChildSessions') {
         return new Response(
           JSON.stringify({
@@ -474,7 +519,7 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
         }),
         { status: 500, headers: { 'Content-Type': 'application/json' } }
       );
-    }) as unknown as typeof fetch;
+    });
 
     const errorHandler = createMcpHandler({
       catalog: CATALOG,
@@ -1447,5 +1492,446 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     expect(first.createdAt).toBe('1970-01-01T00:00:00.000Z');
     expect(first.lastUpdatedAt).toBe('1970-01-01T00:00:00.000Z');
     expect(second.createdAt).toBe(first.createdAt);
+  });
+
+  it('batches tasks/list hydration and discovery waves while preserving order and skipping per-child NOT_FOUND', async () => {
+    const childId = (n: number) => {
+      const hex = n.toString(16);
+      return `workspace_${hex.padStart(8, '0')}-3333-4333-8333-${hex.padStart(12, '0')}`;
+    };
+    const messageId = (n: number) =>
+      `msg_0123456789ab${n.toString(36).toUpperCase().padStart(14, 'A')}`;
+    const [c1, c2, c3, c4, c5] = [childId(1), childId(2), childId(3), childId(4), childId(5)];
+    const [m1, m2, m3, m4] = [messageId(1), messageId(2), messageId(3), messageId(4)];
+    const sessions = [
+      { cloudAgentSessionId: c1, initialMessageId: m1 },
+      { cloudAgentSessionId: c2 },
+      { cloudAgentSessionId: c3 },
+      { cloudAgentSessionId: c4, initialMessageId: m4 },
+      { cloudAgentSessionId: c5 },
+    ];
+
+    const respond = (procedure: string, input: Record<string, unknown>) => {
+      if (procedure === 'cloudAgentNext.listChildSessions') {
+        return { result: { data: { sessions, nextCursor: NEXT_CURSOR } } };
+      }
+      if (procedure === 'cloudAgentNext.getSession') {
+        const id = input['cloudAgentSessionId'];
+        if (id === c2) {
+          return { result: { data: { sessionId: c2, title: 'Idle child', execution: null } } };
+        }
+        if (id === c3) {
+          return {
+            result: { data: realGetSessionPayload(c3, m3, 'running', { title: 'Running' }) },
+          };
+        }
+        return {
+          error: { message: 'Not found', data: { code: 'NOT_FOUND', httpStatus: 404 } },
+        };
+      }
+      if (procedure === 'cloudAgentNext.getSessionMessagesPage') {
+        return {
+          result: {
+            data: {
+              kind: 'success',
+              messages: [{ info: { id: m2, role: 'user' } }],
+              nextCursor: null,
+            },
+          },
+        };
+      }
+      if (procedure === 'cloudAgentNext.getMessageResult') {
+        const id = input['messageId'];
+        if (id === m1 || id === m2) {
+          return {
+            result: {
+              data: realMessageResultPayload(id === m1 ? c1 : c2, String(id), 'completed', {
+                assistantText: id === m1 ? 'first' : 'second',
+              }),
+            },
+          };
+        }
+        if (id === m3) {
+          return { result: { data: realMessageResultPayload(c3, m3, 'running') } };
+        }
+        return {
+          error: { message: 'Gone', data: { code: 'NOT_FOUND', httpStatus: 404 } },
+        };
+      }
+      return { error: { message: 'Unknown', data: { code: 'INTERNAL_SERVER_ERROR' } } };
+    };
+
+    const requests: string[] = [];
+    const batchSizes: number[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      requests.push(url.toString());
+      const procedures = url.pathname.slice('/api/trpc/'.length).split(',');
+      const isBatch = url.searchParams.get('batch') === '1';
+      if (!isBatch) {
+        return Response.json(
+          respond(procedures[0]!, JSON.parse(url.searchParams.get('input') ?? '{}'))
+        );
+      }
+      batchSizes.push(procedures.length);
+      const inputs = JSON.parse(url.searchParams.get('input') ?? '{}') as Record<
+        string,
+        Record<string, unknown>
+      >;
+      const results = procedures.map((procedure, index) =>
+        respond(procedure, inputs[String(index)] ?? {})
+      );
+      const hasError = results.some(result => 'error' in result);
+      return Response.json(results, { status: hasError ? 207 : 200 });
+    }) as unknown as typeof fetch;
+
+    const listed = await listMcpTasks(
+      {
+        auth: CHILD_AUTH,
+        catalog: CATALOG,
+        webBaseUrl: 'https://app.kilo.ai',
+        fetchImpl,
+      },
+      undefined
+    );
+
+    expect(listed.nextCursor).toBe(NEXT_CURSOR);
+    expect(listed.tasks).toMatchObject([
+      { taskId: c1, status: 'completed' },
+      { taskId: c2, status: 'completed' },
+      { taskId: c3, status: 'working' },
+    ]);
+    expect(listed.tasks).toHaveLength(3);
+    expect(batchSizes).toEqual([5, 2, 1]);
+    expect(requests).toHaveLength(4);
+    for (const url of requests) {
+      expect(url.length).toBeLessThanOrEqual(6_000);
+    }
+    expect(requests.filter(url => url.includes('batch=1'))).toHaveLength(3);
+  });
+
+  it('keeps organization authority routing and organization IDs in batched tasks/list reads', async () => {
+    const organizationId = 'org-uuid-1';
+    const orgAuth: ForwardedAuth = {
+      ...CHILD_AUTH,
+      organizationId,
+      cloudAgentAuthority: {
+        ...CHILD_AUTH.cloudAgentAuthority!,
+        organizationId,
+      },
+    };
+    const requestedPaths: string[] = [];
+    const organizationIds: unknown[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      const procedures = url.pathname.slice('/api/trpc/'.length).split(',');
+      requestedPaths.push(...procedures);
+      if (url.searchParams.get('batch') !== '1') {
+        return Response.json({
+          result: {
+            data: {
+              sessions: [{ cloudAgentSessionId: CHILD_ID_1, initialMessageId: MSG_ID_1 }],
+            },
+          },
+        });
+      }
+      const rawInput = JSON.parse(url.searchParams.get('input') ?? '{}') as Record<
+        string,
+        { organizationId?: unknown }
+      >;
+      organizationIds.push(rawInput['0']?.organizationId);
+      return Response.json(
+        procedures.map(() => ({
+          result: {
+            data: realMessageResultPayload(CHILD_ID_1, MSG_ID_1, 'completed', {
+              assistantText: 'org done',
+            }),
+          },
+        }))
+      );
+    }) as unknown as typeof fetch;
+
+    const listed = await listMcpTasks({
+      auth: orgAuth,
+      catalog: CATALOG,
+      webBaseUrl: 'https://app.kilo.ai',
+      fetchImpl,
+    });
+    expect(listed.tasks).toMatchObject([{ taskId: CHILD_ID_1, status: 'completed' }]);
+    expect(requestedPaths).toEqual([
+      'organizations.cloudAgentNext.listChildSessions',
+      'organizations.cloudAgentNext.getMessageResult',
+    ]);
+    expect(organizationIds).toEqual([organizationId]);
+  });
+
+  it('starts modern pending-question reads concurrently and lets terminal snapshots win without awaiting them', async () => {
+    let resolveSession!: (response: Response) => void;
+    let rejectPending!: (error: unknown) => void;
+    const sessionResponse = new Promise<Response>(resolve => {
+      resolveSession = resolve;
+    });
+    const pendingResponse = new Promise<Response>((_resolve, reject) => {
+      rejectPending = reject;
+    });
+    const seen: string[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      seen.push(url.pathname);
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') return sessionResponse;
+      if (url.pathname === '/api/trpc/cloudAgentNext.getPendingInteractions') {
+        return pendingResponse;
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getMessageResult') {
+        return Response.json({
+          result: {
+            data: realMessageResultPayload(CHILD_ID_1, MSG_ID_1, 'completed', {
+              assistantText: 'Finished concurrently.',
+            }),
+          },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const resultPromise = getMcpTaskModern(
+      { auth: CHILD_AUTH, catalog: CATALOG, webBaseUrl: 'https://app.kilo.ai', fetchImpl },
+      CHILD_ID_1
+    );
+    await flushMicrotasks();
+    expect(seen).toContain('/api/trpc/cloudAgentNext.getSession');
+    expect(seen).toContain('/api/trpc/cloudAgentNext.getPendingInteractions');
+
+    resolveSession(
+      Response.json({
+        result: { data: realGetSessionPayload(CHILD_ID_1, MSG_ID_1, null, { title: 'Done' }) },
+      })
+    );
+    const result = await resultPromise;
+    expect(result).toMatchObject({
+      status: 'completed',
+      result: { content: [{ type: 'text', text: 'Finished concurrently.' }] },
+    });
+
+    rejectPending(new Error('speculative pending read failed'));
+    await flushMicrotasks();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+
+  it('lets modern snapshot errors win without propagating speculative pending-read failures', async () => {
+    let resolveSession!: (response: Response) => void;
+    let rejectPending!: (error: unknown) => void;
+    const sessionResponse = new Promise<Response>(resolve => {
+      resolveSession = resolve;
+    });
+    const pendingResponse = new Promise<Response>((_resolve, reject) => {
+      rejectPending = reject;
+    });
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') return sessionResponse;
+      if (url.pathname === '/api/trpc/cloudAgentNext.getPendingInteractions') {
+        return pendingResponse;
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const resultPromise = getMcpTaskModern(
+      { auth: CHILD_AUTH, catalog: CATALOG, webBaseUrl: 'https://app.kilo.ai', fetchImpl },
+      CHILD_ID_1
+    ).catch((error: unknown) => error);
+    await flushMicrotasks();
+    rejectPending(new Error('speculative pending read failed'));
+    await flushMicrotasks();
+    resolveSession(Response.json({ result: { data: { unexpected: 'shape' } } }));
+    const error = await resultPromise;
+    expect(error).toMatchObject({
+      name: 'JsonRpcFailure',
+      message: 'Unexpected response shape from getSession.',
+    });
+  });
+
+  it('reuses negative history discovery across fresh session polls and expires it by TTL', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      let sessionCalls = 0;
+      let pageCalls = 0;
+      let messageCalls = 0;
+      const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        );
+        if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+          sessionCalls += 1;
+          if (sessionCalls < 3) {
+            return Response.json({
+              result: { data: { sessionId: CHILD_ID_1, title: 'Idle', execution: null } },
+            });
+          }
+          return Response.json({
+            result: {
+              data: realGetSessionPayload(CHILD_ID_1, MSG_ID_1, 'running', { title: 'Started' }),
+            },
+          });
+        }
+        if (url.pathname === '/api/trpc/cloudAgentNext.getSessionMessagesPage') {
+          pageCalls += 1;
+          return Response.json({
+            result: { data: { kind: 'success', messages: [], nextCursor: null } },
+          });
+        }
+        if (url.pathname === '/api/trpc/cloudAgentNext.getMessageResult') {
+          messageCalls += 1;
+          return Response.json({
+            result: {
+              data: realMessageResultPayload(CHILD_ID_1, MSG_ID_1, 'completed', {
+                assistantText: 'Finally done.',
+              }),
+            },
+          });
+        }
+        return new Response('not found', { status: 404 });
+      }) as unknown as typeof fetch;
+
+      const promise = getMcpTaskResult(
+        {
+          auth: CHILD_AUTH,
+          catalog: CATALOG,
+          webBaseUrl: 'https://app.kilo.ai',
+          fetchImpl,
+          resultPollIntervalMs: 10,
+          resultMaxWaitMs: 1_000,
+        },
+        CHILD_ID_1
+      );
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(10);
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(20);
+      await flushMicrotasks();
+      const result = await promise;
+      expect(result.content[0]?.text).toBe('Finally done.');
+      expect(sessionCalls).toBe(3);
+      expect(pageCalls).toBe(1);
+      expect(messageCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('backs off result polling within the deadline and refreshes expired negative history discovery', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = new Date('2026-01-01T00:00:00.000Z').getTime();
+      vi.setSystemTime(start);
+      const sessionTimes: number[] = [];
+      let pageCalls = 0;
+      const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        );
+        if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+          sessionTimes.push(Date.now() - start);
+          return Response.json({
+            result: { data: { sessionId: CHILD_ID_1, title: 'Idle', execution: null } },
+          });
+        }
+        if (url.pathname === '/api/trpc/cloudAgentNext.getSessionMessagesPage') {
+          pageCalls += 1;
+          return Response.json({
+            result: { data: { kind: 'success', messages: [], nextCursor: null } },
+          });
+        }
+        return new Response('not found', { status: 404 });
+      }) as unknown as typeof fetch;
+
+      const settled = getMcpTaskResult(
+        {
+          auth: CHILD_AUTH,
+          catalog: CATALOG,
+          webBaseUrl: 'https://app.kilo.ai',
+          fetchImpl,
+          resultPollIntervalMs: 500,
+          resultMaxWaitMs: 3_000,
+        },
+        CHILD_ID_1
+      ).catch((error: unknown) => error);
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(500);
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(1_500);
+      await flushMicrotasks();
+      const error = await settled;
+      expect(error).toMatchObject({
+        code: -32000,
+        data: { retryable: true, status: 'working' },
+      });
+      expect(sessionTimes).toEqual([0, 500, 1_500, 3_000]);
+      expect(pageCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts result waits promptly and stops polling', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      let calls = 0;
+      const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        );
+        calls += 1;
+        if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+          return Response.json({
+            result: { data: realGetSessionPayload(CHILD_ID_1, MSG_ID_1, 'running') },
+          });
+        }
+        if (url.pathname === '/api/trpc/cloudAgentNext.getMessageResult') {
+          return Response.json({
+            result: { data: realMessageResultPayload(CHILD_ID_1, MSG_ID_1, 'running') },
+          });
+        }
+        return new Response('not found', { status: 404 });
+      }) as unknown as typeof fetch;
+      const controller = new AbortController();
+      const settled = getMcpTaskResult(
+        {
+          auth: CHILD_AUTH,
+          catalog: CATALOG,
+          webBaseUrl: 'https://app.kilo.ai',
+          fetchImpl,
+          resultPollIntervalMs: 500,
+          resultMaxWaitMs: 5_000,
+          signal: controller.signal,
+        },
+        CHILD_ID_1
+      ).catch((error: unknown) => error);
+      await flushMicrotasks();
+      expect(calls).toBe(2);
+      controller.abort();
+      await flushMicrotasks();
+      const error = await settled;
+      expect(error).toMatchObject({
+        code: -32000,
+        message: 'Request cancelled while waiting for task result.',
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

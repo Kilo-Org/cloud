@@ -1,11 +1,12 @@
 import { z } from 'zod';
-import { fetchCatalogCall } from './call';
+import { fetchCatalogCall, fetchCatalogQueriesBatch } from './call';
 import { buildFormElicitationInputRequest, type FormElicitationInputRequests } from './elicitation';
 import {
   JSON_RPC_ERROR_CODES,
   JsonRpcFailure,
   ProtocolAuthorityFailure,
   type Catalog,
+  type CatalogRow,
   type ForwardedAuth,
 } from './types';
 import type { TraceContext } from './trace';
@@ -112,6 +113,8 @@ export const taskUpdateParamsSchema = z
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
 const RESULT_WAIT_POLL_MS = 1_000;
 const RESULT_WAIT_MAX_MS = 25_000;
+const RESULT_WAIT_MAX_BACKOFF_MS = 5_000;
+const NEGATIVE_HISTORY_DISCOVERY_TTL_MS = 2_000;
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -333,19 +336,21 @@ function assertValidCloudAgentAuthority(auth: ForwardedAuth) {
   return authority;
 }
 
-async function fetchChildProcedure(
+type ChildProcedure =
+  | 'listChildSessions'
+  | 'getSession'
+  | 'getMessageResult'
+  | 'getSessionMessagesPage'
+  | 'interruptSession'
+  | 'getPendingInteractions'
+  | 'answerQuestion'
+  | 'rejectQuestion';
+
+function childProcedureRequest(
   options: TaskExecOptions,
-  procedure:
-    | 'listChildSessions'
-    | 'getSession'
-    | 'getMessageResult'
-    | 'getSessionMessagesPage'
-    | 'interruptSession'
-    | 'getPendingInteractions'
-    | 'answerQuestion'
-    | 'rejectQuestion',
+  procedure: ChildProcedure,
   args: Record<string, unknown>
-): Promise<unknown> {
+): { row: CatalogRow; input: Record<string, unknown> } {
   const authority = assertValidCloudAgentAuthority(options.auth);
   const prefix =
     authority.organizationId === null ? 'cloudAgentNext' : 'organizations.cloudAgentNext';
@@ -359,12 +364,24 @@ async function fetchChildProcedure(
       `Child session procedure "${path}" is unavailable.`
     );
   }
-  return await fetchCatalogCall({
+  return {
     row,
     input: {
       ...args,
       ...(authority.organizationId === null ? {} : { organizationId: authority.organizationId }),
     },
+  };
+}
+
+async function fetchChildProcedure(
+  options: TaskExecOptions,
+  procedure: ChildProcedure,
+  args: Record<string, unknown>
+): Promise<unknown> {
+  const request = childProcedureRequest(options, procedure, args);
+  return await fetchCatalogCall({
+    row: request.row,
+    input: request.input,
     auth: options.auth,
     webBaseUrl: options.webBaseUrl,
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
@@ -373,16 +390,80 @@ async function fetchChildProcedure(
   });
 }
 
+type ChildProcedureBatchOutcome = { ok: true; data: unknown } | { ok: false; error: unknown };
+
+async function fetchChildProceduresBatch(
+  options: TaskExecOptions,
+  calls: ReadonlyArray<{ procedure: ChildProcedure; args: Record<string, unknown> }>
+): Promise<ChildProcedureBatchOutcome[]> {
+  if (calls.length === 0) return [];
+  const requests = calls.map(call => childProcedureRequest(options, call.procedure, call.args));
+  const outcomes = await fetchCatalogQueriesBatch({
+    queries: requests,
+    auth: options.auth,
+    webBaseUrl: options.webBaseUrl,
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.trace ? { trace: options.trace } : {}),
+  });
+  return outcomes.map(outcome =>
+    outcome.ok
+      ? { ok: true as const, data: outcome.value }
+      : { ok: false as const, error: outcome.error }
+  );
+}
+
 type ResolvedTaskSnapshot = {
   task: McpTask;
   session?: z.infer<typeof CloudAgentTaskGetSessionOutputSchema>;
   messageResult?: z.infer<typeof CloudAgentTaskGetMessageResultOutputSchema>;
 };
 
+type HistoryDiscoveryCacheEntry = {
+  taskId: string;
+  identity: string;
+  sessionKey: string;
+  expiresAt: number;
+};
+
+type HistoryDiscoveryState = {
+  entry?: HistoryDiscoveryCacheEntry;
+  clear: () => void;
+};
+
+function historyDiscoveryIdentity(auth: ForwardedAuth): string {
+  const authority = auth.cloudAgentAuthority;
+  return [
+    auth.kiloUserId,
+    auth.organizationId ?? '',
+    authority?.ownerId ?? '',
+    authority?.organizationId ?? '',
+  ].join('\u0000');
+}
+
+function sessionStateKey(session: z.infer<typeof CloudAgentTaskGetSessionOutputSchema>): string {
+  const execution = session.execution ?? null;
+  return JSON.stringify({
+    sessionId: session.sessionId,
+    initialMessageId: session.initialMessageId ?? null,
+    execution:
+      execution === null
+        ? null
+        : {
+            id: execution.id,
+            status: execution.status,
+            startedAt: execution.startedAt,
+            lastHeartbeat: execution.lastHeartbeat,
+            error: execution.error,
+          },
+  });
+}
+
 async function resolveTaskSnapshot(
   options: TaskExecOptions,
   taskId: string,
-  knownInitialMessageId?: string
+  knownInitialMessageId?: string,
+  historyDiscovery?: HistoryDiscoveryState
 ): Promise<ResolvedTaskSnapshot> {
   let messageId = knownInitialMessageId;
   let session: z.infer<typeof CloudAgentTaskGetSessionOutputSchema> | undefined;
@@ -417,30 +498,71 @@ async function resolveTaskSnapshot(
     messageId = session.initialMessageId;
   }
 
+  if (messageId !== undefined) {
+    historyDiscovery?.clear();
+  }
+
   let historyOutcome: HistoryFallbackOutcome | undefined;
   let recoveredFromPage = false;
-  if (messageId === undefined && session && (session.execution ?? null) === null) {
-    try {
-      const rawPage = await fetchChildProcedure(options, 'getSessionMessagesPage', {
-        sessionId: taskId,
-        limit: 5,
-        toolDisplay: 'preview',
-      });
-      const parsedPage = CloudAgentTaskGetSessionMessagesPageOutputSchema.safeParse(rawPage);
-      const pageMessages = parsedPage.success ? (parsedPage.data.messages ?? []) : [];
-      if (pageMessages.length > 0) {
-        historyOutcome = deriveHistoryOutcome(pageMessages);
+  if (messageId === undefined && session) {
+    const identity = historyDiscovery ? historyDiscoveryIdentity(options.auth) : '';
+    const sessionKey = historyDiscovery ? sessionStateKey(session) : '';
+    if (historyDiscovery?.entry) {
+      const cached = historyDiscovery.entry;
+      if (
+        cached.taskId !== taskId ||
+        cached.identity !== identity ||
+        cached.sessionKey !== sessionKey ||
+        Date.now() >= cached.expiresAt ||
+        options.signal?.aborted
+      ) {
+        historyDiscovery.clear();
       }
-      const recovered = extractMessageIdFromPage(pageMessages);
-      if (recovered !== undefined) {
-        messageId = recovered;
-        recoveredFromPage = true;
-      }
-    } catch (error) {
-      if (isNotFoundError(error)) {
-        historyOutcome = undefined;
-      } else {
-        throw error;
+    }
+    if ((session.execution ?? null) !== null) {
+      historyDiscovery?.clear();
+    } else {
+      const cached = historyDiscovery?.entry;
+      const reusable =
+        cached !== undefined &&
+        cached.taskId === taskId &&
+        cached.identity === identity &&
+        cached.sessionKey === sessionKey &&
+        Date.now() < cached.expiresAt &&
+        !options.signal?.aborted;
+      if (!reusable) {
+        try {
+          const rawPage = await fetchChildProcedure(options, 'getSessionMessagesPage', {
+            sessionId: taskId,
+            limit: 5,
+            toolDisplay: 'preview',
+          });
+          const parsedPage = CloudAgentTaskGetSessionMessagesPageOutputSchema.safeParse(rawPage);
+          const pageMessages = parsedPage.success ? (parsedPage.data.messages ?? []) : [];
+          if (pageMessages.length > 0) {
+            historyOutcome = deriveHistoryOutcome(pageMessages);
+          }
+          const recovered = extractMessageIdFromPage(pageMessages);
+          if (recovered !== undefined) {
+            messageId = recovered;
+            recoveredFromPage = true;
+            historyDiscovery?.clear();
+          } else if (historyDiscovery) {
+            historyDiscovery.entry = {
+              taskId,
+              identity,
+              sessionKey,
+              expiresAt: Date.now() + NEGATIVE_HISTORY_DISCOVERY_TTL_MS,
+            };
+          }
+        } catch (error) {
+          historyDiscovery?.clear();
+          if (isNotFoundError(error)) {
+            historyOutcome = undefined;
+          } else {
+            throw error;
+          }
+        }
       }
     }
   }
@@ -619,6 +741,173 @@ function formatTerminalTaskText(snapshot: ResolvedTaskSnapshot, taskId: string):
       });
 }
 
+type SnapshotState = {
+  taskId: string;
+  messageId?: string;
+  session?: z.infer<typeof CloudAgentTaskGetSessionOutputSchema>;
+  historyOutcome?: HistoryFallbackOutcome;
+  recoveredFromPage: boolean;
+  pending?: 'getSession' | 'getSessionMessagesPage' | 'getMessageResult';
+  result?: ResolvedTaskSnapshot | null;
+};
+
+/**
+ * Resolve many child task snapshots with batched, URL-size-limited tRPC reads.
+ * Each discovery wave waits for the previous wave so children without an
+ * initial message ID still discover their history and recovered message ID,
+ * while retaining per-child NOT_FOUND skipping and failure propagation.
+ */
+async function resolveTaskSnapshots(
+  options: TaskExecOptions,
+  entries: ReadonlyArray<{ taskId: string; initialMessageId?: string }>
+): Promise<Array<ResolvedTaskSnapshot | null>> {
+  const states: SnapshotState[] = entries.map(entry => {
+    const state: SnapshotState = {
+      taskId: entry.taskId,
+      recoveredFromPage: false,
+    };
+    if (entry.initialMessageId !== undefined) {
+      state.messageId = entry.initialMessageId;
+      state.pending = 'getMessageResult';
+    } else {
+      state.pending = 'getSession';
+    }
+    return state;
+  });
+
+  while (true) {
+    const active = states.filter(state => state.pending !== undefined);
+    if (active.length === 0) break;
+
+    const calls = active.map(state => {
+      if (state.pending === 'getSession') {
+        return {
+          procedure: 'getSession' as const,
+          args: { cloudAgentSessionId: state.taskId },
+        };
+      }
+      if (state.pending === 'getSessionMessagesPage') {
+        return {
+          procedure: 'getSessionMessagesPage' as const,
+          args: { sessionId: state.taskId, limit: 5, toolDisplay: 'preview' },
+        };
+      }
+      return {
+        procedure: 'getMessageResult' as const,
+        args: { cloudAgentSessionId: state.taskId, messageId: state.messageId },
+      };
+    });
+
+    const outcomes = await fetchChildProceduresBatch(options, calls);
+
+    for (let i = 0; i < active.length; i += 1) {
+      const state = active[i];
+      const outcome = outcomes[i];
+      if (!state || !outcome) {
+        throw new JsonRpcFailure(
+          JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
+          'Missing batched child procedure response.'
+        );
+      }
+      const pending = state.pending;
+      state.pending = undefined;
+
+      if (pending === 'getSession') {
+        if (!outcome.ok) {
+          if (isNotFoundError(outcome.error)) {
+            state.result = null;
+            continue;
+          }
+          throw outcome.error;
+        }
+        const parsedSession = CloudAgentTaskGetSessionOutputSchema.safeParse(outcome.data);
+        if (!parsedSession.success) {
+          throw new JsonRpcFailure(
+            JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
+            'Unexpected response shape from getSession.'
+          );
+        }
+        state.session = parsedSession.data;
+        state.messageId = parsedSession.data.initialMessageId;
+        if (state.messageId !== undefined) {
+          state.pending = 'getMessageResult';
+        } else if ((parsedSession.data.execution ?? null) === null) {
+          state.pending = 'getSessionMessagesPage';
+        } else {
+          state.result = {
+            task: sessionFallbackToTask(parsedSession.data),
+            session: parsedSession.data,
+          };
+        }
+        continue;
+      }
+
+      if (pending === 'getSessionMessagesPage') {
+        if (!outcome.ok) {
+          if (isNotFoundError(outcome.error)) {
+            state.historyOutcome = undefined;
+          } else {
+            throw outcome.error;
+          }
+        } else {
+          const parsedPage = CloudAgentTaskGetSessionMessagesPageOutputSchema.safeParse(
+            outcome.data
+          );
+          const pageMessages = parsedPage.success ? (parsedPage.data.messages ?? []) : [];
+          if (pageMessages.length > 0) {
+            state.historyOutcome = deriveHistoryOutcome(pageMessages);
+          }
+          const recovered = extractMessageIdFromPage(pageMessages);
+          if (recovered !== undefined) {
+            state.messageId = recovered;
+            state.recoveredFromPage = true;
+          }
+        }
+        if (state.messageId !== undefined) {
+          state.pending = 'getMessageResult';
+        } else if (state.session) {
+          state.result = {
+            task: sessionFallbackToTask(state.session, state.historyOutcome),
+            session: state.session,
+          };
+        } else {
+          state.result = null;
+        }
+        continue;
+      }
+
+      if (!outcome.ok) {
+        if (isNotFoundError(outcome.error)) {
+          if (state.recoveredFromPage && state.session) {
+            state.result = {
+              task: sessionFallbackToTask(state.session, state.historyOutcome),
+              session: state.session,
+            };
+          } else {
+            state.result = null;
+          }
+          continue;
+        }
+        throw outcome.error;
+      }
+      const parsedMsg = CloudAgentTaskGetMessageResultOutputSchema.safeParse(outcome.data);
+      if (!parsedMsg.success) {
+        throw new JsonRpcFailure(
+          JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
+          'Unexpected response shape from getMessageResult.'
+        );
+      }
+      state.result = {
+        task: messageResultToTask(state.taskId, parsedMsg.data, state.session?.title),
+        ...(state.session ? { session: state.session } : {}),
+        messageResult: parsedMsg.data,
+      };
+    }
+  }
+
+  return states.map(state => state.result ?? null);
+}
+
 /** Legacy SEP-1686 `tasks/list`. */
 export async function listMcpTasks(
   options: TaskExecOptions,
@@ -636,21 +925,16 @@ export async function listMcpTasks(
       'Unexpected response shape from listChildSessions.'
     );
   }
-  const hydrated = await Promise.all(
-    parsed.data.sessions.map(async entry => {
-      try {
-        return (
-          await resolveTaskSnapshot(options, entry.cloudAgentSessionId, entry.initialMessageId)
-        ).task;
-      } catch (error) {
-        if (isNotFoundError(error)) {
-          return null;
-        }
-        throw error;
-      }
-    })
+  const hydrated = await resolveTaskSnapshots(
+    options,
+    parsed.data.sessions.map(entry => ({
+      taskId: entry.cloudAgentSessionId,
+      ...(entry.initialMessageId !== undefined ? { initialMessageId: entry.initialMessageId } : {}),
+    }))
   );
-  const tasks = hydrated.filter((task): task is McpTask => task !== null);
+  const tasks = hydrated
+    .filter((snapshot): snapshot is ResolvedTaskSnapshot => snapshot !== null)
+    .map(snapshot => snapshot.task);
   return {
     tasks,
     ...(parsed.data.nextCursor !== undefined ? { nextCursor: parsed.data.nextCursor } : {}),
@@ -667,7 +951,13 @@ export async function getMcpTaskModern(
   options: TaskExecOptions,
   taskId: string
 ): Promise<ModernDetailedTask> {
-  const snapshot = await resolveTaskSnapshot(options, taskId);
+  const snapshotPromise = resolveTaskSnapshot(options, taskId);
+  const pendingPromise = fetchPendingQuestionInteractions(options, taskId, true);
+  // The pending-question read is speculative until the snapshot proves the task
+  // nonterminal. Attach a rejection handler immediately so a terminal snapshot or
+  // snapshot error can win without leaving an unhandled rejection behind.
+  void pendingPromise.catch(() => {});
+  const snapshot = await snapshotPromise;
   const base: Omit<ModernTaskBase, 'status'> = {
     taskId: snapshot.task.taskId,
     ...(snapshot.task.statusMessage !== undefined
@@ -707,8 +997,8 @@ export async function getMcpTaskModern(
     return { ...base, status: 'cancelled' };
   }
 
-  // Non-terminal: check whether the child session is waiting on pending questions.
-  const pending = await fetchPendingQuestionInteractions(options, taskId, true);
+  // Non-terminal: use the pending-question read that overlapped snapshot resolution.
+  const pending = await pendingPromise;
   if (pending.length > 0) {
     return {
       ...base,
@@ -867,27 +1157,61 @@ export async function getMcpTaskResult(
 }> {
   const pollMs = Math.max(10, options.resultPollIntervalMs ?? RESULT_WAIT_POLL_MS);
   const maxWaitMs = Math.max(0, options.resultMaxWaitMs ?? RESULT_WAIT_MAX_MS);
+  const maxPollMs = Math.max(pollMs, RESULT_WAIT_MAX_BACKOFF_MS);
   const deadline = Date.now() + maxWaitMs;
   let knownMessageId: string | undefined;
+  let attempt = 0;
+  const historyDiscovery: HistoryDiscoveryState = { clear: () => undefined };
+  const clearHistoryDiscovery = () => {
+    historyDiscovery.entry = undefined;
+  };
+  historyDiscovery.clear = clearHistoryDiscovery;
+  const onAbort = () => clearHistoryDiscovery();
+  if (options.signal?.aborted) {
+    clearHistoryDiscovery();
+  } else {
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+  }
 
-  while (true) {
-    const snapshot = await resolveTaskSnapshot(options, taskId, knownMessageId);
-    knownMessageId = snapshot.messageResult?.messageId ?? snapshot.session?.initialMessageId;
-    if (isTerminalTaskStatus(snapshot.task.status)) {
-      return {
-        content: [{ type: 'text', text: formatTerminalTaskText(snapshot, taskId) }],
-        ...(snapshot.task.status === 'failed' ? { isError: true } : {}),
-        _meta: { [RELATED_TASK_META_KEY]: { taskId } },
-      };
+  try {
+    while (true) {
+      let snapshot: ResolvedTaskSnapshot;
+      try {
+        snapshot = await resolveTaskSnapshot(options, taskId, knownMessageId, historyDiscovery);
+      } catch (error) {
+        clearHistoryDiscovery();
+        throw error;
+      }
+      knownMessageId = snapshot.messageResult?.messageId ?? snapshot.session?.initialMessageId;
+      if (knownMessageId !== undefined) {
+        clearHistoryDiscovery();
+      }
+      if (isTerminalTaskStatus(snapshot.task.status)) {
+        return {
+          content: [{ type: 'text', text: formatTerminalTaskText(snapshot, taskId) }],
+          ...(snapshot.task.status === 'failed' ? { isError: true } : {}),
+          _meta: { [RELATED_TASK_META_KEY]: { taskId } },
+        };
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new JsonRpcFailure(
+          JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
+          `Task "${taskId}" is still "${snapshot.task.status}" after waiting. Retry tasks/result or poll tasks/get.`,
+          { taskId, status: snapshot.task.status, retryable: true }
+        );
+      }
+      const backoffMs = Math.min(pollMs * 2 ** Math.min(attempt, 30), maxPollMs);
+      attempt += 1;
+      try {
+        await delayMs(Math.min(backoffMs, remaining), options.signal);
+      } catch (error) {
+        clearHistoryDiscovery();
+        throw error;
+      }
     }
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      throw new JsonRpcFailure(
-        JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
-        `Task "${taskId}" is still "${snapshot.task.status}" after waiting. Retry tasks/result or poll tasks/get.`,
-        { taskId, status: snapshot.task.status, retryable: true }
-      );
-    }
-    await delayMs(Math.min(pollMs, remaining), options.signal);
+  } finally {
+    clearHistoryDiscovery();
+    options.signal?.removeEventListener('abort', onAbort);
   }
 }

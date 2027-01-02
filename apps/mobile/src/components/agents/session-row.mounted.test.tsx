@@ -448,9 +448,6 @@ describe('StoredSessionRow live speech', () => {
           state: {
             kind: 'happy',
             showNewSession: true,
-            showRetry: false,
-            showList: true,
-            listMode: 'rows',
           },
           destinations: [{ ...session, live: true }],
           destinationsDisabled,

@@ -8,43 +8,29 @@ export type ShareGateState =
       kind: 'stale-share';
       message: string;
       showNewSession: false;
-      showRetry: false;
-      showList: false;
     }
   | {
       kind: 'non-retryable-classification';
       message: string;
       showNewSession: false;
-      showRetry: false;
-      showList: false;
     }
   | {
       kind: 'loading';
       showNewSession: true;
-      showRetry: false;
-      showList: true;
-      listMode: 'skeleton';
     }
   | {
       kind: 'retryable';
       message: string;
       showNewSession: true;
-      showRetry: true;
-      showList: false;
     }
   | {
       kind: 'empty';
       message: string;
       showNewSession: true;
-      showRetry: false;
-      showList: false;
     }
   | {
       kind: 'happy';
       showNewSession: true;
-      showRetry: false;
-      showList: true;
-      listMode: 'rows';
     };
 
 export type ShareGateStateInput = {
@@ -98,8 +84,6 @@ export function selectShareGateState(input: ShareGateStateInput): ShareGateState
       kind: 'stale-share',
       message: i18n.t('share.staleMessage'),
       showNewSession: false,
-      showRetry: false,
-      showList: false,
     };
   }
 
@@ -108,8 +92,6 @@ export function selectShareGateState(input: ShareGateStateInput): ShareGateState
       kind: 'non-retryable-classification',
       message: input.validation.message,
       showNewSession: false,
-      showRetry: false,
-      showList: false,
     };
   }
 
@@ -126,9 +108,6 @@ export function selectShareGateState(input: ShareGateStateInput): ShareGateState
     return {
       kind: 'loading',
       showNewSession: true,
-      showRetry: false,
-      showList: true,
-      listMode: 'skeleton',
     };
   }
 
@@ -148,8 +127,6 @@ export function selectShareGateState(input: ShareGateStateInput): ShareGateState
       kind: 'retryable',
       message: i18n.t('share.retryableMessage'),
       showNewSession: true,
-      showRetry: true,
-      showList: false,
     };
   }
 
@@ -162,16 +139,11 @@ export function selectShareGateState(input: ShareGateStateInput): ShareGateState
       message:
         input.storedSessionCount > 0 ? i18n.t('home.noLiveSessions') : i18n.t('share.emptyMessage'),
       showNewSession: true,
-      showRetry: false,
-      showList: false,
     };
   }
 
   return {
     kind: 'happy',
     showNewSession: true,
-    showRetry: false,
-    showList: true,
-    listMode: 'rows',
   };
 }

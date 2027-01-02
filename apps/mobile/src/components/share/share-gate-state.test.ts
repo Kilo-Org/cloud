@@ -68,8 +68,6 @@ describe('selectShareGateState', () => {
     if (state.kind === 'stale-share') {
       expect(state.message).toBe('Send it again from the app you shared from.');
       expect(state.showNewSession).toBe(false);
-      expect(state.showRetry).toBe(false);
-      expect(state.showList).toBe(false);
     }
   });
 
@@ -81,7 +79,6 @@ describe('selectShareGateState', () => {
     const state = selectShareGateState(base({ payload: null }));
     expect(state.kind).toBe('stale-share');
     expect(state.showNewSession).toBe(false);
-    expect(state.showRetry).toBe(false);
   });
 
   it('stale-share is detected before validation runs', () => {
@@ -95,8 +92,6 @@ describe('selectShareGateState', () => {
     if (state.kind === 'non-retryable-classification') {
       expect(state.message).toBe("Executable files can't be attached");
       expect(state.showNewSession).toBe(false);
-      expect(state.showRetry).toBe(false);
-      expect(state.showList).toBe(false);
     }
   });
 
@@ -113,9 +108,6 @@ describe('selectShareGateState', () => {
     expect(state.kind).toBe('loading');
     if (state.kind === 'loading') {
       expect(state.showNewSession).toBe(true);
-      expect(state.showRetry).toBe(false);
-      expect(state.showList).toBe(true);
-      expect(state.listMode).toBe('skeleton');
     }
   });
 
@@ -139,9 +131,7 @@ describe('selectShareGateState', () => {
     expect(state.kind).toBe('retryable');
     if (state.kind === 'retryable') {
       expect(state.message).toBe("Couldn't load your sessions.");
-      expect(state.showRetry).toBe(true);
       expect(state.showNewSession).toBe(true);
-      expect(state.showList).toBe(false);
     }
   });
 
@@ -155,7 +145,6 @@ describe('selectShareGateState', () => {
       })
     );
     expect(state.kind).toBe('happy');
-    expect(state.showRetry).toBe(false);
   });
 
   it('retryable when the live lookup failed and stored sessions exist', () => {
@@ -171,9 +160,7 @@ describe('selectShareGateState', () => {
     expect(state.kind).toBe('retryable');
     if (state.kind === 'retryable') {
       expect(state.message).toBe("Couldn't load your sessions.");
-      expect(state.showRetry).toBe(true);
       expect(state.showNewSession).toBe(true);
-      expect(state.showList).toBe(false);
     }
   });
 
@@ -188,7 +175,6 @@ describe('selectShareGateState', () => {
       })
     );
     expect(state.kind).toBe('retryable');
-    expect(state.showRetry).toBe(true);
     expect(state.showNewSession).toBe(true);
   });
 
@@ -205,9 +191,7 @@ describe('selectShareGateState', () => {
     expect(state.kind).toBe('retryable');
     if (state.kind === 'retryable') {
       expect(state.message).toBe("Couldn't load your sessions.");
-      expect(state.showRetry).toBe(true);
       expect(state.showNewSession).toBe(true);
-      expect(state.showList).toBe(false);
     }
   });
 
@@ -221,7 +205,6 @@ describe('selectShareGateState', () => {
       })
     );
     expect(state.kind).toBe('happy');
-    expect(state.showRetry).toBe(false);
   });
 
   it('retryable when the stored page is paused with no cache (fresh offline open)', () => {
@@ -243,9 +226,7 @@ describe('selectShareGateState', () => {
     expect(state.kind).toBe('retryable');
     if (state.kind === 'retryable') {
       expect(state.message).toBe("Couldn't load your sessions.");
-      expect(state.showRetry).toBe(true);
       expect(state.showNewSession).toBe(true);
-      expect(state.showList).toBe(false);
     }
   });
 
@@ -276,8 +257,6 @@ describe('selectShareGateState', () => {
     if (state.kind === 'empty') {
       expect(state.message).toBe('No sessions yet — start a new one to send this.');
       expect(state.showNewSession).toBe(true);
-      expect(state.showRetry).toBe(false);
-      expect(state.showList).toBe(false);
     }
   });
 
@@ -296,8 +275,6 @@ describe('selectShareGateState', () => {
       // `share.emptyMessage`, so offline sessions are not called "no sessions".
       expect(state.message).toBe('Nothing running right now');
       expect(state.showNewSession).toBe(true);
-      expect(state.showRetry).toBe(false);
-      expect(state.showList).toBe(false);
     }
   });
 
@@ -306,9 +283,6 @@ describe('selectShareGateState', () => {
     expect(state.kind).toBe('happy');
     if (state.kind === 'happy') {
       expect(state.showNewSession).toBe(true);
-      expect(state.showRetry).toBe(false);
-      expect(state.showList).toBe(true);
-      expect(state.listMode).toBe('rows');
     }
   });
 

@@ -32,8 +32,18 @@ export type ProviderWriteIdentity =
       organizationId: string;
     };
 
+/** A scope whose ref addresses a provider write rather than GitHub. */
+export type ProviderPrWriteScope = ProviderPrScope & {
+  readonly ref: Exclude<ProviderPrScope['ref'], { platform: 'github' }>;
+};
+
+/** Whether the scope addresses a provider write (`providerReview`) rather than GitHub. */
+export function isProviderPrWriteScope(scope: ProviderPrScope): scope is ProviderPrWriteScope {
+  return scope.ref.platform !== 'github';
+}
+
 /** The canonical provider identity of one scope, shared by reads and writes. */
-export function providerWriteIdentity(scope: ProviderPrScope): ProviderWriteIdentity {
+export function providerWriteIdentity(scope: ProviderPrWriteScope): ProviderWriteIdentity {
   const { ref, organizationId } = scope;
   if (ref.platform === 'gitlab') {
     return {
@@ -46,9 +56,9 @@ export function providerWriteIdentity(scope: ProviderPrScope): ProviderWriteIden
   }
   return {
     platform: 'bitbucket',
-    workspace: ref.platform === 'bitbucket' ? ref.workspace : '',
-    repoSlug: ref.platform === 'bitbucket' ? ref.repoSlug : '',
-    prId: ref.platform === 'bitbucket' ? ref.prId : 0,
+    workspace: ref.workspace,
+    repoSlug: ref.repoSlug,
+    prId: ref.prId,
     organizationId: organizationId ?? '',
   };
 }

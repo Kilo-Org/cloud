@@ -53,6 +53,7 @@ import {
   useProviderPrScope,
 } from '@/lib/pr-review/provider-pr-ref';
 import {
+  isProviderPrWriteScope,
   providerFingerprintInput,
   providerWriteIdentity,
 } from '@/lib/pr-review/provider-write-identity';
@@ -138,7 +139,7 @@ export function useCreateReviewCommentMutation(ref: ReviewWriteRef) {
   return useMutation({
     mutationFn: async (input: CreateReviewCommentVars) => {
       try {
-        if (scope.ref.platform === 'github') {
+        if (!isProviderPrWriteScope(scope)) {
           const vars = input as CreateReviewCommentInput;
           const result = await trpcClient.githubPrReview.createReviewComment.mutate({
             ...vars,
@@ -208,7 +209,7 @@ export function useSubmitReviewMutation(ref: ReviewWriteRef) {
   return useMutation({
     mutationFn: async (input: SubmitReviewVars) => {
       try {
-        if (scope.ref.platform === 'github') {
+        if (!isProviderPrWriteScope(scope)) {
           const vars = input as SubmitReviewInput;
           const result = await trpcClient.githubPrReview.submitReview.mutate({
             ...vars,

@@ -88,7 +88,9 @@ import {
   useProviderPrScope,
 } from '@/lib/pr-review/provider-pr-ref';
 import {
+  isProviderPrWriteScope,
   providerFingerprintInput,
+  type ProviderPrWriteScope,
   providerWriteIdentity,
 } from '@/lib/pr-review/provider-write-identity';
 import { trpcClient, useTRPC } from '@/lib/trpc';
@@ -193,7 +195,7 @@ function useGithubDiscussionKeys(ref?: ProviderPrRef) {
 
 function useDiscussionKeys(scope: ProviderPrScope) {
   const trpc = useTRPC();
-  if (scope.ref.platform === 'github') {
+  if (!isProviderPrWriteScope(scope)) {
     return githubDiscussionKeys(trpc, scope.ref);
   }
   return {
@@ -377,7 +379,7 @@ export function useReplyToCommentMutation(ref?: ProviderPrRef) {
   return useMutation({
     mutationFn: async (input: ReplyVars) => {
       try {
-        if (scope.ref.platform === 'github') {
+        if (!isProviderPrWriteScope(scope)) {
           const vars = input as ReplyToCommentInput;
           const result = await trpcClient.githubPrReview.replyToComment.mutate({
             ...vars,
@@ -461,7 +463,7 @@ export function useAddPrCommentMutation(ref?: ProviderPrRef) {
   return useMutation({
     mutationFn: async (input: AddPrCommentInput) => {
       try {
-        if (scope.ref.platform !== 'github') {
+        if (isProviderPrWriteScope(scope)) {
           // The provider arm posts an unanchored top-level note: a
           // conversation comment is not pinned to a diff position, so no
           // `anchor` rides the input or the fingerprint.
@@ -558,7 +560,7 @@ function useResolveToggleMutation({
           ? `pr-thread:${vars.threadId}`
           : `pr-thread:${scope.ref.platform}:${vars.threadId}`,
         async () => {
-          if (scope.ref.platform === 'github') {
+          if (!isProviderPrWriteScope(scope)) {
             return mutateGithub(vars);
           }
           try {
@@ -652,7 +654,7 @@ function useResolveToggleMutation({
 
 /** The provider `resolveThread` / `unresolveThread` input for one thread. */
 function providerResolveInput(
-  scope: ProviderPrScope,
+  scope: ProviderPrWriteScope,
   args: {
     threadId: string;
     resolve: boolean;

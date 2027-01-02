@@ -51,7 +51,9 @@ import {
   type ProviderPrScope,
 } from '@/lib/pr-review/provider-pr-ref';
 import {
+  isProviderPrWriteScope,
   providerFingerprintInput,
+  type ProviderPrWriteScope,
   type ProviderWriteIdentity,
   providerWriteIdentity,
 } from '@/lib/pr-review/provider-write-identity';
@@ -175,7 +177,7 @@ async function invalidatePrCaches(
  * needed to rotate it.
  */
 function mergeIntentFingerprint(scope: ProviderPrScope, vars: MergeVars): string {
-  if ('owner' in vars) {
+  if (!isProviderPrWriteScope(scope) || 'owner' in vars) {
     return prIntentFingerprint('merge', vars);
   }
   const identity = providerWriteIdentity(scope);
@@ -236,7 +238,7 @@ function mergeNotCompletedMessage(platform: ProviderPrPlatform): string {
  * `MergeNotCompletedError` message names GitHub.
  */
 async function providerMergeResult(
-  scope: ProviderPrScope,
+  scope: ProviderPrWriteScope,
   vars: ProviderMergeVars,
   operationKey: string
 ): Promise<MergePullRequestResult> {
@@ -304,10 +306,9 @@ export function useMergePullRequestMutation(ref: ReviewWriteRef) {
         throw prOperationNotAdmittedError(prMutationRetryableMessage('merge'));
       }
       try {
-        const result =
-          scope.ref.platform === 'github'
-            ? await githubMergeResult(input as MergePullRequestInput, operationKey)
-            : await providerMergeResult(scope, input as ProviderMergeVars, operationKey);
+        const result = isProviderPrWriteScope(scope)
+          ? await providerMergeResult(scope, input as ProviderMergeVars, operationKey)
+          : await githubMergeResult(input as MergePullRequestInput, operationKey);
         // Throws on `merged: false`; returns the gate on clean / partial.
         assertMergeResult(result);
         retireMergeOperationKey(fingerprint, operationKey);
@@ -385,7 +386,7 @@ export function useUpdateBranchMutation(ref: GitHubPrRef) {
  * error mapping stay aligned across both hooks.
  */
 async function providerAutoMerge(
-  scope: ProviderPrScope & { readonly ref: Exclude<ProviderPrScope['ref'], GitHubPrRef> },
+  scope: ProviderPrWriteScope,
   request: ProviderAutoMergeRequest,
   {
     getKey,
@@ -443,19 +444,19 @@ function useAutoMergeMutation<T extends AutoMergeIntent>(
   return useMutation<AutoMergeOutcome, Error, AutoMergeVarsFor<T>>({
     ...MUTATE_WHILE_OFFLINE,
     mutationFn: (vars: AutoMergeVarsFor<T>) => {
-      if (scope.ref.platform === 'github') {
+      if (!isProviderPrWriteScope(scope)) {
         return isEnable
           ? trpcClient.githubPrReview.enableAutoMerge.mutate(vars as GithubAutoMergeInput)
           : trpcClient.githubPrReview.disableAutoMerge.mutate(vars as GithubDisableAutoMergeInput);
       }
       return isEnable
         ? providerAutoMerge(
-            { ...scope, ref: scope.ref },
+            scope,
             { intent, vars: vars as ProviderEnableAutoMergeVars },
             { getKey, rotateKey }
           )
         : providerAutoMerge(
-            { ...scope, ref: scope.ref },
+            scope,
             { intent: 'disable_auto_merge', vars: vars as ProviderDisableAutoMergeVars },
             { getKey, rotateKey }
           );

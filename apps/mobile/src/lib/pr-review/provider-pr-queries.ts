@@ -38,7 +38,10 @@ import {
   type ProviderPrTriple,
   useProviderPrScope,
 } from '@/lib/pr-review/provider-pr-ref';
-import { providerWriteIdentity } from '@/lib/pr-review/provider-write-identity';
+import {
+  isProviderPrWriteScope,
+  providerWriteIdentity,
+} from '@/lib/pr-review/provider-write-identity';
 import { useTRPC } from '@/lib/trpc';
 
 type Trpc = ReturnType<typeof useTRPC>;
@@ -291,7 +294,7 @@ function githubOverviewOptions(trpc: Trpc, triple: ProviderPrTriple) {
 }
 
 export function buildPrOverviewQueryOptions(trpc: Trpc, scope: ProviderPrScope) {
-  if (scope.ref.platform === 'github') {
+  if (!isProviderPrWriteScope(scope)) {
     return githubOverviewOptions(trpc, providerPrTriple(scope.ref));
   }
   return asGithubOptions<ReturnType<typeof githubOverviewOptions>>(
@@ -321,7 +324,7 @@ export function buildPrChecksQueryOptions(
   input: { readonly headSha: string; readonly enabled: boolean }
 ) {
   const triple = providerPrTriple(scope.ref);
-  if (scope.ref.platform === 'github') {
+  if (!isProviderPrWriteScope(scope)) {
     return githubChecksOptions(
       trpc,
       { owner: triple.owner, repo: triple.repo, ref: input.headSha },
@@ -350,7 +353,7 @@ function githubFilesOptions(trpc: Trpc, input: ProviderPrTriple, enabled: boolea
 }
 
 export function buildPrFilesQueryOptions(trpc: Trpc, scope: ProviderPrScope, enabled: boolean) {
-  if (scope.ref.platform === 'github') {
+  if (!isProviderPrWriteScope(scope)) {
     return githubFilesOptions(trpc, providerPrTriple(scope.ref), enabled);
   }
   return asGithubOptions<ReturnType<typeof githubFilesOptions>>(
@@ -375,7 +378,7 @@ function githubThreadsOptions(trpc: Trpc, input: ProviderPrTriple) {
 }
 
 export function buildPrThreadsQueryOptions(trpc: Trpc, scope: ProviderPrScope) {
-  if (scope.ref.platform === 'github') {
+  if (!isProviderPrWriteScope(scope)) {
     return githubThreadsOptions(trpc, providerPrTriple(scope.ref));
   }
   return asGithubOptions<ReturnType<typeof githubThreadsOptions>>(
@@ -411,7 +414,7 @@ export function buildPrFileLinesQueryOptions(
   input: PrFileLinesInput
 ) {
   const triple = providerPrTriple(scope.ref);
-  if (scope.ref.platform === 'github') {
+  if (!isProviderPrWriteScope(scope)) {
     return githubFileLinesOptions(trpc, { owner: triple.owner, repo: triple.repo, ...input });
   }
   return asGithubOptions<ReturnType<typeof githubFileLinesOptions>>(
@@ -428,14 +431,15 @@ export function buildPrFileLinesQueryOptions(
  * the query disabled (a placeholder input registers it, nothing fetches).
  */
 export function buildPrMergeStateQueryOptions(trpc: Trpc, scope: ProviderPrScope) {
-  const isProviderArm = scope.ref.platform !== 'github';
-  const identity = isProviderArm ? providerWriteIdentity(scope) : null;
-  return trpc.providerReview.getMergeState.queryOptions(
-    identity ?? { platform: 'gitlab', projectPath: '', mrIid: 0 },
-    {
-      enabled: isProviderArm && isProviderScopeReady(scope),
-    }
-  );
+  if (!isProviderPrWriteScope(scope)) {
+    return trpc.providerReview.getMergeState.queryOptions(
+      { platform: 'gitlab', projectPath: '', mrIid: 0 },
+      { enabled: false }
+    );
+  }
+  return trpc.providerReview.getMergeState.queryOptions(providerWriteIdentity(scope), {
+    enabled: isProviderScopeReady(scope),
+  });
 }
 
 /** The identity `providerReview.getCapabilities` takes: no repository to pin. */

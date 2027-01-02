@@ -11,6 +11,11 @@ const MAX_GUIDELINE_SOURCE_LENGTH = 140;
 
 const GUIDELINE_SOURCE_REPOSITORY_PATTERN = /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/;
 
+/** Trimmed, case-folded key used to detect duplicate repository entries. */
+export function toGuidelineSourceRepositoryKey(repository: string): string {
+  return repository.trim().toLowerCase();
+}
+
 export type GuidelineSourceAddError = 'invalid' | 'limit';
 
 type GuidelineSourceAddDecision =
@@ -34,8 +39,12 @@ export function decideGuidelineSourceRepositoryAdd(input: {
   ) {
     return { accepted: false, silent: false, error: 'invalid' };
   }
-  const normalized = repository.toLowerCase();
-  if (input.existingRepositories.some(existing => existing.trim().toLowerCase() === normalized)) {
+  const normalized = toGuidelineSourceRepositoryKey(repository);
+  if (
+    input.existingRepositories.some(
+      existing => toGuidelineSourceRepositoryKey(existing) === normalized
+    )
+  ) {
     return { accepted: false, silent: true };
   }
   if (input.existingRepositories.length >= MAX_GUIDELINE_SOURCE_REPOSITORIES) {

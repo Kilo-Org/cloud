@@ -90,6 +90,7 @@ const ALLOWED_NON_DISPLAY: Readonly<Record<string, string>> = {
   'lib/url-host-canonical.ts': 'IDNA hostname normalization',
   'lib/system-search-families.ts': 'URL scheme comparison',
   'lib/code-reviewer-council.ts': 'council label dedupe comparison',
+  'lib/code-reviewer-guideline-sources.ts': 'repository duplicate comparison key',
 };
 
 /** The `.toUpperCase(` / `.toLowerCase(` call the class is about. */

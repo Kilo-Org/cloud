@@ -12,7 +12,10 @@ import { InvalidRouteState } from '@/components/invalid-route-state';
 import { QueryError } from '@/components/query-error';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { type ReviewerPlatform } from '@/lib/code-reviewer-config';
-import { MAX_GUIDELINE_SOURCE_REPOSITORIES } from '@/lib/code-reviewer-guideline-sources';
+import {
+  MAX_GUIDELINE_SOURCE_REPOSITORIES,
+  toGuidelineSourceRepositoryKey,
+} from '@/lib/code-reviewer-guideline-sources';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import {
   useReviewConfig,
@@ -55,9 +58,9 @@ function GuidelineSourcesScreen({
       readConfig()?.reviewGuidelineSourceRepositories ??
       data?.reviewGuidelineSourceRepositories ??
       [];
-    const normalized = repository.trim().toLowerCase();
+    const normalized = toGuidelineSourceRepositoryKey(repository);
     if (
-      current.some(item => item.trim().toLowerCase() === normalized) ||
+      current.some(item => toGuidelineSourceRepositoryKey(item) === normalized) ||
       current.length >= MAX_GUIDELINE_SOURCE_REPOSITORIES
     ) {
       return;

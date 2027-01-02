@@ -289,11 +289,11 @@ const delivery: GlanceableDelivery = {
   },
 
   async unregisterTokens(lifetime, activityToken, retiringUserId) {
+    const authEpoch = currentAuthEpoch();
     if (lifetime === 'session') {
       // A session card end retires its own token only; the aggregate card keeps its registration.
-      return unregisterSessionActivityToken(activityToken);
+      return unregisterSessionActivityToken(activityToken, authEpoch);
     }
-    const authEpoch = currentAuthEpoch();
     const includeScope = lifetime !== 'activity';
     // Capture the in-memory scope owner synchronously before clearing it, and
     // prefer the caller's cached id over the account-boundary key, which

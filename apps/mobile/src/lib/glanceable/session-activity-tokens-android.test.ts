@@ -756,4 +756,21 @@ describe('releaseAndroidSessionToken', () => {
       registrations: [{ id: 'reg:ExponentPushToken[device]:session-9', updatedAt: '1' }],
     });
   });
+
+  it('fences a queued session release when the auth epoch moves', async () => {
+    const { promise: upsert, resolve: answer } = Promise.withResolvers<{ success: boolean }>();
+    mocks.register.mockReturnValueOnce(upsert);
+    const first = registerAndroidSessionToken(FOLLOW);
+    await vi.waitFor(() => {
+      expect(mocks.register).toHaveBeenCalledTimes(1);
+    });
+
+    const release = releaseAndroidSessionToken('session-1');
+    bumpAuthEpoch();
+    answer({ success: true });
+    await Promise.all([first, release]);
+
+    expect(mocks.lookup).not.toHaveBeenCalled();
+    expect(mocks.unregister).not.toHaveBeenCalled();
+  });
 });

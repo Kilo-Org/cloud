@@ -277,8 +277,10 @@ export async function collectSessionScopeTokens(): Promise<void> {
  * unauthorized delete keeps the token for a tombstoned retry.
  */
 export async function unregisterSessionActivityToken(
-  activityToken?: ActivityTokenCleanupInput
+  activityToken?: ActivityTokenCleanupInput,
+  authEpoch = currentAuthEpoch()
 ): Promise<{ ok: boolean; tokens: string[] }> {
+  const canContinue = (): boolean => isCurrentAuthEpoch(authEpoch);
   const result = await enqueueTokenMutation(async () => {
     let reads: readonly Promise<string | null>[] = [];
     if (isActivityTokenBatch(activityToken)) {
@@ -304,16 +306,26 @@ export async function unregisterSessionActivityToken(
     for (const token of tokens) {
       sessionActivityTokens.add(token);
     }
-    const authToken = await readUnregisterAuthToken();
+    if (!canContinue()) {
+      return { ok: false, tokens };
+    }
+    const authToken = await readUnregisterAuthToken(authEpoch);
     if (authToken === null) {
+      return { ok: false, tokens };
+    }
+    if (!canContinue()) {
       return { ok: false, tokens };
     }
     const failed = await deleteActivityTokens(
       tokens,
       authToken,
       [sessionActivityTokens],
-      tokenSessionIds
+      tokenSessionIds,
+      canContinue
     );
+    if (!canContinue()) {
+      return { ok: false, tokens };
+    }
     const failedTokens = new Set(failed);
     for (const token of tokens) {
       if (!failedTokens.has(token)) {

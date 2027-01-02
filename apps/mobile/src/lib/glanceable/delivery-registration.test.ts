@@ -2396,4 +2396,37 @@ describe('delivery session card tokens', () => {
     expect(trpcMock.lookupDeliveryRegistrations.query).toHaveBeenCalledTimes(1);
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
   });
+
+  it('fences a queued session teardown when the auth epoch moves', async () => {
+    setActiveAccountUserId('u-a');
+    await setActiveUserId('u-a');
+    const registering = Promise.withResolvers<undefined>();
+    const releaseRegister = Promise.withResolvers<undefined>();
+    trpcMock.registerActivityToken.mutate.mockImplementationOnce(async () => {
+      registering.resolve(undefined);
+      await releaseRegister.promise;
+      return { success: true };
+    });
+    registerSessionActivityToken('session-activity-1', sessionCard('session-token-a'), SCOPE);
+    await registering.promise;
+    const authReadsBefore = authToken.reads;
+
+    const teardown = getGlanceableDelivery().unregisterTokens(
+      'session',
+      Promise.resolve('queued-session-token')
+    );
+    bumpAuthEpoch();
+    setActiveAccountUserId('u-b');
+    await setActiveUserId('u-b');
+    holdAuthToken('access-b');
+    releaseRegister.resolve(undefined);
+
+    await expect(teardown).resolves.toEqual({
+      ok: false,
+      tokens: ['queued-session-token'],
+    });
+    expect(authToken.reads).toBe(authReadsBefore);
+    expect(trpcMock.lookupDeliveryRegistrations.query).not.toHaveBeenCalled();
+    expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalled();
+  });
 });

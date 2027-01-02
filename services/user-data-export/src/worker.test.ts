@@ -1759,6 +1759,53 @@ describe('dispatchReadyNotifications', () => {
 
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('bounds concurrent ready callbacks and drains every pending notification', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const minted: unknown[] = [];
+    const items = Array.from({ length: 10 }, (_, index) => ({ id: `export-${index + 1}` }));
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let started = 0;
+    const gates: Array<() => void> = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      inFlight++;
+      started++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise<void>(resolve => gates.push(resolve));
+      inFlight--;
+      return new Response(null);
+    });
+    const waitFor = async (predicate: () => boolean) => {
+      for (let attempt = 0; attempt < 100 && !predicate(); attempt++) {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+      }
+      expect(predicate()).toBe(true);
+    };
+
+    const dispatch = dispatchReadyNotifications(
+      {
+        USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
+        STS_ISSUER: LOCAL_STS_ISSUER,
+        STS: sts(minted),
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
+      },
+      { pendingNotifications: async () => items }
+    );
+
+    await waitFor(() => started === 8);
+    expect(maxInFlight).toBe(8);
+    expect(gates).toHaveLength(8);
+    gates.splice(0).forEach(resolve => resolve());
+
+    await waitFor(() => started === 10);
+    expect(maxInFlight).toBe(8);
+    expect(gates).toHaveLength(2);
+    gates.splice(0).forEach(resolve => resolve());
+
+    await dispatch;
+    expect(fetchMock).toHaveBeenCalledTimes(10);
+  });
 });
 
 describe('writeExportRecords', () => {

@@ -3833,6 +3833,72 @@ describe('api request log export', () => {
     expect(byField.get('enkrypt')).toContain(canary.enkryptMarker);
   });
 
+  it('bounds concurrent blob reads and preserves row order when responses settle out of order', async () => {
+    const rows = Array.from({ length: 10 }, (_, index) => ({
+      ...LOG_ROW,
+      id: `log-${index}`,
+    }));
+    const blobs = Object.fromEntries(
+      rows.map((row, index) => [
+        apiRequestLogBlobKey(row),
+        JSON.stringify({
+          version: 2,
+          request: {},
+          response: `resp-${index}`,
+          error: null,
+        }),
+      ])
+    );
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const gates: Array<{ resolve: () => void }> = [];
+    const warehouseQuery: ReplicaQuery = async () => rows;
+    const readApiRequestLogBlob = (key: string) => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      return new Promise<string | null>(resolve => {
+        gates.push({
+          resolve: () => {
+            inFlight--;
+            resolve(blobs[key] ?? null);
+          },
+        });
+      });
+    };
+    const waitFor = async (predicate: () => boolean) => {
+      for (let attempt = 0; attempt < 100 && !predicate(); attempt++) {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+      }
+      expect(predicate()).toBe(true);
+    };
+    const adapter = requireAdapter(
+      createSourceAdapters({ warehouseQuery, readApiRequestLogBlob }),
+      'api_request_log_2'
+    );
+
+    const pending = adapter.readPage?.(LOG_INPUT);
+    await waitFor(() => gates.length === 5);
+    expect(maxInFlight).toBe(5);
+    gates
+      .splice(0)
+      .reverse()
+      .forEach(gate => gate.resolve());
+
+    await waitFor(() => gates.length === 5);
+    expect(maxInFlight).toBe(5);
+    gates
+      .splice(0)
+      .reverse()
+      .forEach(gate => gate.resolve());
+
+    const page = await pending;
+    const responseRecords = page?.records.filter(record => record.field === 'response') ?? [];
+    expect(responseRecords.map(record => record.id)).toEqual(rows.map(row => row.id));
+    expect(responseRecords.map(record => record.value)).toEqual(
+      rows.map((_, index) => `resp-${index}`)
+    );
+  });
+
   it('emits null payload fields when the object is missing or unparseable', async () => {
     const keys = [
       apiRequestLogBlobKey({ id: 'missing-id', created_at: '2026-08-02T00:00:00.000Z' }),
@@ -4001,6 +4067,90 @@ describe('v2 sessions and closed turns export', () => {
     );
     expect(userPage?.nextCursor).toEqual({ key: ['ses_alpha', 'owner-user'] });
     expect(orgPage?.nextCursor).toBeNull();
+  });
+
+  it('bounds concurrent transcript reads and preserves record order when responses settle out of order', async () => {
+    const rows = Array.from({ length: 10 }, (_, index) => ({
+      ...SESSION_ROW,
+      session_id: `ses_${index}`,
+    }));
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const gates: Array<{ resolve: () => void }> = [];
+    const { adapters } = sessionHarness({
+      rows,
+      transcript: input => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        return new Promise<string | null>(resolve => {
+          gates.push({
+            resolve: () => {
+              inFlight--;
+              resolve(`transcript:${input.sessionId}`);
+            },
+          });
+        });
+      },
+    });
+    const waitFor = async (predicate: () => boolean) => {
+      for (let attempt = 0; attempt < 100 && !predicate(); attempt++) {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+      }
+      expect(predicate()).toBe(true);
+    };
+
+    const pending = requireAdapter(adapters, 'cli_sessions_v2').readPage?.(READ_PAGE_INPUT);
+    await waitFor(() => gates.length === 5);
+    expect(maxInFlight).toBe(5);
+    gates
+      .splice(0)
+      .reverse()
+      .forEach(gate => gate.resolve());
+
+    await waitFor(() => gates.length === 5);
+    expect(maxInFlight).toBe(5);
+    gates
+      .splice(0)
+      .reverse()
+      .forEach(gate => gate.resolve());
+
+    const page = await pending;
+    const transcriptRecords = page?.records.filter(record => record.field === 'transcript') ?? [];
+    expect(transcriptRecords.map(record => record.id)).toEqual(
+      rows.map(row => `${row.session_id}.${row.kilo_user_id}`)
+    );
+    expect(transcriptRecords.map(record => record.value)).toEqual(
+      rows.map(row => `transcript:${row.session_id}`)
+    );
+  });
+
+  it('stops starting queued transcript reads after the first rejection', async () => {
+    const rows = Array.from({ length: 10 }, (_, index) => ({
+      ...SESSION_ROW,
+      session_id: `ses_${index}`,
+    }));
+    let started = 0;
+    const gates: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+    const { adapters } = sessionHarness({
+      rows,
+      transcript: () => {
+        started++;
+        return new Promise<string | null>((resolve, reject) => {
+          gates.push({ resolve: () => resolve(null), reject });
+        });
+      },
+    });
+
+    const pending = requireAdapter(adapters, 'cli_sessions_v2').readPage?.(READ_PAGE_INPUT);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(started).toBe(5);
+    const [first, ...rest] = gates.splice(0);
+    first?.reject(new Error('CANARY_TRANSCRIPT_READ_ERROR_PII'));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    rest.forEach(gate => gate.resolve());
+
+    await expect(pending).rejects.toThrow('CANARY_TRANSCRIPT_READ_ERROR_PII');
+    expect(started).toBe(5);
   });
 
   it('keeps cli_sessions_v2 records distinct when owners share a session id', async () => {

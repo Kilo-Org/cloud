@@ -2412,6 +2412,44 @@ const API_REQUEST_LOG_PAGE_SIZE = 10;
  */
 const CLI_SESSIONS_V2_PAGE_SIZE = 10;
 
+/** Bounded per-page I/O concurrency, keeping within the Worker connection and memory budgets. */
+const PAGE_FETCH_CONCURRENCY = 5;
+
+/**
+ * Map independent items with bounded concurrency. Results are written by index so
+ * completion order never changes record order. Once any item rejects, no further
+ * queued items are started and the first rejection is rethrown.
+ */
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  map: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  if (items.length === 0) return results;
+  let nextIndex = 0;
+  let failed = false;
+  let failure: unknown;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (!failed) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      try {
+        results[index] = await map(items[index], index);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          failure = error;
+        }
+        return;
+      }
+    }
+  });
+  await Promise.all(workers);
+  if (failed) throw failure;
+  return results;
+}
+
 /**
  * `metadata` carries the whole result set of a search, not a single value. The widest
  * source measured here, and with little spread between its typical and worst rows. Raised
@@ -3330,8 +3368,22 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             })),
           }))
         );
+        const readTranscript = readSessionTranscript;
+        const transcripts = readTranscript
+          ? await mapWithConcurrency(rows, PAGE_FETCH_CONCURRENCY, row =>
+              readTranscript({
+                sessionId: row.session_id,
+                kiloUserId: row.kilo_user_id,
+                ...(input.subject.type === 'organization'
+                  ? { organizationId: input.subject.organizationId }
+                  : {}),
+              })
+            )
+          : rows.map(() => null);
         const records: ExportRecord[] = [];
-        for (const row of rows) {
+        for (let index = 0; index < rows.length; index++) {
+          const row = rows[index];
+          if (row === undefined) continue;
           // `session_id` is only unique per owner; include the owner so an organization export
           // keeps distinct rows' fields and transcripts apart.
           const id = `${row.session_id}.${row.kilo_user_id}`;
@@ -3343,20 +3395,11 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
               value: field.value,
             });
           }
-          const transcript = readSessionTranscript
-            ? await readSessionTranscript({
-                sessionId: row.session_id,
-                kiloUserId: row.kilo_user_id,
-                ...(input.subject.type === 'organization'
-                  ? { organizationId: input.subject.organizationId }
-                  : {}),
-              })
-            : null;
           records.push({
             source: 'cli_sessions_v2',
             id,
             field: 'transcript',
-            value: transcript ?? null,
+            value: transcripts[index] ?? null,
           });
         }
         return {
@@ -4369,12 +4412,13 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             ...readFields(API_REQUEST_LOG_FIELDS, row),
           }))
         );
-        const payloads: ApiRequestLogPayload[] = [];
-        for (const row of rows) {
-          const key = apiRequestLogBlobKey(row);
-          const text = readApiRequestLogBlob ? await readApiRequestLogBlob(key) : null;
-          payloads.push(parseApiRequestLogPayload(text));
-        }
+        const readBlob = readApiRequestLogBlob;
+        const payloads = readBlob
+          ? await mapWithConcurrency(rows, PAGE_FETCH_CONCURRENCY, async row => {
+              const text = await readBlob(apiRequestLogBlobKey(row));
+              return parseApiRequestLogPayload(text);
+            })
+          : rows.map(() => EMPTY_API_REQUEST_LOG_PAYLOAD);
         return {
           records: rows.flatMap((row, index) => {
             const payload = payloads[index] ?? EMPTY_API_REQUEST_LOG_PAYLOAD;

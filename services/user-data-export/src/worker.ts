@@ -1342,6 +1342,8 @@ export async function processScheduledExportWork(
 
 const MULTIPART_ABORT_CONCURRENCY = 8;
 
+const READY_NOTIFICATION_CONCURRENCY = 8;
+
 export async function deletePendingObjects(
   bucket: Pick<R2Bucket, 'delete' | 'resumeMultipartUpload'>,
   state: Pick<
@@ -1461,72 +1463,84 @@ export async function dispatchReadyNotifications(
       ? async () => undefined
       : () => (sharedKey ??= readUserDataExportSecret(env, 'INTERNAL_API_SECRET', ctx)),
   };
-  for (const item of pending) {
-    // Per item: a held STS token is a memory read, and a long sweep presents a fresh one.
-    let credential: Awaited<ReturnType<typeof webInternalCredential>>;
-    try {
-      credential = await webInternalCredential(
-        authEnv,
-        STS_WEB_USER_DATA_EXPORT_READY,
-        legacy,
-        callbackUrl.href,
-        { brokerProof: () => userDataExportBrokerProof(env) }
-      );
-    } catch (error) {
-      // An unreadable shared key is a credential problem, not a failed sweep: report it the way the
-      // unavailable path does and leave every item for the next run.
-      logExportEvent('warn', 'export_notification_callback_failed', {
-        exportId: item.id,
-        reason: 'credential_unavailable',
-        ...safeError(error),
-      });
-      return;
-    }
-    if (credential.kind === 'unavailable') {
-      logExportEvent('warn', 'export_notification_callback_failed', {
-        exportId: item.id,
-        reason: 'credential_unavailable',
-      });
-      if (production) continue;
-      return;
-    }
-    try {
-      // redirect: 'manual' is fail-closed — we never follow a redirect and therefore
-      // never re-send the credential to the redirect target. We still capture the
-      // redirect's target host (no path/query, so no secrets) to diagnose an
-      // unexpected 3xx on the api.kilo.ai callback path.
-      const response = await fetch(callbackUrl, {
-        method: 'POST',
-        redirect: 'manual',
-        headers: {
-          'content-type': 'application/json',
-          [credential.header]: credential.value,
-        },
-        body: JSON.stringify({ exportId: item.id }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (response.status >= 300 && response.status < 400) {
-        logExportEvent('warn', 'export_notification_callback_failed', {
-          exportId: item.id,
-          reason: 'redirect',
-          status: response.status,
-          redirectHost: redirectTargetHost(response, callbackUrl),
-        });
-        continue;
+  let nextIndex = 0;
+  let stop = false;
+  const workers = Array.from(
+    { length: Math.min(READY_NOTIFICATION_CONCURRENCY, pending.length) },
+    async () => {
+      while (!stop) {
+        const item = pending[nextIndex++];
+        if (item === undefined) return;
+        // Per item: a held STS token is a memory read, and a long sweep presents a fresh one.
+        let credential: Awaited<ReturnType<typeof webInternalCredential>>;
+        try {
+          credential = await webInternalCredential(
+            authEnv,
+            STS_WEB_USER_DATA_EXPORT_READY,
+            legacy,
+            callbackUrl.href,
+            { brokerProof: () => userDataExportBrokerProof(env) }
+          );
+        } catch (error) {
+          // An unreadable shared key is a credential problem, not a failed sweep: report it the way the
+          // unavailable path does and leave every item for the next run.
+          stop = true;
+          logExportEvent('warn', 'export_notification_callback_failed', {
+            exportId: item.id,
+            reason: 'credential_unavailable',
+            ...safeError(error),
+          });
+          return;
+        }
+        if (credential.kind === 'unavailable') {
+          logExportEvent('warn', 'export_notification_callback_failed', {
+            exportId: item.id,
+            reason: 'credential_unavailable',
+          });
+          if (production) continue;
+          stop = true;
+          return;
+        }
+        try {
+          // redirect: 'manual' is fail-closed — we never follow a redirect and therefore
+          // never re-send the credential to the redirect target. We still capture the
+          // redirect's target host (no path/query, so no secrets) to diagnose an
+          // unexpected 3xx on the api.kilo.ai callback path.
+          const response = await fetch(callbackUrl, {
+            method: 'POST',
+            redirect: 'manual',
+            headers: {
+              'content-type': 'application/json',
+              [credential.header]: credential.value,
+            },
+            body: JSON.stringify({ exportId: item.id }),
+            signal: AbortSignal.timeout(10_000),
+          });
+          if (response.status >= 300 && response.status < 400) {
+            logExportEvent('warn', 'export_notification_callback_failed', {
+              exportId: item.id,
+              reason: 'redirect',
+              status: response.status,
+              redirectHost: redirectTargetHost(response, callbackUrl),
+            });
+            continue;
+          }
+          logExportEvent(response.ok ? 'info' : 'warn', 'export_notification_callback_completed', {
+            exportId: item.id,
+            status: response.status,
+          });
+        } catch (error) {
+          // The database-backed email lease remains authoritative for later sweeps.
+          // reason distinguishes a disallowed redirect / timeout / dropped connection,
+          // which safeError alone flattens into an opaque TypeError.
+          logExportEvent('warn', 'export_notification_callback_failed', {
+            exportId: item.id,
+            reason: classifyFetchFailure(error),
+            ...safeError(error),
+          });
+        }
       }
-      logExportEvent(response.ok ? 'info' : 'warn', 'export_notification_callback_completed', {
-        exportId: item.id,
-        status: response.status,
-      });
-    } catch (error) {
-      // The database-backed email lease remains authoritative for later sweeps.
-      // reason distinguishes a disallowed redirect / timeout / dropped connection,
-      // which safeError alone flattens into an opaque TypeError.
-      logExportEvent('warn', 'export_notification_callback_failed', {
-        exportId: item.id,
-        reason: classifyFetchFailure(error),
-        ...safeError(error),
-      });
     }
-  }
+  );
+  await Promise.all(workers);
 }

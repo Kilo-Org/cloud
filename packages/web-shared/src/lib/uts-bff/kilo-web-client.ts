@@ -62,6 +62,7 @@ import {
   utsProviderStartPath,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { utsAuthorityErrorCode } from './authority-error';
 import {
   signClientAssertion,
@@ -276,21 +277,9 @@ function sessionOf(answer: BrowserSession): BrowserSession {
 
 /** The body as UTF-8 text, or null past `limit` bytes; the rest is never read. */
 async function readBounded(response: Response, limit: number): Promise<string | null> {
-  const reader = response.body?.getReader();
-  if (reader === undefined) return '';
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > limit) {
-      await reader.cancel().catch(() => undefined);
-      return null;
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString('utf8');
+  if (response.body === null) return '';
+  const read = await readBoundedStream(response.body, limit);
+  return read.ok ? Buffer.from(read.bytes).toString('utf8') : null;
 }
 
 export function createKiloWebClient(config: {

@@ -53,8 +53,10 @@ type CachedEndpointSnapshot = {
 };
 
 const endpointSnapshots = new WeakMap<LocalAgentStorageArea, CachedEndpointSnapshot>();
+const endpointCacheGenerations = new WeakMap<LocalAgentStorageArea, number>();
 
 export const invalidateLocalAgentEndpointCache = (storage: LocalAgentStorageArea): void => {
+  endpointCacheGenerations.set(storage, (endpointCacheGenerations.get(storage) ?? 0) + 1);
   endpointSnapshots.delete(storage);
 };
 
@@ -162,6 +164,7 @@ export const pruneLocalAgentEndpoints = (
       }
     }
 
+    const generation = endpointCacheGenerations.get(storage) ?? 0;
     const current = await readEndpoints(storage);
     let changed = false;
     const connectedHubIds = new Set<string>();
@@ -178,18 +181,23 @@ export const pruneLocalAgentEndpoints = (
 
       if (!connected && age > LOCAL_AGENT_ENDPOINT_STALE_MS) {
         changed = true;
-        continue;
+      } else {
+        const lastConnectedAt = connected && age > LOCAL_AGENT_ENDPOINT_REFRESH_MS ? now : stamped;
+
+        changed ||= lastConnectedAt !== endpoint.lastConnectedAt;
+        next.push({ ...endpoint, lastConnectedAt });
       }
-
-      const lastConnectedAt = connected && age > LOCAL_AGENT_ENDPOINT_REFRESH_MS ? now : stamped;
-
-      changed ||= lastConnectedAt !== endpoint.lastConnectedAt;
-      next.push({ ...endpoint, lastConnectedAt });
     }
 
     if (changed) {
       await writeEndpoints(storage, next);
     }
+
+    // Writing invalidates the cache before the write.
+    // The prune's own write accounts for one generation bump.
+    // Any other bump came from an invalidation after the snapshot was derived.
+    // That snapshot must not be overwritten.
+    const expectedGeneration = generation + (changed ? 1 : 0);
 
     if (next.length > MAX_CACHED_ENDPOINTS) {
       invalidateLocalAgentEndpointCache(storage);
@@ -209,13 +217,15 @@ export const pruneLocalAgentEndpoints = (
         expiresAt = now + LOCAL_AGENT_ENDPOINT_REFRESH_MS;
       }
 
-      endpointSnapshots.set(storage, {
-        connectedHubIds,
-        endpoints: next,
-        expiresAt,
-        prunedAt: now,
-      });
+      if ((endpointCacheGenerations.get(storage) ?? 0) === expectedGeneration) {
+        endpointSnapshots.set(storage, {
+          connectedHubIds,
+          endpoints: next,
+          expiresAt,
+          prunedAt: now,
+        });
+      }
     }
 
-    return next.map(copyEndpoint);
+    return next.map(endpoint => copyEndpoint(endpoint));
   });

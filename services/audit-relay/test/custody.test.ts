@@ -14,9 +14,11 @@ import {
   RECEIPT_PRUNE_ACK_INTERVAL,
   RECEIPT_PRUNE_INTERVAL_MS,
   RECEIPT_RETENTION_MS,
+  STS_BUNDLE_INVENTORY_MAX_ENTRIES,
+  STS_BUNDLE_INVENTORY_TTL_MS,
 } from '../src/dos/RegistryDO';
 import { CUSTODY_REGISTRATION_TTL_MS, getStreamDOStub } from '../src/dos/StreamDO';
-import { getVerifierDOStub } from '../src/dos/VerifierDO';
+import { getVerifierDOStub, VerifierDO } from '../src/dos/VerifierDO';
 import type { Env } from '../src/env';
 import { ARCHIVE_PREFIX, deadLetterKey } from '../src/relay/archive';
 import {
@@ -2200,6 +2202,248 @@ it('narrows and paginates STS custody storage listings across pages', async () =
   expect(headCalls).toHaveLength(2);
   expect(headCalls[0]?.startAfter).toBeUndefined();
   expect(headCalls[1]?.startAfter).toBe(cursorKey);
+});
+
+it('pages the durable custody inventory without dropping streams at a page boundary', async () => {
+  const registry = getRegistryDOStub(env);
+  const keys = Array.from(
+    { length: 129 },
+    (_, index) => `custody_stream:stream-${String(index).padStart(3, '0')}`
+  );
+  await runInDurableObject(registry, async (instance, state) => {
+    const calls: StorageListOptions[] = [];
+    const stub = stubStorageList(state.storage, options => {
+      if (options.prefix !== 'custody_stream:') return undefined;
+      calls.push(options);
+      const start = options.startAfter === undefined ? 0 : keys.indexOf(options.startAfter) + 1;
+      const page = keys.slice(start, start + (options.limit ?? keys.length));
+      return new Map(page.map(key => [key, true]));
+    });
+    try {
+      const first = await instance.listCustodyStreamsPage(undefined, 128);
+      const second = await instance.listCustodyStreamsPage(first.cursor, 128);
+      expect(first.streams).toEqual(
+        keys.slice(0, 128).map(key => key.slice('custody_stream:'.length))
+      );
+      expect(first.cursor).toBe(keys[127]);
+      expect(second.streams).toEqual(['stream-128']);
+      expect(second.cursor).toBeUndefined();
+      expect(calls).toEqual([
+        { prefix: 'custody_stream:', limit: 129 },
+        { prefix: 'custody_stream:', limit: 129, startAfter: keys[127] },
+      ]);
+    } finally {
+      stub.restore();
+    }
+  });
+});
+
+it('reuses valid prefetched holes and skips archive listing only when supplied', async () => {
+  const streamA = uniqueStream('prefetch-a');
+  const streamB = uniqueStream('prefetch-b');
+  const valid = { complete: true, unresolvedHoles: 3, highSeq: 10, legacyFloor: 2 };
+  const invalid = { complete: true, unresolvedHoles: -1, highSeq: 10, legacyFloor: 2 };
+  const checked: string[] = [];
+  let archiveLists = 0;
+  const registry = getRegistryDOStub(env);
+  await runInDurableObject(registry, async (instance, state) => {
+    const headKeys = new Map([
+      [`head:${streamA}`, {}],
+      [`head:${streamB}`, {}],
+    ]);
+    const stub = stubStorageList(state.storage, options => {
+      if (options.prefix === 'head:sts:') return headKeys;
+      if (options.prefix === 'custody_stream:sts:') return new Map();
+      if (options.prefix === 'axiom_acked:sts:') return new Map();
+      return undefined;
+    });
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: {
+        ...env,
+        AUDIT_ARCHIVE: {
+          list: async () => {
+            archiveLists += 1;
+            return { delimitedPrefixes: [], objects: [], truncated: false };
+          },
+        },
+        AUDIT_VERIFIER: {
+          ...env.AUDIT_VERIFIER,
+          getByName: () => ({
+            check: async (stream: string) => {
+              checked.push(stream);
+              return { complete: true, unresolvedHoles: 1, highSeq: 20, legacyFloor: 0 };
+            },
+            legacyFloor: async () => 0,
+          }),
+        },
+        AUDIT_STREAM: {
+          ...env.AUDIT_STREAM,
+          getByName: () => ({
+            custodyCounts: async () => ({ hotCopyParked: 0, axiomOwed: 0 }),
+          }),
+        },
+      },
+    });
+    try {
+      const reused = await instance.stsBundleCustody(undefined, {
+        prefetchedHoles: { [streamA]: valid, [streamB]: invalid },
+        archiveStsStreams: [streamA, streamB],
+      });
+      expect(checked).toEqual([streamB]);
+      expect(archiveLists).toBe(0);
+      expect(reused.sequenceHoles).toBe(4);
+      expect(reused.streamsChecked).toBe(2);
+
+      const fresh = await instance.stsBundleCustody();
+      expect(archiveLists).toBe(1);
+      expect(checked).toEqual([streamB, streamA, streamB]);
+      expect(fresh.streamsChecked).toBe(2);
+    } finally {
+      stub.restore();
+      Object.defineProperty(instance, 'env', { configurable: true, value: env });
+    }
+  });
+});
+
+it('reuses a sweep hole check in the hourly custody tally', async () => {
+  const stream = `sts:production:bundle:aaa-${crypto.randomUUID()}`;
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 1, stream));
+  const originalCheck = VerifierDO.prototype.check;
+  let checks = 0;
+  vi.spyOn(VerifierDO.prototype, 'check').mockImplementation(function (
+    this: VerifierDO,
+    checkedStream,
+    capability
+  ) {
+    if (checkedStream === stream) checks += 1;
+    return originalCheck.call(this, checkedStream, capability);
+  });
+  vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
+
+  await worker.scheduled(createScheduledController({ cron: '0 * * * *' }), env);
+
+  expect(checks).toBe(1);
+});
+
+it('maintains a bounded inventory snapshot across hourly tallies', async () => {
+  const streamFromCustody = uniqueStream('cache-custody');
+  const streamFromAck = uniqueStream('cache-ack');
+  const registry = getRegistryDOStub(env);
+  await runInDurableObject(registry, async (instance, state) => {
+    (instance as unknown as { stsBundleInventoryCache?: unknown }).stsBundleInventoryCache =
+      undefined;
+    let storageLists = 0;
+    const stub = stubStorageList(state.storage, options => {
+      if (
+        options.prefix === 'head:sts:' ||
+        options.prefix === 'custody_stream:sts:' ||
+        options.prefix === 'axiom_acked:sts:'
+      ) {
+        storageLists += 1;
+        return new Map();
+      }
+      return undefined;
+    });
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: {
+        ...env,
+        AUDIT_ARCHIVE: {
+          list: async () => ({ delimitedPrefixes: [], objects: [], truncated: false }),
+        },
+        AUDIT_VERIFIER: {
+          ...env.AUDIT_VERIFIER,
+          getByName: () => ({
+            check: async () => ({
+              complete: true,
+              unresolvedHoles: 0,
+              highSeq: 1,
+              legacyFloor: 0,
+            }),
+            legacyFloor: async () => 0,
+          }),
+        },
+        AUDIT_STREAM: {
+          ...env.AUDIT_STREAM,
+          getByName: () => ({
+            custodyCounts: async () => ({ hotCopyParked: 0, axiomOwed: 0 }),
+          }),
+        },
+      },
+    });
+    const tally = () =>
+      instance.stsBundleCustody(undefined, { archiveStsStreams: [], useInventoryCache: true });
+    try {
+      expect((await tally()).streamsChecked).toBe(0);
+      expect(storageLists).toBe(3);
+      await tally();
+      expect(storageLists).toBe(3);
+
+      await instance.noteCustodyStream(streamFromCustody);
+      expect((await tally()).streamsChecked).toBe(1);
+      expect(storageLists).toBe(3);
+
+      await instance.noteAxiomAcked(streamFromAck, 1, 1);
+      expect((await tally()).streamsChecked).toBe(2);
+      expect(storageLists).toBe(3);
+
+      vi.useFakeTimers({
+        now: Date.now() + STS_BUNDLE_INVENTORY_TTL_MS,
+        toFake: ['Date'],
+      });
+      expect((await tally()).streamsChecked).toBe(0);
+      expect(storageLists).toBe(6);
+    } finally {
+      stub.restore();
+      Object.defineProperty(instance, 'env', { configurable: true, value: env });
+    }
+  });
+});
+
+it('invalidates the inventory snapshot instead of dropping streams at its size cap', async () => {
+  const stream = uniqueStream('cache-cap');
+  const registry = getRegistryDOStub(env);
+  await runInDurableObject(registry, async (instance, state) => {
+    const cache = instance as unknown as {
+      stsBundleInventoryCache?: { refreshedAt: number; streams: Set<string> };
+    };
+    cache.stsBundleInventoryCache = {
+      refreshedAt: Date.now(),
+      streams: new Set(
+        Array.from(
+          { length: STS_BUNDLE_INVENTORY_MAX_ENTRIES },
+          (_, index) => `sts:production:bundle:cached-${index}`
+        )
+      ),
+    };
+    await instance.noteCustodyStream(stream);
+    expect(cache.stsBundleInventoryCache).toBeUndefined();
+    expect(await state.storage.get(`custody_stream:${stream}`)).toBe(true);
+
+    let storageLists = 0;
+    const stub = stubStorageList(state.storage, options => {
+      if (
+        options.prefix === 'head:sts:' ||
+        options.prefix === 'custody_stream:sts:' ||
+        options.prefix === 'axiom_acked:sts:'
+      ) {
+        storageLists += 1;
+        return new Map();
+      }
+      return undefined;
+    });
+    try {
+      const totals = await instance.stsBundleCustody(undefined, {
+        archiveStsStreams: [],
+        useInventoryCache: true,
+      });
+      expect(totals.streamsChecked).toBe(0);
+      expect(storageLists).toBe(3);
+    } finally {
+      stub.restore();
+    }
+  });
 });
 
 it('overlaps the three custody prefix listings', async () => {

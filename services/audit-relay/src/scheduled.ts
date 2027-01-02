@@ -8,8 +8,10 @@ import { getStreamDOStub } from './dos/StreamDO';
 import {
   getVerifierCoordinatorStub,
   getVerifierDOStub,
+  isHoleCustody,
   VERIFIER_COORDINATOR_NAME,
   verifierName,
+  type HoleCustody,
 } from './dos/VerifierDO';
 import { mintDoCapability } from './dos/capability-auth';
 import { UNKNOWN_STREAM_OBJECT } from './dos/stream/dead-letter-backup';
@@ -22,6 +24,10 @@ const STREAMS_PER_PAGE = 128;
 const MAX_PAGES = 8;
 const CONCURRENT_STREAMS = 8;
 const CUSTODY_ACTIVATION_CONCURRENCY = 16;
+const STS_BUNDLE_STREAM_PATTERN = /^sts:[^:]+:bundle:/;
+
+/** Registered custody actors woken by one hourly activation page, excluding the unknown actor. */
+export const CUSTODY_ACTIVATION_PAGE_SIZE = 128;
 
 /** Hourly scan of registered streams for custody holes. */
 export const HOLE_SWEEP_CRON = '0 * * * *';
@@ -61,9 +67,13 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
     VERIFIER_COORDINATOR_NAME
   );
   let cursor = await getVerifierCoordinatorStub(env).readSweepCursor(readCursorCap);
+  const sweepStartedAtStart = cursor === undefined;
+  let sweepReachedEnd = false;
   let checked = 0;
   let failures = 0;
   const checkedStreams = new Set<string>();
+  const prefetchedHoles = new Map<string, HoleCustody>();
+  const archiveStsStreams = new Set<string>();
   for (let chunk = 0; chunk < MAX_PAGES; chunk += 1) {
     const page = await env.AUDIT_ARCHIVE.list({
       prefix: ARCHIVE_PREFIX,
@@ -72,6 +82,10 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
       cursor,
     });
     const prefixes = page.delimitedPrefixes;
+    for (const prefix of prefixes) {
+      const stream = prefix.slice(ARCHIVE_PREFIX.length, -1);
+      if (STS_BUNDLE_STREAM_PATTERN.test(stream)) archiveStsStreams.add(stream);
+    }
     for (let offset = 0; offset < prefixes.length; offset += CONCURRENT_STREAMS) {
       await Promise.all(
         prefixes.slice(offset, offset + CONCURRENT_STREAMS).map(async prefix => {
@@ -85,7 +99,8 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
               'check',
               verifierName(stream)
             );
-            await getVerifierDOStub(env, stream).check(stream, checkCap);
+            const holes = await getVerifierDOStub(env, stream).check(stream, checkCap);
+            if (isHoleCustody(holes)) prefetchedHoles.set(stream, holes);
             checked += 1;
             checkedStreams.add(stream);
           } catch (error) {
@@ -103,7 +118,12 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
         })
       );
     }
-    cursor = page.truncated ? page.cursor : undefined;
+    if (!page.truncated) {
+      sweepReachedEnd = true;
+      cursor = undefined;
+      break;
+    }
+    cursor = page.cursor;
     if (cursor === undefined) break;
   }
   const writeCursorCap = await mintDoCapability(
@@ -113,26 +133,40 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
     VERIFIER_COORDINATOR_NAME
   );
   await getVerifierCoordinatorStub(env).writeSweepCursor(cursor, writeCursorCap);
-  // Periodically activate every registered custody actor (and the unknown-stream actor) so a
-  // dormant actor holding only parked rows still has its retention expiry wake armed.
+  // Periodically activate one bounded page of registered custody actors (and the unknown-stream
+  // actor) so a dormant actor holding only parked rows still has its retention expiry wake armed.
   try {
+    const coordinator = getVerifierCoordinatorStub(env);
+    const readActivationCap = await mintDoCapability(
+      env,
+      'VerifierDO',
+      'readCustodyActivationCursor',
+      VERIFIER_COORDINATOR_NAME
+    );
+    const activationCursor = await coordinator.readCustodyActivationCursor(readActivationCap);
     const listCap = await mintDoCapability(
       env,
       'RegistryDO',
-      'listCustodyStreams',
+      'listCustodyStreamsPage',
       REGISTRY_DO_NAME
     );
-    const registered = await getRegistryDOStub(env).listCustodyStreams(listCap);
-    const pending = new Set(registered);
+    const page = await getRegistryDOStub(env).listCustodyStreamsPage(
+      activationCursor,
+      CUSTODY_ACTIVATION_PAGE_SIZE,
+      listCap
+    );
+    const pending = new Set(page.streams);
     pending.add(UNKNOWN_STREAM_OBJECT);
     for (const stream of checkedStreams) pending.delete(stream);
     const ordered = [...pending];
     let next = 0;
+    let activationFailed = false;
     const activate = async (stream: string) => {
       try {
         const resumeCap = await mintDoCapability(env, 'StreamDO', 'resumeLegacyDrain', stream);
         await getStreamDOStub(env, stream).resumeLegacyDrain(stream, resumeCap);
       } catch (error) {
+        activationFailed = true;
         if (error instanceof Error && error.message === 'custody_registration_failed') return;
         console.error(
           JSON.stringify({
@@ -154,6 +188,17 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
     await Promise.all(
       Array.from({ length: Math.min(CUSTODY_ACTIVATION_CONCURRENCY, ordered.length) }, worker)
     );
+    // Persist the next page cursor only after every activation in this page completed, so a
+    // transient failure retries the same page instead of skipping dormant streams.
+    if (!activationFailed) {
+      const writeActivationCap = await mintDoCapability(
+        env,
+        'VerifierDO',
+        'writeCustodyActivationCursor',
+        VERIFIER_COORDINATOR_NAME
+      );
+      await coordinator.writeCustodyActivationCursor(page.cursor, writeActivationCap);
+    }
   } catch (error) {
     console.error(
       JSON.stringify({ event: 'audit_relay.custody_activation_failed', error: errorName(error) })
@@ -177,7 +222,13 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
       'stsBundleCustody',
       REGISTRY_DO_NAME
     );
-    const totals = await getRegistryDOStub(env).stsBundleCustody(custodyCap);
+    const totals = await getRegistryDOStub(env).stsBundleCustody(custodyCap, {
+      prefetchedHoles: Object.fromEntries(prefetchedHoles),
+      ...(sweepStartedAtStart && sweepReachedEnd
+        ? { archiveStsStreams: [...archiveStsStreams] }
+        : {}),
+      useInventoryCache: true,
+    });
     custody = {
       [AUDIT_RELAY_HOLE_SWEEP_FIELDS.hotCopyParked]: totals.hotCopyParked,
       [AUDIT_RELAY_HOLE_SWEEP_FIELDS.deadLetterAxiomOwed]: totals.deadLetterAxiomOwed,

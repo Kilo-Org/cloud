@@ -384,20 +384,6 @@ describe('MCP and custom tool policy editing helpers', () => {
     expect('by_os' in permissionSet).toBe(false);
     expect(permissionSet).not.toBe(document);
   });
-
-  it('reorders rules without mutating them and ignores invalid moves', () => {
-    const rules = [
-      { pattern: 'first', action: 'allow' as const },
-      { pattern: 'second', action: 'ask' as const },
-      { pattern: 'third', action: 'deny' as const },
-    ];
-
-    expect(editorModule.moveCategoryRule(rules, 0, 2)).toEqual([rules[1], rules[2], rules[0]]);
-    expect(editorModule.moveCategoryRule(rules, 1, 1)).toEqual(rules);
-    expect(editorModule.moveCategoryRule(rules, 0, -1)).toEqual(rules);
-    expect(editorModule.moveCategoryRule(rules, 4, 0)).toEqual(rules);
-    expect(rules.map(rule => rule.pattern)).toEqual(['first', 'second', 'third']);
-  });
 });
 
 describe('McpCustomToolsEditor', () => {

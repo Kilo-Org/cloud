@@ -7,10 +7,7 @@ import React from 'react';
 import { KiloPassIcon } from '@/components/icons/KiloPassIcon';
 import { ErrorCard } from '@/components/ErrorCard';
 import { LoadingCard } from '@/components/LoadingCard';
-import {
-  toCurrentAllocations,
-  toOrgKiloPassTerms,
-} from '@/components/subscriptions/org-kilo-pass/mappers';
+import { toCurrentAllocations } from '@/components/subscriptions/org-kilo-pass/mappers';
 import type { OrgKiloPassAllocation } from '@/components/subscriptions/org-kilo-pass/types';
 import { CurrentAllocationTable } from '@/components/subscriptions/org-kilo-pass/view-shared';
 import { Button } from '@/components/ui/button';
@@ -50,7 +47,7 @@ export function KiloPassUsageCard({ organizationId }: Props) {
     <KiloPassUsageCardView
       organizationId={organizationId}
       allocations={toCurrentAllocations(usageQuery.data.currentAllocations)}
-      fullMonthlyCreditsPerPassUsd={toOrgKiloPassTerms(usageQuery.data).baseCreditsPerPassUsd}
+      fullMonthlyCreditsPerPassUsd={usageQuery.data.terms.baseCreditsPerPassUsd}
     />
   );
 }

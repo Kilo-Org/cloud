@@ -35,6 +35,8 @@ export type WorkspaceContract = (typeof WORKSPACE_CONTRACTS)[number];
 export const WORKSPACE_DESIRED_STATES = ['stopped', 'preparing', 'ready', 'deleted'] as const;
 export type WorkspaceDesiredState = (typeof WORKSPACE_DESIRED_STATES)[number];
 
+export { SANDBOX_WORKSPACE_MODES as WORKSPACE_MODES };
+
 /** The runtime harness a workspace is pinned to. Kilo v2 is the only harness. */
 export const WORKSPACE_HARNESS_KILO2 = 'kilo2';
 
@@ -379,6 +381,16 @@ export class WorkspaceSpecConflictError extends Error {
 }
 
 /**
+ * New rows persist idle timeout in its column and placement provider/BYOC in
+ * their canonical top-level/binding fields, so `spec_json` omits the copies.
+ */
+function serializeWorkspaceSpec(spec: WorkspaceSpecPayload): string {
+  const { idleTimeoutMs: _idleTimeoutMs, ...canonical } = spec;
+  const { provider: _provider, byoc: _byoc, ...placement } = spec.placement;
+  return JSON.stringify({ ...canonical, placement });
+}
+
+/**
  * Writes the workspace row once. Replaying adoption preserves the stored spec
  * and preparation state. A sandbox cannot adopt a different workspace.
  */
@@ -400,7 +412,7 @@ export function adoptWorkspaceSpec(
     harness: WORKSPACE_HARNESS_KILO2,
     origin: input.origin,
     idle_timeout_ms: input.spec.idleTimeoutMs,
-    spec_json: JSON.stringify(input.spec),
+    spec_json: serializeWorkspaceSpec(input.spec),
     prepare_spec_json: null,
     spec_revision: 1,
     desired_state: 'stopped',

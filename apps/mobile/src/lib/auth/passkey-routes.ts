@@ -5,6 +5,9 @@
  * This module has no imports so any auth module can reference it without
  * introducing a circular dependency.
  */
+/** The web page a person approves a passkey management SSO handoff on. */
+export const PASSKEY_APPROVAL_PATH = '/passkey-approval';
+
 export const PASSKEY_ROUTES = {
   authenticate: '/api/auth/passkey/authenticate',
   register: '/api/auth/passkey/register',

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Pack the expanded workspace-test matrix into bounded physical jobs.
 // Input is the final expanded logical matrix (never regenerated here).
-// Fixed budget: at most 48 bins, 9 members per bin, 2 concurrent commands
+// Fixed budget: at most 96 bins, 9 members per bin, 2 concurrent commands
 // per bin on warm runners (1 on vendor fallback). Concurrency is a fixed
 // constant, never derived from the host CPU count: a bin budgets 8 GiB per
 // active workspace process tree (2 x 8 GiB + 5 GiB parent/pnpm overhead
@@ -11,9 +11,10 @@
 import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-// 48 bins: every packed cloudflare-sts/cloudflare-uts suite takes a bin of
-// its own (29 at the broad selection), leaving 19 bins for other work.
-export const MAX_BINS = 48;
+// 96 bins ceiling: every packed cloudflare-sts/cloudflare-uts suite takes a
+// solo bin of its own (56 at the broad selection), leaving 40 bins for other
+// work. Demand-based allocation still uses only the bins a selection needs.
+export const MAX_BINS = 96;
 export const MAX_MEMBERS_PER_BIN = 9;
 export const PACKED_CONCURRENCY = 2;
 export const VENDOR_CONCURRENCY = 1;
@@ -29,13 +30,28 @@ export const PACKED_TIMEOUT_MINUTES = 30;
 export const MEMBER_TIMEOUT_MINUTES = 8;
 
 export const SPECIAL_SUITES = {
-  'cloudflare-sts': ['mint', ...range('rest-', 12), ...range('node-', 4)],
+  'cloudflare-sts': [
+    'mint-core',
+    'mint-policy',
+    'mint-ci',
+    'mint-refusals',
+    ...range('rest-', 24),
+    ...range('node-', 4),
+  ],
   'cloudflare-internal-read-proxy': range('shard-', 2),
-  'cloudflare-uts': [...range('shard-', 12), ...range('repo-script-', 4)],
-  'auto-routing-benchmark': [...range('vitest-', 4), 'deploy', 'python'],
-  'kilo-chat': range('shard-', 3),
+  'cloudflare-uts': [...range('shard-', 24), ...range('repo-script-', 4)],
+  'auto-routing-benchmark': [
+    ...range('vitest-', 8),
+    'deploy-1',
+    'deploy-2',
+    'legacy-cancel-1',
+    'legacy-cancel-2',
+    'python',
+  ],
+  'kilo-chat': range('shard-', 6),
   'kilo-extension': range('shard-', 2),
-  'cloudflare-session-sync': ['shard-1', 'shard-2', 'scripts'],
+  'cloudflare-session-sync': [...range('shard-', 8), 'scripts'],
+  notifications: [...range('workers-', 4), 'node'],
 };
 function range(prefix, count) {
   return Array.from({ length: count }, (_, i) => `${prefix}${i + 1}`);
@@ -70,20 +86,34 @@ export function isHeavyWorkerdSuite(member) {
 export const WEIGHTS = {};
 {
   const put = (name, suite, seconds) => (WEIGHTS[suite ? `${name}#${suite}` : name] = seconds);
-  put('cloudflare-sts', 'mint', 61);
-  [29, 58, 68, 36, 52, 60, 59, 31, 33, 39, 59, 22].forEach((s, i) =>
-    put('cloudflare-sts', `rest-${i + 1}`, s)
-  );
+  put('cloudflare-sts', 'mint-core', 24);
+  put('cloudflare-sts', 'mint-policy', 25);
+  put('cloudflare-sts', 'mint-ci', 15);
+  put('cloudflare-sts', 'mint-refusals', 16);
+  [
+    15, 18, 29, 15, 18, 14, 24, 25, 18, 20, 17, 22, 25, 24, 20, 18, 17, 25, 34, 13, 23, 14, 14, 13,
+  ].forEach((s, i) => put('cloudflare-sts', `rest-${i + 1}`, s));
   [22, 22, 22, 22].forEach((s, i) => put('cloudflare-sts', `node-${i + 1}`, s));
-  [53, 27, 40, 40, 34, 61, 32, 40, 32, 44, 49, 23].forEach((s, i) =>
-    put('cloudflare-uts', `shard-${i + 1}`, s)
-  );
+  [
+    26, 30, 25, 24, 28, 25, 23, 30, 29, 28, 26, 23, 21, 26, 24, 26, 16, 24, 23, 27, 28, 29, 30, 31,
+  ].forEach((s, i) => put('cloudflare-uts', `shard-${i + 1}`, s));
   [30, 30, 30, 30].forEach((s, i) => put('cloudflare-uts', `repo-script-${i + 1}`, s));
-  [54, 48, 63, 30].forEach((s, i) => put('auto-routing-benchmark', `vitest-${i + 1}`, s));
-  put('auto-routing-benchmark', 'deploy', 59);
-  [50, 55, 34].forEach((s, i) => put('kilo-chat', `shard-${i + 1}`, s));
-  put('cloudflare-session-sync', 'shard-1', 48);
-  put('cloudflare-session-sync', 'shard-2', 49);
+  [24, 16, 13, 25, 13, 18, 12, 13].forEach((s, i) =>
+    put('auto-routing-benchmark', `vitest-${i + 1}`, s)
+  );
+  put('auto-routing-benchmark', 'deploy-1', 24);
+  put('auto-routing-benchmark', 'deploy-2', 20);
+  put('auto-routing-benchmark', 'legacy-cancel-1', 4);
+  put('auto-routing-benchmark', 'legacy-cancel-2', 20);
+  [24, 19, 20, 18, 19, 21].forEach((s, i) => put('kilo-chat', `shard-${i + 1}`, s));
+  put('notifications', 'workers-1', 19);
+  put('notifications', 'workers-2', 22);
+  put('notifications', 'workers-3', 21);
+  put('notifications', 'workers-4', 17);
+  put('notifications', 'node', 3);
+  [21, 18, 16, 23, 15, 23, 15, 14].forEach((s, i) =>
+    put('cloudflare-session-sync', `shard-${i + 1}`, s)
+  );
   put('cloudflare-session-sync', 'scripts', 14);
   for (const [name, s] of Object.entries({
     '@kilocode/db': 35,
@@ -103,7 +133,6 @@ export const WEIGHTS = {};
     'cloudflare-model-eval-ingest': 6,
     kiloclaw: 24,
     'cloudflare-o11y': 35,
-    notifications: 48,
     'github-app-relay': 24,
     '@kilocode/sandbox-egress': 10,
     'cloudflare-security-auto-analysis': 18,
@@ -168,18 +197,8 @@ export function commandFor(member, scriptsFiles = null) {
   const { name, suite } = member;
   const shard = prefix => Number(suite.slice(prefix.length));
   if (name === 'cloudflare-sts') {
-    if (suite === 'mint')
-      return [
-        'pnpm',
-        '--filter',
-        name,
-        'run',
-        'test:workers',
-        'test/worker/mint-core.test.ts',
-        'test/worker/mint-policy.test.ts',
-        'test/worker/mint-ci.test.ts',
-        'test/worker/mint-refusals.test.ts',
-      ];
+    if (suite?.startsWith('mint-'))
+      return ['pnpm', '--filter', name, 'run', 'test:workers', `test/worker/${suite}.test.ts`];
     if (suite?.startsWith('rest-'))
       return [
         'pnpm',
@@ -189,7 +208,7 @@ export function commandFor(member, scriptsFiles = null) {
         'test:workers',
         '--exclude',
         'test/worker/mint-*.test.ts',
-        `--shard=${shard('rest-')}/12`,
+        `--shard=${shard('rest-')}/24`,
       ];
     if (suite?.startsWith('node-'))
       return ['pnpm', '--filter', name, 'run', 'test:node', `--shard=${shard('node-')}/4`];
@@ -198,7 +217,7 @@ export function commandFor(member, scriptsFiles = null) {
     return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('shard-')}/2`];
   if (name === 'cloudflare-uts') {
     if (suite?.startsWith('shard-'))
-      return ['pnpm', '--filter', name, 'run', 'test:workers', `--shard=${shard('shard-')}/12`];
+      return ['pnpm', '--filter', name, 'run', 'test:workers', `--shard=${shard('shard-')}/24`];
     if (suite?.startsWith('repo-script-'))
       return [
         'pnpm',
@@ -220,14 +239,35 @@ export function commandFor(member, scriptsFiles = null) {
   }
   if (name === 'auto-routing-benchmark') {
     if (suite?.startsWith('vitest-'))
-      return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('vitest-')}/4`];
-    if (suite === 'deploy') return ['pnpm', '--filter', name, 'run', 'test:deploy'];
+      return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('vitest-')}/8`];
+    const deployFile = {
+      'deploy-1': 'scripts/deploy.test.mjs',
+      'deploy-2': 'scripts/deploy-recovery.test.mjs',
+      'legacy-cancel-1': 'scripts/legacy-cancel.test.mjs',
+      'legacy-cancel-2': 'scripts/legacy-cancel-apply.test.mjs',
+    }[suite];
+    if (deployFile) return ['pnpm', '--filter', name, 'exec', 'node', '--test', deployFile];
   }
   if (name === 'kilo-chat' && suite?.startsWith('shard-'))
-    return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('shard-')}/3`];
+    return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('shard-')}/6`];
+  if (name === 'notifications') {
+    if (suite?.startsWith('workers-'))
+      return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('workers-')}/4`];
+    if (suite === 'node')
+      return [
+        'pnpm',
+        '--filter',
+        name,
+        'exec',
+        'vitest',
+        'run',
+        '--config',
+        'vitest.node.config.ts',
+      ];
+  }
   if (name === 'cloudflare-session-sync') {
     if (suite?.startsWith('shard-'))
-      return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('shard-')}/2`];
+      return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('shard-')}/8`];
     if (suite === 'scripts') {
       const files = scriptsFiles ?? defaultSessionSyncScripts();
       if (files.length === 0)
@@ -350,9 +390,12 @@ export function packMatrix(
   const solo = eligible.filter(isHeavyWorkerdSuite);
   const rest = eligible.filter(m => !isHeavyWorkerdSuite(m));
   if (solo.length > MAX_BINS) throw new Error('heavy workerd suites exceed packed bin capacity');
-  // Heavy rows (>TARGET_LANE_SECONDS) occupy a lane of their own; their
-  // solo-lane seconds are not packable, so the exact lane demand is heavy
-  // lanes plus packed light lanes.
+  // Heavy rows (>TARGET_LANE_SECONDS) are contention-sensitive: two heavy
+  // lanes running concurrently in one bin stretch each past its measured
+  // solo duration (35s -> 52-54s). Give every heavy row its own empty solo
+  // bin (lane 0 only, closed to light rows) whenever the bin budget allows;
+  // otherwise pair two heavy rows per bin, and only let light rows share a
+  // bin with a heavy row when even pairing cannot fit under MAX_BINS.
   const heavy = rest.filter(m => memberWeight(m) > TARGET_LANE_SECONDS);
   const light = rest.filter(m => memberWeight(m) <= TARGET_LANE_SECONDS);
   const heavyCount = heavy.length;
@@ -369,10 +412,9 @@ export function packMatrix(
   let maxSameWorkspaceBins = 0;
   for (const [name, count] of heavyByWorkspace) {
     maxHeavyPerWorkspace = Math.max(maxHeavyPerWorkspace, count);
-    // A heavy lane stays alone, and same-workspace rows cannot run in
-    // parallel lanes of one bin, so same-workspace lights need enough
-    // distinct bins (via FFD over their actual weights) without that
-    // workspace's heavy rows.
+    // Same-workspace rows cannot run in parallel lanes of one bin, so
+    // same-workspace lights need enough distinct bins (via FFD over their
+    // actual weights) alongside that workspace's heavy lanes.
     const lightBinsForWorkspace = minLanesForWeights(
       lightWeightsByWorkspace.get(name) ?? [],
       TARGET_LANE_SECONDS
@@ -389,23 +431,25 @@ export function packMatrix(
       minLanesForWeights(list, TARGET_LANE_SECONDS)
     );
   const memberCapBins = Math.ceil(rest.length / MAX_MEMBERS_PER_BIN);
-  const restBinCount =
-    rest.length === 0
+  const lightMemberCapBins = Math.ceil(light.length / MAX_MEMBERS_PER_BIN);
+  const lightBinCount =
+    light.length === 0
       ? 0
-      : Math.min(
-          MAX_BINS - solo.length,
-          Math.max(
-            heavyBins,
-            maxHeavyPerWorkspace,
-            maxSameWorkspaceBins,
-            binsForLanes,
-            maxLightWorkspaceBins,
-            memberCapBins,
-            1
-          )
-        );
-  if (restBinCount * MAX_MEMBERS_PER_BIN < rest.length)
-    throw new Error('eligible rows exceed packed bin capacity');
+      : Math.max(Math.ceil(lightLanes / 2), maxLightWorkspaceBins, lightMemberCapBins, 1);
+  const soloHeavyMode = solo.length + heavyCount + lightBinCount <= MAX_BINS;
+  const pairedHeavyMode = !soloHeavyMode && solo.length + heavyBins + lightBinCount <= MAX_BINS;
+  const emptyBin = () => ({
+    members: [],
+    loads: [0, 0],
+    laneCounts: [0, 0],
+    laneHeavy: [false, false],
+  });
+  const sortMembers = list =>
+    [...list].sort(
+      (a, b) =>
+        memberWeight(b) - memberWeight(a) ||
+        (logicalId(a) < logicalId(b) ? -1 : logicalId(a) > logicalId(b) ? 1 : 0)
+    );
   const soloBins = solo.map(member => {
     const weight = memberWeight(member);
     return {
@@ -415,17 +459,88 @@ export function packMatrix(
       laneHeavy: [weight > TARGET_LANE_SECONDS, false],
     };
   });
-  const bins = Array.from({ length: restBinCount }, () => ({
-    members: [],
-    loads: [0, 0],
-    laneCounts: [0, 0],
-    laneHeavy: [false, false],
-  }));
-  const sorted = [...rest].sort(
-    (a, b) =>
-      memberWeight(b) - memberWeight(a) ||
-      (logicalId(a) < logicalId(b) ? -1 : logicalId(a) > logicalId(b) ? 1 : 0)
-  );
+  let placementMode = soloHeavyMode ? 'solo' : pairedHeavyMode ? 'paired' : 'mixed';
+  let bins = [];
+  let toPlace = [];
+  if (placementMode === 'solo') {
+    for (const member of heavy) {
+      const weight = memberWeight(member);
+      soloBins.push({
+        members: [{ ...member, lane: 0 }],
+        loads: [weight, 0],
+        laneCounts: [1, 0],
+        laneHeavy: [true, false],
+      });
+    }
+    if (lightBinCount * MAX_MEMBERS_PER_BIN < light.length)
+      throw new Error('eligible rows exceed packed bin capacity');
+    bins = Array.from({ length: lightBinCount }, emptyBin);
+    toPlace = light;
+  } else if (placementMode === 'paired') {
+    // Pair heavy rows two per bin in separate lanes. Same-workspace pairs
+    // cannot share a bin, so placement opens an extra pair bin while the
+    // remaining budget allows it.
+    const pairBins = [];
+    const pairBudget = MAX_BINS - solo.length - lightBinCount;
+    let paired = true;
+    for (const member of sortMembers(heavy)) {
+      const weight = memberWeight(member);
+      let choice = null;
+      for (let bi = 0; bi < pairBins.length && !choice; bi++) {
+        for (let lane = 0; lane < 2 && !choice; lane++) {
+          const bin = pairBins[bi];
+          if (bin.laneCounts[lane] !== 0) continue;
+          if (bin.members.some(m => m.name === member.name && m.lane !== lane)) continue;
+          choice = { bi, lane };
+        }
+      }
+      if (!choice) {
+        if (pairBins.length >= pairBudget) {
+          paired = false;
+          break;
+        }
+        pairBins.push(emptyBin());
+        choice = { bi: pairBins.length - 1, lane: 0 };
+      }
+      const bin = pairBins[choice.bi];
+      bin.members.push({ ...member, lane: choice.lane });
+      bin.loads[choice.lane] += weight;
+      bin.laneCounts[choice.lane] += 1;
+      bin.laneHeavy[choice.lane] = true;
+    }
+    if (paired) {
+      if (lightBinCount * MAX_MEMBERS_PER_BIN < light.length)
+        throw new Error('eligible rows exceed packed bin capacity');
+      soloBins.push(...pairBins.filter(bin => bin.members.length > 0));
+      bins = Array.from({ length: lightBinCount }, emptyBin);
+      toPlace = light;
+    } else {
+      // Even pairing exceeded the ceiling: fall back to the mixed layout.
+      placementMode = 'mixed';
+    }
+  }
+  if (placementMode === 'mixed') {
+    const restBinCount =
+      rest.length === 0
+        ? 0
+        : Math.min(
+            MAX_BINS - solo.length,
+            Math.max(
+              heavyBins,
+              maxHeavyPerWorkspace,
+              maxSameWorkspaceBins,
+              binsForLanes,
+              maxLightWorkspaceBins,
+              memberCapBins,
+              1
+            )
+          );
+    if (restBinCount * MAX_MEMBERS_PER_BIN < rest.length)
+      throw new Error('eligible rows exceed packed bin capacity');
+    bins = Array.from({ length: restBinCount }, emptyBin);
+    toPlace = rest;
+  }
+  const sorted = sortMembers(toPlace);
   for (const member of sorted) {
     const weight = memberWeight(member);
     const isHeavy = weight > TARGET_LANE_SECONDS;
@@ -467,12 +582,18 @@ export function packMatrix(
         ({ bi, lane }) => hardInvariants({ bi, lane }) && !bins[bi].laneHeavy[lane]
       );
     }
-    // When MAX_BINS is saturated with heavy lanes (for example a run of
-    // unknown-weight workspaces), the alone-in-lane preference yields to
-    // the hard invariants instead of failing planning.
-    choice ??= lanes.find(hardInvariants);
-    if (!choice)
-      throw new Error(`no lane can take ${logicalId(member)} without same-workspace parallelism`);
+    // Demand planning normally reserves every lane before placement. When a
+    // lane invariant still blocks placement (for example a same-workspace
+    // cluster), open another bin while the ceiling allows it; never stack a
+    // heavy lane or silently drop an obligation.
+    if (!choice) {
+      if (soloBins.length + bins.length >= MAX_BINS)
+        throw new Error(
+          `packed bin capacity of ${MAX_BINS} cannot place ${logicalId(member)} without stacking`
+        );
+      bins.push(emptyBin());
+      choice = { bi: bins.length - 1, lane: 0 };
+    }
     const bin = bins[choice.bi];
     bin.members.push({ ...member, lane: choice.lane });
     bin.loads[choice.lane] += weight;

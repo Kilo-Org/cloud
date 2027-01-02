@@ -10,10 +10,12 @@ import { instancePickerSlot, UNFENCED_ROUTE_KEY } from '@/lib/route-registry';
  *
  * The `cloud` state opens on the Cloud Agent target, the state the form shows
  * before a computer is picked. The `instance` state opens on a computer the
- * live list does not list; the `name=` and `project=` query name that computer,
- * so a run can point the target at a live row whose connection id rotated,
- * exactly as a host that reconnected leaves it. The fixture never picks a row,
- * so the bridge's `onSelect` has nothing to report.
+ * bridge names; `name=` and `project=` carry its display metadata, and
+ * `connectionId=` carries the identifier the sheet matches against the live
+ * list. Passing a live row's connection id exercises a live selection; the
+ * default stale id is not in the list, so it exercises a target the live list
+ * no longer represents. The fixture never picks a row, so the bridge's
+ * `onSelect` has nothing to report.
  */
 const FIXTURE_PATH =
   /(?:^|\/)dev\/instance-picker-fixture\/(cloud|instance)\/?(?:\?([^#]*))?(?:#.*)?$/;
@@ -24,13 +26,17 @@ export function instancePickerFixtureRoute(path: string): string | null {
     return null;
   }
   const query = new URLSearchParams(match[2] ?? '');
+  const connectionId = query.get('connectionId');
   const bridge: InstancePickerBridge = {
     // The sheet fetches the live list itself; the bridge carries the target.
     instances: [],
     currentValue:
       match[1] === 'instance'
         ? {
-            connectionId: 'fixture-stale-connection',
+            connectionId:
+              connectionId === null || connectionId === ''
+                ? 'fixture-stale-connection'
+                : connectionId,
             name: query.get('name') ?? 'fixture-host',
             projectName: query.get('project') ?? 'fixture-project',
             kind: 'remote',

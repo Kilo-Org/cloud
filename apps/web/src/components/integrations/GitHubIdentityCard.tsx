@@ -190,7 +190,7 @@ function CommitSigningKeyCard({
                 className="text-link hover:text-link-hover underline"
                 href="https://github.com/settings/ssh/new"
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
               >
                 add this public key to GitHub
               </a>{' '}

@@ -20,7 +20,17 @@ export function createSandboxRepositorySchema(maxBranchLength = 256) {
         'expected a repository path with at least owner/name'
       )
       .refine(
-        value => value.split('/').every(segment => segment !== '.' && segment !== '..'),
+        value =>
+          value
+            .split('/')
+            .filter(segment => segment !== '')
+            .every(
+              segment =>
+                segment !== '.' &&
+                segment !== '..' &&
+                !segment.includes('/') &&
+                !segment.includes('\0')
+            ),
         'repository path segments must not be . or ..'
       ),
     branch: z.string().min(1).max(maxBranchLength).optional(),

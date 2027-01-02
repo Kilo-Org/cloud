@@ -32,19 +32,16 @@ export type MainProcessObservation =
   | { kind: 'deadline'; identity: 'ambiguous'; phase: MainProcessProbePhase | undefined }
   | { kind: 'error'; identity: 'ambiguous'; error: unknown };
 
-const MAIN_PROCESS_SLEEP_CMDLINE = new TextEncoder().encode('sleep\0infinity');
-const MAIN_PROCESS_SUPERVISOR_CMDLINE = new TextEncoder().encode(
-  `/bin/sh\0${CONTROL_SUPERVISOR_PATH}`
-);
-const MAIN_PROCESS_BUILDER_CMDLINE = new TextEncoder().encode(
-  `${RUNTIME_BUN_PATH}\0${ENVIRONMENT_BUILDER_PATH}`
-);
-
 /** The argv a native start issues for each main process, matching its identity bytes. */
 export const NATIVE_MAIN_PROCESS_ARGV: Record<NativeMainProcess, readonly string[]> = {
   supervisor: ['/bin/sh', CONTROL_SUPERVISOR_PATH],
   'environment-builder': [RUNTIME_BUN_PATH, ENVIRONMENT_BUILDER_PATH],
 };
+
+const encodeCmdline = (argv: readonly string[]) => new TextEncoder().encode(argv.join('\0'));
+const MAIN_PROCESS_SLEEP_CMDLINE = encodeCmdline(['sleep', 'infinity']);
+const MAIN_PROCESS_SUPERVISOR_CMDLINE = encodeCmdline(NATIVE_MAIN_PROCESS_ARGV.supervisor);
+const MAIN_PROCESS_BUILDER_CMDLINE = encodeCmdline(NATIVE_MAIN_PROCESS_ARGV['environment-builder']);
 
 function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
   if (left.byteLength !== right.byteLength) return false;

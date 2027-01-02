@@ -4573,3 +4573,63 @@ describe('notification permission and token events', () => {
     });
   });
 });
+
+describe('getDevicePushTokenForCleanup', () => {
+  it('reads the device token when permission is denied without prompting', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'denied' });
+    mocks.getExpoPushTokenAsync.mockResolvedValue({ data: 'cleanup-token' });
+    const { getDevicePushTokenForCleanup } = await loadNotifications();
+
+    await expect(getDevicePushTokenForCleanup()).resolves.toEqual({
+      kind: 'token',
+      token: 'cleanup-token',
+    });
+    expect(mocks.requestPermissionsAsync).not.toHaveBeenCalled();
+    expect(mocks.getExpoPushTokenAsync).toHaveBeenCalledWith({ projectId: 'proj-1' });
+  });
+
+  it('reads the device token when permission is granted', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'granted' });
+    mocks.getExpoPushTokenAsync.mockResolvedValue({ data: 'cleanup-token' });
+    const { getDevicePushTokenForCleanup } = await loadNotifications();
+
+    await expect(getDevicePushTokenForCleanup()).resolves.toEqual({
+      kind: 'token',
+      token: 'cleanup-token',
+    });
+  });
+
+  it('returns none when permission was never decided', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'undetermined' });
+    const { getDevicePushTokenForCleanup } = await loadNotifications();
+
+    await expect(getDevicePushTokenForCleanup()).resolves.toEqual({ kind: 'none' });
+    expect(mocks.getExpoPushTokenAsync).not.toHaveBeenCalled();
+    expect(mocks.requestPermissionsAsync).not.toHaveBeenCalled();
+  });
+
+  it('reports a lookup failure when the denied-permission token read throws', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'denied' });
+    mocks.getExpoPushTokenAsync.mockRejectedValue(new Error('native unavailable'));
+    const { getDevicePushTokenForCleanup } = await loadNotifications();
+
+    await expect(getDevicePushTokenForCleanup()).resolves.toEqual({ kind: 'lookup-failed' });
+  });
+
+  it('reports a lookup failure when the token is empty', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'denied' });
+    mocks.getExpoPushTokenAsync.mockResolvedValue({ data: '' });
+    const { getDevicePushTokenForCleanup } = await loadNotifications();
+
+    await expect(getDevicePushTokenForCleanup()).resolves.toEqual({ kind: 'lookup-failed' });
+  });
+
+  it('keeps getDevicePushTokenOutcome gated on granted permission', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'denied' });
+    mocks.getExpoPushTokenAsync.mockResolvedValue({ data: 'cleanup-token' });
+    const { getDevicePushTokenOutcome } = await loadNotifications();
+
+    await expect(getDevicePushTokenOutcome()).resolves.toEqual({ kind: 'none' });
+    expect(mocks.getExpoPushTokenAsync).not.toHaveBeenCalled();
+  });
+});

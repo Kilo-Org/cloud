@@ -20,10 +20,13 @@ import { workspaceSpec as workspaceSpecTable } from '../../src/control-plane/san
 import {
   createFakeCredentialBroker,
   FAKE_DOWNLOADED_RUNTIME_ENV,
+  FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
   installFakeSandboxEnv,
 } from './helpers/fake-credentials.js';
 import { FakeWrapper, type FakeWrapperHelloInput } from './helpers/fake-wrapper.js';
+import { createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { waitFor } from './wait-for.js';
+import { chatMetadata } from '../../src/v1/chats.js';
 import type {
   SandboxPrepareCredentials,
   SandboxPrepareSpec,
@@ -544,6 +547,61 @@ export function stopAnswer(stub: SandboxStub): Promise<string> {
 /** A blank sandbox the test never adopted a workspace on. */
 export function freshStub(): SandboxStub {
   return sandboxNamespace.getByName(SANDBOX_ID);
+}
+
+/** Installs a minting runtime-proxy session peer for one chat session. */
+export async function installMintingSessionPeer(
+  stub: SandboxStub,
+  kiloSessionId: string
+): Promise<void> {
+  await runInSandbox(stub, instance => {
+    const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
+      userId: USER_ID,
+      kiloSessionId,
+    }));
+    Object.assign(instance, {
+      sessionPeerFor: (_ownerId: string, sessionId: string) => peer(sessionId),
+    });
+  });
+}
+
+type WorkspaceChatMetadataInput = Pick<
+  Parameters<typeof chatMetadata>[0],
+  'spec' | 'kiloSessionId' | 'environment' | 'profile'
+> & { gitUrl: string | null; gitBranch: string | null };
+
+/** Builds the standard chat metadata for one workspace attachment test. */
+export function workspaceChatMetadata(input: WorkspaceChatMetadataInput) {
+  const sandboxId = 'ses-0123456789abcdef';
+  return chatMetadata({
+    auth: { principal: { userId: USER_ID, orgId: null } } as never,
+    handle: {
+      row: {
+        worktreeId: WORKSPACE_ID,
+        userId: USER_ID,
+        orgId: null,
+        runtimeLocations: [],
+        gitUrl: input.gitUrl,
+        gitBranch: input.gitBranch,
+        deletionStartedAt: null,
+        deletionCompletedAt: null,
+        createdAt: '2026-12-10T00:00:00.000Z',
+        updatedAt: '2026-12-10T00:00:00.000Z',
+      },
+      control: {} as never,
+      status: 'running',
+      sandboxId,
+      runtime: null,
+      summaryUnavailable: false,
+    },
+    spec: input.spec,
+    cloudAgentSessionId: 'workspace_55555555-5555-4555-8555-555555555555',
+    kiloSessionId: input.kiloSessionId,
+    runtimeAuth: { kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN },
+    model: 'kilo/test',
+    ...(input.environment === undefined ? {} : { environment: input.environment }),
+    ...(input.profile === undefined ? {} : { profile: input.profile }),
+  });
 }
 
 /** A prepared workspace on the default (ephemeral) provider, stopped, with no wrapper. */

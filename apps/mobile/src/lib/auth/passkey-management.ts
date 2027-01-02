@@ -13,7 +13,9 @@ import { parseEmailCodeResponse } from '@/lib/auth/native-auth-contract';
 import { resolveAdmission } from '@/lib/auth/resolve-admission';
 import { kiloApiAccessToken } from '@/lib/auth/uts-api';
 import { ACCOUNT_SECURITY_WRITE_SCOPE } from '@/lib/auth/uts-config';
-import { PASSKEY_ROUTES } from '@/lib/auth/passkey-routes';
+import { PASSKEY_APPROVAL_PATH, PASSKEY_ROUTES } from '@/lib/auth/passkey-routes';
+import { WEB_BASE_URL } from '@/lib/config';
+import { isSameOriginPathUrl } from '@/lib/url-authority';
 
 /**
  * What a management authorization is minted for. The server binds each
@@ -389,7 +391,10 @@ export async function startPasskeyManagementSso(params: {
     return { status: 'error', failure: ssoFailure(result.errorCode) };
   }
   const parsed = ssoStartSchema.safeParse(result.data);
-  if (!parsed.success) {
+  if (
+    !parsed.success ||
+    !isSameOriginPathUrl(parsed.data.approvalUrl, WEB_BASE_URL, PASSKEY_APPROVAL_PATH)
+  ) {
     return { status: 'error', failure: 'retryable' };
   }
   return {

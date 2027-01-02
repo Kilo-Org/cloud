@@ -66,7 +66,7 @@ type MessageBubbleProps = {
    * view was discovered from; omitted elsewhere so a foreign transcript cannot
    * mount a credentialed view for a matching tool name.
    */
-  resolveRemoteMcpView?: (toolName: string) => RemoteMcpToolView | undefined;
+  resolveRemoteMcpView?: (toolName: string, callId: string) => RemoteMcpToolView | undefined;
   /**
    * What the turn's delivery did, as the SDK recorded it or as the chat states
    * it (`MessageDeliveryStatement`). v1 surfaces only a "Queued" badge.

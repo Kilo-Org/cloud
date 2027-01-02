@@ -48,7 +48,16 @@ import {
   invalidateAllClaudeBillingPayerState,
   invalidateClaudeBillingPayerState,
   readClaudeBillingPayerStateCache,
+  refreshClaudeBillingPayerStateCacheTag,
 } from './payer-state-cache';
+import {
+  claudeBillingPayerStateInvalidationTagOwnerMarker,
+  claudeBillingPayerStateInvalidationTagWithOwnerMarker,
+  publishAllClaudeBillingPayerStateInvalidation,
+  publishClaudeBillingPayerStateInvalidation,
+  scheduleAllClaudeBillingPayerStateInvalidation,
+  scheduleClaudeBillingPayerStateInvalidation,
+} from './payer-state-invalidation';
 
 export type { ClaudeBillingOwner } from './owner';
 
@@ -544,6 +553,9 @@ export async function insertClaudeBillingProfile(
     }
   }
   await activateClaudeBillingGrant(owner, row.id, createdBy, onDb);
+  if (onDb === db) {
+    await publishClaudeBillingPayerStateInvalidation([claudeBillingPayerStateOwnerKey(owner)]);
+  }
   return row;
 }
 
@@ -638,6 +650,12 @@ export async function shareClaudeBillingConnection(
   invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(targetOwner));
   invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(sourceOwner));
   invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(targetOwner));
+  if (onDb === db) {
+    await publishClaudeBillingPayerStateInvalidation([
+      claudeBillingPayerStateOwnerKey(sourceOwner),
+      claudeBillingPayerStateOwnerKey(targetOwner),
+    ]);
+  }
   return shared;
 }
 
@@ -807,6 +825,11 @@ export async function completeClaudeBillingConnection(
   });
   invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(input.owner));
   invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(input.owner));
+  if (onDb === db) {
+    await publishClaudeBillingPayerStateInvalidation([
+      claudeBillingPayerStateOwnerKey(input.owner),
+    ]);
+  }
   return payer;
 }
 
@@ -872,6 +895,9 @@ export async function removeClaudeBillingGrant(
   );
   invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
   invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(owner));
+  if (onDb === db) {
+    await publishClaudeBillingPayerStateInvalidation([claudeBillingPayerStateOwnerKey(owner)]);
+  }
   return removed;
 }
 
@@ -1008,6 +1034,12 @@ export async function retireClaudeBillingPayerForAdmin(
   if (result.kind !== 'retired') return result;
   for (const owner of result.affectedOwners) {
     invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
+    invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(owner));
+  }
+  if (onDb === db) {
+    await publishClaudeBillingPayerStateInvalidation(
+      result.affectedOwners.map(owner => claudeBillingPayerStateOwnerKey(owner))
+    );
   }
   return {
     kind: 'retired',
@@ -1360,6 +1392,7 @@ export async function removeUserClaudeBillingGrants(
   });
   invalidateAllClaudeBillingByokEligibility();
   invalidateAllClaudeBillingPayerState();
+  await publishAllClaudeBillingPayerStateInvalidation();
 }
 
 /**
@@ -1409,34 +1442,70 @@ async function updateConnectedClaudeBillingConnection(
   return updated ?? null;
 }
 
+type ClaudeBillingPayerStateInvalidationTargets = {
+  ownerKeys: string[];
+  preserved: Array<{ ownerKey: string; tag: string | undefined }>;
+};
+
 function invalidateClaudeBillingPayerStateOwnerColumns(
   payer: ClaudeBillingPayerIdentity,
   grants: readonly ClaudeBillingOwnerColumns[],
   hasRefusal: boolean
-): void {
+): ClaudeBillingPayerStateInvalidationTargets {
   const ownerKeys = new Set<string>();
   for (const columns of [payer, ...grants]) {
     const owner = ownerFromColumns(columns);
     if (owner) ownerKeys.add(claudeBillingPayerStateOwnerKey(owner));
   }
+  const preserved: ClaudeBillingPayerStateInvalidationTargets['preserved'] = [];
   for (const ownerKey of ownerKeys) {
     const cached = readClaudeBillingPayerStateCache(ownerKey);
-    if (cached.hit && cached.state !== null && cached.state.has_refusal === hasRefusal) continue;
+    if (cached.hit && cached.state !== null && cached.state.has_refusal === hasRefusal) {
+      preserved.push({ ownerKey, tag: cached.tag });
+      continue;
+    }
     invalidateClaudeBillingPayerState(ownerKey);
   }
+  return { ownerKeys: [...ownerKeys], preserved };
+}
+
+function scheduleClaudeBillingPayerStateInvalidationForPayer(
+  { ownerKeys, preserved }: ClaudeBillingPayerStateInvalidationTargets,
+  hasRefusal: boolean
+): void {
+  scheduleClaudeBillingPayerStateInvalidation(ownerKeys, {
+    onPublished: (marker, previousMarkers) => {
+      for (const { ownerKey, tag } of preserved) {
+        const observedOwnerMarker = claudeBillingPayerStateInvalidationTagOwnerMarker(tag);
+        // Another publication landed between preserving this entry and this
+        // marker, so re-tagging the entry would hide that mutation from local
+        // reads. Leave its old tag so the next read reloads it.
+        if (observedOwnerMarker === undefined) continue;
+        if ((previousMarkers.get(ownerKey) ?? null) !== observedOwnerMarker) continue;
+        refreshClaudeBillingPayerStateCacheTag(
+          ownerKey,
+          tag,
+          claudeBillingPayerStateInvalidationTagWithOwnerMarker(tag, marker),
+          hasRefusal
+        );
+      }
+    },
+  });
 }
 
 /**
  * Invalidates the cached payer state of every scope that resolves this payer:
  * its active grantees, plus its own owner columns for a legacy ungranted row.
- * Scopes whose cached state already carries the new `has_refusal` value keep
- * their entry, so repeated refusals do not defeat the cache.
+ * Scopes whose local cached state already carries the new `has_refusal` value
+ * keep their entry, so repeated refusals do not defeat this instance's cache.
+ * Returns every resolved owner key so remote instances are notified whenever
+ * the stored payer state changes, independently of this instance's cache.
  */
 async function invalidateClaudeBillingPayerStateForPayer(
   payer: ClaudeBillingPayerIdentity,
   hasRefusal: boolean,
   onDb: DrizzleConnection
-): Promise<void> {
+): Promise<ClaudeBillingPayerStateInvalidationTargets> {
   let grants: ClaudeBillingOwnerColumns[];
   try {
     grants = await onDb
@@ -1455,9 +1524,10 @@ async function invalidateClaudeBillingPayerStateForPayer(
     // The refusal write is already committed, so leave no stale cache behind
     // when resolving the payer's scopes fails.
     invalidateAllClaudeBillingPayerState();
+    if (onDb === db) scheduleAllClaudeBillingPayerStateInvalidation();
     throw error;
   }
-  invalidateClaudeBillingPayerStateOwnerColumns(payer, grants, hasRefusal);
+  return invalidateClaudeBillingPayerStateOwnerColumns(payer, grants, hasRefusal);
 }
 
 async function findClaudeBillingPayerIdentityByProfile(
@@ -1493,7 +1563,7 @@ export async function markClaudeBillingUnavailable(
   connectedAt: string,
   onDb: DrizzleConnection = db
 ): Promise<void> {
-  await updateConnectedClaudeBillingConnection(
+  const updated = await updateConnectedClaudeBillingConnection(
     userProfileId,
     connectedAt,
     {
@@ -1503,8 +1573,12 @@ export async function markClaudeBillingUnavailable(
     },
     onDb
   );
+  if (!updated) return;
   invalidateAllClaudeBillingByokEligibility();
   invalidateAllClaudeBillingPayerState();
+  if (onDb === db) {
+    scheduleAllClaudeBillingPayerStateInvalidation();
+  }
 }
 
 /** Records a refusal that leaves the connection usable, such as a spend limit. */
@@ -1532,7 +1606,10 @@ export async function recordClaudeBillingRefusal(
     onDb
   );
   if (!updated) return;
-  await invalidateClaudeBillingPayerStateForPayer(updated, true, onDb);
+  const targets = await invalidateClaudeBillingPayerStateForPayer(updated, true, onDb);
+  if (onDb === db) {
+    scheduleClaudeBillingPayerStateInvalidationForPayer(targets, true);
+  }
 }
 
 /** A request the customer paid for succeeded, so an earlier refusal no longer applies. */
@@ -1555,7 +1632,10 @@ export async function clearClaudeBillingRefusal(
     )
   );
   if (updated) {
-    await invalidateClaudeBillingPayerStateForPayer(updated, false, onDb);
+    const targets = await invalidateClaudeBillingPayerStateForPayer(updated, false, onDb);
+    if (onDb === db) {
+      scheduleClaudeBillingPayerStateInvalidationForPayer(targets, false);
+    }
     return;
   }
   // The update matches no row when another instance already cleared the
@@ -1567,5 +1647,8 @@ export async function clearClaudeBillingRefusal(
     invalidateAllClaudeBillingPayerState();
     return;
   }
-  await invalidateClaudeBillingPayerStateForPayer(payer, false, onDb);
+  const targets = await invalidateClaudeBillingPayerStateForPayer(payer, false, onDb);
+  if (onDb === db) {
+    scheduleClaudeBillingPayerStateInvalidationForPayer(targets, false);
+  }
 }

@@ -4,7 +4,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import {
   configKey,
-  draftsEqual,
   fromDraft,
   fromDraftDetectors,
   getEnkryptGuardrailsIssues,
@@ -84,7 +83,7 @@ describe('a policy saved on before its support was removed', () => {
     });
 
     expect(draft.detectors.policy_violation.enabled).toBe(false);
-    expect(draftsEqual(draft, savedResponse)).toBe(true);
+    expect(configKey(fromDraft(draft))).toBe(configKey(fromDraft(savedResponse)));
   });
 
   it('matches the stored policy normalization while preserving injection_attack', () => {
@@ -101,7 +100,7 @@ describe('a policy saved on before its support was removed', () => {
   });
 });
 
-describe('draftsEqual', () => {
+describe('configuration identity', () => {
   it('ignores key order and list formatting that would save the same configuration', () => {
     const draft = enabledDraft();
     const reordered: EnkryptGuardrailsDraft = {
@@ -111,27 +110,28 @@ describe('draftsEqual', () => {
       enabled: draft.enabled,
       group_id: draft.group_id,
     };
-    expect(draftsEqual(draft, reordered)).toBe(true);
+    expect(configKey(fromDraft(reordered))).toBe(configKey(fromDraft(draft)));
 
     const edited = enabledDraft();
     edited.detectors.keyword_detector.banned_keywords = '\n';
-    expect(draftsEqual(draft, edited)).toBe(true);
+    expect(configKey(fromDraft(edited))).toBe(configKey(fromDraft(draft)));
 
     edited.detectors.keyword_detector.banned_keywords = 'Acme';
-    expect(draftsEqual(draft, edited)).toBe(false);
+    expect(configKey(fromDraft(edited))).not.toBe(configKey(fromDraft(draft)));
   });
 
   it('treats a different group as a change', () => {
     const saved = enabledDraft();
     const edited = { ...enabledDraft(), group_id: 'bbbbbbbb-2222-4222-8222-222222222222' };
 
-    expect(draftsEqual(saved, edited)).toBe(false);
     expect(configKey(fromDraft(saved))).not.toBe(configKey(fromDraft(edited)));
     expect(configKey(fromDraft(edited))).toContain(
       '"group_id":"bbbbbbbb-2222-4222-8222-222222222222"'
     );
 
-    expect(draftsEqual(edited, { ...enabledDraft(), group_id: edited.group_id })).toBe(true);
+    expect(configKey(fromDraft(edited))).toBe(
+      configKey(fromDraft({ ...enabledDraft(), group_id: edited.group_id }))
+    );
   });
 
   it('treats reordered PII groups as the same configuration', () => {
@@ -141,7 +141,6 @@ describe('draftsEqual', () => {
     reordered.detectors.pii.groups = ['credentials', 'api_key'];
 
     expect(configKey(fromDraft(reordered))).toBe(configKey(fromDraft(saved)));
-    expect(draftsEqual(reordered, saved)).toBe(true);
   });
 
   it('treats null and empty group ids as the same configuration', () => {
@@ -149,7 +148,6 @@ describe('draftsEqual', () => {
     const withoutGroup = { ...saved, group_id: '' };
 
     expect(configKey(fromDraft(withoutGroup))).toBe(configKey(fromDraft(saved)));
-    expect(draftsEqual(withoutGroup, saved)).toBe(true);
   });
 });
 

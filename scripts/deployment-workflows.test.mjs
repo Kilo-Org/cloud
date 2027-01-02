@@ -12901,9 +12901,19 @@ fi
       `#!/usr/bin/env bash
 if [[ "$*" == "test /proc/123/exe -ef /usr/local/bin/caddy" ]]; then
   test -f "$VM_STATE_DIR/pinned-caddy"
-else
+  exit $?
+fi
+if [[ "\${1:-}" == "-H" || "\${1:-}" == "-u" || "\${1:-}" == "-E" ]]; then
+  while [[ "\${1:-}" == -* ]]; do
+    case "$1" in
+      -u) shift 2 ;;
+      -H|-E) shift ;;
+      *) break ;;
+    esac
+  done
   exec "$@"
 fi
+exec "$@"
 `,
       { mode: 0o755 }
     );
@@ -13278,13 +13288,15 @@ test('the BYOC image release keeps baking and publication in separate roles', ()
   assert.deepEqual(resources.BakeSecurityGroup.Properties.SecurityGroupIngress, undefined);
   const bakeStatement = sid => statements('BakeRole').find(statement => statement.Sid === sid);
   assert.deepEqual(bakeStatement('LaunchInBakeNetwork').Resource, [
-    { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:us-east-1::image/*' },
-    { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:subnet/${BakeSubnet}' },
+    { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:${AWS::Region}::image/*' },
+    {
+      'Fn::Sub': 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/${BakeSubnet}',
+    },
     {
       'Fn::Sub':
-        'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:security-group/${BakeSecurityGroup}',
+        'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/${BakeSecurityGroup}',
     },
-    { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:us-east-1:${AWS::AccountId}:network-interface/*' },
+    { 'Fn::Sub': 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*' },
   ]);
   assert.deepEqual(bakeStatement('LaunchTaggedBuilder').Condition, {
     StringEquals: { 'aws:RequestTag/kilo:purpose': 'image-bake' },

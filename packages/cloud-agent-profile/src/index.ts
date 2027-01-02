@@ -64,9 +64,12 @@ export {
 
 // Utilities
 export {
+  buildEffectiveDefaultLookup,
   buildOwnershipCondition,
   profileExistsForOwner,
   verifyProfileOwnership,
+  type EffectiveDefaultLookup,
+  type EffectiveDefaultLookupOptions,
 } from './profile-utils';
 
 // Profile response contracts (single source of truth for API schemas)
@@ -180,6 +183,7 @@ export type { CloudAgentSecretSealer, SecretEncryption } from './secret-sealing'
 export {
   MAX_PROFILE_COMMANDS,
   MAX_PROFILE_COMMAND_LENGTH,
+  filterWritableCommands,
   writableCommands,
   setCommands,
   listCommands,

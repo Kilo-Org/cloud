@@ -185,7 +185,7 @@ import { retryTransfer } from '@/lib/ssh/files/transfers';
 import {
   adoptForwards,
   clearAllSessionForwards,
-  forwardsSnapshot,
+  sessionForwardsSnapshot,
 } from '@/lib/ssh/forwards-runtime';
 import {
   isKeyAccessUnlocked,
@@ -1639,7 +1639,7 @@ describe('clearSessionScopedState', () => {
       expect(live.size).toBe(0);
       expect(sessionList()).toEqual([]);
       expect(sessionById('ssh-app-1')).toBeNull();
-      expect(forwardsSnapshot().size).toBe(0);
+      expect(sessionForwardsSnapshot(entry.id).size).toBe(0);
       expect(transfersSnapshot()).toEqual([]);
       expect(transferAbort.signal.aborted).toBe(true);
       expect(abortController.signal.aborted).toBe(true);

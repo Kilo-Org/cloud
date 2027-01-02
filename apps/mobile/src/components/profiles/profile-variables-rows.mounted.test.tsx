@@ -2,16 +2,12 @@
 // in one profile share long prefixes, so React Native's default tail ellipsis
 // made neighbouring rows look identical at a compact width.
 import { createElement } from 'react';
-// eslint-disable-next-line import/no-nodejs-modules -- Use the compiler's compatible CommonJS export.
-import { createRequire } from 'node:module';
-import tailwindcss from '@tailwindcss/postcss';
-import postcss from 'postcss';
-import type * as NativeCSSCompiler from 'react-native-css/compiler';
 import { describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
 import { SECRET_MASK, type VariableRow } from '@/components/profiles/profile-variables-model';
 import { VariableRowView } from '@/components/profiles/profile-variables-rows';
+import { compileClassName } from '@/test/native-dimensions';
 import { renderWithProviders, type RenderWithProvidersResult } from '@/test/render-with-providers';
 
 vi.mock('react-native', () => ({
@@ -73,24 +69,13 @@ describe('variable row secret mask', () => {
   });
 });
 
-const { compile } = createRequire(import.meta.url)(
-  'react-native-css/compiler'
-) as typeof NativeCSSCompiler;
-
 // Flexbox decides which of the two texts keeps its characters, so these tests
 // compile the row's classes with the app's own theme and compiler and assert the
 // resolved native styles: the key starts at its natural width and the value is
 // the box that gives width up.
 async function nativeStyle(className: string) {
-  const { css } = await postcss([tailwindcss()]).process(
-    `@reference "../../global.css"; .target { @apply ${className}; }`,
-    { from: import.meta.filename }
-  );
-  const rules = compile(css, { inlineVariables: false }).stylesheet().s;
-  const declarations = rules
-    ?.find(([name]) => name === 'target')?.[1]
-    .flatMap(rule => rule.d ?? []);
-  return Object.assign({}, ...(declarations ?? [])) as Record<string, unknown>;
+  const declarations = await compileClassName(className);
+  return Object.assign({}, ...declarations) as Record<string, unknown>;
 }
 
 const VALUE = 'postgresql://reporting-replica.internal.example.com/app';

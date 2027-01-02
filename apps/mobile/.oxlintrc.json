@@ -88,6 +88,10 @@
       "specifier": "../../tools/oxlint/mobile-toast-a11y/index.ts"
     },
     {
+      "name": "mobile-listener-isolation",
+      "specifier": "../../tools/oxlint/mobile-listener-isolation/index.ts"
+    },
+    {
       "name": "no-json-stringify-equality",
       "specifier": "../../tools/oxlint/no-json-stringify-equality/index.ts"
     },
@@ -452,6 +456,7 @@
     "mobile-mutation-invalidation/no-awaited-invalidation": "error",
     "mobile-optimistic-rollback/require-generation-guard": "error",
     "mobile-toast-a11y/require-announcing-toast": "error",
+    "mobile-listener-isolation/require-listener-try-catch": "error",
     "no-json-stringify-equality/no-json-stringify-equality": "error",
     "guarded-stream-cancel/require-rejection-handling": "error",
     // Prose lives in comments; code whitespace is still reported.
@@ -619,6 +624,7 @@
         "no-restricted-imports": "off",
         "mobile-trpc-error-envelope/require-envelope-helper": "off",
         "mobile-toast-a11y/require-announcing-toast": "off",
+        "mobile-listener-isolation/require-listener-try-catch": "off",
         "no-json-stringify-equality/no-json-stringify-equality": "off",
         "sheet-safe-area/require-bottom-inset": "off",
         "zod-utils/no-inline-zod-schema": "off"
@@ -1096,6 +1102,97 @@
       "files": ["src/components/account/data-export-row.tsx"],
       "rules": {
         "own-property-lookup/require-own-property-guard": "error"
+      }
+    },
+    {
+      // These existing mobile stores still invoke listeners directly in loops
+      // without per-listener try/catch isolation; they are grandfathered here
+      // so new stores isolate each invocation and one throwing listener cannot
+      // skip the remaining notifications.
+      "files": [
+        "src/app/(app)/agent-chat/\\[session-id\\].tsx",
+        "src/components/agents/file-part-cache-storage.ts",
+        "src/components/agents/markdown-image-confirm.ts",
+        "src/components/agents/new-session-repository-state.ts",
+        "src/components/agents/part-subscriptions.ts",
+        "src/components/agents/session-boolean-store.ts",
+        "src/components/agents/session-preview-state.ts",
+        "src/components/code-reviewer/repository-rows-list.tsx",
+        "src/components/keyboard-motion-provider.tsx",
+        "src/components/pr-review/discussion/discussion-mutations.tsx",
+        "src/components/profiles/profile-commands-draft.ts",
+        "src/components/security-agent/repository-settings-screen.tsx",
+        "src/components/ui/blur-bar.tsx",
+        "src/glanceable-android/session-follow.ts",
+        "src/glanceable-ios/session-follow.ts",
+        "src/lib/agent-attachments/attachment-progress.tsx",
+        "src/lib/analytics/posthog.ts",
+        "src/lib/app-actions/pending-app-action.ts",
+        "src/lib/app-lock-state.ts",
+        "src/lib/auth/active-account-state.ts",
+        "src/lib/auth/auth-epoch.ts",
+        "src/lib/auth/blocked-account-state.ts",
+        "src/lib/auth/secure-store-gated.ts",
+        "src/lib/auth/sign-out-state.ts",
+        "src/lib/billing/storefront-country.ts",
+        "src/lib/chat/android-model-download.ts",
+        "src/lib/chat/gateway-model-catalog.ts",
+        "src/lib/chat/kilo-mcp.ts",
+        "src/lib/chat/local-models.ts",
+        "src/lib/chat/remote-mcp-store-mutations.ts",
+        "src/lib/chat/remote-mcp.ts",
+        "src/lib/code-reviewer-scope-name.ts",
+        "src/lib/consent.ts",
+        "src/lib/context-scope.ts",
+        "src/lib/deep-link-launch.ts",
+        "src/lib/force-state-fixture.ts",
+        "src/lib/force-update-signal.ts",
+        "src/lib/github-install-return.ts",
+        "src/lib/glanceable/fixture-hold.ts",
+        "src/lib/glanceable/home-widget-data.ts",
+        "src/lib/glanceable/live-activity-switch.ts",
+        "src/lib/home-fixture.ts",
+        "src/lib/hooks/app-state-store.ts",
+        "src/lib/hooks/now-ticker-store.ts",
+        "src/lib/hooks/review-config-save-senders.ts",
+        "src/lib/hooks/secure-store-preference.ts",
+        "src/lib/hooks/use-code-reviewer-analytics-filters.ts",
+        "src/lib/hooks/use-is-tablet.ts",
+        "src/lib/last-opened-session.ts",
+        "src/lib/last-route.ts",
+        "src/lib/modal-surface-veil.ts",
+        "src/lib/needs-input-reply-draft.ts",
+        "src/lib/offline-banner-state.ts",
+        "src/lib/persist/drafts.ts",
+        "src/lib/persist/mutation-outbox-store.ts",
+        "src/lib/persist/use-mutation-outbox.ts",
+        "src/lib/pr-review/diff/viewed-files-store.ts",
+        "src/lib/pr-review/file-navigator-bridge.ts",
+        "src/lib/protected-data.ts",
+        "src/lib/query-client.ts",
+        "src/lib/render-recovery-fixture.ts",
+        "src/lib/route-registry.ts",
+        "src/lib/settings/confirm.ts",
+        "src/lib/share-payload.ts",
+        "src/lib/ssh/files/transfers-state.ts",
+        "src/lib/ssh/forwards-runtime.ts",
+        "src/lib/ssh/session/idle-notify.ts",
+        "src/lib/ssh/session/session-store.ts",
+        "src/lib/ssh/use-key-bar-layout.ts",
+        "src/lib/startup-timing.ts",
+        "src/lib/surface-feedback.ts",
+        "src/lib/tab-bar-clearance.ts",
+        "src/lib/toast-host.ts",
+        "src/lib/tool-summary-translation/tool-summary-translation-runtime.ts",
+        "src/lib/tour/tour-completion.ts",
+        "src/lib/voice-input/gateway/gateway-transcription-preference.ts",
+        "src/lib/voice-input/use-voice-input-actions.ts",
+        "src/lib/voice-input/voice-input-controller.ts",
+        "src/lib/voice-input/voice-input-language.ts",
+        "src/lib/voice-input/voice-network-consent.ts"
+      ],
+      "rules": {
+        "mobile-listener-isolation/require-listener-try-catch": "off"
       }
     },
     {

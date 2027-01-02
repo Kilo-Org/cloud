@@ -286,8 +286,8 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
   /**
    * `POST /internal/subjects/end-browser-sessions` with an STS bearer, as UTS answers the Web
    * workload: `sign_out` asked by the subject itself, or one of the outbox's reasons, ends every
-   * browser session of the subject. A repeated operation id replays its committed batch
-   * (`already_applied`).
+   * browser session of the subject. A repeated operation id answers `already_applied` without
+   * ending more sessions.
    */
   function endSubjectSessions(headers: Headers, rawBody: unknown): Response {
     if (!headers.get('authorization')?.startsWith('Bearer ')) {

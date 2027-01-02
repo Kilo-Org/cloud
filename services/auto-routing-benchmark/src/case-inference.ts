@@ -91,7 +91,11 @@ import {
 } from './paid-case-store';
 import { PaidBenchmarkPlanSchema } from './paid-benchmark-plan';
 import { permanentProfileFailureMatchSql } from './profile-failure';
-import { reconcilePaidPayerReceipts, reconcilePaidUsageReceipts } from './paid-benchmark';
+import {
+  PAID_RECEIPT_ADMISSION_POLL_DELAYS_MS,
+  reconcilePaidPayerReceipts,
+  reconcilePaidUsageReceipts,
+} from './paid-benchmark';
 import { currentTraceContext, parseTraceContext, traceHeaders } from './trace';
 
 export { BENCHMARK_CASE_STOP_HEADER, BENCHMARK_CASE_STOP_REASONS, type BenchmarkCaseStopReason };
@@ -1464,6 +1468,8 @@ export async function createCaseInferenceDeps(
           limit: rows.results.length,
           fetchImpl,
           modelRequestIds: rows.results.map(row => row.id),
+          // Admission attempts one immediate bounded reread before any delayed retry.
+          pollDelaysMs: PAID_RECEIPT_ADMISSION_POLL_DELAYS_MS,
           signal: options.signal,
           deadline: options.deadline,
           ctx,

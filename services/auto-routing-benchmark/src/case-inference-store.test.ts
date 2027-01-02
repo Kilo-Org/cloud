@@ -1592,6 +1592,137 @@ describe('outstanding receipt: one payer chains two logical calls', () => {
     ).toEqual({ decision: 'refuse', reason: 'admission_unavailable', retryable: true });
   });
 
+  it('fast-path rereads a pending receipt immediately and only retries unresolved ids', async () => {
+    seedPool();
+    const first = seedAdmittedPermit({ caseId: 'case-a' });
+    const second = seedAdmittedPermit({ caseId: 'case-b' });
+    const resolved = await createCaseInferenceDeps(bindings);
+    const receiptRequests: string[][] = [];
+    const forwarded: string[] = [];
+    vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+      const href = String(url);
+      if (href.includes(RECEIPTS_PATH)) {
+        if (typeof init?.body !== 'string') throw new Error('receipt body was not a string');
+        const asked = (JSON.parse(init.body) as { usageIds: string[] }).usageIds;
+        receiptRequests.push(asked);
+        if (receiptRequests.length === 1) {
+          return Response.json({
+            receipts: [
+              {
+                usageId: asked[0],
+                status: 'recorded',
+                microdollars: 2_000,
+                payerType: first.ownerType,
+                payerId: first.ownerId,
+                projectId: first.projectId,
+                requestedModel: 'vendor/alpha',
+                model: 'vendor/alpha',
+                createdAt: AT,
+              },
+              {
+                usageId: asked[1],
+                status: 'pending',
+                microdollars: null,
+                payerType: null,
+                payerId: null,
+                projectId: null,
+                requestedModel: null,
+                model: null,
+                createdAt: null,
+              },
+            ],
+          });
+        }
+        return Response.json({
+          receipts: asked.map(usageId => ({
+            usageId,
+            status: 'recorded',
+            microdollars: 2_000,
+            payerType: second.ownerType,
+            payerId: second.ownerId,
+            projectId: second.projectId,
+            requestedModel: 'vendor/alpha',
+            model: 'vendor/alpha',
+            createdAt: AT,
+          })),
+        });
+      }
+      const headers = init?.headers as Record<string, string>;
+      const assignment = JSON.parse(
+        Buffer.from(
+          headers['x-kilo-benchmark-assignment'].replace(/-/g, '+').replace(/_/g, '/'),
+          'base64'
+        ).toString('utf8')
+      ) as { modelRequestId: string; usageId: string };
+      forwarded.push(assignment.modelRequestId);
+      const admit = await handleCaseAdmit(bindings, `Bearer ${SECRET}`, {
+        phase: 'admit',
+        assignment,
+        usageId: assignment.usageId,
+      });
+      const decision = (await admit.json()) as
+        | { decision: 'admit' }
+        | { decision: 'refuse'; reason: string; retryable: boolean };
+      if (decision.decision === 'admit')
+        return new Response('data: ok\n\n', {
+          status: 200,
+          headers: {
+            'content-type': 'text/event-stream',
+            'x-kilo-benchmark-admission': 'admitted',
+          },
+        });
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 'benchmark_payer_refused',
+            reason: decision.reason,
+            retryable: decision.retryable,
+          },
+        }),
+        {
+          status: decision.retryable ? 409 : 402,
+          headers: {
+            'content-type': 'application/json',
+            'x-kilo-benchmark-admission': 'refused',
+          },
+        }
+      );
+    });
+    const timerDelays: number[] = [];
+    const originalSetTimeout = globalThis.setTimeout;
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      handler: (...args: unknown[]) => void,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      timerDelays.push(Number(delay ?? 0));
+      return originalSetTimeout(handler, delay, ...args);
+    }) as unknown as typeof setTimeout);
+    let response: Response;
+    try {
+      response = await handleCaseInference(
+        { ...resolved, fetchImpl: fetch },
+        { api: 'chat/completions', request: await caseRequest(crypto.randomUUID()), db }
+      );
+    } finally {
+      timerSpy.mockRestore();
+    }
+    expect(response.headers.get('x-kilo-benchmark-admission')).toBe('admitted');
+    expect(response.headers.get('x-kilo-benchmark-stop')).toBeNull();
+    await response.text();
+    const firstAsked = receiptRequests[0]!;
+    expect(firstAsked).toHaveLength(2);
+    expect(new Set(firstAsked)).toEqual(new Set([first.usageId, second.usageId]));
+    expect(receiptRequests).toHaveLength(2);
+    expect(receiptRequests[1]).toEqual([firstAsked[1]]);
+    // No delayed retry timer was needed before the immediate reread.
+    expect(timerDelays.filter(delay => delay === 250 || delay === 500 || delay === 1_000)).toEqual(
+      []
+    );
+    expect(forwarded).toHaveLength(1);
+    expect(permitCounts()).toEqual({ usage: 2, admitted: 1, detached: 0 });
+  }, 30_000);
+
   it('waits for the earlier receipt, then forwards the same logical call once', async () => {
     seedPool();
     const resolved = await createCaseInferenceDeps(bindings);
@@ -1784,9 +1915,9 @@ describe('outstanding receipt: one payer chains two logical calls', () => {
     expect(
       sqlite.prepare('SELECT state FROM paid_model_requests WHERE id = ?').get(prior.id)
     ).toEqual({ state: 'completed' });
-    // Initial batch, selection batch with the blocked permit/budget check, receipt discovery +
-    // read, one booking batch + inspection update, and the post-reconcile check.
-    expect(counted.roundTrips()).toBe(7);
+    // Initial batch, selection batch with the blocked permit/budget check, one admitted-row
+    // read, one booking batch carrying the inspection clock, and the post-reconcile check.
+    expect(counted.roundTrips()).toBe(5);
   });
 
   it('keeps a pending prior receipt blocked without forwarding', async () => {
@@ -1818,9 +1949,9 @@ describe('outstanding receipt: one payer chains two logical calls', () => {
     expect(
       sqlite.prepare('SELECT state FROM paid_model_requests WHERE id = ?').get(prior.id)
     ).toEqual({ state: 'admitted' });
-    // Initial batch, selection with the blocked permit/budget check, receipt discovery/read,
-    // inspection update and the post-reconcile check.
-    expect(counted.roundTrips()).toBe(6);
+    // Initial batch, selection with the blocked permit/budget check, one admitted-row read,
+    // one inspection-clock batch and the post-reconcile check.
+    expect(counted.roundTrips()).toBe(5);
   }, 30_000);
 
   it('reconciles a reservation-heavy budget instead of treating it as final', async () => {
@@ -1868,7 +1999,7 @@ describe('outstanding receipt: one payer chains two logical calls', () => {
     expect(
       sqlite.prepare('SELECT state FROM paid_model_requests WHERE id = ?').get(prior.id)
     ).toEqual({ state: 'completed' });
-    expect(counted.roundTrips()).toBe(7);
+    expect(counted.roundTrips()).toBe(5);
   }, 30_000);
 
   it('leaves a prior platform-covered permit outside the case generation untouched', async () => {
@@ -1937,7 +2068,7 @@ describe('outstanding receipt: one payer chains two logical calls', () => {
     expect(
       sqlite.prepare('SELECT state FROM paid_model_requests WHERE id = ?').get(prior.id)
     ).toEqual({ state: 'admitted' });
-    expect(counted.roundTrips()).toBe(5);
+    expect(counted.roundTrips()).toBe(4);
   }, 30_000);
 });
 

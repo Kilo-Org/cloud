@@ -4171,6 +4171,26 @@ describe('browser tool session scripting backend', () => {
     );
   });
 
+  it('matches browser_find regexes with the same flags as the debugger backend', async () => {
+    const dom = new JSDOM('<body><button id="go">Go</button><p>idle</p></body>');
+    const { session } = createExecutingScriptingSession();
+
+    await withPageGlobals(
+      { document: dom.window.document, location: dom.window.location, window: dom.window },
+      async () => {
+        await expect(session.callTool('browser_find', { regex: 'go' })).resolves.toStrictEqual({
+          ok: true,
+          value: 'No matches for /go/.',
+        });
+        const flagged = await session.callTool('browser_find', { regex: '/go/i' });
+
+        expect(flagged.ok).toBe(true);
+        expect(flagged.ok ? String(flagged.value) : '').toContain('Found 1 matching line(s)');
+        expect(flagged.ok ? String(flagged.value) : '').toContain('- button "Go"');
+      }
+    );
+  });
+
   it('splices a granted frame without a ref on its line, which would only reach the owner element', async () => {
     const { isolatedKinds, session } = createFramedScriptingSession();
 

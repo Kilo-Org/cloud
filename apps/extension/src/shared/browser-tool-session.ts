@@ -38,7 +38,7 @@ import {
   redactSensitiveUrl,
   renderResponseBody,
 } from './browser-tool-redaction';
-import { compileSearchPattern, UNSAFE_PATTERN_PROBLEM } from './browser-tool-search-pattern';
+import { compileFindPattern, UNSAFE_PATTERN_PROBLEM } from './browser-tool-search-pattern';
 import {
   buildDomAriaSnapshotFunction,
   MAX_BROWSER_TOOL_FIND_LINES,
@@ -4700,9 +4700,7 @@ export const createBrowserToolSession = ({
 
         const needle = (parsed.data.text ?? '').toLowerCase();
         const pattern =
-          parsed.data.regex === undefined
-            ? undefined
-            : compileSearchPattern(parsed.data.regex, 'iu');
+          parsed.data.regex === undefined ? undefined : compileFindPattern(parsed.data.regex);
 
         if (pattern?.ok === false) {
           return {

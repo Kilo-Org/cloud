@@ -207,3 +207,12 @@ export const compileSearchPattern = (source: string, flags: string): SearchPatte
     },
   };
 };
+
+/** Accepts a plain pattern or Playwright's `/pattern/flags` form, keeping explicit flags. */
+export const compileFindPattern = (query: string): SearchPattern => {
+  const slashWrapped = /^\/(.*)\/([dgimsuvy]*)$/su.exec(query);
+
+  return slashWrapped === null
+    ? compileSearchPattern(query, 'u')
+    : compileSearchPattern(slashWrapped[1] ?? '', slashWrapped[2] ?? '');
+};

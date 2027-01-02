@@ -1408,10 +1408,6 @@ export type RestackOptions = {
   expectedBranch?: string;
 };
 
-function leaseRejected(output: string): boolean {
-  return /(?:stale info|\[rejected\]|\(fetch first\)|non-fast-forward)/i.test(output);
-}
-
 export async function runWorktreeRestack(
   executor: WorktreeGitExecutorInternal,
   request: { baseBranch?: string; upstreamSha?: string },
@@ -1692,7 +1688,7 @@ async function runWorktreeRestackBody(
   );
   if (push.exitCode !== 0 || push.terminationReason !== undefined) {
     const output = `${push.stderr}\n${push.stdout}`;
-    if (push.terminationReason === undefined && leaseRejected(output)) {
+    if (push.terminationReason === undefined && pushFailureReason(output) !== null) {
       await rollbackAfterPushFailure(executor, originalHead, rebasedHead);
       await executor.clearPendingRestack(pendingRestackPath);
       return refused(

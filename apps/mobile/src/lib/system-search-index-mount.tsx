@@ -21,6 +21,7 @@ import {
 } from '@/lib/system-search-collect';
 import {
   isSystemSearchSyncEnabled,
+  type SessionCatalogPublishResult,
   SystemSearchIndexSync,
   type SystemSearchIndexUpdate,
 } from '@/lib/system-search-sync';
@@ -64,9 +65,11 @@ async function applyIndexUpdate(update: SystemSearchIndexUpdate): Promise<void> 
  * rename leaves while its list entry is refetched, carries no catalog at all,
  * so the device keeps the titles a saved shortcut resolves against.
  */
-function applySessionCatalog(sessions: readonly SessionCatalogEntry[]): Promise<boolean> {
+function applySessionCatalog(
+  sessions: readonly SessionCatalogEntry[]
+): Promise<SessionCatalogPublishResult> {
   if (!isAppUnlocked()) {
-    return Promise.resolve(false);
+    return Promise.resolve('refused');
   }
   return replaceNativeSessionCatalog(sessions);
 }
@@ -136,11 +139,11 @@ export function SystemSearchIndexMount(): null {
   // Turning the lock off while unlocked runs a sync so the cleared index
   // repopulates; its fingerprint read waits for any tracked clear to settle.
   useEffect(() => {
-    const wasEnabled = previousEnabledRef.current;
-    previousEnabledRef.current = enabled;
     if (status === 'preference-loading') {
       return;
     }
+    const wasEnabled = previousEnabledRef.current;
+    previousEnabledRef.current = enabled;
     if (enabled) {
       const clearing = (async () => {
         try {

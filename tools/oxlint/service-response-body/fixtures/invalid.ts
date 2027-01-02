@@ -144,3 +144,45 @@ export async function helperReturnedFetchWithTimeout(url: string): Promise<unkno
   const response = await fetchTimeoutHelper(url);
   return response.blob(); // reported
 }
+
+export async function defaultedInjectedFetchParameter(
+  url: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<unknown> {
+  const response = await fetchImpl(url);
+  return response.json(); // reported
+}
+
+export async function unDefaultedInjectedFetchParameter(
+  url: string,
+  fetchImpl: typeof fetch
+): Promise<unknown> {
+  const response = await fetchImpl(url);
+  return response.text(); // reported
+}
+
+export async function destructuredDefaultInjectedFetch(
+  options: { fetchImpl?: typeof fetch },
+  url: string
+): Promise<unknown> {
+  const { fetchImpl = fetch } = options;
+  const response = await fetchImpl(url);
+  return response.arrayBuffer(); // reported
+}
+
+export async function fallbackAliasInjectedFetch(
+  deps: { fetchImpl?: typeof fetch },
+  url: string
+): Promise<unknown> {
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const response = await fetchImpl(url);
+  return response.bytes(); // reported
+}
+
+export async function inlineFallbackInjectedFetch(
+  input: { fetchImpl?: typeof fetch },
+  url: string
+): Promise<unknown> {
+  const response = await (input.fetchImpl ?? fetch)(url);
+  return response.blob(); // reported
+}

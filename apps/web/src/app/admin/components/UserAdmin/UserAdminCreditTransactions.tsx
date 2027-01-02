@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDate } from '@/lib/admin-utils';
 import { adminFetch } from '@/lib/admin/admin-fetch';
 import { stripePaymentDashboardUrl } from '@/lib/stripe/dashboard-urls';
 import { adminUserCreditTransactionsQueryKey } from './credit-transactions-query-key';
@@ -88,16 +89,6 @@ export function UserAdminCreditTransactions({ id }: UserDetailProps) {
 
   const formatAmount = (amountMicrodollars: number) => {
     return `$${(amountMicrodollars / 1_000_000).toFixed(2)}`;
-  };
-
-  const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleDateString('en-US', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
   };
 
   return (

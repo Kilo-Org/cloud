@@ -14,14 +14,16 @@ import {
 import { decodeJwt } from 'jose';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
-import { AuditLog } from '../../src/audit/log';
+import { AuditLog, STALE_ALARM_GRACE_MS } from '../../src/audit/log';
 import {
+  AUDIT_RETENTION_MS,
   DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
   DB_MIGRATION_LEASE_DROP_CLEANUP_MS,
   DB_MIGRATION_LEASE_ISSUE_BUDGET_MS,
   DB_MIGRATION_LEASE_RETRY_AFTER_SECONDS,
   DB_MIGRATION_LEASE_REVOKE_CHECK_MS,
   MINTING_FOLDER,
+  RELAY_DELAY_MS,
 } from '../../src/constants';
 import {
   DB_LEASE_CLOSE_TIMEOUT_MS,
@@ -3169,6 +3171,398 @@ describe('db migration lease alarm and prune indexes', () => {
       ),
       'db_migration_lease_prune'
     );
+  });
+});
+
+describe('db migration lease cold-start alarm restoration', () => {
+  const START = 1_800_200_000_000;
+
+  async function coldStartAlarm(): Promise<number | null> {
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+      state.abort('test restart')
+    ).catch(() => undefined);
+    return await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+      state.storage.getAlarm()
+    );
+  }
+
+  async function seedLeaseRow(input: {
+    leaseId?: string;
+    state: 'pending' | 'active' | 'failed' | 'unconfirmed' | 'dropped';
+    createdAt: number;
+    expiresAt: number;
+    endedAt?: number | null;
+    dropCause?: 'caller' | 'expired' | 'late' | 'grant_withdrawn' | null;
+    dropRetryAt?: number | null;
+    dropAttempts?: number;
+    pendingDrop?: string | null;
+  }): Promise<number> {
+    const leaseId = input.leaseId ?? '00000000-0000-4000-8000-000000000001';
+    return await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO db_migration_lease (lease_id, workload, caller, run_id, run_attempt, target, role_name, state, created_at, expires_at, ended_at, drop_cause, drop_retry_at, drop_attempts, pending_drop)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        leaseId,
+        'ci-db-migrate-app-test',
+        JSON.stringify(directCaller('990099')),
+        '990099',
+        '1',
+        'app',
+        'kilo_mig_990099_seeded',
+        input.state,
+        input.createdAt,
+        input.expiresAt,
+        input.endedAt ?? null,
+        input.dropCause ?? null,
+        input.dropRetryAt ?? null,
+        input.dropAttempts ?? 0,
+        input.pendingDrop ?? null
+      );
+      return state.storage.sql
+        .exec<{ slot: number }>('SELECT slot FROM db_migration_lease WHERE lease_id = ?', leaseId)
+        .one().slot;
+    });
+  }
+
+  async function clearAuditState(): Promise<void> {
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) => {
+      for (const table of ['audit_event', 'audit_watermark', 'audit_prune']) {
+        state.storage.sql.exec(`DELETE FROM ${table}`);
+      }
+    });
+  }
+
+  it.each([
+    ['past', -60_000, 1_000],
+    ['future', 7_000, 7_000],
+  ] as const)(
+    'restores an orphaned pending lease alarm (%s expiresAt) and drops it as late',
+    async (_label, expiryOffset, expectedOffset) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(START);
+      await seedLeaseRow({
+        state: 'pending',
+        createdAt: START - 1_000,
+        expiresAt: START + expiryOffset,
+      });
+
+      expect(await coldStartAlarm()).toBe(START + expectedOffset);
+
+      vi.setSystemTime(START + expectedOffset);
+      await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+      expect(fakePg.dropped).toEqual(['kilo_mig_990099_seeded']);
+      await expect(leaseRow()).resolves.toMatchObject({ state: 'failed', drop_cause: null });
+      expect(await droppedEvents()).toEqual(['success:late']);
+    }
+  );
+
+  it('restores the periodic active check and drops an expired lease when the alarm fires', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(START);
+    const issued = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app', ttlSeconds: 300 },
+      makeClaims({ run_id: '990101' })
+    );
+    if (issued.body.status !== 'ok') throw new Error('expected an issued lease');
+    const { leaseId, roleName } = issued.body;
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), async (_instance, state) => {
+      state.storage.sql.exec(
+        'UPDATE db_migration_lease SET expires_at = ? WHERE lease_id = ?',
+        START + 120_000,
+        leaseId
+      );
+      await state.storage.deleteAlarm();
+    });
+    await clearAuditState();
+
+    expect(await coldStartAlarm()).toBe(START + DB_MIGRATION_LEASE_REVOKE_CHECK_MS);
+
+    vi.setSystemTime(START + 120_000);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([roleName]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'dropped', drop_cause: null });
+    expect(await droppedEvents()).toEqual(['success:expired']);
+  });
+
+  it('restores an immediate expiry alarm for an active lease already past expiry', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(START);
+    const issued = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app', ttlSeconds: 300 },
+      makeClaims({ run_id: '990102' })
+    );
+    if (issued.body.status !== 'ok') throw new Error('expected an issued lease');
+    const { leaseId, roleName } = issued.body;
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), async (_instance, state) => {
+      state.storage.sql.exec(
+        'UPDATE db_migration_lease SET expires_at = ? WHERE lease_id = ?',
+        START - 60_000,
+        leaseId
+      );
+      await state.storage.deleteAlarm();
+    });
+    await clearAuditState();
+
+    expect(await coldStartAlarm()).toBe(START + 1_000);
+
+    vi.setSystemTime(START + 1_000);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([roleName]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'dropped', drop_cause: null });
+    expect(await droppedEvents()).toEqual(['success:expired']);
+  });
+
+  it('restores an owed drop immediately and retries it after restart', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(START);
+    await seedLeaseRow({
+      state: 'failed',
+      createdAt: START - 7_200_000,
+      expiresAt: START - 3_600_000,
+      dropCause: 'expired',
+      dropRetryAt: null,
+    });
+
+    expect(await coldStartAlarm()).toBe(START + 1_000);
+
+    vi.setSystemTime(START + 1_000);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual(['kilo_mig_990099_seeded']);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'failed', drop_cause: null });
+    expect(await droppedEvents()).toEqual(['success:expired']);
+  });
+
+  it('preserves a persisted dropRetryAt backoff on cold start', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(START);
+    const retryAt = START + 120_000;
+    await seedLeaseRow({
+      state: 'failed',
+      createdAt: START - 7_200_000,
+      expiresAt: START - 3_600_000,
+      dropCause: 'expired',
+      dropRetryAt: retryAt,
+    });
+
+    expect(await coldStartAlarm()).toBe(retryAt);
+  });
+
+  it('restores a confirmed-drop audit retry and commits without calling Postgres', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(START);
+    await seedLeaseRow({
+      state: 'unconfirmed',
+      createdAt: START - 3_600_000,
+      expiresAt: START - 3_600_000,
+      endedAt: START - 60_000,
+      pendingDrop: JSON.stringify({
+        result: 'gone',
+        caller: directCaller('990099'),
+        cause: 'caller',
+      }),
+    });
+
+    expect(await coldStartAlarm()).toBe(START + 1_000);
+
+    vi.setSystemTime(START + 1_000);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([]);
+    await expect(leaseRow()).resolves.toMatchObject({
+      state: 'dropped',
+      drop_cause: null,
+      pending_drop: null,
+    });
+    expect(await droppedEvents()).toEqual(['success:caller']);
+  });
+
+  it('restores a legacy KV pending-drop alarm and imports it without calling Postgres', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(START);
+    const slot = await seedLeaseRow({
+      state: 'unconfirmed',
+      createdAt: START - 3_600_000,
+      expiresAt: START - 3_600_000,
+      endedAt: START - 60_000,
+    });
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) => {
+      state.storage.kv.put(`db-migration-lease:pending-drop:${slot}`, {
+        result: 'gone',
+        caller: directCaller('990099'),
+        cause: 'caller',
+        attempts: 1,
+        retryAt: START,
+      });
+    });
+
+    expect(await coldStartAlarm()).toBe(START + 1_000);
+
+    vi.setSystemTime(START + 1_000);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([]);
+    expect(await pendingDropKeys()).toEqual([]);
+    await expect(leaseRow()).resolves.toMatchObject({
+      state: 'dropped',
+      drop_cause: null,
+      pending_drop: null,
+    });
+    expect(await droppedEvents()).toEqual(['success:caller']);
+  });
+
+  it('restores an alarm for unrelayed audit rows', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(START);
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO audit_event (event, created_at) VALUES ('{}', ?)", START);
+    });
+
+    expect(await coldStartAlarm()).toBe(START + RELAY_DELAY_MS);
+  });
+
+  it('restores an alarm for relayed audit rows awaiting retention pruning', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(START);
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO audit_event (event, created_at) VALUES ('{}', ?)",
+        START - AUDIT_RETENTION_MS + 120_000
+      );
+      state.storage.sql.exec('INSERT INTO audit_watermark (id, relayed_seq) VALUES (1, 1)');
+    });
+
+    expect(await coldStartAlarm()).toBe(START + 120_001);
+  });
+
+  it.each([
+    ['replaces a stale past alarm', 7_000, -STALE_ALARM_GRACE_MS - 60_000, 7_000],
+    ['preserves a live due alarm inside the grace window', 7_000, -5_000, -5_000],
+    ['preserves an earlier live alarm', 120_000, 7_000, 7_000],
+  ] as const)(
+    'cold-start scheduling %s',
+    async (_label, expiresOffset, existingOffset, expectedOffset) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(START);
+      await seedLeaseRow({
+        state: 'pending',
+        createdAt: START - 1_000,
+        expiresAt: START + expiresOffset,
+      });
+      await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+        state.storage.setAlarm(START + existingOffset)
+      );
+
+      expect(await coldStartAlarm()).toBe(START + expectedOffset);
+    }
+  );
+
+  it('leaves an empty cold-started object unarmed', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(START);
+    expect(await coldStartAlarm()).toBeNull();
+  });
+
+  it('recovers alarm scheduling on the next authorized revoke after a transient cold-start setAlarm failure', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(START);
+    await seedLeaseRow({
+      state: 'pending',
+      createdAt: START - 1_000,
+      expiresAt: START + 7_000,
+    });
+
+    const observed = await runInDurableObject(
+      getDbMigrationLeaseStub(env, config),
+      async (_instance, state) => {
+        let initialization = Promise.resolve();
+        const block = vi.spyOn(state, 'blockConcurrencyWhile').mockImplementation(((
+          callback: () => void | Promise<void>
+        ) => {
+          initialization = Promise.resolve(callback());
+          return initialization;
+        }) as typeof state.blockConcurrencyWhile);
+        const setAlarm = vi
+          .spyOn(state.storage, 'setAlarm')
+          .mockRejectedValue(new Error('seeded setAlarm failure'));
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+          const instance = new DbMigrationLeaseDO(state, env);
+          await initialization;
+          setAlarm.mockRestore();
+          const afterFailedStart = await state.storage.getAlarm();
+          const revoked = await instance.revoke({
+            environment: config.environment,
+            caller: directCaller('990099'),
+            leaseId: '00000000-0000-4000-8000-000000000002',
+          });
+          const recovered = await state.storage.getAlarm();
+          return { afterFailedStart, revoked, recovered };
+        } finally {
+          block.mockRestore();
+          setAlarm.mockRestore();
+          warn.mockRestore();
+        }
+      }
+    );
+
+    expect(observed.afterFailedStart).toBeNull();
+    expect(observed.revoked).toEqual({ status: 'not_found', reason: 'unknown_lease' });
+    expect(observed.recovered).toBe(START + 7_000);
+  });
+
+  it('does not mask a completed revoke outcome when post-RPC alarm scheduling fails', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(START);
+    await seedLeaseRow({
+      state: 'unconfirmed',
+      createdAt: START - 3_600_000,
+      expiresAt: START - 3_600_000,
+      endedAt: START - 60_000,
+      pendingDrop: JSON.stringify({
+        result: 'gone',
+        caller: directCaller('990099'),
+        cause: 'caller',
+      }),
+    });
+
+    const observed = await runInDurableObject(
+      getDbMigrationLeaseStub(env, config),
+      async (instance, state) => {
+        const setAlarm = vi
+          .spyOn(state.storage, 'setAlarm')
+          .mockRejectedValue(new Error('seeded setAlarm failure'));
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+          const revoked = await instance.revoke({
+            environment: config.environment,
+            caller: directCaller('990099'),
+            leaseId: '00000000-0000-4000-8000-000000000001',
+          });
+          const afterFailedSchedule = await state.storage.getAlarm();
+          setAlarm.mockRestore();
+          const next = await instance.revoke({
+            environment: config.environment,
+            caller: directCaller('990099'),
+            leaseId: '00000000-0000-4000-8000-000000000002',
+          });
+          const recovered = await state.storage.getAlarm();
+          return { revoked, afterFailedSchedule, next, recovered };
+        } finally {
+          setAlarm.mockRestore();
+          warn.mockRestore();
+        }
+      }
+    );
+
+    expect(observed.revoked).toEqual({ status: 'revoked' });
+    expect(observed.afterFailedSchedule).toBeNull();
+    expect(observed.next).toEqual({ status: 'not_found', reason: 'unknown_lease' });
+    expect(observed.recovered).toBe(START + RELAY_DELAY_MS);
+    await expect(leaseRow()).resolves.toMatchObject({
+      state: 'dropped',
+      drop_cause: null,
+      pending_drop: null,
+    });
   });
 });
 

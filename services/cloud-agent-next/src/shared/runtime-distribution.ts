@@ -13,6 +13,7 @@ const GH_STACK_SHA256_AMD64 = '957e822cfa7e435cd84a297cd96c419b58e51e3ac58be2497
 const GH_STACK_SHA256_ARM64 = '803ec91eeba9b2ac38827e299a79830fe75ca7284f0c28d60e6a2704bb34ed13';
 
 export const RUNTIME_DISTRIBUTION = {
+  platform: 'linux/amd64',
   nodeMajor: '24',
   node: '24.24.0',
   bun: '1.4.4',

@@ -3,7 +3,13 @@ import path from 'node:path';
 import type * as BunFFI from 'bun:ffi';
 import {
   SANDBOX_FILE_CHUNK_BYTES,
+  SANDBOX_FILE_LIST_LIMIT_DEFAULT,
+  SANDBOX_FILE_LIST_LIMIT_MAX,
   SANDBOX_FILE_MAX_BYTES,
+  SANDBOX_FILE_PATH_MAX_DEPTH,
+  WORKSPACE_ROOT_ALIAS,
+  isForbiddenWorkspacePathComponent,
+  parseWorkspacePath,
   type ControlPlaneRequestError,
   type ControlPlaneSandboxFileDataFrame,
   type ControlPlaneSandboxFileOperationFrame,
@@ -11,18 +17,10 @@ import {
   type ControlPlaneSandboxFileWriteChunkFrame,
   type ControlPlaneSandboxFileWriteEndFrame,
   type ControlPlaneSandboxResultFrame,
+  type SandboxFileEntry,
 } from '../../../src/shared/control-plane-protocol.js';
 
-/** The canonical alias a workspace path may use for its root. */
-export const WORKSPACE_ROOT_ALIAS = '/workspace';
-
-export type SandboxFileEntry = {
-  name: string;
-  path: string;
-  type: 'file' | 'directory' | 'symlink' | 'other';
-  size: number | null;
-  mtimeMs: number | null;
-};
+export { WORKSPACE_ROOT_ALIAS, type SandboxFileEntry };
 
 type PlatformFlags = {
   O_DIRECTORY: number;
@@ -226,9 +224,7 @@ function cstring(value: string): Buffer {
 }
 
 function isValidPinnedChildName(name: string): boolean {
-  return (
-    name.length > 0 && name !== '.' && name !== '..' && !name.includes('/') && !name.includes('\0')
-  );
+  return !isForbiddenWorkspacePathComponent(name);
 }
 
 /** A refusal with one stable reason code; the wire error is derived from it. */
@@ -306,24 +302,20 @@ export type ResolvedWorkspacePath = { segments: string[]; relative: string };
  * Normalizes a caller path to segments beneath the workspace root. It is shared
  * by file operations and by the process cwd pin so both refuse the same inputs.
  */
-export function resolveWorkspacePath(input: string, maxDepth = 64): ResolvedWorkspacePath {
-  if (input.length > 1024) throw new SandboxFileError('EINVAL', 'Invalid workspace path');
-  if (input.includes('\0') || input.includes('\\'))
-    throw new SandboxFileError('EINVAL', 'Invalid workspace path');
-  let value = input;
-  if (value.startsWith('/')) {
-    if (value === WORKSPACE_ROOT_ALIAS || value === '/') value = '';
-    else if (value.startsWith(`${WORKSPACE_ROOT_ALIAS}/`))
-      value = value.slice(WORKSPACE_ROOT_ALIAS.length + 1);
-    else throw new SandboxFileError('EACCES', 'The path is outside the workspace');
-  }
-  const segments = value.split('/').filter(segment => segment !== '');
-  for (const segment of segments) {
-    if (segment === '.' || segment === '..')
+export function resolveWorkspacePath(
+  input: string,
+  maxDepth = SANDBOX_FILE_PATH_MAX_DEPTH
+): ResolvedWorkspacePath {
+  const parsed = parseWorkspacePath(input, maxDepth);
+  if (parsed.ok) return parsed.value;
+  switch (parsed.code) {
+    case 'invalid_path':
+      throw new SandboxFileError('EINVAL', 'Invalid workspace path');
+    case 'too_deep':
+      throw new SandboxFileError('EACCES', 'The path is too deep');
+    case 'outside_workspace':
       throw new SandboxFileError('EACCES', 'The path is outside the workspace');
   }
-  if (segments.length > maxDepth) throw new SandboxFileError('EACCES', 'The path is too deep');
-  return { segments, relative: segments.join('/') };
 }
 
 export type WorkspaceDirectoryPin = { cwd: string; close: () => void };
@@ -338,7 +330,7 @@ export type WorkspaceDirectoryPin = { cwd: string; close: () => void };
 export function pinWorkspaceDirectory(
   root: string,
   input: string | undefined,
-  maxDepth = 64
+  maxDepth = SANDBOX_FILE_PATH_MAX_DEPTH
 ): WorkspaceDirectoryPin | null {
   const openFlags = flagsForArch();
   let resolved: ResolvedWorkspacePath;
@@ -447,7 +439,11 @@ export function pinnedDescriptorPath(fd: number): string {
  * Pins a workspace directory with `openat(O_DIRECTORY|O_NOFOLLOW)` and returns
  * the descriptor. The caller closes it with `closePinnedDescriptor`.
  */
-export function openPinnedDirectory(root: string, input: string, maxDepth = 64): number | null {
+export function openPinnedDirectory(
+  root: string,
+  input: string,
+  maxDepth = SANDBOX_FILE_PATH_MAX_DEPTH
+): number | null {
   let resolved: ResolvedWorkspacePath;
   try {
     resolved = resolveWorkspacePath(input, maxDepth);
@@ -789,14 +785,7 @@ function assertTrustedDirectoryStat(
 }
 
 function assertSafeComponent(name: string): void {
-  if (
-    name.length === 0 ||
-    name === '.' ||
-    name === '..' ||
-    name.includes('/') ||
-    name.includes('\\') ||
-    name.includes('\0')
-  ) {
+  if (isForbiddenWorkspacePathComponent(name) || name.includes('\\')) {
     throw trustedPathError('EACCES', 'Refusing unsafe path component');
   }
 }
@@ -1392,13 +1381,7 @@ function requireLibc(message = 'Pinned directory traversal is unavailable'): Lib
 }
 
 function assertRemovableComponent(name: string): void {
-  if (
-    name.length === 0 ||
-    name === '.' ||
-    name === '..' ||
-    name.includes('/') ||
-    name.includes('\0')
-  ) {
+  if (isForbiddenWorkspacePathComponent(name)) {
     throw trustedPathError('EACCES', 'Refusing unsafe path component');
   }
 }
@@ -1431,7 +1414,7 @@ export function chownTrustedEntryAt(parentFd: number, name: string, owner: Trust
   }
 }
 
-const MAX_TRUSTED_CHOWN_DEPTH = 64;
+const MAX_TRUSTED_CHOWN_DEPTH = SANDBOX_FILE_PATH_MAX_DEPTH;
 
 function chownTrustedDirectoryContents(
   libc: Libc,
@@ -1572,7 +1555,8 @@ async function removeDirectoryContents(
   depth: number,
   label: string
 ): Promise<void> {
-  if (depth > 64) throw trustedPathError('EACCES', `Refusing deep directory ${label}`);
+  if (depth > SANDBOX_FILE_PATH_MAX_DEPTH)
+    throw trustedPathError('EACCES', `Refusing deep directory ${label}`);
   type Frame = {
     parentFd: number;
     name: string;
@@ -1632,7 +1616,7 @@ async function removeDirectoryContents(
         );
         if (childFd < 0) throw libcCallError(libc, `Refusing to remove directory ${name}`);
         try {
-          if (frame.depth + 1 > 64) {
+          if (frame.depth + 1 > SANDBOX_FILE_PATH_MAX_DEPTH) {
             throw trustedPathError('EACCES', `Refusing deep directory ${name}`);
           }
           stack.push({
@@ -1844,7 +1828,8 @@ function copyDirectoryContents(
   depth: number,
   state: CopyState
 ): void {
-  if (depth > 64) throw trustedPathError('EACCES', 'Refusing deep directory copy');
+  if (depth > SANDBOX_FILE_PATH_MAX_DEPTH)
+    throw trustedPathError('EACCES', 'Refusing deep directory copy');
   const children = fs.readdirSync(pinnedDescriptorPath(sourceDirFd), { withFileTypes: true });
   if (children.length > MAX_TREE_ENTRIES) {
     throw trustedPathError('EACCES', 'Refusing directory with too many entries');
@@ -1952,7 +1937,6 @@ type WriteState = Pinned & {
 const UPLOAD_IDLE_MS = 60_000;
 /** A staging file is private until the publish sets its final mode. */
 const STAGING_MODE = 0o600;
-const MAX_LIST_LIMIT = 1000;
 const MAX_TREE_ENTRIES = 10_000;
 const COPY_BUFFER_BYTES = 64 * 1024;
 /** Linux and macOS refuse a longer path segment with ENAMETOOLONG. */
@@ -2547,7 +2531,10 @@ export class SandboxFiles {
       const listed = this.loadDirectoryEntries(listFd);
       const parsed = frame.cursor === undefined ? 0 : Number.parseInt(frame.cursor, 10);
       const offset = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
-      const limit = Math.min(Math.max(frame.limit ?? 200, 1), MAX_LIST_LIMIT);
+      const limit = Math.min(
+        Math.max(frame.limit ?? SANDBOX_FILE_LIST_LIMIT_DEFAULT, 1),
+        SANDBOX_FILE_LIST_LIMIT_MAX
+      );
       const entries: SandboxFileEntry[] = [];
       const page = listed.slice(offset, offset + limit);
       const pageNames = new Set(page.map(entry => entry.name));
@@ -2679,7 +2666,7 @@ export class SandboxFiles {
       );
       if (dirFd >= 0) {
         try {
-          if (entryDepth > (this.options.maxDepth ?? 64))
+          if (entryDepth > (this.options.maxDepth ?? SANDBOX_FILE_PATH_MAX_DEPTH))
             throw new SandboxFileError('EACCES', 'The directory tree is too deep');
           const children = fs.readdirSync(this.dirFdPath(dirFd));
           if (children.length > budget.remaining)

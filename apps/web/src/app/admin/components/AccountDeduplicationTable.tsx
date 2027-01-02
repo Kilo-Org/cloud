@@ -24,6 +24,7 @@ import { CopyTextButton } from '@/components/admin/CopyEmailButton';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import type { AccountDeduplicationResponse } from '../api/account-deduplication/route';
 import { parsePageNumber } from '@kilocode/web-shared/types/pagination';
+import { buildUrlWithParams, useUrlTableState } from './useUrlTableState';
 import {
   ACCOUNT_DEDUPLICATION_DEFAULT_LIMIT,
   ACCOUNT_DEDUPLICATION_MIN_ACCOUNTS,
@@ -77,46 +78,21 @@ export function AccountDeduplicationTable() {
   const pathname = usePathname();
   const searchParamsString = searchParams.toString();
 
-  const [tableStateOverride, setTableStateOverride] = useState<{
-    searchParamsString: string;
-    state: AccountDeduplicationTableState;
-  } | null>(null);
-
   const parsedTableState = parseTableState(searchParams);
-  let activeTableStateOverride = tableStateOverride;
-  if (tableStateOverride && tableStateOverride.searchParamsString !== searchParamsString) {
-    // URL-driven navigation (e.g. back/forward) supersedes local filter state.
-    activeTableStateOverride = null;
-    setTableStateOverride(null);
-  }
-
-  const tableState = activeTableStateOverride?.state ?? parsedTableState;
-  const tableStateRef = useRef(tableState);
-  tableStateRef.current = tableState;
+  const { tableState, tableStateRef, commitState } = useUrlTableState(
+    parsedTableState,
+    searchParamsString
+  );
 
   const { page, minAccounts, hideAllBlocked } = tableState;
 
   const updateParams = useCallback(
     (updates: Record<string, string>) => {
       const nextState = applyTableStateUpdates(tableStateRef.current, updates);
-      tableStateRef.current = nextState;
-
-      const params = new URLSearchParams(window.location.search);
-      for (const [key, value] of Object.entries(updates)) {
-        params.set(key, value);
-      }
-      const queryString = params.toString();
-      const nextUrl = `${pathname}${queryString ? `?${queryString}` : ''}${window.location.hash}`;
-
-      try {
-        window.history.replaceState(window.history.state, '', nextUrl);
-      } catch {
-        // Restricted environments can reject history updates; table state still updates.
-      }
-
-      setTableStateOverride({ searchParamsString, state: nextState });
+      const nextUrl = buildUrlWithParams(pathname, updates, { deleteEmpty: false });
+      commitState(nextState, nextUrl);
     },
-    [pathname, searchParamsString]
+    [pathname, commitState, tableStateRef]
   );
 
   const [minAccountsInput, setMinAccountsInput] = useState(() => String(minAccounts));

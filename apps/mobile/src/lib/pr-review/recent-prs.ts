@@ -345,6 +345,7 @@ export async function clearRecentPrs(): Promise<void> {
   try {
     await chainSave(PR_REVIEW_RECENTS_KEY, async () => {
       const kv = await loadKv();
+      const preDeleteFencePersisted = await fence.writeClearFence(kv);
       const failures: Error[] = [];
       let legacyDeleteFailed = false;
       const recordFailure = (error: unknown): void => {
@@ -369,7 +370,8 @@ export async function clearRecentPrs(): Promise<void> {
       if (failure !== undefined) {
         const { clearFencePersisted, legacyMarkerPersisted } = await fence.recordClearFailure(
           kv,
-          legacyDeleteFailed
+          legacyDeleteFailed,
+          preDeleteFencePersisted
         );
         if (!clearFencePersisted || !legacyMarkerPersisted) {
           captureTelemetry({

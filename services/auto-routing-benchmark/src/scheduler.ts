@@ -1096,36 +1096,27 @@ export async function claimScheduledChunks(
 
 /**
  * Starts a queued claim, or resumes the executing claim this token still owns when its
- * delivery is redelivered after the previous invocation was canceled. Resuming keeps
- * the running lease; the paid-execution ledger, not this transition, keeps a resumed
- * delivery from repeating inference.
+ * delivery is redelivered after the previous invocation was canceled, returning the
+ * persisted claim in the same statement. Resuming keeps the running lease; the
+ * paid-execution ledger, not this transition, keeps a resumed delivery from repeating
+ * inference. A missing, stale, expired or terminal-run claim matches nothing and returns
+ * null without writing.
  */
 export async function startChunk(
   db: D1Database,
   id: string,
   token: string,
   now: number
-): Promise<boolean> {
-  const result = await db
+): Promise<SchedulerClaim | null> {
+  return db
     .prepare(`
     UPDATE scheduler_chunks SET status = 'active',
       lease_until = CASE status WHEN 'queued' THEN ? ELSE lease_until END
     WHERE id = ? AND token = ? AND status ${LIVE_BENCHMARK_CHUNK_STATUS_SQL} AND lease_until > ?
       AND EXISTS (SELECT 1 FROM benchmark_runs WHERE id = scheduler_chunks.run_id AND status = 'running')
+    RETURNING *
   `)
     .bind(now + SCHEDULER_ACTIVE_LEASE_MS, id, token, now)
-    .run();
-  return result.meta.changes > 0;
-}
-
-export async function getChunk(
-  db: D1Database,
-  id: string,
-  token: string
-): Promise<SchedulerClaim | null> {
-  return db
-    .prepare('SELECT * FROM scheduler_chunks WHERE id = ? AND token = ?')
-    .bind(id, token)
     .first<SchedulerClaim>();
 }
 

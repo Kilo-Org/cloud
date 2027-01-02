@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { stripAnsi } from '@/lib/stripAnsi';
 import { assertSmoke, assertSmokeEqual } from '../runner';
 import type { RecordingProxyRequest } from './local-recorder';
 import type { DeviceCredential } from './local-identities';
@@ -39,13 +40,6 @@ export type AgentSessionResult = {
 };
 
 const SKILL_RELATIVE_PATH = '.kilo/skills/kfactory-planning/SKILL.md';
-
-const ESCAPE = String.fromCharCode(27);
-const ANSI_PATTERN = new RegExp(`${ESCAPE}\\[[0-9;?]*[ -/]*[@-~]`, 'g');
-
-function stripAnsi(input: string): string {
-  return input.replace(ANSI_PATTERN, '').replace(/\r/g, '');
-}
 
 export function listFilesRecursive(root: string): string[] {
   const files: string[] = [];
@@ -151,7 +145,7 @@ export function createBoundedOutputSpool(options: {
   function emit(text: string): string {
     if (!text) return '';
     const live = sanitizeLiveText(text, options.token, options.sessionRoot, options.workspace);
-    const clean = stripAnsi(live);
+    const clean = stripAnsi(live).replace(/\r/g, '');
     if (clean) {
       appendFileSync(options.logPath, clean);
       tail = (tail + clean).slice(-maxTail);

@@ -16,18 +16,9 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { getByokProviderDisplayName } from '@/lib/byok/provider-names';
+import { stripAnsi } from '@/lib/stripAnsi';
 import type { BYOKKeyTestResult, ByokModel } from '@/lib/byok/types';
 import { useTRPC } from '@/lib/trpc/utils';
-
-/**
- * Provider SDKs colour their error text for a terminal. A toast shows those
- * escape sequences as characters, so they are removed before the sentence is
- * rendered.
- */
-function stripAnsi(text: string): string {
-  // eslint-disable-next-line no-control-regex -- the escape byte is the target
-  return text.replace(/\u001b\[[0-9;]*m/g, '');
-}
 
 /**
  * The key test reports an outcome rather than a message, so this copy

@@ -17,6 +17,7 @@ vi.mock('./remote-mcp-client', () => ({
   invalidateRemoteMcpSession: vi.fn(),
 }));
 
+import { REMOTE_MCP_AUTH_LABELS } from '../../src/shared/remote-mcp';
 import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
 import { loadRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
 import { remoteMcpStoreAtom } from './agent-chat-atoms';
@@ -73,7 +74,7 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
       servers: [
         {
           ...lateServer,
-          auth: { headerName: 'X-Api-Key', headerValue: 'secret', type: 'header' },
+          auth: { headerName: 'X-Api-Key', headerValue: 'example-header-value', type: 'header' },
         },
       ],
     });
@@ -86,15 +87,18 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Add server' }));
     const select = screen.getByLabelText<HTMLSelectElement>('Auth');
-    expect(Array.from(select.options, option => [option.value, option.textContent])).toStrictEqual([
-      ['none', 'None'],
-      ['bearer', ['Bearer', 'token'].join(' ')],
-      ['header', 'Custom header'],
-      ['oauth', 'OAuth'],
+    const options = Array.from(select.options, option => [option.value, option.textContent]);
+    expect(options.map(([value]) => value)).toStrictEqual(['none', 'bearer', 'header', 'oauth']);
+    expect(options.map(([, label]) => label)).toStrictEqual([
+      REMOTE_MCP_AUTH_LABELS.none,
+      REMOTE_MCP_AUTH_LABELS.bearer,
+      REMOTE_MCP_AUTH_LABELS.header,
+      REMOTE_MCP_AUTH_LABELS.oauth,
     ]);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Edit Late server' }));
     expect(screen.getByLabelText<HTMLSelectElement>('Auth').value).toBe('header');
+    expect(screen.getByText('••••••• saved')).toBeTruthy();
   });
 
   it('keeps the shared store intact when hydration rejects', async () => {

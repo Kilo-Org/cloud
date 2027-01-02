@@ -6,11 +6,17 @@ import { z } from 'zod';
 
 const nonEmptyStringSchema = z.string().min(1);
 
-const omitUndefined = <Value extends object>(value: Value): Value =>
-  Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)) as Value;
+const omitUndefined = <Value extends object>(value: Value): Value => {
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry === undefined) {
+      Reflect.deleteProperty(value, key);
+    }
+  }
+  return value;
+};
 
 // SDK OAuthClientInformation: client_id is required; other fields are optional.
-export const oauthClientInformationSchema: z.ZodType<OAuthClientInformationMixed, unknown> = z
+export const oauthClientInformationSchema: z.ZodType<OAuthClientInformationMixed> = z
   .object({
     client_id: nonEmptyStringSchema,
     client_id_issued_at: z.number().optional(),
@@ -19,7 +25,7 @@ export const oauthClientInformationSchema: z.ZodType<OAuthClientInformationMixed
   })
   .loose();
 // SDK OAuthTokens: access_token and token_type are required.
-export const oauthTokensSchema: z.ZodType<OAuthTokens, unknown> = z
+export const oauthTokensSchema: z.ZodType<OAuthTokens> = z
   .object({
     access_token: nonEmptyStringSchema,
     expires_in: z.number().optional(),
@@ -50,16 +56,24 @@ export const authSchema = z
       .strip(),
     z
       .object({
-        /*
-         * Malformed persisted OAuth state degrades to "no oauth state" rather than
-         * dropping the whole server, matching the normalize-drops-bad-entries behavior.
-         */
-        oauth: oauthStateSchema.optional().catch(undefined),
+        oauth: z.unknown().optional(),
         type: z.literal('oauth'),
       })
       .strip(),
   ])
-  .transform(value => omitUndefined(value));
+  .transform(value => {
+    if (value.type === 'oauth') {
+      /*
+       * Malformed persisted OAuth state degrades to "no oauth state" rather than
+       * dropping the whole server, matching the normalize-drops-bad-entries behavior.
+       */
+      const parsedOauth = oauthStateSchema.safeParse(value.oauth);
+      return parsedOauth.success
+        ? { oauth: parsedOauth.data, type: value.type }
+        : { type: value.type };
+    }
+    return omitUndefined(value);
+  });
 export const cachedToolSchema = z
   .object({
     description: z.string().optional(),
@@ -98,7 +112,6 @@ export const remoteMcpServerSchema = z
   .strip()
   .transform(value => omitUndefined(value));
 export const storeSchema = z.object({ servers: z.array(z.unknown()) }).strip();
-export const remoteMcpStoreSchema = z.object({ servers: z.array(remoteMcpServerSchema) }).strip();
 export const toolsStoreSchema = z.object({ tools: z.record(z.string(), z.unknown()) }).strip();
 
 export type RemoteMcpStatus = z.infer<typeof statusSchema>;
@@ -119,6 +132,6 @@ export type RemoteMcpServer = Readonly<
   readonly cachedTools: readonly RemoteMcpCachedTool[];
 };
 
-export type RemoteMcpStore = Readonly<Omit<z.infer<typeof remoteMcpStoreSchema>, 'servers'>> & {
-  readonly servers: readonly RemoteMcpServer[];
-};
+export type RemoteMcpStore = Readonly<{
+  servers: readonly RemoteMcpServer[];
+}>;

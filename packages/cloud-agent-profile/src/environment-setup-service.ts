@@ -66,7 +66,11 @@ import {
 import { environmentRepositoriesSchema } from './environment-repository-entry';
 import { readRepositories } from './environment-repositories';
 import { buildAgentEnvVarAad } from '@kilocode/encryption';
-import { storedAwsNetworkSecret, type NetworkSecretWrites } from './network-secret-storage';
+import {
+  parseStoredNetworkValue,
+  storedAwsNetworkSecret,
+  type NetworkSecretWrites,
+} from './network-secret-storage';
 import { presealSecrets, sealsWithKms, type SecretEncryption } from './secret-sealing';
 
 export type EnvironmentSetupStatusReason = (typeof ENVIRONMENT_SETUP_STATUS_REASONS)[number];
@@ -435,16 +439,14 @@ function previousConfigurationOf(
 }
 
 /**
- * A network secret row stores a wrapped `{ network: ... }` or `{ aws: ... }` value. Legacy
- * previous-configuration snapshots did not record `delivery`, so their wrapped network values
- * would otherwise be mistaken for env secret envelopes.
+ * Legacy previous-configuration snapshots did not record `delivery`, so wrapped network values
+ * would otherwise be mistaken for env secret envelopes. Delegate to the stored network value
+ * schema so every accepted wrapper format is covered.
  */
 function isWrappedNetworkSecretValue(value: string): boolean {
   try {
-    const parsed: unknown = JSON.parse(value);
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
-    const keys = Object.keys(parsed);
-    return keys.length === 1 && (keys[0] === 'network' || keys[0] === 'aws');
+    parseStoredNetworkValue(value);
+    return true;
   } catch {
     return false;
   }

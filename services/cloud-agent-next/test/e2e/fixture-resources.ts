@@ -16,7 +16,6 @@ import {
   createDrizzleClient,
 } from '@kilocode/db';
 import { createProfile, deleteProfile } from '@kilocode/cloud-agent-profile';
-import type { CloudAgentWorkspaceSummary } from '@kilocode/session-ingest-contracts';
 import {
   DRIVER_USER_EMAIL_SUFFIX,
   ensureTestUser,
@@ -24,12 +23,7 @@ import {
   mintApiToken,
   type TestUser,
 } from './auth.js';
-import {
-  createHostedWorkspace,
-  getHostedWorkspace,
-  trpcCall,
-  type DriverConfig,
-} from './client.js';
+import { createHostedWorkspace, trpcCall, type DriverConfig } from './client.js';
 import { FixtureProviderError } from './fixture-contract.js';
 import { fakeAdminFetch } from './fake-llm-admin.js';
 import type { LocalStack } from './fixture-stack.js';
@@ -38,8 +32,6 @@ import { signUserToken } from './local-kilo-stack.js';
 export const FAKE_MODEL = 'kilo/fake-deterministic';
 export const PROFILE_PREFIX = 'kilo-e2e-';
 export const OWNER_DESCRIPTION_PREFIX = 'kilo-e2e fixture owner ';
-export const GATE_POLL_MS = 100;
-export const GATE_BUDGET_MS = 120_000;
 
 export type RunIdentity = {
   user: TestUser;
@@ -72,11 +64,6 @@ export type ResourceState = {
   session: { userId: string; profileId: string | null } | null;
 };
 
-export type CloudObservation = {
-  chatCompletions: number;
-  engaged?: boolean;
-};
-
 export type FixtureCloud = {
   readonly stack: LocalStack;
   readonly model: string;
@@ -93,18 +80,12 @@ export type FixtureCloud = {
     scope: string;
     seedPrompt?: string;
   }): Promise<HostedResources>;
-  workspaceSummary(
-    identity: RunIdentity,
-    workspaceId: string
-  ): Promise<CloudAgentWorkspaceSummary | null>;
   inspect(ids: OwnedIds): Promise<ResourceState>;
   deleteWorkspace(workspaceId: string, identity: RunIdentity): Promise<void>;
   deleteProfile(profileId: string, userId: string): Promise<void>;
   waitWorkspaceGone(workspaceId: string): Promise<boolean>;
   listWaiters(): Promise<string[]>;
   releaseGate(tag: string): Promise<void>;
-  waitGate(tag: string, timeoutMs?: number): Promise<boolean>;
-  observe(scope: string, tag?: string): Promise<CloudObservation>;
   close(): Promise<void>;
 };
 
@@ -195,14 +176,6 @@ export function createCloudResources(input: {
         cloudAgentSessionId: created.cloudAgentSessionId,
         kiloSessionId: created.kiloSessionId,
       };
-    },
-
-    async workspaceSummary(identity, workspaceId) {
-      return getHostedWorkspace(
-        driverConfig({ stack: input.stack, identity, devVars }),
-        workspaceId,
-        AbortSignal.timeout(30_000)
-      );
     },
 
     async inspect(ids) {
@@ -321,50 +294,6 @@ export function createCloudResources(input: {
       }
     },
 
-    async waitGate(tag, timeoutMs = GATE_BUDGET_MS) {
-      const base = input.stack.fake.replace(/\/$/, '');
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline) {
-        const response = await fakeAdminFetch(
-          `${base}/test/gate-status?tag=${encodeURIComponent(tag)}`
-        );
-        if (response.ok) {
-          const body = await response.json<{ engaged?: unknown }>();
-          if (body.engaged === true) return true;
-        }
-        await delay(GATE_POLL_MS);
-      }
-      return false;
-    },
-
-    async observe(scope, tag) {
-      const base = input.stack.fake.replace(/\/$/, '');
-      const requests = await fakeAdminFetch(
-        `${base}/test/requests?scope=${encodeURIComponent(scope)}`
-      );
-      if (!requests.ok) {
-        throw new FixtureProviderError(
-          'protocol',
-          `fake-LLM scoped observation failed: HTTP ${requests.status}`
-        );
-      }
-      const counts = await requests.json<{ chatCompletions?: unknown }>();
-      const chatCompletions =
-        typeof counts.chatCompletions === 'number' ? counts.chatCompletions : 0;
-      if (tag === undefined) return { chatCompletions };
-      const status = await fakeAdminFetch(
-        `${base}/test/gate-status?tag=${encodeURIComponent(tag)}`
-      );
-      if (!status.ok) {
-        throw new FixtureProviderError(
-          'protocol',
-          `fake-LLM gate observation failed: HTTP ${status.status}`
-        );
-      }
-      const body = await status.json<{ engaged?: unknown }>();
-      return { chatCompletions, engaged: body.engaged === true };
-    },
-
     async close() {
       await drizzle.pool.end().catch(() => undefined);
     },
@@ -411,11 +340,4 @@ export function profileOwnership(
     return { owned: false, reason: 'profile ownership marker does not match the descriptor' };
   }
   return { owned: true };
-}
-
-export function workspaceBelongsToUser(
-  summary: CloudAgentWorkspaceSummary,
-  userId: string
-): boolean {
-  return summary.userId === userId;
 }

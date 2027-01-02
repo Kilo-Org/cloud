@@ -18,11 +18,20 @@ import { router } from './router/auth.js';
 import { createSessionManagementHandlers } from './router/handlers/session-management.js';
 import { createSessionQuestionHandlers } from './router/handlers/session-questions.js';
 import {
+  PERSONAL_RUNTIME_CONTROL_DB_TIMEOUT_MS,
+  PERSONAL_RUNTIME_CONTROL_METADATA_TIMEOUT_MS,
   validatePersonalRuntimeControl,
   type PersonalRuntimeControlAuthority,
 } from './personal-runtime-control.js';
 import type { Env } from './types.js';
 
+const mocks = vi.hoisted(() => ({
+  getWorkerDb: vi.fn(),
+}));
+
+vi.mock('@kilocode/db/client', () => ({
+  getWorkerDb: mocks.getWorkerDb,
+}));
 vi.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
   queryPersonalRuntimeControlAccountAndTarget: vi.fn(),
 }));
@@ -101,16 +110,17 @@ function fixture(worktreeId: string | null = target.worktreeId) {
       },
     })
   );
-  const call = (
+  const call = async (
     token: string,
     {
       path = '/trpc/cancelQueuedMessage',
       method = 'POST',
       body = { sessionId, messageId } as Record<string, unknown>,
       headers = {},
+      signal = undefined as AbortSignal | undefined,
     } = {}
   ) =>
-    app.request(
+    await app.request(
       path,
       {
         method,
@@ -120,6 +130,7 @@ function fixture(worktreeId: string | null = target.worktreeId) {
           ...headers,
         },
         ...(method === 'POST' && { body: JSON.stringify(body) }),
+        ...(signal !== undefined && { signal }),
       },
       {
         ENVIRONMENT: 'development',
@@ -153,6 +164,7 @@ function fixture(worktreeId: string | null = target.worktreeId) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.getWorkerDb.mockReset().mockReturnValue({});
   vi.mocked(queryPersonalRuntimeControlAccountAndTarget).mockResolvedValue({
     account: { blocked: false },
     target,
@@ -432,11 +444,17 @@ function metadata(overrides: Record<string, unknown> = {}) {
   });
 }
 
-function runtimeControlEnv(getMetadata: ReturnType<typeof vi.fn>) {
+function runtimeControlEnv(
+  getMetadata: ReturnType<typeof vi.fn>,
+  get: (
+    id: unknown,
+    options?: { retry?: { timeoutMs?: number; maxRetries?: number } }
+  ) => { getMetadata: ReturnType<typeof vi.fn> } = () => ({ getMetadata })
+) {
   return {
     ENVIRONMENT: 'development',
     HYPERDRIVE: { connectionString: 'postgres://fixture' },
-    SANDBOX_SESSION: { idFromName: (name: string) => name, get: () => ({ getMetadata }) },
+    SANDBOX_SESSION: { idFromName: (name: string) => name, get },
   } as unknown as Env;
 }
 
@@ -491,4 +509,262 @@ it('reuses the admitted target and refuses a null target without fetching metada
     )
   ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Runtime control access denied' });
   expect(refusedMetadata).not.toHaveBeenCalled();
+});
+
+async function outcomeWithin<T>(promise: Promise<T>, timeoutMs = 500) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.then(
+        value => ({ status: 'fulfilled' as const, value }),
+        error => ({ status: 'rejected' as const, error })
+      ),
+      new Promise<{ status: 'pending' }>(resolve => {
+        timer = setTimeout(() => resolve({ status: 'pending' }), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function waitForMockCall(mock: { mock: { calls: unknown[] } }) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (mock.mock.calls.length > 0) return;
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  throw new Error('expected mock to be called');
+}
+
+async function realMacrotask() {
+  await new Promise<void>(resolve => setImmediate(resolve));
+}
+
+function trackUnhandledRejections() {
+  const seen: unknown[] = [];
+  const listener = (reason: unknown) => {
+    seen.push(reason);
+  };
+  process.on('unhandledRejection', listener);
+  return {
+    seen,
+    dispose: () => process.off('unhandledRejection', listener),
+  };
+}
+
+it('times out a non-settling metadata lookup and bounds the DO retry budget', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  const unhandled = trackUnhandledRejections();
+  try {
+    const late = Promise.withResolvers<never>();
+    const getMetadata = vi.fn(() => late.promise);
+    const get = vi.fn(
+      (_id: unknown, _options?: { retry?: { timeoutMs?: number; maxRetries?: number } }) => ({
+        getMetadata,
+      })
+    );
+    const pending = validatePersonalRuntimeControl(
+      runtimeControlEnv(getMetadata, get),
+      authority,
+      'cancelQueuedMessage',
+      { sessionId }
+    );
+    let state: 'pending' | 'fulfilled' | 'rejected' = 'pending';
+    const settled = pending.then(
+      () => {
+        state = 'fulfilled';
+      },
+      () => {
+        state = 'rejected';
+      }
+    );
+    expect(getMetadata).toHaveBeenCalledOnce();
+    expect(get).toHaveBeenCalledWith(expect.any(String), {
+      retry: { timeoutMs: PERSONAL_RUNTIME_CONTROL_METADATA_TIMEOUT_MS },
+    });
+    await vi.advanceTimersByTimeAsync(PERSONAL_RUNTIME_CONTROL_METADATA_TIMEOUT_MS);
+    await settled;
+    await realMacrotask();
+    expect(state).toBe('rejected');
+    await expect(pending).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Session access is temporarily unavailable',
+      cause: expect.objectContaining({ name: 'TimeoutError' }),
+    });
+    late.reject(new Error('late metadata rejection'));
+    await realMacrotask();
+    expect(unhandled.seen).toEqual([]);
+  } finally {
+    unhandled.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it('aborts an in-flight metadata lookup and suppresses its late rejection', async () => {
+  const unhandled = trackUnhandledRejections();
+  try {
+    const controller = new AbortController();
+    const reason = new Error('client aborted');
+    const late = Promise.withResolvers<never>();
+    const getMetadata = vi.fn(() => late.promise);
+    const pending = validatePersonalRuntimeControl(
+      runtimeControlEnv(getMetadata),
+      authority,
+      'cancelQueuedMessage',
+      { sessionId },
+      controller.signal
+    );
+    expect(getMetadata).toHaveBeenCalledOnce();
+    controller.abort(reason);
+    const outcome = await outcomeWithin(pending);
+    expect(outcome.status).toBe('rejected');
+    if (outcome.status === 'rejected') {
+      expect(outcome.error).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Session access is temporarily unavailable',
+        cause: reason,
+      });
+    }
+    late.reject(new Error('late metadata rejection'));
+    await realMacrotask();
+    expect(unhandled.seen).toEqual([]);
+  } finally {
+    unhandled.dispose();
+  }
+});
+
+it('refuses an already-aborted metadata lookup without calling the Durable Object', async () => {
+  const controller = new AbortController();
+  const reason = new Error('already aborted');
+  controller.abort(reason);
+  const getMetadata = vi.fn().mockResolvedValue(metadata());
+  await expect(
+    validatePersonalRuntimeControl(
+      runtimeControlEnv(getMetadata),
+      authority,
+      'cancelQueuedMessage',
+      { sessionId },
+      controller.signal
+    )
+  ).rejects.toMatchObject({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Session access is temporarily unavailable',
+    cause: reason,
+  });
+  expect(getMetadata).not.toHaveBeenCalled();
+});
+
+it.each(['cancelQueuedMessage', 'answerPermission'] as const)(
+  'propagates request abort to %s metadata validation',
+  async operation => {
+    const { call, getMetadata } = fixture();
+    getMetadata.mockImplementation(() => new Promise(() => {}));
+    const controller = new AbortController();
+    const pending = call(await mint({ scope: PERSONAL_RUNTIME_CONTROL_SCOPES[operation] }), {
+      path: `/trpc/${operation}`,
+      body:
+        operation === 'cancelQueuedMessage'
+          ? { sessionId, messageId }
+          : { sessionId, permissionId: 'permission', response: 'once' },
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => expect(getMetadata).toHaveBeenCalledOnce());
+    controller.abort(new Error('request aborted'));
+    const outcome = await outcomeWithin(pending);
+    expect(outcome.status).toBe('fulfilled');
+    if (outcome.status === 'fulfilled') {
+      expect(outcome.value.status).toBe(503);
+      await expect(outcome.value.json()).resolves.toMatchObject({
+        error: {
+          message: 'Session access is temporarily unavailable',
+          data: { code: 'SERVICE_UNAVAILABLE' },
+        },
+      });
+    }
+  }
+);
+
+it('times out a non-settling database admission lookup with HTTP 503', async () => {
+  const token = await mint();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  const unhandled = trackUnhandledRejections();
+  try {
+    const late = Promise.withResolvers<never>();
+    vi.mocked(queryPersonalRuntimeControlAccountAndTarget).mockReturnValue(late.promise);
+    const { call } = fixture();
+    const pending = call(token);
+    await waitForMockCall(vi.mocked(queryPersonalRuntimeControlAccountAndTarget));
+    expect(mocks.getWorkerDb).toHaveBeenCalledWith('postgres://fixture', {
+      connectionTimeoutMillis: 2_000,
+      query_timeout: 2_000,
+    });
+    await vi.advanceTimersByTimeAsync(PERSONAL_RUNTIME_CONTROL_DB_TIMEOUT_MS);
+    let state: 'pending' | 'fulfilled' | 'rejected' = 'pending';
+    let response: Response | undefined;
+    void pending.then(
+      value => {
+        state = 'fulfilled';
+        response = value;
+      },
+      () => {
+        state = 'rejected';
+      }
+    );
+    await realMacrotask();
+    expect(state).toBe('fulfilled');
+    expect(response?.status).toBe(503);
+    await expect(response!.json()).resolves.toMatchObject({
+      error: { message: 'Authentication is temporarily unavailable' },
+    });
+    late.reject(new Error('late database rejection'));
+    await realMacrotask();
+    expect(unhandled.seen).toEqual([]);
+  } finally {
+    unhandled.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it('propagates request abort to a stalled database admission lookup', async () => {
+  const unhandled = trackUnhandledRejections();
+  try {
+    const late = Promise.withResolvers<never>();
+    vi.mocked(queryPersonalRuntimeControlAccountAndTarget).mockReturnValue(late.promise);
+    const { call } = fixture();
+    const token = await mint();
+    const controller = new AbortController();
+    const pending = call(token, { signal: controller.signal });
+    await waitForMockCall(vi.mocked(queryPersonalRuntimeControlAccountAndTarget));
+    controller.abort(new Error('request aborted'));
+    const outcome = await outcomeWithin(pending);
+    expect(outcome.status).toBe('fulfilled');
+    if (outcome.status === 'fulfilled') {
+      expect(outcome.value.status).toBe(503);
+      await expect(outcome.value.json()).resolves.toMatchObject({
+        error: { message: 'Authentication is temporarily unavailable' },
+      });
+    }
+    late.reject(new Error('late database rejection'));
+    await realMacrotask();
+    expect(unhandled.seen).toEqual([]);
+  } finally {
+    unhandled.dispose();
+  }
+});
+
+it('does not create a database pool when the request is already aborted', async () => {
+  const controller = new AbortController();
+  controller.abort(new Error('already aborted'));
+  const { call } = fixture();
+  const pending = call(await mint(), { signal: controller.signal });
+  const outcome = await outcomeWithin(pending);
+  expect(outcome.status).toBe('fulfilled');
+  if (outcome.status === 'fulfilled') {
+    expect(outcome.value.status).toBe(503);
+    await expect(outcome.value.json()).resolves.toMatchObject({
+      error: { message: 'Authentication is temporarily unavailable' },
+    });
+  }
+  expect(mocks.getWorkerDb).not.toHaveBeenCalled();
+  expect(queryPersonalRuntimeControlAccountAndTarget).not.toHaveBeenCalled();
 });

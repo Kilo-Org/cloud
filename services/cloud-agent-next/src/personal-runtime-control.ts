@@ -1,6 +1,7 @@
 import { postBackendAdmission } from './backend-admission.js';
 import type { BalanceOnlyResult } from './balance-validation.js';
 import { getWorkerDb } from '@kilocode/db/client';
+import { withCallScope, withTimeoutSignal } from '@kilocode/worker-utils';
 import { queryPersonalRuntimeControlAccountAndTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import {
@@ -33,8 +34,44 @@ export type PersonalRuntimeControlAuthority = {
   target: PersonalRuntimeControlTarget | null;
 };
 
+export const PERSONAL_RUNTIME_CONTROL_DB_TIMEOUT_MS = 2_000;
+export const PERSONAL_RUNTIME_CONTROL_METADATA_TIMEOUT_MS = 5_000;
+
 function isOperation(path: string): path is PersonalRuntimeControl {
   return Object.hasOwn(PERSONAL_RUNTIME_CONTROL_SCOPES, path);
+}
+
+function raceWithAbort<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => signal.removeEventListener('abort', onAbort);
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      void pending.catch(() => undefined);
+      reject(signal.reason);
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    pending.then(
+      value => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      },
+      error => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      }
+    );
+  });
 }
 
 export async function admitPersonalRuntimeControl(
@@ -85,14 +122,20 @@ export async function admitPersonalRuntimeControl(
   )
     return buildTrpcErrorResponse(403, 'Runtime control access denied', operation);
 
-  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString, {
-    connectionTimeoutMillis: 2_000,
-    query_timeout: 2_000,
-  });
-  const lookup = await queryPersonalRuntimeControlAccountAndTarget(
-    db,
-    caller.userId,
-    cloudSession.data
+  const lookup = await withTimeoutSignal(
+    PERSONAL_RUNTIME_CONTROL_DB_TIMEOUT_MS,
+    async signal => {
+      signal.throwIfAborted();
+      const db = getWorkerDb(c.env.HYPERDRIVE.connectionString, {
+        connectionTimeoutMillis: 2_000,
+        query_timeout: 2_000,
+      });
+      return await raceWithAbort(
+        queryPersonalRuntimeControlAccountAndTarget(db, caller.userId, cloudSession.data),
+        signal
+      );
+    },
+    c.req.raw.signal
   );
   if (!lookup.account || lookup.account.blocked) {
     return buildTrpcErrorResponse(401, 'Invalid or expired token', operation);
@@ -133,7 +176,8 @@ export async function validatePersonalRuntimeControl(
   env: Env,
   authority: PersonalRuntimeControlAuthority,
   path: string,
-  input: unknown
+  input: unknown,
+  signal?: AbortSignal
 ): Promise<ValidatedSessionAccess> {
   const parsed = controlInputSchema.safeParse(input);
   if (
@@ -148,7 +192,12 @@ export async function validatePersonalRuntimeControl(
   try {
     const target = authority.target;
     if (target !== null) {
-      const metadata = await fetchSessionMetadata(env, kiloUserId, cloudAgentSessionId);
+      const deadlineAt = Date.now() + PERSONAL_RUNTIME_CONTROL_METADATA_TIMEOUT_MS;
+      const metadata = await withCallScope({ deadlineAt, signal }, () => {
+        const pending = fetchSessionMetadata(env, kiloUserId, cloudAgentSessionId, { deadlineAt });
+        void pending.catch(() => undefined);
+        return pending;
+      });
       if (metadataMatchesTarget(metadata, kiloUserId, cloudAgentSessionId, target))
         allowedKiloSessionId = target.kiloSessionId;
     }

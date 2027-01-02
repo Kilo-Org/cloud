@@ -84,7 +84,8 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
         ctx.env,
         ctx.personalRuntimeControl,
         path,
-        await getRawInput()
+        await getRawInput(),
+        ctx.request.signal
       );
       return next({ ctx: { ...ctx, validatedSessionAccess } });
     }
@@ -157,7 +158,8 @@ function managedProcedure(
         ctx.env,
         ctx.personalRuntimeControl,
         path,
-        await getRawInput()
+        await getRawInput(),
+        ctx.request.signal
       );
       return next({ ctx: { ...ctx, validatedSessionAccess } });
     }

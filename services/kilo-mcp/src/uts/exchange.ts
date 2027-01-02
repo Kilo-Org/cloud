@@ -65,7 +65,7 @@ function contractError(body: unknown): ContractError | 'other' {
 /** The body as text, or null when it is over `max` bytes (the rest is cancelled, never read). */
 async function boundedText(response: Response, max: number): Promise<string | null> {
   if (exceedsDeclaredContentLength(response.headers, max)) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     return null;
   }
   if (response.body === null) return '';

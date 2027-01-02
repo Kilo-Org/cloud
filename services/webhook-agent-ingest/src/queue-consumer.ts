@@ -51,7 +51,7 @@ import { isActiveWebhookProcessStatus } from '@kilocode/worker-utils/webhook-tri
 
 async function rejectCloudAgentRedirect(response: Response): Promise<void> {
   if (response.status < 300 || response.status >= 400) return;
-  await response.body?.cancel();
+  await response.body?.cancel().catch(() => undefined);
   throw new Error('Cloud Agent returned an unexpected redirect');
 }
 

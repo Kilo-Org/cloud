@@ -1107,7 +1107,11 @@
       "files": [
         "packages/worker-utils/src/**/*.ts",
         "packages/web-shared/src/**/*.ts",
-        "services/audit-relay/src/**/*.ts"
+        "services/audit-relay/src/**/*.ts",
+        "services/webhook-agent-ingest/src/**/*.ts",
+        "services/user-data-export/src/**/*.ts",
+        "services/usage-ingest/src/**/*.ts",
+        "services/kilo-mcp/src/**/*.ts"
       ],
       "excludeFiles": [
         "**/*.test.ts",

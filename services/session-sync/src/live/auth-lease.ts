@@ -5,6 +5,8 @@ import type { Principal, Tenant } from '../protocol';
 export const LIVE_AUTH_LEASE_MAX_ENTRIES = 1024;
 /** Short lifetime for cached live authorization decisions. */
 export const LIVE_AUTH_LEASE_TTL_MS = 15_000;
+/** Tolerance for clock skew between the route and relay isolates. */
+export const LIVE_AUTH_LEASE_CLOCK_SKEW_MS = 1_000;
 
 export type LiveAuthLease = {
   version: 1;

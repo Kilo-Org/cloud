@@ -94,6 +94,31 @@ it('coalesces a synchronous session.updated burst into one RPC with the latest s
   expect(publish.mock.calls[0]?.[0]).toEqual({ userID, event: events[2] });
 });
 
+it('keeps newer metadata updates after a producer lease advance resets position', async () => {
+  const userID = `lease-advance-${crypto.randomUUID()}`;
+  const sessionID = `ses_${crypto.randomUUID().replaceAll('-', '')}`;
+  const publish = vi.fn(async (_input: { userID: string; event: SessionNotification }) => ({
+    delivered: 0,
+  }));
+  vi.spyOn(testEnv.SESSION_NOTIFICATIONS_DO, 'get').mockReturnValue({ publish } as never);
+  const before = {
+    ...updated(userID, sessionID, 5),
+    session: { ...updated(userID, sessionID, 5).session, position: 40, title: 'old title' },
+    changedAt: 100,
+  };
+  const after = {
+    ...updated(userID, sessionID, 5),
+    session: { ...updated(userID, sessionID, 5).session, position: 0, title: 'new title' },
+    changedAt: 200,
+  };
+  await Promise.all([
+    publishNotification(testEnv, userID, before),
+    publishNotification(testEnv, userID, after),
+  ]);
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(publish.mock.calls[0]?.[0]).toEqual({ userID, event: after });
+});
+
 it('delivers at most one follow-up RPC carrying the latest session.updated while one is in flight', async () => {
   const userID = `inflight-${crypto.randomUUID()}`;
   const sessionID = `ses_${crypto.randomUUID().replaceAll('-', '')}`;

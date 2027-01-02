@@ -41,9 +41,8 @@ import { migrationsCurrent } from '@kilocode/worker-utils';
 import { diagnostic, metricsEnabled, phase, syncPhase } from '../metrics';
 import { tracedRpc, type RpcTraceMetadata } from '../trace';
 import {
+  LIVE_AUTH_LEASE_CLOCK_SKEW_MS,
   LIVE_AUTH_LEASE_TTL_MS,
-  invalidateAllLiveAuthLeases,
-  invalidateLiveAuthLease,
   type LiveAuthLease,
 } from '../live/auth-lease';
 
@@ -162,7 +161,6 @@ export class SessionRelayDO extends DurableObject<Env> {
   // Highest event sequence handed to each socket. Memory only: after reconstruction the replay floor
   // already starts at the stored sequence ceiling, so a persisted value could never change replay.
   private delivered = new WeakMap<WebSocket, number>();
-  private identity: { tenant: Tenant; sessionID: string } | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -249,9 +247,6 @@ export class SessionRelayDO extends DurableObject<Env> {
   /** Permanent tombstone: even pre-delete tickets can never reopen this relay. */
   async purge(): Promise<void> {
     this.purged = true;
-    const identity = this.relayIdentity();
-    if (identity) invalidateLiveAuthLease(this.env, identity);
-    else invalidateAllLiveAuthLeases(this.env);
     this.ctx.storage.transactionSync(() => {
       this.db.update(relayState).set({ seq: 0, purged: true }).where(eq(relayState.id, 1)).run();
       this.db.delete(relayCommands).where(gte(relayCommands.ordinal, 0)).run();
@@ -553,7 +548,6 @@ export class SessionRelayDO extends DurableObject<Env> {
     if (!this.env.SESSION_RELAY_DO.idFromName(name).equals(this.ctx.id)) return undefined;
     const parsed = attachmentSchema.shape.ticket.safeParse(ticket);
     if (!parsed.success || !parsed.data.sessionID) return undefined;
-    this.identity = { tenant: parsed.data.tenant, sessionID: parsed.data.sessionID };
     return parsed.data;
   }
 
@@ -563,7 +557,11 @@ export class SessionRelayDO extends DurableObject<Env> {
     if (!parsed.success) return undefined;
     const lease = parsed.data;
     const now = Date.now();
-    if (lease.expiresAt <= now || lease.expiresAt > now + LIVE_AUTH_LEASE_TTL_MS) return undefined;
+    if (
+      lease.expiresAt <= now ||
+      lease.expiresAt > now + LIVE_AUTH_LEASE_TTL_MS + LIVE_AUTH_LEASE_CLOCK_SKEW_MS
+    )
+      return undefined;
     if (!this.env.ENVIRONMENT) return undefined;
     const name = relayName(lease.tenant, lease.sessionID);
     if (!this.env.SESSION_RELAY_DO.idFromName(name).equals(this.ctx.id)) return undefined;
@@ -580,30 +578,7 @@ export class SessionRelayDO extends DurableObject<Env> {
       iat: exp - 1,
     });
     if (!ticket.success) return undefined;
-    this.identity = { tenant: ticket.data.tenant, sessionID: lease.sessionID };
     return ticket.data;
-  }
-
-  private relayIdentity(): { tenant: Tenant; sessionID: string } | undefined {
-    if (this.identity) return this.identity;
-    const name = (this.ctx.id as { name?: string }).name;
-    if (!name) return undefined;
-    try {
-      const value: unknown = JSON.parse(name);
-      if (
-        Array.isArray(value) &&
-        value.length === 3 &&
-        typeof value[0] === 'string' &&
-        typeof value[1] === 'string' &&
-        typeof value[2] === 'string'
-      ) {
-        const tenant = tenantSchema.safeParse({ type: value[0], id: value[1] });
-        if (tenant.success) return { tenant: tenant.data, sessionID: value[2] };
-      }
-    } catch {
-      // Fall back to invalidating all leases for this binding.
-    }
-    return undefined;
   }
 
   private attachment(ws: WebSocket): Attachment | undefined {

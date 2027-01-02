@@ -117,14 +117,23 @@ async function commandSessionAuth(c: C) {
   const id = sessionIDSchema.safeParse(c.req.param('id'));
   if (!id.success) return error('invalid_request', 'Invalid session ID');
   const sessionID = id.data;
+  const metadata = rpcTraceMetadata(parseTraceContext(c.req.raw.headers));
   const lease = getLiveAuthLease(c.env, { principal: auth.principal, sessionID });
-  if (lease) return { ...auth, sessionID, liveLease: lease };
-  const denied = await authorizeSession(
-    c.env,
-    auth.principal,
-    sessionID,
-    rpcTraceMetadata(parseTraceContext(c.req.raw.headers))
-  );
+  if (lease) {
+    // The route cache is isolate-local, so a Durable Object cannot invalidate it. Revalidate the
+    // session's liveness/tombstone state before reusing the cached authorization.
+    const denied = await authorizeSession(c.env, auth.principal, sessionID, metadata);
+    if (denied) {
+      invalidateLiveAuthLease(c.env, {
+        tenant: auth.principal.tenant,
+        sessionID,
+        userID: auth.principal.userID,
+      });
+      return denied;
+    }
+    return { ...auth, sessionID, liveLease: lease };
+  }
+  const denied = await authorizeSession(c.env, auth.principal, sessionID, metadata);
   if (denied) return denied;
   rememberLiveAuthLease(c.env, {
     principal: auth.principal,

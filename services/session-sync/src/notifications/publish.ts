@@ -53,7 +53,8 @@ function keyOf(userID: string, event: SessionNotification): string {
 
 function compareEvents(a: SessionNotification, b: SessionNotification): number {
   if (a.session.revision !== b.session.revision) return a.session.revision - b.session.revision;
-  if (a.session.position !== b.session.position) return a.session.position - b.session.position;
+  // `position` resets to 0 when a hosted producer lease advances while `revision` survives, so it
+  // is not comparable across updates. `changedAt` stays monotonic for later metadata snapshots.
   return a.changedAt - b.changedAt;
 }
 

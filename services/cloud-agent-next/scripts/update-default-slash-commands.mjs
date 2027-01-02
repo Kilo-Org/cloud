@@ -17,7 +17,7 @@
  */
 
 import { spawn } from 'node:child_process';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 
@@ -183,10 +183,12 @@ async function main() {
   const port = await getFreePort();
   console.log(`starting kilo server on port ${port} ...`);
 
-  const tmpHome = await mkdtemp(`${tmpdir()}/kilo-home-`);
-  const tmpDir = await mkdtemp(`${tmpdir()}/kilo-cmd-`);
+  let tmpHome;
+  let tmpDir;
   let proc;
   try {
+    tmpHome = await mkdtemp(`${tmpdir()}/kilo-home-`);
+    tmpDir = await mkdtemp(`${tmpdir()}/kilo-cmd-`);
     proc = await runKiloServer(port, tmpDir, tmpHome);
     console.log('kilo server started, fetching /command ...');
 
@@ -229,6 +231,9 @@ export const DEFAULT_SLASH_COMMANDS = ${json.replace(/"([^"]+)":/g, '$1:')} sati
       await killAndWait(proc);
       console.log('kilo server stopped');
     }
+    await Promise.all(
+      [tmpHome, tmpDir].filter(Boolean).map(dir => rm(dir, { recursive: true, force: true }))
+    );
   }
 }
 

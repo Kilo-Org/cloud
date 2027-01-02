@@ -519,7 +519,15 @@ async function attemptPair(args: PairArgs): Promise<PairOutcome> {
     });
     if (current.kind === 'ok') {
       const parsed = parseStackData(current.data);
-      if (parsed === null) return 'soft';
+      if (parsed === null) {
+        logExceptInTest('stack link: response carried no pull_requests array', {
+          repo: args.gitUrl,
+          parent_pr: parentPr,
+          child_pr: childPr,
+          operation: 'get',
+        });
+        return 'soft';
+      }
       const index = parsed.pullRequests.findIndex(pr => pr.number === parentPr);
       if (index < 0) return 'skipped';
       // Only the current top of the stack can be extended. A parent that has a
@@ -530,6 +538,19 @@ async function attemptPair(args: PairArgs): Promise<PairOutcome> {
     } else if (current.kind === 'missing') {
       // The stack was dissolved or the cache is stale: create a fresh one.
       createStack = true;
+    } else if (current.kind === 'error') {
+      logExceptInTest('stack link: request failed', {
+        repo: args.gitUrl,
+        parent_pr: parentPr,
+        child_pr: childPr,
+        operation: 'get',
+        error: current.error instanceof Error ? current.error.message : String(current.error),
+      });
+      captureException(current.error, {
+        tags: { source: 'stack_linking' },
+        extra: { repo: args.gitUrl, parentPr, childPr, operation: 'get' },
+      });
+      return 'soft';
     } else {
       return 'soft';
     }

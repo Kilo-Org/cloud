@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as canonical from '@kilocode/session-ingest-contracts';
 import type * as SessionIngestContracts from '@kilocode/session-ingest-contracts';
+import * as workerAuthority from '@kilocode/worker-utils/cloud-agent-authority';
 import { branchNameSchema, MAX_GIT_BRANCH_LENGTH as mirrored } from './git-branch.js';
 
 describe('git branch max length parity', () => {
@@ -63,9 +64,9 @@ describe('git branch validation parity', () => {
 
   it.each(cases)('matches the canonical validator for $branch', ({ branch, valid }) => {
     expect(branchNameSchema.safeParse(branch).success).toBe(valid);
-    expect(canonical.shellSafeGitBranchNameSchema.safeParse(branch).success).toBe(valid);
+    expect(workerAuthority.shellSafeGitBranchNameSchema.safeParse(branch).success).toBe(valid);
     expect(branchNameSchema.safeParse(branch).success).toBe(
-      canonical.shellSafeGitBranchNameSchema.safeParse(branch).success
+      workerAuthority.shellSafeGitBranchNameSchema.safeParse(branch).success
     );
   });
 });

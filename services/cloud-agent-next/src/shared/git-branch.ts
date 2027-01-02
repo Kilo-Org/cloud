@@ -1,10 +1,11 @@
 import { z } from 'zod';
 
 /**
- * Mirrors `MAX_GIT_BRANCH_LENGTH` and the shell-safe branch validator from
- * `@kilocode/session-ingest-contracts` for the isolated wrapper build, which
- * cannot resolve that package. `git-branch-max-length.parity.test.ts` keeps the
- * constant and validation rules equal.
+ * Mirrors `MAX_GIT_BRANCH_LENGTH` from `@kilocode/session-ingest-contracts` and
+ * the shell-safe branch validator from `@kilocode/worker-utils/cloud-agent-authority`
+ * for the isolated wrapper build, which cannot resolve those packages.
+ * `git-branch-max-length.parity.test.ts` keeps the constants and validation
+ * rules equal.
  */
 export const MAX_GIT_BRANCH_LENGTH = 256;
 

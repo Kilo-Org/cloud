@@ -41,12 +41,14 @@ import {
   type EnvelopeKeys,
 } from '../kms-envelope.js';
 
-export type NetworkSecretAuthority = CredentialAuthority & {
+export type NetworkSecretMatchGrant = {
   networkSecrets?: NetworkSecretGrant[];
   kilo?: Pick<SessionCredentialGrant['kilo'], 'targets'>;
   scm?: SessionCredentialGrant['scm'];
   additionalRepositories?: SessionCredentialGrant['additionalRepositories'];
 };
+
+export type NetworkSecretAuthority = CredentialAuthority & NetworkSecretMatchGrant;
 
 type NetworkSecretDenial = Extract<NetworkSecretResolution, { type: 'network-denied' }>;
 
@@ -265,7 +267,7 @@ function decryptEnvelopeWithCache(
  * calls this before it releases a value or a reference, so the host and destination rules have one
  * owner. Returns null when no live grant holds the alias.
  */
-export function matchNetworkSecret<G extends NetworkSecretAuthority>(
+export function matchNetworkSecret<G extends NetworkSecretMatchGrant>(
   grants: readonly G[],
   credential: string,
   excludedUrls: readonly string[],

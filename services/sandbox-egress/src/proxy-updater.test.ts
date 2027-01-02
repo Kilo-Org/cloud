@@ -1,12 +1,27 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readlink,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decodeCanonicalBase64 } from './proxy-release.js';
 import {
   canonicalProxyReleasePayload,
+  checkProxySyntax,
+  CommandTimeoutError,
+  DEFAULT_COMMAND_TIMEOUT_MS,
+  DEFAULT_RESTART_TIMEOUT_MS,
+  DEFAULT_SYNTAX_CHECK_TIMEOUT_MS,
+  restartProxyService,
   runProxyUpdate,
   verifyProxyReleaseSignature,
   type ProxyReleaseManifest,
@@ -1261,6 +1276,477 @@ describe('proxy activation crash recovery (deterministic seeded fault injection)
     expect(restart).toHaveBeenCalledOnce();
     expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v1.sha256}`);
     expect(existsSync(journalPath(state.stateDir))).toBe(false);
+  });
+});
+
+describe('proxy updater subprocess timeout and abort resilience', () => {
+  async function writeStub(dir: string, name: string, content: string) {
+    const path = join(dir, name);
+    await writeFile(path, content, 'utf8');
+    await chmod(path, 0o755);
+    return path;
+  }
+
+  async function withPathStubs<T>(
+    scripts: Record<string, string>,
+    fn: (dir: string) => Promise<T>
+  ): Promise<T> {
+    const dir = await mkdtemp(join(tmpdir(), 'proxy-updater-stubs-'));
+    const originalPath = process.env.PATH;
+    try {
+      for (const [name, content] of Object.entries(scripts)) {
+        await writeStub(dir, name, content);
+      }
+      process.env.PATH = `${dir}:${originalPath ?? ''}`;
+      return await fn(dir);
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  async function setupUpdater() {
+    const root = await makeTempDir();
+    const stateDir = join(root, 'state');
+    const readyFile = join(root, 'ready');
+    const bytesV1 = Buffer.from('console.log("v1");\n');
+    const bytesV2 = Buffer.from('console.log("v2");\n');
+    const v1 = makeSignedManifest(bytesV1, { version: '2026.12.08-201' });
+    const v2 = makeSignedManifest(bytesV2, { version: '2026.12.08-202' });
+    const installV1 = vi.fn(async () => {
+      await writeFile(readyFile, '{"ok":true}');
+    });
+    const installed = await runProxyUpdate({
+      stateDir,
+      readyFile,
+      keys,
+      readReleaseParameter: async () => JSON.stringify(v1),
+      downloadBytes: async () => bytesV1,
+      checkSyntax: async () => {},
+      restartProxy: installV1,
+      sleep: async () => {},
+    });
+    expect(installed).toEqual({
+      status: 'updated',
+      version: '2026.12.08-201',
+      sha256: v1.sha256,
+    });
+    return { root, stateDir, readyFile, bytesV1, bytesV2, v1, v2 };
+  }
+
+  it('bounds hanging syntax checks and cleans staging without touching activation state', async () => {
+    expect(DEFAULT_COMMAND_TIMEOUT_MS).toBe(10_000);
+    expect(DEFAULT_RESTART_TIMEOUT_MS).toBe(30_000);
+    expect(DEFAULT_SYNTAX_CHECK_TIMEOUT_MS).toBe(DEFAULT_COMMAND_TIMEOUT_MS);
+
+    const f = await setupUpdater();
+    const stubDir = await makeTempDir();
+    const syntaxStub = await writeStub(stubDir, 'node', '#!/bin/sh\nsleep 60\n');
+    const restartProxy = vi.fn(async () => {
+      await writeFile(f.readyFile, '{"ok":true}');
+    });
+    const checkSyntax = vi.fn(async (filePath: string, signal?: AbortSignal) => {
+      await checkProxySyntax(filePath, {
+        command: syntaxStub,
+        timeoutMs: 100,
+        ...(signal ? { signal } : {}),
+      });
+    });
+
+    const started = Date.now();
+    await expect(
+      runProxyUpdate({
+        stateDir: f.stateDir,
+        readyFile: f.readyFile,
+        keys,
+        readReleaseParameter: async () => JSON.stringify(f.v2),
+        downloadBytes: async () => f.bytesV2,
+        checkSyntax,
+        restartProxy,
+        sleep: async () => {},
+      })
+    ).rejects.toBeInstanceOf(CommandTimeoutError);
+    expect(Date.now() - started).toBeLessThan(3_000);
+    expect(checkSyntax).toHaveBeenCalledTimes(1);
+    expect(restartProxy).not.toHaveBeenCalled();
+    expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v1.sha256}`);
+    expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
+    expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
+    expect(existsSync(join(f.stateDir, 'releases', f.v2.sha256))).toBe(false);
+    expect(
+      await readFile(join(f.stateDir, 'releases', `${f.v1.sha256}`, 'sha256.txt'), 'utf8')
+    ).toBe(`${f.v1.sha256}\n`);
+  });
+
+  it('aborts a hanging syntax check promptly without blacklisting or activating', async () => {
+    const f = await setupUpdater();
+    const stubDir = await makeTempDir();
+    const marker = join(stubDir, 'node.started');
+    const syntaxStub = await writeStub(stubDir, 'node', `#!/bin/sh\ntouch "${marker}"\nsleep 60\n`);
+    const controller = new AbortController();
+    const restartProxy = vi.fn(async () => {
+      await writeFile(f.readyFile, '{"ok":true}');
+    });
+    const checkSyntax = vi.fn(async (filePath: string, signal?: AbortSignal) => {
+      await checkProxySyntax(filePath, {
+        command: syntaxStub,
+        signal: signal ?? controller.signal,
+      });
+    });
+    const update = runProxyUpdate({
+      stateDir: f.stateDir,
+      readyFile: f.readyFile,
+      keys,
+      readReleaseParameter: async () => JSON.stringify(f.v2),
+      downloadBytes: async () => f.bytesV2,
+      checkSyntax,
+      restartProxy,
+      sleep: async () => {},
+      signal: controller.signal,
+    });
+    const rejection = expect(update).rejects.toThrow('stop now');
+    const deadline = Date.now() + 2_000;
+    while (!existsSync(marker)) {
+      if (Date.now() >= deadline) throw new Error('syntax stub did not start');
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    const started = Date.now();
+    controller.abort(new Error('stop now'));
+    await rejection;
+    expect(Date.now() - started).toBeLessThan(3_000);
+    expect(restartProxy).not.toHaveBeenCalled();
+    expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v1.sha256}`);
+    expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
+    expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
+  });
+
+  it('rejects a pre-aborted signal before invoking dependency callbacks', async () => {
+    const f = await setupUpdater();
+    const controller = new AbortController();
+    controller.abort(new Error('stop now'));
+    const checkSyntax = vi.fn(async () => {});
+    const restartProxy = vi.fn(async () => {});
+    await expect(
+      runProxyUpdate({
+        stateDir: f.stateDir,
+        readyFile: f.readyFile,
+        keys,
+        readReleaseParameter: async () => JSON.stringify(f.v2),
+        downloadBytes: async () => f.bytesV2,
+        checkSyntax,
+        restartProxy,
+        signal: controller.signal,
+      })
+    ).rejects.toThrow('stop now');
+    expect(checkSyntax).not.toHaveBeenCalled();
+    expect(restartProxy).not.toHaveBeenCalled();
+  });
+
+  it('rethrows aborts during candidate restart without rollback or blacklisting', async () => {
+    const f = await setupUpdater();
+    const controller = new AbortController();
+    let calls = 0;
+    const restartProxy = vi.fn(async (signal?: AbortSignal) => {
+      calls += 1;
+      await new Promise<void>((_, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        setTimeout(() => controller.abort(new Error('stop now')), 10);
+      });
+    });
+    await expect(
+      runProxyUpdate({
+        stateDir: f.stateDir,
+        readyFile: f.readyFile,
+        keys,
+        readReleaseParameter: async () => JSON.stringify(f.v2),
+        downloadBytes: async () => f.bytesV2,
+        checkSyntax: async () => {},
+        restartProxy,
+        sleep: async () => {},
+        signal: controller.signal,
+      })
+    ).rejects.toThrow('stop now');
+    expect(restartProxy).toHaveBeenCalledTimes(1);
+    expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v2.sha256}`);
+    const pending = JSON.parse(
+      await readFile(join(f.stateDir, 'pending-activation.json'), 'utf8')
+    ) as { phase?: string; sha256: string };
+    expect(pending.sha256).toBe(f.v2.sha256);
+    expect(pending.phase).toBe('prepared');
+    expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
+  });
+
+  it('rethrows aborts during readiness wait without rollback or blacklisting', async () => {
+    const f = await setupUpdater();
+    const controller = new AbortController();
+    const restartProxy = vi.fn(async () => {});
+    await expect(
+      runProxyUpdate({
+        stateDir: f.stateDir,
+        readyFile: f.readyFile,
+        keys,
+        readReleaseParameter: async () => JSON.stringify(f.v2),
+        downloadBytes: async () => f.bytesV2,
+        checkSyntax: async () => {},
+        restartProxy,
+        hasReadyMarker: async () => {
+          controller.abort(new Error('stop now'));
+          return false;
+        },
+        sleep: async () => {},
+        readyTimeoutMs: 60_000,
+        signal: controller.signal,
+      })
+    ).rejects.toThrow('stop now');
+    expect(restartProxy).toHaveBeenCalledTimes(1);
+    expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v2.sha256}`);
+    expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(true);
+    expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
+  });
+
+  it('rolls back with failed-sha256 when candidate restart times out without abort', async () => {
+    const f = await setupUpdater();
+    let calls = 0;
+    const restartProxy = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) throw new CommandTimeoutError('systemctl', 100);
+      await writeFile(f.readyFile, '{"ok":true}');
+    });
+    const result = await runProxyUpdate({
+      stateDir: f.stateDir,
+      readyFile: f.readyFile,
+      keys,
+      readReleaseParameter: async () => JSON.stringify(f.v2),
+      downloadBytes: async () => f.bytesV2,
+      checkSyntax: async () => {},
+      restartProxy,
+      sleep: async () => {},
+    });
+    expect(result).toEqual({
+      status: 'rolled_back',
+      version: '2026.12.08-202',
+      sha256: f.v2.sha256,
+    });
+    expect(restartProxy).toHaveBeenCalledTimes(2);
+    expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v1.sha256}`);
+    expect((await readFile(join(f.stateDir, 'failed-sha256'), 'utf8')).trim()).toBe(f.v2.sha256);
+    expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
+  });
+
+  it('retains the rolling_back journal when rollback restart also times out and recovers next poll', async () => {
+    const f = await setupUpdater();
+    let calls = 0;
+    const restartProxy = vi.fn(async () => {
+      calls += 1;
+      if (calls >= 1) throw new CommandTimeoutError('systemctl', 100);
+      await writeFile(f.readyFile, '{"ok":true}');
+    });
+    await expect(
+      runProxyUpdate({
+        stateDir: f.stateDir,
+        readyFile: f.readyFile,
+        keys,
+        readReleaseParameter: async () => JSON.stringify(f.v2),
+        downloadBytes: async () => f.bytesV2,
+        checkSyntax: async () => {},
+        restartProxy,
+        sleep: async () => {},
+      })
+    ).rejects.toBeInstanceOf(CommandTimeoutError);
+    expect(restartProxy).toHaveBeenCalledTimes(2);
+    expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v1.sha256}`);
+    expect((await readFile(join(f.stateDir, 'failed-sha256'), 'utf8')).trim()).toBe(f.v2.sha256);
+    const pending = JSON.parse(
+      await readFile(join(f.stateDir, 'pending-activation.json'), 'utf8')
+    ) as { phase?: string; sha256: string };
+    expect(pending.phase).toBe('rolling_back');
+    expect(pending.sha256).toBe(f.v2.sha256);
+
+    const recovered = await runProxyUpdate({
+      stateDir: f.stateDir,
+      readyFile: f.readyFile,
+      keys,
+      readReleaseParameter: async () => {
+        throw new Error('must complete recovery before reading parameter');
+      },
+      downloadBytes: async () => {
+        throw new Error('must not download during recovery');
+      },
+      checkSyntax: async () => {},
+      restartProxy: async () => {
+        await writeFile(f.readyFile, '{"ok":true}');
+      },
+      sleep: async () => {},
+    });
+    expect(recovered).toEqual({
+      status: 'rolled_back',
+      version: '2026.12.08-202',
+      sha256: f.v2.sha256,
+    });
+    expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
+  });
+
+  it('rejects pre-aborted signals and invalid timeouts before spawning subprocesses', async () => {
+    const stubDir = await makeTempDir();
+    const syntaxScript = join(stubDir, 'syntax.mjs');
+    await writeFile(syntaxScript, 'console.log("ok");\n', 'utf8');
+    const syntaxMarker = join(stubDir, 'syntax.spawned');
+    const syntaxStub = await writeStub(
+      stubDir,
+      'node',
+      `#!/bin/sh\ntouch "${syntaxMarker}"\nexit 0\n`
+    );
+    const systemdMarker = join(stubDir, 'systemctl.spawned');
+    const systemctlStub = `#!/bin/sh\ntouch "${systemdMarker}"\nexit 0\n`;
+
+    await withPathStubs({ systemctl: systemctlStub }, async () => {
+      const controller = new AbortController();
+      controller.abort(new Error('stop now'));
+      await expect(
+        checkProxySyntax(syntaxScript, { command: syntaxStub, signal: controller.signal })
+      ).rejects.toThrow('stop now');
+      await expect(restartProxyService({ signal: controller.signal })).rejects.toThrow('stop now');
+      for (const timeoutMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+        await expect(
+          checkProxySyntax(syntaxScript, { command: syntaxStub, timeoutMs })
+        ).rejects.toThrow('positive finite number');
+        await expect(restartProxyService({ timeoutMs })).rejects.toThrow('positive finite number');
+      }
+      expect(existsSync(syntaxMarker)).toBe(false);
+      expect(existsSync(systemdMarker)).toBe(false);
+
+      await expect(
+        checkProxySyntax(syntaxScript, { command: syntaxStub, timeoutMs: 1_000 })
+      ).resolves.toBeUndefined();
+      expect(existsSync(syntaxMarker)).toBe(true);
+    });
+  });
+
+  it('handles seeded updater command fault orderings deterministically', async () => {
+    type FaultKind =
+      | 'syntax-timeout'
+      | 'syntax-abort'
+      | 'restart-timeout'
+      | 'restart-abort'
+      | 'pre-aborted';
+    const seed = 0x5eed2027;
+    const faults: FaultKind[] = [
+      'syntax-timeout',
+      'syntax-abort',
+      'restart-timeout',
+      'restart-abort',
+      'pre-aborted',
+    ];
+    let state = seed;
+    const next = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state;
+    };
+    for (let i = faults.length - 1; i > 0; i -= 1) {
+      const j = next() % (i + 1);
+      const left = faults[i]!;
+      const right = faults[j]!;
+      faults[i] = right;
+      faults[j] = left;
+    }
+    const stubDir = await makeTempDir();
+    const syntaxStub = await writeStub(stubDir, 'node', '#!/bin/sh\nsleep 60\n');
+
+    for (const fault of faults) {
+      const f = await setupUpdater();
+      if (fault === 'pre-aborted') {
+        const controller = new AbortController();
+        controller.abort(new Error('stop now'));
+        const checkSyntax = vi.fn(async () => {});
+        const restartProxy = vi.fn(async () => {});
+        await expect(
+          runProxyUpdate({
+            stateDir: f.stateDir,
+            readyFile: f.readyFile,
+            keys,
+            readReleaseParameter: async () => JSON.stringify(f.v2),
+            downloadBytes: async () => f.bytesV2,
+            checkSyntax,
+            restartProxy,
+            signal: controller.signal,
+          })
+        ).rejects.toThrow('stop now');
+        expect(checkSyntax).not.toHaveBeenCalled();
+        expect(restartProxy).not.toHaveBeenCalled();
+      } else if (fault === 'syntax-timeout') {
+        await expect(
+          runProxyUpdate({
+            stateDir: f.stateDir,
+            readyFile: f.readyFile,
+            keys,
+            readReleaseParameter: async () => JSON.stringify(f.v2),
+            downloadBytes: async () => f.bytesV2,
+            checkSyntax: filePath =>
+              checkProxySyntax(filePath, { command: syntaxStub, timeoutMs: 100 }),
+            restartProxy: async () => {},
+            sleep: async () => {},
+          })
+        ).rejects.toBeInstanceOf(CommandTimeoutError);
+      } else if (fault === 'syntax-abort') {
+        const controller = new AbortController();
+        const checkSyntax = async (filePath: string, signal?: AbortSignal) => {
+          controller.abort(new Error('stop now'));
+          await checkProxySyntax(filePath, {
+            command: syntaxStub,
+            signal: signal ?? controller.signal,
+          });
+        };
+        await expect(
+          runProxyUpdate({
+            stateDir: f.stateDir,
+            readyFile: f.readyFile,
+            keys,
+            readReleaseParameter: async () => JSON.stringify(f.v2),
+            downloadBytes: async () => f.bytesV2,
+            checkSyntax,
+            restartProxy: async () => {},
+            sleep: async () => {},
+            signal: controller.signal,
+          })
+        ).rejects.toThrow('stop now');
+      } else if (fault === 'restart-timeout') {
+        await expect(
+          runProxyUpdate({
+            stateDir: f.stateDir,
+            readyFile: f.readyFile,
+            keys,
+            readReleaseParameter: async () => JSON.stringify(f.v2),
+            downloadBytes: async () => f.bytesV2,
+            checkSyntax: async () => {},
+            restartProxy: async () => {
+              throw new CommandTimeoutError('systemctl', 100);
+            },
+            sleep: async () => {},
+          })
+        ).rejects.toBeInstanceOf(CommandTimeoutError);
+      } else {
+        const controller = new AbortController();
+        await expect(
+          runProxyUpdate({
+            stateDir: f.stateDir,
+            readyFile: f.readyFile,
+            keys,
+            readReleaseParameter: async () => JSON.stringify(f.v2),
+            downloadBytes: async () => f.bytesV2,
+            checkSyntax: async () => {},
+            restartProxy: async (signal?: AbortSignal) => {
+              await new Promise<void>((_, reject) => {
+                signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+                setTimeout(() => controller.abort(new Error('stop now')), 10);
+              });
+            },
+            sleep: async () => {},
+            signal: controller.signal,
+          })
+        ).rejects.toThrow('stop now');
+      }
+    }
   });
 });
 

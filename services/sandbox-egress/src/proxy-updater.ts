@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import {
   lstat,
@@ -14,7 +13,6 @@ import {
 } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { promisify } from 'node:util';
 import { z } from 'zod';
 import {
   awsStackProxyEnvFilePathSchema,
@@ -22,6 +20,15 @@ import {
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import { isEntrypoint } from './entrypoint.js';
 import { createInstanceRole, createProxyControlAws } from './proxy-aws.js';
+import {
+  assertValidCommandTimeout,
+  DEFAULT_COMMAND_TIMEOUT_MS,
+  DEFAULT_RESTART_TIMEOUT_MS,
+  restartProxyService,
+  runCommand,
+  throwIfAborted,
+  type CommandOptions,
+} from './proxy-command.js';
 import {
   MAX_RELEASE_BYTES,
   parseProxyReleaseManifest,
@@ -33,11 +40,35 @@ import { DEFAULT_READY_FILE, DEFAULT_STATE_DIR } from './proxy-paths.js';
 
 export { canonicalProxyReleasePayload, verifyProxyReleaseSignature } from './proxy-release.js';
 export type { ProxyReleaseManifest, ReleaseKeySet } from './proxy-release.js';
+export {
+  CommandTimeoutError,
+  DEFAULT_COMMAND_TIMEOUT_MS,
+  DEFAULT_RESTART_TIMEOUT_MS,
+  restartProxyService,
+} from './proxy-command.js';
+export type { CommandOptions } from './proxy-command.js';
 export { DEFAULT_READY_FILE, DEFAULT_STATE_DIR };
 
-const execFileAsync = promisify(execFile);
-
 export const DEFAULT_KEYS_FILE = '/opt/kilo/proxy/release-keys.json';
+export const DEFAULT_SYNTAX_CHECK_TIMEOUT_MS = DEFAULT_COMMAND_TIMEOUT_MS;
+const DEFAULT_SYNTAX_CHECK_COMMAND = '/usr/local/bin/node';
+
+export interface CheckProxySyntaxOptions extends CommandOptions {
+  command?: string;
+}
+
+export async function checkProxySyntax(
+  filePath: string,
+  options: CheckProxySyntaxOptions = {}
+): Promise<void> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_SYNTAX_CHECK_TIMEOUT_MS;
+  throwIfAborted(options.signal);
+  assertValidCommandTimeout(timeoutMs);
+  await runCommand(options.command ?? DEFAULT_SYNTAX_CHECK_COMMAND, ['--check', filePath], {
+    timeoutMs,
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+  });
+}
 const keyIdSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 
 export const proxyReleaseManifestSchema = z.unknown().transform((value, ctx) => {
@@ -85,12 +116,13 @@ export interface ProxyUpdaterDeps {
   keys: ReleaseKeySet;
   readReleaseParameter: () => Promise<string | undefined>;
   downloadBytes: (url: string) => Promise<Uint8Array>;
-  checkSyntax: (filePath: string) => Promise<void>;
-  restartProxy: () => Promise<void>;
+  checkSyntax: (filePath: string, signal?: AbortSignal) => Promise<void>;
+  restartProxy: (signal?: AbortSignal) => Promise<void>;
   hasReadyMarker?: (path: string) => Promise<boolean>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   readyTimeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 async function readOptionalFile(path: string): Promise<string | undefined> {
@@ -167,10 +199,16 @@ async function waitForReady(input: {
   timeoutMs: number;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
+  signal?: AbortSignal;
 }): Promise<boolean> {
   const deadline = input.now() + input.timeoutMs;
   while (true) {
-    if (await input.hasReadyMarker(input.readyFile)) return true;
+    throwIfAborted(input.signal);
+    if (await input.hasReadyMarker(input.readyFile)) {
+      throwIfAborted(input.signal);
+      return true;
+    }
+    throwIfAborted(input.signal);
     if (input.now() >= deadline) return false;
     await input.sleep(500);
   }
@@ -197,9 +235,14 @@ async function pruneOldReleases(stateDir: string, keepTargets: Array<string | un
  * `kilo-proxy.service` with automatic rollback to previous/baked on readiness failure.
  */
 export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdateResult> {
-  const sleep = deps.sleep ?? (ms => delay(ms));
+  const { signal } = deps;
+  throwIfAborted(signal);
+  const sleep = deps.sleep ?? (signal ? ms => delay(ms, undefined, { signal }) : ms => delay(ms));
   const now = deps.now ?? Date.now;
   const hasReady = deps.hasReadyMarker ?? (async path => existsSync(path));
+  const invokeCheckSyntax = (filePath: string) =>
+    signal ? deps.checkSyntax(filePath, signal) : deps.checkSyntax(filePath);
+  const invokeRestartProxy = () => (signal ? deps.restartProxy(signal) : deps.restartProxy());
   const currentLink = join(deps.stateDir, 'current');
   const previousLink = join(deps.stateDir, 'previous');
 
@@ -234,13 +277,14 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
       await rm(currentLink, { force: true });
     }
     await rm(deps.readyFile, { force: true });
-    await deps.restartProxy();
+    await invokeRestartProxy();
     const ready = await waitForReady({
       readyFile: deps.readyFile,
       hasReadyMarker: hasReady,
-      timeoutMs: deps.readyTimeoutMs ?? 30_000,
+      timeoutMs: deps.readyTimeoutMs ?? DEFAULT_RESTART_TIMEOUT_MS,
       sleep,
       now,
+      ...(signal !== undefined ? { signal } : {}),
     });
     if (!ready) {
       throw new Error(
@@ -282,15 +326,17 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   const restartAndConfirmReady = async () => {
     await rm(deps.readyFile, { force: true });
     try {
-      await deps.restartProxy();
+      await invokeRestartProxy();
       return await waitForReady({
         readyFile: deps.readyFile,
         hasReadyMarker: hasReady,
-        timeoutMs: deps.readyTimeoutMs ?? 30_000,
+        timeoutMs: deps.readyTimeoutMs ?? DEFAULT_RESTART_TIMEOUT_MS,
         sleep,
         now,
+        ...(signal !== undefined ? { signal } : {}),
       });
-    } catch {
+    } catch (error) {
+      if (signal?.aborted) throw error;
       // A restart error is not readiness. Fall through and restore the known-good release.
       return false;
     }
@@ -368,7 +414,9 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     await writeFile(scriptPath, bytes, { mode: 0o644 });
     await writeFile(join(stagingDir, 'version.txt'), `${manifest.version}\n`, { mode: 0o644 });
     await writeFile(join(stagingDir, 'sha256.txt'), `${manifest.sha256}\n`, { mode: 0o644 });
-    await deps.checkSyntax(scriptPath);
+    throwIfAborted(signal);
+    await invokeCheckSyntax(scriptPath);
+    throwIfAborted(signal);
     if (repairing) {
       // The live release is about to be overwritten in place; persist the rollback plan first.
       await writePendingActivation({ ...pendingForRelease, phase: 'activating' });
@@ -468,20 +516,26 @@ async function runCli(modeArg: string | undefined) {
   const role = createInstanceRole();
   const identity = await role.identity();
   const aws = createProxyControlAws({ role, identity });
-  const result = await runProxyUpdate({
-    stateDir: env.KILO_PROXY_STATE_DIR ?? DEFAULT_STATE_DIR,
-    readyFile: env.KILO_READY_FILE ?? DEFAULT_READY_FILE,
-    keys,
-    readReleaseParameter: () => aws.readParameter(env.KILO_PROXY_RELEASE_PARAM),
-    downloadBytes: boundedDownload,
-    checkSyntax: async filePath => {
-      await execFileAsync('/usr/local/bin/node', ['--check', filePath]);
-    },
-    restartProxy: async () => {
-      await execFileAsync('systemctl', ['restart', 'kilo-proxy.service']);
-    },
-  });
-  console.log(JSON.stringify(result));
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
+  try {
+    const result = await runProxyUpdate({
+      stateDir: env.KILO_PROXY_STATE_DIR ?? DEFAULT_STATE_DIR,
+      readyFile: env.KILO_READY_FILE ?? DEFAULT_READY_FILE,
+      keys,
+      readReleaseParameter: () => aws.readParameter(env.KILO_PROXY_RELEASE_PARAM),
+      downloadBytes: boundedDownload,
+      checkSyntax: (filePath, signal) => checkProxySyntax(filePath, signal ? { signal } : {}),
+      restartProxy: signal => restartProxyService(signal ? { signal } : {}),
+      signal: controller.signal,
+    });
+    console.log(JSON.stringify(result));
+  } finally {
+    process.off('SIGTERM', stop);
+    process.off('SIGINT', stop);
+  }
 }
 
 if (isEntrypoint(process.argv[1], import.meta.url)) {

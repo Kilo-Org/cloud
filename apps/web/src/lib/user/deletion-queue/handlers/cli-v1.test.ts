@@ -22,6 +22,7 @@ import type { DeletionHandlerContext } from '@/lib/user/deletion-queue/deletion-
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 jest.mock('@/lib/r2/cli-sessions', () => ({
+  ...jest.requireActual('@/lib/r2/cli-sessions'),
   deleteBlobs: jest.fn(async () => undefined),
   deleteBlobsBatch: jest.fn(async () => undefined),
   getBlobKey: (sessionId: string, folderName: string, filename: string) =>
@@ -485,6 +486,44 @@ describe('handleCliV1Blobs', () => {
       .from(cliSessions)
       .where(eq(cliSessions.kilo_user_id, user.id));
     expect(remainingSessions).toHaveLength(0);
+  });
+
+  it('retries when R2 blob deletion fails with a non-object 404 error without deleting the row', async () => {
+    const user = await insertTestUser();
+
+    await db.insert(cliSessions).values({
+      kilo_user_id: user.id,
+      title: 'Session failing R2 bucket lookup',
+      created_on_platform: 'vscode',
+      api_conversation_history_blob_url: 'sessions/fail-bucket/api_conversation_history.json',
+    });
+
+    const noSuchBucketError = new Error('NoSuchBucket');
+    noSuchBucketError.name = 'NoSuchBucket';
+    Object.assign(noSuchBucketError, { $metadata: { httpStatusCode: 404 } });
+    deleteBlobsBatchMock.mockRejectedValueOnce(noSuchBucketError);
+
+    const outcome = await handleCliV1Blobs({
+      request: { user_id: user.id } as UserDeletionRequest,
+      step: {
+        step_key: UserDeletionStepKey.CliV1Blobs,
+        status: UserDeletionStepStatus.Running,
+        progress_json: {},
+      } as UserDeletionStep,
+      context: handlerContext(),
+    });
+
+    expect(outcome).toEqual({
+      kind: 'retry',
+      errorCode: 'blob_delete_failed',
+      httpStatusClass: 'error',
+    });
+
+    const remainingSessions = await db
+      .select()
+      .from(cliSessions)
+      .where(eq(cliSessions.kilo_user_id, user.id));
+    expect(remainingSessions).toHaveLength(1);
   });
 
   it('retries when R2 blob deletion fails with a non-404 error without deleting the row', async () => {

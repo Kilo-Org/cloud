@@ -11,7 +11,12 @@ import {
   sharedSessionCurrentCopyIds,
   type SessionBlobColumns,
 } from '@/lib/cli-sessions/session-copies';
-import { deleteBlobsBatch, getBlobKey, type FileName } from '@/lib/r2/cli-sessions';
+import {
+  deleteBlobsBatch,
+  getBlobKey,
+  isMissingObjectError,
+  type FileName,
+} from '@/lib/r2/cli-sessions';
 import { USER_DELETION_RESOURCE_BATCH_SIZE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { userIdKeyedAbsenceOutcome } from '@/lib/user/deletion-queue/deletion-subject';
 import {
@@ -62,28 +67,6 @@ function copyTargetsForRow(row: BlobRow): BlobCopyTarget[] {
     ...currentCopyIds.map(id => ({ id, blobs: rowBlobs })),
     ...pendingCopyIds.map(id => ({ id, blobs: allSharedBlobs })),
   ];
-}
-
-function isMissingObjectError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const name = 'name' in error && typeof error.name === 'string' ? error.name : '';
-  const code =
-    'Code' in error && typeof error.Code === 'string'
-      ? error.Code
-      : '$metadata' in error &&
-          typeof error.$metadata === 'object' &&
-          error.$metadata &&
-          'httpStatusCode' in error.$metadata &&
-          error.$metadata.httpStatusCode === 404
-        ? 'NotFound'
-        : '';
-  return (
-    name === 'NotFound' ||
-    name === 'NoSuchKey' ||
-    name === 'NotFoundException' ||
-    code === 'NotFound' ||
-    code === 'NoSuchKey'
-  );
 }
 
 async function loadCliV1Rows(userId: string): Promise<BlobRow[]> {

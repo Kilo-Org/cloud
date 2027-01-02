@@ -36606,6 +36606,11 @@
                   }
                 ]
               }
+            },
+            "expectedPolicyRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
             }
           },
           "required": [
@@ -36629,9 +36634,10 @@
       "userids",
       "modelpolicy",
       "namedpolicyassignments",
-      "namedpolicydrafts"
+      "namedpolicydrafts",
+      "expectedpolicyrevision"
     ],
-    "searchBlob": "organizations.groups.updateDetails Update a group's details including its members. Use to edit a group and its membership. organizations groups updatedetails organizationid groupid name description userids modelpolicy namedpolicyassignments namedpolicydrafts organizationId groupId name description userIds modelPolicy namedPolicyAssignments namedPolicyDrafts"
+    "searchBlob": "organizations.groups.updateDetails Update a group's details including its members. Use to edit a group and its membership. organizations groups updatedetails organizationid groupid name description userids modelpolicy namedpolicyassignments namedpolicydrafts expectedpolicyrevision organizationId groupId name description userIds modelPolicy namedPolicyAssignments namedPolicyDrafts expectedPolicyRevision"
   },
   "organizations.groups.updateMetadata": {
     "path": "organizations.groups.updateMetadata",

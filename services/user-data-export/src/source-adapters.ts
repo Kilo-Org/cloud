@@ -2584,22 +2584,10 @@ function parseApiRequestLogPayload(text: string | null): ApiRequestLogPayload {
   }
 }
 
-type ProjectRow = { id: string } & FieldValues<typeof APP_BUILDER_PROJECT_FIELDS>;
-type MessageRow = { id: string } & FieldValues<typeof MESSAGE_FIELDS>;
 type CloudAgentCodeReviewRow = FieldValues<typeof CLOUD_AGENT_CODE_REVIEW_FIELDS> & {
   most_significant_position: string;
   least_significant_position: string;
 };
-type CloudAgentFeedbackRow = {
-  id: string;
-  fields: { field: string; value: string | number | boolean | null }[];
-};
-type CloudAgentWorkspaceFolderRow = { id: string } & FieldValues<
-  typeof CLOUD_AGENT_WORKSPACE_FOLDER_FIELDS
->;
-type CloudAgentWorktreeRow = { worktree_id: string } & FieldValues<
-  typeof CLOUD_AGENT_WORKTREE_FIELDS
->;
 type CliSessionRow = FieldValues<typeof CLI_SESSIONS_FIELDS> & {
   most_significant_position: string;
   least_significant_position: string;
@@ -2608,19 +2596,18 @@ type CliSessionRow = FieldValues<typeof CLI_SESSIONS_FIELDS> & {
 type CliSessionV2Row = {
   session_id: string;
   kilo_user_id: string;
-  fields: { field: string; value: string | number | boolean | null }[];
+  values: FieldValues<typeof CLI_SESSIONS_V2_FIELDS>;
 };
 type SessionClosedTurnRow = {
   kilo_user_id: string;
   session_id: string;
   turn_message_id: string;
-  fields: { field: string; value: string | number | boolean | null }[];
+  values: FieldValues<typeof SESSION_CLOSED_TURNS_FIELDS>;
 };
 type SystemPromptRow = {
   system_prompt_prefix_id: string;
   cursor_secondary: string;
 } & FieldValues<typeof SYSTEM_PROMPT_FIELDS>;
-type UserPromptRow = { id: string } & FieldValues<typeof USER_PROMPT_FIELDS>;
 type UsageDailyRow = { cursor_owner: string | null } & FieldValues<typeof USAGE_DAILY_FIELDS>;
 type MicrodollarUsageHourlyRow = FieldValues<typeof MICRODOLLAR_USAGE_HOURLY_FIELDS> & {
   /** The coalesced cursor values, read from the query rather than recomputed. */
@@ -2629,55 +2616,19 @@ type MicrodollarUsageHourlyRow = FieldValues<typeof MICRODOLLAR_USAGE_HOURLY_FIE
 type ExternalUsageDailyRow = { cursor_owner: string | null } & FieldValues<
   typeof EXTERNAL_USAGE_DAILY_FIELDS
 >;
-type PlatformIntegrationRow = { id: string } & FieldValues<typeof PLATFORM_INTEGRATION_FIELDS>;
-type SourceEmbeddingRow = { id: string } & FieldValues<typeof SOURCE_EMBEDDING_FIELDS>;
-type SecurityFindingRow = {
-  id: string;
-  fields: { field: string; value: string | number | null }[];
-};
 type MicrodollarJournalRow = FieldValues<typeof MICRODOLLAR_JOURNAL_FIELDS> & {
   most_significant_position: string;
   least_significant_position: string;
 };
-type EnrichmentRow = { id: string } & FieldValues<typeof ENRICHMENT_FIELDS>;
 type AudienceRow = FieldValues<typeof AUDIENCE_FIELDS>;
-type UsageEnrichedRow = {
-  id: string;
-  fields: { field: string; value: string | number | null }[];
-};
 type UserAuthProviderRow = FieldValues<typeof USER_AUTH_PROVIDER_FIELDS> & {
   provider: string;
   provider_account_id: string;
 };
-type OrbCustomerRow = {
-  id: string;
-  fields: { field: string; value: string | null }[];
-};
-type ImpactAdvocateParticipantRow = {
-  id: string;
-  fields: { field: string; value: string | null }[];
-};
-type ImpactAdvocateRewardRedemptionRow = { id: string } & FieldValues<
-  typeof IMPACT_ADVOCATE_REWARD_REDEMPTION_FIELDS
->;
-type ImpactAdvocateRegistrationAttemptRow = { id: string } & FieldValues<
-  typeof IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_FIELDS
->;
-type ContributorChampionRow = {
-  id: string;
-  fields: { field: string; value: string | number | boolean | null }[];
-};
-type TodoListRow = { id: string } & FieldValues<typeof TODO_LISTS_FIELDS>;
-type TodoItemRow = { id: string } & FieldValues<typeof TODO_ITEMS_FIELDS>;
 type TodoItemSessionRow = FieldValues<typeof TODO_ITEM_SESSIONS_FIELDS> & {
   session_id: string;
   kilo_user_id: string;
 };
-type BotRequestRow = { id: string } & FieldValues<typeof BOT_REQUEST_FIELDS>;
-type BotRequestCloudAgentSessionRow = { id: string } & FieldValues<
-  typeof BOT_REQUEST_CLOUD_AGENT_SESSION_FIELDS
->;
-type AgentBriefingSnapshotRow = { id: string } & FieldValues<typeof AGENT_BRIEFING_SNAPSHOT_FIELDS>;
 type AgentBriefingPreferencesRow = FieldValues<typeof AGENT_BRIEFING_PREFERENCES_FIELDS>;
 type AgentBriefingContextPreferenceRow = {
   id: string;
@@ -2686,8 +2637,6 @@ type AgentBriefingContextPreferenceRow = {
 type DeploymentEventRow = FieldValues<typeof DEPLOYMENT_EVENT_FIELDS> & {
   event_id: string;
 };
-type CodeIndexingSearchRow = { id: string } & FieldValues<typeof CODE_INDEXING_SEARCH_FIELDS>;
-type CodeIndexingRow = { id: string } & FieldValues<typeof CODE_INDEXING_MANIFEST_FIELDS>;
 
 function requiredString(value: unknown, field: string): string {
   if (typeof value !== 'string') throw new Error(`Replica row has invalid ${field}`);
@@ -3178,6 +3127,68 @@ function sourceAdapterIdentity<Name extends keyof typeof SOURCE_MANIFEST>(name: 
   };
 }
 
+type SingleKeyAdapterInput<
+  Name extends keyof typeof SOURCE_MANIFEST,
+  Fields extends FieldReaderMap,
+> = {
+  name: Name;
+  fields: Fields;
+  keyColumn?: string;
+  pageSize?: number;
+} & (
+  | { queries: Record<ExportSubject['type'], SourceQueryDefinition> }
+  | { query: SourceQueryDefinition }
+);
+
+/**
+ * One keyset-paginated source keyed by a single column. A source with paired subject
+ * queries picks the query by subject type; a user-only source has a single query and
+ * rejects an organization subject, which cannot reach it through the adapter list.
+ */
+function singleKeySourceAdapter<
+  Name extends keyof typeof SOURCE_MANIFEST,
+  Fields extends FieldReaderMap,
+>(warehouseQuery: ReplicaQuery, input: SingleKeyAdapterInput<Name, Fields>): SourceAdapter {
+  const keyColumn = input.keyColumn ?? 'id';
+  return {
+    ...sourceAdapterIdentity(input.name),
+    ...(input.pageSize === undefined ? {} : { pageSize: input.pageSize }),
+    async readPage({ subject, cursor, limit }): Promise<SourcePage> {
+      let definition: SourceQueryDefinition;
+      if ('queries' in input) {
+        definition = input.queries[subject.type];
+      } else {
+        if (subject.type !== 'user') {
+          throw new Error(`${input.name} has no organization scope`);
+        }
+        definition = input.query;
+      }
+      const [after] = keyCursorValues(cursor, 1);
+      const rows = await warehouseQuery(definition.query, [
+        subjectScopeValue(subject),
+        after,
+        limit,
+      ]).then(result =>
+        result.map(row => ({
+          cursorKey: requiredString(row[keyColumn], keyColumn),
+          values: readFields(input.fields, row),
+        }))
+      );
+      return {
+        records: rows.flatMap(row =>
+          fieldRecords({
+            source: input.name,
+            fields: input.fields,
+            id: row.cursorKey,
+            row: row.values,
+          })
+        ),
+        nextCursor: nextKeyCursor(rows, limit, row => [row.cursorKey]),
+      };
+    },
+  };
+}
+
 export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapter[] {
   const { warehouseQuery, readApiRequestLogBlob, readSessionTranscript } = queries;
 
@@ -3220,61 +3231,17 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         };
       },
     },
-    {
-      ...sourceAdapterIdentity('app_builder_projects'),
-      async readPage(input): Promise<SourcePage> {
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: ProjectRow[] = await warehouseQuery(projectQueries[input.subject.type].query, [
-          subjectScopeValue(input.subject),
-          after,
-          input.limit,
-        ]).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            ...readFields(APP_BUILDER_PROJECT_FIELDS, row),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            fieldRecords({
-              source: 'app_builder_projects',
-              fields: APP_BUILDER_PROJECT_FIELDS,
-              id: row.id,
-              row,
-            })
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
-    {
-      ...sourceAdapterIdentity('app_builder_messages'),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'app_builder_projects',
+      fields: APP_BUILDER_PROJECT_FIELDS,
+      queries: projectQueries,
+    }),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'app_builder_messages',
+      fields: MESSAGE_FIELDS,
+      queries: messageQueries,
       pageSize: MESSAGE_PAGE_SIZE,
-      async readPage(input): Promise<SourcePage> {
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: MessageRow[] = await warehouseQuery(messageQueries[input.subject.type].query, [
-          subjectScopeValue(input.subject),
-          after,
-          input.limit,
-        ]).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            ...readFields(MESSAGE_FIELDS, row),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            fieldRecords({
-              source: 'app_builder_messages',
-              fields: MESSAGE_FIELDS,
-              id: row.id,
-              row,
-            })
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
+    }),
     {
       ...sourceAdapterIdentity('cli_sessions'),
       async readPage(input): Promise<SourcePage> {
@@ -3324,10 +3291,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           result.map(row => ({
             session_id: requiredString(row.session_id, 'session_id'),
             kilo_user_id: requiredString(row.kilo_user_id, 'kilo_user_id'),
-            fields: Object.entries(CLI_SESSIONS_V2_FIELDS).map(([field, read]) => ({
-              field,
-              value: read(row[field]),
-            })),
+            values: readFields(CLI_SESSIONS_V2_FIELDS, row),
           }))
         );
         const records: ExportRecord[] = [];
@@ -3335,14 +3299,14 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           // `session_id` is only unique per owner; include the owner so an organization export
           // keeps distinct rows' fields and transcripts apart.
           const id = `${row.session_id}.${row.kilo_user_id}`;
-          for (const field of row.fields) {
-            records.push({
+          records.push(
+            ...fieldRecords({
               source: 'cli_sessions_v2',
+              fields: CLI_SESSIONS_V2_FIELDS,
               id,
-              field: field.field,
-              value: field.value,
-            });
-          }
+              row: row.values,
+            })
+          );
           const transcript = readSessionTranscript
             ? await readSessionTranscript({
                 sessionId: row.session_id,
@@ -3377,10 +3341,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             kilo_user_id: requiredString(row.kilo_user_id, 'kilo_user_id'),
             session_id: requiredString(row.session_id, 'session_id'),
             turn_message_id: requiredString(row.turn_message_id, 'turn_message_id'),
-            fields: Object.entries(SESSION_CLOSED_TURNS_FIELDS).map(([field, read]) => ({
-              field,
-              value: read(row[field]),
-            })),
+            values: readFields(SESSION_CLOSED_TURNS_FIELDS, row),
           }))
         );
         return {
@@ -3388,12 +3349,12 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             // `(kilo_user_id, session_id, turn_message_id)` is the table primary key; two owners
             // can share both ids, so include the owner to keep organization records distinct.
             const id = `${row.kilo_user_id}.${row.session_id}.${row.turn_message_id}`;
-            return row.fields.map(field => ({
+            return fieldRecords({
               source: 'session_closed_turns',
+              fields: SESSION_CLOSED_TURNS_FIELDS,
               id,
-              field: field.field,
-              value: field.value,
-            }));
+              row: row.values,
+            });
           }),
           nextCursor: nextKeyCursor(rows, input.limit, row => [
             row.kilo_user_id,
@@ -3443,161 +3404,37 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         };
       },
     },
-    {
-      ...sourceAdapterIdentity('cloud_agent_feedback'),
-      async readPage(input): Promise<SourcePage> {
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: CloudAgentFeedbackRow[] = await warehouseQuery(
-          cloudAgentFeedbackQueries[input.subject.type].query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            fields: Object.entries(CLOUD_AGENT_FEEDBACK_FIELDS).map(([field, read]) => ({
-              field,
-              value: read(row[field]),
-            })),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            row.fields.map(({ field, value }) => ({
-              source: 'cloud_agent_feedback',
-              id: row.id,
-              field,
-              value,
-            }))
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
-    {
-      ...sourceAdapterIdentity('cloud_agent_workspace_folders'),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'cloud_agent_feedback',
+      fields: CLOUD_AGENT_FEEDBACK_FIELDS,
+      queries: cloudAgentFeedbackQueries,
+    }),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'cloud_agent_workspace_folders',
+      fields: CLOUD_AGENT_WORKSPACE_FOLDER_FIELDS,
+      queries: cloudAgentWorkspaceFolderQueries,
       pageSize: CLOUD_AGENT_WORKSPACE_FOLDER_PAGE_SIZE,
-      async readPage(input): Promise<SourcePage> {
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: CloudAgentWorkspaceFolderRow[] = await warehouseQuery(
-          cloudAgentWorkspaceFolderQueries[input.subject.type].query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            ...readFields(CLOUD_AGENT_WORKSPACE_FOLDER_FIELDS, row),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            fieldRecords({
-              source: 'cloud_agent_workspace_folders',
-              fields: CLOUD_AGENT_WORKSPACE_FOLDER_FIELDS,
-              id: row.id,
-              row,
-            })
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
-    {
-      ...sourceAdapterIdentity('cloud_agent_worktrees'),
+    }),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'cloud_agent_worktrees',
+      fields: CLOUD_AGENT_WORKTREE_FIELDS,
+      queries: cloudAgentWorktreeQueries,
+      keyColumn: 'worktree_id',
       pageSize: CLOUD_AGENT_WORKTREE_PAGE_SIZE,
-      async readPage(input): Promise<SourcePage> {
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: CloudAgentWorktreeRow[] = await warehouseQuery(
-          cloudAgentWorktreeQueries[input.subject.type].query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            worktree_id: requiredString(row.worktree_id, 'worktree_id'),
-            ...readFields(CLOUD_AGENT_WORKTREE_FIELDS, row),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            fieldRecords({
-              source: 'cloud_agent_worktrees',
-              fields: CLOUD_AGENT_WORKTREE_FIELDS,
-              id: row.worktree_id,
-              row,
-            })
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.worktree_id]),
-        };
-      },
-    },
-    {
-      ...sourceAdapterIdentity('user_feedback'),
+    }),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'user_feedback',
+      fields: USER_FEEDBACK_FIELDS,
+      query: userFeedbackQuery,
       pageSize: USER_FEEDBACK_PAGE_SIZE,
-      async readPage(input): Promise<SourcePage> {
-        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
-        // export reaches a read. user_feedback has no organization column.
-        if (input.subject.type !== 'user') {
-          throw new Error('user_feedback has no organization scope');
-        }
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: CloudAgentFeedbackRow[] = await warehouseQuery(userFeedbackQuery.query, [
-          subjectScopeValue(input.subject),
-          after,
-          input.limit,
-        ]).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            fields: Object.entries(USER_FEEDBACK_FIELDS).map(([field, read]) => ({
-              field,
-              value: read(row[field]),
-            })),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            row.fields.map(({ field, value }) => ({
-              source: 'user_feedback',
-              id: row.id,
-              field,
-              value,
-            }))
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
-    {
-      ...sourceAdapterIdentity('app_reported_messages'),
+    }),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'app_reported_messages',
+      fields: APP_REPORTED_MESSAGE_FIELDS,
+      query: appReportedMessageQuery,
+      keyColumn: 'report_id',
       pageSize: APP_REPORTED_MESSAGE_PAGE_SIZE,
-      async readPage(input): Promise<SourcePage> {
-        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
-        // export reaches a read. app_reported_messages has no organization column.
-        if (input.subject.type !== 'user') {
-          throw new Error('app_reported_messages has no organization scope');
-        }
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: CloudAgentFeedbackRow[] = await warehouseQuery(appReportedMessageQuery.query, [
-          subjectScopeValue(input.subject),
-          after,
-          input.limit,
-        ]).then(result =>
-          result.map(row => ({
-            id: requiredString(row.report_id, 'report_id'),
-            fields: Object.entries(APP_REPORTED_MESSAGE_FIELDS).map(([field, read]) => ({
-              field,
-              value: read(row[field]),
-            })),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            row.fields.map(({ field, value }) => ({
-              source: 'app_reported_messages',
-              id: row.id,
-              field,
-              value,
-            }))
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
+    }),
     {
       ...sourceAdapterIdentity('system_prompt_prefix'),
       async readPage(input): Promise<SourcePage> {
@@ -3636,102 +3473,22 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         };
       },
     },
-    {
-      ...sourceAdapterIdentity('microdollar_usage_metadata'),
-      async readPage(input): Promise<SourcePage> {
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: UserPromptRow[] = await warehouseQuery(
-          userPromptQueries[input.subject.type].query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            ...readFields(USER_PROMPT_FIELDS, row),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            fieldRecords({
-              source: 'microdollar_usage_metadata',
-              fields: USER_PROMPT_FIELDS,
-              id: row.id,
-              row,
-            })
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
-    {
-      ...sourceAdapterIdentity('code_indexing_manifest'),
-      async readPage(input): Promise<SourcePage> {
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: CodeIndexingRow[] = await warehouseQuery(
-          codeIndexingQueries[input.subject.type].query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            // The field readers are lenient through `warehouseText`, though all three are
-            // NOT NULL on the primary: the warehouse declares no constraints, and a strict
-            // mapper would spend the queue's retries on a value frozen in the snapshot. See
-            // the note on `warehouseText`.
-            ...readFields(CODE_INDEXING_MANIFEST_FIELDS, row),
-          }))
-        );
-        return {
-          // Records per manifest row, sharing the row's id, so a file and the branch and
-          // project it was indexed under stay groupable. `file_hash`, `chunk_count` and
-          // the line counts are deliberately not exported: they describe the index, not
-          // the person's work.
-          records: rows.flatMap(row =>
-            fieldRecords({
-              source: 'code_indexing_manifest',
-              fields: CODE_INDEXING_MANIFEST_FIELDS,
-              id: row.id,
-              row,
-            })
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
-    {
-      ...sourceAdapterIdentity('code_indexing_search'),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'microdollar_usage_metadata',
+      fields: USER_PROMPT_FIELDS,
+      queries: userPromptQueries,
+    }),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'code_indexing_manifest',
+      fields: CODE_INDEXING_MANIFEST_FIELDS,
+      queries: codeIndexingQueries,
+    }),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'code_indexing_search',
+      fields: CODE_INDEXING_SEARCH_FIELDS,
+      queries: codeIndexingSearchQueries,
       pageSize: SEARCH_PAGE_SIZE,
-      async readPage(input): Promise<SourcePage> {
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: CodeIndexingSearchRow[] = await warehouseQuery(
-          codeIndexingSearchQueries[input.subject.type].query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            // Every column here is NOT NULL on the primary, and the warehouse enforces
-            // none of that, so each field reader tolerates a NULL the source could never
-            // produce. What it does NOT have to tolerate is a wrong type: the loaded
-            // column types still hold, so only the two text columns can carry something
-            // unexpected, and only they need the lenient reader. `metadata` uses
-            // `jsonValue` because the column is jsonb, so the driver hands back a parsed
-            // object rather than text.
-            ...readFields(CODE_INDEXING_SEARCH_FIELDS, row),
-          }))
-        );
-        return {
-          // Records per search, sharing the row's id, so the query, the project it ran
-          // against and what it returned stay groupable as one search.
-          records: rows.flatMap(row =>
-            fieldRecords({
-              source: 'code_indexing_search',
-              fields: CODE_INDEXING_SEARCH_FIELDS,
-              id: row.id,
-              row,
-            })
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
+    }),
     {
       ...sourceAdapterIdentity('deployment_events'),
       pageSize: DEPLOYMENT_EVENT_PAGE_SIZE,
@@ -3766,62 +3523,17 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         };
       },
     },
-    {
-      ...sourceAdapterIdentity('source_embeddings'),
-      async readPage(input): Promise<SourcePage> {
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: SourceEmbeddingRow[] = await warehouseQuery(
-          sourceEmbeddingQueries[input.subject.type].query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            ...readFields(SOURCE_EMBEDDING_FIELDS, row),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            fieldRecords({
-              source: 'source_embeddings',
-              fields: SOURCE_EMBEDDING_FIELDS,
-              id: row.id,
-              row,
-            })
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
-    {
-      ...sourceAdapterIdentity('security_findings'),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'source_embeddings',
+      fields: SOURCE_EMBEDDING_FIELDS,
+      queries: sourceEmbeddingQueries,
+    }),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'security_findings',
+      fields: SECURITY_FINDING_FIELDS,
+      queries: securityFindingQueries,
       pageSize: SECURITY_FINDING_PAGE_SIZE,
-      async readPage(input): Promise<SourcePage> {
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: SecurityFindingRow[] = await warehouseQuery(
-          securityFindingQueries[input.subject.type].query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            fields: Object.entries(SECURITY_FINDING_FIELDS).map(([field, read]) => ({
-              field,
-              value: read(row[field]),
-            })),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            row.fields.map(({ field, value }) => ({
-              source: 'security_findings',
-              id: row.id,
-              field,
-              value,
-            }))
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
+    }),
     {
       ...sourceAdapterIdentity('usage_daily'),
       async readPage(input): Promise<SourcePage> {
@@ -3917,32 +3629,11 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         };
       },
     },
-    {
-      ...sourceAdapterIdentity('platform_integrations'),
-      async readPage(input): Promise<SourcePage> {
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: PlatformIntegrationRow[] = await warehouseQuery(
-          platformIntegrationQueries[input.subject.type].query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            ...readFields(PLATFORM_INTEGRATION_FIELDS, row),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            fieldRecords({
-              source: 'platform_integrations',
-              fields: PLATFORM_INTEGRATION_FIELDS,
-              id: row.id,
-              row,
-            })
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'platform_integrations',
+      fields: PLATFORM_INTEGRATION_FIELDS,
+      queries: platformIntegrationQueries,
+    }),
     {
       ...sourceAdapterIdentity('microdollar_usage_journal'),
       pageSize: MICRODOLLAR_JOURNAL_PAGE_SIZE,
@@ -3985,169 +3676,31 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         };
       },
     },
-    {
-      ...sourceAdapterIdentity('impact_advocate_participants'),
-      async readPage(input): Promise<SourcePage> {
-        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
-        // export reaches a read. A throw rather than an empty page, as with the other
-        // user-only sources: this table has no organization scope to answer with.
-        if (input.subject.type !== 'user') {
-          throw new Error('impact_advocate_participants has no organization scope');
-        }
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: ImpactAdvocateParticipantRow[] = await warehouseQuery(
-          impactAdvocateParticipantQuery.query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            fields: Object.entries(IMPACT_ADVOCATE_PARTICIPANT_FIELDS).map(([field, read]) => ({
-              field,
-              value: read(row[field]),
-            })),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            row.fields.map(({ field, value }) => ({
-              source: 'impact_advocate_participants',
-              id: row.id,
-              field,
-              value,
-            }))
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
-    {
-      ...sourceAdapterIdentity('impact_advocate_reward_redemptions'),
-      async readPage(input): Promise<SourcePage> {
-        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
-        // export reaches a read. A throw rather than an empty page, as with the other
-        // user-only sources: this table has no organization scope to answer with.
-        if (input.subject.type !== 'user') {
-          throw new Error('impact_advocate_reward_redemptions has no organization scope');
-        }
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: ImpactAdvocateRewardRedemptionRow[] = await warehouseQuery(
-          impactAdvocateRewardRedemptionQuery.query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            ...readFields(IMPACT_ADVOCATE_REWARD_REDEMPTION_FIELDS, row),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            fieldRecords({
-              source: 'impact_advocate_reward_redemptions',
-              fields: IMPACT_ADVOCATE_REWARD_REDEMPTION_FIELDS,
-              id: row.id,
-              row,
-            })
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
-    {
-      ...sourceAdapterIdentity('impact_advocate_registration_attempts'),
-      async readPage(input): Promise<SourcePage> {
-        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
-        // export reaches a read. A throw rather than an empty page, as with the other
-        // user-only sources: this table has no organization scope to answer with.
-        if (input.subject.type !== 'user') {
-          throw new Error('impact_advocate_registration_attempts has no organization scope');
-        }
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: ImpactAdvocateRegistrationAttemptRow[] = await warehouseQuery(
-          impactAdvocateRegistrationAttemptQuery.query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            ...readFields(IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_FIELDS, row),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            fieldRecords({
-              source: 'impact_advocate_registration_attempts',
-              fields: IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_FIELDS,
-              id: row.id,
-              row,
-            })
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
-    {
-      ...sourceAdapterIdentity('orb_customer'),
-      async readPage(input): Promise<SourcePage> {
-        // Unreachable: `USER_ONLY_SOURCES` drops this before an organization export
-        // reaches a read. Orb has no notion of a Kilo organization.
-        if (input.subject.type !== 'user') {
-          throw new Error('orb_customer has no organization scope');
-        }
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: OrbCustomerRow[] = await warehouseQuery(orbCustomerQuery.query, [
-          subjectScopeValue(input.subject),
-          after,
-          input.limit,
-        ]).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            fields: Object.entries(ORB_CUSTOMER_FIELDS).map(([field, read]) => ({
-              field,
-              value: read(row[field]),
-            })),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            row.fields.map(({ field, value }) => ({
-              source: 'orb_customer',
-              id: row.id,
-              field,
-              value,
-            }))
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
-    {
-      ...sourceAdapterIdentity('int_microdollar_usage_enriched'),
-      async readPage(input): Promise<SourcePage> {
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: UsageEnrichedRow[] = await warehouseQuery(
-          usageEnrichedQueries[input.subject.type].query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            fields: Object.entries(USAGE_ENRICHED_FIELDS).map(([field, read]) => ({
-              field,
-              value: read(row[field]),
-            })),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            row.fields.map(({ field, value }) => ({
-              source: 'int_microdollar_usage_enriched',
-              id: row.id,
-              field,
-              value,
-            }))
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'impact_advocate_participants',
+      fields: IMPACT_ADVOCATE_PARTICIPANT_FIELDS,
+      query: impactAdvocateParticipantQuery,
+    }),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'impact_advocate_reward_redemptions',
+      fields: IMPACT_ADVOCATE_REWARD_REDEMPTION_FIELDS,
+      query: impactAdvocateRewardRedemptionQuery,
+    }),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'impact_advocate_registration_attempts',
+      fields: IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_FIELDS,
+      query: impactAdvocateRegistrationAttemptQuery,
+    }),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'orb_customer',
+      fields: ORB_CUSTOMER_FIELDS,
+      query: orbCustomerQuery,
+    }),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'int_microdollar_usage_enriched',
+      fields: USAGE_ENRICHED_FIELDS,
+      queries: usageEnrichedQueries,
+    }),
     {
       ...sourceAdapterIdentity('audiences'),
       async readPage(input): Promise<SourcePage> {
@@ -4176,40 +3729,11 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         };
       },
     },
-    {
-      ...sourceAdapterIdentity('enrichment_data'),
-      async readPage(input): Promise<SourcePage> {
-        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
-        // export reaches a read. Kept as a throw rather than an empty page because the
-        // two are not the same statement — an empty page would tell an organization that
-        // no enrichment is held, when the truth is that none was asked for.
-        if (input.subject.type !== 'user') {
-          throw new Error('enrichment_data has no organization scope');
-        }
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: EnrichmentRow[] = await warehouseQuery(enrichmentQuery.query, [
-          subjectScopeValue(input.subject),
-          after,
-          input.limit,
-        ]).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            ...readFields(ENRICHMENT_FIELDS, row),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            fieldRecords({
-              source: 'enrichment_data',
-              fields: ENRICHMENT_FIELDS,
-              id: row.id,
-              row,
-            })
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'enrichment_data',
+      fields: ENRICHMENT_FIELDS,
+      query: enrichmentQuery,
+    }),
     {
       ...sourceAdapterIdentity('user_auth_provider'),
       async readPage(input): Promise<SourcePage> {
@@ -4258,103 +3782,21 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         };
       },
     },
-    {
-      ...sourceAdapterIdentity('contributor_champion_contributors'),
-      async readPage(input): Promise<SourcePage> {
-        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
-        // export reaches a read. It has no organization column to answer with.
-        if (input.subject.type !== 'user') {
-          throw new Error('contributor_champion_contributors has no organization scope');
-        }
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: ContributorChampionRow[] = await warehouseQuery(
-          contributorChampionContributorQuery.query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            fields: Object.entries(CONTRIBUTOR_CHAMPION_CONTRIBUTOR_FIELDS).map(
-              ([field, read]) => ({ field, value: read(row[field]) })
-            ),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            row.fields.map(({ field, value }) => ({
-              source: 'contributor_champion_contributors',
-              id: row.id,
-              field,
-              value,
-            }))
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
-    {
-      ...sourceAdapterIdentity('contributor_champion_events'),
-      async readPage(input): Promise<SourcePage> {
-        if (input.subject.type !== 'user') {
-          throw new Error('contributor_champion_events has no organization scope');
-        }
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: ContributorChampionRow[] = await warehouseQuery(
-          contributorChampionEventQuery.query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            fields: Object.entries(CONTRIBUTOR_CHAMPION_EVENT_FIELDS).map(([field, read]) => ({
-              field,
-              value: read(row[field]),
-            })),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            row.fields.map(({ field, value }) => ({
-              source: 'contributor_champion_events',
-              id: row.id,
-              field,
-              value,
-            }))
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
-    {
-      ...sourceAdapterIdentity('contributor_champion_memberships'),
-      async readPage(input): Promise<SourcePage> {
-        if (input.subject.type !== 'user') {
-          throw new Error('contributor_champion_memberships has no organization scope');
-        }
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: ContributorChampionRow[] = await warehouseQuery(
-          contributorChampionMembershipQuery.query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            fields: Object.entries(CONTRIBUTOR_CHAMPION_MEMBERSHIP_FIELDS).map(([field, read]) => ({
-              field,
-              value: read(row[field]),
-            })),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            row.fields.map(({ field, value }) => ({
-              source: 'contributor_champion_memberships',
-              id: row.id,
-              field,
-              value,
-            }))
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'contributor_champion_contributors',
+      fields: CONTRIBUTOR_CHAMPION_CONTRIBUTOR_FIELDS,
+      query: contributorChampionContributorQuery,
+    }),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'contributor_champion_events',
+      fields: CONTRIBUTOR_CHAMPION_EVENT_FIELDS,
+      query: contributorChampionEventQuery,
+    }),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'contributor_champion_memberships',
+      fields: CONTRIBUTOR_CHAMPION_MEMBERSHIP_FIELDS,
+      query: contributorChampionMembershipQuery,
+    }),
     {
       ...sourceAdapterIdentity('api_request_log_2'),
       pageSize: API_REQUEST_LOG_PAGE_SIZE,
@@ -4421,72 +3863,17 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         };
       },
     },
-    {
-      ...sourceAdapterIdentity('todo_lists'),
-      async readPage(input): Promise<SourcePage> {
-        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
-        // export reaches a read. A list may name an organization workspace, but it
-        // belongs to the individual whose account owns it.
-        if (input.subject.type !== 'user') {
-          throw new Error('todo_lists has no organization scope');
-        }
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: TodoListRow[] = await warehouseQuery(todoListQuery.query, [
-          subjectScopeValue(input.subject),
-          after,
-          input.limit,
-        ]).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            ...readFields(TODO_LISTS_FIELDS, row),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            fieldRecords({
-              source: 'todo_lists',
-              fields: TODO_LISTS_FIELDS,
-              id: row.id,
-              row,
-            })
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
-    {
-      ...sourceAdapterIdentity('todo_items'),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'todo_lists',
+      fields: TODO_LISTS_FIELDS,
+      query: todoListQuery,
+    }),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'todo_items',
+      fields: TODO_ITEMS_FIELDS,
+      query: todoItemQuery,
       pageSize: TODO_ITEMS_PAGE_SIZE,
-      async readPage(input): Promise<SourcePage> {
-        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
-        // export reaches a read. todo_items has no organization column.
-        if (input.subject.type !== 'user') {
-          throw new Error('todo_items has no organization scope');
-        }
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: TodoItemRow[] = await warehouseQuery(todoItemQuery.query, [
-          subjectScopeValue(input.subject),
-          after,
-          input.limit,
-        ]).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            ...readFields(TODO_ITEMS_FIELDS, row),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            fieldRecords({
-              source: 'todo_items',
-              fields: TODO_ITEMS_FIELDS,
-              id: row.id,
-              row,
-            })
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
+    }),
     {
       ...sourceAdapterIdentity('todo_item_sessions'),
       async readPage(input): Promise<SourcePage> {
@@ -4521,103 +3908,24 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         };
       },
     },
-    {
-      ...sourceAdapterIdentity('bot_requests'),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'bot_requests',
+      fields: BOT_REQUEST_FIELDS,
+      query: botRequestUserQuery,
       pageSize: BOT_REQUEST_PAGE_SIZE,
-      async readPage(input): Promise<SourcePage> {
-        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
-        // export reaches a read. Bot requests belong to the person who created them.
-        if (input.subject.type !== 'user') {
-          throw new Error('bot_requests has no organization scope');
-        }
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: BotRequestRow[] = await warehouseQuery(botRequestUserQuery.query, [
-          subjectScopeValue(input.subject),
-          after,
-          input.limit,
-        ]).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            ...readFields(BOT_REQUEST_FIELDS, row),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            fieldRecords({
-              source: 'bot_requests',
-              fields: BOT_REQUEST_FIELDS,
-              id: row.id,
-              row,
-            })
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
-    {
-      ...sourceAdapterIdentity('bot_request_cloud_agent_sessions'),
+    }),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'bot_request_cloud_agent_sessions',
+      fields: BOT_REQUEST_CLOUD_AGENT_SESSION_FIELDS,
+      query: botRequestCloudAgentSessionUserQuery,
       pageSize: BOT_REQUEST_CLOUD_AGENT_SESSION_PAGE_SIZE,
-      async readPage(input): Promise<SourcePage> {
-        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
-        // export reaches a read. Sessions are owned through their parent bot request.
-        if (input.subject.type !== 'user') {
-          throw new Error('bot_request_cloud_agent_sessions has no organization scope');
-        }
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: BotRequestCloudAgentSessionRow[] = await warehouseQuery(
-          botRequestCloudAgentSessionUserQuery.query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            ...readFields(BOT_REQUEST_CLOUD_AGENT_SESSION_FIELDS, row),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            fieldRecords({
-              source: 'bot_request_cloud_agent_sessions',
-              fields: BOT_REQUEST_CLOUD_AGENT_SESSION_FIELDS,
-              id: row.id,
-              row,
-            })
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
-    {
-      ...sourceAdapterIdentity('agent_briefing_snapshots'),
+    }),
+    singleKeySourceAdapter(warehouseQuery, {
+      name: 'agent_briefing_snapshots',
+      fields: AGENT_BRIEFING_SNAPSHOT_FIELDS,
+      query: agentBriefingSnapshotUserQuery,
       pageSize: AGENT_BRIEFING_SNAPSHOT_PAGE_SIZE,
-      async readPage(input): Promise<SourcePage> {
-        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
-        // export reaches a read. Briefing snapshots belong to the individual.
-        if (input.subject.type !== 'user') {
-          throw new Error('agent_briefing_snapshots has no organization scope');
-        }
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: AgentBriefingSnapshotRow[] = await warehouseQuery(
-          agentBriefingSnapshotUserQuery.query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            ...readFields(AGENT_BRIEFING_SNAPSHOT_FIELDS, row),
-          }))
-        );
-        return {
-          records: rows.flatMap(row =>
-            fieldRecords({
-              source: 'agent_briefing_snapshots',
-              fields: AGENT_BRIEFING_SNAPSHOT_FIELDS,
-              id: row.id,
-              row,
-            })
-          ),
-          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
-        };
-      },
-    },
+    }),
     {
       ...sourceAdapterIdentity('agent_briefing_preferences'),
       async readPage(input): Promise<SourcePage> {

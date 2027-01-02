@@ -557,7 +557,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const id = c.req.param('id') ?? '';
       const handle = await requireSandbox(c.env, auth, id);
       await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
-      const processes = await handle.control.getWorkspaceProcessSummaries();
+      const processes = await listWorkspaceProcessSummaries(handle.control);
       return json({ items: processes.map(processInfo) });
     },
 
@@ -1101,6 +1101,31 @@ function publicFailure(error: unknown): V1Failure {
     return new V1Failure(status, 'sandbox_operation_refused', error.message);
   }
   return new V1Failure(500, 'internal_error', 'An internal error occurred');
+}
+
+function isRpcMethodUnavailable(error: unknown, method: string): boolean {
+  return (
+    error instanceof Error &&
+    error.message.includes('does not implement the method') &&
+    error.message.includes(method)
+  );
+}
+
+/**
+ * Reads the bounded public process list, falling back to the older full-list RPC
+ * when the receiver predates the summary projection.
+ */
+async function listWorkspaceProcessSummaries(
+  control: SandboxHandle['control']
+): Promise<Array<Parameters<typeof processInfo>[0]>> {
+  if (typeof control.getWorkspaceProcessSummaries === 'function') {
+    try {
+      return await control.getWorkspaceProcessSummaries();
+    } catch (error) {
+      if (!isRpcMethodUnavailable(error, 'getWorkspaceProcessSummaries')) throw error;
+    }
+  }
+  return control.getWorkspaceProcesses();
 }
 
 function processInfo(process: {

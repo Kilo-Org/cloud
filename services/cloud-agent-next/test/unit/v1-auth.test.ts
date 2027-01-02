@@ -2229,6 +2229,7 @@ function installWorkspace() {
     readWorkspaceProcessOutput: vi.fn().mockResolvedValue({ ok: true, chunks: [], process: null }),
     getWorkspaceProcess: vi.fn(),
     getWorkspaceProcesses: vi.fn(),
+    getWorkspaceProcessSummaries: vi.fn(),
     getV1WorkspaceSummary: vi.fn(),
     wakeWorkspaceSandbox: vi.fn().mockResolvedValue({
       preparing: false,
@@ -2330,6 +2331,54 @@ it('uses one real sandbox use PAT for HTTP create, files, exec, chat and delete'
   expect((await http(token, 'POST', `${SANDBOX}/chats`, TURN)).status).toBe(201);
   expect((await http(token, 'DELETE', SANDBOX)).status).toBe(202);
   expect((await http(token, 'GET', SANDBOX)).status).toBe(404);
+});
+
+it('lists processes through the older RPC when the receiver predates process summaries', async () => {
+  const { token } = await personalAccessToken();
+  const { control } = installWorkspace();
+  const processRecord = {
+    pid: 'p-list',
+    status: 'exited',
+    exitCode: 0,
+    signal: null,
+    startedAt: 1_000,
+    endedAt: 2_000,
+    argv: ['sleep', '10'],
+    internal: 'should-not-leak',
+  };
+  control.getWorkspaceProcessSummaries.mockRejectedValue(
+    new TypeError('The RPC receiver does not implement the method "getWorkspaceProcessSummaries".')
+  );
+  control.getWorkspaceProcesses.mockResolvedValue([processRecord]);
+
+  const response = await http(token, 'GET', `${SANDBOX}/processes`);
+
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({
+    items: [
+      {
+        pid: 'p-list',
+        status: 'exited',
+        exitCode: 0,
+        signal: null,
+        startedAt: 1_000,
+        endedAt: 2_000,
+      },
+    ],
+  });
+  expect(control.getWorkspaceProcessSummaries).toHaveBeenCalledTimes(1);
+  expect(control.getWorkspaceProcesses).toHaveBeenCalledTimes(1);
+});
+
+it('rethrows process summary failures that are not missing RPC methods', async () => {
+  const { token } = await personalAccessToken();
+  const { control } = installWorkspace();
+  control.getWorkspaceProcessSummaries.mockRejectedValue(new Error('receiver unavailable'));
+
+  const response = await http(token, 'GET', `${SANDBOX}/processes`);
+
+  expect(response.status).toBe(500);
+  expect(control.getWorkspaceProcesses).not.toHaveBeenCalled();
 });
 
 it('refuses terminal create and delete on an older wrapper with 409 terminal_unsupported', async () => {

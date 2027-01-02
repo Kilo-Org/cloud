@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import type { Hono as HonoType } from 'hono';
 import * as honoTypes from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -291,6 +292,15 @@ function registerTypeOnlyAliasRoutes(app: HonoType) {
     return c.json(body);
   });
 }
+
+function registerTypedContextRoute(app: Hono) {
+  app.post('/typed-context', async (c: Context<{ Variables: { userId: string } }>) => {
+    const body = await c.req.json(); // reported
+    return c.json(body);
+  });
+}
+
+void registerTypedContextRoute;
 
 function registerNamespaceTypedRoutes(app: honoTypes.Hono<{ Variables: { userId: string } }>) {
   app.on(

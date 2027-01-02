@@ -1011,7 +1011,12 @@
       // hono/body-limit bodyLimit middleware so a request cannot buffer an
       // unbounded body. Tests and fixtures exercise invalid shapes and stay
       // outside this rule.
-      "files": ["services/session-ingest/src/**/*.ts", "services/webhook-agent-ingest/src/**/*.ts"],
+      "files": [
+        "services/session-ingest/src/**/*.ts",
+        "services/webhook-agent-ingest/src/**/*.ts",
+        "services/code-review-infra/src/**/*.ts",
+        "services/cloud-agent-next/src/**/*.ts"
+      ],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",
@@ -1024,7 +1029,10 @@
         "**/fixtures/**/*.ts",
         "**/fixtures/**/*.tsx",
         "**/*-fixture.ts",
-        "**/*-fixture.tsx"
+        "**/*-fixture.tsx",
+        "services/code-review-infra/src/index.ts",
+        "services/cloud-agent-next/src/server.ts",
+        "services/cloud-agent-next/src/aws-stack-proxy/release-health.ts"
       ],
       "rules": {
         "hono-body-limit/require-body-limit": "error"

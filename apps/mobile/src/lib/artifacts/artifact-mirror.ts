@@ -242,6 +242,7 @@ export function applyArtifactSnapshot(
     if (options.forceRepair !== true && cached?.bytes === bytes) {
       if (withinRepairWindow && mirrorPresent) {
         cached.skippedRuns += 1;
+        setProviderFencedBestEffort(false);
         return false;
       }
     } else if (

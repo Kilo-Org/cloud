@@ -274,6 +274,15 @@ const fakeFs = vi.hoisted(() => {
 });
 
 const reactNativeMock = vi.hoisted(() => ({ Platform: { OS: 'ios' } }));
+const nativeProviderMock = vi.hoisted(() => ({
+  setArtifactsProviderFenced: vi.fn<(fenced: boolean) => void>(),
+}));
+
+vi.mock('expo', () => ({
+  requireOptionalNativeModule: () => ({
+    setArtifactsProviderFenced: nativeProviderMock.setArtifactsProviderFenced,
+  }),
+}));
 
 vi.mock('expo-file-system', () => ({
   Directory: fakeFs.Directory,
@@ -495,6 +504,21 @@ describe('applyArtifactSnapshot', () => {
     expect(fakeFs.listCalls).toEqual([]);
     expect(fakeFs.snapshot()).toEqual(tree);
     expect(fakeFs.operations).toEqual(operations);
+  });
+
+  it('retries clearing the native provider state on an unchanged snapshot fast path', () => {
+    const snapshot = snapshotOf([{ id: 's1' }]);
+    nativeProviderMock.setArtifactsProviderFenced.mockImplementationOnce(() => {
+      throw new Error('native bridge unavailable');
+    });
+
+    expect(applyArtifactSnapshot(snapshot)).toBe(true);
+    nativeProviderMock.setArtifactsProviderFenced.mockClear();
+    fakeFs.listCalls.length = 0;
+
+    expect(applyArtifactSnapshot(snapshot)).toBe(false);
+    expect(nativeProviderMock.setArtifactsProviderFenced).toHaveBeenCalledExactlyOnceWith(false);
+    expect(fakeFs.listCalls).toEqual([]);
   });
 
   it('walks again when the snapshot changes, the top-level mirror is missing, or repair is forced', () => {

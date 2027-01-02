@@ -37,7 +37,7 @@ describe('useInteractionHandlers request-id scoping', () => {
       respondToPermission: vi.fn(),
     };
     const args: HandlerArgs = {
-      manager: manager as never,
+      manager,
       kiloSessionId: 'kilo-session-1',
       activeQuestion: { requestId: 'q-req-1' },
       activePermission: null,
@@ -70,7 +70,7 @@ describe('useInteractionHandlers request-id scoping', () => {
       respondToPermission: vi.fn(),
     };
     const args: HandlerArgs = {
-      manager: manager as never,
+      manager,
       kiloSessionId: 'kilo-session-1',
       activeQuestion: { requestId: 'q-req-1' },
       activePermission: null,
@@ -113,7 +113,7 @@ describe('useInteractionHandlers request-id scoping', () => {
       respondToPermission: vi.fn(),
     };
     const args: HandlerArgs = {
-      manager: manager as never,
+      manager,
       kiloSessionId: 'kilo-session-1',
       activeQuestion: { requestId: 'q-req-1' },
       activePermission: null,
@@ -152,7 +152,7 @@ describe('useInteractionHandlers request-id scoping', () => {
       respondToPermission: vi.fn().mockReturnValue(respondPromise),
     };
     const args: HandlerArgs = {
-      manager: manager as never,
+      manager,
       kiloSessionId: 'kilo-session-1',
       activeQuestion: null,
       activePermission: { requestId: 'req-1' },
@@ -185,7 +185,7 @@ describe('useInteractionHandlers request-id scoping', () => {
       respondToPermission: vi.fn().mockReturnValue(respondPromise),
     };
     const args: HandlerArgs = {
-      manager: manager as never,
+      manager,
       kiloSessionId: 'kilo-session-1',
       activeQuestion: null,
       activePermission: { requestId: 'req-1' },
@@ -228,7 +228,7 @@ describe('useInteractionHandlers request-id scoping', () => {
       respondToPermission,
     };
     const args: HandlerArgs = {
-      manager: manager as never,
+      manager,
       kiloSessionId: 'kilo-session-1',
       activeQuestion: null,
       activePermission: { requestId: 'req-1' },

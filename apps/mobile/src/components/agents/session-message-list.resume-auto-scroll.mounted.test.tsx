@@ -15,7 +15,11 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SessionMessageList } from './session-message-list';
-import { getSessionTranscriptItemKey, type SessionTranscriptItem } from './session-transcript';
+import {
+  getSessionTranscriptItemKey,
+  getSessionTranscriptItemMessageId,
+  type SessionTranscriptItem,
+} from './session-transcript';
 import { stubTextPart, stubUserMessage } from '@kilocode/cloud-agent-sdk/test-helpers';
 
 const scrollCalls: string[] = [];
@@ -92,6 +96,7 @@ type ListProps = Parameters<typeof SessionMessageList<SessionTranscriptItem>>[0]
 const baseProps = {
   sessionId: 'session-1',
   keyExtractor: (item: SessionTranscriptItem) => getSessionTranscriptItemKey(item),
+  getMessageId: getSessionTranscriptItemMessageId,
   hasOlderMessages: false,
   isLoadingOlderMessages: false,
   olderMessagesError: null,

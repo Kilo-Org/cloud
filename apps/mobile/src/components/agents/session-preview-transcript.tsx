@@ -124,6 +124,7 @@ export function SessionPreviewTranscript({
             sessionId={sessionId}
             items={messages}
             keyExtractor={message => message.info.id}
+            getMessageId={message => message.info.id}
             hasOlderMessages={hasOlderMessages}
             isLoadingOlderMessages={isLoadingOlderMessages}
             olderMessagesError={olderMessagesError}

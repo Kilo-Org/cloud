@@ -279,6 +279,7 @@ function ReviewSpectatorBody({
           sessionId={reviewId}
           items={transcriptRows}
           keyExtractor={row => row.key ?? row.timestamp}
+          getMessageId={row => row.key ?? null}
           hasOlderMessages={false}
           isLoadingOlderMessages={false}
           olderMessagesError={null}

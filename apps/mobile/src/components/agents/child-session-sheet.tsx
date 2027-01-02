@@ -315,6 +315,7 @@ export function ChildSessionSheet({
           sessionId={sessionId}
           items={rowMessages}
           keyExtractor={childSessionRowKey}
+          getMessageId={childSessionRowKey}
           hasOlderMessages={hasOlderMessages}
           isLoadingOlderMessages={isLoadingOlderMessages}
           olderMessagesError={olderMessagesError}

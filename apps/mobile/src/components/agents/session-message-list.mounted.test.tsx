@@ -10,6 +10,7 @@ import {
 } from './use-session-list-open-settle';
 import {
   getSessionTranscriptItemKey,
+  getSessionTranscriptItemMessageId,
   type getSessionTranscriptItemMessageId as getTranscriptItemMessageId,
   type SessionTranscriptItem,
 } from './session-transcript';
@@ -92,6 +93,7 @@ const baseProps = {
   sessionId: 'session-1',
   items: ['message-1'],
   keyExtractor: (item: string) => item,
+  getMessageId: (item: string) => item,
   hasOlderMessages: false,
   isLoadingOlderMessages: false,
   olderMessagesError: null,
@@ -553,6 +555,7 @@ describe('SessionMessageList resume anchor', () => {
   const resumeBaseProps = {
     sessionId: 'session-1',
     keyExtractor: (item: SessionTranscriptItem) => getSessionTranscriptItemKey(item),
+    getMessageId: getSessionTranscriptItemMessageId,
     hasOlderMessages: false,
     isLoadingOlderMessages: false,
     olderMessagesError: null,
@@ -789,6 +792,7 @@ describe('SessionMessageList anchor reporting', () => {
   const anchorBaseProps = {
     sessionId: 'session-1',
     keyExtractor: (item: SessionTranscriptItem) => getSessionTranscriptItemKey(item),
+    getMessageId: getSessionTranscriptItemMessageId,
     hasOlderMessages: false,
     isLoadingOlderMessages: false,
     olderMessagesError: null,

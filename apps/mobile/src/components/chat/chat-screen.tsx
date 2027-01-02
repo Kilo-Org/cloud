@@ -437,6 +437,7 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
           sessionId={state.sessionId}
           items={listItems}
           keyExtractor={keyExtractor}
+          getMessageId={item => (isLiveAnswerItem(item) ? null : item.info.id)}
           hasOlderMessages={false}
           isLoadingOlderMessages={false}
           olderMessagesError={null}

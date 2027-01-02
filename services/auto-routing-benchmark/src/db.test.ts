@@ -4,10 +4,12 @@ import { rankCandidates, RoutingTableSchema } from '@kilocode/auto-routing-contr
 import type { RankedCandidate, RoutingTable } from '@kilocode/auto-routing-contracts';
 import {
   adoptReusableCaseResult,
+  DEFAULT_QUEUE_DRAIN_PAGE_SIZE,
   exactPairKey,
   getPendingDeciderOutput,
   getRoutingCaseResultsForEntries,
   getSummariesForRuns,
+  listPendingCurrentProfiles,
   listQueuedRemeasures,
   listReadyCurrentProfilesForEntries,
   mapRunRow,
@@ -1382,6 +1384,108 @@ describe('chunked profile finalization entry filters', () => {
       roundTrips = 0;
       await releaseProfileClaimsForEntries(db, 'run-1', []);
       expect(roundTrips).toBe(0);
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe('bounded queue-drain listings', () => {
+  const current = { engineIdentity: 'engine-1', repetitions: 1 };
+  const rowCount = DEFAULT_QUEUE_DRAIN_PAGE_SIZE + 5;
+  const requestedAt = '2026-02-01T00:00:00.000Z';
+  const expectedRows = Array.from({ length: rowCount }, (_, index) => ({
+    model: `model-${String(Math.floor(index / 2)).padStart(3, '0')}`,
+    variant: index % 2 === 0 ? '' : 'high',
+    requested_at: requestedAt,
+  }));
+
+  function seedPendingProfiles(sqlite: DatabaseSync) {
+    const insert = sqlite.prepare(
+      `INSERT INTO benchmark_profiles
+        (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+          updated_at, platform_requested, user_requested)
+       VALUES ('efficient', ?, ?, 'engine-1', 1, ?, ?, ?, ?, 0, 1)`
+    );
+    sqlite.exec('BEGIN');
+    for (const row of expectedRows) {
+      insert.run(row.model, row.variant, 'pending', null, row.requested_at, requestedAt);
+    }
+    sqlite.exec('COMMIT');
+  }
+
+  function seedQueuedRemeasures(sqlite: DatabaseSync) {
+    const insertProfile = sqlite.prepare(
+      `INSERT INTO benchmark_profiles
+        (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+          updated_at, platform_requested, user_requested)
+       VALUES ('efficient', ?, ?, 'engine-1', 1, 'ready', 'prior-run', ?, ?, 0, 1)`
+    );
+    const insertRemeasure = sqlite.prepare(
+      `INSERT INTO profile_remeasures
+        (router, model, variant, engine_identity, repetitions, run_id, requested_at)
+       VALUES ('efficient', ?, ?, 'engine-1', 1, NULL, ?)`
+    );
+    sqlite.exec('BEGIN');
+    for (const row of expectedRows) {
+      insertProfile.run(row.model, row.variant, row.requested_at, requestedAt);
+      insertRemeasure.run(row.model, row.variant, row.requested_at);
+    }
+    sqlite.exec('COMMIT');
+  }
+
+  it('bounds pending profiles by the default or explicit limit and pages by keyset', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    seedPendingProfiles(sqlite);
+    const db = sqliteD1(sqlite);
+    try {
+      expect((await listPendingCurrentProfiles(db, current, 'user')).length).toBe(
+        DEFAULT_QUEUE_DRAIN_PAGE_SIZE
+      );
+      expect((await listPendingCurrentProfiles(db, current, 'user', { limit: 7 })).length).toBe(7);
+
+      const paged: typeof expectedRows = [];
+      let after: { requested_at: string; model: string; variant: string } | undefined;
+      for (let page = 0; page < 10; page++) {
+        const rows = await listPendingCurrentProfiles(db, current, 'user', {
+          limit: 20,
+          after,
+        });
+        paged.push(...rows);
+        if (rows.length < 20) break;
+        const last = rows.at(-1)!;
+        after = { requested_at: last.requested_at, model: last.model, variant: last.variant };
+      }
+      expect(paged).toEqual(expectedRows);
+      expect(new Set(paged.map(row => `${row.model}|${row.variant}`)).size).toBe(rowCount);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('bounds queued remeasures by the default or explicit limit and pages by keyset', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    seedQueuedRemeasures(sqlite);
+    const db = sqliteD1(sqlite);
+    try {
+      expect((await listQueuedRemeasures(db, current, 'user')).length).toBe(
+        DEFAULT_QUEUE_DRAIN_PAGE_SIZE
+      );
+      expect((await listQueuedRemeasures(db, current, 'user', { limit: 7 })).length).toBe(7);
+
+      const paged: typeof expectedRows = [];
+      let after: { requested_at: string; model: string; variant: string } | undefined;
+      for (let page = 0; page < 10; page++) {
+        const rows = await listQueuedRemeasures(db, current, 'user', { limit: 20, after });
+        paged.push(...rows);
+        if (rows.length < 20) break;
+        const last = rows.at(-1)!;
+        after = { requested_at: last.requested_at, model: last.model, variant: last.variant };
+      }
+      expect(paged).toEqual(expectedRows);
+      expect(new Set(paged.map(row => `${row.model}|${row.variant}`)).size).toBe(rowCount);
     } finally {
       sqlite.close();
     }

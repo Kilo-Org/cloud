@@ -1913,7 +1913,8 @@ describe('POST /admin/runs', () => {
     expect(listPendingCurrentProfiles).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
-      'platform'
+      'platform',
+      { limit: 100 }
     );
     const body = (await res.json()) as { runId: string; startedRuns: { purpose: string }[] };
     expect(body.startedRuns.map(run => run.purpose)).toEqual(['platform']);

@@ -1850,7 +1850,8 @@ describe('drainQueue', () => {
     expect(listPendingCurrentProfiles).toHaveBeenCalledWith(
       env.BENCH_DB,
       expect.anything(),
-      'platform'
+      'platform',
+      { limit: 100 }
     );
     const [, , modelRows] = vi.mocked(insertRun).mock.calls[0];
     expect(modelRows[0].model).toBe('m/old');
@@ -2200,7 +2201,8 @@ describe('drainQueue', () => {
     expect(listPendingCurrentProfiles).toHaveBeenCalledWith(
       env.BENCH_DB,
       expect.anything(),
-      'platform'
+      'platform',
+      { limit: 100 }
     );
   });
 });
@@ -2686,13 +2688,15 @@ describe('frontier router runs', () => {
     expect(listPendingCurrentProfiles).toHaveBeenCalledWith(
       env.BENCH_DB,
       expect.objectContaining({ router: 'frontier' }),
-      'platform'
+      'platform',
+      { limit: 100 }
     );
     // The frontier user queue is retired with the efficient one.
     expect(listPendingCurrentProfiles).not.toHaveBeenCalledWith(
       env.BENCH_DB,
       expect.anything(),
-      'user'
+      'user',
+      expect.anything()
     );
   });
 

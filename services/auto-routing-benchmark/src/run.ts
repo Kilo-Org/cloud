@@ -1722,8 +1722,12 @@ export async function drainQueue(
   const maxEntries = 100;
 
   const current = { ...currentProfileContextFromConfig(config), requestedAfter: cutoverAt };
-  const pending = await listPendingCurrentProfiles(env.BENCH_DB, current, queue);
-  const remeasures = await listQueuedRemeasures(env.BENCH_DB, current, queue);
+  const pending = await listPendingCurrentProfiles(env.BENCH_DB, current, queue, {
+    limit: maxEntries,
+  });
+  const remeasures = await listQueuedRemeasures(env.BENCH_DB, current, queue, {
+    limit: maxEntries,
+  });
   if (pending.length === 0 && remeasures.length === 0) {
     options.skipped?.push('nothing_pending');
     return null;

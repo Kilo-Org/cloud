@@ -999,7 +999,7 @@ describe('local agent browser bridge', () => {
     });
   });
 
-  it('ends the session on close and refuses the next call as user_stopped', async () => {
+  it('ends the session on close and refuses the next call as session_lost', async () => {
     const fake = createFakeRuntime();
     const bridge = createRuntimeBrowserBridge({ runtime: () => fake.runtime });
 
@@ -1012,11 +1012,11 @@ describe('local agent browser bridge', () => {
     expect(fake.sessions.get(HANDLE)?.tabs).toStrictEqual([5]);
 
     await expect(bridge.callTool(CONTROLLER, snapshotParams())).rejects.toMatchObject({
-      code: LOCAL_AGENT_ERROR_CODES.userStopped,
+      code: LOCAL_AGENT_ERROR_CODES.sessionLost,
     });
   });
 
-  it('clears the stopped state when a session handle is reopened', async () => {
+  it('makes a session handle live again when it is reopened', async () => {
     const fake = createFakeRuntime();
     const bridge = createRuntimeBrowserBridge({ runtime: () => fake.runtime });
 
@@ -1043,76 +1043,8 @@ describe('local agent browser bridge', () => {
     expect(fake.closed.toSorted()).toStrictEqual([HANDLE, SECOND_HANDLE].toSorted());
     expect(fake.disposed).toHaveLength(2);
     await expect(bridge.callTool(CONTROLLER, snapshotParams())).rejects.toMatchObject({
-      code: LOCAL_AGENT_ERROR_CODES.userStopped,
-    });
-  });
-
-  it('forgets a stopped handle after its time to live', async () => {
-    let clock = 1000;
-    const fake = createFakeRuntime();
-    const bridge = createRuntimeBrowserBridge({ now: () => clock, runtime: () => fake.runtime });
-
-    await openAndShare(bridge);
-    await bridge.closeSession({ controllerId: CONTROLLER, sessionHandle: HANDLE });
-
-    clock += 9 * 60_000;
-    // Within ten minutes a late call still learns why it stopped.
-    await expect(bridge.callTool(CONTROLLER, snapshotParams())).rejects.toMatchObject({
-      code: LOCAL_AGENT_ERROR_CODES.userStopped,
-    });
-
-    clock += 2 * 60_000;
-    await expect(bridge.callTool(CONTROLLER, snapshotParams())).rejects.toMatchObject({
       code: LOCAL_AGENT_ERROR_CODES.sessionLost,
     });
-  });
-
-  it('keeps the stopped-handle memory bounded', async () => {
-    const fake = createFakeRuntime();
-    const bridge = createRuntimeBrowserBridge({ runtime: () => fake.runtime });
-    const handles = Array.from(
-      { length: 300 },
-      (_unused, index) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`
-    );
-
-    for (const sessionHandle of handles) {
-      // eslint-disable-next-line no-await-in-loop -- one session lifecycle per handle, in order
-      await bridge.openSession({ controllerId: CONTROLLER, sessionHandle, title: 'Work' });
-      // eslint-disable-next-line no-await-in-loop -- see above
-      await bridge.closeSession({ controllerId: CONTROLLER, sessionHandle });
-    }
-
-    // The oldest handle was evicted; the newest still answers for its own stop.
-    await expect(bridge.callTool(CONTROLLER, snapshotParams(handles[0]))).rejects.toMatchObject({
-      code: LOCAL_AGENT_ERROR_CODES.sessionLost,
-    });
-    await expect(bridge.callTool(CONTROLLER, snapshotParams(handles.at(-1)))).rejects.toMatchObject(
-      { code: LOCAL_AGENT_ERROR_CODES.userStopped }
-    );
-  });
-
-  it('reports user_stopped for a call Stop all ended while it ran', async () => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    const fake = createFakeRuntime();
-    const { runTool } = fake.runtime;
-    const bridge = createRuntimeBrowserBridge({
-      runtime: () => ({
-        ...fake.runtime,
-        runTool: async input => {
-          await promise;
-
-          return runTool(input);
-        },
-      }),
-    });
-
-    await openAndShare(bridge);
-    const call = bridge.callTool(CONTROLLER, snapshotParams());
-
-    await bridge.endSessions([{ controllerId: CONTROLLER, sessionHandle: HANDLE }]);
-    resolve();
-
-    await expect(call).rejects.toMatchObject({ code: LOCAL_AGENT_ERROR_CODES.userStopped });
   });
 
   it('lists the contract tools with their read-only flag', async () => {
@@ -1245,7 +1177,7 @@ describe('local agent browser bridge', () => {
     ).resolves.toStrictEqual({ kind: 'none' });
   });
 
-  it('clears the stopped state when a fresh session adopts an ended group', async () => {
+  it('lets a fresh session adopt an ended group and call on its tabs', async () => {
     const fake = createFakeRuntime();
     const bridge = createRuntimeBrowserBridge({ runtime: () => fake.runtime });
 

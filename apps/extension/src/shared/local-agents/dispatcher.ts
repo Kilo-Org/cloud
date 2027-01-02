@@ -30,6 +30,12 @@ const toolCallSessionSchema = z.object({ sessionHandle: z.string().min(1) });
 const invalidParams = (message: string): LocalAgentRpcError =>
   new LocalAgentRpcError(LOCAL_AGENT_ERROR_CODES.invalidParams, message);
 
+const userStopped = (): LocalAgentRpcError =>
+  new LocalAgentRpcError(
+    LOCAL_AGENT_ERROR_CODES.userStopped,
+    'The user stopped this agent session.'
+  );
+
 export const createLocalAgentDispatcher = ({
   bridge,
   registry,
@@ -47,10 +53,7 @@ export const createLocalAgentDispatcher = ({
     const session = await registry.lookupSession(sessionHandle);
 
     if (session.kind === 'stopped') {
-      throw new LocalAgentRpcError(
-        LOCAL_AGENT_ERROR_CODES.userStopped,
-        'The user stopped this agent session.'
-      );
+      throw userStopped();
     }
 
     if (session.kind !== 'owned' || session.controllerId !== controllerId) {
@@ -130,7 +133,23 @@ export const createLocalAgentDispatcher = ({
 
         await ownedBy(controllerId, input.data.sessionHandle);
 
-        return bridge.callTool(controllerId, params);
+        let result: JsonRpcResult;
+
+        try {
+          result = await bridge.callTool(controllerId, params);
+        } catch (error) {
+          // A stop can race the call: only the registry knows whether the user stopped the session.
+          if ((await registry.lookupSession(input.data.sessionHandle)).kind === 'stopped') {
+            throw userStopped();
+          }
+
+          throw error;
+        }
+
+        // The registry may have ended the session while the call ran: report the stop or the loss, not a stale result.
+        await ownedBy(controllerId, input.data.sessionHandle);
+
+        return result;
       }
 
       if (method === 'upload.begin' || method === 'upload.chunk' || method === 'upload.end') {

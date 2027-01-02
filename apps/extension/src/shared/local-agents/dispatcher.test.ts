@@ -285,6 +285,115 @@ describe('local agent dispatcher', () => {
     expect(fake.closeSession).not.toHaveBeenCalled();
   });
 
+  it('reports session_lost when a normal close races an in-flight tool call', async () => {
+    const { dispatcher, fake, registry } = await createHarness();
+    const sessionHandle = await openSession(dispatcher);
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+
+    fake.callTool.mockImplementationOnce(async () => {
+      started.resolve();
+      await finish.promise;
+
+      return { content: [{ text: 'stale', type: 'text' }] };
+    });
+
+    const pending = dispatcher.handle(CONTROLLER, 'tools.call', {
+      arguments: {},
+      authorized: [],
+      name: 'browser_snapshot',
+      sessionHandle,
+    });
+
+    await started.promise;
+    await registry.closeSession(CONTROLLER, sessionHandle);
+    finish.resolve();
+
+    await expect(pending).rejects.toMatchObject({ code: -32_006 });
+  });
+
+  it('reports user_stopped when Stop all races an in-flight tool call', async () => {
+    const { dispatcher, fake, registry } = await createHarness();
+    const sessionHandle = await openSession(dispatcher);
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+
+    fake.callTool.mockImplementationOnce(async () => {
+      started.resolve();
+      await finish.promise;
+
+      return { content: [{ text: 'stale', type: 'text' }] };
+    });
+
+    const pending = dispatcher.handle(CONTROLLER, 'tools.call', {
+      arguments: {},
+      authorized: [],
+      name: 'browser_snapshot',
+      sessionHandle,
+    });
+
+    await started.promise;
+    await registry.takeAllSessions();
+    finish.resolve();
+
+    await expect(pending).rejects.toMatchObject({
+      code: -32_004,
+      message: 'The user stopped this agent session.',
+    });
+  });
+
+  it('converts a bridge failure to user_stopped when the registry now reports the handle stopped', async () => {
+    const { dispatcher, fake, registry } = await createHarness();
+    const sessionHandle = await openSession(dispatcher);
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+
+    fake.callTool.mockImplementationOnce(async () => {
+      started.resolve();
+      await finish.promise;
+      throw new Error('bridge failed');
+    });
+
+    const pending = dispatcher.handle(CONTROLLER, 'tools.call', {
+      arguments: {},
+      authorized: [],
+      name: 'browser_snapshot',
+      sessionHandle,
+    });
+
+    await started.promise;
+    await registry.revokeController(CONTROLLER);
+    finish.resolve();
+
+    await expect(pending).rejects.toMatchObject({ code: -32_004 });
+  });
+
+  it('keeps a bridge failure when a normal close races the call', async () => {
+    const { dispatcher, fake, registry } = await createHarness();
+    const sessionHandle = await openSession(dispatcher);
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+
+    fake.callTool.mockImplementationOnce(async () => {
+      started.resolve();
+      await finish.promise;
+      throw new Error('bridge failed');
+    });
+
+    const pending = dispatcher.handle(CONTROLLER, 'tools.call', {
+      arguments: {},
+      authorized: [],
+      name: 'browser_snapshot',
+      sessionHandle,
+    });
+
+    await started.promise;
+    await registry.closeSession(CONTROLLER, sessionHandle);
+    finish.resolve();
+
+    await expect(pending).rejects.toThrow('bridge failed');
+  });
+
   it('routes adopt and share to the bridge for an owned session', async () => {
     const { dispatcher, fake } = await createHarness();
     const sessionHandle = await openSession(dispatcher);

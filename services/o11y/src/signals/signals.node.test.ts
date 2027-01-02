@@ -898,6 +898,28 @@ describe('signal runner', () => {
     expect(lines.some(line => line.includes('o11y.signal.dispatch_error'))).toBe(true);
   });
 
+  it('propagates an unexpected work failure instead of returning a partial summary', async () => {
+    const base = sampleFinding();
+    const findings = Array.from({ length: 5 }, (_, index) =>
+      withMechanism(base, `zero_success:POST /failure/${index}`)
+    );
+    const controlled = controlledFetch();
+    const failure = new Error('clock failure');
+    let monotonicCalls = 0;
+    await expect(
+      run({
+        findings,
+        fetchImpl: controlled.fetchImpl,
+        monotonicNowMs: () => {
+          monotonicCalls += 1;
+          if (monotonicCalls > 1) throw failure;
+          return 0;
+        },
+      })
+    ).rejects.toBe(failure);
+    expect(controlled.started).toBe(0);
+  });
+
   it('counts a schema mismatch, sends nothing, and keeps the notify for the next valid run', async () => {
     const finding = sampleFinding();
     const { requests, fetchImpl } = recordingFetch();

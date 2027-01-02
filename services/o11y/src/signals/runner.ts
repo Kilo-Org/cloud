@@ -457,10 +457,18 @@ export async function runSignalRunner(
   let activeCount = 0;
   let pumping = false;
   const activeFingerprints = new Set<string>();
+  let firstError: unknown;
+  let failed = false;
   let resolveAll: () => void = () => undefined;
   const allDone = new Promise<void>(resolve => {
     resolveAll = resolve;
   });
+
+  function recordFailure(error: unknown): void {
+    if (failed) return;
+    failed = true;
+    firstError = error;
+  }
 
   function takeNextWork(): WorkItem | undefined {
     for (const queue of [findingWork, silentWork]) {
@@ -471,24 +479,41 @@ export async function runSignalRunner(
   }
 
   function maybeFinish(): void {
-    if (activeCount === 0 && findingWork.length === 0 && silentWork.length === 0) resolveAll();
+    if (activeCount === 0 && (failed || (findingWork.length === 0 && silentWork.length === 0))) {
+      resolveAll();
+    }
   }
 
   function pump(): void {
     if (pumping) return;
     pumping = true;
     try {
-      while (activeCount < MAX_WEBHOOK_CONCURRENCY) {
+      while (!failed && activeCount < MAX_WEBHOOK_CONCURRENCY) {
         const item = takeNextWork();
         if (item === undefined) break;
         activeFingerprints.add(item.fingerprint);
         activeCount += 1;
-        void Promise.resolve(item.run()).finally(() => {
+        let work: Promise<unknown>;
+        try {
+          work = Promise.resolve(item.run());
+        } catch (error) {
+          recordFailure(error);
+          work = Promise.reject(error);
+        }
+        // Contain rejections so they never escape as unhandled rejections while the pool drains.
+        // An unexpected failure still rejects the whole run after in-flight work settles, so the
+        // caller skips committing a partial summary.
+        const finish = (failure?: { error: unknown }) => {
+          if (failure !== undefined) recordFailure(failure.error);
           activeFingerprints.delete(item.fingerprint);
           activeCount -= 1;
           pump();
           maybeFinish();
-        });
+        };
+        void work.then(
+          () => finish(),
+          error => finish({ error })
+        );
       }
     } finally {
       pumping = false;
@@ -498,5 +523,6 @@ export async function runSignalRunner(
 
   pump();
   await allDone;
+  if (failed) throw firstError;
   return summary;
 }

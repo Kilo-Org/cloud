@@ -128,7 +128,11 @@ describe('Sentry STS workload authentication', () => {
   });
 
   it('(c2) refuses a non-access-token credential and a non-UUID jti with 401', async () => {
-    for (const overrides of [{ credential: 'pat' }, { issuerKind: 'uts' }, { jti: 'not-a-uuid' }]) {
+    for (const overrides of [
+      { credential: 'pat' as const },
+      { issuerKind: 'uts' as const },
+      { jti: 'not-a-uuid' },
+    ]) {
       const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json(ISSUES_UPSTREAM));
       const proxy = await createWorkloadProxy({
         fetch: fetchUpstream,
@@ -143,7 +147,7 @@ describe('Sentry STS workload authentication', () => {
   });
 
   it('(c3) maps Sentry workload verifier failures to 401/503 without calling upstream', async () => {
-    for (const status of [401, 503]) {
+    for (const status of [401, 503] as const) {
       const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json(ISSUES_UPSTREAM));
       const verifier = createFailingVerifier(status);
       const refused = await (

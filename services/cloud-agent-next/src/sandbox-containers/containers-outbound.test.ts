@@ -2331,6 +2331,31 @@ describe('ContainersOutbound runtime proxy origin', () => {
     expect(await forwardedHeader('https://control.example.com/api/git-sign')).toBe(expected);
   });
 
+  it('stops redirects when forwarding proof-bearing requests on default egress', async () => {
+    vi.mocked(handleManagedScmOutbound).mockClear();
+    await outbound({ containerId: 'container-1' }, env).fetch(
+      new Request('https://control.example.com/api/profile', {
+        redirect: 'follow',
+        headers: { [RUNTIME_PROXY_ORIGIN_HEADER]: 'forged' },
+      })
+    );
+    expect(vi.mocked(handleManagedScmOutbound).mock.calls[0]?.[0].redirect).toBe('manual');
+
+    const sessionSync = vi.fn(async (_request: Request) => new Response('synced'));
+    const worker = outbound({ containerId: 'container-1' }, {
+      ...env,
+      SESSION_SYNC: { fetch: sessionSync },
+    } as unknown as Partial<ContainersOutboundEnv>);
+    await worker.fetch(
+      new Request('https://session-sync.kiloapps.io/v1/sessions/ses_synthetic', {
+        method: 'PUT',
+        redirect: 'follow',
+        headers: { [RUNTIME_PROXY_ORIGIN_HEADER]: 'forged' },
+      })
+    );
+    expect(sessionSync.mock.calls[0]?.[0].redirect).toBe('manual');
+  });
+
   it('stamps the proof on a prefixed deployment facade', async () => {
     const prefixed = {
       ...env,

@@ -3968,6 +3968,24 @@ describe('browser tool session scripting backend', () => {
     expect(JSON.stringify(result)).not.toContain('aaaa');
   });
 
+  it('masks values well beyond the scripting name limit before truncating', async () => {
+    const longValue = `${'b'.repeat(2000)}tail-marker-12345`;
+    const { session } = createRedactingScriptingSession({
+      html: `<body><p>${longValue}</p></body>`,
+      sensitiveValues: [longValue],
+    });
+
+    const result = await session.callTool(
+      'browser_snapshot',
+      {},
+      { readableOrigins: [SHOP_ORIGIN] }
+    );
+
+    expect(result).toStrictEqual({ ok: true, value: '- paragraph "[masked]"' });
+    expect(JSON.stringify(result)).not.toContain('tail-marker');
+    expect(JSON.stringify(result)).not.toContain('bbbb');
+  });
+
   it('keeps a mask token intact when a value straddles the scripting name limit', async () => {
     const boundaryValue = 'edge-value';
     const { session } = createRedactingScriptingSession({

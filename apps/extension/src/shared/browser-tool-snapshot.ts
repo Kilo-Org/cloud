@@ -28,6 +28,12 @@ export const MAX_BROWSER_TOOL_SNAPSHOT_LINES = 2000;
 export const MAX_BROWSER_TOOL_RESULT_LENGTH = 60_000;
 /** Characters kept per aria name; a pathological attribute cannot dominate a line. */
 export const MAX_BROWSER_TOOL_NAME_LENGTH = 300;
+/**
+ * Page-side cap for names that must be masked before the display cut: large
+ * enough to carry long field values, bounded so cached subtree text on a deep
+ * page cannot grow without limit.
+ */
+export const MAX_BROWSER_TOOL_FULL_NAME_LENGTH = 4_096;
 /** How many aria snapshot lines `browser_find` shows after a match. */
 export const MAX_BROWSER_TOOL_FIND_CONTEXT_LINES = 3;
 /** Lines `browser_find` walks: far past one snapshot's printed lines, still a stop for a pathologically large or deep tree. */
@@ -900,9 +906,8 @@ export const buildDomAriaSnapshotFunction = ({
   var maxDepth = typeof options.depth === 'number' ? options.depth : null;
   var withBoxes = options.boxes === true;
   var rootSelector = typeof options.rootSelector === 'string' ? options.rootSelector : null;
-  var unlimitedName = options.maxNameLength === null;
-  var maxNameLength = typeof options.maxNameLength === 'number' ? options.maxNameLength : ${String(MAX_BROWSER_TOOL_NAME_LENGTH)};
-  var clipName = function (value) { return unlimitedName ? value : value.slice(0, maxNameLength); };
+  var maxNameLength = options.maxNameLength === null ? ${String(MAX_BROWSER_TOOL_FULL_NAME_LENGTH)} : (typeof options.maxNameLength === 'number' ? options.maxNameLength : ${String(MAX_BROWSER_TOOL_NAME_LENGTH)});
+  var clipName = function (value) { return value.slice(0, maxNameLength); };
   var refStart = typeof options.refStart === 'number' ? options.refStart : 0;
   var INTERACTIVE_ROLES = ['button','checkbox','combobox','link','listbox','menuitem','option','radio','searchbox','slider','spinbutton','switch','tab','textbox','treeitem'];
   var ROLE_BY_TAG = {
@@ -970,11 +975,9 @@ export const buildDomAriaSnapshotFunction = ({
           if (pendingSpace || child.leading) { leading = true; }
           hasText = true;
         } else if (pendingSpace || child.leading) {
-          if (unlimitedName || text.length < maxNameLength) { text += ' '; }
+          if (text.length < maxNameLength) { text += ' '; }
         }
-        if (unlimitedName) {
-          text += child.text;
-        } else if (text.length < maxNameLength) {
+        if (text.length < maxNameLength) {
           text += child.text.slice(0, maxNameLength - text.length);
         }
         pendingSpace = child.trailing;

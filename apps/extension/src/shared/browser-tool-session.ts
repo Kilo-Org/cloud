@@ -1136,7 +1136,7 @@ const buildSnapshotPageScript = ({
   readonly depth: number | undefined;
   /** The page stops here: a huge document is neither serialized nor sent whole. */
   readonly maxLines: number;
-  /** `null` keeps full names so the caller can mask them before cutting them. */
+  /** `null` keeps names up to the page-side masking cap so the caller can mask them before cutting them. */
   readonly maxNameLength: number | null;
   readonly refStart: number;
   readonly targetSelector: string | undefined;

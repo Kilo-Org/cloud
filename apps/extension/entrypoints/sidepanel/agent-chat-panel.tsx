@@ -1017,17 +1017,23 @@ export const AgentChatPanel = ({
     };
     const currentRunHasUsage = (): boolean => hasUsage;
 
-    store.set(activeConversationRunsAtom, current => {
-      const next = new Map(current);
-      next.set(conversationId, {
-        abort,
-        selectedTabId: runTab.selectedTabId,
-        selectedTabTitle: runTab.selectedTab.title,
-        selectedTabUrl: runTab.selectedTab.url,
-        token: runToken,
-      });
-      return next;
-    });
+    store.set(
+      activeConversationRunsAtom,
+      current =>
+        new Map([
+          ...current,
+          [
+            conversationId,
+            {
+              abort,
+              selectedTabId: runTab.selectedTabId,
+              selectedTabTitle: runTab.selectedTab.title,
+              selectedTabUrl: runTab.selectedTab.url,
+              token: runToken,
+            },
+          ] as const,
+        ])
+    );
 
     return {
       abort,

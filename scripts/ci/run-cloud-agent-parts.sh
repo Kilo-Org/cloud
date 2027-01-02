@@ -420,11 +420,17 @@ build_wrapper_bundles() {
   trap 'exit 129' HUP
 
   # Keep application dependencies isolated; source-map injection needs the build-only CLI.
+  # Preserve the repository layout because src/shared imports the standalone sandbox contracts.
+  local service_dir="$build_dir/services/cloud-agent-next"
+  mkdir -p "$service_dir" "$build_dir/packages/sandbox-sdk/src"
   tar -C services/cloud-agent-next --exclude=node_modules --exclude=dist \
-    -cf - wrapper src/shared scripts/sentry-source-maps.ts | tar -C "$build_dir" -xf -
-  cd "$build_dir/wrapper"
+    -cf - wrapper src/shared scripts/sentry-source-maps.ts | tar -C "$service_dir" -xf -
+  cp packages/sandbox-sdk/src/sandbox-v1-contracts.ts \
+    "$build_dir/packages/sandbox-sdk/src/sandbox-v1-contracts.ts"
+  cd "$service_dir/wrapper"
   bun install --production
-  ln -sfn "$build_dir/wrapper/node_modules" "$build_dir/node_modules"
+  ln -sfn "$service_dir/wrapper/node_modules" "$service_dir/node_modules"
+  ln -sfn "$service_dir/wrapper/node_modules" "$build_dir/node_modules"
   ln -s "$GITHUB_WORKSPACE/services/cloud-agent-next/node_modules/@sentry/cli" node_modules/@sentry/cli
   bun run build.ts --install-dir "$build_dir/bin"
 }

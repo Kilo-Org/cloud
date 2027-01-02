@@ -83,6 +83,7 @@ test('recognizes representative runtime input paths and rejects non-runtime path
     'services/cloud-agent-next/scripts/publish-runtime.ts',
     'services/cloud-agent-next/src/shared/runtime-distribution.ts',
     'services/cloud-agent-next/src/sandbox-control/runtime-release.ts',
+    'packages/sandbox-sdk/src/sandbox-v1-contracts.ts',
     'pnpm-lock.yaml',
     'pnpm-workspace.yaml',
     'package.json',

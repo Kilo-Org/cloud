@@ -23,6 +23,7 @@ export const RUNTIME_INPUT_PATHS = Object.freeze([
   'services/cloud-agent-next/scripts',
   'services/cloud-agent-next/src/shared',
   'services/cloud-agent-next/src/sandbox-control',
+  'packages/sandbox-sdk/src/sandbox-v1-contracts.ts',
   'pnpm-lock.yaml',
   'pnpm-workspace.yaml',
   'package.json',

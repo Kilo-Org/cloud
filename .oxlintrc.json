@@ -120,6 +120,10 @@
     {
       "name": "own-property-lookup",
       "specifier": "./tools/oxlint/own-property-lookup/index.ts"
+    },
+    {
+      "name": "no-unguarded-date-parse",
+      "specifier": "./tools/oxlint/no-unguarded-date-parse/index.ts"
     }
   ],
   "options": {
@@ -1163,6 +1167,25 @@
       ],
       "rules": {
         "own-property-lookup/require-own-property-guard": "error"
+      }
+    },
+    {
+      // Date.parse returns NaN for malformed timestamps. Require a finite/NaN
+      // guard before the result reaches arithmetic, comparisons, or timer
+      // delays so locks fail closed and retry delays stay finite.
+      "files": ["packages/cloud-agent-profile/src/**/*.ts", "packages/cloud-agent-sdk/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "no-unguarded-date-parse/no-unguarded-date-parse": "error"
       }
     },
     {

@@ -1,10 +1,9 @@
 /* eslint-disable max-lines, vitest/max-expects -- One quarantine sweep asserts every moved and kept key together; the cleanup fixture lists every store it preserves. */
 import { describe, expect, it } from 'vitest';
 import {
+  ACCOUNT_ITEM_STORE_KEYS,
   ACCOUNT_SCOPED_STORE_KEYS,
   ACCOUNT_STORE_KEYS,
-  AGENT_CONVERSATION_ITEM_STORE_KEY,
-  AGENT_WORKFLOW_ITEM_STORE_KEY,
   scopedKeyAccount,
 } from './account-scope';
 import {
@@ -155,7 +154,7 @@ describe('account storage on sign-out', () => {
       expect(scopedKeyAccount(storeKey)).toBeNull();
     }
 
-    for (const itemKey of [AGENT_CONVERSATION_ITEM_STORE_KEY, AGENT_WORKFLOW_ITEM_STORE_KEY]) {
+    for (const itemKey of ACCOUNT_ITEM_STORE_KEYS) {
       expect(scopedKeyAccount(`${itemKey}::conv-1`)).toBeNull();
     }
   });

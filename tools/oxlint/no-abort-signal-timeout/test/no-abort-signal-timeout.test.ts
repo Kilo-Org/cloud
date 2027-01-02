@@ -78,43 +78,54 @@ test('accepts helpers, other AbortSignal methods and shadowed identifiers', asyn
   assert.equal(exitCode, 0);
 });
 
+const probeSourceDirectories = [
+  path.join(repoRoot, 'services', 'usage-ingest', 'src'),
+  path.join(repoRoot, 'services', 'cloud-agent-next', 'src'),
+];
+
 const removeStaleProbes = () => {
-  const sourceDirectory = path.join(repoRoot, 'services', 'usage-ingest', 'src');
-  for (const entry of readdirSync(sourceDirectory)) {
-    if (entry.startsWith(probePrefix)) {
-      rmSync(path.join(sourceDirectory, entry), { force: true });
+  for (const sourceDirectory of probeSourceDirectories) {
+    for (const entry of readdirSync(sourceDirectory)) {
+      if (entry.startsWith(probePrefix)) {
+        rmSync(path.join(sourceDirectory, entry), { force: true });
+      }
     }
   }
 };
 
-test('enforces the rule on usage-ingest sources through the repository config', async () => {
-  const sourceDirectory = path.join(repoRoot, 'services', 'usage-ingest', 'src');
+test('enforces the rule on worker sources through the repository config', async () => {
   removeStaleProbes();
   const probe = `export function probe() {\n  return AbortSignal.timeout(1_000);\n}\n`;
-  const sourceProbe = path.join(sourceDirectory, `${probePrefix}${randomUUID()}.ts`);
-  const testProbe = path.join(sourceDirectory, `${probePrefix}${randomUUID()}.test.ts`);
   const config = path.join(repoRoot, '.oxlintrc.json');
   try {
-    writeFileSync(sourceProbe, probe);
-    writeFileSync(testProbe, probe);
-    const sourceReport = JSON.parse(
-      (await runOxlint(sourceProbe, config, repoRoot)).stdout
-    ) as OxlintOutput;
-    assert.ok(
-      sourceReport.diagnostics.some(
-        diagnostic => diagnostic.code === 'no-abort-signal-timeout(no-abort-signal-timeout)'
-      )
-    );
-    const testReport = JSON.parse(
-      (await runOxlint(testProbe, config, repoRoot)).stdout
-    ) as OxlintOutput;
-    assert.ok(
-      testReport.diagnostics.every(
-        diagnostic => diagnostic.code !== 'no-abort-signal-timeout(no-abort-signal-timeout)'
-      )
-    );
+    for (const sourceDirectory of probeSourceDirectories) {
+      const sourceProbe = path.join(sourceDirectory, `${probePrefix}${randomUUID()}.ts`);
+      const testProbe = path.join(sourceDirectory, `${probePrefix}${randomUUID()}.test.ts`);
+      try {
+        writeFileSync(sourceProbe, probe);
+        writeFileSync(testProbe, probe);
+        const sourceReport = JSON.parse(
+          (await runOxlint(sourceProbe, config, repoRoot)).stdout
+        ) as OxlintOutput;
+        assert.ok(
+          sourceReport.diagnostics.some(
+            diagnostic => diagnostic.code === 'no-abort-signal-timeout(no-abort-signal-timeout)'
+          )
+        );
+        const testReport = JSON.parse(
+          (await runOxlint(testProbe, config, repoRoot)).stdout
+        ) as OxlintOutput;
+        assert.ok(
+          testReport.diagnostics.every(
+            diagnostic => diagnostic.code !== 'no-abort-signal-timeout(no-abort-signal-timeout)'
+          )
+        );
+      } finally {
+        rmSync(sourceProbe, { force: true });
+        rmSync(testProbe, { force: true });
+      }
+    }
   } finally {
-    rmSync(sourceProbe, { force: true });
-    rmSync(testProbe, { force: true });
+    removeStaleProbes();
   }
 });

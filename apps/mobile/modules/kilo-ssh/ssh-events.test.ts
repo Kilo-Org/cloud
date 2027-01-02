@@ -199,13 +199,31 @@ describe('ReactNativeSshTerminal event contract parity', () => {
     expect(checkTerminalEvents({ swiftFeedSource })).toEqual([]);
   });
 
-  it('still rejects duplicate declared FeedSource events', () => {
+  it('does not require a Swift FeedSource Events declaration and validates Swift emitters against Kotlin', () => {
     const swiftModule = terminalFixtureSources.swiftModule.replace(
+      /\n\s*Events\("onInput", "onResize"\)\n/,
+      '\n'
+    );
+    expect(checkTerminalEvents({ swiftModule })).toEqual([]);
+
+    const swiftFeedSource = terminalFixtureSources.swiftFeedSource.replace(
+      'emit(event: "onInput", payload: bytes)',
+      'emit(event: "onInput", payload: bytes)\n    emit(event: "onUnexpected", payload: bytes)'
+    );
+    expect(swiftFeedSource).not.toBe(terminalFixtureSources.swiftFeedSource);
+    const errors = checkTerminalEvents({ swiftModule, swiftFeedSource });
+    expect(
+      errors.some(error => error.includes('undeclared') && error.includes('onUnexpected'))
+    ).toBe(true);
+  });
+
+  it('still rejects duplicate declared FeedSource events', () => {
+    const kotlinModule = terminalFixtureSources.kotlinModule.replace(
       'Events("onInput", "onResize")',
       'Events("onInput", "onResize", "onResize")'
     );
-    expect(swiftModule).not.toBe(terminalFixtureSources.swiftModule);
-    const errors = checkTerminalEvents({ swiftModule });
+    expect(kotlinModule).not.toBe(terminalFixtureSources.kotlinModule);
+    const errors = checkTerminalEvents({ kotlinModule });
     expect(
       errors.some(
         error => error.includes('FeedSource Events') && error.includes('duplicate event name')
@@ -214,24 +232,38 @@ describe('ReactNativeSshTerminal event contract parity', () => {
   });
 
   it('ignores braces inside comments and strings when parsing view props', () => {
-    const typescriptTypes = terminalFixtureSources.typescriptTypes.replace(
-      '  theme?: NativeTerminalTheme;',
-      "  // unbalanced { in comment\n  theme?: NativeTerminalTheme;\n  placeholder?: '}';"
+    const commentBeforeBrace = terminalFixtureSources.typescriptTypes.replace(
+      'export type NativeTerminalViewProps = Omit<',
+      'export type NativeTerminalViewProps = /* { */ Omit<'
     );
-    expect(typescriptTypes).not.toBe(terminalFixtureSources.typescriptTypes);
-    expect(checkTerminalEvents({ typescriptTypes })).toEqual([]);
+    expect(commentBeforeBrace).not.toBe(terminalFixtureSources.typescriptTypes);
+    expect(checkTerminalEvents({ typescriptTypes: commentBeforeBrace })).toEqual([]);
+
+    const closingBraceInComment = terminalFixtureSources.typescriptTypes.replace(
+      '  theme?: NativeTerminalTheme;',
+      '  // unbalanced } in comment\n  theme?: NativeTerminalTheme;'
+    );
+    expect(closingBraceInComment).not.toBe(terminalFixtureSources.typescriptTypes);
+    expect(checkTerminalEvents({ typescriptTypes: closingBraceInComment })).toEqual([]);
+
+    const openingBraceInString = terminalFixtureSources.typescriptTypes.replace(
+      '  onClosed?: (event: { nativeEvent: TerminalCloseNotice }) => void;',
+      "  onClosed?: (event: { nativeEvent: TerminalCloseNotice }) => void;\n  placeholder?: '{';"
+    );
+    expect(openingBraceInString).not.toBe(terminalFixtureSources.typescriptTypes);
+    expect(checkTerminalEvents({ typescriptTypes: openingBraceInString })).toEqual([]);
   });
 
-  it('rejects a missing Swift FeedSource Events declaration', () => {
-    const swiftModule = terminalFixtureSources.swiftModule.replace(
+  it('rejects a missing Kotlin FeedSource Events declaration', () => {
+    const kotlinModule = terminalFixtureSources.kotlinModule.replace(
       /\n\s*Events\("onInput", "onResize"\)\n/,
       '\n'
     );
-    expect(swiftModule).not.toBe(terminalFixtureSources.swiftModule);
-    const errors = checkTerminalEvents({ swiftModule });
+    expect(kotlinModule).not.toBe(terminalFixtureSources.kotlinModule);
+    const errors = checkTerminalEvents({ kotlinModule });
     expect(
       errors.some(error =>
-        error.includes('Class(FeedSource.self) is missing an Events declaration')
+        error.includes('Class(FeedSource::class) is missing an Events declaration')
       )
     ).toBe(true);
   });

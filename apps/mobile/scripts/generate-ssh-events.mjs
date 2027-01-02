@@ -530,16 +530,6 @@ export function checkTerminalEvents(overrides = {}) {
   const typescriptFeedSource = sources.typescriptFeedSource;
   const typescriptTypes = sources.typescriptTypes;
 
-  const swiftFeedDeclared =
-    swiftModule === null
-      ? null
-      : extractBlockEvents(
-          swiftModule,
-          /Class\(FeedSource\.self\)\s*\{/,
-          'Class(FeedSource.self)',
-          displayPath(SWIFT_TERMINAL_MODULE_PATH),
-          errors
-        );
   const kotlinFeedDeclared =
     kotlinModule === null
       ? null
@@ -570,10 +560,10 @@ export function checkTerminalEvents(overrides = {}) {
       : extractEventNames(typescriptFeedSource, /\baddListener\(\s*['"]([^'"]+)['"]/g);
 
   checkUndeclaredEmitters(
-    swiftFeedDeclared,
+    kotlinFeedDeclared,
     swiftFeedEmitted,
     `${displayPath(SWIFT_FEED_SOURCE_PATH)}: emit`,
-    displayPath(SWIFT_TERMINAL_MODULE_PATH),
+    displayPath(KOTLIN_TERMINAL_MODULE_PATH),
     errors
   );
   checkUndeclaredEmitters(
@@ -633,10 +623,6 @@ export function checkTerminalEvents(overrides = {}) {
   );
 
   const feedEntries = [
-    {
-      label: `${displayPath(SWIFT_TERMINAL_MODULE_PATH)}: FeedSource Events`,
-      events: swiftFeedDeclared,
-    },
     {
       label: `${displayPath(KOTLIN_TERMINAL_MODULE_PATH)}: FeedSource Events`,
       events: kotlinFeedDeclared,

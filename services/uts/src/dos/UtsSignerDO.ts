@@ -47,7 +47,7 @@ import {
 } from '../keys/lifecycle';
 import { computeAtHash } from '../token/mint';
 import { dataCenter } from './data-center';
-import { KeyLock } from './key-lock';
+import { KeyLock, KeyLockTimeoutError } from './key-lock';
 import { UTS_SIGNER_DO_CLASS, signerRpcIdentity, verifyDoRpcAuth } from './rpc-auth';
 import {
   SIGNING_CONTINUATION_MS,
@@ -392,6 +392,7 @@ export class UtsSignerDO extends DurableObject<Env> {
     const cached =
       this.#alarmAt !== null && this.#alarmAt > now && now - this.#alarmConfirmedAt < 60_000;
     const phase = await this.#current(cached ? 'cached' : 'confirm');
+    if (phase.status === 'unavailable') return { status: 'unavailable' };
     if (!cached) this.#alarmConfirmedAt = Date.now();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     return {
@@ -415,6 +416,7 @@ export class UtsSignerDO extends DurableObject<Env> {
     const admission = this.#admit(claims, Math.floor(Date.now() / 1000));
     if (admission.status === 'refused') return admission;
     const phase = await this.#current();
+    if (phase.status === 'unavailable') return { status: 'unavailable' };
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     const token = await signWith(phase, admission.claims);
     const kid = phase.state.current.kid;
@@ -432,6 +434,7 @@ export class UtsSignerDO extends DurableObject<Env> {
     const admitted = this.#admitBatch(claims);
     if (!Array.isArray(admitted)) return admitted;
     const phase = await this.#current();
+    if (phase.status === 'unavailable') return { status: 'unavailable' };
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     const tokens = await Promise.all(admitted.map(item => signWith(phase, item)));
     const kid = phase.state.current.kid;
@@ -478,6 +481,7 @@ export class UtsSignerDO extends DurableObject<Env> {
     });
     if (idAdmission.status === 'refused') return idAdmission;
     const phase = await this.#current();
+    if (phase.status === 'unavailable') return { status: 'unavailable' };
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     const idRing = options?.alg === 'ES384' ? phase.oidc : phase;
     const { kid: idKid, publicJwk: idPublicJwk } = idRing.state.current;
@@ -523,6 +527,7 @@ export class UtsSignerDO extends DurableObject<Env> {
     const admission = this.#admitToken(claims, Math.floor(Date.now() / 1000), kind);
     if (admission.status === 'refused') return admission;
     const phase = await this.#current();
+    if (phase.status === 'unavailable') return { status: 'unavailable' };
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     const { state, signingKey } = options?.alg === 'ES384' ? phase.oidc : phase;
     const { kid, publicJwk } = state.current;
@@ -584,6 +589,7 @@ export class UtsSignerDO extends DurableObject<Env> {
     const { key: rawKey, expiresAt } = continuation;
     if (expiresAt <= now) return { status: 'unavailable' };
     const phase = await this.#current();
+    if (phase.status === 'unavailable') return { status: 'unavailable' };
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     pruneSigningReceipts(storage, now);
     const key = await crypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, [
@@ -649,7 +655,13 @@ export class UtsSignerDO extends DurableObject<Env> {
       );
       return published ? finish() : { status: 'unavailable' };
     };
-    return this.#keys.busy ? this.#keys.run(async () => check()) : check();
+    if (!this.#keys.busy) return check();
+    return this.#keys
+      .run(async () => check())
+      .catch((error): T | SigningUnavailable => {
+        if (error instanceof KeyLockTimeoutError) return { status: 'unavailable' };
+        throw error;
+      });
   }
 
   /**
@@ -667,30 +679,42 @@ export class UtsSignerDO extends DurableObject<Env> {
     const target = KidSchema.parse(kid);
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
-    return await this.#keys.run(() =>
-      this.#transition<RemoveKidResult>(async (held, now) => {
-        // A rotation that is due goes first: otherwise the removal of the overdue next key would
-        // leave the expired current key signing for 7 more days.
-        const { states, events } = await advanceKeys(held, now);
-        const { token, oidc } = states;
-        const ofOidcKey = signerOfOidcKid(target) !== null;
-        const removed = ofOidcKey
-          ? await removeKey(oidc, target, now, () => generateEs384OidcKey(oidc.signer))
-          : await removeKey(token, target, now, () => generateSigningKey(token.signer));
-        switch (removed.status) {
-          case 'unknown_kid':
-            return { states, events, result: removed };
-          case 'already_removed':
-            return { states, events, result: { status: 'removed', removal: removed.removal } };
-          case 'removed':
-            return {
-              states: ofOidcKey ? { token, oidc: removed.state } : { token: removed.state, oidc },
-              events: [...events, removed.event],
-              result: { status: 'removed', removal: removed.removal },
-            };
-        }
-      })
-    );
+    try {
+      return await this.#keys.run(async signal =>
+        this.#transition<RemoveKidResult>(
+          async (held, now) => {
+            // A rotation that is due goes first: otherwise the removal of the overdue next key would
+            // leave the expired current key signing for 7 more days.
+            const { states, events } = await advanceKeys(held, now);
+            signal.throwIfAborted();
+            const { token, oidc } = states;
+            const ofOidcKey = signerOfOidcKid(target) !== null;
+            const removed = ofOidcKey
+              ? await removeKey(oidc, target, now, () => generateEs384OidcKey(oidc.signer))
+              : await removeKey(token, target, now, () => generateSigningKey(token.signer));
+            switch (removed.status) {
+              case 'unknown_kid':
+                return { states, events, result: removed };
+              case 'already_removed':
+                return { states, events, result: { status: 'removed', removal: removed.removal } };
+              case 'removed':
+                return {
+                  states: ofOidcKey
+                    ? { token, oidc: removed.state }
+                    : { token: removed.state, oidc },
+                  events: [...events, removed.event],
+                  result: { status: 'removed', removal: removed.removal },
+                };
+            }
+          },
+          'cached',
+          signal
+        )
+      );
+    } catch (error) {
+      if (error instanceof KeyLockTimeoutError) return { status: 'unavailable' };
+      throw error;
+    }
   }
 
   override async alarm(): Promise<void> {
@@ -702,12 +726,24 @@ export class UtsSignerDO extends DurableObject<Env> {
       return;
     }
     if (phase.status === 'refused') return;
-    await this.#keys.run(async () => {
-      pruneSigningReceipts(this.ctx.storage, Date.now());
-      // The alarm being delivered is no longer stored; schedule the next one under the lock.
-      this.#alarmAt = null;
-      await this.#advance();
-    });
+    // The alarm being delivered is no longer stored; schedule the next one under the lock.
+    this.#alarmAt = null;
+    try {
+      await this.#keys.run(async signal => {
+        signal.throwIfAborted();
+        pruneSigningReceipts(this.ctx.storage, Date.now());
+        await this.#advance('cached', signal);
+      });
+    } catch (error) {
+      if (error instanceof KeyLockTimeoutError) {
+        // Keep the rotation alarm armed when the lock stayed busy past the alarm wait timeout.
+        if (this.#alarmAt === null) {
+          await this.ctx.storage.setAlarm(Date.now() + SIGNER_ALARM_RETRY_MS);
+        }
+        return;
+      }
+      throw error;
+    }
   }
 
   /**
@@ -918,30 +954,38 @@ export class UtsSignerDO extends DurableObject<Env> {
    * out of retries) is applied before the call answers, and an alarm this instance has not
    * confirmed in storage is set again. In the steady state this costs no storage call.
    */
-  async #current(mode: 'cached' | 'confirm' = 'cached'): Promise<Settled> {
+  async #current(mode: 'cached' | 'confirm' = 'cached'): Promise<Settled | SigningUnavailable> {
     const phase = this.#settled();
     if (phase.status === 'refused') return phase;
     const due = wakeAt(phase.state, phase.oidc.state);
     if (!this.#keys.busy && mode === 'cached' && this.#alarmAt === due && due > Date.now()) {
       return phase;
     }
-    return await this.#keys.run(async () => {
-      const current = this.#settled();
-      if (current.status === 'refused') return current;
-      const at = wakeAt(current.state, current.oidc.state);
-      if (at <= Date.now()) {
-        await this.#advance(mode);
-      } else {
-        await this.#scheduleAlarm(at, mode);
-      }
-      return this.#settled();
-    });
+    try {
+      return await this.#keys.run(async signal => {
+        signal.throwIfAborted();
+        const current = this.#settled();
+        if (current.status === 'refused') return current;
+        const at = wakeAt(current.state, current.oidc.state);
+        if (at <= Date.now()) {
+          await this.#advance(mode, signal);
+        } else {
+          await this.#scheduleAlarm(at, mode, undefined, undefined, signal);
+        }
+        signal.throwIfAborted();
+        return this.#settled();
+      });
+    } catch (error) {
+      if (error instanceof KeyLockTimeoutError) return { status: 'unavailable' };
+      throw error;
+    }
   }
 
-  async #advance(mode: 'cached' | 'confirm' = 'cached'): Promise<void> {
+  async #advance(mode: 'cached' | 'confirm' = 'cached', signal?: AbortSignal): Promise<void> {
     await this.#transition(
       async (states, now) => ({ ...(await advanceKeys(states, now)), result: undefined }),
-      mode
+      mode,
+      signal
     );
   }
 
@@ -1101,8 +1145,14 @@ export class UtsSignerDO extends DurableObject<Env> {
   }
 
   /** Persist first, cache second: memory never holds a state storage does not. */
-  async #commit(state: SignerState, oidcState: SignerState, attempt?: number): Promise<boolean> {
+  async #commit(
+    state: SignerState,
+    oidcState: SignerState,
+    attempt?: number,
+    signal?: AbortSignal
+  ): Promise<boolean> {
     if (!this.#isActiveLoad(attempt)) return false;
+    signal?.throwIfAborted();
     const held = this.#phase.status === 'ready' ? this.#phase : null;
     let loaded: Loaded;
     let oidc: Loaded;
@@ -1117,12 +1167,14 @@ export class UtsSignerDO extends DurableObject<Env> {
       throw error;
     }
     if (!this.#isActiveLoad(attempt)) return false;
+    signal?.throwIfAborted();
     const at = wakeAt(state, oidcState);
     let committed = false;
     try {
       await this.ctx.storage.transaction(async txn => {
         const assertActive = (): void => {
           if (!this.#isActiveLoad(attempt)) throw new SupersededLoadError();
+          signal?.throwIfAborted();
         };
         assertActive();
         if (state !== held?.state) {
@@ -1167,12 +1219,15 @@ export class UtsSignerDO extends DurableObject<Env> {
     at: number,
     mode: 'cached' | 'confirm' = 'cached',
     knownAlarm?: number | null,
-    attempt?: number
+    attempt?: number,
+    signal?: AbortSignal
   ): Promise<boolean> {
     if (!this.#isActiveLoad(attempt)) return false;
+    signal?.throwIfAborted();
     if (mode === 'cached' && this.#alarmAt === at) return true;
     const alarm = knownAlarm === undefined ? await this.ctx.storage.getAlarm() : knownAlarm;
     if (!this.#isActiveLoad(attempt)) return false;
+    signal?.throwIfAborted();
     if (alarm !== at) {
       if (attempt === undefined) {
         await this.ctx.storage.setAlarm(at);
@@ -1183,6 +1238,7 @@ export class UtsSignerDO extends DurableObject<Env> {
           await this.ctx.storage.transaction(async txn => {
             const assertActive = (): void => {
               if (!this.#isActiveLoad(attempt)) throw new SupersededLoadError();
+              signal?.throwIfAborted();
             };
             assertActive();
             await txn.setAlarm(at);
@@ -1204,15 +1260,27 @@ export class UtsSignerDO extends DurableObject<Env> {
    * Runs `step` on both key rings and stores what it changed in one commit. Called with the key
    * lock held so neither state nor the alarm can be overwritten.
    */
-  async #transition<R>(step: Step<R>, mode: 'cached' | 'confirm' = 'cached'): Promise<R> {
+  async #transition<R>(
+    step: Step<R>,
+    mode: 'cached' | 'confirm' = 'cached',
+    signal?: AbortSignal
+  ): Promise<R> {
+    signal?.throwIfAborted();
     const phase = this.#settled();
     if (phase.status === 'refused') throw new Error(phase.reason);
     const held: KeyStates = { token: phase.state, oidc: phase.oidc.state };
     const { states, events, result } = await step(held, Date.now());
+    signal?.throwIfAborted();
     if (states.token !== held.token || states.oidc !== held.oidc) {
-      await this.#commit(states.token, states.oidc);
+      await this.#commit(states.token, states.oidc, undefined, signal);
     } else {
-      await this.#scheduleAlarm(wakeAt(states.token, states.oidc), mode);
+      await this.#scheduleAlarm(
+        wakeAt(states.token, states.oidc),
+        mode,
+        undefined,
+        undefined,
+        signal
+      );
     }
     logEvents(events);
     return result;

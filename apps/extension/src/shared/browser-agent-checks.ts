@@ -519,9 +519,13 @@ export const isOAuthConsentUrl = (url: string | undefined): boolean => {
   return OAUTH_CONSENT_ROUTES.some(route => host === route.host && route.path.test(path));
 };
 
+export const SENSITIVE_FIELD_KINDS = ['one-time-code', 'password', 'payment'] as const;
+
+export type SensitiveFieldKind = (typeof SENSITIVE_FIELD_KINDS)[number];
+
 export interface BrowserSensitiveField {
   /** The element's role in the page, used only for the reason text. */
-  readonly kind: 'one-time-code' | 'password' | 'payment';
+  readonly kind: SensitiveFieldKind;
 }
 
 /**
@@ -532,8 +536,39 @@ export interface BrowserSensitiveField {
  */
 export interface BrowserSensitiveProbe {
   readonly fields: readonly BrowserSensitiveField[];
+  readonly inPaymentForm?: boolean | undefined;
   readonly paymentFormSubmit: boolean;
 }
+
+const browserSensitiveProbeSchema = z.object({
+  fields: z.array(z.object({ kind: z.enum(SENSITIVE_FIELD_KINDS) })),
+  inPaymentForm: z.boolean().optional(),
+  paymentFormSubmit: z.boolean(),
+});
+
+/** Parses one target probe answer; unknown field kinds or malformed booleans reject the payload. */
+export const parseBrowserSensitiveProbe = (value: unknown): BrowserSensitiveProbe | undefined => {
+  const parsed = browserSensitiveProbeSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+};
+
+export interface BrowserSensitiveFieldPresence {
+  readonly closed: boolean;
+  readonly present: boolean;
+}
+
+const browserSensitiveFieldPresenceSchema = z.object({
+  closed: z.boolean(),
+  present: z.boolean(),
+});
+
+/** Parses one frame's presence answer; a reply missing either boolean is malformed. */
+export const parseSensitiveFieldPresence = (
+  value: unknown
+): BrowserSensitiveFieldPresence | undefined => {
+  const parsed = browserSensitiveFieldPresenceSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+};
 
 const AUTOFILL_SENSITIVE_PREFIXES: readonly string[] = ['cc-'];
 const ONE_TIME_CODE_AUTOCOMPLETE = 'one-time-code';

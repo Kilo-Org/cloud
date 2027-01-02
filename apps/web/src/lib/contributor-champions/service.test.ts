@@ -1296,6 +1296,53 @@ describe('contributor champions service', () => {
     expect(activeMembership?.linked_kilo_user_id).toBe(newUser.id);
   });
 
+  it('manual enrollment rejects an active manual row with a different email or account', async () => {
+    const originalUser = await insertTestUser({
+      google_user_email: 'active-owner@example.com',
+    });
+    const newUser = await insertTestUser({ google_user_email: 'active-new@example.com' });
+    const manualId = await insertContributor({
+      login: 'active-manual-handle',
+      allTimeContributions: 3,
+      manualEmail: 'active-owner@example.com',
+    });
+    await db.insert(contributor_champion_memberships).values({
+      contributor_id: manualId,
+      selected_tier: 'ambassador',
+      enrolled_tier: 'ambassador',
+      enrolled_at: daysAgo(1),
+      credit_amount_microdollars: 50_000_000,
+      linked_kilo_user_id: originalUser.id,
+      credits_last_granted_at: daysAgo(10),
+      credits_window_granted_microdollars: 50_000_000,
+    });
+    mockedGrantCredit.mockResolvedValue({
+      success: true,
+      message: 'ok',
+      amount_usd: 50,
+      credit_transaction_id: 'test-tx',
+    });
+
+    await expect(
+      manualEnrollContributor({
+        email: 'active-new@example.com',
+        githubLogin: 'active-manual-handle',
+        tier: 'ambassador',
+        kiloUserId: newUser.id,
+      })
+    ).rejects.toThrow(
+      'Contributor handle is already enrolled with a different email or Kilo account'
+    );
+
+    const rows = await db.select().from(contributor_champion_contributors);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.manual_email).toBe('active-owner@example.com');
+    const membership = await readMembership(manualId);
+    expect(membership?.linked_kilo_user_id).toBe(originalUser.id);
+    expect(membership?.enrolled_tier).toBe('ambassador');
+    expect(mockedGrantCredit).not.toHaveBeenCalled();
+  });
+
   it('manual enrollment with a different email inserts a new row instead of reclaiming a displaced manual row', async () => {
     const originalUser = await insertTestUser({ google_user_email: 'insert-original@example.com' });
     const newUser = await insertTestUser({ google_user_email: 'insert-new@example.com' });

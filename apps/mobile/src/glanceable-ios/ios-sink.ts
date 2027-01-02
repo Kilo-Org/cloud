@@ -207,32 +207,6 @@ function translate(key: string): string {
   return i18n.t(key);
 }
 
-/**
- * True while the recorded ask is one Approve can answer. The count this
- * content state carries includes questions and retried asks, which
- * `runGlanceableApprove` resolves to `none`, so the layout needs this fact to
- * avoid offering a control that cannot act; an ask with no bound request has
- * no request to answer, so it cannot act either. The read is synchronous and
- * the publisher records the ask before it emits, and redraws once the binding
- * lands, so the flag matches the counts in the same state.
- */
-function approvableAskBinding(): { approveSessionId: string; approvePermissionId: string } | null {
-  const ask = getWaitingAsk();
-  if (
-    ask?.status !== 'permission' ||
-    !ask.isCloudAgent ||
-    ask.boundPermissionId === null ||
-    ask.kiloSessionId.length === 0 ||
-    ask.boundPermissionId.length === 0
-  ) {
-    return null;
-  }
-  return {
-    approveSessionId: ask.kiloSessionId,
-    approvePermissionId: ask.boundPermissionId,
-  };
-}
-
 // Re-exported because the interaction and widget suites import them from the
 // sink; the notice state itself lives in `@/lib/glanceable/action-notice`.
 export { setGlanceableActionApproving, setGlanceableActionNotice };
@@ -250,17 +224,18 @@ function liveActivityContentState(
 ): GlanceableLiveActivityProps {
   pruneActionNotice(fullSnapshot);
   const hasNeedsInput = snapshot.needsInput > 0;
-  const binding = approvableAskBinding();
+  // The aggregate card never answers a permission in place, so it carries no
+  // Approve gate or request binding; an older baked layout reads the false gate
+  // and hides its Approve button on the next update.
   const contentState = buildGlanceableLiveActivityContentState(
     snapshot,
-    binding !== null,
+    false,
     hasNeedsInput ? (getActionNotice() ?? undefined) : undefined
   );
-  const boundState = binding === null ? contentState : { ...contentState, ...binding };
   if (!hasNeedsInput || !isActionApproving()) {
-    return boundState;
+    return contentState;
   }
-  return { ...boundState, approving: true };
+  return { ...contentState, approving: true };
 }
 
 /**

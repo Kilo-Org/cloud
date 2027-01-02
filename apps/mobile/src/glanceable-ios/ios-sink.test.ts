@@ -2459,67 +2459,30 @@ describe('iosSink Approve gate', () => {
     ...overrides,
   });
 
-  it('carries canApprove only while a cloud-agent permission ask waits', () => {
-    recordWaitingAsk(recordedAsk());
-    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 0), CTX);
-    expect(mockState.started.at(-1)?.props).toMatchObject({
-      canApprove: true,
-      approveSessionId: 'session-1',
-      approvePermissionId: 'perm_1',
-    });
-
-    // A question ask resolves to `none`, so the layout must not offer Approve.
-    recordWaitingAsk(recordedAsk({ status: 'question' }));
-    iosSink.startOrUpdate(snapshotFor([{ status: 'question' }], 1), CTX);
-    expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
-
-    // A legacy wrapper session has no single approval either.
-    recordWaitingAsk(recordedAsk({ isCloudAgent: false }));
-    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 2), CTX);
-    expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
-
-    // An ask with no bound request has no request to answer.
-    recordWaitingAsk(recordedAsk({ boundPermissionId: null }));
-    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 3), CTX);
-    expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
-
-    recordWaitingAsk(null);
-    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 4), CTX);
-    expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
-    expect(mockState.updated.at(-1)).not.toHaveProperty('approveSessionId');
-    expect(mockState.updated.at(-1)).not.toHaveProperty('approvePermissionId');
+  it('emits canApprove false without a request binding while a permission ask waits', () => {
+    const asks = [
+      recordedAsk(),
+      recordedAsk({ status: 'question' }),
+      recordedAsk({ isCloudAgent: false }),
+      recordedAsk({ boundPermissionId: null }),
+      recordedAsk({ kiloSessionId: '', boundPermissionId: '' }),
+      recordedAsk({ kiloSessionId: 'ses:bound', boundPermissionId: 'perm:bound' }),
+      null,
+    ];
+    for (const [index, ask] of asks.entries()) {
+      recordWaitingAsk(ask);
+      iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], index), CTX);
+      const props = index === 0 ? mockState.started.at(-1)?.props : mockState.updated.at(-1);
+      expect(props, String(index)).toMatchObject({ canApprove: false });
+      expect(props).not.toHaveProperty('approveSessionId');
+      expect(props).not.toHaveProperty('approvePermissionId');
+    }
   });
 
-  it('binds the non-empty recorded ask ids onto the content state', () => {
-    recordWaitingAsk(
-      recordedAsk({
-        kiloSessionId: 'ses:bound',
-        boundPermissionId: 'perm:bound',
-      })
-    );
-    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 0), CTX);
-    expect(mockState.started.at(-1)?.props).toMatchObject({
-      canApprove: true,
-      approveSessionId: 'ses:bound',
-      approvePermissionId: 'perm:bound',
-    });
-
-    recordWaitingAsk(recordedAsk({ kiloSessionId: '' }));
-    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 1), CTX);
-    expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
-    expect(mockState.updated.at(-1)).not.toHaveProperty('approveSessionId');
-    expect(mockState.updated.at(-1)).not.toHaveProperty('approvePermissionId');
-
-    recordWaitingAsk(recordedAsk({ boundPermissionId: '' }));
-    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 2), CTX);
-    expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
-    expect(mockState.updated.at(-1)).not.toHaveProperty('approveSessionId');
-    expect(mockState.updated.at(-1)).not.toHaveProperty('approvePermissionId');
-  });
-
-  it('carries the flag through a publish update', () => {
+  it('keeps canApprove false without a binding through a publish update', () => {
     recordWaitingAsk(recordedAsk());
     iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 0), CTX);
+    expect(mockState.started.at(-1)?.props).toMatchObject({ canApprove: false });
 
     recordWaitingAsk(null);
     iosSink.publish(snapshotFor([{ status: 'permission' }], 1));
@@ -2527,7 +2490,9 @@ describe('iosSink Approve gate', () => {
 
     recordWaitingAsk(recordedAsk());
     iosSink.publish(snapshotFor([{ status: 'permission' }], 2));
-    expect(mockState.updated.at(-1)).toMatchObject({ canApprove: true });
+    expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approveSessionId');
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approvePermissionId');
   });
 });
 
@@ -2561,7 +2526,7 @@ describe('iosSink approve-failed notice', () => {
 
     expect(mockState.updated.at(-1)).toMatchObject({
       needsInput: 1,
-      canApprove: true,
+      canApprove: false,
       notice: "Couldn't approve. Tap Approve to try again.",
     });
   });
@@ -2576,7 +2541,7 @@ describe('iosSink approve-failed notice', () => {
     setGlanceableActionNotice('failed');
     await renderStoredSnapshotWithNotice({ skipRestore: true });
 
-    expect(mockState.updated.at(-1)).toMatchObject({ notice: 'failed', canApprove: true });
+    expect(mockState.updated.at(-1)).toMatchObject({ notice: 'failed', canApprove: false });
     expect(mockState.snapshots).toHaveLength(snapshotsBefore);
     expect(mockState.timeline).toBe(timelineBefore);
   });
@@ -2617,7 +2582,7 @@ describe('iosSink approve-failed notice', () => {
     }
 
     expect(finished).toBe(true);
-    expect(mockState.started[0]?.props).toMatchObject({ notice: 'failed', canApprove: true });
+    expect(mockState.started[0]?.props).toMatchObject({ notice: 'failed', canApprove: false });
   });
 
   it('drops the notice when a different ask is recorded', () => {
@@ -2649,7 +2614,7 @@ describe('iosSink approve-failed notice', () => {
 
     mockState.updatePromise = null;
     await renderStoredSnapshotWithNotice();
-    expect(mockState.started[0]?.props).toMatchObject({ notice: 'failed', canApprove: true });
+    expect(mockState.started[0]?.props).toMatchObject({ notice: 'failed', canApprove: false });
   });
 
   it('does not start a replacement card when the notice has no native activity to update', async () => {
@@ -2713,7 +2678,7 @@ describe('iosSink approve-failed notice', () => {
 
     iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 1), CTX);
 
-    expect(mockState.updated.at(-1)).toMatchObject({ canApprove: true, notice: 'failed' });
+    expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false, notice: 'failed' });
   });
 });
 

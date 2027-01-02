@@ -103,7 +103,6 @@ export function isDeviceLocked(): boolean {
 // imperative — and of two feature CTAs the catalogs render as a noun (fr "Ouverture", de "Offen",
 // es "Apertura"), so this notification and Live Activity button keeps its own key.
 const OPEN_SESSION_LABEL_KEY = 'glanceable.openSession';
-const APPROVE_LABEL_KEY = 'common.approve';
 
 /** No recorded ask: Open falls back to the Agents tab, never a guessed session. */
 const OPEN_AGENTS_URL = LAUNCHER_SESSION_URL_PREFIX;
@@ -118,23 +117,20 @@ type NotificationActions = {
 };
 
 /**
- * Only a cloud-agent permission ask that names its pending request offers
- * Approve; the action answers that request by id, so a surface with no request
- * named keeps Open alone. The session and permission ids stay out of visible
- * copy: never the title, the text, the compact text, or the label.
+ * The aggregate Live Update names only where to open the waiting session.
+ * Approve is never offered in place on this counts-only surface: a tap opens
+ * the app so the user can see the request in full before answering it.
  */
 export function buildNotificationActions(
   ask: WaitingAsk | null,
   translate: (key: string) => string
 ): NotificationActions {
-  const canApprove =
-    ask?.status === 'permission' && ask.isCloudAgent && ask.boundPermissionId !== null;
   return {
     openLabel: translate(OPEN_SESSION_LABEL_KEY),
     openUrl: ask === null ? OPEN_AGENTS_URL : launcherSessionUrl(ask.kiloSessionId),
-    approveLabel: canApprove ? translate(APPROVE_LABEL_KEY) : null,
-    approveSessionId: canApprove ? ask.kiloSessionId : null,
-    approvePermissionId: canApprove ? ask.boundPermissionId : null,
+    approveLabel: null,
+    approveSessionId: null,
+    approvePermissionId: null,
   };
 }
 

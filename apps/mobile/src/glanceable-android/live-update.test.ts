@@ -106,9 +106,10 @@ describe('notification Open destination', () => {
       expect(resolveIncomingUrl(actions.openUrl)).toBe(
         `/(app)/agent-chat/${encodeURIComponent(kiloSessionId)}`
       );
-      expect(actions.approveLabel).toBe('common.approve');
-      expect(actions.approveSessionId).toBe(kiloSessionId);
-      expect(actions.approvePermissionId).toBe('perm_1');
+      expect(actions.openLabel).toBe('glanceable.openSession');
+      expect(actions.approveLabel).toBeNull();
+      expect(actions.approveSessionId).toBeNull();
+      expect(actions.approvePermissionId).toBeNull();
     }
   );
 

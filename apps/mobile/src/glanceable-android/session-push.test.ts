@@ -87,6 +87,7 @@ function permissionUpdate(approvalKey: string, updatedAt: string, title = RUNNIN
     scheduledAt: null,
     awaitingPermission: true,
     approvalKey,
+    permissionCommand: 'pnpm test',
     updatedAt,
   };
 }
@@ -133,6 +134,7 @@ describe('approveFollowedSession', () => {
       scheduledAt: null,
       awaitingPermission: true,
       approvalKey: 'c'.repeat(64),
+      permissionCommand: 'pnpm test',
       updatedAt: '2026-10-12T10:01:00.000Z',
     });
     expect(lastCard()).toMatchObject({ approveLabel: 'Approve' });

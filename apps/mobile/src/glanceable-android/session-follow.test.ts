@@ -140,7 +140,7 @@ describe('followSession', () => {
     expect(isSessionFollowed('session-1')).toBe(true);
   });
 
-  it('shows Approve only for a permission wait that carries a key', async () => {
+  it('shows Approve only for a permission wait that carries a key and full command', async () => {
     followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
     expect(lastCard()).toMatchObject({ approveLabel: null });
 
@@ -152,6 +152,7 @@ describe('followSession', () => {
       scheduledAt: null,
       awaitingPermission: true,
       approvalKey: 'b'.repeat(64),
+      permissionCommand: 'pnpm test',
       updatedAt: '2026-10-12T10:01:00.000Z',
     });
     expect(lastCard()).toMatchObject({ approveLabel: 'Approve', approvalKey: 'b'.repeat(64) });
@@ -337,7 +338,7 @@ describe('syncFollowedSessionCards', () => {
     });
   });
 
-  it('preserves a restored card approval key while the tray row still waits', () => {
+  it('does not offer Approve for a restored card whose command is unknown', () => {
     mocks.getStoredSessionCards.mockReturnValue([
       {
         sessionId: 'session-1',
@@ -355,8 +356,8 @@ describe('syncFollowedSessionCards', () => {
     );
 
     expect(lastCard()).toMatchObject({
-      approveLabel: 'Approve',
-      approvalKey: 'f'.repeat(64),
+      approveLabel: null,
+      approvalKey: null,
     });
   });
 
@@ -387,7 +388,7 @@ describe('syncFollowedSessionCards', () => {
     expect(lastCard()).toMatchObject({ approveLabel: null, approvalKey: null });
   });
 
-  it('shows a distinct restored approval that arrives after an earlier one was answered', async () => {
+  it('never offers Approve for a restored approval without its full command', async () => {
     const clearedKey = 'f'.repeat(64);
     const nextKey = 'a'.repeat(64);
     const stored = {
@@ -409,7 +410,8 @@ describe('syncFollowedSessionCards', () => {
       NOW + 60_000
     );
 
-    expect(lastCard()).toMatchObject({ approveLabel: 'Approve', approvalKey: nextKey });
+    expect(lastCard()).toMatchObject({ approveLabel: null, approvalKey: null });
+    expect(mocks.runGlanceableApprove).toHaveBeenCalledTimes(1);
   });
 
   it('does not revive a cleared approval after a failed repost restores the old card', async () => {
@@ -424,6 +426,7 @@ describe('syncFollowedSessionCards', () => {
       scheduledAt: null,
       awaitingPermission: true,
       approvalKey: clearedKey,
+      permissionCommand: 'pnpm test',
       updatedAt: '2026-10-12T10:01:00.000Z',
     });
 

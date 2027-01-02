@@ -4,6 +4,7 @@ import {
   SESSION_CARD_QUIET_AFTER_MS,
   type SessionLiveActivityContentState,
 } from '@kilocode/notifications/schemas';
+import { SESSION_LIVE_COMMAND_LIMIT } from '@kilocode/session-ingest-contracts';
 
 import { i18n } from '@/i18n';
 import { lightColors } from '@/lib/hooks/theme-colors.generated';
@@ -215,5 +216,61 @@ describe('buildSessionNotificationCard', () => {
 
     expect(waiting.color).toBe(lightColors.warn);
     expect(running.color).toBe(lightColors.primary);
+  });
+
+  it('offers Approve only when the waiting permission command is shown in full', () => {
+    const key = 'a'.repeat(64);
+    const permission = (permissionCommand: string | null | undefined) =>
+      buildSessionNotificationCard(
+        content({
+          statusKind: 'needsInput',
+          awaitingPermission: true,
+          approvalKey: key,
+          permissionCommand,
+        }),
+        SCOPE
+      );
+
+    const shown = permission('pnpm test');
+    expect(shown).toMatchObject({
+      approveLabel: i18n.t('common.approve'),
+      approvalKey: key,
+      openLabel: i18n.t('glanceable.openSession'),
+      openUrl: 'kiloapp:///cloud/sessions/session-1',
+    });
+
+    const boundary = permission('x'.repeat(SESSION_LIVE_COMMAND_LIMIT - 1));
+    expect(boundary.approveLabel).toBe(i18n.t('common.approve'));
+    expect(boundary.approvalKey).toBe(key);
+
+    for (const incomplete of [
+      undefined,
+      null,
+      '',
+      '   ',
+      'pnpm test…',
+      'x'.repeat(SESSION_LIVE_COMMAND_LIMIT),
+    ]) {
+      const card = permission(incomplete);
+      expect(card.approveLabel, JSON.stringify(incomplete)).toBeNull();
+      expect(card.approvalKey, JSON.stringify(incomplete)).toBeNull();
+      expect(card.openLabel).toBe(i18n.t('glanceable.openSession'));
+      expect(card.openUrl).toBe('kiloapp:///cloud/sessions/session-1');
+    }
+  });
+
+  it('omits Approve for a full command when the wait is not awaiting permission', () => {
+    const card = buildSessionNotificationCard(
+      content({
+        statusKind: 'needsInput',
+        awaitingPermission: false,
+        approvalKey: 'a'.repeat(64),
+        permissionCommand: 'pnpm test',
+      }),
+      SCOPE
+    );
+
+    expect(card.approveLabel).toBeNull();
+    expect(card.approvalKey).toBeNull();
   });
 });

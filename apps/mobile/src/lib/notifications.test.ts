@@ -4410,10 +4410,10 @@ describe('cold iOS background delivery', () => {
     expect(rows.has('scope-token')).toBe(true);
   });
 
-  it('hydrates the mirrored ask so a waiting push keeps Approve', async () => {
+  it('hydrates the mirrored ask while keeping Approve off the aggregate card', async () => {
     // The app is not running, so the only copy of the ask is the SecureStore
-    // mirror. The headless apply must read it before the sink stamps
-    // `canApprove`, or the card hides an Approve that the tap still answers.
+    // mirror. Even with a hydrated ask, the counts-only aggregate Live
+    // Activity keeps Approve off the card so the tap opens the session in-app.
     secureStore.set(
       'glanceable-waiting-ask',
       JSON.stringify({
@@ -4439,7 +4439,7 @@ describe('cold iOS background delivery', () => {
       })
     ).toBe(0);
 
-    expect(JSON.parse(native.props ?? '{}')).toMatchObject({ needsInput: 1, canApprove: true });
+    expect(JSON.parse(native.props ?? '{}')).toMatchObject({ needsInput: 1, canApprove: false });
   });
 
   it('parses a mirrored ask that names no request and keeps Approve off the card', async () => {

@@ -3,6 +3,7 @@ import {
   SESSION_CARD_QUIET_AFTER_MS,
   type SessionLiveActivityContentState,
 } from '@kilocode/notifications/schemas';
+import { SESSION_LIVE_COMMAND_LIMIT } from '@kilocode/session-ingest-contracts/session-live-summary';
 
 import { formatSessionTotalCost } from '@/components/agents/session-list-helpers';
 import { i18n } from '@/i18n';
@@ -40,6 +41,18 @@ const FAILURE_KEYS = {
 
 /** The status line separator the aggregate card uses too. */
 const SEPARATOR = ' · ';
+
+/**
+ * Approve is offered only when the card can disclose the whole command: a
+ * missing, blank, truncated, or limit-length command would authorize text the
+ * user never saw in full. The card then keeps Open alone for in-app review.
+ */
+function hasFullPermissionCommand(command: string | null | undefined): boolean {
+  const trimmed = (command ?? '').trim();
+  return (
+    trimmed.length > 0 && trimmed.length < SESSION_LIVE_COMMAND_LIMIT && !trimmed.endsWith('…')
+  );
+}
 
 function translate(key: string): string {
   return i18n.t(key);
@@ -164,7 +177,11 @@ export function buildSessionNotificationCard(
       ? parseTimestamp(content.scheduledAt).getTime()
       : statusSince;
   const waiting = content.statusKind === 'needsInput';
-  const canApprove = waiting && content.awaitingPermission && content.approvalKey !== null;
+  const canApprove =
+    waiting &&
+    content.awaitingPermission &&
+    content.approvalKey !== null &&
+    hasFullPermissionCommand(content.permissionCommand);
   const timed = content.statusKind === 'running' && Number.isFinite(statusSince);
   return {
     sessionId: content.sessionId,
@@ -180,7 +197,7 @@ export function buildSessionNotificationCard(
     openLabel: translate('glanceable.openSession'),
     openUrl: launcherSessionUrl(content.sessionId),
     approveLabel: canApprove ? translate('common.approve') : null,
-    approvalKey: content.approvalKey,
+    approvalKey: canApprove ? content.approvalKey : null,
     ...(timed
       ? quietFields(content)
       : {

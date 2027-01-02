@@ -480,11 +480,21 @@ describe('needs input', () => {
     ]);
   });
 
-  it.each(HOME_FAMILIES)('opens the app to approve the displayed request in %s', family => {
-    const tree = render(propsFor([PERMISSION]), family);
-    expect(buttons(tree).filter(press => press.pendingAction === 'approve')).toMatchObject([
-      { pendingApprovalKey: APPROVAL_KEY, openAppWhenRun: true },
-    ]);
+  it.each(HOME_FAMILIES)('never offers an in-place Approve button in %s', family => {
+    const parse = JSON.parse.bind(JSON);
+    const spy = vi
+      .spyOn(JSON, 'parse')
+      .mockImplementation((text, reviver) =>
+        text === '{}' ? { sessionUrlPrefix: 'kiloapp:///cloud/sessions' } : parse(text, reviver)
+      );
+    try {
+      const tree = render(propsFor([PERMISSION]), family);
+      expect(buttons(tree).filter(press => press.pendingAction === 'approve')).toEqual([]);
+      // The whole card still opens the app, where the request is confirmed.
+      expect(modifier(tree, 'widgetURL')).toBe('kiloapp:///cloud/sessions');
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('places the medium card with two waiting rows', () => {
@@ -499,7 +509,7 @@ describe('needs input', () => {
       ['Checked', 151],
     ]);
     expect(texts(tree)).not.toContain('Recover the interrupted build');
-    expect(texts(tree)).toContain('Approve');
+    expect(texts(tree)).not.toContain('Approve');
   });
 
   it('places the large card with counts, Waiting for you, and three rows', () => {
@@ -539,23 +549,26 @@ describe('needs input', () => {
     }
   });
 
-  it.each(HOME_FAMILIES)('keeps Approve and says it failed in %s', family => {
-    const tree = render(propsFor([PERMISSION], { feedback: 'couldNotApprove' }), family);
-    expect(buttons(tree)).toContainEqual(expect.objectContaining({ pendingAction: 'approve' }));
-    if (family === 'systemSmall') {
-      // The failure replaces the detail line; the footer keeps the checked time.
-      expectBaselines(tree, family, [
-        ['Could not approve', 121],
-        ['Checked', 151],
-      ]);
-    } else {
-      // The failure replaces the footer.
-      const footer = "Couldn't approve. Tap Approve to try again.";
-      expectBaselines(tree, family, [[footer, family === 'systemLarge' ? 363 : 151]]);
-      expect(texts(tree)).not.toContain('Checked');
-      expect(modifier(textNode(tree, footer), 'foregroundStyle')).toBe('#956011');
+  it.each(HOME_FAMILIES)(
+    'says the action failed without offering an Approve button in %s',
+    family => {
+      const tree = render(propsFor([PERMISSION], { feedback: 'couldNotApprove' }), family);
+      expect(buttons(tree).some(press => press.pendingAction === 'approve')).toBe(false);
+      if (family === 'systemSmall') {
+        // The failure replaces the detail line; the footer keeps the checked time.
+        expectBaselines(tree, family, [
+          ['Could not approve', 121],
+          ['Checked', 151],
+        ]);
+      } else {
+        // The failure replaces the footer.
+        const footer = "Couldn't approve. Tap Approve to try again.";
+        expectBaselines(tree, family, [[footer, family === 'systemLarge' ? 363 : 151]]);
+        expect(texts(tree)).not.toContain('Checked');
+        expect(modifier(textNode(tree, footer), 'foregroundStyle')).toBe('#956011');
+      }
     }
-  });
+  );
 });
 
 describe('working, idle, mixed', () => {

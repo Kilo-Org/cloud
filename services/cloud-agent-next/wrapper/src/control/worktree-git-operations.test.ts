@@ -725,6 +725,72 @@ describe('worktree Restack push failure reconciliation', () => {
     }
   );
 
+  it('classifies an updates-were-rejected push failure as lease_rejected and restores the branch', async () => {
+    const setup = await makeRestackFaultFixture();
+    const executor = createWorktreeGitExecutor({
+      directory: setup.child,
+      env: setup.fixture.env,
+      runGit: async (args, options) => {
+        if (gitInvocation(args).subcommand === 'push') {
+          return {
+            stdout: '',
+            stderr: 'error: updates were rejected because the remote contains work',
+            exitCode: 1,
+          };
+        }
+        return git(args, options);
+      },
+    });
+
+    const result = await runWorktreeRestack(executor, {
+      baseBranch: 'main',
+      upstreamSha: setup.parent,
+    });
+
+    expect(result.status).toBe('refused');
+    expect(result.operation).toBe('restack');
+    if (result.status !== 'refused') throw new Error('expected refused');
+    expect(result.reason).toBe('lease_rejected');
+    expect(result.headSha).toBe(setup.original);
+    expect(head(setup.child, setup.fixture.env)).toBe(setup.original);
+    expect(porcelain(setup.child, setup.fixture.env)).toBe('');
+    expect(durable(setup.child, setup.branch, setup.fixture.env)).toBe(setup.remoteBefore);
+    expect(remoteTip(setup.fixture, setup.branch)).toBe(setup.remoteBefore);
+    expect(await exists(pendingRestackPath(setup.child, setup.fixture.env))).toBe(false);
+  });
+
+  it('does not classify a rejected push output as lease_rejected when the push terminated', async () => {
+    const setup = await makeRestackFaultFixture();
+    const executor = createWorktreeGitExecutor({
+      directory: setup.child,
+      env: setup.fixture.env,
+      runGit: async (args, options) => {
+        if (gitInvocation(args).subcommand === 'push') {
+          return {
+            stdout: '',
+            stderr: 'error: updates were rejected because the remote contains work',
+            exitCode: 124,
+            terminationReason: 'timeout',
+          };
+        }
+        return git(args, options);
+      },
+    });
+
+    const failure = await runWorktreeRestack(executor, {
+      baseBranch: 'main',
+      upstreamSha: setup.parent,
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(WorktreeGitError);
+    if (!(failure instanceof WorktreeGitError)) throw new Error('expected WorktreeGitError');
+    expect(failure.code).toBe('git_network_failed');
+    expect(head(setup.child, setup.fixture.env)).toBe(setup.original);
+    expect(porcelain(setup.child, setup.fixture.env)).toBe('');
+    expect(durable(setup.child, setup.branch, setup.fixture.env)).toBe(setup.remoteBefore);
+    expect(await exists(pendingRestackPath(setup.child, setup.fixture.env))).toBe(false);
+  });
+
   it('reconciles a dropped push that never reached the remote and retries cleanly', async () => {
     const setup = await makeRestackFaultFixture({ unpushed: true });
     let pushCalls = 0;

@@ -1,6 +1,6 @@
 import { inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
+import type { DrizzleClient } from '@kilocode/db/client';
 import {
   cli_sessions_v2,
   cloud_agent_worktrees,
@@ -12,6 +12,7 @@ import {
   queryAccessibleCloudAgentSession,
   queryAccessibleKiloSessionWithSessionScope,
 } from '../../src/cloud-agent-session-access';
+import { closeLocalPostgresClient, createLocalPostgresClient } from './local-postgres';
 
 const RUN_ID = crypto.randomUUID().replaceAll('-', '');
 const USER_ID = `oauth/manifest-access-${RUN_ID}`;
@@ -36,12 +37,7 @@ function manifestEntry(sessionId: string, cloudAgentSessionId: `workspace_${stri
 }
 
 beforeAll(async () => {
-  const connectionString = process.env.POSTGRES_URL;
-  if (!connectionString) throw new Error('Set POSTGRES_URL to a local test database');
-  if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(connectionString).hostname)) {
-    throw new Error('The Cloud Agent session access tests require a local PostgreSQL database');
-  }
-  client = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
+  client = createLocalPostgresClient('Cloud Agent session access tests');
 
   await client.db.execute(sql`
     INSERT INTO kilocode_users (
@@ -87,19 +83,19 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  if (!client) return;
-  await client.db
-    .delete(cli_sessions_v2)
-    .where(inArray(cli_sessions_v2.session_id, [LEGACY_SESSION]));
-  await client.db
-    .delete(cloud_agent_worktrees)
-    .where(inArray(cloud_agent_worktrees.worktree_id, [PERSONAL_WORKTREE, ORG_WORKTREE]));
-  await client.db
-    .delete(organization_memberships)
-    .where(inArray(organization_memberships.organization_id, [organizationId]));
-  await client.db.delete(organizations).where(inArray(organizations.id, [organizationId]));
-  await client.db.delete(kilocode_users).where(inArray(kilocode_users.id, [USER_ID]));
-  await client.pool.end();
+  await closeLocalPostgresClient(client, async () => {
+    await client.db
+      .delete(cli_sessions_v2)
+      .where(inArray(cli_sessions_v2.session_id, [LEGACY_SESSION]));
+    await client.db
+      .delete(cloud_agent_worktrees)
+      .where(inArray(cloud_agent_worktrees.worktree_id, [PERSONAL_WORKTREE, ORG_WORKTREE]));
+    await client.db
+      .delete(organization_memberships)
+      .where(inArray(organization_memberships.organization_id, [organizationId]));
+    await client.db.delete(organizations).where(inArray(organizations.id, [organizationId]));
+    await client.db.delete(kilocode_users).where(inArray(kilocode_users.id, [USER_ID]));
+  });
 });
 
 describe('manifest-first Cloud Agent session access', () => {

@@ -14,6 +14,7 @@ jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
 // registry so the module under test reads the mocked values.
 jest.resetModules();
 
+import { SESSION_LIVE_COMMAND_LIMIT } from '@kilocode/session-ingest-contracts';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { ServiceFetchTimeoutError } from '../bounded-service-fetch';
 import {
@@ -130,6 +131,18 @@ describe('readCloudAgentWidgetApprovalKey', () => {
 
   it('rejects a response that is not a lowercase SHA-256 binding', async () => {
     respond(new Response(JSON.stringify({ approvalKey: 'per_raw_permission' })));
+    await expect(readCloudAgentWidgetApprovalKey(input)).rejects.toThrow();
+  });
+
+  it('rejects a command longer than the shared session live command limit', async () => {
+    respond(
+      new Response(
+        JSON.stringify({
+          approvalKey: 'b'.repeat(64),
+          command: 'x'.repeat(SESSION_LIVE_COMMAND_LIMIT + 1),
+        })
+      )
+    );
     await expect(readCloudAgentWidgetApprovalKey(input)).rejects.toThrow();
   });
 

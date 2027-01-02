@@ -41,7 +41,10 @@ import { logger } from '../../logger.js';
 import { localCredentialIssuer } from '../../uts-local-credentials.js';
 import { sandboxGrantSelected } from '../../uts-sandbox-grant.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
-import { getWorktreeCredentialContainment } from '../../sandbox-control/credential-containment.js';
+import {
+  getWorktreeCredentialContainment,
+  hasIncompleteCredentialContainment,
+} from '../../sandbox-control/credential-containment.js';
 import { retireAcceptedHandlesSync } from './accepted-handles.js';
 import { clearRuntimeProxyMembers, isWorkspaceProxyScope } from './scope-handle-adoption.js';
 import { StoredMCPServerConfigSchema } from '../../persistence/schemas.js';
@@ -1146,7 +1149,7 @@ async function onAllocationStopped(
   next: AllocationState
 ): Promise<void> {
   const pin = owners.provider.pin();
-  if (pin?.containment && (!pin.containment.kilocode || !pin.containment.github)) {
+  if (pin && hasIncompleteCredentialContainment(pin.containment)) {
     await owners.provider.bind({ ...pin, containment: getWorktreeCredentialContainment() });
   }
   const ctx = routeContext(platform, storage, db, owners, next);

@@ -809,7 +809,6 @@ export class SandboxContainers extends DurableObject<Env> {
       {
         image: this.containerImage(input.nativeImage ?? 'runtime-free'),
         instance: input.instance,
-        mainProcess,
         env: input.env,
         interception:
           input.containment === true ||

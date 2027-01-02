@@ -39,6 +39,7 @@ vi.mock('@/lib/glanceable/sink-registry', () => ({
 // Reconciliation reads the device push token; the mock keeps the native notification chain out.
 vi.mock('@/lib/notifications', () => ({
   emitNotificationTokenUpdated: vi.fn(),
+  getDevicePushTokenForCleanup: vi.fn(),
   getDevicePushTokenOutcome: vi.fn(),
 }));
 

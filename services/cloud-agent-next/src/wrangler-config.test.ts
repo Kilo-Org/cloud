@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
+import { CALLBACK_DELIVERY_MAX_ATTEMPTS } from './callbacks/delivery.js';
 
 // Resolves the effective config Wrangler deploys, inheritance applied, so a key the environment
 // silently inherits is caught too.
@@ -41,7 +42,7 @@ describe('cloud-agent-next wrangler.jsonc', () => {
       const callback = consumers.find(consumer =>
         consumer.queue?.startsWith('cloud-agent-next-callback-queue')
       );
-      expect(callback?.max_retries).toBe(4);
+      expect(callback?.max_retries).toBe(CALLBACK_DELIVERY_MAX_ATTEMPTS - 1);
       expect(callback?.dead_letter_queue).toBe(dlq);
     }
   });

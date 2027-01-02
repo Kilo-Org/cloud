@@ -134,6 +134,17 @@ describe('OrganizationSessionsPage prefetch', () => {
     expect(rendered?.props).toMatchObject({ organizationId: ORG_ID });
   });
 
+  it('disables query GC timers on the per-request client', async () => {
+    const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+    try {
+      await resolvePage();
+
+      expect(setTimeoutSpy.mock.calls.some(([, delay]) => delay === 300000)).toBe(false);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
+
   it('renders the client content without hydration when the prefetch query fails', async () => {
     const queryError = new Error('Failed to fetch');
     mockListQueryOptions.mockReturnValueOnce({

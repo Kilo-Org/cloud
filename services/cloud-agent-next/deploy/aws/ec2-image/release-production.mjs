@@ -7,6 +7,10 @@ import {
   MAX_RELEASE_BYTES,
   verifyProxyReleaseDigests,
 } from '../../../../sandbox-egress/src/proxy-release.ts';
+import {
+  AWS_STACK_PROXY_RELEASE_HEALTH_OIDC_AUDIENCE,
+  AWS_STACK_PROXY_RELEASE_HEALTH_PATH,
+} from '../../../../../packages/worker-utils/src/aws-stack-proxy-constants.mjs';
 import { release, requireRelease } from './rollout.mjs';
 
 // Never propagate provider output, arguments or customer identifiers into Actions logs.
@@ -134,7 +138,7 @@ const io = {
   async health({ installation, account, region }) {
     if (Date.now() >= expires) {
       const url = new URL(env.ACTIONS_ID_TOKEN_REQUEST_URL);
-      url.searchParams.set('audience', 'byoc-proxy-health');
+      url.searchParams.set('audience', AWS_STACK_PROXY_RELEASE_HEALTH_OIDC_AUDIENCE);
       token = (
         await json(url, {
           headers: { Authorization: 'Bearer ' + env.ACTIONS_ID_TOKEN_REQUEST_TOKEN },
@@ -142,7 +146,7 @@ const io = {
       ).value;
       expires = Date.now() + 120000;
     }
-    const url = new URL('/internal/aws-stack-proxy/health', env.WORKER_ORIGIN);
+    const url = new URL(AWS_STACK_PROXY_RELEASE_HEALTH_PATH, env.WORKER_ORIGIN);
     requireRelease(url.protocol === 'https:', 'HTTPS required');
     return json(url, {
       method: 'POST',

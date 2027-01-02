@@ -1,4 +1,7 @@
 /* eslint-disable max-lines -- one suite: the transfer's streaming, deadline, and failure boundaries plus the share naming contract read against one fake disk */
+// eslint-disable-next-line import/no-nodejs-modules -- Compare generated cache filenames against Node's independent digest.
+import { createHash } from 'node:crypto';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
@@ -206,6 +209,12 @@ afterEach(() => {
   setSignOutActive(false);
 });
 
+function expectedDigest(id: string, filename: string): string {
+  return createHash('sha256')
+    .update(JSON.stringify([id, filename]))
+    .digest('hex');
+}
+
 describe('getSafeCacheFilename', () => {
   it('bounds cache filenames and preserves the extension', () => {
     const id = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
@@ -213,12 +222,88 @@ describe('getSafeCacheFilename', () => {
     const cacheFilename = getSafeCacheFilename({ id, filename });
 
     expect(utf8ByteLength(cacheFilename)).toBeLessThanOrEqual(255);
-    expect(cacheFilename.startsWith(`${id}-`)).toBe(true);
+    expect(cacheFilename.startsWith(`${id}-${expectedDigest(id, filename)}-`)).toBe(true);
     expect(cacheFilename.endsWith('.pdf')).toBe(true);
   });
 
-  it('sanitizes unsafe path characters', () => {
-    expect(getSafeCacheFilename({ id: 'inv/1', filename: 'a b.pdf' })).toBe('inv_1-a_b.pdf');
+  it('replaces path punctuation and embeds the input digest', () => {
+    const id = 'inv/1';
+    const filename = 'a b.pdf';
+    expect(getSafeCacheFilename({ id, filename })).toBe(
+      `inv_1-${expectedDigest(id, filename)}-a_b.pdf`
+    );
+  });
+
+  it('keeps distinct ids and filenames on distinct cache paths', () => {
+    const cases: [{ id: string; filename: string }, { id: string; filename: string }][] = [
+      [
+        { id: 'inv/1', filename: 'a.pdf' },
+        { id: 'inv:1', filename: 'a.pdf' },
+      ],
+      [
+        { id: 'inv/1', filename: 'a.pdf' },
+        { id: 'inv_1', filename: 'a.pdf' },
+      ],
+      [
+        { id: 'ID-1', filename: 'a.pdf' },
+        { id: 'id-1', filename: 'a.pdf' },
+      ],
+      [
+        { id: 'a-b', filename: 'c.pdf' },
+        { id: 'a', filename: 'b-c.pdf' },
+      ],
+      [
+        { id: 'a', filename: 'a/b.pdf' },
+        { id: 'a', filename: 'a_b.pdf' },
+      ],
+      [
+        { id: '', filename: 'a.pdf' },
+        { id: '   ', filename: 'a.pdf' },
+      ],
+      [
+        { id: '', filename: 'a.pdf' },
+        { id: 'attachment', filename: 'a.pdf' },
+      ],
+      [
+        { id: '   ', filename: 'a.pdf' },
+        { id: 'attachment', filename: 'a.pdf' },
+      ],
+      [
+        { id: ' trimmed', filename: 'a.pdf' },
+        { id: 'trimmed', filename: 'a.pdf' },
+      ],
+      [
+        { id: '附件', filename: 'a.pdf' },
+        { id: '_', filename: 'a.pdf' },
+      ],
+      [
+        { id: `${'x'.repeat(300)}a`, filename: 'a.pdf' },
+        { id: `${'x'.repeat(300)}b`, filename: 'a.pdf' },
+      ],
+    ];
+
+    for (const [first, second] of cases) {
+      const firstFilename = getSafeCacheFilename(first);
+      const secondFilename = getSafeCacheFilename(second);
+      expect(firstFilename).not.toBe(secondFilename);
+      expect(firstFilename.toLowerCase()).not.toBe(secondFilename.toLowerCase());
+      expect(utf8ByteLength(firstFilename)).toBeLessThanOrEqual(255);
+      expect(utf8ByteLength(secondFilename)).toBeLessThanOrEqual(255);
+      expect(firstFilename).toMatch(/^[a-zA-Z0-9._-]+$/);
+      expect(secondFilename).toMatch(/^[a-zA-Z0-9._-]+$/);
+    }
+  });
+
+  it('stays deterministic and preserves the extension for a long id', () => {
+    const id = 'z'.repeat(300);
+    const filename = `${'a'.repeat(300)}.pdf`;
+    const first = getSafeCacheFilename({ id, filename });
+    const second = getSafeCacheFilename({ id, filename });
+
+    expect(first).toBe(second);
+    expect(utf8ByteLength(first)).toBeLessThanOrEqual(255);
+    expect(first.endsWith('.pdf')).toBe(true);
+    expect(first).toContain(`-${expectedDigest(id, filename)}-`);
   });
 });
 
@@ -526,6 +611,18 @@ describe('downloadRemoteFile', () => {
     expect((failure as ShareRemoteFileError).cause).toBeUndefined();
     expect(survivingRecords()).toEqual([]);
   });
+  it('keeps the HTTP status when releasing a failed response body rejects', async () => {
+    const cancel = vi.fn(() => Promise.reject(new Error('stream closed')));
+    expoFetchMock.mockResolvedValue({ ok: false, status: 404, body: { cancel } });
+
+    const failure = await transferFailure(downloadRemoteFile(downloadInput()));
+
+    expect(failure).toBeInstanceOf(ShareRemoteFileError);
+    expect(failure).toMatchObject({ reason: 'download-http-status', httpStatus: 404 });
+    expect((failure as ShareRemoteFileError).cause).toBeUndefined();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(survivingRecords()).toEqual([]);
+  });
 
   it('classifies a rejected fetch as download-network and keeps the cause', async () => {
     const networkError = new Error('network down');
@@ -646,6 +743,25 @@ describe('downloadRemoteFile', () => {
     expect(survivingAttempts()).toEqual([]);
   });
 
+  it('keeps download-too-large when releasing an oversized body rejects', async () => {
+    const cancel = vi.fn(() => Promise.reject(new Error('stream closed')));
+    expoFetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        'content-length': String(SHARE_DOWNLOAD_MAX_BYTES + 1),
+      }),
+      body: { cancel },
+    });
+
+    const failure = await transferFailure(downloadRemoteFile(downloadInput()));
+
+    expect(failure).toMatchObject({ reason: 'download-too-large' });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(survivingAttempts()).toEqual([]);
+    expect(survivingRecords()).toEqual([]);
+  });
+
   it('rejects a Content-Length above the default cap and releases the body', async () => {
     const cancel = vi.fn();
     expoFetchMock.mockResolvedValue({
@@ -748,6 +864,29 @@ describe('downloadRemoteFile', () => {
     expect(survivingRecords()).toEqual([]);
   });
 
+  it('blocks a redirect even when releasing its body rejects', async () => {
+    const r2Url = `${R2_URL}/attachments/a.pdf`;
+    const cancel = vi.fn(() => Promise.reject(new Error('stream closed')));
+    expoFetchMock.mockResolvedValue({
+      ok: false,
+      status: 302,
+      headers: new Headers({ location: 'https://outside.example/steal' }),
+      body: { cancel },
+    });
+
+    const failure = await transferFailure(
+      downloadRemoteFile({
+        ...downloadInput(),
+        url: r2Url,
+        isAllowedUrl: isAllowedArtifactUrl,
+      })
+    );
+
+    expect(failure).toMatchObject({ reason: 'download-url-blocked' });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(survivingRecords()).toEqual([]);
+  });
+
   it('follows an allowed R2 redirect chain and rejects excessive hops', async () => {
     const r2Url = `${R2_URL}/attachments/a.pdf`;
     const redirect = {
@@ -818,7 +957,9 @@ describe('shareRemoteFile', () => {
 
     expect(expoSharingMock.shareAsync).toHaveBeenCalledTimes(1);
     const [sharedUri] = expoSharingMock.shareAsync.mock.calls[0] as [string, unknown];
-    expect(sharedUri.startsWith('file:///cache/invoices/in_1-a')).toBe(true);
+    expect(
+      sharedUri.startsWith(`file:///cache/invoices/in_1-${expectedDigest('in_1', 'a.pdf')}-a`)
+    ).toBe(true);
     expect(sharedUri.endsWith('.pdf')).toBe(true);
     expect(tempFileRegistryMock.registerTempFile).toHaveBeenCalledWith(sharedUri);
   });

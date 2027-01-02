@@ -274,6 +274,18 @@ describe('profile input contracts', () => {
     expect(
       createProfileBodySchema.safeParse({
         name: 'default',
+        commands: [...atCap, '   ', '\t', ''],
+      }).success
+    ).toBe(true);
+    expect(
+      createProfileBodySchema.safeParse({
+        name: 'default',
+        commands: Array.from({ length: MAX_PROFILE_COMMANDS + 1 }, () => ''),
+      }).success
+    ).toBe(false);
+    expect(
+      createProfileBodySchema.safeParse({
+        name: 'default',
         commands: [...atCap, 'echo over'],
       }).success
     ).toBe(false);
@@ -281,6 +293,29 @@ describe('profile input contracts', () => {
       createProfileBodySchema.safeParse({
         name: 'default',
         commands: [`x`.repeat(501)],
+      }).success
+    ).toBe(false);
+  });
+
+  test('enforce canonical environment key and secret value length limits on profile vars', () => {
+    const atKeyLimit = 'K'.repeat(ENVIRONMENT_LIMITS.MAX_KEY_LENGTH);
+    const atValueLimit = 'v'.repeat(ENVIRONMENT_LIMITS.MAX_SECRET_VALUE_LENGTH);
+    expect(
+      createProfileBodySchema.safeParse({
+        name: 'default',
+        vars: [{ key: atKeyLimit, value: atValueLimit, isSecret: true }],
+      }).success
+    ).toBe(true);
+    expect(
+      createProfileBodySchema.safeParse({
+        name: 'default',
+        vars: [{ key: `${atKeyLimit}K`, value: 'value', isSecret: false }],
+      }).success
+    ).toBe(false);
+    expect(
+      createProfileBodySchema.safeParse({
+        name: 'default',
+        vars: [{ key: 'KEY', value: `${atValueLimit}v`, isSecret: false }],
       }).success
     ).toBe(false);
   });

@@ -289,6 +289,19 @@ const NON_RETRYABLE_FLOW_ERRORS: Readonly<Record<string, true>> = {
   'ACCOUNT-DELETED': true,
 };
 
+const AUTH_ERROR_DESCRIPTORS: ReadonlyMap<string, AuthErrorDescriptor> = new Map([
+  ...Object.entries(STANDARD_OAUTH_ERRORS),
+  ...Object.entries(SHARED_AUTH_ERRORS),
+]);
+
+/**
+ * Resolves an auth error code against the shared and standard tables without consulting the
+ * object prototype. Shared guidance takes precedence over standard OAuth guidance.
+ */
+export function getAuthErrorDescriptor(errorCode: string): AuthErrorDescriptor | undefined {
+  return AUTH_ERROR_DESCRIPTORS.get(errorCode);
+}
+
 export type AuthErrorClass =
   | { kind: 'blocked' }
   | { kind: 'failed'; specificGuidance: boolean; retryable: boolean };
@@ -310,18 +323,12 @@ export function canonicalAuthErrorCode(errorCode: string): string {
 export function classifyAuthError(rawErrorCode: string): AuthErrorClass {
   const errorCode = canonicalAuthErrorCode(rawErrorCode);
   if (errorCode === 'BLOCKED') return { kind: 'blocked' };
-  if (Object.hasOwn(SHARED_AUTH_ERRORS, errorCode)) {
+  const descriptor = getAuthErrorDescriptor(errorCode);
+  if (descriptor) {
     return {
       kind: 'failed',
       specificGuidance: true,
-      retryable: SHARED_AUTH_ERRORS[errorCode as Exclude<AuthErrorType, 'BLOCKED'>].retryable,
-    };
-  }
-  if (Object.hasOwn(STANDARD_OAUTH_ERRORS, errorCode)) {
-    return {
-      kind: 'failed',
-      specificGuidance: true,
-      retryable: STANDARD_OAUTH_ERRORS[errorCode]?.retryable ?? false,
+      retryable: descriptor.retryable,
     };
   }
   return {

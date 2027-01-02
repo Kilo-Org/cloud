@@ -127,9 +127,9 @@ test('full inventory covers every family with the real base preserved', () => {
   const inventory = fullInventory({ base, baseValid: true, workspaceRows: fakeRows });
   assert.equal(inventory.base, base);
   assert.equal(inventory.baseValid, true);
-  assert.equal(inventory.families.web.length, 72);
+  assert.equal(inventory.families.web.length, 96);
   assert.deepEqual(inventory.families['cloud-agent'], [...CLOUD_AGENT_FULL_PARTS]);
-  assert.equal(inventory.cloudAgentLogical, 69);
+  assert.equal(inventory.cloudAgentLogical, 117);
   assert.equal(inventory.cloudAgentPhysical, CLOUD_AGENT_FULL_ROWS.length);
   assert.deepEqual(inventory.families.db, DB_SUITES);
   assert.deepEqual(inventory.families.scripts, [
@@ -143,8 +143,8 @@ test('full inventory covers every family with the real base preserved', () => {
   assert.deepEqual(inventory.families.typecheck, groups.typecheck_groups);
   assert.deepEqual(inventory.families.lint, groups.lint_groups);
   assert.equal(inventory.families.uts.length, 6);
-  assert.ok(inventory.families.workspaces.includes('cloudflare-sts#mint'));
-  for (let shard = 1; shard <= 4; shard++) {
+  assert.ok(inventory.families.workspaces.includes('cloudflare-sts#mint-core'));
+  for (let shard = 1; shard <= 8; shard++) {
     assert.ok(
       inventory.families.workspaces.includes(`cloudflare-uts#repo-script-${shard}`),
       `repo-script-${shard}`
@@ -442,9 +442,9 @@ test('format record carries family counts', () => {
       'full-inventory '.length
     )
   );
-  assert.equal(record.counts.web, 72);
-  assert.equal(record.counts['cloud-agent'], 69);
-  assert.equal(record.counts.db, 4);
+  assert.equal(record.counts.web, 96);
+  assert.equal(record.counts['cloud-agent'], 117);
+  assert.equal(record.counts.db, 5);
   assert.equal(record.counts.mobile, 29);
   assert.equal(record.counts.extension, 6);
 });

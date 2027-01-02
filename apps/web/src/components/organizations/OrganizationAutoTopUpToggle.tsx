@@ -11,7 +11,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -28,6 +27,10 @@ import { OrganizationAutoTopUpConfigureDialog } from './OrganizationAutoTopUpCon
 import { useOrganizationAutoTopUpToggleMutation } from './useOrganizationAutoTopUpToggleMutation';
 import { CreditExpiryNotice } from '@/components/payment/CreditExpiryNotice';
 import { AutoTopUpLoadFailure } from '@/components/payment/AutoTopUpLoadFailure';
+import {
+  createAutoTopUpInvalidationMutationCallbacks,
+  createAutoTopUpRedirectMutationCallbacks,
+} from '@/components/payment/autoTopUpMutationHandlers';
 
 type Props = {
   organizationId: string;
@@ -54,43 +57,31 @@ export function OrganizationAutoTopUpToggle({ organizationId }: Props) {
   const toggleMutation = useOrganizationAutoTopUpToggleMutation(organizationId);
 
   const changePaymentMethodMutation = useMutation(
-    trpc.organizations.autoTopUp.changePaymentMethod.mutationOptions({
-      onSuccess: result => {
-        toast.info('Redirecting to update payment method...');
-        window.location.href = result.redirectUrl;
-      },
-      onError: () => {
-        toast.error('Failed to create checkout session');
-      },
-    })
+    trpc.organizations.autoTopUp.changePaymentMethod.mutationOptions(
+      createAutoTopUpRedirectMutationCallbacks()
+    )
   );
 
   const updateAmountMutation = useMutation(
-    trpc.organizations.autoTopUp.updateAmount.mutationOptions({
-      onSuccess: () => {
-        toast.success('Automatic top up amount updated');
-        void queryClient.invalidateQueries({
-          queryKey: trpc.organizations.autoTopUp.getConfig.queryKey({ organizationId }),
-        });
-      },
-      onError: () => {
-        toast.error('Failed to update amount');
-      },
-    })
+    trpc.organizations.autoTopUp.updateAmount.mutationOptions(
+      createAutoTopUpInvalidationMutationCallbacks({
+        queryClient,
+        getQueryKey: () => trpc.organizations.autoTopUp.getConfig.queryKey({ organizationId }),
+        successMessage: 'Automatic top up amount updated',
+        errorMessage: 'Failed to update amount',
+      })
+    )
   );
 
   const updateThresholdMutation = useMutation(
-    trpc.organizations.autoTopUp.updateThreshold.mutationOptions({
-      onSuccess: () => {
-        toast.success('Automatic top up threshold updated');
-        void queryClient.invalidateQueries({
-          queryKey: trpc.organizations.autoTopUp.getConfig.queryKey({ organizationId }),
-        });
-      },
-      onError: () => {
-        toast.error('Failed to update threshold');
-      },
-    })
+    trpc.organizations.autoTopUp.updateThreshold.mutationOptions(
+      createAutoTopUpInvalidationMutationCallbacks({
+        queryClient,
+        getQueryKey: () => trpc.organizations.autoTopUp.getConfig.queryKey({ organizationId }),
+        successMessage: 'Automatic top up threshold updated',
+        errorMessage: 'Failed to update threshold',
+      })
+    )
   );
 
   const handleToggle = (checked: boolean) => {

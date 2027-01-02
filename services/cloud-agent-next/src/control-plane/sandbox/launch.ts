@@ -895,6 +895,13 @@ export async function runCreate(
   allocationId: string
 ): Promise<void> {
   owners.launch.begin(allocationId);
+  const activeStartupPreflights = new Set<AbortController>();
+  const abortStartupPreflights = () => {
+    for (const controller of activeStartupPreflights) {
+      controller.abort(new Error('Create attempt abandoned'));
+    }
+    activeStartupPreflights.clear();
+  };
   try {
     const state = await owners.allocation.read();
     if (state.kind !== 'creating' || state.allocationId !== allocationId) {
@@ -962,22 +969,28 @@ export async function runCreate(
       const accountAdmission =
         handoff?.accountAdmission ?? createAccountAdmissionContext(platform.env());
       launchAccountAdmission = accountAdmission;
-      const startupCommandFor = (launchDeadline: number) =>
-        withTimeout(
-          downloadedStartup({
-            env: platform.env(),
-            ctx: platform,
-            descriptor: selection.descriptor,
-            harness,
-            ...(freshOnly ? { requireFreshAllocation: true } : {}),
-            sandboxId: platform.sandboxId,
-            allocationId,
-            deadlineAt: launchDeadline + platform.timers().wrapperFirstConnectMs,
-            readSigningSecret: signingSecret.read,
-          }),
+      const startupCommandFor = (launchDeadline: number) => {
+        const controller = new AbortController();
+        activeStartupPreflights.add(controller);
+        const pending = downloadedStartup({
+          env: platform.env(),
+          ctx: platform,
+          descriptor: selection.descriptor,
+          harness,
+          ...(freshOnly ? { requireFreshAllocation: true } : {}),
+          sandboxId: platform.sandboxId,
+          allocationId,
+          deadlineAt: launchDeadline + platform.timers().wrapperFirstConnectMs,
+          readSigningSecret: signingSecret.read,
+          signal: controller.signal,
+        }).finally(() => activeStartupPreflights.delete(controller));
+        return withTimeout(
+          pending,
           remainingMs(launchDeadline),
-          'Runtime preflight timed out'
+          'Runtime preflight timed out',
+          () => controller.abort(new Error('Runtime preflight timed out'))
         );
+      };
       const workspaceIdentityAtStart = admissionWorkspaceIdentity(workspaceSpec);
       const desiredStateAtStart = workspaceSpec?.desiredState ?? null;
       const startupCommandTask = absorbLateRejection(startupCommandFor(createDeadline));
@@ -1022,7 +1035,10 @@ export async function runCreate(
         launchEnvTask,
         containerAccountTask,
         admissionTask,
-      ]);
+      ]).catch(error => {
+        abortStartupPreflights();
+        throw error;
+      });
       createFreshAdmission = handoff ? handoff.freshAdmission : freshAdmission;
       const retainedWorkspace = adapter.retainedWorkspace;
       let restoringRetainedDisk = false;
@@ -1720,6 +1736,7 @@ export async function runCreate(
       logSnapshotCreateFailure?.(willRetrySnapshotCreate);
     }
   } finally {
+    abortStartupPreflights();
     clearAdmissionHandoff(owners, allocationId);
     owners.launch.end();
     await resumePreparationAfterStop(platform, owners);

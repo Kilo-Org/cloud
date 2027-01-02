@@ -1,3 +1,4 @@
+import { withTimeout } from '@kilocode/worker-utils';
 import { asc, eq } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
@@ -9,6 +10,7 @@ import { getSessionSyncDOStub } from '../SessionSyncDO';
 import { target, toSummaryColumns, trackInputSchema } from './summary';
 
 export const ERASURE_PAGE_ITEMS = 16;
+export const ERASURE_RPC_TIMEOUT_MS = 10_000;
 const RETRY_MS = 60_000;
 const eraseInput = z.strictObject({ userID: userIDSchema });
 type Db = DrizzleSqliteDODatabase;
@@ -67,15 +69,27 @@ export async function alarm(db: Db, ctx: DurableObjectState, env: Env): Promise<
       .orderBy(asc(createdSessions.target))
       .limit(ERASURE_PAGE_ITEMS)
       .all();
-    for (const entry of page) {
-      const tenant = { type: entry.tenant_type, id: entry.tenant_id };
-      const result = await getSessionSyncDOStub(env, {
-        tenant,
-        sessionID: entry.session_id,
-      }).eraseForUser({ principal: { userID: job.user_id, tenant }, sessionID: entry.session_id });
-      if (!result.ok) throw new Error('Session account erasure unavailable');
-      db.delete(createdSessions).where(eq(createdSessions.target, entry.target)).run();
-    }
+    const results = await Promise.allSettled(
+      page.map(async entry => {
+        const tenant = { type: entry.tenant_type, id: entry.tenant_id };
+        const rpc = getSessionSyncDOStub(env, {
+          tenant,
+          sessionID: entry.session_id,
+        }).eraseForUser({
+          principal: { userID: job.user_id, tenant },
+          sessionID: entry.session_id,
+        });
+        const result = await withTimeout<Result<null>>(
+          Promise.resolve(rpc) as Promise<Result<null>>,
+          ERASURE_RPC_TIMEOUT_MS,
+          'Session account erasure timed out'
+        );
+        if (!result.ok) throw new Error('Session account erasure unavailable');
+        db.delete(createdSessions).where(eq(createdSessions.target, entry.target)).run();
+      })
+    );
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
     await schedule(db, ctx);
   } catch (error) {
     await ctx.storage.setAlarm(Date.now() + RETRY_MS);

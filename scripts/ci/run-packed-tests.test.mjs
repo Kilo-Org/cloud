@@ -471,8 +471,10 @@ test('worker caps honor lower workspace config limits', () => {
   const capOf = m => memberEnv(m, {}, '/tmp/x').VITEST_MAX_WORKERS;
   assert.equal(capOf(member('event-service', 0)), '1');
   assert.equal(capOf(member('cloudflare-sts', 0, 'node-1')), '1');
+  assert.equal(capOf(member('notifications', 0, 'node')), '1');
+  assert.equal(capOf(member('notifications', 0, 'workers-1')), String(PACKED_WORKER_CAP));
   assert.equal(capOf(member('cloudflare-uts', 0, 'shard-1')), '2');
-  for (let shard = 1; shard <= 4; shard++) {
+  for (let shard = 1; shard <= 8; shard++) {
     const cap = capOf(member('cloudflare-uts', 0, `repo-script-${shard}`));
     assert.equal(cap, String(PACKED_WORKER_CAP), `repo-script-${shard} keeps the Node cap`);
     assert.notEqual(cap, '2', `repo-script-${shard} is not capped to Workerd`);
@@ -484,6 +486,7 @@ test('worker caps honor lower workspace config limits', () => {
 test('no packed command loads a config whose worker limit the packed cap raises', () => {
   const root = fileURLToPath(new URL('../..', import.meta.url));
   const offenders = [];
+  const scannedConfigs = new Set();
   const configArgs = text =>
     [...String(text).matchAll(/--config[= ]([^\s]+)/g)].map(m => m[1].replace(/['"]/g, ''));
   for (const dir of workspaceDirs(root)) {
@@ -503,12 +506,14 @@ test('no packed command loads a config whose worker limit the packed cap raises'
         suite,
         runner: 'blacksmith-4vcpu-ubuntu-2404',
       })),
-    ].filter(m =>
-      isPackable(m, {
-        runnerMedium: 'blacksmith-4vcpu-ubuntu-2404',
-        runnerDefault: 'blacksmith-2vcpu-ubuntu-2404',
-        heartbeatResponsible: false,
-      })
+    ].filter(
+      m =>
+        isPackable(m, {
+          runnerMedium: 'blacksmith-4vcpu-ubuntu-2404',
+          runnerDefault: 'blacksmith-2vcpu-ubuntu-2404',
+          heartbeatResponsible: false,
+        }) ||
+        (m.name === 'cloudflare-uts' && m.suite?.startsWith('repo-script-'))
     );
     for (const variant of variants) {
       let argv;
@@ -537,6 +542,7 @@ test('no packed command loads a config whose worker limit the packed cap raises'
       if (/(^|\s)jest(\s|$)/.test(scriptText))
         for (const f of onDisk) if (/^jest\.config\./.test(f)) files.add(f);
       for (const file of files) {
+        scannedConfigs.add(`${dir}/${file}`);
         let text;
         try {
           text = readFileSync(join(root, dir, file), 'utf8');
@@ -591,6 +597,10 @@ test('no packed command loads a config whose worker limit the packed cap raises'
     }
   }
   assert.deepEqual(offenders, []);
+  assert.ok(
+    scannedConfigs.has('services/uts/vitest.node.config.ts'),
+    'isolated UTS repo-script shards still have their Node config scanned'
+  );
   // The one listed limit still matches its config.
   const utsConfig = readFileSync(join(root, 'services/uts/vitest.config.ts'), 'utf8');
   assert.match(utsConfig, /maxWorkers:\s*Math\.min\(2,/);

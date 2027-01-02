@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as WorkerUtils from '@kilocode/worker-utils';
+import type * as SessionCreationFenceModule from '../services/session-creation-fence';
 import type * as SessionTitleModule from '../services/session-title';
 
 vi.mock('cloudflare:workers', () => ({
@@ -13,7 +14,10 @@ vi.mock('../dos/SessionIngestDO', () => ({
   getSessionIngestDO: vi.fn(() => ({ isRetired: vi.fn(async () => false) })),
 }));
 vi.mock('../ingest/direct-ingest', () => ({ handleDirectIngestRequest: vi.fn() }));
-vi.mock('../services/session-access', () => ({ resolveAccessibleKiloSession: vi.fn() }));
+vi.mock('../services/session-access', () => ({
+  resolveAccessibleKiloSession: vi.fn(),
+  verifyVerifiedKiloSessionAccess: vi.fn(),
+}));
 vi.mock('../services/session-export', () => ({ getSessionExport: vi.fn() }));
 vi.mock('../services/session-title', async importOriginal => ({
   ...(await importOriginal<typeof SessionTitleModule>()),
@@ -21,6 +25,10 @@ vi.mock('../services/session-title', async importOriginal => ({
 }));
 vi.mock('../services/user-session-admission', () => ({
   canCreateCliSessionForUser: vi.fn(),
+}));
+vi.mock('../services/session-creation-fence', async importOriginal => ({
+  ...(await importOriginal<typeof SessionCreationFenceModule>()),
+  readCommittedSessionRetirement: vi.fn(),
 }));
 vi.mock('../session-events', () => ({
   mapSessionEventRow: vi.fn(),
@@ -42,6 +50,7 @@ import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { getSessionExport } from '../services/session-export';
 import { applyReportedSessionTitle } from '../services/session-title';
+import { readCommittedSessionRetirement } from '../services/session-creation-fence';
 import { cloudAgentSessionScopeApi } from './cloud-agent-session-scope';
 
 // The worktree-scope module is deliberately not mocked: these requests run the
@@ -98,22 +107,47 @@ function v2Headers() {
   };
 }
 
-function makeDb(options: { sessionRows: unknown[]; ancestryRows: unknown[] }) {
-  const sessionRowResults = [...options.sessionRows];
-  const chain = {
-    from: vi.fn(() => chain),
-    where: vi.fn(() => chain),
-    limit: vi.fn(async () => sessionRowResults.shift() ?? []),
+type ResolutionTarget = {
+  sessionId: string;
+  parentSessionId: string | null;
+  organizationId?: string | null;
+  cloudAgentSessionId: string | null;
+  cloudAgentSessionScopeId: string | null;
+  cloudAgentWorktreeId: string | null;
+};
+
+function resolutionRow(
+  target: ResolutionTarget,
+  root: ResolutionTarget | null = null
+): Record<string, unknown> {
+  return {
+    targetSessionId: target.sessionId,
+    targetParentSessionId: target.parentSessionId,
+    targetOrganizationId: target.organizationId ?? null,
+    targetCloudAgentSessionId: target.cloudAgentSessionId,
+    targetCloudAgentSessionScopeId: target.cloudAgentSessionScopeId,
+    targetCloudAgentWorktreeId: target.cloudAgentWorktreeId,
+    rootSessionId: root?.sessionId ?? null,
+    rootParentSessionId: null,
+    rootCloudAgentSessionId: root?.cloudAgentSessionId ?? null,
+    rootCloudAgentSessionScopeId: root?.cloudAgentSessionScopeId ?? null,
   };
-  const select = vi.fn(() => chain);
-  const execute = vi.fn(async () => ({ rows: options.ancestryRows }));
-  return { select, execute, chain };
+}
+
+function makeDb(options: { resolutionRows: unknown[] }) {
+  const rows = [...options.resolutionRows];
+  const select = vi.fn(() => {
+    throw new Error('scoped resolution must not execute a separate select');
+  });
+  const execute = vi.fn(async () => ({ rows: rows.shift() ?? [] }));
+  return { select, execute };
 }
 
 describe('Cloud Agent session scope membership on the v2 route', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     workerUtils.hasOrganizationAccess.mockResolvedValue(true);
+    vi.mocked(readCommittedSessionRetirement).mockResolvedValue(false);
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
       getScopedChildAccessWithEpoch: vi.fn(async () => ({ access: null, epoch: 0 })),
       putScopedChildValidated: vi.fn(async () => undefined),
@@ -132,7 +166,7 @@ describe('Cloud Agent session scope membership on the v2 route', () => {
   ])(
     'answers 404 for $name of a session whose ancestry reaches a different root, without writing',
     async ({ method, suffix, body }) => {
-      const fake = makeDb({ sessionRows: [[outsiderRow]], ancestryRows: [foreignRootRow] });
+      const fake = makeDb({ resolutionRows: [[resolutionRow(outsiderRow, foreignRootRow)]] });
       vi.mocked(getWorkerDb).mockReturnValue(fake as never);
 
       const response = await makeApp().fetch(
@@ -149,10 +183,10 @@ describe('Cloud Agent session scope membership on the v2 route', () => {
         success: false,
         error: 'session_not_found',
       });
-      // The child lookup returned a row, so the denial is the ancestry
-      // re-derivation and not an earlier shape check.
-      expect(fake.chain.limit).toHaveBeenCalled();
-      expect(fake.execute).toHaveBeenCalled();
+      // The combined lookup returned a root, so the denial is authorization
+      // and not an absent row.
+      expect(fake.select).not.toHaveBeenCalled();
+      expect(fake.execute).toHaveBeenCalledTimes(1);
       expect(handleDirectIngestRequest).not.toHaveBeenCalled();
       expect(getSessionExport).not.toHaveBeenCalled();
       expect(applyReportedSessionTitle).not.toHaveBeenCalled();
@@ -169,7 +203,7 @@ describe('Cloud Agent session scope membership on the v2 route', () => {
       body: JSON.stringify({ title: 'Reported title', generated: false }),
     },
   ])('answers 404 for $name of an unknown session', async ({ method, suffix, body }) => {
-    const fake = makeDb({ sessionRows: [[]], ancestryRows: [] });
+    const fake = makeDb({ resolutionRows: [] });
     vi.mocked(getWorkerDb).mockReturnValue(fake as never);
 
     const response = await makeApp().fetch(
@@ -193,8 +227,10 @@ describe('Cloud Agent session scope membership on the v2 route', () => {
 
   it('reaches the write for ingest and export of a descendant of the asserted member root', async () => {
     const fake = makeDb({
-      sessionRows: [[outsiderRow], [outsiderRow]],
-      ancestryRows: [memberRootRow],
+      resolutionRows: [
+        [resolutionRow(outsiderRow, memberRootRow)],
+        [resolutionRow(outsiderRow, memberRootRow)],
+      ],
     });
     vi.mocked(getWorkerDb).mockReturnValue(fake as never);
     vi.mocked(handleDirectIngestRequest).mockResolvedValue({

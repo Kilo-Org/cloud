@@ -318,8 +318,6 @@ it('keeps enrolled credentials behind a runtime reader outside explicitly approv
     'apps/web/src/lib/providers/metadata-cache/refresh-metadata-cache.ts: OPENAI_CHATGPT_API_KEY': true,
     'packages/web-shared/src/lib/r2/ai-provider-metadata-bucket.ts: R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY': true,
     'packages/web-shared/src/lib/r2/ai-provider-metadata-bucket.ts: R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID': true,
-    // The database bootstrap parses the rollback URL only in env and local script modes.
-    'apps/web/src/lib/data-export/db.ts: DATA_EXPORT_POSTGRES_URL': true,
     'packages/web-shared/src/lib/redis.ts: UPSTASH_REDIS_REST_TOKEN': true,
   };
   const unexpected: string[] = [];

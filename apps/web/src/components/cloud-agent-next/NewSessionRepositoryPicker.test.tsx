@@ -89,6 +89,15 @@ function renderPicker(repositories: RepositoryOption[], onSelect = jest.fn()) {
 }
 
 describe('NewSessionRepositoryPicker', () => {
+  it('exposes an accessible name on the search combobox input', () => {
+    const { container, cleanup } = renderPicker(createRepositories(3));
+    try {
+      expect(searchInputProps(container)['aria-label']).toBe('Search repositories');
+    } finally {
+      cleanup();
+    }
+  });
+
   it('mounts a bounded window and searches the full catalog including offscreen rows', () => {
     const repositories = createRepositories(2000);
     const { container, cleanup, onSelect } = renderPicker(repositories);

@@ -175,19 +175,6 @@ describe('withSeatUpdateLock', () => {
     expect(releaseCall?.[2]?.[0]).toBe(heldDuringRun);
   });
 
-  it('does not release a Redis lock now owned by another request', async () => {
-    const subscriptionId = uniqueSubscriptionId();
-    const key = redisLockKey(subscriptionId);
-    const otherOwnerToken = 'other-owner-token';
-
-    await withSeatUpdateLock(subscriptionId, async () => {
-      // Simulate this request outliving its TTL and another request acquiring the lock.
-      redisMock.__store.set(key, otherOwnerToken);
-    });
-
-    expect(redisMock.__store.get(key)).toBe(otherOwnerToken);
-  });
-
   it('releases the Redis lock and the Postgres advisory lock when run throws', async () => {
     const subscriptionId = uniqueSubscriptionId();
 

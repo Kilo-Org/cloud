@@ -450,6 +450,38 @@ describe('viewed-files', () => {
     expect(store.has('pr-review-viewed')).toBe(false);
   });
 
+  it('persists the clear fence before deletion so a restart mid-clear stays blocked', async () => {
+    setKvShard('octocat/hello-world#42', { headSha: SHA1, viewedPaths: ['a.ts'] });
+    const deleteEntered = Promise.withResolvers<undefined>();
+    const releaseDelete = Promise.withResolvers<undefined>();
+    kvMock.clearScope.mockImplementationOnce(async scope => {
+      deleteEntered.resolve(undefined);
+      await releaseDelete.promise;
+      await clearKvScope(scope);
+    });
+
+    const clearing = clearViewedFiles();
+    try {
+      await deleteEntered.promise;
+      expect(store.get('pr-review-viewed-clear-pending')).toBe('1');
+
+      // Simulate a relaunch while deletion is still in flight and before any
+      // failure handler has run.
+      vi.resetModules();
+      const fresh = await import('./viewed-files');
+      await expect(fresh.getViewedFiles(REF, SHA1)).resolves.toEqual([]);
+      await fresh.toggleViewedFile({ ...REF, headSha: SHA1, path: 'b.ts' });
+      expect(getKvShard('octocat/hello-world#42')).toEqual({
+        headSha: SHA1,
+        viewedPaths: ['a.ts'],
+      });
+    } finally {
+      releaseDelete.resolve(undefined);
+      await clearing;
+    }
+    expect(store.has('pr-review-viewed-clear-pending')).toBe(false);
+  });
+
   it('drops a toggle that was still in flight when the account boundary cleared the set', async () => {
     setKvShard('octocat/hello-world#42', { headSha: SHA1, viewedPaths: ['a.ts'] });
     const writing = Promise.withResolvers<undefined>();
@@ -1099,8 +1131,10 @@ describe('viewed-files', () => {
     vi.useFakeTimers();
     try {
       store.set('pr-review-viewed-clear-pending', '1');
+      const clearScopeEntered = Promise.withResolvers<undefined>();
       kvMock.clearScope.mockImplementation(scope => {
         if (scope === SCOPE) {
+          clearScopeEntered.resolve(undefined);
           return Promise.reject(new Error('database locked'));
         }
         return clearKvScope(scope);
@@ -1131,9 +1165,10 @@ describe('viewed-files', () => {
           return error;
         }
       })();
+      releaseDelete.resolve(undefined);
+      await clearScopeEntered.promise;
       await vi.runAllTimersAsync();
 
-      releaseDelete.resolve(undefined);
       const outcome = await clearing;
       await reading;
 

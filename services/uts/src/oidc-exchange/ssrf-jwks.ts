@@ -35,8 +35,12 @@ const DISCOVERY_NEGATIVE_CACHE_TTL_MS = 30 * 1000;
 const DISCOVERY_CACHE_MAX_ENTRIES = 256;
 /** Workload OIDC/SSF keeps the original five-minute key-set lifetime on the shared cache. */
 const ISSUER_JWKS_TTL_MS = 5 * 60 * 1000;
-/** How long a cache miss waits for another request's refresh before fetching itself. */
-const DISCOVERY_INFLIGHT_JOIN_DEADLINE_MS = 2_000;
+/** Grace beyond the upstream fetch timeouts before a leader slot is considered stale. */
+const DISCOVERY_INFLIGHT_GRACE_MS = 1_000;
+/** A JWKS-only refresh issues one upstream fetch; full discovery issues two sequentially. */
+const JWKS_INFLIGHT_TTL_MS = JWKS_FETCH_TIMEOUT_MS + DISCOVERY_INFLIGHT_GRACE_MS;
+/** How long a cache miss waits for another request's refresh before failing fast. */
+const DISCOVERY_INFLIGHT_JOIN_DEADLINE_MS = 2 * JWKS_FETCH_TIMEOUT_MS + DISCOVERY_INFLIGHT_GRACE_MS;
 /** How often a waiting miss checks whether the in-flight refresh settled. */
 const DISCOVERY_INFLIGHT_POLL_MS = 10;
 const DISCOVERY_INFLIGHT_MAX_POLLS = Math.ceil(
@@ -96,23 +100,32 @@ const discoveryCache = new Map<string, DiscoveryMetadata>();
  * Discovery/JWKS refresh in flight per discovery URL, as plain data: concurrent misses poll the
  * cache instead of awaiting another request's Promise, which workerd may cancel with that request.
  */
-const discoveryInFlight = new Map<string, { startedAt: number }>();
+const discoveryInFlight = new Map<string, { startedAt: number; ttlMs: number }>();
 
-/** Prune stale leaders (e.g. requests cancelled before `finally`) and bound the registry. */
-function registerDiscoveryInFlight(discoveryUrl: string, slot: { startedAt: number }): void {
+/**
+ * Prune expired leaders (e.g. requests cancelled before `finally`) and bound the registry.
+ * Returns false without evicting a live leader for the same discovery URL, so callers can fail
+ * fast instead of starting duplicate upstream fetches.
+ */
+function tryClaimDiscoveryInFlight(
+  discoveryUrl: string,
+  slot: { startedAt: number; ttlMs: number }
+): boolean {
   const nowMs = slot.startedAt;
   for (const [key, entry] of discoveryInFlight) {
-    if (nowMs - entry.startedAt >= DISCOVERY_INFLIGHT_JOIN_DEADLINE_MS) {
+    if (nowMs - entry.startedAt >= entry.ttlMs) {
       discoveryInFlight.delete(key);
     }
   }
   if (discoveryInFlight.has(discoveryUrl)) {
-    discoveryInFlight.delete(discoveryUrl);
-  } else if (discoveryInFlight.size >= DISCOVERY_INFLIGHT_MAX_ENTRIES) {
+    return false;
+  }
+  if (discoveryInFlight.size >= DISCOVERY_INFLIGHT_MAX_ENTRIES) {
     const oldestKey = discoveryInFlight.keys().next().value;
     if (oldestKey !== undefined) discoveryInFlight.delete(oldestKey);
   }
   discoveryInFlight.set(discoveryUrl, slot);
+  return true;
 }
 
 function getDiscoveryMetadata(discoveryUrl: string): DiscoveryMetadata | undefined {
@@ -397,7 +410,7 @@ export async function fetchIssuerJwksWithStatus(
       const leader = discoveryInFlight.get(discoveryUrl);
       if (leader === undefined) break;
       const nowMs = Date.now();
-      if (nowMs - leader.startedAt >= DISCOVERY_INFLIGHT_JOIN_DEADLINE_MS) break;
+      if (nowMs - leader.startedAt >= leader.ttlMs) break;
       if (nowMs >= joinDeadline || joinPolls <= 0) break;
       if (!joinedLeader) {
         joinedLeader = true;
@@ -411,8 +424,13 @@ export async function fetchIssuerJwksWithStatus(
     }
     if (waited) continue;
 
-    const slot = { startedAt: Date.now() };
-    registerDiscoveryInFlight(discoveryUrl, slot);
+    const slot = {
+      startedAt: Date.now(),
+      ttlMs: cachedAction === null ? DISCOVERY_INFLIGHT_JOIN_DEADLINE_MS : JWKS_INFLIGHT_TTL_MS,
+    };
+    if (!tryClaimDiscoveryInFlight(discoveryUrl, slot)) {
+      throw new Error('OIDC issuer temporarily unavailable (in-flight refresh timed out)');
+    }
     try {
       if (cachedAction !== null) {
         const { cached: actionCached, jwksUri, forceRefresh } = cachedAction;

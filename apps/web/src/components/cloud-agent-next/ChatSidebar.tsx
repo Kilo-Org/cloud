@@ -2062,9 +2062,7 @@ export function ChatSidebar({
                     >
                       {group.label}
                     </div>
-                    {group.items.map(item =>
-                      item.type === 'session' ? renderSession(item.session) : renderWorktree(item)
-                    )}
+                    {group.items.map(item => renderSession(item.session))}
                   </div>
                 ))}
               </>

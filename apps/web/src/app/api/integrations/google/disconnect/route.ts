@@ -1,16 +1,8 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { z } from 'zod';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
-import {
-  assertOAuthOrganizationSso,
-  buildInteractiveOrganizationSsoContext,
-  OrganizationSsoRequiredError,
-  signedOrganizationScopeMismatchResponse,
-} from '@/lib/integrations/oauth/common';
 import { getActiveInstance, getActiveOrgInstance } from '@/lib/kiloclaw/instance-registry';
 import { clearKiloClawGoogleOAuthConnection } from '@/lib/kiloclaw/google-oauth-connections';
 import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
@@ -19,8 +11,10 @@ import {
   GOOGLE_OAUTH_ERROR_CODE,
   GOOGLE_OAUTH_SUCCESS_CODE,
 } from '@/lib/integrations/google/oauth-outcomes';
-
-const OrganizationIdSchema = z.string().uuid();
+import {
+  enforceGoogleOAuthOrganizationAccess,
+  resolveGoogleOAuthOrganizationIdParam,
+} from '@/lib/integrations/google/oauth-auth';
 
 function isSameOriginMutation(request: NextRequest): boolean {
   const origin = request.headers.get('origin');
@@ -57,47 +51,17 @@ export async function POST(request: NextRequest) {
     const { user } = auth;
 
     const organizationIdParam = request.nextUrl.searchParams.get('organizationId');
-    const scopeMismatch = signedOrganizationScopeMismatchResponse(auth, organizationIdParam);
-    if (scopeMismatch) return scopeMismatch;
-    if (organizationIdParam) {
-      const parsedOrgId = OrganizationIdSchema.safeParse(organizationIdParam);
-      if (!parsedOrgId.success) {
-        return NextResponse.redirect(
-          new URL(
-            buildGoogleOAuthSettingsPath(
-              undefined,
-              'error',
-              GOOGLE_OAUTH_ERROR_CODE.INVALID_ORGANIZATION
-            ),
-            APP_URL
-          ),
-          303
-        );
-      }
-      organizationId = parsedOrgId.data;
-      await ensureMemberOrganizationAccess(user, organizationId);
-      try {
-        await assertOAuthOrganizationSso(
-          buildInteractiveOrganizationSsoContext(auth),
-          organizationId
-        );
-      } catch (error) {
-        if (error instanceof OrganizationSsoRequiredError) {
-          return NextResponse.redirect(
-            new URL(
-              buildGoogleOAuthSettingsPath(
-                organizationId,
-                'error',
-                GOOGLE_OAUTH_ERROR_CODE.UNAUTHORIZED
-              ),
-              APP_URL
-            ),
-            303
-          );
-        }
-        throw error;
-      }
-    }
+    const resolvedOrganizationId = resolveGoogleOAuthOrganizationIdParam(
+      auth,
+      organizationIdParam,
+      { redirectStatus: 303 }
+    );
+    if (!resolvedOrganizationId.ok) return resolvedOrganizationId.response;
+    organizationId = resolvedOrganizationId.organizationId;
+    const accessResponse = await enforceGoogleOAuthOrganizationAccess(auth, organizationId, {
+      redirectStatus: 303,
+    });
+    if (accessResponse) return accessResponse;
 
     const instance = organizationId
       ? await getActiveOrgInstance(user.id, organizationId)

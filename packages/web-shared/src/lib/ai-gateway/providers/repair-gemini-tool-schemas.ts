@@ -1,7 +1,4 @@
-import {
-  CLIENT_SCHEMA_MAX_DEPTH,
-  CLIENT_SCHEMA_NODE_BUDGET,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/client-schema-budget';
+import { collectSchemaNodesWithinBudget } from '@kilocode/web-shared/lib/ai-gateway/providers/client-schema-budget';
 import {
   forEachChildSchema,
   isRecord,
@@ -493,26 +490,9 @@ function repairGeminiJsonSchemaWithBudget(schema: unknown, budget: { remaining: 
 
   // Collect the schema nodes while checking the walk bounds, so an over-budget
   // schema is left untouched and every node is enumerated only once.
-  const nodes: Record<string, unknown>[] = [];
-  const parents: number[] = [];
-  const pending: { node: unknown; depth: number; parent: number }[] = [
-    { node: schema, depth: 0, parent: -1 },
-  ];
-  let visited = 0;
-  let overBudget = false;
-  for (let frame = pending.pop(); frame !== undefined; frame = pending.pop()) {
-    if (!isRecord(frame.node)) continue;
-    if (++visited > CLIENT_SCHEMA_NODE_BUDGET || frame.depth > CLIENT_SCHEMA_MAX_DEPTH) return 0;
-    const index = nodes.length;
-    nodes.push(frame.node);
-    parents.push(frame.parent);
-    const depth = frame.depth + 1;
-    forEachChildSchema(frame.node, child => {
-      if (visited + pending.length >= CLIENT_SCHEMA_NODE_BUDGET) overBudget = true;
-      else pending.push({ node: child, depth, parent: index });
-    });
-    if (overBudget) return 0;
-  }
+  const collected = collectSchemaNodesWithinBudget(schema);
+  if (!collected) return 0;
+  const { nodes, parents } = collected;
 
   let repaired = 0;
   const rewritten = new Set<number>();

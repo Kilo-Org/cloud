@@ -141,5 +141,8 @@ export async function run(): Promise<void> {
 }
 
 if (require.main === module) {
-  run().then(console.log, console.error);
+  run().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
 }

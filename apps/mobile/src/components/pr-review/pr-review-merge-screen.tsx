@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { type ReactNode, useMemo } from 'react';
+import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
 import { useTranslation } from 'react-i18next';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 
@@ -15,6 +16,7 @@ import {
   isAllowedMergeMethod,
   type PrMergeMethod,
 } from '@/lib/pr-review/merge/merge-blocked-reasons';
+import { isValidHeadSha, normalizeHeadSha } from '@/lib/pr-review/merge/head-sha';
 import { parseParam } from '@/lib/route-params';
 import {
   buildPrMergeStateQueryOptions,
@@ -34,6 +36,7 @@ type Params = {
   number: string;
   mode?: string;
   method?: string;
+  expectedHeadSha?: string | string[];
   // Provider route shape (`[platform]/[...identity]/merge`).
   platform?: string;
   identity?: string[] | string;
@@ -54,12 +57,18 @@ export function PrReviewMergeScreen() {
   const { t } = useTranslation();
   const params = useLocalSearchParams<Params>();
 
+  const rawExpectedHeadSha = parseParam(params.expectedHeadSha);
+  const reviewedHeadSha = isValidHeadSha(rawExpectedHeadSha)
+    ? normalizeHeadSha(rawExpectedHeadSha)
+    : null;
+  const hasExpectedHeadSha = reviewedHeadSha !== null;
+
   // The provider route carries the identity segments; the GitHub route the
   // plain triple. Exactly one parses — the provider layout redirects a
   // hand-built `/pr-review/github/...` link to the GitHub route.
   const route = useProviderPrSheetRoute(params);
   const { providerRef, owner, repo, number, eyebrow } = route;
-  const { scope, overviewQuery: pr } = useProviderPrSheetOverview(route);
+  const { scope, overviewQuery: pr } = useProviderPrSheetOverview(route, hasExpectedHeadSha);
 
   const mode = params.mode === 'enable-auto-merge' ? 'enable-auto-merge' : 'merge';
   const requestedMethod = parseParam(params.method) ?? '';
@@ -89,7 +98,10 @@ export function PrReviewMergeScreen() {
     providerCapabilitiesIdentity(scope),
     {
       enabled:
-        needsAutoMergeCapability && scope.ref.platform !== 'github' && isProviderScopeReady(scope),
+        hasExpectedHeadSha &&
+        needsAutoMergeCapability &&
+        scope.ref.platform !== 'github' &&
+        isProviderScopeReady(scope),
     }
   );
   const capabilitiesQuery = useQuery(capabilitiesOptions);
@@ -98,10 +110,10 @@ export function PrReviewMergeScreen() {
   // The s2/s3 merge gate, provider arms only (GitHub's gate derives from the
   // overview DTO in the merge section — the GitHub arm's query registers
   // disabled and never touches the `providerReview` namespace).
-  const mergeStateOptions = useMemo(
-    () => buildPrMergeStateQueryOptions(trpc, scope),
-    [trpc, scope]
-  );
+  const mergeStateOptions = useMemo(() => {
+    const options = buildPrMergeStateQueryOptions(trpc, scope);
+    return { ...options, enabled: Boolean(options.enabled) && hasExpectedHeadSha };
+  }, [trpc, scope, hasExpectedHeadSha]);
   const mergeStateQuery = useQuery(mergeStateOptions);
 
   // The sheet mounts only once its reads HAVE DATA, so its content never
@@ -119,13 +131,28 @@ export function PrReviewMergeScreen() {
   const mergeStateReady = !isProviderArm || providerMergeState !== undefined;
   const capabilitiesReady = !needsAutoMergeCapability || capabilitiesQuery.data !== undefined;
 
-  if (pr.data && mergeStateReady && capabilitiesReady) {
+  if (
+    reviewedHeadSha !== null &&
+    pr.data &&
+    isValidHeadSha(pr.data.headSha) &&
+    normalizeHeadSha(pr.data.headSha) === reviewedHeadSha &&
+    mergeStateReady &&
+    capabilitiesReady
+  ) {
+    const liveHeadSha = normalizeHeadSha(pr.data.headSha);
+    const sheetIdentity = providerPrScopedKey(
+      providerRef ?? undefined,
+      `${owner}/${repo}#${number}`
+    );
+    const sheetKey = `${sheetIdentity}:${reviewedHeadSha}`;
     return (
       <PrMergeSheet
+        key={sheetKey}
         owner={owner}
         repoName={repo}
         number={number}
-        headSha={pr.data.headSha}
+        headSha={liveHeadSha}
+        reviewedHeadSha={reviewedHeadSha}
         isCrossRepo={pr.data.isCrossRepo}
         prNodeId={pr.data.prNodeId}
         title={pr.data.title}
@@ -151,14 +178,32 @@ export function PrReviewMergeScreen() {
     );
   }
 
-  const body: ReactNode =
+  const headRejected =
+    reviewedHeadSha === null ||
+    (pr.data !== undefined
+      ? !isValidHeadSha(pr.data.headSha) || normalizeHeadSha(pr.data.headSha) !== reviewedHeadSha
+      : false);
+  let body: ReactNode = null;
+  if (headRejected) {
+    body = (
+      <QueryError
+        variant="server"
+        title={t('prReview.merge.loadFailedTitle')}
+        message={t('prReview.mutationError.conflict')}
+      />
+    );
+  } else if (
     pr.isLoading ||
     (isProviderArm && mergeStateQuery.isLoading) ||
-    (needsAutoMergeCapability && capabilitiesQuery.isLoading) ? (
+    (needsAutoMergeCapability && capabilitiesQuery.isLoading)
+  ) {
+    body = (
       <CenteredState>
         <ActivityIndicator size="small" color={colors.mutedForeground} />
       </CenteredState>
-    ) : (
+    );
+  } else {
+    body = (
       <QueryError
         variant="server"
         title={t('prReview.merge.loadFailedTitle')}
@@ -183,6 +228,7 @@ export function PrReviewMergeScreen() {
         }
       />
     );
+  }
 
   return (
     <>

@@ -20,6 +20,7 @@ import {
   storedAssistantMessageCostUsd,
   storedMessageCostUsd,
   terminationReasonForClose,
+  toolCallSignature,
   type DecideLivePersistArgs,
   type SessionMetrics,
   type TerminationReason,
@@ -158,6 +159,68 @@ describe('computeSessionMetrics', () => {
     const result = computeSessionMetrics(items, 'completed');
     // 3 calls with same input = 3 stuck; the unique /b call is not counted
     expect(result.stuckToolCallCount).toBe(3);
+  });
+
+  it('counts stuck tool calls with large inputs without retaining payload-sized keys', () => {
+    const payload = 'x'.repeat(256_000);
+    const items = Array.from({ length: 3 }, () =>
+      makeItem('part', {
+        type: 'tool',
+        tool: 'write_file',
+        state: { status: 'completed', input: { path: '/big', content: payload } },
+      })
+    );
+    const result = computeSessionMetrics(items, 'completed');
+    expect(result.stuckToolCallCount).toBe(3);
+  });
+
+  it('hashes tool signatures to a fixed bounded length', () => {
+    const small = toolCallSignature('write_file', { content: 'a' });
+    const huge = toolCallSignature('write_file', { content: 'a'.repeat(1_000_000) });
+    expect(small).toMatch(/^[0-9a-f]{16}$/);
+    expect(huge).toMatch(/^[0-9a-f]{16}$/);
+    expect(huge.length).toBe(small.length);
+  });
+
+  it('distinguishes inputs that differ only at the end of a long shared prefix', () => {
+    const prefix = 'shared-prefix-'.repeat(50_000);
+    const left = toolCallSignature('write_file', { content: `${prefix}a` });
+    const right = toolCallSignature('write_file', { content: `${prefix}b` });
+    const leftArray = toolCallSignature('read_file', { items: [prefix, 'a'] });
+    const rightArray = toolCallSignature('read_file', { items: [prefix, 'b'] });
+    expect(left).not.toBe(right);
+    expect(leftArray).not.toBe(rightArray);
+  });
+
+  it('mixes every code unit into both signature lanes regardless of position', () => {
+    const base = toolCallSignature('write_file', { content: 'abcdefghij' });
+    const evenChanged = toolCallSignature('write_file', { content: 'Xbcdefghij' });
+    const oddChanged = toolCallSignature('write_file', { content: 'aXcdefghij' });
+
+    expect(evenChanged.slice(0, 8)).not.toBe(base.slice(0, 8));
+    expect(evenChanged.slice(8)).not.toBe(base.slice(8));
+    expect(oddChanged.slice(0, 8)).not.toBe(base.slice(0, 8));
+    expect(oddChanged.slice(8)).not.toBe(base.slice(8));
+  });
+
+  it('distinguishes scalar types, key boundaries, and array boundaries', () => {
+    expect(toolCallSignature('tool', { value: '1' })).not.toBe(
+      toolCallSignature('tool', { value: 1 })
+    );
+    expect(toolCallSignature('tool', { a: 'bc' })).not.toBe(toolCallSignature('tool', { ab: 'c' }));
+    expect(toolCallSignature('tool', { value: ['ab', 'c'] })).not.toBe(
+      toolCallSignature('tool', { value: ['a', 'bc'] })
+    );
+    expect(toolCallSignature('tool', { a: 1, b: 2 })).not.toBe(
+      toolCallSignature('tool', { a: 1, b: '2' })
+    );
+  });
+
+  it('treats omitted input as an empty object and hashes identical values equally', () => {
+    expect(toolCallSignature('read_file', undefined)).toBe(toolCallSignature('read_file', {}));
+    expect(toolCallSignature('read_file', { path: '/a', limit: 10 })).toBe(
+      toolCallSignature('read_file', { path: '/a', limit: 10 })
+    );
   });
 
   it('does not count 2 identical tool calls as stuck', () => {

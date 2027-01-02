@@ -16,6 +16,12 @@ import { getTenantStub } from '../dos/SessionSyncTenantDO';
 import { getPresenceStub } from '../dos/SessionPresenceDO';
 import { getRelayStub } from '../dos/SessionRelayDO';
 import type { Env } from '../env';
+import {
+  getLiveAuthLease,
+  invalidateLiveAuthLease,
+  rememberLiveAuthLease,
+  type LiveAuthLease,
+} from './auth-lease';
 import { failureResponse } from '../http-error';
 import { failureCause, isRetryableDurableObjectFailure } from '../overload';
 import {
@@ -92,6 +98,29 @@ async function authorizeSession(
   if (!allowed.ok) return failureResponse(allowed.error);
   return undefined;
 }
+async function revalidateSession(
+  env: Env,
+  auth: Principal,
+  sessionID: string,
+  metadata: RpcTraceMetadata | undefined
+): Promise<Response | undefined> {
+  const allowed = await phase(
+    env,
+    'revalidateLive',
+    'rpc',
+    async () =>
+      await getSessionSyncDOStub(env, { tenant: auth.tenant, sessionID }).revalidateLive(
+        {
+          principal: auth,
+          sessionID,
+        },
+        metadata
+      ),
+    auth.tenant.type
+  );
+  if (!allowed.ok) return failureResponse(allowed.error);
+  return undefined;
+}
 async function sessionAuth(c: C) {
   const auth = await liveAuth(c);
   if (auth instanceof Response) return auth;
@@ -104,6 +133,49 @@ async function sessionAuth(c: C) {
     rpcTraceMetadata(parseTraceContext(c.req.raw.headers))
   );
   return denied ?? { ...auth, sessionID: id.data };
+}
+async function commandSessionAuth(c: C) {
+  const auth = await liveAuth(c);
+  if (auth instanceof Response) return auth;
+  const id = sessionIDSchema.safeParse(c.req.param('id'));
+  if (!id.success) return error('invalid_request', 'Invalid session ID');
+  const sessionID = id.data;
+  const metadata = rpcTraceMetadata(parseTraceContext(c.req.raw.headers));
+  const lease = getLiveAuthLease(c.env, { principal: auth.principal, sessionID });
+  if (lease) {
+    // The route cache is isolate-local, so a Durable Object cannot invalidate it. Recheck the
+    // session's liveness/tombstone state through the read-only revalidation RPC instead of the
+    // admission-queued activation path used to mint the lease.
+    const denied = await revalidateSession(c.env, auth.principal, sessionID, metadata);
+    if (denied) {
+      invalidateLiveAuthLease(c.env, {
+        tenant: auth.principal.tenant,
+        sessionID,
+        userID: auth.principal.userID,
+      });
+      return denied;
+    }
+    return { ...auth, sessionID, liveLease: lease };
+  }
+  const denied = await authorizeSession(c.env, auth.principal, sessionID, metadata);
+  if (denied) return denied;
+  rememberLiveAuthLease(c.env, {
+    principal: auth.principal,
+    sessionID,
+    credentialExpiresAt: auth.expiresAt,
+  });
+  return { ...auth, sessionID, liveLease: undefined as LiveAuthLease | undefined };
+}
+function invalidateOnRelayRejection(
+  env: Env,
+  principal: Principal,
+  sessionID: string,
+  response: Response
+): Response {
+  if (response.status === 401 || response.status === 403 || response.status === 404) {
+    invalidateLiveAuthLease(env, { tenant: principal.tenant, sessionID, userID: principal.userID });
+  }
+  return response;
 }
 
 live.post('/sessions/:id/live-ticket', async c => {
@@ -162,10 +234,18 @@ live.get('/sessions/:id/live', async c => {
 });
 
 live.post('/sessions/:id/commands', async c => {
-  const auth = await sessionAuth(c);
+  const auth = await commandSessionAuth(c);
   if (auth instanceof Response) return auth;
   const command = await body(c, LIVE_LIMITS.messageBytes);
   if (command instanceof Response) return command;
+  const metadata = rpcTraceMetadata(parseTraceContext(c.req.raw.headers));
+  const relay = getRelayStub(c.env, auth.principal.tenant, auth.sessionID);
+  const liveLease =
+    auth.liveLease && auth.liveLease.expiresAt > Date.now() ? auth.liveLease : undefined;
+  if (liveLease) {
+    const response = await relay.command({ lease: liveLease, command }, metadata);
+    return invalidateOnRelayRejection(c.env, auth.principal, auth.sessionID, response);
+  }
   const ticket = await issueCommandTicket(
     c.env,
     auth,
@@ -173,20 +253,26 @@ live.post('/sessions/:id/commands', async c => {
     auth.sessionID,
     honoExecutionCtx(c)
   );
-  return getRelayStub(c.env, auth.principal.tenant, auth.sessionID).command(
-    {
-      ticket,
-      command,
-    },
-    rpcTraceMetadata(parseTraceContext(c.req.raw.headers))
-  );
+  const response = await relay.command({ ticket, command }, metadata);
+  return invalidateOnRelayRejection(c.env, auth.principal, auth.sessionID, response);
 });
 
 live.get('/sessions/:id/commands/:commandID', async c => {
-  const auth = await sessionAuth(c);
+  const auth = await commandSessionAuth(c);
   if (auth instanceof Response) return auth;
   const commandID = liveCommandIDSchema.safeParse(c.req.param('commandID'));
   if (!commandID.success) return error('invalid_request', 'Invalid command ID');
+  const metadata = rpcTraceMetadata(parseTraceContext(c.req.raw.headers));
+  const relay = getRelayStub(c.env, auth.principal.tenant, auth.sessionID);
+  const liveLease =
+    auth.liveLease && auth.liveLease.expiresAt > Date.now() ? auth.liveLease : undefined;
+  if (liveLease) {
+    const response = await relay.commandStatus(
+      { lease: liveLease, commandID: commandID.data },
+      metadata
+    );
+    return invalidateOnRelayRejection(c.env, auth.principal, auth.sessionID, response);
+  }
   const ticket = await issueCommandTicket(
     c.env,
     auth,
@@ -194,13 +280,8 @@ live.get('/sessions/:id/commands/:commandID', async c => {
     auth.sessionID,
     honoExecutionCtx(c)
   );
-  return getRelayStub(c.env, auth.principal.tenant, auth.sessionID).commandStatus(
-    {
-      ticket,
-      commandID: commandID.data,
-    },
-    rpcTraceMetadata(parseTraceContext(c.req.raw.headers))
-  );
+  const response = await relay.commandStatus({ ticket, commandID: commandID.data }, metadata);
+  return invalidateOnRelayRejection(c.env, auth.principal, auth.sessionID, response);
 });
 
 live.post('/presence/ticket', async c => {

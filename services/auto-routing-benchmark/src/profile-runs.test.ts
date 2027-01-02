@@ -3,9 +3,14 @@ import type * as DbModule from './db';
 import type * as CliRunnerModule from './cli-runner';
 import type * as SchedulerModule from './scheduler';
 import type * as SubscriptionsModule from './subscriptions';
+import { currentProfileContextFromConfig } from './profiles';
 import type * as EligibilityModule from './probe/eligibility';
 import type * as ProfileFailureModule from './profile-failure-history';
-import { TAXONOMY_ROUTE_KEYS, benchmarkPairKey } from '@kilocode/auto-routing-contracts';
+import {
+  TAXONOMY_ROUTE_KEYS,
+  benchmarkPairKey,
+  type BenchmarkConfig,
+} from '@kilocode/auto-routing-contracts';
 import type {
   PolicySettingComputedMap,
   PolicySettingOverrides,
@@ -28,27 +33,48 @@ import {
   startChunk,
 } from './scheduler';
 
-vi.mock('./subscriptions', () => ({
-  PLATFORM_SUBSCRIPTION_OWNER: { ownerType: 'platform', ownerId: '' },
-  classifyPlatformPublishHold: (entry: SubscriptionsModule.SubscriptionSnapshot[number]) => {
-    if (!entry.model.startsWith('~') || entry.servingPairs.length === 0) return null;
-    if (entry.resolutionError !== null)
-      return { model: entry.model, reason: 'resolution_error', error: entry.resolutionError };
-    const targetKeys = new Set(entry.pairs.map(benchmarkPairKey));
-    const held = entry.servingPairs.filter(pair => !targetKeys.has(benchmarkPairKey(pair)));
-    return held.length > 0 ? { model: entry.model, reason: 'replacement_pending', held } : null;
-  },
-  snapshotPairs: (snapshot: SubscriptionsModule.SubscriptionSnapshot, serving = false) => [
+vi.mock('./subscriptions', () => {
+  const snapshotPairs = (snapshot: SubscriptionsModule.SubscriptionSnapshot, serving = false) => [
     ...new Map(
       snapshot
         .flatMap(entry => (serving ? entry.servingPairs : entry.pairs))
         .map(pair => [JSON.stringify(pair), pair])
     ).values(),
-  ],
-  syncSubscriptionSnapshot: vi.fn(),
-  servingSubscriptionSnapshot: vi.fn(),
-  readPlatformSubscriptionPublishHold: vi.fn(),
-}));
+  ];
+  const servingSubscriptionSnapshot = vi.fn();
+  return {
+    PLATFORM_SUBSCRIPTION_OWNER: { ownerType: 'platform', ownerId: '' },
+    classifyPlatformPublishHold: (entry: SubscriptionsModule.SubscriptionSnapshot[number]) => {
+      if (!entry.model.startsWith('~') || entry.servingPairs.length === 0) return null;
+      if (entry.resolutionError !== null)
+        return { model: entry.model, reason: 'resolution_error', error: entry.resolutionError };
+      const targetKeys = new Set(entry.pairs.map(benchmarkPairKey));
+      const held = entry.servingPairs.filter(pair => !targetKeys.has(benchmarkPairKey(pair)));
+      return held.length > 0 ? { model: entry.model, reason: 'replacement_pending', held } : null;
+    },
+    snapshotPairs,
+    syncSubscriptionSnapshot: vi.fn(),
+    servingSubscriptionSnapshot,
+    servingSubscriptionSnapshotWithReadyProfiles: vi.fn(
+      async (
+        db: D1Database,
+        config: BenchmarkConfig,
+        owner: SubscriptionsModule.SubscriptionOwner
+      ) => {
+        const snapshot = await servingSubscriptionSnapshot(db, config, owner);
+        return {
+          snapshot,
+          readyRows: await listReadyCurrentProfilesForEntries(
+            db,
+            currentProfileContextFromConfig(config),
+            snapshotPairs(snapshot, false)
+          ),
+        };
+      }
+    ),
+    readPlatformSubscriptionPublishHold: vi.fn(),
+  };
+});
 vi.mock('./executable-models', () => ({
   fetchExecutableBenchmarkModelCatalog: vi.fn(),
 }));
@@ -2424,7 +2450,11 @@ describe('alias-resolved platform publication', () => {
     await expect(publishPlatformRoutingTable(env, catalogFetch)).resolves.toBeNull();
 
     expect(saveRoutingTable).not.toHaveBeenCalled();
-    expect(listReadyCurrentProfilesForEntries).not.toHaveBeenCalled();
+    expect(listReadyCurrentProfilesForEntries).toHaveBeenCalledExactlyOnceWith(
+      env.BENCH_DB,
+      expect.anything(),
+      [{ model: 'vendor/next', variant: null }]
+    );
     expect(syncSubscriptionSnapshot).not.toHaveBeenCalled();
   });
 
@@ -2472,10 +2502,13 @@ describe('alias-resolved platform publication', () => {
     );
 
     await expect(publishPlatformRoutingTable(env, catalogFetch)).resolves.not.toBeNull();
-    expect(listReadyCurrentProfilesForEntries).toHaveBeenCalledWith(
+    expect(listReadyCurrentProfilesForEntries).toHaveBeenCalledExactlyOnceWith(
       env.BENCH_DB,
       expect.anything(),
-      [{ model: 'vendor/current', variant: 'low' }]
+      [
+        { model: 'vendor/current', variant: 'low' },
+        { model: 'vendor/current', variant: 'high' },
+      ]
     );
     expect(saveRoutingTable).toHaveBeenCalledWith(
       env.BENCH_DB,

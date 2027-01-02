@@ -90,7 +90,6 @@ async function settle(): Promise<void> {
 async function withTopUpSuccessPage(
   search: string,
   run: (unmount: () => Promise<void>) => Promise<void>,
-  returnUrl: string | null = null,
   initialAttempt = 0
 ): Promise<void> {
   const requireHere = createRequire(__filename);
@@ -135,7 +134,7 @@ async function withTopUpSuccessPage(
     };
     try {
       await act(async () => {
-        root.render(createElement(TopUpSuccessPage, { returnUrl, initialAttempt }));
+        root.render(createElement(TopUpSuccessPage, { initialAttempt }));
       });
       await run(unmount);
     } finally {
@@ -202,29 +201,7 @@ describe('getRedirectUrl', () => {
 });
 
 describe('TopUpSuccessPage', () => {
-  test('extension redirects immediately without looking up a transaction', async () => {
-    await withTopUpSuccessPage('origin=extension&session_id=cs_test', async () => {
-      await flushAct();
-      expect(mockRedirect).toHaveBeenCalledTimes(1);
-      expect(mockRedirect).toHaveBeenCalledWith('/sign-in-to-editor?path=profile');
-      expect(mockFetchTopUpTransaction).not.toHaveBeenCalled();
-    });
-  });
-
-  test('stored return URL redirects without looking up a transaction', async () => {
-    await withTopUpSuccessPage(
-      'session_id=cs_test',
-      async () => {
-        await flushAct();
-        expect(mockRedirect).toHaveBeenCalledTimes(1);
-        expect(mockRedirect).toHaveBeenCalledWith('/claw');
-        expect(mockFetchTopUpTransaction).not.toHaveBeenCalled();
-      },
-      '/claw'
-    );
-  });
-
-  test('starts the transaction lookup immediately when no return URL is stored', async () => {
+  test('starts the transaction lookup immediately', async () => {
     mockFetchTopUpTransaction.mockResolvedValue({
       status: 'found',
       transaction: makeTransaction(),
@@ -258,7 +235,6 @@ describe('TopUpSuccessPage', () => {
           '/credits?topup-transaction-id=00000000-0000-0000-0000-000000000000'
         );
       },
-      null,
       1
     );
   });
@@ -405,10 +381,7 @@ describe('TopUpSuccessPage server resolution', () => {
     expect(mockServerLookup).toHaveBeenCalledTimes(1);
     expect(mockRedirect).not.toHaveBeenCalled();
     expect(React.isValidElement(element)).toBe(true);
-    const props = (
-      element as React.ReactElement<{ returnUrl: string | null; initialAttempt: number }>
-    ).props;
-    expect(props.returnUrl).toBeNull();
+    const props = (element as React.ReactElement<{ initialAttempt: number }>).props;
     expect(props.initialAttempt).toBe(1);
   });
 
@@ -420,10 +393,7 @@ describe('TopUpSuccessPage server resolution', () => {
     expect(mockServerLookup).toHaveBeenCalledTimes(1);
     expect(mockRedirect).not.toHaveBeenCalled();
     expect(React.isValidElement(element)).toBe(true);
-    const props = (
-      element as React.ReactElement<{ returnUrl: string | null; initialAttempt: number }>
-    ).props;
-    expect(props.returnUrl).toBeNull();
+    const props = (element as React.ReactElement<{ initialAttempt: number }>).props;
     expect(props.initialAttempt).toBe(1);
   });
 });

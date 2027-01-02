@@ -336,6 +336,7 @@ async function bitbucketOwner(
   ctx: TRPCContext,
   input: { organizationId: string }
 ): Promise<BitbucketReviewOwner> {
+  assertSignedOrganizationScope(ctx, input.organizationId);
   await ensureOrganizationAccess(ctx, input.organizationId);
   return {
     type: 'organization',

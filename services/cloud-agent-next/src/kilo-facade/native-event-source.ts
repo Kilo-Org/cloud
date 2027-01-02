@@ -1,5 +1,9 @@
 import type { SessionStatus } from '../shared/protocol.js';
 import type { StreamEvent } from '../websocket/types.js';
+import {
+  MATERIALIZED_REMOVAL_EVENT_TYPES,
+  MATERIALIZED_UPDATE_EVENT_TYPES,
+} from '../control-plane/session/event-queries.js';
 import { projectPublicCloudAgentExtensionEvent } from './cloud-agent-extension-events.js';
 import {
   projectPublicStructuredPaths,
@@ -49,19 +53,12 @@ export const NATIVE_FACADE_FENCE_EVENT = 'kilo.native.fence';
  * Rows whose stored id can stay below a cursor while their content changes
  * (entity upserts keep the row id) or that can disappear. A client replaying
  * from the fence misses them, so the snapshot replays these materialized rows
- * whole, exactly like the existing `/stream` reconciliation.
+ * whole, exactly like the existing `/stream` reconciliation. The membership is
+ * shared with the Session DO snapshot filter.
  */
 export const NATIVE_MATERIALIZED_EVENT_TYPES = [
-  'session.created',
-  'session.updated',
-  'session.status',
-  'conversation.source',
-  'conversation.message.updated',
-  'message.updated',
-  'message.part.updated',
-  'message.removed',
-  'message.part.removed',
-  'autocommit_completed',
+  ...MATERIALIZED_UPDATE_EVENT_TYPES,
+  ...MATERIALIZED_REMOVAL_EVENT_TYPES,
 ] as const;
 
 /** Native Kilo event payload in the public directory namespace. */

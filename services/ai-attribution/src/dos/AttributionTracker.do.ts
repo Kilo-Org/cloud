@@ -347,7 +347,15 @@ export class AttributionTrackerDO extends DurableObject<Env> {
    * @deprecated Use getAttributionEvents() for flexible retention calculation
    */
   getLinesAddedByHash(target: AttributionTarget, branch?: string): Record<string, number[]> {
-    const branchPattern = branch ?? '*';
+    const conditions = [
+      eq(attributionsMetadata.status, 'accepted'),
+      eq(attributionsMetadata.organization_id, target.organization_id),
+      eq(attributionsMetadata.project_id, target.project_id),
+      eq(attributionsMetadata.file_path, target.file_path),
+    ];
+    if (branch !== undefined) {
+      conditions.push(eq(attributionsMetadata.branch, branch));
+    }
 
     const rows = this.db
       .select({
@@ -359,15 +367,7 @@ export class AttributionTrackerDO extends DurableObject<Env> {
         attributionsMetadata,
         eq(linesAdded.attributions_metadata_id, attributionsMetadata.id)
       )
-      .where(
-        and(
-          eq(attributionsMetadata.status, 'accepted'),
-          eq(attributionsMetadata.organization_id, target.organization_id),
-          eq(attributionsMetadata.project_id, target.project_id),
-          eq(attributionsMetadata.file_path, target.file_path),
-          sql`${attributionsMetadata.branch} GLOB ${branchPattern}`
-        )
-      )
+      .where(and(...conditions))
       .orderBy(linesAdded.line_hash, linesAdded.line_number)
       .all();
 
@@ -392,7 +392,15 @@ export class AttributionTrackerDO extends DurableObject<Env> {
     target: AttributionTarget,
     branch?: string
   ): Array<{ id: number; taskId: string | null; lineHashes: string[] }> {
-    const branchPattern = branch ?? '*';
+    const conditions = [
+      eq(attributionsMetadata.status, 'accepted'),
+      eq(attributionsMetadata.organization_id, target.organization_id),
+      eq(attributionsMetadata.project_id, target.project_id),
+      eq(attributionsMetadata.file_path, target.file_path),
+    ];
+    if (branch !== undefined) {
+      conditions.push(eq(attributionsMetadata.branch, branch));
+    }
 
     const rows = this.db
       .select({
@@ -402,15 +410,7 @@ export class AttributionTrackerDO extends DurableObject<Env> {
       })
       .from(attributionsMetadata)
       .leftJoin(linesAdded, eq(linesAdded.attributions_metadata_id, attributionsMetadata.id))
-      .where(
-        and(
-          eq(attributionsMetadata.status, 'accepted'),
-          eq(attributionsMetadata.organization_id, target.organization_id),
-          eq(attributionsMetadata.project_id, target.project_id),
-          eq(attributionsMetadata.file_path, target.file_path),
-          sql`${attributionsMetadata.branch} GLOB ${branchPattern}`
-        )
-      )
+      .where(and(...conditions))
       .orderBy(
         desc(attributionsMetadata.created_at),
         desc(attributionsMetadata.id),
@@ -455,7 +455,6 @@ export class AttributionTrackerDO extends DurableObject<Env> {
     target: AttributionTarget,
     options: AttributionEventsPageOptions = {}
   ): AttributionEventsPage {
-    const branchPattern = options.branch ?? '*';
     const cursor = options.cursor ?? null;
     const limit = validatePageLimit(options.limit ?? DEFAULT_EVENT_PAGE_LIMIT);
 
@@ -464,8 +463,10 @@ export class AttributionTrackerDO extends DurableObject<Env> {
       eq(attributionsMetadata.organization_id, target.organization_id),
       eq(attributionsMetadata.project_id, target.project_id),
       eq(attributionsMetadata.file_path, target.file_path),
-      sql`${attributionsMetadata.branch} GLOB ${branchPattern}`,
     ];
+    if (options.branch !== undefined) {
+      conditions.push(eq(attributionsMetadata.branch, options.branch));
+    }
     if (cursor) {
       conditions.push(
         sql`(${attributionsMetadata.created_at}, ${attributionsMetadata.id}) < (${cursor.created_at}, ${cursor.id})`

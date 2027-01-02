@@ -287,6 +287,32 @@ describe('gateway model catalog cache', () => {
     expect(fetchMock).toHaveBeenCalledTimes(CATALOG_CACHE_MAX_ENTRIES + 2);
   });
 
+  it('purges expired entries before evicting fresh ones', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = new Date('2027-01-01T00:00:00.000Z').getTime();
+    vi.setSystemTime(start);
+    const fetchMock = stubCatalog([{ id: 'vendor/current' }]);
+    const callUser = (payerUserId: string) =>
+      resolveGatewayModelWithCatalog('vendor/current', { ...payerConnection, payerUserId });
+
+    await callUser('user-0');
+    vi.setSystemTime(start + CATALOG_CACHE_TTL_MS / 2);
+    for (let index = 1; index < CATALOG_CACHE_MAX_ENTRIES; index++) {
+      await callUser(`user-${index}`);
+    }
+    // Refresh user-0 near expiry so it sits at the MRU end when it expires.
+    vi.setSystemTime(start + CATALOG_CACHE_TTL_MS - 1);
+    await callUser('user-0');
+    expect(fetchMock).toHaveBeenCalledTimes(CATALOG_CACHE_MAX_ENTRIES);
+
+    vi.setSystemTime(start + CATALOG_CACHE_TTL_MS);
+    await callUser('user-overflow');
+    expect(fetchMock).toHaveBeenCalledTimes(CATALOG_CACHE_MAX_ENTRIES + 1);
+
+    await callUser('user-1');
+    expect(fetchMock).toHaveBeenCalledTimes(CATALOG_CACHE_MAX_ENTRIES + 1);
+  });
+
   it('clears cached entries on invalidation', async () => {
     const fetchMock = stubCatalog([{ id: 'vendor/current' }]);
 

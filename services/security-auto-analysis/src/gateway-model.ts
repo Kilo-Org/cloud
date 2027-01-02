@@ -79,6 +79,9 @@ function readCachedCatalog(key: string, now: number): CatalogEntry[] | null {
 function writeCachedCatalog(key: string, entries: CatalogEntry[], now: number): void {
   catalogCache.delete(key);
   catalogCache.set(key, { entries, expiresAt: now + CATALOG_CACHE_TTL_MS });
+  for (const [cachedKey, cached] of catalogCache) {
+    if (cached.expiresAt <= now) catalogCache.delete(cachedKey);
+  }
   while (catalogCache.size > CATALOG_CACHE_MAX_ENTRIES) {
     const oldest = catalogCache.keys().next().value;
     if (oldest === undefined) break;
@@ -136,8 +139,8 @@ async function fetchCatalog(connection: GatewayConnection): Promise<CatalogEntry
         ? (candidate as { id?: unknown }).id
         : undefined;
     if (typeof candidateId !== 'string') throw parsed.error;
-    // A valid id with malformed optional metadata is skipped, matching the previous two-pass
-    // behavior where CatalogSchema accepted the entry and CatalogEntrySchema discarded it.
+    // Optional metadata in CatalogModelSchema uses `.catch(undefined)`, so this branch is only
+    // reached when the id is missing or not a string, which rejects the catalog like before.
   }
   return entries;
 }

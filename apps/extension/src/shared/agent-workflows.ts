@@ -293,7 +293,7 @@ const matchesNormalizedPath = (pathname: string, pathPrefix: string): boolean =>
     return false;
   }
 
-  const rawPrefix = prefixRepresentations[0];
+  const [rawPrefix] = prefixRepresentations;
   if (rawPrefix === undefined) {
     return false;
   }
@@ -338,7 +338,7 @@ export const matchesWorkflowScope = (
 ): boolean => {
   try {
     const parsed = new URL(url);
-    if (parsed.origin !== workflow.scopeOrigin) {
+    if (parsed.origin.toLowerCase() !== workflow.scopeOrigin.toLowerCase()) {
       return false;
     }
 

@@ -238,6 +238,12 @@ describe('matchesWorkflowScope function', () => {
     expect(matchesWorkflowScope(base, 'https://shop.example.com:8080/page')).toBe(false);
   });
 
+  it('matches origin letter case', () => {
+    const uppercaseOrigin = { scopeOrigin: 'https://SHOP.EXAMPLE.COM' };
+    expect(matchesWorkflowScope(uppercaseOrigin, 'https://shop.example.com/page')).toBe(true);
+    expect(matchesWorkflowScope(uppercaseOrigin, 'https://other.example.com/page')).toBe(false);
+  });
+
   it('accepts exact origin match with any path', () => {
     expect(matchesWorkflowScope(base, 'https://shop.example.com/any/path')).toBe(true);
     expect(matchesWorkflowScope(base, 'https://shop.example.com/')).toBe(true);
@@ -283,6 +289,7 @@ describe('matchesWorkflowScope function', () => {
       'https://shop.example.com/products/..;/admin',
       'https://shop.example.com/products/%2e%2e%3b/admin',
       'https://shop.example.com/admin/%2e%2e/products',
+      'https://shop.example.com/admin/../products/foo',
       'https://shop.example.com\\other/products/foo',
       'https://shop.example.com/products/..\t/admin',
       'https://shop.example.com/products/discount-50%25/%252e%252e/%252e%252e/admin',
@@ -329,7 +336,7 @@ describe('matchesWorkflowScope function', () => {
     );
   });
 
-  it('accepts literal and multi-encoded pathPrefix values', () => {
+  it('accepts literal space pathPrefix values', () => {
     const literalSpacesPrefix = { ...base, pathPrefix: '/a b' };
     expect(matchesWorkflowScope(literalSpacesPrefix, 'https://shop.example.com/a%20b/start')).toBe(
       true
@@ -340,7 +347,9 @@ describe('matchesWorkflowScope function', () => {
     expect(matchesWorkflowScope(literalSpacesPrefix, 'https://shop.example.com/ab/start')).toBe(
       false
     );
+  });
 
+  it('accepts literal unicode pathPrefix values', () => {
     const literalUnicodePrefix = { ...base, pathPrefix: '/products/café' };
     expect(
       matchesWorkflowScope(literalUnicodePrefix, 'https://shop.example.com/products/caf%C3%A9')
@@ -351,7 +360,9 @@ describe('matchesWorkflowScope function', () => {
     expect(
       matchesWorkflowScope(literalUnicodePrefix, 'https://shop.example.com/products/cafe')
     ).toBe(false);
+  });
 
+  it('accepts multi-encoded pathPrefix values at matching encoding depth', () => {
     const doubleEncodedPrefix = { ...base, pathPrefix: '/a%2520b' };
     expect(
       matchesWorkflowScope(doubleEncodedPrefix, 'https://shop.example.com/a%2520b/start')
@@ -362,6 +373,102 @@ describe('matchesWorkflowScope function', () => {
     expect(matchesWorkflowScope(doubleEncodedPrefix, 'https://shop.example.com/a%20b/start')).toBe(
       false
     );
+  });
+
+  it('normalizes percent-escape hex case when matching pathPrefix values', () => {
+    const lowercasePrefix = { ...base, pathPrefix: '/products/caf%c3%a9' };
+    expect(
+      matchesWorkflowScope(lowercasePrefix, 'https://shop.example.com/products/caf%C3%A9/menu')
+    ).toBe(true);
+    const uppercasePrefix = { ...base, pathPrefix: '/products/caf%C3%A9' };
+    expect(
+      matchesWorkflowScope(uppercasePrefix, 'https://shop.example.com/products/caf%c3%a9/menu')
+    ).toBe(true);
+  });
+
+  it('rejects malformed pathPrefix values', () => {
+    const malformedPrefix = { ...base, pathPrefix: '/products/%ZZ' };
+    expect(matchesWorkflowScope(malformedPrefix, 'https://shop.example.com/products/%ZZ')).toBe(
+      false
+    );
+    expect(matchesWorkflowScope(malformedPrefix, 'https://shop.example.com/products/page')).toBe(
+      false
+    );
+    const trailingPercentPrefix = { ...base, pathPrefix: '/discount-50%' };
+    expect(
+      matchesWorkflowScope(trailingPercentPrefix, 'https://shop.example.com/discount-50%25/page')
+    ).toBe(false);
+  });
+
+  it('matches literal and encoded segments in the same pathPrefix', () => {
+    const mixedPrefix = { ...base, pathPrefix: '/café/a%20b' };
+    expect(
+      matchesWorkflowScope(mixedPrefix, 'https://shop.example.com/caf%C3%A9/a%20b/start')
+    ).toBe(true);
+    expect(matchesWorkflowScope(mixedPrefix, 'https://shop.example.com/caf%C3%A9/a b/start')).toBe(
+      true
+    );
+    expect(matchesWorkflowScope(mixedPrefix, 'https://shop.example.com/caf%C3%A9/ab/start')).toBe(
+      false
+    );
+  });
+
+  it('normalizes dot segments in pathPrefix values', () => {
+    const parentPrefix = { ...base, pathPrefix: '/products/../catalog' };
+    expect(matchesWorkflowScope(parentPrefix, 'https://shop.example.com/catalog/items')).toBe(true);
+    expect(matchesWorkflowScope(parentPrefix, 'https://shop.example.com/products/items')).toBe(
+      false
+    );
+
+    const currentPrefix = { ...base, pathPrefix: '/products/./catalog' };
+    expect(
+      matchesWorkflowScope(currentPrefix, 'https://shop.example.com/products/catalog/items')
+    ).toBe(true);
+
+    const trailingSlashPrefix = { ...base, pathPrefix: '/a/' };
+    expect(matchesWorkflowScope(trailingSlashPrefix, 'https://shop.example.com/a/b/..')).toBe(true);
+  });
+
+  it('normalizes repeated separators in pathPrefix values', () => {
+    const repeatedSlashPrefix = { ...base, pathPrefix: '/products//v1' };
+    expect(
+      matchesWorkflowScope(repeatedSlashPrefix, 'https://shop.example.com/products/v1/items')
+    ).toBe(true);
+    expect(
+      matchesWorkflowScope(repeatedSlashPrefix, 'https://shop.example.com/products/v2/items')
+    ).toBe(false);
+    expect(
+      matchesWorkflowScope(
+        { ...base, pathPrefix: '/products/v1' },
+        'https://shop.example.com/products//v1/items'
+      )
+    ).toBe(true);
+  });
+
+  it('accepts encoded percent literals and nested encodings in pathPrefix values', () => {
+    const percentPrefix = { ...base, pathPrefix: '/discount-50%25' };
+    expect(
+      matchesWorkflowScope(percentPrefix, 'https://shop.example.com/discount-50%25/page')
+    ).toBe(true);
+    expect(matchesWorkflowScope(percentPrefix, 'https://shop.example.com/discount-50/page')).toBe(
+      false
+    );
+
+    const nestedPrefix = { ...base, pathPrefix: '/a%25252520b' };
+    expect(matchesWorkflowScope(nestedPrefix, 'https://shop.example.com/a%25252520b/start')).toBe(
+      true
+    );
+
+    const tooDeepPrefix = { ...base, pathPrefix: '/a%2525252520b' };
+    expect(
+      matchesWorkflowScope(tooDeepPrefix, 'https://shop.example.com/a%2525252520b/start')
+    ).toBe(false);
+  });
+
+  it('matches URL pathnames after separator and control-character normalization', () => {
+    const withPrefix = { ...base, pathPrefix: '/products' };
+    expect(matchesWorkflowScope(withPrefix, 'https://shop.example.com\\products/foo')).toBe(true);
+    expect(matchesWorkflowScope(withPrefix, 'https://shop.example.com/pro\tducts/foo')).toBe(true);
   });
 });
 

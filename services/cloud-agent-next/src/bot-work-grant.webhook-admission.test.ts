@@ -7,6 +7,9 @@ import {
   BOT_SESSION_ID,
   authorizeBotSession,
   botReservationSchema,
+  redeemDiscordRunStream,
+  registerDiscordRunStream,
+  requestBotRuntime,
   type BotGrantBinding,
 } from './bot-work-grant.js';
 
@@ -330,5 +333,114 @@ describe('webhook runtime admission sender', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+function cancellableResponse(status: number) {
+  const cancel = vi.fn(async () => {});
+  const body = new ReadableStream<Uint8Array>({
+    pull() {
+      // Stay pending until the caller decides by status and cancels the unread stream.
+    },
+    cancel,
+  });
+  return { response: new Response(body, { status }), cancel };
+}
+
+describe('bot work grant response teardown', () => {
+  const webBinding = {
+    grantId: '11111111-1111-4111-8111-111111111111',
+    subject: 'user-id',
+    target: 'installation:22222222-2222-4222-8222-222222222222',
+    organizationId: null,
+    purpose: 'slack-bot',
+  } as const;
+
+  it('cancels the unread response body and clears its timeout on web authorization exits', async () => {
+    vi.useFakeTimers();
+    try {
+      readStsToken.mockResolvedValue({ kind: 'token', token: 'admission-token' });
+      for (const { status, code } of [
+        { status: 402, code: 'PAYMENT_REQUIRED' },
+        { status: 403, code: 'FORBIDDEN' },
+        { status: 500, code: 'SERVICE_UNAVAILABLE' },
+        { status: 302, code: 'SERVICE_UNAVAILABLE' },
+      ] as const) {
+        const { response, cancel } = cancellableResponse(status);
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => response)
+        );
+        await expect(
+          authorizeBotSession({
+            env: productionEnv(vi.fn()),
+            binding: webBinding,
+            sessionId,
+            phase: 'prepare',
+          })
+        ).rejects.toMatchObject({ code });
+        await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+        expect(vi.getTimerCount()).toBe(0);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels unread response bodies on Discord stream and runtime error exits', async () => {
+    readStsToken.mockResolvedValue({ kind: 'token', token: 'admission-token' });
+    const reservation = {
+      binding: webBinding,
+      sessionId,
+      deadline: Math.floor(Date.now() / 1000) + 3600,
+      kiloSessionId: 'kilo-session',
+      initialMessageId: 'initial-message',
+      intentFingerprint: 'a'.repeat(64),
+    } as const;
+
+    for (const status of [403, 500]) {
+      const { response, cancel } = cancellableResponse(status);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => response)
+      );
+      await expect(
+        registerDiscordRunStream(productionEnv(vi.fn()), reservation)
+      ).rejects.toMatchObject({ code: status === 403 ? 'FORBIDDEN' : 'SERVICE_UNAVAILABLE' });
+      await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+    }
+
+    for (const { status, outcome } of [
+      { status: 403, outcome: null },
+      { status: 400, outcome: null },
+      { status: 500, outcome: 'unavailable' },
+    ] as const) {
+      const { response, cancel } = cancellableResponse(status);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => response)
+      );
+      const result = redeemDiscordRunStream(productionEnv(vi.fn()), undefined, sessionId, 'ticket');
+      if (outcome === null) {
+        await expect(result).resolves.toBeNull();
+      } else {
+        await expect(result).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      }
+      await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+    }
+
+    const { response, cancel } = cancellableResponse(500);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => response)
+    );
+    await expect(
+      requestBotRuntime({
+        env: productionEnv(vi.fn()),
+        reservation,
+        request: { launchToken: 'launch-token' },
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
   });
 });

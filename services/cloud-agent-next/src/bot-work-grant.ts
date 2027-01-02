@@ -1,5 +1,6 @@
 import { stsBrokerProof } from './secrets.js';
 import { STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION } from '@kilocode/sts-contracts';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { CONTROL_PLANE_SESSION_PREFIX } from '@kilocode/session-ingest-contracts';
 import { TRPCError } from '@trpc/server';
 import { decodeJwt } from 'jose';
@@ -141,6 +142,17 @@ export function botGrantDenied(): TRPCError {
 
 export function botDependencyUnavailable(): TRPCError {
   return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Bot authorization unavailable' });
+}
+
+function cancelUnreadResponseBody(response: Response): void {
+  try {
+    // Best-effort teardown that must not change the authorization result or outlive the
+    // bounded request: start the cancel but never wait on a source whose cancel() promise
+    // does not settle.
+    void response.body?.cancel().catch(() => undefined);
+  } catch {
+    // Body cancellation is best-effort teardown and must not change the authorization result.
+  }
 }
 
 async function verifyLaunchClaims(
@@ -289,17 +301,21 @@ async function post(
   if (auth.kind !== 'token') throw botDependencyUnavailable();
   // Workerd rejects `redirect: 'error'` ("Invalid redirect value") before sending, so a
   // redirect is surfaced as a 3xx response and refused like any other non-success.
-  const response = await fetch(url, {
-    method: 'POST',
-    redirect: 'manual',
-    signal: AbortSignal.timeout(4_000),
-    headers: { authorization: `Bearer ${auth.token}`, 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  }).catch(() => {
+  const response = await fetchWithTimeout(
+    fetch,
+    url,
+    {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { authorization: `Bearer ${auth.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+    4_000
+  ).catch(() => {
     throw botDependencyUnavailable();
   });
   if (response.status >= 300 && response.status < 400) {
-    void response.body?.cancel().catch(() => undefined);
+    cancelUnreadResponseBody(response);
     throw botDependencyUnavailable();
   }
   return response;
@@ -341,12 +357,16 @@ async function authorizeWebSession(input: {
     ...(input.modelId === undefined ? {} : { modelId: input.modelId }),
     ...(input.repository === undefined ? {} : { repository: input.repository }),
   });
-  if (response.status === 204) return;
-  if (response.status === 402) {
-    throw new TRPCError({ code: 'PAYMENT_REQUIRED', message: 'Insufficient credits' });
+  try {
+    if (response.status === 204) return;
+    if (response.status === 402) {
+      throw new TRPCError({ code: 'PAYMENT_REQUIRED', message: 'Insufficient credits' });
+    }
+    if (response.status === 403) throw botGrantDenied();
+    throw botDependencyUnavailable();
+  } finally {
+    cancelUnreadResponseBody(response);
   }
-  if (response.status === 403) throw botGrantDenied();
-  throw botDependencyUnavailable();
 }
 
 export async function authorizeBotSession(input: {
@@ -448,8 +468,14 @@ export async function registerDiscordRunStream(env: Env, reservation: BotReserva
       deadline,
     }
   );
-  if (response.status === 403) throw botGrantDenied();
-  if (!response.ok) throw botDependencyUnavailable();
+  if (response.status === 403) {
+    cancelUnreadResponseBody(response);
+    throw botGrantDenied();
+  }
+  if (!response.ok) {
+    cancelUnreadResponseBody(response);
+    throw botDependencyUnavailable();
+  }
   const receipt = discordStreamReference.safeParse(await readBoundedJson(response));
   if (!receipt.success) throw botDependencyUnavailable();
   return receipt.data.reference;
@@ -475,8 +501,14 @@ export async function redeemDiscordRunStream(
     DISCORD_RUN_STREAM_PATHS[path],
     { runId, ticket }
   );
-  if (response.status === 403 || response.status === 400) return null;
-  if (!response.ok) throw botDependencyUnavailable();
+  if (response.status === 403 || response.status === 400) {
+    cancelUnreadResponseBody(response);
+    return null;
+  }
+  if (!response.ok) {
+    cancelUnreadResponseBody(response);
+    throw botDependencyUnavailable();
+  }
   const target = discordStreamTarget.safeParse(await readBoundedJson(response));
   if (!target.success || target.data.runId !== runId) throw botDependencyUnavailable();
   return target.data;
@@ -535,7 +567,10 @@ export async function requestBotRuntime(input: {
         .safeParse(await readBoundedJson(response));
       if (error.success) throw botGrantDenied();
     }
-    if (response.status !== 200) throw botDependencyUnavailable();
+    if (response.status !== 200) {
+      cancelUnreadResponseBody(response);
+      throw botDependencyUnavailable();
+    }
     const envelope = runtimeResponseSchema.safeParse(await readBoundedJson(response));
     if (!envelope.success || envelope.data.delegation_id !== delegationId) {
       throw botDependencyUnavailable();

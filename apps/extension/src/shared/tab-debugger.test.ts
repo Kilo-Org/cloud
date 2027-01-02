@@ -325,7 +325,7 @@ describe('tab debugger helpers', () => {
 
     expect(expression).toBeTypeOf('string');
     const runExpression = (origin: string): Promise<unknown> =>
-      // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-call
+      // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-call, typescript-eslint/no-unsafe-return
       new Function('location', `return ${String(expression)}`)({ origin });
 
     await expect(runExpression('https://other.example')).rejects.toThrow(

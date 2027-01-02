@@ -40,13 +40,24 @@ import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { z } from 'zod';
 import {
   clearExtensionStorage,
   readExtensionLocalStorage,
   setExtensionStorage,
 } from '../tests/e2e/extension-context-fixture';
-import { conversationItemStoreKey } from '../src/shared/account-scope';
+import { readOwner } from '../src/shared/account-lifecycle';
+import type { MarkerStorageArea } from '../src/shared/account-lifecycle';
+import {
+  ACCOUNT_STORE_KEYS,
+  accountStoreKey,
+  conversationItemStoreKey,
+} from '../src/shared/account-scope';
+import {
+  conversationEventSchema,
+  hydrateConversationRecord,
+  normalizeParsedConversationEvents,
+  storedConversationIndexSchema,
+} from '../entrypoints/sidepanel/agent-conversation-schemas';
 import {
   correlateToolExchanges,
   computeBatchSummary,
@@ -62,11 +73,8 @@ import {
   scoreTaskCorrectness,
 } from '../src/shared/agent-task-bench-scoring';
 import type { BenchTaskCorrectnessResult } from '../src/shared/agent-task-bench-scoring';
-import {
-  agentWorkflowMetadataSchema,
-  agentWorkflowSchema,
-  storedWorkflowMetadataIndexSchema,
-} from '../src/shared/agent-workflows';
+import { loadWorkflowListForAccount } from '../src/shared/agent-workflows-storage';
+import type { AgentWorkflowsStorageArea } from '../src/shared/agent-workflows-storage';
 import type {
   BenchAttemptStats,
   BenchCorrectnessResult,
@@ -184,7 +192,13 @@ interface LlmRequestRecord {
 }
 
 interface RedactedEvent {
-  readonly type: 'message' | 'thinking' | 'tool-call' | 'tool-result';
+  readonly type:
+    | 'message'
+    | 'thinking'
+    | 'compaction-summary'
+    | 'error'
+    | 'tool-call'
+    | 'tool-result';
   readonly role?: string;
   readonly name?: string;
   readonly offsetSeconds?: number;
@@ -196,6 +210,8 @@ interface RedactedEvent {
   readonly pagesVisited?: number;
   readonly resultChars?: number;
   readonly scalars?: Record<string, unknown>;
+  readonly title?: string;
+  readonly retry?: string;
 }
 
 interface AttemptRecord {
@@ -608,17 +624,29 @@ const writeBlockerArtifact = async (outDir: string, blocker: BlockerRecord): Pro
   }
 };
 
+const bareExtensionStorageKey = (key: string): string =>
+  key.startsWith('local:') ? key.slice('local:'.length) : key;
+
+const readPageStorage = (sidePanel: Page, key: string): Promise<unknown> =>
+  readExtensionLocalStorage(sidePanel, bareExtensionStorageKey(key));
+
+const pageMarkerStorage = (sidePanel: Page): MarkerStorageArea => ({
+  getItem: async key => {
+    const value = await readPageStorage(sidePanel, key);
+    return value === undefined ||
+      value === null ||
+      typeof value === 'boolean' ||
+      typeof value === 'string'
+      ? value
+      : undefined;
+  },
+  removeItem: () => Promise.resolve(),
+  setItem: () => Promise.resolve(),
+});
+
 const readAccountSubject = async (sidePanel: Page): Promise<string | undefined> => {
-  const ownerRaw = await readExtensionLocalStorage(sidePanel, 'kiloAccountOwner');
-  let owner: unknown = ownerRaw;
-  if (typeof ownerRaw === 'string') {
-    try {
-      owner = JSON.parse(ownerRaw);
-    } catch {
-      owner = undefined;
-    }
-  }
-  return isRecord(owner) && typeof owner['subject'] === 'string' ? owner['subject'] : undefined;
+  const owner = await readOwner(pageMarkerStorage(sidePanel));
+  return owner?.subject;
 };
 
 const requireAccountSubject = async (sidePanel: Page): Promise<string> => {
@@ -632,30 +660,34 @@ const requireAccountSubject = async (sidePanel: Page): Promise<string> => {
   return subject;
 };
 
-const accountWorkflowKey = async (sidePanel: Page, baseKey: string): Promise<string> =>
-  `${baseKey}:${await requireAccountSubject(sidePanel)}`;
+const accountWorkflowKey = async (
+  sidePanel: Page,
+  baseKey: (typeof ACCOUNT_STORE_KEYS)['workflowSettings']
+): Promise<`local:${string}`> => accountStoreKey(baseKey, await requireAccountSubject(sidePanel));
 
 const resolveConversationStorage = async (
   sidePanel: Page
 ): Promise<{ key: string; subject: string | undefined; value: unknown }> => {
   const subject = await readAccountSubject(sidePanel);
+  const baseKey = ACCOUNT_STORE_KEYS.agentConversations;
   if (subject !== undefined) {
-    const scopedKey = `kiloAgentConversations:${subject}`;
-    const scoped = await readExtensionLocalStorage(sidePanel, scopedKey);
+    const scopedKey = accountStoreKey(baseKey, subject);
+    const scoped = await readPageStorage(sidePanel, scopedKey);
     if (scoped !== undefined && scoped !== null) {
       return { key: scopedKey, subject, value: scoped };
     }
   }
-  const key = 'kiloAgentConversations';
   return {
-    key,
+    key: baseKey,
     subject: undefined,
-    value: await readExtensionLocalStorage(sidePanel, key),
+    value: await readPageStorage(sidePanel, baseKey),
   };
 };
 
-const conversationItemStorageKey = (subject: string | undefined, conversationId: string): string =>
-  conversationItemStoreKey(subject ?? null, conversationId).slice('local:'.length);
+const conversationItemStorageKey = (
+  subject: string | undefined,
+  conversationId: string
+): `local:${string}` => conversationItemStoreKey(subject ?? null, conversationId);
 
 const hydratePartitionedConversationStore = async (
   sidePanel: Page,
@@ -665,39 +697,37 @@ const hydratePartitionedConversationStore = async (
   if (!isRecord(value) || value['version'] !== 2) {
     return value;
   }
-  const activeConversationId = value['activeConversationId'];
-  const rawConversations = value['conversations'];
-  if (typeof activeConversationId !== 'string' || !Array.isArray(rawConversations)) {
+  const index = storedConversationIndexSchema.safeParse(value);
+  if (!index.success) {
     return value;
   }
-  const conversations: readonly unknown[] = rawConversations;
-  const activeConversation = conversations.find(
+  const activeConversationId = index.data.activeConversationId;
+  const activeMetadata = index.data.conversations.find(
+    candidate => candidate.id === activeConversationId
+  );
+  const rawConversations = value['conversations'];
+  if (activeMetadata === undefined || !Array.isArray(rawConversations)) {
+    return value;
+  }
+  const rawActive = rawConversations.find(
     candidate => isRecord(candidate) && candidate['id'] === activeConversationId
   );
-  if (!isRecord(activeConversation) || Array.isArray(activeConversation['events'])) {
+  if (!isRecord(rawActive) || Array.isArray(rawActive['events'])) {
     return value;
   }
-  const item = await readExtensionLocalStorage(
+  const item = await readPageStorage(
     sidePanel,
     conversationItemStorageKey(subject, activeConversationId)
   );
-  if (!isRecord(item)) {
+  const hydrated = hydrateConversationRecord(activeMetadata, item);
+  if (hydrated === undefined) {
     return value;
-  }
-  const rawEvents = item['events'];
-  if (!Array.isArray(rawEvents)) {
-    return value;
-  }
-  const events: readonly unknown[] = rawEvents;
-  const conversationsWithEvents: unknown[] = [];
-  for (const candidate of conversations) {
-    conversationsWithEvents.push(
-      candidate === activeConversation ? { ...activeConversation, events } : candidate
-    );
   }
   return {
-    ...value,
-    conversations: conversationsWithEvents,
+    ...index.data,
+    conversations: index.data.conversations.map(candidate =>
+      candidate.id === activeConversationId ? hydrated : candidate
+    ),
   };
 };
 
@@ -709,7 +739,7 @@ export const createConversationStoreReader = (sidePanel: Page): ConversationStor
     | Promise<{ key: string; subject: string | undefined; value: unknown }>
     | undefined;
   const readStore = async (key: string, subject: string | undefined): Promise<unknown> => {
-    const value = await readExtensionLocalStorage(sidePanel, key);
+    const value = await readPageStorage(sidePanel, key);
     return hydratePartitionedConversationStore(sidePanel, subject, value);
   };
   return async () => {
@@ -721,80 +751,6 @@ export const createConversationStoreReader = (sidePanel: Page): ConversationStor
     resolvedStorage = { key: resolved.key, subject: resolved.subject };
     return hydratePartitionedConversationStore(sidePanel, resolved.subject, resolved.value);
   };
-};
-
-// ── Conversation event contract (zod-loose; unknown keys dropped) ───────────
-
-const benchEventSchema = z.discriminatedUnion('type', [
-  z
-    .object({
-      id: z.string(),
-      role: z.enum(['assistant', 'user']).optional(),
-      text: z.string().optional(),
-      type: z.literal('message'),
-    })
-    .strip(),
-  z
-    .object({
-      id: z.string(),
-      text: z.string().optional(),
-      type: z.literal('thinking'),
-    })
-    .strip(),
-  z
-    .object({
-      arguments: z.record(z.string(), z.unknown()).optional(),
-      code: z.string().optional(),
-      id: z.string(),
-      name: z.string(),
-      type: z.literal('tool-call'),
-    })
-    .strip(),
-  z
-    .object({
-      error: z.string().optional(),
-      id: z.string(),
-      ok: z.boolean(),
-      toolCallId: z.string(),
-      type: z.literal('tool-result'),
-      value: z.unknown().optional(),
-    })
-    .strip(),
-]);
-
-const toBenchEventFromParsed = (event: z.infer<typeof benchEventSchema>): BenchEvent => {
-  switch (event.type) {
-    case 'message':
-      return {
-        id: event.id,
-        type: 'message',
-        ...(event.role === undefined ? {} : { role: event.role }),
-        ...(event.text === undefined ? {} : { text: event.text }),
-      };
-    case 'thinking':
-      return {
-        id: event.id,
-        type: 'thinking',
-        ...(event.text === undefined ? {} : { text: event.text }),
-      };
-    case 'tool-call':
-      return {
-        arguments: event.arguments ?? {},
-        id: event.id,
-        name: event.name,
-        type: 'tool-call',
-        ...(event.code === undefined ? {} : { code: event.code }),
-      };
-    case 'tool-result':
-      return {
-        id: event.id,
-        ok: event.ok,
-        toolCallId: event.toolCallId,
-        type: 'tool-result',
-        ...(event.error === undefined ? {} : { error: event.error }),
-        ...(event.value === undefined ? {} : { value: event.value }),
-      };
-  }
 };
 
 export const snapshotTurn = async (
@@ -821,21 +777,15 @@ export const snapshotTurn = async (
   if (conversation === undefined) {
     throw new StorageParseError('the active conversation is missing from storage');
   }
-  // Validate and convert every event against the benchmark event contract at
-  // the storage-read boundary, before any poll ingests it. Unknown keys are
-  // dropped and a malformed record becomes a storage-parse failure instead of
-  // poisoning the collector.
-  const events: BenchEvent[] = [];
-  for (const raw of conversation['events']) {
-    if (!isRecord(raw)) {
-      throw new StorageParseError('conversation storage contains a malformed event');
-    }
-    const parsed = benchEventSchema.safeParse(raw);
-    if (!parsed.success) {
-      throw new StorageParseError('conversation storage contains an event that failed validation');
-    }
-    events.push(toBenchEventFromParsed(parsed.data));
+  // Validate and normalize every event against the canonical conversation
+  // contract at the storage-read boundary, before any poll ingests it. Unknown
+  // keys are dropped and a malformed record becomes a storage-parse failure
+  // instead of poisoning the collector.
+  const parsedEvents = conversationEventSchema.array().safeParse(conversation['events']);
+  if (!parsedEvents.success) {
+    throw new StorageParseError('conversation storage contains an event that failed validation');
   }
+  const events: BenchEvent[] = normalizeParsedConversationEvents(parsedEvents.data);
   let updatedAt = '';
   if (typeof conversation['updatedAt'] === 'string') {
     updatedAt = conversation['updatedAt'];
@@ -1088,15 +1038,19 @@ const ensureSignedInPanel = async (sidePanel: Page, budget: SetupBudget): Promis
  */
 /** Clears the stores one attempt owns, leaving the issuer-backed account session intact. */
 const resetBenchStores = async (sidePanel: Page): Promise<void> => {
+  const bareKey = (key: `local:${string}`): string => bareExtensionStorageKey(key);
   await clearExtensionStorage(sidePanel, {
-    keys: ['kiloWorkflowSettings', 'kiloAgentWorkflows'],
+    keys: [
+      bareKey(ACCOUNT_STORE_KEYS.workflowSettings),
+      bareKey(ACCOUNT_STORE_KEYS.agentWorkflows),
+    ],
     prefixes: [
-      'kiloAgentConversationItem',
-      'kiloAgentConversations',
-      'kiloAgentWorkflowItem',
-      'kiloAgentWorkflows',
-      'kiloPendingWorkflowSave',
-      'kiloWorkflowSettings',
+      bareKey(ACCOUNT_STORE_KEYS.agentConversationItem),
+      bareKey(ACCOUNT_STORE_KEYS.agentConversations),
+      bareKey(ACCOUNT_STORE_KEYS.agentWorkflowItem),
+      bareKey(ACCOUNT_STORE_KEYS.agentWorkflows),
+      bareKey(ACCOUNT_STORE_KEYS.pendingWorkflowSave),
+      bareKey(ACCOUNT_STORE_KEYS.workflowSettings),
     ],
   });
 };
@@ -1122,7 +1076,9 @@ const seedWorkflowSettings = async (
     autoApproveWorkflowRuns: boolean;
   }
 ): Promise<void> => {
-  const settingsKey = await accountWorkflowKey(sidePanel, 'kiloWorkflowSettings');
+  const settingsKey = bareExtensionStorageKey(
+    await accountWorkflowKey(sidePanel, ACCOUNT_STORE_KEYS.workflowSettings)
+  );
   await setExtensionStorage(sidePanel, { [settingsKey]: settings });
 };
 
@@ -1669,67 +1625,13 @@ const pollAgentPhase = async (options: {
 
 // ── Event conversion and validation helpers ─────────────────────────────────
 
-const validateWorkflows = (value: unknown): BenchWorkflow[] => {
-  const parsed = z.array(agentWorkflowSchema).safeParse(value);
-  if (!parsed.success) {
-    throw new StorageParseError('workflow storage failed validation');
-  }
-  const workflows: BenchWorkflow[] = [];
-  for (const entry of parsed.data) {
-    workflows.push({
-      approvedScriptHash: entry.approvedScriptHash,
-      description: entry.description,
-      id: entry.id,
-      name: entry.name,
-      scopeOrigin: entry.scopeOrigin,
-      script: entry.script,
-      ...(entry.params === undefined || entry.params.length === 0 ? {} : { params: entry.params }),
-      ...(entry.pathPrefix === undefined ? {} : { pathPrefix: entry.pathPrefix }),
-    });
-  }
-  return workflows;
-};
-
 const readStoredBenchWorkflows = async (sidePanel: Page): Promise<BenchWorkflow[]> => {
   const subject = await requireAccountSubject(sidePanel);
-  const indexRaw = await readExtensionLocalStorage(sidePanel, `kiloAgentWorkflowsIndex:${subject}`);
-  const revisionRaw = await readExtensionLocalStorage(
-    sidePanel,
-    `kiloAgentWorkflowsIndexRevision:${subject}`
-  );
-  const index = storedWorkflowMetadataIndexSchema.safeParse(indexRaw);
-  if (index.success && revisionRaw === index.data.revision) {
-    const metadata = agentWorkflowMetadataSchema.array().safeParse(index.data.metadata);
-    if (metadata.success) {
-      const itemPrefix = `kiloAgentWorkflowItem:${encodeURIComponent(subject)}::`;
-      const records: unknown[] = [];
-      let sawRecord = false;
-      for (const entry of metadata.data) {
-        const raw = await readExtensionLocalStorage(
-          sidePanel,
-          `${itemPrefix}${encodeURIComponent(entry.id)}`
-        );
-        if (raw !== undefined && raw !== null) {
-          sawRecord = true;
-        }
-        const parsed = agentWorkflowSchema.safeParse(raw);
-        if (parsed.success && parsed.data.id === entry.id) {
-          records.push(raw);
-        }
-      }
-      const workflows = validateWorkflows(records);
-      if (workflows.length > 0 || metadata.data.length === 0 || sawRecord) {
-        return workflows;
-      }
-      const indexedIds = new Set(metadata.data.map(entry => entry.id));
-      return validateWorkflows(
-        await readExtensionLocalStorage(sidePanel, `kiloAgentWorkflows:${subject}`)
-      ).filter(workflow => indexedIds.has(workflow.id));
-    }
-  }
-  return validateWorkflows(
-    await readExtensionLocalStorage(sidePanel, `kiloAgentWorkflows:${subject}`)
-  );
+  const storageArea: Pick<AgentWorkflowsStorageArea, 'getItem' | 'getItems'> = {
+    getItem: key => readPageStorage(sidePanel, key),
+  };
+  const workflows = await loadWorkflowListForAccount(storageArea, subject, () => true);
+  return workflows ?? [];
 };
 
 // ── Metrics and redaction ───────────────────────────────────────────────────
@@ -1986,6 +1888,21 @@ const redactTranscript = (
           text: `<text: ${(event.text ?? '').length} chars>`,
         });
         break;
+      case 'compaction-summary':
+        redacted.push({
+          type: 'compaction-summary',
+          ...(offsetSeconds === null ? {} : { offsetSeconds }),
+          text: `<text: ${(event.text ?? '').length} chars>`,
+        });
+        break;
+      case 'error':
+        redacted.push({
+          type: 'error',
+          ...(offsetSeconds === null ? {} : { offsetSeconds }),
+          title: capString(event.title, 120),
+          ...(event.retry === undefined ? {} : { retry: event.retry }),
+        });
+        break;
       case 'tool-call': {
         const base: RedactedEvent = {
           type: 'tool-call',
@@ -1998,7 +1915,7 @@ const redactTranscript = (
             arguments: redactSaveWorkflowArguments(event.arguments ?? {}),
           });
         } else if (event.name === 'kilo_browser_evaluate') {
-          const code = event.arguments['function'];
+          const code = event.arguments?.['function'];
           redacted.push({ ...base, codeChars: typeof code === 'string' ? code.length : 0 });
         } else {
           redacted.push({

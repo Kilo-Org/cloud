@@ -23,6 +23,9 @@ import {
 
 const operatorAction = 'delete the throwaway profile and revoke the Kilo session this run used';
 
+const ownerMarker = (subject: string): string =>
+  JSON.stringify({ grantId: '00000000-0000-4000-8000-000000000001', subject });
+
 /** A throwaway profile with the extension storage the CLI token would sit in. */
 const makeProfileDir = async (): Promise<string> => {
   const dir = await mkdtemp(join(tmpdir(), 'kilo-bench-cleanup-test-'));
@@ -134,7 +137,7 @@ describe('benchmark conversation storage', () => {
   it('resolves and caches the scoped conversation storage key per attempt', async () => {
     const scoped = { activeConversationId: 'conv-1', conversations: [] };
     const storage = {
-      kiloAccountOwner: JSON.stringify({ subject: 'user-1' }),
+      kiloAccountOwner: ownerMarker('user-1'),
       'kiloAgentConversations:user-1': scoped,
     };
     const calls: string[] = [];
@@ -150,9 +153,19 @@ describe('benchmark conversation storage', () => {
     ]);
   });
 
+  it('rejects an owner marker that is not a canonical grant', async () => {
+    const storage = {
+      kiloAccountOwner: JSON.stringify({ subject: 'user-1' }),
+      kiloAgentConversations: { activeConversationId: 'conv-1', conversations: [] },
+    };
+    const reader = createConversationStoreReader(storagePage(storage, []));
+
+    await expect(reader()).rejects.toThrow(/owner marker/u);
+  });
+
   it('falls back to the unscoped conversation store when no scoped store exists', async () => {
     const fallback = { activeConversationId: 'conv-2', conversations: [] };
-    const storage = { kiloAccountOwner: { subject: 'user-2' }, kiloAgentConversations: fallback };
+    const storage = { kiloAccountOwner: ownerMarker('user-2'), kiloAgentConversations: fallback };
     const calls: string[] = [];
     const reader = createConversationStoreReader(storagePage(storage, calls));
 
@@ -170,7 +183,13 @@ describe('benchmark conversation storage', () => {
   it('hydrates the active conversation events from its per-conversation item', async () => {
     const events = [
       { id: 'msg-1', type: 'message', role: 'assistant', text: 'hello' },
-      { id: 'call-1', type: 'tool-call', name: 'save_workflow', arguments: { name: 'Workflow' } },
+      {
+        id: 'call-1',
+        type: 'tool-call',
+        name: 'save_workflow',
+        arguments: { name: 'Workflow' },
+        tabId: 7,
+      },
     ];
     const metadata = {
       id: 'conv-1',
@@ -184,7 +203,7 @@ describe('benchmark conversation storage', () => {
       version: 2,
     };
     const storage = {
-      kiloAccountOwner: { subject: 'user-1' },
+      kiloAccountOwner: ownerMarker('user-1'),
       'kiloAgentConversationItem:user-1::conv-1': { events },
       'kiloAgentConversations:user-1': index,
     };
@@ -205,6 +224,7 @@ describe('benchmark conversation storage', () => {
           type: 'tool-call',
           name: 'save_workflow',
           arguments: { name: 'Workflow' },
+          tabId: 7,
         },
       ],
     });
@@ -223,7 +243,7 @@ describe('benchmark conversation storage', () => {
     const first = createConversationStoreReader(
       storagePage(
         {
-          kiloAccountOwner: { subject: 'user-a' },
+          kiloAccountOwner: ownerMarker('user-a'),
           'kiloAgentConversations:user-a': { activeConversationId: 'a' },
         },
         firstCalls
@@ -232,7 +252,7 @@ describe('benchmark conversation storage', () => {
     const second = createConversationStoreReader(
       storagePage(
         {
-          kiloAccountOwner: { subject: 'user-b' },
+          kiloAccountOwner: ownerMarker('user-b'),
           'kiloAgentConversations:user-b': { activeConversationId: 'b' },
         },
         secondCalls
@@ -261,6 +281,7 @@ describe('benchmark conversation storage', () => {
               name: 'save_workflow',
               arguments: { name: 'Workflow' },
               extra: 'drop-me',
+              tabId: 7,
             },
           ],
         },
@@ -272,15 +293,83 @@ describe('benchmark conversation storage', () => {
     expect(snapshot.eventCount).toBe(2);
     expect(snapshot.events).toStrictEqual([
       { id: 'msg-1', type: 'message', role: 'assistant', text: 'hello' },
-      { id: 'call-1', type: 'tool-call', name: 'save_workflow', arguments: { name: 'Workflow' } },
+      {
+        id: 'call-1',
+        type: 'tool-call',
+        name: 'save_workflow',
+        arguments: { name: 'Workflow' },
+        tabId: 7,
+      },
     ]);
     expect(snapshot.lastEvent).toStrictEqual({
       id: 'call-1',
       type: 'tool-call',
       name: 'save_workflow',
       arguments: { name: 'Workflow' },
+      tabId: 7,
     });
     expect(snapshot.updatedAt).toBe('2026-01-01T00:00:00.000Z');
+  });
+
+  it('accepts error and compaction-summary events and migrates legacy tool calls during v2 hydration', async () => {
+    const events = [
+      { id: 'summary-1', type: 'compaction-summary', text: 'earlier context' },
+      {
+        id: 'err-1',
+        type: 'error',
+        title: 'Request failed',
+        detail: 'server reason',
+        action: { href: 'https://example.com/help', label: 'Help' },
+        retry: 'turn',
+      },
+      { id: 'eval-1', type: 'tool-call', name: 'eval', code: 'return 1', tabId: 7 },
+      { id: 'snap-1', type: 'tool-call', name: 'get_page_snapshot', tabId: 7 },
+    ];
+    const metadata = {
+      id: 'conv-legacy',
+      title: 'Legacy conversation',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const index = {
+      activeConversationId: 'conv-legacy',
+      conversations: [metadata],
+      openConversationIds: ['conv-legacy'],
+      version: 2,
+    };
+    const storage = {
+      kiloAccountOwner: ownerMarker('user-1'),
+      'kiloAgentConversationItem:user-1::conv-legacy': { events },
+      'kiloAgentConversations:user-1': index,
+    };
+    const reader = createConversationStoreReader(storagePage(storage, []));
+
+    const snapshot = await snapshotTurn(snapshotPanel(), reader);
+
+    expect(snapshot.events).toStrictEqual([
+      { id: 'summary-1', type: 'compaction-summary', text: 'earlier context' },
+      {
+        id: 'err-1',
+        type: 'error',
+        title: 'Request failed',
+        detail: 'server reason',
+        action: { href: 'https://example.com/help', label: 'Help' },
+        retry: 'turn',
+      },
+      {
+        id: 'eval-1',
+        type: 'tool-call',
+        name: 'kilo_browser_evaluate',
+        arguments: { function: 'return 1' },
+        tabId: 7,
+      },
+      {
+        id: 'snap-1',
+        type: 'tool-call',
+        name: 'kilo_browser_snapshot',
+        arguments: {},
+        tabId: 7,
+      },
+    ]);
   });
 
   it('throws StorageParseError for a malformed conversation event', async () => {
@@ -465,6 +554,51 @@ describe('benchmark attempt records', () => {
       failureReason: null,
       transcript: redactedTranscript,
     });
+  });
+
+  it('redacts compaction summaries and error events without leaking raw content', () => {
+    const events: BenchEvent[] = [
+      { id: 'summary-1', type: 'compaction-summary', text: 'sensitive summary' },
+      {
+        id: 'err-1',
+        type: 'error',
+        title: 'Request failed',
+        detail: 'sensitive detail',
+        action: { href: 'https://example.com/secret', label: 'sensitive action' },
+        retry: 'turn',
+      },
+    ];
+    const record = buildAttemptRecord({
+      attempt: 8,
+      scenarioId: 'scenario-r',
+      mode: 'safe',
+      headless: true,
+      startedAtIso: '2026-01-06T00:00:00.000Z',
+      gitHead: 'pqr678',
+      followUpDate: '2026-07-01',
+      creditAccount: '',
+      requests: makeRequests(),
+      savedAtOffsetMs: null,
+      createSentOffsetMs: 0,
+      attemptStartMs: Date.now(),
+      followUpSent: false,
+      events,
+      offsetByEventId: new Map([
+        ['summary-1', 1000],
+        ['err-1', 2000],
+      ]),
+      success: false,
+      failureReason: 'deadline',
+    });
+
+    expect(record.transcript).toStrictEqual([
+      { type: 'compaction-summary', offsetSeconds: 1, text: '<text: 17 chars>' },
+      { type: 'error', offsetSeconds: 2, title: 'Request failed', retry: 'turn' },
+    ]);
+    const serialized = JSON.stringify(record.transcript);
+    expect(serialized).not.toContain('sensitive summary');
+    expect(serialized).not.toContain('sensitive detail');
+    expect(serialized).not.toContain('sensitive action');
   });
 
   it('defaults omitted turn duration and correctness to null', () => {

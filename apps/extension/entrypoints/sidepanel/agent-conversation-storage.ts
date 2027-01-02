@@ -5,17 +5,13 @@ import { useSetAtom } from 'jotai';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import {
-  LEGACY_PAGE_TOOL_NAMES,
   conversationEventsSchema,
-  storedConversationEventsSchema,
+  hydrateConversationRecord,
+  normalizeParsedConversationEvents,
   storedConversationIndexSchema,
   storedConversationsSchema,
 } from './agent-conversation-schemas';
-import type {
-  LegacyPageToolName,
-  ParsedConversationEvent,
-  StoredConversationIndex,
-} from './agent-conversation-schemas';
+import type { StoredConversationIndex } from './agent-conversation-schemas';
 import {
   ACCOUNT_STORE_KEYS,
   accountScope,
@@ -32,7 +28,6 @@ import {
   normalizeStoredConversations,
   stripLegacyLeadingGreeting,
 } from '@/src/shared/agent-conversation-tabs';
-import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
 import type {
   StoredAgentConversation,
   StoredAgentConversationStore,
@@ -64,204 +59,6 @@ const conversationStoreKey = (): `local:${string}` =>
 const legacyConversationStoreKey = (): `local:${string}` =>
   scopedStoreKey(ACCOUNT_STORE_KEYS.agentConversation);
 const conversationStoreQueryKey = ['side-panel', 'agent-conversations'] as const;
-
-// The retired page tools table is shared with the persisted schema so migration and validation stay in lockstep.
-const isLegacyPageToolName = (name: string): name is LegacyPageToolName =>
-  Object.hasOwn(LEGACY_PAGE_TOOL_NAMES, name);
-
-// The retired call's fields are renamed to the replacement tool's arguments, so the migrated call carries names the replacement accepts.
-const toMigratedBrowserArguments = (
-  legacyName: LegacyPageToolName,
-  event: {
-    readonly elementId?: string | undefined;
-    readonly query?: string | undefined;
-  }
-) => {
-  switch (legacyName) {
-    case 'find_in_page': {
-      return event.query === undefined ? {} : { text: event.query };
-    }
-    case 'get_element_details': {
-      return event.elementId === undefined ? {} : { target: event.elementId };
-    }
-    case 'get_page_snapshot': {
-      return {};
-    }
-    case 'get_viewport_screenshot': {
-      // `scale` is required by the vendored browser_take_screenshot contract; the retired viewport screenshot was CSS-scaled.
-      return { scale: 'css' };
-    }
-  }
-};
-
-const normalizeParsedConversationEvents = (
-  parsedEvents: readonly ParsedConversationEvent[]
-): AgentConversationEvent[] => {
-  const events: AgentConversationEvent[] = [];
-  for (const event of parsedEvents) {
-    switch (event.type) {
-      case 'message': {
-        events.push({
-          id: event.id,
-          role: event.role,
-          ...(event.systemEnvironment === undefined
-            ? {}
-            : { systemEnvironment: event.systemEnvironment }),
-          text: event.text,
-          type: event.type,
-        });
-        break;
-      }
-      case 'compaction-summary': {
-        events.push(event);
-        break;
-      }
-      case 'thinking': {
-        events.push(event);
-        break;
-      }
-      case 'tool-result': {
-        events.push({
-          ...(event.error === undefined ? {} : { error: event.error }),
-          id: event.id,
-          ok: event.ok,
-          toolCallId: event.toolCallId,
-          type: event.type,
-          ...(event.value === undefined ? {} : { value: event.value }),
-        });
-        break;
-      }
-      case 'tool-call': {
-        // WebMCP events carry a webMcpOrigin field; must precede the call-shape branches.
-        if ('webMcpOrigin' in event) {
-          events.push({
-            arguments: event.arguments,
-            definitionSignature: event.definitionSignature,
-            documentId: event.documentId,
-            id: event.id,
-            name: event.name,
-            ...(event.providerToolCallId === undefined
-              ? {}
-              : { providerToolCallId: event.providerToolCallId }),
-            ...(event.reasoningDetails === undefined
-              ? {}
-              : { reasoningDetails: event.reasoningDetails }),
-            tabId: event.tabId,
-            type: event.type,
-            webMcpOrigin: event.webMcpOrigin,
-          });
-          break;
-        }
-        // A persisted eval call predates the Playwright tools; load it as the evaluate tool.
-        if ('code' in event) {
-          events.push({
-            arguments: { function: event.code },
-            id: event.id,
-            name: 'kilo_browser_evaluate',
-            ...(event.providerToolCallId === undefined
-              ? {}
-              : { providerToolCallId: event.providerToolCallId }),
-            ...(event.reasoningDetails === undefined
-              ? {}
-              : { reasoningDetails: event.reasoningDetails }),
-            tabId: event.tabId,
-            type: event.type,
-          });
-          break;
-        }
-        // Remote MCP events carry a remoteToolName field.
-        if ('remoteToolName' in event) {
-          events.push({
-            arguments: event.arguments,
-            id: event.id,
-            name: event.name,
-            ...(event.providerToolCallId === undefined
-              ? {}
-              : { providerToolCallId: event.providerToolCallId }),
-            ...(event.reasoningDetails === undefined
-              ? {}
-              : { reasoningDetails: event.reasoningDetails }),
-            remoteToolName: event.remoteToolName,
-            serverId: event.serverId,
-            serverName: event.serverName,
-            type: event.type,
-          });
-          break;
-        }
-        // Browser and workflow calls share one shape, so the parsed event is already the event to keep; the optional fields are normalized for the union's exact optional type.
-        if ('arguments' in event) {
-          const { providerToolCallId, reasoningDetails, ...call } = event;
-          events.push({
-            ...call,
-            ...(providerToolCallId === undefined ? {} : { providerToolCallId }),
-            ...(reasoningDetails === undefined ? {} : { reasoningDetails }),
-          });
-          break;
-        }
-        // A persisted retired page tool predates the Playwright tools; load it as its replacement.
-        if (isLegacyPageToolName(event.name)) {
-          events.push({
-            arguments: toMigratedBrowserArguments(event.name, event),
-            id: event.id,
-            name: LEGACY_PAGE_TOOL_NAMES[event.name],
-            ...(event.providerToolCallId === undefined
-              ? {}
-              : { providerToolCallId: event.providerToolCallId }),
-            ...(event.reasoningDetails === undefined
-              ? {}
-              : { reasoningDetails: event.reasoningDetails }),
-            tabId: event.tabId,
-            type: event.type,
-          });
-          break;
-        }
-        events.push({
-          id: event.id,
-          ...(event.memoryId === undefined ? {} : { memoryId: event.memoryId }),
-          name: event.name,
-          ...(event.providerToolCallId === undefined
-            ? {}
-            : { providerToolCallId: event.providerToolCallId }),
-          ...(event.query === undefined ? {} : { query: event.query }),
-          ...(event.reasoningDetails === undefined
-            ? {}
-            : { reasoningDetails: event.reasoningDetails }),
-          tabId: event.tabId,
-          type: event.type,
-        });
-        break;
-      }
-      case 'error': {
-        events.push({
-          ...(event.action === undefined ? {} : { action: event.action }),
-          ...(event.detail === undefined ? {} : { detail: event.detail }),
-          id: event.id,
-          ...(event.retry === undefined ? {} : { retry: event.retry }),
-          title: event.title,
-          type: event.type,
-        });
-        break;
-      }
-    }
-  }
-
-  const [first] = events;
-
-  if (
-    first !== undefined &&
-    first.type === 'message' &&
-    first.role === 'assistant' &&
-    first.text.startsWith(SUMMARY_PREFIX)
-  ) {
-    events[0] = {
-      id: first.id,
-      text: first.text,
-      type: 'compaction-summary',
-    };
-  }
-
-  return events;
-};
 
 const normalizeConversationEvents = (value: unknown): AgentConversationEvent[] | undefined => {
   if (value === null || value === undefined) {
@@ -765,26 +562,26 @@ const loadPartitionedConversationStore = async (
       if (itemKey === undefined) {
         loadedConversations.push(toUnhydratedConversation(metadata));
       } else {
-        const parsedItem = storedConversationEventsSchema.safeParse(items.get(itemKey));
-        if (parsedItem.success) {
-          loadedConversations.push({
-            events: normalizeParsedConversationEvents(parsedItem.data.events),
-            eventsLoaded: true,
-            id: metadata.id,
-            ...(metadata.mode === undefined ? {} : { mode: metadata.mode }),
-            ...(metadata.model === undefined ? {} : { model: metadata.model }),
-            ...(metadata.selectedTabId === undefined
-              ? {}
-              : { selectedTabId: metadata.selectedTabId }),
-            ...(metadata.thinkingEffort === undefined
-              ? {}
-              : { thinkingEffort: metadata.thinkingEffort }),
-            title: metadata.title,
-            updatedAt: metadata.updatedAt ?? new Date().toISOString(),
-          });
-        } else {
+        const hydrated = hydrateConversationRecord(metadata, items.get(itemKey));
+        if (hydrated === undefined) {
           skippedConversations.push({ ...metadata, skipped: true });
           indexDirty = true;
+        } else {
+          loadedConversations.push({
+            events: hydrated.events,
+            eventsLoaded: true,
+            id: hydrated.id,
+            ...(hydrated.mode === undefined ? {} : { mode: hydrated.mode }),
+            ...(hydrated.model === undefined ? {} : { model: hydrated.model }),
+            ...(hydrated.selectedTabId === undefined
+              ? {}
+              : { selectedTabId: hydrated.selectedTabId }),
+            ...(hydrated.thinkingEffort === undefined
+              ? {}
+              : { thinkingEffort: hydrated.thinkingEffort }),
+            title: hydrated.title,
+            updatedAt: hydrated.updatedAt ?? new Date().toISOString(),
+          });
         }
       }
     }
@@ -1284,8 +1081,8 @@ export const useStoredAgentConversations = ({
             hydrationRetriesRef.current.delete(hydrationKey);
             return;
           }
-          const parsedItem = storedConversationEventsSchema.safeParse(items.get(itemKey));
-          if (!parsedItem.success) {
+          const hydrated = hydrateConversationRecord(target, items.get(itemKey));
+          if (hydrated === undefined) {
             hydrationRetriesRef.current.delete(hydrationKey);
             const metadata = toSkippedConversationMetadata(target);
             const snapshot = persistedSnapshotRef.current;
@@ -1327,7 +1124,7 @@ export const useStoredAgentConversations = ({
           }
 
           hydrationRetriesRef.current.delete(hydrationKey);
-          const hydratedEvents = normalizeParsedConversationEvents(parsedItem.data.events);
+          const hydratedEvents = hydrated.events;
           const latest = storeRef.current;
           const latestTarget = latest.conversations.find(
             conversation => conversation.id === conversationId

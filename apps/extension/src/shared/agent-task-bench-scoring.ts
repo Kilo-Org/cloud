@@ -66,7 +66,7 @@ const isOkActionExchange = (exchange: BenchToolExchange): boolean => {
   }
 
   if (exchange.call.name === 'run_workflow') {
-    return exchange.call.arguments['dryRun'] !== true;
+    return exchange.call.arguments?.['dryRun'] !== true;
   }
 
   if (exchange.call.name.startsWith(`${KILO_BROWSER_TOOL_PREFIX}browser_`)) {

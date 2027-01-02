@@ -18,6 +18,7 @@ export const AGENT_MODES = ['dangerous', 'safe'] as const;
 export const ERROR_RETRY_KINDS = ['compaction', 'turn'] as const;
 export const REMOTE_MCP_TOOL_PREFIX = 'mcp_';
 export const KILO_BROWSER_TOOL_CALL_PREFIX = `${KILO_BROWSER_TOOL_PREFIX}browser_`;
+export const SUMMARY_PREFIX = '🗜️ Compacted earlier context\n\n';
 
 export type AgentMode = (typeof AGENT_MODES)[number];
 export type ErrorRetryKind = (typeof ERROR_RETRY_KINDS)[number];

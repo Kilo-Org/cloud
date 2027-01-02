@@ -31,7 +31,7 @@ export interface BenchWorkflow {
 }
 
 export interface BenchToolCallEvent {
-  readonly arguments: Record<string, unknown>;
+  readonly arguments?: Record<string, unknown> | undefined;
   /** Eval tool calls carry code instead of arguments; redaction reports only its length. */
   readonly code?: string;
   readonly id: string;
@@ -64,10 +64,26 @@ export type BenchEvent =
   | {
       readonly id: string;
       readonly text?: string;
+      readonly type: 'compaction-summary';
+    }
+  | {
+      readonly id: string;
+      readonly text?: string;
       readonly type: 'thinking';
+    }
+  | {
+      readonly action?: { readonly href: string; readonly label: string } | undefined;
+      readonly detail?: string | undefined;
+      readonly id: string;
+      readonly retry?: string | undefined;
+      readonly title: string;
+      readonly type: 'error';
     }
   | BenchToolCallEvent
   | BenchToolResultEvent;
+
+const toolCallArguments = (call: BenchToolCallEvent): Record<string, unknown> =>
+  call.arguments ?? {};
 
 export interface BenchPredicate {
   readonly detail: string;
@@ -210,7 +226,7 @@ export const selectLastValidRun = (
   }: { readonly dryRun?: boolean; readonly requireInput?: boolean } = {}
 ): BenchToolExchange | undefined => {
   const candidates = exchanges.filter(exchange => {
-    const toolArguments = exchange.call.arguments;
+    const toolArguments = toolCallArguments(exchange.call);
     return (
       exchange.call.name === 'run_workflow' &&
       (toolArguments['dryRun'] === true) === dryRun &&
@@ -333,7 +349,9 @@ const scoreEvidenceRun = ({
   readonly resultCheck: Exclude<BenchResultCheck, 'none'>;
   readonly scenario: BenchScenario;
 }): RunOutcome => {
-  const inputStrings = findStringValues(coerceWorkflowRunInput(evidence.call.arguments['input']));
+  const inputStrings = findStringValues(
+    coerceWorkflowRunInput(toolCallArguments(evidence.call)['input'])
+  );
   const missingInput = Object.entries(followUpValues)
     .filter(([, value]) =>
       ISO_DATE_RE.test(value)
@@ -416,8 +434,11 @@ export const scoreWorkflowCorrectness = async (
    * valid run (dry-run-only with no id, or no run at all), fall back to the
    * newest saved workflow, never the oldest.
    */
+  const boundWorkflowRun = evidenceReal ?? evidenceDry;
   const boundWorkflowId = workflowIdSchema.safeParse(
-    (evidenceReal ?? evidenceDry)?.call.arguments['workflowId']
+    boundWorkflowRun === undefined
+      ? undefined
+      : toolCallArguments(boundWorkflowRun.call)['workflowId']
   );
   const workflow =
     (boundWorkflowId.success

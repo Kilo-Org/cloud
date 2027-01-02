@@ -84,6 +84,17 @@ export type Connection = {
   socketPhase: () => SocketPhase;
 };
 
+export const AUTH_FAILURE_CLOSE_CODES = [1008, 4001] as const;
+// Bad tickets are rejected before the upgrade, so the browser reports 1006: only an explicit
+// unauthorized/401 reason counts as auth; bare mentions describe transient faults.
+const AUTH_FAILURE_REASON = /\b(?:unauthorized|401)\b/;
+export function isAuthFailureClose(event: CloseEvent): boolean {
+  return (
+    AUTH_FAILURE_CLOSE_CODES.some(code => code === event.code) ||
+    AUTH_FAILURE_REASON.test(event.reason?.toLowerCase() ?? '')
+  );
+}
+
 export const MAX_RECONNECT_ATTEMPTS = 8;
 const BACKOFF_BASE_MS = 1000;
 const BACKOFF_CAP_MS = 30000;
@@ -587,7 +598,7 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
         return;
       }
 
-      const isAuthFailure = config.isAuthFailure?.(event) ?? false;
+      const isAuthFailure = config.isAuthFailure?.(event) ?? isAuthFailureClose(event);
 
       if (isAuthFailure && !authRefreshAttempted && config.refreshAuth) {
         // A socket that received nothing is already bounded by `authRefreshAttempted` and the

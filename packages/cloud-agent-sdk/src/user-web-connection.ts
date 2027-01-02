@@ -560,7 +560,6 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
       },
       onError: config.onError,
       onAuthRefreshError: reportInitialAuthFailure,
-      isAuthFailure: event => event.code === 4001 || event.code === 1008,
       // The ingest ticket is one-use (consumed at the `/api/user/web` upgrade).
       // Always refresh before connecting so both the first connect and every
       // reconnect mint a fresh ticket through the base connection's one auth

@@ -125,6 +125,7 @@ export type { ServiceState, ServiceStateConfig } from './service-state';
 export { createCloudAgentTransport, normalizeCloudAgentPayload } from './cloud-agent-transport';
 export type { CloudAgentTransportConfig } from './cloud-agent-transport';
 
+export { AUTH_FAILURE_CLOSE_CODES } from './base-connection';
 export { createBaseConnection, createBrowserLifecycleHooks } from './base-connection';
 export type {
   BaseConnectionConfig,

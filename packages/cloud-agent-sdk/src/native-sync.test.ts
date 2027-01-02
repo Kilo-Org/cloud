@@ -14,6 +14,11 @@ import {
   readNativeConversation,
 } from './native-conversation-source';
 import { z } from 'zod';
+import {
+  PRESENCE_COMMAND_TIMEOUT_MS,
+  RELAY_COMMAND_STATUSES,
+  SESSION_SYNC_ERROR_STATUS,
+} from '@kilocode/session-ingest-contracts';
 
 jest.mock('./native-sync-snapshot', () => ({
   ...jest.requireActual<typeof NativeSnapshotModule>('./native-sync-snapshot'),
@@ -4783,4 +4788,11 @@ test('listSessions exchanges an organization grant when organizationID is provid
     'Bearer grant:personal',
     'Bearer grant:personal',
   ]);
+});
+
+test('shares session-sync live protocol contracts with the server package', () => {
+  expect(PRESENCE_COMMAND_TIMEOUT_MS).toBe(10_000);
+  expect(RELAY_COMMAND_STATUSES).toEqual(['queued', 'delivered', 'expired']);
+  expect(SESSION_SYNC_ERROR_STATUS.session_not_found).toBe(404);
+  expect(SESSION_SYNC_ERROR_STATUS.session_deleted).toBe(410);
 });

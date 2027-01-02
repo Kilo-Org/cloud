@@ -1,9 +1,11 @@
 import {
+  SESSION_SYNC_ERROR_STATUS,
   SESSION_SYNC_ID_MAX_CHARS,
   SESSION_TITLE_MAX_CHARS,
   sessionStatusValueSchema,
   sessionSyncTenantSchema,
   sessionSyncUserIDSchema,
+  type SessionSyncErrorCode,
   type SessionSyncTenant,
 } from '@kilocode/session-ingest-contracts';
 import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
@@ -453,38 +455,8 @@ export const blobAckSchema = z.strictObject({
 });
 export type BlobAck = z.infer<typeof blobAckSchema>;
 
-export const ERROR_STATUS = {
-  invalid_request: 400,
-  blob_hash_mismatch: 400,
-  creator_mismatch: 403,
-  organization_access_denied: 403,
-  not_found: 404,
-  session_not_found: 404,
-  blob_not_found: 404,
-  source_conflict: 409,
-  epoch_conflict: 409,
-  producer_fenced: 409,
-  session_type_conflict: 409,
-  batch_conflict: 409,
-  batch_superseded: 409,
-  position_conflict: 409,
-  blob_missing: 409,
-  revision_changed: 409,
-  upload_timeout: 408,
-  request_timeout: 408,
-  upload_in_progress: 409,
-  session_deleted: 410,
-  length_required: 411,
-  request_too_large: 413,
-  json_budget_exceeded: 413,
-  storage_budget_exceeded: 413,
-  tenant_budget_exceeded: 413,
-  rate_limited: 429,
-  tenant_unavailable: 503,
-  service_overloaded: 503,
-  internal_error: 500,
-} as const;
-export type ErrorCode = keyof typeof ERROR_STATUS;
+export const ERROR_STATUS = SESSION_SYNC_ERROR_STATUS;
+export type ErrorCode = SessionSyncErrorCode;
 
 export type SyncError = {
   code: ErrorCode;

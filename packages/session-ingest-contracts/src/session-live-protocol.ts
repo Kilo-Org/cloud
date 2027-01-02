@@ -130,3 +130,44 @@ export const LIVE_RECONNECT_BOUNDS_MS = { min: 1000, max: 60_000 } as const;
 export function clampLiveReconnectAfterMs(value: number): number {
   return Math.min(LIVE_RECONNECT_BOUNDS_MS.max, Math.max(LIVE_RECONNECT_BOUNDS_MS.min, value));
 }
+
+/** Maximum time a presence command waits before resolving unknown. */
+export const PRESENCE_COMMAND_TIMEOUT_MS = 10_000;
+
+/** Relay command lifecycle statuses shared by storage and clients. */
+export const RELAY_COMMAND_STATUSES = ['queued', 'delivered', 'expired'] as const;
+export type RelayCommandStatus = (typeof RELAY_COMMAND_STATUSES)[number];
+
+/** Canonical session-sync error codes mapped to their HTTP status codes. */
+export const SESSION_SYNC_ERROR_STATUS = {
+  invalid_request: 400,
+  blob_hash_mismatch: 400,
+  creator_mismatch: 403,
+  organization_access_denied: 403,
+  not_found: 404,
+  session_not_found: 404,
+  blob_not_found: 404,
+  source_conflict: 409,
+  epoch_conflict: 409,
+  producer_fenced: 409,
+  session_type_conflict: 409,
+  batch_conflict: 409,
+  batch_superseded: 409,
+  position_conflict: 409,
+  blob_missing: 409,
+  revision_changed: 409,
+  upload_timeout: 408,
+  request_timeout: 408,
+  upload_in_progress: 409,
+  session_deleted: 410,
+  length_required: 411,
+  request_too_large: 413,
+  json_budget_exceeded: 413,
+  storage_budget_exceeded: 413,
+  tenant_budget_exceeded: 413,
+  rate_limited: 429,
+  tenant_unavailable: 503,
+  service_overloaded: 503,
+  internal_error: 500,
+} as const;
+export type SessionSyncErrorCode = keyof typeof SESSION_SYNC_ERROR_STATUS;

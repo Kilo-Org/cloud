@@ -1,10 +1,14 @@
 import {
   LIVE_RECONNECT_BOUNDS_MS,
+  PRESENCE_COMMAND_TIMEOUT_MS,
+  RELAY_COMMAND_STATUSES,
+  SESSION_SYNC_ERROR_STATUS,
   clampLiveReconnectAfterMs,
   liveEnvelopeSchema,
   liveTicketSubprotocol,
   sessionSyncTenantSchema,
   type LiveEnvelope,
+  type SessionSyncErrorCode,
 } from '@kilocode/session-ingest-contracts';
 import { readBoundedResponseText } from '@kilocode/app-shared/bounded-response';
 import { z } from 'zod';
@@ -45,7 +49,7 @@ import {
 const tenantSchema = sessionSyncTenantSchema;
 const ticketSchema = z.object({ ticket: z.string(), expiresAt: z.iso.datetime() });
 const grantSchema = z.object({ token: z.string(), expiresAt: z.iso.datetime() });
-const commandStatusSchema = z.enum(['queued', 'delivered', 'expired']);
+const commandStatusSchema = z.enum(RELAY_COMMAND_STATUSES);
 const commandStatusRank: Record<z.infer<typeof commandStatusSchema>, number> = {
   queued: 0,
   delivered: 1,
@@ -190,9 +194,12 @@ const isPermanent = (error: unknown) =>
   (error instanceof NativeSyncError && (error.status === 401 || error.status === 403)) ||
   (error instanceof Error &&
     'code' in error &&
-    (error.code === 'session_deleted' || error.code === 'snapshot_unavailable'));
+    (error.code === ('session_deleted' satisfies SessionSyncErrorCode) ||
+      error.code === 'snapshot_unavailable'));
 const isMissingSession = (error: unknown) =>
-  error instanceof NativeSyncError && error.status === 404 && error.code === 'session_not_found';
+  error instanceof NativeSyncError &&
+  error.status === SESSION_SYNC_ERROR_STATUS.session_not_found &&
+  error.code === 'session_not_found';
 
 /**
  * Settles with `operation` unless the signal aborts first, then rejects with `failure()`.
@@ -1068,7 +1075,7 @@ export class NativeSyncClient {
           const timer = setTimeout(() => {
             pending.delete(commandID);
             resolve({ commandID, instanceID, status: 'unknown' });
-          }, 10_000);
+          }, PRESENCE_COMMAND_TIMEOUT_MS);
           pending.set(commandID, { resolve, timer, instanceID });
           if (!connection.send({ channel: 'commands', type, instanceID, commandID, body })) {
             clearTimeout(timer);

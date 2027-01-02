@@ -13,7 +13,10 @@ import {
   presenceCommandReceipts,
   presenceCommandRoutes,
 } from '../db/presence-sqlite-schema';
-import { encodeLiveEnvelope } from '@kilocode/session-ingest-contracts';
+import {
+  PRESENCE_COMMAND_TIMEOUT_MS,
+  encodeLiveEnvelope,
+} from '@kilocode/session-ingest-contracts';
 import type { Env } from '../env';
 import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
@@ -53,7 +56,6 @@ const INSTANCE_LIMIT = 32;
 const PROVISIONAL_RUNNER_LIMIT = 8;
 const ATTACHMENT_BYTES = 1_536;
 const ADVERTISEMENT_BYTES = 8_192;
-const COMMAND_TIMEOUT_MS = 10_000;
 const COMMAND_ROUTE_LIMIT = 1_000;
 const COMMAND_RECEIPT_MS = LIVE_LIMITS.mailboxMaxMs;
 const COMMAND_RECEIPT_SWEEP_MS = 60_000;
@@ -968,7 +970,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
         message: 'Presence command routing is full',
       };
     }
-    const expiresAt = now + COMMAND_TIMEOUT_MS;
+    const expiresAt = now + PRESENCE_COMMAND_TIMEOUT_MS;
     this.db
       .insert(presenceCommandRoutes)
       .values({

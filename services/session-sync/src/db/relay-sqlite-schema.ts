@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { RELAY_COMMAND_STATUSES } from '@kilocode/session-ingest-contracts';
 import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 /** Reserved sequence ceiling: hibernation skips unused values rather than reusing them. */
@@ -21,7 +22,7 @@ export const relayCommands = sqliteTable(
     created_at: integer('created_at').notNull(),
     expires_at: integer('expires_at').notNull(),
     delivered_at: integer('delivered_at'),
-    status: text('status', { enum: ['queued', 'delivered', 'expired'] }).notNull(),
+    status: text('status', { enum: [...RELAY_COMMAND_STATUSES] }).notNull(),
     finished_at: integer('finished_at'),
   },
   table => [

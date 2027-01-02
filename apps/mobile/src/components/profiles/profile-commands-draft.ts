@@ -42,23 +42,9 @@ type CommandsDraftRecord = Readonly<{
   pendingServerUpdatedAt: number | undefined;
 }>;
 
-/** The persisted shape; older records predate row ids and are normalized on read. */
-type StoredCommandsDraftShape = Readonly<{
-  commands: readonly string[];
-  rowIds?: readonly number[];
-  nextRowId?: number;
-  baseline: readonly string[];
-  observedServer: readonly string[] | null;
-  observedServerUpdatedAt: number | undefined;
-  pendingSaves: number;
-  pendingServer: readonly string[] | null;
-  pendingServerUpdatedAt: number | undefined;
-}>;
-
 const RECORD_NAME = 'record';
 
 const listenersByScope = new Map<string, Set<() => void>>();
-const normalizedDrafts = new WeakMap<object, CommandsDraftRecord>();
 
 function notify(scope: string): void {
   const listeners = listenersByScope.get(scope);
@@ -106,39 +92,9 @@ function createCommandsDraft(
   };
 }
 
-/** Fill row identity onto a record persisted before row ids existed. */
-function normalizeStoredCommandsDraft(stored: StoredCommandsDraftShape): CommandsDraftRecord {
-  if (
-    Array.isArray(stored.rowIds) &&
-    stored.rowIds.length === stored.commands.length &&
-    stored.nextRowId !== undefined &&
-    Number.isInteger(stored.nextRowId)
-  ) {
-    return stored as CommandsDraftRecord;
-  }
-  const cached = normalizedDrafts.get(stored);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const normalized: CommandsDraftRecord = {
-    commands: stored.commands,
-    rowIds: allocateRowIds(stored.commands.length, 0),
-    nextRowId: stored.commands.length,
-    baseline: stored.baseline,
-    observedServer: stored.observedServer,
-    observedServerUpdatedAt: stored.observedServerUpdatedAt,
-    pendingSaves: stored.pendingSaves,
-    pendingServer: stored.pendingServer,
-    pendingServerUpdatedAt: stored.pendingServerUpdatedAt,
-  };
-  normalizedDrafts.set(stored, normalized);
-  return normalized;
-}
-
 /** Read the canonical record for one scope, or `undefined` when none is stored. */
 export function readStoredCommandsDraft(scope: string): CommandsDraftRecord | undefined {
-  const stored = readFormDraft<StoredCommandsDraftShape | undefined>(scope, RECORD_NAME, undefined);
-  return stored === undefined ? undefined : normalizeStoredCommandsDraft(stored);
+  return readFormDraft<CommandsDraftRecord | undefined>(scope, RECORD_NAME, undefined);
 }
 
 /** Read the canonical record for one scope, falling back only when none exists. */

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -110,7 +110,8 @@ test('enforces the rule on worker sources through the repository config', async 
         assert.ok(
           sourceReport.diagnostics.some(
             diagnostic => diagnostic.code === 'no-abort-signal-timeout(no-abort-signal-timeout)'
-          )
+          ),
+          `expected the rule to report source probe under ${sourceDirectory}`
         );
         const testReport = JSON.parse(
           (await runOxlint(testProbe, config, repoRoot)).stdout
@@ -118,7 +119,8 @@ test('enforces the rule on worker sources through the repository config', async 
         assert.ok(
           testReport.diagnostics.every(
             diagnostic => diagnostic.code !== 'no-abort-signal-timeout(no-abort-signal-timeout)'
-          )
+          ),
+          `expected the rule to ignore test probe under ${sourceDirectory}`
         );
       } finally {
         rmSync(sourceProbe, { force: true });
@@ -127,5 +129,73 @@ test('enforces the rule on worker sources through the repository config', async 
     }
   } finally {
     removeStaleProbes();
+  }
+});
+
+const stripJsonComments = (source: string) => {
+  let result = '';
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < source.length; index++) {
+    const character = source[index];
+    if (inString) {
+      result += character;
+      if (escaped) {
+        escaped = false;
+      } else if (character === '\\') {
+        escaped = true;
+      } else if (character === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (character === '"') {
+      inString = true;
+      result += character;
+      continue;
+    }
+    if (character === '/' && source[index + 1] === '/') {
+      while (index < source.length && source[index] !== '\n') index++;
+      result += '\n';
+      continue;
+    }
+    if (character === '/' && source[index + 1] === '*') {
+      index += 2;
+      while (index < source.length && !(source[index] === '*' && source[index + 1] === '/')) {
+        index++;
+      }
+      index++;
+      continue;
+    }
+    result += character;
+  }
+  return result;
+};
+
+test('deferred cloud-agent-next exclusions stay live', () => {
+  const config = JSON.parse(
+    stripJsonComments(readFileSync(path.join(repoRoot, '.oxlintrc.json'), 'utf8'))
+  ) as {
+    overrides: {
+      excludeFiles?: string[];
+      rules?: Record<string, string>;
+    }[];
+  };
+  const ruleConfig = config.overrides.find(
+    override => override.rules?.['no-abort-signal-timeout/no-abort-signal-timeout'] === 'error'
+  );
+  assert.ok(ruleConfig, 'expected repository config to enable no-abort-signal-timeout');
+  const deferredFiles = (ruleConfig.excludeFiles ?? []).filter(
+    entry => !entry.includes('*') && entry.startsWith('services/cloud-agent-next/src/')
+  );
+  assert.ok(deferredFiles.length > 0, 'expected deferred cloud-agent-next exclusions to exist');
+  for (const deferredFile of deferredFiles) {
+    const absolutePath = path.join(repoRoot, deferredFile);
+    assert.ok(existsSync(absolutePath), `deferred exclusion ${deferredFile} no longer exists`);
+    const source = readFileSync(absolutePath, 'utf8');
+    assert.ok(
+      source.includes('AbortSignal.timeout'),
+      `deferred exclusion ${deferredFile} no longer matches AbortSignal.timeout`
+    );
   }
 });

@@ -1123,19 +1123,6 @@ export async function retireMobileGrant(
     if (!(error instanceof MobileUtsError) || error.code !== 'stored_grant_invalid') {
       throw error;
     }
-    // Clean up any local retired staging widget key before discarding the unreadable record.
-    const raw = await readStoredValueWithRetry(storeKey(), storageOptions()).catch(() => null);
-    if (raw !== null) {
-      try {
-        const parsed = retiredStagingRecordSchema.safeParse(JSON.parse(raw));
-        if (parsed.success) {
-          const { deleteUtsWidgetKey } = await import('./uts-widget-key');
-          await deleteUtsWidgetKey(parsed.data.key)?.catch(() => undefined);
-        }
-      } catch {
-        // Malformed JSON has no recoverable widget key; discard below.
-      }
-    }
     const held = active;
     if (held !== undefined) {
       await retireHeldGrant(held, onLocallyRetired, options);

@@ -114,13 +114,6 @@ export function formatModelPrices(
   return { promptPrice, completionPrice };
 }
 
-export function formatContextLength(length: number | null | undefined): string {
-  if (length == null || isNaN(length)) return 'N/A';
-  if (length >= 1000000) return `${(length / 1000000).toFixed(1)}M`;
-  if (length >= 1000) return `${(length / 1000).toFixed(0)}K`;
-  return length.toString();
-}
-
 export function getModelSeries(model: OpenRouterModel): string {
   const group = model.group?.toLowerCase() || '';
   const name = model.name.toLowerCase();

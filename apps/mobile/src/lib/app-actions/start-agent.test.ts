@@ -77,30 +77,10 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({}),
 }));
 
-// Mirror of the real retryability predicate (covered by its own suite); this
-// test only needs one retryable and one terminal shape.
-vi.mock('@/components/agents/mobile-session-manager', () => {
-  const TRANSIENT_CODES = new Set([
-    'INTERNAL_SERVER_ERROR',
-    'BAD_GATEWAY',
-    'SERVICE_UNAVAILABLE',
-    'GATEWAY_TIMEOUT',
-    'TIMEOUT',
-    'TOO_MANY_REQUESTS',
-  ]);
-  return {
-    isCloudPrepareRetryableError: (error: unknown) => {
-      const record = error as { data?: { code?: string }; code?: string; message?: string };
-      const code = record.data?.code ?? record.code;
-      if (code === undefined) {
-        return true;
-      }
-      if (code === 'CONFLICT') {
-        return record.message === 'creation_in_progress';
-      }
-      return TRANSIENT_CODES.has(code);
-    },
-  };
+vi.mock('@/components/agents/mobile-session-manager', async () => {
+  const { isCloudPrepareRetryableError } =
+    await import('@/components/agents/cloud-prepare-retryable');
+  return { isCloudPrepareRetryableError };
 });
 
 // One catalogue row the real `toModelOptions` turns into a variant bearing

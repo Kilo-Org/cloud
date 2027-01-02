@@ -74,7 +74,7 @@ type MaterializedProfile = {
   configKey: string;
   controller: AbortController;
   waiters: Set<ProfileWaiter>;
-  state: 'installing' | 'ready' | 'aborting' | 'idle';
+  state: 'installing' | 'ready' | 'idle';
   promise: Promise<void>;
 };
 
@@ -167,7 +167,6 @@ export function createRuntimeProfileMaterializer(): RuntimeProfileMaterializer {
       const profile = applySessionPermissionPolicy(offered);
       const configKey = runtimeProfileConfigKey(profile);
       let entry = profiles.get(home);
-      if (entry?.state === 'aborting') entry = undefined;
       if (entry?.state === 'idle') {
         if (entry.configKey === configKey) {
           entry.state = 'ready';
@@ -200,9 +199,7 @@ export function createRuntimeProfileMaterializer(): RuntimeProfileMaterializer {
         };
         created.promise = materializeRuntimeProfile(home, profile, sharedOptions).then(
           () => {
-            if (profiles.get(home) !== created) return;
-            if (created.state === 'installing') created.state = 'ready';
-            else profiles.delete(home);
+            if (profiles.get(home) === created) created.state = 'ready';
           },
           error => {
             if (profiles.get(home) === created) profiles.delete(home);
@@ -224,7 +221,7 @@ export function createRuntimeProfileMaterializer(): RuntimeProfileMaterializer {
           options?.signal?.removeEventListener('abort', onAbort);
           target.waiters.delete(waiter);
           if (target.waiters.size === 0 && target.state === 'installing') {
-            target.state = 'aborting';
+            if (profiles.get(home) === target) profiles.delete(home);
             target.controller.abort();
           }
           if (error === undefined) resolve();

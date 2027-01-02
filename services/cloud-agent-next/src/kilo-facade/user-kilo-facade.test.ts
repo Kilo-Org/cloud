@@ -2000,6 +2000,7 @@ describe('handleKiloFacadeRequest', () => {
       cloudAgentSessionId: firstWorkspaceSessionId,
       requestedModel: 'anthropic/claude-sonnet-4',
       procedure: 'kilo.prompt_async',
+      replayBudget: expect.any(Object),
     });
     expect(admitPrompt).toHaveBeenCalledWith({
       env,
@@ -2126,6 +2127,7 @@ describe('handleKiloFacadeRequest', () => {
       userId: 'usr_1',
       cloudAgentSessionId: firstWorkspaceSessionId,
       procedure: 'kilo.prompt_async',
+      replayBudget: expect.any(Object),
     });
     expect(preflightExistingPromptModelMock.mock.invocationCallOrder[0]).toBeLessThan(
       admitPrompt.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY

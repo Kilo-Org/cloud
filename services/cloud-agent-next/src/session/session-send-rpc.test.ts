@@ -184,6 +184,120 @@ describe('scoped session send', () => {
       expect.objectContaining({ outcome: 'cancelled', addedWaitMs: 5 })
     );
   });
+
+  it('skips stub acquisition for an already aborted signal', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const { send, get, idFromName, stubs } = setup(async () => ({ type: 'ok' }));
+
+    await expect(send(createDOReplayBudget(controller.signal))).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+    });
+    expect(get).not.toHaveBeenCalled();
+    expect(idFromName).not.toHaveBeenCalled();
+    expect(stubs[0]?.send).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(logFields).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: 'cancelled', addedWaitMs: 0 })
+    );
+  });
+
+  it('settles promptly when aborted mid-flight without replaying', async () => {
+    const controller = new AbortController();
+    const stalled = Promise.withResolvers<ControlPlaneSendResult>();
+    const { send, get } = setup(() => stalled.promise);
+    const pending = send(createDOReplayBudget(controller.signal));
+    expect(get).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(1);
+
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+    });
+    expect(get).toHaveBeenCalledOnce();
+    expect(logFields).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        event: 'session_send_rpc_replay',
+        rpcMethod: 'send',
+        outcome: 'cancelled',
+        addedWaitMs: 0,
+      })
+    );
+    expect(vi.getTimerCount()).toBe(0);
+
+    stalled.resolve({ type: 'ok' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(get).toHaveBeenCalledOnce();
+  });
+
+  it('times out a stalled send at the default call deadline', async () => {
+    const { send, get } = setup(() => new Promise<ControlPlaneSendResult>(() => {}));
+    let settled = false;
+    const pending = send();
+    void pending.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    const assertion = expect(pending).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+    });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await assertion;
+    expect(settled).toBe(true);
+    expect(get).toHaveBeenCalledOnce();
+    expect(logFields).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: 'timed_out', addedWaitMs: 0 })
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('honors an earlier finite caller deadline for a stalled send', async () => {
+    const { send, get } = setup(() => new Promise<ControlPlaneSendResult>(() => {}));
+    const pending = send(createDOReplayBudget(undefined, Date.now() + 50));
+    const assertion = expect(pending).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    await assertion;
+    expect(get).toHaveBeenCalledOnce();
+    expect(logFields).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: 'timed_out', addedWaitMs: 0 })
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ignores a late reset after the send call times out', async () => {
+    const stalled = Promise.withResolvers<ControlPlaneSendResult>();
+    const { send, get } = setupEnv(
+      { ENVIRONMENT: 'development', DEV_FAULT_SESSION_SEND_RESET: 'once' },
+      [() => stalled.promise]
+    );
+    const pending = send();
+    const assertion = expect(pending).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await assertion;
+
+    stalled.resolve({ type: 'ok' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(get).toHaveBeenCalledOnce();
+    expect(logFields).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: 'timed_out', addedWaitMs: 0 })
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 
 describe('development-only reset seam', () => {

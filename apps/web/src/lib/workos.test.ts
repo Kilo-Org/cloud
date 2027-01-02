@@ -1,6 +1,15 @@
-jest.mock('@workos-inc/node', () => ({
-  WorkOS: jest.fn(),
-}));
+jest.mock('@workos-inc/node', () => {
+  const mockWorkOSInstance = {
+    organizations: {
+      listOrganizations: jest.fn(),
+    },
+  };
+
+  return {
+    WorkOS: jest.fn(() => mockWorkOSInstance),
+    mockWorkOSInstance,
+  };
+});
 
 import { WorkOS } from '@workos-inc/node';
 import { getWorkOsClient } from '@/lib/workos';

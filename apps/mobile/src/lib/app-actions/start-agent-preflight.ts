@@ -64,6 +64,28 @@ export function unsupportedRepositoryFailure(fullName: string): AppActionResult 
   );
 }
 
+/** A cancelled start reports no error and invites no retry. */
+export function startCancelledResult(): AppActionResult {
+  return {
+    ok: false,
+    action: 'StartAgent',
+    retryable: false,
+    code: 'start-cancelled',
+    message: i18n.t('common.cancelled'),
+  };
+}
+
+/** A `start-failed` result the user can retry. */
+export function retryableStartFailure(): AppActionResult {
+  return {
+    ok: false,
+    action: 'StartAgent',
+    retryable: true,
+    code: 'start-failed',
+    message: i18n.t('agentChat.session.serviceUnavailable'),
+  };
+}
+
 /**
  * Classify the request: the prompt, then a named repository.
  *

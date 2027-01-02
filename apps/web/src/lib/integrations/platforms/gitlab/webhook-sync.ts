@@ -398,22 +398,3 @@ export async function syncWebhooksForRepositories(
 
   return { result, updatedWebhooks };
 }
-
-export async function deleteAllWebhooks(
-  accessToken: string,
-  configuredWebhooks: Record<string, ConfiguredWebhook>,
-  instanceUrl: string = DEFAULT_GITLAB_INSTANCE_URL
-): Promise<WebhookSyncResult> {
-  const projectIds = Object.keys(configuredWebhooks).map(id => parseInt(id, 10));
-
-  const { result } = await syncWebhooksForRepositories(
-    accessToken,
-    null,
-    [], // No selected repos (delete all)
-    projectIds, // All previous repos
-    configuredWebhooks,
-    instanceUrl
-  );
-
-  return result;
-}

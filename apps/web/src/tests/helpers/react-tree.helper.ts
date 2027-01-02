@@ -8,9 +8,14 @@ export type TestElementProps = {
 
 export type TestElement = React.ReactElement<TestElementProps>;
 
+export function childNodes(node: React.ReactNode): React.ReactNode[] {
+  if (Array.isArray(node)) return node.flatMap(childNodes);
+  return node == null ? [] : [node];
+}
+
 export function collectElements(node: React.ReactNode): TestElement[] {
   if (!React.isValidElement<TestElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
+  return [node, ...childNodes(node.props.children).flatMap(collectElements)];
 }
 
 export function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unknown {

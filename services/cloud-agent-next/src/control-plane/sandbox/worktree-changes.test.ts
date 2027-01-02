@@ -300,6 +300,7 @@ describe('shared worktree changes', () => {
     expect(
       f.changes.getSavedFile(WORKTREE_ID, { path: 'src/example.ts', expectedRevision: 2 })
     ).toEqual({ status: 'stale', currentRevision: 3 });
+    expect(f.reads).toEqual([CHANGES_KEY]);
   });
 
   it('returns not_captured when the stored file record is missing or invalid', () => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from '@jest/globals';
 import {
   addRepository,
   entryToRepository,
+  memberKey,
   removeRepository,
   repositoryKey,
   repositoriesForEnvironment,
@@ -78,6 +79,25 @@ describe('environment repository list', () => {
     expect(repositoryKey(bitbucket)).toBe(
       repositoryKey({ ...bitbucket, fullName: 'team/new-name' })
     );
+  });
+
+  it('dedupes GitLab repositories by lowercased project path across host and case', () => {
+    const first = { platform: 'gitlab', projectPath: 'Group/Tool' } as const;
+    const second = { platform: 'gitlab', projectPath: 'group/tool' } as const;
+    expect(repositoryKey(first)).toBe(repositoryKey(second));
+    expect(repositoryKey({ platform: 'gitlab', projectPath: 'gitlab/Group/Tool' })).not.toBe(
+      repositoryKey(first)
+    );
+    expect(addRepository([first], second)).toEqual([first]);
+    expect(
+      memberKey({
+        platform: 'gitlab',
+        repoFullName: 'group/stale',
+        gitlabCloneUrl: 'https://gitlab.com/Group/Tool.git',
+        bitbucketWorkspaceUuid: null,
+        bitbucketRepositoryUuid: null,
+      })
+    ).toBe(repositoryKey(first));
   });
 
   it('derives the GitLab project path from the clone URL even when the saved name is stale', () => {

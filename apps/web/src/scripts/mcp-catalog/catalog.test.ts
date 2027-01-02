@@ -730,6 +730,22 @@ describe('mcp-catalog catalog', () => {
       expect(properties).toEqual(expect.arrayContaining(['organizationId', 'name', 'color']));
     });
 
+    it('publishes the exactly-one-target preview options contract', () => {
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        { inputSchema?: { anyOf?: Array<Record<string, unknown>> } } | undefined
+      >;
+      const branches = catalog['cloudAgentNext.getPreviewOptions']?.inputSchema?.anyOf;
+      expect(Array.isArray(branches)).toBe(true);
+      expect(branches).toHaveLength(2);
+      expect(branches?.map(branch => branch['required'])).toEqual(
+        expect.arrayContaining([['worktreeId'], ['cloudAgentSessionId']])
+      );
+      for (const branch of branches ?? []) {
+        expect(branch['additionalProperties']).toBe(false);
+      }
+    });
+
     it('publishes the bounded activeSessions.list sessionId contract', () => {
       const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
         string,

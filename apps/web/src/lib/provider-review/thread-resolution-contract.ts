@@ -9,6 +9,12 @@
  */
 import { createHmac } from 'crypto';
 import { z } from 'zod';
+import { utf8ByteLengthExceeds } from '@kilocode/app-shared/cloud-agent';
+import {
+  constantTimeEqual,
+  isInFencedCode,
+  scanBalancedJson,
+} from '@kilocode/app-shared/code-review';
 
 export const THREAD_RESOLUTION_MARKER_PREFIX = '<!-- kilo-review-thread-resolution:v1';
 export const THREAD_RESOLUTION_MARKER_SUFFIX = '-->';
@@ -188,50 +194,6 @@ function fencedCodeRanges(text: string): Array<{ start: number; end: number }> {
 
   if (open !== null) ranges.push({ start: open.start, end: text.length });
   return ranges;
-}
-
-function isInFencedCode(index: number, ranges: readonly { start: number; end: number }[]): boolean {
-  return ranges.some(range => index >= range.start && index < range.end);
-}
-
-/** Constant-time string equality for fixed-shape provenance tokens. */
-function constantTimeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return diff === 0;
-}
-
-function utf8ByteLengthExceeds(value: string, maxBytes: number): boolean {
-  return Buffer.byteLength(value, 'utf8') > maxBytes;
-}
-
-/**
- * Balanced-brace scan from `open`, honoring JSON string literals and escapes, returning
- * the JSON object substring (inclusive of its braces) or null if never balanced. The scan
- * aborts once it has traversed more than `maxChars` characters so oversized untrusted
- * content cannot cause unbounded scanning or materialize an oversized slice.
- */
-function scanBalancedJson(text: string, open: number, maxChars: number): string | null {
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = open; i < text.length; i++) {
-    if (i - open > maxChars) return null;
-    const ch = text[i];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"') inString = true;
-    else if (ch === '{') depth++;
-    else if (ch === '}' && --depth === 0) return text.slice(open, i + 1);
-  }
-  return null;
 }
 
 type ThreadResolutionMarkerScan = {

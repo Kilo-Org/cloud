@@ -17,13 +17,16 @@
  */
 
 import * as z from 'zod';
-import { utf8ByteLengthExceeds } from './utf8-bytes';
+import { utf8ByteLengthExceeds } from '@kilocode/app-shared/cloud-agent';
 import {
   COUNCIL_MAX_SPECIALISTS,
   COUNCIL_MIN_SPECIALISTS,
   COUNCIL_VERDICT_BLOCK_END,
   COUNCIL_VERDICT_BLOCK_START,
   REVIEW_SUMMARY_MARKER,
+  constantTimeEqual,
+  isInFencedCode,
+  scanBalancedJson,
   type CouncilSpecialistPreset,
 } from '@kilocode/app-shared/code-review';
 import {
@@ -215,38 +218,6 @@ export type CouncilManifestCapture =
   | { status: 'invalid' };
 
 /**
- * Balanced-brace scan from `open`, honoring JSON string literals and escapes, returning
- * the JSON object substring (inclusive of its braces) or null if never balanced. Because
- * it tracks string state, a `-->` or `}` inside a string value does not truncate it.
- *
- * The scan is bounded: it aborts (returns null) once it has traversed more than `maxChars`
- * characters, so an oversized untrusted payload cannot cause unbounded scanning or
- * materialize an oversized slice. `maxChars` is a byte budget used as a character bound;
- * since a string's byte length is >= its character length, a payload within the byte cap
- * is never aborted, and one that would exceed the cap in characters certainly exceeds it
- * in bytes (fail closed either way — both null results are treated as invalid upstream).
- */
-function scanBalancedJson(text: string, open: number, maxChars: number): string | null {
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = open; i < text.length; i++) {
-    if (i - open > maxChars) return null; // oversized — abort before allocating a slice
-    const ch = text[i];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"') inString = true;
-    else if (ch === '{') depth++;
-    else if (ch === '}' && --depth === 0) return text.slice(open, i + 1);
-  }
-  return null; // unbalanced
-}
-
-/**
  * Ranges of Markdown fenced code blocks (backtick or tilde fences). Markers inside these
  * ranges are illustrative examples, not top-level council output, and are ignored.
  */
@@ -279,20 +250,6 @@ function fencedCodeRanges(text: string): Array<{ start: number; end: number }> {
 
   if (open !== null) ranges.push({ start: open.start, end: text.length });
   return ranges;
-}
-
-function isInFencedCode(index: number, ranges: readonly { start: number; end: number }[]): boolean {
-  return ranges.some(range => index >= range.start && index < range.end);
-}
-
-/** Constant-time string equality for fixed-shape provenance tokens. */
-function constantTimeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return diff === 0;
 }
 
 type CouncilMarkerScan = {

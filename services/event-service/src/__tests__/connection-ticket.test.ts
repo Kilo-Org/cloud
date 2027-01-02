@@ -10,6 +10,10 @@ import { resolveTicketMintBudgetMs, TICKET_MINT_BUDGET_MS } from '../ticket-mint
 import { parseConnectionTicket, signConnectionTicket, signConnectionTicketV2 } from '../ticket-mac';
 import { getWorkerDb } from '@kilocode/db/client';
 import { selectAccountRows } from './setup';
+import {
+  USER_AUTH_OBSERVATION_EVENT,
+  resetUserAuthObservation,
+} from '@kilocode/worker-utils/user-auth-observation';
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
 const TEST_TICKET_MINT_BUDGET_MS = 250;
@@ -34,6 +38,32 @@ function serveMintBudgetMs(ms: number): () => void {
   return () => {
     if (descriptor === undefined) Reflect.deleteProperty(env, 'TICKET_MINT_BUDGET_MS');
     else Object.defineProperty(env, 'TICKET_MINT_BUDGET_MS', descriptor);
+  };
+}
+
+/** Replaces the rate limiter binding for one test and returns the restore step. */
+function serveRateLimiter(
+  limit: (options: { key: string }) => Promise<{ success: boolean }>
+): () => void {
+  const descriptor = Object.getOwnPropertyDescriptor(env, 'TICKET_MINT_RATE_LIMITER');
+  Object.defineProperty(env, 'TICKET_MINT_RATE_LIMITER', {
+    configurable: true,
+    enumerable: true,
+    value: { limit },
+  });
+  return () => {
+    if (descriptor === undefined) Reflect.deleteProperty(env, 'TICKET_MINT_RATE_LIMITER');
+    else Object.defineProperty(env, 'TICKET_MINT_RATE_LIMITER', descriptor);
+  };
+}
+
+/** Replaces the UTS feed binding for one test and returns the restore step. */
+function serveUtsFeed(feed: unknown): () => void {
+  const descriptor = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+  Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: feed });
+  return () => {
+    if (descriptor === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+    else Object.defineProperty(env, 'UTS_FEED', descriptor);
   };
 }
 
@@ -174,14 +204,14 @@ describe('event-service WebSocket connection tickets', () => {
     else Object.defineProperty(env, 'STS', stubSts);
   });
 
-  it('answers 429 without a ticket once the account spent its mint budget', async () => {
-    const limiter = Object.getOwnPropertyDescriptor(env, 'TICKET_MINT_RATE_LIMITER');
+  it('answers 429 without opening Postgres, observing auth, or allocating a ticket once the account spent its mint budget', async () => {
     const limit = vi.fn(async () => ({ success: false }));
-    Object.defineProperty(env, 'TICKET_MINT_RATE_LIMITER', {
-      configurable: true,
-      enumerable: true,
-      value: { limit },
-    });
+    const restoreLimiter = serveRateLimiter(limit);
+    const allocate = vi.spyOn(ticketNamespace(), 'idFromName');
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    resetUserAuthObservation();
+    vi.mocked(getWorkerDb).mockClear();
+    selectAccountRows.mockClear();
     try {
       const res = await SELF.fetch('https://events.test/connect-ticket', {
         method: 'POST',
@@ -189,11 +219,98 @@ describe('event-service WebSocket connection tickets', () => {
       });
       expect(res.status).toBe(429);
       expect(res.headers.get('retry-after')).toBe('60');
+      expect(res.headers.get('cache-control')).toBe('no-store');
       expect(await res.json()).toEqual({ error: 'Too many connection tickets' });
       expect(limit).toHaveBeenCalledExactlyOnceWith({ key: 'user-rate-limited' });
+      expect(vi.mocked(getWorkerDb)).not.toHaveBeenCalled();
+      expect(selectAccountRows).not.toHaveBeenCalled();
+      expect(allocate).not.toHaveBeenCalled();
+      expect(JSON.stringify(info.mock.calls)).not.toContain(USER_AUTH_OBSERVATION_EVENT);
     } finally {
-      if (limiter === undefined) Reflect.deleteProperty(env, 'TICKET_MINT_RATE_LIMITER');
-      else Object.defineProperty(env, 'TICKET_MINT_RATE_LIMITER', limiter);
+      resetUserAuthObservation();
+      info.mockRestore();
+      allocate.mockRestore();
+      restoreLimiter();
+    }
+  });
+
+  it('answers 429 for a rate-limited UTS bearer without opening Postgres or allocating a ticket', async () => {
+    const fixture = await createUtsFixture('production');
+    const restoreFeed = serveUtsFeed(fixture.feed);
+    const limit = vi.fn(async () => ({ success: false }));
+    const restoreLimiter = serveRateLimiter(limit);
+    const allocate = vi.spyOn(ticketNamespace(), 'idFromName');
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    resetUserAuthObservation();
+    vi.mocked(getWorkerDb).mockClear();
+    selectAccountRows.mockClear();
+    try {
+      const token = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: 'user-uts-rate-limited',
+      });
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(res.status).toBe(429);
+      expect(res.headers.get('retry-after')).toBe('60');
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(await res.json()).toEqual({ error: 'Too many connection tickets' });
+      expect(limit).toHaveBeenCalledExactlyOnceWith({ key: 'user-uts-rate-limited' });
+      expect(vi.mocked(getWorkerDb)).not.toHaveBeenCalled();
+      expect(selectAccountRows).not.toHaveBeenCalled();
+      expect(allocate).not.toHaveBeenCalled();
+      expect(JSON.stringify(info.mock.calls)).not.toContain(USER_AUTH_OBSERVATION_EVENT);
+    } finally {
+      resetUserAuthObservation();
+      info.mockRestore();
+      allocate.mockRestore();
+      restoreLimiter();
+      restoreFeed();
+    }
+  });
+
+  it('does not consume rate-limit quota for an invalid legacy bearer', async () => {
+    const limit = vi.fn(async () => ({ success: true }));
+    const restoreLimiter = serveRateLimiter(limit);
+    vi.mocked(getWorkerDb).mockClear();
+    selectAccountRows.mockClear();
+    try {
+      const token = await chatToken('user-invalid-signature');
+      const [header, payload, signature] = token.split('.');
+      const tampered = `${header}.${payload}.${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${tampered}` },
+      });
+      expect(res.status).toBe(401);
+      expect(limit).not.toHaveBeenCalled();
+      expect(vi.mocked(getWorkerDb)).not.toHaveBeenCalled();
+      expect(selectAccountRows).not.toHaveBeenCalled();
+    } finally {
+      restoreLimiter();
+    }
+  });
+
+  it('calls the rate limiter once for a verified legacy bearer before account lookup', async () => {
+    const limit = vi.fn(async () => ({ success: true }));
+    const restoreLimiter = serveRateLimiter(limit);
+    vi.mocked(getWorkerDb).mockClear();
+    selectAccountRows.mockClear();
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${await chatToken('user-rate-limiter-once')}` },
+      });
+      expect(res.status).toBe(200);
+      await expect(res.json()).resolves.toEqual({ ticket: expect.any(String) });
+      expect(limit).toHaveBeenCalledExactlyOnceWith({ key: 'user-rate-limiter-once' });
+      expect(vi.mocked(getWorkerDb)).toHaveBeenCalledTimes(1);
+      expect(selectAccountRows).toHaveBeenCalledTimes(1);
+    } finally {
+      restoreLimiter();
     }
   });
 
@@ -559,13 +676,15 @@ describe('event-service WebSocket connection tickets', () => {
     }
   });
 
-  it('refuses an expired UTS access token with 401 without allocating a ticket', async () => {
+  it('refuses an expired UTS access token with 401 without consuming quota or allocating a ticket', async () => {
     const fixture = await createUtsFixture('production');
-    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
-    const namespace = ticketNamespace();
-    const mint = vi.spyOn(namespace, 'idFromName');
+    const restoreFeed = serveUtsFeed(fixture.feed);
+    const limit = vi.fn(async () => ({ success: true }));
+    const restoreLimiter = serveRateLimiter(limit);
+    const mint = vi.spyOn(ticketNamespace(), 'idFromName');
+    vi.mocked(getWorkerDb).mockClear();
+    selectAccountRows.mockClear();
     try {
-      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
       const now = Math.floor(Date.now() / 1000);
       const token = await fixture.mint({
         aud: 'event-service',
@@ -574,24 +693,19 @@ describe('event-service WebSocket connection tickets', () => {
         iat: now - 10,
         exp: now - 1,
       });
-      selectAccountRows.mockResolvedValueOnce([
-        {
-          api_token_pepper: null,
-          blocked_at: null,
-          blocked_reason: null,
-          device_session_active: true,
-        },
-      ]);
       const res = await SELF.fetch('https://events.test/connect-ticket', {
         method: 'POST',
         headers: { authorization: `Bearer ${token}` },
       });
       expect(res.status).toBe(401);
+      expect(limit).not.toHaveBeenCalled();
+      expect(vi.mocked(getWorkerDb)).not.toHaveBeenCalled();
+      expect(selectAccountRows).not.toHaveBeenCalled();
       expect(mint).not.toHaveBeenCalled();
     } finally {
       mint.mockRestore();
-      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
-      else Object.defineProperty(env, 'UTS_FEED', feed);
+      restoreLimiter();
+      restoreFeed();
     }
   });
 
@@ -1460,20 +1574,18 @@ describe('event-service WebSocket connection tickets', () => {
     }
   });
 
-  it('attributes an unexpected rate-limiter failure during minting without changing the 500 response', async () => {
-    const limiter = Object.getOwnPropertyDescriptor(env, 'TICKET_MINT_RATE_LIMITER');
-    Object.defineProperty(env, 'TICKET_MINT_RATE_LIMITER', {
-      configurable: true,
-      enumerable: true,
-      value: {
-        limit: vi.fn(async () => {
-          throw new TypeError('private limiter detail');
-        }),
-      },
-    });
+  it('attributes an unexpected rate-limiter failure before account lookup without changing the 500 response', async () => {
+    const restoreLimiter = serveRateLimiter(
+      vi.fn(async () => {
+        throw new TypeError('private limiter detail');
+      })
+    );
     const token = await chatToken('user-ticket-rate-limiter-error');
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const allocate = vi.spyOn(ticketNamespace(), 'idFromName');
+    vi.mocked(getWorkerDb).mockClear();
+    selectAccountRows.mockClear();
     try {
       const res = await SELF.fetch('https://events.test/connect-ticket', {
         method: 'POST',
@@ -1481,21 +1593,25 @@ describe('event-service WebSocket connection tickets', () => {
       });
       expect(res.status).toBe(500);
       await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+      expect(vi.mocked(getWorkerDb)).not.toHaveBeenCalled();
+      expect(selectAccountRows).not.toHaveBeenCalled();
+      expect(allocate).not.toHaveBeenCalled();
       expect(log).toHaveBeenCalledWith(
-        expect.stringContaining('"outcome":"mint_rejected","stage":"do_mint"')
+        expect.stringContaining('"outcome":"mint_rejected","stage":"rate_limit"')
       );
       expect(error).toHaveBeenCalledWith(
         JSON.stringify({
           event: 'connect_ticket_error',
           receiver: 'event-service',
-          stage: 'do_mint',
+          stage: 'rate_limit',
           errorClass: 'TypeError',
         })
       );
       expect(JSON.stringify(error.mock.calls)).not.toContain('private limiter detail');
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private limiter detail');
     } finally {
-      if (limiter === undefined) Reflect.deleteProperty(env, 'TICKET_MINT_RATE_LIMITER');
-      else Object.defineProperty(env, 'TICKET_MINT_RATE_LIMITER', limiter);
+      allocate.mockRestore();
+      restoreLimiter();
       error.mockRestore();
       log.mockRestore();
     }
@@ -1743,10 +1859,14 @@ describe('event-service WebSocket connection tickets', () => {
       )
     );
     const allocate = vi.spyOn(ticketNamespace(), 'idFromName');
+    const limit = vi.fn(async () => ({ success: true }));
+    const restoreLimiter = serveRateLimiter(limit);
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const token = await chatToken('user-ticket-late-recovery');
     const restoreBudget = serveMintBudgetMs(TEST_TICKET_MINT_BUDGET_MS);
+    vi.mocked(getWorkerDb).mockClear();
+    selectAccountRows.mockClear();
     try {
       const res = await SELF.fetch('https://events.test/connect-ticket', {
         method: 'POST',
@@ -1759,10 +1879,52 @@ describe('event-service WebSocket connection tickets', () => {
       // Give the still-running request work time to finish authentication and (without the
       // deadline guard) allocate its ticket object.
       await new Promise(resolve => setTimeout(resolve, 500));
+      expect(limit).not.toHaveBeenCalled();
+      expect(vi.mocked(getWorkerDb)).not.toHaveBeenCalled();
+      expect(selectAccountRows).not.toHaveBeenCalled();
       expect(allocate).not.toHaveBeenCalled();
     } finally {
       released.resolve();
       restoreBudget();
+      restoreLimiter();
+      allocate.mockRestore();
+      error.mockRestore();
+      log.mockRestore();
+    }
+  }, 20_000);
+
+  it('does not start account lookup when the deadline expires while the rate limiter is in flight', async () => {
+    const released = Promise.withResolvers<{ success: boolean }>();
+    const limit = vi.fn(() => released.promise);
+    const restoreLimiter = serveRateLimiter(limit);
+    const allocate = vi.spyOn(ticketNamespace(), 'idFromName');
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const token = await chatToken('user-ticket-rate-limit-stalled');
+    const restoreBudget = serveMintBudgetMs(TEST_TICKET_MINT_BUDGET_MS);
+    vi.mocked(getWorkerDb).mockClear();
+    selectAccountRows.mockClear();
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(res.status).toBe(503);
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+      expect(limit).toHaveBeenCalledExactlyOnceWith({ key: 'user-ticket-rate-limit-stalled' });
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('"outcome":"timeout","stage":"rate_limit"')
+      );
+
+      released.resolve({ success: true });
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(vi.mocked(getWorkerDb)).not.toHaveBeenCalled();
+      expect(selectAccountRows).not.toHaveBeenCalled();
+      expect(allocate).not.toHaveBeenCalled();
+    } finally {
+      released.resolve({ success: true });
+      restoreBudget();
+      restoreLimiter();
       allocate.mockRestore();
       error.mockRestore();
       log.mockRestore();

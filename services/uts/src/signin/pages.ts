@@ -1172,13 +1172,17 @@ export function deviceApprovalPage(
     ? `<p class="notice notice-warning" id="device-no-organization">Your account has no organization this app can use. Deny this request, or sign in with another account.</p>`
     : '';
   // A first-party code's organization: its name where the live authority answered with one, and
-  // the id the code is bound to. A refusal shows the recovery that can change the outcome.
+  // the id the code is bound to. A first-party code with no bound organization approves for the
+  // personal account, so label that scope explicitly instead of omitting the row. A refusal shows
+  // the recovery that can change the outcome.
   const organizationDetails =
-    organization === undefined
-      ? ''
-      : `<dt>Organization</dt><dd id="device-organization">${
+    organization !== undefined
+      ? `<dt>Organization</dt><dd id="device-organization">${
           organization.name === null ? '' : `${escapeHtml(organization.name)} `
-        }<code>${escapeHtml(organization.id)}</code></dd>`;
+        }<code>${escapeHtml(organization.id)}</code></dd>`
+      : thirdParty === undefined
+        ? `<dt>Organization</dt><dd id="device-organization">Personal account</dd>`
+        : '';
   const organizationNotice =
     organization === undefined || !organizationBlocked
       ? ''

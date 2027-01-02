@@ -6,6 +6,7 @@ import type * as ApnsLiveActivityModule from './apns-live-activity';
 import { sendLiveActivityApns } from './apns-live-activity';
 import { sendWidgetApns } from './apns-widget';
 import type * as ApnsWidgetModule from './apns-widget';
+import { sendPushNotifications } from './expo-push';
 import type * as ExpoPushModule from './expo-push';
 import { glanceableDeliveryDeps, selectWidgetTargets } from './glanceable-delivery-deps';
 import { checkWidgetGrantRevocations } from '../auth';
@@ -937,6 +938,184 @@ describe('glanceableDeliveryDeps empty sends skip credential reads', () => {
     await deps.sendExpoPush?.([]);
 
     expect(expoGet).not.toHaveBeenCalled();
+  });
+});
+
+describe('glanceableDeliveryDeps credential memoization', () => {
+  function activityRow(
+    values: Record<string, unknown> & { id: string; token: string; kind: string }
+  ) {
+    return {
+      updated_at: '2026-11-28T00:00:00.000Z',
+      superseded_at: null,
+      retired_at: null,
+      sessionId: null,
+      utsSid: null,
+      grant_id: null,
+      grant_expires_at: null,
+      expired: false,
+      ...values,
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fakeDb.rows = [];
+    fakeDb.retired = [];
+    vi.mocked(sendLiveActivityApns).mockResolvedValue({ attempted: 1, ok: 1, failed: 0 } as never);
+    vi.mocked(sendWidgetApns).mockResolvedValue(undefined);
+    vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({
+      status: 'ok',
+      revoked: [],
+      held: [],
+    });
+    vi.mocked(sendPushNotifications).mockResolvedValue({
+      ticketTokenPairs: [],
+      staleTokens: [],
+      ticketErrors: [],
+    });
+  });
+
+  it('reads APNs credentials once across all iOS surfaces in one refresh', async () => {
+    fakeDb.rows = [
+      activityRow({
+        id: 'row-session',
+        token: 'ios-session-token',
+        kind: 'ios_session_activity',
+        sessionId: 'ses_1',
+      }),
+      activityRow({ id: 'row-activity', token: 'ios-activity-token', kind: 'ios_activity' }),
+      activityRow({ id: 'row-widget', token: 'widget-token', kind: 'ios_widget' }),
+    ];
+    const { env, apnsGet } = fakeEnv({ WORKER_ENV: 'development' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    await deps.listIosSessionActivityTokens!('user-1', null);
+    await deps.listIosActivityTokens('user-1', null);
+    await deps.sendIosSessionLiveActivity?.(
+      {
+        token: 'ios-session-token',
+        event: 'update',
+        content: {} as never,
+        priority: 5,
+        relevanceScore: 0,
+      },
+      0
+    );
+    await deps.sendIosLiveActivity?.(
+      [{ token: 'ios-activity-token', event: 'update' }],
+      { name: 'fixture', props: '{}' },
+      {} as never,
+      0
+    );
+    await deps.sendIosWidgetHints?.('user-1', null);
+
+    expect(apnsGet).toHaveBeenCalledTimes(1);
+    const liveActivityCalls = vi.mocked(sendLiveActivityApns).mock.calls;
+    expect(liveActivityCalls).toHaveLength(2);
+    const widgetCall = vi.mocked(sendWidgetApns).mock.calls[0];
+    expect(widgetCall).toBeDefined();
+    expect(liveActivityCalls[1]?.[0].credentials).toBe(liveActivityCalls[0]?.[0].credentials);
+    expect(widgetCall?.[0].credentials).toBe(liveActivityCalls[0]?.[0].credentials);
+  });
+
+  it('retries a failed APNs read, coalesces concurrent reads, and caches success', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let resolveApns!: (value: string) => void;
+    const pending = new Promise<string>(resolve => {
+      resolveApns = resolve;
+    });
+    const apnsGet = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('fixture read failure'))
+      .mockImplementationOnce(() => pending)
+      .mockResolvedValue('apns-test-key');
+    const { env } = fakeEnv({
+      WORKER_ENV: 'development',
+      APNS_PRIVATE_KEY: { get: apnsGet },
+    });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+    const tokens = [{ token: 'ios-activity-token', event: 'update' as const }];
+
+    try {
+      await deps.sendIosLiveActivity?.(tokens, { name: 'fixture', props: '{}' }, {} as never, 0);
+      const concurrent = [
+        deps.sendIosLiveActivity?.(tokens, { name: 'fixture', props: '{}' }, {} as never, 0),
+        deps.sendIosLiveActivity?.(tokens, { name: 'fixture', props: '{}' }, {} as never, 0),
+      ];
+      expect(apnsGet).toHaveBeenCalledTimes(2);
+      resolveApns('apns-test-key');
+      await Promise.all(concurrent);
+      await deps.sendIosLiveActivity?.(tokens, { name: 'fixture', props: '{}' }, {} as never, 0);
+
+      expect(apnsGet).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledWith(
+        'APNs Live Activity private key read failed; skipping Live Activity delivery',
+        { reason: 'read_failed' }
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('reads the Expo token once across Android session and Expo push surfaces per refresh', async () => {
+    const { env, expoGet } = fakeEnv({ WORKER_ENV: 'development' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    await deps.sendAndroidSessionLiveUpdate?.({
+      token: 'android-token-fixture',
+      sessionId: 'ses-fixture',
+      event: 'update',
+      content: {} as never,
+    });
+    await deps.sendExpoPush?.([{ to: 'android-token-fixture', title: 'fixture' }]);
+    expect(expoGet).toHaveBeenCalledTimes(1);
+
+    const nextRefresh = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+    await nextRefresh.sendExpoPush?.([{ to: 'android-token-fixture', title: 'fixture' }]);
+    expect(expoGet).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(sendPushNotifications).mock.calls.map(call => call[1])).toEqual([
+      EXPO_TOKEN,
+      EXPO_TOKEN,
+      EXPO_TOKEN,
+    ]);
+  });
+
+  it('does not cache empty or rejected Expo reads and coalesces concurrent reads', async () => {
+    let resolveExpo!: (value: string) => void;
+    const pending = new Promise<string>(resolve => {
+      resolveExpo = resolve;
+    });
+    const expoGet = vi
+      .fn()
+      .mockResolvedValueOnce('')
+      .mockRejectedValueOnce(new Error('fixture read failure'))
+      .mockImplementationOnce(() => pending);
+    const { env } = fakeEnv({
+      WORKER_ENV: 'development',
+      EXPO_ACCESS_TOKEN: { get: expoGet },
+    });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+    const messages = [{ to: 'android-token-fixture', title: 'fixture' }];
+
+    await deps.sendExpoPush?.(messages);
+    expect(expoGet).toHaveBeenCalledTimes(1);
+    await expect(deps.sendExpoPush?.(messages)).rejects.toThrow('fixture read failure');
+    expect(expoGet).toHaveBeenCalledTimes(2);
+
+    const concurrent = [deps.sendExpoPush?.(messages), deps.sendExpoPush?.(messages)];
+    expect(expoGet).toHaveBeenCalledTimes(3);
+    resolveExpo('memoized-expo-token');
+    await Promise.all(concurrent);
+    await deps.sendExpoPush?.(messages);
+
+    expect(expoGet).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(sendPushNotifications).mock.calls.map(call => call[1])).toEqual([
+      '',
+      'memoized-expo-token',
+      'memoized-expo-token',
+      'memoized-expo-token',
+    ]);
   });
 });
 

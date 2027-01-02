@@ -154,6 +154,42 @@ export function glanceableDeliveryDeps(
         liveness
       )
     ).rows.map(row => row.item);
+  let cachedApnsCredentials: ApnsCredentials | undefined;
+  let apnsCredentialsRead: Promise<ApnsCredentials | null> | undefined;
+  const getApnsCredentials = () => {
+    if (cachedApnsCredentials !== undefined) return Promise.resolve(cachedApnsCredentials);
+    if (apnsCredentialsRead !== undefined) return apnsCredentialsRead;
+    const read: Promise<ApnsCredentials | null> = readApnsCredentials(env, ctx)
+      .then(credentials => {
+        if (credentials !== null) cachedApnsCredentials = credentials;
+        return credentials;
+      })
+      .finally(() => {
+        if (apnsCredentialsRead === read) apnsCredentialsRead = undefined;
+      });
+    apnsCredentialsRead = read;
+    return read;
+  };
+  let cachedExpoAccessToken: string | undefined;
+  let expoAccessTokenRead: Promise<string> | undefined;
+  const getExpoAccessToken = () => {
+    if (cachedExpoAccessToken !== undefined) return Promise.resolve(cachedExpoAccessToken);
+    if (expoAccessTokenRead !== undefined) return expoAccessTokenRead;
+    const read: Promise<string> = readNotificationsSecret(
+      env,
+      'NOTIFICATIONS_EXPO_ACCESS_TOKEN',
+      ctx
+    )
+      .then(accessToken => {
+        if (accessToken) cachedExpoAccessToken = accessToken;
+        return accessToken;
+      })
+      .finally(() => {
+        if (expoAccessTokenRead === read) expoAccessTokenRead = undefined;
+      });
+    expoAccessTokenRead = read;
+    return read;
+  };
   const scopedActivityReads = new Map<
     string,
     { loadedAt: number; rows: Promise<ScopedActivityTokenRow[]> }
@@ -453,7 +489,7 @@ export function glanceableDeliveryDeps(
       );
     },
     sendIosSessionLiveActivity: async (send, timestampSeconds, isCurrent) => {
-      const credentials = await readApnsCredentials(env, ctx);
+      const credentials = await getApnsCredentials();
       if (credentials === null || (isCurrent && !(await isCurrent()))) return false;
       if ((await sendable([send], item => grantKey(item.token))).length === 0) return false;
       const nowSeconds = Math.floor(Date.now() / 1000);
@@ -492,11 +528,7 @@ export function glanceableDeliveryDeps(
       );
     },
     sendAndroidSessionLiveUpdate: async (send, isCurrent) => {
-      const accessToken = await readNotificationsSecret(
-        env,
-        'NOTIFICATIONS_EXPO_ACCESS_TOKEN',
-        ctx
-      );
+      const accessToken = await getExpoAccessToken();
       if (isCurrent && !(await isCurrent())) return false;
       // The send checks the grant right before every submission, retries included.
       const result = await sendPushNotifications(
@@ -566,7 +598,7 @@ export function glanceableDeliveryDeps(
       relevanceScore
     ) => {
       if (tokens.length === 0) return;
-      const credentials = await readApnsCredentials(env, ctx);
+      const credentials = await getApnsCredentials();
       if (credentials === null || (isCurrent && !(await isCurrent()))) return;
       const allowed = await sendable(tokens, item => grantKey(item.token));
       if (allowed.length === 0) return;
@@ -676,7 +708,7 @@ export function glanceableDeliveryDeps(
       // the widget send is a no-op, so reading the APNs credentials from STS
       // would be wasted work.
       if (deliverable.length === 0) return;
-      const credentials = await readApnsCredentials(env, ctx);
+      const credentials = await getApnsCredentials();
       if (!credentials || (isCurrent && !(await isCurrent()))) return;
       await sendWidgetApns({
         credentials,
@@ -752,11 +784,7 @@ export function glanceableDeliveryDeps(
     },
     sendExpoPush: async (messages, isCurrent) => {
       if (messages.length === 0) return;
-      const accessToken = await readNotificationsSecret(
-        env,
-        'NOTIFICATIONS_EXPO_ACCESS_TOKEN',
-        ctx
-      );
+      const accessToken = await getExpoAccessToken();
       if (isCurrent && !(await isCurrent())) return;
       const keyOf = (message: ExpoPushMessage) => grantKey(String(message.to));
       // The send checks every grant right before every submission, retries included.

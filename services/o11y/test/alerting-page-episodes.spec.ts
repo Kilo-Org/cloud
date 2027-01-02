@@ -1046,9 +1046,166 @@ describe('evaluateAlerts SLO page episodes', () => {
       kv.singleGetKeys.filter(key => key.startsWith('o11y:episode:page:error_rate:'))
     ).toHaveLength(0);
     for (const key of episodeKeys) expect(kv.gets.get(key)).toBe(1);
+
+    const markerKeys = models.map(
+      model => `o11y:alert:page:error_rate:openai:${model}:kilo-gateway`
+    );
+    const markerBulk = kv.bulkGetCalls.filter(keys =>
+      keys.every(key => key.startsWith('o11y:alert:page:error_rate:'))
+    );
+    expect(markerBulk.length).toBeGreaterThanOrEqual(1);
+    for (const keys of markerBulk) {
+      expect(keys.slice().sort()).toEqual(markerKeys.slice().sort());
+    }
+    expect(
+      kv.singleGetKeys.filter(key => key.startsWith('o11y:alert:page:error_rate:'))
+    ).toHaveLength(0);
     expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(
       models.length
     );
+  });
+
+  it('does not consult legacy page markers for present active or explicit closed episodes', async () => {
+    const models = ['m0', 'm1'];
+    const kv = makeKv();
+    kv.store.set(
+      'o11y:episode:page:error_rate:openai:m0:kilo-gateway',
+      JSON.stringify({ active: true, consecutiveBelowCount: 0 })
+    );
+    kv.store.set(
+      'o11y:episode:page:error_rate:openai:m1:kilo-gateway',
+      JSON.stringify({ active: false, consecutiveBelowCount: 0 })
+    );
+    for (const model of models) {
+      kv.store.set(
+        `o11y:alert:page:error_rate:openai:${model}:kilo-gateway`,
+        new Date().toISOString()
+      );
+    }
+    const { fetchFn, slackMessages } = makeFetch({
+      mode: 'empty',
+      backlog: 0,
+      rows: sql =>
+        sql.includes("blob4 = '1'")
+          ? models.map(model => ({
+              provider: 'openai',
+              model,
+              client_name: 'kilo-gateway',
+              weighted_errors: 1_000,
+              weighted_total: 10_000,
+            }))
+          : [],
+    });
+    vi.stubGlobal('fetch', fetchFn);
+    const configs = models.map(model => ({ ...errorConfig, model }));
+
+    await evaluateAlerts(makeEnv(kv, makeConfigNamespace(configs, [])));
+
+    expect(
+      kv.bulkGetCalls.filter(keys =>
+        keys.some(key => key.startsWith('o11y:alert:page:error_rate:'))
+      )
+    ).toHaveLength(0);
+    expect(
+      kv.singleGetKeys.filter(key => key.startsWith('o11y:alert:page:error_rate:'))
+    ).toHaveLength(0);
+    const pages = slackMessages
+      .filter(message => message.webhook === PAGE_WEBHOOK)
+      .map(message => JSON.stringify(message.body));
+    expect(pages).toHaveLength(1);
+    expect(pages[0]).toContain('m1');
+    expect(kv.store.get('o11y:episode:page:error_rate:openai:m0:kilo-gateway')).toBe(
+      JSON.stringify({ active: true, consecutiveBelowCount: 0 })
+    );
+  });
+
+  it('bounds page-crossing marker prefetch chunks to the KV multi-get limit', async () => {
+    const models = Array.from({ length: 101 }, (_, index) => `m${index}`);
+    const kv = makeKv();
+    const { fetchFn } = makeFetch({
+      mode: 'empty',
+      backlog: 0,
+      rows: sql =>
+        sql.includes("blob4 = '1'")
+          ? models.map(model => ({
+              provider: 'openai',
+              model,
+              client_name: 'kilo-gateway',
+              weighted_errors: 1_000,
+              weighted_total: 10_000,
+            }))
+          : [],
+    });
+    vi.stubGlobal('fetch', fetchFn);
+    const configs = models.map(model => ({ ...errorConfig, model }));
+
+    await evaluateAlerts(makeEnv(kv, makeConfigNamespace(configs, [])));
+
+    const markerBulk = kv.bulkGetCalls.filter(
+      keys => keys.length > 0 && keys.every(key => key.startsWith('o11y:alert:page:error_rate:'))
+    );
+    expect(markerBulk.every(keys => keys.length <= 100)).toBe(true);
+    expect(markerBulk.some(keys => keys.length === 100)).toBe(true);
+    expect(markerBulk.some(keys => keys.length === 1)).toBe(true);
+    expect(
+      kv.singleGetKeys.filter(key => key.startsWith('o11y:alert:page:error_rate:'))
+    ).toHaveLength(0);
+  });
+
+  it('isolates page-crossing marker batch read failures with the suppression fallback', async () => {
+    const models = ['m0', 'm1'];
+    const kv = makeKv();
+    kv.store.set('o11y:alert:page:error_rate:openai:m0:kilo-gateway', new Date().toISOString());
+    const typed = kv as unknown as {
+      get: (key: string | string[]) => Promise<string | null | Map<string, string | null>>;
+    };
+    const baseGet = typed.get;
+    typed.get = async keyOrKeys => {
+      if (
+        Array.isArray(keyOrKeys) &&
+        keyOrKeys.some(key => key.startsWith('o11y:alert:page:error_rate:'))
+      ) {
+        throw new Error('kv marker bulk get failed');
+      }
+      return baseGet(keyOrKeys);
+    };
+    const { fetchFn, slackMessages } = makeFetch({
+      mode: 'empty',
+      backlog: 0,
+      rows: sql =>
+        sql.includes("blob4 = '1'")
+          ? models.map(model => ({
+              provider: 'openai',
+              model,
+              client_name: 'kilo-gateway',
+              weighted_errors: 1_000,
+              weighted_total: 10_000,
+            }))
+          : [],
+    });
+    vi.stubGlobal('fetch', fetchFn);
+    const configs = models.map(model => ({ ...errorConfig, model }));
+
+    const failure = await evaluateAlerts(makeEnv(kv, makeConfigNamespace(configs, []))).catch(
+      (caught: unknown) => caught
+    );
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect((failure as AggregateError).message).toContain(
+      'error_rate page crossing marker batch read'
+    );
+
+    expect(kv.singleGetKeys.filter(key => key.startsWith('o11y:alert:page:error_rate:'))).toContain(
+      'o11y:alert:page:error_rate:openai:m0:kilo-gateway'
+    );
+    const pages = slackMessages
+      .filter(message => message.webhook === PAGE_WEBHOOK)
+      .map(message => JSON.stringify(message.body));
+    expect(pages).toHaveLength(1);
+    expect(pages[0]).toContain('m1');
+    expect(kv.store.get('o11y:episode:page:error_rate:openai:m0:kilo-gateway')).toBe(
+      JSON.stringify({ active: true, consecutiveBelowCount: 0 })
+    );
+    expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(1);
   });
 
   it('bounds page-crossing episode prefetch chunks to the KV multi-get limit', async () => {

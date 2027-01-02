@@ -261,6 +261,76 @@ async function prefetchEpisodeReads(
   );
 }
 
+/**
+ * Bulk-read legacy page cooldown markers only for dimensions whose cached
+ * episode read resolves as absent. Present active and explicit closed episodes
+ * never consult a marker. Chunk failures are isolated and recorded so affected
+ * dimensions fall back to the per-dimension suppression check.
+ */
+async function prefetchAbsentPageMarkers(
+  env: Env,
+  alertType: 'error_rate' | 'ttfb',
+  scope: string,
+  samples: readonly WindowSample[],
+  episodeReads: EpisodeReadCache,
+  errors: unknown[],
+  ioLimiter: IoLimiter,
+  phase: 'page crossing' | 'page recovery'
+): Promise<Map<string, boolean>> {
+  const cacheKeyFor = (sample: WindowSample): string =>
+    episodeCacheKey(scope, sample.provider, sample.model, sample.clientName);
+
+  const absentSamples: WindowSample[] = [];
+  for (const sample of samples) {
+    const pending = episodeReads.get(cacheKeyFor(sample));
+    if (!pending) continue;
+    try {
+      const current = await pending;
+      if (current.absent) absentSamples.push(sample);
+    } catch {
+      // A rejected cached read was already dropped by readEpisodeCached; the
+      // per-dimension phase retries it and reports its own error.
+    }
+  }
+
+  const markerSuppressed = new Map<string, boolean>();
+  const markerChunks: WindowSample[][] = [];
+  for (let offset = 0; offset < absentSamples.length; offset += KV_BULK_GET_LIMIT) {
+    markerChunks.push(absentSamples.slice(offset, offset + KV_BULK_GET_LIMIT));
+  }
+  await forEachWithConcurrency(
+    markerChunks,
+    async chunk => {
+      try {
+        const markers = await readAlertMarkers(
+          env.O11Y_ALERT_STATE,
+          'page',
+          alertType,
+          chunk.map(sample => ({
+            provider: sample.provider,
+            model: sample.model,
+            clientName: sample.clientName,
+          }))
+        );
+        for (const sample of chunk) {
+          const markerKey = alertMarkerKey(
+            'page',
+            alertType,
+            sample.provider,
+            sample.model,
+            sample.clientName
+          );
+          markerSuppressed.set(cacheKeyFor(sample), markers.get(markerKey) === true);
+        }
+      } catch (err) {
+        errors.push(new Error(`${alertType} ${phase} marker batch read`, { cause: err }));
+      }
+    },
+    ioLimiter
+  );
+  return markerSuppressed;
+}
+
 export type DimensionKey = `${string}:${string}:${string}`; // provider:model:clientName
 
 export function dimensionKey(provider: string, model: string, clientName: string): DimensionKey {
@@ -667,10 +737,22 @@ async function applyPageCrossings(
     })
   );
 
+  const markerSuppressed = await prefetchAbsentPageMarkers(
+    env,
+    alertType,
+    scope,
+    eligible.map(item => item.sample),
+    episodeReads,
+    errors,
+    ioLimiter,
+    'page crossing'
+  );
+
   await forEachWithConcurrency(
     eligible,
     async ({ key, sample, alert }) => {
       const guard = `${alertType}:${key}`;
+      const cacheKey = episodeCacheKey(scope, sample.provider, sample.model, sample.clientName);
       let claimed = false;
       try {
         await observePageEpisode(
@@ -692,6 +774,19 @@ async function applyPageCrossings(
                 sample.model,
                 sample.clientName
               ),
+            isLegacyPaged: async () => {
+              if (markerSuppressed.has(cacheKey)) {
+                return markerSuppressed.get(cacheKey) === true;
+              }
+              return shouldSuppress(
+                env.O11Y_ALERT_STATE,
+                'page',
+                alertType,
+                sample.provider,
+                sample.model,
+                sample.clientName
+              );
+            },
             claimPage: () => {
               // Claim the paging guard synchronously once the transition
               // confirms a page, before any await, so a concurrent window
@@ -795,53 +890,15 @@ async function applyPageRecovery(
 
   // Only dimensions whose episode record is absent may adopt a legacy page
   // marker. Closed episodes are present and never consult or reseed a marker.
-  const absentSamples: Array<WindowSample & { observedWindows: number }> = [];
-  for (const sample of eligible) {
-    const pending = episodeReads.get(cacheKeyFor(sample));
-    if (!pending) continue;
-    try {
-      const current = await pending;
-      if (current.absent) absentSamples.push(sample);
-    } catch {
-      // A rejected cached read was already dropped by readEpisodeCached; the
-      // per-dimension phase retries it and reports its own error.
-    }
-  }
-
-  const markerSuppressed = new Map<string, boolean>();
-  const markerChunks: Array<Array<WindowSample & { observedWindows: number }>> = [];
-  for (let offset = 0; offset < absentSamples.length; offset += KV_BULK_GET_LIMIT) {
-    markerChunks.push(absentSamples.slice(offset, offset + KV_BULK_GET_LIMIT));
-  }
-  await forEachWithConcurrency(
-    markerChunks,
-    async chunk => {
-      try {
-        const markers = await readAlertMarkers(
-          env.O11Y_ALERT_STATE,
-          'page',
-          alertType,
-          chunk.map(sample => ({
-            provider: sample.provider,
-            model: sample.model,
-            clientName: sample.clientName,
-          }))
-        );
-        for (const sample of chunk) {
-          const markerKey = alertMarkerKey(
-            'page',
-            alertType,
-            sample.provider,
-            sample.model,
-            sample.clientName
-          );
-          markerSuppressed.set(cacheKeyFor(sample), markers.get(markerKey) === true);
-        }
-      } catch (err) {
-        errors.push(new Error(`${alertType} page recovery marker batch read`, { cause: err }));
-      }
-    },
-    ioLimiter
+  const markerSuppressed = await prefetchAbsentPageMarkers(
+    env,
+    alertType,
+    scope,
+    eligible,
+    episodeReads,
+    errors,
+    ioLimiter,
+    'page recovery'
   );
 
   await forEachWithConcurrency(

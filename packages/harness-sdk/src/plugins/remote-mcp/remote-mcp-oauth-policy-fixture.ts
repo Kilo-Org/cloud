@@ -1,6 +1,6 @@
 import { memoryProvider, type MemoryProvider } from './remote-mcp-oauth-fixture.js';
 
-export const registeredProvider = async (): Promise<{
+const registeredProvider = async (): Promise<{
   readonly authProvider: MemoryProvider;
   readonly opened: () => URL[];
 }> => {
@@ -19,9 +19,9 @@ export const registeredProvider = async (): Promise<{
   };
 };
 
-export const ipv4 = (...octets: readonly number[]): string => octets.join('.');
+const ipv4 = (...octets: readonly number[]): string => octets.join('.');
 
-export const metadataWithEndpoint =
+const metadataWithEndpoint =
   (authorizationEndpoint: string, contentType = 'application/json') =>
   async (url: string | URL, init?: Parameters<typeof fetch>[1]): Promise<Response> => {
     const href = typeof url === 'string' ? url : url.href;
@@ -44,6 +44,8 @@ export const metadataWithEndpoint =
     return fetch(url, init);
   };
 
-export const urlWithUserInfo = new URL('https://idp.example.test/authorize');
+const urlWithUserInfo = new URL('https://idp.example.test/authorize');
 urlWithUserInfo.username = ['us', 'er'].join('');
 urlWithUserInfo.password = ['pa', 'ss'].join('');
+
+export { ipv4, metadataWithEndpoint, registeredProvider, urlWithUserInfo };

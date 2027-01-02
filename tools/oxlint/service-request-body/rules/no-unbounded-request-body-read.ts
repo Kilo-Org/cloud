@@ -11,7 +11,7 @@ const UNBOUNDED_BODY_READ_METHODS = new Set([
   'parseBody',
 ]);
 
-const REQUEST_TYPE_NAMES = new Set(['Request', 'HonoRequest']);
+const REQUEST_TYPE_NAMES = new Set(['Request', 'HonoRequest', 'NextRequest']);
 const CONTEXT_TYPE_NAMES = new Set(['Context', 'HonoContext']);
 const REQUEST_IDENTIFIER_NAMES = new Set(['request', 'req']);
 const CONTEXT_IDENTIFIER_NAMES = new Set(['c', 'ctx', 'context']);
@@ -909,13 +909,38 @@ function isContextExpression(
   }
 }
 
+function isNamedImportFrom(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  moduleName: string,
+  importedName: string
+): boolean {
+  const target = unwrap(expression);
+  if (target.type !== 'Identifier') return false;
+  const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+  if (variable === null) return false;
+  return variable.defs.some(definition => {
+    if (definition.type !== 'ImportBinding' || definition.parent?.type !== 'ImportDeclaration') {
+      return false;
+    }
+    const source = definition.parent.source.value;
+    if (typeof source !== 'string' || source !== moduleName) return false;
+    const node = definition.node;
+    if (node.type !== 'ImportSpecifier') return false;
+    const imported = node.imported;
+    const name = imported.type === 'Identifier' ? imported.name : imported.value;
+    return name === importedName;
+  });
+}
+
 function isRequestConstructorExpression(
   sourceCode: SourceCode,
   expression: ESTree.Expression
 ): boolean {
   const target = unwrap(expression);
   if (target.type === 'Identifier') {
-    return isGlobalIdentifier(sourceCode, target, 'Request');
+    if (isGlobalIdentifier(sourceCode, target, 'Request')) return true;
+    return isNamedImportFrom(sourceCode, target, 'next/server', 'NextRequest');
   }
   if (target.type === 'MemberExpression' && memberPropertyName(target) === 'Request') {
     return isGlobalIdentifier(sourceCode, target.object as ESTree.Expression, 'globalThis');
@@ -1026,7 +1051,7 @@ export const noUnboundedRequestBodyReadRule = defineRule({
     },
     messages: {
       noUnboundedRequestBodyRead:
-        'Reading an incoming request with .{{method}}() buffers an unbounded body; read request.body with readBoundedRequestBodyBytes, consumeBoundedRequestBodyBytes, readBoundedBody, readBoundedBytes, or readBoundedStream instead.',
+        'Reading an incoming request with .{{method}}() buffers an unbounded body; read request.body with readBoundedRequestBodyBytes, consumeBoundedRequestBodyBytes, readBoundedBody, readBoundedBytes, or readBoundedStream instead, or use readBoundedJson, readBoundedFormData, or readBoundedRequestBytes for web routes.',
     },
   },
   createOnce(context) {

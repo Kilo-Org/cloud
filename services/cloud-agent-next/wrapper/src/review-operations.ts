@@ -65,7 +65,7 @@ const discussion = note.extend({
 const inline = z.strictObject({
   event: z.literal('COMMENT'),
   commit_id: sha,
-  body: message.optional(),
+  body: z.string().optional(),
   comments: z
     .array(z.strictObject({ path, line: id, side: z.literal('RIGHT'), body: message }))
     .min(1),
@@ -106,7 +106,7 @@ export type ReviewOperation =
 function words(line: string) {
   const stages: string[][] = [[]];
   const token =
-    /[ \t]+|\||(?:--grep=|-G|--field-separator=)?(?:'([^']*)'|"([^"]*)")|[^\s'"`$\\;&|<>(){}*?!~#]+(?:~\d+)?(?:\.\.\.?HEAD)?/gy;
+    /[ \t]+|\||(?:--grep=|-G|--field-separator=)?(?:'([^']*)'|"([^"]*)")|(?!~)(?:[^\s'"`$\\;&|<>(){}*?!~#]|~(?=\d))+/gy;
   for (let i = 0; i < line.length;) {
     const match = token.exec(line);
     requireAllowed(match);

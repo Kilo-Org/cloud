@@ -939,6 +939,35 @@ const gh = {
 } as const;
 const gl = { platform: 'gitlab', projectPath: 'o/r', mrIid: 7, noteId: 31 } as const;
 const widgets = { ...gh, owner: 'acme', repo: 'widgets', pullNumber: 42 };
+it('allows an empty GitHub review body but requires a message on each inline comment', () => {
+  const endpoint = 'repos/o/r/pulls/7/reviews';
+  const review = (comment: string) =>
+    `gh api ${endpoint} --input - << 'EOF'
+{
+  "commit_id": "${gh.head}",
+  "event": "COMMENT",
+  "body": "",
+  "comments": [
+    {"path": "src/file.ts", "line": 42, "side": "RIGHT", "body": "${comment}"}
+  ]
+}
+EOF`;
+  expect(parse(review('**CRITICAL:** Issue'), gh)[0]).toMatchObject({
+    kind: 'inline',
+    endpoint,
+    body: { body: '', comments: [{ body: '**CRITICAL:** Issue' }] },
+  });
+  expect(() => parse(review(''), gh)).toThrow();
+});
+it.each([
+  ['show', 'HEAD~1:src/app.ts'],
+  ['diff', 'HEAD~1..main'],
+  ['log', 'HEAD~1...HEAD^'],
+])('preserves Git revision syntax in %s %s', (subcommand, revision) => {
+  expect(parse(`git ${subcommand} ${revision}`)).toEqual([
+    { kind: 'git', argv: [subcommand, revision] },
+  ]);
+});
 const revisions = {
   base_sha: 'b'.repeat(40),
   start_sha: 'c'.repeat(40),
@@ -1023,6 +1052,9 @@ it.each([
   expect(() => parse(command, gh)).toThrow();
 });
 denied.push(
+  'cat ~/secret',
+  'cat ~root',
+  'cat ~1/secret',
   'gh pr diff 8',
   'gh pr diff 7 --color always',
   'glab mr view 8 --comments',

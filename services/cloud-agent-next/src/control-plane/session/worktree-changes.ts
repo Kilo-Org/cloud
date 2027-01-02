@@ -17,7 +17,7 @@ import type {
   ControlPlaneControlResult,
   ControlPlaneWorktreeCaptureInput,
 } from '../../shared/control-plane-protocol.js';
-import { WORKTREE_CHANGES_READY_EVENT } from '../../shared/worktree-changes-wire.js';
+import { WORKTREE_CHANGES_READY_EVENT } from '../../shared/protocol.js';
 import type { SessionId } from '../../types/ids.js';
 import type { StoredEvent } from '../../websocket/types.js';
 import type { SandboxControlV2 } from '../sandbox/sandbox-do.js';

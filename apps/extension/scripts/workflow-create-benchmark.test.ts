@@ -16,6 +16,8 @@ import {
   CleanupBlockerError,
   createConversationStoreReader,
   launchContext,
+  listAttemptFiles,
+  readAttemptRecord,
   scenarioMode,
   snapshotTurn,
   StorageParseError,
@@ -707,6 +709,40 @@ describe('benchmark cleanup', () => {
       expect(blocker.profilePath).toBe(dir);
       const survivingProfile = await probe(dir);
       expect({ survivingProfile }).toStrictEqual({ survivingProfile: 'present' });
+    } finally {
+      await removeDir(dir);
+    }
+  });
+});
+
+describe('benchmark attempt file guards', () => {
+  it('returns no attempts only when the output directory does not exist', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kilo-bench-attempts-test-'));
+    try {
+      await expect(listAttemptFiles(join(dir, 'missing'))).resolves.toStrictEqual([]);
+
+      const filePath = join(dir, 'not-a-directory');
+      await writeFile(filePath, '');
+      const failure = await captureFailure(listAttemptFiles(filePath));
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as NodeJS.ErrnoException).code).toBe('ENOTDIR');
+    } finally {
+      await removeDir(dir);
+    }
+  });
+
+  it('rejects non-object attempt JSON records', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kilo-bench-attempts-test-'));
+    try {
+      for (const content of ['[]', 'null', '"text"']) {
+        await writeFile(join(dir, 'attempt-1.json'), content);
+        const failure = await captureFailure(readAttemptRecord(dir, 1));
+        expect(failure).toBeInstanceOf(Error);
+        expect((failure as Error).message).toContain('attempt-1.json');
+      }
+
+      await writeFile(join(dir, 'attempt-2.json'), '{"orgIdHash":"hash-a"}');
+      await expect(readAttemptRecord(dir, 2)).resolves.toStrictEqual({ orgIdHash: 'hash-a' });
     } finally {
       await removeDir(dir);
     }

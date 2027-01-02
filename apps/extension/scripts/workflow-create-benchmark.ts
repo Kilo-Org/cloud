@@ -525,12 +525,15 @@ const parseArgs = (argv: readonly string[]): ParsedArgs => {
   return { attempts, out, noBuild, timeoutMs, date, append, scenario, model };
 };
 
-const listAttemptFiles = async (outDir: string): Promise<number[]> => {
+export const listAttemptFiles = async (outDir: string): Promise<number[]> => {
   let names: string[];
   try {
     names = await readdir(outDir);
-  } catch {
-    return [];
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      return [];
+    }
+    throw error;
   }
   const indexes: number[] = [];
   for (const name of names) {
@@ -543,6 +546,25 @@ const listAttemptFiles = async (outDir: string): Promise<number[]> => {
     }
   }
   return indexes;
+};
+
+export const readAttemptRecord = async (outDir: string, index: number): Promise<RawRecord> => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readFile(join(outDir, `attempt-${index}.json`), 'utf8')) as unknown;
+  } catch {
+    throw new BatchBlockerError(
+      'build',
+      `--append refused: could not read attempt-${index}.json in ${outDir}`
+    );
+  }
+  if (!isRecord(parsed)) {
+    throw new BatchBlockerError(
+      'build',
+      `--append refused: attempt-${index}.json in ${outDir} is not an object`
+    );
+  }
+  return parsed;
 };
 
 // ── Build, token, blockers ──────────────────────────────────────────────────
@@ -2717,19 +2739,9 @@ const main = async (): Promise<number> => {
       firstAttempt = existingFiles.length === 0 ? 1 : Math.max(...existingFiles) + 1;
       const existingOrgIdHashes = new Set<string>();
       for (const index of existingFiles) {
-        let existing: { orgIdHash?: unknown };
-        try {
-          existing = JSON.parse(await readFile(join(outDir, `attempt-${index}.json`), 'utf8')) as {
-            orgIdHash?: unknown;
-          };
-        } catch {
-          throw new BatchBlockerError(
-            'build',
-            `--append refused: could not read attempt-${index}.json in ${outDir}`
-          );
-        }
-        if (typeof existing.orgIdHash === 'string') {
-          existingOrgIdHashes.add(existing.orgIdHash);
+        const existing = await readAttemptRecord(outDir, index);
+        if (typeof existing['orgIdHash'] === 'string') {
+          existingOrgIdHashes.add(existing['orgIdHash']);
         }
       }
       if (existingOrgIdHashes.size > 1) {

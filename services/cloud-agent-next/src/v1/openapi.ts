@@ -5,10 +5,13 @@ import {
   auditQuerySchema,
   changesFileQuerySchema,
   changesCaptureSchema,
+  acceptedOperationResponseSchema,
   chatInfoSchema,
+  closeTerminalResponseSchema,
   createChatResponseSchema,
   createChatSchema,
   createSandboxSchema,
+  deleteChatResponseSchema,
   errorEnvelopeSchema,
   execResultSchema,
   execSchema,
@@ -17,10 +20,12 @@ import {
   fileQuerySchema,
   fileReadQuerySchema,
   interactionsResponse,
+  isolatedReadOnlySandboxSchema,
   meSchema,
   optionsSchema,
   sandboxPreflightSchema,
   patchSandboxSchema,
+  previewResponseSchema,
   previewSchema,
   processCreateSchema,
   processInfoSchema,
@@ -39,11 +44,14 @@ import {
   sandboxListResponseSchema,
   workspaceChatListResponseSchema,
   sendMessageSchema,
+  signalProcessResponseSchema,
   signalSchema,
+  stopSandboxResponseSchema,
   turnSchema,
   interactionSchema,
   terminalCreateSchema,
   terminalInfoSchema,
+  writeFileResponseSchema,
 } from './schemas.js';
 import {
   chatEventsQuerySchema,
@@ -104,12 +112,7 @@ const CREATED_SANDBOX = { status: 201, schema: sandboxInfoSchema };
 
 const ACCEPTED = {
   status: 202,
-  schema: z.strictObject({
-    operationId: z.uuid(),
-    /** Only when the operation has one: the preparation a start began, or the allocation a deferred signal waits for. */
-    generation: z.string().optional(),
-    status: z.string(),
-  }),
+  schema: acceptedOperationResponseSchema,
   operationHeaders: true,
 };
 const FACTORY_QUESTION_ACCEPTED = {
@@ -158,15 +161,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   'POST /v1/sandboxes/preflight': {
     summary:
       'Check isolated read-only repository controls and placement without allocating compute',
-    input: createSandboxSchema.extend({
-      provider: z.literal('kilo-managed').optional(),
-      repositoryPolicy: z.literal('isolated-read-only'),
-      repositories: z.tuple([
-        repositorySchema.required({ branch: true }).extend({ platform: z.literal('github') }),
-      ]),
-      environmentId: z.never().optional(),
-      profileId: z.never().optional(),
-    }),
+    input: isolatedReadOnlySandboxSchema,
     success: { status: 200, schema: sandboxPreflightSchema },
   },
   'POST /v1/sandboxes': {
@@ -197,10 +192,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   'POST /v1/sandboxes/:id/stop': {
     summary:
       'Stop a running sandbox. For a workflow grant or isolated repository policy, an Idempotency-Key is required and targets only its original allocation (or confirmed absence). Read the sandbox for current state and use a new key to stop a replacement',
-    success: {
-      status: 200,
-      schema: z.strictObject({ operationId: z.uuid(), status: z.literal('stopped') }),
-    },
+    success: { status: 200, schema: stopSandboxResponseSchema },
     accepted: true,
   },
   'GET /v1/sandboxes/:id/changes': {
@@ -222,7 +214,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   'POST /v1/sandboxes/:id/previews': {
     summary: 'Mint a 60-second preview entry link',
     input: previewSchema,
-    success: { status: 201, schema: z.strictObject({ url: z.url(), expiresAt: z.iso.datetime() }) },
+    success: { status: 201, schema: previewResponseSchema },
   },
   'POST /v1/sandboxes/:id/processes': {
     summary: 'Start one durable process',
@@ -243,7 +235,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   'POST /v1/sandboxes/:id/processes/:pid/signal': {
     summary: 'Signal one durable process',
     input: signalSchema,
-    success: { status: 200, schema: z.strictObject({ delivered: z.literal(true) }) },
+    success: { status: 200, schema: signalProcessResponseSchema },
     accepted: true,
   },
   'POST /v1/sandboxes/:id/exec': {
@@ -266,7 +258,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   },
   'DELETE /v1/sandboxes/:id/terminals/:tid': {
     summary: 'Hang up one terminal; an attached client gets its exit frame',
-    success: { status: 200, schema: z.strictObject({ closed: z.literal(true) }) },
+    success: { status: 200, schema: closeTerminalResponseSchema },
   },
   'GET /v1/sandboxes/:id/files': {
     summary: 'Read one workspace file',
@@ -277,10 +269,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     summary: 'Write one workspace file, creating missing parent directories',
     query: fileQuerySchema,
     binaryInput: true,
-    success: {
-      status: 200,
-      schema: z.strictObject({ path: z.string(), bytes: z.int().nonnegative() }),
-    },
+    success: { status: 200, schema: writeFileResponseSchema },
   },
   'DELETE /v1/sandboxes/:id/files': {
     summary: 'Delete one workspace path',
@@ -312,10 +301,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   },
   'DELETE /v1/chats/:id': {
     summary: 'Delete one chat',
-    success: {
-      status: 200,
-      schema: z.strictObject({ deleted: z.literal(true), cleanup: z.literal('complete') }),
-    },
+    success: { status: 200, schema: deleteChatResponseSchema },
     accepted: true,
     idempotent: true,
   },

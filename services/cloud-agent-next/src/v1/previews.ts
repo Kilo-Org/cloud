@@ -13,11 +13,12 @@ import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { PreviewTargetResult } from '../control-plane/sandbox/preview-target.js';
 import type { Env } from '../types.js';
+import type { PreviewResponse } from './schemas.js';
 import type { SandboxHandle } from './workspaces.js';
 import { V1Failure, invalid } from './errors.js';
 import { requireRunning } from './workspaces.js';
 
-export type PreviewLink = { url: string; expiresAt: string };
+export type PreviewLink = PreviewResponse;
 
 /**
  * Mints the 60-second, single-use entry link for one listening port. The ticket is the same

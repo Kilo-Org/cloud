@@ -6,12 +6,21 @@ import { environmentBuildAcceptedSchema } from '../../../../packages/sandbox-sdk
 import { registerV1Routes } from './routes.js';
 import { invalidateV1OpenApiCache, v1OpenApiDocument, v1OpenApiJson } from './openapi.js';
 import {
+  acceptedOperationResponseSchema,
+  closeTerminalResponseSchema,
+  deleteChatResponseSchema,
   factoryQuestionAcceptedSchema,
+  isolatedReadOnlySandboxSchema,
+  previewResponseSchema,
   rejectInteractionResponseSchema,
   replyInteractionResponseSchema,
   sendMessageResponseSchema,
+  signalProcessResponseSchema,
+  stopSandboxResponseSchema,
   turnSchema,
+  writeFileResponseSchema,
 } from './schemas.js';
+import { isolatedReadOnlyRepositorySchema } from '../shared/isolated-repository.js';
 import {
   CLOUD_AGENT_MESSAGE_RESULT_STATUSES,
   CloudAgentMessageResultStatusSchema,
@@ -109,6 +118,71 @@ describe('the cached /v1 OpenAPI document', () => {
         responseSchema(document, `/v1/chats/{id}/interactions/{iid}/${action}`, 'post', '202')
       ).toEqual(canonical(factoryQuestionAcceptedSchema));
     }
+  });
+
+  it('derives the isolated read-only preflight request schema from its canonical contract', () => {
+    const document = v1OpenApiDocument() as unknown as OpenApiDocument;
+    const canonical = (schema: z.ZodType) =>
+      z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' });
+
+    const schema =
+      document.paths['/v1/sandboxes/preflight']?.post?.requestBody?.content?.['application/json']
+        ?.schema;
+    expect(schema).toEqual(canonical(isolatedReadOnlySandboxSchema));
+
+    const repositoryPattern = (canonical(isolatedReadOnlyRepositorySchema) as { pattern?: string })
+      .pattern;
+    expect(repositoryPattern).toBeDefined();
+    const fullNameSchemas: Array<Record<string, unknown>> = [];
+    const collectFullNameSchemas = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        node.forEach(collectFullNameSchemas);
+        return;
+      }
+      if (node === null || typeof node !== 'object') return;
+      const record = node as Record<string, unknown>;
+      const properties = record.properties;
+      if (properties !== null && typeof properties === 'object' && !Array.isArray(properties)) {
+        const fullName = (properties as Record<string, unknown>).fullName;
+        if (fullName !== null && typeof fullName === 'object') {
+          fullNameSchemas.push(fullName as Record<string, unknown>);
+        }
+      }
+      Object.values(record).forEach(collectFullNameSchemas);
+    };
+    collectFullNameSchemas(schema);
+    expect(fullNameSchemas.some(fullName => fullName.pattern === repositoryPattern)).toBe(true);
+  });
+
+  it('derives the shared operation and sandbox response schemas from canonical contracts', () => {
+    const document = v1OpenApiDocument() as unknown as OpenApiDocument;
+    const canonical = (schema: z.ZodType) =>
+      z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' });
+
+    expect(responseSchema(document, '/v1/sandboxes/{id}', 'delete', '202')).toEqual(
+      canonical(acceptedOperationResponseSchema)
+    );
+    expect(responseSchema(document, '/v1/sandboxes/{id}/start', 'post', '202')).toBe(
+      responseSchema(document, '/v1/sandboxes/{id}', 'delete', '202')
+    );
+    expect(responseSchema(document, '/v1/sandboxes/{id}/stop', 'post', '200')).toEqual(
+      canonical(stopSandboxResponseSchema)
+    );
+    expect(responseSchema(document, '/v1/sandboxes/{id}/previews', 'post', '201')).toEqual(
+      canonical(previewResponseSchema)
+    );
+    expect(
+      responseSchema(document, '/v1/sandboxes/{id}/processes/{pid}/signal', 'post', '200')
+    ).toEqual(canonical(signalProcessResponseSchema));
+    expect(responseSchema(document, '/v1/sandboxes/{id}/terminals/{tid}', 'delete', '200')).toEqual(
+      canonical(closeTerminalResponseSchema)
+    );
+    expect(responseSchema(document, '/v1/sandboxes/{id}/files', 'put', '200')).toEqual(
+      canonical(writeFileResponseSchema)
+    );
+    expect(responseSchema(document, '/v1/chats/{id}', 'delete', '200')).toEqual(
+      canonical(deleteChatResponseSchema)
+    );
   });
 
   it('reuses the canonical message result status schema for turns', () => {

@@ -259,4 +259,34 @@ describe('the relay server', () => {
     expect((await send(port, { path: '/migration-proxy/x' })).status).toBe(200);
     expect(lines).toHaveLength(0);
   });
+
+  it('correlates internal error logs with valid traceId and omits tracestate', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const traceparent = `00-${traceId}-00f067aa0ba902b7-01`;
+    const tracestate = 'vendor=value';
+    const lines: RelayInternalErrorLog[] = [];
+    const { port } = await start(
+      async () => {
+        throw new Error('handler failed');
+      },
+      { onInternalError: line => lines.push(line) }
+    );
+    expect(
+      (await send(port, { path: '/migration-proxy/x', headers: { traceparent, tracestate } }))
+        .status
+    ).toBe(500);
+    expect(
+      (
+        await send(port, {
+          path: '/migration-proxy/x',
+          headers: { traceparent: 'not-a-traceparent', tracestate },
+        })
+      ).status
+    ).toBe(500);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]?.traceId).toBe(traceId);
+    expect(JSON.stringify(lines[0])).not.toContain(tracestate);
+    expect('traceId' in (lines[1] ?? {})).toBe(false);
+    expect(JSON.stringify(lines[1])).not.toContain(tracestate);
+  });
 });

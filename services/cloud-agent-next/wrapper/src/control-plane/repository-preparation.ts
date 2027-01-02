@@ -11,6 +11,7 @@ import {
 import { parseControlPlaneCredential } from '../../../src/shared/control-plane-credential.js';
 import type { WorkspaceFailureSubtype } from '../../../src/shared/wrapper-bootstrap.js';
 import { WrapperBootstrapError } from '../bootstrap-error.js';
+import { HARDENED_GIT_ENV } from '../hardened-git-env.js';
 import { cleanTerminalOutput, gitOperationError, type GitRouteClass } from '../git-errors.js';
 import { credentialFreeGitUrl } from '../control/git-credentials.js';
 import { createOutputRedactor } from '../redact-output.js';
@@ -171,8 +172,8 @@ const GIT_LFS_DISABLE_ENTRIES = [
 export function withGitLfsDisabledEnv(env: Record<string, string>): Record<string, string> {
   const result: Record<string, string> = {
     ...env,
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: HARDENED_GIT_ENV.GIT_CONFIG_NOSYSTEM,
+    GIT_CONFIG_GLOBAL: HARDENED_GIT_ENV.GIT_CONFIG_GLOBAL,
     GIT_LFS_SKIP_SMUDGE: '1',
   };
   const rawCount = env.GIT_CONFIG_COUNT;

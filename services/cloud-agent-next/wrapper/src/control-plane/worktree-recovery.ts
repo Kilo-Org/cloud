@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { WorktreeRecovery } from '../../../src/shared/worktree-changes-wire.js';
 import { MAX_RECORDED_SKIPPED_DIFFS, type RestoreDiffSkip } from '../restore-outcome.js';
+import { HARDENED_GIT_ENV } from '../hardened-git-env.js';
 
 const exec = promisify(execFile);
 
@@ -32,8 +33,8 @@ function isolatedGitEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   for (const name of Object.keys(isolated)) {
     if (ISOLATED_GIT_ENV_KEYS.has(name) || name.startsWith('GIT_CONFIG_')) delete isolated[name];
   }
-  isolated.GIT_CONFIG_NOSYSTEM = '1';
-  isolated.GIT_CONFIG_GLOBAL = '/dev/null';
+  isolated.GIT_CONFIG_NOSYSTEM = HARDENED_GIT_ENV.GIT_CONFIG_NOSYSTEM;
+  isolated.GIT_CONFIG_GLOBAL = HARDENED_GIT_ENV.GIT_CONFIG_GLOBAL;
   return isolated;
 }
 

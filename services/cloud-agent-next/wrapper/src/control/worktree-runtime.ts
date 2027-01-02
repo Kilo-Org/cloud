@@ -41,6 +41,7 @@ import { kiloServerEnvForOrigin } from '../../../src/shared/kilo-server-env.js';
 import { type WrapperKiloClient } from '../kilo-api.js';
 import { fixedHomeEnvironment } from '../control-plane/workspace-home.js';
 import { isCredentialFreeProxy } from '../control-plane/proxy-url.js';
+import { HARDENED_GIT_ENV } from '../hardened-git-env.js';
 
 export type WorktreeKiloAuth = NonNullable<SessionAttachPayload['kilo']>;
 type RuntimeIsolation = 'directory-shared' | 'per-session';
@@ -241,6 +242,6 @@ export function buildWorktreeKiloEnvironment(
     // workspace terminal. The credential itself lives in the per-session record,
     // never in `origin`. Pinned last so profile values cannot displace it.
     ...buildSystemGitConfigEnv(runtimeConfig?.gitSigning),
-    GIT_TERMINAL_PROMPT: '0',
+    GIT_TERMINAL_PROMPT: HARDENED_GIT_ENV.GIT_TERMINAL_PROMPT,
   };
 }

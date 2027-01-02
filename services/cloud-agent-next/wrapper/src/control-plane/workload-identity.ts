@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { RUNTIME_DISTRIBUTION } from '../../../src/shared/runtime-distribution.js';
 import { git, type ExecResult, type ProcessOptions, type ProcessSpawn } from '../utils.js';
+import { HARDENED_GIT_ENV } from '../hardened-git-env.js';
 import {
   chownTrustedEntryAt,
   closePinnedDescriptor,
@@ -227,9 +228,7 @@ export function hardenedWorkloadGitOptions(
       ? {
           ...env,
           ...(env.HOME === undefined && workload !== undefined ? { HOME: workload.home } : {}),
-          GIT_CONFIG_NOSYSTEM: '1',
-          GIT_CONFIG_GLOBAL: '/dev/null',
-          GIT_TERMINAL_PROMPT: '0',
+          ...HARDENED_GIT_ENV,
           GIT_SSH: undefined,
           GIT_SSH_COMMAND: undefined,
         }
@@ -237,15 +236,11 @@ export function hardenedWorkloadGitOptions(
         ? {
             PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
             HOME: workload.home,
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_CONFIG_GLOBAL: '/dev/null',
-            GIT_TERMINAL_PROMPT: '0',
+            ...HARDENED_GIT_ENV,
           }
         : {
             ...process.env,
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_CONFIG_GLOBAL: '/dev/null',
-            GIT_TERMINAL_PROMPT: '0',
+            ...HARDENED_GIT_ENV,
             GIT_SSH: undefined,
             GIT_SSH_COMMAND: undefined,
           };
@@ -269,8 +264,8 @@ export async function runWorkloadGit(
       env: {
         PATH: executablePath ?? '/usr/local/bin:/usr/bin:/bin',
         HOME: workload.home,
-        GIT_CONFIG_NOSYSTEM: '1',
-        GIT_TERMINAL_PROMPT: '0',
+        GIT_CONFIG_NOSYSTEM: HARDENED_GIT_ENV.GIT_CONFIG_NOSYSTEM,
+        GIT_TERMINAL_PROMPT: HARDENED_GIT_ENV.GIT_TERMINAL_PROMPT,
       },
       spawn: createWorkloadSpawn(workload),
     });

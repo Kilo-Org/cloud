@@ -3,6 +3,7 @@ import type { Stats } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { basename, dirname, join } from 'path';
+import { HARDENED_GIT_ENV } from '../hardened-git-env.js';
 import {
   closePinnedDescriptor,
   loadLibc,
@@ -382,9 +383,7 @@ async function collectWorktree(
         ? { HOME: workload.home }
         : {}),
       PATH: preparedEnvironment?.PATH ?? process.env.PATH,
-      GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: '/dev/null',
-      GIT_TERMINAL_PROMPT: '0',
+      ...HARDENED_GIT_ENV,
       GIT_NO_REPLACE_OBJECTS: '1',
       GIT_LITERAL_PATHSPECS: '1',
       GIT_SSH: undefined,

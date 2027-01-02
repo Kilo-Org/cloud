@@ -1,4 +1,5 @@
 import { mkdir } from 'node:fs/promises';
+import { HARDENED_GIT_ENV } from '../hardened-git-env.js';
 import {
   MULTI_MEMBER_GIT_CREDENTIAL_ENV,
   SYSTEM_GIT_CONFIG_ENV,
@@ -98,7 +99,7 @@ export function builderSetupEnvironment(input: {
     ...fixedHomeEnvironment(input.directory, input.home),
     ...SYSTEM_GIT_CONFIG_ENV,
     ...(input.isV2 ? MULTI_MEMBER_GIT_CREDENTIAL_ENV : {}),
-    GIT_TERMINAL_PROMPT: '0',
+    GIT_TERMINAL_PROMPT: HARDENED_GIT_ENV.GIT_TERMINAL_PROMPT,
     KILO_ENVIRONMENT_BUILD: '1',
   };
 }
@@ -171,10 +172,10 @@ const BUILDER_GIT_CONFIG_ARGS = [
 function builderGitCommandEnvironment(env: Record<string, string>): Record<string, string> {
   return {
     ...(env.PATH === undefined ? {} : { PATH: env.PATH }),
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: HARDENED_GIT_ENV.GIT_CONFIG_NOSYSTEM,
+    GIT_CONFIG_GLOBAL: HARDENED_GIT_ENV.GIT_CONFIG_GLOBAL,
     GIT_ATTR_NOSYSTEM: '1',
-    GIT_TERMINAL_PROMPT: '0',
+    GIT_TERMINAL_PROMPT: HARDENED_GIT_ENV.GIT_TERMINAL_PROMPT,
     GIT_NO_REPLACE_OBJECTS: '1',
     GIT_LFS_SKIP_SMUDGE: '1',
   };

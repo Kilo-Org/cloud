@@ -25,6 +25,7 @@ import {
 import { SandboxTerminals, type SandboxTerminalResult } from './sandbox-terminals.js';
 import { separatesFromWrapper, type WorkloadIdentity } from './workload-identity.js';
 import { redactSecrets } from '../redact-output.js';
+import { HARDENED_GIT_ENV } from '../hardened-git-env.js';
 
 export type SandboxRuntime = {
   /** Handles one `sandbox.*` frame; false when the frame belongs elsewhere. */
@@ -888,9 +889,7 @@ async function workspaceChanges(
   const env = {
     PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
     HOME: workload.home,
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_TERMINAL_PROMPT: '0',
+    ...HARDENED_GIT_ENV,
     GIT_NO_LAZY_FETCH: '1',
     GIT_NO_REPLACE_OBJECTS: '1',
     GIT_ATTR_NOSYSTEM: '1',

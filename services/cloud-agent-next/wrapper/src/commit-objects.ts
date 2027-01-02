@@ -5,6 +5,7 @@ import {
   type WorkloadIdentity,
 } from './control-plane/workload-identity.js';
 import { git, type GitOptions } from './utils.js';
+import { HARDENED_GIT_ENV } from './hardened-git-env.js';
 import { decodeWorktreeUtf8 } from './control/worktree-file-capture.js';
 
 export const FULL_COMMIT_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -46,9 +47,7 @@ export function immutableGit(
       env: {
         PATH: process.env.PATH,
         ...(workload === undefined ? {} : { HOME: workload.home }),
-        GIT_CONFIG_NOSYSTEM: '1',
-        GIT_CONFIG_GLOBAL: '/dev/null',
-        GIT_TERMINAL_PROMPT: '0',
+        ...HARDENED_GIT_ENV,
         GIT_NO_LAZY_FETCH: '1',
         GIT_NO_REPLACE_OBJECTS: '1',
         GIT_SSH: undefined,

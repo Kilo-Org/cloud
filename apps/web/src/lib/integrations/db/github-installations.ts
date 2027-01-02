@@ -22,6 +22,9 @@ import {
 import {
   canOrganizationCreateSharedGitHubConnection,
   canOrganizationUseMultipleGitHubInstallations,
+  GITHUB_SHARED_CONNECTION_ADMISSION_KEY,
+  getGitHubSharedConnectionAdmission,
+  type GitHubSharedConnectionAdmission,
 } from '@/lib/integrations/github/multiple-installations';
 import { lockProviderOAuthOwnerRow } from '@/lib/integrations/provider-oauth-attempts';
 import { parsePlatformRepositoryCache } from '@/lib/integrations/core/schemas';
@@ -534,6 +537,7 @@ export async function connectVerifiedGitHubInstallation(
 
     const requiresSharingAdmission =
       role === 'agent_only' && (!existing || existing.github_disconnected_at !== null);
+    let sharedConnectionAdmission: GitHubSharedConnectionAdmission | null = null;
     if (requiresSharingAdmission) {
       // A sibling or child organization of the workflow holder shares the
       // installation without the environment allowlist: the family is the
@@ -547,6 +551,7 @@ export async function connectVerifiedGitHubInstallation(
       if (owner.type !== 'org' || (!approved && !familyAllowed)) {
         return { ok: false, reason: 'shared_installation_disabled' };
       }
+      sharedConnectionAdmission = approved ? 'allowlist' : 'review_family';
       if (
         otherOwnerHolders.some(
           association =>
@@ -556,8 +561,36 @@ export async function connectVerifiedGitHubInstallation(
       ) {
         return { ok: false, reason: 'installation_unavailable' };
       }
+    } else if (
+      role === 'agent_only' &&
+      existing &&
+      existing.github_disconnected_at === null &&
+      !getGitHubSharedConnectionAdmission(existing.metadata)
+    ) {
+      if (owner.type === 'org' && canOrganizationCreateSharedGitHubConnection(owner.id)) {
+        sharedConnectionAdmission = 'allowlist';
+      } else if (
+        owner.type === 'org' &&
+        (await isOrganizationInGitHubReviewFamily(canonical.id, owner.id, tx))
+      ) {
+        sharedConnectionAdmission = 'review_family';
+      }
     }
 
+    const sharedConnectionAdmissionMetadata =
+      sharedConnectionAdmission === null
+        ? undefined
+        : { [GITHUB_SHARED_CONNECTION_ADMISSION_KEY]: sharedConnectionAdmission };
+    const sharedConnectionAdmissionUpdate =
+      sharedConnectionAdmissionMetadata === undefined
+        ? undefined
+        : sql`(CASE WHEN jsonb_typeof(${platform_integrations.metadata}) = 'object' THEN ${platform_integrations.metadata} ELSE '{}'::jsonb END) || ${JSON.stringify(sharedConnectionAdmissionMetadata)}::jsonb`;
+    const sharedConnectionAdmissionClearUpdate =
+      role !== 'agent_only'
+        ? sql`CASE WHEN jsonb_typeof(${platform_integrations.metadata}) = 'object' THEN ${platform_integrations.metadata} - ${GITHUB_SHARED_CONNECTION_ADMISSION_KEY} ELSE ${platform_integrations.metadata} END`
+        : undefined;
+    const sharedConnectionAdmissionUpdateValue =
+      sharedConnectionAdmissionUpdate ?? sharedConnectionAdmissionClearUpdate;
     const values = {
       github_installation_id: canonical.id,
       github_connection_role: role,
@@ -582,7 +615,13 @@ export async function connectVerifiedGitHubInstallation(
     if (existing) {
       await tx
         .update(platform_integrations)
-        .set({ ...values, github_disconnected_at: null })
+        .set({
+          ...values,
+          github_disconnected_at: null,
+          ...(sharedConnectionAdmissionUpdateValue
+            ? { metadata: sharedConnectionAdmissionUpdateValue }
+            : {}),
+        })
         .where(eq(platform_integrations.id, existing.id));
       return { ok: true, integrationId: existing.id, roleTransfers };
     }
@@ -616,6 +655,9 @@ export async function connectVerifiedGitHubInstallation(
             platform_installation_id: data.platformInstallationId,
             github_app_type: data.githubAppType,
             github_disconnected_at: null,
+            ...(sharedConnectionAdmissionUpdateValue
+              ? { metadata: sharedConnectionAdmissionUpdateValue }
+              : {}),
           })
           .where(eq(platform_integrations.id, pending.id))
           .returning({ id: platform_integrations.id })
@@ -629,6 +671,9 @@ export async function connectVerifiedGitHubInstallation(
             integration_type: 'app',
             platform_installation_id: data.platformInstallationId,
             github_app_type: data.githubAppType,
+            ...(sharedConnectionAdmissionMetadata
+              ? { metadata: sharedConnectionAdmissionMetadata }
+              : {}),
           })
           .returning({ id: platform_integrations.id });
     if (!created) return { ok: false, reason: 'installation_unavailable' };

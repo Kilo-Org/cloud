@@ -2,10 +2,13 @@ import 'server-only';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { organizations, platform_integrations } from '@kilocode/db/schema';
-import { and, eq, exists, isNotNull, isNull, ne, notInArray, or } from 'drizzle-orm';
+import { and, eq, exists, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { disconnectGitHubInstallation } from '@/lib/integrations/db/github-installations';
-import { getSharedGitHubInstallationOrganizationIds } from '@/lib/integrations/github/multiple-installations';
+import {
+  getSharedGitHubInstallationOrganizationIds,
+  GITHUB_SHARED_CONNECTION_ADMISSION_KEY,
+} from '@/lib/integrations/github/multiple-installations';
 
 /**
  * A family-admitted agent-only link must not outlive the family that admitted
@@ -25,55 +28,77 @@ export async function disconnectLeavingFamilyReviewLinks(input: {
   const workflowHolder = alias(platform_integrations, 'family_workflow_holder');
   const workflowHolderChild = alias(organizations, 'family_workflow_holder_child');
   const linkOwnerChild = alias(organizations, 'family_link_owner_child');
+  const notAllowlistAdmitted = sql`${platform_integrations.metadata}->>${GITHUB_SHARED_CONNECTION_ADMISSION_KEY} IS DISTINCT FROM 'allowlist'`;
+  const notSharedAllowlistedOrganization =
+    sharedConnectionOrganizationIds.size > 0
+      ? notInArray(platform_integrations.owned_by_organization_id, [
+          ...sharedConnectionOrganizationIds,
+        ])
+      : undefined;
+  const rootOrganization = alias(organizations, 'family_root_organization');
+  const rootOrganizationDeleted =
+    input.organizationId === rootOrganizationId
+      ? exists(
+          db
+            .select({ id: rootOrganization.id })
+            .from(rootOrganization)
+            .where(
+              and(
+                eq(rootOrganization.id, rootOrganizationId),
+                isNotNull(rootOrganization.deleted_at)
+              )
+            )
+        )
+      : undefined;
 
-  const leavingOrgLinks = sharedConnectionOrganizationIds.has(input.organizationId)
-    ? null
-    : db
-        .select({
-          id: platform_integrations.id,
-          organizationId: platform_integrations.owned_by_organization_id,
-        })
-        .from(platform_integrations)
-        .where(
-          and(
-            eq(platform_integrations.platform, 'github'),
-            eq(platform_integrations.owned_by_organization_id, input.organizationId),
-            eq(platform_integrations.github_connection_role, 'agent_only'),
-            isNull(platform_integrations.github_disconnected_at),
-            exists(
-              db
-                .select({ id: workflowHolder.id })
-                .from(workflowHolder)
-                .where(
-                  and(
-                    eq(workflowHolder.platform, 'github'),
-                    eq(workflowHolder.github_connection_role, 'workflow'),
-                    isNotNull(workflowHolder.github_installation_id),
-                    eq(
-                      workflowHolder.github_installation_id,
-                      platform_integrations.github_installation_id
-                    ),
-                    ne(workflowHolder.owned_by_organization_id, input.organizationId),
-                    or(
-                      eq(workflowHolder.owned_by_organization_id, rootOrganizationId),
-                      exists(
-                        db
-                          .select({ id: workflowHolderChild.id })
-                          .from(workflowHolderChild)
-                          .where(
-                            and(
-                              eq(workflowHolderChild.id, workflowHolder.owned_by_organization_id),
-                              eq(workflowHolderChild.parent_organization_id, rootOrganizationId),
-                              isNull(workflowHolderChild.deleted_at)
-                            )
-                          )
+  const leavingOrgLinks = db
+    .select({
+      id: platform_integrations.id,
+      organizationId: platform_integrations.owned_by_organization_id,
+    })
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.platform, 'github'),
+        eq(platform_integrations.owned_by_organization_id, input.organizationId),
+        eq(platform_integrations.github_connection_role, 'agent_only'),
+        isNull(platform_integrations.github_disconnected_at),
+        notAllowlistAdmitted,
+        notSharedAllowlistedOrganization,
+        exists(
+          db
+            .select({ id: workflowHolder.id })
+            .from(workflowHolder)
+            .where(
+              and(
+                eq(workflowHolder.platform, 'github'),
+                eq(workflowHolder.github_connection_role, 'workflow'),
+                isNotNull(workflowHolder.github_installation_id),
+                eq(
+                  workflowHolder.github_installation_id,
+                  platform_integrations.github_installation_id
+                ),
+                ne(workflowHolder.owned_by_organization_id, input.organizationId),
+                or(
+                  eq(workflowHolder.owned_by_organization_id, rootOrganizationId),
+                  exists(
+                    db
+                      .select({ id: workflowHolderChild.id })
+                      .from(workflowHolderChild)
+                      .where(
+                        and(
+                          eq(workflowHolderChild.id, workflowHolder.owned_by_organization_id),
+                          eq(workflowHolderChild.parent_organization_id, rootOrganizationId),
+                          isNull(workflowHolderChild.deleted_at)
+                        )
                       )
-                    )
                   )
                 )
+              )
             )
-          )
-        );
+        )
+      )
+    );
 
   const formerFamilyLinksOnLeavingHolder = db
     .select({
@@ -90,17 +115,14 @@ export async function disconnectLeavingFamilyReviewLinks(input: {
         isNull(platform_integrations.github_disconnected_at),
         isNotNull(platform_integrations.owned_by_organization_id),
         ne(platform_integrations.owned_by_organization_id, input.organizationId),
-        sharedConnectionOrganizationIds.size > 0
-          ? notInArray(platform_integrations.owned_by_organization_id, [
-              ...sharedConnectionOrganizationIds,
-            ])
-          : undefined
+        ne(platform_integrations.owned_by_organization_id, workflowHolder.owned_by_organization_id),
+        notAllowlistAdmitted,
+        notSharedAllowlistedOrganization
       )
     )
     .where(
       and(
         eq(workflowHolder.platform, 'github'),
-        eq(workflowHolder.owned_by_organization_id, input.organizationId),
         eq(workflowHolder.github_connection_role, 'workflow'),
         isNotNull(workflowHolder.github_installation_id),
         or(
@@ -116,13 +138,33 @@ export async function disconnectLeavingFamilyReviewLinks(input: {
                 )
               )
           )
+        ),
+        or(
+          eq(workflowHolder.owned_by_organization_id, input.organizationId),
+          ...(rootOrganizationDeleted
+            ? [
+                and(
+                  rootOrganizationDeleted,
+                  exists(
+                    db
+                      .select({ id: workflowHolderChild.id })
+                      .from(workflowHolderChild)
+                      .where(
+                        and(
+                          eq(workflowHolderChild.id, workflowHolder.owned_by_organization_id),
+                          eq(workflowHolderChild.parent_organization_id, rootOrganizationId),
+                          isNull(workflowHolderChild.deleted_at)
+                        )
+                      )
+                  )
+                ),
+              ]
+            : [])
         )
       )
     );
 
-  const links = await (leavingOrgLinks
-    ? leavingOrgLinks.unionAll(formerFamilyLinksOnLeavingHolder)
-    : formerFamilyLinksOnLeavingHolder);
+  const links = await leavingOrgLinks.unionAll(formerFamilyLinksOnLeavingHolder);
 
   for (const link of links) {
     if (!link.organizationId) continue;

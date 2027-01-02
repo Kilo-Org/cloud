@@ -11,6 +11,7 @@ import { eq } from 'drizzle-orm';
 import { assertGitHubAutomationCanBeEnabled } from './sharing-compatibility';
 import {
   findGitHubRepositoryIdForReview,
+  getOrganizationsInGitHubReviewFamily,
   hasGitHubReviewRepositoryAssignmentForOrganization,
   hasGitHubReviewRepositoryAssignmentForOrganizationOnInstallations,
   isOrganizationInGitHubReviewFamily,
@@ -134,6 +135,30 @@ describe('GitHub review repository assignments', () => {
     await expect(
       isOrganizationInGitHubReviewFamily(installation.canonicalId, outsider.id)
     ).resolves.toBe(false);
+    await expect(
+      getOrganizationsInGitHubReviewFamily(installation.canonicalId, [
+        holder.id,
+        sibling.id,
+        grandchild.id,
+        outsider.id,
+      ])
+    ).resolves.toEqual(expect.arrayContaining([holder.id, sibling.id]));
+    await expect(
+      getOrganizationsInGitHubReviewFamily(installation.canonicalId, [
+        holder.id,
+        sibling.id,
+        grandchild.id,
+        outsider.id,
+      ])
+    ).resolves.not.toContain(grandchild.id);
+    await expect(
+      getOrganizationsInGitHubReviewFamily(installation.canonicalId, [
+        holder.id,
+        sibling.id,
+        grandchild.id,
+        outsider.id,
+      ])
+    ).resolves.not.toContain(outsider.id);
 
     await markOrganizationDeleted(sibling.id);
     await expect(

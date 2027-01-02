@@ -460,6 +460,41 @@ export async function isOrganizationInGitHubReviewFamily(
   return holder !== undefined;
 }
 
+/**
+ * The candidate organizations that are in the review family of the workflow
+ * holder of one installation, resolved in a single query.
+ */
+export async function getOrganizationsInGitHubReviewFamily(
+  githubInstallationId: string,
+  organizationIds: readonly string[],
+  client: AssignmentDb = db
+): Promise<string[]> {
+  const candidateIds = [...new Set(organizationIds)];
+  if (candidateIds.length === 0) return [];
+  const rows = await client
+    .select({ organizationId: organizations.id })
+    .from(organizations)
+    .where(
+      and(
+        inArray(organizations.id, candidateIds),
+        sql`EXISTS (
+          SELECT 1
+          FROM platform_integrations
+          WHERE platform_integrations.github_installation_id = ${githubInstallationId}
+            AND platform_integrations.platform = ${PLATFORM.GITHUB}
+            AND platform_integrations.github_connection_role = 'workflow'
+            AND platform_integrations.owned_by_organization_id IS NOT NULL
+            AND ${platformIntegrationHealthSql()}
+            AND ${organizationInReviewFamilySql(
+              sql`platform_integrations.owned_by_organization_id`,
+              sql`${organizations.id}`
+            )}
+        )`
+      )
+    );
+  return rows.map(row => row.organizationId);
+}
+
 export async function assignGitHubReviewRepository(input: {
   githubInstallationId: string;
   repositoryId: number;

@@ -21,6 +21,7 @@ import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { buildNativePlan } from './kwf-plan.mjs';
+import { MAX_RELATED_WEB_FILES } from './match-path-filters.mjs';
 import {
   procsForCpus,
   runOxlintParallel,
@@ -741,6 +742,30 @@ test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard 
     /safe relative path/
   );
   rejects({ kind: 'web-test-shard', mode: 'related', files: ['a;b'] }, /safe relative path/);
+  assert.doesNotThrow(() =>
+    resolveTaskCommand({
+      ...base,
+      input: {
+        kind: 'web-test-shard',
+        mode: 'related',
+        files: Array.from(
+          { length: MAX_RELATED_WEB_FILES },
+          (_, index) => `apps/web/src/file-${index}.ts`
+        ),
+      },
+    })
+  );
+  rejects(
+    {
+      kind: 'web-test-shard',
+      mode: 'related',
+      files: Array.from(
+        { length: MAX_RELATED_WEB_FILES + 1 },
+        (_, index) => `apps/web/src/file-${index}.ts`
+      ),
+    },
+    new RegExp(`1\\.\\.${MAX_RELATED_WEB_FILES} files`)
+  );
   rejects(
     {
       kind: 'workspace-packed-bin',
@@ -2222,6 +2247,21 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     '/workspace/repo/apps/web/src/lib/auto-routing-custom-routers.ts'
   );
   assert.ok(webRelatedShardArgs.includes('--passWithNoTests'));
+  const webRelatedMaxShard = resolveTaskCommand(
+    task({
+      input: {
+        kind: 'web-test-shard',
+        mode: 'related',
+        files: ['apps/web/src/lib/auto-routing-custom-routers.ts'],
+        shard: 36,
+        shardTotal: 36,
+      },
+    }),
+    { cwd: '/workspace/repo', runnerTemp: '/tmp' }
+  );
+  const webRelatedMaxShardArgs = webRelatedMaxShard.steps.at(-1).args;
+  assert.ok(webRelatedMaxShardArgs.includes('--shard=36/36'));
+  assert.ok(webRelatedMaxShardArgs.includes('--passWithNoTests'));
   assert.ok(!webRelated.steps.at(-1).args.some(arg => arg.startsWith('--shard=')));
   const trpcOnlyTypecheck = resolveTaskCommand(
     task({ input: { kind: 'mobile-typecheck', trpcOnly: true } })

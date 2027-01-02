@@ -174,7 +174,6 @@ import {
   SEAT_PRICE_IDS,
   getSubscriptionSeatBreakdown,
   isPaidSeatInvoiceLine,
-  isSeatLineItem,
 } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { annualTotal, seatPrice } from '@kilocode/web-shared/lib/organizations/constants';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
@@ -1335,7 +1334,8 @@ export async function handleSuccessfulChargeWithPayment(
     }
     return;
   }
-  const user = await findUserByStripeCustomerId(charge.customer as string);
+  const customerId = stripeReferenceId(charge.customer);
+  const user = customerId ? await findUserByStripeCustomerId(customerId) : undefined;
   if (!user) {
     warnExceptInTest(
       'No user found for Stripe charge; skipping processing.',
@@ -2991,14 +2991,7 @@ function resolveSeatUpdateOrganizationPassItem(
   if (subscription.metadata?.type !== ORGANIZATION_KILO_PASS_METADATA_TYPE) {
     return undefined;
   }
-  if (typeof resolveOrganizationKiloPassSubscriptionItem === 'function') {
-    return resolveOrganizationKiloPassSubscriptionItem({ subscription });
-  }
-  // Adapter test doubles omit the resolver. Keep the bound non-seat add-on so
-  // the base capacity update still runs.
-  return subscription.items.data.find(
-    item => !isSeatLineItem(item) && !KNOWN_SEAT_PRICE_IDS.has(item.price.id)
-  );
+  return resolveOrganizationKiloPassSubscriptionItem({ subscription });
 }
 
 export async function handleUpdateSeatCount(
@@ -3083,11 +3076,7 @@ export async function handleUpdateSeatCount(
     expectedFeeMinor: 0,
     commercialMetadata: null,
   };
-  if (
-    organizationPassItem &&
-    isIncreasingSeats &&
-    typeof prepareOrganizationKiloPassSeatCapacityFee === 'function'
-  ) {
+  if (organizationPassItem && isIncreasingSeats) {
     try {
       prepared = await prepareOrganizationKiloPassSeatCapacityFee({
         subscription,
@@ -3169,11 +3158,7 @@ export async function handleUpdateSeatCount(
 
   let paymentIntent: Stripe.PaymentIntent | null = null;
 
-  if (
-    invoiceObj &&
-    prepared.shouldAttach &&
-    typeof attachPreparedOrganizationKiloPassServiceFee === 'function'
-  ) {
+  if (invoiceObj && prepared.shouldAttach) {
     try {
       const charged = await attachPreparedOrganizationKiloPassServiceFee({
         prepared,

@@ -19,7 +19,12 @@ import { CUSTODY_REGISTRATION_TTL_MS, getStreamDOStub } from '../src/dos/StreamD
 import { getVerifierDOStub } from '../src/dos/VerifierDO';
 import type { Env } from '../src/env';
 import { ARCHIVE_PREFIX, deadLetterKey } from '../src/relay/archive';
-import { deliverBatch, directBatchKey, writeDirectBatch } from '../src/relay/direct-archive';
+import {
+  deliverBatch,
+  directBatchKey,
+  directBatchPrefix,
+  writeDirectBatch,
+} from '../src/relay/direct-archive';
 import type { HoleScanState } from '../src/relay/holes';
 import {
   auditBatch,
@@ -27,6 +32,7 @@ import {
   captureLogs,
   env,
   freezeClock,
+  pageTexts,
   recordingFetch,
   uniqueStream,
 } from './helpers';
@@ -113,6 +119,28 @@ function countKvGets(
       function (this: unknown, ...args: unknown[]) {
         const key = args[0];
         if (typeof key === 'string' && match(key)) calls += 1;
+        return originalGet.apply(this, args);
+      }
+  );
+  return { calls: () => calls, restore };
+}
+
+/** Counts asynchronous `storage.get` calls whose key or key list matches `match`. */
+function countStorageGets(
+  storage: DurableObjectStorage,
+  match: (key: string) => boolean
+): { calls: () => number; restore: () => void } {
+  let calls = 0;
+  const restore = patchStorageMethod(
+    storage,
+    'get',
+    originalGet =>
+      function (this: unknown, ...args: unknown[]) {
+        const key = args[0];
+        if (typeof key === 'string' && match(key)) calls += 1;
+        else if (Array.isArray(key) && key.some(item => typeof item === 'string' && match(item))) {
+          calls += 1;
+        }
         return originalGet.apply(this, args);
       }
   );
@@ -755,6 +783,83 @@ it('check returns the same hole custody summary as holeCustody after truncated a
   const complete = await stub.check(stream);
   expect(complete).toEqual(await stub.holeCustody());
   expect(complete.complete).toBe(true);
+});
+
+it('derives the check summary from committed state without re-reading the checkpoint', async () => {
+  freezeClock();
+  const stream = uniqueStream('custody-check-reads');
+  const stub = getVerifierDOStub(env, stream);
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 1, stream));
+  const result = await runInDurableObject(stub, async (instance, state) => {
+    const counter = countStorageGets(
+      state.storage,
+      key => key === 'sequence_holes' || key === 'legacy_floor'
+    );
+    try {
+      return { custody: await instance.check(stream), reads: counter.calls() };
+    } finally {
+      counter.restore();
+    }
+  });
+  expect(result.reads).toBe(2);
+  expect(result.custody).toEqual({
+    complete: true,
+    unresolvedHoles: 0,
+    highSeq: 1,
+    legacyFloor: 0,
+  });
+});
+
+it('returns the committed summary when a page candidate changes before paging', async () => {
+  freezeClock();
+  const stream = uniqueStream('custody-changed-candidate');
+  const stub = getVerifierDOStub(env, stream);
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 1, stream));
+  const start = Date.now();
+  const hole = { fromSeq: 1, toSeq: 1, firstSeenAtMs: start - 25 * 60 * 60_000 };
+  await runInDurableObject(stub, async (instance, state) => {
+    await state.storage.put('sequence_holes', {
+      legacyFloor: 0,
+      highSeq: 1,
+      holes: [hole],
+      next: 'recheck',
+    } satisfies HoleScanState);
+    const prefix = directBatchPrefix(stream);
+    let directLists = 0;
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: {
+        ...env,
+        AUDIT_ARCHIVE: {
+          list: async (options: R2ListOptions) => {
+            if (options.prefix === prefix) {
+              directLists += 1;
+              if (directLists <= 2) return { objects: [], truncated: false, delimitedPrefixes: [] };
+            }
+            return env.AUDIT_ARCHIVE.list(options);
+          },
+        },
+      },
+    });
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    try {
+      const custody = await instance.check(stream);
+      expect(directLists).toBe(3);
+      expect(custody).toEqual(await instance.holeCustody());
+      expect(custody).toEqual({
+        complete: true,
+        unresolvedHoles: 0,
+        highSeq: 1,
+        legacyFloor: 0,
+      });
+      const stored = await state.storage.get<HoleScanState>('sequence_holes');
+      expect(stored?.holes).toEqual([]);
+      expect(pageTexts(http.requests)).toEqual([]);
+    } finally {
+      Object.defineProperty(instance, 'env', { configurable: true, value: env });
+    }
+  });
 });
 
 it('runs verifier check and stream custody counts concurrently without holeCustody', async () => {

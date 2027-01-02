@@ -1406,11 +1406,11 @@ test('kwf-plan sizes related web shards from the static reverse-import graph whe
     const relatedTasks = plan.tasks.filter(task =>
       task.key.startsWith('ci/web-test/related-shard-')
     );
-    assert.equal(relatedTasks.length, 2, 'one related test plus 21 guards sizes to two shards');
+    assert.equal(relatedTasks.length, 4, 'one related test plus 21 guards sizes to four shards');
     for (const task of relatedTasks) {
       assert.equal(task.input.kind, 'web-test-shard');
       assert.equal(task.input.mode, 'related');
-      assert.equal(task.input.shardTotal, 2);
+      assert.equal(task.input.shardTotal, 4);
       assert.deepEqual(
         task.input.files,
         [...new Set(['apps/web/src/lib/leaf.ts', ...WEB_SOURCE_GUARD_TESTS])].sort()
@@ -1606,7 +1606,7 @@ test('related web small fast paths plan two shards', () => {
   }
 });
 
-test('validateNativePlan rejects duplicate obligations unconditionally', () => {
+test('validateNativePlan rejects duplicate obligations and related shards above the ceiling unconditionally', () => {
   const { dir, base, git } = fixture;
   const rel = 'apps/web/src/lib/auto-routing-custom-routers.ts';
   try {
@@ -1643,6 +1643,25 @@ test('validateNativePlan rejects duplicate obligations unconditionally', () => {
       validation.problems.includes(
         `obligation ${shardTask.obligations[0]} is covered by multiple tasks`
       )
+    );
+    const overCeiling = {
+      ...plan,
+      tasks: plan.tasks.map(task =>
+        task.key.startsWith('ci/web-test/related-shard-')
+          ? {
+              ...structuredClone(task),
+              input: { ...task.input, shardTotal: MAX_RELATED_WEB_SHARDS + 1 },
+            }
+          : task
+      ),
+    };
+    const ceilingValidation = validateNativePlan(overCeiling);
+    assert.equal(ceilingValidation.ok, false);
+    assert.ok(
+      ceilingValidation.problems.some(problem =>
+        problem.includes(`invalid web-test-shard shard 1/${MAX_RELATED_WEB_SHARDS + 1}`)
+      ),
+      'related web shard totals above the ceiling are rejected'
     );
   } finally {
     git(['reset', '--quiet', '--hard', base]);

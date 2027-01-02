@@ -74,6 +74,7 @@ export { PARKED_REQUESTED_AT };
 import {
   deciderRunScopeSql,
   minimumPromptRevisionFloorSql,
+  minimumPromptRevisionsCteSql,
   pendingOutputUngradedSql,
   profileInvalidationFenceSql,
   reusablePendingOutputPayloadSql,
@@ -860,6 +861,7 @@ export async function upsertCaseResult(
  * then seek each run's exact pair by its row primary-key index.
  */
 export const PRIOR_CASE_RESULTS_REUSE_SQL = `
+  WITH ${minimumPromptRevisionsCteSql()}
   INSERT INTO case_results (${CASE_RESULT_COLUMNS.join(', ')})
   SELECT ${caseResultCopySelectSql('?', 'source')}
   FROM benchmark_runs AS run
@@ -881,7 +883,6 @@ export const PRIOR_CASE_RESULTS_REUSE_SQL = `
     AND ${minimumPromptRevisionFloorSql({
       sourceCaseIdSql: 'source.case_id',
       sourcePromptRevisionSql: 'source.prompt_revision',
-      minimumRevisionsSql: '?',
     })}
   -- The settled-run index already yields (started_at, id) DESC, so the first row
   -- seen for a case/rep is the newest eligible one; ON CONFLICT keeps it.
@@ -891,6 +892,7 @@ export const PRIOR_CASE_RESULTS_REUSE_SQL = `
 
 /** Pending-output twin of {@link PRIOR_CASE_RESULTS_REUSE_SQL}, with the same join order. */
 export const PRIOR_PENDING_OUTPUTS_REUSE_SQL = `
+  WITH ${minimumPromptRevisionsCteSql()}
   INSERT INTO pending_decider_outputs (run_id, model, variant, case_id, rep, payload,
     prompt_revision)
   SELECT ?, source.model, source.variant, source.case_id, source.rep, source.payload,
@@ -913,7 +915,6 @@ export const PRIOR_PENDING_OUTPUTS_REUSE_SQL = `
     AND ${minimumPromptRevisionFloorSql({
       sourceCaseIdSql: 'source.case_id',
       sourcePromptRevisionSql: 'source.prompt_revision',
-      minimumRevisionsSql: '?',
     })}
     AND ${pendingOutputUngradedSql('source')}
     AND NOT EXISTS (
@@ -959,13 +960,13 @@ export async function reuseDeciderCaseResults(
       if (entry.model.startsWith('~')) continue;
       const variant = variantToStorage(entry.variant);
       const bindings = [
+        minimumRevisions,
         params.runId,
         params.router,
         params.engineIdentity,
         params.repetitions,
         entry.model,
         variant,
-        minimumRevisions,
       ];
       statements.push(
         db.prepare(PRIOR_CASE_RESULTS_REUSE_SQL).bind(...bindings),

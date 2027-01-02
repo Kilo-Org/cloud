@@ -5,8 +5,13 @@ import { getDefaultStore } from 'jotai';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TARGET_TAB_UNAVAILABLE_ABORT_REASON } from '@/src/shared/agent-llm-turn-runner-core';
-import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
+import { createRemoteMcpToolCall } from '@/src/shared/agent-conversation';
+import type {
+  AgentConversationEvent,
+  RemoteMcpToolCallEvent,
+} from '@/src/shared/agent-conversation';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
+import type { RemoteMcpServer, RemoteMcpStore } from '@/src/shared/remote-mcp';
 import type { InspectableTab } from '@/src/shared/tab-debugger';
 
 const fixture = vi.hoisted(() => ({
@@ -22,6 +27,9 @@ const fixture = vi.hoisted(() => ({
 
 interface CapturedRunOptions {
   readonly appendEvents: (events: AgentConversationEvent[]) => void;
+  readonly executeRemoteMcpToolCall: (
+    event: RemoteMcpToolCallEvent
+  ) => Promise<{ readonly error?: string; readonly ok: boolean; readonly value?: unknown }>;
   readonly onAssistantStreaming?: ((eventId: string | undefined) => void) | undefined;
   readonly signal: AbortSignal;
   readonly updateAssistantMessage: (eventId: string, text: string) => void;
@@ -29,6 +37,7 @@ interface CapturedRunOptions {
 }
 
 const panelFixture = vi.hoisted(() => ({
+  callRemoteMcpTool: vi.fn<(args: unknown) => Promise<unknown>>(),
   composer: undefined as { readonly onStop: () => void; readonly onSubmit: () => void } | undefined,
   conversationHookEnabled: false,
   conversationStore: undefined as StoredAgentConversationStore | undefined,
@@ -43,7 +52,7 @@ const panelFixture = vi.hoisted(() => ({
   runAgentHandler: undefined as ((options: CapturedRunOptions) => Promise<void> | void) | undefined,
   runAgentOptions: undefined as CapturedRunOptions | undefined,
   hydrateStoredDrafts: vi.fn(async () => ({})),
-  loadRemoteMcpStore: vi.fn(async () => ({ servers: [] })),
+  loadRemoteMcpStore: vi.fn(async (): Promise<RemoteMcpStore> => ({ servers: [] })),
   refreshRemoteMcpServersOnMount: vi.fn<
     (options: { readonly signal: AbortSignal }) => Promise<undefined>
   >(async () => undefined),
@@ -207,6 +216,7 @@ vi.mock('./agent-footer-controls', () => ({
 }));
 
 vi.mock('./remote-mcp-client', () => ({
+  callRemoteMcpTool: panelFixture.callRemoteMcpTool,
   refreshRemoteMcpServersOnMount: panelFixture.refreshRemoteMcpServersOnMount,
 }));
 
@@ -310,6 +320,7 @@ import {
   draftAtomFamily,
   evictConversationAtoms,
   queuedMessageAtomFamily,
+  remoteMcpStoreAtom,
   runningConversationIdsAtom,
   streamingAssistantTextAtomFamily,
   streamingMessageIdAtomFamily,
@@ -779,12 +790,15 @@ describe('streamed conversation updates', () => {
   const store = getDefaultStore();
 
   beforeEach(() => {
+    panelFixture.callRemoteMcpTool.mockReset();
     panelFixture.composer = undefined;
     panelFixture.conversationStore = createPanelConversationStore();
     panelFixture.flushCalls = 0;
     panelFixture.footerRenders = 0;
     panelFixture.inspectableTabs = [{ id: 2, title: 'Tab', url: 'https://example.test/' }];
     panelFixture.listRenders = 0;
+    panelFixture.loadRemoteMcpStore.mockReset();
+    panelFixture.loadRemoteMcpStore.mockResolvedValue({ servers: [] });
     panelFixture.runAgentHandler = undefined;
     panelFixture.runAgentOptions = undefined;
     clearPerConversationAtoms();
@@ -939,6 +953,65 @@ describe('streamed conversation updates', () => {
       );
     });
     expect(store.get(streamingAssistantTextAtomFamily('conversation-1'))).toBeUndefined();
+  });
+
+  it('refuses remote MCP tool calls when the server is removed after the turn starts', async () => {
+    const server = {
+      allowInSafeMode: false,
+      auth: { type: 'none' },
+      cachedTools: [{ inputSchema: { type: 'object' }, name: 'search' }],
+      displayName: 'Acme',
+      enabled: true,
+      id: 'server-1',
+      slug: 'acme',
+      status: 'connected',
+      url: 'https://mcp.example.com/',
+    } satisfies RemoteMcpServer;
+    let storedServers: readonly RemoteMcpServer[] = [server];
+    panelFixture.loadRemoteMcpStore.mockImplementation(async () => ({ servers: storedServers }));
+    const started = Promise.withResolvers<void>();
+    const finishRun = Promise.withResolvers<void>();
+    let toolResult: Awaited<ReturnType<CapturedRunOptions['executeRemoteMcpToolCall']>> | undefined;
+
+    panelFixture.runAgentHandler = async options => {
+      storedServers = [];
+      toolResult = await options.executeRemoteMcpToolCall(
+        createRemoteMcpToolCall({
+          arguments: { query: 'hi' },
+          name: 'mcp_acme_search',
+          remoteToolName: 'search',
+          serverId: 'server-1',
+          serverName: 'Acme',
+        })
+      );
+      started.resolve();
+      await finishRun.promise;
+    };
+
+    renderPanel();
+    await waitFor(() => {
+      expect(panelFixture.composer).toBeDefined();
+    });
+    await waitFor(() => {
+      expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [server] });
+    });
+
+    await act(async () => {
+      store.set(draftAtomFamily('conversation-1'), 'question');
+      panelFixture.composer?.onSubmit();
+      await started.promise;
+    });
+
+    expect(toolResult).toStrictEqual({
+      error: 'Remote MCP tool mcp_acme_search is no longer available.',
+      ok: false,
+    });
+    expect(panelFixture.callRemoteMcpTool).not.toHaveBeenCalled();
+
+    await act(async () => {
+      finishRun.resolve();
+      await Promise.resolve();
+    });
   });
 
   it('commits pending streamed text and flushes persistence on pagehide', async () => {

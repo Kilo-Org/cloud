@@ -1114,6 +1114,9 @@ export const AgentChatPanel = ({
 
     try {
       const remoteMcpServers = store.get(remoteMcpStoreAtom).servers;
+      const remoteMcpServerUrls = new Map(
+        remoteMcpServers.map(server => [server.id, server.url] as const)
+      );
       const {
         routes: remoteMcpRoutes,
         tools: remoteMcpTools,
@@ -1149,9 +1152,11 @@ export const AgentChatPanel = ({
         executeRemoteMcpToolCall: event =>
           executeRemoteMcpToolCall({
             event,
+            expectedServerUrls: remoteMcpServerUrls,
             fetch: globalThis.fetch,
+            mode: runMode,
             routes: remoteMcpRoutes,
-            servers: remoteMcpServers,
+            servers: store.get(remoteMcpStoreAtom).servers,
             signal: runState.abort.signal,
             storageArea: storage,
           }),

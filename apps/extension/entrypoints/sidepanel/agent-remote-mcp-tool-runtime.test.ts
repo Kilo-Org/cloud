@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { RemoteMcpServer } from '@/src/shared/remote-mcp';
+import type { RemoteMcpStorageArea } from '@/src/shared/remote-mcp-storage';
+import {
+  REMOTE_MCP_STORAGE_KEY,
+  REMOTE_MCP_TOOLS_STORAGE_KEY,
+} from '@/src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '@/src/shared/remote-mcp-tools';
 import type { KiloGatewayToolCallRequest } from '@/src/shared/kilo-api-client';
 
@@ -55,6 +60,57 @@ const remoteMcpRouting = (routes: ReadonlyMap<string, RemoteMcpToolRoute>) => ({
   selectedTabId: 7,
   webMcpRoutes: new Map(),
 });
+
+const createRemoteMcpStorage = (initialServers: readonly RemoteMcpServer[]) => {
+  const values = new Map<string, unknown>();
+  const setServers = (nextServers: readonly RemoteMcpServer[]): void => {
+    values.set(REMOTE_MCP_STORAGE_KEY, {
+      servers: nextServers.map(server => {
+        const { cachedTools: _cachedTools, ...record } = server;
+        return record;
+      }),
+    });
+    values.set(REMOTE_MCP_TOOLS_STORAGE_KEY, {
+      tools: Object.fromEntries(nextServers.map(server => [server.id, server.cachedTools])),
+    });
+  };
+  setServers(initialServers);
+  const area: RemoteMcpStorageArea = {
+    getItem: key => values.get(key),
+    setItem: (key, value) => {
+      values.set(key, value);
+    },
+  };
+  return { area, setServers };
+};
+
+const executeAgainstStorage = async ({
+  expectedServerUrls,
+  mode,
+  signal,
+  snapshot = connectedServer(),
+  stored,
+  storageArea,
+}: {
+  readonly expectedServerUrls?: ReadonlyMap<string, string>;
+  readonly mode?: 'dangerous' | 'safe';
+  readonly signal?: AbortSignal;
+  readonly snapshot?: RemoteMcpServer;
+  readonly stored: readonly RemoteMcpServer[];
+  readonly storageArea?: RemoteMcpStorageArea;
+}) => {
+  const storage = createRemoteMcpStorage(stored);
+  return executeRemoteMcpToolCall({
+    event: searchEvent(),
+    expectedServerUrls,
+    fetch: plainFetch,
+    mode,
+    routes: routesFor([snapshot]),
+    servers: [snapshot],
+    signal,
+    storageArea: storageArea ?? storage.area,
+  });
+};
 
 describe('remote MCP tool-call event converter', () => {
   it('builds serverId/serverName/remoteToolName from the matching route', () => {
@@ -214,5 +270,166 @@ describe('remote MCP tool executor', () => {
     });
 
     expect(result).toStrictEqual({ error: 'x'.repeat(64 * 1024), ok: false });
+  });
+});
+
+describe('remote MCP tool executor revalidation', () => {
+  const unavailable = {
+    error: 'Remote MCP tool mcp_acme_search is no longer available.',
+    ok: false,
+  };
+
+  it('refuses when the server was removed from storage after the turn snapshot', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+
+    const result = await executeAgainstStorage({ stored: [] });
+
+    expect(result).toStrictEqual(unavailable);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the stored server is disabled or needs auth', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+
+    const disabled = await executeAgainstStorage({
+      stored: [connectedServer({ enabled: false })],
+    });
+    const needsAuth = await executeAgainstStorage({
+      stored: [connectedServer({ status: 'needs_auth' })],
+    });
+
+    expect(disabled).toStrictEqual(unavailable);
+    expect(needsAuth).toStrictEqual(unavailable);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('refuses when safe mode no longer allows the stored server', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+
+    const result = await executeAgainstStorage({
+      mode: 'safe',
+      stored: [connectedServer()],
+    });
+
+    expect(result).toStrictEqual(unavailable);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the stored slug or tool mapping no longer matches the route', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+
+    const toolRemoved = await executeAgainstStorage({
+      stored: [connectedServer({ cachedTools: [] })],
+    });
+    const slugChanged = await executeAgainstStorage({
+      stored: [connectedServer({ slug: 'other' })],
+    });
+
+    expect(toolRemoved).toStrictEqual(unavailable);
+    expect(slugChanged).toStrictEqual(unavailable);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the route now resolves to a different server id', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+
+    const result = await executeAgainstStorage({
+      stored: [
+        connectedServer({
+          auth: { token: 'other-server-token', type: 'bearer' },
+          id: 'server-2',
+        }),
+      ],
+    });
+
+    expect(result).toStrictEqual(unavailable);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the stored URL differs from the expected turn URL', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+
+    const result = await executeAgainstStorage({
+      expectedServerUrls: new Map([['server-1', 'https://mcp.example.com/']]),
+      stored: [connectedServer({ url: 'https://new.example.com/' })],
+    });
+
+    expect(result).toStrictEqual(unavailable);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the signal is aborted before reading storage', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    const abort = new AbortController();
+    abort.abort();
+
+    const result = await executeAgainstStorage({
+      signal: abort.signal,
+      stored: [connectedServer()],
+    });
+
+    expect(result).toStrictEqual(unavailable);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the signal aborts while storage is being read', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    const abort = new AbortController();
+    const deferred = Promise.withResolvers<unknown>();
+    const result = executeAgainstStorage({
+      signal: abort.signal,
+      stored: [connectedServer()],
+      storageArea: {
+        getItem: () => deferred.promise,
+        setItem: () => {},
+      },
+    });
+
+    abort.abort();
+    deferred.resolve(undefined);
+
+    expect(await result).toStrictEqual(unavailable);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('refuses when storage cannot be read', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+
+    const result = await executeAgainstStorage({
+      stored: [connectedServer()],
+      storageArea: {
+        getItem: () => Promise.reject(new Error('storage unavailable')),
+        setItem: () => {},
+      },
+    });
+
+    expect(result).toStrictEqual(unavailable);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('passes rotated stored credentials to the client', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    mocks.callRemoteMcpTool.mockResolvedValueOnce({ content: [{ text: 'ok', type: 'text' }] });
+
+    const snapshot = connectedServer({
+      auth: { token: 'snapshot-token', type: 'bearer' },
+    });
+    const result = await executeAgainstStorage({
+      snapshot,
+      stored: [
+        connectedServer({
+          auth: { token: 'rotated-token', type: 'bearer' },
+        }),
+      ],
+    });
+
+    expect(result).toStrictEqual({ ok: true, value: { content: [{ text: 'ok', type: 'text' }] } });
+    expect(mocks.callRemoteMcpTool).toHaveBeenCalledWith(
+      expect.objectContaining({
+        server: expect.objectContaining({
+          auth: { token: 'rotated-token', type: 'bearer' },
+        }),
+      })
+    );
   });
 });

@@ -123,6 +123,7 @@ async function makeInferenceCall(
     method: 'POST',
     headers,
     body: JSON.stringify(requestBody),
+    redirect: 'error',
   });
 
   const elapsedTime = Date.now() - startTime;

@@ -327,6 +327,8 @@
       // credentials and transports, so the rule stays off for those trees.
       "files": [
         "packages/**/*.ts",
+        "apps/web/src/routers/**/*.ts",
+        "apps/web/src/scripts/**/*.ts",
         "services/uts/src/**/*.ts",
         "services/security-auto-analysis/src/**/*.ts",
         "services/auto-routing-benchmark/src/**/*.ts"

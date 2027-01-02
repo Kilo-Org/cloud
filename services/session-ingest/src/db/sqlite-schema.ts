@@ -42,6 +42,11 @@ export const ingestItems = sqliteTable(
       table.ingested_at,
       table.id
     ),
+    // R2-key reference checks and session cleanup look up non-null keys without scanning inline
+    // rows; the partial index also covers key-only reads.
+    index('ingest_items_item_data_r2_key_idx')
+      .on(table.item_data_r2_key)
+      .where(sql`${table.item_data_r2_key} IS NOT NULL`),
   ]
 );
 

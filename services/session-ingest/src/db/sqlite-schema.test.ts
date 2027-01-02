@@ -3,7 +3,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { URL } from 'node:url';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
-import { and, desc, eq, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { ingestItems } from './sqlite-schema';
 import {
@@ -17,6 +17,7 @@ import {
 } from '../dos/running-cost-seed';
 import { exportMessagePageWhere, ingestOrderCursor } from '../dos/export-cursor';
 import { getMessageItemIdentityRange } from '../util/compaction';
+import { expiredTerminalUploadMarkerWhere, r2KeyReferenceWhere } from './ingest-query-predicates';
 
 type Probe = { sql: string; plan: string };
 
@@ -451,6 +452,97 @@ describe('message history paging and recent reads', () => {
         expect(probe.plan).not.toMatch(/TEMP B-TREE/);
         expect(probe.plan).not.toMatch(/\bSCAN\b/);
       }
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe('R2 key index and terminal upload marker cleanup', () => {
+  it('looks up R2 key references and cleanup rows through the partial covering index', () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      applyMigrations(sqlite);
+      for (let index = 0; index < 40; index++) {
+        insertItem(sqlite, {
+          itemId: `part/msg_${index}/prt_1`,
+          itemType: 'part',
+          itemData: '{"inline":true}',
+        });
+        insertItem(sqlite, {
+          itemId: `message/msg_${index}`,
+          itemType: 'message',
+          itemData: '{"inline":true}',
+          itemDataR2Key: index % 4 === 0 ? `r2/${index}` : null,
+        });
+      }
+
+      const probes: Probe[] = [];
+      const db = sqliteDrizzle(sqlite, probes);
+      const referenced = db
+        .select({ key: ingestItems.item_data_r2_key })
+        .from(ingestItems)
+        .where(r2KeyReferenceWhere(['r2/0', 'r2/8', 'r2/missing']))
+        .all();
+      const storedKeys = db
+        .select({ key: ingestItems.item_data_r2_key })
+        .from(ingestItems)
+        .where(isNotNull(ingestItems.item_data_r2_key))
+        .all();
+
+      expect(referenced.map(row => row.key).sort()).toEqual(['r2/0', 'r2/8']);
+      expect(storedKeys).toHaveLength(10);
+      expect(storedKeys.every(row => row.key !== null)).toBe(true);
+      expect(probes).toHaveLength(2);
+      for (const probe of probes) {
+        expect(probe.plan).toContain('USING COVERING INDEX ingest_items_item_data_r2_key_idx');
+        expect(probe.plan).not.toMatch(/\bSCAN\b/);
+      }
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('deletes only expired exact-case terminal markers through a bounded primary-key range', () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      applyMigrations(sqlite);
+      const insert = sqlite.prepare('INSERT INTO ingest_meta (key, value) VALUES (?, ?)');
+      const rows: Array<[string, string]> = [
+        ['terminalIngestUpload/expired', '100'],
+        ['terminalIngestUpload/', '200'],
+        ['terminalIngestUpload/active', '1000'],
+        ['terminalIngestUpload0/sibling', '100'],
+        ['terminalIngestUpload1/sibling', '100'],
+        ['terminalIngestUpload!/sibling', '100'],
+        ['TerminalIngestUpload/wrongcase', '100'],
+        ['other', '100'],
+      ];
+      for (const [key, value] of rows) insert.run(key, value);
+
+      const dialect = new SQLiteSyncDialect();
+      const compiled = dialect.sqlToQuery(expiredTerminalUploadMarkerWhere(500));
+      const statement = `DELETE FROM ingest_meta WHERE ${compiled.sql}`;
+      const plan = (
+        sqlite.prepare(`EXPLAIN QUERY PLAN ${statement}`).all() as Array<{ detail: string }>
+      )
+        .map(row => row.detail)
+        .join('\n');
+      expect(plan).toContain('USING INDEX sqlite_autoindex_ingest_meta_1');
+      expect(plan).not.toMatch(/\bSCAN\b/);
+
+      sqlite.prepare(statement).run(...(compiled.params as SQLInputValue[]));
+      const remaining = (
+        sqlite.prepare('SELECT key FROM ingest_meta ORDER BY key').all() as Array<{ key: string }>
+      ).map(row => row.key);
+      expect(remaining).toEqual([
+        'TerminalIngestUpload/wrongcase',
+        'other',
+        'terminalIngestUpload!/sibling',
+        'terminalIngestUpload/active',
+        'terminalIngestUpload0/sibling',
+        'terminalIngestUpload1/sibling',
+      ]);
     } finally {
       sqlite.close();
     }

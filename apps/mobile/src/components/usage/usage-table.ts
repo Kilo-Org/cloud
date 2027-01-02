@@ -65,8 +65,6 @@ export const DEFAULT_USAGE_TABLE_SORT: UsageTableSort = {
   direction: 'desc',
 };
 
-export { USAGE_TABLE_ROW_LIMIT } from '@kilocode/app-shared/utils';
-
 const EncodedUsageFiltersSchema = z.record(z.string(), z.array(z.string()));
 
 function firstQueryValue(value: string | string[] | undefined): string | undefined {

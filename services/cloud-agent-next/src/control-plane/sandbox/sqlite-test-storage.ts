@@ -3,8 +3,11 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 export type SqliteTestStorageOptions = {
   kvStore?: Map<string, unknown>;
   onExec?: (query: string, params: SQLInputValue[]) => void;
+  onTransaction?: () => void;
+  onKvRead?: (key: string) => void;
   onKvWrite?: (key: string, value: unknown) => void;
   onKvDelete?: (key: string) => void;
+  onKvList?: () => void;
   rollbackKv?: boolean;
   onTransactionRollback?: () => void;
   getDefault?: (key: string) => unknown;
@@ -16,6 +19,7 @@ export function createSqliteStorage(
 ): DurableObjectStorage {
   const kvStore = options.kvStore ?? new Map<string, unknown>();
   const kvGet = <T>(key: string): T | undefined => {
+    options.onKvRead?.(key);
     if (!kvStore.has(key) && options.getDefault) {
       return options.getDefault(key) as T | undefined;
     }
@@ -29,8 +33,10 @@ export function createSqliteStorage(
     options.onKvDelete?.(key);
     return kvStore.delete(key);
   };
-  const listEntries = (prefix?: string): [string, unknown][] =>
-    [...kvStore.entries()].filter(([key]) => prefix === undefined || key.startsWith(prefix));
+  const listEntries = (prefix?: string): [string, unknown][] => {
+    options.onKvList?.();
+    return [...kvStore.entries()].filter(([key]) => prefix === undefined || key.startsWith(prefix));
+  };
 
   return {
     kv: {
@@ -40,8 +46,12 @@ export function createSqliteStorage(
       list: ({ prefix }: { prefix?: string } = {}) => listEntries(prefix),
     },
     get: async <T>(key: string) => kvGet<T>(key),
-    put: async (key: string, value: unknown) => {
-      kvPut(key, value);
+    put: async (keyOrEntries: string | Record<string, unknown>, value?: unknown) => {
+      if (typeof keyOrEntries === 'string') {
+        kvPut(keyOrEntries, value);
+        return;
+      }
+      for (const [key, entry] of Object.entries(keyOrEntries)) kvPut(key, entry);
     },
     delete: async (key: string) => kvDelete(key),
     list: async (listOptions?: { prefix?: string }) => listEntries(listOptions?.prefix),
@@ -63,6 +73,7 @@ export function createSqliteStorage(
     },
     transactionSync<T>(action: () => T): T {
       const snapshot = options.rollbackKv ? new Map(kvStore) : undefined;
+      options.onTransaction?.();
       sqlite.exec('BEGIN');
       try {
         const result = action();

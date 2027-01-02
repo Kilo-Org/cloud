@@ -327,15 +327,6 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
       );
     }
 
-    function publishCommands(commands: SlashCommandInfo[]): void {
-      const snapshotted = deepCopyCommands(commands);
-      lastValidCommands = snapshotted;
-      sink.onServiceEvent({
-        type: 'commands.available',
-        commands: deepCopyCommands(snapshotted),
-      });
-    }
-
     function snapshotCommands(): SlashCommandInfo[] {
       return deepCopyCommands(lastValidCommands);
     }
@@ -353,10 +344,10 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         protocol: 'unknown',
         refresh: ownerConnectionId ? 'loading' : 'idle',
       });
-      // Owner replacement clears the command cache; emit an empty catalog
-      // event and the matching idle state so consumers can re-render. A
-      // transition from no owner preserves whatever cache exists.
-      if (previousOwnerConnectionId) publishCommands([]);
+      // Owner replacement clears the command cache and publishes the matching
+      // idle state so consumers can re-render. A transition from no owner
+      // preserves whatever cache exists.
+      if (previousOwnerConnectionId) lastValidCommands = [];
       publishRemoteCommandState({
         ownerConnectionId,
         refresh: 'idle',
@@ -478,7 +469,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
       refresh: RemoteCommandState['refresh'],
       options?: { message?: string | undefined; clearCatalog?: boolean | undefined }
     ): void {
-      if (options?.clearCatalog) publishCommands([]);
+      if (options?.clearCatalog) lastValidCommands = [];
       publishRemoteCommandState({
         ownerConnectionId: expectedOwnerConnectionId,
         refresh,
@@ -562,7 +553,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
               return;
             }
 
-            publishCommands(parsed.commands);
+            lastValidCommands = deepCopyCommands(parsed.commands);
             publishRemoteCommandState({
               ownerConnectionId: expectedOwnerConnectionId,
               refresh: 'idle',

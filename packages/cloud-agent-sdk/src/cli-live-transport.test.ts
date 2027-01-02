@@ -1107,10 +1107,7 @@ describe('CliLiveTransport unified user web connection', () => {
 
     userWebConnection.emitSystem({ event: 'cli.disconnected', data: { connectionId: 'owner' } });
     userWebConnection.emitSystem({ event: 'cli.disconnected', data: { connectionId: 'owner' } });
-    expect(serviceEvents).toEqual([
-      { type: 'commands.available', commands: [] },
-      { type: 'stopped', reason: 'disconnected' },
-    ]);
+    expect(serviceEvents).toEqual([{ type: 'stopped', reason: 'disconnected' }]);
 
     userWebConnection.emitSystem({
       event: 'sessions.heartbeat',
@@ -1147,7 +1144,6 @@ describe('CliLiveTransport unified user web connection', () => {
     // a session.status event clears the disconnected UI state.
     expect(serviceEvents).toEqual([
       { type: 'session.status', sessionId: KILO_SESSION_ID, status: { type: 'idle' } },
-      { type: 'commands.available', commands: [] },
       { type: 'stopped', reason: 'disconnected' },
       { type: 'session.status', sessionId: KILO_SESSION_ID, status: { type: 'idle' } },
     ]);
@@ -2171,9 +2167,7 @@ describe('CliLiveTransport remote command catalog', () => {
       { protocolVersion: 1 },
       'owner'
     );
-    expect(serviceEvents.filter(event => event.type === 'commands.available')).toEqual([
-      { type: 'commands.available', commands: PARSED_COMMAND_CATALOG },
-    ]);
+    expect(serviceEvents.filter(event => event.type === 'commands.available')).toEqual([]);
     expect(commandStates.at(-1)).toEqual({
       ownerConnectionId: 'owner',
       refresh: 'idle',
@@ -2192,9 +2186,11 @@ describe('CliLiveTransport remote command catalog', () => {
           ? Promise.resolve(WIRE_CATALOG)
           : Promise.reject(new Error('unknown command: list_commands'))
       );
+    const commandStates: RemoteCommandState[] = [];
     const { transport, serviceEvents } = createTransportWithSinks({
       connection,
       onError,
+      onRemoteCommandStateChange: state => commandStates.push(state),
     });
 
     transport.connect();
@@ -2203,9 +2199,13 @@ describe('CliLiveTransport remote command catalog', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(serviceEvents.filter(event => event.type === 'commands.available')).toEqual([
-      { type: 'commands.available', commands: [] },
-    ]);
+    expect(serviceEvents.filter(event => event.type === 'commands.available')).toEqual([]);
+    expect(commandStates.at(-1)).toEqual({
+      ownerConnectionId: 'owner',
+      refresh: 'idle',
+      commands: [],
+      canExitSession: undefined,
+    });
     expect(onError).not.toHaveBeenCalled();
     transport.destroy();
   });
@@ -2237,10 +2237,7 @@ describe('CliLiveTransport remote command catalog', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(serviceEvents.filter(event => event.type === 'commands.available').at(-1)).toEqual({
-      type: 'commands.available',
-      commands: [],
-    });
+    expect(serviceEvents.filter(event => event.type === 'commands.available')).toEqual([]);
     expect(commandStates.at(-1)).toEqual({
       ownerConnectionId: 'owner',
       refresh: 'error',
@@ -2276,22 +2273,14 @@ describe('CliLiveTransport remote command catalog', () => {
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
-    const publishedBeforeRefresh = serviceEvents.filter(
-      event => event.type === 'commands.available'
-    );
-
     connection.emitReconnect();
-    expect(serviceEvents.filter(event => event.type === 'commands.available')).toEqual(
-      publishedBeforeRefresh
-    );
+    expect(serviceEvents.filter(event => event.type === 'commands.available')).toEqual([]);
 
     rejectRefresh?.(new Error('command catalog timed out'));
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(serviceEvents.filter(event => event.type === 'commands.available')).toEqual(
-      publishedBeforeRefresh
-    );
+    expect(serviceEvents.filter(event => event.type === 'commands.available')).toEqual([]);
     expect(commandStates.at(-1)).toEqual({
       ownerConnectionId: 'owner',
       refresh: 'error',
@@ -2335,10 +2324,7 @@ describe('CliLiveTransport remote command catalog', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(serviceEvents.filter(event => event.type === 'commands.available').at(-1)).toEqual({
-      type: 'commands.available',
-      commands: [],
-    });
+    expect(serviceEvents.filter(event => event.type === 'commands.available')).toEqual([]);
     expect(commandStates.at(-1)).toEqual({
       ownerConnectionId: 'owner',
       refresh: 'error',
@@ -2374,9 +2360,7 @@ describe('CliLiveTransport remote command catalog', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(serviceEvents.filter(event => event.type === 'commands.available')).toEqual([
-      { type: 'commands.available', commands: [] },
-    ]);
+    expect(serviceEvents.filter(event => event.type === 'commands.available')).toEqual([]);
     expect(commandStates.at(-1)).toEqual({
       ownerConnectionId: 'owner',
       refresh: 'upgrade-required',
@@ -2502,7 +2486,11 @@ describe('CliLiveTransport remote command catalog', () => {
       }
       return Promise.resolve({ ok: true });
     });
-    const { transport, serviceEvents } = createTransportWithSinks({ connection });
+    const commandStates: RemoteCommandState[] = [];
+    const { transport, serviceEvents } = createTransportWithSinks({
+      connection,
+      onRemoteCommandStateChange: state => commandStates.push(state),
+    });
 
     transport.connect();
     emitOwner(connection, 'owner-a');
@@ -2514,9 +2502,12 @@ describe('CliLiveTransport remote command catalog', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(serviceEvents.filter(event => event.type === 'commands.available').at(-1)).toEqual({
-      type: 'commands.available',
+    expect(serviceEvents.filter(event => event.type === 'commands.available')).toEqual([]);
+    expect(commandStates.at(-1)).toEqual({
+      ownerConnectionId: 'owner-b',
+      refresh: 'idle',
       commands: replacementCatalog.commands,
+      canExitSession: undefined,
     });
     transport.destroy();
   });
@@ -2528,27 +2519,27 @@ describe('CliLiveTransport remote command catalog', () => {
       .mockImplementation((_sessionId, command) =>
         Promise.resolve(command === 'list_models' ? WIRE_CATALOG : COMMAND_WIRE_CATALOG)
       );
-    const { transport, serviceEvents } = createTransportWithSinks({ connection });
+    const commandStates: RemoteCommandState[] = [];
+    const { transport, serviceEvents } = createTransportWithSinks({
+      connection,
+      onRemoteCommandStateChange: state => commandStates.push(state),
+    });
 
     transport.connect();
     emitOwner(connection);
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
-    expect(serviceEvents.filter(event => event.type === 'commands.available').at(-1)).toEqual({
-      type: 'commands.available',
-      commands: PARSED_COMMAND_CATALOG,
-    });
+    expect(serviceEvents.filter(event => event.type === 'commands.available')).toEqual([]);
+    expect(commandStates.at(-1)?.commands).toEqual(PARSED_COMMAND_CATALOG);
 
     // A second connect re-enters with the owner still known, so it must take the
     // same owner-replacement path as a real owner change: drop the cached
     // catalog rather than keep serving commands the new connection may not have.
     transport.connect();
 
-    expect(serviceEvents.filter(event => event.type === 'commands.available').at(-1)).toEqual({
-      type: 'commands.available',
-      commands: [],
-    });
+    expect(serviceEvents.filter(event => event.type === 'commands.available')).toEqual([]);
+    expect(commandStates.at(-1)?.commands).toEqual([]);
     transport.destroy();
   });
 
@@ -2568,7 +2559,11 @@ describe('CliLiveTransport remote command catalog', () => {
       .mockImplementation((_sessionId, command) =>
         Promise.resolve(command === 'list_models' ? WIRE_CATALOG : COMMAND_WIRE_CATALOG)
       );
-    const { transport, serviceEvents } = createTransportWithSinks({ connection });
+    const commandStates: RemoteCommandState[] = [];
+    const { transport, serviceEvents } = createTransportWithSinks({
+      connection,
+      onRemoteCommandStateChange: state => commandStates.push(state),
+    });
 
     transport.connect();
     emitOwner(connection);
@@ -2577,8 +2572,10 @@ describe('CliLiveTransport remote command catalog', () => {
     await Promise.resolve();
     connection.emitSystem({ event: 'cli.disconnected', data: { connectionId: 'owner' } });
 
-    expect(serviceEvents.filter(event => event.type === 'commands.available').at(-1)).toEqual({
-      type: 'commands.available',
+    expect(serviceEvents.filter(event => event.type === 'commands.available')).toEqual([]);
+    expect(commandStates.at(-1)).toEqual({
+      ownerConnectionId: null,
+      refresh: 'idle',
       commands: [],
     });
     transport.destroy();
@@ -2918,69 +2915,6 @@ describe('CliLiveTransport remote command catalog', () => {
     resolveCatalog?.(COMMAND_WIRE_CATALOG);
     await Promise.resolve();
     await Promise.resolve();
-    transport.destroy();
-  });
-
-  it('isolates the commands.available event from later mutation of the outer array, command fields, and hints', async () => {
-    const connection = createConnection();
-    let rejectSecond: ((error: Error) => void) | undefined;
-    let commandRequest = 0;
-    jest.mocked(connection.sendCommand).mockImplementation((_sessionId, command) => {
-      if (command === 'list_models') return Promise.resolve(WIRE_CATALOG);
-      commandRequest += 1;
-      if (commandRequest === 1) return Promise.resolve(COMMAND_WIRE_CATALOG);
-      return new Promise((_resolve, reject) => {
-        rejectSecond = reject;
-      });
-    });
-    const commandStates: RemoteCommandState[] = [];
-    const { transport, serviceEvents } = createTransportWithSinks({
-      connection,
-      onRemoteCommandStateChange: state => commandStates.push(state),
-    });
-
-    transport.connect();
-    emitOwner(connection);
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-
-    const availableEvent = serviceEvents.find(
-      (event): event is Extract<typeof event, { type: 'commands.available' }> =>
-        event.type === 'commands.available'
-    );
-    expect(availableEvent).toBeDefined();
-    const eventCommands = availableEvent!.commands;
-    const eventFirst = eventCommands[0];
-    expect(eventFirst).toBeDefined();
-
-    // (b) Mutate a command object field — name. The event and the cache
-    // currently share this command object reference.
-    eventFirst.name = 'hijacked';
-
-    // (c) Mutate a nested hints array on the first command.
-    eventFirst.hints.length = 0;
-
-    // (a) Mutate the outer array of the event.
-    eventCommands.length = 0;
-    eventCommands.push({
-      name: 'mutated',
-      description: 'consumer-injected',
-      hints: ['$ARGUMENTS'],
-    });
-
-    // Trigger a retry that hangs, then reject with a transient error.
-    // The transient error path surfaces the cached value via state.
-    transport.retryRemoteCommands?.();
-    await Promise.resolve();
-    rejectSecond?.(new Error('transient timeout'));
-    await Promise.resolve();
-    await Promise.resolve();
-
-    // The error state must still carry the original validated catalog,
-    // not the consumer-mutated data. If the cache were corrupted by
-    // the event mutations, the state would carry the mutated values.
-    expect(commandStates.at(-1)?.commands).toEqual(PARSED_COMMAND_CATALOG);
     transport.destroy();
   });
 

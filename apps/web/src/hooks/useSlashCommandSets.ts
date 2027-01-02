@@ -7,12 +7,12 @@ import { selectSlashCommands } from './slash-command-selection';
 /**
  * Source of slash commands for the chat composer.
  *
- * The list comes from the cloud-agent session manager's `availableCommands`
- * Jotai atom, which is hydrated by `commands.available` events sent by the
- * cloud-agent worker on every /stream connect (and any time the wrapper
- * re-pushes the catalog). The active session type, also exposed by the
- * manager, drives which slice of the catalog (or fallbacks) the composer
- * should surface:
+ * Cloud Agent sessions read the manager's `availableCommands` Jotai atom,
+ * hydrated by `commands.available` events sent by the cloud-agent worker on
+ * every /stream connect (and any time the wrapper re-pushes the catalog).
+ * Remote sessions read `remoteCommandState.commands`, the single published
+ * state for the live CLI catalog. The active session type, also exposed by
+ * the manager, drives which catalog (or fallbacks) the composer surfaces:
  *
  * - Cloud Agent sessions keep the historical pinned-default fallback so the
  *   new-session screen and empty-wrapper cases still get autocomplete.
@@ -27,11 +27,12 @@ import { selectSlashCommands } from './slash-command-selection';
 export function useSlashCommandSets() {
   const manager = useManager();
   const commands = useAtomValue(manager.atoms.availableCommands);
+  const remoteCommandState = useAtomValue(manager.atoms.remoteCommandState);
   const activeSessionType = useAtomValue(manager.atoms.activeSessionType);
 
   const availableCommands: SlashCommand[] = useMemo(
-    () => selectSlashCommands(activeSessionType, commands),
-    [activeSessionType, commands]
+    () => selectSlashCommands(activeSessionType, commands, remoteCommandState.commands),
+    [activeSessionType, commands, remoteCommandState.commands]
   );
 
   return {

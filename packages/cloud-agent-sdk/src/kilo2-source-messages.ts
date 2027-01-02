@@ -265,9 +265,10 @@ export function isPermanentKilo2Asset(
 export function hasUnresolvedKilo2Assets(
   message: Kilo2Message,
   assetURLs?: Readonly<Record<string, string>>,
-  unavailable?: ReadonlySet<string>
+  unavailable?: ReadonlySet<string>,
+  references?: readonly Kilo2FileReference[]
 ): boolean {
-  for (const file of parseKilo2FileReferences(message)) {
+  for (const file of references ?? parseKilo2FileReferences(message)) {
     if (resolveKilo2FileReference(file, assetURLs, unavailable)?.unresolved) return true;
   }
   return false;
@@ -288,9 +289,10 @@ export function hasUnresolvedKilo2Assets(
 export function hasIncompleteKilo2Assets(
   message: Kilo2Message,
   assetURLs?: Readonly<Record<string, string>>,
-  unavailable?: ReadonlySet<string>
+  unavailable?: ReadonlySet<string>,
+  references?: readonly Kilo2FileReference[]
 ): boolean {
-  for (const file of parseKilo2FileReferences(message)) {
+  for (const file of references ?? parseKilo2FileReferences(message)) {
     if (resolveKilo2FileReference(file, assetURLs, unavailable)?.incomplete) return true;
   }
   return false;
@@ -661,12 +663,19 @@ export function projectSingleKilo2Message(
 export function readKilo2Messages(
   session: Kilo2Session,
   messages: Kilo2Message[],
-  options: Kilo2ProjectionOptions = {}
+  options: Kilo2ProjectionOptions = {},
+  referencesByMessage?: ReadonlyMap<Kilo2Message, readonly Kilo2FileReference[]>
 ): ProjectedKilo2Message[] {
   const result: ProjectedKilo2Message[] = [];
   let parentID = '';
   for (const nativeMessage of messages) {
-    const projected = projectSingleKilo2Message(session, nativeMessage, parentID, options);
+    const projected = projectSingleKilo2Message(
+      session,
+      nativeMessage,
+      parentID,
+      options,
+      referencesByMessage?.get(nativeMessage)
+    );
     if (!projected) continue;
     result.push(projected);
     if (projected.info.role === 'user') parentID = projected.info.id;
@@ -687,10 +696,12 @@ export function projectKilo2Message(
   parentID?: string,
   options: Kilo2ProjectionOptions = {}
 ): ProjectedKilo2Message | undefined {
-  if (hasUnresolvedKilo2Assets(message, options.assetURLs, options.unavailable)) return undefined;
+  const references = parseKilo2FileReferences(message);
+  if (hasUnresolvedKilo2Assets(message, options.assetURLs, options.unavailable, references))
+    return undefined;
   let display: ProjectedKilo2Message | undefined;
   try {
-    display = projectSingleKilo2Message(session, message, parentID ?? '', options);
+    display = projectSingleKilo2Message(session, message, parentID ?? '', options, references);
   } catch (error) {
     console.error(`[ConversationSource] Native message ${message.id} projection failed:`, error);
   }

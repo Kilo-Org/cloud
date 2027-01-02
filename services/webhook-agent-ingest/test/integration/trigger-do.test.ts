@@ -2093,10 +2093,85 @@ describe('TriggerDO', () => {
         )
       ).resolves.toEqual([]);
 
+      // A combined read on a deleted trigger answers empty without recreating any tables.
+      await expect(stub.getRequestAndConfig('any')).resolves.toEqual({
+        request: null,
+        config: null,
+      });
+      await expect(
+        runInDurableObject(stub, async (_instance, state) =>
+          state.storage.sql
+            .exec<{ name: string }>(
+              `SELECT name FROM sqlite_schema WHERE type = 'table'
+               AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'`
+            )
+            .toArray()
+            .map(row => row.name)
+        )
+      ).resolves.toEqual([]);
+
       // The schema is rebuilt lazily on the warm instance, so requests still answer.
       await expect(stub.exists()).resolves.toBe(false);
       await expect(stub.listRequests()).resolves.toEqual({ requests: [] });
     });
+  });
+});
+
+describe('getRequestAndConfig', () => {
+  const namespace = 'user/combined-read-user';
+
+  it('returns the same request and config as separate reads', async () => {
+    const triggerId = 'combined-read';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${namespace}/${triggerId}`));
+    await stub.configure(namespace, triggerId, {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'openai/gpt-4.1',
+      promptTemplate: 'Process the webhook',
+    });
+    const capture = await stub.captureRequest({
+      method: 'POST',
+      path: '/webhook',
+      queryString: null,
+      headers: {},
+      body: '{}',
+      contentType: null,
+      sourceIp: null,
+    });
+    if (!capture.success) throw new Error('Expected captureRequest to succeed');
+
+    const combined = await stub.getRequestAndConfig(capture.requestId);
+    const [request, config] = await Promise.all([
+      stub.getRequest(capture.requestId),
+      stub.getConfig(),
+    ]);
+    expect(combined).toEqual({ request, config });
+    await expect(stub.getRequestAndConfig('missing')).resolves.toEqual({
+      request: null,
+      config,
+    });
+  });
+
+  it('returns empty without creating schema on an unconfigured trigger', async () => {
+    const stub = env.TRIGGER_DO.get(
+      env.TRIGGER_DO.idFromName(`${namespace}/unconfigured-combined-read`)
+    );
+
+    await expect(stub.getRequestAndConfig('any')).resolves.toEqual({
+      request: null,
+      config: null,
+    });
+    await expect(
+      runInDurableObject(stub, async (_instance, state) =>
+        state.storage.sql
+          .exec<{ name: string }>(
+            `SELECT name FROM sqlite_schema WHERE type = 'table'
+             AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'`
+          )
+          .toArray()
+          .map(row => row.name)
+      )
+    ).resolves.toEqual([]);
   });
 });
 

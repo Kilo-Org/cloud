@@ -61,6 +61,7 @@ describe('native Durable Object retries', () => {
         stub.getConfigForResponse(),
         stub.listRequests(),
         stub.getRequest(requestId),
+        stub.getRequestAndConfig(requestId),
       ]);
 
     const before = await readAll();

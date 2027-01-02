@@ -16,7 +16,7 @@ import {
   type TriggerUpdateCrossFieldInput,
   type TriggerUpdateExistingConfig,
 } from '@kilocode/worker-utils/webhook-trigger-target';
-import type { TriggerDO } from '../dos/TriggerDO';
+import type { TriggerDO, TriggerRequestAndConfig } from '../dos/TriggerDO';
 import { createCron } from './cron';
 
 export {
@@ -47,6 +47,19 @@ export async function readTriggerConfig(
   stub: DurableObjectStub<TriggerDO>
 ): Promise<TriggerConfig | null> {
   return await stub.getConfig();
+}
+
+export type { TriggerRequestAndConfig };
+
+/**
+ * Reads a request and the trigger config in a single Durable Object RPC through a stub with their
+ * real types, for the same `Rpc.Result` reason as `readTriggerConfig`.
+ */
+export function readTriggerRequestAndConfig(
+  stub: DurableObjectStub<TriggerDO>,
+  requestId: string
+): Promise<TriggerRequestAndConfig> {
+  return stub.getRequestAndConfig(requestId);
 }
 
 export const TriggerConfigInput = createTriggerConfigInputSchema(createCron);

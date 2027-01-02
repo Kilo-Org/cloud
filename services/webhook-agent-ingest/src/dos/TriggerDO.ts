@@ -102,6 +102,11 @@ export type CapturedRequest = {
   triggerSource: string;
 };
 
+export type TriggerRequestAndConfig = {
+  request: CapturedRequest | null;
+  config: TriggerConfig | null;
+};
+
 /** Table-level metadata for one captured request; excludes raw headers, body, and request metadata. */
 export type CapturedRequestSummary = Pick<
   CapturedRequest,
@@ -233,6 +238,7 @@ export class TriggerDO extends DurableObject<Env> {
       this.prototype.listRequestSummaries,
       this.prototype.listAdminRequestSummaries,
       this.prototype.getRequest,
+      this.prototype.getRequestAndConfig,
       this.prototype.authorizeAutomationDispatch,
       this.prototype.hasLiveCallbackCapability
     );
@@ -568,6 +574,10 @@ export class TriggerDO extends DurableObject<Env> {
   async getConfig(): Promise<TriggerConfig | null> {
     // No schema means no trigger. Reading must not create one.
     if (this.schemaDropped) return null;
+    return this.readConfig();
+  }
+
+  private readConfig(): TriggerConfig | null {
     const rows = this.db.select().from(triggerConfigTable).limit(1).all();
 
     if (rows.length === 0) {
@@ -1211,6 +1221,10 @@ export class TriggerDO extends DurableObject<Env> {
 
   async getRequest(requestId: string): Promise<CapturedRequest | null> {
     await this.ensureSchema();
+    return this.readRequest(requestId);
+  }
+
+  private readRequest(requestId: string): CapturedRequest | null {
     const rows = this.db.select().from(requestsTable).where(eq(requestsTable.id, requestId)).all();
 
     if (rows.length === 0) {
@@ -1218,6 +1232,12 @@ export class TriggerDO extends DurableObject<Env> {
     }
 
     return recordToCapturedRequest(rows[0]);
+  }
+
+  async getRequestAndConfig(requestId: string): Promise<TriggerRequestAndConfig> {
+    // No schema means no trigger or request. Reading must not create one.
+    if (this.schemaDropped) return { request: null, config: null };
+    return { request: this.readRequest(requestId), config: this.readConfig() };
   }
 
   async updateRequest(requestId: string, updates: RequestUpdates): Promise<{ success: boolean }> {

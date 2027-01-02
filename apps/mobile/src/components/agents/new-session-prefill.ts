@@ -429,8 +429,10 @@ export function describePrefillFallback(input: {
   if (repoDropped && modelDropped) {
     return i18n.t('agentChat.newSession.prefillRepoAndModelUnavailable');
   }
-  if (repoDropped) {
-    return i18n.t('agentChat.newSession.prefillRepoUnavailable', { repo: prefill.repo });
+  if (repoDropped && prefill.repo) {
+    return i18n.t('agentChat.newSession.prefillRepoUnavailable', {
+      repo: formatGitUrlProject(prefill.repo),
+    });
   }
   if (modelDropped) {
     return i18n.t('agentChat.newSession.prefillModelUnavailable', { model: prefill.model });

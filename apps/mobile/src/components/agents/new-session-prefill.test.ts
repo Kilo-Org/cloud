@@ -593,4 +593,15 @@ describe('describePrefillFallback', () => {
     });
     expect(note).toBe(i18n.t('agentChat.newSession.prefillRepoAndModelUnavailable'));
   });
+
+  it('shows a provider URL as its project path when the repository fallback is rendered', () => {
+    const note = describePrefillFallback({
+      prefill: { mode: 'code', repo: 'https://gitlab.com/Kilo-Org/cloud.git' },
+      repos: settled,
+      models: unsettled,
+    });
+    expect(note).toBe(
+      i18n.t('agentChat.newSession.prefillRepoUnavailable', { repo: 'Kilo-Org/cloud' })
+    );
+  });
 });

@@ -1,9 +1,9 @@
-import { env, evictAllDurableObjects, reset, runInDurableObject, SELF } from 'cloudflare:test';
+import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { z } from 'zod';
 import type { SessionEventQueries } from '../../src/control-plane/session/event-queries.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
+import { connectStream, waitForStreamEvent } from './control-plane-session-v2.test-helpers.js';
 
 const sessions = (env as unknown as { SANDBOX_SESSION: DurableObjectNamespace<SandboxSessionV2> })
   .SANDBOX_SESSION;
@@ -33,28 +33,12 @@ function fixture() {
 }
 
 async function connectingCatalog(sessionId: string): Promise<unknown> {
-  const response = await SELF.fetch(
-    `http://worker.test/stream-v2?sessionId=${encodeURIComponent(sessionId)}`,
-    { headers: { Upgrade: 'websocket' } }
-  );
-  expect(response.status).toBe(101);
-  const socket = response.webSocket;
-  if (!socket) throw new Error('Missing session stream');
-  socket.accept();
+  const stream = await connectStream(sessionId);
   try {
-    return await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Missing command catalog')), 3_000);
-      socket.addEventListener('message', event => {
-        const frame = z
-          .object({ streamEventType: z.string(), data: z.unknown() })
-          .parse(JSON.parse(String(event.data)));
-        if (frame.streamEventType !== 'commands.available') return;
-        clearTimeout(timer);
-        resolve(frame.data);
-      });
-    });
+    const frame = await waitForStreamEvent(stream, 'commands.available');
+    return frame.data;
   } finally {
-    socket.close();
+    stream.close();
   }
 }
 

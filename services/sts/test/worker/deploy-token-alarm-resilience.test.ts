@@ -248,6 +248,91 @@ it('keeps the owed-deletion retry throttle when a warm limit refusal reconstruct
   expect(await currentAlarm()).toBe(start + DEPLOY_TOKEN_DELETE_RETRY_MS);
 });
 
+it('recovers alarm scheduling on the next mint after a transient cold-start getAlarm failure', async () => {
+  const start = 1_800_165_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const cloudflare = installFakes(github);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await seedExpiredActiveTokens(cloudflare, DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING, start);
+
+  const observed = await runInDurableObject(stub(), async (_instance, state) => {
+    let initialization = Promise.resolve();
+    const block = vi.spyOn(state, 'blockConcurrencyWhile').mockImplementation(((
+      callback: () => void | Promise<void>
+    ) => {
+      initialization = Promise.resolve(callback());
+      return initialization;
+    }) as typeof state.blockConcurrencyWhile);
+    const getAlarm = vi
+      .spyOn(state.storage, 'getAlarm')
+      .mockRejectedValue(new Error('seeded getAlarm failure'));
+    try {
+      const instance = new DeployTokenDO(state, env);
+      await initialization;
+      getAlarm.mockRestore();
+      const afterFailedStart = await state.storage.getAlarm();
+      const limited = await instance.mint(mintRequest());
+      const recovered = await state.storage.getAlarm();
+      return { afterFailedStart, limited, recovered };
+    } finally {
+      block.mockRestore();
+      getAlarm.mockRestore();
+    }
+  });
+
+  expect(observed.afterFailedStart).toBeNull();
+  expect(observed.limited).toEqual({
+    status: 'limited',
+    reason: 'account_limit',
+    retryAfterSeconds: DEPLOY_TOKEN_ACCOUNT_LIMIT_RETRY_AFTER_SECONDS,
+  });
+  expect(observed.recovered).toBe(start + 1_000);
+  expect(cloudflare.creates()).toEqual([]);
+});
+
+it('returns limited when getAlarm rejects on a warm limit refusal and recovers later', async () => {
+  const start = 1_800_167_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const cloudflare = installFakes(github);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await seedExpiredActiveTokens(cloudflare, DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING, start);
+
+  const observed = await runInDurableObject(stub(), async (instance, state) => {
+    await state.storage.deleteAlarm();
+    const getAlarm = vi
+      .spyOn(state.storage, 'getAlarm')
+      .mockRejectedValue(new Error('seeded getAlarm failure'));
+    try {
+      const limited = await instance.mint(mintRequest());
+      getAlarm.mockRestore();
+      const afterFailure = await state.storage.getAlarm();
+      const next = await instance.mint(mintRequest());
+      const recovered = await state.storage.getAlarm();
+      return { limited, afterFailure, next, recovered };
+    } finally {
+      getAlarm.mockRestore();
+    }
+  });
+
+  expect(observed.limited).toEqual({
+    status: 'limited',
+    reason: 'account_limit',
+    retryAfterSeconds: DEPLOY_TOKEN_ACCOUNT_LIMIT_RETRY_AFTER_SECONDS,
+  });
+  expect(observed.afterFailure).toBeNull();
+  expect(observed.next).toEqual({
+    status: 'limited',
+    reason: 'account_limit',
+    retryAfterSeconds: DEPLOY_TOKEN_ACCOUNT_LIMIT_RETRY_AFTER_SECONDS,
+  });
+  expect(observed.recovered).toBe(start + 1_000);
+  expect(cloudflare.creates()).toEqual([]);
+});
+
 it('recovers alarm scheduling on the next mint after a transient cold-start setAlarm failure', async () => {
   const start = 1_800_170_000_000;
   vi.useFakeTimers();
@@ -362,6 +447,24 @@ it('preserves a live 429 retry alarm on cold start when unattempted deletions re
 
   expect(await coldStartAlarm()).toBe(start + 120_000);
   expect(await currentAlarm()).toBe(start + 120_000);
+});
+
+it('replaces an earlier stored alarm with an active 429 Retry-After hold on a non-alarm creation', async () => {
+  const start = 1_800_205_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const cloudflare = installFakes(github);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  cloudflare.setCreateStatus(429);
+  await runInDurableObject(stub(), async (_instance, state) => {
+    await state.storage.setAlarm(start + 10_000);
+  });
+
+  const throttled = await stub().mint(mintRequest());
+  expect(throttled).toMatchObject({ status: 'unavailable' });
+  expect(cloudflare.creates()).toHaveLength(1);
+  expect(await currentAlarm()).toBe(start + 90_000);
+  expect(await coldStartAlarm()).toBe(start + 90_000);
 });
 
 it('keeps the owed-deletion retry throttle when mint recovers a missing alarm', async () => {

@@ -3278,8 +3278,17 @@ export class DeployTokenDO extends DurableObject<Env> {
 
   /** True when a stored alarm is armed and not abandoned in the past. */
   async #hasLiveAlarm(now: number): Promise<boolean> {
-    const stored = await this.ctx.storage.getAlarm();
-    return stored !== null && !isStalePastAlarm(stored, now);
+    try {
+      const stored = await this.ctx.storage.getAlarm();
+      return stored !== null && !isStalePastAlarm(stored, now);
+    } catch (error) {
+      // Treat an unreadable alarm as missing so initialization and refusals still complete and
+      // the scheduling path records recovery for the next call.
+      console.warn('sts: deploy token alarm could not be read', {
+        reason: errorName(error),
+      });
+      return false;
+    }
   }
 
   /** True while owed deletions and sweep retries keep the after-alarm retry throttle. */
@@ -3352,8 +3361,15 @@ export class DeployTokenDO extends DurableObject<Env> {
     if (rowPrune !== null) target = Math.min(target, rowPrune);
     if (target === Number.POSITIVE_INFINITY) return;
     // A 429 `Retry-After` hold is in-memory only; keep the stored alarm no earlier than it so a
-    // cold start cannot wake inside the wait and attempt Cloudflare calls again.
+    // cold start cannot wake inside the wait and attempt Cloudflare calls again. While the hold
+    // runs, replace an earlier stored alarm outright: `scheduleAt` would keep it and let the alarm
+    // fire inside the wait.
     const heldUntil = this.#cloudflareHoldUntil > now ? this.#cloudflareHoldUntil : 0;
-    await this.#alarm.scheduleAt(Math.max(target, now + 1_000, heldUntil));
+    const scheduledAt = Math.max(target, now + 1_000, heldUntil);
+    if (heldUntil > 0) {
+      await this.#alarm.replaceAt(scheduledAt);
+    } else {
+      await this.#alarm.scheduleAt(scheduledAt);
+    }
   }
 }

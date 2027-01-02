@@ -36,6 +36,7 @@ import {
   utsSocketLiveness,
   utsSocketRecheckDue,
   utsSocketUncheckedGap,
+  UTS_SOCKET_MAX_UNCHECKED_MS,
   UTS_SOCKET_RETRY_CLOSE_CODE,
   type UtsSocketRevocationChecker,
 } from '../uts-socket-revocation.js';
@@ -267,8 +268,54 @@ export type StreamHandlerOptions = {
   armUtsSocketAlarm?: () => Promise<void>;
 };
 
+/**
+ * The end of a viewer socket that has no UTS session to recheck, or null.
+ * Non-finite values are returned as NaN so callers fail closed on them.
+ */
+function readStreamViewerExpiresAt(attachment: unknown): number | null {
+  if (typeof attachment !== 'object' || attachment === null || !('viewerExpiresAt' in attachment)) {
+    return null;
+  }
+  const value = (attachment as { viewerExpiresAt?: unknown }).viewerExpiresAt;
+  if (typeof value !== 'number') return null;
+  return Number.isFinite(value) ? value : Number.NaN;
+}
+
+/** Closes a viewer socket past its end, so the viewer reconnects and is authorized again. */
+function closeIfViewerExpired(ws: WebSocket, attachment: unknown): boolean {
+  const expiresAt = readStreamViewerExpiresAt(attachment);
+  if (expiresAt === null) return false;
+  if (expiresAt > Date.now()) return false;
+  closeWebSocketQuietly(ws, UTS_SOCKET_RETRY_CLOSE_CODE, 'Session revalidation required');
+  return true;
+}
+
+/** When the next ticketed non-UTS stream viewer expires, or null. */
+export function nextStreamViewerAlarm(sockets: readonly WebSocket[]): number | null {
+  let next: number | null = null;
+  for (const socket of sockets) {
+    if (socket.readyState !== WebSocket.OPEN) continue;
+    const expiresAt = readStreamViewerExpiresAt(socket.deserializeAttachment());
+    if (expiresAt === null) continue;
+    const at = Number.isFinite(expiresAt) ? expiresAt : Date.now();
+    if (next === null || at < next) next = at;
+  }
+  return next;
+}
+
+/** Closes every open stream viewer past its end. Returns how many were closed. */
+export function closeExpiredStreamViewers(sockets: readonly WebSocket[]): number {
+  let closed = 0;
+  for (const socket of sockets) {
+    if (socket.readyState !== WebSocket.OPEN) continue;
+    if (closeIfViewerExpired(socket, socket.deserializeAttachment())) closed++;
+  }
+  return closed;
+}
+
 function socketMaySend(ws: WebSocket, authorization?: StreamAttachment): boolean {
   if (ws.readyState !== WebSocket.OPEN) return false;
+  if (closeIfViewerExpired(ws, authorization)) return false;
   if (authorization === undefined || authorization.utsSid === undefined) return true;
   const now = Date.now();
   if (utsSocketAuthorizationExpired(authorization, now)) {
@@ -535,13 +582,19 @@ export function createStreamHandler(
       }
       const skipReplay = url.searchParams.get('replay') === 'false';
       const bootstrap = url.searchParams.get('bootstrap') === 'true';
+      const now = Date.now();
+      const viewerExpiresAt =
+        utsSocket === null && url.searchParams.has('ticket')
+          ? now + UTS_SOCKET_MAX_UNCHECKED_MS
+          : undefined;
 
       const attachment: StreamAttachment = {
         filters,
-        connectedAt: Date.now(),
+        connectedAt: now,
+        ...(viewerExpiresAt === undefined ? {} : { viewerExpiresAt }),
         ...utsSocketLiveness(utsSocket),
       };
-      if (utsSocketAuthorizationExpired(attachment, Date.now())) {
+      if (utsSocketAuthorizationExpired(attachment, now)) {
         return new Response('Session expired', { status: 401 });
       }
 
@@ -567,7 +620,8 @@ export function createStreamHandler(
           budget.activeReplays += 1;
           replaySlotHeld = true;
         }
-        if (utsSocket !== null) await options?.armUtsSocketAlarm?.();
+        if (utsSocket !== null || viewerExpiresAt !== undefined)
+          await options?.armUtsSocketAlarm?.();
         const sendIfAuthorized = (message: string) => {
           if (socketMaySend(server, attachment)) server.send(message);
         };

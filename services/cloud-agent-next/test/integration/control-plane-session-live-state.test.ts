@@ -425,6 +425,34 @@ describe('session live-state publications', () => {
     });
   });
 
+  it('closes the status proxy when a recheck pass finds only closed or lazily closed viewers', async () => {
+    const { stub } = await fixture();
+    await runInDurableObject(stub, async (instance, state) => {
+      const closedChat = new WebSocketPair();
+      state.acceptWebSocket(closedChat[1], ['stream']);
+      (instance as unknown as { sandboxPeerFor: unknown }).sandboxPeerFor = () => ({
+        fetch: async () => {
+          const upstream = new WebSocketPair();
+          return new Response(null, { status: 101, webSocket: upstream[0] });
+        },
+        getStatusSnapshot: async () => unavailableSnapshot,
+      });
+      const session = instance as unknown as {
+        openSandboxStatusSubscription: () => Promise<void>;
+        recheckUtsSocketLiveness: () => Promise<void>;
+        sandboxStatusSubscription: WebSocket | null;
+      };
+      await session.openSandboxStatusSubscription();
+      expect(session.sandboxStatusSubscription).not.toBeNull();
+
+      // A server-initiated or lazy close delivers no webSocketClose event.
+      closedChat[1].close(1000, 'viewer closed');
+      await session.recheckUtsSocketLiveness();
+
+      expect(session.sandboxStatusSubscription).toBeNull();
+    });
+  });
+
   it('settles a cancelled status reopen and does not open it again', async () => {
     const { stub } = await fixture();
     await runInDurableObject(stub, async (instance, state) => {

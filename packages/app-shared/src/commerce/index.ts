@@ -10,6 +10,7 @@ export {
 } from './kilo-pass-literals';
 export * from './coding-plan-status';
 export * from './credit-grant-kind';
+export * from './credit-purchase-channel';
 export * from './invoice-status';
 export * from './purchase-presentation';
 export * from './kilo-pass-org';

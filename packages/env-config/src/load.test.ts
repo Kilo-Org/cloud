@@ -415,7 +415,10 @@ vars:
       target => target.definition.kind === 'eas'
     );
     const easProject = JSON.parse(
-      fs.readFileSync(path.join(import.meta.dirname, 'eas-project.json'), 'utf8')
+      fs.readFileSync(
+        path.join(import.meta.dirname, '../../../apps/mobile/eas-project.json'),
+        'utf8'
+      )
     ) as { projectId: string[] };
     const easProjectId = easProject.projectId.join('-');
     for (const target of easTargets) {

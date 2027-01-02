@@ -16,9 +16,9 @@ const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const scriptPath = join(scriptsDir, 'assert-expo-config.mjs');
 const appDir = join(scriptsDir, '..');
 const fixtureSourcePath = join(scriptsDir, 'fixtures', 'expo-config.json');
-const easProject = JSON.parse(
-  readFileSync(join(scriptsDir, '../../../packages/env-config/src/eas-project.json'), 'utf8')
-) as { projectId: string[] };
+const easProject = JSON.parse(readFileSync(join(scriptsDir, '../eas-project.json'), 'utf8')) as {
+  projectId: string[];
+};
 const canonicalProjectId = easProject.projectId.join('-');
 
 const tempDirs: string[] = [];

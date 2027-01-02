@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import EAS_PROJECT from '../packages/env-config/src/eas-project.json' with { type: 'json' };
+import EAS_PROJECT from '../apps/mobile/eas-project.json' with { type: 'json' };
 
 const EXPO_URL = 'https://api.expo.dev/graphql';
 const APP_ID = EAS_PROJECT.projectId.join('-');

@@ -15,7 +15,7 @@ import {
 import { ANDROID_PACKAGE_NAME } from '../src/lib/android-app-identity.js';
 import { APP_HOST } from '../src/lib/url-contract.js';
 import IOS_APP_CONTRACT from '../plugins/ios-app-contract.json' with { type: 'json' };
-import EAS_PROJECT from '../../../packages/env-config/src/eas-project.json' with { type: 'json' };
+import EAS_PROJECT from '../eas-project.json' with { type: 'json' };
 import {
   SPLASH_BACKGROUND_COLOR,
   SPLASH_LOGO_IMAGE,

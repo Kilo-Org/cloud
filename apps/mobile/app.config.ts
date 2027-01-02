@@ -21,8 +21,9 @@ import APP_INTENT_COPY from './plugins/app-intent-copy.json';
 // config, prebuild plugins, JS mirror paths and build assertions.
 import IOS_APP_CONTRACT from './plugins/ios-app-contract.json';
 // The single canonical mobile EAS project ID shared with config/env/targets.yaml,
-// the secret sync script, and the config assertions.
-import EAS_PROJECT from '../../packages/env-config/src/eas-project.json';
+// the secret sync script, and the config assertions. It lives in the app tree so
+// the mobile release and CI change detection cover it.
+import EAS_PROJECT from './eas-project.json';
 // The Home widget name and press-marker contract shared by the iOS and Android
 // widget targets, the prebuild plugins, and runtime press handling.
 import HOME_WIDGET_CONTRACT from './plugins/home-widget-contract.json';

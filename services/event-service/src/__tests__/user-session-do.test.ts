@@ -2,6 +2,7 @@ import { selectAccountRows } from './setup';
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, it, expect, vi } from 'vitest';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
+import { MAX_CONCURRENT_UTS_REVALIDATIONS } from '../do/user-session-do';
 import {
   setUtsSocketHeaders,
   UTS_SOCKET_AUTHORIZATION_DEADLINE_MS,
@@ -1645,6 +1646,139 @@ describe('UserSessionDO UTS socket liveness', () => {
     }
   });
 
+  it('propagates a change to callers that join an in-flight revalidation', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    installUtsFeed(fixture);
+    try {
+      const userId = 'user-uts-joined-change';
+      const { ws, stub } = await connectUtsWs(userId);
+      try {
+        await runInDurableObject(stub, async (instance, state) => {
+          const socket = state.getWebSockets()[0]!;
+          const attachment = socket.deserializeAttachment() as Record<string, unknown>;
+          socket.serializeAttachment({
+            ...attachment,
+            utsRevocationCheckedAt: Date.now() - UTS_SOCKET_RECHECK_INTERVAL_MS - 1000,
+          });
+          const gate = Promise.withResolvers<UtsSocketRevocationOutcome>();
+          let checks = 0;
+          const target = instance as unknown as {
+            checkUtsRecord: (record: UtsSocketRecord) => Promise<UtsSocketRevocationOutcome>;
+            getState: (ws: WebSocket) => unknown;
+            revalidateUtsSocketWithChanges: (
+              ws: WebSocket,
+              socketState: unknown,
+              options?: { force?: boolean; onChanged?: () => void }
+            ) => Promise<{ live: boolean; changed: boolean }>;
+          };
+          target.checkUtsRecord = () => {
+            checks += 1;
+            return gate.promise;
+          };
+          const socketState = target.getState(socket);
+          let joinedChanges = 0;
+          const first = target.revalidateUtsSocketWithChanges(socket, socketState, {});
+          const second = target.revalidateUtsSocketWithChanges(socket, socketState, {
+            onChanged: () => {
+              joinedChanges += 1;
+            },
+          });
+          await flushMicrotasks();
+          expect(checks).toBe(1);
+          expect(joinedChanges).toBe(0);
+          gate.resolve('live');
+          await expect(Promise.all([first, second])).resolves.toEqual([
+            { live: true, changed: true },
+            { live: true, changed: true },
+          ]);
+          expect(joinedChanges).toBe(1);
+        });
+      } finally {
+        ws.close();
+      }
+    } finally {
+      restoreUtsFeed();
+    }
+  });
+
+  it('bounds concurrent UTS revalidations during a push', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    installUtsFeed(fixture);
+    try {
+      const userId = 'user-uts-push-bounded';
+      const socketCount = MAX_CONCURRENT_UTS_REVALIDATIONS + 2;
+      const connections = [];
+      for (let index = 0; index < socketCount; index += 1) {
+        connections.push(await connectUtsWs(userId));
+      }
+      try {
+        const first = connections[0]!;
+        await runInDurableObject(first.stub, async (instance, state) => {
+          const sockets = state.getWebSockets();
+          expect(sockets).toHaveLength(socketCount);
+          const staleAt = Date.now() - UTS_SOCKET_RECHECK_INTERVAL_MS - 1000;
+          for (const socket of sockets) {
+            const attachment = socket.deserializeAttachment() as Record<string, unknown>;
+            socket.serializeAttachment({
+              ...attachment,
+              contexts: ['project:bounded'],
+              utsRevocationCheckedAt: staleAt,
+            });
+          }
+          const target = instance as unknown as {
+            checkUtsRecord: (record: UtsSocketRecord) => Promise<UtsSocketRevocationOutcome>;
+          };
+          let active = 0;
+          let maxActive = 0;
+          let started = 0;
+          let pending: Array<ReturnType<typeof Promise.withResolvers<UtsSocketRevocationOutcome>>> =
+            [];
+          target.checkUtsRecord = () => {
+            active += 1;
+            started += 1;
+            maxActive = Math.max(maxActive, active);
+            const gate = Promise.withResolvers<UtsSocketRevocationOutcome>();
+            pending.push(gate);
+            return gate.promise.finally(() => {
+              active -= 1;
+            });
+          };
+          const push = instance.pushEvent('project:bounded', 'task.created', {});
+          try {
+            await flushMicrotasks();
+            expect(maxActive).toBe(MAX_CONCURRENT_UTS_REVALIDATIONS);
+            expect(started).toBe(MAX_CONCURRENT_UTS_REVALIDATIONS);
+            while (started < socketCount || pending.length > 0) {
+              if (pending.length === 0) {
+                await flushMicrotasks();
+                continue;
+              }
+              const batch = pending;
+              pending = [];
+              for (const gate of batch) gate.resolve('live');
+              await flushMicrotasks(20);
+            }
+            await expect(push).resolves.toBe(true);
+            expect(maxActive).toBe(MAX_CONCURRENT_UTS_REVALIDATIONS);
+            expect(
+              sockets.every(
+                socket => (socket.deserializeAttachment() as { seq?: number }).seq === 1
+              )
+            ).toBe(true);
+          } finally {
+            for (const gate of pending) gate.resolve('live');
+          }
+        });
+      } finally {
+        for (const { ws } of connections) ws.close();
+      }
+    } finally {
+      restoreUtsFeed();
+    }
+  });
+
   it('re-reads subscription after a pending check and skips an unsubscribed socket', async () => {
     const fixture = await createUtsFixture('production');
     fixture.setHeadAgeSeconds(2);
@@ -1734,11 +1868,11 @@ describe('UserSessionDO UTS socket liveness', () => {
           await expect(push).resolves.toBe(false);
           expect((socket.deserializeAttachment() as { seq?: number }).seq).toBe(0);
         });
+        await expect(closed).resolves.toEqual({ code: 1000, reason: 'device session revoked' });
+        expect(received).toBe(false);
       } finally {
         ws.close();
       }
-      await expect(closed).resolves.toEqual({ code: 1000, reason: 'device session revoked' });
-      expect(received).toBe(false);
     } finally {
       restoreUtsFeed();
     }

@@ -32,6 +32,38 @@ const ZOMBIE_CLOSE_CODE = 4002;
 /** Monotonic timestamp of the last user-wide socket revocation. */
 const REVOCATION_WATERMARK_KEY = 'revokedAllAt';
 
+/**
+ * Maximum number of sockets a single push or alarm sweep may revalidate at once. Each distinct
+ * record check waits on the shared revocation feed through its own request scope, and the feed's
+ * waiter gate rejects waiters past its cap, so fan-out has to stay well below that cap.
+ */
+export const MAX_CONCURRENT_UTS_REVALIDATIONS = 8;
+
+async function settleWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  task: (item: T) => Promise<R>
+): Promise<PromiseSettledResult<R>[]> {
+  const results: PromiseSettledResult<R>[] = [];
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    for (;;) {
+      const index = next;
+      next += 1;
+      if (index >= items.length) return;
+      const item = items[index];
+      if (item === undefined) continue;
+      try {
+        results[index] = { status: 'fulfilled', value: await task(item) };
+      } catch (reason) {
+        results[index] = { status: 'rejected', reason };
+      }
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 function parseMintedAt(raw: string | null): number | null {
   if (raw === null || !/^\d+$/.test(raw)) return null;
   const value = Number(raw);
@@ -272,8 +304,10 @@ export class UserSessionDO extends DurableObject<Env> {
 
       const sockets = this.ctx.getWebSockets();
       let changedAny = false;
-      const results = await Promise.allSettled(
-        sockets.map(async ws => {
+      const results = await settleWithConcurrency(
+        sockets,
+        MAX_CONCURRENT_UTS_REVALIDATIONS,
+        async ws => {
           const state = this.getState(ws);
           if (!state.contexts.has(context)) return false;
           let deliveredState = state;
@@ -310,7 +344,7 @@ export class UserSessionDO extends DurableObject<Env> {
 
           this.checkZombieClose(ws, deliveredState);
           return sent;
-        })
+        }
       );
       if (changedAny) await this.armUtsAlarm();
       const failed = results.find(result => result.status === 'rejected');
@@ -379,13 +413,15 @@ export class UserSessionDO extends DurableObject<Env> {
     return withLogTags({ source: 'UserSessionDO.alarm' }, async () => {
       configureDevLogging(this.env);
       const sockets = this.ctx.getWebSockets();
-      const results = await Promise.allSettled(
-        sockets.map(async ws => {
+      const results = await settleWithConcurrency(
+        sockets,
+        MAX_CONCURRENT_UTS_REVALIDATIONS,
+        async ws => {
           if (ws.readyState !== WebSocket.OPEN) return;
           const state = this.getState(ws);
           if (state.utsSid === undefined) return;
           await this.revalidateUtsSocket(ws, state, { force: true, scheduleAlarm: false });
-        })
+        }
       );
       await this.armUtsAlarm();
       const failed = results.find(result => result.status === 'rejected');
@@ -418,6 +454,8 @@ export class UserSessionDO extends DurableObject<Env> {
       changed = true;
       options.onChanged?.();
     };
+    const wasOpen = ws.readyState === WebSocket.OPEN;
+    const checkedAtBefore = this.getState(ws).utsRevocationCheckedAt;
     const live = await revalidateUtsSocketBinding(
       ws,
       state,
@@ -435,6 +473,11 @@ export class UserSessionDO extends DurableObject<Env> {
         },
       }
     );
+    if (!changed) {
+      const closedDuringCheck = wasOpen && ws.readyState !== WebSocket.OPEN;
+      const checkedAtAfter = this.getState(ws).utsRevocationCheckedAt;
+      if (closedDuringCheck || checkedAtAfter !== checkedAtBefore) markChanged();
+    }
     return { live, changed };
   }
 

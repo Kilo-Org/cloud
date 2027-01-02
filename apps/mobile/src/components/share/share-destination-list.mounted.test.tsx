@@ -75,22 +75,15 @@ const empty: ShareGateState = {
   kind: 'empty',
   message: 'No sessions',
   showNewSession: true,
-  showRetry: false,
-  showList: false,
 };
 const retryable: ShareGateState = {
   kind: 'retryable',
   message: 'Failed to load',
   showNewSession: true,
-  showRetry: true,
-  showList: false,
 };
 const happy: ShareGateState = {
   kind: 'happy',
   showNewSession: true,
-  showRetry: false,
-  showList: true,
-  listMode: 'rows',
 };
 const destinations = Array.from({ length: 9 }, (_, index) => ({
   session_id: `session-${index}`,
@@ -157,8 +150,6 @@ describe('ShareDestinationList surface states', () => {
         kind: 'stale-share',
         message: 'Unavailable share',
         showNewSession: false,
-        showRetry: false,
-        showList: false,
       },
       [instance]
     );
@@ -181,8 +172,6 @@ describe('ShareDestinationList surface states', () => {
         kind: 'non-retryable-classification',
         message: 'Unavailable share',
         showNewSession: false,
-        showRetry: false,
-        showList: false,
       },
       [instance]
     );
@@ -291,9 +280,6 @@ describe('ShareDestinationList surface states', () => {
     const { renderer, unmount } = await mount({
       kind: 'loading',
       showNewSession: true,
-      showRetry: false,
-      showList: true,
-      listMode: 'skeleton',
     });
     expect(renderer.root.findAll(node => String(node.type) === 'RowSkeleton')).toHaveLength(5);
     expect(renderer.root.findAll(node => String(node.type) === 'CenteredState')).toHaveLength(0);

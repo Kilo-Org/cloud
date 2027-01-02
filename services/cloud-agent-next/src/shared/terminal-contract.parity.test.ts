@@ -16,9 +16,9 @@ import {
 } from './terminal-errors.js';
 
 describe('terminal contract parity', () => {
-  it('keeps the isolated wrapper terminal protocol aligned with the standalone SDK', () => {
-    expect(workerTerminal.SANDBOX_TERMINAL_CLOSE).toEqual(sdkTerminal.SANDBOX_TERMINAL_CLOSE);
-    expect(workerTerminal.SANDBOX_TERMINAL_LIMITS).toEqual(sdkTerminal.SANDBOX_TERMINAL_LIMITS);
+  it('keeps the Worker terminal protocol re-exporting the SDK definitions', () => {
+    expect(workerTerminal.SANDBOX_TERMINAL_CLOSE).toBe(sdkTerminal.SANDBOX_TERMINAL_CLOSE);
+    expect(workerTerminal.SANDBOX_TERMINAL_LIMITS).toBe(sdkTerminal.SANDBOX_TERMINAL_LIMITS);
     expect(workerTerminal.SANDBOX_TERMINAL_ACTIVITY_WINDOW_MS).toBe(
       sdkTerminal.SANDBOX_TERMINAL_ACTIVITY_WINDOW_MS
     );
@@ -28,41 +28,15 @@ describe('terminal contract parity', () => {
     expect(workerTerminal.SANDBOX_TERMINAL_CAPABILITY_HEADER).toBe(
       sdkTerminal.SANDBOX_TERMINAL_CAPABILITY_HEADER
     );
-    for (const value of ['00000000-0000-4000-8000-000000000001', 'not-an-id', 42]) {
-      expect(workerTerminal.sandboxTerminalIdSchema.safeParse(value).success).toBe(
-        sdkTerminal.sandboxTerminalIdSchema.safeParse(value).success
-      );
-    }
-    for (const value of [
-      { type: 'resize', cols: 1, rows: 1 },
-      { type: 'resize', cols: 1000, rows: 500 },
-      { type: 'resize', cols: 1001, rows: 500 },
-      { type: 'resize', cols: 80, rows: 24, extra: true },
-    ]) {
-      const worker = workerTerminal.sandboxTerminalClientMessageSchema.safeParse(value);
-      const sdk = sdkTerminal.sandboxTerminalClientMessageSchema.safeParse(value);
-      expect(worker.success).toBe(sdk.success);
-      if (worker.success && sdk.success) expect(worker.data).toEqual(sdk.data);
-    }
-    for (const value of [
-      { type: 'exit', exitCode: 0, signal: null },
-      { type: 'exit', exitCode: null, signal: 'SIGTERM' },
-      { type: 'exit', exitCode: 0, signal: null, extra: true },
-    ]) {
-      const worker = workerTerminal.sandboxTerminalExitMessageSchema.safeParse(value);
-      const sdk = sdkTerminal.sandboxTerminalExitMessageSchema.safeParse(value);
-      expect(worker.success).toBe(sdk.success);
-      if (worker.success && sdk.success) expect(worker.data).toEqual(sdk.data);
-    }
-    for (const [controlUrl, terminalId] of [
-      ['https://example.test/sandbox-control/sbx', 'terminal/1'],
-      ['https://example.test/other/sbx', 'terminal-1'],
-      ['not a url', 'terminal-1'],
-    ]) {
-      expect(workerTerminal.sandboxTerminalUrl(controlUrl, terminalId)).toBe(
-        sdkTerminal.sandboxTerminalUrl(controlUrl, terminalId)
-      );
-    }
+    expect(workerTerminal.sandboxTerminalIdSchema).toBe(sdkTerminal.sandboxTerminalIdSchema);
+    expect(workerTerminal.sandboxTerminalSizeSchema).toBe(sdkTerminal.sandboxTerminalSizeSchema);
+    expect(workerTerminal.sandboxTerminalClientMessageSchema).toBe(
+      sdkTerminal.sandboxTerminalClientMessageSchema
+    );
+    expect(workerTerminal.sandboxTerminalExitMessageSchema).toBe(
+      sdkTerminal.sandboxTerminalExitMessageSchema
+    );
+    expect(workerTerminal.sandboxTerminalUrl).toBe(sdkTerminal.sandboxTerminalUrl);
   });
 
   it('keeps the isolated wrapper close codes aligned with the shared contract', () => {

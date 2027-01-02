@@ -42,9 +42,8 @@ export const SANDBOX_TERMINAL_ACTIVITY_WINDOW_MS = 30_000;
 /**
  * Close codes a terminal client acts on. Any close without an `exit` message may
  * reconnect. This mirrors the canonical `TERMINAL_CLOSE_CODES` in
- * `@kilocode/app-shared/control-plane`; the isolated wrapper build cannot
- * resolve workspace packages, so `terminal-contract.parity.test.ts` holds the
- * two definitions equal.
+ * `@kilocode/app-shared/control-plane`, which the standalone SDK cannot depend
+ * on; `terminal-contract.parity.test.ts` holds the two definitions equal.
  */
 export const SANDBOX_TERMINAL_CLOSE = {
   /** The shell exited; an `exit` message came first. Do not reconnect. */

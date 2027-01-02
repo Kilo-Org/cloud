@@ -1364,6 +1364,8 @@ describe('account access connection release', () => {
 });
 
 describe('runtime handle store connection release', () => {
+  // A versioned authority answer keeps the `subject_operations` fence in the recheck query.
+  const RUNTIME_ORG_LIST_OK: UtsOrgsListResponse = { ...ORG_LIST_OK, authority_version: 7 };
   const RUNTIME_BINDING = {
     grantId: testUuid(41),
     sessionId: 'agent_runtime_handle_faults',
@@ -1396,9 +1398,11 @@ describe('runtime handle store connection release', () => {
     return query => {
       const text = query.text.toLowerCase();
       if (!text.includes('from "uts"."runtime_handles"')) return undefined;
-      if (text.includes('fenced') || text.includes('subject_operations'))
-        return arrayRows(query, [RUNTIME_BINDING, false]);
-      return arrayRows(query, [RUNTIME_BINDING, ACCOUNT, orgId]);
+      // The pre-read selects the grant's org; the post-authority recheck selects only the
+      // binding and its version fence, regardless of whether the fence renders a subquery.
+      if (text.includes('"sandbox_grants"."org_id"'))
+        return arrayRows(query, [RUNTIME_BINDING, ACCOUNT, orgId]);
+      return arrayRows(query, [RUNTIME_BINDING, false]);
     };
   }
 
@@ -1466,7 +1470,7 @@ describe('runtime handle store connection release', () => {
     const response = await handleRuntimeHandleRequest(
       runtimeRequest(credential),
       runtimeDeps(
-        async () => ORG_LIST_OK,
+        async () => RUNTIME_ORG_LIST_OK,
         async () => {
           throw new Error('unexpected SSO read');
         },
@@ -1571,7 +1575,7 @@ describe('runtime handle store connection release', () => {
     expect(activeClients.size).toBe(0);
     expect(connectedIds).toHaveLength(3);
     expect(connectedIds.every(id => endedClients.has(id))).toBe(true);
-    gate.resolve(ORG_LIST_OK);
+    gate.resolve(RUNTIME_ORG_LIST_OK);
     const responses = await Promise.all(requests);
     for (const response of responses) expect(response.status).toBe(200);
     expect(connectedIds).toHaveLength(6);

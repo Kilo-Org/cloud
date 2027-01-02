@@ -1569,8 +1569,7 @@ describe('dangerous turn runner workflow wiring', () => {
       buildOptions({ mode: 'dangerous', signal, workflowToolContext: makeWorkflowCtx() })
     );
 
-    expect(executeWebMcpToolCall).toHaveBeenCalledOnce();
-    expect(executeWebMcpToolCall).toHaveBeenCalledWith(
+    expect(executeWebMcpToolCall).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ name: 'double', tabId: 7 }),
       { conversationId: 'conversation-1', kind: 'panel', panelId: 'panel-1' },
       signal

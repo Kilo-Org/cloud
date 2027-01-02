@@ -6947,14 +6947,12 @@ export const createBrowserRuntime = ({
     }: { readonly caller: BrowserCaller; readonly tabId: number; readonly takeOver?: boolean },
     task: () => Promise<EvalTabResult>
   ): Promise<BrowserWebMcpOutcome> => {
-    // A CLI agent reaches WebMCP through browser_webmcp_list / browser_webmcp_call inside runTool, where its grants
-    // and per-tab session state are already checked.
-    if (caller.kind === 'agent') {
+    // Only the side panel may use these messages; other callers go through runTool checks.
+    if (caller.kind !== 'panel') {
       return {
         kind: 'result',
         result: {
-          error:
-            'Agent sessions must use browser_webmcp_list or browser_webmcp_call to access WebMCP tools.',
+          error: 'WebMCP messages are only available to the side panel.',
           ok: false,
         },
       };
@@ -6996,7 +6994,7 @@ export const createBrowserRuntime = ({
     });
   };
 
-  const discoverWebMcp = async (input: BrowserWebMcpDiscoverInput): Promise<BrowserWebMcpOutcome> =>
+  const discoverWebMcp = (input: BrowserWebMcpDiscoverInput): Promise<BrowserWebMcpOutcome> =>
     runWebMcp(input, async () => {
       if (scriptingApi === undefined) {
         return { error: 'WebMCP discovery API is unavailable.', ok: false };
@@ -7011,10 +7009,10 @@ export const createBrowserRuntime = ({
       return discovery.ok ? { ok: true, value: discovery.value } : discovery;
     });
 
-  const executeWebMcp = async (input: BrowserWebMcpExecuteInput): Promise<BrowserWebMcpOutcome> =>
-    runWebMcp(input, async () => {
+  const executeWebMcp = (input: BrowserWebMcpExecuteInput): Promise<BrowserWebMcpOutcome> =>
+    runWebMcp(input, () => {
       if (scriptingApi === undefined) {
-        return { error: 'WebMCP execution API is unavailable.', ok: false };
+        return Promise.resolve({ error: 'WebMCP execution API is unavailable.', ok: false });
       }
 
       return executeWebMcpToolInTab({

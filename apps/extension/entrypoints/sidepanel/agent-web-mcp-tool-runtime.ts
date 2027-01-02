@@ -134,13 +134,6 @@ export const executeWebMcpToolCall = async (
       }
     }
 
-    if ('takeOver' in parsedResponse.response) {
-      return {
-        error: 'The tab is still held by another browser session (tab_busy). Retry the call.',
-        ok: false,
-      };
-    }
-
     if (!parsedResponse.response.result.ok) {
       return parsedResponse.response.result;
     }

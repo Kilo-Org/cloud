@@ -367,7 +367,8 @@ describe('webmcp tool executor', () => {
         'The tab stays with Kilo CLI session. Ask the user to stop that session or choose another tab.',
       ok: false,
     });
-    expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+    // eslint-disable-next-line vitest/prefer-called-times -- the one-call assertion is the behavior under test
+    expect(mocks.sendMessage).toHaveBeenCalledOnce();
   });
 
   it('reports tab_busy when the confirmed retry still asks for take-over', async () => {

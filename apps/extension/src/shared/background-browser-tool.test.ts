@@ -383,6 +383,52 @@ describe('background browser tool branch', () => {
     expect(executeScript).not.toHaveBeenCalled();
   });
 
+  it('refuses WebMCP messages from non-panel callers even when the tab is free', async () => {
+    const { api: debuggerApi } = createFakeDebuggerApi();
+    const tabs = new Map([
+      [62, { groupId: 7, id: 62, title: 'Example', url: 'https://example.com/' }],
+    ]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const executeScript = vi.fn(async () => [
+      { documentId: 'doc-1', result: { origin: 'https://example.com', tools: [] } },
+    ]);
+    const scriptingApi: BrowserScriptingApi = { executeScript };
+
+    const workflowCaller = { kind: 'workflow', runId: 'run-1' } as const;
+    const discovery = await handleTabDebuggerRequest({
+      debuggerApi,
+      request: { caller: workflowCaller, tabId: 62, type: WEB_MCP_DISCOVER_MESSAGE },
+      scriptingApi,
+      tabsApi,
+    });
+    const execution = await handleTabDebuggerRequest({
+      debuggerApi,
+      request: {
+        arguments: '{}',
+        caller: workflowCaller,
+        definitionSignature: 'sig',
+        documentId: 'doc-1',
+        tabId: 62,
+        toolName: 'double',
+        type: WEB_MCP_EXECUTE_MESSAGE,
+      },
+      scriptingApi,
+      tabsApi,
+    });
+
+    expect(discovery).toMatchObject({
+      ok: true,
+      result: { ok: false },
+      type: WEB_MCP_DISCOVER_MESSAGE,
+    });
+    expect(execution).toMatchObject({
+      ok: true,
+      result: { ok: false },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+    expect(executeScript).not.toHaveBeenCalled();
+  });
+
   it('runs WebMCP discovery and execution after the panel confirms a take-over', async () => {
     const { api: debuggerApi } = createFakeDebuggerApi();
     const tabs = new Map([
@@ -394,12 +440,12 @@ describe('background browser tool branch', () => {
       group: async () => 7,
     };
     const tabGroupsApi: BrowserTabGroupsApi = { update: async () => undefined };
-    const executeScript = vi.fn(
-      async (details: Parameters<BrowserScriptingApi['executeScript']>[0]) =>
-        details.target !== undefined && 'documentIds' in (details.target as Record<string, unknown>)
-          ? [{ result: { ok: true, value: 'done' } }]
-          : [{ documentId: 'doc-1', result: { origin: 'https://example.com', tools: [] } }]
-    );
+    const executeScript = vi
+      .fn<BrowserScriptingApi['executeScript']>()
+      .mockResolvedValueOnce([
+        { documentId: 'doc-1', result: { origin: 'https://example.com', tools: [] } },
+      ])
+      .mockResolvedValueOnce([{ result: { ok: true, value: 'done' } }]);
     const scriptingApi: BrowserScriptingApi = { executeScript };
     const runtime = getBrowserRuntime({
       debuggerApi,

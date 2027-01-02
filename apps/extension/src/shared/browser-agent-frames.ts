@@ -1948,7 +1948,7 @@ export const captureAgentSnapshotView = async (
     readonly rootFrameId?: string | undefined;
     /** The call's shared frame inventory reader; falls back to reading the tab's frames once. */
     readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
-    /** Whether to assemble `text`; defaults to true. False leaves `text` empty and skips rendering and masking. */
+    /** Whether to assemble `text`; defaults to true. False leaves `text` empty and skips rendering and text masking, while `lines` are still filtered and masked. */
     readonly renderText?: boolean | undefined;
   } = {}
 ): Promise<AgentSnapshotView> => {

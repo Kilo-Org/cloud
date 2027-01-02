@@ -19,6 +19,10 @@ import type { LocalAgentStorageArea } from './storage';
  */
 
 export const LOCAL_AGENT_CONTROLLERS_STORAGE_KEY = 'session:kiloLocalAgentControllers';
+/** Mutable per-session tab membership, kept out of the watched controller record. */
+export const LOCAL_AGENT_SESSION_TABS_STORAGE_KEY = 'session:kiloLocalAgentSessionTabs';
+export const localAgentSessionTabsSchema = z.record(z.string(), z.array(z.number().int()));
+export type LocalAgentSessionTabs = z.infer<typeof localAgentSessionTabsSchema>;
 /** What a disconnected controller's calls answer, with the `user_stopped` code. */
 export const LOCAL_AGENT_DISCONNECTED_MESSAGE = 'The user disconnected this agent.';
 /** Enough stopped handles to answer a CLI that raced its own revoke, and nothing more. */
@@ -152,16 +156,153 @@ const emptyRegistryState = (): LocalAgentRegistryState => ({
   stopped: [],
 });
 
+const applyTabMembership = (
+  state: LocalAgentRegistryState,
+  tabsByHandle: LocalAgentSessionTabs
+): LocalAgentRegistryState => {
+  const hasTabs = (sessionHandle: string): boolean => Object.hasOwn(tabsByHandle, sessionHandle);
+
+  return {
+    ...state,
+    controllers: state.controllers.map(controller => ({
+      ...controller,
+      sessions: controller.sessions.map(session =>
+        hasTabs(session.sessionHandle)
+          ? { ...session, tabs: [...(tabsByHandle[session.sessionHandle] ?? [])] }
+          : session
+      ),
+    })),
+    endedSessions: state.endedSessions.map(session =>
+      hasTabs(session.sessionHandle)
+        ? { ...session, tabs: [...(tabsByHandle[session.sessionHandle] ?? [])] }
+        : session
+    ),
+  };
+};
+
 const loadRegistryState = async (
   storage: LocalAgentStorageArea
 ): Promise<{ readable: boolean; state: LocalAgentRegistryState }> => {
-  const parsed = localAgentControllersSchema.safeParse(
-    await storage.getItem(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY)
-  );
+  // Both keys load together so legacy inline tabs remain a fallback until the
+  // dedicated tab membership key has an entry for that handle.
+  const [rawControllers, rawTabs] = await Promise.all([
+    storage.getItem(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY),
+    Promise.resolve(storage.getItem(LOCAL_AGENT_SESSION_TABS_STORAGE_KEY)).catch(() => null),
+  ]);
+  const parsed = localAgentControllersSchema.safeParse(rawControllers);
+  const parsedTabs = localAgentSessionTabsSchema.safeParse(rawTabs);
 
   return parsed.success
-    ? { readable: true, state: parsed.data }
+    ? {
+        readable: true,
+        state: applyTabMembership(parsed.data, parsedTabs.success ? parsedTabs.data : {}),
+      }
     : { readable: false, state: emptyRegistryState() };
+};
+
+const sameNumbers = (first: readonly number[], second: readonly number[]): boolean =>
+  first.length === second.length && first.every((value, index) => value === second[index]);
+
+const tabsMapOf = (state: LocalAgentRegistryState): LocalAgentSessionTabs => {
+  const tabs: LocalAgentSessionTabs = {};
+
+  for (const controller of state.controllers) {
+    for (const session of controller.sessions) {
+      if (session.tabs !== undefined) {
+        tabs[session.sessionHandle] = [...session.tabs];
+      }
+    }
+  }
+
+  for (const session of state.endedSessions) {
+    tabs[session.sessionHandle] = [...session.tabs];
+  }
+
+  return tabs;
+};
+
+const sameTabsMap = (first: LocalAgentSessionTabs, second: LocalAgentSessionTabs): boolean => {
+  const firstKeys = Object.keys(first);
+
+  if (firstKeys.length !== Object.keys(second).length) {
+    return false;
+  }
+
+  return firstKeys.every(
+    key => Object.hasOwn(second, key) && sameNumbers(first[key] ?? [], second[key] ?? [])
+  );
+};
+
+const sameStringList = (first: readonly string[], second: readonly string[]): boolean =>
+  first.length === second.length && first.every((value, index) => value === second[index]);
+
+/** Compares the watched controller record independently of mutable tab membership. */
+const sameRegistryMetadata = (
+  first: LocalAgentRegistryState,
+  second: LocalAgentRegistryState
+): boolean => {
+  if (
+    !sameStringList(first.revoked, second.revoked) ||
+    !sameStringList(first.stopped, second.stopped) ||
+    first.controllers.length !== second.controllers.length ||
+    first.endedSessions.length !== second.endedSessions.length
+  ) {
+    return false;
+  }
+
+  for (let index = 0; index < first.controllers.length; index += 1) {
+    const left = first.controllers[index];
+    const right = second.controllers[index];
+
+    if (
+      left === undefined ||
+      right === undefined ||
+      left.connectedAt !== right.connectedAt ||
+      left.controllerId !== right.controllerId ||
+      left.hubId !== right.hubId ||
+      left.transport !== right.transport ||
+      left.sessions.length !== right.sessions.length
+    ) {
+      return false;
+    }
+
+    for (let sessionIndex = 0; sessionIndex < left.sessions.length; sessionIndex += 1) {
+      const leftSession = left.sessions[sessionIndex];
+      const rightSession = right.sessions[sessionIndex];
+
+      if (
+        leftSession === undefined ||
+        rightSession === undefined ||
+        leftSession.cliVersion !== rightSession.cliVersion ||
+        leftSession.cwd !== rightSession.cwd ||
+        leftSession.groupId !== rightSession.groupId ||
+        leftSession.openedAt !== rightSession.openedAt ||
+        leftSession.sessionHandle !== rightSession.sessionHandle ||
+        leftSession.sessionId !== rightSession.sessionId ||
+        leftSession.title !== rightSession.title
+      ) {
+        return false;
+      }
+    }
+  }
+
+  for (let index = 0; index < first.endedSessions.length; index += 1) {
+    const left = first.endedSessions[index];
+    const right = second.endedSessions[index];
+
+    if (
+      left === undefined ||
+      right === undefined ||
+      left.endedAt !== right.endedAt ||
+      left.groupId !== right.groupId ||
+      left.sessionHandle !== right.sessionHandle ||
+      left.title !== right.title
+    ) {
+      return false;
+    }
+  }
+
+  return true;
 };
 
 const withStopped = (
@@ -173,9 +314,12 @@ const withStopped = (
 export const loadLocalAgentControllers = async (
   storage: LocalAgentStorageArea
 ): Promise<LocalAgentController[]> => {
-  const { state } = await loadRegistryState(storage);
+  // The connected-agents list only needs the watched controller record; tab
+  // membership lives in a separate key and is read by the registry snapshot.
+  const raw = await storage.getItem(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY);
+  const parsed = localAgentControllersSchema.safeParse(raw);
 
-  return state.controllers;
+  return parsed.success ? parsed.data.controllers : [];
 };
 
 const replaceSessions = (
@@ -193,24 +337,26 @@ const replaceSessions = (
 const withTabGroupState = (
   session: LocalAgentSession,
   entry: PersistedTabGroupSession
-): LocalAgentSession => ({
-  cliVersion: session.cliVersion,
-  cwd: session.cwd,
-  ...(entry.groupId === undefined ? {} : { groupId: entry.groupId }),
-  openedAt: session.openedAt,
-  sessionHandle: session.sessionHandle,
-  sessionId: session.sessionId,
-  tabs: [...entry.tabs],
-  title: entry.title,
-});
+): LocalAgentSession => {
+  const tabsChanged = !sameNumbers(session.tabs ?? [], entry.tabs);
+  const tabs = tabsChanged ? entry.tabs : session.tabs;
 
-const sameTabGroupState = (first: LocalAgentSession, second: LocalAgentSession): boolean =>
-  first.groupId === second.groupId &&
-  first.title === second.title &&
-  first.tabs !== undefined &&
-  second.tabs !== undefined &&
-  first.tabs.length === second.tabs.length &&
-  first.tabs.every((tabId, index) => tabId === second.tabs?.[index]);
+  return {
+    cliVersion: session.cliVersion,
+    cwd: session.cwd,
+    ...(entry.groupId === undefined ? {} : { groupId: entry.groupId }),
+    openedAt: session.openedAt,
+    sessionHandle: session.sessionHandle,
+    sessionId: session.sessionId,
+    ...(tabs === undefined ? {} : { tabs: [...tabs] }),
+    title: entry.title,
+  };
+};
+
+const sameTabGroupState = (session: LocalAgentSession, entry: PersistedTabGroupSession): boolean =>
+  session.groupId === entry.groupId &&
+  session.title === entry.title &&
+  sameNumbers(session.tabs ?? [], entry.tabs);
 
 /** A cached snapshot is the base for later mutations, so callers get their own copy. */
 const copySession = (session: LocalAgentSession): LocalAgentSession => ({
@@ -300,6 +446,10 @@ export const createLocalAgentControllerRegistry = ({
     await storage.setItem(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, state);
   };
 
+  const writeSessionTabs = async (state: LocalAgentRegistryState): Promise<void> => {
+    await storage.setItem(LOCAL_AGENT_SESSION_TABS_STORAGE_KEY, tabsMapOf(state));
+  };
+
   const invalidate = (): void => {
     generation += 1;
     cache = null;
@@ -370,17 +520,28 @@ export const createLocalAgentControllerRegistry = ({
       const { next, result: value } = await task(snapshot);
 
       if (next !== undefined) {
-        try {
-          await writeState(next);
-        } catch (error) {
-          invalidate();
-          throw error;
-        }
+        const metadataChanged = !sameRegistryMetadata(snapshot.state, next);
+        const tabsChanged = !sameTabsMap(tabsMapOf(snapshot.state), tabsMapOf(next));
 
-        if (startGeneration === generation) {
-          generation += 1;
-          pendingLoad = null;
-          cache = withinCacheBounds(next) ? snapshotOf(next, now() + DEFAULT_CACHE_TTL_MS) : null;
+        if (metadataChanged || tabsChanged) {
+          try {
+            if (metadataChanged) {
+              await writeState(next);
+            }
+
+            if (tabsChanged) {
+              await writeSessionTabs(next);
+            }
+          } catch (error) {
+            invalidate();
+            throw error;
+          }
+
+          if (startGeneration === generation) {
+            generation += 1;
+            pendingLoad = null;
+            cache = withinCacheBounds(next) ? snapshotOf(next, now() + DEFAULT_CACHE_TTL_MS) : null;
+          }
         }
       }
 
@@ -733,15 +894,11 @@ export const createLocalAgentControllerRegistry = ({
 
               if (entry === undefined) {
                 nextSessions.push(session);
+              } else if (sameTabGroupState(session, entry)) {
+                nextSessions.push(session);
               } else {
-                const next = withTabGroupState(session, entry);
-
-                if (sameTabGroupState(session, next)) {
-                  nextSessions.push(session);
-                } else {
-                  changed = true;
-                  nextSessions.push(next);
-                }
+                changed = true;
+                nextSessions.push(withTabGroupState(session, entry));
               }
             }
           }
@@ -764,6 +921,10 @@ export const createLocalAgentControllerRegistry = ({
             // A stale snapshot may still report a removed handle live; only browser ended state refreshes tabs.
             // Only the registry creates or retires ended rows.
             if (entry === undefined || !entry.ended) {
+              return session;
+            }
+
+            if (session.groupId === entry.groupId && sameNumbers(session.tabs, entry.tabs)) {
               return session;
             }
 

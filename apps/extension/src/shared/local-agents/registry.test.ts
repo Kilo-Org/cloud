@@ -5,12 +5,14 @@ import { LOCAL_AGENT_ERROR_CODES } from './jsonrpc';
 import {
   DEFAULT_CACHE_TTL_MS,
   LOCAL_AGENT_CONTROLLERS_STORAGE_KEY,
+  LOCAL_AGENT_SESSION_TABS_STORAGE_KEY,
   MAX_CACHED_CONTROLLERS,
   MAX_CACHED_SESSIONS,
   createLocalAgentControllerRegistry,
   createRegistryTabGroupPersistence,
   loadLocalAgentControllers,
   localAgentControllersSchema,
+  localAgentSessionTabsSchema,
 } from './registry';
 import type { LocalAgentStorageArea, LocalAgentStorageKey } from './storage';
 
@@ -1170,5 +1172,168 @@ describe('canonical tab-group session storage', () => {
 
     expect(parsed.endedSessions).toStrictEqual([]);
     expect(parsed.controllers[0]?.sessions[0]).toStrictEqual(legacySession);
+  });
+
+  it('writes only the dedicated tab key for tab-only updates and skips no-op writes', async () => {
+    const backing = createMemoryStorage();
+    const writes: { key: LocalAgentStorageKey; value: unknown }[] = [];
+    const storage: LocalAgentStorageArea = {
+      getItem: key => backing.getItem(key),
+      removeItem: key => backing.removeItem(key),
+      setItem: (key, value) => {
+        writes.push({ key, value });
+        return backing.setItem(key, value);
+      },
+    };
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage,
+    });
+    const persistence = createRegistryTabGroupPersistence(registry);
+
+    await registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
+    const opened = await registry.openSession(CONTROLLER_ID, SESSION);
+    writes.length = 0;
+
+    const live = {
+      ended: false,
+      sessionHandle: opened.sessionHandle,
+      tabs: [1, 2],
+      title: SESSION.title,
+    };
+    await persistence.write([live]);
+
+    expect(writes.map(write => write.key)).toStrictEqual([LOCAL_AGENT_SESSION_TABS_STORAGE_KEY]);
+    expect(
+      localAgentSessionTabsSchema.parse(backing.items.get(LOCAL_AGENT_SESSION_TABS_STORAGE_KEY))
+    ).toStrictEqual({ [opened.sessionHandle]: [1, 2] });
+    expect(
+      localAgentControllersSchema.parse(backing.items.get(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY))
+        .controllers[0]?.sessions[0]?.tabs
+    ).toBeUndefined();
+
+    writes.length = 0;
+    await persistence.write([live]);
+    expect(writes).toStrictEqual([]);
+
+    const updated = { ...live, groupId: 7, title: 'Work' };
+    await persistence.write([updated]);
+    expect(writes.map(write => write.key)).toStrictEqual([LOCAL_AGENT_CONTROLLERS_STORAGE_KEY]);
+
+    writes.length = 0;
+    await persistence.write([updated]);
+    expect(writes).toStrictEqual([]);
+  });
+
+  it('falls back to legacy inline tabs and lets the dedicated key take precedence', async () => {
+    const storage = createMemoryStorage();
+    storage.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, {
+      controllers: [
+        {
+          connectedAt: 1000,
+          controllerId: CONTROLLER_ID,
+          sessions: [
+            {
+              cliVersion: '1',
+              cwd: '/tmp',
+              openedAt: 1000,
+              sessionHandle: CONTROLLER_ID,
+              sessionId: 'session-1',
+              tabs: [4, 5],
+              title: 'Work',
+            },
+          ],
+          transport: 'native',
+        },
+      ],
+      revoked: [],
+      stopped: [],
+    });
+    const { registry } = createRegistry(storage);
+
+    await expect(registry.readTabGroupSessions()).resolves.toStrictEqual([
+      {
+        ended: false,
+        sessionHandle: CONTROLLER_ID,
+        tabs: [4, 5],
+        title: 'Work',
+      },
+    ]);
+
+    storage.items.set(LOCAL_AGENT_SESSION_TABS_STORAGE_KEY, { [CONTROLLER_ID]: [9] });
+    registry.invalidate();
+
+    await expect(registry.readTabGroupSessions()).resolves.toStrictEqual([
+      {
+        ended: false,
+        sessionHandle: CONTROLLER_ID,
+        tabs: [9],
+        title: 'Work',
+      },
+    ]);
+  });
+
+  it('drops discarded and adopted handles from both storage keys', async () => {
+    const { registry, storage } = createRegistry();
+    const persistence = createRegistryTabGroupPersistence(registry);
+
+    await registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
+    await registry.registerController({
+      controllerId: SECOND_CONTROLLER_ID,
+      transport: 'native',
+    });
+    const discarded = await registry.openSession(CONTROLLER_ID, SESSION);
+    const adopted = await registry.openSession(CONTROLLER_ID, SESSION);
+    const kept = await registry.openSession(SECOND_CONTROLLER_ID, SESSION);
+    await persistence.write([
+      {
+        ended: false,
+        sessionHandle: discarded.sessionHandle,
+        tabs: [1],
+        title: SESSION.title,
+      },
+      {
+        ended: false,
+        sessionHandle: adopted.sessionHandle,
+        tabs: [2],
+        title: SESSION.title,
+      },
+      {
+        ended: false,
+        sessionHandle: kept.sessionHandle,
+        tabs: [3],
+        title: SESSION.title,
+      },
+    ]);
+
+    await registry.closeSession(CONTROLLER_ID, discarded.sessionHandle, { discard: true });
+    await persistence.write(
+      [
+        {
+          ended: false,
+          sessionHandle: kept.sessionHandle,
+          tabs: [3],
+          title: SESSION.title,
+        },
+      ],
+      { adopted: [adopted.sessionHandle] }
+    );
+
+    const tabs = localAgentSessionTabsSchema.parse(
+      storage.items.get(LOCAL_AGENT_SESSION_TABS_STORAGE_KEY)
+    );
+    expect(tabs[discarded.sessionHandle]).toBeUndefined();
+    expect(tabs[adopted.sessionHandle]).toBeUndefined();
+    expect(tabs[kept.sessionHandle]).toStrictEqual([3]);
+    const controllers = localAgentControllersSchema.parse(
+      storage.items.get(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY)
+    );
+    expect(controllers.endedSessions).toStrictEqual([]);
+    expect(
+      controllers.controllers
+        .flatMap(controller => controller.sessions)
+        .map(session => session.sessionHandle)
+    ).toStrictEqual([kept.sessionHandle]);
   });
 });

@@ -39,7 +39,7 @@ const SecurityDismissDraftSchema = z.object({
   comment: z.string(),
   lastError: z.string().nullable(),
   retryable: z.boolean().nullable(),
-  lastErrorKey: z.string().nullable().default(null),
+  lastErrorKey: z.string().nullable().optional(),
 });
 
 export type SecurityDismissDraft = z.infer<typeof SecurityDismissDraftSchema>;
@@ -189,7 +189,7 @@ export type SecurityDismissFailure = {
 export function securityDismissFailureCopy(
   draft: {
     lastError: string | null;
-    lastErrorKey: string | null | undefined;
+    lastErrorKey?: string | null | undefined;
   },
   canManageBilling: boolean
 ): string {

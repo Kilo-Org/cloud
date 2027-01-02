@@ -13114,7 +13114,7 @@ describe('download-performance', () => {
     const stored: PersistedResponseInterceptState[] = [];
     let failedArmWrite = false;
     const persistence = createStorageSessionResponseInterceptPersistence({
-      getItem: () => undefined,
+      getItem: () => null,
       setItem: (_key, state) => {
         if (!failedArmWrite && state.armed.some(entry => entry.tabId === TAB_ID)) {
           failedArmWrite = true;

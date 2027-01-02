@@ -13,6 +13,7 @@ import type { SQL } from 'drizzle-orm';
 import { buildAgentEnvVarAad, parseGcpKmsEnvelope } from '@kilocode/encryption';
 import type { AwsNetworkSecretRef } from '@kilocode/worker-utils/network-secrets';
 import { inMemoryKmsSealer } from './kms-test-double';
+import { createTestDatabase } from './environment-test-db';
 import type { NetworkSecretWrites } from './network-secret-storage';
 import { ENVIRONMENT_LIMITS, type EnvironmentOwner } from './environment-contracts';
 import type { EnvironmentTransaction } from './environment-service';
@@ -35,11 +36,6 @@ const RUN_ID = '33333333-3333-4333-8333-333333333333';
 const ORG_ID = '44444444-4444-4444-8444-444444444444';
 const OWNER: EnvironmentOwner = { type: 'user', id: 'user-1' };
 const ORG_OWNER: EnvironmentOwner = { type: 'organization', id: ORG_ID };
-
-type RecordedStatement =
-  | { kind: 'select'; table: unknown }
-  | { kind: 'insert'; table: unknown; rows: unknown }
-  | { kind: 'update'; table: unknown; values: Record<string, unknown> };
 
 function targetRow(overrides: Partial<CloudAgentEnvironment> = {}): CloudAgentEnvironment {
   return {
@@ -82,98 +78,21 @@ function createFakeDatabase(
   target: CloudAgentEnvironment | null,
   storedVariables: StoredVariableFixture[] = []
 ) {
-  const statements: RecordedStatement[] = [];
-
-  class SelectQuery {
-    private table: unknown = undefined;
-    constructor(private selection: unknown) {}
-    from(table: unknown) {
-      this.table = table;
-      return this;
-    }
-    where() {
-      return this;
-    }
-    orderBy() {
-      return this;
-    }
-    for() {
-      return this;
-    }
-    private async run(): Promise<unknown[]> {
-      statements.push({ kind: 'select', table: this.table });
-      if (this.table === cloud_agent_environments && target !== null) return [target];
-      if (this.table === cloud_agent_environment_vars) return storedVariables;
+  const { db, statements } = createTestDatabase<EnvironmentTransaction>({
+    select: ({ table }) => {
+      if (table === cloud_agent_environments && target !== null) return [target];
+      if (table === cloud_agent_environment_vars) return storedVariables;
       return [];
-    }
-    then<TResult1 = unknown[], TResult2 = never>(
-      onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
-      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-    ): Promise<TResult1 | TResult2> {
-      return this.run().then(onfulfilled, onrejected);
-    }
-  }
-
-  class InsertQuery {
-    private rows: unknown = undefined;
-    constructor(private table: unknown) {}
-    values(rows: unknown) {
-      this.rows = rows;
-      return this;
-    }
-    returning() {
-      return this;
-    }
-    onConflictDoUpdate() {
-      return this;
-    }
-    private async run(): Promise<unknown> {
-      statements.push({ kind: 'insert', table: this.table, rows: this.rows });
-      if (this.table === cloud_agent_environments) return [{ id: DRAFT_ENV_ID }];
-      if (this.table === cloud_agent_environment_setup_runs) return [{ id: RUN_ID }];
+    },
+    insert: ({ table }) => {
+      if (table === cloud_agent_environments) return [{ id: DRAFT_ENV_ID }];
+      if (table === cloud_agent_environment_setup_runs) return [{ id: RUN_ID }];
       return undefined;
-    }
-    then<TResult1 = unknown, TResult2 = never>(
-      onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
-      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-    ): Promise<TResult1 | TResult2> {
-      return this.run().then(onfulfilled, onrejected);
-    }
-  }
-
-  class UpdateQuery {
-    private values: Record<string, unknown> = {};
-    constructor(private table: unknown) {}
-    set(values: Record<string, unknown>) {
-      this.values = values;
-      return this;
-    }
-    where() {
-      return this;
-    }
-    returning() {
-      return this;
-    }
-    private async run(): Promise<unknown> {
-      statements.push({ kind: 'update', table: this.table, values: this.values });
-      return undefined;
-    }
-    then<TResult1 = unknown, TResult2 = never>(
-      onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
-      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-    ): Promise<TResult1 | TResult2> {
-      return this.run().then(onfulfilled, onrejected);
-    }
-  }
-
-  const db = {
-    select: (selection?: unknown) => new SelectQuery(selection),
-    insert: (table: unknown) => new InsertQuery(table),
-    update: (table: unknown) => new UpdateQuery(table),
-  };
+    },
+  });
 
   return {
-    db: db as unknown as EnvironmentTransaction,
+    db,
     statements,
     draftEnvironment: () => {
       const statement = statements.find(
@@ -221,14 +140,6 @@ async function createDraftWithTarget(options: {
   };
 }
 
-type LockStatement = {
-  kind: 'select' | 'insert' | 'update' | 'delete';
-  table: unknown;
-  forStrength?: string;
-  rows?: unknown;
-  values?: Record<string, unknown>;
-};
-
 type LockFakeConfig = {
   select?: (info: {
     table: unknown;
@@ -240,136 +151,15 @@ type LockFakeConfig = {
 };
 
 function createLockFakeDatabase(config: LockFakeConfig = {}) {
-  const statements: LockStatement[] = [];
-
-  class SelectQuery {
-    private table: unknown = undefined;
-    private forStrength: string | undefined = undefined;
-    constructor(private selection: unknown) {}
-    from(table: unknown) {
-      this.table = table;
-      return this;
-    }
-    leftJoin() {
-      return this;
-    }
-    where() {
-      return this;
-    }
-    orderBy() {
-      return this;
-    }
-    limit() {
-      return this;
-    }
-    groupBy() {
-      return this;
-    }
-    for(strength: string) {
-      this.forStrength = strength;
-      return this;
-    }
-    private async run(): Promise<unknown[]> {
-      statements.push({
-        kind: 'select',
-        table: this.table,
-        forStrength: this.forStrength,
-      });
-      return config.select
-        ? await config.select({ table: this.table, forStrength: this.forStrength })
-        : [];
-    }
-    then<TResult1 = unknown[], TResult2 = never>(
-      onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
-      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-    ): Promise<TResult1 | TResult2> {
-      return this.run().then(onfulfilled, onrejected);
-    }
-  }
-
-  class InsertQuery {
-    private rows: unknown = undefined;
-    constructor(private table: unknown) {}
-    values(rows: unknown) {
-      this.rows = rows;
-      return this;
-    }
-    returning() {
-      return this;
-    }
-    onConflictDoUpdate() {
-      return this;
-    }
-    private async run(): Promise<unknown> {
-      statements.push({ kind: 'insert', table: this.table, rows: this.rows });
-      return config.insert
-        ? await config.insert({ table: this.table, rows: this.rows })
-        : undefined;
-    }
-    then<TResult1 = unknown, TResult2 = never>(
-      onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
-      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-    ): Promise<TResult1 | TResult2> {
-      return this.run().then(onfulfilled, onrejected);
-    }
-  }
-
-  class UpdateQuery {
-    private values: Record<string, unknown> = {};
-    constructor(private table: unknown) {}
-    set(values: Record<string, unknown>) {
-      this.values = values;
-      return this;
-    }
-    where() {
-      return this;
-    }
-    returning() {
-      return this;
-    }
-    private async run(): Promise<unknown> {
-      statements.push({ kind: 'update', table: this.table, values: this.values });
-      return config.update
-        ? await config.update({ table: this.table, values: this.values })
-        : undefined;
-    }
-    then<TResult1 = unknown, TResult2 = never>(
-      onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
-      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-    ): Promise<TResult1 | TResult2> {
-      return this.run().then(onfulfilled, onrejected);
-    }
-  }
-
-  class DeleteQuery {
-    constructor(private table: unknown) {}
-    where() {
-      return this;
-    }
-    returning() {
-      return this;
-    }
-    private async run(): Promise<unknown> {
-      statements.push({ kind: 'delete', table: this.table });
-      return config.delete ? await config.delete({ table: this.table }) : [];
-    }
-    then<TResult1 = unknown, TResult2 = never>(
-      onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
-      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-    ): Promise<TResult1 | TResult2> {
-      return this.run().then(onfulfilled, onrejected);
-    }
-  }
-
-  const db = {
-    select: (selection?: unknown) => new SelectQuery(selection),
-    insert: (table: unknown) => new InsertQuery(table),
-    update: (table: unknown) => new UpdateQuery(table),
-    delete: (table: unknown) => new DeleteQuery(table),
-  };
+  const { db, statements } = createTestDatabase<EnvironmentTransaction>({
+    select: config.select,
+    insert: config.insert,
+    update: config.update,
+    delete: config.delete,
+  });
 
   return {
-    db: db as unknown as EnvironmentTransaction,
+    db,
     statements,
     lockCounts: () => ({
       orgShare: statements.filter(
@@ -1066,57 +856,29 @@ describe('createSetupRunWithDraft egress required hosts', () => {
 
 describe('cleanupSetupRuns partial index predicate alignment', () => {
   test('uses literal status SQL and aligned predicates for every partial index', async () => {
-    const dialect = new PgDialect();
-    const predicates: Array<{ sql: string; params: unknown[] }> = [];
+    const fake = createTestDatabase<Parameters<typeof cleanupSetupRuns>[0]>({
+      parseWhere: true,
+      select: () => [],
+      insert: () => [],
+      update: () => [],
+      delete: () => [],
+    });
 
-    class CapturingQuery {
-      where(condition: unknown) {
-        if (condition) {
-          const query = dialect.sqlToQuery(condition as SQL);
-          predicates.push({ sql: query.sql, params: query.params });
-        }
-        return this;
-      }
-      innerJoin() {
-        return this;
-      }
-      leftJoin() {
-        return this;
-      }
-      orderBy() {
-        return this;
-      }
-      limit() {
-        return this;
-      }
-      returning() {
-        return this;
-      }
-      set() {
-        return this;
-      }
-      from() {
-        return this;
-      }
-      then<TResult1 = unknown[], TResult2 = never>(
-        onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
-        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-      ): Promise<TResult1 | TResult2> {
-        return Promise.resolve([] as unknown[]).then(onfulfilled, onrejected);
-      }
-    }
+    await cleanupSetupRuns(fake.db, new Date('2026-01-01T00:00:00.000Z'));
 
-    const db = {
-      select: () => new CapturingQuery(),
-      insert: () => new CapturingQuery(),
-      update: () => new CapturingQuery(),
-      delete: () => new CapturingQuery(),
-    };
-
-    await cleanupSetupRuns(
-      db as unknown as Parameters<typeof cleanupSetupRuns>[0],
-      new Date('2026-01-01T00:00:00.000Z')
-    );
+    const predicates = fake.statements.flatMap(statement => {
+      if (
+        statement.kind !== 'select' &&
+        statement.kind !== 'update' &&
+        statement.kind !== 'delete'
+      ) {
+        return [];
+      }
+      const where = statement.where;
+      return where && typeof where === 'object' && 'sql' in where
+        ? [where as { sql: string; params: unknown[] }]
+        : [];
+    });
 
     const findPredicate = (...fragments: string[]) => {
       const predicate = predicates.find(candidate => {
@@ -1196,173 +958,53 @@ type CleanupFakeConfig = {
 };
 
 function createCleanupFakeDatabase(config: CleanupFakeConfig = {}) {
-  const statements: CleanupStatement[] = [];
-  const dialect = new PgDialect();
   let transactionCount = 0;
-  const queryWhere = (condition: unknown) =>
-    condition ? dialect.sqlToQuery(condition as SQL) : undefined;
-
-  const makeDb = (inTransaction: boolean) => {
-    class SelectQuery {
-      private table: unknown = undefined;
-      private forStrength: string | undefined = undefined;
-      private limitValue: number | undefined = undefined;
-      private condition: unknown = undefined;
-      private leftJoinTables: unknown[] = [];
-      constructor(private selection: unknown) {}
-      from(table: unknown) {
-        this.table = table;
-        return this;
+  const { db, statements: recordedStatements } = createTestDatabase<
+    Parameters<typeof cleanupSetupRuns>[0]
+  >({
+    parseWhere: true,
+    recordTransactionStatement: false,
+    transaction: ({ body, txDb }) => {
+      transactionCount += 1;
+      return body(txDb);
+    },
+    select: ({ table, forStrength }) => {
+      if (table === cloud_agent_environment_setup_runs) {
+        if (forStrength === 'update') return config.lockedRuns ?? [];
+        if (!forStrength) return config.discoveryRows ?? [];
       }
-      innerJoin() {
-        return this;
+      if (table === cloud_agent_environments && forStrength === 'update') {
+        return config.lockedEnvironments ?? [];
       }
-      leftJoin(table?: unknown) {
-        this.leftJoinTables.push(table);
-        return this;
+      if (table === organizations && forStrength === 'share') {
+        return config.lockedOrganizations ?? [];
       }
-      where(condition?: unknown) {
-        this.condition = condition;
-        return this;
+      if (table === cloud_agent_environment_vars) {
+        return config.draftNetworkRows ?? [];
       }
-      orderBy() {
-        return this;
-      }
-      limit(value: number) {
-        this.limitValue = value;
-        return this;
-      }
-      groupBy() {
-        return this;
-      }
-      for(strength: string) {
-        this.forStrength = strength;
-        return this;
-      }
-      private async run(): Promise<unknown[]> {
-        statements.push({
-          kind: 'select',
-          table: this.table,
-          forStrength: this.forStrength,
-          limit: this.limitValue,
-          where: queryWhere(this.condition),
-          leftJoinTables: this.leftJoinTables,
-          inTransaction,
-        });
-        if (this.table === cloud_agent_environment_setup_runs) {
-          if (this.forStrength === 'update') return config.lockedRuns ?? [];
-          if (!this.forStrength) return config.discoveryRows ?? [];
-        }
-        if (this.table === cloud_agent_environments && this.forStrength === 'update') {
-          return config.lockedEnvironments ?? [];
-        }
-        if (this.table === organizations && this.forStrength === 'share') {
-          return config.lockedOrganizations ?? [];
-        }
-        if (this.table === cloud_agent_environment_vars) {
-          return config.draftNetworkRows ?? [];
-        }
-        return [];
-      }
-      then<TResult1 = unknown[], TResult2 = never>(
-        onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
-        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-      ): Promise<TResult1 | TResult2> {
-        return this.run().then(onfulfilled, onrejected);
-      }
-    }
-
-    class UpdateQuery {
-      private values: Record<string, unknown> = {};
-      private condition: unknown = undefined;
-      private returningFlag = false;
-      constructor(private table: unknown) {}
-      set(values: Record<string, unknown>) {
-        this.values = values;
-        return this;
-      }
-      where(condition?: unknown) {
-        this.condition = condition;
-        return this;
-      }
-      returning() {
-        this.returningFlag = true;
-        return this;
-      }
-      private async run(): Promise<unknown[]> {
-        statements.push({
-          kind: 'update',
-          table: this.table,
-          values: this.values,
-          returning: this.returningFlag,
-          where: queryWhere(this.condition),
-          inTransaction,
-        });
-        if (this.table !== cloud_agent_environment_setup_runs || inTransaction) return [];
-        if (this.returningFlag) {
-          if ('status' in this.values) {
-            return Array.from({ length: config.abandonedCount ?? 0 }, (_, index) => ({
-              id: `abandoned-${index}`,
-            }));
-          }
-          return Array.from({ length: config.previousConfigurationsCleared ?? 0 }, (_, index) => ({
-            id: `previous-${index}`,
+      return [];
+    },
+    update: ({ table, values, returning, inTransaction }) => {
+      if (table !== cloud_agent_environment_setup_runs || inTransaction) return [];
+      if (returning) {
+        if ('status' in values) {
+          return Array.from({ length: config.abandonedCount ?? 0 }, (_, index) => ({
+            id: `abandoned-${index}`,
           }));
         }
-        return [];
+        return Array.from({ length: config.previousConfigurationsCleared ?? 0 }, (_, index) => ({
+          id: `previous-${index}`,
+        }));
       }
-      then<TResult1 = unknown[], TResult2 = never>(
-        onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
-        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-      ): Promise<TResult1 | TResult2> {
-        return this.run().then(onfulfilled, onrejected);
-      }
-    }
-
-    class DeleteQuery {
-      private condition: unknown = undefined;
-      constructor(private table: unknown) {}
-      where(condition?: unknown) {
-        this.condition = condition;
-        return this;
-      }
-      returning() {
-        return this;
-      }
-      private async run(): Promise<unknown[]> {
-        statements.push({
-          kind: 'delete',
-          table: this.table,
-          where: queryWhere(this.condition),
-          inTransaction,
-        });
-        return config.deleteResult ?? [];
-      }
-      then<TResult1 = unknown[], TResult2 = never>(
-        onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
-        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-      ): Promise<TResult1 | TResult2> {
-        return this.run().then(onfulfilled, onrejected);
-      }
-    }
-
-    return {
-      select: (selection?: unknown) => new SelectQuery(selection),
-      update: (table: unknown) => new UpdateQuery(table),
-      delete: (table: unknown) => new DeleteQuery(table),
-    };
-  };
-
-  const db = {
-    ...makeDb(false),
-    transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
-      transactionCount += 1;
-      return fn(makeDb(true));
+      return [];
     },
-  };
+    delete: () => config.deleteResult ?? [],
+  });
+
+  const statements = recordedStatements as unknown as CleanupStatement[];
 
   return {
-    db: db as unknown as Parameters<typeof cleanupSetupRuns>[0],
+    db,
     statements,
     transactionCount: () => transactionCount,
     discoveryStatement: () =>
@@ -1407,11 +1049,6 @@ function cleanupDraft(
 
 describe('listOpenSetupRunsForOwner', () => {
   test('selects lightweight open-run fields scoped to the owner', async () => {
-    const dialect = new PgDialect();
-    let selection: Record<string, unknown> | undefined;
-    let whereSql: string | undefined;
-    let whereParams: unknown[] | undefined;
-    let selectedTable: unknown;
     const rows = [
       {
         id: RUN_ID,
@@ -1421,54 +1058,29 @@ describe('listOpenSetupRunsForOwner', () => {
         publishedEnvironmentId: null,
       },
     ];
+    const fake = createTestDatabase<Parameters<typeof listOpenSetupRunsForOwner>[0]>({
+      parseWhere: true,
+      select: () => rows,
+    });
 
-    class SelectQuery {
-      where(condition: unknown) {
-        const query = dialect.sqlToQuery(condition as SQL);
-        whereSql = query.sql;
-        whereParams = query.params;
-        return this;
-      }
-      orderBy() {
-        return this;
-      }
-      from(table: unknown) {
-        selectedTable = table;
-        return this;
-      }
-      then<TResult1 = unknown[], TResult2 = never>(
-        onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
-        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-      ): Promise<TResult1 | TResult2> {
-        return Promise.resolve(rows).then(onfulfilled, onrejected);
-      }
-    }
+    const result = await listOpenSetupRunsForOwner(fake.db, OWNER);
 
-    const db = {
-      select: (value: Record<string, unknown>) => {
-        selection = value;
-        return new SelectQuery();
-      },
-    };
-
-    const result = await listOpenSetupRunsForOwner(
-      db as unknown as Parameters<typeof listOpenSetupRunsForOwner>[0],
-      OWNER
-    );
-
-    expect(selectedTable).toBe(cloud_agent_environment_setup_runs);
-    expect(Object.keys(selection ?? {})).toEqual([
+    const statement = fake.statements[0];
+    if (!statement || statement.kind !== 'select') throw new Error('expected a select');
+    const where = statement.where as { sql: string; params: unknown[] };
+    expect(statement.table).toBe(cloud_agent_environment_setup_runs);
+    expect(Object.keys(statement.selection as Record<string, unknown>)).toEqual([
       'id',
       'status',
       'draftEnvironmentId',
       'targetEnvironmentId',
       'publishedEnvironmentId',
     ]);
-    expect(whereSql).toContain('"owned_by_user_id" =');
-    expect(whereSql).toContain(
+    expect(where.sql).toContain('"owned_by_user_id" =');
+    expect(where.sql).toContain(
       `"cloud_agent_environment_setup_runs"."status" IN ('starting', 'running', 'needs_input', 'verifying', 'publish_conflict', 'failed')`
     );
-    expect(whereParams).toEqual([OWNER.id]);
+    expect(where.params).toEqual([OWNER.id]);
     expect(result).toEqual(rows);
   });
 });
@@ -1666,16 +1278,6 @@ type VariablePolicyRow = {
   injection_locations: string[] | null;
 };
 
-type VariablePolicyStatement = {
-  kind: 'select' | 'insert' | 'update' | 'delete';
-  table: unknown;
-  selection?: unknown;
-  forStrength?: string;
-  rows?: unknown;
-  values?: Record<string, unknown>;
-  params?: unknown[];
-};
-
 type VariablePolicyFakeConfig = {
   environments?: CloudAgentEnvironment[];
   runs?: CloudAgentEnvironmentSetupRun[];
@@ -1712,17 +1314,12 @@ function projectSelectedColumns(
 }
 
 function createVariablePolicyFakeDatabase(config: VariablePolicyFakeConfig = {}) {
-  const statements: VariablePolicyStatement[] = [];
-  const dialect = new PgDialect();
   const environmentRows = config.environments ?? [];
   const runRows = config.runs ?? [];
   const variableRows = config.variables ?? {};
   const variableEnvironmentIds = new Set(Object.keys(variableRows));
   const environmentIds = new Set(environmentRows.map(row => row.id));
   const runIds = new Set(runRows.map(row => row.id));
-
-  const paramsOf = (condition: unknown): unknown[] =>
-    condition === undefined ? [] : dialect.sqlToQuery(condition as SQL).params;
 
   const idFromParams = (params: unknown[], ids: ReadonlySet<string>): string | undefined => {
     for (const param of params) {
@@ -1731,175 +1328,52 @@ function createVariablePolicyFakeDatabase(config: VariablePolicyFakeConfig = {})
     return undefined;
   };
 
-  class SelectQuery {
-    private table: unknown = undefined;
-    private condition: unknown = undefined;
-    private forStrength: string | undefined = undefined;
-    constructor(private selection: unknown) {}
-    from(table: unknown) {
-      this.table = table;
-      return this;
-    }
-    innerJoin() {
-      return this;
-    }
-    leftJoin() {
-      return this;
-    }
-    where(condition?: unknown) {
-      this.condition = condition;
-      return this;
-    }
-    orderBy() {
-      return this;
-    }
-    groupBy() {
-      return this;
-    }
-    limit() {
-      return this;
-    }
-    for(strength: string) {
-      this.forStrength = strength;
-      return this;
-    }
-    private async run(): Promise<unknown[]> {
-      const params = paramsOf(this.condition);
-      statements.push({
-        kind: 'select',
-        table: this.table,
-        selection: this.selection,
-        forStrength: this.forStrength,
-        params,
-      });
-      if (this.table === cloud_agent_environments) {
+  const { db, statements } = createTestDatabase<EnvironmentTransaction>({
+    select: ({ table, selection, params }) => {
+      if (table === cloud_agent_environments) {
         const environment = environmentRows.find(
           row => row.id === idFromParams(params, environmentIds)
         );
         return environment ? [environment] : [];
       }
-      if (this.table === cloud_agent_environment_setup_runs) {
+      if (table === cloud_agent_environment_setup_runs) {
         const run = runRows.find(row => row.id === idFromParams(params, runIds));
         return run ? [run] : [];
       }
-      if (this.table === cloud_agent_environment_vars) {
+      if (table === cloud_agent_environment_vars) {
         const environmentId = idFromParams(params, variableEnvironmentIds);
         if (environmentId === undefined) return [];
-        return variableRows[environmentId].map(row => projectSelectedColumns(this.selection, row));
+        return variableRows[environmentId].map(row => projectSelectedColumns(selection, row));
       }
-      if (this.table === organizations) return config.organizations ?? [];
+      if (table === organizations) return config.organizations ?? [];
       return [];
-    }
-    then<TResult1 = unknown[], TResult2 = never>(
-      onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
-      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-    ): Promise<TResult1 | TResult2> {
-      return this.run().then(onfulfilled, onrejected);
-    }
-  }
-
-  class InsertQuery {
-    private rows: unknown = undefined;
-    constructor(private table: unknown) {}
-    values(rows: unknown) {
-      this.rows = rows;
-      return this;
-    }
-    returning() {
-      return this;
-    }
-    onConflictDoUpdate() {
-      return this;
-    }
-    private async run(): Promise<unknown> {
-      statements.push({ kind: 'insert', table: this.table, rows: this.rows });
-      if (this.table === cloud_agent_environments) return [{ id: DRAFT_ENV_ID }];
-      if (this.table === cloud_agent_environment_setup_runs) return [{ id: RUN_ID }];
+    },
+    insert: ({ table }) => {
+      if (table === cloud_agent_environments) return [{ id: DRAFT_ENV_ID }];
+      if (table === cloud_agent_environment_setup_runs) return [{ id: RUN_ID }];
       return undefined;
-    }
-    then<TResult1 = unknown, TResult2 = never>(
-      onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
-      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-    ): Promise<TResult1 | TResult2> {
-      return this.run().then(onfulfilled, onrejected);
-    }
-  }
-
-  class UpdateQuery {
-    private values: Record<string, unknown> = {};
-    private condition: unknown = undefined;
-    private returningSelection: unknown = undefined;
-    constructor(private table: unknown) {}
-    set(values: Record<string, unknown>) {
-      this.values = values;
-      return this;
-    }
-    where(condition?: unknown) {
-      this.condition = condition;
-      return this;
-    }
-    returning(selection?: unknown) {
-      this.returningSelection = selection;
-      return this;
-    }
-    private async run(): Promise<unknown> {
-      const params = paramsOf(this.condition);
-      statements.push({ kind: 'update', table: this.table, values: this.values, params });
-      if (this.table === cloud_agent_environments && this.returningSelection !== undefined) {
+    },
+    update: ({ table, params, returningSelection }) => {
+      if (table === cloud_agent_environments && returningSelection !== undefined) {
         const environment = environmentRows.find(
           row => row.id === idFromParams(params, environmentIds)
         );
         return [{ configurationRevision: (environment?.configuration_revision ?? 0) + 1 }];
       }
       return undefined;
-    }
-    then<TResult1 = unknown, TResult2 = never>(
-      onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
-      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-    ): Promise<TResult1 | TResult2> {
-      return this.run().then(onfulfilled, onrejected);
-    }
-  }
-
-  class DeleteQuery {
-    private condition: unknown = undefined;
-    constructor(private table: unknown) {}
-    where(condition?: unknown) {
-      this.condition = condition;
-      return this;
-    }
-    returning() {
-      return this;
-    }
-    private async run(): Promise<unknown> {
-      statements.push({ kind: 'delete', table: this.table, params: paramsOf(this.condition) });
-      return undefined;
-    }
-    then<TResult1 = unknown, TResult2 = never>(
-      onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
-      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-    ): Promise<TResult1 | TResult2> {
-      return this.run().then(onfulfilled, onrejected);
-    }
-  }
-
-  const db = {
-    select: (selection?: unknown) => new SelectQuery(selection),
-    insert: (table: unknown) => new InsertQuery(table),
-    update: (table: unknown) => new UpdateQuery(table),
-    delete: (table: unknown) => new DeleteQuery(table),
-  };
+    },
+    delete: () => undefined,
+  });
 
   return {
-    db: db as unknown as EnvironmentTransaction,
+    db,
     statements,
     variableInserts: () =>
-      statements
-        .filter(
-          statement =>
-            statement.kind === 'insert' && statement.table === cloud_agent_environment_vars
-        )
-        .map(statement => statement.rows as Array<Record<string, unknown>>),
+      statements.flatMap(statement =>
+        statement.kind === 'insert' && statement.table === cloud_agent_environment_vars
+          ? [statement.rows as Array<Record<string, unknown>>]
+          : []
+      ),
   };
 }
 
@@ -1913,6 +1387,19 @@ describe('setup run variable policy preservation', () => {
       parameter: `/kilo/${INSTALLATION}/secrets/00000000-0000-4000-8000-000000000002`,
       version: 1,
     },
+  });
+  const POLICY_NETWORK_SECRET_VALUE = JSON.stringify({
+    network: {
+      scheme: 'gcp-kms-aes-256-gcm',
+      version: 1,
+      kmsKeyVersionName:
+        'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/cloud-agent-env/cryptoKeyVersions/1',
+      wrappedDek: Buffer.alloc(48, 1).toString('base64'),
+      iv: Buffer.alloc(12, 2).toString('base64'),
+      tag: Buffer.alloc(16, 3).toString('base64'),
+      ciphertext: Buffer.from('sealed').toString('base64'),
+    },
+    aadVersion: 2,
   });
   const ENV_SECRET_VALUE = 'sealed-env-secret';
 
@@ -2241,6 +1728,7 @@ describe('setup run variable policy preservation', () => {
 
   test.each([
     ['a wrapped Cloudflare envelope', NETWORK_SECRET_VALUE],
+    ['a policy-bound two-key KMS envelope', POLICY_NETWORK_SECRET_VALUE],
     ['an AWS SSM reference', AWS_NETWORK_SECRET_VALUE],
   ])('revert refuses a legacy snapshot containing %s', async (_label, legacyValue) => {
     const run = setupRunRow({

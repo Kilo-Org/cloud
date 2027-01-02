@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest, NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { createLinearBotLinkState } from '@/lib/bot/linear-link-state';
+import {
+  attachLinearBotLinkCookie,
+  createLinearBotLinkState,
+  rememberLinearBotLinkState,
+} from '@/lib/bot/linear-link-state';
 import { verifyLinearLinkToken } from '@/lib/bot/linear-link-token';
 import {
   canKiloUserAccessPlatformIntegration,
@@ -82,6 +86,8 @@ jest.mock('@/lib/bot/platforms', () => ({
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedCreateLinearBotLinkState = jest.mocked(createLinearBotLinkState);
+const mockedRememberLinearBotLinkState = jest.mocked(rememberLinearBotLinkState);
+const mockedAttachLinearBotLinkCookie = jest.mocked(attachLinearBotLinkCookie);
 const mockedVerifyLinearLinkToken = jest.mocked(verifyLinearLinkToken);
 const mockedGetPlatformIntegrationById = jest.mocked(getPlatformIntegrationById);
 const mockedCanKiloUserAccessPlatformIntegration = jest.mocked(
@@ -262,6 +268,15 @@ describe('GET /linear/link', () => {
       organizationId: ORGANIZATION_ID,
     });
     expect(mockedGetLinearUserOAuthUrl).toHaveBeenCalledWith('signed-state');
+    expect(mockedRememberLinearBotLinkState).toHaveBeenCalledWith('signed-state', {
+      userId: USER_ID,
+      platformIntegrationId: PLATFORM_INTEGRATION_ID,
+      organizationId: ORGANIZATION_ID,
+    });
+    expect(mockedAttachLinearBotLinkCookie).toHaveBeenCalledWith(expect.anything(), {
+      userId: USER_ID,
+      state: 'signed-state',
+    });
   });
 
   test('rejects a non-SSO session linking into an SSO-enforced organization with 403', async () => {

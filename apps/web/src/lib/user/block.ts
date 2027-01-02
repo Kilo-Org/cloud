@@ -31,6 +31,19 @@ import { invalidateAccountDeduplicationCache } from '@/lib/admin/account-dedupli
 export const ACCOUNT_BLOCK_BATCH_SIZE = 1000;
 export const unblockedUserCondition = unblockedAccountSql();
 
+function blockableUserWhere(where: SQL) {
+  return and(where, unblockedUserCondition, eq(kilocode_users.is_super_admin, false));
+}
+
+function heldEnrollmentSubquery() {
+  return sql`SELECT 1
+    FROM ${uts_web_authority_versions} AS v
+    WHERE v.stream = 'user'
+      AND v.subject = ${kilocode_users.id}
+      AND v.hold_required = true
+      AND v.deleted = false`;
+}
+
 export type BlockUserParams = {
   kiloUserId: string;
   reason: string;
@@ -63,9 +76,7 @@ async function blockHeldUser(params: {
         const [row] = await tx
           .select({ id: kilocode_users.id })
           .from(kilocode_users)
-          .where(
-            and(params.where, unblockedUserCondition, eq(kilocode_users.is_super_admin, false))
-          )
+          .where(blockableUserWhere(params.where))
           .for('update');
         return row
           ? {
@@ -193,20 +204,8 @@ async function applyBlock(
   options: { excludeHeldEnrolled?: boolean } = {}
 ) {
   const where = options.excludeHeldEnrolled
-    ? and(
-        params.where,
-        unblockedUserCondition,
-        eq(kilocode_users.is_super_admin, false),
-        sql`NOT EXISTS (
-          SELECT 1
-          FROM ${uts_web_authority_versions} AS v
-          WHERE v.stream = 'user'
-            AND v.subject = ${kilocode_users.id}
-            AND v.hold_required = true
-            AND v.deleted = false
-        )`
-      )
-    : and(params.where, unblockedUserCondition, eq(kilocode_users.is_super_admin, false));
+    ? and(blockableUserWhere(params.where), sql`NOT EXISTS (${heldEnrollmentSubquery()})`)
+    : blockableUserWhere(params.where);
   const rows = await tx
     .update(kilocode_users)
     .set({
@@ -276,21 +275,7 @@ async function runBlockUsers(
         await tx
           .select({ id: kilocode_users.id })
           .from(kilocode_users)
-          .where(
-            and(
-              params.where,
-              unblockedUserCondition,
-              eq(kilocode_users.is_super_admin, false),
-              sql`EXISTS (
-                SELECT 1
-                FROM ${uts_web_authority_versions} AS v
-                WHERE v.stream = 'user'
-                  AND v.subject = ${kilocode_users.id}
-                  AND v.hold_required = true
-                  AND v.deleted = false
-              )`
-            )
-          )
+          .where(and(blockableUserWhere(params.where), sql`EXISTS (${heldEnrollmentSubquery()})`))
       ).map(row => row.id);
     }
     return blockedIds;

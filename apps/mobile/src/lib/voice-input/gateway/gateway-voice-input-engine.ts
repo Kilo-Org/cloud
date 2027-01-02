@@ -113,12 +113,8 @@ type GatewaySession = {
   languageTag: string;
   /** The recorder we currently own, or null once it has been detached. */
   handle: RecorderHandle | null;
-  /** Set when `stop()` arrives while the recorder is still preparing. */
-  stopRequested: boolean;
   /** Set by `stop()`/`abort()`; a stopped session never rotates again. */
   stopped: boolean;
-  /** True once the first recorder has started, i.e. `start` was emitted. */
-  recordingStarted: boolean;
   /** Pending rotation timer, or null when none is scheduled. */
   rotationTimer: ReturnType<typeof setTimeout> | null;
   /** True while a rotation stops the old segment and starts the next. */
@@ -614,23 +610,6 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
     }
   };
 
-  /** Terminalize an upload failure once every earlier result has emitted. */
-  const failOrdered = (current: GatewaySession, code: VoiceInputErrorCode): void => {
-    if (stale(current)) {
-      return;
-    }
-    emit('error', { error: code, message: `gateway-voice-input: ${code}` });
-    clearRotationTimer(current);
-    cancelPendingUploads(current);
-    const handle = current.handle;
-    current.handle = null;
-    if (handle) {
-      void discardRecording(handle, deleteRecording);
-    }
-    endSession(current);
-    releaseUploadWaiters(current);
-  };
-
   /** Emit the session's single `transcribing` transition at most once. */
   const emitTranscribingOnce = (current: GatewaySession): void => {
     if (current.transcribingEmitted) {
@@ -662,7 +641,7 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
       } else if (outcome.kind === 'empty') {
         emit('progress', null);
       } else {
-        failOrdered(current, outcome.code);
+        fail(current, outcome.code);
         return;
       }
     }
@@ -987,13 +966,13 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
       return;
     }
     // Only hand the recorder to `stop()`/`abort()` once it can actually
-    // record; while preparing, `stop()` sets `stopRequested` instead.
+    // record; while preparing, `stop()` marks the session as stopped and
+    // `startPrep` runs the upload path when capture becomes live.
     current.handle = handle;
     emit('start', null);
     if (stale(current)) {
       return;
     }
-    current.recordingStarted = true;
     // Warm the session's single credential resolution now that capture is live
     // so the model/token/organization reads overlap dictation instead of
     // landing on the post-stop upload path. Errors stay in the shared promise
@@ -1072,11 +1051,9 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
         nextEnqueueSequence: 0,
         outcomes: new Map(),
         producedText: false,
-        recordingStarted: false,
         rotationInFlight: false,
         rotationTimer: null,
         stopped: false,
-        stopRequested: false,
         transcribingEmitted: false,
         uploadQueue: [],
         uploadWaiters: [],
@@ -1108,7 +1085,6 @@ export function createGatewayVoiceInputEngine(deps: GatewayVoiceInputEngineDeps)
       const handle = current.handle;
       if (!handle) {
         // Still preparing; `startPrep` runs the upload path when it lands.
-        current.stopRequested = true;
         return;
       }
       // Synchronous first signal: the UI flips to "Transcribing…" before the

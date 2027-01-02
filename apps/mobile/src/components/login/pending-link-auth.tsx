@@ -44,7 +44,6 @@ export function PendingLinkAuth({
   options,
   busy,
   browserStarting,
-  refused,
   failure,
   onApple,
   onGoogle,
@@ -57,8 +56,6 @@ export function PendingLinkAuth({
   options: PendingLinkOptions;
   busy: BusyAction;
   browserStarting: boolean;
-  /** The server already refused this link as no longer live, ahead of `expiresAt`. */
-  refused: boolean;
   failure: PendingLinkFailure | undefined;
   onApple: () => void;
   onGoogle: () => void;
@@ -69,7 +66,7 @@ export function PendingLinkAuth({
 }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const expired = useExpired(offer.expiresAt) || refused;
+  const expired = useExpired(offer.expiresAt);
   const view = resolvePendingLinkView({ offer, options, expired, failure });
   const disabled = busy !== undefined || browserStarting;
 

@@ -1512,6 +1512,276 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     }
   );
 
+  it.each([
+    ['mid-stream error', 'mid_stream'],
+    ['truncated JSON', 'truncated_json'],
+    ['invalid UTF-8', 'invalid_utf8'],
+    ['oversized body', 'too_large'],
+  ] as const)(
+    'revokes a token extracted before a %s failed mint read without leaking it',
+    async (_label, failure) => {
+      const token = ['ghs', `failed_read_${failure}_synthetic_06`].join('_');
+      const prefix = `{"token":"${token}","expires_at":"${STS_EXPIRY}"`;
+      const encoder = new TextEncoder();
+      const revocationSignals: (AbortSignal | null | undefined)[] = [];
+      const { relay, upstream, logs, background } = setup(
+        async (_url, init) => {
+          if (init.method === 'DELETE') {
+            if (init.signal?.aborted) throw new Error('compensating revocation was aborted');
+            revocationSignals.push(init.signal);
+            return new Response(null, { status: 204 });
+          }
+          if (failure === 'mid_stream') {
+            let pulls = 0;
+            const stream = new ReadableStream<Uint8Array>({
+              pull(controller) {
+                pulls += 1;
+                if (pulls === 1) {
+                  controller.enqueue(encoder.encode(prefix));
+                } else {
+                  controller.error(new Error('mid_stream_failure'));
+                }
+              },
+            });
+            return new Response(stream, { status: 201 });
+          }
+          if (failure === 'truncated_json') {
+            return new Response(prefix, { status: 201 });
+          }
+          if (failure === 'invalid_utf8') {
+            const bytes = new Uint8Array([...encoder.encode(prefix), 0xff]);
+            return new Response(bytes, { status: 201 });
+          }
+          const oversized = new Uint8Array(512 * 1024 + 1).fill(0x20);
+          oversized.set(encoder.encode(prefix), 0);
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(oversized);
+            },
+          });
+          return new Response(stream, { status: 201 });
+        },
+        { now: () => STS_NOW }
+      );
+      const response = await relay(
+        request(
+          STS_MINT_PATH,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+            authorization: stsAppAssertion(),
+          },
+          {
+            method: 'POST',
+            ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+          }
+        )
+      );
+      const responseText = await response.text();
+      await Promise.all(background);
+      expect(response.status).toBe(502);
+      expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_invalid_response');
+      expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
+      expect(upstream.map(call => call.init.method)).toEqual(['POST', 'DELETE']);
+      expect(new Headers(upstream[1]?.init.headers).get('authorization')).toBe(`token ${token}`);
+      expect(revocationSignals).toHaveLength(1);
+      expect(revocationSignals[0]?.aborted).toBe(false);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]?.reason).toBe('sts_upstream_invalid_response');
+      expect(responseText).not.toContain(token);
+      expect(JSON.stringify(logs)).not.toContain(token);
+    }
+  );
+
+  it.each(['caller disconnect', 'POST deadline expiry'] as const)(
+    'revokes a partial token when %s aborts a failed mint read between chunks',
+    async trigger => {
+      const triggerName = trigger === 'caller disconnect' ? 'caller' : 'deadline';
+      const token = ['ghs', `aborted_read_${triggerName}_synthetic_07`].join('_');
+      const caller = new AbortController();
+      let fireDeadline: (() => void) | undefined;
+      const prefix = `{"token":"${token}","expires_at":"${STS_EXPIRY}"`;
+      const encoder = new TextEncoder();
+      const { relay, upstream, logs, background } = setup(
+        async (_url, init) => {
+          if (init.method === 'DELETE') {
+            if (init.signal?.aborted) throw new Error('compensating revocation was aborted');
+            return new Response(null, { status: 204 });
+          }
+          let pulls = 0;
+          const stream = new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pulls += 1;
+              if (pulls === 1) {
+                controller.enqueue(encoder.encode(prefix));
+                return;
+              }
+              if (trigger === 'caller disconnect') {
+                caller.abort(new Error('caller_disconnect'));
+              } else {
+                fireDeadline?.();
+              }
+              controller.error(new Error('upstream_stream_aborted'));
+            },
+          });
+          return new Response(stream, { status: 201 });
+        },
+        {
+          now: () => STS_NOW,
+          armDeadline: (_ms, fire) => {
+            fireDeadline = fire;
+            return () => undefined;
+          },
+        }
+      );
+      const response = await relay(
+        request(
+          STS_MINT_PATH,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+            authorization: stsAppAssertion(),
+          },
+          {
+            method: 'POST',
+            signal: caller.signal,
+            ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+          }
+        )
+      );
+      const responseText = await response.text();
+      await Promise.all(background);
+      expect(response.status).toBe(502);
+      expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_invalid_response');
+      expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
+      expect(upstream.map(call => call.init.method)).toEqual(['POST', 'DELETE']);
+      expect(new Headers(upstream[1]?.init.headers).get('authorization')).toBe(`token ${token}`);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]?.reason).toBe('sts_upstream_invalid_response');
+      expect(responseText).not.toContain(token);
+      expect(JSON.stringify(logs)).not.toContain(token);
+    }
+  );
+
+  it.each([
+    ['truncated token literal', 'truncated_literal'],
+    ['nested token field', 'nested_token'],
+  ] as const)(
+    'does not schedule revocation for a %s in a failed mint read',
+    async (_label, shape) => {
+      const token = ['ghs', `not_extractable_${shape}_synthetic_08`].join('_');
+      const body =
+        shape === 'truncated_literal'
+          ? `{"token":"${token.slice(0, -3)}`
+          : `{"nested":{"token":"${token}"},"expires_at":`;
+      const { relay, upstream, logs, background } = setup(
+        async (_url, init) => {
+          if (init.method === 'DELETE') return new Response(null, { status: 204 });
+          return new Response(body, { status: 201 });
+        },
+        { now: () => STS_NOW }
+      );
+      const response = await relay(
+        request(
+          STS_MINT_PATH,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+            authorization: stsAppAssertion(),
+          },
+          {
+            method: 'POST',
+            ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+          }
+        )
+      );
+      await Promise.all(background);
+      expect(response.status).toBe(502);
+      expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_invalid_response');
+      expect(upstream.map(call => call.init.method)).toEqual(['POST']);
+      expect(background).toEqual([]);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]?.reason).toBe('sts_upstream_invalid_response');
+      expect(JSON.stringify(logs)).not.toContain(token);
+    }
+  );
+
+  it.each(['caller disconnect', 'POST deadline expiry'] as const)(
+    'revokes a validated token and returns 502 upstream_unavailable when %s fires before the 201',
+    async trigger => {
+      const triggerName = trigger === 'caller disconnect' ? 'caller' : 'deadline';
+      const token = ['ghs', `aborted_valid_${triggerName}_synthetic_09`].join('_');
+      const caller = new AbortController();
+      let fireDeadline: (() => void) | undefined;
+      const encoded = new TextEncoder().encode(
+        JSON.stringify({
+          token,
+          expires_at: STS_EXPIRY,
+          repository_selection: 'selected',
+          repositories: [{ full_name: 'Kilo-Org/kilocode' }],
+          permissions: { contents: 'read', metadata: 'read' },
+        })
+      );
+      const revocationSignals: (AbortSignal | null | undefined)[] = [];
+      const { relay, upstream, logs, background } = setup(
+        async (_url, init) => {
+          if (init.method === 'DELETE') {
+            if (init.signal?.aborted) throw new Error('compensating revocation was aborted');
+            revocationSignals.push(init.signal);
+            return new Response(null, { status: 204 });
+          }
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(encoded);
+              },
+              pull(controller) {
+                controller.close();
+                if (trigger === 'caller disconnect') {
+                  caller.abort(new Error('caller_disconnect'));
+                } else {
+                  fireDeadline?.();
+                }
+              },
+            }),
+            { status: 201, headers: { 'content-type': 'application/json' } }
+          );
+        },
+        {
+          now: () => STS_NOW,
+          armDeadline: (_ms, fire) => {
+            fireDeadline = fire;
+            return () => undefined;
+          },
+        }
+      );
+      const response = await relay(
+        request(
+          STS_MINT_PATH,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+            authorization: stsAppAssertion(),
+          },
+          {
+            method: 'POST',
+            signal: caller.signal,
+            ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+          }
+        )
+      );
+      const responseText = await response.text();
+      await Promise.all(background);
+      expect(response.status).toBe(502);
+      expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_unavailable');
+      expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
+      expect(upstream.map(call => call.init.method)).toEqual(['POST', 'DELETE']);
+      expect(new Headers(upstream[1]?.init.headers).get('authorization')).toBe(`token ${token}`);
+      expect(revocationSignals).toHaveLength(1);
+      expect(revocationSignals[0]?.aborted).toBe(false);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]?.reason).toBe('upstream_unavailable');
+      expect(responseText).not.toContain(token);
+      expect(JSON.stringify(logs)).not.toContain(token);
+    }
+  );
+
   it('returns 502 without waiting for a stalled compensating revocation and contains its failure', async () => {
     const leakedToken = ['ghs', 'stalled_revoke_synthetic_05'].join('_');
     const revocationStarted = Promise.withResolvers<void>();

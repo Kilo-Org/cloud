@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import { logger } from '../logger.js';
 import {
@@ -801,11 +801,15 @@ describe('the legacy session capture fallback', () => {
       truncated: true,
     });
     expect(mocks.listWorkspaceChats).toHaveBeenCalledExactlyOnceWith(env, auth, worktreeId);
-    expect(mocks.getSandboxSessionStub).toHaveBeenCalledExactlyOnceWith(
+    expect(mocks.getSandboxSessionStub).toHaveBeenCalledTimes(1);
+    expect(mocks.getSandboxSessionStub.mock.calls[0]?.slice(0, 3)).toEqual([
       env,
       'user_test',
-      'workspace_session'
-    );
+      'workspace_session',
+    ]);
+    expect(mocks.getSandboxSessionStub.mock.calls[0]?.[3]).toEqual({
+      retry: { timeoutMs: expect.any(Number) },
+    });
     expect(stub.getWorktreeChangeStates).toHaveBeenCalledTimes(1);
     expect(control.getSavedWorktreeChanges).toHaveBeenCalledExactlyOnceWith(worktreeId);
   });
@@ -852,6 +856,287 @@ describe('the legacy session capture fallback', () => {
       code: 'changes_unavailable',
       options: { retryable: true, retryAfterSeconds: 2 },
     });
+  });
+});
+
+describe('the bounded legacy session fallback', () => {
+  type SessionStates = { snapshot: typeof snapshot | null; states: never[] };
+
+  function chats(...ids: string[]) {
+    return ids.map((id, index) => ({
+      sessionId: `chat_${index}`,
+      cloudAgentSessionId: id,
+    }));
+  }
+
+  function never<T>(): Promise<T> {
+    return new Promise<T>(() => {});
+  }
+
+  async function flushMicrotasks(): Promise<void> {
+    for (let index = 0; index < 30; index++) await Promise.resolve();
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('times out a never-settling probe as a retryable 503 and clears its timer', async () => {
+    vi.useFakeTimers();
+    const lines = captureDiagnostics();
+    mocks.listWorkspaceChats.mockResolvedValue(chats('session_1'));
+    mocks.getSandboxSessionStub.mockReturnValue({
+      getWorktreeChangeStates: vi.fn(() => never<SessionStates>()),
+      getWorktreeFile: vi.fn(),
+    });
+
+    const observed = failure(
+      readChangesCapture(env, auth, controlStub(), worktreeId, repositoryWorkspace)
+    );
+    let settled = false;
+    observed.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    await flushMicrotasks();
+    expect(mocks.getSandboxSessionStub).toHaveBeenCalledExactlyOnceWith(
+      env,
+      'user_test',
+      'session_1',
+      { retry: { timeoutMs: 5_000 } }
+    );
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const error = await observed;
+
+    expect(error).toMatchObject({
+      status: 503,
+      code: 'changes_unavailable',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+    expect(vi.getTimerCount()).toBe(0);
+    const diagnostics = unavailableDiagnostics(lines);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.fields).toMatchObject({
+      operation: 'changes_capture',
+      storage: 'session',
+      errorName: 'TimeoutError',
+      cause: 'Durable_Object_call_deadline_exceeded',
+    });
+  });
+
+  it('bounds a passive-hit promotion re-read that never settles', async () => {
+    vi.useFakeTimers();
+    const lines = captureDiagnostics();
+    mocks.listWorkspaceChats.mockResolvedValue(chats('session_1', 'session_2'));
+    const first = {
+      getWorktreeChangeStates: vi.fn(async () => ({ snapshot: null, states: [] })),
+    };
+    let reads = 0;
+    const second = {
+      getWorktreeChangeStates: vi.fn<() => Promise<SessionStates>>(() => {
+        reads++;
+        return reads === 1 ? Promise.resolve({ snapshot, states: [] }) : never<SessionStates>();
+      }),
+      getWorktreeFile: vi.fn(),
+    };
+    mocks.getSandboxSessionStub.mockImplementation((_env: Env, _owner: string, id: string) =>
+      id === 'session_1' ? first : second
+    );
+
+    const pending = failure(
+      readChangesCapture(env, auth, controlStub(), worktreeId, repositoryWorkspace)
+    );
+    await flushMicrotasks();
+    expect(second.getWorktreeChangeStates).toHaveBeenCalledTimes(2);
+    expect(second.getWorktreeChangeStates.mock.calls[0]).toEqual([{ seedLegacy: false }]);
+    expect(second.getWorktreeChangeStates.mock.calls[1]).toEqual([]);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    const error = await pending;
+    expect(error).toMatchObject({
+      status: 503,
+      code: 'changes_unavailable',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+    expect(vi.getTimerCount()).toBe(0);
+    const diagnostics = unavailableDiagnostics(lines);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.fields).toMatchObject({
+      operation: 'changes_capture',
+      storage: 'session',
+      errorName: 'TimeoutError',
+      cause: 'Durable_Object_call_deadline_exceeded',
+    });
+  });
+
+  it('bounds a fallback file read that never settles', async () => {
+    vi.useFakeTimers();
+    const lines = captureDiagnostics();
+    const control = controlStub({ file: { status: 'not_captured' } });
+    mocks.listWorkspaceChats.mockResolvedValue(chats('session_1'));
+    const getWorktreeFile = vi.fn(() => never<unknown>());
+    mocks.getSandboxSessionStub.mockReturnValue({
+      getWorktreeChangeStates: vi.fn(async () => ({ snapshot, states: [] })),
+      getWorktreeFile,
+    });
+
+    const pending = failure(
+      readChangeFile(env, auth, control, worktreeId, repositoryWorkspace, {
+        path: 'src/a.ts',
+        scope: 'uncommitted',
+        revision: 9,
+      })
+    );
+    await flushMicrotasks();
+    expect(getWorktreeFile).toHaveBeenCalledExactlyOnceWith({
+      path: 'src/a.ts',
+      scope: 'uncommitted',
+      expectedRevision: 9,
+    });
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    const error = await pending;
+    expect(error).toMatchObject({
+      status: 503,
+      code: 'changes_unavailable',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+    expect(vi.getTimerCount()).toBe(0);
+    const diagnostics = unavailableDiagnostics(lines);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.fields).toMatchObject({
+      operation: 'changes_file',
+      storage: 'session',
+      errorName: 'TimeoutError',
+      cause: 'Durable_Object_call_deadline_exceeded',
+    });
+  });
+
+  it('recovers from a timed-out probe when a later batch has the capture', async () => {
+    vi.useFakeTimers();
+    mocks.listWorkspaceChats.mockResolvedValue(chats('session_1', 'session_2'));
+    const wedged = {
+      getWorktreeChangeStates: vi.fn(() => never<SessionStates>()),
+      getWorktreeFile: vi.fn(),
+    };
+    const healthy = {
+      getWorktreeChangeStates: vi.fn(async () => ({ snapshot, states: [] })),
+      getWorktreeFile: vi.fn(),
+    };
+    mocks.getSandboxSessionStub.mockImplementation((_env: Env, _owner: string, id: string) =>
+      id === 'session_1' ? wedged : healthy
+    );
+
+    const pending = readChangesCapture(env, auth, controlStub(), worktreeId, repositoryWorkspace);
+    await flushMicrotasks();
+    expect(wedged.getWorktreeChangeStates).toHaveBeenCalledTimes(1);
+    expect(healthy.getWorktreeChangeStates).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(pending).resolves.toMatchObject({ revision: 101 });
+    expect(healthy.getWorktreeChangeStates).toHaveBeenCalledTimes(2);
+    expect(healthy.getWorktreeChangeStates.mock.calls[0]).toEqual([{ seedLegacy: false }]);
+    expect(vi.getTimerCount()).toBe(0);
+    for (const call of mocks.getSandboxSessionStub.mock.calls) {
+      expect(call[3]).toEqual({ retry: { timeoutMs: 5_000 } });
+    }
+  });
+
+  it('rejects pre-aborted requests with 499 before control or session probing', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const captureControl = controlStub();
+    const captureError = await failure(
+      readChangesCapture(
+        env,
+        auth,
+        captureControl,
+        worktreeId,
+        repositoryWorkspace,
+        controller.signal
+      )
+    );
+    expect(captureError).toMatchObject({
+      status: 499,
+      code: 'request_aborted',
+      options: { retryable: false },
+    });
+    expect(captureControl.getSavedWorktreeChanges).not.toHaveBeenCalled();
+    expect(mocks.listWorkspaceChats).not.toHaveBeenCalled();
+    expect(mocks.getSandboxSessionStub).not.toHaveBeenCalled();
+
+    const fileControl = controlStub({ file: { status: 'available' } });
+    const fileError = await failure(
+      readChangeFile(
+        env,
+        auth,
+        fileControl,
+        worktreeId,
+        repositoryWorkspace,
+        { path: 'src/a.ts', revision: 9 },
+        undefined,
+        controller.signal
+      )
+    );
+    expect(fileError).toMatchObject({
+      status: 499,
+      code: 'request_aborted',
+      options: { retryable: false },
+    });
+    expect(fileControl.getSavedWorktreeFile).not.toHaveBeenCalled();
+    expect(mocks.listWorkspaceChats).not.toHaveBeenCalled();
+    expect(mocks.getSandboxSessionStub).not.toHaveBeenCalled();
+  });
+
+  it('rejects promptly on a mid-flight abort and stops starting further batches', async () => {
+    vi.useFakeTimers();
+    const ids = Array.from({ length: 8 }, (_, index) => `session_${index + 1}`);
+    mocks.listWorkspaceChats.mockResolvedValue(chats(...ids));
+    const started: string[] = [];
+    mocks.getSandboxSessionStub.mockImplementation((_env: Env, _owner: string, id: string) => ({
+      getWorktreeChangeStates: vi.fn(() => {
+        started.push(id);
+        return id === 'session_1'
+          ? Promise.resolve({ snapshot: null, states: [] })
+          : never<SessionStates>();
+      }),
+      getWorktreeFile: vi.fn(),
+    }));
+
+    const controller = new AbortController();
+    const observed = failure(
+      readChangesCapture(
+        env,
+        auth,
+        controlStub(),
+        worktreeId,
+        repositoryWorkspace,
+        controller.signal
+      )
+    );
+    await flushMicrotasks();
+    expect(started).toEqual(ids.slice(0, 7));
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+    controller.abort();
+    const error = await observed;
+    await flushMicrotasks();
+    expect(error).toMatchObject({
+      status: 499,
+      code: 'request_aborted',
+      options: { retryable: false },
+    });
+    expect(started).toEqual(ids.slice(0, 7));
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

@@ -13,7 +13,10 @@ import {
   markServiceFeeAssessmentCharged,
   markServiceFeeAssessmentMissed,
   prepareServiceFeeAssessmentDecision,
+  sanitizeServiceFeeAssessmentMetadata,
+  ServiceFeeAssessmentWriteConflictError,
   settleLoadedServiceFeeAssessment,
+  summarizeServiceFeePreSettlementRefunds,
   upsertServiceFeeAssessment,
   type EffectiveExemptionLookup,
   type PendingServiceFeeSettlementTransition,
@@ -25,6 +28,7 @@ import {
 import { calculateServiceFeeMinor } from '@kilocode/web-shared/lib/service-fees/calculation';
 import {
   SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+  SERVICE_FEE_ASSESSMENT_METADATA_KEYS,
   SERVICE_FEE_DESCRIPTION,
   SERVICE_FEE_FAILURE_ACTIVATION_BOUNDARY,
   SERVICE_FEE_FAILURE_APPLICATION,
@@ -621,19 +625,23 @@ export async function settleTrustedTopUpCharge(params: {
 
       const principalMinor = metadataPrincipal ?? assessment.eligibleSubtotalMinor;
       const plan = planPendingSettlement(assessment);
-      const settled = await settleLoadedServiceFeeAssessment({
+      const settled = await reconcileFullRefundAllocation({
         store,
-        assessment,
-        settledAt: unixToDate(params.charge.created) ?? now,
-        settledProductMinor: principalMinor,
-        grossPaidMinor,
-        chargedFeeMinor: plan.chargedFeeMinor,
-        pendingTransition: plan.transition,
-        stripeIds: {
-          stripePaymentIntentId: params.paymentIntent.id,
-          stripeChargeId: params.charge.id,
-          stripeCustomerId: customerId(params.charge.customer) ?? assessment.stripeCustomerId,
-        },
+        settled: await settleLoadedServiceFeeAssessment({
+          store,
+          assessment,
+          settledAt: unixToDate(params.charge.created) ?? now,
+          settledProductMinor: principalMinor,
+          grossPaidMinor,
+          chargedFeeMinor: plan.chargedFeeMinor,
+          pendingTransition: plan.transition,
+          stripeIds: {
+            stripePaymentIntentId: params.paymentIntent.id,
+            stripeChargeId: params.charge.id,
+            stripeCustomerId: customerId(params.charge.customer) ?? assessment.stripeCustomerId,
+          },
+          now,
+        }),
         now,
       });
       return { principalMinor, settled, alertOnCommit: plan.alertOnCommit };
@@ -667,13 +675,17 @@ export async function settleTrustedTopUpCharge(params: {
       await alertForRecord(settledOutcome.settled, params.deps);
     }
 
-    return {
+    const credit = settlementCredit({
       principalMinor: settledOutcome.principalMinor,
+      settled: settledOutcome.settled,
+    });
+    return {
+      principalMinor: credit.principalMinor,
       paidCredit,
       chargedFeeMinor: settledOutcome.settled.chargedFeeMinor,
       grossPaidMinor: settledOutcome.settled.grossPaidMinor,
       assessment: settledOutcome.settled,
-      shouldCredit: true,
+      shouldCredit: credit.shouldCredit,
     };
   }
 
@@ -780,19 +792,23 @@ export async function settleTrustedAutoTopUpInvoice(params: {
 
       const principalMinor = metadataPrincipal ?? assessment.eligibleSubtotalMinor;
       const plan = planPendingSettlement(assessment);
-      const settled = await settleLoadedServiceFeeAssessment({
+      const settled = await reconcileFullRefundAllocation({
         store,
-        assessment,
-        settledAt: paidAt,
-        settledProductMinor: principalMinor,
-        grossPaidMinor,
-        chargedFeeMinor: plan.chargedFeeMinor,
-        pendingTransition: plan.transition,
-        stripeIds: {
-          stripeInvoiceId: params.invoice.id,
-          stripeChargeId: params.chargeId,
-          stripeCustomerId: customerId(params.invoice.customer) ?? assessment.stripeCustomerId,
-        },
+        settled: await settleLoadedServiceFeeAssessment({
+          store,
+          assessment,
+          settledAt: paidAt,
+          settledProductMinor: principalMinor,
+          grossPaidMinor,
+          chargedFeeMinor: plan.chargedFeeMinor,
+          pendingTransition: plan.transition,
+          stripeIds: {
+            stripeInvoiceId: params.invoice.id,
+            stripeChargeId: params.chargeId,
+            stripeCustomerId: customerId(params.invoice.customer) ?? assessment.stripeCustomerId,
+          },
+          now,
+        }),
         now,
       });
       return { principalMinor, settled, alertOnCommit: plan.alertOnCommit };
@@ -802,13 +818,18 @@ export async function settleTrustedAutoTopUpInvoice(params: {
       if (settledOutcome.alertOnCommit) {
         await alertForRecord(settledOutcome.settled, params.deps);
       }
-      return {
+      const settled = settledOutcome.settled;
+      const credit = settlementCredit({
         principalMinor: settledOutcome.principalMinor,
+        settled,
+      });
+      return {
+        principalMinor: credit.principalMinor,
         paidCredit,
-        chargedFeeMinor: settledOutcome.settled.chargedFeeMinor,
-        grossPaidMinor: settledOutcome.settled.grossPaidMinor,
-        assessment: settledOutcome.settled,
-        shouldCredit: true,
+        chargedFeeMinor: settled.chargedFeeMinor,
+        grossPaidMinor: settled.grossPaidMinor,
+        assessment: settled,
+        shouldCredit: credit.shouldCredit,
       };
     }
   }
@@ -1277,6 +1298,106 @@ function trustedObservedFeeMinor(assessment: ServiceFeeAssessmentRecord): number
     : hasTrustedTopUpFeeLineIdentity(assessment)
       ? assessment.expectedFeeMinor
       : 0;
+}
+
+const MAX_FULL_REFUND_RECONCILE_ATTEMPTS = 4;
+
+async function reconcileFullRefundAllocation(params: {
+  store: ServiceFeeAssessmentStore;
+  settled: ServiceFeeAssessmentRecord;
+  now: Date;
+}): Promise<ServiceFeeAssessmentRecord> {
+  let settled = params.settled;
+  for (let attempt = 0; ; attempt += 1) {
+    const refundSummary = summarizeServiceFeePreSettlementRefunds(settled);
+    if (
+      !settled.settledAt ||
+      settled.grossPaidMinor <= 0 ||
+      refundSummary.effectiveGrossMinor < settled.grossPaidMinor
+    ) {
+      return settled;
+    }
+    const unresolvedKey = SERVICE_FEE_ASSESSMENT_METADATA_KEYS.REFUND_ALLOCATION_UNRESOLVED;
+    const allocationChanged =
+      settled.refundedProductMinor !== settled.settledProductMinor ||
+      settled.refundedFeeMinor !== settled.chargedFeeMinor;
+    const metadataChanged =
+      refundSummary.hasPreSettlementSources ||
+      settled.metadata[unresolvedKey] === true ||
+      settled.metadata[
+        SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CHARGE_REFUNDED_GROSS
+      ] !== undefined ||
+      settled.metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS] !==
+        undefined;
+    if (!allocationChanged && !metadataChanged) {
+      return settled;
+    }
+    const nextMetadata = sanitizeServiceFeeAssessmentMetadata(settled.metadata);
+    delete nextMetadata[unresolvedKey];
+    delete nextMetadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CHARGE_REFUNDED_GROSS];
+    delete nextMetadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS];
+    try {
+      return await params.store.update(
+        settled.assessmentKey,
+        {
+          refundedGrossMinor: Math.max(
+            settled.refundedGrossMinor,
+            refundSummary.effectiveGrossMinor
+          ),
+          refundedProductMinor: settled.settledProductMinor,
+          refundedFeeMinor: settled.chargedFeeMinor,
+          ...(metadataChanged ? { metadata: nextMetadata } : {}),
+          updatedAt: toIsoTimestamp(params.now),
+        },
+        {
+          expectedMetadata: settled.metadata,
+          expectedRefunds: {
+            refundedProductMinor: settled.refundedProductMinor,
+            refundedFeeMinor: settled.refundedFeeMinor,
+            refundedGrossMinor: settled.refundedGrossMinor,
+          },
+        }
+      );
+    } catch (error) {
+      if (
+        !(error instanceof ServiceFeeAssessmentWriteConflictError) ||
+        attempt >= MAX_FULL_REFUND_RECONCILE_ATTEMPTS - 1
+      ) {
+        throw error;
+      }
+      const refreshed = await params.store.findByAssessmentKey(settled.assessmentKey);
+      if (!refreshed) throw error;
+      settled = refreshed;
+    }
+  }
+}
+
+function withheldSettlementProductMinor(assessment: ServiceFeeAssessmentRecord): number {
+  const settledProductMinor = Math.max(0, assessment.settledProductMinor);
+  const refundSummary = summarizeServiceFeePreSettlementRefunds(assessment);
+  const knownProductMinor = Math.min(
+    settledProductMinor,
+    Math.max(0, refundSummary.knownProductMinor)
+  );
+  const remainingProductMinor = Math.max(0, settledProductMinor - knownProductMinor);
+  const unresolvedProductMinor = Math.min(
+    remainingProductMinor,
+    Math.max(0, refundSummary.unresolvedGrossMinor)
+  );
+  return knownProductMinor + unresolvedProductMinor;
+}
+
+function settlementCredit(params: {
+  principalMinor: number;
+  settled: ServiceFeeAssessmentRecord;
+}): { principalMinor: number; shouldCredit: boolean } {
+  const principalMinor = Math.max(0, params.principalMinor);
+  const withheldProductMinor = withheldSettlementProductMinor(params.settled);
+  const creditPrincipalMinor = Math.max(0, principalMinor - withheldProductMinor);
+  return {
+    principalMinor: creditPrincipalMinor,
+    shouldCredit: !(principalMinor > 0 && creditPrincipalMinor === 0),
+  };
 }
 
 function planPendingSettlement(assessment: ServiceFeeAssessmentRecord): {

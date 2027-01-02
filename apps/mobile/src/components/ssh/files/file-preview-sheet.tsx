@@ -58,13 +58,16 @@ export function FilePreviewSheet({ preview, onClose, onShare, onRetry }: FilePre
     return null;
   }
 
+  const canShare = preview.code === null || preview.code === PREVIEW_TOO_LARGE;
+  const share = canShare ? onShare : undefined;
+
   if (preview.kind === 'image' && preview.uri !== null) {
     return (
       <ImageViewer
         visible
         uri={preview.uri}
         filename={preview.name}
-        onShare={onShare}
+        onShare={share}
         onClose={onClose}
       />
     );
@@ -76,7 +79,7 @@ export function FilePreviewSheet({ preview, onClose, onShare, onRetry }: FilePre
         title={preview.name}
         titleEllipsis="middle"
         onDone={onClose}
-        onShare={onShare}
+        onShare={share}
         sharing={preview.loading}
         topInset="never"
         underHandle

@@ -164,12 +164,10 @@ export default function InstancePickerScreen() {
     [closePicker]
   );
 
-  // The bridge carries the form's target as it stood when the sheet opened. A
-  // host that rebooted reconnects its CLI with the same name and project under
-  // a new connectionId, so matching that snapshot by identifier alone marks no
-  // row at all while the form still names the target. Resolve it onto the live
-  // row first, with the same rule the spawn path uses (`resolveLiveInstance`),
-  // so the row the form shows is the row the sheet marks.
+  // The bridge carries the form's target as it stood when the sheet opened.
+  // Resolve it against the live list with the same rule the spawn path uses
+  // (`resolveLiveInstance`), which matches strictly on connectionId. A target
+  // that disconnected or reconnected under a new connectionId marks no row.
   const formTarget = bridge?.currentValue ?? null;
   const liveTarget = formTarget === null ? null : resolveLiveInstance(formTarget, instances);
   const currentConnectionId = liveTarget?.connectionId ?? null;

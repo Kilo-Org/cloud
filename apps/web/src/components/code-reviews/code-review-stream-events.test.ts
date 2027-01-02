@@ -7,7 +7,7 @@ import {
   getTranscriptEntriesChange,
   toCodeReviewDisplayEvent,
 } from './code-review-stream-events';
-import type { CloudAgentEvent } from '@/lib/cloud-agent-next/event-types';
+import type { CloudAgentEvent } from '@kilocode/cloud-agent-sdk';
 
 function event(streamEventType: string, data: unknown): CloudAgentEvent {
   return {

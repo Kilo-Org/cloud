@@ -1,11 +1,15 @@
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { createCallerForRouter } from '@/routers/router-test-caller';
+import {
+  createCallerForRouter,
+  createUtsBearerCallerForRouter,
+} from '@/routers/router-test-caller';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   app_reported_messages,
   cliSessions,
   cli_sessions_v2,
+  cloud_agent_code_reviews,
   sharedCliSessions,
   organizations,
   organization_memberships,
@@ -212,6 +216,121 @@ describe('cli-sessions-router', () => {
       await db
         .delete(organization_sso_domains)
         .where(eq(organization_sso_domains.organization_id, ssoOrganization.id));
+    });
+
+    it('limits personal UTS grants to personal sessions and refuses organization scopes', async () => {
+      const user = await insertTestUser();
+      const [organization] = await db
+        .insert(organizations)
+        .values({ name: `CLI UTS Org ${crypto.randomUUID()}`, created_by_kilo_user_id: user.id })
+        .returning();
+      if (!organization) throw new Error('Expected organization');
+      await db.insert(organization_memberships).values({
+        organization_id: organization.id,
+        kilo_user_id: user.id,
+        role: 'member',
+      });
+      const [personal, organizationSession] = await db
+        .insert(cliSessions)
+        .values([
+          { kilo_user_id: user.id, title: 'Personal UTS scope' },
+          {
+            kilo_user_id: user.id,
+            organization_id: organization.id,
+            title: 'Personal UTS scope org',
+          },
+        ])
+        .returning({ session_id: cliSessions.session_id });
+      if (!personal || !organizationSession) throw new Error('Expected sessions');
+      const caller = await createUtsBearerCallerForRouter(testRouter, user.id);
+      try {
+        const listed = await caller.cliSessions.list({});
+        expect(listed.cliSessions.map(session => session.session_id)).toEqual([
+          personal.session_id,
+        ]);
+        const searched = await caller.cliSessions.search({ search_string: 'Personal UTS scope' });
+        expect(searched.results.map(session => session.session_id)).toEqual([personal.session_id]);
+        await expect(
+          caller.cliSessions.list({ organizationId: organization.id })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        await expect(
+          caller.cliSessions.get({ session_id: organizationSession.session_id })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        await expect(
+          caller.cliSessions.get({ session_id: personal.session_id })
+        ).resolves.toMatchObject({ session_id: personal.session_id });
+      } finally {
+        await db
+          .delete(cliSessions)
+          .where(
+            inArray(cliSessions.session_id, [personal.session_id, organizationSession.session_id])
+          );
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, organization.id));
+        await db.delete(organizations).where(eq(organizations.id, organization.id));
+      }
+    });
+
+    it('enforces the live SSO policy for a mobile personal UTS grant naming an organization', async () => {
+      const user = await insertTestUser();
+      const [ssoOrganization] = await db
+        .insert(organizations)
+        .values({
+          name: `CLI Mobile UTS SSO Org ${crypto.randomUUID()}`,
+          created_by_kilo_user_id: user.id,
+          external_org_id: `workos_${crypto.randomUUID()}`,
+        })
+        .returning();
+      if (!ssoOrganization) throw new Error('Expected SSO organization');
+      await db.insert(organization_memberships).values({
+        organization_id: ssoOrganization.id,
+        kilo_user_id: user.id,
+        role: 'member',
+      });
+      await db.insert(organization_sso_domains).values({
+        organization_id: ssoOrganization.id,
+        domain: `${crypto.randomUUID()}.mobile-uts-sso.example.com`,
+      });
+      const [organizationSession] = await db
+        .insert(cliSessions)
+        .values({
+          kilo_user_id: user.id,
+          organization_id: ssoOrganization.id,
+          title: 'Mobile UTS SSO session',
+        })
+        .returning({ session_id: cliSessions.session_id });
+      if (!organizationSession) throw new Error('Expected session');
+      const caller = await createUtsBearerCallerForRouter(testRouter, user.id, {
+        userBearerClientId: 'kilo-mobile',
+      });
+      try {
+        const listed = await caller.cliSessions.list({});
+        expect(listed.cliSessions).toEqual([]);
+        await expect(
+          caller.cliSessions.list({ organizationId: ssoOrganization.id })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        await expect(
+          caller.cliSessions.search({
+            search_string: 'Mobile UTS SSO session',
+            organizationId: ssoOrganization.id,
+          })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        await expect(
+          caller.cliSessions.get({ session_id: organizationSession.session_id })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      } finally {
+        await db
+          .delete(cliSessions)
+          .where(eq(cliSessions.session_id, organizationSession.session_id));
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, ssoOrganization.id));
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, ssoOrganization.id));
+        await db.delete(organizations).where(eq(organizations.id, ssoOrganization.id));
+      }
     });
 
     it('refuses an unbounded search string', async () => {
@@ -3670,6 +3789,109 @@ describe('cli-sessions-router', () => {
           cloud_agent_session_id: 'some-cloud-agent-id',
         })
       ).rejects.toThrow('Kilo session not found');
+    });
+  });
+
+  describe('forkForReview procedure', () => {
+    it('forks an organization code review for an organization member', async () => {
+      const [session] = await db
+        .insert(cliSessions)
+        .values({
+          kilo_user_id: regularUser.id,
+          title: 'Org review session',
+          organization_id: testOrganization.id,
+          created_on_platform: 'vscode',
+        })
+        .returning({ session_id: cliSessions.session_id });
+      const [review] = await db
+        .insert(cloud_agent_code_reviews)
+        .values({
+          owned_by_organization_id: testOrganization.id,
+          cli_session_id: session.session_id,
+          repo_full_name: 'example/repo',
+          pr_number: 1,
+          pr_url: 'https://example.test/example/repo/pull/1',
+          pr_title: 'Org review',
+          pr_author: 'author',
+          base_ref: 'main',
+          head_ref: 'feature',
+          head_sha: 'abc123',
+        })
+        .returning({ id: cloud_agent_code_reviews.id });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganization.id,
+        kilo_user_id: otherUser.id,
+        role: 'member',
+      });
+
+      try {
+        const caller = await createCallerForRouter(testRouter, otherUser.id);
+        const result = await caller.cliSessions.forkForReview({
+          review_id: review.id,
+          created_on_platform: 'vscode',
+        });
+
+        const [forked] = await db
+          .select()
+          .from(cliSessions)
+          .where(eq(cliSessions.session_id, result.session_id));
+        expect(forked).toMatchObject({
+          kilo_user_id: otherUser.id,
+          organization_id: testOrganization.id,
+          forked_from: session.session_id,
+        });
+        await db.delete(cliSessions).where(eq(cliSessions.session_id, result.session_id));
+      } finally {
+        await db
+          .delete(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, testOrganization.id),
+              eq(organization_memberships.kilo_user_id, otherUser.id)
+            )
+          );
+        await db.delete(cloud_agent_code_reviews).where(eq(cloud_agent_code_reviews.id, review.id));
+        await db.delete(cliSessions).where(eq(cliSessions.session_id, session.session_id));
+      }
+    });
+
+    it('keeps the personal ownership check for a user-owned review', async () => {
+      const [session] = await db
+        .insert(cliSessions)
+        .values({
+          kilo_user_id: regularUser.id,
+          title: 'Personal review session',
+          created_on_platform: 'vscode',
+        })
+        .returning({ session_id: cliSessions.session_id });
+      const [review] = await db
+        .insert(cloud_agent_code_reviews)
+        .values({
+          owned_by_user_id: regularUser.id,
+          cli_session_id: session.session_id,
+          repo_full_name: 'example/repo',
+          pr_number: 2,
+          pr_url: 'https://example.test/example/repo/pull/2',
+          pr_title: 'Personal review',
+          pr_author: 'author',
+          base_ref: 'main',
+          head_ref: 'feature',
+          head_sha: 'def456',
+        })
+        .returning({ id: cloud_agent_code_reviews.id });
+
+      try {
+        const otherCaller = await createCallerForRouter(testRouter, otherUser.id);
+        await expect(
+          otherCaller.cliSessions.forkForReview({
+            review_id: review.id,
+            created_on_platform: 'vscode',
+          })
+        ).rejects.toThrow('You do not have access to this code review');
+      } finally {
+        await db.delete(cloud_agent_code_reviews).where(eq(cloud_agent_code_reviews.id, review.id));
+        await db.delete(cliSessions).where(eq(cliSessions.session_id, session.session_id));
+      }
     });
   });
 

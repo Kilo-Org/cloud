@@ -204,3 +204,28 @@ it('keeps memory and the store together when the summary append is interrupted',
   expect(texts(value)).toEqual(['user:one', 'assistant:answered', 'user:']);
   expect(store.seen).toEqual(texts(value));
 });
+
+it('keeps memory and the store together when an exchange append is interrupted', async () => {
+  /* Interruption during the store append must wait for both the append and the
+     answered flag, so the live history keeps the exchange the store recorded
+     instead of rolling back past it. */
+  const store = gatedAppendStore();
+  const { value } = await runWith({
+    replies: [{ deltas: ['first'] }, { deltas: ['second'] }],
+    store: store.layer,
+    use: session =>
+      Effect.gen(function* () {
+        yield* Stream.runDrain(session.ask('one'));
+        const asking = yield* Effect.forkChild(Stream.runDrain(session.ask('two')));
+        yield* Effect.promise(() => store.started);
+        const interrupting = yield* Effect.forkChild(Fiber.interrupt(asking));
+        yield* Effect.sleep('10 millis');
+        store.release();
+        yield* Fiber.await(interrupting);
+        return yield* session.history;
+      }),
+  });
+
+  expect(texts(value)).toEqual(['user:one', 'assistant:first', 'user:two', 'assistant:second']);
+  expect(store.seen).toEqual(texts(value));
+});

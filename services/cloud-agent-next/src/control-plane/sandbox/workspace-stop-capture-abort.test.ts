@@ -1,4 +1,4 @@
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -8,8 +8,9 @@ import type {
   WorkspaceSnapshotCaptureRequest,
 } from '../../sandbox-control/snapshots.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
-import { initialAllocationState, type AllocationState } from './allocation.js';
+import { initialAllocationState } from './allocation.js';
 import migrations from './drizzle/migrations.js';
+import { createSqliteStorage } from './sqlite-test-storage.js';
 import {
   createWorkspaceSnapshotState,
   writeWorkspaceSnapshotAllocation,
@@ -21,97 +22,18 @@ import {
   startWorkspaceStop,
   stopWorkspace,
 } from './workspace-stop.js';
+import { connectedAllocationState, workspaceSpecInput } from './workspace-stop-test-fixtures.js';
 import { adoptWorkspaceSpec, readWorkspaceSpec } from './workspace-spec.js';
 
 const NOW = 1_000_000;
 const WORKSPACE_ID = 'worktree_123e4567-e89b-12d3-a456-426614174000';
 const ALLOCATION_ID = 'alloc-1';
 const CONNECTION_ID = 'conn-1';
-const PROVIDER_REF = 'provider-ref-1';
 const FACTORY_GRANT_ID = '123e4567-e89b-12d3-a456-426614174001';
 
 afterEach(() => {
   vi.useRealTimers();
 });
-
-function connectedState(): AllocationState {
-  return {
-    ...initialAllocationState(),
-    kind: 'connected',
-    allocationId: ALLOCATION_ID,
-    connectionId: CONNECTION_ID,
-    providerRef: PROVIDER_REF,
-    wrapperId: 'wrapper-1',
-    lastFrameAt: NOW - 1_000,
-    lastActivityAt: NOW - 1_000,
-  };
-}
-
-function workspaceSpecInput(factoryGrantId?: string) {
-  return {
-    mode: 'blank' as const,
-    directory: '/workspace',
-    owner: { userId: 'user-1', orgId: null },
-    ...(factoryGrantId === undefined ? {} : { factoryGrantId }),
-    provider: 'kilo-managed' as const,
-    providerBinding: null,
-    allocation: 'cloudflare-containers-standard-3',
-    payer: { type: 'user' as const, id: 'user-1' },
-    placement: {},
-    repositories: [],
-    environment: null,
-    environmentSetupCommandCount: 0,
-    environmentId: null,
-    profileId: null,
-    label: null,
-    idleTimeoutMs: null,
-  };
-}
-
-function createStorage(sqlite: DatabaseSync, kvStore: Map<string, unknown>) {
-  const storage = {
-    kv: {
-      get: <T>(key: string) => kvStore.get(key) as T | undefined,
-      put: (key: string, value: unknown) => {
-        kvStore.set(key, value);
-      },
-      delete: (key: string) => kvStore.delete(key),
-      list: ({ prefix }: { prefix?: string } = {}) =>
-        [...kvStore.entries()].filter(([key]) => prefix === undefined || key.startsWith(prefix)),
-    },
-    get: async <T>(key: string) => kvStore.get(key) as T | undefined,
-    put: async (key: string, value: unknown) => {
-      kvStore.set(key, value);
-    },
-    delete: async (key: string) => {
-      kvStore.delete(key);
-    },
-    sql: {
-      exec(query: string, ...params: SQLInputValue[]) {
-        const statement = sqlite.prepare(query);
-        const columns = statement.columns();
-        const rows = statement.all(...params);
-        return {
-          toArray: () => rows,
-          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
-          [Symbol.iterator]: () => rows[Symbol.iterator](),
-        };
-      },
-    },
-    transactionSync<T>(action: () => T): T {
-      sqlite.exec('BEGIN');
-      try {
-        const result = action();
-        sqlite.exec('COMMIT');
-        return result;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  } as unknown as DurableObjectStorage;
-  return storage;
-}
 
 function observe<T>(promise: Promise<T>) {
   const result = {
@@ -145,7 +67,7 @@ async function fixture(options: { snapshotCaptureMs?: number; factoryGrantId?: s
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
   const kvStore = new Map<string, unknown>();
-  const storage = createStorage(sqlite, kvStore);
+  const storage = createSqliteStorage(sqlite, { kvStore });
   const db = drizzle(storage);
   await migrate(db, migrations);
 
@@ -178,7 +100,7 @@ async function fixture(options: { snapshotCaptureMs?: number; factoryGrantId?: s
     idleConnectionId: CONNECTION_ID,
   });
 
-  let state = connectedState();
+  let state = connectedAllocationState();
   let markCaptureStarted = () => {};
   const captureStarted = new Promise<void>(resolve => {
     markCaptureStarted = resolve;

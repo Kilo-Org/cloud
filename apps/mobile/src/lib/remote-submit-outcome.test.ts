@@ -77,7 +77,7 @@ describe('resolveRemoteSubmitOutcome', () => {
       }
     });
 
-    it('keeps the selection when the host reconnected with a new connectionId', () => {
+    it('resets when a same-named instance reconnects with a new connectionId', () => {
       const result = resolveRemoteSubmitOutcome({
         outcome: { status: 'retryable', reason: 'timeout', cause: new Error('timeout') },
         refetchedInstances: [
@@ -88,8 +88,8 @@ describe('resolveRemoteSubmitOutcome', () => {
       });
       expect(result.kind).toBe('retryable');
       if (result.kind === 'retryable') {
-        expect(result.shouldResetSelectionToCloudAgent).toBe(false);
-        expect(result.showInstanceDisconnectedNote).toBe(false);
+        expect(result.shouldResetSelectionToCloudAgent).toBe(true);
+        expect(result.showInstanceDisconnectedNote).toBe(true);
       }
     });
 

@@ -46,14 +46,14 @@ export { issuerForPolicyIdentity };
 /** Discovery and JWKS documents are small; a larger provider body is a provider fault. */
 const PROVIDER_BODY_MAX_BYTES = 256 * 1024;
 
-async function readProviderText(response: Response): Promise<string> {
+async function readProviderText(response: Response, signal?: AbortSignal): Promise<string> {
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > PROVIDER_BODY_MAX_BYTES) {
     void response.body?.cancel().catch(() => undefined);
     throw new Error('provider response body too large');
   }
   if (response.body === null) return '';
-  const read = await readBoundedBody(response.body, PROVIDER_BODY_MAX_BYTES);
+  const read = await readBoundedBody(response.body, PROVIDER_BODY_MAX_BYTES, { signal });
   if (!read.ok) throw new Error('provider response body could not be read');
   return new TextDecoder().decode(read.bytes);
 }
@@ -701,7 +701,7 @@ export class IdentityVerifier {
           throw new ProviderUnavailableError();
         }
         try {
-          return await readProviderText(response);
+          return await readProviderText(response, signal);
         } catch {
           // A body-stream failure after 200 headers is a provider fault, not a caller rejection.
           throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
@@ -732,7 +732,7 @@ export class IdentityVerifier {
     }
     let text: string;
     try {
-      text = await readProviderText(response);
+      text = await readProviderText(response, init.signal ?? undefined);
     } catch {
       throw new ProviderUnavailableError(init.signal?.aborted ? 'timeout' : 'unavailable', true);
     }

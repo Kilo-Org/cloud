@@ -235,6 +235,36 @@ describe('recent-prs', () => {
     expect(store.has(SCOPE)).toBe(false);
   });
 
+  it('persists the clear fence before deletion so a restart mid-clear stays blocked', async () => {
+    const prior = makeRecent({ number: 1, title: 'Prior account' });
+    kvStore.set(kvKey(SCOPE, ENTRY_KEY), JSON.stringify([prior]));
+    const deleteEntered = Promise.withResolvers<undefined>();
+    const releaseDelete = Promise.withResolvers<undefined>();
+    kvMock.clearScope.mockImplementationOnce(async scope => {
+      deleteEntered.resolve(undefined);
+      await releaseDelete.promise;
+      await clearKvScope(scope);
+    });
+
+    const clearing = clearRecentPrs();
+    try {
+      await deleteEntered.promise;
+      expect(store.get(`${SCOPE}-clear-pending`)).toBe('1');
+
+      // Simulate a relaunch while deletion is still in flight and before any
+      // failure handler has run.
+      vi.resetModules();
+      const fresh = await import('./recent-prs');
+      await expect(fresh.getRecentPrs()).resolves.toEqual([]);
+      await fresh.upsertRecentPr(makeRecent({ number: 2, title: 'Next account' }));
+      expect(storedKvRecents()).toEqual([prior]);
+    } finally {
+      releaseDelete.resolve(undefined);
+      await clearing;
+    }
+    expect(store.has(`${SCOPE}-clear-pending`)).toBe(false);
+  });
+
   it('migrates legacy SecureStore recents once into KV in order and deletes the legacy key', async () => {
     const third = makeRecent({ number: 3, title: 'Third' });
     const second = makeRecent({ number: 2, title: 'Second' });

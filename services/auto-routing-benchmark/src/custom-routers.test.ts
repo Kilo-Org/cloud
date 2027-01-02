@@ -11,6 +11,7 @@ import type {
   BenchmarkConfig,
   ClientCustomRouterEntry,
   CustomRouterBenchmarkContext,
+  CustomRouterEntry,
   CustomRouterStatusRequest,
   CustomRoutingTable,
   GatewayCustomRouterEntry,
@@ -26,6 +27,7 @@ import {
   resolveCustomRouterEntries,
 } from './custom-routers';
 import { DECIDER_CASES } from './datasets/decider-cases';
+import { BenchmarkModelCatalogSchema } from './platform-models';
 import { computeEngineIdentity } from './run';
 import { countCurrentProfilesByStatus, listCurrentPlatformProfileStatuses } from './db';
 import { saveBenchmarkConfig } from './config';
@@ -1538,6 +1540,318 @@ describe('custom router tables and statuses (real SQLite)', () => {
       error: 'benchmark config not set for the frontier router',
     });
   });
+
+  it('starts linked-pair reads alongside catalog and cutover in a batch', async () => {
+    const { promise: linkedStarted, resolve: markLinkedStarted } = Promise.withResolvers<void>();
+    const { promise: catalogGate, resolve: releaseCatalog } = Promise.withResolvers<void>();
+    void linkedStarted.then(() => releaseCatalog());
+    const gatedDb = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            if (/select\s+distinct/i.test(sql) && /benchmark_profiles/i.test(sql)) {
+              markLinkedStarted();
+            }
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const linkedClient: CustomRouterBenchmarkContext = {
+      ...clientOnly,
+      entries: [{ ...localModel, measuredAs: 'vendor/linked' }],
+    };
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+    const results = await lookupCustomRouterStatusesBatch(gatedDb, [linkedClient], configs, {
+      ...source,
+      fetchImpl: (async () => {
+        await catalogGate;
+        return Response.json({ data: [{ id: 'vendor/linked' }] });
+      }) as typeof fetch,
+    });
+    expect(results[0]).toMatchObject({ ok: true });
+  });
+
+  it('retries a failed speculative linked read for the catalog-independent subset', async () => {
+    clientProfile({ id: 'current', ownerId: 'user-2', accuracy: 0.9, updatedAt: '2026-10-10' });
+    let linkedReads = 0;
+    const failingDb = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            const statement = target.prepare(sql);
+            if (!/select\s+distinct/i.test(sql) || !/benchmark_profiles/i.test(sql)) {
+              return statement;
+            }
+            linkedReads += 1;
+            return new Proxy(statement, {
+              get(statementTarget, statementProperty) {
+                if (statementProperty === 'bind') {
+                  return () => {
+                    throw new Error('linked read failed');
+                  };
+                }
+                if (statementProperty === 'all') {
+                  return async () => {
+                    throw new Error('linked read failed');
+                  };
+                }
+                const value = Reflect.get(statementTarget, statementProperty);
+                return typeof value === 'function' ? value.bind(statementTarget) : value;
+              },
+            });
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const catalogDependent: CustomRouterBenchmarkContext = {
+      ...clientOnly,
+      entries: [localModel, { ...localModel, model: 'qwen3:14b', measuredAs: 'vendor/a' }],
+    };
+    const catalogIndependent: CustomRouterBenchmarkContext = {
+      ...clientOnly,
+      ownerId: 'user-2',
+    };
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+    const results = await lookupCustomRouterStatusesBatch(
+      failingDb,
+      [catalogDependent, catalogIndependent],
+      configs,
+      {
+        ...source,
+        fetchImpl: async () => {
+          throw new Error('catalog read failed');
+        },
+      }
+    );
+    expect(results[0]).toEqual({ ok: false, error: 'catalog read failed' });
+    expect(results[1]).toMatchObject({
+      ok: true,
+      entries: [{ variants: [{ status: 'ready' }] }],
+    });
+    expect(linkedReads).toBe(1);
+  });
+
+  it('reads paid admission inline with table and fingerprint profiles', async () => {
+    const aliases = ['missing', 'null', 'empty', 'pinned', 'stale'] as const;
+    const aliasSource = {
+      ...source,
+      fetchImpl: (async () =>
+        Response.json({
+          data: [
+            ...aliases.map(name => ({
+              id: `~vendor/${name}`,
+              alias_target: `vendor/${name}`,
+            })),
+            ...aliases.map(name => ({
+              id: `vendor/${name}`,
+              pricing: { prompt: '0.000001', completion: '0.000002' },
+            })),
+          ],
+        })) as typeof fetch,
+    };
+    const insertReady = (model: string, engine: string, runId: string) => {
+      sqlite
+        .prepare(
+          `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+            status, run_id, requested_at, updated_at, completed_at, platform_requested,
+            user_requested)
+           VALUES ('efficient', ?, '', ?, 3, 'ready', ?, '2026-10-01', '2026-10-01',
+             '2026-10-01', 0, 1)`
+        )
+        .run(model, engine, runId);
+      sqlite
+        .prepare(
+          `INSERT INTO model_summaries (run_id, model, variant, route_key, accuracy, avg_cost_usd,
+            avg_latency_ms, p50_latency_ms, cases, errors, p95_latency_ms, timeouts)
+           VALUES (?, ?, '', ?, 0.9, 0.001, 800, 800, 20, 0, 900, 0)`
+        )
+        .run(runId, model, ROUTE);
+    };
+    insertReady('vendor/missing', ENGINE, 'run-missing');
+    runRow('run-null', false, 'vendor/null');
+    insertReady('vendor/null', ENGINE, 'run-null');
+    runRow('run-empty', true, 'vendor/empty');
+    sqlite.prepare(`UPDATE benchmark_runs SET admission_marker = '' WHERE id = 'run-empty'`).run();
+    insertReady('vendor/empty', ENGINE, 'run-empty');
+    insertReady('vendor/pinned', ENGINE, 'run-pinned');
+    runRow('run-stale', true, 'vendor/stale');
+    insertReady('vendor/stale', OLD_ENGINE, 'run-stale');
+    const context: CustomRouterBenchmarkContext = {
+      ownerType: 'user',
+      ownerId: 'user-1',
+      baseRouter: 'efficient',
+      entries: [
+        { kind: 'gateway', model: '~vendor/missing' },
+        { kind: 'gateway', model: '~vendor/null' },
+        { kind: 'gateway', model: '~vendor/empty' },
+        {
+          kind: 'gateway',
+          model: '~vendor/pinned',
+          servingPin: { model: 'vendor/pinned', pinnedAt: '2026-11-20T00:00:00.000Z' },
+        },
+        { kind: 'gateway', model: '~vendor/stale' },
+      ],
+      clientEvalEntryKeys: [],
+    };
+    const captureQueries = (queries: string[]) =>
+      new Proxy(db, {
+        get(target, property) {
+          if (property === 'prepare') {
+            return (sql: string) => {
+              queries.push(sql);
+              return target.prepare(sql);
+            };
+          }
+          const value = Reflect.get(target, property);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      }) as D1Database;
+    const standaloneAdmissionQuery = (query: string) =>
+      /^\s*select\b/i.test(query) &&
+      !/\bbenchmark_profiles\b/i.test(query) &&
+      /\bfrom\s+["`]?benchmark_runs\b/i.test(query);
+
+    const tableQueries: string[] = [];
+    const result = await assembleCustomRouterTable(
+      captureQueries(tableQueries),
+      CONFIG,
+      context,
+      aliasSource
+    );
+    const byModel = new Map(
+      candidates(result.table).map(candidate => [candidate.model, candidate])
+    );
+    expect(byModel.get('vendor/missing')).toMatchObject({ stale: false });
+    expect(byModel.get('vendor/null')).toMatchObject({ stale: false });
+    expect(byModel.get('~vendor/empty')).toMatchObject({ stale: false });
+    expect(byModel.get('~vendor/pinned')).toMatchObject({ stale: false });
+    expect(byModel.get('~vendor/stale')).toMatchObject({ stale: true });
+    expect(byModel.has('~vendor/missing')).toBe(false);
+    expect(tableQueries.some(standaloneAdmissionQuery)).toBe(false);
+    expect(
+      tableQueries.some(
+        query => /benchmark_profiles/i.test(query) && /admission_marker/i.test(query)
+      )
+    ).toBe(true);
+
+    const fingerprintQueries: string[] = [];
+    await computeCustomRouterReadinessVersion(
+      captureQueries(fingerprintQueries),
+      CONFIG,
+      context,
+      aliasSource
+    );
+    expect(fingerprintQueries).toHaveLength(1);
+    expect(fingerprintQueries.some(standaloneAdmissionQuery)).toBe(false);
+    expect(fingerprintQueries[0]).toMatch(/["`]?admission_marker["`]?\s+is\s+not\s+null/i);
+  });
+
+  it('starts catalog and linked-pair reads concurrently during entry resolution', async () => {
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, run_id, requested_at, updated_at, completed_at, platform_requested,
+          user_requested)
+         VALUES ('efficient', 'vendor/linked', 'low', ?, 3, 'ready', 'run-linked',
+           '2026-10-01', '2026-10-01', '2026-10-01', 0, 1)`
+      )
+      .run(ENGINE);
+    const { promise: linkedStarted, resolve: markLinkedStarted } = Promise.withResolvers<void>();
+    const { promise: catalogGate, resolve: releaseCatalog } = Promise.withResolvers<void>();
+    void linkedStarted.then(() => releaseCatalog());
+    const gatedDb = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            if (/select\s+distinct/i.test(sql) && /benchmark_profiles/i.test(sql)) {
+              markLinkedStarted();
+            }
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const linkedModel = { ...localModel, measuredAs: 'vendor/linked' };
+    const { resolved } = await resolveCustomRouterEntries(
+      [{ kind: 'gateway', model: 'vendor/gw' }, linkedModel],
+      [],
+      {
+        catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test' },
+        fetchImpl: (async () => {
+          await catalogGate;
+          return Response.json({ data: [{ id: 'vendor/gw' }] });
+        }) as typeof fetch,
+      },
+      { db: gatedDb, router: 'efficient' }
+    );
+    expect(resolved[0]?.measuredBy).toBe('platform');
+    expect(resolved[1]?.measuredBy).toBe('client');
+    if (resolved[1]?.measuredBy === 'client') {
+      expect(resolved[1].linkedVariants?.has('low')).toBe(true);
+    }
+  }, 2000);
+
+  it('builds the catalog index once across entries and linked ready rows', async () => {
+    const catalog = BenchmarkModelCatalogSchema.parse({
+      data: [
+        ...Array.from({ length: 12 }, (_, index) => ({
+          id: `~vendor/alias-${index}`,
+          alias_target: `vendor/gateway-${index}`,
+        })),
+        ...Array.from({ length: 12 }, (_, index) => ({ id: `vendor/gateway-${index}` })),
+        ...Array.from({ length: 40 }, (_, index) => ({ id: `vendor/filler-${index}` })),
+      ],
+    });
+    for (let index = 0; index < 12; index += 1) {
+      sqlite
+        .prepare(
+          `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+            status, run_id, requested_at, updated_at, completed_at, platform_requested,
+            user_requested)
+           VALUES ('efficient', ?, 'low', ?, 3, 'ready', ?, '2026-10-01', '2026-10-01',
+             '2026-10-01', 0, 1)`
+        )
+        .run(`vendor/linked-${index}`, ENGINE, `run-linked-${index}`);
+    }
+    const measureCatalogPasses = async (count: number) => {
+      let passes = 0;
+      const data = new Proxy(catalog.data, {
+        get(target, property, receiver) {
+          if (property === 'map' || property === Symbol.iterator) passes += 1;
+          return Reflect.get(target, property, receiver);
+        },
+      });
+      const entries: CustomRouterEntry[] = [];
+      for (let index = 0; index < count; index += 1) {
+        entries.push({ kind: 'gateway', model: `~vendor/alias-${index}` });
+        entries.push({
+          ...localModel,
+          model: `local-${index}:7b`,
+          measuredAs: `vendor/linked-${index}`,
+        });
+      }
+      const { resolved } = await resolveCustomRouterEntries(
+        entries,
+        [],
+        source,
+        { db, router: 'efficient' },
+        { catalog: { ...catalog, data } }
+      );
+      expect(resolved).toHaveLength(count * 2);
+      return passes;
+    };
+    const small = await measureCatalogPasses(1);
+    const large = await measureCatalogPasses(12);
+    expect(small).toBe(1);
+    expect(large).toBe(small);
+  });
 });
 
 describe('embedded paused benchmark status (real SQLite)', () => {
@@ -2728,6 +3042,49 @@ describe('inert pending rows are not queue work (real migrated SQLite)', () => {
       availability: 'unbenchmarked',
     });
   });
+
+  it('starts cutover and router summary reads while catalog resolution is pending', async () => {
+    const { promise: catalogGate, resolve: releaseCatalog } = Promise.withResolvers<void>();
+    let cutoverStarted = false;
+    let summaryStarted = false;
+    const maybeRelease = () => {
+      if (cutoverStarted && summaryStarted) releaseCatalog();
+    };
+    const gatedDb = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            if (/benchmark_cutover/i.test(sql)) {
+              cutoverStarted = true;
+              maybeRelease();
+            }
+            if (/latest\.router_id/i.test(sql)) {
+              summaryStarted = true;
+              maybeRelease();
+            }
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const status = await lookupCustomRouterStatuses(
+      gatedDb,
+      CONFIG,
+      { ...statusContext, routerId: 'router-1' },
+      {
+        ...source,
+        fetchImpl: (async () => {
+          await catalogGate;
+          return Response.json({ data: [{ id: 'vendor/gw' }] });
+        }) as typeof fetch,
+      }
+    );
+    expect(cutoverStarted).toBe(true);
+    expect(summaryStarted).toBe(true);
+    expect(status).toMatchObject({ pausedBenchmark: null, activeBenchmark: null });
+  }, 2000);
 });
 
 describe('remote model catalog cache', () => {
@@ -2887,12 +3244,18 @@ describe('remote model catalog cache', () => {
     expect(query).toMatch(/benchmark_profiles/i);
     expect(binds).toContain('ready');
     expect(query).not.toMatch(/failure_reason|\*/i);
+    expect(query).toMatch(/["`]?admission_marker["`]?\s+is\s+not\s+null/i);
+    expect(queries.filter(q => /^\s*select\s+id\s+from\s+["`]?benchmark_runs/i.test(q))).toEqual(
+      []
+    );
     const projection = (query.match(/\bselect\s+([\s\S]*?)\s+from\b/i)?.[1] ?? '').replace(
       /^\s*distinct\s+/i,
       ''
     );
-    const projectedColumns = projection
-      .split(',')
+    const terms = projection.split(',').map(term => term.trim());
+    expect(terms.some(term => /^exists\s*\(/i.test(term))).toBe(true);
+    const projectedColumns = terms
+      .filter(term => !/^exists\s*\(/i.test(term))
       .map(term =>
         term
           .replace(/\s+as\s+.*$/i, '')

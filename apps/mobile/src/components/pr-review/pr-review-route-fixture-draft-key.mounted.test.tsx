@@ -184,7 +184,7 @@ describe('PR-review route fixture pending-review draft key', () => {
     expect(captured.draftEntityKey).not.toBe(pendingReviewDraftKey('acme', 'app', 11));
   });
 
-  it('seeds conversation and inline comment drafts with the canonical provider-scoped key', async () => {
+  it('seeds conversation drafts with the canonical provider-scoped key and inline comment drafts with its organization-scoped key', async () => {
     const ref = {
       platform: 'gitlab' as const,
       projectPath: 'group/app',
@@ -199,9 +199,15 @@ describe('PR-review route fixture pending-review draft key', () => {
     };
 
     await mountAsync(baseParams, 'screen-conversation-comment');
+    const scopedConversationKey = providerPrScopedKey(ref, 'pr-conversation-key');
     expect(saveDraft).toHaveBeenCalledWith(
       'review-copy-fixture',
-      providerPrScopedKey(ref, 'pr-conversation-key'),
+      `${scopedConversationKey}@org:null`,
+      expect.any(String)
+    );
+    expect(saveDraft).not.toHaveBeenCalledWith(
+      'review-copy-fixture',
+      scopedConversationKey,
       expect.any(String)
     );
     renderer?.unmount();
@@ -212,9 +218,15 @@ describe('PR-review route fixture pending-review draft key', () => {
       { ...baseParams, path: 'src/index.ts', side: 'RIGHT', line: '12' },
       'screen-comment-composer'
     );
+    const scopedCommentKey = providerPrScopedKey(ref, 'pr-comment-key');
     expect(saveDraft).toHaveBeenCalledWith(
       'review-copy-fixture',
-      providerPrScopedKey(ref, 'pr-comment-key'),
+      `${scopedCommentKey}@org:null`,
+      expect.any(String)
+    );
+    expect(saveDraft).not.toHaveBeenCalledWith(
+      'review-copy-fixture',
+      scopedCommentKey,
       expect.any(String)
     );
   });

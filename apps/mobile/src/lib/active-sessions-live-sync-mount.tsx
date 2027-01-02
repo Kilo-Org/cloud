@@ -12,6 +12,7 @@ import { ActiveSessionsLiveSync } from '@/lib/active-sessions-live-sync';
 import {
   buildActiveSessionsTrayInput,
   type CachedActiveSessionsData,
+  filterActiveSessionsByOrganization,
 } from '@/lib/active-sessions-live';
 import { useAuth } from '@/lib/auth/auth-context';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
@@ -160,7 +161,10 @@ function useNeedsInputLocalNotifications(): void {
     // answered: an idle session offered again as needs-input, with its Approve
     // action, and a fresh heads-up for a raise that was already answered.
     const next = resolveAnsweredRaises(
-      queryClient.getQueryData<CachedActiveSessionsData>(queryKey)?.sessions ?? []
+      filterActiveSessionsByOrganization(
+        queryClient.getQueryData<CachedActiveSessionsData>(queryKey)?.sessions ?? [],
+        organizationId
+      )
     );
     // The shared presentation store is the sole source of truth for the rows
     // currently posted (and optimistic posts in flight), so an external clear
@@ -192,7 +196,7 @@ function useNeedsInputLocalNotifications(): void {
       reconcileNeedsInputPlan(commit, plan, result);
     };
     void applyAndCorrect();
-  }, [attentionHydration, queryClient, queryKey, preferencesQueryKey]);
+  }, [attentionHydration, queryClient, queryKey, preferencesQueryKey, organizationId]);
 
   useEffect(() => {
     if (!enabled || isSignOutActive()) {

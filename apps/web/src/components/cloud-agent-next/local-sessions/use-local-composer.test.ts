@@ -11,6 +11,11 @@ import {
 import { readStoredLocalSessions } from './local-session-storage';
 import { useLocalComposer } from './use-local-composer';
 
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({ status: 'authenticated', kiloUserId: 'user-a' }),
+  useUtsBrowserStatus: () => ({ viewerSession: 'session-a' }),
+}));
+
 describe('local workspace composer settings', () => {
   let root: Root;
   let restore: () => void;
@@ -76,6 +81,7 @@ describe('local workspace composer settings', () => {
           { store },
           createElement(LocalSessionsProvider, {
             storageKey: 'local-composer-test',
+            currentUserId: 'user-a',
             send,
             onAdopted: jest.fn(),
             onDiscard: jest.fn(),

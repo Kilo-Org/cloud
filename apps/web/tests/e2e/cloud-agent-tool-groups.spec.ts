@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { StoredMessage, ToolPart } from '@/components/cloud-agent-next/types';
+import { mockTrpcRoute, rpcSuccess } from './trpc-route-fixture';
 
 const sessionId = 'ses_tool_group_scroll';
 const created = Date.parse('2026-11-10T12:00:00Z');
@@ -89,68 +90,35 @@ async function mountTranscript(page: Page) {
     runtimeState: null,
   };
   await page.routeWebSocket('**/api/user/web', () => {});
-  await page.route('**/api/trpc/**', async route => {
-    const request = route.request();
-    const url = new URL(request.url());
-    const procedures = url.pathname.split('/api/trpc/')[1].split(',');
-    const batch = url.searchParams.get('batch') === '1';
-    const input =
-      request.method() === 'GET'
-        ? JSON.parse(url.searchParams.get('input') ?? '{}')
-        : request.postDataJSON();
-    const results = await Promise.all(
-      procedures.map(async (procedure, index) => {
-        let data: unknown;
-        switch (procedure) {
-          case 'cliSessionsV2.list':
-          case 'cliSessionsV2.search':
-            data = { cliSessions: [session], total: 1 };
-            break;
-          case 'cliSessionsV2.get':
-          case 'cliSessionsV2.getWithRuntimeState':
-            data = session;
-            break;
-          case 'cliSessionsV2.getSessionMessagesPage':
-            data = {
-              kiloSessionId: sessionId,
-              history: { messages, nextCursor: null, omittedItemCount: 0 },
-            };
-            break;
-          case 'cliSessionsV2.getSessionMessages':
-            data = { info: { id: sessionId }, messages };
-            break;
-          case 'cliSessionsV2.recentRepositories':
-            data = { repositories: [] };
-            break;
-          case 'activeSessions.list':
-            data = { sessions: [] };
-            break;
-          case 'activeSessions.createWebTicket':
-            data = { token: 'controlled-web-ticket' };
-            break;
-          case 'kiloPass.getSidebarPromoEligibility':
-            data = { showPromoBanner: false };
-            break;
-          default: {
-            const args = (batch ? input?.[index] : input) ?? {};
-            const upstream = new URL(`/api/trpc/${procedure}`, url.origin);
-            if (request.method() === 'GET')
-              upstream.searchParams.set('input', JSON.stringify(args));
-            try {
-              const response = await route.fetch({
-                url: upstream.toString(),
-                ...(request.method() === 'POST' ? { postData: JSON.stringify(args) } : {}),
-              });
-              return response.json();
-            } catch {
-              throw new Error(`Fixture prerequisite failed: ${procedure}`);
-            }
-          }
-        }
-        return { result: { data } };
-      })
-    );
-    await route.fulfill({ json: batch ? results : results[0] });
+  await mockTrpcRoute(page, {
+    defaults: [
+      'cliSessionsV2.recentRepositories',
+      'activeSessions.list',
+      'activeSessions.createWebTicket',
+      'kiloPass.getSidebarPromoEligibility',
+    ],
+    handler({ procedure }) {
+      switch (procedure) {
+        case 'cliSessionsV2.list':
+        case 'cliSessionsV2.search':
+          return rpcSuccess({ cliSessions: [session], total: 1 });
+        case 'cliSessionsV2.get':
+        case 'cliSessionsV2.getWithRuntimeState':
+          return rpcSuccess(session);
+        case 'cliSessionsV2.getSessionMessagesPage':
+          return rpcSuccess({
+            kiloSessionId: sessionId,
+            history: { messages, nextCursor: null, omittedItemCount: 0 },
+          });
+        case 'cliSessionsV2.getSessionMessages':
+          return rpcSuccess({ info: { id: sessionId }, messages });
+        default:
+          return undefined;
+      }
+    },
+    onUpstreamError: ({ procedure }) => {
+      throw new Error(`Fixture prerequisite failed: ${procedure}`);
+    },
   });
   await page.goto(`/cloud/chat?sessionId=${sessionId}`);
 }

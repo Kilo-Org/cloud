@@ -15,7 +15,16 @@ import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { app } from './index';
 import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
 import { dispatchScheduler } from './run';
-import { getSchedulerOverrides, resolveSchedulerConfig, scheduleRunChunks } from './scheduler';
+import {
+  SCHEDULER_SETTINGS_CACHE_MAX_ENTRIES,
+  SCHEDULER_SETTINGS_CACHE_TTL_MS,
+  getCachedSchedulerOverrides,
+  getSchedulerOverrides,
+  invalidateSchedulerOverridesCache,
+  resolveSchedulerConfig,
+  saveSchedulerOverrides,
+  scheduleRunChunks,
+} from './scheduler';
 
 const NO_OVERRIDES: BenchmarkSchedulerOverrides = { slots: null, modelConcurrency: null };
 
@@ -66,6 +75,7 @@ describe('scheduler settings (admin API, dispatch, real SQLite)', () => {
   let directory: string;
   let sqlite: DatabaseSync;
   let db: D1Database;
+  let sqlStatements: string[];
   const queueSend = vi.fn();
   let envConfig: string;
 
@@ -145,16 +155,42 @@ describe('scheduler settings (admin API, dispatch, real SQLite)', () => {
     directory = mkdtempSync(join(tmpdir(), 'benchmark-scheduler-settings-'));
     sqlite = new DatabaseSync(join(directory, 'scheduler.sqlite'));
     applyBenchmarkMigrations(sqlite);
-    db = sqliteD1(sqlite);
+    const baseDb = sqliteD1(sqlite);
+    sqlStatements = [];
+    db = {
+      prepare(sql: string) {
+        sqlStatements.push(sql);
+        return baseDb.prepare(sql);
+      },
+      batch(statements: D1PreparedStatement[]) {
+        return baseDb.batch(statements);
+      },
+      exec(sql: string) {
+        return baseDb.exec(sql);
+      },
+    } as D1Database;
+    invalidateSchedulerOverridesCache();
     envConfig = '{}';
     queueSend.mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(() => {
     sqlite.close();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     rmSync(directory, { recursive: true, force: true });
   });
+
+  const settingsSelects = () =>
+    sqlStatements.filter(sql => /^\s*SELECT[\s\S]*FROM\s+scheduler_settings/i.test(sql)).length;
+
+  function bindToDb(): D1Database {
+    return {
+      prepare: (sql: string) => db.prepare(sql),
+      batch: (statements: D1PreparedStatement[]) => db.batch(statements),
+      exec: (sql: string) => db.exec(sql),
+    } as D1Database;
+  }
 
   it('stores an admin override that survives reads and clears back to the env value', async () => {
     envConfig = '{"modelConcurrency":4}';
@@ -249,5 +285,139 @@ describe('scheduler settings (admin API, dispatch, real SQLite)', () => {
     expect((await put({ modelConcurrency: 12 })).status).toBe(200);
     await dispatchScheduler(env());
     expect(queuedModels()).toEqual(Array(12).fill('deep/model'));
+  });
+
+  it('reuses a cached scheduler settings read across dispatches and refreshes after the TTL', async () => {
+    await scheduleOneModel(1);
+    const baseNow = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow);
+    sqlStatements = [];
+
+    await dispatchScheduler(env());
+    await dispatchScheduler(env());
+    expect(settingsSelects()).toBe(1);
+
+    nowSpy.mockReturnValue(baseNow + SCHEDULER_SETTINGS_CACHE_TTL_MS + 1);
+    await dispatchScheduler(env());
+    expect(settingsSelects()).toBe(2);
+  });
+
+  it('invalidates cached settings on a local save so the next dispatch is fresh', async () => {
+    await saveSchedulerOverrides(db, { slots: 100, modelConcurrency: 2 }, 'admin');
+    expect((await getCachedSchedulerOverrides(db)).overrides).toEqual({
+      slots: 100,
+      modelConcurrency: 2,
+    });
+
+    await saveSchedulerOverrides(db, { slots: 200, modelConcurrency: 4 }, 'admin');
+    expect((await getCachedSchedulerOverrides(db)).overrides).toEqual({
+      slots: 200,
+      modelConcurrency: 4,
+    });
+  });
+
+  it('keeps the admin settings read live while dispatches use the cache', async () => {
+    await saveSchedulerOverrides(db, { slots: 100, modelConcurrency: 2 }, 'admin');
+    await getCachedSchedulerOverrides(db);
+    sqlite.prepare('UPDATE scheduler_settings SET slots = 150 WHERE id = 1').run();
+    const read = await get();
+    expect(read.settings.slots).toMatchObject({ effective: 150, source: 'admin' });
+  });
+
+  it('expires cached settings after the TTL and keeps bindings isolated', async () => {
+    await saveSchedulerOverrides(db, { slots: 100, modelConcurrency: 2 }, 'admin');
+    const now = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
+    sqlStatements = [];
+
+    expect((await getCachedSchedulerOverrides(db)).overrides.slots).toBe(100);
+    expect(settingsSelects()).toBe(1);
+    sqlite.prepare('UPDATE scheduler_settings SET slots = 140 WHERE id = 1').run();
+    expect((await getCachedSchedulerOverrides(db)).overrides.slots).toBe(100);
+    expect(settingsSelects()).toBe(1);
+
+    const otherBinding = bindToDb();
+    expect((await getCachedSchedulerOverrides(otherBinding)).overrides.slots).toBe(140);
+    expect(settingsSelects()).toBe(2);
+
+    nowSpy.mockReturnValue(now + SCHEDULER_SETTINGS_CACHE_TTL_MS + 1);
+    expect((await getCachedSchedulerOverrides(db)).overrides.slots).toBe(140);
+    expect(settingsSelects()).toBe(3);
+  });
+
+  it('bounds the settings cache with eviction', async () => {
+    await saveSchedulerOverrides(db, { slots: 100, modelConcurrency: 2 }, 'admin');
+    const bindings = Array.from({ length: SCHEDULER_SETTINGS_CACHE_MAX_ENTRIES + 1 }, () =>
+      bindToDb()
+    );
+    sqlStatements = [];
+    for (const binding of bindings) await getCachedSchedulerOverrides(binding);
+    const readsBefore = settingsSelects();
+    await getCachedSchedulerOverrides(bindings[0]!);
+    expect(settingsSelects()).toBe(readsBefore + 1);
+  });
+
+  it('does not cache failed settings reads', async () => {
+    let fail = true;
+    const failingBinding = {
+      prepare(sql: string) {
+        if (fail && /FROM\s+scheduler_settings/i.test(sql)) {
+          fail = false;
+          return {
+            first: async () => {
+              throw new Error('settings read failed');
+            },
+          } as unknown as D1PreparedStatement;
+        }
+        return db.prepare(sql);
+      },
+      batch: (statements: D1PreparedStatement[]) => db.batch(statements),
+      exec: (sql: string) => db.exec(sql),
+    } as D1Database;
+    sqlStatements = [];
+
+    await expect(getCachedSchedulerOverrides(failingBinding)).rejects.toThrow(
+      'settings read failed'
+    );
+    expect((await getCachedSchedulerOverrides(failingBinding)).overrides).toEqual(NO_OVERRIDES);
+    expect((await getCachedSchedulerOverrides(failingBinding)).overrides).toEqual(NO_OVERRIDES);
+    expect(settingsSelects()).toBe(1);
+  });
+
+  it('prevents an in-flight settings read from restoring invalidated data', async () => {
+    const deferred = Promise.withResolvers<{
+      slots: number | null;
+      model_concurrency: number | null;
+      updated_at: string;
+      updated_by: string | null;
+    }>();
+    let firstRead = true;
+    const racingBinding = {
+      prepare(sql: string) {
+        if (firstRead && /FROM\s+scheduler_settings/i.test(sql)) {
+          firstRead = false;
+          return {
+            first: () => deferred.promise,
+          } as unknown as D1PreparedStatement;
+        }
+        return db.prepare(sql);
+      },
+      batch: (statements: D1PreparedStatement[]) => db.batch(statements),
+      exec: (sql: string) => db.exec(sql),
+    } as D1Database;
+
+    const pending = getCachedSchedulerOverrides(racingBinding);
+    await Promise.resolve();
+    invalidateSchedulerOverridesCache(racingBinding);
+    deferred.resolve({
+      slots: 10,
+      model_concurrency: 2,
+      updated_at: '2026-01-01T00:00:00.000Z',
+      updated_by: 'old',
+    });
+    expect((await pending).overrides).toEqual({ slots: 10, modelConcurrency: 2 });
+
+    const fresh = await getCachedSchedulerOverrides(racingBinding);
+    expect(fresh.overrides).toEqual(NO_OVERRIDES);
   });
 });

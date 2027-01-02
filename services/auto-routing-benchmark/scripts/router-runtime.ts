@@ -20,6 +20,7 @@ import { isDeepStrictEqual, parseArgs, promisify } from 'node:util';
 import {
   AutoRouterSchema,
   AutoRoutingDecisionResponseSchema,
+  buildRoutingConstraints,
   detectRequiredInputModalities,
   estimateRoutingTokens,
   normalizeClassifierInput,
@@ -816,19 +817,13 @@ async function createRuntime(options: {
     const requiredInputModalities = detectRequiredInputModalities(body);
     const promptTokensEstimate = estimateRoutingTokens(body);
     const bodyBytes = Buffer.byteLength(JSON.stringify(body));
+    const constraints = buildRoutingConstraints({ requiredInputModalities, promptTokensEstimate });
     return {
       bodyBytes,
       payload: {
         input: normalized,
         router: input.router,
-        ...(requiredInputModalities.length > 0 || promptTokensEstimate > 0
-          ? {
-              constraints: {
-                ...(requiredInputModalities.length > 0 ? { requiredInputModalities } : {}),
-                ...(promptTokensEstimate > 0 ? { promptTokensEstimate } : {}),
-              },
-            }
-          : {}),
+        ...(constraints ? { constraints } : {}),
         userId: `benchmark-run:${input.runId}`,
         organizationId: null,
         sessionId: input.runId,

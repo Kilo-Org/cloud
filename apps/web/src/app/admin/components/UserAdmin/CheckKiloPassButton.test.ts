@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { QueryClient, QueryClientProvider, type UseMutationOptions } from '@tanstack/react-query';
-import { createRequire } from 'node:module';
 import { act, createElement } from 'react';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import type CheckKiloPassButtonComponent from './CheckKiloPassButton';
 
@@ -44,55 +44,6 @@ const mockTrpc = {
 jest.mock('@/lib/trpc/utils', () => ({ useTRPC: () => mockTrpc }));
 jest.mock('sonner', () => ({ toast: mockToast }));
 
-type LinkedomModule = {
-  parseHTML: (
-    html: string,
-    globals: { location: URL }
-  ) => { window: typeof globalThis; document: Document };
-};
-
-function installDom() {
-  const requireFromHere = createRequire(__filename);
-  const { window, document } = (requireFromHere('linkedom') as LinkedomModule).parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>',
-    { location: new URL('https://example.test/') }
-  );
-  const container = document.getElementById('root');
-  if (!container) throw new Error('React root missing');
-  const globals = {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    HTMLButtonElement: window.HTMLButtonElement,
-    Element: window.Element,
-    Node: window.Node,
-    Text: window.Text,
-    Comment: window.Comment,
-    DocumentFragment: window.DocumentFragment,
-    Document: window.Document,
-    SVGElement: window.SVGElement,
-    Event: window.Event,
-    CustomEvent: window.CustomEvent,
-    navigator: window.navigator,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  const previous = new Map(
-    Object.keys(globals).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)])
-  );
-  for (const [name, value] of Object.entries(globals)) {
-    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
-  }
-  return {
-    container,
-    cleanup: () => {
-      for (const [name, descriptor] of previous) {
-        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-        else Reflect.deleteProperty(globalThis, name);
-      }
-    },
-  };
-}
-
 async function settle(action: () => void) {
   await act(async () => {
     action();
@@ -106,7 +57,7 @@ const targetUserId = '00000000-0000-4000-8000-000000000001';
 const otherUserId = '00000000-0000-4000-8000-000000000002';
 
 describe('CheckKiloPassButton', () => {
-  let dom: ReturnType<typeof installDom>;
+  let dom: ReturnType<typeof installLinkedom>;
   let root: Root;
   let queryClient: QueryClient;
   let createRoot: typeof createReactRoot;
@@ -130,7 +81,7 @@ describe('CheckKiloPassButton', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     mockCheckKiloPass.mockReset();
-    dom = installDom();
+    dom = installLinkedom({ location: new URL('https://example.test/') });
     ({ createRoot } = await import('react-dom/client'));
     ({ default: CheckKiloPassButton } = await import('./CheckKiloPassButton'));
     queryClient = new QueryClient({

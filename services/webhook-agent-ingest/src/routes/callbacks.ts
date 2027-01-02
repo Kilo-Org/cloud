@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import type { HonoContext } from '../index';
 import { logger } from '../util/logger';
 import { resError, resSuccess, verifyCallbackToken } from '@kilocode/worker-utils';
@@ -14,6 +15,7 @@ import {
 import { expectedSecret, secretsSource, secretUnavailableResponse } from '../secrets';
 import { executionCallbackStsCheck } from '../util/callback-sts';
 import { CALLBACK_CAPABILITY_HEADER, presentedCapabilityHash } from '../util/callback-capability';
+import { MAX_PAYLOAD_SIZE } from '../util/constants';
 import { getTriggerDOStubForTrigger } from '../util/trigger-do';
 
 const CALLBACK_TOKEN_HEADER = 'X-Callback-Token';
@@ -125,7 +127,7 @@ async function authenticate(
 
 const callbacks = new Hono<HonoContext>();
 
-callbacks.post('/execution', async c => {
+callbacks.post('/execution', bodyLimit({ maxSize: MAX_PAYLOAD_SIZE }), async c => {
   const namespace = c.req.header('x-webhook-namespace');
   const triggerId = c.req.header('x-webhook-trigger-id');
   const requestId = c.req.header('x-webhook-request-id');

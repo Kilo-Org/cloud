@@ -4,10 +4,31 @@ import type { SessionEventQueries } from '../control-plane/session/event-queries
 import type { StoredEvent } from '../websocket/types.js';
 
 /** Entity-keyed in-memory stand-in for the preparation slice of SessionEventQueries. */
+function stripInlineStepOutput(payload: string): string {
+  try {
+    const data = JSON.parse(payload) as {
+      action?: unknown;
+      stepSnapshot?: Record<string, unknown>;
+    };
+    if (
+      data.action === 'step_snapshot' &&
+      typeof data.stepSnapshot === 'object' &&
+      data.stepSnapshot !== null
+    ) {
+      delete data.stepSnapshot.outputTail;
+      delete data.stepSnapshot.outputTruncated;
+      return JSON.stringify(data);
+    }
+  } catch {
+    // Keep malformed payloads verbatim; stored snapshot payloads are valid JSON.
+  }
+  return payload;
+}
+
 export function createMemoryEventQueries(): SessionEventQueries {
   const rows = new Map<string, StoredEvent>();
   let nextId = 1;
-  let cursor = 0;
+  let nextCursor = 1;
   const upsertRow = (params: {
     executionId: string;
     sessionId: string;
@@ -18,6 +39,7 @@ export function createMemoryEventQueries(): SessionEventQueries {
   }): { id: number; cursor: number } => {
     const existing = rows.get(params.entityId);
     const id = existing?.id ?? nextId++;
+    const cursor = nextCursor++;
     rows.set(params.entityId, {
       id,
       execution_id: params.executionId,
@@ -25,11 +47,14 @@ export function createMemoryEventQueries(): SessionEventQueries {
       stream_event_type: params.streamEventType,
       payload: params.payload,
       timestamp: params.timestamp,
+      mutation_cursor: cursor,
     });
-    return { id, cursor: ++cursor };
+    return { id, cursor };
   };
   return {
     upsert: (params: Parameters<SessionEventQueries['upsert']>[0]) => upsertRow(params).id,
+    upsertMany: (paramsList: Parameters<SessionEventQueries['upsertMany']>[0]) =>
+      paramsList.map(params => upsertRow(params).id),
     upsertManyWithCursor: (batch: Parameters<SessionEventQueries['upsertManyWithCursor']>[0]) =>
       batch.map(params => upsertRow(params)),
     findByEntityId: (entityId: string) => rows.get(entityId) ?? null,
@@ -38,6 +63,15 @@ export function createMemoryEventQueries(): SessionEventQueries {
         .filter(([entityId]) => entityId.startsWith(prefix))
         .map(([, row]) => row)
         .sort((a, b) => a.timestamp - b.timestamp || a.id - b.id),
+    findPreparationSnapshotSummaries: (limit: number) =>
+      [...rows.entries()]
+        .filter(
+          ([entityId, row]) =>
+            entityId.startsWith('preparation/attempt/') && row.stream_event_type === 'preparing'
+        )
+        .sort(([, a], [, b]) => (b.mutation_cursor ?? 0) - (a.mutation_cursor ?? 0) || b.id - a.id)
+        .slice(0, Math.max(0, limit))
+        .map(([, row]) => ({ payload: stripInlineStepOutput(row.payload) })),
   } as unknown as SessionEventQueries;
 }
 
@@ -97,5 +131,22 @@ export function readStep(
 ): PreparationStepSnapshot {
   const row = eventQueries.findByEntityId(`preparation/attempt/${attemptId}/step/${stepId}`);
   if (!row) throw new Error('Expected step snapshot row');
-  return (JSON.parse(row.payload) as { stepSnapshot: PreparationStepSnapshot }).stepSnapshot;
+  const step = (JSON.parse(row.payload) as { stepSnapshot: PreparationStepSnapshot }).stepSnapshot;
+  const outputRow = eventQueries.findByEntityId(`preparation/output/${attemptId}/step/${stepId}`);
+  if (!outputRow) return step;
+  const output = JSON.parse(outputRow.payload) as {
+    action?: string;
+    outputSnapshot?: {
+      outputTail?: string;
+      outputTruncated?: boolean;
+      revision?: number;
+    };
+  };
+  if (output.action !== 'step_output_snapshot' || output.outputSnapshot === undefined) return step;
+  return {
+    ...step,
+    outputTail: output.outputSnapshot.outputTail,
+    outputTruncated: output.outputSnapshot.outputTruncated,
+    revision: Math.max(step.revision, output.outputSnapshot.revision ?? 0),
+  };
 }

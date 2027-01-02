@@ -7,7 +7,9 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
   return { redisClient, getRedisClient: async () => redisClient };
 });
 
+import { createHash } from 'node:crypto';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
+import { fixedWindowRateLimitRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { isSessionStartRateLimited } from './session-start-rate-limit';
 
 const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
@@ -52,12 +54,19 @@ describe('isSessionStartRateLimited', () => {
     jest.useRealTimers();
   });
 
-  test('increments and expires the bucket key in one transaction and allows counts within the limit', async () => {
+  test('increments and expires the shared fixed-window key in one transaction and allows counts within the limit', async () => {
     const transaction = installTransaction(async () => [2, 1]);
 
     await expect(isSessionStartRateLimited(input)).resolves.toBe(false);
 
-    const expectedKey = `review-session-start:personal:user-1:${Math.floor(Date.now() / 60_000)}`;
+    const digest = createHash('sha256')
+      .update(JSON.stringify([input.ownerScope, input.userId]))
+      .digest('hex');
+    const expectedKey = fixedWindowRateLimitRedisKey(
+      input.keyPrefix,
+      digest,
+      Math.floor(Date.now() / 60_000)
+    );
     expect(mockMulti).toHaveBeenCalledTimes(1);
     expect(transaction.incr).toHaveBeenCalledWith(expectedKey);
     expect(transaction.expire).toHaveBeenCalledWith(expectedKey, 120);

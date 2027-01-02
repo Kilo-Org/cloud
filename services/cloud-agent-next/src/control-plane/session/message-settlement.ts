@@ -6,15 +6,17 @@ import {
 import { z } from 'zod';
 import { isTerminalMessage, type MessageReduction, type SessionMessage } from './messages.js';
 
+export const ControlPlaneReportFactsSchema = z.object({
+  assistantReason: CloudAgentAssistantFailureReasonSchema.optional(),
+  providerOwnership: CloudAgentProviderOwnershipSchema.optional(),
+  workspaceSubtype: WorkspaceFailureSubtypeSchema.optional(),
+  gateResult: z.enum(['pass', 'fail']).optional(),
+});
+
+export type ControlPlaneReportFacts = z.infer<typeof ControlPlaneReportFactsSchema>;
+
 const messageSettlementSchema = z.object({
-  facts: z
-    .object({
-      assistantReason: CloudAgentAssistantFailureReasonSchema.optional(),
-      providerOwnership: CloudAgentProviderOwnershipSchema.optional(),
-      workspaceSubtype: WorkspaceFailureSubtypeSchema.optional(),
-      gateResult: z.enum(['pass', 'fail']).optional(),
-    })
-    .optional(),
+  facts: ControlPlaneReportFactsSchema.optional(),
   assistantMessageId: z.string().min(1).optional(),
   branch: z.string().optional(),
 });

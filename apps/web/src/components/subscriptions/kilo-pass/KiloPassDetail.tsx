@@ -353,7 +353,7 @@ function KiloPassInlineActions({
             <a
               href={providerManagement.externalManagementAction.url}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
             >
               <ExternalLink className="h-4 w-4" />
               {providerManagement.externalManagementAction.label}

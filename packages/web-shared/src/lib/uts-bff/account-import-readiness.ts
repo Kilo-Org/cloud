@@ -78,7 +78,7 @@ function readinessRequest(path: string, issuer: string, mint: Mint, fetchImpl: t
         try {
           return await readResponse(response);
         } finally {
-          if (!response.bodyUsed) await response.body?.cancel();
+          if (!response.bodyUsed) await response.body?.cancel().catch(() => undefined);
         }
       })();
       // A timeout leaves `check` unfinished, so its rejection must stay handled.

@@ -82,15 +82,27 @@ const ATTENTION_TASK_STATUS_SQL = sql.join(
 const ListTabSchema = z.enum(DELETION_QUEUE_TAB_VALUES);
 const StepKeySchema = z.enum(UserDeletionStepKey);
 
-const EntrySchema = z
-  .object({
-    email: z.string().max(320).optional(),
-    pylonTicket: z.string().max(256).optional(),
-  })
-  .refine(entry => Boolean(entry.email?.trim() || entry.pylonTicket?.trim()));
+const EntryFieldsSchema = z.object({
+  email: z.string().max(320).optional(),
+  pylonTicket: z.string().max(256).optional(),
+});
+
+const EntrySchema = EntryFieldsSchema.refine(entry =>
+  Boolean(entry.email?.trim() || entry.pylonTicket?.trim())
+);
 
 const EntriesInputSchema = z.object({
   entries: z.array(EntrySchema).min(1).max(100),
+});
+
+const SubmitEntrySchema = EntryFieldsSchema.extend({
+  trustedUserId: z
+    .union([z.string().trim().min(1).max(USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH), z.null()])
+    .optional(),
+}).refine(entry => Boolean(entry.email?.trim() || entry.pylonTicket?.trim()));
+
+const SubmitEntriesInputSchema = z.object({
+  entries: z.array(SubmitEntrySchema).min(1).max(100),
 });
 
 const HistoricalUserIdSchema = z
@@ -169,7 +181,7 @@ const ReplaceCredentialInputSchema = z.object({
   totpSecret: z.string().max(512).optional(),
 });
 
-const COMPLETED_WINDOW_DAYS = 7;
+export const COMPLETED_WINDOW_DAYS = 7;
 
 type ListTab = DeletionQueueTab;
 type HistoricalUserResult = { userId: string } & (BackfillResult | { status: 'failed' });
@@ -414,7 +426,7 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
 
   submit: adminProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['user_deletion.request.create'] } })
-    .input(EntriesInputSchema)
+    .input(SubmitEntriesInputSchema)
     .mutation(async ({ ctx, input }) => {
       const results = await enqueueUserDeletionTargets({
         actor: { kiloUserId: ctx.user.id, email: ctx.user.google_user_email },
@@ -618,7 +630,7 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
   summary: adminProcedure.query(async () => {
     const completedCondition = and(
       eq(user_deletion_requests.status, UserDeletionRequestStatus.Completed),
-      sql`${user_deletion_requests.completed_at} >= now() - interval '7 days'`
+      sql`${user_deletion_requests.completed_at} >= now() - make_interval(days => ${COMPLETED_WINDOW_DAYS})`
     );
     const summaryFlags = readDb
       .select({

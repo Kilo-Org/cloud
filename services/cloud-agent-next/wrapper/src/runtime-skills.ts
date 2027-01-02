@@ -8,6 +8,7 @@ import {
   RuntimeSkillsSchema,
   type RuntimeSkillInput,
 } from '../../src/shared/runtime-profile.js';
+import { NETWORK_ENV_VARS } from '../../src/shared/runtime-environment.js';
 import {
   closePinnedDescriptor,
   copyTrustedDirectoryAt,
@@ -668,18 +669,7 @@ async function installSkillsShSkill(
   batchAbortSignal: AbortSignal
 ): Promise<void> {
   const networkEnv: NodeJS.ProcessEnv = {};
-  for (const key of [
-    'NODE_EXTRA_CA_CERTS',
-    'SSL_CERT_FILE',
-    'CURL_CA_BUNDLE',
-    'GIT_SSL_CAINFO',
-    'HTTP_PROXY',
-    'HTTPS_PROXY',
-    'NO_PROXY',
-    'http_proxy',
-    'https_proxy',
-    'no_proxy',
-  ]) {
+  for (const key of NETWORK_ENV_VARS) {
     if (process.env[key] !== undefined) networkEnv[key] = process.env[key];
   }
   try {

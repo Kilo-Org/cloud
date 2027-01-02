@@ -756,7 +756,7 @@ describe('active-sessions-router', () => {
       }
     });
 
-    it('fails closed with SERVICE_UNAVAILABLE when the unfiltered preload fails for an unenriched row', async () => {
+    it('fails closed when enrichment fails before SSO filtering can run', async () => {
       const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
         Response.json({
           sessions: [
@@ -780,11 +780,10 @@ describe('active-sessions-router', () => {
       });
 
       try {
-        await expectMintFailure(
-          caller.activeSessions.list(),
-          'SERVICE_UNAVAILABLE',
-          'Organization SSO policy is unavailable'
-        );
+        await expect(caller.activeSessions.list()).rejects.toMatchObject({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to resolve the organization context for active sessions',
+        });
         expect(fetchSpy).toHaveBeenCalledTimes(1);
       } finally {
         selectSpy.mockRestore();

@@ -39,12 +39,27 @@ describe('instancePickerFixtureRoute', () => {
     });
   });
 
-  it('names the computer the link carries', () => {
+  it('names the computer and connection id the link carries', () => {
     expect(
-      instancePickerFixtureRoute('/dev/instance-picker-fixture/instance?name=host-a&project=proj')
+      instancePickerFixtureRoute(
+        '/dev/instance-picker-fixture/instance?connectionId=live-conn&name=host-a&project=proj'
+      )
     ).toBe('/(app)/agent-chat/instance-picker');
     expect(slot.set.mock.calls[0]?.[1]).toMatchObject({
-      currentValue: { name: 'host-a', projectName: 'proj' },
+      currentValue: { connectionId: 'live-conn', name: 'host-a', projectName: 'proj' },
+    });
+  });
+
+  it('falls back to the stale connection id when the query value is empty', () => {
+    expect(
+      instancePickerFixtureRoute('/dev/instance-picker-fixture/instance?connectionId=&name=host-a')
+    ).toBe('/(app)/agent-chat/instance-picker');
+    expect(slot.set.mock.calls[0]?.[1]).toMatchObject({
+      currentValue: {
+        connectionId: 'fixture-stale-connection',
+        name: 'host-a',
+        projectName: 'fixture-project',
+      },
     });
   });
 

@@ -57,7 +57,7 @@ import { cn } from '@/lib/utils';
 
 /** The Kilo MCP control as a screen reads it. */
 export type McpSettings = {
-  /** The Kilo row's view, and the tone the header dot draws. */
+  /** The Kilo row's view. */
   readonly view: McpSettingsView;
   readonly setEnabled: (next: boolean) => void;
   readonly retry: () => void;

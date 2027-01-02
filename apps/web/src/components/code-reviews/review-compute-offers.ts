@@ -1,14 +1,16 @@
 import {
+  findReviewComputeOption,
+  reviewComputeOptionLabel,
+} from '@kilocode/app-shared/code-review';
+import {
   getSandboxAllocation,
   isReviewComputeAllocation,
   reviewComputeAllocationReason,
   type SandboxSelectionCapabilities,
   type SelectableSandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import {
-  formatSandboxCapacity,
-  formatSandboxProviderName,
-} from '@/components/cloud-agent-next/sandbox-selection';
+
+export { findReviewComputeOption, reviewComputeOptionLabel };
 
 export {
   KILO_HOSTED_REVIEW_COMPUTE_REASON,
@@ -25,30 +27,16 @@ export type ReviewComputeChoice = {
   unavailableReason?: string;
 };
 
-/** The provider and capacity label shared by the picker and the notice. */
-export function reviewComputeOptionLabel(option: SandboxSelectionOption): string {
-  return `${formatSandboxProviderName(option.allocation.provider)} · ${formatSandboxCapacity(option.allocation)}`;
-}
-
-export function findReviewComputeOption(
-  capabilities: SandboxSelectionCapabilities,
-  allocation: string
-): SandboxSelectionOption | undefined {
-  return capabilities.options.find(
-    candidate => getSandboxAllocation(candidate.allocation) === allocation
-  );
-}
-
 /**
- * Why an option cannot be used for reviews. The offer's own reason wins; a
- * review-ineligible allocation otherwise reports the shared eligibility reason
- * instead of appearing offered.
+ * Why an option cannot be used for reviews. Review-ineligible allocations
+ * report the shared eligibility reason instead of appearing offered, even when
+ * the server reports a reason; review-eligible offers otherwise prefer the
+ * offer reason over the repository reason.
  */
 export function reviewComputeOptionReason(option: SandboxSelectionOption): string | undefined {
   const allocation = getSandboxAllocation(option.allocation);
-  const reportedReason = option.unavailableReason ?? option.repositoryUnavailableReason;
-  if (reportedReason !== undefined) return reportedReason;
-  return reviewComputeAllocationReason(allocation);
+  if (!isReviewComputeAllocation(allocation)) return reviewComputeAllocationReason(allocation);
+  return option.unavailableReason ?? option.repositoryUnavailableReason;
 }
 
 /**

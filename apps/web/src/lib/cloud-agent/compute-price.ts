@@ -1,3 +1,4 @@
+import { reviewComputePolicy } from '@kilocode/app-shared/code-review';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import {
   CLOUDFLARE_CONTAINERS_INSTANCES,
@@ -42,13 +43,18 @@ export function formatHourlyRate(hourlyUsd: number): string {
   return `${hourlyRateFormatter.format(hourlyUsd)}/hr`;
 }
 
+const reviewComputePolicyLabels = {
+  included: 'Included',
+  rollout: 'No charge (rollout)',
+  unavailable: 'Unavailable',
+} as const;
+
 export function computePolicyLabel(status: {
   policy?: 'charged' | 'shadow' | 'exempt';
   admitted?: boolean;
 }) {
-  if (status.policy === 'exempt') return 'Included';
-  if (status.policy === 'shadow') return status.admitted ? 'No charge (rollout)' : 'Unavailable';
-  return undefined;
+  const policy = reviewComputePolicy(status);
+  return policy === undefined ? undefined : reviewComputePolicyLabels[policy];
 }
 
 export type ComputeBillingMode = 'shadow' | 'paid';

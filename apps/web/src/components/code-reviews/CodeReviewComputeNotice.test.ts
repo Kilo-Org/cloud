@@ -382,6 +382,38 @@ describe('CodeReviewComputeNotice queries', () => {
     expect(html).not.toContain('Selected compute is unavailable');
   });
 
+  it('renders offered BYOC compute when the active rate omits placement', () => {
+    resetQueries({
+      offers: { isPending: false, data: capabilities },
+      defaultRate: { data: defaultRateData },
+      allocationRate: { data: { enabled: true, hourlyUsd: 0.5 } },
+    });
+
+    const html = renderNotice({
+      organizationId: ORGANIZATION_ID,
+      allocation: OFFERED_ALLOCATION,
+    });
+
+    expect(html).toContain('Code reviews use your cloud compute');
+    expect(html).not.toContain('Selected compute is unavailable');
+  });
+
+  it('falls back when an offered BYOC rate reports dedicated placement', () => {
+    resetQueries({
+      offers: { isPending: false, data: capabilities },
+      defaultRate: { data: defaultRateData },
+      allocationRate: { data: { ...allocationRateData, placement: 'dedicated' } },
+    });
+
+    const html = renderNotice({
+      organizationId: ORGANIZATION_ID,
+      allocation: OFFERED_ALLOCATION,
+    });
+
+    expect(html).toContain('Selected compute is unavailable');
+    expect(html).not.toContain('Code reviews use your cloud compute');
+  });
+
   it.each(['aws-ec2-4g', 'aws-ec2-16g'])(
     'reads the default rate and disables the allocation query for fallback %s',
     allocation => {

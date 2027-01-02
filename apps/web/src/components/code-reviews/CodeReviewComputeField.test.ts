@@ -114,6 +114,25 @@ describe('savedReviewComputeReason', () => {
       'Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.'
     );
   });
+
+  it('reports the shared reason for a Kilo-hosted allocation even when the server supplies one', () => {
+    expect(
+      savedReviewComputeReason(
+        {
+          enabled: true,
+          options: [
+            {
+              allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3'),
+              unavailableReason: 'Server reason',
+            },
+          ],
+        },
+        'cloudflare-containers-standard-3'
+      )
+    ).toBe(
+      'Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.'
+    );
+  });
 });
 
 describe('ReviewComputeSection', () => {

@@ -4088,7 +4088,7 @@
       "permissionDenied": "Ní féidir ach le húinéir nó le riarthóir eagraíochta grúpaí na heagraíochta a athrú.",
       "searchMembers": "Cuardaigh baill",
       "selectAllVisible": "Roghnaigh gach duine atá le feiceáil",
-      "defaultsDescription": "Rochtain samhail do bhaill nach dtugann grúpa rochtain dóibh.",
+      "defaultsDescription": "Rochtain réamhshocraithe ar mhúnlaí do na baill go léir; cuireann beartais ghrúpa leis.",
       "defaultsSection": "Rochtain réamhshocraithe",
       "defaultsTitle": "Réamhshocruithe na heagraíochta",
       "listSection": "Gach grúpa",

@@ -4022,7 +4022,7 @@
       "permissionDenied": "Tylko właściciel lub administrator organizacji może zmieniać jej grupy.",
       "searchMembers": "Szukaj członków",
       "selectAllVisible": "Zaznacz wszystkich widocznych",
-      "defaultsDescription": "Dostęp do modeli dla członków, którym dostęp nie został przyznany przez grupę.",
+      "defaultsDescription": "Domyślny dostęp do modeli dla wszystkich członków; zasady grup go rozszerzają.",
       "defaultsSection": "Dostęp domyślny",
       "defaultsTitle": "Domyślne ustawienia organizacji",
       "listSection": "Wszystkie grupy",

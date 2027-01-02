@@ -3882,7 +3882,7 @@
       "permissionDenied": "Nur ein Inhaber oder Admin einer Organisation kann deren Gruppen ändern.",
       "searchMembers": "Mitglieder suchen",
       "selectAllVisible": "Alle angezeigten auswählen",
-      "defaultsDescription": "Modellzugriff für Mitglieder, denen kein Zugriff durch eine Gruppe gewährt wird.",
+      "defaultsDescription": "Standardmodellzugriff für alle Mitglieder; Gruppenrichtlinien kommen zusätzlich hinzu.",
       "defaultsSection": "Standardzugriff",
       "defaultsTitle": "Organisationsstandards",
       "listSection": "Alle Gruppen",

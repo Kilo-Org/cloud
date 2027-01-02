@@ -4,7 +4,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { orgAuditLogQueryKey } from '@/lib/hooks/use-org-billing-queries';
 import { reconcileFirstPage, withInfiniteRetention } from '@/lib/query/infinite-retention';
-import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
+import { MUTATE_WHILE_OFFLINE, SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { type ModelAccessPolicy } from '@/lib/organization/group-model-access-policy';
 import { organizationErrorMessage } from '@/lib/server-error-copy';
 import { trpcClient, useTRPC } from '@/lib/trpc';
@@ -201,6 +201,7 @@ export function useOrgGroupPolicyMutations(organizationId: string, canManageBill
   const queryClient = useQueryClient();
   const groupsFilter = trpc.organizations.groups.pathFilter();
   const modelsFilter = trpc.models.pathFilter();
+  const availableModelsFilter = trpc.organizations.settings.listAvailableModels.pathFilter();
   const scope = { id: `organization-group-policy:${organizationId}` };
   const onError = (error: unknown) => {
     announcingToast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
@@ -208,6 +209,10 @@ export function useOrgGroupPolicyMutations(organizationId: string, canManageBill
   const onSuccess = () => {
     void queryClient.invalidateQueries(groupsFilter);
     void queryClient.invalidateQueries(modelsFilter);
+    void queryClient.invalidateQueries(availableModelsFilter);
+    void queryClient.invalidateQueries({
+      queryKey: ['available-models', organizationId],
+    });
     void reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId));
   };
 
@@ -219,6 +224,7 @@ export function useOrgGroupPolicyMutations(organizationId: string, canManageBill
           groupId: input.groupId,
           policy: input.policy,
         }),
+      ...MUTATE_WHILE_OFFLINE,
       onSuccess,
       onError,
       scope,
@@ -230,6 +236,7 @@ export function useOrgGroupPolicyMutations(organizationId: string, canManageBill
           groupId: input.groupId,
           policyType: 'model_access',
         }),
+      ...MUTATE_WHILE_OFFLINE,
       onSuccess,
       onError,
       scope,
@@ -240,6 +247,7 @@ export function useOrgGroupPolicyMutations(organizationId: string, canManageBill
           organizationId,
           policy: input.policy,
         }),
+      ...MUTATE_WHILE_OFFLINE,
       onSuccess,
       onError,
       scope,
@@ -250,6 +258,7 @@ export function useOrgGroupPolicyMutations(organizationId: string, canManageBill
           organizationId,
           policyType: 'model_access',
         }),
+      ...MUTATE_WHILE_OFFLINE,
       onSuccess,
       onError,
       scope,

@@ -3878,7 +3878,7 @@
       "permissionDenied": "Ainult organisatsiooni omanik või administraator saab gruppe muuta.",
       "searchMembers": "Otsi liikmeid",
       "selectAllVisible": "Vali kõik kuvatud liikmed",
-      "defaultsDescription": "Mudelipääs liikmetele, kellele grupp ei ole juurdepääsu andnud.",
+      "defaultsDescription": "Vaikimisi mudelipääs kõigile liikmetele; grupipoliitikad lisanduvad sellele.",
       "defaultsSection": "Vaikimisi juurdepääs",
       "defaultsTitle": "Organisatsiooni vaikeväärtused",
       "listSection": "Kõik grupid",

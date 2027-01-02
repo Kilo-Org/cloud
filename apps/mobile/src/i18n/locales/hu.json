@@ -3878,7 +3878,7 @@
       "permissionDenied": "Csak a szervezet tulajdonosa vagy adminisztrátora módosíthatja a csoportokat.",
       "searchMembers": "Tagok keresése",
       "selectAllVisible": "Az összes megjelenített kijelölése",
-      "defaultsDescription": "Modellhozzáférés azon tagok számára, akik csoporttól nem kapnak hozzáférést.",
+      "defaultsDescription": "Alapértelmezett modellhozzáférés minden tagnak; a csoportházirendek ehhez adódnak hozzá.",
       "defaultsSection": "Alapértelmezett hozzáférés",
       "defaultsTitle": "Szervezeti alapértelmezések",
       "listSection": "Összes csoport",

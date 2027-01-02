@@ -4022,7 +4022,7 @@
       "permissionDenied": "Somente um proprietário ou administrador da organização pode alterar os grupos.",
       "searchMembers": "Pesquisar membros",
       "selectAllVisible": "Selecionar todos os exibidos",
-      "defaultsDescription": "Acesso a modelos para membros que não recebem acesso por meio de um grupo.",
+      "defaultsDescription": "Acesso padrão aos modelos para todos os membros; as políticas de grupo são adicionadas a ele.",
       "defaultsSection": "Acesso padrão",
       "defaultsTitle": "Padrões da organização",
       "listSection": "Todos os grupos",

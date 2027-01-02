@@ -3882,7 +3882,7 @@
       "permissionDenied": "Alleen een eigenaar of beheerder van de organisatie kan de groepen wijzigen.",
       "searchMembers": "Leden zoeken",
       "selectAllVisible": "Iedereen die wordt getoond selecteren",
-      "defaultsDescription": "Modeltoegang voor leden die geen toegang krijgen via een groep.",
+      "defaultsDescription": "Standaardmodeltoegang voor alle leden; groepsbeleid wordt daaraan toegevoegd.",
       "defaultsSection": "Standaardtoegang",
       "defaultsTitle": "Organisatiestandaarden",
       "listSection": "Alle groepen",

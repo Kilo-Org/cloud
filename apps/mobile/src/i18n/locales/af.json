@@ -3878,7 +3878,7 @@
       "permissionDenied": "Slegs 'n eienaar of administrateur van die organisasie kan sy groepe verander.",
       "searchMembers": "Soek lede",
       "selectAllVisible": "Kies almal wat gewys word",
-      "defaultsDescription": "Modeltoegang vir lede aan wie geen toegang deur 'n groep verleen word nie.",
+      "defaultsDescription": "Standaardmodeltoegang vir alle lede; groepbeleide voeg daartoe by.",
       "defaultsSection": "Verstektoegang",
       "defaultsTitle": "Organisasie-verstekke",
       "listSection": "Alle groepe",

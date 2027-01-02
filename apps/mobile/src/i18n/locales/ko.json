@@ -3816,7 +3816,7 @@
       "permissionDenied": "조직 소유자 또는 관리자만 그룹을 변경할 수 있습니다.",
       "searchMembers": "멤버 검색",
       "selectAllVisible": "표시된 모든 멤버 선택",
-      "defaultsDescription": "그룹으로 액세스 권한이 부여되지 않은 멤버의 모델 액세스입니다.",
+      "defaultsDescription": "모든 멤버의 기본 모델 액세스 권한이며, 그룹 정책이 여기에 추가됩니다.",
       "defaultsSection": "기본 액세스",
       "defaultsTitle": "조직 기본값",
       "listSection": "모든 그룹",

@@ -3878,7 +3878,7 @@
       "permissionDenied": "ફક્ત સંસ્થાનો માલિક અથવા એડમિન તેના ગ્રુપ બદલી શકે છે.",
       "searchMembers": "સભ્યો શોધો",
       "selectAllVisible": "દેખાતા દરેકને પસંદ કરો",
-      "defaultsDescription": "ગ્રુપ દ્વારા ઍક્સેસ ન આપવામાં આવેલા સભ્યો માટે મોડેલ ઍક્સેસ.",
+      "defaultsDescription": "બધા સભ્યો માટે ડિફોલ્ટ મોડ ઍક્સેસ; ગ્રુપ નીતિઓ તેમાં ઉમેરે છે.",
       "defaultsSection": "ડિફૉલ્ટ ઍક્સેસ",
       "defaultsTitle": "સંસ્થાના ડિફૉલ્ટ",
       "listSection": "બધા ગ્રુપો",

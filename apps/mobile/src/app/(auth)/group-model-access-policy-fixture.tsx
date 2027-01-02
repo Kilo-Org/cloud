@@ -24,15 +24,41 @@ const SAMPLE_CATALOG: PolicyCatalog = {
       displayName: 'Anthropic',
       name: 'Anthropic',
       models: [
-        { slug: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4' },
-        { slug: 'anthropic/claude-opus-4', name: 'Claude Opus 4' },
+        {
+          slug: 'anthropic/claude-sonnet-4',
+          name: 'Claude Sonnet 4',
+          endpoint: {
+            provider_display_name: 'Anthropic',
+            is_free: false,
+            pricing: { prompt: '0', completion: '0' },
+          },
+        },
+        {
+          slug: 'anthropic/claude-opus-4',
+          name: 'Claude Opus 4',
+          endpoint: {
+            provider_display_name: 'Anthropic',
+            is_free: false,
+            pricing: { prompt: '0', completion: '0' },
+          },
+        },
       ],
     },
     {
       slug: 'openai',
       displayName: 'OpenAI',
       name: 'OpenAI',
-      models: [{ slug: 'openai/gpt-5', name: 'GPT-5' }],
+      models: [
+        {
+          slug: 'openai/gpt-5',
+          name: 'GPT-5',
+          endpoint: {
+            provider_display_name: 'OpenAI',
+            is_free: false,
+            pricing: { prompt: '0', completion: '0' },
+          },
+        },
+      ],
     },
   ],
 };

@@ -3821,7 +3821,7 @@
       "permissionDenied": "Hanya pemilik atau admin organisasi yang dapat mengubah grupnya.",
       "searchMembers": "Cari anggota",
       "selectAllVisible": "Pilih semua yang ditampilkan",
-      "defaultsDescription": "Akses model untuk anggota yang tidak diberi akses oleh grup.",
+      "defaultsDescription": "Akses model default untuk semua anggota; kebijakan grup menambahkannya.",
       "defaultsSection": "Akses default",
       "defaultsTitle": "Default organisasi",
       "listSection": "Semua grup",

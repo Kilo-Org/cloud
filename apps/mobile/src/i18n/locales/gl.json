@@ -3878,7 +3878,7 @@
       "permissionDenied": "Só un propietario ou administrador da organización pode cambiar os seus grupos.",
       "searchMembers": "Buscar membros",
       "selectAllVisible": "Seleccionar todos os mostrados",
-      "defaultsDescription": "Acceso aos modelos para os membros que non teñen acceso concedido por un grupo.",
+      "defaultsDescription": "Acceso predeterminado aos modelos para todos os membros; as políticas de grupo engádense a el.",
       "defaultsSection": "Acceso predeterminado",
       "defaultsTitle": "Valores predeterminados da organización",
       "listSection": "Todos os grupos",

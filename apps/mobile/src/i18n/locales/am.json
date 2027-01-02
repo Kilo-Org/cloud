@@ -3878,7 +3878,7 @@
       "permissionDenied": "የድርጅቱ ባለቤት ወይም አስተዳዳሪ ብቻ ቡድኖቹን መቀየር ይችላል።",
       "searchMembers": "አባላትን ፈልግ",
       "selectAllVisible": "የሚታዩትን ሁሉ ምረጥ",
-      "defaultsDescription": "በቡድን መዳረሻ ላልተሰጣቸው አባላት የሞዴል መዳረሻ።",
+      "defaultsDescription": "ለሁሉም አባላት ነባሪ የሞዴል ተደራሽነት፤ የቡድን ፖሊሲዎች በላዩ ላይ ይጨምራሉ።",
       "defaultsSection": "ነባሪ መዳረሻ",
       "defaultsTitle": "የድርጅት ነባሪዎች",
       "listSection": "ሁሉም ቡድኖች",

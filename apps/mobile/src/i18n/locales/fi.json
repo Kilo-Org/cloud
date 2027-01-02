@@ -3878,7 +3878,7 @@
       "permissionDenied": "Vain organisaation omistaja tai ylläpitäjä voi muuttaa sen ryhmiä.",
       "searchMembers": "Hae jäseniä",
       "selectAllVisible": "Valitse kaikki näkyvät",
-      "defaultsDescription": "Mallipääsy jäsenille, joille mikään ryhmä ei myönnä pääsyä.",
+      "defaultsDescription": "Mallien oletuskäyttöoikeudet kaikille jäsenille; ryhmien käytännöt lisäävät niitä.",
       "defaultsSection": "Oletuskäyttöoikeus",
       "defaultsTitle": "Organisaation oletukset",
       "listSection": "Kaikki ryhmät",

@@ -3878,7 +3878,7 @@
       "permissionDenied": "Təşkilatın qruplarını yalnız təşkilat sahibi və ya inzibatçı dəyişə bilər.",
       "searchMembers": "Üzvləri axtar",
       "selectAllVisible": "Göstərilən hər kəsi seç",
-      "defaultsDescription": "Qrup tərəfindən giriş verilməyən üzvlər üçün model girişi.",
+      "defaultsDescription": "Bütün üzvlər üçün standart modelə giriş; qrup siyasətləri buna əlavə edir.",
       "defaultsSection": "Standart giriş",
       "defaultsTitle": "Təşkilat standartları",
       "listSection": "Bütün qruplar",

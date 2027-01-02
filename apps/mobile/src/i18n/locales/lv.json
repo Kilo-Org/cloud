@@ -3948,7 +3948,7 @@
       "permissionDenied": "Tikai organizācijas īpašnieks vai administrators var mainīt tās grupas.",
       "searchMembers": "Meklēt dalībniekus",
       "selectAllVisible": "Atlasīt visus redzamos",
-      "defaultsDescription": "Modeļu piekļuve dalībniekiem, kuriem piekļuvi nepiešķir grupa.",
+      "defaultsDescription": "Noklusējuma modeļa piekļuve visiem dalībniekiem; grupu politikas to papildina.",
       "defaultsSection": "Noklusējuma piekļuve",
       "defaultsTitle": "Organizācijas noklusējumi",
       "listSection": "Visas grupas",

@@ -3817,7 +3817,7 @@
       "permissionDenied": "只有组织所有者或管理员可以更改其群组。",
       "searchMembers": "搜索成员",
       "selectAllVisible": "选择所有已显示的成员",
-      "defaultsDescription": "未通过群组获得访问权限的成员的模型访问权限。",
+      "defaultsDescription": "所有成员的默认模型访问权限；群组策略会在此基础上叠加。",
       "defaultsSection": "默认访问权限",
       "defaultsTitle": "组织默认设置",
       "listSection": "所有群组",

@@ -4088,7 +4088,7 @@
       "permissionDenied": "Sid jew amministratur tal-organizzazzjoni biss jistgħu jibdlu l-gruppi tagħha.",
       "searchMembers": "Fittex membri",
       "selectAllVisible": "Agħżel kull min jidher",
-      "defaultsDescription": "Aċċess għall-mudelli għall-membri li ma jingħatawx aċċess minn grupp.",
+      "defaultsDescription": "Aċċess predefinit għall-mudell għall-membri kollha; il-politiki tal-grupp jiżdiedu miegħu.",
       "defaultsSection": "Aċċess prestabbilit",
       "defaultsTitle": "Prestabbiliti tal-organizzazzjoni",
       "listSection": "Il-gruppi kollha",

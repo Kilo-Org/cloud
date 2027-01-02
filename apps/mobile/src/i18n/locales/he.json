@@ -3952,7 +3952,7 @@
       "permissionDenied": "רק בעלים או מנהל של ארגון יכולים לשנות את הקבוצות שלו.",
       "searchMembers": "חיפוש חברים",
       "selectAllVisible": "בחרו את כל המוצגים",
-      "defaultsDescription": "גישה למודלים עבור חברים שלא קיבלו גישה מקבוצה.",
+      "defaultsDescription": "גישה למודלים כברירת מחדל עבור כל החברים; מדיניויות של קבוצות מתווספות לכך.",
       "defaultsSection": "גישת ברירת מחדל",
       "defaultsTitle": "ברירות המחדל של הארגון",
       "listSection": "כל הקבוצות",

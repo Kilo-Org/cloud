@@ -3878,7 +3878,7 @@
       "permissionDenied": "Erakundearen jabeak edo administratzaileak soilik alda ditzake erakundearen taldeak.",
       "searchMembers": "Kideak bilatu",
       "selectAllVisible": "Hautatu erakutsitako guztiak",
-      "defaultsDescription": "Talde batek sarbidea eman ez dien kideentzako modelo-sarbidea.",
+      "defaultsDescription": "Kide guztientzako eredu-sarbide lehenetsia; talde-politikek sarbide gehigarriak eransten dizkiete.",
       "defaultsSection": "Sarbide lehenetsia",
       "defaultsTitle": "Erakundearen balio lehenetsiak",
       "listSection": "Talde guztiak",

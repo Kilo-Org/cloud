@@ -3815,7 +3815,7 @@
       "permissionDenied": "Hanya pemilik atau pentadbir organisasi boleh mengubah kumpulannya.",
       "searchMembers": "Cari ahli",
       "selectAllVisible": "Pilih semua yang dipaparkan",
-      "defaultsDescription": "Akses model untuk ahli yang tidak diberikan akses oleh kumpulan.",
+      "defaultsDescription": "Akses model lalai untuk semua ahli; dasar kumpulan menambah akses tersebut.",
       "defaultsSection": "Akses lalai",
       "defaultsTitle": "Lalai organisasi",
       "listSection": "Semua kumpulan",

@@ -3819,7 +3819,7 @@
       "permissionDenied": "組織のオーナーまたは管理者のみがグループを変更できます。",
       "searchMembers": "メンバーを検索",
       "selectAllVisible": "表示されている全員を選択",
-      "defaultsDescription": "グループでアクセスが付与されていないメンバーのモデルアクセスです。",
+      "defaultsDescription": "すべてのメンバーに対するデフォルトのモデルアクセスです。グループポリシーはこれに追加されます。",
       "defaultsSection": "デフォルトのアクセス",
       "defaultsTitle": "組織のデフォルト",
       "listSection": "すべてのグループ",

@@ -3878,7 +3878,7 @@
       "permissionDenied": "Aðeins eigandi eða stjórnandi stofnunar getur breytt hópum hennar.",
       "searchMembers": "Leita að meðlimum",
       "selectAllVisible": "Velja alla sem sýndir eru",
-      "defaultsDescription": "Líkanaaðgangur fyrir meðlimi sem fá ekki aðgang í gegnum hóp.",
+      "defaultsDescription": "Sjálfgefinn líkanaaðgangur fyrir alla meðlimi; hópstefnur bætast við hann.",
       "defaultsSection": "Sjálfgefinn aðgangur",
       "defaultsTitle": "Sjálfgefin gildi félagsins",
       "listSection": "Allir hópar",

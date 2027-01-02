@@ -3948,7 +3948,7 @@
       "permissionDenied": "Samo vlasnik ili administrator organizacije može mijenjati njezine grupe.",
       "searchMembers": "Pretraži članove",
       "selectAllVisible": "Odaberi sve prikazane",
-      "defaultsDescription": "Pristup modelima za članove kojima pristup nije dodijeljen putem grupe.",
+      "defaultsDescription": "Zadani pristup modelima za sve članove; pravila grupe dodaju se na to.",
       "defaultsSection": "Zadani pristup",
       "defaultsTitle": "Zadane postavke organizacije",
       "listSection": "Sve grupe",

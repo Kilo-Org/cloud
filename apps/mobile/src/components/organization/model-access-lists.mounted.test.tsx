@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one mounted suite covers both allow lists' rows, filtering, empty states and frame reservations. */
 import { createElement, Fragment } from 'react';
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -39,7 +40,11 @@ vi.mock('@shopify/flash-list', async () => {
 vi.mock('react-native', () => ({ View: 'View' }));
 // The lists draw the tab-screen frame, so its own logic runs: only the pieces
 // it reads from outside are fixed, the tab bar's height and the keyboard.
-const frame = vi.hoisted(() => ({ tabBarHeight: 56, keyboardHeight: 300 }));
+const frame = vi.hoisted(() => ({
+  tabBarHeight: 56,
+  keyboardHeight: 300,
+  sideInsetMarginStyle: { marginLeft: 44, marginRight: 12 },
+}));
 const keyboard = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   return {
@@ -76,7 +81,9 @@ vi.mock('react-native-keyboard-controller', async () => {
 vi.mock('@/lib/tab-bar-clearance', () => ({
   useEffectiveTabBarHeight: () => frame.tabBarHeight,
 }));
-vi.mock('@/lib/screen-insets', () => ({ useSideInsetMarginStyle: () => undefined }));
+vi.mock('@/lib/screen-insets', () => ({
+  useSideInsetMarginStyle: () => frame.sideInsetMarginStyle,
+}));
 // The search field is driven through its own `onChangeText`, the query the
 // component keeps in state; the field's own layout has its own suite.
 vi.mock('@/components/ui/search-field', () => ({ SearchField: 'SearchField' }));
@@ -395,5 +402,31 @@ describe('Model access lists keyboard frame', () => {
       flexGrow: 1,
       paddingBottom: frame.tabBarHeight + TAB_SCREEN_TRAILING_GAP,
     });
+  });
+
+  it('keeps side insets when a list suppresses the bottom band', async () => {
+    const view = await renderWithProviders(
+      createElement(
+        Fragment,
+        null,
+        createElement(ProviderAllowList, {
+          ...LIST_PROPS,
+          providers: ['anthropic'],
+          names: {},
+          reserveBottomBand: false,
+        }),
+        createElement(ModelAllowList, {
+          ...LIST_PROPS,
+          models: MODELS,
+          reserveBottomBand: false,
+        })
+      )
+    );
+    renderer = view.renderer;
+
+    expect(listFrames(view.renderer.root).map(node => node.props.style)).toEqual([
+      frame.sideInsetMarginStyle,
+      frame.sideInsetMarginStyle,
+    ]);
   });
 });

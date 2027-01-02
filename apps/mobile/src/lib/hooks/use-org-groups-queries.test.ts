@@ -7,16 +7,20 @@ import { useTRPC } from '@/lib/trpc';
 import {
   buildOrgGroupMemberSearchQueryOptions,
   useOrgGroupMutations,
+  useOrgGroupPolicyMutations,
 } from './use-org-groups-queries';
 
 type MutationOptions = {
+  networkMode?: string;
   onSuccess?: (result: unknown, vars: unknown) => void;
 };
 
 // `useOrgGroupMutations` registers its mutations in this order:
 // create, updateDetails, remove.
 const capturedMutations: MutationOptions[] = [];
-const invalidateQueriesMock = vi.fn(() => Promise.resolve());
+const invalidateQueriesMock = vi.fn((_options: { queryKey: readonly unknown[] }) =>
+  Promise.resolve()
+);
 const reconcileFirstPageMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const searchMembersQueryMock = vi.hoisted(() => vi.fn());
 
@@ -55,6 +59,16 @@ vi.mock('@/lib/trpc', () => ({
           queryKey: (input: unknown) => ['organizations.groups.searchMembers', input],
         },
       },
+      settings: {
+        listAvailableModels: {
+          pathFilter: () => ({
+            queryKey: ['organizations', 'settings', 'listAvailableModels'],
+          }),
+        },
+      },
+    },
+    models: {
+      pathFilter: () => ({ queryKey: ['models'] }),
     },
   }),
   trpcClient: {
@@ -63,6 +77,10 @@ vi.mock('@/lib/trpc', () => ({
         create: { mutate: vi.fn() },
         updateDetails: { mutate: vi.fn() },
         delete: { mutate: vi.fn() },
+        setPolicy: { mutate: vi.fn() },
+        removePolicy: { mutate: vi.fn() },
+        setDefaultPolicy: { mutate: vi.fn() },
+        removeDefaultPolicy: { mutate: vi.fn() },
         searchMembers: { query: (...args: unknown[]) => searchMembersQueryMock(...args) },
       },
     },
@@ -186,5 +204,39 @@ describe('useOrgGroupMutations audit log refresh', () => {
     expect(invalidateQueriesMock).toHaveBeenCalledExactlyOnceWith({
       queryKey: ['organizations', 'groups'],
     });
+  });
+});
+
+describe('useOrgGroupPolicyMutations offline and cache refresh', () => {
+  beforeEach(() => {
+    capturedMutations.length = 0;
+    invalidateQueriesMock.mockClear();
+    reconcileFirstPageMock.mockClear();
+  });
+
+  it('attempts every policy mutation even while the online manager reports offline', () => {
+    useOrgGroupPolicyMutations(ORG_ID);
+
+    expect(capturedMutations).toHaveLength(4);
+    for (const mutation of capturedMutations) {
+      expect(mutation.networkMode).toBe('always');
+    }
+  });
+
+  it('invalidates the policy, model catalogs, and model picker on success', () => {
+    useOrgGroupPolicyMutations(ORG_ID);
+    capturedMutations[0]?.onSuccess?.({}, {});
+
+    const invalidatedKeys = invalidateQueriesMock.mock.calls.map(call => call[0]);
+    expect(invalidatedKeys).toContainEqual({ queryKey: ['organizations', 'groups'] });
+    expect(invalidatedKeys).toContainEqual({ queryKey: ['models'] });
+    expect(invalidatedKeys).toContainEqual({
+      queryKey: ['organizations', 'settings', 'listAvailableModels'],
+    });
+    expect(invalidatedKeys).toContainEqual({ queryKey: ['available-models', ORG_ID] });
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(queryClientMock, [
+      'organizations.auditLogs.list',
+      ORG_ID,
+    ]);
   });
 });

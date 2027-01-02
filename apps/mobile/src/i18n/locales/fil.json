@@ -3878,7 +3878,7 @@
       "permissionDenied": "May-ari o admin lamang ng organisasyon ang makakabago ng mga grupo nito.",
       "searchMembers": "Maghanap ng mga miyembro",
       "selectAllVisible": "Piliin ang lahat ng nakikita",
-      "defaultsDescription": "Pag-access sa modelo para sa mga miyembrong hindi nabigyan ng access ng isang grupo.",
+      "defaultsDescription": "Default na access sa modelo para sa lahat ng miyembro; nagdadagdag ang mga patakaran ng grupo dito.",
       "defaultsSection": "Default na access",
       "defaultsTitle": "Mga default ng organisasyon",
       "listSection": "Lahat ng grupo",

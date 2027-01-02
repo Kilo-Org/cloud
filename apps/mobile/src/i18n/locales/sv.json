@@ -3878,7 +3878,7 @@
       "permissionDenied": "Endast en ägare eller administratör för organisationen kan ändra dess grupper.",
       "searchMembers": "Sök medlemmar",
       "selectAllVisible": "Välj alla som visas",
-      "defaultsDescription": "Modellåtkomst för medlemmar som inte beviljas åtkomst av en grupp.",
+      "defaultsDescription": "Standardåtkomst till modeller för alla medlemmar; gruppolicyer lägger till ytterligare åtkomst.",
       "defaultsSection": "Standardåtkomst",
       "defaultsTitle": "Organisationens standardvärden",
       "listSection": "Alla grupper",

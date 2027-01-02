@@ -4018,7 +4018,7 @@
       "permissionDenied": "Samo lastnik ali skrbnik organizacije lahko spreminja njene skupine.",
       "searchMembers": "Išči člane",
       "selectAllVisible": "Izberi vse prikazane",
-      "defaultsDescription": "Dostop do modelov za člane, ki jim dostopa ne odobri skupina.",
+      "defaultsDescription": "Privzet dostop do modelov za vse člane; pravilniki skupin ga dopolnjujejo.",
       "defaultsSection": "Privzeti dostop",
       "defaultsTitle": "Privzeti dostop organizacije",
       "listSection": "Vse skupine",

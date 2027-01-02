@@ -3882,7 +3882,7 @@
       "permissionDenied": "Chỉ chủ sở hữu hoặc quản trị viên tổ chức mới có thể thay đổi các nhóm của tổ chức.",
       "searchMembers": "Tìm kiếm thành viên",
       "selectAllVisible": "Chọn tất cả người hiển thị",
-      "defaultsDescription": "Quyền truy cập mô hình cho những thành viên không được một nhóm cấp quyền truy cập.",
+      "defaultsDescription": "Quyền truy cập mô hình mặc định cho tất cả thành viên; chính sách nhóm bổ sung thêm.",
       "defaultsSection": "Quyền truy cập mặc định",
       "defaultsTitle": "Mặc định của tổ chức",
       "listSection": "Tất cả nhóm",

@@ -17,7 +17,7 @@ type PolicyCatalogProvider = Readonly<{
   slug: CatalogProvider['slug'];
   displayName?: CatalogProvider['displayName'];
   name?: CatalogProvider['name'];
-  models: readonly Readonly<Pick<CatalogModel, 'slug' | 'name'>>[];
+  models: readonly Readonly<Pick<CatalogModel, 'slug' | 'name' | 'endpoint'>>[];
 }>;
 
 /** The policy editor's catalog, narrowed to the fields its rows derive from. */
@@ -148,6 +148,63 @@ export function policyDraftKey(draft: GroupModelAccessPolicyDraft): string {
   return JSON.stringify(draft);
 }
 
+function applySelectionEdits(
+  nextBaseline: readonly string[],
+  previousBaseline: readonly string[],
+  draft: readonly string[]
+): string[] {
+  const previousBaselineSet = new Set(previousBaseline);
+  const draftSet = new Set(draft);
+  const next = new Set(nextBaseline);
+  for (const entry of previousBaseline) {
+    if (!draftSet.has(entry)) {
+      next.delete(entry);
+    }
+  }
+  for (const entry of draft) {
+    if (!previousBaselineSet.has(entry)) {
+      next.add(entry);
+    }
+  }
+  return sortedUnique([...next]);
+}
+
+/**
+ * Rebases the editor onto a saved policy that changed underneath it. A clean
+ * draft adopts the new baseline; a dirty draft keeps its edits, replaying the
+ * selected-list additions and removals onto the new baseline when both are in
+ * selected mode.
+ */
+export function rebasePolicyDraft(
+  previousBaseline: GroupModelAccessPolicyDraft,
+  draft: GroupModelAccessPolicyDraft,
+  nextBaseline: GroupModelAccessPolicyDraft
+): GroupModelAccessPolicyDraft {
+  if (policyDraftsEqual(draft, previousBaseline)) {
+    return nextBaseline;
+  }
+  if (
+    previousBaseline.mode !== 'selected' ||
+    draft.mode !== 'selected' ||
+    nextBaseline.mode !== 'selected'
+  ) {
+    return draft;
+  }
+  return {
+    mode: 'selected',
+    modelAllowList: applySelectionEdits(
+      nextBaseline.modelAllowList,
+      previousBaseline.modelAllowList,
+      draft.modelAllowList
+    ),
+    providerAllowList: applySelectionEdits(
+      nextBaseline.providerAllowList,
+      previousBaseline.providerAllowList,
+      draft.providerAllowList
+    ),
+  };
+}
+
 /** The rows the Models and Providers lists show, including saved entries the catalog omits. */
 export function policyCatalogRows(
   catalog: PolicyCatalog,
@@ -157,20 +214,23 @@ export function policyCatalogRows(
   const providerNames: Record<string, string> = {};
   const modelById = new Map<string, ModelRow>();
   for (const provider of catalog.providers) {
-    const slug = normalizeInferenceProviderId(provider.slug);
-    if (slug.length > 0) {
-      providerSet.add(slug);
-      const displayName = provider.displayName?.trim() ?? '';
-      const name = displayName.length > 0 ? displayName : provider.name?.trim();
-      if (name) {
-        providerNames[slug] = name;
+    const routableModels = provider.models.filter(model => model.endpoint != null);
+    if (routableModels.length > 0) {
+      for (const model of routableModels) {
+        const id = normalizeModelId(model.slug.trim());
+        if (id.length > 0 && !modelById.has(id)) {
+          const name = model.name.trim();
+          modelById.set(id, { id, name: name.length > 0 ? name : id });
+        }
       }
-    }
-    for (const model of provider.models) {
-      const id = normalizeModelId(model.slug.trim());
-      if (id.length > 0 && !modelById.has(id)) {
-        const name = model.name.trim();
-        modelById.set(id, { id, name: name.length > 0 ? name : id });
+      const slug = normalizeInferenceProviderId(provider.slug);
+      if (slug.length > 0) {
+        providerSet.add(slug);
+        const displayName = provider.displayName?.trim() ?? '';
+        const name = displayName.length > 0 ? displayName : provider.name?.trim();
+        if (name) {
+          providerNames[slug] = name;
+        }
       }
     }
   }

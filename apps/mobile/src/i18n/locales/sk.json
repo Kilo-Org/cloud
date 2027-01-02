@@ -4018,7 +4018,7 @@
       "permissionDenied": "Skupiny organizácie môže meniť iba vlastník alebo správca.",
       "searchMembers": "Hľadať členov",
       "selectAllVisible": "Vybrať všetkých zobrazených",
-      "defaultsDescription": "Prístup k modelom pre členov, ktorým nie je udelený prístup skupinou.",
+      "defaultsDescription": "Predvolený prístup k modelom pre všetkých členov; pravidlá skupín ho rozširujú.",
       "defaultsSection": "Predvolený prístup",
       "defaultsTitle": "Predvolené nastavenia organizácie",
       "listSection": "Všetky skupiny",

@@ -66,6 +66,7 @@ const h = vi.hoisted(() => {
     },
     errorView: { variant: 'generic', showRetry: false },
     leaveGuard: undefined as unknown,
+    sideInsetMarginStyle: undefined as Record<string, number> | undefined,
   };
 });
 
@@ -119,7 +120,10 @@ vi.mock('@/components/ui/screen-footer', () => ({ ScreenFooter: 'ScreenFooter' }
 vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
-vi.mock('@/lib/screen-insets', () => ({ useSideInsetStyle: () => ({}) }));
+vi.mock('@/lib/screen-insets', () => ({
+  useSideInsetStyle: () => ({}),
+  useSideInsetMarginStyle: () => h.sideInsetMarginStyle,
+}));
 
 vi.mock('@/lib/hooks/use-org-groups-queries', () => ({
   useOrgGroup: () => h.group,
@@ -140,7 +144,17 @@ const CATALOG = {
       slug: 'anthropic',
       displayName: 'Anthropic',
       name: 'Anthropic',
-      models: [{ slug: 'anthropic/claude-opus-4', name: 'Claude Opus 4' }],
+      models: [
+        {
+          slug: 'anthropic/claude-opus-4',
+          name: 'Claude Opus 4',
+          endpoint: {
+            provider_display_name: 'Anthropic',
+            is_free: false,
+            pricing: { prompt: '0', completion: '0' },
+          },
+        },
+      ],
     },
   ],
 };
@@ -175,6 +189,16 @@ function mount(groupId: string | null): ReactTestInstance {
   return renderer.root;
 }
 
+function rerender(groupId: string | null): ReactTestInstance {
+  if (renderer === undefined) {
+    throw new Error('screen is not mounted');
+  }
+  act(() => {
+    renderer?.update(createElement(GroupModelAccessPolicyScreen, { groupId }));
+  });
+  return renderer.root;
+}
+
 function nodesOfType(root: ReactTestInstance, type: string): ReactTestInstance[] {
   return root.findAll(node => typeof node.type === 'string' && node.type === type);
 }
@@ -188,6 +212,19 @@ function modeControl(root: ReactTestInstance): ReactTestInstance {
     throw new Error('mode control was not rendered');
   }
   return control;
+}
+
+function modelListOnChange(
+  root: ReactTestInstance
+): (next: { modelAllowList: readonly string[]; providerAllowList: readonly string[] }) => void {
+  const list = nodesOfType(root, 'ModelAllowList')[0];
+  if (list === undefined) {
+    throw new Error('model list was not rendered');
+  }
+  return list.props.onChange as (next: {
+    modelAllowList: readonly string[];
+    providerAllowList: readonly string[];
+  }) => void;
 }
 
 async function pressSave(root: ReactTestInstance): Promise<void> {
@@ -226,6 +263,7 @@ beforeEach(() => {
     catalog: CATALOG,
   });
   h.errorView = { variant: 'generic', showRetry: false };
+  h.sideInsetMarginStyle = undefined;
   h.mutations.setPolicy.mutateAsync.mockReset().mockResolvedValue({});
   h.mutations.removePolicy.mutateAsync.mockReset().mockResolvedValue({});
   h.mutations.setDefaultPolicy.mutateAsync.mockReset().mockResolvedValue({});
@@ -267,6 +305,27 @@ describe('GroupModelAccessPolicyScreen guards', () => {
     const root = mount(null);
 
     expect(nodesOfType(root, 'QueryError')).toHaveLength(1);
+  });
+
+  it('keeps rendering the editor when a retryable background refetch fails with cached data', () => {
+    h.group.isError = true;
+    h.group.error = new Error('offline');
+    h.errorView = { variant: 'generic', showRetry: true };
+    const root = mount('group-1');
+
+    expect(nodesOfType(root, 'QueryError')).toHaveLength(0);
+    expect(nodesOfType(root, 'ModelAllowList')).toHaveLength(1);
+  });
+
+  it('insets the non-selected policy body horizontally', () => {
+    h.settings.data = { defaultPolicies: [], policyRevision: 1 };
+    h.sideInsetMarginStyle = { marginLeft: 24, marginRight: 8 };
+    const root = mount(null);
+
+    expect(nodesOfType(root, 'ScrollView')[0]?.props.style).toEqual({
+      marginLeft: 24,
+      marginRight: 8,
+    });
   });
 
   it('renders a billing manager read-only with no save action', () => {
@@ -342,5 +401,100 @@ describe('GroupModelAccessPolicyScreen mutations', () => {
     expect(nodesOfType(root, 'Button')).toHaveLength(0);
     expect(h.mutations.removePolicy.mutateAsync).not.toHaveBeenCalled();
     expect(h.mutations.setPolicy.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('keeps selected-list edits when switching away from Specific and back', () => {
+    const root = mount('group-1');
+    act(() => {
+      modelListOnChange(root)({
+        modelAllowList: ['anthropic/claude-opus-4', 'anthropic/claude-sonnet-4'],
+        providerAllowList: ['anthropic'],
+      });
+    });
+    act(() => {
+      (modeControl(root).props.onChange as (mode: string) => void)('all');
+    });
+    act(() => {
+      (modeControl(root).props.onChange as (mode: string) => void)('selected');
+    });
+
+    expect(nodesOfType(root, 'ModelAllowList')[0]?.props.draft).toEqual({
+      modelAllowList: ['anthropic/claude-opus-4', 'anthropic/claude-sonnet-4'],
+      providerAllowList: ['anthropic'],
+    });
+  });
+
+  it('preserves a dirty draft across a background saved-policy refetch', () => {
+    const root = mount('group-1');
+    act(() => {
+      modelListOnChange(root)({
+        modelAllowList: ['anthropic/claude-opus-4', 'anthropic/claude-sonnet-4'],
+        providerAllowList: ['anthropic'],
+      });
+    });
+    h.group.data = {
+      group: {
+        id: 'group-1',
+        name: 'Engineering',
+        memberIds: [],
+        policies: [
+          {
+            type: 'model_access',
+            data: {
+              mode: 'selected',
+              model_allow_list: ['anthropic/claude-opus-4', 'openai/gpt-5'],
+              provider_allow_list: ['anthropic', 'openai'],
+            },
+          },
+        ],
+      },
+    };
+    const updated = rerender('group-1');
+
+    expect(nodesOfType(updated, 'ModelAllowList')[0]?.props.draft).toEqual({
+      modelAllowList: ['anthropic/claude-opus-4', 'anthropic/claude-sonnet-4', 'openai/gpt-5'],
+      providerAllowList: ['anthropic', 'openai'],
+    });
+  });
+
+  it('does not revert a saved draft when the stale policy prop renders before the refetch', async () => {
+    const root = mount('group-1');
+    act(() => {
+      (modeControl(root).props.onChange as (mode: string) => void)('all');
+    });
+    await pressSave(root);
+    const updated = rerender('group-1');
+
+    expect(modeControl(updated).props.value).toBe('all');
+    expect(nodesOfType(updated, 'ModelAllowList')).toHaveLength(0);
+  });
+
+  it('keeps edits made after a save when the post-save refetch lands', async () => {
+    const root = mount('group-1');
+    act(() => {
+      (modeControl(root).props.onChange as (mode: string) => void)('all');
+    });
+    await pressSave(root);
+    act(() => {
+      (modeControl(root).props.onChange as (mode: string) => void)('selected');
+    });
+    const editedDraft = {
+      modelAllowList: ['openai/gpt-5'],
+      providerAllowList: ['openai'],
+    };
+    act(() => {
+      modelListOnChange(root)(editedDraft);
+    });
+    h.group.data = {
+      group: {
+        id: 'group-1',
+        name: 'Engineering',
+        memberIds: [],
+        policies: [{ type: 'model_access', data: { mode: 'all' } }],
+      },
+    };
+    const updated = rerender('group-1');
+
+    expect(nodesOfType(updated, 'ModelAllowList')[0]?.props.draft).toEqual(editedDraft);
   });
 });

@@ -3878,7 +3878,7 @@
       "permissionDenied": "یوازې د سازمان مالک یا مدیر کولای شي د هغه ډلې بدلې کړي.",
       "searchMembers": "غړي وپلټئ",
       "selectAllVisible": "ټول ښودل شوي وټاکئ",
-      "defaultsDescription": "د هغو غړو لپاره د ماډل لاسرسی چې د یوې ډلې لخوا ورته لاسرسی نه وي ورکړل شوی.",
+      "defaultsDescription": "د ټولو غړو لپاره د ماډل ډیفالټ لاسرسی؛ د ډلې پالیسۍ ورته اضافه کوي.",
       "defaultsSection": "ډیفالټ لاسرسی",
       "defaultsTitle": "د سازمان ډیفالټونه",
       "listSection": "ټولې ډلې",

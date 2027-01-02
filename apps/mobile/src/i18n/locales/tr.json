@@ -3882,7 +3882,7 @@
       "permissionDenied": "Kuruluşun gruplarını yalnızca kuruluş sahibi veya yönetici değiştirebilir.",
       "searchMembers": "Üyelerde ara",
       "selectAllVisible": "Görünen herkesi seç",
-      "defaultsDescription": "Bir grup tarafından erişim verilmeyen üyeler için model erişimi.",
+      "defaultsDescription": "Tüm üyeler için varsayılan model erişimi; grup politikaları buna eklenir.",
       "defaultsSection": "Varsayılan erişim",
       "defaultsTitle": "Kuruluş varsayılanları",
       "listSection": "Tüm gruplar",

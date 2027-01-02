@@ -4018,7 +4018,7 @@
       "permissionDenied": "Tik organizacijos savininkas arba administratorius gali keisti jos grupes.",
       "searchMembers": "Ieškoti narių",
       "selectAllVisible": "Pasirinkti visus rodomus",
-      "defaultsDescription": "Modelių prieiga nariams, kuriems grupė nesuteikė prieigos.",
+      "defaultsDescription": "Numatytasis modelių pasiekiamumas visiems nariams; grupių politikos jį papildo.",
       "defaultsSection": "Numatytoji prieiga",
       "defaultsTitle": "Organizacijos numatytieji nustatymai",
       "listSection": "Visos grupės",

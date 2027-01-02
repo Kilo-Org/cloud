@@ -3878,7 +3878,7 @@
       "permissionDenied": "फक्त संस्थेचा मालक किंवा प्रशासक तिचे गट बदलू शकतो.",
       "searchMembers": "सदस्य शोधा",
       "selectAllVisible": "दर्शविलेले सर्व निवडा",
-      "defaultsDescription": "गटाद्वारे प्रवेश न मिळालेल्या सदस्यांसाठी मॉडेल प्रवेश.",
+      "defaultsDescription": "सर्व सदस्यांसाठी डिफॉल्ट मॉडेल प्रवेश; गट धोरणे त्यात भर घालतात.",
       "defaultsSection": "डीफॉल्ट प्रवेश",
       "defaultsTitle": "संस्थेचे डीफॉल्ट",
       "listSection": "सर्व गट",

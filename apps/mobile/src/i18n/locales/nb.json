@@ -3878,7 +3878,7 @@
       "permissionDenied": "Bare en eier eller administrator i organisasjonen kan endre gruppene.",
       "searchMembers": "Søk etter medlemmer",
       "selectAllVisible": "Velg alle som vises",
-      "defaultsDescription": "Modelltilgang for medlemmer som ikke får tilgang via en gruppe.",
+      "defaultsDescription": "Standard modelltilgang for alle medlemmer; gruppepolicyer legges til i tillegg.",
       "defaultsSection": "Standardtilgang",
       "defaultsTitle": "Organisasjonsstandarder",
       "listSection": "Alle grupper",

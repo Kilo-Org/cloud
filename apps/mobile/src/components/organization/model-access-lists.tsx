@@ -14,6 +14,7 @@ import { RowGroupItem, rowGroupPosition } from '@/components/ui/row-group';
 import { SearchField } from '@/components/ui/search-field';
 import { Text } from '@/components/ui/text';
 import { TAB_SCREEN_TRAILING_GAP, useTabScreenFrame } from '@/components/tab-screen';
+import { useSideInsetMarginStyle } from '@/lib/screen-insets';
 import {
   matchesPreparedSearch,
   type ModelAccessDraft,
@@ -129,6 +130,7 @@ export function ProviderAllowList({
   const { t } = useTranslation();
   const [search, setSearch] = useState('');
   const { frameStyle, measureFrame } = useTabScreenFrame();
+  const sideInsetMarginStyle = useSideInsetMarginStyle();
   // A row is searchable by its slug and by the name it shows, so a query typed
   // from either answer finds it.
   const searchableProviders = useMemo(
@@ -189,7 +191,7 @@ export function ProviderAllowList({
     // IME band replaces the tab-bar band rather than stacking on it.
     <View
       className="flex-1"
-      style={reserveBottomBand ? frameStyle : undefined}
+      style={reserveBottomBand ? frameStyle : sideInsetMarginStyle}
       onLayout={reserveBottomBand ? measureFrame : undefined}
     >
       <FlashList
@@ -273,6 +275,7 @@ export function ModelAllowList({
   const [search, setSearch] = useState('');
   const [deniedOnly, setDeniedOnly] = useState(false);
   const { frameStyle, measureFrame } = useTabScreenFrame();
+  const sideInsetMarginStyle = useSideInsetMarginStyle();
   const enabled = useMemo(() => new Set(draft.modelAllowList), [draft.modelAllowList]);
   const searchableModels = useMemo(
     () => models.map(model => ({ model, fields: prepareSearchFields([model.name, model.id]) })),
@@ -330,7 +333,7 @@ export function ModelAllowList({
     // IME band replaces the tab-bar band rather than stacking on it.
     <View
       className="flex-1"
-      style={reserveBottomBand ? frameStyle : undefined}
+      style={reserveBottomBand ? frameStyle : sideInsetMarginStyle}
       onLayout={reserveBottomBand ? measureFrame : undefined}
     >
       <FlashList

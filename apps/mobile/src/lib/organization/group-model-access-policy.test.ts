@@ -11,8 +11,15 @@ import {
   policyDraftFromPolicy,
   policyDraftsEqual,
   policyFromDraft,
+  rebasePolicyDraft,
   unlistedPolicyCounts,
 } from './group-model-access-policy';
+
+const ENDPOINT = {
+  provider_display_name: 'Test Provider',
+  is_free: false,
+  pricing: { prompt: '0', completion: '0' },
+};
 
 const CATALOG: PolicyCatalog = {
   providers: [
@@ -21,15 +28,21 @@ const CATALOG: PolicyCatalog = {
       displayName: 'Anthropic',
       name: 'Anthropic',
       models: [
-        { slug: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4' },
-        { slug: 'anthropic/claude-opus-4', name: 'Claude Opus 4' },
+        { slug: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', endpoint: ENDPOINT },
+        { slug: 'anthropic/claude-opus-4', name: 'Claude Opus 4', endpoint: ENDPOINT },
       ],
     },
     {
       slug: 'openai',
       displayName: '',
       name: 'OpenAI',
-      models: [{ slug: 'openai/gpt-5', name: 'GPT-5' }],
+      models: [{ slug: 'openai/gpt-5', name: 'GPT-5', endpoint: ENDPOINT }],
+    },
+    {
+      slug: 'unrouted',
+      displayName: 'Unrouted',
+      name: 'Unrouted',
+      models: [{ slug: 'unrouted/model', name: 'Unrouted Model', endpoint: null }],
     },
   ],
 };
@@ -187,6 +200,17 @@ describe('policyCatalogRows', () => {
     });
   });
 
+  it('excludes models and providers with no routable endpoint', () => {
+    const rows = policyCatalogRows(CATALOG);
+    expect(rows.providers).toEqual(['anthropic', 'openai']);
+    expect(rows.models.map(model => model.id)).toEqual([
+      'anthropic/claude-opus-4',
+      'anthropic/claude-sonnet-4',
+      'openai/gpt-5',
+    ]);
+    expect(rows.providerNames).toEqual({ anthropic: 'Anthropic', openai: 'OpenAI' });
+  });
+
   it('counts saved entries outside the catalog and detects an empty catalog', () => {
     expect(
       unlistedPolicyCounts(CATALOG, {
@@ -218,6 +242,31 @@ describe('policy draft helpers', () => {
     ).toBe(false);
     expect(policyDraftsEqual({ mode: 'all' }, { mode: 'none' })).toBe(false);
     expect(policyDraftsEqual({ mode: 'all' }, { mode: 'all' })).toBe(true);
+  });
+
+  it('keeps a dirty draft through a rebase while adopting server additions', () => {
+    const baseline: GroupModelAccessPolicyDraft = {
+      mode: 'selected',
+      modelAllowList: ['anthropic/claude-opus-4'],
+      providerAllowList: ['anthropic'],
+    };
+    const draft: GroupModelAccessPolicyDraft = {
+      mode: 'selected',
+      modelAllowList: ['anthropic/claude-opus-4', 'anthropic/claude-sonnet-4'],
+      providerAllowList: ['anthropic'],
+    };
+    const nextBaseline: GroupModelAccessPolicyDraft = {
+      mode: 'selected',
+      modelAllowList: ['anthropic/claude-opus-4', 'openai/gpt-5'],
+      providerAllowList: ['anthropic', 'openai'],
+    };
+    expect(rebasePolicyDraft(baseline, draft, nextBaseline)).toEqual({
+      mode: 'selected',
+      modelAllowList: ['anthropic/claude-opus-4', 'anthropic/claude-sonnet-4', 'openai/gpt-5'],
+      providerAllowList: ['anthropic', 'openai'],
+    });
+    expect(rebasePolicyDraft(baseline, baseline, nextBaseline)).toBe(nextBaseline);
+    expect(rebasePolicyDraft(baseline, { mode: 'all' }, nextBaseline)).toEqual({ mode: 'all' });
   });
 
   it('flags a policy whose only selected provider is the virtual router', () => {

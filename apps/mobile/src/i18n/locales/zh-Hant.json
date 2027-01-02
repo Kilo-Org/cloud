@@ -3819,7 +3819,7 @@
       "permissionDenied": "只有組織擁有者或管理員可以變更此組織的群組。",
       "searchMembers": "搜尋成員",
       "selectAllVisible": "選取所有顯示的成員",
-      "defaultsDescription": "未由群組授予存取權之成員的模型存取。",
+      "defaultsDescription": "所有成員的預設模型存取權限；群組原則會額外增加。",
       "defaultsSection": "預設存取",
       "defaultsTitle": "組織預設值",
       "listSection": "所有群組",

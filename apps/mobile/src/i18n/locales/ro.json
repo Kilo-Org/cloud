@@ -3948,7 +3948,7 @@
       "permissionDenied": "Numai un proprietar sau administrator al organizației poate modifica grupurile acesteia.",
       "searchMembers": "Caută membri",
       "selectAllVisible": "Selectează toți membrii afișați",
-      "defaultsDescription": "Accesul la modele pentru membrii cărora nu li se acordă acces printr-un grup.",
+      "defaultsDescription": "Accesul implicit la modele pentru toți membrii; politicile de grup se adaugă la acesta.",
       "defaultsSection": "Acces implicit",
       "defaultsTitle": "Valori implicite ale organizației",
       "listSection": "Toate grupurile",

@@ -47,10 +47,11 @@ import {
   policyDraftKey,
   policyDraftsEqual,
   policyFromDraft,
+  rebasePolicyDraft,
   unlistedPolicyCounts,
 } from '@/lib/organization/group-model-access-policy';
 import { type SettingsSaveFailure, settingsSaveStatus } from '@/lib/organization/settings-save';
-import { useSideInsetStyle } from '@/lib/screen-insets';
+import { useSideInsetMarginStyle, useSideInsetStyle } from '@/lib/screen-insets';
 import { knownServerErrorMessage } from '@/lib/server-error-copy';
 
 const GROUPS_LIST_PATH = '/(app)/(tabs)/(3_profile)/organization/groups' as const;
@@ -67,6 +68,7 @@ type EditorProps = Readonly<{
   savedPolicy: ModelAccessPolicy | undefined;
   catalog: PolicyCatalog;
   canEdit: boolean;
+  canManageBilling?: boolean;
   onSave: (draft: GroupModelAccessPolicyDraft) => Promise<void>;
   onRetryCatalog?: () => void;
   catalogIsFetching?: boolean;
@@ -97,6 +99,7 @@ export function GroupModelAccessPolicyEditor({
   savedPolicy,
   catalog,
   canEdit,
+  canManageBilling = false,
   onSave,
   onRetryCatalog,
   catalogIsFetching = false,
@@ -104,18 +107,33 @@ export function GroupModelAccessPolicyEditor({
 }: EditorProps) {
   const { t } = useTranslation();
   const sideInsetStyle = useSideInsetStyle();
+  const sideInsetMarginStyle = useSideInsetMarginStyle();
   const { height: windowHeight } = useWindowDimensions();
   const compactEmpty = windowHeight < 700;
   const initialSavedDraft = useMemo(() => policyDraftFromPolicy(savedPolicy), [savedPolicy]);
   const savedKey = policyDraftKey(initialSavedDraft);
-  const [syncedKey, setSyncedKey] = useState(savedKey);
-  const [baseline, setBaseline] = useState<GroupModelAccessPolicyDraft>(initialSavedDraft);
-  const [draft, setDraft] = useState<GroupModelAccessPolicyDraft>(initialSavedDraft);
+  const [editor, setEditor] = useState(() => ({
+    syncedKey: savedKey,
+    baseline: initialSavedDraft,
+    draft: initialSavedDraft,
+    lastSelected: initialSavedDraft.mode === 'selected' ? initialSavedDraft : undefined,
+  }));
+  const { baseline, draft } = editor;
   const [tab, setTab] = useState<PolicyTab>('models');
-  if (savedKey !== syncedKey) {
-    setSyncedKey(savedKey);
-    setBaseline(initialSavedDraft);
-    setDraft(initialSavedDraft);
+  if (savedKey !== editor.syncedKey) {
+    setEditor(previous => {
+      const nextDraft = rebasePolicyDraft(previous.baseline, previous.draft, initialSavedDraft);
+      return {
+        syncedKey: savedKey,
+        baseline: initialSavedDraft,
+        draft: nextDraft,
+        lastSelected:
+          nextDraft.mode === 'selected'
+            ? nextDraft
+            : (previous.lastSelected ??
+              (initialSavedDraft.mode === 'selected' ? initialSavedDraft : undefined)),
+      };
+    });
   }
   const { feedback, begin, clearWhere } = useSurfaceFeedback<SettingsSaveFailure>();
   const saving = feedback.status === 'pending';
@@ -144,11 +162,15 @@ export function GroupModelAccessPolicyEditor({
       return;
     }
     clearWhere(() => true);
-    setDraft(next);
+    setEditor(previous => ({
+      ...previous,
+      draft: next,
+      lastSelected: next.mode === 'selected' ? next : previous.lastSelected,
+    }));
   };
 
   const onModeChange = (mode: GroupModelAccessPolicyMode) => {
-    updateDraft(changePolicyMode(draft, mode, baseline));
+    updateDraft(changePolicyMode(draft, mode, editor.lastSelected ?? baseline));
   };
 
   const onListChange = (next: {
@@ -171,13 +193,21 @@ export function GroupModelAccessPolicyEditor({
       if (!attempt.owns()) {
         return;
       }
-      setBaseline(draft);
+      // The mutation's refetch is already in flight. Keep the baseline at the
+      // draft we just saved without marking the stale prop key as seen, so the
+      // refetch settles through the rebase path and preserves any edit the
+      // person started while it was landing.
+      setEditor(previous => ({
+        ...previous,
+        baseline: draft,
+        draft,
+      }));
       attempt.succeed();
     } catch (error) {
       attempt.fail({
         kind: 'save-failed',
         message:
-          knownServerErrorMessage(error, false, 'absent') ??
+          knownServerErrorMessage(error, canManageBilling, 'absent') ??
           t('organizationGuardrails.statusFailed'),
       });
     }
@@ -313,6 +343,7 @@ export function GroupModelAccessPolicyEditor({
     ) : (
       <ScrollView
         className="flex-1"
+        style={sideInsetMarginStyle}
         contentContainerClassName={SCREEN_BODY_CLASS}
         showsVerticalScrollIndicator={false}
       >
@@ -416,7 +447,14 @@ export function GroupModelAccessPolicyScreen({ groupId }: Readonly<{ groupId: st
   const primaryQuery = target === 'group' ? groupQuery : settingsQuery;
   const primaryErrorView = primaryQuery.isError ? selectOrgListErrorView(primaryQuery.error) : null;
   const editorErrorView = editorQuery.isError ? selectOrgListErrorView(editorQuery.error) : null;
-  const errorView = primaryErrorView ?? editorErrorView;
+  // A background refetch can fail while the cached policy or catalog still
+  // answers. Only a missing payload or a terminal failure replaces the editor;
+  // a retryable background failure leaves the cached draft on screen.
+  const blockingError = (view: typeof primaryErrorView, hasData: boolean) =>
+    view !== null && (!hasData || !view.showRetry) ? view : null;
+  const errorView =
+    blockingError(primaryErrorView, primaryQuery.data != null) ??
+    blockingError(editorErrorView, editorQuery.data != null);
 
   if (errorView !== null) {
     return (
@@ -500,6 +538,7 @@ export function GroupModelAccessPolicyScreen({ groupId }: Readonly<{ groupId: st
       savedPolicy={savedPolicy}
       catalog={catalog}
       canEdit={canManage}
+      canManageBilling={isMoneyRole(role)}
       onSave={savePolicy}
       onRetryCatalog={() => void editorQuery.refetch()}
       catalogIsFetching={editorQuery.isFetching}

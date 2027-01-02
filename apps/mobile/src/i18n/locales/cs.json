@@ -4018,7 +4018,7 @@
       "permissionDenied": "Pouze vlastník organizace nebo správce může měnit její skupiny.",
       "searchMembers": "Hledat členy",
       "selectAllVisible": "Vybrat všechny zobrazené",
-      "defaultsDescription": "Přístup k modelům pro členy, kterým žádná skupina nepřidělila přístup.",
+      "defaultsDescription": "Výchozí přístup k modelům pro všechny členy; zásady skupin jej rozšiřují.",
       "defaultsSection": "Výchozí přístup",
       "defaultsTitle": "Výchozí nastavení organizace",
       "listSection": "Všechny skupiny",

@@ -3948,7 +3948,7 @@
       "permissionDenied": "Només un propietari o administrador de l'organització pot canviar-ne els grups.",
       "searchMembers": "Cerca membres",
       "selectAllVisible": "Selecciona tothom qui es mostra",
-      "defaultsDescription": "Accés als models per als membres que no reben accés de cap grup.",
+      "defaultsDescription": "Accés predeterminat als models per a tots els membres; les polítiques de grup s'hi afegeixen.",
       "defaultsSection": "Accés predeterminat",
       "defaultsTitle": "Valors predeterminats de l'organització",
       "listSection": "Tots els grups",

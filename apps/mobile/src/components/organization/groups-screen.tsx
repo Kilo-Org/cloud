@@ -1,5 +1,6 @@
 import {
   canManageOrganization,
+  canManageOrganizationBilling,
   isOrganizationGroupsEnabled,
 } from '@kilocode/app-shared/organizations';
 import { useRouter } from 'expo-router';
@@ -44,9 +45,10 @@ function GroupsSkeleton() {
  *
  * The web page redirects every plan below Enterprise, so the row and this screen
  * are Enterprise-only. A manager — an owner, admin or billing manager — sees every
- * group and opens one to change it, which the server allows an owner or admin; a
- * plain member sees the groups their own policies come from, read-only. Deleting
- * lives in the group's form, so the list carries no per-row actions.
+ * group: an owner or admin opens it to change it, while a billing manager opens
+ * its read-only model-access policy. A plain member sees the groups their own
+ * policies come from, read-only. Deleting lives in the group's form, so the list
+ * carries no per-row actions.
  */
 export function OrganizationGroupsScreen() {
   const router = useRouter();
@@ -56,6 +58,7 @@ export function OrganizationGroupsScreen() {
   const enterprise = isOrganizationGroupsEnabled(org?.plan);
   const groupsQuery = useOrgGroups(organizationId, enterprise);
   const canManage = canManageOrganization(role);
+  const canReadPolicy = canManage || canManageOrganizationBilling(role);
 
   const openGroupForm = (groupId?: string) => {
     router.push({
@@ -64,8 +67,29 @@ export function OrganizationGroupsScreen() {
     });
   };
 
+  const openGroupPolicy = (groupId: string) => {
+    router.push({
+      pathname: POLICY_PATH,
+      params: { groupId },
+    });
+  };
+
   const openDefaultModelAccess = () => {
     router.push({ pathname: POLICY_PATH });
+  };
+
+  const groupRowPress = (groupId: string) => {
+    if (canManage) {
+      return () => {
+        openGroupForm(groupId);
+      };
+    }
+    if (canReadPolicy) {
+      return () => {
+        openGroupPolicy(groupId);
+      };
+    }
+    return undefined;
   };
 
   if (isResolving || organizationId == null || org == null) {
@@ -170,13 +194,7 @@ export function OrganizationGroupsScreen() {
                   })}
                   description={group.description ?? undefined}
                   accessibilityLabel={group.name}
-                  onPress={
-                    canManage
-                      ? () => {
-                          openGroupForm(group.id);
-                        }
-                      : undefined
-                  }
+                  onPress={groupRowPress(group.id)}
                 />
               ))}
             </RowGroup>

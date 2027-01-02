@@ -3979,7 +3979,7 @@
     },
     "groups": {
       "create": "New group",
-      "defaultsDescription": "Model access for members who are not granted access by a group.",
+      "defaultsDescription": "Default model access for all members; group policies add to it.",
       "defaultsSection": "Default access",
       "defaultsTitle": "Organization defaults",
       "deleteAction": "Delete group",

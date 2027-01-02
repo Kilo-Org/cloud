@@ -3878,7 +3878,7 @@
       "permissionDenied": "Vetëm një pronar ose administrator i organizatës mund të ndryshojë grupet e saj.",
       "searchMembers": "Kërko anëtarë",
       "selectAllVisible": "Zgjidh të gjithë të shfaqurit",
-      "defaultsDescription": "Aksesi në modele për anëtarët që nuk u jepet akses nga një grup.",
+      "defaultsDescription": "Qasja e paracaktuar në modele për të gjithë anëtarët; politikat e grupeve shtohen mbi të.",
       "defaultsSection": "Qasja e parazgjedhur",
       "defaultsTitle": "Parazgjedhjet e organizatës",
       "listSection": "Të gjitha grupet",

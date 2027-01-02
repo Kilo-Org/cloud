@@ -4158,7 +4158,7 @@
       "permissionDenied": "Dim ond perchennog neu weinyddwr y sefydliad all newid ei grwpiau.",
       "searchMembers": "Chwilio am aelodau",
       "selectAllVisible": "Dewiswch bawb a ddangosir",
-      "defaultsDescription": "Mynediad model ar gyfer aelodau nad ydynt yn cael mynediad gan grŵp.",
+      "defaultsDescription": "Mynediad model rhagosodedig ar gyfer yr holl aelodau; mae polisïau grŵp yn ychwanegu ato.",
       "defaultsSection": "Mynediad diofyn",
       "defaultsTitle": "Diofynion sefydliad",
       "listSection": "Pob grŵp",

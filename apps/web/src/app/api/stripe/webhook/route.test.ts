@@ -200,7 +200,7 @@ describe('Stripe webhook responses', () => {
     async error => {
       jest.mocked(processStripePaymentEventHook).mockRejectedValueOnce(error);
       const response = await deliver();
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(500);
       expect(await response.text()).toBe(`Webhook Error: ${error.message}`);
       expect(captureException).toHaveBeenCalledTimes(1);
       expect(captureException).toHaveBeenCalledWith(error);
@@ -213,7 +213,7 @@ describe('Stripe webhook responses', () => {
       throw error;
     });
     const response = await deliver();
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(500);
     expect(await response.text()).toBe('Webhook Error: local verification failure');
     expect(captureException).toHaveBeenCalledWith(error);
     expect(processStripePaymentEventHook).not.toHaveBeenCalled();

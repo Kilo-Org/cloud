@@ -1275,14 +1275,25 @@ export const captureAgentAriaSnapshot = async (
     }
   }
 
+  // A frame absent from a complete re-read detached during the capture: it has no document left to withhold or report, and the scoped walk omits its inlined nodes because no readable tree or withheld entry names it.
+  const detachedFrameIds = current.complete
+    ? new Set(frames.filter(frame => !currentFramesById.has(frame.id)).map(frame => frame.id))
+    : new Set<string>();
+
+  for (const frameId of detachedFrameIds) {
+    unreadableFrameIds.add(frameId);
+    readableTrees.delete(frameId);
+    withheldByFrameId.delete(frameId);
+  }
+
   const mergedChildSessions = new Map(inventory.childSessions);
 
   for (const [frameId, sessionId] of current.childSessions) {
     mergedChildSessions.set(frameId, sessionId);
   }
 
-  const mergedFrames = [...frames];
-  const knownFrameIds = new Set(frames.map(frame => frame.id));
+  const mergedFrames = frames.filter(frame => !detachedFrameIds.has(frame.id));
+  const knownFrameIds = new Set(mergedFrames.map(frame => frame.id));
 
   for (const frame of current.frames) {
     if (!knownFrameIds.has(frame.id)) {

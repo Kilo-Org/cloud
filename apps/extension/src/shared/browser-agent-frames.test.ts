@@ -468,6 +468,21 @@ describe('a page that changes while it is read', () => {
     expect(capture.withheldFrames).toStrictEqual([]);
   });
 
+  it('omits inlined nodes when a frame detaches during the read', async () => {
+    const session = sessionWithFrameTreeAfterRead(
+      frameTreePayload(FRAMES),
+      frameTreePayload(FRAMES.slice(0, 1))
+    );
+
+    const capture = await captureAgentAriaSnapshot(session, grants);
+
+    expect(capture.text).toContain('- button "Submit" [ref=e2]');
+    expect(capture.text).not.toContain('leaked inner text');
+    expect(capture.text).not.toContain('marker-42');
+    expect(capture.readableFrameIds).toStrictEqual(['main']);
+    expect(capture.withheldFrames).toStrictEqual([]);
+  });
+
   const quotedMainTree = (params?: Record<string, unknown>): Record<string, unknown> =>
     params?.['frameId'] === 'main'
       ? {

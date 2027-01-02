@@ -914,17 +914,43 @@ class SourceAnalyzer {
     reassignmentsAllowed = true
   ) {
     const items = [];
+    const skippedReassignmentOrders = [];
+    const conditionalSkippedReassignmentOrders = [];
     for (const event of [...binding.reassignments, ...binding.memberAssignments]) {
       if ((event.ownerFunction ?? null) !== owner) continue;
       const start = event.aliasCall ? event.aliasCall.end : event.start;
+      const order = this.eventOrderWithinOwner(event, owner);
       if (event.kind === 'reassignment') {
-        if (!reassignmentsAllowed || start >= cutoff) continue;
-      } else if (start >= mutationCutoff) {
-        continue;
+        if (!reassignmentsAllowed || start >= cutoff) {
+          if (event.conditional) conditionalSkippedReassignmentOrders.push(order);
+          else skippedReassignmentOrders.push(order);
+          continue;
+        }
+      } else {
+        if (start >= mutationCutoff) continue;
+        if (
+          skippedReassignmentOrders.some(
+            skippedOrder => this.compareEventOrders(skippedOrder, order) <= 0
+          )
+        ) {
+          continue;
+        }
+        if (
+          conditionalSkippedReassignmentOrders.some(
+            skippedOrder => this.compareEventOrders(skippedOrder, order) <= 0
+          )
+        ) {
+          items.push({
+            kind: 'event',
+            order: [...prefix, ...order],
+            event: { ...event, conditional: true },
+          });
+          continue;
+        }
       }
       items.push({
         kind: 'event',
-        order: [...prefix, ...this.eventOrderWithinOwner(event, owner)],
+        order: [...prefix, ...order],
         event,
       });
     }
@@ -936,10 +962,21 @@ class SourceAnalyzer {
       if (!this.functionMayMutateBinding(call.callee, binding, new Set(), mutationCache)) {
         continue;
       }
+      if (
+        skippedReassignmentOrders.some(
+          skippedOrder => this.compareEventOrders(skippedOrder, [call.node.end]) <= 0
+        )
+      ) {
+        continue;
+      }
+      const conditional = conditionalSkippedReassignmentOrders.some(
+        skippedOrder => this.compareEventOrders(skippedOrder, [call.node.end]) <= 0
+      );
       items.push({
         kind: 'call',
         order: [...prefix, call.node.end],
         call,
+        conditional,
       });
     }
     items.sort(
@@ -966,6 +1003,7 @@ class SourceAnalyzer {
       nextVisiting.add(call.node);
       const callConditional =
         inheritedConditional ||
+        item.conditional ||
         call.conditional ||
         binding.declarationFunction !== (call.ownerFunction ?? null);
       sequence.push(
@@ -1254,7 +1292,6 @@ class SourceAnalyzer {
       case 'TemplateLiteral':
       case 'UnaryExpression':
       case 'BinaryExpression':
-      case 'NewExpression':
       case 'ClassExpression':
       case 'UpdateExpression':
         return true;
@@ -1701,10 +1738,17 @@ class SourceAnalyzer {
         node: argument,
         scope: call.scope,
         pos: argument.start ?? call.position,
+        mutationPosition: call.node.end ?? call.position,
       };
     }
     const projected = this.extractValuePath(argument, call.scope, call.position, path);
-    if (projected) return { kind: 'value', ...projected };
+    if (projected) {
+      return {
+        kind: 'value',
+        ...projected,
+        mutationPosition: call.node.end ?? call.position,
+      };
+    }
     if (
       binding.defaultSource === 'binding' &&
       this.pathGenuinelyMissing(argument, path, call.scope, call.position)
@@ -2604,7 +2648,7 @@ class SourceAnalyzer {
                       state.scope,
                       state.pos,
                       new Set(seen),
-                      mutationPosition
+                      state.mutationPosition ?? mutationPosition
                     )
                   );
                   continue;

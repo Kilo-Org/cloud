@@ -586,6 +586,92 @@ test('evaluates fetch options at the option argument rather than the call end', 
   ]);
 });
 
+test('scopes caller mutation cutoffs to the caller call site', () => {
+  const source = [
+    'const opts = { headers: { Authorization: token }, redirect: "error" };',
+    'function send(o) { return fetch(url, o); }',
+    'opts.redirect = "follow";',
+    'send(opts);',
+    'const safe = { headers: { Authorization: token }, redirect: "error" };',
+    'sendSafe(safe);',
+    'safe.redirect = "follow";',
+    'function sendSafe(o) { return fetch(url, o); }',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/caller-mutation-scope.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/caller-mutation-scope.mjs:2`,
+  ]);
+});
+
+test('drops member mutations that follow a skipped reassignment', () => {
+  const source = [
+    'let opts = { headers: { Authorization: token }, redirect: "follow" };',
+    'fetch(url, opts, (opts = { headers: { Authorization: token }, redirect: "error" },',
+    '  opts.redirect = "manual", null));',
+    'let target = { headers: { Authorization: token }, redirect: "error" };',
+    'function replace() {',
+    '  target = { headers: { Authorization: token }, redirect: "error" };',
+    '  target.redirect = "follow";',
+    '}',
+    'fetch(url, target, replace());',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/skipped-reassignment.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/skipped-reassignment.mjs:2`,
+  ]);
+});
+
+test('does not drop mutations after conditional skipped reassignments', () => {
+  const source = [
+    'let conditional = { headers: { Authorization: token }, redirect: "error" };',
+    'function replaceConditionally() {',
+    '  if (cond) conditional = { headers: { Authorization: token }, redirect: "error" };',
+    '  conditional.redirect = "follow";',
+    '}',
+    'fetch(url, conditional, replaceConditionally());',
+    'let sequence = { headers: { Authorization: token }, redirect: "error" };',
+    'fetch(url, sequence, (cond && (sequence = { headers: { Authorization: token }, redirect: "error" }),',
+    '  sequence.redirect = "follow", null));',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/conditional-skipped-reassignment.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/conditional-skipped-reassignment.mjs:6`,
+    `Unwaived ${RULE} scripts/conditional-skipped-reassignment.mjs:8`,
+  ]);
+});
+
+test('treats mutations after conditional skipped reassignments as conditional', () => {
+  const source = [
+    'let refusedTarget = { headers: { Authorization: token }, redirect: "follow" };',
+    'function replaceRefused() {',
+    '  if (cond) refusedTarget = { headers: { Authorization: token }, redirect: "follow" };',
+    '  refusedTarget.redirect = "error";',
+    '}',
+    'fetch(url, refusedTarget, replaceRefused());',
+    'let calledTarget = { headers: { Authorization: token }, redirect: "follow" };',
+    'function setError() { calledTarget.redirect = "error"; }',
+    'function replaceAndCall() {',
+    '  if (cond) calledTarget = { headers: { Authorization: token }, redirect: "follow" };',
+    '  setError();',
+    '}',
+    'fetch(url, calledTarget, replaceAndCall());',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/conditional-skipped-refusal.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/conditional-skipped-refusal.mjs:6`,
+    `Unwaived ${RULE} scripts/conditional-skipped-refusal.mjs:13`,
+  ]);
+});
+
+test('keeps original functions active when replaced by new expressions', () => {
+  const source = [
+    'const opts = { headers: { Authorization: token }, redirect: "error" };',
+    'function fn() { opts.redirect = "follow"; }',
+    'fn = new Proxy(fn, {});',
+    'fn();',
+    'fetch(url, opts);',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/new-expression-replacement.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/new-expression-replacement.mjs:5`,
+  ]);
+});
+
 test('applies member mutations and mutating calls evaluated in later fetch arguments', () => {
   const source = [
     'const opts = { headers: { Authorization: token }, redirect: "error" };',

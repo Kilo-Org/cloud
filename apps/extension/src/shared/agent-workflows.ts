@@ -181,8 +181,10 @@ const normalizePathCompatibility = (value: string): string =>
     .normalize('NFKC')
     .replaceAll(/[\u3002\uFF61]/g, '.')
     .replaceAll(/[\u2044\u2215\u2216\u2571\u2572]/g, '/')
-    .replaceAll(/[\u27CB\u27CD\u29F5\u29F6\u29F7\u29F8\u29F9]/g, '/')
-    .replaceAll(/[\u2AFB\u2AFD\u2E4A]/g, '/')
+    .replaceAll(/[\u233F\u2340\u2341\u2342\u2349\u244A]/g, '/')
+    .replaceAll(/[\u27C8\u27C9\u27CB\u27CC\u27CD]/g, '/')
+    .replaceAll(/[\u29B8\u29C4\u29C5\u29F5\u29F6\u29F7\u29F8\u29F9]/g, '/')
+    .replaceAll(/[\u2A0F\u2AEE\u2AFB\u2AFD\u2E4A]/g, '/')
     .replaceAll(/[\u{1F67C}\u{1F67D}]/gu, '/');
 
 const normalizePathSeparators = (value: string): string =>
@@ -194,6 +196,7 @@ const isIgnorableSegmentCharacter = (character: string): boolean => {
   const code = character.codePointAt(0) ?? 0;
   return (
     code <= 31 ||
+    code === 0x18_06 ||
     (code >= 127 && code <= 159) ||
     /\s/u.test(character) ||
     /\p{Cf}/u.test(character) ||

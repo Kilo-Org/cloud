@@ -378,6 +378,22 @@ describe('matchesWorkflowScope function', () => {
     }
   });
 
+  it('rejects deferred separator and ignored character variants outside the prefix', () => {
+    const withPrefix = { ...base, pathPrefix: '/products' };
+    const rejectedUrls = [
+      'https://shop.example.com/products/%E1%A0%86/../admin',
+      'https://shop.example.com/products/.\u1806./admin',
+      'https://shop.example.com/products%E2%91%8A..%E2%91%8Aadmin',
+      'https://shop.example.com/products%E2%8D%81..%E2%8D%81admin',
+    ];
+    for (const url of rejectedUrls) {
+      expect(matchesWorkflowScope(withPrefix, url)).toBe(false);
+    }
+    expect(
+      matchesWorkflowScope(withPrefix, 'https://shop.example.com/products/%E1%A0%86/page')
+    ).toBe(true);
+  });
+
   it('converges on stable literal percent paths without skipping prefix decoding', () => {
     const literalPercentPrefix = { ...base, pathPrefix: '/discount-50%25' };
     expect(

@@ -810,28 +810,35 @@ class SourceAnalyzer {
     return cache;
   }
 
-  eventSequencesBefore(binding, position) {
+  eventSequencesBefore(binding, position, mutationPosition = position) {
     if (binding.reassignments.length === 0 && binding.memberAssignments.length === 0) {
       return [[]];
     }
     if (this.building) {
       const owner = this.ownerFunctionAt(position);
-      return this.prefixEventSequences(binding, owner, position, new Set());
+      return this.prefixEventSequences(binding, owner, position, mutationPosition, new Set());
     }
     let positions = this.sequenceCache.get(binding);
     if (!positions) {
       positions = new Map();
       this.sequenceCache.set(binding, positions);
     }
-    if (positions.has(position)) return positions.get(position);
+    const key = `${position}:${mutationPosition}`;
+    if (positions.has(key)) return positions.get(key);
     const owner = this.ownerFunctionAt(position);
-    const sequences = this.prefixEventSequences(binding, owner, position, new Set());
-    positions.set(position, sequences);
+    const sequences = this.prefixEventSequences(
+      binding,
+      owner,
+      position,
+      mutationPosition,
+      new Set()
+    );
+    positions.set(key, sequences);
     return sequences;
   }
 
-  prefixEventSequences(binding, owner, cutoff, visiting) {
-    const local = this.localEventSequence(binding, owner, cutoff, false, visiting);
+  prefixEventSequences(binding, owner, cutoff, mutationCutoff, visiting) {
+    const local = this.localEventSequence(binding, owner, cutoff, mutationCutoff, false, visiting);
     if (owner === null) return [local];
     const calls = this.functionCalls.get(owner) ?? [];
     if (calls.length === 0) return [local];
@@ -841,7 +848,13 @@ class SourceAnalyzer {
       const stack = new Set(visiting);
       stack.add(call.node);
       const callOwner = call.ownerFunction ?? null;
-      const prefixes = this.prefixEventSequences(binding, callOwner, call.node.end, stack);
+      const prefixes = this.prefixEventSequences(
+        binding,
+        callOwner,
+        call.node.end,
+        call.node.end,
+        stack
+      );
       for (const prefix of prefixes) {
         paths.push([...prefix, ...local]);
         if (paths.length >= 32) break;
@@ -868,23 +881,47 @@ class SourceAnalyzer {
     return [event.start];
   }
 
-  localEventSequence(binding, owner, cutoff, inheritedConditional, visiting, prefix = []) {
+  localEventSequence(
+    binding,
+    owner,
+    cutoff,
+    mutationCutoff,
+    inheritedConditional,
+    visiting,
+    prefix = [],
+    reassignmentsAllowed = true
+  ) {
     return this.collectLocalEventSequence(
       binding,
       owner,
       cutoff,
+      mutationCutoff,
       inheritedConditional,
       visiting,
-      prefix
+      prefix,
+      reassignmentsAllowed
     ).map(item => item.event);
   }
 
-  collectLocalEventSequence(binding, owner, cutoff, inheritedConditional, visiting, prefix = []) {
+  collectLocalEventSequence(
+    binding,
+    owner,
+    cutoff,
+    mutationCutoff,
+    inheritedConditional,
+    visiting,
+    prefix = [],
+    reassignmentsAllowed = true
+  ) {
     const items = [];
     for (const event of [...binding.reassignments, ...binding.memberAssignments]) {
       if ((event.ownerFunction ?? null) !== owner) continue;
       const start = event.aliasCall ? event.aliasCall.end : event.start;
-      if (start >= cutoff) continue;
+      if (event.kind === 'reassignment') {
+        if (!reassignmentsAllowed || start >= cutoff) continue;
+      } else if (start >= mutationCutoff) {
+        continue;
+      }
       items.push({
         kind: 'event',
         order: [...prefix, ...this.eventOrderWithinOwner(event, owner)],
@@ -893,7 +930,7 @@ class SourceAnalyzer {
     }
     const mutationCache = this.bindingMutationCache(binding);
     for (const call of this.callsByOwner.get(owner) ?? []) {
-      if (call.node.end > cutoff) continue;
+      if (call.node.end > mutationCutoff) continue;
       if (visiting.has(call.node)) continue;
       if (!call.callee) continue;
       if (!this.functionMayMutateBinding(call.callee, binding, new Set(), mutationCache)) {
@@ -936,9 +973,11 @@ class SourceAnalyzer {
           binding,
           callee,
           Infinity,
+          Infinity,
           callConditional,
           nextVisiting,
-          item.order
+          item.order,
+          reassignmentsAllowed && call.node.end <= cutoff
         )
       );
     }
@@ -984,8 +1023,8 @@ class SourceAnalyzer {
     return [...candidates, candidate];
   }
 
-  resolveEffectiveBinding(binding, position) {
-    const sequences = this.eventSequencesBefore(binding, position);
+  resolveEffectiveBinding(binding, position, mutationPosition = position) {
+    const sequences = this.eventSequencesBefore(binding, position, mutationPosition);
     const initial = () => ({
       init: binding.init,
       scope: binding.locationScope ?? binding.scope,
@@ -1072,6 +1111,10 @@ class SourceAnalyzer {
     );
   }
 
+  // Returns true when the expression definitely evaluates to something other
+  // than the original function (a replacement function or a non-function
+  // value). Returns false when the original function might still be reachable
+  // or the replacement cannot be resolved.
   expressionResolvesToReplacementFunction(node, scope, position, originalBinding, seen) {
     const value = unwrap(node);
     if (!value) return false;
@@ -1138,13 +1181,16 @@ class SourceAnalyzer {
           for (const assignment of this.thisMemberAssignments) {
             if (assignment.property === propertyName) {
               found = true;
+              if (seen.has(assignment)) return false;
+              const nextSeen = new Set(seen);
+              nextSeen.add(assignment);
               if (
                 !this.expressionResolvesToReplacementFunction(
                   assignment.right,
                   assignment.scope,
                   assignment.start,
                   originalBinding,
-                  new Set(seen)
+                  nextSeen
                 )
               ) {
                 return false;
@@ -1159,6 +1205,9 @@ class SourceAnalyzer {
         resolveSeen.add(originalBinding);
         const resolved = unwrap(this.resolveValue(value.object, scope, position, resolveSeen));
         if (resolved?.type === 'ObjectExpression') {
+          if (seen.has(resolved)) return false;
+          const objectSeen = new Set(seen);
+          objectSeen.add(resolved);
           let found = false;
           for (const property of resolved.properties) {
             if (property.type === 'SpreadElement') return false;
@@ -1172,7 +1221,7 @@ class SourceAnalyzer {
                   scope,
                   position,
                   originalBinding,
-                  new Set(seen)
+                  objectSeen
                 )
               ) {
                 return false;
@@ -1184,6 +1233,9 @@ class SourceAnalyzer {
           return found;
         }
         if (resolved?.type === 'ArrayExpression' && /^\d+$/.test(propertyName)) {
+          if (seen.has(resolved)) return false;
+          const arraySeen = new Set(seen);
+          arraySeen.add(resolved);
           const element = resolved.elements[Number(propertyName)];
           if (!element || element.type === 'SpreadElement') return false;
           return this.expressionResolvesToReplacementFunction(
@@ -1191,11 +1243,21 @@ class SourceAnalyzer {
             scope,
             position,
             originalBinding,
-            new Set(seen)
+            arraySeen
           );
         }
         return false;
       }
+      case 'Literal':
+      case 'ObjectExpression':
+      case 'ArrayExpression':
+      case 'TemplateLiteral':
+      case 'UnaryExpression':
+      case 'BinaryExpression':
+      case 'NewExpression':
+      case 'ClassExpression':
+      case 'UpdateExpression':
+        return true;
       default:
         return false;
     }
@@ -1260,11 +1322,14 @@ class SourceAnalyzer {
         if (objectNode?.type === 'ThisExpression') {
           for (const assignment of this.thisMemberAssignments) {
             if (assignment.property !== propertyName && assignment.property !== null) continue;
+            if (seen.has(assignment)) continue;
+            const nextSeen = new Set(seen);
+            nextSeen.add(assignment);
             for (const fn of this.resolveFunctionValues(
               assignment.right,
               assignment.scope,
               assignment.start,
-              new Set(seen)
+              nextSeen
             )) {
               if (!functions.includes(fn)) functions.push(fn);
             }
@@ -1273,6 +1338,9 @@ class SourceAnalyzer {
         }
         const resolved = unwrap(this.resolveValue(value.object, scope, position, new Set(seen)));
         if (resolved?.type === 'ObjectExpression') {
+          if (seen.has(resolved)) return functions;
+          const nextSeen = new Set(seen);
+          nextSeen.add(resolved);
           for (const property of resolved.properties) {
             if (property.type !== 'Property') continue;
             if (this.staticPropertyName(property, scope, position) !== propertyName) continue;
@@ -1280,15 +1348,18 @@ class SourceAnalyzer {
               property.value,
               scope,
               position,
-              new Set(seen)
+              nextSeen
             )) {
               if (!functions.includes(fn)) functions.push(fn);
             }
           }
         } else if (resolved?.type === 'ArrayExpression' && /^\d+$/.test(propertyName)) {
+          if (seen.has(resolved)) return functions;
+          const nextSeen = new Set(seen);
+          nextSeen.add(resolved);
           const element = resolved.elements[Number(propertyName)];
           if (element && element.type !== 'SpreadElement') {
-            functions.push(...this.resolveFunctionValues(element, scope, position, new Set(seen)));
+            functions.push(...this.resolveFunctionValues(element, scope, position, nextSeen));
           }
         }
         return functions;
@@ -2502,7 +2573,7 @@ class SourceAnalyzer {
     }
   }
 
-  analyzeOptionPaths(node, scope, position, seen = new Set()) {
+  analyzeOptionPaths(node, scope, position, seen = new Set(), mutationPosition = position) {
     const value = unwrap(node);
     if (!value) return [{ credentialed: false, refused: false }];
     switch (value.type) {
@@ -2518,7 +2589,7 @@ class SourceAnalyzer {
         if (!binding) return [{ credentialed: false, refused: false }];
         if (seen.has(binding)) return [{ credentialed: false, refused: false }];
         seen.add(binding);
-        const effective = this.resolveEffectiveBinding(binding, position);
+        const effective = this.resolveEffectiveBinding(binding, position, mutationPosition);
         const paths = [];
         for (const candidate of effective.candidates) {
           let candidatePaths = [];
@@ -2528,7 +2599,13 @@ class SourceAnalyzer {
               for (const state of states) {
                 if (state.kind === 'value') {
                   candidatePaths.push(
-                    ...this.analyzeOptionPaths(state.node, state.scope, state.pos, new Set(seen))
+                    ...this.analyzeOptionPaths(
+                      state.node,
+                      state.scope,
+                      state.pos,
+                      new Set(seen),
+                      mutationPosition
+                    )
                   );
                   continue;
                 }
@@ -2540,7 +2617,8 @@ class SourceAnalyzer {
                         projected.node,
                         projected.scope,
                         projected.pos,
-                        new Set(seen)
+                        new Set(seen),
+                        mutationPosition
                       )
                     );
                   } else {
@@ -2562,7 +2640,8 @@ class SourceAnalyzer {
                     projected.node,
                     projected.scope,
                     projected.pos,
-                    new Set(seen)
+                    new Set(seen),
+                    mutationPosition
                   )
                 );
               }
@@ -2575,7 +2654,8 @@ class SourceAnalyzer {
                   projected.node,
                   projected.scope,
                   projected.pos,
-                  new Set(seen)
+                  new Set(seen),
+                  mutationPosition
                 )
               );
             }
@@ -2624,23 +2704,41 @@ class SourceAnalyzer {
       }
       case 'ConditionalExpression':
         return [
-          ...this.analyzeOptionPaths(value.consequent, scope, position, new Set(seen)),
-          ...this.analyzeOptionPaths(value.alternate, scope, position, new Set(seen)),
+          ...this.analyzeOptionPaths(
+            value.consequent,
+            scope,
+            position,
+            new Set(seen),
+            mutationPosition
+          ),
+          ...this.analyzeOptionPaths(
+            value.alternate,
+            scope,
+            position,
+            new Set(seen),
+            mutationPosition
+          ),
         ];
       case 'LogicalExpression':
         return [
-          ...this.analyzeOptionPaths(value.left, scope, position, new Set(seen)),
-          ...this.analyzeOptionPaths(value.right, scope, position, new Set(seen)),
+          ...this.analyzeOptionPaths(value.left, scope, position, new Set(seen), mutationPosition),
+          ...this.analyzeOptionPaths(value.right, scope, position, new Set(seen), mutationPosition),
         ];
       case 'AwaitExpression':
-        return this.analyzeOptionPaths(value.argument, scope, position, new Set(seen));
+        return this.analyzeOptionPaths(
+          value.argument,
+          scope,
+          position,
+          new Set(seen),
+          mutationPosition
+        );
       default:
         return [{ credentialed: false, refused: false }];
     }
   }
 
-  analyzeOptions(node, scope, position, seen = new Set()) {
-    const paths = this.analyzeOptionPaths(node, scope, position, seen);
+  analyzeOptions(node, scope, position, seen = new Set(), mutationPosition = position) {
+    const paths = this.analyzeOptionPaths(node, scope, position, seen, mutationPosition);
     let credentialed = false;
     for (const path of paths) {
       if (!path.credentialed) continue;
@@ -2650,12 +2748,14 @@ class SourceAnalyzer {
     return credentialed ? 'valid' : 'none';
   }
 
-  callMissingRedirect(optionNodes, scope) {
+  callMissingRedirect(optionNodes, scope, mutationPosition) {
     for (const option of optionNodes) {
       if (!option) continue;
       if (option.type === 'SpreadElement') return true;
       const position = option.end ?? option.start ?? 0;
-      if (this.analyzeOptions(option, scope, position, new Set()) === 'missing') return true;
+      if (this.analyzeOptions(option, scope, position, new Set(), mutationPosition) === 'missing') {
+        return true;
+      }
     }
     return false;
   }
@@ -2677,7 +2777,7 @@ class SourceAnalyzer {
         if (this.isFetchLikeExpression(node.callee, scope, position)) {
           if (
             this.hasSpreadArgument(node, 1) ||
-            this.callMissingRedirect([node.arguments[1]], scope)
+            this.callMissingRedirect([node.arguments[1]], scope, node.end)
           ) {
             calls.push(node);
           }
@@ -2686,7 +2786,7 @@ class SourceAnalyzer {
         if (this.isFetchWithTimeoutExpression(node.callee, scope, position)) {
           if (
             this.hasSpreadArgument(node, 2) ||
-            this.callMissingRedirect([node.arguments[1], node.arguments[2]], scope)
+            this.callMissingRedirect([node.arguments[1], node.arguments[2]], scope, node.end)
           ) {
             calls.push(node);
           }
@@ -2696,7 +2796,7 @@ class SourceAnalyzer {
         if (this.isRequestExpression(node.callee, scope, position)) {
           if (
             this.hasSpreadArgument(node, 1) ||
-            this.callMissingRedirect([node.arguments[1]], scope)
+            this.callMissingRedirect([node.arguments[1]], scope, node.end)
           ) {
             calls.push(node);
           }

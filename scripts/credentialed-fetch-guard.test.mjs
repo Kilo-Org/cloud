@@ -586,6 +586,72 @@ test('evaluates fetch options at the option argument rather than the call end', 
   ]);
 });
 
+test('applies member mutations and mutating calls evaluated in later fetch arguments', () => {
+  const source = [
+    'const opts = { headers: { Authorization: token }, redirect: "error" };',
+    'fetch(url, opts, (opts.redirect = "follow", null));',
+    'const called = { headers: { Authorization: token }, redirect: "error" };',
+    'function updateOpts() { called.redirect = "follow"; }',
+    'fetch(url, called, updateOpts());',
+    'const safe = { headers: { Authorization: token }, redirect: "error" };',
+    'fetch(url, safe, (safe.redirect = "error", null));',
+    'let swapped = { headers: { Authorization: token }, redirect: "follow" };',
+    'function makeSafe() {',
+    '  swapped = { headers: { Authorization: token }, redirect: "error" };',
+    '}',
+    'fetch(url, swapped, makeSafe());',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/later-argument-mutations.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/later-argument-mutations.mjs:2`,
+    `Unwaived ${RULE} scripts/later-argument-mutations.mjs:5`,
+    `Unwaived ${RULE} scripts/later-argument-mutations.mjs:12`,
+  ]);
+});
+
+test('deactivates original functions replaced by definitely non-function values', () => {
+  const source = [
+    'function getHeaders() { return { Authorization: token }; }',
+    'getHeaders = {};',
+    'fetch(url, { headers: getHeaders });',
+    'function literalHeaders() { return { cookie: "a=b" }; }',
+    'literalHeaders = null;',
+    'fetch(url, { headers: literalHeaders });',
+    'function unresolvedHeaders() { return { token: value }; }',
+    'unresolvedHeaders = resolveHeaders();',
+    'fetch(url, { headers: unresolvedHeaders });',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/nonfunction-replacement.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/nonfunction-replacement.mjs:9`,
+  ]);
+});
+
+test('does not recurse infinitely on cyclic member and object graphs', () => {
+  const source = [
+    'let selfFn = () => {};',
+    'class SelfCycle {',
+    '  handler = this.handler;',
+    '  install() { selfFn = this.handler; }',
+    '}',
+    'register(selfFn);',
+    'let pairFn = () => {};',
+    'class PairCycle {',
+    '  first = this.second;',
+    '  second = this.first;',
+    '  install() { pairFn = this.first; }',
+    '}',
+    'register(pairFn);',
+    'let objectFn = () => {};',
+    'const cyclic = { value: cyclic.value };',
+    'objectFn = cyclic.value;',
+    'register(objectFn);',
+    'class InstanceCycle {',
+    '  handler = this.handler;',
+    '  install() { mutate(this.handler); }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/cyclic.mjs', source]], []), []);
+});
+
 test('keeps original function active when reassignments do not resolve to replacements', () => {
   const source = [
     'const bound = { headers: { Authorization: token }, redirect: "error" };',

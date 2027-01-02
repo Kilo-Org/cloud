@@ -242,7 +242,7 @@ export const launchExtensionContext = async (
   userDataDir: string;
 }> => {
   const userDataDir = await mkdtemp(join(tmpdir(), 'kilo-extension-e2e-'));
-  let context: BrowserContext | undefined;
+  let context: BrowserContext | undefined = undefined;
   try {
     // The normal state is the optional permissions granted: the switch asks for them, and an agent page load without the guard is refused.
     const loadedExtensionPath = await copyExtensionWithGrantedPermissions(

@@ -1186,11 +1186,11 @@ describe('stream consumption invariants', () => {
       Promise.resolve(
         new Response(
           new ReadableStream<Uint8Array>({
-            start(controller) {
-              controller.enqueue(encoder.encode('data: [DONE]\n\n'));
-            },
             cancel() {
               cancels += 1;
+            },
+            start(controller) {
+              controller.enqueue(encoder.encode('data: [DONE]\n\n'));
             },
           }),
           { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
@@ -1218,17 +1218,17 @@ describe('stream consumption invariants', () => {
       Promise.resolve(
         new Response(
           new ReadableStream<Uint8Array>({
+            cancel() {
+              cancels += 1;
+
+              return Promise.reject(new Error('cancel failed'));
+            },
             start(controller) {
               controller.enqueue(
                 encoder.encode(
                   'data: {"choices":[{"delta":{"tool_calls":[{"type":"function","function":{"name":"kilo_browser_snapshot","arguments":"{}"}}]}}]}\n\n'
                 )
               );
-            },
-            cancel() {
-              cancels += 1;
-
-              return Promise.reject(new Error('cancel failed'));
             },
           }),
           { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }

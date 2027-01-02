@@ -747,7 +747,7 @@ export const fetchKiloGatewayChatCompletionStream = async ({
   }
   signal?.addEventListener('abort', onCallerAbort, { once: true });
 
-  let sourceReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let sourceReader: ReadableStreamDefaultReader<Uint8Array> | undefined = undefined;
   try {
     if (signal?.aborted === true) {
       throw createAbortError();

@@ -1,4 +1,5 @@
 import { fetchWithTimeout } from '@kilocode/worker-utils';
+import { fetchWithinBudget } from '../../../../apps/web/src/lib/bounded-service-fetch';
 import { postWeb } from '../../../../services/uts/src/web-internal';
 
 declare const binding: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };
@@ -143,4 +144,75 @@ async function fetchTimeoutHelper(url: string): Promise<Response> {
 export async function helperReturnedFetchWithTimeout(url: string): Promise<unknown> {
   const response = await fetchTimeoutHelper(url);
   return response.blob(); // reported
+}
+
+export async function defaultedInjectedFetchParameter(
+  url: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<unknown> {
+  const response = await fetchImpl(url);
+  return response.json(); // reported
+}
+
+export async function unDefaultedInjectedFetchParameter(
+  url: string,
+  fetchImpl: typeof fetch
+): Promise<unknown> {
+  const response = await fetchImpl(url);
+  return response.text(); // reported
+}
+
+export async function destructuredDefaultInjectedFetch(
+  options: { fetchImpl?: typeof fetch },
+  url: string
+): Promise<unknown> {
+  const { fetchImpl = fetch } = options;
+  const response = await fetchImpl(url);
+  return response.arrayBuffer(); // reported
+}
+
+export async function fallbackAliasInjectedFetch(
+  deps: { fetchImpl?: typeof fetch },
+  url: string
+): Promise<unknown> {
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const response = await fetchImpl(url);
+  return response.bytes(); // reported
+}
+
+export async function inlineFallbackInjectedFetch(
+  input: { fetchImpl?: typeof fetch },
+  url: string
+): Promise<unknown> {
+  const response = await (input.fetchImpl ?? fetch)(url);
+  return response.blob(); // reported
+}
+
+async function fetchWithinBudgetHelper(url: string): Promise<Response> {
+  return fetchWithinBudget(url);
+}
+
+declare function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T>;
+
+export async function directFetchWithinBudgetRead(url: string): Promise<unknown> {
+  const response = await fetchWithinBudget(url);
+  return response.json(); // reported
+}
+
+export async function helperReturnedFetchWithinBudget(url: string): Promise<unknown> {
+  const response = await fetchWithinBudgetHelper(url);
+  return response.text(); // reported
+}
+
+export async function clonedFetchWithinBudgetRead(url: string): Promise<unknown> {
+  const response = await fetchWithinBudget(url);
+  return response.clone().json(); // reported
+}
+
+export async function wrappedFetchWithinBudgetRead(
+  url: string,
+  signal: AbortSignal
+): Promise<unknown> {
+  const response = await fetchWithinBudget(url);
+  return untilAborted(response.json(), signal); // reported
 }

@@ -7,6 +7,7 @@ import { defineConfig } from 'vitest/config';
 import { resolveNativeTransformCacheDir } from '../../scripts/ci/native-transform-cache.mjs';
 import { pgCjsDependenciesPlugin } from './test/helpers/pg-cjs-plugin.js';
 import { FAKE_DOWNLOADED_RUNTIME_ENV } from './test/integration/helpers/fake-runtime-env.js';
+import { WorkersTimingSequencer } from './vitest-workers-sequencer';
 
 const WARM_VITE_CACHE_ROOT = '/home/runner/actions-runner/_work/.kwf-jest-cache';
 function resolveWarmCacheDir(): string | undefined {
@@ -163,6 +164,12 @@ export default defineConfig({
   test: {
     name: 'integration',
     globals: true,
+    // Duration-weighted LPT sharding spreads the slow integration files
+    // across the 96 worker shards instead of letting file-count slices bunch
+    // them into the tail. Unsharded targeted invocations keep their file list.
+    sequence: {
+      sequencer: WorkersTimingSequencer,
+    },
     // The push framing test needs a real receiving server, which cannot run inside workerd.
     globalSetup: ['./test/integration/helpers/upstream-echo-server.ts'],
     setupFiles: ['./test/integration/helpers/setup-runtime.ts'],

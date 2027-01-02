@@ -225,6 +225,66 @@ export function resolveTitle(db: Db, meta: Meta): string | null | undefined {
   return entityTitle;
 }
 
+/** How long one resolved-title entry may serve batch notifications without re-reading the entity. */
+export const TITLE_CACHE_TTL_MS = 30_000;
+
+type TitleCacheEntry = {
+  sessionID: string;
+  deletedAt: number | null;
+  titleOverride: string | null;
+  generatedTitle: string | null;
+  title: string | null | undefined;
+  checkedAt: number;
+  expiresAt: number;
+};
+
+/**
+ * A single-entry, finite-TTL resolved-title cache scoped to one SessionSyncDO.
+ * The entry remembers cached `undefined` and `null` titles, expires on TTL or
+ * backward clock movement, and is explicitly invalidated by title-affecting
+ * writes. It is deliberately instance-local, never module-global.
+ */
+export class TitleCache {
+  private entry: TitleCacheEntry | undefined;
+
+  constructor(private readonly clock: () => number = () => Date.now()) {}
+
+  invalidate(): void {
+    this.entry = undefined;
+  }
+
+  resolve(db: Db, meta: Meta): string | null | undefined {
+    const now = this.clock();
+    const entry = this.entry;
+    if (entry) {
+      if (
+        now >= entry.expiresAt ||
+        now < entry.checkedAt ||
+        entry.sessionID !== meta.session_id ||
+        entry.deletedAt !== meta.deleted_at ||
+        entry.titleOverride !== meta.title_override ||
+        entry.generatedTitle !== meta.generated_title
+      ) {
+        this.entry = undefined;
+      } else {
+        entry.checkedAt = now;
+        return entry.title;
+      }
+    }
+    const title = resolveTitle(db, meta);
+    this.entry = {
+      sessionID: meta.session_id,
+      deletedAt: meta.deleted_at,
+      titleOverride: meta.title_override,
+      generatedTitle: meta.generated_title,
+      title,
+      checkedAt: now,
+      expiresAt: now + TITLE_CACHE_TTL_MS,
+    };
+    return title;
+  }
+}
+
 /** Effective display title as a nullable string, mapping a missing title to `null`. */
 export function effectiveTitle(db: Db, meta: Meta): string | null {
   return resolveTitle(db, meta) ?? null;

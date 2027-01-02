@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { sandboxScopes } from '../src/index.js';
-import { configWire } from '../src/config-types.js';
+import { configInput, configWire } from '../src/config-types.js';
 import { environmentBuildAcceptedSchema } from '../src/environment-build-status.js';
 import {
   chat,
@@ -179,6 +179,28 @@ void test('strict config and async chat validation reject locally before sending
     { code: 'invalid_option' }
   );
   assert.equal(calls.length, 2);
+});
+
+void test('profile commands bound blank padding and raw list length', () => {
+  const atCap = Array.from({ length: 20 }, (_, index) => `cmd ${index}`);
+  assert.equal(
+    configInput.profile.safeParse({ name: 'default', commands: [...atCap, '', '\t', ' '] }).success,
+    true
+  );
+  assert.equal(
+    configInput.profile.safeParse({
+      name: 'default',
+      commands: Array.from({ length: 21 }, () => ''),
+    }).success,
+    false
+  );
+  assert.equal(
+    configInput.profile.safeParse({
+      name: 'default',
+      commands: Array.from({ length: 41 }, () => 'x'),
+    }).success,
+    false
+  );
 });
 
 void test('profile agent config matches the canonical agent contract', () => {

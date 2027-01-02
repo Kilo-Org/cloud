@@ -12,6 +12,7 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useConfirm } from '@/components/ui/confirm';
+import { resolveConnectionErrorMessage } from '@/components/integrations/connection-error-message';
 
 const TOKEN_ERRORS: Record<string, string> = {
   invalid_token: 'GitHub rejected this token. Check the token and try again.',
@@ -77,7 +78,13 @@ function CommitSigningKeyCard({
         toast.success('Signing key generated');
       },
       onError: failure => {
-        setError(SIGNING_KEY_ERRORS[failure.message] ?? 'The signing key could not be generated.');
+        setError(
+          resolveConnectionErrorMessage(
+            SIGNING_KEY_ERRORS,
+            failure.message,
+            'The signing key could not be generated.'
+          )
+        );
         void invalidate();
       },
     })
@@ -90,7 +97,13 @@ function CommitSigningKeyCard({
         toast.success('Signing key removed');
       },
       onError: failure => {
-        setError(SIGNING_KEY_ERRORS[failure.message] ?? 'The signing key could not be removed.');
+        setError(
+          resolveConnectionErrorMessage(
+            SIGNING_KEY_ERRORS,
+            failure.message,
+            'The signing key could not be removed.'
+          )
+        );
         void invalidate();
       },
     })
@@ -177,7 +190,7 @@ function CommitSigningKeyCard({
                 className="text-link hover:text-link-hover underline"
                 href="https://github.com/settings/ssh/new"
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
               >
                 add this public key to GitHub
               </a>{' '}
@@ -343,7 +356,13 @@ export function GitHubIdentityCard({ isInstalled }: { isInstalled?: boolean }) {
     } catch (failure) {
       // Render fixed copy only. A transport error can retain submitted input.
       const message = failure instanceof Error ? failure.message : '';
-      setError(TOKEN_ERRORS[message] ?? 'GitHub could not validate this token. Try again.');
+      setError(
+        resolveConnectionErrorMessage(
+          TOKEN_ERRORS,
+          message,
+          'GitHub could not validate this token. Try again.'
+        )
+      );
       await invalidate();
     } finally {
       setSubmitting(false);

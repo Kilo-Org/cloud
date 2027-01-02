@@ -354,6 +354,14 @@ describe('known hosts', () => {
     expect(findKnownHosts(db, 'example.com')).toEqual([]);
   });
 
+  it('finds trusted keys regardless of pattern letter case and preserves stored text', () => {
+    const trusted = trustHostKey(db, hostKey);
+
+    expect(findKnownHosts(db, '[EXAMPLE.COM]:2222')).toEqual([trusted]);
+    expect(findKnownHosts(db, '[Example.Com]:2222')).toEqual([trusted]);
+    expect(trusted.hostPattern).toBe('[example.com]:2222');
+  });
+
   it('rejects a second key for the same pattern and algorithm', () => {
     trustHostKey(db, hostKey);
 
@@ -365,6 +373,42 @@ describe('known hosts', () => {
       })
     ).toThrow();
     expect(listKnownHosts(db)).toHaveLength(1);
+  });
+
+  it('rejects a second key for the same pattern and algorithm differing only by case', () => {
+    const trusted = trustHostKey(db, hostKey);
+
+    expect(() =>
+      trustHostKey(db, {
+        ...hostKey,
+        hostPattern: '[EXAMPLE.COM]:2222',
+        fingerprintSha256: 'SHA256:second',
+      })
+    ).toThrow();
+    expect(listKnownHosts(db)).toEqual([trusted]);
+  });
+
+  it('drops a legacy key that differs only by case from the claiming account pin', () => {
+    const accountA = createSshTestDatabase('account-a');
+    const claimed = trustHostKey(accountA, hostKey);
+    accountA.runSync(
+      `insert into ssh_known_hosts (id, account_id, host_pattern, key_algorithm,
+         public_key_base64, fingerprint_sha256, added_at)
+       values (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        'legacy-known-host',
+        '',
+        '[EXAMPLE.COM]:2222',
+        hostKey.keyAlgorithm,
+        hostKey.publicKeyBase64,
+        'SHA256:legacy',
+        1,
+      ]
+    );
+
+    claimLegacySshRows(accountA, 'account-a');
+
+    expect(listKnownHosts(accountA)).toEqual([claimed]);
   });
 
   it('removes one entry', () => {

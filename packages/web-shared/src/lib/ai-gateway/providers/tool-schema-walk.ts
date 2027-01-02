@@ -5,6 +5,19 @@ import type {
 
 type ToolSchemaVisit = (name: string, schema: unknown, strict: boolean | null | undefined) => void;
 
+type ToolSchemaTarget = {
+  description?: string | null;
+  strict?: boolean | null;
+};
+
+type ToolSchemaEntry = {
+  name: string;
+  schema: unknown;
+  strict: boolean | null | undefined;
+  target: ToolSchemaTarget;
+  strictClearing: 'delete' | 'set-false' | 'none';
+};
+
 /** Every function declaration of a `generateContent` request, which has no `strict` flag. */
 function* generateContentFunctionDeclarations(body: GatewayGenerateContentRequest) {
   if (!Array.isArray(body.tools)) return;
@@ -18,43 +31,74 @@ function* generateContentFunctionDeclarations(body: GatewayGenerateContentReques
 }
 
 /**
+ * Calls `visit` with the tool schema entries of `request`, in every request kind. Tools of another
+ * type, such as a server tool, and malformed entries are skipped.
+ */
+function walkToolSchemas(request: GatewayRequest, visit: (entry: ToolSchemaEntry) => void): void {
+  switch (request.kind) {
+    case 'chat_completions':
+      if (!Array.isArray(request.body.tools)) return;
+      for (const tool of request.body.tools) {
+        if (!tool || typeof tool !== 'object' || tool.type !== 'function') continue;
+        const fn = tool.function;
+        if (!fn || typeof fn !== 'object') continue;
+        visit({
+          name: fn.name,
+          schema: fn.parameters,
+          strict: fn.strict,
+          target: fn,
+          strictClearing: 'delete',
+        });
+      }
+      return;
+    case 'responses':
+      if (!Array.isArray(request.body.tools)) return;
+      for (const tool of request.body.tools) {
+        if (!tool || typeof tool !== 'object' || tool.type !== 'function') continue;
+        visit({
+          name: tool.name,
+          schema: tool.parameters,
+          strict: tool.strict,
+          target: tool,
+          strictClearing: 'set-false',
+        });
+      }
+      return;
+    case 'messages':
+      if (!Array.isArray(request.body.tools)) return;
+      for (const tool of request.body.tools) {
+        if (!tool || typeof tool !== 'object' || !('input_schema' in tool)) continue;
+        visit({
+          name: tool.name,
+          schema: tool.input_schema,
+          strict: tool.strict,
+          target: tool,
+          strictClearing: 'delete',
+        });
+      }
+      return;
+    case 'generate_content':
+      for (const { declaration, schema } of generateContentFunctionDeclarations(request.body)) {
+        if (schema !== undefined) {
+          visit({
+            name: declaration.name ?? '',
+            schema,
+            strict: undefined,
+            target: declaration,
+            strictClearing: 'none',
+          });
+        }
+      }
+      return;
+  }
+}
+
+/**
  * Calls `visit` with the name, schema and `strict` flag of every tool of `request` that declares a
  * schema, in every request kind. Tools of another type, such as a server tool, are skipped.
  */
 export function forEachToolSchema(request: GatewayRequest, visit: ToolSchemaVisit): void {
-  switch (request.kind) {
-    case 'chat_completions':
-      if (Array.isArray(request.body.tools)) {
-        for (const tool of request.body.tools) {
-          if (!tool || typeof tool !== 'object' || tool.type !== 'function') continue;
-          const fn = tool.function;
-          if (!fn || typeof fn !== 'object') continue;
-          visit(fn.name, fn.parameters, fn.strict);
-        }
-      }
-      break;
-    case 'responses':
-      if (Array.isArray(request.body.tools)) {
-        for (const tool of request.body.tools) {
-          if (!tool || typeof tool !== 'object' || tool.type !== 'function') continue;
-          visit(tool.name, tool.parameters, tool.strict);
-        }
-      }
-      break;
-    case 'messages':
-      if (Array.isArray(request.body.tools)) {
-        for (const tool of request.body.tools) {
-          if (!tool || typeof tool !== 'object' || !('input_schema' in tool)) continue;
-          visit(tool.name, tool.input_schema, tool.strict);
-        }
-      }
-      break;
-    case 'generate_content':
-      for (const { declaration, schema } of generateContentFunctionDeclarations(request.body)) {
-        if (schema !== undefined) visit(declaration.name ?? '', schema, undefined);
-      }
-      break;
-  }
+  walkToolSchemas(request, ({ name, schema, strict }) => visit(name, schema, strict));
 }
 
 /**
@@ -72,44 +116,10 @@ export function appendToolSchemaConstraints(
   const append = (description: string | null | undefined, text: string) =>
     description ? `${description}\n\n${text}` : text;
 
-  switch (request.kind) {
-    case 'chat_completions':
-      if (Array.isArray(request.body.tools)) {
-        for (const tool of request.body.tools) {
-          if (!tool || typeof tool !== 'object' || tool.type !== 'function') continue;
-          const fn = tool.function;
-          if (!fn || typeof fn !== 'object') continue;
-          const text = constraints(fn.name, fn.parameters, fn.strict);
-          if (text) fn.description = append(fn.description, text);
-        }
-      }
-      break;
-    case 'responses':
-      if (Array.isArray(request.body.tools)) {
-        for (const tool of request.body.tools) {
-          if (!tool || typeof tool !== 'object' || tool.type !== 'function') continue;
-          const text = constraints(tool.name, tool.parameters, tool.strict);
-          if (text) tool.description = append(tool.description, text);
-        }
-      }
-      break;
-    case 'messages':
-      if (Array.isArray(request.body.tools)) {
-        for (const tool of request.body.tools) {
-          if (!tool || typeof tool !== 'object' || !('input_schema' in tool)) continue;
-          const text = constraints(tool.name, tool.input_schema, tool.strict);
-          if (text) tool.description = append(tool.description, text);
-        }
-      }
-      break;
-    case 'generate_content':
-      for (const { declaration, schema } of generateContentFunctionDeclarations(request.body)) {
-        if (schema === undefined) continue;
-        const text = constraints(declaration.name ?? '', schema, undefined);
-        if (text) declaration.description = append(declaration.description, text);
-      }
-      break;
-  }
+  walkToolSchemas(request, ({ name, schema, strict, target }) => {
+    const text = constraints(name, schema, strict);
+    if (text) target.description = append(target.description, text);
+  });
 }
 
 /**
@@ -126,42 +136,9 @@ export function clearRewrittenToolSchemaStrict(
   request: GatewayRequest,
   rewritten: (name: string, schema: unknown, strict: boolean | null | undefined) => boolean
 ): void {
-  switch (request.kind) {
-    case 'chat_completions':
-      if (Array.isArray(request.body.tools)) {
-        for (const tool of request.body.tools) {
-          if (!tool || typeof tool !== 'object' || tool.type !== 'function') continue;
-          const fn = tool.function;
-          if (!fn || typeof fn !== 'object') continue;
-          if (rewritten(fn.name, fn.parameters, fn.strict) && fn.strict) delete fn.strict;
-        }
-      }
-      break;
-    case 'responses':
-      if (Array.isArray(request.body.tools)) {
-        for (const tool of request.body.tools) {
-          if (!tool || typeof tool !== 'object' || tool.type !== 'function') continue;
-          if (rewritten(tool.name, tool.parameters, tool.strict) && tool.strict) {
-            tool.strict = false;
-          }
-        }
-      }
-      break;
-    case 'messages':
-      if (Array.isArray(request.body.tools)) {
-        for (const tool of request.body.tools) {
-          if (!tool || typeof tool !== 'object' || !('input_schema' in tool)) continue;
-          if (rewritten(tool.name, tool.input_schema, tool.strict) && tool.strict) {
-            delete tool.strict;
-          }
-        }
-      }
-      break;
-    case 'generate_content':
-      // Gemini has no strict flag; the schema is still rewritten.
-      for (const { declaration, schema } of generateContentFunctionDeclarations(request.body)) {
-        if (schema !== undefined) rewritten(declaration.name ?? '', schema, undefined);
-      }
-      break;
-  }
+  walkToolSchemas(request, ({ name, schema, strict, target, strictClearing }) => {
+    if (!rewritten(name, schema, strict) || !strict) return;
+    if (strictClearing === 'set-false') target.strict = false;
+    else if (strictClearing === 'delete') delete target.strict;
+  });
 }

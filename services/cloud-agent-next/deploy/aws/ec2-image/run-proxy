@@ -1,8 +1,9 @@
 #!/bin/sh
-# Launch the signed SSM proxy release when staged under /var/lib/kilo-proxy/current,
+# Launch the signed SSM proxy release when staged under the proxy state directory,
 # otherwise fall back to the AMI-baked /opt/kilo/proxy/stack-proxy.mjs.
 set -eu
-current=/var/lib/kilo-proxy/current
+state_dir=${KILO_PROXY_STATE_DIR:-/var/lib/kilo-proxy}
+current=${state_dir%/}/current
 if [ -f "$current/stack-proxy.mjs" ]; then
 	if [ -f "$current/version.txt" ]; then
 		KILO_PROXY_VERSION=$(tr -d '\r\n' <"$current/version.txt")

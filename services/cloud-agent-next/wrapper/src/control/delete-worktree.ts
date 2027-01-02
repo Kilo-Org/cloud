@@ -16,7 +16,6 @@ import {
   type ControlDiagnosticReporter,
 } from '../../../src/shared/control-diagnostics.js';
 import { fenceDirectoryOperations } from './worktree-operations';
-import { directoryForSession, forgetAttachedRoot } from './session-directories';
 import { sessionChildSchema, type SessionChild } from './session-child-schema';
 import { invalidateChangesRemoteRefreshCache } from './worktree-git-operations';
 import {
@@ -31,8 +30,7 @@ type CleanupSession = SessionChild;
 export type CleanupListedSession = CleanupSession & { parentID?: string };
 
 export type WorktreeKiloCleanupClient = {
-  listSessionIds(directory: string): Promise<string[]>;
-  listSessions?(directory: string): Promise<CleanupListedSession[]>;
+  listSessions(directory: string): Promise<CleanupListedSession[]>;
   getSession(directory: string, sessionId: string): Promise<CleanupSession | null>;
   children(
     directory: string,
@@ -96,9 +94,6 @@ export function createWorktreeKiloCleanupClient(server: KiloServer): WorktreeKil
     return sessions;
   }
   return {
-    async listSessionIds(directory) {
-      return [...new Set((await listSessions(directory)).map(session => session.id))];
-    },
     listSessions,
     async getSession(directory, sessionId) {
       const result = await client.session.get({ sessionID: sessionId, directory }, options());
@@ -292,6 +287,7 @@ export type WorktreeCleanupDeps = {
   removeDirectory?: (directory: string) => Promise<void>;
   detachRoot?: (sessionId: string) => void;
   detachTerminals?: (directory: string) => Promise<void>;
+  directoryForSession?: (kiloSessionId: string) => string | undefined;
 };
 
 function uniqueClients(clients: readonly WorktreeKiloCleanupClient[]): WorktreeKiloCleanupClient[] {
@@ -383,51 +379,41 @@ async function discoverWorktreeSessions(
   const listings = new Map<WorktreeKiloCleanupClient, Map<string, CleanupListedSession>>();
   const listingSnapshots = new Map<WorktreeKiloCleanupClient, readonly CleanupListedSession[]>();
   const clientDiscoveries = await awaitCleanup(
-    clients.map(async client => {
-      if (client.listSessions) {
-        return { client, sessions: await client.listSessions(input.directory), legacyIds: null };
-      }
-      return {
-        client,
-        sessions: null,
-        legacyIds: await client.listSessionIds(input.directory),
-      };
-    })
+    clients.map(async client => ({
+      client,
+      sessions: await client.listSessions(input.directory),
+    }))
   );
-  for (const { client, sessions, legacyIds } of clientDiscoveries) {
-    if (sessions) {
-      const listed = new Map<string, CleanupListedSession>();
-      const snapshot: CleanupListedSession[] = [];
-      for (const session of sessions) {
-        if (session.directory !== input.directory)
-          throw new Error('Worktree session directory conflict');
-        if (!listed.has(session.id)) {
-          const entry: CleanupListedSession = {
-            id: session.id,
-            directory: session.directory,
-            ...(session.parentID !== undefined ? { parentID: session.parentID } : {}),
-          };
-          listed.set(session.id, entry);
-          snapshot.push(entry);
-        }
-        discovered.add(session.id);
-        if (session.parentID !== undefined) {
-          let edges = childrenByParent.get(session.parentID);
-          if (!edges) {
-            edges = new Set();
-            childrenByParent.set(session.parentID, edges);
-          }
-          edges.add(session.id);
-        }
+  for (const { client, sessions } of clientDiscoveries) {
+    const listed = new Map<string, CleanupListedSession>();
+    const snapshot: CleanupListedSession[] = [];
+    for (const session of sessions) {
+      if (session.directory !== input.directory)
+        throw new Error('Worktree session directory conflict');
+      if (!listed.has(session.id)) {
+        const entry: CleanupListedSession = {
+          id: session.id,
+          directory: session.directory,
+          ...(session.parentID !== undefined ? { parentID: session.parentID } : {}),
+        };
+        listed.set(session.id, entry);
+        snapshot.push(entry);
       }
-      listings.set(client, listed);
-      listingSnapshots.set(client, snapshot);
-    } else {
-      for (const sessionId of legacyIds ?? []) discovered.add(sessionId);
+      discovered.add(session.id);
+      if (session.parentID !== undefined) {
+        let edges = childrenByParent.get(session.parentID);
+        if (!edges) {
+          edges = new Set();
+          childrenByParent.set(session.parentID, edges);
+        }
+        edges.add(session.id);
+      }
     }
+    listings.set(client, listed);
+    listingSnapshots.set(client, snapshot);
   }
   for (const sessionId of discovered) {
-    const rememberedDirectory = directoryForSession(sessionId);
+    const rememberedDirectory = deps.directoryForSession?.(sessionId);
     if (rememberedDirectory && rememberedDirectory !== input.directory)
       throw new Error('Worktree session directory conflict');
   }
@@ -440,21 +426,11 @@ async function discoverWorktreeSessions(
     for (let offset = 0; offset < frontier.length; offset += 8) {
       const batch = frontier.slice(offset, offset + 8);
       let batchOwners: SessionOwners[];
-      if (singleClient && singleListing) {
+      if (singleClient) {
         batchOwners = await awaitCleanup(
           batch.map(async sessionId => {
-            const listed = singleListing.get(sessionId);
+            const listed = singleListing?.get(sessionId);
             if (listed) return [{ client: singleClient, session: listed }];
-            const session = await singleClient.getSession(input.directory, sessionId);
-            if (!session) return [];
-            if (session.directory !== input.directory)
-              throw new Error('Worktree session directory conflict');
-            return [{ client: singleClient, session }];
-          })
-        );
-      } else if (singleClient) {
-        batchOwners = await awaitCleanup(
-          batch.map(async sessionId => {
             const session = await singleClient.getSession(input.directory, sessionId);
             if (!session) return [];
             if (session.directory !== input.directory)
@@ -523,7 +499,7 @@ async function discoverWorktreeSessions(
             throw new Error('Worktree child directory conflict');
           edges.add(child.id);
           if (!discovered.has(child.id)) {
-            const rememberedDirectory = directoryForSession(child.id);
+            const rememberedDirectory = deps.directoryForSession?.(child.id);
             if (rememberedDirectory && rememberedDirectory !== input.directory)
               throw new Error('Worktree session directory conflict');
             discovered.add(child.id);
@@ -679,7 +655,6 @@ export async function deleteWorktree(
     await (deps.removeDirectory ?? removeWorktreeDirectory)(input.directory);
     timing.setStage('root_detach');
     for (const sessionId of sessionIds) {
-      forgetAttachedRoot(sessionId, input.directory);
       deps.detachRoot?.(sessionId);
     }
     diagnostic('completed');

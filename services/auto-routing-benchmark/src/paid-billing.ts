@@ -21,18 +21,12 @@ import {
   failPaidBillingOutbox,
   markPaidBillingOutboxDelivered,
   readPaidBenchmarkQuote,
-  readPaidBenchmarkRequest,
   type PaidBenchmarkQuoteRow,
   type PaidBenchmarkRequestRow,
   type PaidBillingOutboxRow,
 } from './paid-case-store';
 import { exactPairKey } from './db';
-import type { BenchmarkProfileRowStatus } from './db-schema';
-import {
-  isFinalizingProfileRow,
-  readyProfileSql,
-  resolveLiveBenchmarkRunIds,
-} from './profile-readiness';
+import { liveBenchmarkRunSql, measuringRunSql, readyProfileSql } from './profile-readiness';
 import { variantFromStorage } from './reasoning-effort';
 import {
   PaidBenchmarkPlanSchema,
@@ -58,65 +52,77 @@ const DELIVERY_TIMEOUT_MS = 10_000;
  */
 const OUTBOX_DRAIN_CONCURRENCY = 5;
 
-export type PaidBillingEnv = Omit<WebInternalAuthEnv, 'STS'> &
+export type PaidBillingEnv = WebInternalPostEnv & { BENCH_DB: D1Database };
+
+export type WebInternalPostEnv = Omit<WebInternalAuthEnv, 'STS'> &
   StsBrokerEnv & {
     STS?: Parameters<typeof readAutoRoutingBenchmarkSecret>[0]['STS'];
-    BENCH_DB: D1Database;
     KILO_WEB_API_BASE_URL: string;
     STS_ENVIRONMENT?: string;
   };
 
-type PoolPinsDeliveryFailureReason =
-  | 'credential_unavailable'
-  | 'fetch_failed'
-  | 'http_error'
-  | 'invalid_json'
-  | 'invalid_response';
+export type WebInternalPostFailure =
+  | { ok: false; reason: 'credential_unavailable'; credentialReason: WebInternalCredentialFailure }
+  | { ok: false; reason: 'fetch_failed'; stage: 'fetch'; error: string; message?: string }
+  | { ok: false; reason: 'http_error'; status: number }
+  | { ok: false; reason: 'invalid_json' }
+  | { ok: false; reason: 'fetch_failed'; stage: 'json'; error: string }
+  | { ok: false; reason: 'invalid_response' };
 
-/** Bounded failure attribution for a pool-pin delivery; never includes ids or payloads. */
-function logPoolPinsDeliveryFailed(input: {
-  reason: PoolPinsDeliveryFailureReason;
-  aliasCount: number;
-  status?: number;
-  credentialReason?: WebInternalCredentialFailure;
-  error?: string;
-}): void {
-  console.warn(
-    JSON.stringify({
-      event: 'benchmark_paid_pool_pins_delivery_failed',
-      ...input,
-      ...traceLogFields(currentTraceContext()),
-    })
-  );
-}
-
-async function deliverPaidPoolPins(
-  env: PaidBillingEnv,
-  body: CustomRouterPoolPinsRequest,
-  fetchImpl: typeof fetch = fetch,
-  ctx?: SecretsExecutionContext
-): Promise<{ ok: true; response: CustomRouterPoolPinsResponse } | { ok: false; error: string }> {
-  const url = new URL(CUSTOM_ROUTER_POOL_PINS_PATH, env.KILO_WEB_API_BASE_URL).href;
-  const aliasCount = body.aliases.length;
-  // Production and the local stack send a `web:auto-routing.pool-pins.write` STS token; any other
-  // development deployment sends the internal secret. Without one the intent stays pending.
+export async function postWebInternalJson<T>(
+  env: WebInternalPostEnv,
+  options: {
+    path: string;
+    scope: Parameters<typeof webInternalCredential>[1];
+    body: unknown;
+    schema: { safeParse(input: unknown): { success: true; data: T } | { success: false } };
+    failureEvent: string;
+    failureContext: Record<string, unknown>;
+    logCredentialUnavailable?: boolean;
+    fetchImpl?: typeof fetch;
+    ctx?: SecretsExecutionContext;
+    signal?: AbortSignal;
+  }
+): Promise<{ ok: true; data: T } | WebInternalPostFailure> {
+  const {
+    path,
+    scope,
+    body,
+    schema,
+    failureEvent,
+    failureContext,
+    logCredentialUnavailable = true,
+    fetchImpl = fetch,
+    ctx,
+    signal,
+  } = options;
+  const url = new URL(path, env.KILO_WEB_API_BASE_URL).href;
+  const logFailure = (fields: Record<string, unknown>) => {
+    console.warn(
+      JSON.stringify({
+        event: failureEvent,
+        ...failureContext,
+        ...fields,
+        ...traceLogFields(currentTraceContext()),
+      })
+    );
+  };
+  // Production and the local stack send an STS token; any other development deployment sends
+  // the internal secret. Without one the request is unreachable.
   const credential = await webInternalCredential(
     webInternalSender(env, env.STS_ENVIRONMENT === 'production'),
-    STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
+    scope,
     {
       header: 'x-internal-api-key',
       secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
     },
     url,
-    { ctx, brokerProof: () => stsBrokerProof(env) }
+    { ctx, ...(signal ? { signal } : {}), brokerProof: () => stsBrokerProof(env) }
   );
   if (credential.kind === 'unavailable') {
-    logPoolPinsDeliveryFailed({
-      reason: 'credential_unavailable',
-      aliasCount,
-      credentialReason: credential.reason,
-    });
-    return { ok: false, error: `pool pins credential ${credential.reason}` };
+    if (logCredentialUnavailable)
+      logFailure({ reason: 'credential_unavailable', credentialReason: credential.reason });
+    return { ok: false, reason: 'credential_unavailable', credentialReason: credential.reason };
   }
   let response: Response;
   try {
@@ -128,41 +134,79 @@ async function deliverPaidPoolPins(
         currentTraceContext()
       ),
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
+      signal: signal ?? AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
     });
   } catch (error) {
-    logPoolPinsDeliveryFailed({
+    const formatted = formatError(error).error;
+    logFailure({ reason: 'fetch_failed', error: formatted });
+    return {
+      ok: false,
       reason: 'fetch_failed',
-      aliasCount,
-      error: formatError(error).error,
-    });
-    return { ok: false, error: error instanceof Error ? error.message : 'pool pins fetch failed' };
+      stage: 'fetch',
+      error: formatted,
+      ...(error instanceof Error ? { message: error.message } : {}),
+    };
   }
   if (!response.ok) {
-    logPoolPinsDeliveryFailed({ reason: 'http_error', aliasCount, status: response.status });
-    return { ok: false, error: `pool pins HTTP ${response.status}` };
+    logFailure({ reason: 'http_error', status: response.status });
+    return { ok: false, reason: 'http_error', status: response.status };
   }
-  let payload: unknown = null;
+  let payload: unknown;
   try {
     payload = await response.json();
   } catch (error) {
+    // Only a syntax failure means the payload was present but malformed. An abort, timeout or
+    // interrupted body stream is a failed read, not invalid JSON.
     if (error instanceof SyntaxError) {
-      logPoolPinsDeliveryFailed({ reason: 'invalid_json', aliasCount });
-      return { ok: false, error: 'pool pins response shape is invalid' };
+      logFailure({ reason: 'invalid_json' });
+      return { ok: false, reason: 'invalid_json' };
     }
-    logPoolPinsDeliveryFailed({
-      reason: 'fetch_failed',
-      aliasCount,
-      error: formatError(error).error,
-    });
-    return { ok: false, error: 'pool pins response shape is invalid' };
+    const formatted = formatError(error).error;
+    logFailure({ reason: 'fetch_failed', error: formatted });
+    return { ok: false, reason: 'fetch_failed', stage: 'json', error: formatted };
   }
-  const parsed = CustomRouterPoolPinsResponseSchema.safeParse(payload);
+  const parsed = schema.safeParse(payload);
   if (!parsed.success) {
-    logPoolPinsDeliveryFailed({ reason: 'invalid_response', aliasCount });
-    return { ok: false, error: 'pool pins response shape is invalid' };
+    logFailure({ reason: 'invalid_response' });
+    return { ok: false, reason: 'invalid_response' };
   }
-  return { ok: true, response: parsed.data };
+  return { ok: true, data: parsed.data };
+}
+
+async function deliverPaidPoolPins(
+  env: PaidBillingEnv,
+  body: CustomRouterPoolPinsRequest,
+  fetchImpl: typeof fetch = fetch,
+  ctx?: SecretsExecutionContext
+): Promise<{ ok: true; response: CustomRouterPoolPinsResponse } | { ok: false; error: string }> {
+  const result = await postWebInternalJson(env, {
+    path: CUSTOM_ROUTER_POOL_PINS_PATH,
+    scope: STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
+    body,
+    schema: CustomRouterPoolPinsResponseSchema,
+    failureEvent: 'benchmark_paid_pool_pins_delivery_failed',
+    failureContext: { aliasCount: body.aliases.length },
+    fetchImpl,
+    ctx,
+  });
+  if (result.ok) return { ok: true, response: result.data };
+  switch (result.reason) {
+    case 'credential_unavailable':
+      return { ok: false, error: `pool pins credential ${result.credentialReason}` };
+    case 'fetch_failed':
+      return {
+        ok: false,
+        error:
+          result.stage === 'fetch'
+            ? (result.message ?? 'pool pins fetch failed')
+            : 'pool pins response shape is invalid',
+      };
+    case 'http_error':
+      return { ok: false, error: `pool pins HTTP ${result.status}` };
+    case 'invalid_json':
+    case 'invalid_response':
+      return { ok: false, error: 'pool pins response shape is invalid' };
+  }
 }
 
 /**
@@ -281,17 +325,55 @@ export async function publishPaidPoolPins(
   // row through the covering pair index, instead of scanning and deduplicating every completed
   // case row in a wide request.
   const targetModels = [...new Set(plan.data.aliases.map(alias => alias.target))];
-  const usable = await env.BENCH_DB.prepare(
+  // Both reads depend only on the quote's alias targets and are independent, so one batch
+  // replaces two serial round trips. The profile rows are ignored when no alias is usable.
+  const usableStmt = env.BENCH_DB.prepare(
     `SELECT target.value AS model FROM json_each(?) AS target
     WHERE EXISTS (
       SELECT 1 FROM paid_benchmark_request_cases AS request_case
       WHERE request_case.request_id = ? AND request_case.model = target.value
         AND request_case.status IN ('done', 'reused')
     )`
-  )
-    .bind(JSON.stringify(targetModels), request.id)
-    .all<{ model: string }>();
-  const usableModels = new Set(usable.results.map(row => row.model));
+  ).bind(JSON.stringify(targetModels), request.id);
+  // One bounded read. `model IN (...)` selects the registry PK prefix (router, model, …); the
+  // exact (model, variant) pairing is then applied in JS. Run liveness is resolved inline via
+  // EXISTS so a dead run never holds a target finalizing; a `running` profile counts as
+  // finalizing only while its exact non-empty run id names a live benchmark run.
+  const profilesStmt = env.BENCH_DB.prepare(
+    `SELECT model, variant, status, run_id,
+      (${readyProfileSql('benchmark_profiles')}) AS serving,
+      (CASE
+        WHEN benchmark_profiles.status = 'running'
+          AND ${measuringRunSql('benchmark_profiles')}
+          AND EXISTS (
+            SELECT 1 FROM benchmark_runs AS run
+            WHERE run.id = benchmark_profiles.run_id
+              AND ${liveBenchmarkRunSql('run')}
+          )
+        THEN 1 ELSE 0
+      END) AS finalizing
+    FROM benchmark_profiles
+    WHERE router = ? AND engine_identity = ? AND repetitions = ?
+      AND model IN (SELECT value FROM json_each(?))`
+  ).bind(
+    plan.data.router,
+    plan.data.engineIdentity,
+    plan.data.repetitions,
+    JSON.stringify(targetModels)
+  );
+  type ProfileReadRow = {
+    model: string;
+    variant: string;
+    status: string;
+    run_id: string | null;
+    serving: number;
+    finalizing: number;
+  };
+  const [usable, profileResult] = await env.BENCH_DB.batch<{ model: string } | ProfileReadRow>([
+    usableStmt,
+    profilesStmt,
+  ]);
+  const usableModels = new Set((usable?.results ?? []).map(row => row.model));
   const aliases = plan.data.aliases.filter(alias => usableModels.has(alias.target));
   if (aliases.length === 0)
     return { outcome: 'abandoned', reason: PINS_NO_USABLE_TARGET, applied: 0, pinOnly };
@@ -310,62 +392,19 @@ export async function publishPaidPoolPins(
       .filter(pair => pair.model === alias.target)
       .map(pair => ({ model: pair.model, variant: variantFromStorage(pair.variant) })),
   }));
-  const models = [...new Set(targets.flatMap(target => target.variants.map(pair => pair.model)))];
-  // One bounded read. `model IN (...)` selects the registry PK prefix (router, model, …); the
-  // exact (model, variant) pairing is then applied in JS, so this stays one indexed query
-  // instead of a full-table expression scan.
-  const statusByKey = new Map<
-    string,
-    { status: BenchmarkProfileRowStatus; runId: string | null; serving: boolean }
-  >();
-  if (models.length > 0) {
-    const rows = await env.BENCH_DB.prepare(
-      `SELECT model, variant, status, run_id,
-        (${readyProfileSql('benchmark_profiles')}) AS serving
-      FROM benchmark_profiles
-      WHERE router = ? AND engine_identity = ? AND repetitions = ?
-        AND model IN (SELECT value FROM json_each(?))`
-    )
-      .bind(
-        plan.data.router,
-        plan.data.engineIdentity,
-        plan.data.repetitions,
-        JSON.stringify(models)
-      )
-      .all<{
-        model: string;
-        variant: string;
-        status: BenchmarkProfileRowStatus;
-        run_id: string | null;
-        serving: number;
-      }>();
-    for (const row of rows.results)
-      statusByKey.set(exactPairKey(row.model, variantFromStorage(row.variant)), {
-        status: row.status,
-        runId: row.run_id,
-        serving: Number(row.serving) === 1,
-      });
-  }
-  // The registry row's own `status`/`run_id` cannot prove a run is still alive: a run that
-  // died leaves its rows `running` (the orphan sweep only fails them after its own age guard),
-  // and `run_id` may name a run that is already terminal. Waiting on that would hold this
-  // request's only effect pending forever, so liveness is resolved against `benchmark_runs`:
-  // a `running` profile counts as finalizing only while its exact run is still live.
-  const liveRunIds = await resolveLiveBenchmarkRunIds(
-    env.BENCH_DB,
-    [...statusByKey.values()].flatMap(row => (row.status === 'running' ? [row.runId] : []))
-  );
+  const profiles = (profileResult?.results ?? []) as ProfileReadRow[];
+  const statusByKey = new Map<string, { serving: boolean; finalizing: boolean }>();
+  for (const row of profiles)
+    statusByKey.set(exactPairKey(row.model, variantFromStorage(row.variant)), {
+      serving: Number(row.serving) === 1,
+      finalizing: Number(row.finalizing) === 1,
+    });
   const statusOf = (pair: { model: string; variant: string | null }) =>
     statusByKey.get(exactPairKey(pair.model, pair.variant));
   const isReady = (pair: { model: string; variant: string | null }) =>
     statusOf(pair)?.serving === true;
-  const isFinalizing = (pair: { model: string; variant: string | null }) => {
-    const row = statusOf(pair);
-    return (
-      row !== undefined &&
-      isFinalizingProfileRow({ status: row.status, run_id: row.runId }, liveRunIds)
-    );
-  };
+  const isFinalizing = (pair: { model: string; variant: string | null }) =>
+    statusOf(pair)?.finalizing === true;
   // Three states per confirmed alias. `ready` pins now. `finalizing` is a row a live run owns,
   // so it must resolve and the next drain sees which way. `withdrawn` cannot become pinnable
   // from anything in flight: no row, a `ready` row with no measuring run, a requeued one, or a
@@ -692,10 +731,24 @@ export async function drainPaidBillingOutbox(
     }
   };
 
+  // One batched read covers every distinct request group, and none is issued when no rows are
+  // claimed. Missing ids stay absent, so their intents still close as abandoned.
+  let requestsById = new Map<string, PaidBenchmarkRequestRow>();
+  if (requestGroups.length > 0) {
+    const requestRows = await db
+      .prepare(
+        `SELECT * FROM paid_benchmark_requests
+        WHERE id IN (SELECT value FROM json_each(?))`
+      )
+      .bind(JSON.stringify([...groups.keys()]))
+      .all<PaidBenchmarkRequestRow>();
+    requestsById = new Map(requestRows.results.map(row => [row.id, row]));
+  }
+
   const processRequestGroup = async (group: PaidBillingOutboxRow[]): Promise<void> => {
     const first = group[0];
     if (!first) return;
-    const request = await readPaidBenchmarkRequest(db, first.request_id);
+    const request = requestsById.get(first.request_id) ?? null;
     for (const row of group) await processRow(row, request);
   };
 

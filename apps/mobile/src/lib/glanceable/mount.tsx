@@ -7,6 +7,7 @@ import { i18n } from '@/i18n';
 import {
   buildActiveSessionsTrayInput,
   type CachedActiveSessionsData,
+  filterActiveSessionsByOrganization,
 } from '@/lib/active-sessions-live';
 import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { useAuth } from '@/lib/auth/auth-context';
@@ -117,7 +118,8 @@ export function GlanceablePublisherMount(): null {
       // counts a session whose card just finished. They read the raw rows: an
       // answered raise counts as idle until its status syncs, but the session
       // has not finished.
-      syncFollowedSessionCards(sessions, checkedAt);
+      const scoped = filterActiveSessionsByOrganization(sessions, organizationId);
+      syncFollowedSessionCards(scoped, checkedAt);
       // Hold the ack-derived publish while the store is still loading: it
       // answers "not acked" for every raise, so a derive now would put back a
       // badge and a count the person already answered. The effect below
@@ -125,7 +127,7 @@ export function GlanceablePublisherMount(): null {
       if (getHydrationSnapshot() === 'loading') {
         return;
       }
-      publisher.handleSessions(resolveAnsweredRaises(sessions), ctx, checkedAt);
+      publisher.handleSessions(resolveAnsweredRaises(scoped), ctx, checkedAt);
     };
 
     // Initial state: derive from the existing cache, or mark waiting while the
@@ -188,8 +190,9 @@ export function GlanceablePublisherMount(): null {
     }
     const data = queryClient.getQueryData<CachedActiveSessionsData>(queryKey);
     if (data !== undefined) {
+      const scoped = filterActiveSessionsByOrganization(data.sessions, current.ctx.organizationId);
       current.publisher.handleSessions(
-        resolveAnsweredRaises(data.sessions),
+        resolveAnsweredRaises(scoped),
         current.ctx,
         queryClient.getQueryState(queryKey)?.dataUpdatedAt ?? 0
       );

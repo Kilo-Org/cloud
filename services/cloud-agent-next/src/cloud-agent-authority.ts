@@ -442,30 +442,51 @@ export function validateScopedWorkerPreparation(authority: CloudAgentAuthority, 
   }
   const input = { ...parsed };
   for (const key of Object.keys(workerPreparationMetadataSchema.shape)) delete input[key];
-  if (parsed.parentWorktreeId !== undefined) delete input.githubRepo;
+  const hasGithubRepo = input.githubRepo !== undefined;
+  if (hasGithubRepo && parsed.platform !== undefined && parsed.platform !== 'github') {
+    throw new Error('Repository source does not match the declared platform');
+  }
+  if (parsed.gitUrl !== undefined && parsed.platform === 'github') {
+    throw new Error('Repository source does not match the declared platform');
+  }
   const gitUrl = parsed.gitUrl === undefined ? undefined : new URL(parsed.gitUrl);
   const repository =
-    parsed.parentWorktreeId !== undefined || gitUrl === undefined
+    gitUrl === undefined
       ? {}
       : parsed.platform === 'gitlab'
-        ? { gitlabProject: gitUrl.pathname.slice(1).replace(/\.git$/, '') }
+        ? { gitlabProject: gitUrl.pathname.slice(1).replace(/\.git$/i, '') }
         : parsed.platform === 'bitbucket'
           ? {
               bitbucketRepo: {
-                fullName: gitUrl.pathname.slice(1).replace(/\.git$/, ''),
+                fullName: gitUrl.pathname.slice(1).replace(/\.git$/i, ''),
                 workspaceUuid: parsed.bitbucketWorkspaceUuid,
                 repositoryUuid: parsed.bitbucketRepositoryUuid,
               },
             }
           : { publicRepoUrl: parsed.gitUrl };
-  return validateCloudAgentAuthorityRequest(authority, cloudAgentAuthorityProcedure(authority), {
+  const organization =
+    parsed.kilocodeOrganizationId === undefined
+      ? {}
+      : { organizationId: parsed.kilocodeOrganizationId };
+  const procedure = cloudAgentAuthorityProcedure(authority);
+  if (parsed.parentWorktreeId !== undefined && (hasGithubRepo || parsed.gitUrl !== undefined)) {
+    validateCloudAgentAuthorityRequest(authority, procedure, {
+      ...input,
+      ...repository,
+      ...organization,
+    });
+  }
+  if (parsed.parentWorktreeId !== undefined) {
+    delete input.githubRepo;
+    return validateCloudAgentAuthorityRequest(authority, procedure, {
+      ...input,
+      stackOnWorktreeId: parsed.parentWorktreeId,
+      ...organization,
+    });
+  }
+  return validateCloudAgentAuthorityRequest(authority, procedure, {
     ...input,
     ...repository,
-    ...(parsed.parentWorktreeId === undefined
-      ? {}
-      : { stackOnWorktreeId: parsed.parentWorktreeId }),
-    ...(parsed.kilocodeOrganizationId === undefined
-      ? {}
-      : { organizationId: parsed.kilocodeOrganizationId }),
+    ...organization,
   });
 }

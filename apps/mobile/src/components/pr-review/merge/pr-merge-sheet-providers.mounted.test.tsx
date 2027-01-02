@@ -1,6 +1,7 @@
 import './pr-merge-sheet.test-mocks';
 import { describe, expect, it, vi } from 'vitest';
 import { type ProviderPrMergeState } from '@kilocode/app-shared/provider-review';
+import { act } from '@/test/renderer';
 import { type ProviderPrRef, providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
 import {
   baseProps,
@@ -16,6 +17,7 @@ import {
   state,
   storedDraft,
   submit,
+  update,
   visibleText,
 } from './pr-merge-sheet.test-support';
 
@@ -171,6 +173,50 @@ describe('PrMergeSheet provider behavior', () => {
     });
     expect(storedDraft('u1', key)).toBeNull();
     expect(baseProps.onDismiss).toHaveBeenCalledOnce();
+  });
+
+  it('blocks GitLab merge when the live head advances past the reviewed head', async () => {
+    const renderer = await mount({
+      prRef: gitlab,
+      mergeState: allowed,
+      headSha: 'a'.repeat(40),
+      reviewedHeadSha: 'a'.repeat(40),
+    });
+    await update(renderer, {
+      prRef: gitlab,
+      mergeState: allowed,
+      headSha: 'b'.repeat(40),
+      reviewedHeadSha: 'a'.repeat(40),
+    });
+    const text = visibleText(renderer);
+    expect(text).toContain('This changed while you were working on it. Reload it and try again.');
+    expect(text).toContain('aaaaaaa → bbbbbbb');
+    expect(button(renderer, 'Merge').props.disabled).toBe(true);
+    await act(() => {
+      (button(renderer, 'Merge').props.onPress as () => void)();
+    });
+    expect(state.merge.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('blocks supported provider auto-merge when the live head advances', async () => {
+    const props = {
+      prRef: gitlab,
+      mode: 'enable-auto-merge' as const,
+      mergeState: allowed,
+      autoMergeCapability: { supported: true as const, reason: '' as const },
+      headSha: 'a'.repeat(40),
+      reviewedHeadSha: 'a'.repeat(40),
+    };
+    const renderer = await mount(props);
+    await update(renderer, { ...props, headSha: 'b'.repeat(40) });
+    const text = visibleText(renderer);
+    expect(text).toContain('This changed while you were working on it. Reload it and try again.');
+    expect(text).toContain('aaaaaaa → bbbbbbb');
+    expect(button(renderer, 'Enable auto-merge').props.disabled).toBe(true);
+    await act(() => {
+      (button(renderer, 'Enable auto-merge').props.onPress as () => void)();
+    });
+    expect(state.autoMerge.mutateAsync).not.toHaveBeenCalled();
   });
 
   it('withholds the merge form when a provider arm carries no merge state', async () => {

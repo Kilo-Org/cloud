@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -13,6 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { DEFAULT_STATE_DIR } from '../../../../sandbox-egress/src/proxy-paths.ts';
 import { parseSystemdUnits } from './build-bundle.mjs';
 
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8');
@@ -204,6 +205,48 @@ test('install installs every manifest unit and enables only the enable subset', 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('run-proxy stages from KILO_PROXY_STATE_DIR and defaults to DEFAULT_STATE_DIR', () => {
+  const baseEnv = { ...process.env };
+  delete baseEnv.KILO_PROXY_STATE_DIR;
+  const root = mkdtempSync(join(tmpdir(), 'run-proxy-test-'));
+  try {
+    const script = join(root, 'run-proxy');
+    writeFileSync(script, read('run-proxy').replaceAll('/usr/local/bin/node', process.execPath));
+    const run = stateDir =>
+      spawnSync('sh', [script], {
+        encoding: 'utf8',
+        env: stateDir === undefined ? baseEnv : { ...baseEnv, KILO_PROXY_STATE_DIR: stateDir },
+      });
+    const staged = join(root, 'staged');
+    mkdirSync(join(staged, 'current'), { recursive: true });
+    writeFileSync(
+      join(staged, 'current', 'stack-proxy.mjs'),
+      'console.log(JSON.stringify({ script: process.argv[1], version: process.env.KILO_PROXY_VERSION }));\n'
+    );
+    writeFileSync(join(staged, 'current', 'version.txt'), '2027.01.02\r\n');
+    for (const stateDir of [staged, `${staged}/`]) {
+      const result = run(stateDir);
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout), {
+        script: join(staged, 'current', 'stack-proxy.mjs'),
+        version: '2027.01.02',
+      });
+    }
+
+    const empty = join(root, 'empty');
+    mkdirSync(empty);
+    for (const result of [run(empty), run(undefined), run('')]) {
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /\/opt\/kilo\/proxy\/stack-proxy\.mjs/);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  const source = read('run-proxy');
+  assert.ok(source.includes(`state_dir=\${KILO_PROXY_STATE_DIR:-${DEFAULT_STATE_DIR}}`));
 });
 
 test('the sandbox unit delegates a runtime subgroup inside its own limits', () => {

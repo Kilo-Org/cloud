@@ -91,6 +91,10 @@ export function useReviewWriteScope(ref: ReviewWriteRef): ProviderPrScope {
   return 'platform' in ref ? { ref, organizationId: scope.organizationId } : scope;
 }
 
+function supportsHeadFence(platform: ProviderPrRef['platform']): boolean {
+  return platform === 'gitlab' || platform === 'bitbucket';
+}
+
 function usePrRefKeys(scope: ProviderPrScope) {
   const trpc = useTRPC();
   return {
@@ -222,7 +226,7 @@ export function useSubmitReviewMutation(ref: ReviewWriteRef) {
         // client is typed against (provider-review-router.ts).
         const comments = vars.comments?.length ? vars.comments : undefined;
         const expectedHeadSha =
-          scope.ref.platform === 'gitlab' && vars.expectedHeadSha
+          supportsHeadFence(scope.ref.platform) && vars.expectedHeadSha
             ? vars.expectedHeadSha
             : undefined;
         const submitReviewInput = {

@@ -401,34 +401,81 @@ export function childSessionToolsForList(
  */
 export const WORKSPACE_FOLDER_STATUS_TIMEOUT_MS = 2_500;
 
+/** How long a failed grant-status read suppresses further probes. */
+export const WORKSPACE_FOLDER_STATUS_FAILURE_TTL_MS = 5_000;
+
 /** The one stable event a failed grant-status read emits. */
 const WORKSPACE_FOLDER_STATUS_EVENT = 'kilo_mcp_workspace_folder_status_unavailable';
 
-const WORKSPACE_FOLDER_STATUS_CACHE_MAX_ENTRIES = 256;
-const WORKSPACE_FOLDER_STATUS_CACHE_TTL_MS = 30 * 1000;
-
-type CachedWorkspaceFolderStatus = {
-  allowed: boolean;
-  expiresAt: number;
+type BoundedTtlCache<T> = {
+  get(key: string): T | undefined;
+  set(key: string, value: T, authorityExpiresAtSeconds: number): void;
+  delete(key: string): void;
+  clear(): void;
 };
 
-const workspaceFolderStatusCache = new Map<string, CachedWorkspaceFolderStatus>();
+function createBoundedTtlCache<T>(options: {
+  maxEntries: number;
+  ttlMs: number;
+}): BoundedTtlCache<T> {
+  const entries = new Map<string, { value: T; expiresAt: number }>();
+  return {
+    get(key) {
+      const entry = entries.get(key);
+      if (!entry) return undefined;
+      entries.delete(key);
+      if (entry.expiresAt <= Date.now()) return undefined;
+      entries.set(key, entry);
+      return entry.value;
+    },
+    set(key, value, authorityExpiresAtSeconds) {
+      const now = Date.now();
+      const expiresAt = Math.min(now + options.ttlMs, authorityExpiresAtSeconds * 1000);
+      if (expiresAt <= now) return;
+      if (!entries.has(key) && entries.size >= options.maxEntries) {
+        const oldestKey = entries.keys().next().value;
+        if (oldestKey !== undefined) entries.delete(oldestKey);
+      }
+      entries.delete(key);
+      entries.set(key, { value, expiresAt });
+    },
+    delete: key => void entries.delete(key),
+    clear: () => entries.clear(),
+  };
+}
+
+function authorityCacheKey(
+  options: { auth: ForwardedAuth; webBaseUrl: string },
+  includeParentSessionId: boolean
+): string | null {
+  const authority = options.auth.cloudAgentAuthority;
+  if (!authority) return null;
+  const key: Array<string | null> = [
+    options.webBaseUrl,
+    options.auth.kiloUserId,
+    options.auth.organizationId ?? null,
+    authority.ownerId,
+  ];
+  if (includeParentSessionId) key.push(authority.parentSessionId);
+  key.push(authority.organizationId, authority.authorizationId);
+  return JSON.stringify(key);
+}
+
+const workspaceFolderStatusCache = createBoundedTtlCache<boolean>({
+  maxEntries: 256,
+  ttlMs: 30 * 1000,
+});
+
+const workspaceFolderStatusFailureCache = createBoundedTtlCache<boolean>({
+  maxEntries: 256,
+  ttlMs: WORKSPACE_FOLDER_STATUS_FAILURE_TTL_MS,
+});
 
 function workspaceFolderStatusCacheKey(options: {
   auth: ForwardedAuth;
   webBaseUrl: string;
 }): string | null {
-  const authority = options.auth.cloudAgentAuthority;
-  if (!authority) return null;
-  return JSON.stringify([
-    options.webBaseUrl,
-    options.auth.kiloUserId,
-    options.auth.organizationId ?? null,
-    authority.ownerId,
-    authority.parentSessionId,
-    authority.organizationId,
-    authority.authorizationId,
-  ]);
+  return authorityCacheKey(options, true);
 }
 
 export function invalidateWorkspaceFolderStatusCache(options: {
@@ -436,11 +483,14 @@ export function invalidateWorkspaceFolderStatusCache(options: {
   webBaseUrl: string;
 }): void {
   const key = workspaceFolderStatusCacheKey(options);
-  if (key !== null) workspaceFolderStatusCache.delete(key);
+  if (key === null) return;
+  workspaceFolderStatusCache.delete(key);
+  workspaceFolderStatusFailureCache.delete(key);
 }
 
 export function clearWorkspaceFolderStatusCache(): void {
   workspaceFolderStatusCache.clear();
+  workspaceFolderStatusFailureCache.clear();
 }
 
 function isFolderAuthorizationFailure(error: unknown): boolean {
@@ -491,15 +541,10 @@ export async function workspaceFolderToolsVisible(options: {
   const authority = options.auth.cloudAgentAuthority;
   if (!authority) return false;
   const cacheKey = workspaceFolderStatusCacheKey(options);
-  const now = Date.now();
   if (cacheKey !== null) {
     const cached = workspaceFolderStatusCache.get(cacheKey);
-    if (cached && cached.expiresAt > now) {
-      workspaceFolderStatusCache.delete(cacheKey);
-      workspaceFolderStatusCache.set(cacheKey, cached);
-      return cached.allowed;
-    }
-    if (cached) workspaceFolderStatusCache.delete(cacheKey);
+    if (cached !== undefined) return cached;
+    if (workspaceFolderStatusFailureCache.get(cacheKey) !== undefined) return false;
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), WORKSPACE_FOLDER_STATUS_TIMEOUT_MS);
@@ -525,25 +570,15 @@ export async function workspaceFolderToolsVisible(options: {
     ]);
     const allowed = z.strictObject({ allowed: z.boolean() }).parse(JSON.parse(result.text)).allowed;
     if (cacheKey !== null) {
-      const expiresAt = Math.min(
-        Date.now() + WORKSPACE_FOLDER_STATUS_CACHE_TTL_MS,
-        authority.expiresAt * 1000
-      );
-      if (expiresAt > Date.now()) {
-        if (
-          !workspaceFolderStatusCache.has(cacheKey) &&
-          workspaceFolderStatusCache.size >= WORKSPACE_FOLDER_STATUS_CACHE_MAX_ENTRIES
-        ) {
-          const oldestKey = workspaceFolderStatusCache.keys().next().value;
-          if (oldestKey !== undefined) workspaceFolderStatusCache.delete(oldestKey);
-        }
-        workspaceFolderStatusCache.delete(cacheKey);
-        workspaceFolderStatusCache.set(cacheKey, { allowed, expiresAt });
-      }
+      workspaceFolderStatusFailureCache.delete(cacheKey);
+      workspaceFolderStatusCache.set(cacheKey, allowed, authority.expiresAt);
     }
     return allowed;
   } catch (error) {
-    if (cacheKey !== null) workspaceFolderStatusCache.delete(cacheKey);
+    if (cacheKey !== null) {
+      workspaceFolderStatusCache.delete(cacheKey);
+      workspaceFolderStatusFailureCache.set(cacheKey, false, authority.expiresAt);
+    }
     console.warn(
       JSON.stringify({
         event: WORKSPACE_FOLDER_STATUS_EVENT,
@@ -556,29 +591,15 @@ export async function workspaceFolderToolsVisible(options: {
   }
 }
 
-const MODEL_CATALOG_CACHE_MAX_ENTRIES = 64;
-const MODEL_CATALOG_CACHE_TTL_MS = 60 * 1000;
-
 type ModelCatalogEntry = z.infer<typeof modelSchema>;
 
-type CachedModelCatalog = {
-  models: ModelCatalogEntry[];
-  expiresAt: number;
-};
-
-const modelCatalogCache = new Map<string, CachedModelCatalog>();
+const modelCatalogCache = createBoundedTtlCache<ModelCatalogEntry[]>({
+  maxEntries: 64,
+  ttlMs: 60 * 1000,
+});
 
 function modelCatalogCacheKey(options: { auth: ForwardedAuth; webBaseUrl: string }): string | null {
-  const authority = options.auth.cloudAgentAuthority;
-  if (!authority) return null;
-  return JSON.stringify([
-    options.webBaseUrl,
-    options.auth.kiloUserId,
-    options.auth.organizationId ?? null,
-    authority.ownerId,
-    authority.organizationId,
-    authority.authorizationId,
-  ]);
+  return authorityCacheKey(options, false);
 }
 
 export function invalidateModelCatalogCache(options: {
@@ -660,19 +681,10 @@ export async function runChildSessionTool(options: {
       );
     }
     const cacheKey = modelCatalogCacheKey(options);
-    const now = Date.now();
     let catalogModels: ModelCatalogEntry[] | undefined;
     if (cacheKey !== null) {
       const cached = modelCatalogCache.get(cacheKey);
-      if (cached) {
-        if (cached.expiresAt > now) {
-          modelCatalogCache.delete(cacheKey);
-          modelCatalogCache.set(cacheKey, cached);
-          catalogModels = cached.models.slice();
-        } else {
-          modelCatalogCache.delete(cacheKey);
-        }
-      }
+      if (cached) catalogModels = cached.slice();
     }
     if (!catalogModels) {
       const data = await fetchCatalogCall({ ...options, row, input: undefined });
@@ -684,18 +696,7 @@ export async function runChildSessionTool(options: {
         );
       catalogModels = parsedModels.data;
       if (cacheKey !== null) {
-        const expiresAt = Math.min(now + MODEL_CATALOG_CACHE_TTL_MS, authority.expiresAt * 1000);
-        if (expiresAt > now) {
-          if (
-            !modelCatalogCache.has(cacheKey) &&
-            modelCatalogCache.size >= MODEL_CATALOG_CACHE_MAX_ENTRIES
-          ) {
-            const oldestKey = modelCatalogCache.keys().next().value;
-            if (oldestKey !== undefined) modelCatalogCache.delete(oldestKey);
-          }
-          modelCatalogCache.delete(cacheKey);
-          modelCatalogCache.set(cacheKey, { models: catalogModels, expiresAt });
-        }
+        modelCatalogCache.set(cacheKey, catalogModels, authority.expiresAt);
       }
     }
     const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');

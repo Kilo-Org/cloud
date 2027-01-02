@@ -4,7 +4,7 @@ import {
   sendOrgSSOUserJoinedEmail,
   sendOrgSubscriptionEmail,
 } from '@kilocode/web-shared/lib/email';
-import { assert } from 'node:console';
+import { strict as assert } from 'node:assert';
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 

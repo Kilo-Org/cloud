@@ -23,7 +23,9 @@ async function OrganizationCustomModesPageContent({
   // Seed the modes query so a deep-link reload paints the mode lists on first
   // render instead of flashing loading or error states. A failed or slow
   // prefetch is non-fatal: the client query still fetches and retries.
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
   await runBoundedServerPrefetch({
     queryClient,
     prefetch: async ({ isTimedOut, deadlineAt }) => {
@@ -45,8 +47,11 @@ async function OrganizationCustomModesPageContent({
     },
   });
 
+  const dehydratedState = dehydrate(queryClient);
+  queryClient.clear();
+
   return (
-    <HydrationBoundary state={dehydrate(queryClient)}>
+    <HydrationBoundary state={dehydratedState}>
       <CustomModesLayout
         organizationId={organizationId}
         role={role}

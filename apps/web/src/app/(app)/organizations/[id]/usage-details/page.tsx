@@ -9,6 +9,7 @@ import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { rootRouter } from '@/routers/root-router';
 import { getServerComponentAuth } from '@/lib/auth/server-component-auth';
 import { reportServerPrefetchError, runBoundedServerPrefetch } from '@/lib/trpc/server-prefetch';
+import { toURLSearchParams } from '@/lib/utils';
 import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
 import { UsageAnalyticsDashboard } from '@/components/usage-analytics/UsageAnalyticsDashboard';
@@ -38,18 +39,6 @@ function reportUsageDetailsPrefetchError(error: unknown) {
     return;
   }
   reportServerPrefetchError(error);
-}
-
-function toURLSearchParams(search: UsageDetailsSearchParams | undefined): URLSearchParams {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(search ?? {})) {
-    if (Array.isArray(value)) {
-      for (const item of value) params.append(key, item);
-    } else if (value !== undefined) {
-      params.set(key, value);
-    }
-  }
-  return params;
 }
 
 async function OrganizationUsageStatsPageContent({

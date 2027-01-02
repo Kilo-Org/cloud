@@ -31,8 +31,7 @@ import {
   SWITCH_REASON_CODES,
   TASK_TYPE_CODES,
 } from '@kilocode/usage-contracts';
-import { CLAUDE_BILLING_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/provider-id';
-import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
+import { isDelegatedBillingProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { readAiProviderMetadata } from '@kilocode/web-shared/lib/r2/ai-provider-metadata-bucket';
 import { archivedKiloFacts, isUpstreamIdRecord } from '@kilocode/web-shared/lib/r2/upstream-id';
@@ -136,11 +135,7 @@ function nullIfBlank(value: string | null): string | null {
  * subscriptions, so they can quote them in support requests.
  */
 function isUserByokRequest(provider: string | null, isUserByok: boolean | null) {
-  return (
-    provider === OPENAI_CHATGPT_PROVIDER_ID ||
-    provider === CLAUDE_BILLING_PROVIDER_ID ||
-    isUserByok === true
-  );
+  return isDelegatedBillingProvider(provider) || isUserByok === true;
 }
 
 type ArchivedRequestLog = {

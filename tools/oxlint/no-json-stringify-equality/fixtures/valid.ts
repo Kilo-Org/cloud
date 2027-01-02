@@ -23,3 +23,31 @@ export const standaloneCall = JSON.stringify(left);
 export const nonEqualityOperator = JSON.stringify(left) + JSON.stringify(right);
 export const relationalComparison = JSON.stringify(left) <= JSON.stringify(right);
 export const identityComparison = stringify === JSON.stringify;
+
+const shadowOuter = JSON.stringify(left);
+export function shadowedByParameter(shadowOuter: string) {
+  return shadowOuter === JSON.stringify(right);
+}
+
+let reassigned = JSON.stringify(left);
+reassigned = snapshot;
+export const reassignedComparison = reassigned === JSON.stringify(right);
+
+let assignedLater: string;
+assignedLater = JSON.stringify(left);
+export const assignedLaterComparison = assignedLater === JSON.stringify(right);
+
+var duplicated = JSON.stringify(left);
+var duplicated = snapshot;
+export const duplicateComparison = duplicated === JSON.stringify(right);
+
+const { length: serializedLength } = JSON.stringify(left);
+export const destructuredComparison = serializedLength === JSON.stringify(right);
+
+const snapshotAlias = snapshot;
+export const externalAliasComparison = snapshotAlias === JSON.stringify(right);
+
+const aliasOnly = JSON.stringify(left);
+export const singleSidedAlias = aliasOnly === snapshot;
+let missingInitializer: string | undefined;
+export const missingInitializerComparison = missingInitializer === JSON.stringify(right);

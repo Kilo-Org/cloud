@@ -2,8 +2,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { DECIDER_CASES } from './datasets/decider-cases';
-import { MAX_RUNNING_RUNS_PER_USER_QUEUE } from './db';
-import { dispatchScheduler, type BenchmarkJobMessage } from './run';
+import {
+  COUNT_CASE_RESULTS_BY_LANE_SQL,
+  MAX_RUNNING_RUNS_PER_USER_QUEUE,
+  recordLaneFailures,
+} from './db';
+import { computeEngineIdentity, dispatchScheduler, type BenchmarkJobMessage } from './run';
 import {
   acquireInitializationLease,
   finishChunk,
@@ -15,8 +19,8 @@ import {
 const NOW = Date.parse('2026-10-16T12:00:00.000Z');
 const CRON_PERIOD_MS = 60_000;
 const WORKER_WALL_MS = 15 * 60_000;
-// Each D1 call advances the simulated clock, so one 50-chunk batch (a status read and
-// a write) costs half a second and a 100k-chunk run cannot initialize in one Worker
+// Each D1 call advances the simulated clock, so one bounded chunk batch (a status read and
+// its writes) costs half a second and a 100k-chunk run cannot initialize in one Worker
 // invocation.
 const D1_CALL_MS = 250;
 
@@ -272,8 +276,9 @@ describe('scheduler initialization across dispatch ticks (production migrations 
   );
 
   it('schedules no entry of a run until every entry has reused its prior results', async () => {
+    // More than one reuse batch so the first batch commits before the second fails.
     const models = Array.from(
-      { length: 11 },
+      { length: 31 },
       (_, index) => `shared/model-${String(index).padStart(2, '0')}`
     );
     const reusedCaseIds = DECIDER_CASES.slice(0, 3).map(benchCase => benchCase.id);
@@ -303,17 +308,17 @@ describe('scheduler initialization across dispatch ticks (production migrations 
       Number(
         sqlite.prepare("SELECT COUNT(*) AS n FROM case_results WHERE run_id = 'fresh'").get()?.n
       );
-    // Reuse commits ten entries per batch; the second batch fails the way D1 overload did.
+    // Reuse commits thirty entries per batch; the second batch fails the way D1 overload did.
     sqlite.exec(`
       CREATE TEMP TRIGGER reuse_overload BEFORE INSERT ON case_results
-      WHEN NEW.run_id = 'fresh' AND NEW.model = 'shared/model-10'
+      WHEN NEW.run_id = 'fresh' AND NEW.model = 'shared/model-30'
       BEGIN SELECT RAISE(ABORT, 'D1 DB is overloaded'); END
     `);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     const failedPass = await tick();
 
-    expect(reusedCount()).toBe(10 * reusedCaseIds.length);
+    expect(reusedCount()).toBe(30 * reusedCaseIds.length);
     expect(chunkCount('fresh')).toBe(0);
     expect(failedPass.claims.filter(claim => claim.runId === 'fresh')).toEqual([]);
     expect(sqlite.prepare("SELECT status FROM benchmark_runs WHERE id = 'fresh'").get()).toEqual({
@@ -358,8 +363,8 @@ describe('scheduler initialization across dispatch ticks (production migrations 
     const entries = 58;
     const repetitions = 3;
     const total = entries * repetitions * DECIDER_CASES.length;
-    // A 20s budget at half a second per batch writes about 2,000 new chunks a tick,
-    // so ~50 ticks suffice; re-walking materialized lanes would shrink that every tick.
+    // A 20s budget at a quarter second per D1 call writes many bounded batches a tick, so
+    // the 100k-chunk run spans several ticks without exceeding the Worker wall limit.
     const maxTicks = 60;
     const minNewChunksPerTick = 1_500;
     await insertInitializedRun('steady');
@@ -518,4 +523,307 @@ describe('scheduler initialization across dispatch ticks (production migrations 
       sqlite.prepare("SELECT COUNT(*) AS n FROM benchmark_runs WHERE status = 'completed'").get()
     ).toEqual({ n: runIds.length });
   }, 30_000);
+});
+
+describe('scheduler recovery batches (recovery-batch)', () => {
+  let sqlite: DatabaseSync;
+  let baseDb: D1Database;
+  let env: Env;
+  const NOW = Date.parse('2026-10-16T12:00:00.000Z');
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(
+      new Error('Recovery dispatch makes no network request.')
+    );
+    sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    sqlite
+      .prepare('INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)')
+      .run('1970-01-01T00:00:00.000Z');
+    baseDb = sqliteD1(sqlite);
+    env = {
+      BENCH_DB: baseDb,
+      BENCH_QUEUE: { send: async () => {} },
+      BENCHMARK_SCHEDULER_CONFIG: '{}',
+    } as unknown as Env;
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    sqlite.close();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  function insertRun(id: string) {
+    sqlite
+      .prepare(`
+      INSERT INTO benchmark_runs (
+        id, router, kind, purpose, status, started_at,
+        min_accuracy, switch_cost_factor, max_concurrency, repetitions, engine_identity,
+        benchmark_user_id, benchmark_org_id, admission_marker
+      ) VALUES (?, 'efficient', 'decider', 'platform', 'running', ?, 0.7, 3, 0, 1,
+        'scheduler-init-test', 'scheduler-user', 'scheduler-org', ?)
+    `)
+      .run(id, new Date(NOW).toISOString(), crypto.randomUUID());
+    sqlite
+      .prepare("INSERT INTO run_models (run_id, model, variant, enqueued) VALUES (?, ?, '', 1)")
+      .run(id, `${id}/model-0`);
+  }
+
+  function trackedDatabase(db: D1Database) {
+    const state = {
+      laneFailureBatches: 0,
+      laneFailureRuns: 0,
+      settlementReads: 0,
+    };
+    const originals = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
+    const sqlByStatement = new WeakMap<D1PreparedStatement, string>();
+    const isLaneFailureInsert = (sql: string) => /insert\s+into\s+"run_lane_failures"/i.test(sql);
+    const wrap = (statement: D1PreparedStatement, sql: string): D1PreparedStatement => {
+      sqlByStatement.set(statement, sql);
+      const wrapped = {
+        bind(...values: Parameters<D1PreparedStatement['bind']>) {
+          return wrap(statement.bind(...values), sql);
+        },
+        async run(...args: Parameters<D1PreparedStatement['run']>) {
+          if (isLaneFailureInsert(sql)) state.laneFailureRuns += 1;
+          return statement.run(...args);
+        },
+        all: (...args: Parameters<D1PreparedStatement['all']>) => statement.all(...args),
+        first: (...args: Parameters<D1PreparedStatement['first']>) => statement.first(...args),
+        raw: (...args: Parameters<D1PreparedStatement['raw']>) => statement.raw(...args),
+      } as unknown as D1PreparedStatement;
+      originals.set(wrapped, statement);
+      return wrapped;
+    };
+    const tracked = {
+      prepare(sql: string) {
+        return wrap(db.prepare(sql), sql);
+      },
+      async batch(statements: D1PreparedStatement[]) {
+        const unwrapped = statements.map(statement => originals.get(statement) ?? statement);
+        const sqls = unwrapped.map(statement => sqlByStatement.get(statement) ?? '');
+        if (sqls.some(isLaneFailureInsert)) state.laneFailureBatches += 1;
+        if (sqls.includes(COUNT_CASE_RESULTS_BY_LANE_SQL)) state.settlementReads += 1;
+        return db.batch(unwrapped);
+      },
+      exec(sql: string) {
+        return db.exec(sql);
+      },
+    } as D1Database;
+    return { db: tracked, state };
+  }
+
+  function pendingPayload() {
+    return JSON.stringify({
+      result: {
+        text: 'answer',
+        costUsd: null,
+        latencyMs: 1,
+        exitCode: 0,
+        eventCount: 0,
+        lastEventTypes: [],
+        timedOut: false,
+      },
+      retried: false,
+    });
+  }
+
+  it('batches lane failures and recovery sends in bounded queue slices and recovers durably', async () => {
+    insertRun('recover-queue');
+    await scheduleRunChunks(baseDb, {
+      runId: 'recover-queue',
+      entries: [{ model: 'recover-queue/model-0', variant: null }],
+      repetitions: 1,
+      caseIds: DECIDER_CASES.map(benchCase => benchCase.id),
+      chunkSize: 90,
+    });
+    sqlite
+      .prepare(
+        "UPDATE scheduler_chunks SET status = 'failed', slot = NULL, token = NULL, lease_until = 0 WHERE run_id = 'recover-queue'"
+      )
+      .run();
+    const insertPending = sqlite.prepare(
+      `INSERT INTO pending_decider_outputs (run_id, model, variant, case_id, rep, payload)
+      VALUES ('recover-queue', 'recover-queue/model-0', '', ?, 0, ?)`
+    );
+    for (const benchCase of DECIDER_CASES) insertPending.run(benchCase.id, pendingPayload());
+    const alreadyGraded = DECIDER_CASES[0]!;
+    sqlite
+      .prepare(
+        `INSERT INTO case_results (run_id, model, variant, case_id, score, latency_ms, rep,
+          timed_out, exit_code)
+        VALUES ('recover-queue', 'recover-queue/model-0', '', ?, 1, 10, 0, 0, 0)`
+      )
+      .run(alreadyGraded.id);
+
+    const tracked = trackedDatabase(baseDb);
+    const sentBatches: BenchmarkJobMessage[][] = [];
+    const sentSingle: BenchmarkJobMessage[] = [];
+    const queueEnv = {
+      ...env,
+      BENCH_DB: tracked.db,
+      BENCH_QUEUE: {
+        send: async (message: BenchmarkJobMessage) => {
+          sentSingle.push(message);
+        },
+        sendBatch: async (messages: { body: BenchmarkJobMessage }[]) => {
+          sentBatches.push(messages.map(message => message.body));
+        },
+      },
+    } as unknown as Env;
+
+    await dispatchScheduler(queueEnv);
+
+    const laneFailures = sqlite
+      .prepare(
+        `SELECT model, variant, rep, chunk, shard, failure_class FROM run_lane_failures
+        WHERE run_id = 'recover-queue' ORDER BY chunk`
+      )
+      .all() as {
+      model: string;
+      variant: string;
+      rep: number;
+      chunk: number;
+      shard: number;
+      failure_class: string;
+    }[];
+    const expectedChunkCount = Math.ceil(DECIDER_CASES.length / 90);
+    expect(laneFailures).toEqual(
+      Array.from({ length: expectedChunkCount }, (_, chunk) => ({
+        model: 'recover-queue/model-0',
+        variant: '',
+        rep: 0,
+        chunk,
+        shard: 0,
+        failure_class: 'unknown',
+      }))
+    );
+    expect(tracked.state.laneFailureBatches).toBe(1);
+    expect(tracked.state.laneFailureRuns).toBe(0);
+
+    expect(sentSingle).toEqual([]);
+    const expectedRecoveryCount = DECIDER_CASES.length - 1;
+    const expectedBatchSizes = Array.from(
+      { length: Math.ceil(expectedRecoveryCount / 100) },
+      (_, index) => Math.min(100, expectedRecoveryCount - index * 100)
+    );
+    expect(sentBatches).toHaveLength(expectedBatchSizes.length);
+    expect(sentBatches.map(batch => batch.length)).toEqual(expectedBatchSizes);
+    const sentCaseIds = sentBatches.flat().flatMap(message => message.caseIds ?? []);
+    expect(sentCaseIds).toHaveLength(DECIDER_CASES.length - 1);
+    expect(sentCaseIds).not.toContain(alreadyGraded.id);
+    expect(new Set(sentCaseIds).size).toBe(DECIDER_CASES.length - 1);
+    for (const message of sentBatches.flat()) {
+      expect(message).toMatchObject({
+        runId: 'recover-queue',
+        kind: 'decider',
+        model: 'recover-queue/model-0',
+        recoverOutput: true,
+      });
+    }
+    // Durable output is not deleted by queueing; the recovery consumer owns it.
+    expect(
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM pending_decider_outputs WHERE run_id = 'recover-queue'")
+        .get()
+    ).toEqual({ n: DECIDER_CASES.length });
+
+    // Re-recording the same lane failures is idempotent.
+    await recordLaneFailures(
+      tracked.db,
+      Array.from({ length: expectedChunkCount }, (_, chunk) => ({
+        runId: 'recover-queue',
+        model: 'recover-queue/model-0',
+        variant: '',
+        rep: 0,
+        chunk,
+        shard: 0,
+        failureClass: 'unknown' as const,
+      }))
+    );
+    expect(
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM run_lane_failures WHERE run_id = 'recover-queue'")
+        .get()
+    ).toEqual({ n: expectedChunkCount });
+
+    // Once the recovered outputs are graded, the next pass settles the run.
+    sqlite.prepare("DELETE FROM pending_decider_outputs WHERE run_id = 'recover-queue'").run();
+    const insertResult = sqlite.prepare(
+      `INSERT OR REPLACE INTO case_results (run_id, model, variant, case_id, score, latency_ms, rep,
+        timed_out, exit_code)
+      VALUES ('recover-queue', 'recover-queue/model-0', '', ?, 1, 10, 0, 0, 0)`
+    );
+    sqlite.prepare("DELETE FROM case_results WHERE run_id = 'recover-queue'").run();
+    for (const benchCase of DECIDER_CASES) insertResult.run(benchCase.id);
+    await dispatchScheduler(queueEnv);
+    expect(
+      sqlite.prepare("SELECT status FROM benchmark_runs WHERE id = 'recover-queue'").get()
+    ).toEqual({ status: 'completed' });
+  });
+
+  it('settles each recovered run at most once per dispatch pass recovery-batch', async () => {
+    insertRun('recover-settle');
+    await scheduleRunChunks(baseDb, {
+      runId: 'recover-settle',
+      entries: [{ model: 'recover-settle/model-0', variant: null }],
+      repetitions: 1,
+      caseIds: ['case-a', 'case-b'],
+      chunkSize: 1,
+    });
+    sqlite
+      .prepare(
+        "UPDATE scheduler_chunks SET status = 'failed', slot = NULL, token = NULL, lease_until = 0 WHERE run_id = 'recover-settle'"
+      )
+      .run();
+    // A durable output keeps the run open after settlement, so the settled-run sweep would
+    // reach it again in the same pass unless the recovered run is deduplicated.
+    sqlite
+      .prepare(
+        `INSERT INTO pending_decider_outputs (run_id, model, variant, case_id, rep, payload)
+        VALUES ('recover-settle', 'recover-settle/model-0', '', 'case-a', 0, ?)`
+      )
+      .run(pendingPayload());
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_case_runs (engine_identity, model, variant, rep, case_id, status,
+          generation, executor_run_id, executor_token, result_usable, created_at, updated_at,
+          started_at)
+        VALUES (?, 'recover-settle/model-0', '', 0, 'case-a', 'running', 1, 'recover-settle',
+          'token-a', 0, ?, ?, ?)`
+      )
+      .run(
+        computeEngineIdentity('decider', 'efficient'),
+        new Date(NOW).toISOString(),
+        new Date(NOW).toISOString(),
+        new Date(NOW).toISOString()
+      );
+
+    const tracked = trackedDatabase(baseDb);
+    const queueEnv = {
+      ...env,
+      BENCH_DB: tracked.db,
+      BENCH_QUEUE: { send: async () => {}, sendBatch: async () => {} },
+    } as unknown as Env;
+
+    await dispatchScheduler(queueEnv);
+
+    expect(
+      sqlite.prepare("SELECT status FROM benchmark_runs WHERE id = 'recover-settle'").get()
+    ).toEqual({ status: 'running' });
+    expect(
+      sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM pending_decider_outputs WHERE run_id = 'recover-settle'"
+        )
+        .get()
+    ).toEqual({ n: 1 });
+    expect(tracked.state.laneFailureBatches).toBe(1);
+    expect(tracked.state.settlementReads).toBe(1);
+  });
 });

@@ -29,7 +29,7 @@ import {
   classifyToolError,
   createMcpAnalytics,
   extractSchemaLocationsFromError,
-  hashSessionId,
+  hashSessionIdSync,
   queryShape,
   type AnalyticsIdentity,
   type CallRejectedReason,
@@ -43,10 +43,10 @@ import {
 } from './auth';
 import { AUTH_PATHS, MCP_SCOPE } from './auth/http';
 import {
+  cappedSearchResults,
   callCatalogEndpoint,
   decodeStringifiedInput,
   executeProtectedCall,
-  MAX_RESULT_BYTES,
   requestProtectedCall,
 } from './call';
 import { resourceMetadataUrlOf } from './uts/reader';
@@ -190,9 +190,9 @@ import {
   type OtpSubmitOutcome,
   type ProtectedRequestsApi,
   type SearchAllowance,
-  type SearchResult,
   type SemanticCandidates,
 } from './types';
+import { exceedsDeclaredContentLength, readBoundedReaderBytes } from './bounded-body';
 import OAuthProvider, {
   getOAuthApi,
   type OAuthProviderOptions,
@@ -319,13 +319,9 @@ async function readBoundedJsonRequest(
   request: Request,
   maxBytes = MAX_MCP_REQUEST_BODY_BYTES
 ): Promise<BoundedJsonRequestRead> {
-  const declared = request.headers.get('content-length');
-  if (declared !== null) {
-    const declaredBytes = Number(declared);
-    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
-      await request.body?.cancel().catch(() => {});
-      return { ok: false, reason: 'too_large' };
-    }
+  if (exceedsDeclaredContentLength(request.headers, maxBytes)) {
+    await request.body?.cancel().catch(() => {});
+    return { ok: false, reason: 'too_large' };
   }
   const reader = request.body?.getReader() as ReadableStreamDefaultReader<Uint8Array> | undefined;
   let text: string;
@@ -339,30 +335,14 @@ async function readBoundedJsonRequest(
       return { ok: false, reason: 'too_large' };
     }
   } else {
-    const chunks: Uint8Array[] = [];
-    let totalBytes = 0;
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        totalBytes += value.byteLength;
-        if (totalBytes > maxBytes) {
-          await reader.cancel().catch(() => {});
-          return { ok: false, reason: 'too_large' };
-        }
-        chunks.push(value);
-      }
-    } catch {
-      await reader.cancel().catch(() => {});
-      return { ok: false, reason: 'invalid_json' };
+    const read = await readBoundedReaderBytes(reader, maxBytes);
+    if (!read.ok) {
+      return {
+        ok: false,
+        reason: read.reason === 'too_large' ? 'too_large' : 'invalid_json',
+      };
     }
-    const combined = new Uint8Array(totalBytes);
-    let offset = 0;
-    for (const chunk of chunks) {
-      combined.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    text = REQUEST_UTF8_DECODER.decode(combined);
+    text = REQUEST_UTF8_DECODER.decode(read.bytes);
   }
   try {
     return { ok: true, value: JSON.parse(text) };
@@ -825,47 +805,6 @@ function toolErrorResult(error: JsonRpcFailure, includeFeedback: boolean): ToolR
   };
 }
 
-/** UTF-8 byte length, the unit `MAX_RESULT_BYTES` measures. */
-function utf8ByteLength(text: string): number {
-  return new TextEncoder().encode(text).byteLength;
-}
-
-/**
- * Serialize search hits so an over-cap payload is still valid JSON.
- *
- * Every hit carries its published input schema, so a 50-row result can pass the
- * tool-result cap. Cutting the serialized text at a byte boundary (what
- * `serializeWithCap` does for the call tool's opaque upstream data) leaves the
- * agent with unparseable JSON and no count of what was dropped. Drop hits from
- * the end instead — the ranking already puts the best matches first — and say
- * in the payload how many were dropped, so nothing is lost silently.
- */
-function cappedSearchResults(results: SearchResult[]): {
-  text: string;
-  truncated: boolean;
-  payload: Record<string, unknown>;
-} {
-  const fullPayload = { results };
-  const full = JSON.stringify(fullPayload);
-  if (utf8ByteLength(full) <= MAX_RESULT_BYTES) {
-    return { text: full, truncated: false, payload: fullPayload };
-  }
-  for (let kept = results.length - 1; kept >= 0; kept -= 1) {
-    const dropped = results.length - kept;
-    const payload = {
-      results: results.slice(0, kept),
-      truncated: true,
-      message: `Dropped ${dropped} of ${results.length} results to stay within the ${MAX_RESULT_BYTES}-byte tool-result cap. Use a narrower query or a lower "limit" to see them.`,
-    };
-    const text = JSON.stringify(payload);
-    if (utf8ByteLength(text) <= MAX_RESULT_BYTES) return { text, truncated: true, payload };
-  }
-  // Unreachable in practice: an empty result list with the drop notice is far
-  // under the cap.
-  const emptyPayload = { results: [], truncated: true };
-  return { text: JSON.stringify(emptyPayload), truncated: true, payload: emptyPayload };
-}
-
 /** JSON object guard used only to recover the JSON-RPC `id` from a malformed envelope. */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -1113,7 +1052,7 @@ async function runTool(
   deps: McpHandlerDeps,
   analytics: McpAnalytics,
   callerIdentity: AnalyticsIdentity,
-  sessionHash: string | undefined,
+  getSessionHash: () => string | undefined,
   trace: TraceContext | undefined,
   mrtrContext?: {
     isModern: boolean;
@@ -1185,6 +1124,7 @@ async function runTool(
       includeGuarded: auth.adminEnabled === true,
     });
     // The query's shape and allowlisted catalog paths only — never the raw text.
+    const sessionHash = getSessionHash();
     analytics.searchPerformed({
       identity: callerIdentity,
       hitCount: results.length,
@@ -1479,7 +1419,8 @@ async function handleRpcMessage(
   message: JsonRpcEnvelope,
   auth: ForwardedAuth,
   deps: McpHandlerDeps,
-  sessionHash: string | undefined,
+  analytics: McpAnalytics,
+  getSessionHash: () => string | undefined,
   headerProtocolVersion: string | undefined,
   isModern: boolean,
   modernClientName: string | undefined,
@@ -1487,7 +1428,6 @@ async function handleRpcMessage(
 ): Promise<Response> {
   const id = message.id;
   const method = message.method;
-  const analytics = deps.analytics ?? noopAnalytics;
   const callerIdentity = identity(auth);
   const { trace, propagationTrace } = resolveMcpTraceContext(message.params, request);
   const effectiveProtocolVersion = isModern
@@ -1539,6 +1479,7 @@ async function handleRpcMessage(
           logNonToolTrace(false, 'method_not_found', METHOD_NOT_FOUND);
           return response;
         }
+        const sessionHash = getSessionHash();
         analytics.sessionStarted({
           identity: callerIdentity,
           protocolVersion: MODERN_PROTOCOL_VERSION,
@@ -1598,6 +1539,7 @@ async function handleRpcMessage(
             ? params.protocolVersion
             : LEGACY_PROTOCOL_VERSION;
         const clientName = params.clientInfo?.name;
+        const sessionHash = getSessionHash();
         analytics.sessionStarted({
           identity: callerIdentity,
           protocolVersion,
@@ -2122,7 +2064,7 @@ async function handleRpcMessage(
             deps,
             analytics,
             callerIdentity,
-            sessionHash,
+            getSessionHash,
             propagationTrace,
             {
               isModern,
@@ -2147,6 +2089,7 @@ async function handleRpcMessage(
             durationMs,
           });
           if (outcome.kind === 'input_required') {
+            const sessionHash = getSessionHash();
             analytics.toolCalled({
               identity: callerIdentity,
               tool: analyticsTool,
@@ -2162,6 +2105,7 @@ async function handleRpcMessage(
             });
           }
           const result = outcome.result;
+          const sessionHash = getSessionHash();
           analytics.toolCalled({
             identity: callerIdentity,
             tool: analyticsTool,
@@ -2205,6 +2149,7 @@ async function handleRpcMessage(
             ...(error instanceof JsonRpcFailure ? { errorCode: error.code } : {}),
           });
           const schemaLocations = extractSchemaLocationsFromError(error);
+          const sessionHash = getSessionHash();
           analytics.toolCalled({
             identity: callerIdentity,
             tool: analyticsTool,
@@ -2507,10 +2452,19 @@ export function createMcpHandler(deps: McpHandlerDeps) {
     }
 
     // Hash only verified server-issued grant session IDs; never hash a
-    // caller-controlled header such as `Mcp-Session-Id`.
-    const sessionHash = await hashSessionId(
-      auth.credential === 'uts' ? auth.utsSessionId : auth.sessionId
-    );
+    // caller-controlled header such as `Mcp-Session-Id`. Compute lazily on the
+    // first event that needs it and at most once for this request.
+    const rawSessionId = auth.credential === 'uts' ? auth.utsSessionId : auth.sessionId;
+    let sessionHashResolved = false;
+    let resolvedSessionHash: string | undefined;
+    const getSessionHash = (): string | undefined => {
+      if (!sessionHashResolved) {
+        sessionHashResolved = true;
+        resolvedSessionHash = hashSessionIdSync(rawSessionId);
+      }
+      return resolvedSessionHash;
+    };
+    const requestAnalytics = deps.analytics?.beginRequest?.() ?? deps.analytics ?? noopAnalytics;
 
     try {
       return await handleRpcMessage(
@@ -2518,7 +2472,8 @@ export function createMcpHandler(deps: McpHandlerDeps) {
         parsed.data,
         auth,
         deps,
-        sessionHash,
+        requestAnalytics,
+        getSessionHash,
         normalizedHeaderVersion,
         isModern,
         modernMeta.clientName,
@@ -2546,6 +2501,8 @@ export function createMcpHandler(deps: McpHandlerDeps) {
         );
       }
       throw error;
+    } finally {
+      requestAnalytics.flush?.();
     }
   };
 }

@@ -1,6 +1,5 @@
 import {
   enkryptGuardrailsConfigKey,
-  enkryptGuardrailsConfigsEqual,
   hasBlockingDetector,
   hasEnabledConfigurableInputDetector,
 } from '@kilocode/app-shared/organizations';
@@ -126,8 +125,4 @@ export function issueAt(issues: EnkryptGuardrailsIssues, path: string): string |
 /** Identifies a configuration by content; PostgreSQL `jsonb` does not preserve key order. */
 export function configKey(config: EnkryptGuardrailsConfig): string {
   return enkryptGuardrailsConfigKey(config);
-}
-
-export function draftsEqual(a: EnkryptGuardrailsDraft, b: EnkryptGuardrailsDraft): boolean {
-  return enkryptGuardrailsConfigsEqual(fromDraft(a), fromDraft(b));
 }

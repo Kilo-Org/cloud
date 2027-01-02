@@ -1,5 +1,7 @@
 import { useTranslation } from 'react-i18next';
 
+import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
+
 import { getBuiltinModeLabelKey } from '@/components/agents/mode-options';
 import { modelLabelFromCatalogue } from '@/lib/auto-model-name';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
@@ -16,7 +18,7 @@ export function useTodoListDefaultsSummary(list?: Partial<TodoListDefaults>): st
   }
   const parts: string[] = [];
   if (list.gitUrl) {
-    parts.push(list.gitUrl);
+    parts.push(formatGitUrlProject(list.gitUrl));
   }
   if (list.mode) {
     const modeKey = getBuiltinModeLabelKey(list.mode);

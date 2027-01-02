@@ -478,6 +478,8 @@ export type AuthorizeDeps = {
   clientAttesters?: () => ClientAttesters;
   /** Memoized DPoP server-nonce state for `POST /par` `DPoP` headers and attestation challenges. */
   dpopNonce?: DpopNonceRead;
+  /** Ends any held request identity-store connection before outbound signer-key RPCs. */
+  releaseStore?: () => void;
 };
 
 /** Marks a content-negotiated `/authorize` error so caches never serve one caller's shape to another. */
@@ -1345,6 +1347,7 @@ async function authorize(
       oidc = { ...oidc, hintedUser: opened };
     } else {
       if (deps.signerKeys === undefined) return unavailable();
+      deps.releaseStore?.();
       const verified = await verifyIdTokenHint(hintParam.value, deps.config, deps.signerKeys);
       if (verified.status === 'unavailable') return unavailable();
       if (verified.status === 'retired') {

@@ -17,7 +17,9 @@ async function OrganizationSessionsPageContent({ organizationId }: { organizatio
   // Seed the sessions list so the page paints sessions on first render instead
   // of flashing loading. A failed or slow prefetch is non-fatal: the client
   // query still fetches and retries.
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
 
   // Client-side navigations (such as an RSC refresh) re-render the page while
   // the mounted client already holds the list, so only prefetch on initial

@@ -13,7 +13,12 @@ import { fileURLToPath } from 'node:url';
 
 import { isMainModule } from '../validate.mjs';
 import { packCloudAgentParts } from './cloud-agent-plan.mjs';
-import { FULL_WEB_SHARDS, evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
+import {
+  FULL_WEB_SHARDS,
+  MAX_RELATED_WEB_SHARDS,
+  evaluateFilters,
+  matchesFilterPattern,
+} from './match-path-filters.mjs';
 import { DB_SUITES } from './full-inventory.mjs';
 import { logicalId, packMatrix } from './pack-selected-tests.mjs';
 import { isValidCommit } from './resolve-base-sha.mjs';
@@ -53,8 +58,6 @@ const INPUT_KEYS = new Set([
 
 const WORKSPACE_MEMBER_RE = /^[A-Za-z0-9._@/-]+$/;
 const SAFE_PATH_RE = /^[A-Za-z0-9._@()[\]/-]+$/;
-const MAX_RELATED_WEB_SHARDS = 32;
-const WEB_TEST_FILE_RE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
 const ROOT_PROJECT = 'kilocode-monorepo';
 const PNPM_STORE_ENV = 'PNPM_STORE_DIR';
 
@@ -600,11 +603,8 @@ function relatedWebShardObligation(shard, shardTotal) {
 }
 
 function planRelatedWebShards(relatedRows, filters) {
-  const hasSourceFile = relatedRows.some(entry => !entry.isTestFile);
-  const requestedShards = hasSourceFile ? relatedWebShardTotal(filters) : 1;
-  const shardTotal = Math.max(1, Math.min(MAX_RELATED_WEB_SHARDS, requestedShards));
   return {
-    shardTotal,
+    shardTotal: relatedWebShardTotal(filters),
     files: [...new Set(relatedRows.map(entry => entry.file))].sort(),
   };
 }
@@ -773,19 +773,14 @@ function buildTasksFromObligations({
       if (!SAFE_PATH_RE.test(file) || file.startsWith('/') || file.split('/').includes('..')) {
         fail(`invalid web test file ${file}`);
       }
-      relatedRows.push({
-        row,
-        file,
-        isTestFile: WEB_TEST_FILE_RE.test(file) || file.includes('/__tests__/'),
-      });
+      relatedRows.push({ row, file });
       continue;
     }
     fail(`unknown web-test obligation ${row.id}`);
   }
   if (relatedRows.length > 0) {
-    // Pure test-only changes keep a single task. Source changes fan out to
-    // the dynamic shard count from match-path-filters, unioning every related
-    // file obligation into one parallel batch.
+    // match-path-filters owns the related shard count for every selection;
+    // union every related file obligation into one parallel shard batch.
     const { shardTotal, files } = planRelatedWebShards(relatedRows, filters);
     const profile = relatedRows.some(entry => entry.row.profile.lane === 'postgres')
       ? 'postgres'
@@ -1147,6 +1142,7 @@ export function buildNativePlan(rawInput, options = {}) {
     mainReused: false,
     full: effectiveFull,
     eventName: input.event,
+    repoDir,
   });
   ensureRootManifestDependencies(repoDir, filters);
   const affected = runAffected(repoDir, policyRoot, baseSha, effectiveFull);

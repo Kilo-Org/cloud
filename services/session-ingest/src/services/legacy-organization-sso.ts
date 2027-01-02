@@ -1,4 +1,5 @@
-import { getWorkerDb } from '@kilocode/db/client';
+import { sql } from 'drizzle-orm';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { describeDbFailure } from '../util/db-failure';
 
@@ -21,7 +22,8 @@ export type LegacyOrganizationSsoContext = {
  */
 export async function checkLegacyOrganizationSso(
   params: LegacyOrganizationSsoContext & {
-    connectionString: string | undefined;
+    connectionString?: string;
+    db?: Pick<WorkerDb, 'select' | 'execute'>;
     kiloUserId: string;
     organizationId: string | null | undefined;
   }
@@ -34,7 +36,7 @@ export async function checkLegacyOrganizationSso(
   ) {
     return 'admitted';
   }
-  if (params.connectionString === undefined) {
+  if (params.db === undefined && params.connectionString === undefined) {
     console.error({ event: 'legacy_organization_sso_check_failed', errorClass: 'MissingBinding' });
     return 'unavailable';
   }
@@ -51,9 +53,15 @@ export async function checkLegacyOrganizationSso(
       : undefined
     : params.legacySsoOrganizationId;
   try {
-    const admitted = await admitsInteractiveOrganizationCredential(
-      getWorkerDb(params.connectionString, { statement_timeout: 2_000 }),
-      {
+    const db =
+      params.db ?? getWorkerDb(params.connectionString as string, { statement_timeout: 2_000 });
+    // The shared transaction connection has no statement_timeout of its own, so bound the
+    // policy reads locally and restore the session setting before the rest of the transaction.
+    if (params.db !== undefined) {
+      await params.db.execute(sql`SET LOCAL statement_timeout = '2s'`);
+    }
+    try {
+      const admitted = await admitsInteractiveOrganizationCredential(db, {
         organizationId: params.organizationId,
         amr,
         ...(!interactiveGrant &&
@@ -61,9 +69,13 @@ export async function checkLegacyOrganizationSso(
             tokenOrganizationId: params.legacyOrganizationId,
           }),
         ...(ssoOrganizationId !== undefined && { ssoOrganizationId }),
+      });
+      return admitted ? 'admitted' : 'sso_required';
+    } finally {
+      if (params.db !== undefined) {
+        await params.db.execute(sql`RESET statement_timeout`).catch(() => undefined);
       }
-    );
-    return admitted ? 'admitted' : 'sso_required';
+    }
   } catch (error) {
     console.error({
       event: 'legacy_organization_sso_check_failed',

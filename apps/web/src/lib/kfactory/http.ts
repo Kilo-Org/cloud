@@ -1,6 +1,5 @@
 import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
-import { BoundedJsonTooLargeError } from '@/lib/auth/bounded-json';
+import { BoundedJsonTooLargeError, readBoundedRequestBytes } from '@/lib/auth/bounded-json';
 import type { KFactoryApiCredential } from './api-access';
 
 const NO_STORE = 'private, no-store';
@@ -40,14 +39,11 @@ export async function readOptionalKFactoryJsonBody(
   request: Request,
   maxBytes: number
 ): Promise<KFactoryOptionalJsonBody> {
-  const contentLength = request.headers.get('content-length');
-  if (contentLength !== null && /^\d+$/.test(contentLength) && Number(contentLength) > maxBytes) {
-    throw new BoundedJsonTooLargeError();
+  const read = await readBoundedRequestBytes(request, maxBytes);
+  if (!read.ok) {
+    if (read.reason === 'too_large') throw new BoundedJsonTooLargeError();
+    return { status: 'invalid' };
   }
-  if (!request.body) return { status: 'empty' };
-  const read = await readBoundedStream(request.body, maxBytes).catch(() => null);
-  if (read === null) return { status: 'invalid' };
-  if (!read.ok) throw new BoundedJsonTooLargeError();
   const text = new TextDecoder().decode(read.bytes);
   if (text.trim().length === 0) return { status: 'empty' };
   try {

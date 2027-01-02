@@ -441,8 +441,11 @@ async function readLogChunkFrom(
       size,
       truncated: false,
     };
-  } catch {
-    return { chunk: '', next: cursor, size: cursor, truncated: false };
+  } catch (error) {
+    if (isRecord(error) && error.code === 'ENOENT') {
+      return { chunk: '', next: cursor, size: cursor, truncated: false };
+    }
+    throw error;
   } finally {
     await handle?.close().catch(() => undefined);
   }

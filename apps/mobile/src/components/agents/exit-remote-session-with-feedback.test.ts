@@ -5,11 +5,16 @@ import {
   exitRemoteSessionWithFeedback,
   type RetryableExitFailure,
 } from '@/components/agents/exit-remote-session-with-feedback';
+import { announceForA11y } from '@/lib/a11y/announce';
 
 const SESSIONS_ROUTE = '/(app)/(tabs)/(2_agents)';
 
 vi.mock('sonner-native', () => ({
   toast: { error: vi.fn(), success: vi.fn() },
+}));
+
+vi.mock('@/lib/a11y/announce', () => ({
+  announceForA11y: vi.fn(),
 }));
 
 function createLock() {
@@ -43,8 +48,10 @@ describe('exitRemoteSessionWithFeedback — happy path', () => {
     await exitRemoteSessionWithFeedback({ exit, onAccepted, router, lock });
 
     expect(exit).toHaveBeenCalledTimes(1);
-    expect(toast.success).toHaveBeenCalledWith('Session exited');
+    expect(toast.success).toHaveBeenCalledWith('Session exited', undefined);
     expect(toast.error).not.toHaveBeenCalled();
+    expect(announceForA11y).toHaveBeenCalledTimes(1);
+    expect(announceForA11y).toHaveBeenCalledWith('Session exited');
     expect(onAccepted).toHaveBeenCalledTimes(1);
     expect(router.dismissTo).toHaveBeenCalledTimes(1);
     expect(router.dismissTo).toHaveBeenCalledWith(SESSIONS_ROUTE);
@@ -74,6 +81,8 @@ describe('exitRemoteSessionWithFeedback — retryable error', () => {
     expect(toast.error).toHaveBeenCalledWith('Invalid exit_cli response', {
       action: { label: 'Try again', onClick: expect.any(Function) },
     });
+    expect(announceForA11y).toHaveBeenCalledTimes(1);
+    expect(announceForA11y).toHaveBeenCalledWith('Invalid exit_cli response');
     expect(toast.success).not.toHaveBeenCalled();
     expect(onAccepted).not.toHaveBeenCalled();
     expect(router.dismissTo).not.toHaveBeenCalled();
@@ -195,6 +204,7 @@ describe('exitRemoteSessionWithFeedback — host-owned retryable failure', () =>
 
     // The durable surface owns the feedback: no transient toast, no CTA toast.
     expect(toast.error).not.toHaveBeenCalled();
+    expect(announceForA11y).not.toHaveBeenCalled();
     expect(onRetryableFailure).toHaveBeenCalledTimes(1);
     const failure = onRetryableFailure.mock.calls[0]?.[0];
     if (!failure) {
@@ -205,7 +215,9 @@ describe('exitRemoteSessionWithFeedback — host-owned retryable failure', () =>
     await failure.retry();
 
     expect(exit).toHaveBeenCalledTimes(2);
-    expect(toast.success).toHaveBeenCalledWith('Session exited');
+    expect(toast.success).toHaveBeenCalledWith('Session exited', undefined);
+    expect(announceForA11y).toHaveBeenCalledTimes(1);
+    expect(announceForA11y).toHaveBeenCalledWith('Session exited');
     expect(onAccepted).toHaveBeenCalledTimes(1);
     expect(router.dismissTo).toHaveBeenCalledWith(SESSIONS_ROUTE);
     expect(lock.current).toBe(false);
@@ -272,6 +284,11 @@ describe('exitRemoteSessionWithFeedback — host-owned retryable failure', () =>
     expect(onNonRetryableFailure).toHaveBeenCalledTimes(1);
     expect(onRetryableFailure).toHaveBeenCalledTimes(1);
     expect(toast.error).toHaveBeenCalledWith(
+      'Remote session exit is not supported for the current session',
+      undefined
+    );
+    expect(announceForA11y).toHaveBeenCalledTimes(1);
+    expect(announceForA11y).toHaveBeenCalledWith(
       'Remote session exit is not supported for the current session'
     );
     expect(onAccepted).not.toHaveBeenCalled();
@@ -301,7 +318,9 @@ describe('exitRemoteSessionWithFeedback — non-retryable error', () => {
     );
 
     expect(exit).toHaveBeenCalledTimes(1);
-    expect(toast.error).toHaveBeenCalledWith(message);
+    expect(toast.error).toHaveBeenCalledWith(message, undefined);
+    expect(announceForA11y).toHaveBeenCalledTimes(1);
+    expect(announceForA11y).toHaveBeenCalledWith(message);
     const options = vi.mocked(toast.error).mock.calls[0]?.[1];
     expect(options?.action).toBeUndefined();
     expect(toast.success).not.toHaveBeenCalled();

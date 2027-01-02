@@ -2268,6 +2268,87 @@ describe('reportNetworkError', () => {
     });
     expect(JSON.stringify(breadcrumbs)).not.toContain('abcdefghijklmnopqrst');
   });
+
+  it('redacts word-shaped path credentials in an artifact download URL', () => {
+    reportNetworkError({
+      source: 'fetch',
+      url: 'https://cdn.example.com/artifacts/my-super-secret-prod-token/download',
+      method: 'GET',
+      status: 500,
+      durationMs: 4,
+    });
+
+    const event = reportedEvent();
+    expect(event?.contexts?.network).toMatchObject({
+      url: 'https://cdn.example.com/artifacts/[redacted]/download',
+    });
+    expect(errorMessageOf(event)).toBe('GET /artifacts/[redacted]/download -> 500');
+    expect(event?.fingerprint).toEqual([
+      'network-error',
+      'fetch',
+      '/artifacts/[redacted]/download',
+      'http.500',
+    ]);
+    expect(JSON.stringify(event)).not.toContain('my-super-secret-prod-token');
+  });
+
+  it('keeps dotted tRPC body procedures readable and redacts word-shaped or path values', () => {
+    reportNetworkError({
+      source: 'trpc',
+      url: 'https://example.com/api/trpc/session.list',
+      method: 'POST',
+      status: 500,
+      durationMs: 4,
+      error: {
+        data: { httpStatus: 500, path: 'cliSessionsV2.getSessionMessagesPage' },
+      },
+    });
+
+    expect(reportedEvent()?.tags).toMatchObject({
+      'trpc.procedure': 'cliSessionsV2.getSessionMessagesPage',
+    });
+
+    resetNetworkErrorReports();
+    events = [];
+    reportNetworkError({
+      source: 'trpc',
+      url: 'https://example.com/api/trpc/session.list',
+      method: 'POST',
+      status: 500,
+      durationMs: 4,
+      error: {
+        data: {
+          httpStatus: 500,
+          path: 'https://cdn.example.com/artifacts/my-super-secret-prod-token/download',
+        },
+      },
+    });
+
+    const event = reportedEvent();
+    expect(event?.tags).toMatchObject({
+      'trpc.procedure': 'https://cdn.example.com/artifacts/[redacted]/download',
+    });
+    expect(JSON.stringify(event)).not.toContain('my-super-secret-prod-token');
+  });
+
+  it.each([
+    'https://example.com/api/trpc/my-long-descriptive-path-value',
+    'https://example.com/proxy/api/trpc/my-long-descriptive-path-value',
+  ])('scrubs a word-shaped tRPC URL procedure across the event for %s', url => {
+    reportNetworkError({
+      source: 'trpc',
+      url,
+      method: 'POST',
+      status: 500,
+      durationMs: 4,
+    });
+
+    const event = reportedEvent();
+    expect(event?.tags).toMatchObject({ 'trpc.procedure': '[redacted]' });
+    expect(event?.contexts?.network).toMatchObject({ procedure: '[redacted]' });
+    expect(event?.fingerprint).toEqual(['network-error', 'trpc', '[redacted]', 'http.500']);
+    expect(JSON.stringify(event)).not.toContain('my-long-descriptive-path-value');
+  });
 });
 
 describe('network error telemetry egress', () => {

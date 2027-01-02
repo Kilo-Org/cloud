@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
 import type { EnkryptLimits } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import type { EnkryptLimitsContent as ContentComponent } from './EnkryptLimitsContent';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 type MutationOptions = {
   onSuccess?: (limits: EnkryptLimits) => void;
@@ -70,33 +70,10 @@ describe('EnkryptLimitsContent', () => {
     mockQuery.isLoading = false;
     mockQuery.error = null;
     mockQuery.data = { calls_per_minute: 1000, timeout_ms: 60_000, max_scan_characters: 100_000 };
-    const { parseHTML } = createRequire(__filename)('linkedom') as {
-      parseHTML: (html: string) => { window: typeof globalThis; document: Document };
-    };
-    const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
-    document.oninput = null;
-    const globals = {
-      React,
-      window,
-      document,
-      HTMLElement: window.HTMLElement,
-      HTMLInputElement: window.HTMLInputElement,
-      Event: window.Event,
-      IS_REACT_ACT_ENVIRONMENT: true,
-    };
-    const previous = new Map(
-      Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
-    );
-    Object.assign(globalThis, globals);
-    cleanup = () => {
-      for (const [key, descriptor] of previous) {
-        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-        else Reflect.deleteProperty(globalThis, key);
-      }
-    };
-    const element = document.getElementById('root');
-    if (!element) throw new Error('Test root missing');
-    container = element;
+    const dom = installLinkedom({ globals: { React } });
+    dom.document.oninput = null;
+    cleanup = dom.cleanup;
+    container = dom.container;
     const { createRoot } = await import('react-dom/client');
     ({ EnkryptLimitsContent: Content } = await import('./EnkryptLimitsContent'));
     root = createRoot(container);

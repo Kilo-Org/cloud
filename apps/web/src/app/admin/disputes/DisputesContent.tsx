@@ -54,8 +54,7 @@ import {
   formatStatus,
   formatTimestamp,
   renderLinkedAccount,
-  stripeCustomerUrl,
-  stripePaymentUrl,
+  StripeIdentifiers,
 } from '../components/stripe-case-display';
 import { stripeDisputeDashboardUrl } from '@/lib/stripe/dashboard-urls';
 
@@ -407,7 +406,13 @@ function DisputesTable({
                 </TableCell>
                 <TableCell className="min-w-52 text-sm">{renderLinkedAccount(row)}</TableCell>
                 <TableCell className="min-w-64 text-xs">
-                  <StripeIdentifiers row={row} />
+                  <StripeIdentifiers
+                    primaryId={row.stripeDisputeId}
+                    primaryHref={stripeDisputeDashboardUrl(row.stripeDisputeId)}
+                    stripeChargeId={row.stripeChargeId}
+                    stripePaymentIntentId={row.stripePaymentIntentId}
+                    stripeCustomerId={row.stripeCustomerId}
+                  />
                 </TableCell>
                 <TableCell className="min-w-72 text-sm">
                   <EnforcementSummary row={row} />
@@ -528,45 +533,6 @@ function EnforcementSummary({ row }: { row: DisputeRow }) {
             </Badge>
           ))}
         </div>
-      ) : null}
-    </div>
-  );
-}
-
-function StripeIdentifiers({ row }: { row: DisputeRow }) {
-  return (
-    <div className="flex flex-col gap-1 font-mono">
-      <a
-        href={stripeDisputeDashboardUrl(row.stripeDisputeId)}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="text-blue-400 hover:text-blue-300 inline-flex items-center gap-1"
-      >
-        {row.stripeDisputeId}
-        <ExternalLink className="size-3 shrink-0" />
-      </a>
-      {row.stripeChargeId ? (
-        <a
-          href={stripePaymentUrl(row.stripeChargeId)}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-blue-400 hover:text-blue-300 inline-flex items-center gap-1"
-        >
-          {row.stripeChargeId}
-          <ExternalLink className="size-3 shrink-0" />
-        </a>
-      ) : null}
-      {row.stripePaymentIntentId ? <span>{row.stripePaymentIntentId}</span> : null}
-      {row.stripeCustomerId ? (
-        <a
-          href={stripeCustomerUrl(row.stripeCustomerId)}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-blue-400 hover:text-blue-300 inline-flex items-center gap-1"
-        >
-          {row.stripeCustomerId}
-          <ExternalLink className="size-3 shrink-0" />
-        </a>
       ) : null}
     </div>
   );

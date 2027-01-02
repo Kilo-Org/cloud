@@ -13,9 +13,14 @@ import {
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { connectionRefusesWrites } from '@/lib/hooks/use-offline-banner-state';
-import { withRemoteMcpFetchMarking } from '@/lib/telemetry/mcp-sse-probe';
+import { isExpectedMcpAnswer, withRemoteMcpFetchMarking } from '@/lib/telemetry/mcp-sse-probe';
+import { createNetworkErrorFetch } from '@/lib/telemetry/network-errors';
 
-import { forgetCallResults, rememberCallResult } from './remote-mcp-call-results';
+import {
+  forgetCallResults,
+  forgetCallResultsFor,
+  rememberCallResult,
+} from './remote-mcp-call-results';
 import {
   armCooldown,
   bumpRevision,
@@ -28,6 +33,7 @@ import {
   revisionOf,
 } from './remote-mcp-cache';
 import { credentialDeps, serverValue } from './remote-mcp-credentials';
+import { remoteMcpFetch } from './remote-mcp-fetch';
 import {
   discoveryOf,
   type RemoteMcpDiscovery,
@@ -52,7 +58,12 @@ import {
   subscribeRemoteMcpServers,
   whenRemoteMcpServersLoaded,
 } from './remote-mcp-store';
-import { publishRemoteMcpViews } from './remote-mcp-surface';
+import {
+  forgetRemoteMcpCallViews,
+  forgetRemoteMcpCallViewsFor,
+  publishRemoteMcpViews,
+  rememberRemoteMcpCallView,
+} from './remote-mcp-surface';
 import { type ChatPlace } from './scope';
 
 /**
@@ -96,6 +107,16 @@ export type RemoteMcpRequest = {
 
 const AUTOMATIC_TIMEOUT_MS = 4000;
 const RETRY_TIMEOUT_MS = 15_000;
+
+/**
+ * The Expo fetch client does not pass through the global fetch wrapper
+ * installed by error reporting, so compose the same network-error observation
+ * here before marking remote MCP requests.
+ */
+const observedRemoteMcpFetch = createNetworkErrorFetch(remoteMcpFetch, {
+  source: 'fetch',
+  isExpectedAnswer: isExpectedMcpAnswer,
+});
 
 /**
  * A view's document is read while the row that draws it is on screen, so it is
@@ -184,7 +205,10 @@ function depsFor(
       kind: 'unauthorized',
       cause: 'the server is no longer active',
     });
-  const marked: RemoteMcpClientDeps['fetch'] = withRemoteMcpFetchMarking(fetch, server.url);
+  const marked: RemoteMcpClientDeps['fetch'] = withRemoteMcpFetchMarking(
+    observedRemoteMcpFetch,
+    server.url
+  );
   const credentials = credentialDeps(server);
   const read = credentials.token;
   const token =
@@ -200,8 +224,25 @@ function depsFor(
       }
     },
     onCallResult: answered => {
-      if (active()) {
-        rememberCallResult(answered);
+      if (!active()) {
+        return;
+      }
+      rememberCallResult(answered, { serverId: server.id, config: attempt.config });
+      const found = discovered.get(server.id);
+      if (found?.outcome !== 'ready') {
+        return;
+      }
+      for (const [toolName, view] of found.views) {
+        if (view.serverToolName === answered.tool) {
+          rememberRemoteMcpCallView(answered.callId, {
+            toolName,
+            serverId: view.serverId,
+            serverToolName: view.serverToolName,
+            resourceUri: view.resourceUri,
+            config: attempt.config,
+          });
+          break;
+        }
       }
     },
   };
@@ -290,8 +331,15 @@ function publish(): void {
   });
   publication = update.snapshot;
   snapshot = update.snapshot.states;
-  if (previous === undefined || previous.views !== update.snapshot.views) {
-    publishRemoteMcpViews(update.snapshot.views);
+  if (
+    previous === undefined ||
+    previous.views !== update.snapshot.views ||
+    previous.inputs.servers !== update.snapshot.inputs.servers
+  ) {
+    const configs = new Map(
+      update.snapshot.inputs.servers.map(server => [server.id, configOf(server)])
+    );
+    publishRemoteMcpViews(update.snapshot.views, configs);
   }
   if (!update.changed) {
     return;
@@ -313,6 +361,8 @@ function dropStaleAnswers(): void {
     closeAppsFor(id);
     running.delete(id);
     forgetViewDocumentsFor(id);
+    forgetCallResultsFor(id);
+    forgetRemoteMcpCallViewsFor(id);
   }
   if (stale.length > 0) {
     publicationRevision += 1;
@@ -520,6 +570,7 @@ function resetRuntime(nextScope: string | undefined): void {
   forgetCache();
   discovered = new Map();
   forgetCallResults();
+  forgetRemoteMcpCallViews();
   forgetViewDocuments();
   running.clear();
   closeAllApps();

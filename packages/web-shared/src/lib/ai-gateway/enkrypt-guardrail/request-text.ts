@@ -546,7 +546,7 @@ function anthropicSearchResultPiece(
   header: string,
   result: Anthropic.Beta.BetaSearchResultBlockParam
 ): Piece {
-  return piece(header, [result.title, ...anthropicTextBlocksTexts(result.content)]);
+  return piece(header, [result.title, result.source, ...anthropicTextBlocksTexts(result.content)]);
 }
 
 type AnthropicToolResultContent = NonNullable<Anthropic.Beta.BetaToolResultBlockParam['content']>;

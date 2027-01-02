@@ -40,6 +40,12 @@ export const CONSENT_USER_KEY_PREFIX = 'consent-accepted-';
 export const AGENT_MODEL_PREFERENCE_KEY = 'agent-model-preference';
 /** The last cloud environment chosen per repository and scope, by choice key. */
 export const LAST_CLOUD_ENVIRONMENT_KEY = 'last-cloud-environment';
+/**
+ * The organization ids observed for the active account whose titles may still
+ * be in the App Intents session catalog, so a relaunch can still clear the
+ * catalog after a membership is lost and the cache has dropped its queries.
+ */
+export const SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY = 'system-search-known-organizations';
 export const REASONING_DEFAULT_EXPANDED_KEY = 'agent-reasoning-default-expanded';
 export const HIDE_THINKING_KEY = 'agent-hide-thinking-details';
 export const REVIEW_REQUESTED_AT_KEY = 'store-review-requested-at';

@@ -4,11 +4,10 @@ import {
   markServiceFeeAssessmentCharged,
   observeServiceFeeAssessmentRefunds,
   prepareServiceFeeAssessmentDecision,
-  sanitizeServiceFeeAssessmentMetadata,
   settleServiceFeeAssessment,
   upsertServiceFeeAssessment,
-  type ServiceFeeAssessmentRecord,
 } from '@kilocode/web-shared/lib/service-fees/assessments';
+import { createMemoryServiceFeeAssessmentStore } from '@kilocode/web-shared/tests/helpers/service-fee-assessment-store.helper';
 import { SERVICE_FEE_ACTIVATION_UNIX_SECONDS } from '@kilocode/web-shared/lib/service-fees/constants';
 import {
   observeServiceFeeDisputeClosed,
@@ -23,62 +22,6 @@ const ACTIVATION = new Date(SERVICE_FEE_ACTIVATION_UNIX_SECONDS * 1000);
 const ASSESSMENT_KEY = 'checkout:22222222-2222-4222-8222-222222222222';
 const CHARGE_ID = 'ch_dispute_1';
 const PAYMENT_INTENT_ID = 'pi_dispute_1';
-
-function cloneRecord(record: ServiceFeeAssessmentRecord): ServiceFeeAssessmentRecord {
-  return { ...record, metadata: { ...record.metadata } };
-}
-
-function createMemoryStore(): ServiceFeeRefundAssessmentStore {
-  const rows = new Map<string, ServiceFeeAssessmentRecord>();
-  const store: ServiceFeeRefundAssessmentStore = {
-    async transact(fn) {
-      return fn(store);
-    },
-    async findByAssessmentKey(assessmentKey) {
-      const row = rows.get(assessmentKey);
-      return row ? cloneRecord(row) : null;
-    },
-    async findByStripeChargeId(stripeChargeId) {
-      const row = [...rows.values()].find(candidate => candidate.stripeChargeId === stripeChargeId);
-      return row ? cloneRecord(row) : null;
-    },
-    async findByStripePaymentIntentId(stripePaymentIntentId) {
-      const row = [...rows.values()].find(
-        candidate => candidate.stripePaymentIntentId === stripePaymentIntentId
-      );
-      return row ? cloneRecord(row) : null;
-    },
-    async findByStripeInvoiceId(stripeInvoiceId) {
-      const row = [...rows.values()].find(
-        candidate => candidate.stripeInvoiceId === stripeInvoiceId
-      );
-      return row ? cloneRecord(row) : null;
-    },
-    async insert(record) {
-      if (rows.has(record.assessmentKey)) {
-        throw new Error(`duplicate assessment_key ${record.assessmentKey}`);
-      }
-      const copy = cloneRecord(record);
-      rows.set(record.assessmentKey, copy);
-      return cloneRecord(copy);
-    },
-    async update(assessmentKey, patch) {
-      const existing = rows.get(assessmentKey);
-      if (!existing) throw new Error(`missing ${assessmentKey}`);
-      const next = {
-        ...existing,
-        ...patch,
-        metadata:
-          patch.metadata !== undefined
-            ? sanitizeServiceFeeAssessmentMetadata(patch.metadata)
-            : { ...existing.metadata },
-      };
-      rows.set(assessmentKey, next);
-      return cloneRecord(next);
-    },
-  };
-  return store;
-}
 
 async function persistCharged(store: ServiceFeeRefundAssessmentStore, chargeLinked = true) {
   const decision = await prepareServiceFeeAssessmentDecision({
@@ -129,7 +72,7 @@ async function persistSettled(store: ServiceFeeRefundAssessmentStore, chargeLink
 
 describe('observeServiceFeeDisputeFundsWithdrawn', () => {
   test('sets the charged fee without touching outcome or refunds', async () => {
-    const store = createMemoryStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistSettled(store);
 
     const withdrawn = await observeServiceFeeDisputeFundsWithdrawn({
@@ -165,7 +108,7 @@ describe('observeServiceFeeDisputeFundsWithdrawn', () => {
   });
 
   test('out-of-order funds withdrawn before paid throws then converges after settlement', async () => {
-    const store = createMemoryStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistCharged(store);
     const dispute = {
       id: 'dp_before_paid',
@@ -217,7 +160,7 @@ describe('observeServiceFeeDisputeFundsWithdrawn', () => {
   });
 
   test('a settled zero-fee assessment has no persisted dispute consequence', async () => {
-    const store = createMemoryStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const decision = await prepareServiceFeeAssessmentDecision({
       assessmentKey: 'checkout:zero-fee-dispute',
       flow: 'personal_top_up',
@@ -251,7 +194,7 @@ describe('observeServiceFeeDisputeFundsWithdrawn', () => {
   });
 
   test('resolves the assessment by payment intent when the charge id is not linked', async () => {
-    const store = createMemoryStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistSettled(store, false);
 
     const withdrawn = await observeServiceFeeDisputeFundsWithdrawn({
@@ -271,7 +214,7 @@ describe('observeServiceFeeDisputeFundsWithdrawn', () => {
 
 describe('observeServiceFeeDisputeClosed', () => {
   test('clears the dispute fee on won and leaves refunds and outcome untouched', async () => {
-    const store = createMemoryStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistSettled(store);
     await observeServiceFeeDisputeFundsWithdrawn({
       store,
@@ -303,7 +246,7 @@ describe('observeServiceFeeDisputeClosed', () => {
   });
 
   test('does not clear the dispute fee when the closed dispute is lost', async () => {
-    const store = createMemoryStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistSettled(store);
     await observeServiceFeeDisputeFundsWithdrawn({
       store,
@@ -323,7 +266,7 @@ describe('observeServiceFeeDisputeClosed', () => {
   });
 
   test('ignores disputes with no matching assessment', async () => {
-    const store = createMemoryStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const result = await observeServiceFeeDisputeFundsWithdrawn({
       store,
       dispute: { id: 'dp_unknown', charge: 'ch_missing' },

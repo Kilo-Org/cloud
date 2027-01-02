@@ -42,6 +42,7 @@ import type {
   ProfileSummary,
   ProfileSummaryWithOwner,
   ProfileVarResponse,
+  RepoBinding,
 } from '@kilocode/cloud-agent-profile';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { useUtsBrowserStatus } from '@/components/auth/uts-browser-status-context';
@@ -60,6 +61,7 @@ export type {
   ProfileSelectorSummary,
   ProfileSummary,
   ProfileSummaryWithOwner,
+  RepoBinding,
 };
 
 export type ProfileVar = ProfileVarResponse;
@@ -547,13 +549,6 @@ function patchCachedCombinedProfileQueries<T extends CombinedProfileMetadataCach
   }
 }
 
-type RepoBindingCacheRow = {
-  repoFullName: string;
-  platform: string;
-  profileId: string;
-  profileName: string;
-};
-
 function patchCachedProfileUpdate(
   queryClient: QueryClient,
   trpc: ReturnType<typeof useTRPC>,
@@ -613,7 +608,7 @@ function patchCachedProfileUpdate(
       return repositories === data.repositories ? data : { ...data, repositories };
     }
   );
-  patchCachedQueryData<RepoBindingCacheRow[]>(
+  patchCachedQueryData<RepoBinding[]>(
     queryClient,
     trpc.agentProfiles.listRepoBindings.queryKey({ organizationId: ownerOrganizationId }),
     data => patchProfileNamedRows(data, profileId, name)

@@ -3,13 +3,8 @@ import { useOrganizationDefaults } from '@/app/api/organizations/hooks';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import type { ModelOption } from '@/components/shared/ModelCombobox';
 import { catalogModelToOption } from '@/components/shared/model-option';
-import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
+import { MODEL_CATALOG_CACHE_OPTIONS } from '@/lib/cloud-agent/constants';
 import type { OrganizationModelAudience } from '@kilocode/app-shared/organizations';
-
-const MODEL_CATALOG_CACHE_OPTIONS = {
-  staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
-  gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
-};
 
 type UseOrganizationModelsReturn = {
   modelOptions: ModelOption[];

@@ -24,7 +24,6 @@ import {
   presetToSpecialist,
   reconcileCouncilVotes,
   resolveCouncilSpecialistSelection,
-  summarizeCouncilManifest,
   upsertCouncilVerdictInBody,
   type SpecialistVote,
 } from './code-review-council.js';
@@ -433,27 +432,6 @@ describe('parseCouncilResultManifest', () => {
     };
     const text = `<!-- ${COUNCIL_RESULT_MARKER_TAG} ${JSON.stringify(huge)} -->`;
     expect(parseCouncilResultManifest(text).status).toBe('invalid');
-  });
-});
-
-describe('summarizeCouncilManifest', () => {
-  it('derives vote + highest severity from findings (model reports neither)', () => {
-    const summary = summarizeCouncilManifest({
-      specialists: [
-        {
-          specialistId: 'security',
-          findings: [
-            { path: 'a.ts', line: 1, severity: 'critical', rationale: 'x' },
-            { path: 'b.ts', line: 2, severity: 'warning', rationale: 'y' },
-          ],
-        },
-        { specialistId: 'performance', findings: [] },
-      ],
-    });
-    expect(summary).toEqual([
-      { specialistId: 'security', vote: 'block', highestSeverity: 'critical', findingsCount: 2 },
-      { specialistId: 'performance', vote: 'pass', highestSeverity: null, findingsCount: 0 },
-    ]);
   });
 });
 

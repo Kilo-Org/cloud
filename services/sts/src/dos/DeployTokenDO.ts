@@ -25,7 +25,7 @@ import {
   type DeployTokenDeleteCause,
   type DeployTokenDeletionResult,
 } from '../audit/events';
-import { AlarmTracker, AuditLog } from '../audit/log';
+import { AlarmTracker, AuditLog, isStalePastAlarm } from '../audit/log';
 import {
   CloudflareTokens,
   cloudflareTime,
@@ -64,7 +64,6 @@ import {
   DEPLOY_TOKEN_WINDOW_CHECK_ATTEMPTS,
   DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS,
   MINTING_FOLDER,
-  RELAY_DELAY_MS,
   RELAY_RETRY_MS,
   type CloudflareDeployPins,
 } from '../constants';
@@ -572,6 +571,27 @@ type LiveWindow = {
   zones: ReadonlySet<string>;
 };
 
+/** The end of the global upstream 429 hold, so a restart keeps honouring `Retry-After`. */
+const CLOUDFLARE_HOLD_UNTIL_KEY = 'cloudflare_hold_until';
+/** The end of the create-only 503 hold, so a restart keeps honouring `Retry-After`. */
+const CLOUDFLARE_CREATE_HOLD_UNTIL_KEY = 'cloudflare_create_hold_until';
+
+/**
+ * Reads a persisted upstream hold. An expired, non-numeric, or non-finite value is treated as no
+ * hold and removed so a stale entry cannot wedge the object.
+ */
+function readStoredHoldUntil(
+  kv: { get(key: string): unknown; delete(key: string): void },
+  key: string,
+  now: number
+): number {
+  const value = kv.get(key);
+  if (value === undefined) return 0;
+  if (typeof value === 'number' && Number.isFinite(value) && value > now) return value;
+  kv.delete(key);
+  return 0;
+}
+
 /** The account's Worker script names at the previous complete window check, and when. */
 const WINDOW_CHECK_SCRIPT_BASELINE_KEY = 'window_check_script_baseline';
 /** The account's Custom Domains (`[hostname, service]` pairs) at the previous check, and when. */
@@ -842,6 +862,12 @@ export class DeployTokenDO extends DurableObject<Env> {
    * minting credential, the alarm makes no Cloudflare call and reads no credential before `until`.
    */
   #credentialHold = { until: 0, holdMs: 0 };
+  /** True while this instance is running the alarm handler. */
+  #servicingAlarm = false;
+  /** True when a scheduling failure left work without a durable alarm to recover. */
+  #alarmRecoveryNeeded = false;
+  /** When the last alarm handler completed, for preserving the owed-deletion retry throttle. */
+  #lastAlarmCompletedAt: number | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -865,6 +891,20 @@ export class DeployTokenDO extends DurableObject<Env> {
         .where(eq(schema.deployTokenCredentialHold.id, 1))
         .get();
       if (hold !== undefined) this.#credentialHold = { until: hold.until, holdMs: hold.holdMs };
+      const now = Date.now();
+      this.#cloudflareHoldUntil = readStoredHoldUntil(
+        this.ctx.storage.kv,
+        CLOUDFLARE_HOLD_UNTIL_KEY,
+        now
+      );
+      this.#cloudflareCreateHoldUntil = readStoredHoldUntil(
+        this.ctx.storage.kv,
+        CLOUDFLARE_CREATE_HOLD_UNTIL_KEY,
+        now
+      );
+      if (!this.#servicingAlarm && !(await this.#hasLiveAlarm(now))) {
+        await this.#tryScheduleAlarm(now, false);
+      }
     });
   }
 
@@ -890,6 +930,10 @@ export class DeployTokenDO extends DurableObject<Env> {
       )
     ) {
       return UNAVAILABLE;
+    }
+    if (this.#alarmRecoveryNeeded && !this.#servicingAlarm) {
+      const now = Date.now();
+      await this.#tryScheduleAlarm(now, false, this.#withinAfterAlarmWindow(now));
     }
     return await runWithRpcTraceContext(traceContext, () => this.#mint(raw));
   }
@@ -1060,6 +1104,13 @@ export class DeployTokenDO extends DurableObject<Env> {
           ? this.#limitFor(caller.workload, grant, attemptStartedAt)
           : this.#runLimitFor(caller, grant.maxPerRun, grant, attemptStartedAt));
       if (limited !== null) {
+        if (!this.#servicingAlarm) {
+          const now = Date.now();
+          if (!(await this.#hasLiveAlarm(now))) {
+            this.#alarm.clear();
+            await this.#tryScheduleAlarm(now, false, this.#withinAfterAlarmWindow(now));
+          }
+        }
         return attempt === 0 ? limited : lastResult;
       }
       const { slot } = this.#db
@@ -1091,7 +1142,12 @@ export class DeployTokenDO extends DurableObject<Env> {
       try {
         this.#ensureSweepScheduled(attemptStartedAt);
         // Should this instance stop during the creation, the alarm finds the row past its budget.
-        await this.#alarm.scheduleAt(deadline);
+        try {
+          await this.#alarm.scheduleAt(deadline);
+        } catch (error) {
+          this.#alarmRecoveryNeeded = true;
+          throw error;
+        }
         outcome = await this.#create(
           slot,
           caller,
@@ -1194,10 +1250,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         .where(eq(schema.deployToken.slot, slot))
         .run();
       if (created.retryAfterMs !== null) {
-        this.#cloudflareCreateHoldUntil = Math.max(
-          this.#cloudflareCreateHoldUntil,
-          Date.now() + created.retryAfterMs
-        );
+        this.#setCloudflareCreateHoldUntil(Date.now() + created.retryAfterMs);
       }
       await this.#auditMintFailed(caller, grant.permissionSet, slot, 'unknown', null);
       const retryDelayMs = created.retryable
@@ -1304,7 +1357,8 @@ export class DeployTokenDO extends DurableObject<Env> {
       .run();
     // The token is handed back now; the full alarm scan runs in `alarm()`, so this only
     // brings the alarm to the sooner of its expiry and the audit relay's delay.
-    await this.#alarm.scheduleAt(Math.min(token.expiresAt, Date.now() + RELAY_DELAY_MS));
+    const handedOverAt = Date.now();
+    await this.#tryScheduleAlarm(handedOverAt, false, this.#withinAfterAlarmWindow(handedOverAt));
     return {
       result: {
         status: 'minted',
@@ -1333,7 +1387,8 @@ export class DeployTokenDO extends DurableObject<Env> {
       .where(eq(schema.deployToken.slot, slot))
       .run();
     await this.#deleteOnce(tokenId);
-    await this.#scheduleAlarm(Date.now(), false);
+    const now = Date.now();
+    await this.#tryScheduleAlarm(now, false, this.#withinAfterAlarmWindow(now));
     return UNAVAILABLE;
   }
 
@@ -1396,6 +1451,10 @@ export class DeployTokenDO extends DurableObject<Env> {
     ) {
       return UNAVAILABLE;
     }
+    if (this.#alarmRecoveryNeeded && !this.#servicingAlarm) {
+      const now = Date.now();
+      await this.#tryScheduleAlarm(now, false, this.#withinAfterAlarmWindow(now));
+    }
     return await runWithRpcTraceContext(traceContext, () => this.#revoke(raw));
   }
 
@@ -1432,7 +1491,8 @@ export class DeployTokenDO extends DurableObject<Env> {
         .run();
     }
     const result = await this.#deleteOnce(input.tokenId);
-    await this.#scheduleAlarm(Date.now(), false);
+    const deletedAt = Date.now();
+    await this.#tryScheduleAlarm(deletedAt, false, this.#withinAfterAlarmWindow(deletedAt));
     return result === 'delete_failed' ? UNAVAILABLE : { status: 'revoked' };
   }
 
@@ -1451,45 +1511,58 @@ export class DeployTokenDO extends DurableObject<Env> {
   }
 
   async #runAlarm(): Promise<void> {
-    this.#alarm.clear();
-    this.#backfillLegacySidecars();
-    let failed = false;
+    this.#servicingAlarm = true;
+    this.#alarmRecoveryNeeded = true;
     try {
-      await this.#audit.relay(this.#stream);
-    } catch (error) {
-      failed = true;
-      console.warn('sts: deploy-token audit relay failed; rows stay for the next alarm', {
-        reason: errorName(error),
-      });
+      this.#alarm.clear();
+      this.#backfillLegacySidecars();
+      let failed = false;
+      try {
+        await this.#audit.relay(this.#stream);
+      } catch (error) {
+        failed = true;
+        console.warn('sts: deploy-token audit relay failed; rows stay for the next alarm', {
+          reason: errorName(error),
+        });
+      }
+      let now = Date.now();
+      expireDeployTokensQuery(this.#db, now).run();
+      await this.#markWithdrawnGrants();
+      await this.#endInterruptedCreations(now);
+      await this.#checkWindowsIfDue(now);
+      // Owed deletions run concurrently: at most `DEPLOY_TOKEN_DELETES_PER_ALARM` distinct
+      // token ids, each deduplicated by `#deleting` in `#deleteOnce` and acting on its own
+      // row. The batch starts only when no credential hold and no Cloudflare 429 wait
+      // forbids a call; a 401 or 429 any deletion earns sets that wait, and the sweep
+      // work below then makes no Cloudflare call this alarm, as before.
+      const owed = this.#owedDeletions(Date.now(), DEPLOY_TOKEN_DELETES_PER_ALARM);
+      const owedIds = owed.flatMap(row => (row.tokenId === null ? [] : [row.tokenId]));
+      if (
+        owedIds.length > 0 &&
+        !this.#credentialHeld(Date.now()) &&
+        Date.now() >= this.#cloudflareResumeAt()
+      ) {
+        await Promise.all(owedIds.map(tokenId => this.#deleteOnce(tokenId)));
+      }
+      // The sweep retries and the sweep itself also gate on `#cloudflareResumeAt()`, so a
+      // hold any deletion just earned stops sweep work here too, with the sweep deferred
+      // to the resume time by `#sweepIfDue` as before.
+      const retried = await this.#retrySweepDeletions(DEPLOY_TOKEN_DELETES_PER_ALARM - owed.length);
+      await this.#sweepIfDue(Date.now(), DEPLOY_TOKEN_DELETES_PER_ALARM - owed.length - retried);
+      now = Date.now();
+      this.#audit.pruneIfDue(now);
+      pruneEndedDeployTokensQuery(this.#db, now - DEPLOY_TOKEN_ROW_RETENTION_MS).all();
+      try {
+        await this.#scheduleAlarm(Date.now(), failed, true);
+        this.#alarmRecoveryNeeded = false;
+      } catch (error) {
+        this.#alarmRecoveryNeeded = true;
+        throw error;
+      }
+    } finally {
+      this.#lastAlarmCompletedAt = Date.now();
+      this.#servicingAlarm = false;
     }
-    let now = Date.now();
-    expireDeployTokensQuery(this.#db, now).run();
-    await this.#markWithdrawnGrants();
-    await this.#endInterruptedCreations(now);
-    await this.#checkWindowsIfDue(now);
-    // Owed deletions run concurrently: at most `DEPLOY_TOKEN_DELETES_PER_ALARM` distinct
-    // token ids, each deduplicated by `#deleting` in `#deleteOnce` and acting on its own
-    // row. The batch starts only when no credential hold and no Cloudflare 429 wait
-    // forbids a call; a 401 or 429 any deletion earns sets that wait, and the sweep
-    // work below then makes no Cloudflare call this alarm, as before.
-    const owed = this.#owedDeletions(Date.now(), DEPLOY_TOKEN_DELETES_PER_ALARM);
-    const owedIds = owed.flatMap(row => (row.tokenId === null ? [] : [row.tokenId]));
-    if (
-      owedIds.length > 0 &&
-      !this.#credentialHeld(Date.now()) &&
-      Date.now() >= this.#cloudflareResumeAt()
-    ) {
-      await Promise.all(owedIds.map(tokenId => this.#deleteOnce(tokenId)));
-    }
-    // The sweep retries and the sweep itself also gate on `#cloudflareResumeAt()`, so a
-    // hold any deletion just earned stops sweep work here too, with the sweep deferred
-    // to the resume time by `#sweepIfDue` as before.
-    const retried = await this.#retrySweepDeletions(DEPLOY_TOKEN_DELETES_PER_ALARM - owed.length);
-    await this.#sweepIfDue(Date.now(), DEPLOY_TOKEN_DELETES_PER_ALARM - owed.length - retried);
-    now = Date.now();
-    this.#audit.pruneIfDue(now);
-    pruneEndedDeployTokensQuery(this.#db, now - DEPLOY_TOKEN_ROW_RETENTION_MS).all();
-    await this.#scheduleAlarm(Date.now(), failed, true);
   }
 
   /**
@@ -1997,6 +2070,20 @@ export class DeployTokenDO extends DurableObject<Env> {
     return Math.max(this.#cloudflareHoldUntil, this.#cloudflareCreateHoldUntil);
   }
 
+  /** Extends the global 429 hold and persists it synchronously before any later `await`. */
+  #setCloudflareHoldUntil(until: number): void {
+    if (until <= this.#cloudflareHoldUntil) return;
+    this.#cloudflareHoldUntil = until;
+    this.ctx.storage.kv.put(CLOUDFLARE_HOLD_UNTIL_KEY, until);
+  }
+
+  /** Extends the create-only 503 hold and persists it synchronously before any later `await`. */
+  #setCloudflareCreateHoldUntil(until: number): void {
+    if (until <= this.#cloudflareCreateHoldUntil) return;
+    this.#cloudflareCreateHoldUntil = until;
+    this.ctx.storage.kv.put(CLOUDFLARE_CREATE_HOLD_UNTIL_KEY, until);
+  }
+
   /** Ends a creation that gave nothing to the caller and made no known token. */
   async #failCreation(
     slot: number,
@@ -2008,7 +2095,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       .set({ state: 'failed', endedAt: now })
       .where(eq(schema.deployToken.slot, slot))
       .run();
-    await this.#scheduleAlarm(now, false);
+    await this.#tryScheduleAlarm(now, false, this.#withinAfterAlarmWindow(now));
     return {
       status: 'unavailable',
       retryAfterSeconds:
@@ -2052,10 +2139,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         .run();
     }
     if (failure.retryAfterMs !== null) {
-      this.#cloudflareHoldUntil = Math.max(
-        this.#cloudflareHoldUntil,
-        Date.now() + failure.retryAfterMs
-      );
+      this.#setCloudflareHoldUntil(Date.now() + failure.retryAfterMs);
     }
   }
 
@@ -3231,6 +3315,42 @@ export class DeployTokenDO extends DurableObject<Env> {
     return row?.at ?? null;
   }
 
+  /** True when a stored alarm is armed and not abandoned in the past. */
+  async #hasLiveAlarm(now: number): Promise<boolean> {
+    try {
+      const stored = await this.ctx.storage.getAlarm();
+      return stored !== null && !isStalePastAlarm(stored, now);
+    } catch (error) {
+      // Treat an unreadable alarm as missing so initialization and refusals still complete and
+      // the scheduling path records recovery for the next call.
+      console.warn('sts: deploy token alarm could not be read', {
+        reason: errorName(error),
+      });
+      return false;
+    }
+  }
+
+  /** True while owed deletions and sweep retries keep the after-alarm retry throttle. */
+  #withinAfterAlarmWindow(now: number): boolean {
+    return (
+      this.#lastAlarmCompletedAt !== null &&
+      now < this.#lastAlarmCompletedAt + DEPLOY_TOKEN_DELETE_RETRY_MS
+    );
+  }
+
+  /** Schedules the next alarm; a storage failure is logged and retried by the next call. */
+  async #tryScheduleAlarm(now: number, failed: boolean, afterAlarm = false): Promise<void> {
+    try {
+      await this.#scheduleAlarm(now, failed, afterAlarm);
+      this.#alarmRecoveryNeeded = false;
+    } catch (error) {
+      this.#alarmRecoveryNeeded = true;
+      console.warn('sts: deploy token alarm could not be scheduled', {
+        reason: errorName(error),
+      });
+    }
+  }
+
   /**
    * Sets the alarm to the earliest of the audit work, the next owed deletion, the next expiry, the
    * next window check, an interrupted creation, the next retry of a failed sweep deletion, the
@@ -3240,14 +3360,16 @@ export class DeployTokenDO extends DurableObject<Env> {
    * owed tokens. Deletions and the window check wait out the credential hold.
    */
   async #scheduleAlarm(now: number, failed: boolean, afterAlarm = false): Promise<void> {
+    // In the alarm handler the retry throttle runs from this run; a later recovery call keeps the
+    // original deadline so it neither shortens nor extends the throttle started by that alarm.
+    const retryFloor =
+      (this.#servicingAlarm ? now : (this.#lastAlarmCompletedAt ?? now)) +
+      DEPLOY_TOKEN_DELETE_RETRY_MS;
     let target = this.#audit.nextAlarmAt(now, failed) ?? Number.POSITIVE_INFINITY;
     const [nextDeletion] = this.#owedDeletions(Number.MAX_SAFE_INTEGER, 1);
     if (nextDeletion !== undefined) {
       const due = Math.max(nextDeletion.deleteRetryAt ?? now, this.#cloudflareResumeAt());
-      target = Math.min(
-        target,
-        afterAlarm ? Math.max(due, now + DEPLOY_TOKEN_DELETE_RETRY_MS) : due
-      );
+      target = Math.min(target, afterAlarm ? Math.max(due, retryFloor) : due);
     }
     const windowCheck = this.#nextWindowCheck();
     if (windowCheck !== null && this.#config.cloudflareDeployAccountId !== null) {
@@ -3264,10 +3386,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         .get()?.at ?? null;
     if (sweepRetry !== null && this.#config.cloudflareDeployAccountId !== null) {
       const due = Math.max(sweepRetry, this.#cloudflareResumeAt());
-      target = Math.min(
-        target,
-        afterAlarm ? Math.max(due, now + DEPLOY_TOKEN_DELETE_RETRY_MS) : due
-      );
+      target = Math.min(target, afterAlarm ? Math.max(due, retryFloor) : due);
     }
     const sweep = this.#db
       .select({ at: schema.deployTokenSweep.nextSweepAt })
@@ -3280,6 +3399,16 @@ export class DeployTokenDO extends DurableObject<Env> {
     const rowPrune = this.#nextRowPruneAt();
     if (rowPrune !== null) target = Math.min(target, rowPrune);
     if (target === Number.POSITIVE_INFINITY) return;
-    await this.#alarm.scheduleAt(Math.max(target, now + 1_000));
+    // Keep the stored alarm no earlier than the active 429 `Retry-After` hold so a cold start
+    // cannot wake inside the wait and attempt Cloudflare calls again. The hold is persisted too;
+    // while it runs, replace an earlier stored alarm outright: `scheduleAt` would keep it and let
+    // the alarm fire inside the wait.
+    const heldUntil = this.#cloudflareHoldUntil > now ? this.#cloudflareHoldUntil : 0;
+    const scheduledAt = Math.max(target, now + 1_000, heldUntil);
+    if (heldUntil > 0) {
+      await this.#alarm.replaceAt(scheduledAt);
+    } else {
+      await this.#alarm.scheduleAt(scheduledAt);
+    }
   }
 }

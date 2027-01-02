@@ -577,9 +577,9 @@ describe('Cloud Agent Next Web sender', () => {
 const billingReads = [
   [
     'Code Review',
-    () => ReviewBilling.isCodeReviewComputeBillingEnabled({ type: 'org', id: 'org-fixture' }),
+    () => ReviewBilling.readCodeReviewComputeBilling({ type: 'org', id: 'org-fixture' }),
     { enabled: true },
-    true,
+    { enabled: true },
   ],
   [
     'personal container',
@@ -669,7 +669,7 @@ describe.each(billingReads)('%s billing deadline', (_label, read, data, value) =
     await jest.advanceTimersByTimeAsync(8_001);
     body.enqueue(new TextEncoder().encode(JSON.stringify(data)));
     body.close();
-    await expect(pending).resolves.toBe(value);
+    await expect(pending).resolves.toEqual(value);
     const request = wireRequest(fetch);
     expect(request.redirect).toBe('follow');
     expect(request.headers.get('x-internal-api-key')).toBe('legacy-fixture');
@@ -688,7 +688,7 @@ describe('Cloud Agent Next internal HTTP sender', () => {
       'GET',
       '/internal/code-review/billing/org/org-fixture',
       'code-review-billing.read',
-      () => ReviewBilling.isCodeReviewComputeBillingEnabled({ type: 'org', id: organizationId }),
+      () => ReviewBilling.readCodeReviewComputeBilling({ type: 'org', id: organizationId }),
       { enabled: true },
     ],
     [

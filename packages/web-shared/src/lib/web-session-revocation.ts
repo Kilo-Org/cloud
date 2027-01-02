@@ -132,16 +132,6 @@ export async function isWebSessionRevoked(
   return row !== undefined;
 }
 
-/** Delete a user's revoked-session rows as part of hard deletion/anonymization. */
-export async function deleteWebSessionRevocationsForUser(
-  fromDb: DrizzleConnection,
-  kiloUserId: User['id']
-): Promise<void> {
-  await fromDb
-    .delete(web_session_revoked_sessions)
-    .where(eq(web_session_revoked_sessions.kilo_user_id, kiloUserId));
-}
-
 /** Rows one revoked-session delete statement removes at most. */
 export const WEB_SESSION_REVOCATION_CLEANUP_BATCH_SIZE = 1_000;
 /** Delete statements one revoked-session cleanup run issues at most. */

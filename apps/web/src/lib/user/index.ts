@@ -4067,7 +4067,7 @@ export async function getCrossAccountEmailConflicts(
         primaryEmailMatches.some(match =>
           match.normalizedEmail
             ? match.normalizedEmail === normalizedEmail
-            : match.primaryEmail.toLowerCase() === lowerEmail
+            : normalizeEmail(match.primaryEmail) === normalizedEmail
         );
       return [email, hasConflict];
     })

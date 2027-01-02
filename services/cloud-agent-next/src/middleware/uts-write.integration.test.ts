@@ -18,6 +18,7 @@ import { createSessionWorktreeChangesHandlers } from '../router/handlers/session
 import { createTrpcContext } from '../trpc-context.js';
 import type * as QueueMessageModule from '../session/queue-message.js';
 import type * as ModelPreflightModule from '../session/model-preflight.js';
+import type * as WorkspaceAuthorityRenewalModule from '../session/workspace-authority-renewal.js';
 import type * as SessionMetadataModule from '../session/metadata.js';
 import type { Env } from '../types.js';
 
@@ -62,6 +63,15 @@ vi.mock('../session/queue-message.js', async importOriginal => ({
   ...(await importOriginal<typeof QueueMessageModule>()),
   preflightAndQueuePromptMessage: enqueue,
   preflightRuntimeAuthorizationRecovery: vi.fn(),
+  inspectRuntimeAuthorizationStatus: vi.fn(async () => ({
+    workspaceSessionId: undefined,
+    decodedClaims: null,
+  })),
+  completeRuntimeAuthorizationRecovery: vi.fn(async () => undefined),
+}));
+vi.mock('../session/workspace-authority-renewal.js', async importOriginal => ({
+  ...(await importOriginal<typeof WorkspaceAuthorityRenewalModule>()),
+  renewWorkspaceAuthorityForUserSend: vi.fn(async () => undefined),
 }));
 vi.mock('../session/prepared-session-admission.js', () => ({
   replayPreparedInitialMessageIfAlreadyAdmitted: vi.fn(),

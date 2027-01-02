@@ -2,7 +2,7 @@ import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  SESSION_METRICS_WINDOW_MAX_BYTES,
+  SESSION_METRICS_WINDOW_MAX_ROW_BYTES,
   readSessionMetricsWindow,
 } from './session-metrics-window';
 
@@ -59,23 +59,25 @@ function createFakeDb(rows: FakeRow[]) {
 
 describe('readSessionMetricsWindow', () => {
   it('uses projected byte lengths without encoding row bodies', () => {
+    // Every fill row sits below the per-row ceiling, so only the cumulative total byte budget
+    // can stop the read: eight fill rows fit after the newest row, and the ninth crosses it.
+    const fillBytes = SESSION_METRICS_WINDOW_MAX_ROW_BYTES - 1;
+    const fillRows = Array.from({ length: 9 }, (_, index) => ({
+      id: 9 - index,
+      item_id: `message/fill-${index}`,
+      item_type: 'message',
+      item_data: 'x',
+      body_bytes: fillBytes,
+    }));
     const harness = createFakeDb([
       {
-        id: 2,
+        id: 10,
         item_id: 'message/newest',
         item_type: 'message',
         item_data: '界',
         body_bytes: 3,
       },
-      {
-        id: 1,
-        item_id: 'message/older',
-        item_type: 'message',
-        item_data: 'abc',
-        // The projected length says this row would cross the total byte ceiling even though
-        // the body text is short enough to fit if its JavaScript length were measured.
-        body_bytes: SESSION_METRICS_WINDOW_MAX_BYTES - 2,
-      },
+      ...fillRows,
     ]);
     const encode = vi.spyOn(TextEncoder.prototype, 'encode');
     try {
@@ -83,8 +85,11 @@ describe('readSessionMetricsWindow', () => {
 
       expect(encode).not.toHaveBeenCalled();
       expect(window).toEqual({
-        rows: [{ item_type: 'message', item_data: '界' }],
-        rowCount: 2,
+        rows: [
+          ...Array.from({ length: 8 }, () => ({ item_type: 'message', item_data: 'x' })),
+          { item_type: 'message', item_data: '界' },
+        ],
+        rowCount: 10,
         bounded: true,
       });
     } finally {

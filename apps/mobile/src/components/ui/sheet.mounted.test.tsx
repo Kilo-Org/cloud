@@ -4,25 +4,22 @@
 // through the dismiss animation. Consumers assert their own content; this suite
 // pins the wrapper's contract with `@expo/ui/community/bottom-sheet`.
 
-import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
-  createElement,
-  type ReactElement,
-  type ReactNode,
-  useEffect,
-  useRef,
-  useState,
-} from 'react';
-import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
+  mountSheet as mount,
+  nativeSheet,
+  resetSheetTestState,
+  sheet,
+  updateSheet,
+} from './sheet.mounted.test-helpers';
+
+import { act } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { Sheet } from '@/components/ui/sheet';
 import {
   isSheetTouchHeld,
   SHEET_TOUCH_HOLD_MS,
   SHEET_TOUCH_SETTLE_MS,
 } from '@/lib/sheet-touch-guard';
-import { renderWithProviders } from '@/test/render-with-providers';
 
 const theme = vi.hoisted(() => ({ colors: { card: '#1F1F24' } }));
 
@@ -32,149 +29,9 @@ const DISMISS_REPORT_TIMEOUT_MS = 1000;
 vi.mock('@/lib/hooks/use-theme-colors', () => ({ useThemeColors: () => theme.colors }));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, View: 'View' }));
 
-// Models the parts of `@expo/ui/community/bottom-sheet` this suite depends on:
-// `index` drives a native presentation, a dismissal reports through a guard that
-// is only cleared when `index` returns to >= 0, the report turns the native
-// presentation off, and the report itself does not re-present. A report landing
-// after a reopen therefore leaves the library `presented=false`, and re-asking
-// for the index it already has restarts nothing — which is why the wrapper holds
-// `index` at -1 until the report and only then asks for 0.
-const nativeSheet = vi.hoisted(() => ({
-  mounts: 0,
-  // One handle per mounted instance, kept after it unmounts: a report from an
-  // instance the wrapper replaced is exactly what the deadline has to fence.
-  handles: [] as { dismiss: () => void }[],
-  // Android's BottomSheet fires its close callbacks synchronously from the
-  // `index === -1` effect; iOS fires them from the native dismiss event later.
-  synchronous: false,
-  dismiss: (): void => undefined,
-  // The iOS sheet reports a dimmed-area tap through this prop instead of
-  // dismissing on its own.
-  backdropTap: (): void => undefined,
-  // What the wrapper last asked the native sheet to gate its report with.
-  dismissGestures: true,
-}));
-
-vi.mock('@expo/ui/community/bottom-sheet', () => {
-  type NativeSheetProps = {
-    index: number;
-    dismissGestures?: boolean;
-    onClose?: () => void;
-    onDismiss?: () => void;
-    onBackdropTap?: () => void;
-    children?: ReactNode;
-  };
-
-  function NativeSheetStub(props: NativeSheetProps) {
-    const { index, dismissGestures = true, onClose, onDismiss, onBackdropTap } = props;
-    const [presented, setPresented] = useState(index >= 0);
-    const closedRef = useRef(index < 0);
-    const closeRef = useRef(onClose);
-    closeRef.current = onClose;
-    const dismissRef = useRef(onDismiss);
-    dismissRef.current = onDismiss;
-
-    useEffect(() => {
-      if (index === -1) {
-        setPresented(false);
-        // Android's BottomSheet runs `fireCloseCallbacks` from this branch
-        // (BottomSheet.android.tsx), i.e. synchronously in a layout effect;
-        // iOS reports later from the native dismiss event via nativeSheet.dismiss().
-        if (nativeSheet.synchronous) {
-          nativeSheet.dismiss();
-        }
-      } else {
-        closedRef.current = false;
-        setPresented(true);
-      }
-    }, [index]);
-
-    useEffect(() => {
-      nativeSheet.mounts += 1;
-    }, []);
-
-    const handle = useRef({ dismiss: () => undefined });
-    useEffect(() => {
-      nativeSheet.handles.push(handle.current);
-    }, []);
-    // Re-registered every commit so a test always drives the live handlers.
-    useEffect(() => {
-      handle.current.dismiss = () => {
-        if (closedRef.current) {
-          return;
-        }
-        closedRef.current = true;
-        setPresented(false);
-        closeRef.current?.();
-        dismissRef.current?.();
-      };
-      nativeSheet.dismiss = handle.current.dismiss;
-      // The iOS sheet reports a dimmed-area tap only while the gesture is on
-      // (repo-local `BottomSheet.ios` passes `dismissOnBackdropTap: dismissGestures`).
-      nativeSheet.backdropTap = () => {
-        if (!dismissGestures) {
-          return;
-        }
-        onBackdropTap?.();
-      };
-      nativeSheet.dismissGestures = dismissGestures;
-    });
-
-    // `presented` goes through the host props so the suite can observe the
-    // native presentation state without reaching into the stub.
-    return createElement('BottomSheet', { ...props, presented });
-  }
-
-  return { BottomSheet: NativeSheetStub };
-});
-
-type SheetProps = Parameters<typeof Sheet>[0];
-
-const mounted: { unmount: () => void }[] = [];
-
-function sheetElement(props: Partial<SheetProps>): ReactElement {
-  const { children = createElement('View', { testID: 'sheet-content' }), ...rest } = props;
-  // `createElement`'s typings require `children` inside the props object for a
-  // component that declares it required, so the JSX rule's preference does not
-  // apply to this call shape.
-  // eslint-disable-next-line react/no-children-prop -- createElement, not JSX
-  return createElement(Sheet, { visible: true, onClose: () => undefined, children, ...rest });
-}
-
-async function mount(props: Partial<SheetProps> = {}) {
-  const ui = await renderWithProviders(sheetElement(props));
-  mounted.push(ui);
-  return ui;
-}
-
-async function updateSheet(
-  renderer: ReactTestRenderer,
-  queryClient: QueryClient,
-  props: Partial<SheetProps>
-): Promise<void> {
-  await act(async () => {
-    renderer.update(
-      createElement(QueryClientProvider, { client: queryClient }, sheetElement(props))
-    );
-    await Promise.resolve();
-  });
-}
-
-function sheet(renderer: ReactTestRenderer): ReactTestInstance | undefined {
-  return renderer.root.findAll(node => (node.type as string) === 'BottomSheet')[0];
-}
-
 beforeEach(() => {
   theme.colors.card = '#1F1F24';
-  nativeSheet.mounts = 0;
-  nativeSheet.handles.length = 0;
-  nativeSheet.synchronous = false;
-  nativeSheet.dismiss = () => undefined;
-  nativeSheet.backdropTap = () => undefined;
-  nativeSheet.dismissGestures = true;
-  for (const ui of mounted.splice(0)) {
-    ui.unmount();
-  }
+  resetSheetTestState();
 });
 
 afterEach(() => {
@@ -215,43 +72,43 @@ describe('Sheet', () => {
   });
 
   it('keeps the same background style identity across unrelated rerenders', async () => {
-    const { renderer, queryClient } = await mount({ snapPoints: ['50%'] });
+    const { renderer } = await mount({ snapPoints: ['50%'] });
     const initial = sheet(renderer)?.props.backgroundStyle;
     expect(initial).toEqual({ backgroundColor: '#1F1F24' });
 
-    await updateSheet(renderer, queryClient, { snapPoints: ['50%'] });
-    await updateSheet(renderer, queryClient, { snapPoints: ['50%'] });
+    await updateSheet(renderer, { snapPoints: ['50%'] });
+    await updateSheet(renderer, { snapPoints: ['50%'] });
 
     const current = sheet(renderer)?.props.backgroundStyle;
     expect(current).toBe(initial);
   });
 
   it('updates the background style when the background override changes', async () => {
-    const { renderer, queryClient } = await mount({ background: '#FF0000' });
+    const { renderer } = await mount({ background: '#FF0000' });
     const initial = sheet(renderer)?.props.backgroundStyle;
     expect(initial).toEqual({ backgroundColor: '#FF0000' });
 
-    await updateSheet(renderer, queryClient, { background: '#00FF00' });
+    await updateSheet(renderer, { background: '#00FF00' });
     const updated = sheet(renderer)?.props.backgroundStyle;
     expect(updated).toEqual({ backgroundColor: '#00FF00' });
     expect(updated).not.toBe(initial);
 
-    await updateSheet(renderer, queryClient, { background: '#00FF00' });
+    await updateSheet(renderer, { background: '#00FF00' });
     expect(sheet(renderer)?.props.backgroundStyle).toBe(updated);
   });
 
   it('updates the background style when the theme card colour changes', async () => {
-    const { renderer, queryClient } = await mount();
+    const { renderer } = await mount();
     const initial = sheet(renderer)?.props.backgroundStyle;
     expect(initial).toEqual({ backgroundColor: '#1F1F24' });
 
     theme.colors.card = '#2B2B30';
-    await updateSheet(renderer, queryClient, {});
+    await updateSheet(renderer, {});
     const updated = sheet(renderer)?.props.backgroundStyle;
     expect(updated).toEqual({ backgroundColor: '#2B2B30' });
     expect(updated).not.toBe(initial);
 
-    await updateSheet(renderer, queryClient, {});
+    await updateSheet(renderer, {});
     expect(sheet(renderer)?.props.backgroundStyle).toBe(updated);
   });
 
@@ -296,9 +153,9 @@ describe('Sheet', () => {
   it('starts the dismiss animation and unmounts only once the native sheet reports it', async () => {
     const onClose = vi.fn<() => void>();
     const onDismiss = vi.fn<() => void>();
-    const { renderer, queryClient } = await mount({ onClose, onDismiss });
+    const { renderer } = await mount({ onClose, onDismiss });
 
-    await updateSheet(renderer, queryClient, { visible: false, onClose, onDismiss });
+    await updateSheet(renderer, { visible: false, onClose, onDismiss });
 
     const closing = sheet(renderer);
     if (!closing) {
@@ -338,20 +195,20 @@ describe('Sheet', () => {
     nativeSheet.synchronous = true;
     const onClose = vi.fn<() => void>();
     const onDismiss = vi.fn<() => void>();
-    const { renderer, queryClient } = await mount({ onClose, onDismiss });
+    const { renderer } = await mount({ onClose, onDismiss });
 
-    await updateSheet(renderer, queryClient, { visible: false, onClose, onDismiss });
+    await updateSheet(renderer, { visible: false, onClose, onDismiss });
 
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(sheet(renderer)).toBeUndefined();
 
-    await updateSheet(renderer, queryClient, { visible: true, onClose, onDismiss });
+    await updateSheet(renderer, { visible: true, onClose, onDismiss });
     expect(sheet(renderer)?.props.index).toBe(0);
     expect(sheet(renderer)?.props.presented).toBe(true);
 
     // And a later close still dismisses.
-    await updateSheet(renderer, queryClient, { visible: false, onClose, onDismiss });
+    await updateSheet(renderer, { visible: false, onClose, onDismiss });
     expect(onDismiss).toHaveBeenCalledTimes(2);
     expect(sheet(renderer)).toBeUndefined();
   });
@@ -359,15 +216,15 @@ describe('Sheet', () => {
   it('re-presents a reopened sheet when the superseded dismiss reports late, and the next dismissal still lands', async () => {
     const onClose = vi.fn<() => void>();
     const onDismiss = vi.fn<() => void>();
-    const { renderer, queryClient } = await mount({ onClose, onDismiss });
+    const { renderer } = await mount({ onClose, onDismiss });
     const mountsAtStart = nativeSheet.mounts;
 
     // Close, then reopen before the native dismissal reports back.
-    await updateSheet(renderer, queryClient, { visible: false, onClose, onDismiss });
+    await updateSheet(renderer, { visible: false, onClose, onDismiss });
     expect(sheet(renderer)?.props.index).toBe(-1);
     expect(sheet(renderer)?.props.presented).toBe(false);
 
-    await updateSheet(renderer, queryClient, { visible: true, onClose, onDismiss });
+    await updateSheet(renderer, { visible: true, onClose, onDismiss });
     expect(sheet(renderer)?.props.index).toBe(-1);
     expect(sheet(renderer)?.props.presented).toBe(false);
     // The host is not remounted to recover: that presentation is what the native
@@ -389,7 +246,7 @@ describe('Sheet', () => {
 
     // A dismissal that follows the reopen is a real one: it ends the sheet and
     // reports exactly once.
-    await updateSheet(renderer, queryClient, { visible: false, onClose, onDismiss });
+    await updateSheet(renderer, { visible: false, onClose, onDismiss });
     await act(async () => {
       nativeSheet.dismiss();
       await Promise.resolve();
@@ -407,14 +264,14 @@ describe('Sheet', () => {
     vi.useFakeTimers();
     const onClose = vi.fn<() => void>();
     const onDismiss = vi.fn<() => void>();
-    const { renderer, queryClient } = await mount({ onClose, onDismiss });
+    const { renderer } = await mount({ onClose, onDismiss });
 
     expect(isSheetTouchHeld()).toBe(true);
 
-    await updateSheet(renderer, queryClient, { visible: true, onClose, onDismiss });
+    await updateSheet(renderer, { visible: true, onClose, onDismiss });
     expect(isSheetTouchHeld()).toBe(true);
 
-    await updateSheet(renderer, queryClient, { visible: false, onClose, onDismiss });
+    await updateSheet(renderer, { visible: false, onClose, onDismiss });
     await act(async () => {
       nativeSheet.dismiss();
       await Promise.resolve();
@@ -424,15 +281,15 @@ describe('Sheet', () => {
     await settleTimers(SHEET_TOUCH_SETTLE_MS + 1);
     expect(isSheetTouchHeld()).toBe(false);
 
-    await updateSheet(renderer, queryClient, { visible: true, onClose, onDismiss });
+    await updateSheet(renderer, { visible: true, onClose, onDismiss });
     expect(isSheetTouchHeld()).toBe(true);
   });
 
   it('keeps the app window touch from the close request through the settle window', async () => {
     vi.useFakeTimers();
-    const { renderer, queryClient } = await mount();
+    const { renderer } = await mount();
 
-    await updateSheet(renderer, queryClient, { visible: false });
+    await updateSheet(renderer, { visible: false });
     // Still closing: the sheet is mounted and no dismissal has reported.
     expect(sheet(renderer)?.props.index).toBe(-1);
     expect(isSheetTouchHeld()).toBe(true);
@@ -451,11 +308,11 @@ describe('Sheet', () => {
     vi.useFakeTimers();
     const onClose = vi.fn<() => void>();
     const onDismiss = vi.fn<() => void>();
-    const { renderer, queryClient } = await mount({ onClose, onDismiss });
+    const { renderer } = await mount({ onClose, onDismiss });
 
     // First dismissal. The report arms the settle hold here, in `onDismiss`,
     // not in a state step that could only flip once.
-    await updateSheet(renderer, queryClient, { visible: false, onClose, onDismiss });
+    await updateSheet(renderer, { visible: false, onClose, onDismiss });
     expect(isSheetTouchHeld()).toBe(true);
     await act(async () => {
       nativeSheet.dismiss();
@@ -467,8 +324,8 @@ describe('Sheet', () => {
 
     // Reopen; the sheet is the same instance, so the second dismissal proves
     // the first report's hold did not leave a shape that swallows the second.
-    await updateSheet(renderer, queryClient, { visible: true, onClose, onDismiss });
-    await updateSheet(renderer, queryClient, { visible: false, onClose, onDismiss });
+    await updateSheet(renderer, { visible: true, onClose, onDismiss });
+    await updateSheet(renderer, { visible: false, onClose, onDismiss });
     expect(isSheetTouchHeld()).toBe(true);
     await act(async () => {
       nativeSheet.dismiss();
@@ -481,9 +338,9 @@ describe('Sheet', () => {
 
   it('releases the dismissal hold on its bound when the native sheet never reports', async () => {
     vi.useFakeTimers();
-    const { renderer, queryClient } = await mount();
+    const { renderer } = await mount();
 
-    await updateSheet(renderer, queryClient, { visible: false });
+    await updateSheet(renderer, { visible: false });
     expect(isSheetTouchHeld()).toBe(true);
 
     // No `nativeSheet.dismiss()` here: a dismissal the platform never reports
@@ -564,12 +421,12 @@ describe('Sheet', () => {
     vi.useFakeTimers();
     const onClose = vi.fn<() => void>();
     const onDismiss = vi.fn<() => void>();
-    const { renderer, queryClient } = await mount({ onClose, onDismiss });
+    const { renderer } = await mount({ onClose, onDismiss });
 
     // Close, then reopen the same content before the native sheet reports. The
     // dismissal stays owed, so the sheet keeps `index` -1 until it reports.
-    await updateSheet(renderer, queryClient, { visible: false, onClose, onDismiss });
-    await updateSheet(renderer, queryClient, { visible: true, onClose, onDismiss });
+    await updateSheet(renderer, { visible: false, onClose, onDismiss });
+    await updateSheet(renderer, { visible: true, onClose, onDismiss });
     expect(sheet(renderer)?.props.index).toBe(-1);
     const replaced = nativeSheet.handles.at(-1);
 
@@ -607,12 +464,12 @@ describe('Sheet', () => {
   it('closes on a swipe after a dismissal the caller reopened past', async () => {
     const onClose = vi.fn<() => void>();
     const onDismiss = vi.fn<() => void>();
-    const { renderer, queryClient } = await mount({ onClose, onDismiss });
+    const { renderer } = await mount({ onClose, onDismiss });
 
     // Close, reopen while the dismissal is in flight, then let it report. The
     // reopened sheet is presented again, so it is a live presentation.
-    await updateSheet(renderer, queryClient, { visible: false, onClose, onDismiss });
-    await updateSheet(renderer, queryClient, { visible: true, onClose, onDismiss });
+    await updateSheet(renderer, { visible: false, onClose, onDismiss });
+    await updateSheet(renderer, { visible: true, onClose, onDismiss });
     await act(async () => {
       nativeSheet.dismiss();
       await Promise.resolve();
@@ -662,12 +519,12 @@ describe('Sheet', () => {
     vi.useFakeTimers();
     const onClose = vi.fn<() => void>();
     const onDismiss = vi.fn<() => void>();
-    const { renderer, queryClient } = await mount({ onClose, onDismiss });
+    const { renderer } = await mount({ onClose, onDismiss });
 
     // The caller closes the sheet. From here a parent that publishes state while
     // the dismissal is in flight hands the sheet a fresh handler identity on
     // every render, the way an inline arrow at a call site does.
-    await updateSheet(renderer, queryClient, { visible: false, onClose, onDismiss });
+    await updateSheet(renderer, { visible: false, onClose, onDismiss });
 
     // Nine renders inside the bound. The deadline belongs to the dismissal, not
     // to a render: each one must leave the armed timeout alone.
@@ -675,7 +532,7 @@ describe('Sheet', () => {
       // eslint-disable-next-line no-await-in-loop -- each render must land before the next one replaces it
       await settleTimers(100);
       // eslint-disable-next-line no-await-in-loop -- each render must land before the next one replaces it
-      await updateSheet(renderer, queryClient, {
+      await updateSheet(renderer, {
         visible: false,
         onClose: () => {
           onClose();
@@ -700,7 +557,7 @@ describe('Sheet', () => {
     vi.useFakeTimers();
     const onClose = vi.fn<() => void>();
     const onDismiss = vi.fn<() => void>();
-    const { renderer, queryClient } = await mount({ onClose, onDismiss });
+    const { renderer } = await mount({ onClose, onDismiss });
     const node = sheet(renderer);
     if (!node) {
       throw new Error('sheet not rendered');
@@ -720,7 +577,7 @@ describe('Sheet', () => {
       // eslint-disable-next-line no-await-in-loop -- each render must land before the next one replaces it
       await settleTimers(100);
       // eslint-disable-next-line no-await-in-loop -- each render must land before the next one replaces it
-      await updateSheet(renderer, queryClient, {
+      await updateSheet(renderer, {
         visible: true,
         onClose: () => {
           onClose();

@@ -77,3 +77,11 @@ test('accepts guarded handlers, other router methods, array pushes, and pushes o
   assert.deepEqual(report.diagnostics, []);
   assert.equal(exitCode, 0);
 });
+
+test('ignores computed identifier keys in destructuring patterns', async () => {
+  const { exitCode, stdout } = await runOxlint('computed-keys.tsx');
+  const report = JSON.parse(stdout) as OxlintOutput;
+
+  assert.deepEqual(report.diagnostics, []);
+  assert.equal(exitCode, 0);
+});

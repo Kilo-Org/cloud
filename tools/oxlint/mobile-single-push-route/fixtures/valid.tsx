@@ -19,12 +19,15 @@ declare const CustomRow: (props: {
 }) => unknown;
 declare const isActive: boolean;
 declare const items: string[];
+declare const push: string;
 
 export function GuardedPushScreen() {
   const router = useRouter();
   const navigation = useNavigation();
   const { push: pushFromUseRouter } = useRouter();
   const { push: pushFromNavigation } = useNavigation();
+  const { push } = useRouter();
+  const { [push]: localPushBinding } = useRouter();
   const pushOnce = useSinglePushRoute();
   const pushFromHook = useSinglePushRoute();
   const pushAgentHrefOnce = (href: string) => {
@@ -46,6 +49,10 @@ export function GuardedPushScreen() {
     router.push('/helper');
   };
 
+  const openComputedBinding = () => {
+    localPushBinding('/computed-binding');
+  };
+
   return (
     <>
       <Pressable onPress={() => pushOnce('/a')} />
@@ -55,6 +62,14 @@ export function GuardedPushScreen() {
       <Pressable onPress={() => router.replace('/d')} />
       <Pressable onPress={() => router.back()} />
       <Pressable onPress={() => items.push('/e')} />
+      <Pressable onPress={() => localPushBinding('/computed')} />
+      <Pressable onPress={openComputedBinding} />
+      <Pressable
+        onPress={async () => {
+          const { [router]: computedRouter } = await import('expo-router');
+          computedRouter.push('/computed-dynamic-helper');
+        }}
+      />
       <Pressable onPress={() => navigation.push('/f')} />
       <Pressable onPress={() => pushFromNavigation('/f-nav')} />
       <Pressable onPress={isActive ? () => pushOnce('/g') : () => router.replace('/h')} />

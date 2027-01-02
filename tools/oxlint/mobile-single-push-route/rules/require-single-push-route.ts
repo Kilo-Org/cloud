@@ -33,9 +33,7 @@ function memberPropertyName(member: ESTree.MemberExpression): string | null {
 function propertyKeyName(property: ESTree.BindingProperty): string | null {
   const key = property.key as ESTree.Node;
   if (property.computed) {
-    if (key.type === 'Literal' && typeof key.value === 'string') return key.value;
-    if (key.type === 'Identifier') return key.name;
-    return null;
+    return key.type === 'Literal' && typeof key.value === 'string' ? key.value : null;
   }
   if (key.type === 'Identifier') return key.name;
   if (key.type === 'Literal' && typeof key.value === 'string') return key.value;

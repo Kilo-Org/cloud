@@ -30,7 +30,7 @@ import { DECIDER_CASES } from './datasets/decider-cases';
 import { BenchmarkModelCatalogSchema } from './platform-models';
 import { computeEngineIdentity } from './run';
 import { countCurrentProfilesByStatus, listCurrentPlatformProfileStatuses } from './db';
-import { saveBenchmarkConfig } from './config';
+import { invalidateBenchmarkConfigPolicyCache, saveBenchmarkConfig } from './config';
 import { app } from './index';
 import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
 
@@ -2943,6 +2943,7 @@ describe('inert pending rows are not queue work (real migrated SQLite)', () => {
     });
 
     sqlite.prepare('DELETE FROM config_classifier_models').run();
+    invalidateBenchmarkConfigPolicyCache(counted);
     const missingClassifier = await requestStatus();
     expect(missingClassifier.status).toBe(400);
     await expect(missingClassifier.json()).resolves.toEqual({
@@ -2954,6 +2955,7 @@ describe('inert pending rows are not queue work (real migrated SQLite)', () => {
       )
       .run();
     sqlite.prepare('DELETE FROM config_decider_models').run();
+    invalidateBenchmarkConfigPolicyCache(counted);
     const missingDecider = await requestStatus();
     expect(missingDecider.status).toBe(400);
     await expect(missingDecider.json()).resolves.toEqual({

@@ -1,14 +1,76 @@
 import { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveEffectivePolicy } from '@kilocode/auto-routing-contracts';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import {
   getBenchmarkConfig,
   getBenchmarkConfigPolicy,
+  invalidateBenchmarkConfigPolicyCache,
   mapConfigRows,
   saveBenchmarkConfig,
   toDeciderModelRows,
 } from './config';
+
+beforeEach(() => {
+  invalidateBenchmarkConfigPolicyCache();
+});
+
+function countedD1(db: D1Database, onRoundTrip: () => void): D1Database {
+  return new Proxy(db, {
+    get(target, property) {
+      if (property === 'prepare') {
+        return (query: string) => {
+          onRoundTrip();
+          return target.prepare(query);
+        };
+      }
+      const value = Reflect.get(target, property);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as D1Database;
+}
+
+function gatedD1(db: D1Database, gate: Promise<void>, entered: () => void): D1Database {
+  let delayed = true;
+  function wrapStatement(statement: D1PreparedStatement): D1PreparedStatement {
+    return new Proxy(statement, {
+      get(target, property) {
+        const value = Reflect.get(target, property);
+        if (property === 'bind') {
+          return (...args: unknown[]) =>
+            wrapStatement(
+              (value as (...values: unknown[]) => D1PreparedStatement).apply(target, args)
+            );
+        }
+        if (
+          property === 'first' ||
+          property === 'all' ||
+          property === 'raw' ||
+          property === 'run'
+        ) {
+          return async (...args: unknown[]) => {
+            if (delayed) {
+              delayed = false;
+              entered();
+              await gate;
+            }
+            return (value as (...values: unknown[]) => unknown).apply(target, args);
+          };
+        }
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1PreparedStatement;
+  }
+  return new Proxy(db, {
+    get(target, property) {
+      if (property === 'prepare') {
+        return (query: string) => wrapStatement(target.prepare(query));
+      }
+      const value = Reflect.get(target, property);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as D1Database;
+}
 
 const configRow = {
   min_accuracy: 0.85,
@@ -284,6 +346,7 @@ describe('platform model configuration', () => {
       expect(await getBenchmarkConfigPolicy(db)).not.toBeNull();
 
       sqlite.prepare(`DELETE FROM config_classifier_models`).run();
+      invalidateBenchmarkConfigPolicyCache(db);
       expect(await getBenchmarkConfigPolicy(db)).toBeNull();
       expect(await getBenchmarkConfig(db)).toBeNull();
 
@@ -291,15 +354,211 @@ describe('platform model configuration', () => {
         .prepare(`INSERT INTO config_classifier_models (router, model) VALUES ('efficient', 'c')`)
         .run();
       sqlite.prepare(`DELETE FROM config_decider_models`).run();
+      invalidateBenchmarkConfigPolicyCache(db);
       expect(await getBenchmarkConfigPolicy(db)).toBeNull();
       expect(await getBenchmarkConfig(db)).toBeNull();
 
       sqlite
         .prepare(`INSERT INTO config_decider_models (router, model) VALUES ('efficient', 'd')`)
         .run();
+      invalidateBenchmarkConfigPolicyCache(db);
       expect(await getBenchmarkConfigPolicy(db)).not.toBeNull();
       sqlite.prepare(`DELETE FROM benchmark_config`).run();
+      invalidateBenchmarkConfigPolicyCache(db);
       expect(await getBenchmarkConfigPolicy(db)).toBeNull();
+      sqlite.close();
+    });
+
+    it('serves repeated reads from cache without another D1 round trip', async () => {
+      const { sqlite, db } = setup();
+      await saveBenchmarkConfig(db, savedConfig, 'admin');
+      let roundTrips = 0;
+      const counted = countedD1(db, () => {
+        roundTrips += 1;
+      });
+
+      const first = await getBenchmarkConfigPolicy(counted);
+      expect(first).not.toBeNull();
+      const second = await getBenchmarkConfigPolicy(counted);
+      expect(second).toBe(first);
+      expect(roundTrips).toBe(1);
+      sqlite.close();
+    });
+
+    it('isolates cached policies per router and per database binding', async () => {
+      const first = setup();
+      const second = setup();
+      await saveBenchmarkConfig(first.db, savedConfig, 'admin');
+      await saveBenchmarkConfig(
+        first.db,
+        { ...savedConfig, router: 'frontier', minAccuracy: 0.8 },
+        'admin'
+      );
+      await saveBenchmarkConfig(second.db, { ...savedConfig, minAccuracy: 0.9 }, 'admin');
+      let firstRoundTrips = 0;
+      let secondRoundTrips = 0;
+      const countedFirst = countedD1(first.db, () => {
+        firstRoundTrips += 1;
+      });
+      const countedSecond = countedD1(second.db, () => {
+        secondRoundTrips += 1;
+      });
+
+      const efficient = await getBenchmarkConfigPolicy(countedFirst, 'efficient');
+      const frontier = await getBenchmarkConfigPolicy(countedFirst, 'frontier');
+      const other = await getBenchmarkConfigPolicy(countedSecond, 'efficient');
+      expect(efficient).toMatchObject({ router: 'efficient', minAccuracy: 0.7 });
+      expect(frontier).toMatchObject({ router: 'frontier', minAccuracy: 0.8 });
+      expect(other).toMatchObject({ router: 'efficient', minAccuracy: 0.9 });
+      expect([firstRoundTrips, secondRoundTrips]).toEqual([2, 1]);
+
+      await getBenchmarkConfigPolicy(countedFirst, 'efficient');
+      await getBenchmarkConfigPolicy(countedFirst, 'frontier');
+      await getBenchmarkConfigPolicy(countedSecond, 'efficient');
+      expect([firstRoundTrips, secondRoundTrips]).toEqual([2, 1]);
+
+      invalidateBenchmarkConfigPolicyCache(countedFirst, 'efficient');
+      await getBenchmarkConfigPolicy(countedFirst, 'frontier');
+      expect(firstRoundTrips).toBe(2);
+      await getBenchmarkConfigPolicy(countedFirst, 'efficient');
+      expect(firstRoundTrips).toBe(3);
+      first.sqlite.close();
+      second.sqlite.close();
+    });
+
+    it('expires cached policy after the TTL', async () => {
+      const { sqlite, db } = setup();
+      await saveBenchmarkConfig(db, savedConfig, 'admin');
+      let roundTrips = 0;
+      const counted = countedD1(db, () => {
+        roundTrips += 1;
+      });
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      try {
+        await getBenchmarkConfigPolicy(counted);
+        await getBenchmarkConfigPolicy(counted);
+        expect(roundTrips).toBe(1);
+
+        now.mockReturnValue(1_000_000 + 29_999);
+        await getBenchmarkConfigPolicy(counted);
+        expect(roundTrips).toBe(1);
+
+        now.mockReturnValue(1_000_000 + 30_000);
+        await getBenchmarkConfigPolicy(counted);
+        expect(roundTrips).toBe(2);
+      } finally {
+        now.mockRestore();
+      }
+      sqlite.close();
+    });
+
+    it('invalidates cached policy when config is saved', async () => {
+      const { sqlite, db } = setup();
+      let roundTrips = 0;
+      const counted = countedD1(db, () => {
+        roundTrips += 1;
+      });
+      await saveBenchmarkConfig(counted, savedConfig, 'admin');
+      roundTrips = 0;
+
+      const before = await getBenchmarkConfigPolicy(counted);
+      expect(before?.minAccuracy).toBe(0.7);
+      expect(roundTrips).toBe(1);
+      await saveBenchmarkConfig(counted, { ...savedConfig, minAccuracy: 0.45 }, 'admin');
+      roundTrips = 0;
+      const after = await getBenchmarkConfigPolicy(counted);
+      expect(after?.minAccuracy).toBe(0.45);
+      expect(roundTrips).toBe(1);
+      sqlite.close();
+    });
+
+    it('does not cache an in-flight read that began before an invalidation', async () => {
+      const { sqlite, db } = setup();
+      await saveBenchmarkConfig(db, savedConfig, 'admin');
+      let roundTrips = 0;
+      const counted = countedD1(db, () => {
+        roundTrips += 1;
+      });
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      let markEntered!: () => void;
+      const entered = new Promise<void>(resolve => {
+        markEntered = resolve;
+      });
+      const delayed = gatedD1(counted, gate, markEntered);
+
+      const pending = getBenchmarkConfigPolicy(delayed);
+      await entered;
+      invalidateBenchmarkConfigPolicyCache(delayed);
+      release();
+      await pending;
+      expect(roundTrips).toBe(1);
+
+      await getBenchmarkConfigPolicy(delayed);
+      expect(roundTrips).toBe(2);
+      sqlite.close();
+    });
+
+    it('does not cache null or failed reads', async () => {
+      const { sqlite, db } = setup();
+      let roundTrips = 0;
+      const counted = countedD1(db, () => {
+        roundTrips += 1;
+      });
+      expect(await getBenchmarkConfigPolicy(counted)).toBeNull();
+      expect(await getBenchmarkConfigPolicy(counted)).toBeNull();
+      expect(roundTrips).toBe(2);
+
+      await saveBenchmarkConfig(db, savedConfig, 'admin');
+      let failNext = true;
+      const flaky = new Proxy(db, {
+        get(target, property) {
+          if (property === 'prepare') {
+            return (query: string) => {
+              if (failNext) {
+                failNext = false;
+                throw new Error('d1 unavailable');
+              }
+              return target.prepare(query);
+            };
+          }
+          const value = Reflect.get(target, property);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      }) as D1Database;
+      await expect(getBenchmarkConfigPolicy(flaky)).rejects.toThrow('d1 unavailable');
+      expect(await getBenchmarkConfigPolicy(flaky)).not.toBeNull();
+      sqlite.close();
+    });
+
+    it('evicts the oldest binding when the cache exceeds its binding limit', async () => {
+      const { sqlite, db } = setup();
+      await saveBenchmarkConfig(db, savedConfig, 'admin');
+      let roundTrips = 0;
+      const counted = countedD1(db, () => {
+        roundTrips += 1;
+      });
+      const bindings = Array.from({ length: 33 }, () => {
+        return new Proxy(counted, {
+          get(target, property) {
+            const value = Reflect.get(target, property);
+            return typeof value === 'function' && property !== 'prepare'
+              ? value.bind(target)
+              : value;
+          },
+        }) as D1Database;
+      });
+
+      for (let index = 0; index < 32; index++) {
+        expect(await getBenchmarkConfigPolicy(bindings[index])).not.toBeNull();
+      }
+      expect(roundTrips).toBe(32);
+      await getBenchmarkConfigPolicy(bindings[32]);
+      expect(roundTrips).toBe(33);
+      await getBenchmarkConfigPolicy(bindings[0]);
+      expect(roundTrips).toBe(34);
       sqlite.close();
     });
   });

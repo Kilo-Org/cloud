@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isGmailEmailDomain, normalizeEmail } from './email-address';
+import { isGmailEmailDomain, normalizeEmail, normalizeEmailVariants } from './email-address';
 
 describe('normalizeEmail', () => {
   it.each([
@@ -28,6 +28,24 @@ describe('normalizeEmail', () => {
   it('canonicalizes compatibility-spelled domains', () => {
     expect(normalizeEmail('User@ｅｘａｍｐｌｅ.test')).toBe('user@example.test');
     expect(normalizeEmail('User@ＥＸＡＭＰＬＥ.example.test')).toBe('user@example.example.test');
+  });
+
+  it('lists equivalent stored spellings for IDN domains', () => {
+    expect(new Set(normalizeEmailVariants('User@MÜNCHEN.example.test'))).toEqual(
+      new Set([
+        'user@xn--mnchen-3ya.example.test',
+        'user@münchen.example.test',
+        'user@mu\u0308nchen.example.test',
+      ])
+    );
+    expect(new Set(normalizeEmailVariants('user@mu\u0308nchen.example.test'))).toEqual(
+      new Set([
+        'user@xn--mnchen-3ya.example.test',
+        'user@münchen.example.test',
+        'user@mu\u0308nchen.example.test',
+      ])
+    );
+    expect(normalizeEmailVariants('user@example.com')).toEqual(['user@example.com']);
   });
 });
 

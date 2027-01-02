@@ -1,5 +1,6 @@
 import { isBlockedAccount, type AccountBlockFields } from '@kilocode/app-shared/auth';
 import {
+  decodePunycodeLabel,
   hasNonAsciiCodePoint,
   normalizeSsoDomain,
 } from '@kilocode/app-shared/organizations/sso-domain';
@@ -603,17 +604,43 @@ export function canSpendPaidUsage(balance: number): boolean {
 // lookup for an arbitrarily long address without changing which addresses match.
 const MAX_DOMAIN_LENGTH = 253;
 
-function canonicalizeBlacklistDomain(domain: string): string {
-  const lowered = domain.toLowerCase();
+export function canonicalizeBlacklistDomain(domain: string): string {
+  const lowered = domain.trim().toLowerCase();
   if (!hasNonAsciiCodePoint(lowered) && !lowered.includes('xn--')) return lowered;
-  const trimmed = lowered.trim();
-  const normalized = normalizeSsoDomain(trimmed);
+  const normalized = normalizeSsoDomain(lowered);
   if (normalized !== null) return normalized;
-  if (!trimmed.includes('.')) {
-    const wrapped = normalizeSsoDomain(`${trimmed}.invalid`);
+  if (!lowered.includes('.')) {
+    const wrapped = normalizeSsoDomain(`${lowered}.invalid`);
     if (wrapped?.endsWith('.invalid')) return wrapped.slice(0, -'.invalid'.length);
   }
-  return trimmed;
+  return lowered;
+}
+
+/**
+ * Every spelling a blacklist entry can have in storage: the canonical A-label form plus
+ * the Unicode NFC/NFD forms written before entries were canonicalized on save.
+ */
+export function blacklistDomainSpellings(domain: string): string[] {
+  const canonical = canonicalizeBlacklistDomain(domain);
+  const spellings = new Set([canonical]);
+  const labels = canonical.split('.');
+  if (labels.some(label => label.startsWith('xn--'))) {
+    let decodedAny = false;
+    const decoded = labels.map(label => {
+      if (!label.startsWith('xn--')) return label;
+      const unicode = decodePunycodeLabel(label);
+      if (unicode === null) return label;
+      decodedAny = true;
+      return unicode;
+    });
+    if (decodedAny) {
+      const unicode = decoded.join('.');
+      spellings.add(unicode);
+      spellings.add(unicode.normalize('NFC'));
+      spellings.add(unicode.normalize('NFD'));
+    }
+  }
+  return [...spellings];
 }
 
 /**
@@ -643,11 +670,18 @@ export async function findBlacklistedDomains(
   domains: readonly string[]
 ): Promise<Set<string>> {
   if (domains.length === 0) return new Set();
+  const canonicalDomains = new Set(domains.map(canonicalizeBlacklistDomain));
+  const queryDomains = [...new Set([...canonicalDomains].flatMap(blacklistDomainSpellings))];
   const rows = await db
     .select({ domain: blacklisted_domains.domain })
     .from(blacklisted_domains)
-    .where(inArray(blacklisted_domains.domain, [...domains]));
-  return new Set(rows.map(row => row.domain));
+    .where(inArray(blacklisted_domains.domain, queryDomains));
+  const found = new Set<string>();
+  for (const row of rows) {
+    const canonical = canonicalizeBlacklistDomain(row.domain);
+    if (canonicalDomains.has(canonical)) found.add(canonical);
+  }
+  return found;
 }
 
 // Access checks may lag an admin change by this long, as they did when every process cached

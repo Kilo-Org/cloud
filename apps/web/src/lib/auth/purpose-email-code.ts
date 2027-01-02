@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, inArray, sql, type SQL } from 'drizzle-orm';
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { magic_link_tokens, type MagicLinkToken } from '@kilocode/db/schema';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
@@ -37,6 +37,11 @@ export type PurposeEmailCodeConfig<Binding> = {
   maxSendsPerHour?: number;
   /** The address the account's rows are stored under. */
   accountEmail: (binding: Binding) => string;
+  /**
+   * Equivalent stored spellings of the account address, for rows written before
+   * domains were canonicalized. Defaults to just `accountEmail`.
+   */
+  accountEmailVariants?: (binding: Binding) => string[];
   /** The account part of the advisory-lock key `${purpose}:${account}`. */
   lockAccount: (binding: Binding) => string;
   /**
@@ -171,14 +176,27 @@ export function createPurposeEmailCodeStore<Binding>(
     );
   }
 
+  function accountEmails(binding: Binding): string[] {
+    return config.accountEmailVariants
+      ? config.accountEmailVariants(binding)
+      : [config.accountEmail(binding)];
+  }
+
+  function accountFilterForEmails(emails: readonly string[]) {
+    return and(
+      inArray(magic_link_tokens.email, [...emails]),
+      eq(magic_link_tokens.purpose, config.purpose)
+    );
+  }
+
   function accountFilter(email: string) {
     return and(eq(magic_link_tokens.email, email), eq(magic_link_tokens.purpose, config.purpose));
   }
 
   /** The account's codes whose wrong attempts still count at `at`. */
-  function attemptWindowFilter(email: string, at: SQL) {
+  function attemptWindowFilter(email: string | readonly string[], at: SQL) {
     return and(
-      accountFilter(email),
+      typeof email === 'string' ? accountFilter(email) : accountFilterForEmails(email),
       sql`${magic_link_tokens.expires_at} > ${at} - ${attemptWindow}`
     );
   }
@@ -193,7 +211,7 @@ export function createPurposeEmailCodeStore<Binding>(
   /** Seconds until the last counted wrong attempt leaves the window. */
   async function lockoutRemainingSeconds(
     tx: DrizzleTransaction,
-    email: string,
+    emails: readonly string[],
     at: SQL
   ): Promise<number> {
     const [row] = await tx
@@ -203,12 +221,13 @@ export function createPurposeEmailCodeStore<Binding>(
         >`CEIL(EXTRACT(EPOCH FROM (MAX(${magic_link_tokens.expires_at}) + ${attemptWindow} - ${at})))::int`,
       })
       .from(magic_link_tokens)
-      .where(and(attemptWindowFilter(email, at), gt(magic_link_tokens.attempts, 0)));
+      .where(and(attemptWindowFilter(emails, at), gt(magic_link_tokens.attempts, 0)));
     return Math.max(1, row?.seconds ?? config.lockoutMinutes * 60);
   }
 
   async function create(binding: Binding): Promise<PurposeEmailCodeCreation> {
     const email = config.accountEmail(binding);
+    const emails = accountEmails(binding);
     const code = String(randomInt(0, 10 ** config.codeLength)).padStart(config.codeLength, '0');
     const codeId = randomUUID();
     const expiresInSeconds = config.expiryMinutes * 60;
@@ -220,7 +239,7 @@ export function createPurposeEmailCodeStore<Binding>(
         .delete(magic_link_tokens)
         .where(
           and(
-            accountFilter(email),
+            accountFilterForEmails(emails),
             sql`${magic_link_tokens.expires_at} <= NOW() - ${attemptWindow}`,
             config.maxSendsPerHour === undefined
               ? undefined
@@ -243,7 +262,7 @@ export function createPurposeEmailCodeStore<Binding>(
           >`CEIL(EXTRACT(EPOCH FROM (MIN(${magic_link_tokens.created_at}) FILTER (WHERE ${magic_link_tokens.created_at} > NOW() - ${SEND_WINDOW}) + ${SEND_WINDOW} - NOW())))::int`,
         })
         .from(magic_link_tokens)
-        .where(accountFilter(email));
+        .where(accountFilterForEmails(emails));
       if ((snapshot?.failures ?? 0) >= config.maxFailedAttempts) {
         return {
           status: 'locked',
@@ -276,7 +295,7 @@ export function createPurposeEmailCodeStore<Binding>(
       await tx
         .update(magic_link_tokens)
         .set({ expires_at: sql`NOW()` })
-        .where(and(accountFilter(email), sql`${magic_link_tokens.expires_at} > NOW()`));
+        .where(and(accountFilterForEmails(emails), sql`${magic_link_tokens.expires_at} > NOW()`));
       await tx.insert(magic_link_tokens).values({
         token_hash: await hashCode(binding, code),
         email,
@@ -297,7 +316,7 @@ export function createPurposeEmailCodeStore<Binding>(
     codeId: string,
     code: string
   ): Promise<PurposeEmailCodeCheck> {
-    const email = config.accountEmail(binding);
+    const emails = accountEmails(binding);
     await lockAccountCodes(tx, binding);
 
     const [row] = await tx
@@ -322,7 +341,7 @@ export function createPurposeEmailCodeStore<Binding>(
         >`${row?.expiresAt ?? null}::timestamptz <= statement_timestamp()`,
       })
       .from(magic_link_tokens)
-      .where(attemptWindowFilter(email, sql`statement_timestamp()`));
+      .where(attemptWindowFilter(emails, sql`statement_timestamp()`));
     if (!snapshot) throw new Error(`Missing ${config.purpose} code attempt totals`);
     const { failures, checkedAt, expired } = snapshot;
     const checkedAtSql = sql`${checkedAt}::timestamptz`;
@@ -330,13 +349,13 @@ export function createPurposeEmailCodeStore<Binding>(
     if (failures >= config.maxFailedAttempts) {
       return {
         status: 'locked',
-        retryAfterSeconds: await lockoutRemainingSeconds(tx, email, checkedAtSql),
+        retryAfterSeconds: await lockoutRemainingSeconds(tx, emails, checkedAtSql),
         lockedByThisAttempt: false,
       };
     }
 
     // A code of another account is not this account's to spend.
-    if (!row || row.email !== email || row.consumed || expired) {
+    if (!row || !emails.includes(row.email) || row.consumed || expired) {
       return { status: 'expired' };
     }
 
@@ -351,7 +370,7 @@ export function createPurposeEmailCodeStore<Binding>(
       await tx
         .update(magic_link_tokens)
         .set({ expires_at: checkedAt })
-        .where(attemptWindowFilter(email, checkedAtSql));
+        .where(attemptWindowFilter(emails, checkedAtSql));
       return {
         status: 'locked',
         retryAfterSeconds: config.lockoutMinutes * 60,

@@ -12,6 +12,7 @@ import {
   type ImpactAdvocateRegisterParticipantPayload,
 } from '@/lib/impact/advocate';
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
+import { normalizeEmailVariants } from '@kilocode/web-shared/lib/email-address';
 import { logImpactReferralDebug } from '@/lib/impact/debug';
 import {
   IMPACT_REFERRAL_TOUCH_VALIDITY_MS,
@@ -827,11 +828,14 @@ export async function createDeletedUserEmailTombstone(params: {
   }
 
   const database = getDatabaseClient(params.database);
+  const hashes = [
+    ...new Set(
+      normalizeEmailVariants(params.normalizedEmail).map(hashNormalizedEmailForDeletionTombstone)
+    ),
+  ];
   await database
     .insert(deleted_user_email_tombstones)
-    .values({
-      normalized_email_hash: hashNormalizedEmailForDeletionTombstone(params.normalizedEmail),
-    })
+    .values(hashes.map(normalized_email_hash => ({ normalized_email_hash })))
     .onConflictDoNothing({ target: [deleted_user_email_tombstones.normalized_email_hash] });
 }
 

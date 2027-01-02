@@ -1,6 +1,7 @@
 import {
   canonicalizeEmailDomain,
   normalizeEmail as normalizeCanonicalEmail,
+  normalizeEmailVariants as normalizeCanonicalEmailVariants,
 } from '@kilocode/uts-contracts';
 
 /**
@@ -42,4 +43,13 @@ export function getDeliveredEmailAddress(email: string): string {
  */
 export function normalizeEmail(email: string): string {
   return normalizeCanonicalEmail(email);
+}
+
+/**
+ * Every stored normalized spelling of an address: the canonical A-label form and the
+ * earlier lower-case Unicode forms. Use for lookups against rows written before domains
+ * were canonicalized.
+ */
+export function normalizeEmailVariants(email: string): string[] {
+  return normalizeCanonicalEmailVariants(email);
 }

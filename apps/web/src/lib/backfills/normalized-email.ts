@@ -18,6 +18,7 @@ export async function backfillNormalizedEmailBatch(
     candidates: normalizedEmailBackfillCandidates,
     targetColumn: kilocode_users.normalized_email,
     deriveValue: normalizeEmail,
+    deriveExistingValue: normalizeEmail,
     deadlineAt,
   });
 }

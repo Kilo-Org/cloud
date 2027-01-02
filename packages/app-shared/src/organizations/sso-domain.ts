@@ -99,6 +99,13 @@ function decodePunycode(input: string): string | null {
   return result;
 }
 
+/** Decodes one lowercase-or-mixed-case A-label (`xn--...`) to its Unicode label. */
+export function decodePunycodeLabel(label: string): string | null {
+  const lowered = label.toLowerCase();
+  if (!lowered.startsWith('xn--')) return null;
+  return decodePunycode(lowered.slice(4));
+}
+
 function isValidPunycodeLabel(label: string): boolean {
   if (!label.startsWith('xn--')) return true;
   const decoded = decodePunycode(label.slice(4));

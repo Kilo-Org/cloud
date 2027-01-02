@@ -53,6 +53,39 @@ it('skips deleted and deleting accounts but still normalizes other blocked users
   expect(await countMissingNormalizedEmails()).toBe(0);
 });
 
+it('canonicalizes a stored Unicode domain to its ASCII A-label', async () => {
+  const user = await insertTestUser({
+    google_user_email: 'User@MÜNCHEN.example.test',
+    normalized_email: 'user@münchen.example.test',
+  });
+  expect(await countMissingNormalizedEmails()).toBe(1);
+
+  await expect(backfillNormalizedEmailBatch()).resolves.toEqual({ processed: 1, remaining: false });
+
+  expect((await selectUser(user.id)).normalized_email).toBe('user@xn--mnchen-3ya.example.test');
+  expect(await countMissingNormalizedEmails()).toBe(0);
+});
+
+it('terminates when a dotted non-ASCII domain cannot be canonicalized', async () => {
+  const stuck = await insertTestUser({
+    google_user_email: 'Stuck@bad_domain.测试',
+    normalized_email: 'stuck@bad_domain.测试',
+  });
+  const canonical = await insertTestUser({
+    google_user_email: 'User@MÜNCHEN.example.test',
+    normalized_email: 'user@münchen.example.test',
+  });
+  expect(await countMissingNormalizedEmails()).toBe(1);
+
+  await expect(backfillNormalizedEmailBatch()).resolves.toEqual({ processed: 1, remaining: false });
+
+  expect((await selectUser(stuck.id)).normalized_email).toBe('stuck@bad_domain.测试');
+  expect((await selectUser(canonical.id)).normalized_email).toBe(
+    'user@xn--mnchen-3ya.example.test'
+  );
+  expect(await countMissingNormalizedEmails()).toBe(0);
+});
+
 it('does not write the old email onto a row soft-deleted after the select', async () => {
   const user = await insertTestUser({
     google_user_email: 'someone@example.com',

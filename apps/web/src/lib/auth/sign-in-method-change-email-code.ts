@@ -1,7 +1,7 @@
 import 'server-only';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { normalizeEmail, normalizeEmailVariants } from '@kilocode/web-shared/lib/email-address';
 import {
   EMAIL_CODE_POLICY_DEFAULTS,
   MAGIC_LINK_TOKEN_PURPOSE,
@@ -41,6 +41,7 @@ const store = createPurposeEmailCodeStore<SignInMethodChangeCodeBinding>({
   // session must not sustain sign-in change mail to the account owner.
   maxSendsPerHour: EMAIL_CODE_POLICY_DEFAULTS.maxSendsPerHour,
   accountEmail: binding => normalizeEmail(binding.email),
+  accountEmailVariants: binding => normalizeEmailVariants(binding.email),
   lockAccount: binding => normalizeEmail(binding.email),
   // The hash binds the user, the change, the provider and the browser session.
   hashInput: (binding, code) =>

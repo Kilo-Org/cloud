@@ -25,6 +25,10 @@ import { sql, asc, count, isNotNull, desc, min, max, eq, inArray } from 'drizzle
 import * as z from 'zod';
 import { addAdminAuditMetadata } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { backfillBlockBlacklistedDomainsBatch } from '@/lib/abuse/block-blacklisted-domains';
+import {
+  blacklistDomainSpellings,
+  canonicalizeBlacklistDomain,
+} from '@kilocode/worker-utils/account-access';
 import { isBlockableDomain } from '@/lib/abuse/blacklist-domain-input';
 import {
   BLACKLIST_STATS_ROW_LIMIT,
@@ -88,7 +92,7 @@ async function readConfig(tx: Transaction, domainMatches = sql`true`) {
 }
 
 function normalizeDomains(domains: string[]) {
-  return [...new Set(domains.map(domain => domain.toLowerCase().trim()).filter(Boolean))];
+  return [...new Set(domains.map(domain => canonicalizeBlacklistDomain(domain)).filter(Boolean))];
 }
 
 function normalizeDomainChanges(input: z.output<typeof AdminBlacklistDomainsInputSchema>) {
@@ -102,8 +106,8 @@ function normalizeDomainChanges(input: z.output<typeof AdminBlacklistDomainsInpu
     });
   }
   const remove = [...new Set(input.remove)];
-  const removals = new Set(remove);
-  if (add.some(domain => removals.has(domain))) {
+  const normalizedRemovals = new Set(normalizeDomains(remove));
+  if (add.some(domain => normalizedRemovals.has(domain))) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'A domain cannot be added and removed.' });
   }
   return { add, remove };
@@ -119,13 +123,20 @@ async function updateDomains(tx: Transaction, add: string[], remove: string[] | 
     )`);
     removedCount = result.rowCount ?? 0;
   } else {
-    for (let offset = 0; offset < remove.length; offset += DOMAIN_BATCH_SIZE) {
+    // Remove the selected keys and every equivalent spelling, so a legacy Unicode entry is
+    // deleted whether the request names it in Unicode or its canonical A-label form.
+    const removalTargets = [
+      ...new Set(remove.flatMap(domain => [domain, ...blacklistDomainSpellings(domain)])),
+    ];
+    for (let offset = 0; offset < removalTargets.length; offset += DOMAIN_BATCH_SIZE) {
       if (Date.now() > deadline) throw new Error('Blacklist save timed out');
-      // Remove the exact keys selected from a page, including legacy unnormalized entries.
       const result = await tx
         .delete(blacklisted_domains)
         .where(
-          inArray(blacklisted_domains.domain, remove.slice(offset, offset + DOMAIN_BATCH_SIZE))
+          inArray(
+            blacklisted_domains.domain,
+            removalTargets.slice(offset, offset + DOMAIN_BATCH_SIZE)
+          )
         );
       removedCount += result.rowCount ?? 0;
     }
@@ -369,6 +380,9 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
 // blacklist entry matches a domain when the domain equals it or is a
 // subdomain of it.
 export function isDomainOnBlacklist(domain: string, normalizedBlacklist: string[]): boolean {
-  const lower = domain.toLowerCase();
-  return normalizedBlacklist.some(entry => lower === entry || lower.endsWith('.' + entry));
+  const lower = canonicalizeBlacklistDomain(domain);
+  return normalizedBlacklist.some(entry => {
+    const canonical = canonicalizeBlacklistDomain(entry);
+    return lower === canonical || lower.endsWith('.' + canonical);
+  });
 }

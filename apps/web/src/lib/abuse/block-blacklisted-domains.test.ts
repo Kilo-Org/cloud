@@ -8,6 +8,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   backfillBlockBlacklistedDomainsBatch,
   blacklistedHostCondition,
+  emailDomainMatchesBlacklist,
   findBlacklistedEmailHosts,
 } from './block-blacklisted-domains';
 
@@ -45,6 +46,14 @@ async function unblockedMatches(domains: string[]): Promise<string[]> {
     );
   return rows.map(r => r.id);
 }
+
+describe('emailDomainMatchesBlacklist', () => {
+  it('matches canonical and Unicode spellings of IDN domains', () => {
+    const canonical = new Set(['xn--mnchen-3ya.example.test']);
+    expect(emailDomainMatchesBlacklist('mail.münchen.example.test', canonical)).toBe(true);
+    expect(emailDomainMatchesBlacklist('mail.xn--mnchen-3ya.example.test', canonical)).toBe(true);
+  });
+});
 
 describe('findBlacklistedEmailHosts', () => {
   afterEach(() => {

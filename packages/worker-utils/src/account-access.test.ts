@@ -8,7 +8,9 @@ import {
 } from '@kilocode/db/schema';
 import {
   EMAIL_DOMAIN_BLACKLIST_CACHE_TTL_MS,
+  blacklistDomainSpellings,
   canSpendPaidUsage,
+  canonicalizeBlacklistDomain,
   createEmailDomainBlacklistCache,
   dailyAllowanceLimitJoinCondition,
   dailyAllowanceUsageJoinCondition,
@@ -588,6 +590,20 @@ describe('email domain blacklist lookups', () => {
     );
     expect(lookups).toHaveLength(1);
     expect(lookups[0]?.sql).toBe('"blacklisted_domains"."domain" in ($1, $2, $3)');
+  });
+
+  it('canonicalizes stored Unicode entries and queries both spellings', async () => {
+    expect(canonicalizeBlacklistDomain('MÜNCHEN.example.test')).toBe('xn--mnchen-3ya.example.test');
+    const spellings = new Set(blacklistDomainSpellings('xn--mnchen-3ya.example.test'));
+    expect(spellings).toContain('münchen.example.test');
+    const { db, lookups } = blacklistDb(['münchen.example.test']);
+
+    expect(
+      await findBlacklistedDomains(db, ['xn--mnchen-3ya.example.test', 'example.test'])
+    ).toEqual(new Set(['xn--mnchen-3ya.example.test']));
+    expect(lookups).toHaveLength(1);
+    expect(lookups[0]?.domains).toContain('xn--mnchen-3ya.example.test');
+    expect(lookups[0]?.domains).toContain('münchen.example.test');
   });
 });
 

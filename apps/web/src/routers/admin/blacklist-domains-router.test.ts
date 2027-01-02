@@ -86,6 +86,15 @@ describe('isDomainOnBlacklist', () => {
   it('returns false on empty blacklist', () => {
     expect(isDomainOnBlacklist('anything.com', [])).toBe(false);
   });
+
+  it('matches IDN entries in either Unicode or Punycode form', () => {
+    expect(isDomainOnBlacklist('mail.münchen.example.test', ['xn--mnchen-3ya.example.test'])).toBe(
+      true
+    );
+    expect(isDomainOnBlacklist('mail.xn--mnchen-3ya.example.test', ['münchen.example.test'])).toBe(
+      true
+    );
+  });
 });
 
 describe('computeBlacklistStats', () => {
@@ -105,6 +114,19 @@ describe('computeBlacklistStats', () => {
     ]);
     expect(stats.totalDomains).toBe(2);
     expect(stats.totalBlockedUsers).toBe(17);
+  });
+
+  it('counts a stored Unicode entry against canonicalized email hosts', () => {
+    const stats = computeBlacklistStats(
+      ['münchen.example.test'],
+      [
+        { email_host: 'xn--mnchen-3ya.example.test', has_local_part: true, count: 2 },
+        { email_host: 'münchen.example.test', has_local_part: true, count: 3 },
+      ]
+    );
+
+    expect(stats.domains).toEqual([{ domain: 'münchen.example.test', blockedCount: 5 }]);
+    expect(stats.totalBlockedUsers).toBe(5);
   });
 
   it('includes subdomain groups in the count for a blacklist entry', () => {

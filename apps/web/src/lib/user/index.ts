@@ -313,6 +313,7 @@ import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
   normalizeEmail,
+  normalizeEmailVariants,
 } from '@kilocode/web-shared/lib/email-address';
 import { NORMALIZED_EMAIL_CODE_PURPOSES } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import {
@@ -2311,7 +2312,9 @@ const normalizeEmailTrimChars =
 function buildNormalizedEmailTargets(emails: readonly (string | null | undefined)[]) {
   const addresses = new Set<string>();
   for (const email of emails) {
-    if (typeof email === 'string') addresses.add(normalizeEmail(email));
+    if (typeof email === 'string') {
+      for (const variant of normalizeEmailVariants(email)) addresses.add(variant);
+    }
   }
   return [...addresses];
 }
@@ -2760,7 +2763,7 @@ export async function anonymizeCloudUserData(
     .delete(magic_link_tokens)
     .where(
       and(
-        eq(magic_link_tokens.email, normalizeEmail(originalEmail)),
+        inArray(magic_link_tokens.email, normalizeEmailVariants(originalEmail)),
         inArray(magic_link_tokens.purpose, [...NORMALIZED_EMAIL_CODE_PURPOSES])
       )
     );
@@ -4062,11 +4065,12 @@ export async function getCrossAccountEmailConflicts(
     uniqueEmails.map(email => {
       const lowerEmail = email.toLowerCase().trim();
       const normalizedEmail = normalizeEmail(email);
+      const normalizedTargets = new Set(normalizeEmailVariants(email));
       const hasConflict =
         linkedProviderMatches.some(match => match.email.toLowerCase() === lowerEmail) ||
         primaryEmailMatches.some(match =>
           match.normalizedEmail
-            ? match.normalizedEmail === normalizedEmail
+            ? normalizedTargets.has(match.normalizedEmail)
             : normalizeEmail(match.primaryEmail) === normalizedEmail
         );
       return [email, hasConflict];

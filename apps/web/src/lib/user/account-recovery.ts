@@ -13,7 +13,10 @@ import {
   platform_bot_grants,
   user_auth_provider,
 } from '@kilocode/db/schema';
-import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import {
+  getDeliveredEmailAddress,
+  normalizeEmailVariants,
+} from '@kilocode/web-shared/lib/email-address';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
@@ -317,13 +320,13 @@ export async function resetAccountToMagicLink(
     // `+tag`/Gmail-dot spellings of the same mailbox. Match the indexed
     // normalized-email expression directly, then preserve alias tokens owned
     // by a different account.
-    const normalizedAccountEmail = normalizeEmail(user.email);
+    const normalizedAccountEmails = normalizeEmailVariants(user.email);
     const matchingTokens = await tx
       .select({ token_hash: magic_link_tokens.token_hash, email: magic_link_tokens.email })
       .from(magic_link_tokens)
       .where(
         and(
-          eq(normalizedEmailSql(magic_link_tokens.email), normalizedAccountEmail),
+          inArray(normalizedEmailSql(magic_link_tokens.email), normalizedAccountEmails),
           isNull(magic_link_tokens.consumed_at)
         )
       );

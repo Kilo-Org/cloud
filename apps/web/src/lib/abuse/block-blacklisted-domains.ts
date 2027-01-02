@@ -10,6 +10,10 @@ import { and, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { emailHostSql, hasLocalPartSql } from '@/lib/abuse/blacklist-domain-stats';
 import { extractEmailDomain } from '@/lib/email-domain';
 import {
+  blacklistDomainSpellings,
+  canonicalizeBlacklistDomain,
+} from '@kilocode/worker-utils/account-access';
+import {
   ACCOUNT_BLOCK_BATCH_SIZE,
   blockUsersAndCloseSockets,
   unblockedUserCondition,
@@ -36,7 +40,7 @@ export function emailDomainMatchesBlacklist(
   domain: string,
   blacklistedDomains: ReadonlySet<string>
 ): boolean {
-  const labels = domain.toLowerCase().split('.');
+  const labels = canonicalizeBlacklistDomain(domain).split('.');
   for (let i = 0; i < labels.length; i++) {
     if (blacklistedDomains.has(labels.slice(i).join('.'))) return true;
   }
@@ -61,16 +65,18 @@ function blacklistedEmailDomainFilter(blacklist: ReadonlySet<string>): SQL {
   const candidateDomains = new Set<string>();
   const suffixTargets = new Set<string>();
   for (const domain of blacklist) {
-    candidateDomains.add(domain);
-    suffixTargets.add(domain);
-    // `extractEmailDomain` stores unresolved hosts as `<host>.invalid`. The
-    // host can still fall under a resolvable blacklist entry, so admit both
-    // exact and subdomain fallback rows through the same indexed predicate.
-    candidateDomains.add(`${domain}.invalid`);
-    suffixTargets.add(`${domain}.invalid`);
-    const registrable = extractEmailDomain(`@${domain}`);
-    if (registrable === null) continue;
-    candidateDomains.add(registrable);
+    for (const spelling of blacklistDomainSpellings(domain)) {
+      candidateDomains.add(spelling);
+      suffixTargets.add(spelling);
+      // `extractEmailDomain` stores unresolved hosts as `<host>.invalid`. The
+      // host can still fall under a resolvable blacklist entry, so admit both
+      // exact and subdomain fallback rows through the same indexed predicate.
+      candidateDomains.add(`${spelling}.invalid`);
+      suffixTargets.add(`${spelling}.invalid`);
+      const registrable = extractEmailDomain(`@${spelling}`);
+      if (registrable === null) continue;
+      candidateDomains.add(registrable);
+    }
   }
 
   const matchedDomainsSql = sql`ARRAY(
@@ -150,7 +156,9 @@ export async function findBlacklistedEmailHosts(
   domains: string[],
   fromDb: Pick<typeof db, 'select'> = db
 ): Promise<BlacklistedEmailHost[]> {
-  const blacklist = new Set(domains.map(domain => domain.toLowerCase().trim()).filter(Boolean));
+  const blacklist = new Set(
+    domains.map(domain => canonicalizeBlacklistDomain(domain)).filter(Boolean)
+  );
   if (blacklist.size === 0) return [];
 
   const rows = await fromDb

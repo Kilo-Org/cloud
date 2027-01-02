@@ -613,6 +613,11 @@ type IngestLifecycleEvent =
 
 export { afterIngestOrderCursor, ingestOrderCursor, type IngestOrderCursor };
 
+export type StoredExportStreamResult =
+  | { kind: 'ok'; stream: ReadableStream<Uint8Array> }
+  | { kind: 'deleted' }
+  | { kind: 'missing' };
+
 export type CloneItemType = 'session' | 'message' | 'part' | 'session_diff';
 
 export const CLONE_ITEM_TYPES: CloneItemType[] = ['session', 'message', 'part', 'session_diff'];
@@ -2413,13 +2418,17 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   /**
-   * Stream the full stored session for a user-data export, or null when this object has never
-   * stored a session. Unlike `getAllStream`, a missing or uninitialized object is absent rather
-   * than an empty transcript; a stored session with no messages still yields a stream.
+   * Stream the full stored session for a user-data export. Unlike `getAllStream`, a missing or
+   * uninitialized object is absent rather than an empty transcript; a stored session with no
+   * messages still yields a stream. Status checks and stream construction share this DO turn.
    */
-  async getStoredExportStream(): Promise<ReadableStream<Uint8Array> | null> {
-    if (!this.hasStoredSchema()) return null;
-    return this.buildSessionExportStream({});
+  async getStoredExportStream(
+    options: { requireStoredItems?: boolean } = {}
+  ): Promise<StoredExportStreamResult> {
+    if (!this.hasStoredSchema()) return { kind: 'missing' };
+    if (this.isDeleted()) return { kind: 'deleted' };
+    if (options.requireStoredItems && this.isEmpty()) return { kind: 'missing' };
+    return { kind: 'ok', stream: this.buildSessionExportStream({}) };
   }
 
   /** Include later messages using the same session-info projection as snapshot shares. */

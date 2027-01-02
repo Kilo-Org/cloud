@@ -65,7 +65,7 @@ import {
   untilAborted,
   withinBudget,
 } from '@/lib/bounded-service-fetch';
-import { mapWithConcurrency } from '@/lib/concurrency';
+import { mapWithConcurrency } from '@kilocode/web-shared/lib/concurrency';
 import {
   readFirstPageStreamState,
   type FirstPageStreamState,

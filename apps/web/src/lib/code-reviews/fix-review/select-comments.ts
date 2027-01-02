@@ -20,6 +20,7 @@ import {
   type GitHubUserAccessTokenConnected,
 } from '@/lib/integrations/platforms/github/user-token-client';
 import { isKiloReviewBotAuthor, normalizeGitHubLogin } from '@/lib/code-reviews/kilo-bot-logins';
+import { mapWithConcurrency } from '@kilocode/web-shared/lib/concurrency';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 /**
@@ -443,23 +444,6 @@ function loginKey(login: string): string {
   return login.trim().toLowerCase();
 }
 
-/** Runs `visit` over the items with at most `limit` calls in flight. */
-async function eachWithinConcurrency<T>(
-  items: readonly T[],
-  limit: number,
-  visit: (item: T) => Promise<void>
-): Promise<void> {
-  let nextIndex = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (nextIndex < items.length) {
-      const item = items[nextIndex];
-      nextIndex += 1;
-      await visit(item);
-    }
-  });
-  await Promise.all(workers);
-}
-
 export async function selectFixReviewComments(input: {
   comments: readonly FixReviewComment[];
   initiator: FixReviewInitiatorIdentity | null;
@@ -483,7 +467,7 @@ export async function selectFixReviewComments(input: {
     loginByKey.set(key, comment.authorLogin);
   }
   const permissionByKey = new Map<string, CollaboratorPermission | null>();
-  await eachWithinConcurrency(
+  await mapWithConcurrency(
     [...loginByKey],
     FIX_REVIEW_PERMISSION_LOOKUP_CONCURRENCY,
     async ([key, login]) => {

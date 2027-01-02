@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- permission and question blocking cards share one cohesive render path */
-import { useCallback, useRef, useState, type JSX } from 'react';
+import { useCallback, useRef, useState } from 'react';
+import type { JSX } from 'react';
 import type {
   StandaloneQuestion,
   StandalonePermission,

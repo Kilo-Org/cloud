@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { IngestEvent } from '../../src/shared/protocol.js';
+import type { AutoCommitPushStatus, IngestEvent } from '../../src/shared/protocol.js';
 import { FULL_COMMIT_HASH, immutableGit, readCommitObject } from './commit-objects.js';
 import type { WrapperCommitCoAuthor } from '../../src/shared/wrapper-bootstrap.js';
 import type { WrapperKiloClient } from './kilo-api.js';
@@ -263,7 +263,6 @@ type CommitEvidence = {
   committedAt?: string;
   commitMessageTruncated?: true;
 };
-type PushStatus = 'failed' | 'not_attempted' | 'unknown';
 
 function appendCommitCoAuthor(
   commitMessage: string,
@@ -345,7 +344,7 @@ function emitCompleted(
     commitMessage?: string;
     committedAt?: string;
     userMessageId?: string;
-    pushStatus?: PushStatus;
+    pushStatus?: AutoCommitPushStatus;
     pushFailure?: 'remote_branch_changed';
     commitMessageTruncated?: true;
   },
@@ -429,7 +428,7 @@ async function runAutoCommitInDirectory(
   const personalSigning = gitSigningEnvironmentActive(env ?? process.env);
   let locallyCommitted = false;
   let evidence: CommitEvidence | undefined;
-  let pushStatus: PushStatus = 'not_attempted';
+  let pushStatus: AutoCommitPushStatus = 'not_attempted';
   const redact = createSecretRedactor(process.env, env ? [env] : [], opts.secretEnvKeys ?? []);
   const logToFile = (message: string): void => writeLog(redact(message));
 
@@ -1003,6 +1002,7 @@ async function runAutoCommitInDirectory(
         logToFile(`auto-commit: published signed commit ${publication.commitOid}`);
         await adoptPublishedCommit(publication.commitOid, publication.commitMessage);
         await rememberPushedRemote(branch, pushTarget);
+        pushStatus = 'pushed';
         logToFile('auto-commit: push command completed');
         logToFile('auto-commit: completed successfully');
         return completeLocalCommit('Changes committed; push command completed');
@@ -1072,6 +1072,7 @@ async function runAutoCommitInDirectory(
 
     await recordPushTracking(branch, pushTarget, !trackingUpstream, sourceCommit);
     await rememberPushedRemote(branch, pushTarget);
+    pushStatus = 'pushed';
     logToFile('auto-commit: push command completed');
     logToFile('auto-commit: completed successfully');
     return completeLocalCommit('Changes committed; push command completed');

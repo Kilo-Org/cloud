@@ -57,6 +57,10 @@ const mockStartProcessingIndicator = jest.fn();
 const mockStopIndicator = jest.fn(async (_options: { handedOff?: boolean }) => {});
 const mockThreadStartTyping = jest.fn(async () => {});
 const mockStartOrganizationRoleLookup = jest.fn<Promise<unknown> | undefined, unknown[]>();
+const mockAuthorizeGitLabProject = jest.fn();
+const mockGitLabInstanceUrlFromIntegration = jest.fn();
+const mockIsPlatformIntegrationHealthy = jest.fn();
+const mockGetIntegrationForOrganization = jest.fn();
 const mockWithAuthContext = jest.fn(async ({ fn }: { fn: () => Promise<unknown> }) => await fn());
 let platformIntegrationId: string | null = '00000000-0000-4000-8000-000000000002';
 let requestUserMessage = 'Fix the flaky test';
@@ -145,6 +149,19 @@ jest.mock('@/lib/bot/platforms', () => ({
     startProcessingIndicator: (...args: unknown[]) => mockStartProcessingIndicator(...args),
   }),
 }));
+jest.mock('@/lib/bot/gitlab-project-permission', () => ({
+  authorizeGitLabProject: (...args: unknown[]) => mockAuthorizeGitLabProject(...args),
+}));
+jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({
+  gitLabInstanceUrlFromIntegration: (...args: unknown[]) =>
+    mockGitLabInstanceUrlFromIntegration(...args),
+}));
+jest.mock('@/lib/integrations/core/health', () => ({
+  isPlatformIntegrationHealthy: (...args: unknown[]) => mockIsPlatformIntegrationHealthy(...args),
+}));
+jest.mock('@/lib/integrations/db/platform-integrations', () => ({
+  getIntegrationForOrganization: (...args: unknown[]) => mockGetIntegrationForOrganization(...args),
+}));
 jest.mock('@/lib/bot/agent-runner', () => ({ runBotAgent: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
@@ -194,6 +211,19 @@ beforeEach(() => {
   mockThreadStartTyping.mockClear();
   mockStartOrganizationRoleLookup.mockReset();
   mockStartOrganizationRoleLookup.mockReturnValue(undefined);
+  mockAuthorizeGitLabProject.mockReset();
+  mockAuthorizeGitLabProject.mockResolvedValue({ allowed: true });
+  mockGitLabInstanceUrlFromIntegration.mockReset();
+  mockGitLabInstanceUrlFromIntegration.mockReturnValue('https://gitlab.com');
+  mockIsPlatformIntegrationHealthy.mockReset();
+  mockIsPlatformIntegrationHealthy.mockReturnValue(true);
+  mockGetIntegrationForOrganization.mockReset();
+  mockGetIntegrationForOrganization.mockResolvedValue({
+    id: '00000000-0000-4000-8000-000000000003',
+    platform: 'gitlab',
+    owned_by_organization_id: 'org-1',
+    metadata: { gitlab_instance_url: 'https://gitlab.com' },
+  });
   mockWithAuthContext.mockClear();
   mockWithAuthContext.mockImplementation(
     async ({ fn }: { fn: () => Promise<unknown> }) => await fn()
@@ -510,6 +540,179 @@ describe('completed callback continuation', () => {
     );
     expect(mockPost).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(mockPost.mock.calls)).not.toContain('PRIVATE FINAL SUMMARY');
+  });
+
+  test('does not publish completed results when GitLab project access is denied', async () => {
+    const session = addSession();
+    session.gitlab_project = 'group/project';
+    mockGetPlatformIntegration.mockResolvedValue({
+      id: platformIntegrationId,
+      platform: 'github',
+      owned_by_organization_id: 'org-1',
+    });
+    mockAuthorizeGitLabProject.mockResolvedValue({
+      allowed: false,
+      markdown: 'No access',
+    });
+
+    await deliver({ lastAssistantMessageText: 'PRIVATE GITLAB SUMMARY' });
+
+    expect(mockAuthorizeGitLabProject).toHaveBeenCalledWith({
+      project: 'group/project',
+      projectInstanceUrl: 'https://gitlab.com',
+      organizationOwned: true,
+      requesterUserId: 'user-1',
+    });
+    expect(runBotAgent).not.toHaveBeenCalled();
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(mockPost.mock.calls)).not.toContain('PRIVATE GITLAB SUMMARY');
+    expect(mockUpdateValues).toContainEqual(
+      expect.objectContaining({
+        status: 'error',
+        error_message:
+          'Your Kilo account can no longer continue this request. Mention Kilo again to reconnect your account.',
+      })
+    );
+  });
+
+  test.each([
+    ['MAX_ITERATIONS', { lastAssistantMessageText: 'PRIVATE GITLAB SUMMARY' }, MAX_ITERATIONS],
+    ['failed callback', { status: 'failed', errorMessage: 'PRIVATE GITLAB FAILURE' }, 1],
+    ['interrupted callback', { status: 'interrupted', errorMessage: 'PRIVATE GITLAB FAILURE' }, 1],
+    ['sibling failure', {}, 1],
+  ])(
+    'does not publish %s when GitLab project access is denied',
+    async (_label, payload, currentStep) => {
+      const session = addSession();
+      session.gitlab_project = 'group/project';
+      if (_label === 'sibling failure') {
+        const sibling = addSession('session-2');
+        sibling.status = 'failed';
+        sibling.error_message = 'PRIVATE SIBLING FAILURE';
+      }
+      mockGetPlatformIntegration.mockResolvedValue({
+        id: platformIntegrationId,
+        platform: 'github',
+        owned_by_organization_id: 'org-1',
+      });
+      mockAuthorizeGitLabProject.mockResolvedValue({
+        allowed: false,
+        markdown: 'No access',
+      });
+
+      await deliver(payload, currentStep);
+
+      expect(runBotAgent).not.toHaveBeenCalled();
+      expect(mockPost).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(mockPost.mock.calls)).not.toMatch(/PRIVATE/);
+      expect(mockUpdateValues).toContainEqual(
+        expect.objectContaining({
+          status: 'error',
+          error_message:
+            'Your Kilo account can no longer continue this request. Mention Kilo again to reconnect your account.',
+        })
+      );
+    }
+  );
+
+  test('finalizes the request when the GitLab project lookup fails during continuation', async () => {
+    const session = addSession();
+    session.gitlab_project = 'group/project';
+    mockGetPlatformIntegration.mockResolvedValue({
+      id: platformIntegrationId,
+      platform: 'github',
+      owned_by_organization_id: 'org-1',
+    });
+    mockAuthorizeGitLabProject.mockRejectedValue(new Error('gitlab unavailable'));
+
+    await deliver({ lastAssistantMessageText: 'PRIVATE GITLAB SUMMARY' });
+
+    expect(runBotAgent).not.toHaveBeenCalled();
+    expect(mockUpdateValues).toContainEqual(
+      expect.objectContaining({
+        status: 'error',
+        error_message:
+          'Cloud Agent callback processing is temporarily unavailable. Please try again later.',
+      })
+    );
+    expect(mockPost).toHaveBeenCalledWith({
+      markdown:
+        'Cloud Agent callback processing is temporarily unavailable. Please try again later.',
+    });
+    expect(JSON.stringify(mockPost.mock.calls)).not.toContain('PRIVATE GITLAB SUMMARY');
+  });
+
+  test('still publishes when organization GitLab project access is allowed', async () => {
+    const session = addSession();
+    session.gitlab_project = 'group/project';
+    mockGetPlatformIntegration.mockResolvedValue({
+      id: platformIntegrationId,
+      platform: 'github',
+      owned_by_organization_id: 'org-1',
+    });
+
+    await deliver({ lastAssistantMessageText: 'genuine final summary' });
+
+    expect(mockAuthorizeGitLabProject).toHaveBeenCalledTimes(1);
+    expect(runBotAgent).toHaveBeenCalled();
+    expect(mockPost).toHaveBeenCalledWith({ markdown: 'Bot synthesized response' });
+  });
+
+  test('does not publish persistence failure details when GitLab project access is denied', async () => {
+    const session = addSession();
+    session.gitlab_project = 'group/project';
+    mockMarkTerminal.mockRejectedValueOnce(new Error('database failure'));
+    mockGetPlatformIntegration.mockResolvedValue({
+      id: platformIntegrationId,
+      platform: 'github',
+      owned_by_organization_id: 'org-1',
+    });
+    mockAuthorizeGitLabProject.mockResolvedValue({
+      allowed: false,
+      markdown: 'No access',
+    });
+
+    await deliver({ lastAssistantMessageText: 'PRIVATE GITLAB SUMMARY' });
+
+    expect(mockAuthorizeGitLabProject).toHaveBeenCalledWith({
+      project: 'group/project',
+      projectInstanceUrl: 'https://gitlab.com',
+      organizationOwned: true,
+      requesterUserId: 'user-1',
+    });
+    expect(mockPost).not.toHaveBeenCalled();
+    expect(mockUpdateValues).toContainEqual(
+      expect.objectContaining({
+        status: 'error',
+        error_message:
+          'Your Kilo account can no longer continue this request. Mention Kilo again to reconnect your account.',
+      })
+    );
+  });
+
+  test('reports the persistence failure when the GitLab project lookup temporarily fails', async () => {
+    const session = addSession();
+    session.gitlab_project = 'group/project';
+    mockMarkTerminal.mockRejectedValueOnce(new Error('database failure'));
+    mockGetPlatformIntegration.mockResolvedValue({
+      id: platformIntegrationId,
+      platform: 'github',
+      owned_by_organization_id: 'org-1',
+    });
+    mockAuthorizeGitLabProject.mockRejectedValue(new Error('gitlab unavailable'));
+
+    await deliver({ lastAssistantMessageText: 'PRIVATE GITLAB SUMMARY' });
+
+    expect(mockPost).toHaveBeenCalledWith({
+      markdown: 'Cloud Agent callback processing failed while saving session state.',
+    });
+    expect(mockUpdateValues).toContainEqual(
+      expect.objectContaining({
+        status: 'error',
+        error_message: 'Cloud Agent callback processing failed while saving session state.',
+      })
+    );
+    expect(JSON.stringify(mockPost.mock.calls)).not.toContain('PRIVATE GITLAB SUMMARY');
   });
 
   test('does not publish failed sibling errors when access is revoked', async () => {

@@ -3,6 +3,10 @@ import type { PlatformIntegration, User } from '@kilocode/db/schema';
 const mockStartOrganizationRoleLookup = jest.fn();
 const mockCanAccessPlatformIntegration = jest.fn();
 const mockIsBotUserAccountAvailable = jest.fn();
+const mockAuthorizeGitLabProject = jest.fn();
+const mockGitLabInstanceUrlFromIntegration = jest.fn();
+const mockIsPlatformIntegrationHealthy = jest.fn();
+const mockGetIntegrationForOrganization = jest.fn();
 
 jest.mock('@/lib/bot/platform-helpers', () => ({
   startBotAccessOrganizationRoleLookup: (...args: unknown[]) =>
@@ -10,6 +14,19 @@ jest.mock('@/lib/bot/platform-helpers', () => ({
   canKiloUserAccessPlatformIntegration: (...args: unknown[]) =>
     mockCanAccessPlatformIntegration(...args),
   isBotUserAccountAvailable: (...args: unknown[]) => mockIsBotUserAccountAvailable(...args),
+}));
+jest.mock('@/lib/bot/gitlab-project-permission', () => ({
+  authorizeGitLabProject: (...args: unknown[]) => mockAuthorizeGitLabProject(...args),
+}));
+jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({
+  gitLabInstanceUrlFromIntegration: (...args: unknown[]) =>
+    mockGitLabInstanceUrlFromIntegration(...args),
+}));
+jest.mock('@/lib/integrations/core/health', () => ({
+  isPlatformIntegrationHealthy: (...args: unknown[]) => mockIsPlatformIntegrationHealthy(...args),
+}));
+jest.mock('@/lib/integrations/db/platform-integrations', () => ({
+  getIntegrationForOrganization: (...args: unknown[]) => mockGetIntegrationForOrganization(...args),
 }));
 
 import {
@@ -34,6 +51,12 @@ const integration = {
   platform: 'github',
   owned_by_organization_id: 'org-1',
 } as unknown as PlatformIntegration;
+const gitlabIntegration = {
+  id: '00000000-0000-4000-8000-000000000003',
+  platform: 'gitlab',
+  owned_by_organization_id: 'org-1',
+  metadata: { gitlab_instance_url: 'https://gitlab.com' },
+} as unknown as PlatformIntegration;
 const user = {
   id: 'user-1',
   blocked_at: null,
@@ -56,8 +79,16 @@ beforeEach(() => {
   mockStartOrganizationRoleLookup.mockReset();
   mockCanAccessPlatformIntegration.mockReset();
   mockIsBotUserAccountAvailable.mockReset();
+  mockAuthorizeGitLabProject.mockReset();
+  mockGitLabInstanceUrlFromIntegration.mockReset();
+  mockIsPlatformIntegrationHealthy.mockReset();
+  mockGetIntegrationForOrganization.mockReset();
   mockCanAccessPlatformIntegration.mockResolvedValue(true);
   mockIsBotUserAccountAvailable.mockReturnValue(true);
+  mockGetIntegrationForOrganization.mockResolvedValue(gitlabIntegration);
+  mockIsPlatformIntegrationHealthy.mockReturnValue(true);
+  mockGitLabInstanceUrlFromIntegration.mockReturnValue('https://gitlab.com');
+  mockAuthorizeGitLabProject.mockResolvedValue({ allowed: true });
 });
 
 describe('resolveAuthorizedCallbackUser', () => {
@@ -135,6 +166,139 @@ describe('resolveAuthorizedCallbackUser', () => {
       process.off('unhandledRejection', onUnhandled);
     }
     expect(mockCanAccessPlatformIntegration).not.toHaveBeenCalled();
+  });
+
+  test('rechecks organization GitLab project access and deduplicates paths case-insensitively', async () => {
+    mockStartOrganizationRoleLookup.mockResolvedValue('member');
+
+    await expect(
+      resolveAuthorizedCallbackUser({
+        requestRow: { created_by: 'user-1' },
+        platformIntegration: integration,
+        findUser: jest.fn(async () => user),
+        gitlabProjects: ['Group/Project', 'group/project', 'other/project', '', null, undefined],
+      })
+    ).resolves.toEqual({ user, originalMessageLookup: undefined });
+
+    expect(mockGetIntegrationForOrganization).toHaveBeenCalledWith('org-1', 'gitlab');
+    expect(mockAuthorizeGitLabProject).toHaveBeenCalledTimes(2);
+    expect(mockAuthorizeGitLabProject).toHaveBeenCalledWith({
+      project: 'Group/Project',
+      projectInstanceUrl: 'https://gitlab.com',
+      organizationOwned: true,
+      requesterUserId: 'user-1',
+    });
+    expect(mockAuthorizeGitLabProject).toHaveBeenCalledWith({
+      project: 'other/project',
+      projectInstanceUrl: 'https://gitlab.com',
+      organizationOwned: true,
+      requesterUserId: 'user-1',
+    });
+  });
+
+  test('returns null when GitLab project access is denied', async () => {
+    mockStartOrganizationRoleLookup.mockResolvedValue('member');
+    mockAuthorizeGitLabProject.mockResolvedValue({
+      allowed: false,
+      markdown: 'No access',
+    });
+
+    await expect(
+      resolveAuthorizedCallbackUser({
+        requestRow: { created_by: 'user-1' },
+        platformIntegration: integration,
+        findUser: jest.fn(async () => user),
+        gitlabProjects: ['group/project'],
+      })
+    ).resolves.toBeNull();
+  });
+
+  test('returns null when the organization GitLab integration is missing or unhealthy', async () => {
+    mockStartOrganizationRoleLookup.mockResolvedValue('member');
+
+    mockGetIntegrationForOrganization.mockResolvedValueOnce(null);
+    await expect(
+      resolveAuthorizedCallbackUser({
+        requestRow: { created_by: 'user-1' },
+        platformIntegration: integration,
+        findUser: jest.fn(async () => user),
+        gitlabProjects: ['group/project'],
+      })
+    ).resolves.toBeNull();
+
+    mockIsPlatformIntegrationHealthy.mockReturnValueOnce(false);
+    await expect(
+      resolveAuthorizedCallbackUser({
+        requestRow: { created_by: 'user-1' },
+        platformIntegration: integration,
+        findUser: jest.fn(async () => user),
+        gitlabProjects: ['group/project'],
+      })
+    ).resolves.toBeNull();
+
+    expect(mockAuthorizeGitLabProject).not.toHaveBeenCalled();
+  });
+
+  test('prefers a definitive denial over a sibling project rejection', async () => {
+    mockStartOrganizationRoleLookup.mockResolvedValue('member');
+    mockAuthorizeGitLabProject.mockImplementation(async ({ project }: { project: string }) => {
+      if (project === 'failing/project') {
+        throw new Error('GitLab unavailable');
+      }
+      return { allowed: false, markdown: 'No access' };
+    });
+
+    await expect(
+      resolveAuthorizedCallbackUser({
+        requestRow: { created_by: 'user-1' },
+        platformIntegration: integration,
+        findUser: jest.fn(async () => user),
+        gitlabProjects: ['failing/project', 'denied/project'],
+      })
+    ).resolves.toBeNull();
+  });
+
+  test('propagates transient GitLab project access errors when no project is denied', async () => {
+    mockStartOrganizationRoleLookup.mockResolvedValue('member');
+    mockAuthorizeGitLabProject.mockRejectedValue(new Error('GitLab unavailable'));
+
+    await expect(
+      resolveAuthorizedCallbackUser({
+        requestRow: { created_by: 'user-1' },
+        platformIntegration: integration,
+        findUser: jest.fn(async () => user),
+        gitlabProjects: ['group/project'],
+      })
+    ).rejects.toThrow('GitLab unavailable');
+  });
+
+  test('skips GitLab project checks after integration access denial and for personally owned integrations', async () => {
+    mockStartOrganizationRoleLookup.mockResolvedValue('member');
+    mockCanAccessPlatformIntegration.mockResolvedValueOnce(false);
+    await expect(
+      resolveAuthorizedCallbackUser({
+        requestRow: { created_by: 'user-1' },
+        platformIntegration: integration,
+        findUser: jest.fn(async () => user),
+        gitlabProjects: ['group/project'],
+      })
+    ).resolves.toBeNull();
+
+    await expect(
+      resolveAuthorizedCallbackUser({
+        requestRow: { created_by: 'user-1' },
+        platformIntegration: {
+          id: '00000000-0000-4000-8000-000000000004',
+          platform: 'github',
+          owned_by_user_id: 'user-1',
+        } as unknown as PlatformIntegration,
+        findUser: jest.fn(async () => user),
+        gitlabProjects: ['group/project'],
+      })
+    ).resolves.toEqual({ user, originalMessageLookup: undefined });
+
+    expect(mockGetIntegrationForOrganization).not.toHaveBeenCalled();
+    expect(mockAuthorizeGitLabProject).not.toHaveBeenCalled();
   });
 
   test('propagates an organization-role lookup rejection for an available user', async () => {

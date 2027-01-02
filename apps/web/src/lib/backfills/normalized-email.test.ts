@@ -90,6 +90,18 @@ it('terminates when a dotted non-ASCII domain cannot be canonicalized', async ()
     google_user_email: 'stuck@münchen.xn--p1ai.example.test',
     normalized_email: 'stuck@münchen.xn--p1ai.example.test',
   });
+  const numericFinalLabel = await insertTestUser({
+    google_user_email: 'stuck@münchen.123',
+    normalized_email: 'stuck@münchen.123',
+  });
+  const oneCharFinalLabel = await insertTestUser({
+    google_user_email: 'stuck@münchen.a',
+    normalized_email: 'stuck@münchen.a',
+  });
+  const compatibilityNumericFinalLabel = await insertTestUser({
+    google_user_email: 'stuck@münchen.１２',
+    normalized_email: 'stuck@münchen.１２',
+  });
   const noAt = await insertTestUser({
     google_user_email: 'legacy.测试',
     normalized_email: 'legacy.测试',
@@ -116,6 +128,11 @@ it('terminates when a dotted non-ASCII domain cannot be canonicalized', async ()
   expect((await selectUser(bidiMixed.id)).normalized_email).toBe('stuck@αא.example.test');
   expect((await selectUser(mixedAlabel.id)).normalized_email).toBe(
     'stuck@münchen.xn--p1ai.example.test'
+  );
+  expect((await selectUser(numericFinalLabel.id)).normalized_email).toBe('stuck@münchen.123');
+  expect((await selectUser(oneCharFinalLabel.id)).normalized_email).toBe('stuck@münchen.a');
+  expect((await selectUser(compatibilityNumericFinalLabel.id)).normalized_email).toBe(
+    'stuck@münchen.１２'
   );
   expect((await selectUser(noAt.id)).normalized_email).toBe('legacy.测试');
   expect((await selectUser(stuck.id)).normalized_email).toBe('stuck@bad_domain.测试');

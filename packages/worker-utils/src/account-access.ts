@@ -620,8 +620,11 @@ export function canonicalizeBlacklistDomain(domain: string): string {
  * Every spelling a blacklist entry can have in storage: the canonical A-label form plus
  * the Unicode NFC/NFD forms written before entries were canonicalized on save.
  */
-export function blacklistDomainSpellings(domain: string): string[] {
-  return domainSpellingVariants(canonicalizeBlacklistDomain(domain));
+export function blacklistDomainSpellings(
+  domain: string,
+  options: { compatibility?: boolean } = {}
+): string[] {
+  return domainSpellingVariants(canonicalizeBlacklistDomain(domain), options);
 }
 
 /**
@@ -645,22 +648,35 @@ export function emailDomainSuffixes(email: string): string[] {
   return suffixes;
 }
 
-/** The given domains that are blocked, in one primary-key lookup. */
+// Each lookup binds at most this many stored-domain spellings, keeping long
+// addresses with many suffix rows well below PostgreSQL's bind-parameter limit.
+const BLACKLIST_LOOKUP_CHUNK_SIZE = 1000;
+
+/** The given domains that are blocked, looking up their stored spellings in bounded chunks. */
 export async function findBlacklistedDomains(
   db: AccountDb,
   domains: readonly string[]
 ): Promise<Set<string>> {
   if (domains.length === 0) return new Set();
   const canonicalDomains = new Set(domains.map(canonicalizeBlacklistDomain));
-  const queryDomains = [...new Set([...canonicalDomains].flatMap(blacklistDomainSpellings))];
-  const rows = await db
-    .select({ domain: blacklisted_domains.domain })
-    .from(blacklisted_domains)
-    .where(inArray(blacklisted_domains.domain, queryDomains));
+  const queryDomains = [
+    ...new Set([...canonicalDomains].flatMap(domain => blacklistDomainSpellings(domain))),
+  ];
   const found = new Set<string>();
-  for (const row of rows) {
-    const canonical = canonicalizeBlacklistDomain(row.domain);
-    if (canonicalDomains.has(canonical)) found.add(canonical);
+  for (let offset = 0; offset < queryDomains.length; offset += BLACKLIST_LOOKUP_CHUNK_SIZE) {
+    const rows = await db
+      .select({ domain: blacklisted_domains.domain })
+      .from(blacklisted_domains)
+      .where(
+        inArray(
+          blacklisted_domains.domain,
+          queryDomains.slice(offset, offset + BLACKLIST_LOOKUP_CHUNK_SIZE)
+        )
+      );
+    for (const row of rows) {
+      const canonical = canonicalizeBlacklistDomain(row.domain);
+      if (canonicalDomains.has(canonical)) found.add(canonical);
+    }
   }
   return found;
 }

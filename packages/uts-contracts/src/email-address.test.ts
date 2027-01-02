@@ -31,36 +31,57 @@ describe('normalizeEmail', () => {
   });
 
   it('lists equivalent stored spellings for IDN domains', () => {
-    expect(new Set(normalizeEmailVariants('User@MÜNCHEN.example.test'))).toEqual(
-      new Set([
-        'user@xn--mnchen-3ya.example.test',
-        'user@münchen.example.test',
-        'user@mu\u0308nchen.example.test',
-      ])
-    );
-    expect(new Set(normalizeEmailVariants('user@mu\u0308nchen.example.test'))).toEqual(
-      new Set([
-        'user@xn--mnchen-3ya.example.test',
-        'user@münchen.example.test',
-        'user@mu\u0308nchen.example.test',
-      ])
-    );
+    const nfc = new Set(normalizeEmailVariants('User@MÜNCHEN.example.test'));
+    expect(nfc).toContain('user@xn--mnchen-3ya.example.test');
+    expect(nfc).toContain('user@münchen.example.test');
+    expect(nfc).toContain('user@mu\u0308nchen.example.test');
+    const nfd = new Set(normalizeEmailVariants('user@mu\u0308nchen.example.test'));
+    expect(nfd).toContain('user@xn--mnchen-3ya.example.test');
+    expect(nfd).toContain('user@münchen.example.test');
+    expect(nfd).toContain('user@mu\u0308nchen.example.test');
     expect(new Set(normalizeEmailVariants('user@münchen.xn--p1ai.example.test'))).toContain(
       'user@münchen.xn--p1ai.example.test'
     );
     expect(new Set(normalizeEmailVariants('user@xn--mnchen-3ya.xn--p1ai.example.test'))).toContain(
       'user@münchen.xn--p1ai.example.test'
     );
-    expect(new Set(normalizeEmailVariants('user@example.test'))).toContain(
-      'user@ｅｘａｍｐｌｅ.test'
+    const compat = new Set(normalizeEmailVariants('user@example.test'));
+    expect(compat).toContain('user@ｅｘａｍｐｌｅ.test');
+    expect(compat).toContain('user@eｘample.test');
+    expect(new Set(normalizeEmailVariants('user@fi.example.test'))).toContain(
+      'user@ﬁ.example.test'
     );
-    expect(new Set(normalizeEmailVariants('user@example.com'))).toEqual(
-      new Set([
-        'user@example.com',
-        'user@ｅｘａｍｐｌｅ.com',
-        'user@example.ｃｏｍ',
-        'user@ｅｘａｍｐｌｅ.ｃｏｍ',
-      ])
+    expect(new Set(normalizeEmailVariants('user@xn--mnchen-3ya.example.test'))).toContain(
+      'user@münchen.ｅｘａｍｐｌｅ.test'
+    );
+    const exampleCom = new Set(normalizeEmailVariants('user@example.com'));
+    for (const variant of [
+      'user@example.com',
+      'user@ｅｘａｍｐｌｅ.com',
+      'user@example.ｃｏｍ',
+      'user@ｅｘａｍｐｌｅ.ｃｏｍ',
+      'user@eｘample.com',
+    ]) {
+      expect(exampleCom).toContain(variant);
+    }
+  });
+
+  it('lists dotted local-part variants for compatibility-spelled Gmail domains', () => {
+    const gmail = 'gmail.com';
+    const googlemail = 'googlemail.com';
+    const compatGmail = 'ｇｍａｉｌ.com';
+    const compatGooglemail = 'ｇｏｏｇｌｅｍａｉｌ.com';
+    const canonical = new Set(normalizeEmailVariants(`ab@${gmail}`));
+    expect(canonical).toContain(`a.b@${gmail}`);
+    expect(canonical).toContain(`a.b@${compatGmail}`);
+    expect(canonical).toContain(`a.b@${compatGooglemail}`);
+    const compat = new Set(normalizeEmailVariants(`a.b@${compatGmail}`));
+    expect(compat).toContain(`ab@${gmail}`);
+    expect(compat).toContain(`a.b@${gmail}`);
+    expect(compat).toContain(`a.b@${compatGmail}`);
+    expect(compat).toContain(`a.b@${compatGooglemail}`);
+    expect(new Set(normalizeEmailVariants(`ab@${googlemail}`))).toContain(
+      `a.b@${compatGooglemail}`
     );
   });
 });

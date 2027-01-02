@@ -4705,6 +4705,13 @@
       "when": 1798848916350,
       "tag": "0671_kilocode_users_legacy_normalized_email_index",
       "breakpoints": true
+    },
+    {
+      "idx": 672,
+      "version": "7",
+      "when": 1798871659627,
+      "tag": "0672_kilocode_users_legacy_unicode_normalized_email_index",
+      "breakpoints": true
     }
   ]
 }

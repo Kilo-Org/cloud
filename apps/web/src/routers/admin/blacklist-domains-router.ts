@@ -22,7 +22,7 @@ import {
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { hasNonAsciiCodePoint } from '@kilocode/app-shared/organizations/sso-domain';
 import { TRPCError } from '@trpc/server';
-import { sql, asc, count, isNotNull, desc, min, max, eq, inArray } from 'drizzle-orm';
+import { sql, asc, count, isNotNull, desc, min, max, eq, inArray, or } from 'drizzle-orm';
 import * as z from 'zod';
 import { addAdminAuditMetadata } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { backfillBlockBlacklistedDomainsBatch } from '@/lib/abuse/block-blacklisted-domains';
@@ -160,13 +160,29 @@ async function updateDomains(tx: Transaction, add: string[], remove: string[] | 
   for (let offset = 0; offset < add.length; offset += ADD_LOOKUP_CHUNK_SIZE) {
     if (Date.now() > deadline) throw new Error('Blacklist save timed out');
     const chunk = add.slice(offset, offset + ADD_LOOKUP_CHUNK_SIZE);
-    const lookupDomains = [...new Set(chunk.flatMap(domain => blacklistDomainSpellings(domain)))];
+    // Compare exact legacy spellings plus the NFKC form of stored rows, so
+    // compatibility spellings match without enumerating every per-character
+    // preimage into the query parameters.
+    const lookupDomains = [
+      ...new Set(
+        chunk.flatMap(domain => blacklistDomainSpellings(domain, { compatibility: false }))
+      ),
+    ];
+    const lookupNfkc = [...new Set(lookupDomains.map(domain => domain.normalize('NFKC')))];
     const existingRows = await tx
       .select({ domain: blacklisted_domains.domain })
       .from(blacklisted_domains)
-      .where(inArray(blacklisted_domains.domain, lookupDomains));
+      .where(
+        or(
+          sql`${blacklisted_domains.domain} = ANY(${sql.param(lookupDomains)}::text[])`,
+          sql`normalize(lower(${blacklisted_domains.domain}), NFKC) = ANY(${sql.param(lookupNfkc)}::text[])`
+        )
+      );
     const existingByCanonical = new Map<string, string[]>();
+    const existingRowDomains = new Set<string>();
     for (const row of existingRows) {
+      if (existingRowDomains.has(row.domain)) continue;
+      existingRowDomains.add(row.domain);
       const canonical = canonicalizeBlacklistDomain(row.domain);
       const matches = existingByCanonical.get(canonical);
       if (matches) matches.push(row.domain);

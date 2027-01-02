@@ -557,24 +557,23 @@ describe('email domain blacklist lookups', () => {
     const cache = createEmailDomainBlacklistCache();
 
     expect(await cache.isBlacklisted(db, 'dev@Mail.Example.com')).toBe(true);
-    expect(lookups).toEqual([
-      {
-        sql: '"blacklisted_domains"."domain" in ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
-        domains: [
-          'mail.example.com',
-          'ｍａｉｌ.example.com',
-          'mail.ｅｘａｍｐｌｅ.com',
-          'mail.example.ｃｏｍ',
-          'ｍａｉｌ.ｅｘａｍｐｌｅ.ｃｏｍ',
-          'example.com',
-          'ｅｘａｍｐｌｅ.com',
-          'example.ｃｏｍ',
-          'ｅｘａｍｐｌｅ.ｃｏｍ',
-          'com',
-          'ｃｏｍ',
-        ],
-      },
-    ]);
+    expect(lookups).toHaveLength(1);
+    expect(lookups[0]?.sql).toMatch(/^"blacklisted_domains"\."domain" in \(/);
+    expect(lookups[0]?.domains).toEqual(
+      expect.arrayContaining([
+        'mail.example.com',
+        'ｍａｉｌ.example.com',
+        'mail.ｅｘａｍｐｌｅ.com',
+        'mail.example.ｃｏｍ',
+        'ｍａｉｌ.ｅｘａｍｐｌｅ.ｃｏｍ',
+        'example.com',
+        'ｅｘａｍｐｌｅ.com',
+        'example.ｃｏｍ',
+        'ｅｘａｍｐｌｅ.ｃｏｍ',
+        'com',
+        'ｃｏｍ',
+      ])
+    );
   });
 
   it('admits an address whose suffixes are not listed', async () => {
@@ -601,20 +600,34 @@ describe('email domain blacklist lookups', () => {
       new Set(['spam.com', 'junk.org'])
     );
     expect(lookups).toHaveLength(1);
-    expect(lookups[0]?.domains).toEqual([
-      'spam.com',
-      'ｓｐａｍ.com',
-      'spam.ｃｏｍ',
-      'ｓｐａｍ.ｃｏｍ',
-      'legit.org',
-      'ｌｅｇｉｔ.org',
-      'legit.ｏｒｇ',
-      'ｌｅｇｉｔ.ｏｒｇ',
-      'junk.org',
-      'ｊｕｎｋ.org',
-      'junk.ｏｒｇ',
-      'ｊｕｎｋ.ｏｒｇ',
-    ]);
+    expect(lookups[0]?.domains).toEqual(
+      expect.arrayContaining([
+        'spam.com',
+        'ｓｐａｍ.com',
+        'spam.ｃｏｍ',
+        'ｓｐａｍ.ｃｏｍ',
+        'legit.org',
+        'ｌｅｇｉｔ.org',
+        'legit.ｏｒｇ',
+        'ｌｅｇｉｔ.ｏｒｇ',
+        'junk.org',
+        'ｊｕｎｋ.org',
+        'junk.ｏｒｇ',
+        'ｊｕｎｋ.ｏｒｇ',
+      ])
+    );
+  });
+
+  it('bounds each lookup to the chunk size for long suffix lists', async () => {
+    const domains = Array.from({ length: 30 }, (_, index) => `a${index}.example.com`);
+    const { db, lookups } = blacklistDb(['a7.example.com']);
+
+    expect(await findBlacklistedDomains(db, domains)).toEqual(new Set(['a7.example.com']));
+    expect(lookups.length).toBeGreaterThan(1);
+    for (const lookup of lookups) {
+      expect(lookup.domains.length).toBeLessThanOrEqual(1000);
+      expect(lookup.sql).not.toMatch(/\$1001/);
+    }
   });
 
   it('canonicalizes stored Unicode entries and queries both spellings', async () => {
@@ -623,6 +636,11 @@ describe('email domain blacklist lookups', () => {
     expect(spellings).toContain('münchen.example.test');
     expect(spellings).toContain('mu\u0308nchen.example.test');
     expect(new Set(blacklistDomainSpellings('example.test'))).toContain('ｅｘａｍｐｌｅ.test');
+    expect(new Set(blacklistDomainSpellings('example.test'))).toContain('eｘample.test');
+    expect(new Set(blacklistDomainSpellings('fi.example.test'))).toContain('ﬁ.example.test');
+    expect(new Set(blacklistDomainSpellings('xn--mnchen-3ya.example.test'))).toContain(
+      'münchen.ｅｘａｍｐｌｅ.test'
+    );
     expect(new Set(blacklistDomainSpellings('xn--mnchen-3ya.xn--p1ai'))).toContain(
       'münchen.xn--p1ai'
     );
@@ -644,6 +662,18 @@ describe('email domain blacklist lookups', () => {
     const mixed = blacklistDb(['münchen.xn--p1ai']);
     expect(await findBlacklistedDomains(mixed.db, ['xn--mnchen-3ya.xn--p1ai'])).toEqual(
       new Set(['xn--mnchen-3ya.xn--p1ai'])
+    );
+    const partial = blacklistDb(['eｘample.test']);
+    expect(await findBlacklistedDomains(partial.db, ['example.test'])).toEqual(
+      new Set(['example.test'])
+    );
+    const partialMixed = blacklistDb(['eｘample.ｔest']);
+    expect(await findBlacklistedDomains(partialMixed.db, ['example.test'])).toEqual(
+      new Set(['example.test'])
+    );
+    const ligature = blacklistDb(['ﬁ.example.test']);
+    expect(await findBlacklistedDomains(ligature.db, ['fi.example.test'])).toEqual(
+      new Set(['fi.example.test'])
     );
   });
 });

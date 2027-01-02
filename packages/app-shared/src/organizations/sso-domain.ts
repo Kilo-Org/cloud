@@ -124,7 +124,55 @@ function isValidPunycodeLabel(label: string): boolean {
   return !label.startsWith('xn--') || decodePunycodeLabel(label) !== null;
 }
 
-const MAX_DOMAIN_SPELLING_COMBINATIONS = 256;
+// Caps the cartesian product of per-label IDN spellings. Above this size, common
+// spellings (all A-label, all Unicode NFC/NFD, and single-label substitutions)
+// are emitted instead of truncating an arbitrary traversal prefix.
+const MAX_DOMAIN_IDN_COMBINATIONS = 4096;
+
+const COMPATIBILITY_TARGET = /^[a-z0-9-]+$/;
+
+let compatibilityPreimages: Map<string, string[]> | undefined;
+
+// Unicode ranges that contain compatibility characters whose NFKC form is one
+// or more ASCII label characters. Restricting the scan to these blocks keeps
+// the first-call cost small while still deriving every actual mapping from the
+// same NFKC/URL canonicalization as `normalizeSsoDomain`.
+const COMPATIBILITY_PREIMAGE_RANGES: readonly (readonly [number, number])[] = [
+  [0x00aa, 0x02e3],
+  [0x1d43, 0x33ff],
+  [0xfb00, 0x107a5],
+  [0x1ccf0, 0x1d7ff],
+  [0x1fbf0, 0x1fbf9],
+];
+
+/**
+ * Compatibility characters that UTS46/URL parsing maps directly to an ASCII
+ * label before Punycode encoding, grouped by the ASCII text they map to.
+ * Computed once from Unicode NFKC and the same URL canonicalization used by
+ * `normalizeSsoDomain`, so legacy spellings such as fullwidth labels, partial
+ * fullwidth characters, and ligatures (`ﬁ` -> `fi`) are all enumerated.
+ */
+function getCompatibilityPreimages(): Map<string, string[]> {
+  if (compatibilityPreimages !== undefined) return compatibilityPreimages;
+  const preimages = new Map<string, Set<string>>();
+  for (const [start, end] of COMPATIBILITY_PREIMAGE_RANGES) {
+    for (let codePoint = start; codePoint <= end; codePoint += 1) {
+      if (codePoint >= 0xd800 && codePoint <= 0xdfff) continue;
+      const char = String.fromCodePoint(codePoint);
+      const lowered = char.toLowerCase();
+      const target = lowered.normalize('NFKC');
+      if (lowered === '' || target === lowered || !COMPATIBILITY_TARGET.test(target)) continue;
+      if (normalizeSsoDomain(`${lowered}.test`) !== `${target}.test`) continue;
+      const matches = preimages.get(target);
+      if (matches) matches.add(lowered);
+      else preimages.set(target, new Set([lowered]));
+    }
+  }
+  compatibilityPreimages = new Map(
+    [...preimages].map(([target, matches]) => [target, [...matches]])
+  );
+  return compatibilityPreimages;
+}
 
 function fullwidthAsciiChar(char: string): string | null {
   const codePoint = char.codePointAt(0);
@@ -148,52 +196,166 @@ function fullwidthAsciiLabel(label: string): string | null {
   return changed ? result : null;
 }
 
-/**
- * Every spelling a canonical lowercase domain can have in storage written
- * before canonicalization: the A-label form, decoded Unicode labels in NFC and
- * NFD (including mixed label spellings), and fullwidth compatibility forms of
- * all-ASCII domains. Used to match rows written by earlier releases.
- */
-export function domainSpellingVariants(domain: string): string[] {
-  const labels = domain.split('.');
-  const labelVariants = labels.map(label => {
-    const variants = new Set<string>([label]);
-    if (label.startsWith('xn--')) {
-      const unicode = decodePunycodeLabel(label);
-      if (unicode !== null) {
-        variants.add(unicode);
-        variants.add(unicode.normalize('NFC'));
-        variants.add(unicode.normalize('NFD'));
+function preferredUnicodeLabel(label: string): string {
+  if (label.startsWith('xn--')) {
+    const unicode = decodePunycodeLabel(label);
+    if (unicode !== null) return unicode.normalize('NFC');
+  }
+  return hasNonAsciiCodePoint(label) ? label.normalize('NFC') : label;
+}
+
+// Upper bound on the pairwise fullwidth spellings emitted per domain. Partial
+// fullwidth labels can appear in several positions at once; single-position
+// substitutions already cover each position, and pairs cover common stored
+// spellings without making the variant list grow quadratically for long names.
+const MAX_DOMAIN_COMPATIBILITY_PAIR_VARIANTS = 128;
+
+function compatibilityPairVariants(labels: readonly string[]): string[] {
+  const chars = [...labels.join('.')];
+  const positions: { index: number; fullwidth: string }[] = [];
+  for (let index = 0; index < chars.length; index += 1) {
+    const char = chars[index] ?? '';
+    // A fullwidth full stop is not accepted by the domain validator, so it
+    // cannot be part of a stored spelling that canonicalizes to this domain.
+    if (char === '.') continue;
+    const fullwidth = fullwidthAsciiChar(char);
+    if (fullwidth !== null) positions.push({ index, fullwidth });
+  }
+  const variants: string[] = [];
+  for (let first = 0; first < positions.length; first += 1) {
+    for (let second = first + 1; second < positions.length; second += 1) {
+      const firstPosition = positions[first];
+      const secondPosition = positions[second];
+      if (firstPosition === undefined || secondPosition === undefined) continue;
+      const variantChars = [...chars];
+      variantChars[firstPosition.index] = firstPosition.fullwidth;
+      variantChars[secondPosition.index] = secondPosition.fullwidth;
+      variants.push(variantChars.join(''));
+      if (variants.length >= MAX_DOMAIN_COMPATIBILITY_PAIR_VARIANTS) return variants;
+    }
+  }
+  return variants;
+}
+
+function compatibilityLabelVariants(label: string): string[] {
+  if (label.startsWith('xn--')) return [label];
+  const variants = new Set<string>([label]);
+  for (const [target, preimages] of getCompatibilityPreimages()) {
+    for (
+      let index = label.indexOf(target);
+      index !== -1;
+      index = label.indexOf(target, index + 1)
+    ) {
+      for (const preimage of preimages) {
+        variants.add(label.slice(0, index) + preimage + label.slice(index + target.length));
       }
-    } else if (hasNonAsciiCodePoint(label)) {
-      variants.add(label.normalize('NFC'));
-      variants.add(label.normalize('NFD'));
     }
-    return [...variants];
-  });
+  }
+  const fullwidth = fullwidthAsciiLabel(label);
+  if (fullwidth !== null) variants.add(fullwidth);
+  return [...variants];
+}
 
-  const spellings = new Set<string>();
-  const append = (index: number, prefix: string) => {
-    if (spellings.size >= MAX_DOMAIN_SPELLING_COMBINATIONS) return;
-    if (index === labelVariants.length) {
-      spellings.add(prefix);
-      return;
+function coreLabelVariants(label: string): string[] {
+  const variants = new Set<string>([label]);
+  if (label.startsWith('xn--')) {
+    const unicode = decodePunycodeLabel(label);
+    if (unicode !== null) {
+      variants.add(unicode);
+      variants.add(unicode.normalize('NFC'));
+      variants.add(unicode.normalize('NFD'));
     }
-    for (const variant of labelVariants[index] ?? []) {
-      append(index + 1, prefix === '' ? variant : `${prefix}.${variant}`);
-    }
-  };
-  append(0, '');
+  } else if (hasNonAsciiCodePoint(label)) {
+    variants.add(label.normalize('NFC'));
+    variants.add(label.normalize('NFD'));
+  }
+  return [...variants];
+}
 
-  if (!hasNonAsciiCodePoint(domain) && !labels.some(label => label.startsWith('xn--'))) {
+/**
+ * Spellings a canonical lowercase domain can have in storage written before
+ * canonicalization: the A-label form, decoded Unicode labels in NFC and NFD
+ * (including mixed label spellings), and UTS46 compatibility spellings such as
+ * partial or whole-label fullwidth characters and ligatures, including mixed
+ * IDN/compatibility labels. When per-label combinations exceed the bound, the
+ * all-label spellings and single-label substitutions are emitted instead.
+ * Used to match rows written by earlier releases.
+ */
+export function domainSpellingVariants(
+  domain: string,
+  options: { compatibility?: boolean } = {}
+): string[] {
+  const labels = domain.split('.');
+  const labelVariants = labels.map(coreLabelVariants);
+  const spellings = new Set<string>([domain]);
+
+  let combinations = 1;
+  for (const variants of labelVariants) {
+    combinations *= variants.length;
+    if (combinations > MAX_DOMAIN_IDN_COMBINATIONS) break;
+  }
+  if (combinations <= MAX_DOMAIN_IDN_COMBINATIONS) {
+    let prefixes = [''];
+    for (const variants of labelVariants) {
+      const next: string[] = [];
+      for (const prefix of prefixes) {
+        for (const variant of variants) {
+          next.push(prefix === '' ? variant : `${prefix}.${variant}`);
+        }
+      }
+      prefixes = next;
+    }
+    for (const spelling of prefixes) spellings.add(spelling);
+  } else {
+    const preferred = labels.map(preferredUnicodeLabel);
+    spellings.add(preferred.join('.'));
+    spellings.add(
+      labels
+        .map(label => {
+          if (label.startsWith('xn--')) {
+            const unicode = decodePunycodeLabel(label);
+            if (unicode !== null) return unicode.normalize('NFD');
+          }
+          return hasNonAsciiCodePoint(label) ? label.normalize('NFD') : label;
+        })
+        .join('.')
+    );
     for (let index = 0; index < labels.length; index += 1) {
-      const fullwidth = fullwidthAsciiLabel(labels[index] ?? '');
-      if (fullwidth === null) continue;
-      spellings.add(
-        labels.map((label, position) => (position === index ? fullwidth : label)).join('.')
-      );
+      for (const variant of labelVariants[index] ?? []) {
+        spellings.add(
+          labels.map((label, position) => (position === index ? variant : label)).join('.')
+        );
+        spellings.add(
+          preferred.map((label, position) => (position === index ? variant : label)).join('.')
+        );
+      }
     }
-    const allFullwidth = labels.map(label => fullwidthAsciiLabel(label) ?? label).join('.');
+  }
+
+  if (options.compatibility === false) return [...spellings];
+
+  const preferredLabels = labels.map(preferredUnicodeLabel);
+  const compatibilityBases = [labels];
+  if (preferredLabels.some((label, index) => label !== labels[index])) {
+    compatibilityBases.push(preferredLabels);
+  }
+  for (const baseLabels of compatibilityBases) {
+    const baseVariants = baseLabels.map(compatibilityLabelVariants);
+    for (let index = 0; index < baseLabels.length; index += 1) {
+      for (const variant of baseVariants[index] ?? []) {
+        spellings.add(
+          baseLabels.map((label, position) => (position === index ? variant : label)).join('.')
+        );
+      }
+    }
+    for (const variant of compatibilityPairVariants(baseLabels)) spellings.add(variant);
+    const allFullwidth = baseLabels
+      .map(label =>
+        label.startsWith('xn--') || hasNonAsciiCodePoint(label)
+          ? label
+          : (fullwidthAsciiLabel(label) ?? label)
+      )
+      .join('.');
     if (allFullwidth !== domain) spellings.add(allFullwidth);
   }
   return [...spellings];

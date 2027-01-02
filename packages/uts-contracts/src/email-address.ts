@@ -76,22 +76,65 @@ function alternativeDomainVariants(domain: string): string[] {
   return domainSpellingVariants(domain).filter(variant => variant !== domain);
 }
 
+// Local-part spellings that earlier Gmail normalization treated as the same
+// mailbox: all positions where dots could appear (or a single-dot set for long
+// local parts so the variant list stays bounded).
+function gmailLocalPartVariants(mailbox: string): string[] {
+  if (mailbox === '' || mailbox.includes('.')) return [mailbox];
+  const chars = [...mailbox];
+  const variants = new Set<string>([mailbox]);
+  if (chars.length <= 4) {
+    const positions = chars.length + 1;
+    for (let mask = 1; mask < 1 << positions; mask += 1) {
+      let variant = '';
+      for (let position = 0; position < positions; position += 1) {
+        if ((mask & (1 << position)) !== 0) variant += '.';
+        if (position < chars.length) variant += chars[position];
+      }
+      variants.add(variant);
+    }
+  } else {
+    for (let position = 0; position <= chars.length; position += 1) {
+      variants.add(`${chars.slice(0, position).join('')}.${chars.slice(position).join('')}`);
+    }
+  }
+  return [...variants];
+}
+
 /**
- * Every equivalent stored form a normalized email address can take: the current canonical
+ * Equivalent stored forms a normalized email address can take: the current canonical
  * A-label form, the raw lower-case form written by earlier releases, the Unicode (NFC and NFD)
- * spellings of IDN domains (including mixed Punycode/Unicode labels), and compatibility
- * spellings such as fullwidth ASCII domains. Lookups compare against all of them so rows written
- * under the earlier rule still match.
+ * spellings of IDN domains (including mixed Punycode/Unicode labels), compatibility spellings
+ * such as partial fullwidth or ligature domain labels, and Gmail local-part spellings that
+ * earlier releases kept when a compatibility-spelled Gmail domain bypassed dot stripping.
+ * Lookups compare against all of them so rows written under the earlier rule still match.
  */
 export function normalizeEmailVariants(email: string): string[] {
   const canonical = normalizeEmail(email);
-  const variants = new Set<string>([canonical, legacyNormalizeEmail(email)]);
+  const legacy = legacyNormalizeEmail(email);
+  const variants = new Set<string>([canonical, legacy]);
   const at = canonical.lastIndexOf('@');
   if (at !== -1) {
     const local = canonical.slice(0, at);
     const domain = canonical.slice(at + 1);
-    for (const variant of alternativeDomainVariants(domain)) {
-      variants.add(`${local}@${variant}`);
+    const locals = new Set<string>([local]);
+    if (isGmailEmailDomain(domain)) {
+      for (const variant of gmailLocalPartVariants(local)) locals.add(variant);
+      const legacyAt = legacy.lastIndexOf('@');
+      if (legacyAt !== -1) locals.add(legacy.slice(0, legacyAt));
+    }
+    const domainVariants = new Set(alternativeDomainVariants(domain));
+    if (isGmailEmailDomain(domain)) {
+      for (const variant of alternativeDomainVariants('googlemail.com')) {
+        domainVariants.add(variant);
+      }
+      domainVariants.add('googlemail.com');
+    }
+    for (const localVariant of locals) {
+      variants.add(`${localVariant}@${domain}`);
+      for (const variant of domainVariants) {
+        variants.add(`${localVariant}@${variant}`);
+      }
     }
   }
   return [...variants];

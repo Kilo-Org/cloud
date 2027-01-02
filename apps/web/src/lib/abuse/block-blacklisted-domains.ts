@@ -65,7 +65,7 @@ function blacklistedEmailDomainFilter(blacklist: ReadonlySet<string>): SQL {
   const candidateDomains = new Set<string>();
   const suffixTargets = new Set<string>();
   for (const entry of blacklist) {
-    for (const domain of blacklistDomainSpellings(entry)) {
+    for (const domain of blacklistDomainSpellings(entry, { compatibility: false })) {
       candidateDomains.add(domain);
       suffixTargets.add(domain);
       // `extractEmailDomain` stores unresolved hosts as `<host>.invalid`. The
@@ -113,9 +113,12 @@ function blacklistedEmailDomainFilter(blacklist: ReadonlySet<string>): SQL {
         ) AS next_domain
       ),
       domain_suffixes(email_domain, suffix) AS (
-        SELECT dd.email_domain, lower(dd.email_domain)
+        SELECT dd.email_domain, variants.suffix
         FROM distinct_domains dd
-        UNION ALL
+        CROSS JOIN LATERAL (
+          VALUES (lower(dd.email_domain)), (normalize(lower(dd.email_domain), NFKC))
+        ) AS variants(suffix)
+        UNION
         SELECT ds.email_domain, substring(ds.suffix from strpos(ds.suffix, '.') + 1)
         FROM domain_suffixes ds
         WHERE strpos(ds.suffix, '.') > 0
@@ -124,7 +127,9 @@ function blacklistedEmailDomainFilter(blacklist: ReadonlySet<string>): SQL {
     FROM (
       SELECT dd.email_domain
       FROM distinct_domains dd
-      JOIN candidate_domains candidate ON candidate.domain = lower(dd.email_domain)
+      JOIN candidate_domains candidate
+        ON candidate.domain = lower(dd.email_domain)
+        OR candidate.domain = normalize(lower(dd.email_domain), NFKC)
       UNION
       SELECT ds.email_domain
       FROM domain_suffixes ds

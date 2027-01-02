@@ -185,6 +185,21 @@ describe('findBlacklistedEmailHosts', () => {
     expect(matches).toContain(matchingDescendant.id);
   });
 
+  it('matches compatibility-spelled stored email domains', async () => {
+    const fullwidth = await insertTestUser({
+      google_user_email: 'a@example.test',
+      email_domain: 'ｅｘａｍｐｌｅ.test',
+    });
+    const ligature = await insertTestUser({
+      google_user_email: 'a@fi.example.test',
+      email_domain: 'ﬁ.example.test',
+    });
+
+    expect(await unblockedMatches(['example.test', 'fi.example.test'])).toEqual(
+      expect.arrayContaining([fullwidth.id, ligature.id])
+    );
+  });
+
   it('is case-insensitive on stored email_domain values', async () => {
     const user = await insertTestUser({
       google_user_email: 'a@Example.COM',

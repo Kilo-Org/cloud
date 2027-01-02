@@ -576,9 +576,44 @@ describe('admin.blacklistDomains.set', () => {
     expect(await tableDomains()).toEqual([]);
   });
 
+  it('merges a re-added entry stored under a mixed-case spelling', async () => {
+    await insertSettings();
+    await insertBlacklistedDomains(['Case.example']);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
+    const { version, totalCount } = await caller.admin.blacklistDomains.get();
+
+    const result = await caller.admin.blacklistDomains.set({
+      add: ['case.example'],
+      remove: [],
+      expected_version: version,
+    });
+
+    expect(totalCount).toBe(1);
+    expect(result).toMatchObject({ addedCount: 0, removedCount: 0 });
+    expect(await tableDomains()).toEqual(['case.example']);
+    expect(mockedBackfill).not.toHaveBeenCalled();
+  });
+
   it('merges a re-added IDN entry stored under its legacy Unicode spelling', async () => {
     await insertSettings();
     await insertBlacklistedDomains(['münchen.example.test']);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
+    const { version } = await caller.admin.blacklistDomains.get();
+
+    const result = await caller.admin.blacklistDomains.set({
+      add: ['xn--mnchen-3ya.example.test'],
+      remove: [],
+      expected_version: version,
+    });
+
+    expect(result).toMatchObject({ addedCount: 0, removedCount: 0 });
+    expect(await tableDomains()).toEqual(['xn--mnchen-3ya.example.test']);
+    expect(mockedBackfill).not.toHaveBeenCalled();
+  });
+
+  it('merges a re-added entry stored under a compatibility spelling', async () => {
+    await insertSettings();
+    await insertBlacklistedDomains(['münchen.ｅｘａｍｐｌｅ.test']);
     const caller = await createSessionCallerForRouter(testRouter, admin.id);
     const { version } = await caller.admin.blacklistDomains.get();
 

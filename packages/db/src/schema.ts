@@ -319,6 +319,39 @@ function goneOrDeletingBlockedReasonIndexSql(column: DrizzleAnyPgColumn) {
   )})`;
 }
 
+// Earlier releases stored the domain as lower-case Unicode instead of its ASCII A-label.
+// Only domains whose labels can be canonicalized to a valid A-label are selected; malformed
+// domains would stay unchanged and keep matching forever if selected. Lookup variants cover
+// stored rows excluded here.
+//
+// The guard bounds every label to 8 characters and the whole domain to 35 characters, applies
+// the same bounds and shape checks to the NFKC form, requires a 2+ character non-numeric final
+// label in both forms (matching A-label validation and URL IPv4 handling), and leaves Punycode
+// labels to lookup variants because SQL cannot validate their body.
+// Pattern literals use PostgreSQL Unicode escapes so generated SQL and snapshots stay ASCII.
+const LEGACY_DOMAIN_ALNUM = '[[:alnum:]]';
+const LEGACY_DOMAIN_INNER = '[[:alnum:]!0300-!036f-]';
+const LEGACY_DOMAIN_FINAL_LABEL = `${LEGACY_DOMAIN_ALNUM}${LEGACY_DOMAIN_INNER}*${LEGACY_DOMAIN_ALNUM}`;
+const CANONICALIZABLE_LEGACY_DOMAIN_PATTERN = `^(${LEGACY_DOMAIN_ALNUM}((${LEGACY_DOMAIN_INNER}*${LEGACY_DOMAIN_ALNUM})?)\\.)+${LEGACY_DOMAIN_FINAL_LABEL}$`;
+const LEGACY_RTL_OR_FILLER_PATTERN =
+  '[!0590-!08FF!FB1D-!FDFF!FE70-!FEFF!+010800-!+010FFF!+01E800-!+01EFFF!115F!1160]';
+const CANONICALIZABLE_LEGACY_DOMAIN_PATTERN_SQL = sql.raw(
+  `U&'${CANONICALIZABLE_LEGACY_DOMAIN_PATTERN}' UESCAPE '!'`
+);
+const LEGACY_RTL_OR_FILLER_PATTERN_SQL = sql.raw(`U&'${LEGACY_RTL_OR_FILLER_PATTERN}' UESCAPE '!'`);
+
+/**
+ * Matches stored normalized emails whose domain is lower-case Unicode written
+ * before domains were canonicalized to ASCII A-labels, excluding rows that
+ * `normalizeEmail` would leave unchanged. Uses only immutable built-ins so it
+ * can back a partial index.
+ */
+export function legacyUnicodeNormalizedEmailSql(column: AnyPgColumn): SQL {
+  const domain = sql`split_part(${column}, '@', -1)`;
+  const domainNfkc = sql`normalize(${domain}, NFKC)`;
+  return sql`${column} IS NOT NULL AND strpos(${column}, '@') > 0 AND strpos(${domain}, '.') > 0 AND octet_length(${domain}) > char_length(${domain}) AND char_length(${domain}) <= 35 AND char_length(${domainNfkc}) <= 35 AND ${domain} !~ '[^.]{9,}' AND ${domainNfkc} !~ '[^.]{9,}' AND ${domain} ~ ${CANONICALIZABLE_LEGACY_DOMAIN_PATTERN_SQL} AND ${domainNfkc} ~ ${CANONICALIZABLE_LEGACY_DOMAIN_PATTERN_SQL} AND ${domain} !~ '(^|\\.)xn--' AND ${domainNfkc} !~ '(^|\\.)xn--' AND ${domainNfkc} ~ '[[:alpha:]]' AND char_length(${domainNfkc}) - char_length(replace(${domainNfkc}, '.', '')) = char_length(${domain}) - char_length(replace(${domain}, '.', '')) AND ${domainNfkc} !~ ${LEGACY_RTL_OR_FILLER_PATTERN_SQL} AND ${domain} !~* '(^|\\.)(0x[0-9a-f]+|[0-9]+)$' AND ${domainNfkc} !~* '(^|\\.)(0x[0-9a-f]+|[0-9]+)$'`;
+}
+
 export function enumCheck<T extends Record<string, string>>(
   name: string,
   column: DrizzleAnyPgColumn,
@@ -901,6 +934,12 @@ export const kilocode_users = pgTable(
       .concurrently()
       .where(
         sql`${table.normalized_email} IS NULL AND (${table.blocked_reason} IS NULL OR NOT ${goneOrDeletingBlockedReasonIndexSql(table.blocked_reason)})`
+      ),
+    index('IDX_kilocode_users_legacy_unicode_normalized_email')
+      .on(table.id)
+      .concurrently()
+      .where(
+        sql`${legacyUnicodeNormalizedEmailSql(table.normalized_email)} AND (${table.blocked_reason} IS NULL OR NOT ${goneOrDeletingBlockedReasonIndexSql(table.blocked_reason)})`
       ),
     index('IDX_kilocode_users_missing_email_domain')
       .on(table.id)

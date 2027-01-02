@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodePunycodeLabel, normalizeSsoDomain } from './sso-domain';
+import { decodePunycodeLabel, domainSpellingVariants, normalizeSsoDomain } from './sso-domain';
 
 describe('normalizeSsoDomain', () => {
   it('trims, lowercases and validates ASCII domains', () => {
@@ -52,6 +52,38 @@ describe('normalizeSsoDomain', () => {
 
   it('rejects a label that exceeds 63 characters after Punycode encoding', () => {
     expect(normalizeSsoDomain(`${'ü'.repeat(58)}.de`)).toBeNull();
+  });
+
+  it('lists partial, fullwidth, ligature and mixed IDN compatibility spellings', () => {
+    const example = new Set(domainSpellingVariants('example.test'));
+    expect(example).toContain('eｘample.ｔest');
+    expect(example).toContain('eｘａmple.test');
+    expect(example).toContain('eｘample.test');
+    expect(example).toContain('ｅｘａｍｐｌｅ.test');
+    expect(example).toContain('ｅｘａｍｐｌｅ.ｔｅｓｔ');
+    expect(new Set(domainSpellingVariants('fi.example.test'))).toContain('ﬁ.example.test');
+    const mixed = new Set(domainSpellingVariants('xn--mnchen-3ya.example.test'));
+    expect(mixed).toContain('münchen.ｅｘａｍｐｌｅ.test');
+    expect(mixed).toContain('münchen.eｘample.test');
+    expect(mixed).toContain('münchen.eｘample.ｔest');
+  });
+
+  it('keeps every per-label IDN combination before falling back to targeted spellings', () => {
+    const sixLabels = Array.from({ length: 6 }, () => 'xn--mnchen-3ya').join('.');
+    const variants = new Set(domainSpellingVariants(sixLabels));
+    const allNfc = Array.from({ length: 6 }, () => 'münchen').join('.');
+    expect(variants).toContain(allNfc);
+    expect(domainSpellingVariants(sixLabels, { compatibility: false })).toHaveLength(3 ** 6);
+
+    const eightLabels = Array.from({ length: 8 }, () => 'xn--mnchen-3ya').join('.');
+    const fallback = new Set(domainSpellingVariants(eightLabels));
+    expect(fallback).toContain(Array.from({ length: 8 }, () => 'münchen').join('.'));
+  });
+
+  it('lists compatibility spellings for Unicode labels of canonical IDN domains', () => {
+    const variants = new Set(domainSpellingVariants('xn--mnchen-3ya.example.test'));
+    expect(variants).toContain('ｍünchen.example.test');
+    expect(variants).toContain('münchen.ｅｘａｍｐｌｅ.ｔｅｓｔ');
   });
 
   it('rejects URLs, paths, ports and user info', () => {

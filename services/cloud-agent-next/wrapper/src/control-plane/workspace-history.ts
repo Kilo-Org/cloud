@@ -2,8 +2,10 @@ import type {
   ControlPlaneRouteSpec,
   WorkspaceHistorySession,
 } from '../../../src/shared/control-plane-protocol.js';
+import type { KiloRuntimeInput } from '../../../src/shared/runtime-environment.js';
 import type { Harness } from './harness.js';
 import type { HistoryPageRequest } from './history-requests.js';
+import { InvalidKiloConfigurationError } from '../kilo-server-auth.js';
 import { withTimeoutAndAbort } from '../utils.js';
 
 export const WORKSPACE_HISTORY_PRELOAD_TIMEOUT_MS = 10_000;
@@ -55,7 +57,7 @@ export function createWorkspaceHistoryPreloader(deps: {
   async function preload(
     client: Harness,
     spec: ControlPlaneRouteSpec,
-    env: Record<string, string>,
+    { env, config }: KiloRuntimeInput,
     signal: AbortSignal
   ): Promise<void> {
     const readRecent = deps.readRecent;
@@ -87,6 +89,7 @@ export function createWorkspaceHistoryPreloader(deps: {
                   sessionId: session.kiloSessionId,
                   directory: spec.directory,
                   env,
+                  config,
                   signal: budget,
                   restoreFiles: false,
                   readHistoryPage: cursor =>
@@ -100,7 +103,7 @@ export function createWorkspaceHistoryPreloader(deps: {
                 });
                 return;
               } catch (error) {
-                if (attempt === 1) throw error;
+                if (attempt === 1 || error instanceof InvalidKiloConfigurationError) throw error;
               }
             }
           })

@@ -79,6 +79,11 @@ suite('real Kilo v2 commit messages', () => {
         );
       },
     });
+    const config = {
+      model: 'kilo/primary',
+      agents: { title: { model: 'kilo/commit-model' } },
+      snapshots: false,
+    };
     const env = {
       PATH: `${path.dirname(binary)}:${process.env.PATH ?? ''}`,
       HOME: root,
@@ -90,11 +95,7 @@ suite('real Kilo v2 commit messages', () => {
       KILO_AUTH_CONTENT: JSON.stringify({ kilo: { type: 'api', key: 'local-test' } }),
       KILO_API_URL: fake.url.origin,
       KILO_AI_GATEWAY_URL: `${fake.url.origin}/v1`,
-      KILO_CONFIG_CONTENT: JSON.stringify({
-        model: 'kilo/primary',
-        agents: { title: { model: 'kilo/commit-model' } },
-        snapshots: false,
-      }),
+
       KILO_DISABLE_MODELS_FETCH: '1',
       KILO_DISABLE_FFF: '1',
       GIT_CONFIG_NOSYSTEM: '1',
@@ -112,6 +113,7 @@ suite('real Kilo v2 commit messages', () => {
     const runtime = createKiloRuntime({
       directory: runtimeDirectory,
       env,
+      config,
       timers: CONTROL_PLANE_TIMERS,
       pidfileDirectory: path.join(root, 'pids'),
       log() {},

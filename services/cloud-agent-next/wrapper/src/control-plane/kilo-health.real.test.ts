@@ -65,7 +65,6 @@ suite('pinned Kilo default health supervision', () => {
       XDG_DATA_HOME: path.join(root, 'data'),
       XDG_CACHE_HOME: path.join(root, 'cache'),
       XDG_STATE_HOME: path.join(root, 'state'),
-      KILO_CONFIG_CONTENT: JSON.stringify(config),
     };
     let suppress = false;
     let opens = 0;
@@ -76,6 +75,7 @@ suite('pinned Kilo default health supervision', () => {
     const logs: string[] = [];
     let server: KiloServer | undefined;
     const runtime = createKiloRuntime({
+      config,
       directory: root,
       env,
       timers: CONTROL_PLANE_TIMERS,

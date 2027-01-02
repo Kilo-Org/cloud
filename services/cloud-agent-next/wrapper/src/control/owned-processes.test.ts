@@ -28,6 +28,33 @@ import {
 } from './owned-processes';
 import type { WorkloadProcessEntry } from './workload-cgroup';
 
+it('contains a deferred EMFILE error when spawn returns no pipes', () => {
+  const script = `
+    import {mock} from 'bun:test';
+    import {EventEmitter} from 'node:events';
+    import * as processes from 'node:child_process';
+    const failed = new EventEmitter();
+    mock.module('node:child_process',()=>({...processes,spawn:()=>failed}));
+    // Load the scope after installing the failed-spawn fixture.
+    const {createOwnedProcessScope}=await import(${JSON.stringify(join(import.meta.dir, 'owned-processes.ts'))});
+    const scope=createOwnedProcessScope(undefined,{createGroup:()=>undefined});
+    try {
+      scope.spawn('true',[],{});
+      throw new Error('accepted missing pipes');
+    } catch (error) {
+      if (error.message !== 'Missing owned process pipes') throw error;
+    } finally {
+      scope.dispose();
+    }
+    await Promise.resolve();
+    failed.emit('error',Object.assign(new Error('too many open files'),{code:'EMFILE'}));
+    console.log('survived');
+  `;
+  const result = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8' });
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout.trim()).toBe('survived');
+});
+
 function stat(pid: number, comm: string, flags: number, startedAt: number): string {
   const kernelThread = (flags & PF_KTHREAD) !== 0;
   const parent = kernelThread ? 2 : 1;

@@ -1,3 +1,4 @@
+import type { KiloRuntimeInput } from '../../../src/shared/runtime-environment.js';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import fsSync from 'node:fs';
@@ -47,6 +48,7 @@ export function runtimeHarness(env: Record<string, string | undefined> = process
   return kind === 'kilo2'
     ? {
         kind,
+        supportsConfigContentFile: false,
         username: 'opencode',
         dataDirectory: 'kilo2',
         cli: env.KILO_RUNTIME_CLI_PATH ? selectedRuntimeCli(env) : 'kilo2',
@@ -63,6 +65,7 @@ export function runtimeHarness(env: Record<string, string | undefined> = process
       }
     : {
         kind,
+        supportsConfigContentFile: false,
         username: 'kilo',
         dataDirectory: 'kilo',
         cli: selectedRuntimeCli(env),
@@ -74,10 +77,11 @@ export function runtimeHarness(env: Record<string, string | undefined> = process
 }
 
 /** Preserve generated Cloud permissions and profiles through v2's supported v1 config reader. */
-export function kilo2RuntimeEnvironment(env: Record<string, string>): Record<string, string> {
-  const config = z
-    .record(z.string(), z.unknown())
-    .parse(JSON.parse(env.KILO_CONFIG_CONTENT ?? '{}'));
+export function kilo2RuntimeEnvironment({
+  env,
+  config: source,
+}: KiloRuntimeInput): KiloRuntimeInput {
+  const config = { ...source };
   delete config.indexing;
   if (env.KILO_CLOUD_WAKEUP_PLUGIN !== undefined) {
     const plugin = z
@@ -154,8 +158,7 @@ export function kilo2RuntimeEnvironment(env: Record<string, string>): Record<str
     ...env,
     KILO_USE_RELEASE_CONFIG: '1',
     ...(env.KILO_CONFIG ? { KILO2_CONFIG: env.KILO_CONFIG } : {}),
-    KILO_CONFIG_CONTENT: JSON.stringify(config),
-    OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
+
     ...(nativeGateway ? { KILO_AI_GATEWAY_URL: nativeGateway } : {}),
   };
   // V1 disables background subagents; V2 uses its native default.
@@ -163,7 +166,7 @@ export function kilo2RuntimeEnvironment(env: Record<string, string>): Record<str
   delete runtimeEnv.KILO_CLOUD_WAKEUP_PLUGIN;
   delete runtimeEnv[CLOUD_WEB_SEARCH_DISABLED_ENV];
   delete runtimeEnv[CLOUD_WEB_SEARCH_PROVIDER_ENV];
-  return runtimeEnv;
+  return { env: runtimeEnv, config };
 }
 
 function openTrustedDirectoryUnder(
@@ -220,11 +223,13 @@ function openTrustedDirectoryUnder(
 }
 
 export async function prepareKilo2RuntimeEnvironment(
-  env: Record<string, string>,
+  input: KiloRuntimeInput,
   options: { workload?: WorkloadIdentity } = {}
-): Promise<Record<string, string>> {
-  const runtimeEnv = kilo2RuntimeEnvironment(env);
-  if (!env.HOME) return runtimeEnv;
+): Promise<KiloRuntimeInput> {
+  const { env } = input;
+  const runtime = kilo2RuntimeEnvironment(input);
+  const runtimeEnv = runtime.env;
+  if (!env.HOME) return runtime;
   const workload =
     options.workload !== undefined && separatesFromWrapper(options.workload)
       ? options.workload
@@ -324,7 +329,8 @@ export async function prepareKilo2RuntimeEnvironment(
   } finally {
     closePinnedDescriptor(pinnedDir.fd);
   }
-  return { ...runtimeEnv, KILO2_CONFIG: configPath };
+  runtimeEnv.KILO2_CONFIG = configPath;
+  return runtime;
 }
 
 export async function probeKilo2Health(server: KiloServer, signal: AbortSignal): Promise<boolean> {

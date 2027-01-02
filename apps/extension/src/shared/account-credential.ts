@@ -77,8 +77,12 @@ export const utsCredential = (
 const extensionScopeForPolicy = (
   policy: TrpcProcedurePolicy | undefined
 ): ExtensionUtsScope | undefined => {
-  if (policy === undefined) return undefined;
-  if (isExtensionUtsScope(policy.uts)) return policy.uts;
+  if (policy === undefined) {
+    return undefined;
+  }
+  if (isExtensionUtsScope(policy.uts)) {
+    return policy.uts;
+  }
   if (policy.utsAlternate !== undefined && isExtensionUtsScope(policy.utsAlternate)) {
     return policy.utsAlternate;
   }

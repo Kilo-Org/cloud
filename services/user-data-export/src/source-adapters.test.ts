@@ -49,6 +49,24 @@ function requireAdapter(adapters: SourceAdapter[], name: string): SourceAdapter 
   return adapter;
 }
 
+type Gate<T> = {
+  promise: Promise<T>;
+  resolve: (value: T | PromiseLike<T>) => void;
+  reject: (reason?: unknown) => void;
+};
+
+function createGate<T>(): Gate<T> {
+  let resolve: Gate<T>['resolve'] = () => {};
+  let reject: Gate<T>['reject'] = () => {};
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const flushAsync = () => new Promise<void>(resolve => setImmediate(resolve));
+
 /** A full `kilocode_users` row, as the primary returns it. */
 const PRIMARY_USER_ROW = {
   id: 'user-1',
@@ -3885,6 +3903,113 @@ describe('api request log export', () => {
       ])
     );
   });
+
+  it('bounds concurrent blob reads and preserves row order when reads finish out of order', async () => {
+    const rows = Array.from({ length: 10 }, (_, index) => ({
+      ...LOG_ROW,
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    }));
+    const keys = rows.map(row => apiRequestLogBlobKey(row));
+    const responseByKey = new Map(keys.map((key, index) => [key, `blob-${index}`]));
+    const gates = new Map<string, Gate<string | null>>();
+    const keysByCall: string[] = [];
+    let active = 0;
+    let peak = 0;
+    let calls = 0;
+    const readApiRequestLogBlob = (key: string) => {
+      calls += 1;
+      active += 1;
+      peak = Math.max(peak, active);
+      const gate = createGate<string | null>();
+      gates.set(key, gate);
+      keysByCall.push(key);
+      return gate.promise.finally(() => {
+        active -= 1;
+      });
+    };
+    const adapter = requireAdapter(
+      createSourceAdapters({ warehouseQuery: async () => rows, readApiRequestLogBlob }),
+      'api_request_log_2'
+    );
+
+    const pagePromise = adapter.readPage?.(LOG_INPUT);
+    await flushAsync();
+    expect(calls).toBe(5);
+    expect(active).toBe(5);
+    expect(peak).toBe(5);
+
+    const resolveKeys = (wave: string[]) => {
+      for (const key of [...wave].reverse()) {
+        const gate = gates.get(key);
+        if (!gate) continue;
+        gates.delete(key);
+        gate.resolve(
+          JSON.stringify({
+            version: 2,
+            request: { marker: key },
+            response: responseByKey.get(key),
+            error: null,
+          })
+        );
+      }
+    };
+    resolveKeys(keysByCall.splice(0));
+    await flushAsync();
+    expect(calls).toBe(10);
+    resolveKeys(keysByCall.splice(0));
+
+    const page = await pagePromise;
+    expect(peak).toBe(5);
+    const responses = page?.records.filter(record => record.field === 'response') ?? [];
+    expect(responses.map(record => record.id)).toEqual(rows.map(row => row.id));
+    expect(responses.map(record => record.value)).toEqual(keys.map(key => responseByKey.get(key)));
+  });
+
+  it('stops dispatching blobs after an error and waits for in-flight reads before rejecting', async () => {
+    const rows = Array.from({ length: 10 }, (_, index) => ({
+      ...LOG_ROW,
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    }));
+    const keys = rows.map(row => apiRequestLogBlobKey(row));
+    const gates = new Map<string, Gate<string | null>>();
+    let calls = 0;
+    const readApiRequestLogBlob = (key: string) => {
+      calls += 1;
+      const gate = createGate<string | null>();
+      gates.set(key, gate);
+      return gate.promise;
+    };
+    const adapter = requireAdapter(
+      createSourceAdapters({ warehouseQuery: async () => rows, readApiRequestLogBlob }),
+      'api_request_log_2'
+    );
+    let outcome: { status: 'fulfilled' } | { status: 'rejected'; error: unknown } | undefined;
+    const observed = adapter.readPage?.(LOG_INPUT).then(
+      () => {
+        outcome = { status: 'fulfilled' };
+      },
+      error => {
+        outcome = { status: 'rejected', error };
+      }
+    );
+
+    await flushAsync();
+    expect(calls).toBe(5);
+    gates.get(keys[0] ?? '')?.reject(new Error('first blob failure'));
+    await flushAsync();
+    expect(outcome).toBeUndefined();
+    expect(calls).toBe(5);
+    gates.get(keys[1] ?? '')?.reject(new Error('second blob failure'));
+    for (const key of keys.slice(2, 5)) gates.get(key)?.resolve(null);
+    await observed;
+
+    expect(calls).toBe(5);
+    expect(outcome?.status).toBe('rejected');
+    if (outcome?.status === 'rejected') {
+      expect((outcome.error as Error).message).toBe('first blob failure');
+    }
+    await flushAsync();
+  });
 });
 
 describe('v2 sessions and closed turns export', () => {
@@ -4042,6 +4167,109 @@ describe('v2 sessions and closed turns export', () => {
     await expect(
       requireAdapter(failing.adapters, 'cli_sessions_v2').readPage?.(READ_PAGE_INPUT)
     ).rejects.toThrow('CANARY_TRANSCRIPT_READ_ERROR_PII');
+  });
+
+  it('bounds concurrent transcript reads and preserves row order when reads finish out of order', async () => {
+    const rows = Array.from({ length: 10 }, (_, index) => ({
+      ...SESSION_ROW,
+      session_id: `ses_${index}`,
+      kilo_user_id: 'owner-user',
+    }));
+    const gates = new Map<string, Gate<string | null>>();
+    const idsByCall: string[] = [];
+    let active = 0;
+    let peak = 0;
+    let calls = 0;
+    const { adapters } = sessionHarness({
+      rows,
+      transcript: input => {
+        calls += 1;
+        active += 1;
+        peak = Math.max(peak, active);
+        const gate = createGate<string | null>();
+        gates.set(input.sessionId, gate);
+        idsByCall.push(input.sessionId);
+        return gate.promise.finally(() => {
+          active -= 1;
+        });
+      },
+    });
+    const adapter = requireAdapter(adapters, 'cli_sessions_v2');
+
+    const pagePromise = adapter.readPage?.(READ_PAGE_INPUT);
+    await flushAsync();
+    expect(calls).toBe(5);
+    expect(active).toBe(5);
+    expect(peak).toBe(5);
+
+    const resolveIds = (wave: string[]) => {
+      for (const id of [...wave].reverse()) {
+        const gate = gates.get(id);
+        if (!gate) continue;
+        gates.delete(id);
+        gate.resolve(`transcript:${id}`);
+      }
+    };
+    resolveIds(idsByCall.splice(0));
+    await flushAsync();
+    expect(calls).toBe(10);
+    resolveIds(idsByCall.splice(0));
+
+    const page = await pagePromise;
+    expect(peak).toBe(5);
+    const transcripts = page?.records.filter(record => record.field === 'transcript') ?? [];
+    expect(transcripts.map(record => record.id)).toEqual(
+      rows.map(row => `${row.session_id}.${row.kilo_user_id}`)
+    );
+    expect(transcripts.map(record => record.value)).toEqual(
+      rows.map(row => `transcript:${row.session_id}`)
+    );
+  });
+
+  it('stops dispatching transcripts after an error and waits for in-flight reads before rejecting', async () => {
+    const rows = Array.from({ length: 10 }, (_, index) => ({
+      ...SESSION_ROW,
+      session_id: `ses_${index}`,
+      kilo_user_id: 'owner-user',
+    }));
+    const gates = new Map<string, Gate<string | null>>();
+    let calls = 0;
+    const { adapters } = sessionHarness({
+      rows,
+      transcript: input => {
+        calls += 1;
+        const gate = createGate<string | null>();
+        gates.set(input.sessionId, gate);
+        return gate.promise;
+      },
+    });
+    const adapter = requireAdapter(adapters, 'cli_sessions_v2');
+    let outcome: { status: 'fulfilled' } | { status: 'rejected'; error: unknown } | undefined;
+    const observed = adapter.readPage?.(READ_PAGE_INPUT).then(
+      () => {
+        outcome = { status: 'fulfilled' };
+      },
+      error => {
+        outcome = { status: 'rejected', error };
+      }
+    );
+
+    await flushAsync();
+    expect(calls).toBe(5);
+    gates.get('ses_0')?.reject(new Error('first transcript failure'));
+    await flushAsync();
+    expect(outcome).toBeUndefined();
+    expect(calls).toBe(5);
+    gates.get('ses_1')?.reject(new Error('second transcript failure'));
+    for (const id of ['ses_2', 'ses_3', 'ses_4']) gates.get(id)?.resolve(null);
+    await observed;
+
+    expect(calls).toBe(5);
+    expect(outcome?.status).toBe('rejected');
+    if (outcome?.status === 'rejected') {
+      expect((outcome.error as Error).message).toBe('first transcript failure');
+    }
+    await flushAsync();
   });
 
   it('pages session_closed_turns on its full primary key and omits owner columns', async () => {

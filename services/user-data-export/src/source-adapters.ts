@@ -2407,8 +2407,16 @@ const MESSAGE_PAGE_SIZE = 500;
 const API_REQUEST_LOG_PAGE_SIZE = 10;
 
 /**
+ * Bounded per-page I/O caps keep transient in-flight work well under Cloudflare Workers'
+ * six simultaneous outbound connection limit while preserving page memory sizes.
+ */
+const API_REQUEST_LOG_BLOB_CONCURRENCY = 5;
+const CLI_SESSIONS_V2_TRANSCRIPT_CONCURRENCY = 5;
+
+/**
  * v2 session rows each carry a session-ingest transcript read, which can be large and is
- * fetched one row at a time, so the page is kept small for the same reason request logs are.
+ * fetched with bounded concurrency, so the page is kept small for the same reason request
+ * logs are.
  */
 const CLI_SESSIONS_V2_PAGE_SIZE = 10;
 
@@ -3178,6 +3186,39 @@ function sourceAdapterIdentity<Name extends keyof typeof SOURCE_MANIFEST>(name: 
   };
 }
 
+/**
+ * Run independent per-item async work with a fixed ceiling on in-flight calls while
+ * keeping results in input order. On error, stop dispatching new items, wait for
+ * already-started calls to settle, then reject with the first observed error.
+ */
+async function mapWithConcurrency<Item, Result>(
+  items: readonly Item[],
+  concurrency: number,
+  work: (item: Item, index: number) => Promise<Result>
+): Promise<Result[]> {
+  const results: Result[] = [];
+  if (items.length === 0) return results;
+  let nextIndex = 0;
+  let firstError: { error: unknown } | undefined;
+  const runWorker = async (): Promise<void> => {
+    while (firstError === undefined && nextIndex < items.length) {
+      const index = nextIndex++;
+      const item = items[index];
+      if (item === undefined) return;
+      try {
+        results[index] = await work(item, index);
+      } catch (error) {
+        if (firstError === undefined) firstError = { error };
+        return;
+      }
+    }
+  };
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, runWorker);
+  await Promise.all(workers);
+  if (firstError !== undefined) throw firstError.error;
+  return results;
+}
+
 export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapter[] {
   const { warehouseQuery, readApiRequestLogBlob, readSessionTranscript } = queries;
 
@@ -3330,8 +3371,19 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             })),
           }))
         );
+        const transcripts = readSessionTranscript
+          ? await mapWithConcurrency(rows, CLI_SESSIONS_V2_TRANSCRIPT_CONCURRENCY, row =>
+              readSessionTranscript({
+                sessionId: row.session_id,
+                kiloUserId: row.kilo_user_id,
+                ...(input.subject.type === 'organization'
+                  ? { organizationId: input.subject.organizationId }
+                  : {}),
+              })
+            )
+          : rows.map(() => null);
         const records: ExportRecord[] = [];
-        for (const row of rows) {
+        for (const [index, row] of rows.entries()) {
           // `session_id` is only unique per owner; include the owner so an organization export
           // keeps distinct rows' fields and transcripts apart.
           const id = `${row.session_id}.${row.kilo_user_id}`;
@@ -3343,20 +3395,11 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
               value: field.value,
             });
           }
-          const transcript = readSessionTranscript
-            ? await readSessionTranscript({
-                sessionId: row.session_id,
-                kiloUserId: row.kilo_user_id,
-                ...(input.subject.type === 'organization'
-                  ? { organizationId: input.subject.organizationId }
-                  : {}),
-              })
-            : null;
           records.push({
             source: 'cli_sessions_v2',
             id,
             field: 'transcript',
-            value: transcript ?? null,
+            value: transcripts[index] ?? null,
           });
         }
         return {
@@ -4369,12 +4412,13 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             ...readFields(API_REQUEST_LOG_FIELDS, row),
           }))
         );
-        const payloads: ApiRequestLogPayload[] = [];
-        for (const row of rows) {
-          const key = apiRequestLogBlobKey(row);
-          const text = readApiRequestLogBlob ? await readApiRequestLogBlob(key) : null;
-          payloads.push(parseApiRequestLogPayload(text));
-        }
+        const payloads = readApiRequestLogBlob
+          ? await mapWithConcurrency(rows, API_REQUEST_LOG_BLOB_CONCURRENCY, async row => {
+              const key = apiRequestLogBlobKey(row);
+              const text = await readApiRequestLogBlob(key);
+              return parseApiRequestLogPayload(text);
+            })
+          : rows.map(() => EMPTY_API_REQUEST_LOG_PAYLOAD);
         return {
           records: rows.flatMap((row, index) => {
             const payload = payloads[index] ?? EMPTY_API_REQUEST_LOG_PAYLOAD;

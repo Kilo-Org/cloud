@@ -1591,6 +1591,22 @@ describe('api request log export telemetry', () => {
 
 describe('dispatchReadyNotifications', () => {
   const pending = { pendingNotifications: async () => [{ id: 'export-1' }, { id: 'export-2' }] };
+  const flushAsync = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+  const waitUntil = async (predicate: () => boolean) => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (predicate()) return;
+      await flushAsync();
+    }
+  };
+  function createGate<T = void>() {
+    let resolve: (value: T | PromiseLike<T>) => void = () => {};
+    let reject: (reason?: unknown) => void = () => {};
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
   const sts = (minted: unknown[]) => ({
     async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
       minted.push(request);
@@ -1758,6 +1774,94 @@ describe('dispatchReadyNotifications', () => {
     ).resolves.toBeUndefined();
 
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('bounds concurrent callback sends and delivers every pending notification', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const gates: Array<() => void> = [];
+    let active = 0;
+    let peak = 0;
+    let calls = 0;
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      calls += 1;
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise<void>(resolve => gates.push(resolve));
+      active -= 1;
+      return new Response(null);
+    });
+    const items = Array.from({ length: 12 }, (_, index) => ({ id: `export-${index}` }));
+    const mintStarted = createGate();
+    const baseSts = sts([]);
+    const stsBinding = {
+      ...baseSts,
+      async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
+        mintStarted.resolve();
+        return baseSts.mintTokens(request);
+      },
+    };
+
+    const sweep = dispatchReadyNotifications(
+      {
+        USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
+        STS_ISSUER: LOCAL_STS_ISSUER,
+        STS: stsBinding,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
+      },
+      { pendingNotifications: async () => items }
+    );
+
+    await mintStarted.promise;
+    await waitUntil(() => calls === 5);
+    expect(calls).toBe(5);
+    expect(active).toBe(5);
+    expect(peak).toBe(5);
+
+    while (calls < items.length) {
+      const started = calls;
+      for (const release of gates.splice(0)) release();
+      await waitUntil(() => calls > started || calls === items.length);
+    }
+    for (const release of gates.splice(0)) release();
+    await sweep;
+
+    expect(calls).toBe(items.length);
+    expect(peak).toBe(5);
+    expect(fetchMock).toHaveBeenCalledTimes(items.length);
+  });
+
+  it('stops dispatching new notifications after a non-production credential failure', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const mintGate = createGate();
+    const mintStarted = createGate();
+    const mintTokens = vi.fn(async () => {
+      mintStarted.resolve();
+      await mintGate.promise;
+      return { status: 'unavailable' as const, retryAfterSeconds: 10 };
+    });
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
+    const items = Array.from({ length: 10 }, (_, index) => ({ id: `export-${index}` }));
+
+    const sweep = dispatchReadyNotifications(
+      {
+        USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
+        STS_ISSUER: LOCAL_STS_ISSUER,
+        STS: { ...testSts({}), mintTokens },
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
+      },
+      { pendingNotifications: async () => items }
+    );
+
+    await mintStarted.promise;
+    await flushAsync();
+    mintGate.resolve();
+    await sweep;
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    const credentialFailures = warn.mock.calls.filter(call =>
+      String(call[0]).includes('export_notification_callback_failed')
+    );
+    expect(credentialFailures).toHaveLength(5);
   });
 });
 

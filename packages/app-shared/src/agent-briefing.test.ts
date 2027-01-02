@@ -15,6 +15,8 @@ import {
   briefingTimezoneSchema,
   briefingTimesRefusal,
   briefingWallClockSchema,
+  isBriefingSummaryInProgress,
+  isBriefingSummaryTerminal,
   isBriefingTimezoneValid,
   redactBriefingExcerpt,
   redactBriefingExcerptOrDrop,
@@ -322,6 +324,16 @@ describe('scheduled briefing contracts', () => {
     ]) {
       expect(briefingFactsHaveActivity(facts)).toBe(false);
     }
+  });
+
+  it('classifies every briefing summary status from the canonical schema', () => {
+    const inProgress = new Set(['pending', 'running']);
+    for (const status of briefingSummarySchema.shape.status.options) {
+      expect(isBriefingSummaryInProgress(status), status).toBe(inProgress.has(status));
+      expect(isBriefingSummaryTerminal(status), status).toBe(!inProgress.has(status));
+    }
+    expect(isBriefingSummaryInProgress(undefined)).toBe(false);
+    expect(isBriefingSummaryTerminal(undefined)).toBe(false);
   });
 });
 

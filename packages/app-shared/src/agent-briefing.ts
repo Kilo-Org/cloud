@@ -252,7 +252,26 @@ export type BriefingContext = z.infer<typeof briefingContextSchema>;
 export type BriefingSource = z.infer<typeof briefingSourceSchema>;
 export type BriefingSourceMetadata = z.infer<typeof briefingSourceMetadataSchema>;
 export type BriefingSummary = z.infer<typeof briefingSummarySchema>;
-export type BriefingSummaryStatus = z.infer<typeof briefingSummaryStatusSchema>;
+export type BriefingSummaryStatus = BriefingSummary['status'];
+
+const BRIEFING_SUMMARY_IN_PROGRESS: Record<BriefingSummaryStatus, boolean> = {
+  disabled: false,
+  pending: true,
+  running: true,
+  ready: false,
+  failed: false,
+  unavailable: false,
+};
+
+/** Whether a briefing summary is still generating and should be polled. */
+export function isBriefingSummaryInProgress(status: BriefingSummaryStatus | undefined): boolean {
+  return status !== undefined && BRIEFING_SUMMARY_IN_PROGRESS[status];
+}
+
+/** Whether a briefing summary has reached a final state and stops polling. */
+export function isBriefingSummaryTerminal(status: BriefingSummaryStatus | undefined): boolean {
+  return status !== undefined && !BRIEFING_SUMMARY_IN_PROGRESS[status];
+}
 export type BriefingScorecard = z.infer<typeof briefingScorecardSchema>;
 export type BriefingCoverage = z.infer<typeof briefingCoverageSchema>;
 export type BriefingReport = z.infer<typeof briefingReportSchema>;

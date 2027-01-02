@@ -3,6 +3,7 @@ import {
   BRIEFING_MAX_DURATION_SECONDS,
   briefingHasActivity,
   type BriefingListItem,
+  isBriefingSummaryInProgress,
   isBriefingVisible,
 } from '@kilocode/app-shared/agent-briefing';
 import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
@@ -117,9 +118,7 @@ export function currentBriefingRefetchInterval(
   if (!routeFocused || !reports || reports.length === 0) {
     return false;
   }
-  return reports.some(
-    report => report.summary.status === 'pending' || report.summary.status === 'running'
-  )
+  return reports.some(report => isBriefingSummaryInProgress(report.summary.status))
     ? BRIEFING_POLL_INTERVAL_MS
     : false;
 }

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { existsSync, readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import test from 'node:test';
-import { resolveE2ePorts } from '../extension/scripts/resolve-e2e-ports.mjs';
 
+import { resolveE2ePorts } from '../extension/scripts/resolve-e2e-ports.mjs';
 import {
   AI_GATEWAY_PATH_REWRITES,
   LOCAL_AI_GATEWAY_BASE_PORT,

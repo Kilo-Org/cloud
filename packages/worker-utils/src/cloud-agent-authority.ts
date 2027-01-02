@@ -2,7 +2,6 @@ import { z } from 'zod';
 import { DIRECT_CLOUD_AGENT_MODES } from '@kilocode/app-shared/agent-profile';
 import {
   CLOUD_AGENT_SESSION_ID_PATTERN,
-  branchNameSchema,
   cloudAgentSessionIdSchema,
   cloudAgentWorktreeIdSchema,
   fullCommitShaCaseInsensitiveSchema,
@@ -21,6 +20,11 @@ import {
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
   CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
 } from './cloud-agent-attachments';
+import {
+  branchNameSchema,
+  isValidGitBranchName,
+  type GitBranchNameValidationOptions,
+} from './git-branch';
 import { CLOUD_AGENT_NEXT_AUDIENCE, KILO_API_AUDIENCE } from './internal-service-token-audiences';
 import { KILO_TOKEN_VERSION } from './kilo-token-version';
 import {
@@ -30,6 +34,9 @@ import {
   environmentSetupClaimSchema,
   environmentSetupProcedure,
 } from './environment-setup-authority';
+
+export { branchNameSchema, isValidGitBranchName };
+export type { GitBranchNameValidationOptions };
 
 export const PARENT_WORKSPACE_CALLBACK_URL = 'workspace:new-chat';
 export const WORKSPACE_SESSION_CALLBACK_PREFIX = 'workspace:';

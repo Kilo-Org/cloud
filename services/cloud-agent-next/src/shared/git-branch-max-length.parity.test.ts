@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import * as canonical from '@kilocode/session-ingest-contracts';
+import * as canonicalContracts from '@kilocode/session-ingest-contracts';
 import type * as SessionIngestContracts from '@kilocode/session-ingest-contracts';
+import {
+  branchNameSchema as canonicalBranchNameSchema,
+  isValidGitBranchName as canonicalIsValidGitBranchName,
+  type GitBranchNameValidationOptions,
+} from '@kilocode/worker-utils/cloud-agent-authority';
 import {
   branchNameSchema as mirroredBranchNameSchema,
   isValidGitBranchName as mirroredIsValidGitBranchName,
@@ -9,13 +14,13 @@ import {
 
 describe('git branch max length parity', () => {
   it('keeps the wrapper-safe mirror equal to the canonical constant', () => {
-    expect(mirrored).toBe(canonical.MAX_GIT_BRANCH_LENGTH);
+    expect(mirrored).toBe(canonicalContracts.MAX_GIT_BRANCH_LENGTH);
   });
 
   it('keeps wrapper-safe branch validation equal to the canonical contract', () => {
     const validationCases: readonly {
       sample: string;
-      options: SessionIngestContracts.GitBranchNameValidationOptions;
+      options: GitBranchNameValidationOptions;
       expected: boolean;
     }[] = [
       { sample: 'feature/child', options: {}, expected: true },
@@ -66,24 +71,24 @@ describe('git branch max length parity', () => {
     ];
     for (const { sample, options, expected } of validationCases) {
       expect(mirroredIsValidGitBranchName(sample, options), sample).toBe(expected);
-      expect(canonical.isValidGitBranchName(sample, options), sample).toBe(expected);
+      expect(canonicalIsValidGitBranchName(sample, options), sample).toBe(expected);
     }
 
     const schemaCases: readonly [string, boolean][] = [
       ['feature/child', true],
       ["feature/unsafe'quote", false],
       ['b'.repeat(255), true],
-      ['b'.repeat(canonical.MAX_GIT_BRANCH_LENGTH), false],
+      ['b'.repeat(canonicalContracts.MAX_GIT_BRANCH_LENGTH), false],
     ];
     for (const [sample, expected] of schemaCases) {
       expect(mirroredBranchNameSchema.safeParse(sample).success, sample).toBe(expected);
-      expect(canonical.branchNameSchema.safeParse(sample).success, sample).toBe(expected);
+      expect(canonicalBranchNameSchema.safeParse(sample).success, sample).toBe(expected);
     }
   });
 
   it('enforces the shared constant in the consolidated v1 repository schema', async () => {
     const sentinel = 8;
-    expect(sentinel).not.toBe(canonical.MAX_GIT_BRANCH_LENGTH);
+    expect(sentinel).not.toBe(canonicalContracts.MAX_GIT_BRANCH_LENGTH);
     vi.resetModules();
     vi.doMock('@kilocode/session-ingest-contracts', async importOriginal => {
       const actual = await importOriginal<typeof SessionIngestContracts>();

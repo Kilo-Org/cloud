@@ -1,10 +1,11 @@
 import { z } from 'zod';
 
 /**
- * Mirrors `MAX_GIT_BRANCH_LENGTH`, `isValidGitBranchName`, and `branchNameSchema`
- * from `@kilocode/session-ingest-contracts` for the isolated wrapper build, which
- * cannot resolve that package. `git-branch-max-length.parity.test.ts` keeps the
- * mirrored values and validation rules equal to the canonical contract.
+ * Mirrors `MAX_GIT_BRANCH_LENGTH` from `@kilocode/session-ingest-contracts`
+ * and `isValidGitBranchName` / `branchNameSchema` from
+ * `@kilocode/worker-utils/cloud-agent-authority` for the isolated wrapper build,
+ * which cannot resolve workspace packages. `git-branch-max-length.parity.test.ts`
+ * keeps the mirrored values and validation rules equal to the canonical contracts.
  */
 export const MAX_GIT_BRANCH_LENGTH = 256;
 

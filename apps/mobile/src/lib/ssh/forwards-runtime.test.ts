@@ -10,14 +10,12 @@ import {
   adoptForwards,
   autoStartForwards,
   clearAllSessionForwards,
-  forwardsSnapshot,
   handleForwardError,
   resetSessionForwards,
   sessionForwardsSnapshot,
   startForward,
   stopForward,
   stopForwardEverywhere,
-  subscribeForwards,
   subscribeSessionForwards,
 } from './forwards-runtime';
 
@@ -35,7 +33,6 @@ vi.mock('./native', () => ({
 }));
 
 beforeEach(async () => {
-  await Promise.all([...forwardsSnapshot().keys()].map(id => resetSessionForwards(id)));
   await clearAllSessionForwards();
   vi.clearAllMocks();
 });
@@ -87,7 +84,7 @@ it('stops the previous native listener when adopting a different listener over i
     expect(native.stopForwardById).toHaveBeenCalledWith('listener-old');
   });
   expect(native.stopForwardById).not.toHaveBeenCalledWith('listener-new');
-  expect(forwardsSnapshot().get('a')?.get('row')).toEqual({ kind: 'listening', port: 8081 });
+  expect(sessionForwardsSnapshot('a').get('row')).toEqual({ kind: 'listening', port: 8081 });
 });
 
 it('keeps a locally started listener running when adopting the same listener', async () => {
@@ -103,7 +100,7 @@ it('keeps a locally started listener running when adopting the same listener', a
 
   expect(stop).not.toHaveBeenCalled();
   expect(native.stopForwardById).not.toHaveBeenCalled();
-  expect(forwardsSnapshot().get('a')?.get('row')).toEqual({ kind: 'listening', port: 8080 });
+  expect(sessionForwardsSnapshot('a').get('row')).toEqual({ kind: 'listening', port: 8080 });
 });
 
 it('keeps an adopted native listener running when the same listener is adopted again', () => {
@@ -111,7 +108,7 @@ it('keeps an adopted native listener running when the same listener is adopted a
   adoptForwards('a', 'native-a', [{ forwardId: 'row', nativeForwardId: 'listener-a', port: 8080 }]);
 
   expect(native.stopForwardById).not.toHaveBeenCalled();
-  expect(forwardsSnapshot().get('a')?.get('row')).toEqual({ kind: 'listening', port: 8080 });
+  expect(sessionForwardsSnapshot('a').get('row')).toEqual({ kind: 'listening', port: 8080 });
 });
 
 it('stops a deleted forward on every live session for its host', async () => {
@@ -119,8 +116,8 @@ it('stops a deleted forward on every live session for its host', async () => {
   adoptForwards('b', 'native-b', [{ forwardId: 'row', nativeForwardId: 'listener-b', port: 8081 }]);
   await stopForwardEverywhere('row');
   expect(native.stopForwardById.mock.calls).toEqual([['listener-a'], ['listener-b']]);
-  expect(forwardsSnapshot().get('a')?.get('row')?.kind).toBe('stopped');
-  expect(forwardsSnapshot().get('b')?.get('row')?.kind).toBe('stopped');
+  expect(sessionForwardsSnapshot('a').get('row')?.kind).toBe('stopped');
+  expect(sessionForwardsSnapshot('b').get('row')?.kind).toBe('stopped');
 });
 
 it('does not auto-start a forward stopped while the session reset is pending', async () => {
@@ -151,8 +148,8 @@ it('does not auto-start a forward stopped while the session reset is pending', a
     'native-a',
     expect.objectContaining({ bindPort: 8081 })
   );
-  expect(forwardsSnapshot().get('a')?.get('row')).toBeUndefined();
-  expect(forwardsSnapshot().get('a')?.get('unaffected')?.kind).toBe('listening');
+  expect(sessionForwardsSnapshot('a').get('row')).toBeUndefined();
+  expect(sessionForwardsSnapshot('a').get('unaffected')?.kind).toBe('listening');
 });
 
 it('stops a listener that finishes starting after its row was deleted', async () => {
@@ -165,7 +162,7 @@ it('stops a listener that finishes starting after its row was deleted', async ()
   opening.resolve({ port: 8080, stop });
   await started;
   expect(stop).toHaveBeenCalledOnce();
-  expect(forwardsSnapshot().get('a')?.get('row')?.kind).toBe('stopped');
+  expect(sessionForwardsSnapshot('a').get('row')?.kind).toBe('stopped');
 });
 
 it('fails and stops only the listening forward named by a forward error', async () => {
@@ -185,12 +182,12 @@ it('fails and stops only the listening forward named by a forward error', async 
   expect(stopOne).toHaveBeenCalledOnce();
   expect(stopTwo).not.toHaveBeenCalled();
   expect(native.stopForwardById).not.toHaveBeenCalled();
-  expect(forwardsSnapshot().get('a')?.get('one')).toEqual({
+  expect(sessionForwardsSnapshot('a').get('one')).toEqual({
     kind: 'failed',
     code: 'Forwarding',
   });
-  expect(forwardsSnapshot().get('a')?.get('two')).toEqual({ kind: 'listening', port: 8081 });
-  expect(forwardsSnapshot().get('a')?.get('adopted')).toEqual({ kind: 'listening', port: 8082 });
+  expect(sessionForwardsSnapshot('a').get('two')).toEqual({ kind: 'listening', port: 8081 });
+  expect(sessionForwardsSnapshot('a').get('adopted')).toEqual({ kind: 'listening', port: 8082 });
 });
 
 it('ignores an empty forward id in a forward error', async () => {
@@ -199,7 +196,7 @@ it('ignores an empty forward id in a forward error', async () => {
   await handleForwardError('native-a', '');
 
   expect(native.stopForwardById).not.toHaveBeenCalled();
-  expect(forwardsSnapshot().get('a')?.get('row')).toEqual({ kind: 'listening', port: 8080 });
+  expect(sessionForwardsSnapshot('a').get('row')).toEqual({ kind: 'listening', port: 8080 });
 });
 
 it('fails and stops only the matching starting forward for a scoped forward error', async () => {
@@ -227,14 +224,14 @@ it('fails and stops only the matching starting forward for a scoped forward erro
   openingTwo.resolve({ forwardId: 'listener-two', port: 8082, stop: stopTwo });
   await startedTwo;
   expect(stopTwo).toHaveBeenCalledOnce();
-  expect(forwardsSnapshot().get('a')?.get('two')).toEqual({ kind: 'failed', code: 'Forwarding' });
-  expect(forwardsSnapshot().get('a')?.get('one')).toEqual({ kind: 'starting' });
+  expect(sessionForwardsSnapshot('a').get('two')).toEqual({ kind: 'failed', code: 'Forwarding' });
+  expect(sessionForwardsSnapshot('a').get('one')).toEqual({ kind: 'starting' });
 
   const stopOne = vi.fn().mockResolvedValue(undefined);
   openingOne.resolve({ forwardId: 'listener-one', port: 8081, stop: stopOne });
   await startedOne;
   expect(stopOne).not.toHaveBeenCalled();
-  expect(forwardsSnapshot().get('a')?.get('one')).toEqual({ kind: 'listening', port: 8081 });
+  expect(sessionForwardsSnapshot('a').get('one')).toEqual({ kind: 'listening', port: 8081 });
 });
 
 it('clears a pending forward error once no forward remains starting', async () => {
@@ -262,7 +259,7 @@ it('clears a pending forward error once no forward remains starting', async () =
   await startForward('a', 'native-a', localForward('two'));
 
   expect(reusedStop).not.toHaveBeenCalled();
-  expect(forwardsSnapshot().get('a')?.get('two')).toEqual({ kind: 'listening', port: 8082 });
+  expect(sessionForwardsSnapshot('a').get('two')).toEqual({ kind: 'listening', port: 8082 });
 });
 
 it('stops started and adopted forwards when handling a forward error', async () => {
@@ -277,11 +274,11 @@ it('stops started and adopted forwards when handling a forward error', async () 
 
   expect(stopStarted).toHaveBeenCalledOnce();
   expect(native.stopForwardById.mock.calls).toEqual([['listener-a']]);
-  expect(forwardsSnapshot().get('a')?.get('started')).toEqual({
+  expect(sessionForwardsSnapshot('a').get('started')).toEqual({
     kind: 'failed',
     code: 'Forwarding',
   });
-  expect(forwardsSnapshot().get('a')?.get('adopted')).toEqual({
+  expect(sessionForwardsSnapshot('a').get('adopted')).toEqual({
     kind: 'failed',
     code: 'Forwarding',
   });
@@ -300,8 +297,8 @@ it('keeps stopping remaining handles when one stop rejects', async () => {
 
   expect(stopOne).toHaveBeenCalledOnce();
   expect(stopTwo).toHaveBeenCalledOnce();
-  expect(forwardsSnapshot().get('a')?.get('one')?.kind).toBe('failed');
-  expect(forwardsSnapshot().get('a')?.get('two')?.kind).toBe('failed');
+  expect(sessionForwardsSnapshot('a').get('one')?.kind).toBe('failed');
+  expect(sessionForwardsSnapshot('a').get('two')?.kind).toBe('failed');
 });
 
 it('stops a starting forward when its native listener resolves after a forward error', async () => {
@@ -311,13 +308,13 @@ it('stops a starting forward when its native listener resolves after a forward e
   await waitForLocalStart();
 
   await handleForwardError('native-a');
-  expect(forwardsSnapshot().get('a')?.get('row')).toEqual({ kind: 'failed', code: 'Forwarding' });
+  expect(sessionForwardsSnapshot('a').get('row')).toEqual({ kind: 'failed', code: 'Forwarding' });
   const stop = vi.fn().mockResolvedValue(undefined);
   opening.resolve({ port: 8080, stop });
   await started;
 
   expect(stop).toHaveBeenCalledOnce();
-  expect(forwardsSnapshot().get('a')?.get('row')).toEqual({ kind: 'failed', code: 'Forwarding' });
+  expect(sessionForwardsSnapshot('a').get('row')).toEqual({ kind: 'failed', code: 'Forwarding' });
 });
 
 it('leaves forwards on other native sessions untouched', async () => {
@@ -327,8 +324,8 @@ it('leaves forwards on other native sessions untouched', async () => {
   await handleForwardError('native-a');
 
   expect(native.stopForwardById.mock.calls).toEqual([['listener-a']]);
-  expect(forwardsSnapshot().get('a')?.get('row')?.kind).toBe('failed');
-  expect(forwardsSnapshot().get('b')?.get('row')).toEqual({ kind: 'listening', port: 8081 });
+  expect(sessionForwardsSnapshot('a').get('row')?.kind).toBe('failed');
+  expect(sessionForwardsSnapshot('b').get('row')).toEqual({ kind: 'listening', port: 8081 });
 });
 
 it('preserves stopped forwards when handling a forward error', async () => {
@@ -337,7 +334,7 @@ it('preserves stopped forwards when handling a forward error', async () => {
 
   await handleForwardError('native-a');
 
-  expect(forwardsSnapshot().get('a')?.get('row')).toEqual({ kind: 'stopped' });
+  expect(sessionForwardsSnapshot('a').get('row')).toEqual({ kind: 'stopped' });
 });
 
 it('waits for in-flight stops started by a forward error during account teardown', async () => {
@@ -375,8 +372,7 @@ it('abandons auto-start when the account clears during the session reset', async
 
   expect(native.startLocalForward).not.toHaveBeenCalled();
   expect(native.startRemoteForward).not.toHaveBeenCalled();
-  expect(forwardsSnapshot().size).toBe(0);
-  expect(forwardsSnapshot().get('a')).toBeUndefined();
+  expect(sessionForwardsSnapshot('a').size).toBe(0);
 });
 
 it('does not record a forward that rejects after account teardown', async () => {
@@ -389,8 +385,7 @@ it('does not record a forward that rejects after account teardown', async () => 
   opening.reject(new Error('denied'));
   await started;
 
-  expect(forwardsSnapshot().size).toBe(0);
-  expect(forwardsSnapshot().get('a')).toBeUndefined();
+  expect(sessionForwardsSnapshot('a').size).toBe(0);
   expect(captureEvent).not.toHaveBeenCalled();
 });
 
@@ -404,8 +399,7 @@ it('does not record an auto-started forward that rejects after account teardown'
   opening.reject(new Error('denied'));
   await autoStarted;
 
-  expect(forwardsSnapshot().size).toBe(0);
-  expect(forwardsSnapshot().get('a')).toBeUndefined();
+  expect(sessionForwardsSnapshot('a').size).toBe(0);
   expect(captureEvent).not.toHaveBeenCalled();
 });
 
@@ -421,8 +415,7 @@ it('stops a directly started listener that resolves after account teardown', asy
   await started;
 
   expect(stop).toHaveBeenCalledOnce();
-  expect(forwardsSnapshot().size).toBe(0);
-  expect(forwardsSnapshot().get('a')).toBeUndefined();
+  expect(sessionForwardsSnapshot('a').size).toBe(0);
   expect(captureEvent).not.toHaveBeenCalled();
 });
 
@@ -458,7 +451,7 @@ it('keeps a reused session forward listening when a pre-clear start resolves lat
 
   expect(staleStop).toHaveBeenCalledOnce();
   expect(freshStop).not.toHaveBeenCalled();
-  expect(forwardsSnapshot().get('a')?.get('row')).toEqual({ kind: 'listening', port: 8081 });
+  expect(sessionForwardsSnapshot('a').get('row')).toEqual({ kind: 'listening', port: 8081 });
   expect(captureEvent.mock.calls).toEqual([
     [SSH_FORWARD_STARTED_EVENT, { direction: 'local', category: 'none' }],
   ]);
@@ -471,7 +464,7 @@ it('keeps a reused session forward listening when a pre-clear start rejects late
   await staleStarted;
 
   expect(freshStop).not.toHaveBeenCalled();
-  expect(forwardsSnapshot().get('a')?.get('row')).toEqual({ kind: 'listening', port: 8081 });
+  expect(sessionForwardsSnapshot('a').get('row')).toEqual({ kind: 'listening', port: 8081 });
   expect(captureEvent.mock.calls).not.toContainEqual([SSH_FORWARD_FAILED_EVENT, expect.anything()]);
 });
 
@@ -483,8 +476,7 @@ it('abandons auto-start when the account clears before the reset completes', asy
 
   expect(native.startLocalForward).not.toHaveBeenCalled();
   expect(native.startRemoteForward).not.toHaveBeenCalled();
-  expect(forwardsSnapshot().size).toBe(0);
-  expect(forwardsSnapshot().get('a')).toBeUndefined();
+  expect(sessionForwardsSnapshot('a').size).toBe(0);
   expect(captureEvent).not.toHaveBeenCalled();
 });
 
@@ -495,14 +487,13 @@ it('stops an auto-started listener that resolves after account teardown', async 
   await waitForLocalStart();
 
   await clearAllSessionForwards();
-  expect(forwardsSnapshot().size).toBe(0);
+  expect(sessionForwardsSnapshot('a').size).toBe(0);
   const stop = vi.fn().mockResolvedValue(undefined);
   opening.resolve({ port: 8080, stop });
   await autoStarted;
 
   expect(stop).toHaveBeenCalledOnce();
-  expect(forwardsSnapshot().size).toBe(0);
-  expect(forwardsSnapshot().get('a')).toBeUndefined();
+  expect(sessionForwardsSnapshot('a').size).toBe(0);
 });
 
 it('scopes snapshot identity and notifications to the changed session', async () => {
@@ -510,13 +501,10 @@ it('scopes snapshot identity and notifications to the changed session', async ()
   adoptForwards('b', 'native-b', [{ forwardId: 'row', nativeForwardId: 'listener-b', port: 8081 }]);
   const aBefore = sessionForwardsSnapshot('a');
   const bBefore = sessionForwardsSnapshot('b');
-  const aggregateBefore = forwardsSnapshot();
   const aListener = vi.fn<() => void>();
   const bListener = vi.fn<() => void>();
-  const globalListener = vi.fn<() => void>();
   const unsubscribeA = subscribeSessionForwards('a', aListener);
   const unsubscribeB = subscribeSessionForwards('b', bListener);
-  const unsubscribeGlobal = subscribeForwards(globalListener);
 
   adoptForwards('a', 'native-a', [
     { forwardId: 'row', nativeForwardId: 'listener-a2', port: 8082 },
@@ -525,12 +513,9 @@ it('scopes snapshot identity and notifications to the changed session', async ()
   expect(sessionForwardsSnapshot('a')).not.toBe(aBefore);
   expect(sessionForwardsSnapshot('a').get('row')).toEqual({ kind: 'listening', port: 8082 });
   expect(sessionForwardsSnapshot('b')).toBe(bBefore);
-  expect(forwardsSnapshot().get('b')).toBe(bBefore);
-  expect(forwardsSnapshot().get('a')).toBe(sessionForwardsSnapshot('a'));
-  expect(aggregateBefore.get('a')?.get('row')).toEqual({ kind: 'listening', port: 8080 });
+  expect(aBefore.get('row')).toEqual({ kind: 'listening', port: 8080 });
   expect(aListener).toHaveBeenCalledTimes(1);
   expect(bListener).not.toHaveBeenCalled();
-  expect(globalListener).toHaveBeenCalledTimes(1);
 
   await resetSessionForwards('a');
   expect(aListener).toHaveBeenCalledTimes(2);
@@ -544,7 +529,6 @@ it('scopes snapshot identity and notifications to the changed session', async ()
 
   unsubscribeA();
   unsubscribeB();
-  unsubscribeGlobal();
 });
 
 it('unsubscribes a session listener without disturbing other subscribers', () => {
@@ -585,19 +569,15 @@ it('publishes one starting snapshot and coalesces settled auto-starts', async ()
     ...localForward(`row-${index}`),
     autoStart: true,
   }));
-  const sessionListener = vi.fn<() => void>();
-  const globalListener = vi.fn<() => void>();
-  const globalSnapshots: ReadonlyMap<string, ReadonlyMap<string, unknown>>[] = [];
-  const unsubscribeGlobal = subscribeForwards(() => {
-    globalListener();
-    globalSnapshots.push(forwardsSnapshot());
+  const sessionSnapshots: ReadonlyMap<string, unknown>[] = [];
+  const sessionListener = vi.fn(() => {
+    sessionSnapshots.push(sessionForwardsSnapshot('a'));
   });
   const unsubscribeSession = subscribeSessionForwards('a', sessionListener);
 
   const autoStarted = autoStartForwards('a', 'native-a', forwards);
   await Promise.resolve();
   expect(sessionListener).toHaveBeenCalledTimes(1);
-  expect(globalListener).toHaveBeenCalledTimes(1);
   expect(
     [...sessionForwardsSnapshot('a').values()].every(status => status.kind === 'starting')
   ).toBe(true);
@@ -610,12 +590,10 @@ it('publishes one starting snapshot and coalesces settled auto-starts', async ()
     [...sessionForwardsSnapshot('a').values()].every(status => status.kind === 'listening')
   ).toBe(true);
   expect(sessionListener).toHaveBeenCalledTimes(2);
-  expect(globalListener).toHaveBeenCalledTimes(2);
-  expect(globalSnapshots[0]?.get('a')?.get('row-0')).toEqual({ kind: 'starting' });
-  expect(globalSnapshots[1]?.get('a')?.get('row-7')).toEqual({ kind: 'listening', port: 8080 });
+  expect(sessionSnapshots[0]?.get('row-0')).toEqual({ kind: 'starting' });
+  expect(sessionSnapshots[1]?.get('row-7')).toEqual({ kind: 'listening', port: 8080 });
   expect(native.startLocalForward).toHaveBeenCalledTimes(8);
 
-  unsubscribeGlobal();
   unsubscribeSession();
 });
 
@@ -677,15 +655,12 @@ it('notifies every affected session on account clear without dropping subscripti
   adoptForwards('b', 'native-b', [{ forwardId: 'row', nativeForwardId: 'listener-b', port: 8081 }]);
   const aListener = vi.fn<() => void>();
   const bListener = vi.fn<() => void>();
-  const globalListener = vi.fn<() => void>();
   const unsubscribeA = subscribeSessionForwards('a', aListener);
   const unsubscribeB = subscribeSessionForwards('b', bListener);
-  const unsubscribeGlobal = subscribeForwards(globalListener);
 
   await clearAllSessionForwards();
   expect(aListener).toHaveBeenCalledTimes(1);
   expect(bListener).toHaveBeenCalledTimes(1);
-  expect(globalListener).toHaveBeenCalledTimes(1);
   expect(sessionForwardsSnapshot('a').size).toBe(0);
   expect(sessionForwardsSnapshot('b').size).toBe(0);
 
@@ -697,7 +672,6 @@ it('notifies every affected session on account clear without dropping subscripti
 
   unsubscribeA();
   unsubscribeB();
-  unsubscribeGlobal();
 });
 
 it('notifies live subscriptions on clear and ignores late auto-starts', async () => {

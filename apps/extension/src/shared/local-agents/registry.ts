@@ -1,4 +1,4 @@
-/* eslint-disable max-lines, typescript-eslint/consistent-type-definitions -- One storage record holds the controllers, the refused controllers and the stopped handles, and every write must keep all three; AGENTS.md prefers type over interface. */
+/* eslint-disable max-lines, typescript-eslint/consistent-type-definitions -- The watched controller record holds controllers, refusals and stopped handles while tab membership lives separately, and every write must keep them consistent; AGENTS.md prefers type over interface. */
 import { z } from 'zod';
 import { ENDED_SESSION_LIMIT } from '../browser-tab-groups';
 import type {
@@ -83,6 +83,43 @@ export const localAgentControllersSchema = z
     stopped: z.array(z.string()).default([]),
   })
   .strip();
+
+const inlineTabsPresenceSchema = z.object({
+  controllers: z
+    .array(
+      z.object({
+        sessions: z
+          .array(
+            z.object({
+              tabs: z.unknown().optional(),
+            })
+          )
+          .optional(),
+      })
+    )
+    .optional(),
+  endedSessions: z
+    .array(
+      z.object({
+        tabs: z.unknown().optional(),
+      })
+    )
+    .optional(),
+});
+
+const hasInlineTabs = (raw: unknown): boolean => {
+  const parsed = inlineTabsPresenceSchema.safeParse(raw);
+
+  if (!parsed.success) {
+    return false;
+  }
+
+  return (
+    (parsed.data.controllers ?? []).some(controller =>
+      (controller.sessions ?? []).some(session => session.tabs !== undefined)
+    ) || (parsed.data.endedSessions ?? []).some(session => session.tabs !== undefined)
+  );
+};
 
 export type LocalAgentSession = z.infer<typeof sessionSchema>;
 
@@ -180,24 +217,58 @@ const applyTabMembership = (
   };
 };
 
-const loadRegistryState = async (
-  storage: LocalAgentStorageArea
-): Promise<{ readable: boolean; state: LocalAgentRegistryState }> => {
+type LoadedRegistryState = {
+  readonly readable: boolean;
+  readonly state: LocalAgentRegistryState;
+  /** Whether the stored controller record still carries inline tabs. */
+  readonly inlineTabs: boolean;
+  /** Whether the dedicated key already holds every tab entry in `state`. */
+  readonly tabsPersisted: boolean;
+  /** Whether the dedicated key existed in a parseable form, so rollback restores it. */
+  readonly tabsKeyPresent: boolean;
+  /** Whether reading the dedicated key failed, so its contents are unknown. */
+  readonly tabsReadFailed: boolean;
+};
+
+const loadRegistryState = async (storage: LocalAgentStorageArea): Promise<LoadedRegistryState> => {
   // Both keys load together so legacy inline tabs remain a fallback until the
-  // dedicated tab membership key has an entry for that handle.
-  const [rawControllers, rawTabs] = await Promise.all([
+  // Dedicated tab membership key has an entry for that handle.
+  const [rawControllers, tabsRead] = await Promise.all([
     storage.getItem(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY),
-    Promise.resolve(storage.getItem(LOCAL_AGENT_SESSION_TABS_STORAGE_KEY)).catch(() => null),
+    Promise.resolve()
+      .then(() => storage.getItem(LOCAL_AGENT_SESSION_TABS_STORAGE_KEY))
+      .then(
+        value => ({ ok: true as const, value }),
+        () => ({ ok: false as const })
+      ),
   ]);
   const parsed = localAgentControllersSchema.safeParse(rawControllers);
-  const parsedTabs = localAgentSessionTabsSchema.safeParse(rawTabs);
+  const parsedTabs = tabsRead.ok ? localAgentSessionTabsSchema.safeParse(tabsRead.value) : null;
+  const tabsKeyPresent = parsedTabs !== null && parsedTabs.success;
+  const tabsReadFailed = !tabsRead.ok;
 
-  return parsed.success
-    ? {
-        readable: true,
-        state: applyTabMembership(parsed.data, parsedTabs.success ? parsedTabs.data : {}),
-      }
-    : { readable: false, state: emptyRegistryState() };
+  if (!parsed.success) {
+    return {
+      inlineTabs: false,
+      readable: false,
+      state: emptyRegistryState(),
+      tabsKeyPresent,
+      tabsPersisted: false,
+      tabsReadFailed,
+    };
+  }
+
+  const dedicatedTabs = parsedTabs !== null && parsedTabs.success ? parsedTabs.data : {};
+  const state = applyTabMembership(parsed.data, dedicatedTabs);
+
+  return {
+    inlineTabs: hasInlineTabs(rawControllers),
+    readable: true,
+    state,
+    tabsKeyPresent,
+    tabsPersisted: tabsKeyPresent && tabsCovered(dedicatedTabs, state),
+    tabsReadFailed,
+  };
 };
 
 const sameNumbers = (first: readonly number[], second: readonly number[]): boolean =>
@@ -232,6 +303,33 @@ const sameTabsMap = (first: LocalAgentSessionTabs, second: LocalAgentSessionTabs
     key => Object.hasOwn(second, key) && sameNumbers(first[key] ?? [], second[key] ?? [])
   );
 };
+
+/** True when the dedicated map already has the same entry for every merged handle. */
+const tabsCovered = (dedicated: LocalAgentSessionTabs, state: LocalAgentRegistryState): boolean =>
+  Object.entries(tabsMapOf(state)).every(
+    ([handle, tabs]) =>
+      Object.hasOwn(dedicated, handle) && sameNumbers(dedicated[handle] ?? [], tabs)
+  );
+
+/** The watched record carries metadata only; tabs live in the dedicated key. */
+const withoutTabs = (
+  state: LocalAgentRegistryState
+): z.input<typeof localAgentControllersSchema> => ({
+  ...state,
+  controllers: state.controllers.map(controller => ({
+    ...controller,
+    sessions: controller.sessions.map(session => {
+      const { tabs: _tabs, ...metadata } = session;
+
+      return metadata;
+    }),
+  })),
+  endedSessions: state.endedSessions.map(session => {
+    const { tabs: _tabs, ...metadata } = session;
+
+    return metadata;
+  }),
+});
 
 const sameStringList = (first: readonly string[], second: readonly string[]): boolean =>
   first.length === second.length && first.every((value, index) => value === second[index]);
@@ -315,7 +413,7 @@ export const loadLocalAgentControllers = async (
   storage: LocalAgentStorageArea
 ): Promise<LocalAgentController[]> => {
   // The connected-agents list only needs the watched controller record; tab
-  // membership lives in a separate key and is read by the registry snapshot.
+  // Membership lives in a separate key and is read by the registry snapshot.
   const raw = await storage.getItem(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY);
   const parsed = localAgentControllersSchema.safeParse(raw);
 
@@ -377,6 +475,10 @@ type RegistrySnapshot = {
   readonly sessionOwners: Map<string, string>;
   readonly state: LocalAgentRegistryState;
   readonly stopped: Set<string>;
+  readonly inlineTabs: boolean;
+  readonly tabsKeyPresent: boolean;
+  readonly tabsPersisted: boolean;
+  readonly tabsReadFailed: boolean;
 };
 
 const withinCacheBounds = (state: LocalAgentRegistryState): boolean => {
@@ -399,9 +501,18 @@ const withinCacheBounds = (state: LocalAgentRegistryState): boolean => {
 
 const snapshotOf = (
   state: LocalAgentRegistryState,
-  expiresAt: number,
-  readable = true
+  options: {
+    readonly expiresAt: number;
+    readonly readable?: boolean;
+    readonly inlineTabs?: boolean;
+    readonly tabs?: {
+      readonly keyPresent: boolean;
+      readonly persisted: boolean;
+      readonly readFailed?: boolean;
+    };
+  }
 ): RegistrySnapshot => {
+  const readable = options.readable ?? true;
   const controllersById = new Map<string, LocalAgentController>();
   const sessionOwners = new Map<string, string>();
 
@@ -417,12 +528,16 @@ const snapshotOf = (
 
   return {
     controllersById,
-    expiresAt,
+    expiresAt: options.expiresAt,
+    inlineTabs: options.inlineTabs ?? false,
     readable,
     revoked: new Set(state.revoked),
     sessionOwners,
     state,
     stopped: new Set(state.stopped),
+    tabsKeyPresent: options.tabs?.keyPresent ?? false,
+    tabsPersisted: options.tabs?.persisted ?? false,
+    tabsReadFailed: options.tabs?.readFailed ?? false,
   };
 };
 
@@ -442,12 +557,35 @@ export const createLocalAgentControllerRegistry = ({
   let pendingWrites = 0;
   let writeTail: Promise<void> = Promise.resolve();
 
-  const writeState = async (state: LocalAgentRegistryState): Promise<void> => {
-    await storage.setItem(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, state);
+  const writeState = async (
+    state: LocalAgentRegistryState,
+    keepInlineTabs: boolean
+  ): Promise<void> => {
+    await storage.setItem(
+      LOCAL_AGENT_CONTROLLERS_STORAGE_KEY,
+      keepInlineTabs ? state : withoutTabs(state)
+    );
   };
 
   const writeSessionTabs = async (state: LocalAgentRegistryState): Promise<void> => {
     await storage.setItem(LOCAL_AGENT_SESSION_TABS_STORAGE_KEY, tabsMapOf(state));
+  };
+
+  const restoreSessionTabs = async (
+    previousTabs: LocalAgentSessionTabs,
+    keyPresent: boolean
+  ): Promise<void> => {
+    try {
+      if (keyPresent) {
+        await storage.setItem(LOCAL_AGENT_SESSION_TABS_STORAGE_KEY, previousTabs);
+
+        return;
+      }
+
+      await storage.removeItem(LOCAL_AGENT_SESSION_TABS_STORAGE_KEY);
+    } catch {
+      // Keep the original failure; invalidation makes the next read reload storage.
+    }
   };
 
   const invalidate = (): void => {
@@ -462,8 +600,18 @@ export const createLocalAgentControllerRegistry = ({
   const loadSnapshot = async (): Promise<RegistrySnapshot> => {
     const loadGeneration = generation;
     const promise = (async (): Promise<RegistrySnapshot> => {
-      const { readable, state } = await loadRegistryState(storage);
-      const snapshot = snapshotOf(state, now() + DEFAULT_CACHE_TTL_MS, readable);
+      const { inlineTabs, readable, state, tabsKeyPresent, tabsPersisted, tabsReadFailed } =
+        await loadRegistryState(storage);
+      const snapshot = snapshotOf(state, {
+        expiresAt: now() + DEFAULT_CACHE_TTL_MS,
+        inlineTabs,
+        readable,
+        tabs: {
+          keyPresent: tabsKeyPresent,
+          persisted: tabsPersisted,
+          readFailed: tabsReadFailed,
+        },
+      });
 
       if (loadGeneration === generation && withinCacheBounds(state)) {
         cache = snapshot;
@@ -522,17 +670,34 @@ export const createLocalAgentControllerRegistry = ({
       if (next !== undefined) {
         const metadataChanged = !sameRegistryMetadata(snapshot.state, next);
         const tabsChanged = !sameTabsMap(tabsMapOf(snapshot.state), tabsMapOf(next));
+        const { tabsReadFailed } = snapshot;
+        // A metadata write strips inline tabs, so the dedicated key must hold
+        // The full map first whenever it does not already cover every handle.
+        // While the dedicated key is unreadable, its contents are unknown:
+        // Leave it untouched and keep tabs inline in the controller record.
+        const writeMetadata =
+          metadataChanged || (tabsChanged && (snapshot.inlineTabs || tabsReadFailed));
+        const writeTabs =
+          !tabsReadFailed && (tabsChanged || (writeMetadata && !snapshot.tabsPersisted));
 
         if (metadataChanged || tabsChanged) {
+          const previousTabs = tabsMapOf(snapshot.state);
+          let wroteTabs = false;
+
           try {
-            if (metadataChanged) {
-              await writeState(next);
+            if (writeTabs) {
+              await writeSessionTabs(next);
+              wroteTabs = true;
             }
 
-            if (tabsChanged) {
-              await writeSessionTabs(next);
+            if (writeMetadata) {
+              await writeState(next, tabsReadFailed);
             }
           } catch (error) {
+            if (wroteTabs && writeMetadata) {
+              await restoreSessionTabs(previousTabs, snapshot.tabsKeyPresent);
+            }
+
             invalidate();
             throw error;
           }
@@ -540,7 +705,16 @@ export const createLocalAgentControllerRegistry = ({
           if (startGeneration === generation) {
             generation += 1;
             pendingLoad = null;
-            cache = withinCacheBounds(next) ? snapshotOf(next, now() + DEFAULT_CACHE_TTL_MS) : null;
+            cache = withinCacheBounds(next)
+              ? snapshotOf(next, {
+                  expiresAt: now() + DEFAULT_CACHE_TTL_MS,
+                  inlineTabs: tabsReadFailed,
+                  readable: true,
+                  tabs: tabsReadFailed
+                    ? { keyPresent: false, persisted: false, readFailed: true }
+                    : { keyPresent: true, persisted: true, readFailed: false },
+                })
+              : null;
           }
         }
       }

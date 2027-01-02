@@ -2,6 +2,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { AgentMode, RemoteMcpToolCallEvent } from '@/src/shared/agent-conversation';
 import type { RemoteMcpServer } from '@/src/shared/remote-mcp';
 import { loadRemoteMcpStore } from '@/src/shared/remote-mcp-storage';
+import { normalizeRemoteMcpUrl } from '@/src/shared/remote-mcp-url';
 import type { RemoteMcpStorageArea } from '@/src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '@/src/shared/remote-mcp-tools';
 import {
@@ -14,6 +15,14 @@ import type { EvalTabResult } from '@/src/shared/tab-debugger';
 import { callRemoteMcpTool } from './remote-mcp-client';
 
 type FetchLike = typeof fetch;
+
+const sameServerUrl = (left: string, right: string): boolean => {
+  try {
+    return normalizeRemoteMcpUrl(left) === normalizeRemoteMcpUrl(right);
+  } catch {
+    return false;
+  }
+};
 
 const getMcpErrorText = (result: CallToolResult): string => {
   const text = result.content
@@ -105,11 +114,16 @@ export const executeRemoteMcpToolCall = async ({
     return unavailable;
   }
 
-  if (
-    expectedServerUrls !== undefined &&
-    expectedServerUrls.get(currentRoute.serverId) !== currentServer.url
-  ) {
+  const snapshotServer = servers.find(candidate => candidate.id === resolution.route.serverId);
+  if (snapshotServer === undefined || !sameServerUrl(snapshotServer.url, currentServer.url)) {
     return unavailable;
+  }
+
+  if (expectedServerUrls !== undefined) {
+    const expectedUrl = expectedServerUrls.get(currentRoute.serverId);
+    if (expectedUrl === undefined || !sameServerUrl(expectedUrl, currentServer.url)) {
+      return unavailable;
+    }
   }
 
   const raw = await callRemoteMcpTool({

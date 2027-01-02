@@ -359,6 +359,17 @@ describe('remote MCP tool executor revalidation', () => {
     expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
   });
 
+  it('refuses when the stored URL differs from the turn snapshot without an expected map', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+
+    const result = await executeAgainstStorage({
+      stored: [connectedServer({ url: 'https://new.example.com/' })],
+    });
+
+    expect(result).toStrictEqual(unavailable);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
   it('refuses when the route server is absent from the expected turn servers', async () => {
     mocks.callRemoteMcpTool.mockClear();
 
@@ -428,6 +439,7 @@ describe('remote MCP tool executor revalidation', () => {
       auth: { token: 'snapshot-token', type: 'bearer' },
     });
     const result = await executeAgainstStorage({
+      expectedServerUrls: new Map([['server-1', snapshot.url]]),
       snapshot,
       stored: [
         connectedServer({

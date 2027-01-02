@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 
+import { isValidCloudAgentRows } from './cloud-agent-plan.mjs';
+import { FULL_WEB_SHARDS } from './match-path-filters.mjs';
 import { EXTRA_CLOSURES, MAX_MEMBERS_PER_BIN, SPECIAL_SUITES } from './pack-selected-tests.mjs';
 import { isSensitivePath } from './sensitive-paths.mjs';
 import { readLocalCommitTreeSha } from './verify-main-tree-reuse.mjs';
@@ -25,6 +27,8 @@ const ALLOWED_KINDS = new Set([
   'mobile-test-shard',
   'workspace-packed-bin',
   'test-scripts-shard',
+  'web-test-shard',
+  'cloud-agent-row',
 ]);
 const SUITE_BY_KIND = new Map([
   ['typecheck-group', 'ci'],
@@ -34,6 +38,8 @@ const SUITE_BY_KIND = new Map([
   ['dependency-cycle-check', 'ci'],
   ['test-scripts-shard', 'ci'],
   ['workspace-packed-bin', 'ci'],
+  ['web-test-shard', 'ci'],
+  ['cloud-agent-row', 'ci'],
   ['mobile-typecheck', 'kilo-app-ci'],
   ['mobile-lint', 'kilo-app-ci'],
   ['mobile-i18n-catalogs', 'kilo-app-ci'],
@@ -314,9 +320,45 @@ function isAllowedKindInput(kind, input) {
       );
     case 'workspace-packed-bin':
       return isAllowedWorkspacePackedInput(input);
+    case 'web-test-shard':
+      return isAllowedWebTestShardInput(input);
+    case 'cloud-agent-row':
+      return isAllowedCloudAgentRowInput(input);
     default:
       return false;
   }
+}
+
+// Only full-mode web shards are exact-tree cacheable: related-mode shards key
+// off changed-file selection and stay out. The full shard count is the shared
+// partition's single source of truth, so a changed total fails closed.
+function isAllowedWebTestShardInput(input) {
+  if (!onlyKeys(input, ['kind', 'mode', 'shard', 'shardTotal'])) return false;
+  if (input.mode !== 'full') return false;
+  if (!isPositiveInt(input.shard) || !isPositiveInt(input.shardTotal)) return false;
+  if (input.shardTotal !== FULL_WEB_SHARDS.length) return false;
+  return input.shard <= input.shardTotal;
+}
+
+// Cloud Agent rows run local Miniflare/workerd, unit, and wrapper tests without
+// event branching. Rows carrying PostgreSQL parts (already postgres profile),
+// the network-installing `other` part (bun install --production), or PR-only
+// targeted parts stay out of the exact-tree cache.
+function hasUncacheableCloudAgentPart(row) {
+  return row
+    .split(/[+|]/)
+    .some(part => part === 'other' || part.startsWith('other-pg-') || part.endsWith('-targeted'));
+}
+
+function isAllowedCloudAgentRowInput(input) {
+  if (!onlyKeys(input, ['kind', 'row', 'targetedFiles', 'targetedFromTestOnly'])) return false;
+  if (typeof input.row !== 'string' || !isValidCloudAgentRows([input.row])) return false;
+  if (hasUncacheableCloudAgentPart(input.row)) return false;
+  if (input.targetedFiles !== undefined) {
+    if (!Array.isArray(input.targetedFiles) || input.targetedFiles.length > 0) return false;
+  }
+  if (input.targetedFromTestOnly !== undefined && input.targetedFromTestOnly !== false) return false;
+  return true;
 }
 
 function originalLaneFor(originalLanes, obligation, index) {
@@ -372,11 +414,20 @@ function taskTreeHintKey({ treeSha, policySha, task }) {
   return `t1:${createHash('sha256').update(payload).digest('hex')}`;
 }
 
+function isAllowedTaskProfile(kind, profile) {
+  if (ALLOWED_PROFILES.has(profile)) return true;
+  return kind === 'web-test-shard' && profile === 'postgres';
+}
+
+function isAllowedOriginalLane(kind, lane) {
+  if (ALLOWED_ORIGINAL_LANES.has(lane)) return true;
+  return kind === 'web-test-shard' && lane === 'postgres';
+}
+
 function isEligibleTask({ task, requiredKeys, originalLanes }) {
   if (!isRecord(task)) return false;
   if (typeof task.key !== 'string' || !TASK_KEY_RE.test(task.key)) return false;
   if (typeof task.suite !== 'string' || task.suite === '') return false;
-  if (!ALLOWED_PROFILES.has(task.profile)) return false;
   if (!Array.isArray(task.requires) || task.requires.length > 0) return false;
   if (requiredKeys.has(task.key)) return false;
   if (!Array.isArray(task.obligations) || task.obligations.length === 0) return false;
@@ -384,13 +435,14 @@ function isEligibleTask({ task, requiredKeys, originalLanes }) {
     return false;
   }
   if (new Set(task.obligations).size !== task.obligations.length) return false;
-  for (const [index, obligation] of task.obligations.entries()) {
-    const lane = originalLaneFor(originalLanes, obligation, index);
-    if (!ALLOWED_ORIGINAL_LANES.has(lane)) return false;
-  }
   if (!isRecord(task.input) || typeof task.input.kind !== 'string') return false;
   const kind = task.input.kind;
   if (!ALLOWED_KINDS.has(kind)) return false;
+  if (!isAllowedTaskProfile(kind, task.profile)) return false;
+  for (const [index, obligation] of task.obligations.entries()) {
+    const lane = originalLaneFor(originalLanes, obligation, index);
+    if (!isAllowedOriginalLane(kind, lane)) return false;
+  }
   if (SUITE_BY_KIND.get(kind) !== task.suite) return false;
   return isAllowedKindInput(kind, task.input);
 }

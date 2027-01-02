@@ -1184,6 +1184,9 @@ describe('UserSessionDO UTS socket liveness', () => {
       const sid = crypto.randomUUID();
       const { ws, stub } = await connectUtsWs(userId, { sid });
       try {
+        await mutateServerAttachment(stub, {
+          utsRevocationCheckedAt: Date.now() - UTS_SOCKET_RECHECK_INTERVAL_MS - 1000,
+        });
         fixture.setHeadAgeSeconds(0);
         await fixture.setRevokedSessions([sid]);
         const closed = new Promise<number>(resolve => {
@@ -1209,6 +1212,9 @@ describe('UserSessionDO UTS socket liveness', () => {
       const userId = 'user-uts-feed-unavailable';
       const { ws, stub } = await connectUtsWs(userId);
       try {
+        await mutateServerAttachment(stub, {
+          utsRevocationCheckedAt: Date.now() - UTS_SOCKET_RECHECK_INTERVAL_MS - 1000,
+        });
         fixture.setAvailable(false);
         const closed = new Promise<number>(resolve => {
           ws.addEventListener('close', event => resolve(event.code));
@@ -1219,6 +1225,110 @@ describe('UserSessionDO UTS socket liveness', () => {
         expect(await closed).toBe(1013);
       } finally {
         ws.close();
+      }
+    } finally {
+      restoreUtsFeed();
+    }
+  });
+
+  it('closes a UTS socket with retryable 1013 during alarm past the max unchecked gap', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    installUtsFeed(fixture);
+    try {
+      const userId = 'user-uts-alarm-gap';
+      const { ws, stub } = await connectUtsWs(userId);
+      try {
+        await mutateServerAttachment(stub, {
+          utsAuthorizedAt: Date.now(),
+          utsRevocationCheckedAt: Date.now() - UTS_SOCKET_MAX_UNCHECKED_MS - 1000,
+        });
+        const closed = closeEvent(ws);
+        await runInDurableObject(stub, async instance => {
+          await instance.alarm();
+        });
+        expect(await closed).toEqual({ code: 1013, reason: 'Session revalidation required' });
+      } finally {
+        ws.close();
+      }
+    } finally {
+      restoreUtsFeed();
+    }
+  });
+
+  it('does not recheck revocation during alarm for a non-due UTS socket', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    installUtsFeed(fixture);
+    try {
+      const userId = 'user-uts-alarm-not-due';
+      const { ws, stub } = await connectUtsWs(userId);
+      try {
+        await mutateServerAttachment(stub, { utsRevocationCheckedAt: Date.now() });
+        fixture.calls.head = 0;
+        fixture.calls.list = 0;
+        fixture.calls.bootstrap = 0;
+        fixture.calls.jwks = 0;
+        await runInDurableObject(stub, async (instance, state) => {
+          await instance.alarm();
+          expect(await state.storage.getAlarm()).toBeTypeOf('number');
+        });
+        expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
+        expect(ws.readyState).toBe(1 /* OPEN */);
+      } finally {
+        ws.close();
+      }
+    } finally {
+      restoreUtsFeed();
+    }
+  });
+
+  it('revalidates only the due UTS socket during alarm across multiple open sockets', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    installUtsFeed(fixture);
+    try {
+      const userId = 'user-uts-alarm-mixed-due';
+      const dueSid = crypto.randomUUID();
+      const freshSid = crypto.randomUUID();
+      const due = await connectUtsWs(userId, { sid: dueSid });
+      const fresh = await connectUtsWs(userId, { sid: freshSid });
+      try {
+        const dueCheckedAt = Date.now() - UTS_SOCKET_RECHECK_INTERVAL_MS - 1000;
+        const freshCheckedAt = Date.now() - 1000;
+        await runInDurableObject(due.stub, async (_instance, state) => {
+          for (const server of state.getWebSockets()) {
+            const attachment = server.deserializeAttachment() as Record<string, unknown>;
+            if (attachment.utsSid === dueSid) {
+              server.serializeAttachment({ ...attachment, utsRevocationCheckedAt: dueCheckedAt });
+            } else if (attachment.utsSid === freshSid) {
+              server.serializeAttachment({ ...attachment, utsRevocationCheckedAt: freshCheckedAt });
+            }
+          }
+        });
+        fixture.setHeadAgeSeconds(0);
+        fixture.calls.head = 0;
+        fixture.calls.list = 0;
+        fixture.calls.bootstrap = 0;
+        fixture.calls.jwks = 0;
+        await runInDurableObject(due.stub, async (instance, state) => {
+          await instance.alarm();
+          expect(await state.storage.getAlarm()).toBeTypeOf('number');
+          const attachments = new Map(
+            state.getWebSockets().map(server => {
+              const attachment = server.deserializeAttachment() as Record<string, unknown>;
+              return [attachment.utsSid, attachment] as const;
+            })
+          );
+          expect(attachments.get(dueSid)?.utsRevocationCheckedAt).toBeGreaterThan(dueCheckedAt);
+          expect(attachments.get(freshSid)?.utsRevocationCheckedAt).toBe(freshCheckedAt);
+        });
+        expect(fixture.calls).toEqual({ head: 1, list: 0, bootstrap: 0, jwks: 0 });
+        expect(due.ws.readyState).toBe(1 /* OPEN */);
+        expect(fresh.ws.readyState).toBe(1 /* OPEN */);
+      } finally {
+        due.ws.close();
+        fresh.ws.close();
       }
     } finally {
       restoreUtsFeed();

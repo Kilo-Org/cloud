@@ -244,11 +244,13 @@ describe('listActiveSessions budgets', () => {
       )
     );
     try {
-      await listActiveSessions({
-        userId: 'user-1',
-        organizationId: undefined,
-        includeCloudAgentSessions: true,
-      });
+      await expect(
+        listActiveSessions({
+          userId: 'user-1',
+          organizationId: undefined,
+          includeCloudAgentSessions: true,
+        })
+      ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
       const logged = warn.mock.calls.map(call => call.map(String).join(' ')).join('\n');
       expect(logged).toContain('active_sessions_db_read_failed');
       expect(logged).not.toContain('params');
@@ -257,7 +259,7 @@ describe('listActiveSessions budgets', () => {
     }
   });
 
-  it('answers the heartbeat rows instead of waiting for a stalled enrichment read', async () => {
+  it('fails closed instead of returning unenriched rows when an unfiltered enrichment read stalls', async () => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
@@ -266,14 +268,25 @@ describe('listActiveSessions budgets', () => {
         organizationId: undefined,
         includeCloudAgentSessions: false,
       });
+      const rejection = pending.catch((error: unknown) => error);
       const { settled } = trackSettled(pending);
 
       await jest.advanceTimersByTimeAsync(ANSWER_BUDGET_MS - 1);
       expect(settled()).toBe(false);
 
       await jest.advanceTimersByTimeAsync(1);
-      await expect(pending).resolves.toEqual({ sessions: liveSessions });
+      const error = await rejection;
+      expect(error).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Active sessions took too long to resolve',
+      });
+      expect(isAnswerBudgetError(error)).toBe(true);
       expect(warn).toHaveBeenCalledWith(readFailureLine('enrichment'));
+      expect(loggedBudgetEvent(warn)).toEqual({
+        event: 'active_sessions_list_budget_exhausted',
+        phase: 'enrichment',
+        budget: 'active_sessions_list',
+      });
     } finally {
       warn.mockRestore();
       jest.useRealTimers();
@@ -284,14 +297,14 @@ describe('listActiveSessions budgets', () => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
-      // The enrichment read fails fast, so the only phase left to end is the
-      // cloud read's own stall. Its chain ends with `orderBy`/`limit`, which is
-      // also what makes this the regression for a chain that threw instead of
-      // waiting.
+      // The enrichment read answers first, so the only phase left to end is
+      // the cloud read's own stall. Its chain ends with `orderBy`/`limit`,
+      // which is also what makes this the regression for a chain that threw
+      // instead of waiting.
       selectMock.mockImplementation(
         selectByProjection(
           () => fakeQuery('stall'),
-          () => fakeQuery('fail')
+          () => fakeQuery([enrichmentRow()])
         )
       );
 
@@ -306,7 +319,9 @@ describe('listActiveSessions budgets', () => {
       expect(settled()).toBe(false);
 
       await jest.advanceTimersByTimeAsync(1);
-      await expect(pending).resolves.toEqual({ sessions: liveSessions });
+      await expect(pending).resolves.toMatchObject({
+        sessions: [expect.objectContaining({ id: 'live-1', connectionId: 'cli' })],
+      });
       expect(limitCalls).toHaveBeenCalledTimes(1);
       expect(warn).toHaveBeenCalledWith(readFailureLine('cloud_candidates'));
     } finally {
@@ -402,13 +417,19 @@ describe('listActiveSessions budgets', () => {
         includeCloudAgentSessions: false,
         deadlineAt,
       });
+      const rejection = pending.catch((error: unknown) => error);
       const { settled } = trackSettled(pending);
 
       await jest.advanceTimersByTimeAsync(999);
       expect(settled()).toBe(false);
 
       await jest.advanceTimersByTimeAsync(1);
-      await expect(pending).resolves.toEqual({ sessions: liveSessions });
+      const error = await rejection;
+      expect(error).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Active sessions took too long to resolve',
+      });
+      expect(isAnswerBudgetError(error)).toBe(true);
       expect(warn).toHaveBeenCalledWith(readFailureLine('enrichment'));
     } finally {
       warn.mockRestore();
@@ -423,7 +444,7 @@ describe('listActiveSessions budgets', () => {
       selectMock.mockImplementation(
         selectByProjection(
           () => fakeQuery('stall'),
-          () => fakeQuery('fail')
+          () => fakeQuery([enrichmentRow()])
         )
       );
       const deadlineAt = Date.now() + 1_000;
@@ -439,7 +460,9 @@ describe('listActiveSessions budgets', () => {
       expect(settled()).toBe(false);
 
       await jest.advanceTimersByTimeAsync(1);
-      await expect(pending).resolves.toEqual({ sessions: liveSessions });
+      await expect(pending).resolves.toMatchObject({
+        sessions: [expect.objectContaining({ id: 'live-1', connectionId: 'cli' })],
+      });
       expect(warn).toHaveBeenCalledWith(readFailureLine('cloud_candidates'));
     } finally {
       warn.mockRestore();
@@ -492,13 +515,24 @@ describe('listActiveSessions budgets', () => {
         includeCloudAgentSessions: false,
         deadlineAt: Date.now() + 60_000,
       });
+      const rejection = pending.catch((error: unknown) => error);
       const { settled } = trackSettled(pending);
 
       await jest.advanceTimersByTimeAsync(ANSWER_BUDGET_MS - 1);
       expect(settled()).toBe(false);
 
       await jest.advanceTimersByTimeAsync(1);
-      await expect(pending).resolves.toEqual({ sessions: liveSessions });
+      const error = await rejection;
+      expect(error).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Active sessions took too long to resolve',
+      });
+      expect(isAnswerBudgetError(error)).toBe(true);
+      expect(loggedBudgetEvent(warn)).toEqual({
+        event: 'active_sessions_list_budget_exhausted',
+        phase: 'enrichment',
+        budget: 'active_sessions_list',
+      });
     } finally {
       warn.mockRestore();
       jest.useRealTimers();

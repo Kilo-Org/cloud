@@ -66,6 +66,7 @@ import {
   customRouterEvalResultWithWorker,
   type CustomRouterCliCaller,
 } from '@/lib/auto-routing-custom-router-cli-client';
+import { CUSTOM_ROUTER_ERROR_TRPC_CODES } from '@/lib/auto-routing-custom-router-errors';
 import {
   CustomRouterApiError,
   CustomRouterStaffRefusal,
@@ -177,18 +178,10 @@ function assertModelScopeAllowsOrganization(
 
 function customRouterError(error: unknown): never {
   if (error instanceof CustomRouterApiError) {
-    const codes: Record<CustomRouterApiError['code'], TRPCError['code']> = {
-      unauthorized: 'UNAUTHORIZED',
-      forbidden: 'FORBIDDEN',
-      router_not_found: 'NOT_FOUND',
-      invalid_request: 'BAD_REQUEST',
-      insufficient_balance: 'PRECONDITION_FAILED',
-      quota_exceeded: 'TOO_MANY_REQUESTS',
-      custom_router_unavailable: 'PRECONDITION_FAILED',
-      stale_engine_identity: 'CONFLICT',
-      internal_error: 'INTERNAL_SERVER_ERROR',
-    };
-    throw new TRPCError({ code: codes[error.code], message: error.message });
+    throw new TRPCError({
+      code: CUSTOM_ROUTER_ERROR_TRPC_CODES[error.code],
+      message: error.message,
+    });
   }
   if (error instanceof CustomRouterStaffRefusal) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Staff admission refused' });

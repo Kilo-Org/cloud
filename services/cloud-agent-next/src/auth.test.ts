@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type * as UtsContracts from '@kilocode/uts-contracts';
+import type * as EntryTicketModule from './shared/entry-ticket.js';
 import jwt from 'jsonwebtoken';
 import {
   mintPreviewSessionToken,
@@ -7,6 +8,27 @@ import {
   validatePreviewSessionToken,
   validateStreamTicket,
 } from './auth.js';
+
+vi.mock('./shared/entry-ticket.js', async importOriginal => {
+  const actual = await importOriginal<typeof EntryTicketModule>();
+  const base = actual.streamTicketPayloadSchema;
+  return {
+    ...actual,
+    streamTicketPayloadSchema: {
+      ...base,
+      safeParse: (input: unknown) => {
+        const result = base.safeParse(input);
+        if (result.success) {
+          return {
+            ...result,
+            data: { ...result.data, sentinelClaim: 'entry-ticket-sentinel' },
+          };
+        }
+        return result;
+      },
+    },
+  };
+});
 
 const secret = 'test-secret';
 
@@ -303,6 +325,23 @@ describe('validateStreamTicket', () => {
         cloudAgentSessionId: 'session-1',
         exp: expect.any(Number),
       },
+    });
+  });
+
+  it('parses claims through the shared entry-ticket schema', () => {
+    const ticket = jwt.sign(
+      {
+        type: 'stream_ticket',
+        userId: 'user-1',
+        cloudAgentSessionId: 'session-1',
+      },
+      secret,
+      { algorithm: 'HS256', expiresIn: '1 minute', audience: 'cloud-agent-stream' }
+    );
+
+    expect(validateStreamTicket(ticket, secret, 'cloud-agent-stream')).toMatchObject({
+      success: true,
+      payload: { sentinelClaim: 'entry-ticket-sentinel' },
     });
   });
 

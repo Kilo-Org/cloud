@@ -444,6 +444,18 @@ describe('useVoiceInput integration', () => {
         expect(voiceNetworkConsentMock.readVoiceNetworkConsent).not.toHaveBeenCalled();
       });
 
+      it('does not start a gateway session disabled while resolving the language tag', async () => {
+        const { actions } = buildActions({ languageTag: 'en-US', userId: 'user-1' });
+        mockController.setSnapshot(idleSnapshot());
+        gatewayPreferenceMock.isGatewayTranscriptionEnabled
+          .mockReturnValueOnce(true)
+          .mockReturnValueOnce(false);
+
+        await actions.toggle();
+
+        expect(mockController.start).not.toHaveBeenCalled();
+      });
+
       it('gateway mode while listening: stops the session through the controller', async () => {
         const { actions, owner } = buildActions();
         mockController.setSnapshot(activeSnapshot(owner, 'listening'));

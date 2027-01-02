@@ -18,11 +18,16 @@ import {
 import { readCloudAgentNextSecret } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { DEFAULT_BACKEND_URL } from './constants.js';
+import {
+  hasRuntimeAuthorizationClaim,
+  tokenHasRuntimeAuthorizationClaim,
+} from './session/runtime-authorization-persistence.js';
 import { logger } from './logger.js';
 import { modelValidationAudience } from './model-validation-audience.js';
 import { currentTraceContext, traceHeaders, traceLogFields } from './trace.js';
 import { dispatchedKilocodeModelId } from './persistence/model-utils.js';
 import type { PersistenceEnv } from './persistence/types.js';
+import { providerBaseUrlEncodedInToken } from './kilo/kilo-targets.js';
 
 const MODEL_VALIDATION_TIMEOUT_MS = 5_000;
 const MODEL_VALIDATION_DEADLINE_MS = MODEL_VALIDATION_TIMEOUT_MS;
@@ -590,27 +595,9 @@ export function buildKiloOverrideValidationUrl(
   return `${modelsBaseUrl}/models/validate`;
 }
 
-function catalogBaseUrlEncodedInToken(token: string | undefined): string | undefined {
-  if (!token) return undefined;
-  const match = token.match(/^(https?:\/\/[^:]+(?::\d+)?(?:\/[^:]*)?):/);
-  if (!match) return undefined;
-  try {
-    return new URL(match[1]).toString().replace(/\/+$/, '');
-  } catch {
-    return undefined;
-  }
-}
-
 function tokenWithoutCatalogBase(token: string): string {
-  const encodedBase = catalogBaseUrlEncodedInToken(token);
+  const encodedBase = providerBaseUrlEncodedInToken(token);
   return encodedBase ? token.slice(token.lastIndexOf(':') + 1) : token;
-}
-
-// Decoding only selects the stricter path; every claim used to issue proof is verified below.
-function hasRuntimeAuthorizationClaim(token: string | undefined): boolean {
-  if (!token) return false;
-  const decoded = jwt.decode(tokenWithoutCatalogBase(token));
-  return Boolean(decoded && typeof decoded !== 'string' && 'runtimeAuthorization' in decoded);
 }
 
 // Every claim used to issue proof is verified here before the validation request is sent.
@@ -622,12 +609,9 @@ async function attestCatalogContext(
   ctx?: SecretsExecutionContext
 ): Promise<void> {
   if (!context.token) return;
-  const encodedBase = catalogBaseUrlEncodedInToken(context.token);
-  const token = encodedBase
-    ? context.token.slice(context.token.lastIndexOf(':') + 1)
-    : context.token;
-  const decoded = jwt.decode(token);
-  if (!decoded || typeof decoded === 'string' || !('runtimeAuthorization' in decoded)) return;
+  const encodedBase = providerBaseUrlEncodedInToken(context.token);
+  const token = tokenWithoutCatalogBase(context.token);
+  if (!hasRuntimeAuthorizationClaim(jwt.decode(token))) return;
   context.runtimeCredential = true;
   const deny = () =>
     new TRPCError({ code: 'FORBIDDEN', message: 'Model catalog authentication unavailable' });
@@ -671,7 +655,7 @@ export async function assertKiloModelAvailable(
   const publicOfficialUrl = context.organizationId
     ? officialValidationUrl(input.env, undefined)
     : officialUrl;
-  const tokenSelectedBaseUrl = catalogBaseUrlEncodedInToken(context.token);
+  const tokenSelectedBaseUrl = providerBaseUrlEncodedInToken(context.token);
   let source: 'official' | 'override' = 'official';
   let selectedUrl = officialUrl;
   if (tokenSelectedBaseUrl) {
@@ -684,7 +668,9 @@ export async function assertKiloModelAvailable(
       context.organizationId
     );
   }
-  context.runtimeCredential = hasRuntimeAuthorizationClaim(context.token);
+  context.runtimeCredential = tokenHasRuntimeAuthorizationClaim(
+    context.token ? tokenWithoutCatalogBase(context.token) : undefined
+  );
   const cacheKey = modelValidationCacheKey(selectedUrl, officialUrl, modelId, context);
   let result: ModelValidationResult | undefined = readModelValidationCache(cacheKey);
   if (!result) {

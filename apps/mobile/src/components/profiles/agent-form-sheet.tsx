@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { agentErrorText, slugFieldError } from '@/components/profiles/agent-form-errors';
 import { AgentVariantPicker } from '@/components/profiles/agent-variant-picker';
-import { type ProfileSaveRefusal } from '@/components/profiles/profile-save-failure';
+import { type ProfileSaveRefusal, profileSaveRefusalStatus } from './profile-save-failure';
 import {
   AGENT_VISIBILITY_OPTIONS,
   type AgentFormError,
@@ -255,16 +255,10 @@ export function AgentFormSheet({
     await settleSaveAttempt(attempt, () => onSave(buildAgentPayload(state, source?.config)));
   };
 
-  // The one refusal line: a create past the cap names the cap as a warning, and
-  // any other refusal keeps the error tone.
-  let refusalMessage: string | null = null;
-  let refusalTone: 'warn' | 'error' = 'error';
-  if (saveFailure?.kind === 'limit') {
-    refusalMessage = t('profiles.agents.limitReached', { max: MAX_PROFILE_AGENTS });
-    refusalTone = 'warn';
-  } else if (saveFailure?.kind === 'refused') {
-    refusalMessage = t('profiles.agents.saveFailed');
-  }
+  const { message: refusalMessage, tone: refusalTone } = profileSaveRefusalStatus(saveFailure, {
+    limit: t('profiles.agents.limitReached', { max: MAX_PROFILE_AGENTS }),
+    saveFailed: t('profiles.agents.saveFailed'),
+  });
 
   return (
     <SessionPageSheet visible onClose={onClose} onRequestDismiss={requestDismiss}>

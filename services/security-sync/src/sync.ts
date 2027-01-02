@@ -59,6 +59,7 @@ import {
   SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
   securityFindingAuditOwnerKeyPart,
   toSecurityFindingAuditOwner,
+  type SecurityFindingAuditBatchWriterDb,
   type SecurityFindingAuditWriterDb,
 } from '@kilocode/worker-utils/security-finding-audit';
 import {
@@ -2562,7 +2563,7 @@ export async function syncAutoAnalysisQueueForFinding(
 type SupersedeResult = { count: number; supersededFindingIds: string[] };
 
 async function supersedeDuplicateFindings(
-  db: Pick<WorkerDb, 'execute'> & SecurityFindingAuditWriterDb,
+  db: Pick<WorkerDb, 'execute'> & SecurityFindingAuditBatchWriterDb,
   repoFullName: string,
   owner: SecurityReviewOwner
 ): Promise<SupersedeResult> {

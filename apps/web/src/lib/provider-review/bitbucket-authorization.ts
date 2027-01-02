@@ -23,10 +23,8 @@ import {
   BitbucketWorkspaceSlugSchema,
   parseBitbucketWorkspaceWorkflowGrantMetadata,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { TRPCError } from '@trpc/server';
 import { BITBUCKET_TOKEN_MAX_LENGTH } from '@kilocode/app-shared/integrations-errors';
 import {
-  isNetworkFailure,
   ProviderApiStatusError,
   ProviderReviewError,
   type ProviderReviewErrorKind,
@@ -41,12 +39,7 @@ import {
   type BitbucketWorkspaceAuthorizationSnapshot,
   type BitbucketWorkspaceGrantSnapshotRow,
 } from '@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache';
-import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import {
-  classifyProviderHttpStatus,
-  classifyProviderTrpcErrorCode,
-  extractProviderHttpStatus,
-} from './error-mapping';
+import { classifyProviderReviewError, classifyProviderStatusError } from './error-mapping';
 
 /**
  * The account that owns the review context. Bitbucket Cloud is supported in
@@ -127,21 +120,11 @@ const BITBUCKET_TRPC_MESSAGES: Record<ProviderReviewErrorKind, string> = {
 };
 
 export function classifyBitbucketStatus(status: number): BitbucketReviewError {
-  const kind = classifyProviderHttpStatus(status);
-  const transient = status === 429 || status >= 500;
-  const message =
-    kind === 'retryable' && !transient
-      ? BITBUCKET_UNEXPECTED_ERROR_MESSAGE
-      : BITBUCKET_STATUS_MESSAGES[kind];
-  return new BitbucketReviewError(kind, message);
-}
-
-function classifyTrpcError(code: TRPCError['code']): BitbucketReviewError {
-  const kind = classifyProviderTrpcErrorCode(code);
-  const message =
-    code === 'SERVICE_UNAVAILABLE'
-      ? 'Bitbucket credentials are temporarily unavailable.'
-      : BITBUCKET_TRPC_MESSAGES[kind];
+  const { kind, message } = classifyProviderStatusError({
+    status,
+    unexpectedMessage: BITBUCKET_UNEXPECTED_ERROR_MESSAGE,
+    statusMessages: BITBUCKET_STATUS_MESSAGES,
+  });
   return new BitbucketReviewError(kind, message);
 }
 
@@ -152,24 +135,19 @@ function classifyTrpcError(code: TRPCError['code']): BitbucketReviewError {
  * classified message.
  */
 export function classifyBitbucketError(error: unknown): BitbucketReviewError {
-  if (error instanceof BitbucketReviewError) return error;
-  if (error instanceof TRPCError) {
-    return classifyTrpcError(error.code);
-  }
-  if (error instanceof BitbucketApiStatusError) {
-    return classifyBitbucketStatus(error.status);
-  }
-  if (error instanceof Error) {
-    const status = extractProviderHttpStatus(error.message);
-    if (status !== null) {
-      return classifyBitbucketStatus(status);
-    }
-    if (isNetworkFailure(error)) {
-      return new BitbucketReviewError('retryable', 'Could not reach Bitbucket. Please try again.');
-    }
-  }
-  logExceptInTest('[bitbucket-authorization] Unclassified Bitbucket failure:', error);
-  return new BitbucketReviewError('retryable', BITBUCKET_UNEXPECTED_ERROR_MESSAGE);
+  return classifyProviderReviewError({
+    error,
+    unexpectedMessage: BITBUCKET_UNEXPECTED_ERROR_MESSAGE,
+    serviceUnavailableMessage: 'Bitbucket credentials are temporarily unavailable.',
+    networkFailureMessage: 'Could not reach Bitbucket. Please try again.',
+    trpcMessages: BITBUCKET_TRPC_MESSAGES,
+    isReviewError: (candidate): candidate is BitbucketReviewError =>
+      candidate instanceof BitbucketReviewError,
+    apiStatusErrorClass: BitbucketApiStatusError,
+    classifyStatus: classifyBitbucketStatus,
+    createError: (kind, message) => new BitbucketReviewError(kind, message),
+    logPrefix: '[bitbucket-authorization] Unclassified Bitbucket failure:',
+  });
 }
 
 /** The connected workspace identity of the organization integration. */

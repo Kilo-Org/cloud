@@ -9,6 +9,8 @@
  * before the mutation cannot write its stale result back after it.
  */
 
+import { createBoundedTtlCache } from './bounded-ttl-cache';
+
 /** How long one access token stays fresh in the cache. */
 export const OPENAI_CHATGPT_ACCESS_TOKEN_CACHE_TTL_MS = 30_000;
 
@@ -31,12 +33,18 @@ type AccessTokenCacheInput = OpenAiChatGptCachedAccessToken & {
   usableUntilSeconds: number;
 };
 
-type CacheEntry = OpenAiChatGptCachedAccessToken & {
-  expiresAt: number;
-};
+const cache = createBoundedTtlCache<OpenAiChatGptCachedAccessToken>({
+  ttlMs: OPENAI_CHATGPT_ACCESS_TOKEN_CACHE_TTL_MS,
+  maxEntries: OPENAI_CHATGPT_ACCESS_TOKEN_CACHE_MAX_ENTRIES,
+});
 
-const entries = new Map<string, CacheEntry>();
-let invalidationGeneration = 0;
+function cloneToken(token: OpenAiChatGptCachedAccessToken): OpenAiChatGptCachedAccessToken {
+  return {
+    accessToken: token.accessToken,
+    credentialKeyId: token.credentialKeyId,
+    ...(token.createdBy === undefined ? {} : { createdBy: token.createdBy }),
+  };
+}
 
 /**
  * The current invalidation generation. Callers capture it before an async
@@ -44,7 +52,7 @@ let invalidationGeneration = 0;
  * invalidation during the read discards the stale write.
  */
 export function openAiChatGptAccessTokenCacheGeneration(): number {
-  return invalidationGeneration;
+  return cache.generation();
 }
 
 /**
@@ -55,19 +63,8 @@ export function readOpenAiChatGptAccessTokenCache(
   ownerKey: string,
   now: number = Date.now()
 ): OpenAiChatGptCachedAccessToken | null {
-  const entry = entries.get(ownerKey);
-  if (!entry) return null;
-  if (entry.expiresAt <= now) {
-    entries.delete(ownerKey);
-    return null;
-  }
-  entries.delete(ownerKey);
-  entries.set(ownerKey, entry);
-  return {
-    accessToken: entry.accessToken,
-    credentialKeyId: entry.credentialKeyId,
-    ...(entry.createdBy === undefined ? {} : { createdBy: entry.createdBy }),
-  };
+  const token = cache.read(ownerKey, now);
+  return token === null ? null : cloneToken(token);
 }
 
 /**
@@ -82,24 +79,11 @@ export function writeOpenAiChatGptAccessTokenCache(
   generation: number,
   now: number = Date.now()
 ): void {
-  if (generation !== invalidationGeneration) return;
   const expiresAt = Math.min(
     now + OPENAI_CHATGPT_ACCESS_TOKEN_CACHE_TTL_MS,
     token.usableUntilSeconds * 1000
   );
-  if (expiresAt <= now) return;
-  entries.delete(ownerKey);
-  entries.set(ownerKey, {
-    accessToken: token.accessToken,
-    credentialKeyId: token.credentialKeyId,
-    ...(token.createdBy === undefined ? {} : { createdBy: token.createdBy }),
-    expiresAt,
-  });
-  while (entries.size > OPENAI_CHATGPT_ACCESS_TOKEN_CACHE_MAX_ENTRIES) {
-    const oldest = entries.keys().next().value;
-    if (oldest === undefined) break;
-    entries.delete(oldest);
-  }
+  cache.write(ownerKey, cloneToken(token), generation, now, expiresAt);
 }
 
 /**
@@ -107,12 +91,10 @@ export function writeOpenAiChatGptAccessTokenCache(
  * in-flight resolution for any owner cannot write a stale result.
  */
 export function invalidateOpenAiChatGptAccessTokenCache(ownerKey: string): void {
-  invalidationGeneration += 1;
-  entries.delete(ownerKey);
+  cache.invalidate(ownerKey);
 }
 
 /** Clears all cache state between tests. */
 export function resetOpenAiChatGptAccessTokenCacheForTest(): void {
-  invalidationGeneration += 1;
-  entries.clear();
+  cache.reset();
 }

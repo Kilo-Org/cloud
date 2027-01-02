@@ -8,7 +8,6 @@ import {
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { withTimeout } from '@kilocode/worker-utils';
 import {
-  CLOUDFLARE_SANDBOX_SMALL_NATIVE_ALLOCATION,
   KILO_HOSTED_REVIEW_COMPUTE_REASON,
   SELECTABLE_SANDBOX_ALLOCATIONS,
   getSandboxAllocation,
@@ -16,12 +15,18 @@ import {
   getSandboxAllocationProvider,
   getSandboxAllocationRequest,
   isSandboxAllocationAvailable,
+  isSelectableSandboxAllocation,
+  normalizeSandboxAllocation,
   reviewComputeAllocationReason,
   type CloudflareContainersInstance,
   type SandboxAllocation,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
+import {
+  egressRequestSupported,
+  providerSupports,
+  type EgressRequest,
+} from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import { PROVIDER_DESCRIPTORS } from './shared/sandbox-provider.js';
 import { getDefaultSandboxDestination, isOrgInList } from './sandbox-id.js';
 import {
@@ -52,6 +57,18 @@ function eligibilityOwnerFor(
   return owner.orgId === undefined ? {} : { orgId: owner.orgId };
 }
 
+/** Selectable saved allocations whose provider supports the requested egress policy. */
+export function eligibleSavedSandboxAllocations(
+  candidates: readonly (string | undefined)[],
+  runtime: EgressRequest | undefined
+): SandboxAllocation[] {
+  return candidates
+    .filter(isSelectableSandboxAllocation)
+    .filter(allocation =>
+      egressRequestSupported(getSandboxAllocationProvider(allocation), runtime ?? {})
+    );
+}
+
 export const RETIRED_SANDBOX_ALLOCATION_MESSAGE =
   'This sandbox allocation has been retired. Choose one of the available allocations.';
 
@@ -62,12 +79,7 @@ export const RETIRED_SANDBOX_ALLOCATION_MESSAGE =
  * default.
  */
 export function isRetiredSandboxAllocation(allocation: SandboxAllocation): boolean {
-  return (
-    allocation === 'cloudflare-shared' ||
-    allocation === 'isolated-standard' ||
-    allocation === 'vercel-small' ||
-    allocation === 'vercel-large'
-  );
+  return !isSelectableSandboxAllocation(normalizeSandboxAllocation(allocation));
 }
 
 /**
@@ -371,8 +383,7 @@ export async function assertSandboxAllocationAvailable(
     });
   }
   if (isSandboxAllocationAvailable(capabilities, allocation)) return;
-  const effectiveAllocation =
-    allocation === 'cloudflare-single' ? CLOUDFLARE_SANDBOX_SMALL_NATIVE_ALLOCATION : allocation;
+  const effectiveAllocation = normalizeSandboxAllocation(allocation);
   const option = capabilities.options.find(
     candidate => getSandboxAllocation(candidate.allocation) === effectiveAllocation
   );

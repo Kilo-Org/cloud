@@ -23,6 +23,8 @@ export function checkMore(url: string, host: string): boolean {
   if (host === literalHost) return e; // reported:require-lowercase-git-host
   const templateHost = `${host}.github.com`;
   if (templateHost === 'github.com') return f; // reported:require-lowercase-git-host
+  const g = url.toLowerCase().replace(/\.GIT$/, ''); // reported:require-case-insensitive-git-suffix
+  const h = lowerReceiver?.endsWith('.GIT'); // reported:require-case-insensitive-git-suffix
   if (`${host}` === 'github.com') return true; // reported:require-lowercase-git-host
   if (host === 'GitHub.com') return false; // reported:require-lowercase-git-host
   if (host.toLowerCase() === 'GitHub.com') return true; // reported:require-lowercase-git-host

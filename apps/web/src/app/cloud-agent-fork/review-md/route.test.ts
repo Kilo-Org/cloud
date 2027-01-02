@@ -46,8 +46,11 @@ const mockPersonalPrepareSession =
   jest.fn<(input: Record<string, unknown>) => Promise<PrepareSessionOutput>>();
 const mockOrganizationPrepareSession =
   jest.fn<(input: Record<string, unknown>) => Promise<PrepareSessionOutput>>();
-const mockRedisIncr = jest.fn<() => Promise<number>>().mockResolvedValue(1);
-const mockRedisExpire = jest.fn<() => Promise<number>>().mockResolvedValue(1);
+const mockRedisIncr = jest.fn<(key: string) => Promise<number>>().mockResolvedValue(1);
+const mockRedisExpire = jest
+  .fn<(key: string, seconds: number) => Promise<number>>()
+  .mockResolvedValue(1);
+const mockRedisExec = jest.fn<() => Promise<[number, number]>>().mockResolvedValue([1, 1]);
 
 const mockCaller = {
   organizations: {
@@ -86,9 +89,25 @@ jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/redis', () => {
+  // Mirrors the multi().incr(key).expire(key, seconds).exec() chain used by the
+  // production rate limiter, and exposes each command so tests can assert on it.
   const redisClient = {
-    incr: () => mockRedisIncr(),
-    expire: () => mockRedisExpire(),
+    multi: () => {
+      const transaction = {
+        incr: (key: string) => {
+          void mockRedisIncr(key);
+          return transaction;
+        },
+        expire: (key: string, seconds: number) => {
+          void mockRedisExpire(key, seconds);
+          return transaction;
+        },
+        exec: () => mockRedisExec(),
+      };
+      return transaction;
+    },
+    incr: (key: string) => mockRedisIncr(key),
+    expire: (key: string, seconds: number) => mockRedisExpire(key, seconds),
   };
   return { redisClient, getRedisClient: async () => redisClient };
 });
@@ -170,6 +189,8 @@ function expectErrorRedirect(response: Response, error: string, pathname = '/cod
 function expectNoMutation() {
   expect(mockCreateTRPCContext).not.toHaveBeenCalled();
   expect(mockRedisIncr).not.toHaveBeenCalled();
+  expect(mockRedisExpire).not.toHaveBeenCalled();
+  expect(mockRedisExec).not.toHaveBeenCalled();
   expect(mockPersonalGetReviewConfig).not.toHaveBeenCalled();
   expect(mockOrganizationGetReviewConfig).not.toHaveBeenCalled();
   expect(mockPersonalListGitHubRepositories).not.toHaveBeenCalled();
@@ -275,6 +296,17 @@ describe('POST /cloud-agent-fork/review-md', () => {
     mockOrganizationListGitLabRepositories.mockResolvedValue(repositories);
     mockPersonalPrepareSession.mockResolvedValue({ kiloSessionId: PERSONAL_KILO_SESSION_ID });
     mockOrganizationPrepareSession.mockResolvedValue({ kiloSessionId: ORG_KILO_SESSION_ID });
+  });
+
+  it('redirects with conversion_rate_limited and starts no session when the rate limit is exceeded', async () => {
+    mockRedisExec.mockResolvedValueOnce([31, 1]);
+
+    const response = await postRoute(makeRequest({ platform: 'github', repo: 'owner/repo' }));
+
+    expect(response.status).toBe(303);
+    expectErrorRedirect(response, 'conversion_rate_limited');
+    expect(mockPersonalPrepareSession).not.toHaveBeenCalled();
+    expect(mockPersonalListGitHubRepositories).not.toHaveBeenCalled();
   });
 
   it('reads the cached snapshot once for the personal GitHub allowlist', async () => {

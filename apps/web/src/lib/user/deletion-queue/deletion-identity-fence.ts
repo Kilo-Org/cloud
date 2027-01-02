@@ -39,29 +39,6 @@ async function findActiveDeletionByEmailHmac(
   return row ? { requestId: row.id, userId: row.user_id } : null;
 }
 
-export async function findActiveDeletionByUserId(params: {
-  userId: string;
-  executor?: FenceExecutor;
-}): Promise<ActiveDeletionFenceHit | null> {
-  const executor = params.executor ?? db;
-  const [row] = await executor
-    .select({
-      id: user_deletion_requests.id,
-      user_id: user_deletion_requests.user_id,
-    })
-    .from(user_deletion_requests)
-    .where(
-      and(
-        eq(user_deletion_requests.user_id, params.userId),
-        inArray(user_deletion_requests.status, ACTIVE_REQUEST_STATUSES),
-        isNotNull(user_deletion_requests.user_id)
-      )
-    )
-    .limit(1);
-
-  return row ? { requestId: row.id, userId: row.user_id } : null;
-}
-
 export async function assertNoActiveDeletionFence(params: {
   email: string;
   userId?: string;

@@ -68,6 +68,7 @@ export const RuntimeProfileLimits = {
   MAX_RUNTIME_AGENT_PROMPT: 50_000,
   MAX_RUNTIME_AGENT_DESCRIPTION: 2000,
   MAX_RUNTIME_AGENT_MODEL_LENGTH: 200,
+  MAX_RUNTIME_AGENT_VARIANT_LENGTH: 50,
   MAX_RUNTIME_KILO_COMMANDS: 50,
   MAX_RUNTIME_KILO_COMMAND_NAME_LENGTH: 100,
   MAX_RUNTIME_KILO_COMMAND_TEMPLATE: 100_000,
@@ -545,7 +546,7 @@ const RuntimeAgentConfigBaseShape = {
   description: z.string().max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_DESCRIPTION).optional(),
   mode: agentVisibilityModeSchema.optional(),
   model: z.string().max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_MODEL_LENGTH).nullable().optional(),
-  variant: z.string().max(50).optional(),
+  variant: z.string().max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_VARIANT_LENGTH).optional(),
   temperature: z.number().optional(),
   top_p: z.number().optional(),
   steps: z.number().int().positive().optional(),
@@ -656,7 +657,12 @@ const RuntimeBuiltinAgentOverrideSchema = z
       .max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_MODEL_LENGTH)
       .nullable()
       .optional(),
-    variant: z.string().trim().min(1).max(50).optional(),
+    variant: z
+      .string()
+      .trim()
+      .min(1)
+      .max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_VARIANT_LENGTH)
+      .optional(),
     disable: z.boolean().optional(),
   })
   .refine(override => !override.variant || typeof override.model === 'string', {

@@ -31,7 +31,10 @@ async function refreshProfiles(
     resolveBenchmarkIdentity(config),
     fetch,
     undefined,
-    requestContext(c)
+    requestContext(c),
+    // Operators retrying refresh/readmit after making a model available must not
+    // see a stale catalog within the cache TTL.
+    { bypassCache: true }
   );
   try {
     // A readmit fallback that lands on this newer Worker must run the

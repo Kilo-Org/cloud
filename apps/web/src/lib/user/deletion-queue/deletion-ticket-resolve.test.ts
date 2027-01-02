@@ -57,29 +57,29 @@ describe('customerEmailFromPylonIssue', () => {
     expect(result).toEqual({ kind: 'attention', code: 'app_relay_reply_to_ambiguous' });
   });
 
-  it('skips a staff-domain requester and uses the first message email', () => {
+  it('requires ownership verification for a message email when the requester is staff-domain', () => {
     const result = customerEmailFromPylonIssue('cx@kilo.ai', [
       message({
         fromEmail: 'real-customer@example.com',
         contactEmail: 'real-customer@example.com',
       }),
     ]);
-    expect(result).toEqual({ kind: 'resolved', email: 'real-customer@example.com' });
+    expect(result).toEqual({ kind: 'attention', code: 'ticket_requester_unverified' });
   });
 
-  it('skips a pylon subdomain requester and walks messages', () => {
+  it('requires ownership verification for a message email when the requester is a pylon subdomain', () => {
     const result = customerEmailFromPylonIssue('user@mail.service.usepylon.com', [
       message({
         fromEmail: 'real-customer@example.com',
         contactEmail: 'real-customer@example.com',
       }),
     ]);
-    expect(result).toEqual({ kind: 'resolved', email: 'real-customer@example.com' });
+    expect(result).toEqual({ kind: 'attention', code: 'ticket_requester_unverified' });
   });
 
-  it('uses a non-internal requester email', () => {
+  it('requires ownership verification for a non-internal requester email', () => {
     const result = customerEmailFromPylonIssue('cust@example.com', []);
-    expect(result).toEqual({ kind: 'resolved', email: 'cust@example.com' });
+    expect(result).toEqual({ kind: 'attention', code: 'ticket_requester_unverified' });
   });
 
   it('rejects display-name spoofing in the app-relay from header', () => {
@@ -101,7 +101,7 @@ describe('customerEmailFromPylonIssue', () => {
         replyTo: 'victim@example.com',
       }),
     ]);
-    expect(result).toEqual({ kind: 'resolved', email: 'cust@example.com' });
+    expect(result).toEqual({ kind: 'attention', code: 'ticket_requester_unverified' });
   });
 
   it('fails closed when the requester email is not a bare address', () => {
@@ -134,14 +134,14 @@ describe('customerEmailFromPylonIssue', () => {
     expect(result).toEqual({ kind: 'attention', code: 'ticket_unresolved' });
   });
 
-  it('resolves a single external recipient from the relay to_emails fallback', () => {
+  it('requires ownership verification for a single external recipient from the relay to_emails fallback', () => {
     const result = customerEmailFromPylonIssue('user@mail.service.usepylon.com', [
       message({
         fromEmail: USER_DELETION_KILOCODE_APP_EMAIL,
         toEmails: [USER_DELETION_KILOCODE_APP_EMAIL, 'customer@example.com'],
       }),
     ]);
-    expect(result).toEqual({ kind: 'resolved', email: 'customer@example.com' });
+    expect(result).toEqual({ kind: 'attention', code: 'ticket_requester_unverified' });
   });
 
   it('does not resolve non-bare author contact emails', () => {
@@ -215,7 +215,7 @@ describe('resolveTicketEmail', () => {
     });
   });
 
-  it('skips a staff-domain requester and walks messages', async () => {
+  it('requires attention for a staff-domain requester with an unverified message email', async () => {
     mockPylon({ id: ISSUE_ID, tags: ['Delete-Ready'], requester: { email: 'cx@kilo.ai' } }, [
       {
         id: 'msg_1',
@@ -225,12 +225,12 @@ describe('resolveTicketEmail', () => {
       },
     ]);
     await expect(resolveTicketEmail('#9001')).resolves.toEqual({
-      kind: 'resolved',
-      email: 'real-customer@example.com',
+      kind: 'attention',
+      code: 'ticket_requester_unverified',
     });
   });
 
-  it('skips a pylon subdomain requester and walks messages', async () => {
+  it('requires attention for a pylon subdomain requester with an unverified message email', async () => {
     mockPylon(
       {
         id: ISSUE_ID,
@@ -247,8 +247,23 @@ describe('resolveTicketEmail', () => {
       ]
     );
     await expect(resolveTicketEmail('#9001')).resolves.toEqual({
-      kind: 'resolved',
-      email: 'real-customer@example.com',
+      kind: 'attention',
+      code: 'ticket_requester_unverified',
+    });
+  });
+
+  it('requires attention for an unverified external requester email', async () => {
+    mockPylon(
+      {
+        id: ISSUE_ID,
+        tags: ['delete-ready'],
+        requester: { email: 'cust@example.com' },
+      },
+      []
+    );
+    await expect(resolveTicketEmail('#9001')).resolves.toEqual({
+      kind: 'attention',
+      code: 'ticket_requester_unverified',
     });
   });
 

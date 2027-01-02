@@ -36,7 +36,7 @@ jest.mock('@/hooks/useSessionProfileLayers', () => ({
 jest.mock('@/components/cloud-agent/ProfilesListDialog', () => ({
   ProfilesListDialog: (props: React.ComponentProps<typeof ProfilesListDialog>) => {
     mockProfilesListDialogProps.push(props);
-    return null;
+    return createElement('div', { 'data-profiles-dialog': props.open ? 'open' : 'closed' });
   },
 }));
 
@@ -91,7 +91,7 @@ function findButton(text: string): HTMLButtonElement {
 describe('ProfilePickerPopover settings deep link', () => {
   let root: Root;
 
-  function renderPicker(organizationId?: string, currentUserId?: string) {
+  function renderPicker(organizationId?: string, currentUserId?: string, disabled?: boolean) {
     act(() => {
       root.render(
         createElement(ProfilePickerPopover, {
@@ -99,6 +99,7 @@ describe('ProfilePickerPopover settings deep link', () => {
           currentUserId,
           selectedOverrideProfileId: null,
           onOverrideProfileSelect: jest.fn(),
+          disabled,
         })
       );
     });
@@ -198,6 +199,17 @@ describe('ProfilePickerPopover settings deep link', () => {
 
     act(() => dialog.onOpenChange(false));
 
+    expect(mockClearSection).toHaveBeenCalled();
+  });
+
+  it('closes and unmounts the profile dialog when disabled', async () => {
+    act(() => findButton('Manage profiles...').click());
+    await flushLazy();
+    expect(domDocument.querySelector('[data-profiles-dialog="open"]')).not.toBeNull();
+
+    renderPicker('org-1', 'user-1', true);
+
+    expect(domDocument.querySelector('[data-profiles-dialog]')).toBeNull();
     expect(mockClearSection).toHaveBeenCalled();
   });
 });

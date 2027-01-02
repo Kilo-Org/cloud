@@ -9,7 +9,6 @@ import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import {
-  CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_UTS_SCOPES,
@@ -45,19 +44,11 @@ import {
   verifyBotWorkGrant,
   type BotWorkGrant,
 } from '../bot-work-grant.js';
-import {
-  PERSONAL_ENVIRONMENT_BUILD_READ_PATHS,
-  PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURE_NAMES,
-  PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
-  type PersonalEnvironmentBuildRead,
-} from '../shared/personal-environment-build-read.js';
+import { PERSONAL_ENVIRONMENT_BUILD_READ_PATHS } from '../shared/personal-environment-build-read.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
-import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
 import { createWorktreeChatAdmission } from '../worktree-chat-admission.js';
-import {
-  admitPersonalRuntimeControl,
-  personalRuntimeControlRoutes,
-} from '../personal-runtime-control.js';
+import { admitPersonalRuntimeControl } from '../personal-runtime-control.js';
+import { cloudAgentGate, operationRoute } from '../uts/cloud-agent-gate.js';
 import { hostedCliAuth } from './hosted-cli-auth.js';
 import {
   interactiveOrganizationSsoDb,
@@ -92,10 +83,6 @@ export function clearScopedAdmissionCaches() {
   scopedAdmissionSsoCache.clear();
 }
 
-function operationRoute(scope: string, org: 'forbidden' | 'required'): UtsUserRoute {
-  return { scope, requiresSession: true, org };
-}
-
 /** The personal or organization-bound route name for one forwarded operation. */
 function operationRouteName(
   operation: 'sessions.read' | 'sessions.write' | 'sessions.prepare',
@@ -103,17 +90,6 @@ function operationRouteName(
 ): keyof typeof kiloApiOperationRoutes {
   return organization ? `${operation}.org` : operation;
 }
-
-/**
- * One route per Cloud Agent control operation, and one for its organization-bound call. The
- * control-token exchange mints exactly one of these scopes per request; a personal token names no
- * organization, an organization-bound one names the request's organization.
- */
-const cloudAgentOperationRoutes = {
-  'sessions.read': operationRoute(CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE, 'forbidden'),
-  'sessions.delete': operationRoute('cloud-agent-next:sessions.delete', 'forbidden'),
-  'sessions.read.org': operationRoute(CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE, 'required'),
-} as const satisfies Record<string, UtsUserRoute>;
 
 /**
  * Web forwards the caller's `kilo-api` grant, not a Worker token. Each operation admits only
@@ -175,65 +151,6 @@ function readRoutingClaims(token: string) {
   }
 }
 
-const pendingInteractionsRead = {
-  scope: 'cloud-agent-next:pending-interactions.read',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
-
-const previewOptionsRead = {
-  scope: 'cloud-agent-next:preview-options.read',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
-
-const orgMessageResultRead = {
-  scope: 'cloud-agent-next:org-message-result.read',
-  requiresSession: true,
-  org: 'required',
-} as const;
-
-const allocationOffersRead = {
-  scope: 'cloud-agent-next:allocation-offers.read',
-  requiresSession: true,
-  org: 'required',
-} as const;
-
-const personalMessageResultRead = {
-  scope: 'cloud-agent-next:message-result.read',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
-
-/** Effectful: a first page imports the session's stored history before it is read. */
-const personalSessionHistoryHydrate = {
-  scope: 'cloud-agent-next:session-history.hydrate',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
-
-/** Effectful organization history hydration: the credential, request and session agree on org. */
-const organizationSessionHistoryHydrate = {
-  scope: 'cloud-agent-next:org-session-history.hydrate',
-  requiresSession: true,
-  org: 'required',
-} as const;
-
-const soleWorktreeDelete = {
-  scope: 'cloud-agent-next:worktrees.delete-sole-session',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
-
-const personalDeleteRoutes = {
-  deleteSession: cloudAgentOperationRoutes['sessions.delete'],
-  deleteHostedWorkspaceSession: {
-    scope: 'cloud-agent-next:hosted-workspace-sessions.delete-personal',
-    requiresSession: true,
-    org: 'forbidden',
-  },
-} as const satisfies Record<string, UtsUserRoute>;
-
 /**
  * Mobile holds a `kilo-api` Cloud Agent write grant, so the personal delete procedures accept
  * it beside the browser grant. Each handler still requires the caller to own the target, and the
@@ -244,17 +161,6 @@ const kiloApiPersonalDeleteRoutes = {
   deleteHostedWorkspaceSession: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
   deleteWorktree: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
 } as const satisfies Record<string, UtsUserRoute>;
-
-const personalEnvironmentBuildRead = {
-  scope: PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
-const environmentBuildReaderRoutes = Object.fromEntries(
-  PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURE_NAMES.map(
-    procedure => [procedure, personalEnvironmentBuildRead] as const
-  )
-) as Readonly<Record<PersonalEnvironmentBuildRead, typeof personalEnvironmentBuildRead>>;
 
 /**
  * The read route a verified UTS identity may take today, and the organization the request names.
@@ -286,51 +192,6 @@ function canonicalOrganizationId(value: string): string | null {
   const parsed = z.uuid().safeParse(value.toLowerCase());
   return parsed.success ? parsed.data : null;
 }
-
-/**
- * A worktree chat create is a browser launch: the Web BFF mints this one exact scope for the
- * current browser session, personal or bound to the source session's organization. The Worker
- * admits it and seals the destination runtime authority from the verified caller, so the browser
- * admission never becomes a Kilo credential.
- */
-const worktreeChatCreateRoutes = {
-  personal: {
-    scope: WORKTREE_CHAT_SCOPE,
-    requiresSession: true,
-    org: 'forbidden',
-  },
-  organization: {
-    scope: WORKTREE_CHAT_SCOPE,
-    requiresSession: true,
-    org: 'required',
-  },
-} as const satisfies Record<string, UtsUserRoute>;
-
-/**
- * One gate per audience, built at module scope so its verifier and trust caches serve every
- * request of the isolate. Each route key names one exact capability and tenant shape; a duplicate
- * procedure that accepts two different scopes carries two keys (for example `getMessageResult`
- * for the personal read and `getMessageResult.org` for the organization-bound one).
- */
-const cloudAgentGate = createUtsUserGate({
-  audience: 'cloud-agent-next',
-  routes: {
-    ...cloudAgentOperationRoutes,
-    ...personalDeleteRoutes,
-    ...environmentBuildReaderRoutes,
-    ...personalRuntimeControlRoutes,
-    getPendingInteractions: pendingInteractionsRead,
-    getPreviewOptions: previewOptionsRead,
-    getMessageResult: personalMessageResultRead,
-    'getMessageResult.org': orgMessageResultRead,
-    getSandboxSelectionOptions: allocationOffersRead,
-    getSessionMessagesPage: personalSessionHistoryHydrate,
-    'getSessionMessagesPage.org': organizationSessionHistoryHydrate,
-    deleteWorktree: soleWorktreeDelete,
-    'worktreeChatCreate.personal': worktreeChatCreateRoutes.personal,
-    'worktreeChatCreate.organization': worktreeChatCreateRoutes.organization,
-  },
-});
 
 const kiloApiGate = createUtsUserGate({
   audience: 'kilo-api',

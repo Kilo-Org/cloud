@@ -1,6 +1,22 @@
 import jwt from 'jsonwebtoken';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import type * as EntryTicketModule from '@cloud-agent-shared/entry-ticket';
 import { signStreamTicket, type StreamTicketPayload } from './stream-ticket';
+
+jest.mock('@cloud-agent-shared/entry-ticket', () => {
+  const actual = jest.requireActual<typeof EntryTicketModule>('@cloud-agent-shared/entry-ticket');
+  const base = actual.streamTicketPayloadSchema;
+  return {
+    ...actual,
+    streamTicketPayloadSchema: {
+      ...base,
+      parse: (input: unknown) => ({
+        ...base.parse(input),
+        sentinelClaim: 'entry-ticket-sentinel',
+      }),
+    },
+  };
+});
 
 type DecodedTicket = jwt.JwtPayload & {
   type: string;
@@ -100,5 +116,21 @@ describe('signStreamTicket', () => {
     const decoded = decode(ticket);
     expect(decoded.utsGrantKid).toBe('fixture-key');
     expect(decoded.exp! - decoded.iat!).toBe(60);
+  });
+
+  it('parses claims through the shared entry-ticket schema before signing', async () => {
+    const { ticket } = await signStreamTicket({ userId: 'u', cloudAgentSessionId: 's' });
+
+    expect(decode(ticket)).toMatchObject({ sentinelClaim: 'entry-ticket-sentinel' });
+  });
+
+  it('rejects an invalid UTS grant id at mint time', async () => {
+    await expect(
+      signStreamTicket({
+        userId: 'u',
+        cloudAgentSessionId: 's',
+        utsGrantId: 'not-a-uuid',
+      })
+    ).rejects.toThrow();
   });
 });

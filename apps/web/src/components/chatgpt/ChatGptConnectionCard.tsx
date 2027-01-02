@@ -30,9 +30,8 @@ import {
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
 import { signInMethodChangeErrorMessage } from '@/lib/auth/sign-in-method-change-codes';
 import {
-  SHARED_AUTH_ERRORS,
-  STANDARD_OAUTH_ERRORS,
   canonicalAuthErrorCode,
+  getAuthErrorDescriptor,
   type AuthErrorBody,
 } from '@/components/auth/auth-error-classification';
 import {
@@ -142,18 +141,8 @@ function canonicalAuthErrorMessage(code: string): string | undefined {
   if (canonicalCode === 'SIGNUP-UNAVAILABLE' || canonicalCode === 'USER-NOT-FOUND') {
     return undefined;
   }
-  if (Object.hasOwn(SHARED_AUTH_ERRORS, canonicalCode)) {
-    return authErrorBodyMessage(
-      SHARED_AUTH_ERRORS[canonicalCode as keyof typeof SHARED_AUTH_ERRORS].body
-    );
-  }
-  if (Object.hasOwn(STANDARD_OAUTH_ERRORS, canonicalCode)) {
-    const descriptor = STANDARD_OAUTH_ERRORS[canonicalCode];
-    if (descriptor) {
-      return authErrorBodyMessage(descriptor.body);
-    }
-  }
-  return undefined;
+  const descriptor = getAuthErrorDescriptor(canonicalCode);
+  return descriptor ? authErrorBodyMessage(descriptor.body) : undefined;
 }
 
 /** The declined/failed authorization copy, keyed by the returned error code. */
@@ -499,12 +488,13 @@ export function ChatGptConnectionCardView(props: ChatGptConnectionCardViewProps)
 }
 
 export type ChatGptConnectionCardStateMachineProps = {
-  variant: ChatGptConnectionCardVariant;
-  organizationId?: string;
   codeChallenge: SignInMethodChallenge | null;
   onCodeChallengeChange: (challenge: SignInMethodChallenge | null) => void;
   copy: ChatGptConnectionCardCopy;
-};
+} & (
+  | { variant: 'personal'; organizationId?: string }
+  | { variant: 'shared_services'; organizationId: string }
+);
 
 function ChatGptConnectionCardConnected({
   variant,
@@ -533,11 +523,12 @@ function ChatGptConnectionCardConnected({
   );
 
   const isSharedServices = variant === 'shared_services';
-  const ownerInput = isSharedServices
-    ? { organizationId: organizationId as string, scope: 'shared_services' as const }
-    : organizationId
-      ? { organizationId }
-      : {};
+  const ownerInput =
+    variant === 'shared_services'
+      ? { organizationId, scope: 'shared_services' as const }
+      : organizationId
+        ? { organizationId }
+        : {};
 
   // Show the returned error once, then strip it from the URL so a refresh does
   // not repeat the message.

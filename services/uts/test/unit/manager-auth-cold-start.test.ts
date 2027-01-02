@@ -34,7 +34,12 @@ vi.mock('../../src/dos/rpc-auth', async importOriginal => {
   };
 });
 
-const { UtsManagerAuthDO } = await import('../../src/dos/UtsManagerAuthDO');
+const {
+  UtsManagerAuthDO,
+  MANAGER_AUTH_LOAD_DEADLINE_MS,
+  MANAGER_AUTH_MAX_LOAD_WAITERS,
+  MANAGER_AUTH_JWKS_LOCK_WAIT_MS,
+} = await import('../../src/dos/UtsManagerAuthDO');
 
 const LOGIN_KEY_NAME = 'manager-login-key';
 const MANAGER_AUTH_ID = 'production:manager-auth';
@@ -106,10 +111,7 @@ function makeEnv(): Env {
   } as unknown as Env;
 }
 
-async function start(
-  storage: FakeStorage,
-  id = objectId(MANAGER_AUTH_ID)
-): Promise<InstanceType<typeof UtsManagerAuthDO>> {
+function createInstance(storage: FakeStorage, id = objectId(MANAGER_AUTH_ID)) {
   let loaded: Promise<void> = Promise.resolve();
   const ctx = {
     id,
@@ -120,8 +122,34 @@ async function start(
     },
   };
   const instance = new UtsManagerAuthDO(ctx as unknown as DurableObjectState, makeEnv());
+  return { instance, loaded };
+}
+
+async function start(
+  storage: FakeStorage,
+  id = objectId(MANAGER_AUTH_ID)
+): Promise<InstanceType<typeof UtsManagerAuthDO>> {
+  const { instance, loaded } = createInstance(storage, id);
   await loaded;
   return instance;
+}
+
+function loadTimeoutLogs(): number {
+  return vi
+    .mocked(console.error)
+    .mock.calls.filter(
+      ([line]) => typeof line === 'string' && line.includes('uts.manager_auth.load_timed_out')
+    ).length;
+}
+
+function expectRecovered(
+  instance: InstanceType<typeof UtsManagerAuthDO>,
+  stored: StoredLoginKey
+): Promise<void> {
+  return expect(instance.jwks()).resolves.toEqual({
+    status: 'ok',
+    jwks: { keys: [toManagerJwk(stored.publicJwk, stored.kid)] },
+  });
 }
 
 async function createStoredKey(): Promise<StoredLoginKey> {
@@ -141,6 +169,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe('UtsManagerAuthDO cold-start resilience', () => {
@@ -267,5 +296,302 @@ describe('UtsManagerAuthDO cold-start resilience', () => {
     expect(storage.getCalls).toHaveLength(1);
     await expect(instance.jwks()).resolves.toEqual(refused);
     expect(storage.getCalls).toHaveLength(1);
+  });
+
+  it('times out a stalled constructor load and recovers without re-keying', async () => {
+    const stored = await createStoredKey();
+    vi.useFakeTimers();
+    const storage = new FakeStorage();
+    storage.data.set(LOGIN_KEY_NAME, stored);
+    let stall = true;
+    storage.beforeGet = async () => {
+      if (stall) await new Promise<void>(() => undefined);
+    };
+    const { instance, loaded } = createInstance(storage);
+    let loadedSettled = false;
+    void loaded.then(() => {
+      loadedSettled = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(MANAGER_AUTH_LOAD_DEADLINE_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(loadedSettled).toBe(true);
+    expect(storage.getCalls).toHaveLength(1);
+    expect(loadTimeoutLogs()).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    stall = false;
+    storage.beforeGet = null;
+    await expectRecovered(instance, stored);
+    const signed = await instance.signLoginJwt();
+    expect(signed.status).toBe('signed');
+    expect(storage.putCalls).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('coalesces stalled retry waiters, ignores a late corrupt resolution, and recovers next wave', async () => {
+    const stored = await createStoredKey();
+    const corrupt = { not: 'a login key' };
+    vi.useFakeTimers();
+    const storage = new FakeStorage();
+    storage.data.set(LOGIN_KEY_NAME, stored);
+    storage.failNextGet(LOGIN_KEY_NAME, 1);
+    const instance = await start(storage);
+    expect(storage.getCalls).toHaveLength(1);
+
+    const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    let nextGate = 0;
+    storage.beforeGet = async () => {
+      const gate = gates[nextGate++];
+      if (gate !== undefined) await gate.promise;
+    };
+    const firstWave: string[] = [];
+    const wave = Promise.all([
+      instance.jwks().then(result => {
+        firstWave.push(result.status);
+        return result;
+      }),
+      instance.jwks().then(result => {
+        firstWave.push(result.status);
+        return result;
+      }),
+      instance.signLoginJwt().then(result => {
+        firstWave.push(result.status);
+        return result;
+      }),
+      instance.signLoginJwt().then(result => {
+        firstWave.push(result.status);
+        return result;
+      }),
+    ]);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.getCalls).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(MANAGER_AUTH_LOAD_DEADLINE_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(firstWave).toEqual(['unavailable', 'unavailable', 'unavailable', 'unavailable']);
+    expect(loadTimeoutLogs()).toBe(1);
+    expect(storage.getCalls).toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(0);
+    await wave;
+
+    let secondResult: Awaited<ReturnType<typeof instance.jwks>> | undefined;
+    const second = instance.jwks().then(result => {
+      secondResult = result;
+      return result;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.getCalls).toHaveLength(3);
+
+    storage.data.set(LOGIN_KEY_NAME, corrupt);
+    gates[0]!.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(secondResult).toBeUndefined();
+    expect(storage.getCalls).toHaveLength(3);
+
+    storage.data.set(LOGIN_KEY_NAME, stored);
+    gates[1]!.resolve();
+    await expect(second).resolves.toEqual({
+      status: 'ok',
+      jwks: { keys: [toManagerJwk(stored.publicJwk, stored.kid)] },
+    });
+    expect(loadTimeoutLogs()).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('releases waiters for a canceled owner whose timer never runs and then recovers', async () => {
+    const stored = await createStoredKey();
+    vi.useFakeTimers();
+    const storage = new FakeStorage();
+    storage.data.set(LOGIN_KEY_NAME, stored);
+    storage.failNextGet(LOGIN_KEY_NAME, 1);
+    const instance = await start(storage);
+    expect(storage.getCalls).toHaveLength(1);
+
+    const entered = Promise.withResolvers<void>();
+    storage.beforeGet = async () => {
+      entered.resolve();
+      await new Promise<void>(() => undefined);
+    };
+    const fakeSetTimeout = globalThis.setTimeout.bind(globalThis);
+    let dropOwnerTimer = true;
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      fn: () => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      if (dropOwnerTimer) {
+        dropOwnerTimer = false;
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return (fakeSetTimeout as (...callArgs: unknown[]) => ReturnType<typeof setTimeout>)(
+        fn,
+        ms,
+        ...args
+      );
+    }) as typeof setTimeout);
+
+    void instance.jwks();
+    await entered.promise;
+    expect(timeoutSpy).toHaveBeenCalledTimes(1);
+    expect(storage.getCalls).toHaveLength(2);
+
+    const waiterResults: string[] = [];
+    const waiters = [
+      instance.jwks().then(result => {
+        waiterResults.push(result.status);
+        return result;
+      }),
+      instance.signLoginJwt().then(result => {
+        waiterResults.push(result.status);
+        return result;
+      }),
+    ];
+    await vi.advanceTimersByTimeAsync(MANAGER_AUTH_LOAD_DEADLINE_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(waiterResults).toHaveLength(2);
+    expect(waiterResults).toEqual(['unavailable', 'unavailable']);
+    expect(loadTimeoutLogs()).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+    await Promise.all(waiters);
+
+    storage.beforeGet = null;
+    await expectRecovered(instance, stored);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('reaps an expired canceled-owner lease on the next call without waiters', async () => {
+    const stored = await createStoredKey();
+    vi.useFakeTimers();
+    const storage = new FakeStorage();
+    storage.data.set(LOGIN_KEY_NAME, stored);
+    storage.failNextGet(LOGIN_KEY_NAME, 1);
+    const instance = await start(storage);
+    expect(storage.getCalls).toHaveLength(1);
+
+    const entered = Promise.withResolvers<void>();
+    let drop = true;
+    storage.beforeGet = async () => {
+      if (storage.getCalls.length !== 2) return;
+      entered.resolve();
+      await new Promise<void>(() => undefined);
+    };
+    const fakeSetTimeout = globalThis.setTimeout.bind(globalThis);
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      fn: () => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      if (drop) {
+        drop = false;
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return (fakeSetTimeout as (...callArgs: unknown[]) => ReturnType<typeof setTimeout>)(
+        fn,
+        ms,
+        ...args
+      );
+    }) as typeof setTimeout);
+
+    void instance.jwks();
+    await entered.promise;
+    expect(storage.getCalls).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(MANAGER_AUTH_LOAD_DEADLINE_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(loadTimeoutLogs()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    storage.beforeGet = null;
+    await expectRecovered(instance, stored);
+    expect(storage.getCalls).toHaveLength(3);
+    expect(loadTimeoutLogs()).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds the jwks wait behind a first-login key creation below the caller deadline', async () => {
+    const stored = await createStoredKey();
+    vi.useFakeTimers();
+    const storage = new FakeStorage();
+    const instance = await start(storage);
+
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    storage.beforeGet = async () => {
+      storage.beforeGet = null;
+      entered.resolve();
+      await gate.promise;
+    };
+    const sign = instance.signLoginJwt();
+    await entered.promise;
+
+    let jwksSettled = false;
+    const jwks = instance.jwks().then(result => {
+      jwksSettled = true;
+      return result;
+    });
+    await vi.advanceTimersByTimeAsync(MANAGER_AUTH_JWKS_LOCK_WAIT_MS - 1);
+    expect(jwksSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(jwks).resolves.toEqual({ status: 'unavailable' });
+    expect(MANAGER_AUTH_JWKS_LOCK_WAIT_MS).toBeLessThan(1_500);
+
+    storage.data.set(LOGIN_KEY_NAME, stored);
+    gate.resolve();
+    const signed = await sign;
+    expect(signed.status).toBe('signed');
+    await expect(instance.jwks()).resolves.toEqual({
+      status: 'ok',
+      jwks: { keys: [toManagerJwk(stored.publicJwk, stored.kid)] },
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('caps waiters behind a stalled load and fails excess callers fast', async () => {
+    const stored = await createStoredKey();
+    vi.useFakeTimers();
+    const storage = new FakeStorage();
+    storage.data.set(LOGIN_KEY_NAME, stored);
+    storage.failNextGet(LOGIN_KEY_NAME, 1);
+    const instance = await start(storage);
+    expect(storage.getCalls).toHaveLength(1);
+
+    const entered = Promise.withResolvers<void>();
+    storage.beforeGet = async () => {
+      entered.resolve();
+      await new Promise<void>(() => undefined);
+    };
+    void instance.jwks();
+    await entered.promise;
+    expect(storage.getCalls).toHaveLength(2);
+
+    const settled = new Map<number, string>();
+    const calls: Array<Promise<unknown>> = [];
+    for (let index = 0; index < MANAGER_AUTH_MAX_LOAD_WAITERS + 2; index += 1) {
+      const call = index % 2 === 0 ? instance.jwks() : instance.signLoginJwt();
+      calls.push(
+        call.then(result => {
+          settled.set(index, result.status);
+          return result;
+        })
+      );
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    const overflowStart = MANAGER_AUTH_MAX_LOAD_WAITERS;
+    expect(settled.get(overflowStart)).toBe('unavailable');
+    expect(settled.get(overflowStart + 1)).toBe('unavailable');
+    expect(settled.size).toBe(2);
+    expect(vi.getTimerCount()).toBe(1 + MANAGER_AUTH_MAX_LOAD_WAITERS);
+
+    await vi.advanceTimersByTimeAsync(MANAGER_AUTH_LOAD_DEADLINE_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled.size).toBe(MANAGER_AUTH_MAX_LOAD_WAITERS + 2);
+    for (const status of settled.values()) expect(status).toBe('unavailable');
+    expect(loadTimeoutLogs()).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+    await Promise.all(calls);
+
+    storage.beforeGet = null;
+    await expectRecovered(instance, stored);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

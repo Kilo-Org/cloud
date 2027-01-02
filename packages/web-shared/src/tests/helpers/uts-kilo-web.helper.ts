@@ -117,10 +117,6 @@ export type FakeUts = {
   ageIdle(seconds: number): void;
   /** Each subject end's operation id, in call order. */
   subjectOperations: string[];
-  /** The next subject end commits, then fails to publish its feed entries and answers 503. */
-  failSubjectPublishNext(): void;
-  /** The sessions whose end a subject end published to the feed. */
-  published: Set<string>;
 };
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('base64url');
@@ -134,11 +130,9 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
   const calls: FakeUtsCall[] = [];
   const forced = new Map<string, { status: number; body: unknown; headers?: HeadersInit }>();
   let touches = 0;
-  /** Each committed operation id's batch; a repeated id replays it without ending more. */
-  const committed = new Map<string, string[]>();
-  const published = new Set<string>();
+  /** Committed operation ids; a repeated id replays without ending more. */
+  const committed = new Set<string>();
   const subjectOperations: string[] = [];
-  let failPublish = false;
 
   const json = (status: number, body: unknown, headers?: HeadersInit) =>
     new Response(JSON.stringify(body), {
@@ -292,8 +286,8 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
   /**
    * `POST /internal/subjects/end-browser-sessions` with an STS bearer, as UTS answers the Web
    * workload: `sign_out` asked by the subject itself, or one of the outbox's reasons, ends every
-   * browser session of the subject. A repeated operation id replays its committed batch
-   * (`already_applied`).
+   * browser session of the subject. A repeated operation id answers `already_applied` without
+   * ending more sessions.
    */
   function endSubjectSessions(headers: Headers, rawBody: unknown): Response {
     if (!headers.get('authorization')?.startsWith('Bearer ')) {
@@ -310,23 +304,13 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
         ? actor === `user:${subject}`
         : reason === 'apple_consent_revoked' || reason === 'workos_relink';
     if (!allowed) return json(409, { outcome: 'refused', error: 'reason_not_allowed' });
-    let batch = committed.get(operation_id);
-    const outcome = batch === undefined ? 'applied' : 'already_applied';
-    if (batch === undefined) {
-      batch = [];
-      for (const [id, session] of sessions) {
-        if (session.subject === subject && !session.ended) {
-          session.ended = true;
-          batch.push(id);
-        }
+    const outcome = committed.has(operation_id) ? 'already_applied' : 'applied';
+    if (!committed.has(operation_id)) {
+      for (const session of sessions.values()) {
+        if (session.subject === subject && !session.ended) session.ended = true;
       }
-      committed.set(operation_id, batch);
+      committed.add(operation_id);
     }
-    if (failPublish) {
-      failPublish = false;
-      return json(503, { error: 'temporarily_unavailable' }, { 'Retry-After': '1' });
-    }
-    for (const id of batch) published.add(id);
     return json(200, { outcome, operation_id });
   }
 
@@ -379,9 +363,5 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
       for (const session of sessions.values()) session.idle_expires_at -= seconds;
     },
     subjectOperations,
-    failSubjectPublishNext(): void {
-      failPublish = true;
-    },
-    published,
   };
 }

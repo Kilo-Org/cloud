@@ -1,35 +1,13 @@
 /* eslint-disable import/no-nodejs-modules, max-lines, max-classes-per-file -- the compile check shells out to the Swift toolchain, which only a Node test can do; the Swift source interpreter and lifecycle suite stay together */
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath, URL } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 
 import { expect, it } from 'vitest';
 
-import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
+import { runSwiftChecks, swiftToolchain } from '../../src/test/swift-toolchain';
 
 const source = readFileSync(new URL('ios/SshShellSource.swift', import.meta.url), 'utf8');
 const toolchain = swiftToolchain();
-
-function runSwiftShellChecks([command, ...compilerArgs]: SwiftToolchain): void {
-  const directory = mkdtempSync(join(tmpdir(), 'ssh-shell-source-'));
-  const binary = join(directory, 'shell-source-tests');
-  try {
-    execFileSync(command, [
-      ...compilerArgs,
-      '-parse-as-library',
-      fileURLToPath(new URL('ios/Terminal/TerminalByteSource.swift', import.meta.url)),
-      fileURLToPath(new URL('ios/SshShellSource.swift', import.meta.url)),
-      fileURLToPath(new URL('tests/SshShellSourceTests.swift', import.meta.url)),
-      '-o',
-      binary,
-    ]);
-    expect(execFileSync(binary, { encoding: 'utf8' })).toContain('all checks passed');
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
 
 // Hosts without a Swift compiler still execute the production Swift lifecycle
 // methods through this small source interpreter, so the tests below verify
@@ -2042,6 +2020,14 @@ it('throws instead of looping when a Swift class or catch header is truncated', 
 // toolchain is present; the interpreter checks above run on every host.
 if (toolchain !== undefined) {
   it('executes the native SSH shell source lifecycle checks', () => {
-    runSwiftShellChecks(toolchain);
+    runSwiftChecks(toolchain, {
+      prefix: 'ssh-shell-source-',
+      binaryName: 'shell-source-tests',
+      sources: [
+        new URL('ios/Terminal/TerminalByteSource.swift', import.meta.url),
+        new URL('ios/SshShellSource.swift', import.meta.url),
+        new URL('tests/SshShellSourceTests.swift', import.meta.url),
+      ],
+    });
   });
 }

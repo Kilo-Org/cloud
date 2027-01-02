@@ -165,7 +165,7 @@ export default defineConfig({
     name: 'integration',
     globals: true,
     // Duration-weighted LPT sharding spreads the slow integration files
-    // across the 48 worker shards instead of letting file-count slices bunch
+    // across the 96 worker shards instead of letting file-count slices bunch
     // them into the tail. Unsharded targeted invocations keep their file list.
     sequence: {
       sequencer: WorkersTimingSequencer,

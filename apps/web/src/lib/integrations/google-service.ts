@@ -19,6 +19,7 @@ import {
 const GOOGLE_OAUTH_CALLBACK_PATH = '/api/integrations/google/callback';
 const EXPECTED_GOOGLE_OAUTH_REDIRECT_URI = `${APP_URL}${GOOGLE_OAUTH_CALLBACK_PATH}`;
 const GOOGLE_USERINFO_ENDPOINT = 'https://openidconnect.googleapis.com/v1/userinfo';
+const GOOGLE_USERINFO_TIMEOUT_MS = 10_000;
 
 const GoogleUserInfoSchema = z.object({
   sub: z.string().optional(),
@@ -91,6 +92,7 @@ async function fetchGoogleUserInfo(accessToken: string) {
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
+    signal: AbortSignal.timeout(GOOGLE_USERINFO_TIMEOUT_MS),
   }).catch(() => {
     throw new Error('Google userinfo request failed');
   });

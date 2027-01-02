@@ -182,7 +182,7 @@ type AttemptInsert = typeof attempts.$inferInsert;
 
 let drainPendingWorkGrantRevocations: typeof WorkGrants.drainPendingWorkGrantRevocations;
 let reconcileWorkGrants: typeof WorkGrants.reconcileWorkGrants;
-let revokePendingWorkGrants: typeof WorkGrants.revokePendingWorkGrants;
+let publishWorkGrantRetirements: typeof WorkGrants.publishWorkGrantRetirements;
 let key: CryptoKey;
 let POST: typeof LinkPost;
 let getGitLabReviewProjectConfig: typeof GetGitLabReviewProjectConfig;
@@ -313,7 +313,7 @@ beforeAll(async () => {
     throw new Error('Unexpected network request in work grant link test');
   });
   // Load the route after Jest has installed the loopback deployment fixture.
-  ({ drainPendingWorkGrantRevocations, reconcileWorkGrants, revokePendingWorkGrants } =
+  ({ drainPendingWorkGrantRevocations, reconcileWorkGrants, publishWorkGrantRetirements } =
     await import('@/lib/agent-config/db/unattended-work-grants'));
   POST = (await import('./route')).POST;
   ({ getGitLabReviewProjectConfig } = await import('@/lib/agent-config/db/agent-configs'));
@@ -880,12 +880,14 @@ it('retries signed root retirement after both the installation and its config ha
         else await expectValid(retirement);
         return new Response(null, { status });
       });
-      const publish = revokePendingWorkGrants([retirement]);
+      const publish = publishWorkGrantRetirements([retirement]);
       if (!acknowledged && status !== 204) {
-        await expect(publish).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
-        expect(await pendingQuery).toEqual([expect.objectContaining(retirement)]);
+        await expect(publish).resolves.toBe(1);
+        const [pendingRow] = await pendingQuery;
+        expect(pendingRow).toEqual(expect.objectContaining(retirement));
+        expect(Date.parse(pendingRow!.due_at)).toBeGreaterThan(Date.now() + 30 * 60 * 1000);
       } else {
-        await publish;
+        await expect(publish).resolves.toBe(0);
         acknowledged = true;
         expect(await pendingQuery).toEqual([]);
       }
@@ -991,10 +993,14 @@ it('completes an exact retirement after its account deletion is acknowledged, th
 
     await jest.mocked(fetch).withImplementation(
       async () => new Response(null, { status: 404 }),
-      async () =>
-        expect(revokePendingWorkGrants([retirement])).rejects.toMatchObject({
-          code: 'SERVICE_UNAVAILABLE',
-        })
+      async () => {
+        await expect(publishWorkGrantRetirements([retirement])).resolves.toBe(1);
+        const [pendingRow] = await db
+          .select()
+          .from(work_grant_root_retirements)
+          .where(eq(work_grant_root_retirements.grant_id, retirement.grant_id));
+        expect(Date.parse(pendingRow!.due_at)).toBeGreaterThan(Date.now() + 30 * 60 * 1000);
+      }
     );
     await expectValid(retirement);
     expect(
@@ -1033,6 +1039,10 @@ it('completes an exact retirement after its account deletion is acknowledged, th
       }
     );
 
+    await db
+      .update(work_grant_root_retirements)
+      .set({ due_at: sql`now() - interval '1 minute'` })
+      .where(eq(work_grant_root_retirements.grant_id, retirement.grant_id));
     for (const item of [retirement, unrelated]) {
       if (item === unrelated) {
         await seedIssuerRoot(userId, unrelated);

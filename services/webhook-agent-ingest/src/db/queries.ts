@@ -98,6 +98,62 @@ export async function organizationExists(db: WorkerDb, orgId: string): Promise<b
   return rows.length > 0;
 }
 
+export type OrgBotTokenLookup = {
+  botUser: {
+    id: string;
+    api_token_pepper: string | null;
+    blocked_at: string | null;
+    blocked_reason: string | null;
+  } | null;
+  isDirectMember: boolean;
+};
+
+/**
+ * Resolve the live organization, the organization's deterministic webhook bot user, and its direct
+ * membership in a single query so steady-state organization token minting performs one Postgres
+ * round trip. Returns null when the active organization does not exist.
+ */
+export async function findOrgBotTokenLookup(
+  db: WorkerDb,
+  orgId: string
+): Promise<OrgBotTokenLookup | null> {
+  const botId = generateBotUserId(orgId);
+  const rows = await db
+    .select({
+      botUserId: kilocode_users.id,
+      api_token_pepper: kilocode_users.api_token_pepper,
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+      membershipId: organization_memberships.id,
+    })
+    .from(organizations)
+    .leftJoin(kilocode_users, and(eq(kilocode_users.id, botId), eq(kilocode_users.is_bot, true)))
+    .leftJoin(
+      organization_memberships,
+      organizationMembershipJoinCondition({
+        organizationIdColumn: organizations.id,
+        kiloUserId: botId,
+      })
+    )
+    .where(and(eq(organizations.id, orgId), liveOrganizationCondition(organizations)))
+    .limit(1);
+
+  const row = rows[0];
+  if (!row) return null;
+
+  return {
+    botUser: row.botUserId
+      ? {
+          id: row.botUserId,
+          api_token_pepper: row.api_token_pepper,
+          blocked_at: row.blocked_at,
+          blocked_reason: row.blocked_reason,
+        }
+      : null,
+    isDirectMember: row.membershipId != null,
+  };
+}
+
 export type CreatorExecutionAuthorization = {
   user: UserForToken | null;
   isDirectMember: boolean;

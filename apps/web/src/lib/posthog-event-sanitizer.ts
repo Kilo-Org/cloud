@@ -1,7 +1,8 @@
 import type { CaptureResult, Properties } from 'posthog-js';
 import {
-  SENSITIVE_PATHS,
-  SENSITIVE_QUERY_PARAMS,
+  hasSensitiveFragment,
+  hasSensitiveQuery,
+  isSensitivePath,
   sanitizeAnalyticsPathname,
   sanitizeAnalyticsText,
   sanitizeAnalyticsUrl,
@@ -50,8 +51,6 @@ const TRAILING_CLOSERS = new Map([
   [']', '['],
   ['}', '{'],
 ]);
-const NESTED_PATH_QUERY_PARAM = 'callbackpath';
-const MAX_NESTED_PATH_DEPTH = 4;
 const MAX_EMBEDDED_URL_DEPTH = 6;
 const REDACTED_EMAIL = '[redacted-email]';
 // Email scanning stays linear: find `@`/`%40` separators first, then walk the
@@ -65,19 +64,6 @@ const LETTER_CHAR = /^\p{L}$/u;
 
 function isRecord(value: unknown): value is Properties {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isSensitivePath(path: string): boolean {
-  try {
-    const pathname = new URL(path, 'https://example.test').pathname;
-    try {
-      return SENSITIVE_PATHS.has(decodeURIComponent(pathname));
-    } catch {
-      return SENSITIVE_PATHS.has(pathname);
-    }
-  } catch {
-    return false;
-  }
 }
 
 function resolvePathnameForCapabilityMatch(path: string): string {
@@ -117,38 +103,6 @@ function sanitizeRelativePath(path: string): string {
 
 function stripUrlControlWhitespace(value: string): string {
   return value.replace(/[\t\n\r]/g, '');
-}
-
-function hasSensitiveFragment(fragment: string): boolean {
-  if (!fragment.includes('=')) return false;
-  for (const [key] of new URLSearchParams(fragment)) {
-    if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) return true;
-  }
-  return false;
-}
-
-function hasSensitiveNestedPath(value: string, depth: number): boolean {
-  if (depth >= MAX_NESTED_PATH_DEPTH) return true;
-  if (sanitizeAnalyticsText(value) !== value) return true;
-  const fragmentStart = value.indexOf('#');
-  const beforeFragment = fragmentStart === -1 ? value : value.slice(0, fragmentStart);
-  const fragment = fragmentStart === -1 ? '' : value.slice(fragmentStart + 1);
-  const queryStart = beforeFragment.indexOf('?');
-  const path = queryStart === -1 ? beforeFragment : beforeFragment.slice(0, queryStart);
-  const query = queryStart === -1 ? '' : beforeFragment.slice(queryStart + 1);
-
-  if (isSensitivePath(path)) return true;
-  if (query && hasSensitiveQuery(query, depth + 1)) return true;
-  return fragment !== '' && hasSensitiveFragment(fragment);
-}
-
-function hasSensitiveQuery(searchParams: string, depth: number): boolean {
-  for (const [key, value] of new URLSearchParams(searchParams)) {
-    const name = key.toLowerCase();
-    if (SENSITIVE_QUERY_PARAMS.has(name)) return true;
-    if (name === NESTED_PATH_QUERY_PARAM && hasSensitiveNestedPath(value, depth)) return true;
-  }
-  return false;
 }
 
 function hasSensitiveUrlData(value: string): boolean {

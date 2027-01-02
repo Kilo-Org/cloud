@@ -68,6 +68,20 @@ export function isDefaultGitLabInstanceUrl(instanceUrl?: string): boolean {
   return normalizeGitLabInstanceUrl(instanceUrl) === DEFAULT_GITLAB_INSTANCE_URL;
 }
 
+/**
+ * Reads `gitlab_instance_url` from stored integration metadata, returning the
+ * raw non-empty string when present on a plain object, otherwise the default.
+ */
+export function readGitLabInstanceUrlFromMetadata(metadata: unknown): string {
+  if (metadata !== null && typeof metadata === 'object' && !Array.isArray(metadata)) {
+    const instanceUrl = (metadata as Record<string, unknown>).gitlab_instance_url;
+    if (typeof instanceUrl === 'string' && instanceUrl.length > 0) {
+      return instanceUrl;
+    }
+  }
+  return DEFAULT_GITLAB_INSTANCE_URL;
+}
+
 export function buildGitLabPlatformRepositoryId(input: {
   instanceUrl?: string;
   projectId: number;

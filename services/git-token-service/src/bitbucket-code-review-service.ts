@@ -1,4 +1,7 @@
 import {
+  BITBUCKET_MAX_COMMENT_PAGES,
+  BITBUCKET_MAX_COMMENTS,
+  BITBUCKET_SUMMARY_AUTHOR_KIND,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
   isBitbucketCodeReviewSummaryBody,
   parseBitbucketCodeReviewWebhookCallbackPath,
@@ -31,16 +34,7 @@ const BITBUCKET_WEBHOOK_PAGE_LENGTH = 50;
 const BITBUCKET_MAX_WEBHOOK_PAGES = 10;
 const BITBUCKET_MAX_WEBHOOK_ITEMS = 200;
 const BITBUCKET_COMMENT_PAGE_LENGTH = 50;
-const BITBUCKET_MAX_COMMENT_PAGES = 50;
-const BITBUCKET_MAX_COMMENTS = 1_000;
 const BITBUCKET_COMMENT_PAGE_MAX_BYTES = 1_024 * 1_024;
-/**
- * The Code Reviewer summary is the durable top-level comment the sandbox CLI
- * writes as the workspace access token account. The body predicate and author
- * check match the CLI's own summary (isBitbucketCodeReviewSummaryBody), so the
- * read layer accepts exactly the comment the write layer owns.
- */
-const BITBUCKET_SUMMARY_AUTHOR_KIND = 'workspace_access_token';
 
 export const BITBUCKET_CODE_REVIEW_WEBHOOK_EVENTS = [
   'pullrequest:created',

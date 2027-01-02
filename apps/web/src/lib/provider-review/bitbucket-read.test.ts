@@ -37,14 +37,6 @@ jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-reposit
   return createWorkspaceAccessTokenRepositoryCacheMock();
 });
 
-jest.mock('@/lib/integrations/platforms/bitbucket/code-review-grant', () => ({
-  ...jest.requireActual('@/lib/integrations/platforms/bitbucket/code-review-grant'),
-  resolveBitbucketCodeReviewGrant: jest.fn(async () => ({
-    kind: 'bound',
-    grantId: 'grant-fixture',
-  })),
-}));
-
 jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
   ...jest.requireActual('@/lib/integrations/platforms/git-forge-grants'),
   mintGitForgeToken: jest.fn(async () => ({ kind: 'ok', token: 'uts-fixture-token' })),

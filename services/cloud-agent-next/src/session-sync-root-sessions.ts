@@ -379,9 +379,9 @@ async function readLegacyRootSessions(
           : and(
               // The lone range conjunct lets the matching expression index seek to the cursor
               // and walk in `ORDER BY` order; the second keeps the same-millisecond tie check.
-              sql`${updatedAtMillisecond} <= ${cursorUpdatedAt}`,
+              sql`${updatedAtMillisecond} <= (${cursorUpdatedAt}::timestamptz AT TIME ZONE 'UTC')`,
               or(
-                sql`${updatedAtMillisecond} < ${cursorUpdatedAt}`,
+                sql`${updatedAtMillisecond} < (${cursorUpdatedAt}::timestamptz AT TIME ZONE 'UTC')`,
                 lt(cli_sessions_v2.session_id, cursor.sessionId)
               )
             ),

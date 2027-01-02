@@ -1696,12 +1696,10 @@ describe('bb', () => {
 
   it('refuses to update a comment that is not the Code Review Summary', async () => {
     const requests: RecordedRequest[] = [];
-    const foreignComment = commentResponse(30, 'Looks good to me', {
-      author: foreignCommentAuthor,
-    });
+    const nonSummaryComment = commentResponse(30, 'Looks good to me');
     const result = await execute(
       ['comments', 'update', '42', '30', '--input', '-'],
-      providerFetch({ requests, updateTarget: foreignComment }),
+      providerFetch({ requests, updateTarget: nonSummaryComment }),
       { body: '## Code Review Summary\n\n- Replacement' }
     );
 

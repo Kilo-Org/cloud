@@ -18,12 +18,31 @@ const SWEEP_CURSOR = 'sequence_sweep_cursor';
 export const VERIFIER_COORDINATOR_NAME = 'verifier';
 const DAY_MS = 24 * 60 * 60_000;
 
+type LegacyFloorListing = { floor: number; truncated: boolean };
+
 export type HoleCustody = {
   complete: boolean;
   unresolvedHoles: number;
   highSeq: number;
   legacyFloor: number;
 };
+
+function summarizeHoleCustody(state: HoleScanState | undefined, savedFloor = 0): HoleCustody {
+  if (state === undefined) {
+    return { complete: false, unresolvedHoles: 0, highSeq: 0, legacyFloor: 0 };
+  }
+  return {
+    complete:
+      savedFloor <= state.legacyFloor &&
+      state.forwardCursor === undefined &&
+      state.forwardScanUnfinished !== true &&
+      state.recheck === undefined &&
+      state.legacyFloorUnfinished !== true,
+    unresolvedHoles: state.holes.length,
+    highSeq: state.highSeq,
+    legacyFloor: state.legacyFloor,
+  };
+}
 
 /**
  * Keeps post-cutover holes (and their ages) when the persisted floor exceeds the scan state's
@@ -92,8 +111,7 @@ export class VerifierDO extends DurableObject<Env> {
   }
 
   async #checkOnce(stream: string): Promise<HoleCustody> {
-    await this.#scanOnce(stream);
-    return this.#summarizeHoleCustody();
+    return this.#scanOnce(stream);
   }
 
   /**
@@ -114,8 +132,18 @@ export class VerifierDO extends DurableObject<Env> {
     });
   }
 
-  async #scanOnce(stream: string): Promise<void> {
+  async #scanOnce(stream: string): Promise<HoleCustody> {
     const nowMs = Date.now();
+    // Every hourly check activates the stream actor: an actor holding only parked retained rows
+    // gets its expiry wake re-armed even after eviction, not just on its first scan.
+    // Activation is independent of the scan's reads and checkpoints. Start it first, and keep
+    // its rejection observed while those reads are still in flight.
+    const resume = (async () => {
+      const resumeCap = await mintDoCapability(this.env, 'StreamDO', 'resumeLegacyDrain', stream);
+      await getStreamDOStub(this.env, stream).resumeLegacyDrain(stream, resumeCap);
+    })();
+    void resume.catch(() => {});
+
     const [stored, savedFloor] = await Promise.all([
       this.ctx.storage.get<HoleScanState>(STATE),
       this.ctx.storage.get<number>(LEGACY_FLOOR),
@@ -128,15 +156,14 @@ export class VerifierDO extends DurableObject<Env> {
     let legacyFloor = floor;
     // Skip the pre-commit once state is canonical: only a lingering legacy checkpoint or a
     // reconciliation change needs an atomic rewrite before scanning.
-    if (state !== stored || (savedFloor !== undefined && savedFloor !== floor)) {
-      this.#commitCheckpoint(state, floor);
-    }
-    // Every hourly check activates the stream actor: an actor holding only parked retained rows
-    // gets its expiry wake re-armed even after eviction, not just on its first scan.
-    const resumeCap = await mintDoCapability(this.env, 'StreamDO', 'resumeLegacyDrain', stream);
-    await getStreamDOStub(this.env, stream).resumeLegacyDrain(stream, resumeCap);
+    const needsPreCommit = state !== stored || (savedFloor !== undefined && savedFloor !== floor);
+    // Independent reads run while activation is in flight. They mutate nothing; every checkpoint
+    // waits for activation so a failed resume leaves storage untouched.
+    let preparation:
+      | { kind: 'initial'; listing: LegacyFloorListing }
+      | { kind: 'resume-legacy'; state: HoleScanState; listing: LegacyFloorListing }
+      | undefined;
     if (state === undefined) {
-      // Existing counters are the migration inventory. A new archive writes no custody rows.
       if (savedFloor === undefined) {
         const headCap = await mintDoCapability(
           this.env,
@@ -147,18 +174,32 @@ export class VerifierDO extends DurableObject<Env> {
         const legacyHead = await getRegistryDOStub(this.env).legacyHead(stream, headCap);
         legacyFloor = Math.max(legacyFloor, legacyHead ?? 0);
       }
-      const listing = await this.#listLegacyFloor(stream, legacyFloor);
+      preparation = { kind: 'initial', listing: await this.#listLegacyFloor(stream, legacyFloor) };
+    } else if (state.legacyFloorUnfinished === true) {
+      preparation = {
+        kind: 'resume-legacy',
+        state,
+        listing: await this.#listLegacyFloor(stream, legacyFloor),
+      };
+    } else {
+      preparation = undefined;
+    }
+    await resume;
+    if (needsPreCommit) {
+      this.#commitCheckpoint(state, floor);
+    }
+    if (preparation?.kind === 'initial') {
+      legacyFloor = preparation.listing.floor;
+      // Existing counters are the migration inventory. A new archive writes no custody rows.
       // The registry floor was read before this listing. A truncated listing keeps its progress
       // checkpoint so the next check resumes above the pages already scanned.
-      legacyFloor = listing.floor;
       this.#commitCheckpoint(undefined, legacyFloor);
-      if (listing.truncated) return;
-    } else if (state.legacyFloorUnfinished === true) {
-      const listing = await this.#listLegacyFloor(stream, legacyFloor);
-      legacyFloor = listing.floor;
-      state = reconcileHolesToFloor(state, legacyFloor, listing.truncated);
+      if (preparation.listing.truncated) return summarizeHoleCustody(undefined);
+    } else if (preparation?.kind === 'resume-legacy') {
+      legacyFloor = preparation.listing.floor;
+      state = reconcileHolesToFloor(preparation.state, legacyFloor, preparation.listing.truncated);
       this.#commitCheckpoint(state, legacyFloor);
-      if (listing.truncated) return;
+      if (preparation.listing.truncated) return summarizeHoleCustody(state);
     }
     const result = await scanHoles(this.env.AUDIT_ARCHIVE, { stream, legacyFloor, nowMs, state });
     // Complete is derived from this state plus the floor checkpoint, not stored separately.
@@ -174,9 +215,9 @@ export class VerifierDO extends DurableObject<Env> {
       );
     }
     const hole = result.pageCandidate;
-    if (hole === null) return;
+    if (hole === null) return summarizeHoleCustody(result.state);
     const last = await this.ctx.storage.get<number>(LAST_PAGE);
-    if (last !== undefined && nowMs - last < DAY_MS) return;
+    if (last !== undefined && nowMs - last < DAY_MS) return summarizeHoleCustody(result.state);
 
     // A legacy writer already in flight at cutover could have added one final old-format object.
     // Do not page for a range it covered, even if the old registry write was interrupted.
@@ -184,12 +225,12 @@ export class VerifierDO extends DurableObject<Env> {
     if (listing.truncated || listing.floor > legacyFloor) {
       state = reconcileHolesToFloor(result.state, listing.floor, listing.truncated);
       this.#commitCheckpoint(state, listing.floor);
-      return;
+      return summarizeHoleCustody(state);
     }
     const fresh = await recheckPageCandidate(this.env.AUDIT_ARCHIVE, stream, result.state, hole);
     if (fresh === 'changed') {
       this.#commitCheckpoint(result.state, legacyFloor);
-      return;
+      return summarizeHoleCustody(result.state);
     }
     const unconfirmed = fresh === 'incomplete';
     const posted = await pageArchiveHole(this.env, stream, hole, this.ctx, unconfirmed);
@@ -203,13 +244,11 @@ export class VerifierDO extends DurableObject<Env> {
         posted,
       })
     );
+    return summarizeHoleCustody(result.state);
   }
 
   /** Lists legacy archive keys purely; the caller commits the resulting checkpoint atomically. */
-  async #listLegacyFloor(
-    stream: string,
-    start: number
-  ): Promise<{ floor: number; truncated: boolean }> {
+  async #listLegacyFloor(stream: string, start: number): Promise<LegacyFloorListing> {
     let floor = start;
     for (let chunk = 0; chunk < 8; chunk += 1) {
       const page = await this.env.AUDIT_ARCHIVE.list({
@@ -267,20 +306,7 @@ export class VerifierDO extends DurableObject<Env> {
       this.ctx.storage.get<HoleScanState>(STATE),
       this.ctx.storage.get<number>(LEGACY_FLOOR),
     ]);
-    if (state === undefined) {
-      return { complete: false, unresolvedHoles: 0, highSeq: 0, legacyFloor: 0 };
-    }
-    return {
-      complete:
-        (savedFloor ?? 0) <= state.legacyFloor &&
-        state.forwardCursor === undefined &&
-        state.forwardScanUnfinished !== true &&
-        state.recheck === undefined &&
-        state.legacyFloorUnfinished !== true,
-      unresolvedHoles: state.holes.length,
-      highSeq: state.highSeq,
-      legacyFloor: state.legacyFloor,
-    };
+    return summarizeHoleCustody(state, savedFloor ?? 0);
   }
 
   async readSweepCursor(capability?: string): Promise<string | undefined> {

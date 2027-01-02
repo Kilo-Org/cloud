@@ -200,6 +200,47 @@ describe('model preflight for stored sessions', () => {
     expect(assertKiloModelAvailable).not.toHaveBeenCalled();
   });
 
+  it('cancels an in-flight metadata read when the caller signal aborts', async () => {
+    const controller = new AbortController();
+    vi.mocked(fetchSessionMetadata).mockReturnValue(new Promise(() => {}));
+
+    const pending = preflightSessionRuntime({
+      env,
+      userId: 'user-1',
+      cloudAgentSessionId: metadata.identity.sessionId,
+      procedure: 'send',
+      signal: controller.signal,
+    });
+    const rejection = expect(pending).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Could not check model availability for this session',
+    });
+    controller.abort();
+    await rejection;
+    expect(fetchSessionMetadata).toHaveBeenCalledTimes(1);
+    expect(assertKiloModelAvailable).not.toHaveBeenCalled();
+  });
+
+  it('does not start the metadata read when the signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    vi.mocked(fetchSessionMetadata).mockReturnValue(new Promise(() => {}));
+
+    await expect(
+      preflightSessionRuntime({
+        env,
+        userId: 'user-1',
+        cloudAgentSessionId: metadata.identity.sessionId,
+        procedure: 'send',
+        signal: controller.signal,
+      })
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Could not check model availability for this session',
+    });
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+  });
+
   it('validates prepared prompt initiation using its stored default', async () => {
     await preflightPreparedInitialPromptModel({
       env,
@@ -508,6 +549,21 @@ describe('bounded runtime token preflight', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('reuses one signal when the caller and replay-budget signals are identical', async () => {
+    const controller = new AbortController();
+    getRuntimeToken.mockResolvedValue('renewed-token');
+    const anySpy = vi.spyOn(AbortSignal, 'any');
+    try {
+      await preflight({
+        signal: controller.signal,
+        replayBudget: createDOReplayBudget(controller.signal),
+      });
+      expect(anySpy).not.toHaveBeenCalled();
+    } finally {
+      anySpy.mockRestore();
+    }
   });
 
   it('rejects a stalled runtime-token RPC at the 5s default deadline', async () => {

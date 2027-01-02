@@ -40,15 +40,22 @@ function modelAvailabilityUnavailable(cause?: unknown): TRPCError {
   });
 }
 
+function combinedPreflightSignal(input: StoredSessionPreflightInput): AbortSignal | undefined {
+  const signals = [...new Set([input.signal, input.replayBudget?.signal])].filter(
+    (candidate): candidate is AbortSignal => candidate !== undefined
+  );
+  return signals.length === 0
+    ? undefined
+    : signals.length === 1
+      ? signals[0]
+      : AbortSignal.any(signals);
+}
+
 function preflightCallSignal(input: StoredSessionPreflightInput): {
   signal?: AbortSignal;
   deadlineAt: number;
 } {
-  const signals = [input.signal, input.replayBudget?.signal].filter(
-    (candidate): candidate is AbortSignal => candidate !== undefined
-  );
-  const signal =
-    signals.length === 0 ? undefined : signals.length === 1 ? signals[0] : AbortSignal.any(signals);
+  const signal = combinedPreflightSignal(input);
   return {
     ...(signal === undefined ? {} : { signal }),
     deadlineAt: Math.min(
@@ -72,6 +79,27 @@ function assertPrefetchedMetadataIdentity(
   }
 }
 
+async function fetchSessionMetadataWithSignal(
+  input: StoredSessionPreflightInput
+): Promise<CloudAgentSessionState | null> {
+  const read = () =>
+    fetchSessionMetadata(input.env, input.userId, input.cloudAgentSessionId, input.replayBudget);
+  const signal = combinedPreflightSignal(input);
+  if (signal === undefined) return await read();
+  if (signal.aborted) throw modelAvailabilityUnavailable(signal.reason);
+  const cancelled = Promise.withResolvers<never>();
+  const onAbort = () => cancelled.reject(signal.reason);
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await Promise.race([read(), cancelled.promise]);
+  } catch (error: unknown) {
+    if (signal.aborted) throw modelAvailabilityUnavailable(error);
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
 async function requireSessionMetadata(
   input: StoredSessionPreflightInput
 ): Promise<CloudAgentSessionState> {
@@ -82,14 +110,7 @@ async function requireSessionMetadata(
   if (prefetched !== undefined) {
     assertPrefetchedMetadataIdentity(prefetched, input.userId, input.cloudAgentSessionId);
   }
-  const metadata =
-    prefetched ??
-    (await fetchSessionMetadata(
-      input.env,
-      input.userId,
-      input.cloudAgentSessionId,
-      input.replayBudget
-    ));
+  const metadata = prefetched ?? (await fetchSessionMetadataWithSignal(input));
   if (!metadata) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }

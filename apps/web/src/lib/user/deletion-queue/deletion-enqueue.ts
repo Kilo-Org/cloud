@@ -55,7 +55,7 @@ export type EnqueueActor = {
 export type EnqueueTarget = {
   email?: string;
   pylonTicket?: string;
-  trustedUserId?: string;
+  trustedUserId?: string | null;
   allowSelf?: boolean;
 };
 
@@ -441,20 +441,30 @@ export async function enqueueUserDeletionTargets(params: {
         }
 
         const currentUser = currentUsers[0] ?? null;
-        if (item.target.trustedUserId) {
-          if (!currentUser || currentUser.id !== item.target.trustedUserId) {
-            results[item.index] = {
-              status: 'invalid',
-              code: DeletionRefusalCode.UserHintMismatch,
-            };
-            continue;
-          }
-          if (normalizeDeletionEmail(currentUser.google_user_email) !== item.email) {
-            results[item.index] = {
-              status: 'invalid',
-              code: DeletionRefusalCode.UserHintMismatch,
-            };
-            continue;
+        if (item.target.trustedUserId !== undefined) {
+          if (item.target.trustedUserId === null) {
+            if (currentUser) {
+              results[item.index] = {
+                status: 'invalid',
+                code: DeletionRefusalCode.UserHintMismatch,
+              };
+              continue;
+            }
+          } else {
+            if (!currentUser || currentUser.id !== item.target.trustedUserId) {
+              results[item.index] = {
+                status: 'invalid',
+                code: DeletionRefusalCode.UserHintMismatch,
+              };
+              continue;
+            }
+            if (normalizeDeletionEmail(currentUser.google_user_email) !== item.email) {
+              results[item.index] = {
+                status: 'invalid',
+                code: DeletionRefusalCode.UserHintMismatch,
+              };
+              continue;
+            }
           }
         }
 

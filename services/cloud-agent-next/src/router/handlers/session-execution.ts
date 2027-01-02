@@ -21,8 +21,10 @@ import {
 } from '../schemas.js';
 import type { SessionId } from '../../types/ids.js';
 import {
+  assertPrefetchedMetadataIdentity,
+  completeRuntimeAuthorizationRecovery,
+  inspectRuntimeAuthorizationStatus,
   preflightAndQueuePromptMessage,
-  preflightRuntimeAuthorizationRecovery,
   type QueueMessageContext,
 } from '../../session/queue-message.js';
 import {
@@ -51,16 +53,17 @@ import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { dispatchedKilocodeModelId } from '../../persistence/model-utils.js';
 import type { TRPCContext } from '../../types.js';
 import { readBotRuntimeCheck } from '../../sandbox-session/session-rpc.js';
+import { renewWorkspaceAuthorityForUserSend } from '../../session/workspace-authority-renewal.js';
 
-export async function authorizeBotExecution(
+export async function prepareBotExecutionAuthorization(
   ctx: TRPCContext,
   sessionId: string,
   phase: 'initiate' | 'continue' | 'health',
   agent?: AgentSelectionOverride,
   command?: boolean
-) {
+): Promise<{ metadata: SessionMetadata | undefined; authorization: Promise<void> }> {
   const grant = ctx.botWorkGrant;
-  if (!grant) return;
+  if (!grant) return { metadata: undefined, authorization: Promise.resolve() };
   let runtime: Awaited<ReturnType<typeof readBotRuntimeCheck>>;
   try {
     runtime = await readBotRuntimeCheck(
@@ -80,7 +83,7 @@ export async function authorizeBotExecution(
       ? undefined
       : dispatchedKilocodeModelId(agent?.model ?? metadata.agent?.model);
   if (!command && phase !== 'health' && !modelId) throw botGrantDenied();
-  await authorizeBotSession({
+  const authorization = authorizeBotSession({
     env: ctx.env,
     ctx: ctx.executionCtx,
     binding: grant.binding,
@@ -88,7 +91,19 @@ export async function authorizeBotExecution(
     phase,
     modelId,
   });
-  return metadata;
+  return { metadata, authorization };
+}
+
+export async function authorizeBotExecution(
+  ctx: TRPCContext,
+  sessionId: string,
+  phase: 'initiate' | 'continue' | 'health',
+  agent?: AgentSelectionOverride,
+  command?: boolean
+) {
+  const prepared = await prepareBotExecutionAuthorization(ctx, sessionId, phase, agent, command);
+  await prepared.authorization;
+  return prepared.metadata;
 }
 
 function withLegacyExecutionId(ack: QueueAckResponse): LegacyExecutionResponse {
@@ -164,25 +179,57 @@ export function createSessionExecutionV2Handlers() {
               sessionId
             ).admitDiscordRunStream(initialMessageId, grant.binding);
           }
+          assertPrefetchedMetadataIdentity(prefetchedMetadata, ctx.userId, sessionId);
+          const inspectionResult = inspectRuntimeAuthorizationStatus(
+            input.cloudAgentSessionId,
+            admissionContext
+          ).then(
+            value => ({ ok: true as const, value }),
+            (error: unknown) => ({ ok: false as const, error })
+          );
           const replay = await replayPreparedInitialMessageIfAlreadyAdmitted(
             admissionInput,
             admissionContext
           );
-          if (replay) return { ...withLegacyExecutionId(replay), discordRunStreamReference };
-
-          await preflightRuntimeAuthorizationRecovery(input.cloudAgentSessionId, admissionContext);
-
-          if (!ctx.botWorkGrant) {
-            await preflightPreparedInitialPromptModel({
-              env: ctx.env,
-              ctx: ctx.executionCtx,
-              userId: ctx.userId,
-              cloudAgentSessionId: input.cloudAgentSessionId,
-              procedure: 'initiateFromKilocodeSessionV2',
-              replayBudget: admissionContext.replayBudget,
-              metadata: prefetchedMetadata,
-            });
+          if (replay) {
+            return { ...withLegacyExecutionId(replay), discordRunStreamReference };
           }
+          const settledInspection = await inspectionResult;
+          if (!settledInspection.ok) throw settledInspection.error;
+          const inspection = settledInspection.value;
+
+          if (inspection.expectedOldId !== undefined) {
+            await completeRuntimeAuthorizationRecovery(
+              input.cloudAgentSessionId,
+              admissionContext,
+              inspection,
+              prefetchedMetadata
+            );
+          }
+
+          const renewal = renewWorkspaceAuthorityForUserSend({
+            env: ctx.env,
+            ctx: ctx.executionCtx,
+            userId: ctx.userId,
+            authToken: ctx.authToken,
+            decodedClaims: inspection.decodedClaims,
+            workspaceSessionId: inspection.workspaceSessionId,
+            ...(signal === undefined ? {} : { signal }),
+          });
+          const modelPreflight = ctx.botWorkGrant
+            ? Promise.resolve()
+            : preflightPreparedInitialPromptModel({
+                env: ctx.env,
+                ctx: ctx.executionCtx,
+                userId: ctx.userId,
+                cloudAgentSessionId: input.cloudAgentSessionId,
+                procedure: 'initiateFromKilocodeSessionV2',
+                replayBudget: admissionContext.replayBudget,
+                metadata: prefetchedMetadata,
+              });
+          const [renewalResult, modelResult] = await Promise.allSettled([renewal, modelPreflight]);
+          if (renewalResult.status === 'rejected') throw renewalResult.reason;
+          if (modelResult.status === 'rejected') throw modelResult.reason;
 
           const ack = await admitPreparedInitialMessage(admissionInput, admissionContext);
           return { ...withLegacyExecutionId(ack), discordRunStreamReference };
@@ -250,13 +297,14 @@ export function createSessionExecutionV2Handlers() {
           } else {
             throw new Error('sendMessageV2 payload is missing a prompt or command turn');
           }
-          const botMetadata = await authorizeBotExecution(
+          const botAuthorization = await prepareBotExecutionAuthorization(
             ctx,
             sessionId,
             'continue',
             agent,
             turn.type === 'command'
           );
+          const botMetadata = botAuthorization.metadata;
 
           const queuedMessage = {
             cloudAgentSessionId: input.cloudAgentSessionId,
@@ -277,6 +325,7 @@ export function createSessionExecutionV2Handlers() {
             replayBudget: createDOReplayBudget(signal),
             signal,
             ...(botMetadata === undefined ? {} : { prefetchedMetadata: botMetadata }),
+            pendingAuthorization: botAuthorization.authorization,
             ...(ctx.utsWriteBearer !== undefined && { utsWrite: true }),
           };
           const ack = await preflightAndQueuePromptMessage(

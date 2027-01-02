@@ -7,7 +7,6 @@ import {
   BENCHMARK_USAGE_ID_HEADER,
   BenchmarkInferenceApiSchema,
   type BenchmarkGatewayAssignment,
-  type BenchmarkCaseInferenceMisconfigured,
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
 import { NextRequest } from 'next/server';
@@ -133,7 +132,7 @@ async function authenticateCaseInference(
   const metadata = `resource_metadata="${metadataUrl}"`;
   const result = await route.authenticate(request, {
     workload: BENCHMARK_BOT.workload,
-    legacy: async (authorization, mode) => {
+    legacy: async authorization => {
       if (authorization?.includes(',')) return refused();
       try {
         const secret = await readInternalApiSecret();
@@ -141,12 +140,6 @@ async function authenticateCaseInference(
           return Response.json({ error: { code: 'not_configured' } }, { status: 503 });
         }
         const checked = await verifyBenchmarkAssignment(request.headers, secret);
-        if (mode.sts && !checked.ok && checked.response.status === 401) {
-          checked.response.headers.set(
-            'www-authenticate',
-            authorization ? `Bearer error="invalid_token", ${metadata}` : `Bearer ${metadata}`
-          );
-        }
         return checked.ok ? checked : checked.response;
       } catch {
         return unavailable();
@@ -154,36 +147,10 @@ async function authenticateCaseInference(
     },
     refuse: failure => {
       switch (failure.reason) {
-        case 'misconfigured':
-          console.error(
-            JSON.stringify({
-              event: 'internal_receiver_misconfigured',
-              receiver: 'ai-gateway',
-              route: 'benchmark_case_inference',
-              reason: 'accept_mode',
-            })
-          );
-          return Response.json(
-            {
-              error: {
-                code: 'server_misconfigured',
-                reason: 'server_misconfigured',
-                retryable: false,
-              },
-            } satisfies BenchmarkCaseInferenceMisconfigured,
-            {
-              status: 500,
-              headers: { 'cache-control': 'no-store', [BENCHMARK_ADMISSION_HEADER]: 'refused' },
-            }
-          );
-        case 'no_credentials':
-          return refused();
         case 'mixed':
           return refused(400, {
             'www-authenticate': `Bearer error="invalid_request", ${metadata}`,
           });
-        case 'unavailable':
-          return unavailable();
         case 'refused': {
           const { result } = failure;
           if (result.status >= 500) {

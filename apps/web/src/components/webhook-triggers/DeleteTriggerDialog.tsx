@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useRef, type ComponentProps } from 'react';
+import { memo, type ComponentProps } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Loader2 } from 'lucide-react';
+import { useDialogFocusRestoration } from '@/hooks/useDialogFocusRestoration';
 
 export type DeleteTarget = {
   triggerId: string;
@@ -37,25 +38,11 @@ export const DeleteTriggerDialog = memo(function DeleteTriggerDialog({
   onConfirm,
   isDeleting,
 }: DeleteTriggerDialogProps) {
-  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const { onOpenAutoFocus, onCloseAutoFocus: handleCloseAutoFocus } =
+    useDialogFocusRestoration(onCloseAutoFocus);
   return (
     <Dialog open={open} onOpenChange={onClose}>
-      <DialogContent
-        onOpenAutoFocus={() => {
-          const activeElement = document.activeElement;
-          previouslyFocusedRef.current =
-            activeElement instanceof HTMLElement ? activeElement : null;
-        }}
-        onCloseAutoFocus={event => {
-          onCloseAutoFocus?.(event);
-          const previouslyFocused = previouslyFocusedRef.current;
-          previouslyFocusedRef.current = null;
-          if (event.defaultPrevented) return;
-          if (!previouslyFocused?.isConnected) return;
-          event.preventDefault();
-          previouslyFocused.focus();
-        }}
-      >
+      <DialogContent onOpenAutoFocus={onOpenAutoFocus} onCloseAutoFocus={handleCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle>Delete Trigger</DialogTitle>
           <DialogDescription>

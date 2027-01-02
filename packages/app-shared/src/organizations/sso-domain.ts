@@ -139,9 +139,11 @@ let compatibilityPreimages: Map<string, string[]> | undefined;
 // same NFKC/URL canonicalization as `normalizeSsoDomain`.
 const COMPATIBILITY_PREIMAGE_RANGES: readonly (readonly [number, number])[] = [
   [0x00aa, 0x02e3],
-  [0x1d43, 0x33ff],
+  [0x1d00, 0x33ff],
+  [0xa7f1, 0xa7f4],
   [0xfb00, 0x107a5],
-  [0x1ccf0, 0x1d7ff],
+  [0x1ccd6, 0x1d7ff],
+  [0x1f100, 0x1f1ff],
   [0x1fbf0, 0x1fbf9],
 ];
 
@@ -160,9 +162,15 @@ function getCompatibilityPreimages(): Map<string, string[]> {
       if (codePoint >= 0xd800 && codePoint <= 0xdfff) continue;
       const char = String.fromCodePoint(codePoint);
       const lowered = char.toLowerCase();
-      const target = lowered.normalize('NFKC');
+      const target = lowered.normalize('NFKC').toLowerCase();
       if (lowered === '' || target === lowered || !COMPATIBILITY_TARGET.test(target)) continue;
-      if (normalizeSsoDomain(`${lowered}.test`) !== `${target}.test`) continue;
+      let hostname: string | null = null;
+      try {
+        hostname = new URL(`https://${lowered}.test`).hostname.toLowerCase();
+      } catch {
+        continue;
+      }
+      if (hostname !== `${target}.test`) continue;
       const matches = preimages.get(target);
       if (matches) matches.add(lowered);
       else preimages.set(target, new Set([lowered]));

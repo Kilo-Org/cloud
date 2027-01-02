@@ -16,10 +16,7 @@ import {
   isOpenAiTokenSharingGrant,
 } from '@kilocode/web-shared/lib/auth/openai/config';
 import { OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
-import {
-  hosted_domain_specials,
-  type AuthErrorType,
-} from '@kilocode/web-shared/lib/auth/constants';
+import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import {
   ORGANIZATION_MANAGE_ROLES,
@@ -43,7 +40,6 @@ import {
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { runAfterResponse } from '@/lib/after-response';
 import type { CreateOrUpdateUserArgs } from '@/lib/user';
-import { openAiChatGptByokPath, openAiChatGptConnectErrorUrl } from './connect';
 
 const warnInSentry = sentryLogger('user.server', 'warning');
 
@@ -360,21 +356,4 @@ export async function persistOpenAiChatGptConnection(
       tags: { operation: 'openai_chatgpt_connection_persist' },
     });
   }
-}
-
-/**
- * Where a refused organization authorization returns: the organization's BYOK
- * page. The shared-services card reads its own error parameter; unscoped
- * callers keep the legacy personal parameter.
- */
-export function openAiChatGptConnectFailureUrl(
-  organizationId: string,
-  error: AuthErrorType,
-  chatGptScope?: OpenAiChatGptConnectScope
-): string {
-  return openAiChatGptConnectErrorUrl(
-    openAiChatGptByokPath(organizationId),
-    error,
-    chatGptScope === 'shared_services' ? 'shared_services' : 'personal'
-  );
 }

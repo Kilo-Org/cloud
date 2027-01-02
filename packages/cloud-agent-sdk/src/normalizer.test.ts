@@ -200,18 +200,30 @@ describe('normalize', () => {
     });
 
     it('returns null when info.id is missing', () => {
-      expect(normalize(createRaw('message.updated', { info: { sessionID: 'ses-1' } }))).toBeNull();
+      expect(
+        normalize(
+          createRaw('message.updated', {
+            info: { sessionID: 'ses-1', role: 'assistant', time: { created: 1 } },
+          })
+        )
+      ).toBeNull();
     });
 
     it('returns null when info.sessionID is missing', () => {
-      expect(normalize(createRaw('message.updated', { info: { id: 'msg-1' } }))).toBeNull();
+      expect(
+        normalize(
+          createRaw('message.updated', {
+            info: { id: 'msg-1', role: 'assistant', time: { created: 1 } },
+          })
+        )
+      ).toBeNull();
     });
 
     it('returns null when info.id is not a string', () => {
       expect(
         normalize(
           createRaw('message.updated', {
-            info: { id: 123, sessionID: 'ses-1' },
+            info: { id: 123, sessionID: 'ses-1', role: 'assistant', time: { created: 1 } },
           })
         )
       ).toBeNull();
@@ -221,7 +233,7 @@ describe('normalize', () => {
       expect(
         normalize(
           createRaw('message.updated', {
-            info: { id: 'msg-1', sessionID: 123 },
+            info: { id: 'msg-1', sessionID: 123, role: 'assistant', time: { created: 1 } },
           })
         )
       ).toBeNull();
@@ -665,7 +677,7 @@ describe('normalize', () => {
     });
 
     it('returns null when sessionID is missing', () => {
-      expect(normalize(createRaw('session.status', { status: 'busy' }))).toBeNull();
+      expect(normalize(createRaw('session.status', { status: { type: 'busy' } }))).toBeNull();
     });
 
     it('returns null when status is missing', () => {
@@ -2791,15 +2803,15 @@ describe('normalize', () => {
           })
         )
       ).toMatchObject({ billingFailure });
-      expect(
-        normalize(
-          createRaw('cloud.message.failed', {
-            messageId: 'msg',
-            reason: 'connection_lost',
-            billingFailure,
-          })
-        )
-      ).not.toHaveProperty('billingFailure');
+      const nonBilling = normalize(
+        createRaw('cloud.message.failed', {
+          messageId: 'msg',
+          reason: 'connection_lost',
+          billingFailure,
+        })
+      );
+      expect(nonBilling).toMatchObject({ type: 'cloud.message.failed', messageId: 'msg' });
+      expect(nonBilling).not.toHaveProperty('billingFailure');
       expect(
         normalize(
           createRaw('cloud.message.failed', {
@@ -2822,9 +2834,9 @@ describe('normalize', () => {
     });
 
     it.each(['false', 0, null])('does not coerce malformed acceptance %p', accepted => {
-      expect(
-        normalize(createRaw('cloud.message.failed', { messageId: 'msg', accepted }))
-      ).not.toHaveProperty('accepted');
+      const result = normalize(createRaw('cloud.message.failed', { messageId: 'msg', accepted }));
+      expect(result).toMatchObject({ type: 'cloud.message.failed', messageId: 'msg' });
+      expect(result).not.toHaveProperty('accepted');
     });
 
     it.each([{ completionSource: null }, { attempts: 'three' }, { executionId: 42 }])(

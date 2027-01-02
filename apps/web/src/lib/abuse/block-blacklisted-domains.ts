@@ -116,7 +116,7 @@ function blacklistedEmailDomainFilter(blacklist: ReadonlySet<string>): SQL {
         SELECT dd.email_domain, variants.suffix
         FROM distinct_domains dd
         CROSS JOIN LATERAL (
-          VALUES (lower(dd.email_domain)), (normalize(lower(dd.email_domain), NFKC))
+          VALUES (lower(dd.email_domain)), (lower(normalize(lower(dd.email_domain), NFKC)))
         ) AS variants(suffix)
         UNION
         SELECT ds.email_domain, substring(ds.suffix from strpos(ds.suffix, '.') + 1)
@@ -129,7 +129,7 @@ function blacklistedEmailDomainFilter(blacklist: ReadonlySet<string>): SQL {
       FROM distinct_domains dd
       JOIN candidate_domains candidate
         ON candidate.domain = lower(dd.email_domain)
-        OR candidate.domain = normalize(lower(dd.email_domain), NFKC)
+        OR candidate.domain = lower(normalize(lower(dd.email_domain), NFKC))
       UNION
       SELECT ds.email_domain
       FROM domain_suffixes ds

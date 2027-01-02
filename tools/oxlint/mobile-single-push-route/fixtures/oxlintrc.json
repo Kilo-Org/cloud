@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "mobile-single-push-route", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "mobile-single-push-route/require-single-push-route": "error"
+  }
+}

@@ -3,7 +3,7 @@ import {
   isStreamError,
   type CloudAgentEvent,
   type StreamError,
-} from './event-types';
+} from '@kilocode/cloud-agent-sdk';
 
 /** Terminal failure codes callers can report without any free-text or identifying data. */
 export const WEB_SOCKET_FAILURE_CODES = ['handshake_exhausted', 'ticket_refresh_failed'] as const;

@@ -71,34 +71,70 @@ export function normalizeEmail(email: string): string {
   return `${mailbox === '' ? local : mailbox}@gmail.com`;
 }
 
-function alternativeDomainVariants(domain: string): string[] {
+function alternativeDomainVariants(domain: string, compatibility = true): string[] {
   if (!domain.includes('.') && !domain.startsWith('xn--')) return [];
-  return domainSpellingVariants(domain).filter(variant => variant !== domain);
+  return domainSpellingVariants(domain, { compatibility }).filter(variant => variant !== domain);
 }
 
+// Caps the number of stored spellings returned for one address and keeps local
+// dot patterns bounded so compatibility-domain variants cannot multiply out.
+const MAX_EMAIL_VARIANTS = 512;
+const MAX_GMAIL_LOCAL_VARIANTS = 64;
+const MAX_PRIMARY_COMPATIBILITY_DOMAINS = 4;
+
 // Local-part spellings that earlier Gmail normalization treated as the same
-// mailbox: all positions where dots could appear (or a single-dot set for long
-// local parts so the variant list stays bounded).
+// mailbox: all positions where dots could appear, emitted in order of dot count
+// and capped so long mailboxes keep common single- and double-dot spellings.
 function gmailLocalPartVariants(mailbox: string): string[] {
   if (mailbox === '' || mailbox.includes('.')) return [mailbox];
   const chars = [...mailbox];
+  const positions = chars.length + 1;
   const variants = new Set<string>([mailbox]);
-  if (chars.length <= 4) {
-    const positions = chars.length + 1;
-    for (let mask = 1; mask < 1 << positions; mask += 1) {
-      let variant = '';
-      for (let position = 0; position < positions; position += 1) {
-        if ((mask & (1 << position)) !== 0) variant += '.';
-        if (position < chars.length) variant += chars[position];
+  const addWithDots = (dotPositions: readonly number[]) => {
+    const dots = new Set(dotPositions);
+    let variant = '';
+    for (let position = 0; position < positions; position += 1) {
+      if (dots.has(position)) variant += '.';
+      if (position < chars.length) variant += chars[position];
+    }
+    variants.add(variant);
+  };
+  for (
+    let dotCount = 1;
+    dotCount <= positions && variants.size < MAX_GMAIL_LOCAL_VARIANTS;
+    dotCount += 1
+  ) {
+    const selected: number[] = [];
+    const choose = (start: number, remaining: number) => {
+      if (variants.size >= MAX_GMAIL_LOCAL_VARIANTS) return;
+      if (remaining === 0) {
+        addWithDots(selected);
+        return;
       }
-      variants.add(variant);
-    }
-  } else {
-    for (let position = 0; position <= chars.length; position += 1) {
-      variants.add(`${chars.slice(0, position).join('')}.${chars.slice(position).join('')}`);
-    }
+      for (
+        let position = start;
+        position <= positions - remaining && variants.size < MAX_GMAIL_LOCAL_VARIANTS;
+        position += 1
+      ) {
+        selected.push(position);
+        choose(position + 1, remaining - 1);
+        selected.pop();
+      }
+    };
+    choose(0, dotCount);
   }
   return [...variants];
+}
+
+function compatibilityPriority(value: string): number {
+  let fullwidth = 0;
+  let nonAscii = 0;
+  for (const char of value) {
+    const codePoint = char.codePointAt(0) ?? 0;
+    if (codePoint >= 0xff01 && codePoint <= 0xff5e) fullwidth += 1;
+    if (codePoint > 0x7f) nonAscii += 1;
+  }
+  return fullwidth * 1000 + nonAscii;
 }
 
 /**
@@ -113,29 +149,53 @@ export function normalizeEmailVariants(email: string): string[] {
   const canonical = normalizeEmail(email);
   const legacy = legacyNormalizeEmail(email);
   const variants = new Set<string>([canonical, legacy]);
+  const addVariant = (value: string) => {
+    if (variants.size < MAX_EMAIL_VARIANTS) variants.add(value);
+  };
   const at = canonical.lastIndexOf('@');
   if (at !== -1) {
     const local = canonical.slice(0, at);
     const domain = canonical.slice(at + 1);
+    const gmail = isGmailEmailDomain(domain);
     const locals = new Set<string>([local]);
-    if (isGmailEmailDomain(domain)) {
+    if (gmail) {
       for (const variant of gmailLocalPartVariants(local)) locals.add(variant);
       const legacyAt = legacy.lastIndexOf('@');
       if (legacyAt !== -1) locals.add(legacy.slice(0, legacyAt));
     }
-    const domainVariants = new Set(alternativeDomainVariants(domain));
-    if (isGmailEmailDomain(domain)) {
-      for (const variant of alternativeDomainVariants('googlemail.com')) {
-        domainVariants.add(variant);
-      }
-      domainVariants.add('googlemail.com');
+
+    const baseDomains = gmail ? [domain, 'googlemail.com'] : [domain];
+    for (const baseDomain of baseDomains) {
+      for (const localVariant of locals) addVariant(`${localVariant}@${baseDomain}`);
     }
-    for (const localVariant of locals) {
-      variants.add(`${localVariant}@${domain}`);
-      for (const variant of domainVariants) {
-        variants.add(`${localVariant}@${variant}`);
+
+    const coreDomainVariants = new Set<string>();
+    const compatibilityDomainVariants = new Set<string>();
+    for (const baseDomain of baseDomains) {
+      for (const variant of alternativeDomainVariants(baseDomain, false)) {
+        coreDomainVariants.add(variant);
+      }
+      for (const variant of alternativeDomainVariants(baseDomain, true)) {
+        if (!coreDomainVariants.has(variant)) compatibilityDomainVariants.add(variant);
       }
     }
+    for (const domainVariant of coreDomainVariants) {
+      for (const localVariant of locals) addVariant(`${localVariant}@${domainVariant}`);
+    }
+
+    const prioritizedCompatibility = [...compatibilityDomainVariants].sort((left, right) => {
+      const difference = compatibilityPriority(right) - compatibilityPriority(left);
+      if (difference !== 0) return difference;
+      if (left.length !== right.length) return left.length - right.length;
+      return left < right ? -1 : left > right ? 1 : 0;
+    });
+    for (const domainVariant of prioritizedCompatibility.slice(
+      0,
+      MAX_PRIMARY_COMPATIBILITY_DOMAINS
+    )) {
+      for (const localVariant of locals) addVariant(`${localVariant}@${domainVariant}`);
+    }
+    for (const domainVariant of prioritizedCompatibility) addVariant(`${local}@${domainVariant}`);
   }
   return [...variants];
 }

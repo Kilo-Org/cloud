@@ -131,6 +131,22 @@ export async function verifyProfileOwnership(
 }
 
 /**
+ * Take a transaction-scoped advisory lock keyed on the owner and scope.
+ * Organization IDs are normalized to lowercase; user IDs keep their spelling.
+ */
+export async function lockOwnerScope(
+  db: ProfileTransaction,
+  scope: string,
+  owner: ProfileOwner
+): Promise<void> {
+  const ownerId = owner.type === 'organization' ? owner.id.toLowerCase() : owner.id;
+  const key = `${scope}:${owner.type}:${ownerId}`;
+  await db.execute(
+    sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`
+  );
+}
+
+/**
  * Serialize owner-scoped profile writes that need the whole owner ordered:
  * profile creation (including the owner profile limit check) and default-profile
  * selection. A transaction-scoped advisory lock keyed on the owner, so the count
@@ -145,11 +161,7 @@ export async function lockProfileCreation(
   db: ProfileTransaction,
   owner: ProfileOwner
 ): Promise<void> {
-  const ownerId = owner.type === 'organization' ? owner.id.toLowerCase() : owner.id;
-  const key = `agent-environment-profile-creation:${owner.type}:${ownerId}`;
-  await db.execute(
-    sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`
-  );
+  await lockOwnerScope(db, 'agent-environment-profile-creation', owner);
 }
 
 /**

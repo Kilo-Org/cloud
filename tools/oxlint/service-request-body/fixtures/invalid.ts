@@ -1,5 +1,10 @@
-import type { Context, HonoRequest } from 'hono';
-import { NextRequest } from 'next/server';
+import type {
+  Context,
+  Context as AliasedContext,
+  HonoRequest,
+  HonoRequest as AliasedHonoRequest,
+} from 'hono';
+import { NextRequest, NextRequest as AliasedNextRequest } from 'next/server';
 
 declare const app: {
   post(path: string, handler: (c: Context) => Promise<unknown>): void;
@@ -249,4 +254,24 @@ export async function destructuredNextRequestParameter({
   req: NextRequest;
 }): Promise<unknown> {
   return incoming.json(); // reported
+}
+
+export async function aliasedNextRequestParameter(incoming: AliasedNextRequest): Promise<unknown> {
+  return incoming.text(); // reported
+}
+
+export async function aliasedHonoRequestParameter(
+  bodyRequest: AliasedHonoRequest
+): Promise<unknown> {
+  return bodyRequest.json(); // reported
+}
+
+export async function aliasedContextParameter(handler: AliasedContext): Promise<unknown> {
+  return handler.req.formData(); // reported
+}
+
+export async function destructuredAliasedContextParameter({
+  req: target,
+}: AliasedContext): Promise<unknown> {
+  return target.json(); // reported
 }

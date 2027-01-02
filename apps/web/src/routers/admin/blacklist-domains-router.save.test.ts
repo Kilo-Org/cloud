@@ -611,6 +611,23 @@ describe('admin.blacklistDomains.set', () => {
     expect(mockedBackfill).not.toHaveBeenCalled();
   });
 
+  it('merges a re-added entry stored under a compatibility spelling with uppercase NFKC mapping', async () => {
+    await insertSettings();
+    await insertBlacklistedDomains(['𝐄xample.test']);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
+    const { version } = await caller.admin.blacklistDomains.get();
+
+    const result = await caller.admin.blacklistDomains.set({
+      add: ['example.test'],
+      remove: [],
+      expected_version: version,
+    });
+
+    expect(result).toMatchObject({ addedCount: 0, removedCount: 0 });
+    expect(await tableDomains()).toEqual(['example.test']);
+    expect(mockedBackfill).not.toHaveBeenCalled();
+  });
+
   it('merges a re-added entry stored under a compatibility spelling', async () => {
     await insertSettings();
     await insertBlacklistedDomains(['münchen.ｅｘａｍｐｌｅ.test']);

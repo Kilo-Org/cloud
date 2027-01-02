@@ -13,9 +13,11 @@
  * bundles its sources and `src/shared` transitively, so a future imported file
  * must be covered without touching this list.
  */
+export const RUNTIME_TARGET_CATALOG_PATH = 'services/cloud-agent-next/runtime-targets.json';
+
 export const RUNTIME_INPUT_PATHS = Object.freeze([
   'services/cloud-agent-next/Dockerfile.containers.runtime-free',
-  'services/cloud-agent-next/runtime-targets.json',
+  RUNTIME_TARGET_CATALOG_PATH,
   'services/cloud-agent-next/package.json',
   'services/cloud-agent-next/wrapper',
   'services/cloud-agent-next/scripts',

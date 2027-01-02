@@ -669,7 +669,6 @@ export function lstatPinnedChildAt(parentFd: number, name: string): PinnedStatRe
     }
     return { ok: true, stat: decodedStats(buffer) };
   }
-  if (process.platform === 'darwin') return lstatDarwinChildAt(libc, parentFd, name, flags);
   const probe = libc.openat(parentFd, cstring(name), probeOpenFlags(flags), 0);
   if (probe >= 0) {
     try {
@@ -913,20 +912,6 @@ function linuxStats(buffer: Buffer): Stats {
 
 function decodedStats(buffer: Buffer): Stats {
   return process.platform === 'darwin' ? darwinStats(buffer) : linuxStats(buffer);
-}
-
-function lstatDarwinChildAt(
-  libc: Libc,
-  parentFd: number,
-  name: string,
-  flags: PlatformFlags
-): PinnedStatResult {
-  if (typeof libc.fstatat !== 'function') return { ok: false, code: null };
-  const buffer = Buffer.alloc(STAT_BUFFER_BYTES);
-  if (libc.fstatat(parentFd, cstring(name), buffer, flags.AT_SYMLINK_NOFOLLOW) < 0) {
-    return { ok: false, code: errnoCode(libc.errno()) };
-  }
-  return { ok: true, stat: darwinStats(buffer) };
 }
 
 /**

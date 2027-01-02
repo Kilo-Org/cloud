@@ -60,7 +60,7 @@ export function SecurityAgentGitHubInstallCta({ installUrl }: SecurityAgentGitHu
               asChild
               className="min-h-control-touch w-full sm:min-h-9 sm:w-auto"
             >
-              <Link href={SECURITY_AGENT_DOCS_URL} target="_blank" rel="noreferrer">
+              <Link href={SECURITY_AGENT_DOCS_URL} target="_blank" rel="noopener noreferrer">
                 <BookOpenText aria-hidden="true" />
                 Read the setup guide
               </Link>

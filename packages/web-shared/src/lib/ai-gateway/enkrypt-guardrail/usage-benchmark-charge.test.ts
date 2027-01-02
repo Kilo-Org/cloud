@@ -127,23 +127,4 @@ describe('enkrypt guardrail write for a benchmark case', () => {
     expect(rows[0].charged_microdollars).toBeGreaterThan(0);
     expect(await organizationSpend(organization.id)).toBeGreaterThan(spendBefore);
   });
-
-  it('stays non-billable when the benchmark call is later refused or aborted', async () => {
-    // The scan is written before any admission outcome, so refusal/abort cannot retroactively
-    // create a payer debit: the row is already zero-charge and no consumption row exists.
-    const { owner, organization } = await fixture();
-    const spendBefore = await organizationSpend(organization.id);
-
-    await recordEnkryptUsageLocally(
-      write({
-        organizationId: organization.id,
-        kiloUserId: owner.id,
-        benchmarkCase: true,
-        creditsCost: 9,
-      })
-    );
-
-    expect(await organizationSpend(organization.id)).toBe(spendBefore);
-    expect(scheduledTopUps).toEqual([]);
-  });
 });

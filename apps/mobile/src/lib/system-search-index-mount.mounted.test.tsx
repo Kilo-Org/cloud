@@ -42,7 +42,10 @@ const nativeBridge = vi.hoisted(() => ({
 
 vi.mock('@/lib/app-actions/native-bridge', () => nativeBridge);
 
-const telemetry = vi.hoisted(() => ({ captureTelemetry: vi.fn() }));
+const telemetry = vi.hoisted(() => ({
+  captureTelemetry: vi.fn(),
+  addTelemetryBreadcrumb: vi.fn(),
+}));
 vi.mock('@/lib/telemetry/error-sink', () => telemetry);
 
 // The recents reader is the collector's one storage read.
@@ -182,6 +185,7 @@ beforeEach(() => {
   unlock.enabled = false;
   appState.listeners.length = 0;
   client().clear();
+  nativeSearch.clearSystemSearchIndex.mockResolvedValue(undefined);
   nativeBridge.replaceNativeSessionCatalog.mockResolvedValue(true);
   nativeBridge.clearNativeSessionCatalog.mockResolvedValue(true);
   renderer = undefined;
@@ -289,7 +293,7 @@ describe('the App Intents catalog and the privacy lock', () => {
     mounted.unmount();
   });
 
-  it('retries a refused catalog clear after the lock opens', async () => {
+  it('clears a revoked organization when the lock opens without touching the locked index', async () => {
     const row = {
       session_id: 'sess-1',
       title: 'Org session',
@@ -328,14 +332,17 @@ describe('the App Intents catalog and the privacy lock', () => {
     });
     expect(nativeBridge.replaceNativeSessionCatalog).not.toHaveBeenCalled();
 
-    // The unlock edge retries the pending clear even though the cache no
-    // longer carries any settled session read.
+    // The unread session query leaves the cached catalog null, so the unlock
+    // run relies on the indexed ledger to recognize the revoked organization
+    // and clears the stored catalog even without a settled session read.
     await mounted.update('unlocked');
     await vi.waitFor(() => {
       expect(nativeBridge.replaceNativeSessionCatalog).toHaveBeenCalledWith([]);
     });
-    // The locked run refused the OS index write as well as the catalog clear.
-    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+    expect(nativeSearch.applySystemSearchUpdate).toHaveBeenCalledExactlyOnceWith({
+      add: [],
+      removeIds: [document.id],
+    });
     mounted.unmount();
   });
 
@@ -359,6 +366,38 @@ describe('the App Intents catalog and the privacy lock', () => {
     const clear = Promise.withResolvers<undefined>();
     const clearing = trackDeviceClear(clear.promise);
     nativeSearch.indexedSystemSearchFingerprints.mockClear();
+
+    seedSession('Next account');
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+      }
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+    expect(nativeSearch.indexedSystemSearchFingerprints).not.toHaveBeenCalled();
+    expect(nativeBridge.replaceNativeSessionCatalog).not.toHaveBeenCalled();
+
+    await act(async () => {
+      clear.resolve(undefined);
+      await clearing;
+      await vi.waitFor(() => {
+        expect(nativeBridge.replaceNativeSessionCatalog).toHaveBeenCalledWith([
+          { id: 'sess-1', title: 'Next account' },
+        ]);
+      });
+    });
+    mounted.unmount();
+  });
+
+  it('holds the catalog publish behind an in-flight clear when the index is disabled', async () => {
+    unlock.enabled = true;
+    const mounted = await mountSync();
+    const { trackDeviceClear } = await import('@/lib/auth/device-clear-gate');
+    const clear = Promise.withResolvers<undefined>();
+    const clearing = trackDeviceClear(clear.promise);
+    nativeBridge.replaceNativeSessionCatalog.mockClear();
 
     seedSession('Next account');
     await act(async () => {
@@ -521,12 +560,22 @@ describe('the App Intents catalog and the privacy lock', () => {
   });
 });
 
-describe('the OS search index and the privacy lock', () => {
-  it('writes and clears nothing while the launch is still reading the lock preference', async () => {
-    seedSession('Protected title');
+describe('the system-search index under App Lock', () => {
+  it('neither clears nor reads the index while the preference is loading', async () => {
+    seedSession('Fix login bug');
     unlock.status = 'preference-loading';
 
     const mounted = await mountSync();
+
+    // A cold-start Spotlight tap can arrive before the preference settles; the
+    // native clear drops that pending route synchronously, so loading must wait.
+    expect(nativeSearch.clearSystemSearchIndex).not.toHaveBeenCalled();
+    expect(nativeSearch.indexedSystemSearchFingerprints).not.toHaveBeenCalled();
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+    expect(nativeBridge.replaceNativeSessionCatalog).not.toHaveBeenCalled();
+
+    // A foreground return while the preference is still unread must not start
+    // a sync either.
     await act(async () => {
       for (const listener of appState.listeners) {
         listener('active');
@@ -534,17 +583,35 @@ describe('the OS search index and the privacy lock', () => {
       await Promise.resolve();
     });
 
-    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
     expect(nativeSearch.clearSystemSearchIndex).not.toHaveBeenCalled();
+    expect(nativeSearch.indexedSystemSearchFingerprints).not.toHaveBeenCalled();
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+
+    await mounted.update('unlocked');
+
+    expect(nativeSearch.clearSystemSearchIndex).not.toHaveBeenCalled();
+    expect(nativeSearch.applySystemSearchUpdate).toHaveBeenCalledOnce();
+    expect(nativeBridge.replaceNativeSessionCatalog).toHaveBeenCalledWith([
+      { id: 'sess-1', title: 'Fix login bug' },
+    ]);
     mounted.unmount();
   });
 
-  it('clears the OS search index and refuses writes while the lock stands', async () => {
-    seedSession('Protected title');
-    unlock.status = 'locked';
-    unlock.enabled = true;
-
+  it('clears the index when the app locks and withholds resumed writes', async () => {
+    seedSession('Fix login bug');
     const mounted = await mountSync();
+    nativeSearch.applySystemSearchUpdate.mockClear();
+    nativeSearch.indexedSystemSearchFingerprints.mockClear();
+
+    await mounted.update('locked');
+
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+    expect(nativeSearch.indexedSystemSearchFingerprints).not.toHaveBeenCalled();
+
+    // A foreground return while locked retries only while a clear is pending;
+    // an already-cleared index is not cleared again.
+    seedSession('Locked secret');
     await act(async () => {
       for (const listener of appState.listeners) {
         listener('active');
@@ -553,37 +620,191 @@ describe('the OS search index and the privacy lock', () => {
     });
 
     expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+    expect(nativeSearch.indexedSystemSearchFingerprints).not.toHaveBeenCalled();
     expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
-    expect(nativeBridge.replaceNativeSessionCatalog).not.toHaveBeenCalled();
     mounted.unmount();
   });
 
-  it('refuses OS index writes while unlocked with App Lock enabled but still publishes the App Intents catalog', async () => {
-    seedSession('Protected title');
-    unlock.status = 'unlocked';
+  it('clears the index and keeps the catalog when App Lock is enabled while unlocked', async () => {
+    seedSession('Fix login bug');
     unlock.enabled = true;
+
+    const mounted = await mountSync();
+
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+    expect(nativeSearch.indexedSystemSearchFingerprints).not.toHaveBeenCalled();
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+    // The App Intents store enforces visibility and the background interval
+    // natively, so its catalog still publishes while the app is unlocked.
+    expect(nativeBridge.replaceNativeSessionCatalog).toHaveBeenCalledWith([
+      { id: 'sess-1', title: 'Fix login bug' },
+    ]);
+    mounted.unmount();
+  });
+
+  it('repopulates the index after App Lock is disabled while unlocked', async () => {
+    seedSession('Fix login bug');
+    unlock.enabled = true;
+    const mounted = await mountSync();
+    nativeSearch.applySystemSearchUpdate.mockClear();
+    nativeSearch.indexedSystemSearchFingerprints.mockClear();
+
+    await mounted.setLock(false);
+
+    await vi.waitFor(() => {
+      expect(nativeSearch.applySystemSearchUpdate).toHaveBeenCalledOnce();
+    });
+    expect(nativeSearch.indexedSystemSearchFingerprints).toHaveBeenCalledOnce();
+    mounted.unmount();
+  });
+
+  it('withholds an in-flight index write when App Lock turns on during collection', async () => {
+    seedSession('Fix login bug');
+    const fingerprints = Promise.withResolvers<Record<string, string>>();
+    nativeSearch.indexedSystemSearchFingerprints.mockImplementationOnce(
+      async () => fingerprints.promise
+    );
+    const mounted = await mountSync();
+
+    // The app is still unlocked, but App Lock turns on while the sync's
+    // fingerprint read is in flight. Its stale plan must not land after the clear.
+    await mounted.setLock(true);
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      fingerprints.resolve({});
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+
+  it('reports a failed clear and retries it on the next foreground resume', async () => {
+    seedSession('Fix login bug');
+    unlock.status = 'locked';
+    const failure = new Error('native clear failed');
+    nativeSearch.clearSystemSearchIndex.mockRejectedValueOnce(failure);
 
     const mounted = await mountSync();
     await vi.waitFor(() => {
-      expect(nativeBridge.replaceNativeSessionCatalog).toHaveBeenCalledWith([
-        { id: 'sess-1', title: 'Protected title' },
-      ]);
+      expect(telemetry.captureTelemetry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          error: failure,
+          tags: expect.objectContaining({ 'error.operation': 'clear' }),
+        })
+      );
+    });
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+      }
+      await Promise.resolve();
+      await Promise.resolve();
     });
 
-    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
-    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledTimes(2);
     mounted.unmount();
   });
 
-  it('clears the OS search index when App Lock is enabled while unlocked', async () => {
-    seedSession('Protected title');
+  it('retries a clear requested while an earlier clear is still in flight', async () => {
+    seedSession('Fix login bug');
+    unlock.status = 'locked';
+    const clear = Promise.withResolvers<undefined>();
+    nativeSearch.clearSystemSearchIndex.mockReturnValueOnce(clear.promise);
+
     const mounted = await mountSync();
-
-    expect(nativeSearch.clearSystemSearchIndex).not.toHaveBeenCalled();
-    await mounted.setLock(true);
-
     expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+
+    // A foreground resume while the clear is in flight must not be lost when
+    // that attempt rejects.
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+      }
+      await Promise.resolve();
+    });
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      clear.reject(new Error('native clear failed'));
+      await vi.waitFor(() => {
+        expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledTimes(2);
+      });
+    });
     mounted.unmount();
+  });
+
+  it('coalesces repeated foreground resumes during an in-flight clear into one retry', async () => {
+    seedSession('Fix login bug');
+    unlock.status = 'locked';
+    const clear = Promise.withResolvers<undefined>();
+    nativeSearch.clearSystemSearchIndex.mockReturnValueOnce(clear.promise);
+
+    const mounted = await mountSync();
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+        listener('active');
+      }
+      await Promise.resolve();
+    });
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      clear.reject(new Error('native clear failed'));
+      await vi.waitFor(() => {
+        expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    // Once the retry clears the index, a later resume leaves it cleared.
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+      }
+      await Promise.resolve();
+    });
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledTimes(2);
+    mounted.unmount();
+  });
+
+  it('does not retry a pending clear once sign-out has begun', async () => {
+    seedSession('Fix login bug');
+    unlock.status = 'locked';
+    const clear = Promise.withResolvers<undefined>();
+    nativeSearch.clearSystemSearchIndex.mockReturnValueOnce(clear.promise);
+
+    const mounted = await mountSync();
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+
+    // A foreground resume while the clear is in flight asks for a retry.
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+      }
+      await Promise.resolve();
+    });
+
+    const { setSignOutActive } = await import('@/lib/auth/sign-out-state');
+    setSignOutActive(true);
+    try {
+      await act(async () => {
+        clear.reject(new Error('native clear failed'));
+        await vi.waitFor(() => {
+          expect(telemetry.captureTelemetry).toHaveBeenCalled();
+        });
+      });
+      expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+    } finally {
+      setSignOutActive(false);
+      mounted.unmount();
+    }
   });
 
   it('re-indexes once an in-flight clear settles after App Lock is turned off', async () => {

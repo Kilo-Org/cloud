@@ -66,6 +66,22 @@ describe('normalizeEmail', () => {
     }
   });
 
+  it('lists compatibility spellings whose NFKC target is uppercase ASCII', () => {
+    const variants = new Set(normalizeEmailVariants('user@example.test'));
+    expect(variants).toContain('user@𝐄xample.test');
+    expect(variants).toContain('user@🄴xample.test');
+  });
+
+  it('bounds Gmail spellings while keeping multi-dot compatibility variants', () => {
+    const gmail = 'gmail.com';
+    const compatGmail = 'ｇｍａｉｌ.com';
+    const local = 'abcdefg';
+    const variants = new Set(normalizeEmailVariants(`${local}@${gmail}`));
+    expect(variants).toContain(`abc.d.efg@${compatGmail}`);
+    expect(variants.size).toBeLessThanOrEqual(512);
+    expect(normalizeEmailVariants(`${'a'.repeat(40)}@${gmail}`).length).toBeLessThanOrEqual(512);
+  });
+
   it('lists dotted local-part variants for compatibility-spelled Gmail domains', () => {
     const gmail = 'gmail.com';
     const googlemail = 'googlemail.com';

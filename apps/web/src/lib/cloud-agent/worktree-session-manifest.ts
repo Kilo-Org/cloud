@@ -358,50 +358,6 @@ export async function readLatestSessionRuns(
   );
 }
 
-/** The workspace that owns a Kilo session and its Cloud Agent runtime id. */
-export async function findManifestWorkspaceForSession(
-  database: SelectDatabase,
-  scope: WorkspaceScope,
-  sessionId: string
-): Promise<{
-  worktreeId: string;
-  cloudAgentSessionId: string;
-  workspace: Pick<
-    WorkspaceRegistryRow,
-    'gitUrl' | 'gitBranch' | 'baseBranch' | 'baseSha' | 'manifest'
-  >;
-} | null> {
-  const [row] = await database
-    .select({
-      worktreeId: cloud_agent_worktrees.worktree_id,
-      gitUrl: cloud_agent_worktrees.git_url,
-      gitBranch: cloud_agent_worktrees.git_branch,
-      baseBranch: cloud_agent_worktrees.base_branch,
-      baseSha: cloud_agent_worktrees.base_sha,
-      sessionManifest: cloud_agent_worktrees.session_manifest,
-    })
-    .from(cloud_agent_worktrees)
-    .where(
-      and(...workspaceScopeConditions(scope), manifestContainsSessionValue('sessionId', sessionId))
-    )
-    .limit(1);
-  if (row === undefined) return null;
-  const manifest = readWorktreeSessionManifest(row.sessionManifest);
-  const entry = manifest.find(item => item.sessionId === sessionId);
-  if (entry === undefined) return null;
-  return {
-    worktreeId: row.worktreeId,
-    cloudAgentSessionId: entry.cloudAgentSessionId,
-    workspace: {
-      gitUrl: row.gitUrl,
-      gitBranch: row.gitBranch,
-      baseBranch: row.baseBranch,
-      baseSha: row.baseSha,
-      manifest,
-    },
-  };
-}
-
 /** The workspace that owns a Cloud Agent runtime id. */
 export async function findManifestWorkspaceForCloudAgentSession(
   database: SelectDatabase,

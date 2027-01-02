@@ -19,9 +19,9 @@ export async function clearSessionLocalState(
 ): Promise<void> {
   const call = <TResult>(operation: () => Promise<TResult>): Promise<TResult> =>
     scope ? withCallScope(scope, operation) : operation();
-  await call(() => getSessionAccessCacheDO(env, { kiloUserId }).remove(sessionId));
-  await call(() =>
-    getSessionIngestDO(env, { kiloUserId, sessionId }).clear({ kiloUserId, sessionId })
-  );
-  await call(() => getUserConnectionDO(env, { kiloUserId }).clearSession(sessionId));
+  await Promise.all([
+    call(() => getSessionAccessCacheDO(env, { kiloUserId }).remove(sessionId)),
+    call(() => getSessionIngestDO(env, { kiloUserId, sessionId }).clear({ kiloUserId, sessionId })),
+    call(() => getUserConnectionDO(env, { kiloUserId }).clearSession(sessionId)),
+  ]);
 }

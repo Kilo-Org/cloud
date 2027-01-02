@@ -1,5 +1,8 @@
 import net from 'node:net';
-import { PREVIEW_MARKER_PREFIX } from '../../../src/shared/preview-headers.js';
+import {
+  PREVIEW_MARKER_PREFIX,
+  applyPreviewUpstreamHeaders,
+} from '../../../src/shared/preview-headers.js';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '../../../src/shared/preview-port.js';
 import { previewResponseHasNoBody } from '../../../src/shared/preview-tunnel-protocol.js';
 import { closeWebSocketQuietly as closeQuietly } from '../../../src/shared/websocket-close.js';
@@ -83,8 +86,7 @@ export function upstreamHeaders(source: Headers, port: number): Headers {
     if (DROPPED_UPSTREAM_PREFIXES.some(prefix => lower.startsWith(prefix))) continue;
     headers.append(name, value);
   }
-  headers.set('host', `localhost:${port}`);
-  if (headers.has('origin')) headers.set('origin', `http://localhost:${port}`);
+  applyPreviewUpstreamHeaders(headers, port, 'if-present');
   // Bun asks for a compressed body unless told otherwise.
   headers.set('accept-encoding', 'identity');
   return headers;

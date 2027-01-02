@@ -2,7 +2,11 @@ import { createElement } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { getLiveSessionManager } from '@/components/agents/live-session-manager-registry';
+import type * as LiveSessionManagerRegistry from '@/components/agents/live-session-manager-registry';
+import {
+  getLiveSessionManager,
+  registerLiveSessionManager,
+} from '@/components/agents/live-session-manager-registry';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { act } from '@/test/renderer';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
@@ -52,16 +56,20 @@ vi.mock('@/components/agents/user-web-connection-provider', () => ({
   useUserWebConnection: () => mocks.connection,
 }));
 
+vi.mock('@/components/agents/live-session-manager-registry', async importOriginal => {
+  const actual = await importOriginal<typeof LiveSessionManagerRegistry>();
+  return {
+    ...actual,
+    registerLiveSessionManager: vi.fn(actual.registerLiveSessionManager),
+  };
+});
+
 type RouteParams = Record<string, string | string[] | undefined>;
 
-/** Each case names an id it must not find registered under. */
-const noSingleSessionIdCases: readonly [RouteParams, string][] = [
-  [{}, 'provider-session-none'],
-  [
-    { 'session-id': ['provider-session-multi-a', 'provider-session-multi-b'] },
-    'provider-session-multi-a',
-  ],
-  [{ 'session-id': '' }, 'provider-session-empty'],
+const noSingleSessionIdCases: readonly RouteParams[] = [
+  {},
+  { 'session-id': ['provider-session-multi-a', 'provider-session-multi-b'] },
+  { 'session-id': '' },
 ];
 
 describe('AgentSessionProvider live manager registry', () => {
@@ -216,14 +224,14 @@ describe('AgentSessionProvider live manager registry', () => {
 
   it.each(noSingleSessionIdCases)(
     'registers nothing without a single route session id %j',
-    async (params, id) => {
+    async params => {
       mocks.route.params = params;
 
       const { unmount } = await renderWithProviders(
         createElement(AgentSessionProvider, null, null)
       );
 
-      expect(getLiveSessionManager(id)).toBeNull();
+      expect(registerLiveSessionManager).not.toHaveBeenCalled();
       unmount();
     }
   );

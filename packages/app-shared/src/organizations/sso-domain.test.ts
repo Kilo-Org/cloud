@@ -54,6 +54,13 @@ describe('normalizeSsoDomain', () => {
     expect(normalizeSsoDomain(`${'ü'.repeat(58)}.de`)).toBeNull();
   });
 
+  it('lists compatibility preimages whose NFKC target is uppercase ASCII', () => {
+    expect(normalizeSsoDomain('𝐄xample.test')).toBe('example.test');
+    const variants = new Set(domainSpellingVariants('example.test'));
+    expect(variants).toContain('𝐄xample.test');
+    expect(variants).toContain('🄴xample.test');
+  });
+
   it('lists partial, fullwidth, ligature and mixed IDN compatibility spellings', () => {
     const example = new Set(domainSpellingVariants('example.test'));
     expect(example).toContain('eｘample.ｔest');

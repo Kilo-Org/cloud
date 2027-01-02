@@ -168,14 +168,16 @@ async function updateDomains(tx: Transaction, add: string[], remove: string[] | 
         chunk.flatMap(domain => blacklistDomainSpellings(domain, { compatibility: false }))
       ),
     ];
-    const lookupNfkc = [...new Set(lookupDomains.map(domain => domain.normalize('NFKC')))];
+    const lookupNfkc = [
+      ...new Set(lookupDomains.map(domain => domain.normalize('NFKC').toLowerCase())),
+    ];
     const existingRows = await tx
       .select({ domain: blacklisted_domains.domain })
       .from(blacklisted_domains)
       .where(
         or(
           sql`${blacklisted_domains.domain} = ANY(${sql.param(lookupDomains)}::text[])`,
-          sql`normalize(lower(${blacklisted_domains.domain}), NFKC) = ANY(${sql.param(lookupNfkc)}::text[])`
+          sql`lower(normalize(lower(${blacklisted_domains.domain}), NFKC)) = ANY(${sql.param(lookupNfkc)}::text[])`
         )
       );
     const existingByCanonical = new Map<string, string[]>();

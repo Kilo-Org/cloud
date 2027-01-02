@@ -161,7 +161,7 @@ const PLATFORMS: readonly PlatformHarness[] = [
     press: async () => {
       await handleGlanceableInteraction({
         source: ACTIVITY_ID,
-        target: 'approve',
+        target: 'approve:ses_1:perm_1',
         timestamp: 1_750_000_000_000,
         type: 'ExpoWidgetsUserInteraction',
       });

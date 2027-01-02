@@ -1,6 +1,7 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
+import { collectElements } from '@/tests/helpers/react-tree.helper';
 
 const mockGetUserFromAuth = jest.fn<(options?: unknown) => Promise<{ user: { id: string } }>>();
 const mockUserOrRedirect = jest.fn<
@@ -45,18 +46,6 @@ jest.mock('@/components/PageLayout', () => ({
 jest.mock('./SessionsPageContent', () => ({
   SessionsPageContent: mockSessionsPageContent,
 }));
-
-type PageElementProps = {
-  children?: React.ReactNode;
-  className?: string;
-  state?: Parameters<typeof hydrate>[1];
-};
-type PageElement = React.ReactElement<PageElementProps>;
-
-function collectElements(node: React.ReactNode): PageElement[] {
-  if (!React.isValidElement<PageElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
-}
 
 const CHROME_MACOS =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
@@ -175,7 +164,7 @@ describe('SessionsPage', () => {
     const client = new QueryClient();
     const state = boundary?.props.state;
     if (!state) throw new Error('missing hydration state');
-    hydrate(client, state);
+    hydrate(client, state as Parameters<typeof hydrate>[1]);
     expect(client.getQueryData(['uts-signed-in-devices', 'browser-ref'])).toEqual({
       status: 'ready',
       devices,

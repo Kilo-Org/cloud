@@ -4,6 +4,10 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { expect, it, vi } from 'vitest';
 import migrations from '../../drizzle/migrations';
 import { PERSONAL_DIFF_PENDING_MS } from '../../src/dos/SessionIngestDO';
+import {
+  PERSONAL_DIFF_VERIFICATION_CACHE_TTL_MS,
+  personalDiffVersion,
+} from '../../src/dos/kilo-sdk-materialization';
 import type { Env } from '../../src/env';
 import { handleDirectIngestRequest } from '../../src/ingest/direct-ingest';
 import { queue } from '../../src/queue-consumer';
@@ -12,6 +16,21 @@ import { INGEST_CHUNK_MAX_ITEMS, MAX_INGEST_ITEM_BYTES } from '../../src/util/in
 
 const sessionId = (variant: string) => `ses_${variant.padEnd(26, '0')}`;
 const kiloUserId = 'fixture-personal-diff-owner';
+
+function personalDiffCacheOf(instance: object) {
+  return (
+    instance as unknown as {
+      personalDiffCache: {
+        getByteLength(
+          ref: { item_data: string; item_data_r2_key: string | null },
+          ingestedAt: number,
+          version: string
+        ): number | undefined;
+        currentEpoch(): number;
+      };
+    }
+  ).personalDiffCache;
+}
 
 async function migrateSchema(storage: DurableObjectStorage) {
   await migrate(drizzle(storage, { logger: false }), migrations);
@@ -748,4 +767,171 @@ it('reuses the same offloaded diff object on redelivery', async () => {
   await deliverQueued(id, undefined, ingestedAt);
   const current = (await env.SESSION_INGEST_R2.list({ prefix })).objects.map(object => object.key);
   expect(current).toEqual(keys);
+});
+
+it('caches a verified inline personal diff across reads and expires it after the TTL', async () => {
+  const id = sessionId('cache-ttl');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  await stub.ingest(
+    [{ type: 'session_diff', orgId: null, data: [file] }],
+    kiloUserId,
+    id,
+    1,
+    1000,
+    undefined,
+    true
+  );
+  await runInDurableObject(stub, async instance => {
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    try {
+      expect(await instance.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [file] });
+      expect(await instance.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [file] });
+      expect(digest).toHaveBeenCalledTimes(1);
+
+      const now = Date.now();
+      const clock = vi
+        .spyOn(Date, 'now')
+        .mockReturnValue(now + PERSONAL_DIFF_VERIFICATION_CACHE_TTL_MS + 1);
+      try {
+        expect(await instance.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [file] });
+        expect(digest).toHaveBeenCalledTimes(2);
+      } finally {
+        clock.mockRestore();
+      }
+    } finally {
+      digest.mockRestore();
+    }
+  });
+});
+
+it('does not serve a stale cached personal diff on replacement, including a same-timestamp diff', async () => {
+  const id = sessionId('cache-replace');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  const next = { ...file, file: 'next.ts' };
+  const originalData = JSON.stringify([file]);
+  const originalVersion = await personalDiffVersion(1000, originalData, null);
+  await stub.ingest(
+    [{ type: 'session_diff', orgId: null, data: [file] }],
+    kiloUserId,
+    id,
+    1,
+    1000,
+    undefined,
+    true
+  );
+  await runInDurableObject(stub, async instance => {
+    const cache = personalDiffCacheOf(instance);
+    const originalRef = { item_data: originalData, item_data_r2_key: null };
+    expect(await instance.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [file] });
+    expect(cache.getByteLength(originalRef, 1000, originalVersion)).toBe(originalData.length);
+    await instance.ingest(
+      [{ type: 'session_diff', orgId: null, data: [next] }],
+      kiloUserId,
+      id,
+      1,
+      1000,
+      undefined,
+      true
+    );
+    expect(cache.getByteLength(originalRef, 1000, originalVersion)).toBeUndefined();
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    try {
+      expect(await instance.readPersonalSessionDiff()).toEqual({
+        kind: 'value',
+        files: [next],
+      });
+      expect(digest).toHaveBeenCalledTimes(1);
+    } finally {
+      digest.mockRestore();
+    }
+  });
+});
+
+it('does not serve a cached personal diff after the stored proof version changes', async () => {
+  const id = sessionId('cache-proof');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  await stub.ingest(
+    [{ type: 'session_diff', orgId: null, data: [file] }],
+    kiloUserId,
+    id,
+    1,
+    1000,
+    undefined,
+    true
+  );
+  expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [file] });
+  await runInDurableObject(stub, async (instance, state) => {
+    state.storage.sql.exec(
+      "UPDATE ingest_meta SET value = ? WHERE key = 'provenPersonalDiffVersion'",
+      'changed-proof'
+    );
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    try {
+      // The changed proof reaches readProvenPersonalDiff and recomputes the row proof.
+      expect(await instance.readPersonalSessionDiff()).toBeNull();
+      expect(digest).toHaveBeenCalledTimes(1);
+    } finally {
+      digest.mockRestore();
+    }
+  });
+});
+
+it('clears the cached personal diff when the organization fence is written', async () => {
+  const id = sessionId('cache-fence');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  const originalData = JSON.stringify([file]);
+  const originalVersion = await personalDiffVersion(1000, originalData, null);
+  await stub.ingest(
+    [{ type: 'session_diff', orgId: null, data: [file] }],
+    kiloUserId,
+    id,
+    1,
+    1000,
+    undefined,
+    true
+  );
+  expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [file] });
+  await runInDurableObject(stub, async instance => {
+    const cache = personalDiffCacheOf(instance);
+    const originalRef = { item_data: originalData, item_data_r2_key: null };
+    expect(cache.getByteLength(originalRef, 1000, originalVersion)).toBe(originalData.length);
+    const epochBeforeFence = cache.currentEpoch();
+    await instance.fencePersonalDiffForOrganization();
+    expect(cache.currentEpoch()).toBe(epochBeforeFence + 1);
+    expect(cache.getByteLength(originalRef, 1000, originalVersion)).toBeUndefined();
+    expect(await instance.readPersonalSessionDiff()).toBeNull();
+  });
+});
+
+it('does not publish verification from a read interrupted by an organization fence', async () => {
+  const id = sessionId('cache-fence-inflight');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  const originalData = JSON.stringify([file]);
+  const originalVersion = await personalDiffVersion(1000, originalData, null);
+  await stub.ingest(
+    [{ type: 'session_diff', orgId: null, data: [file] }],
+    kiloUserId,
+    id,
+    1,
+    1000,
+    undefined,
+    true
+  );
+  await runInDurableObject(stub, async instance => {
+    const cache = personalDiffCacheOf(instance);
+    const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+    const delayedRead = vi
+      .spyOn(crypto.subtle, 'digest')
+      .mockImplementationOnce(async (...args) => {
+        await instance.fencePersonalDiffForOrganization();
+        return originalDigest(...args);
+      });
+    try {
+      expect(await instance.readPersonalSessionDiff()).toBeNull();
+    } finally {
+      delayedRead.mockRestore();
+    }
+    const originalRef = { item_data: originalData, item_data_r2_key: null };
+    expect(cache.getByteLength(originalRef, 1000, originalVersion)).toBeUndefined();
+  });
 });

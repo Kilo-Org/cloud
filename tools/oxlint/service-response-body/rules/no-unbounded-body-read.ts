@@ -406,6 +406,10 @@ function calleeIsFetchWithTimeout(sourceCode: SourceCode, expression: ESTree.Exp
   return calleeIsExternalNamedFunction(sourceCode, expression, 'fetchWithTimeout');
 }
 
+function calleeIsFetchWithinBudget(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+  return calleeIsExternalNamedFunction(sourceCode, expression, 'fetchWithinBudget');
+}
+
 function calleeIsPostWeb(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
   return calleeIsExternalNamedFunction(sourceCode, expression, 'postWeb');
 }
@@ -552,6 +556,7 @@ function isFetchResponse(
     case 'CallExpression': {
       if (calleeIsGlobalFetch(sourceCode, target.callee)) return true;
       if (calleeIsFetchWithTimeout(sourceCode, target.callee)) return true;
+      if (calleeIsFetchWithinBudget(sourceCode, target.callee)) return true;
       if (calleeIsServiceBindingFetch(target.callee)) return true;
       const helper = calleeSameFileFunction(sourceCode, target.callee);
       if (helper !== null && functionReturnsFetchResponse(sourceCode, helper, seen)) return true;
@@ -614,17 +619,18 @@ function isCalleeOfCall(member: ESTree.MemberExpression): boolean {
 
 /**
  * Forbid unbounded whole-body reads (`json`, `text`, `arrayBuffer`, `blob`,
- * `formData`, `bytes`) on outbound fetch and service-binding responses; read
- * `response.body` through `readBoundedJsonBody`, `readBoundedBytes`,
- * `readBoundedStream`, or a service's bounded text reader instead so a large or
- * slow upstream body cannot buffer unbounded bytes.
+ * `formData`, `bytes`) on outbound fetch, `fetchWithinBudget`, and
+ * service-binding responses; read `response.body` through
+ * `readBoundedJsonBody`, `readBoundedBytes`, `readBoundedStream`, or a service's
+ * bounded text reader instead so a large or slow upstream body cannot buffer
+ * unbounded bytes.
  */
 export const noUnboundedBodyReadRule = defineRule({
   meta: {
     type: 'problem',
     docs: {
       description:
-        'Forbid unbounded whole-body reads on outbound fetch and service-binding response objects; read response.body through bounded stream helpers instead.',
+        'Forbid unbounded whole-body reads on outbound fetch, fetchWithinBudget, and service-binding response objects; read response.body through bounded stream helpers instead.',
     },
     messages: {
       noUnboundedBodyRead:

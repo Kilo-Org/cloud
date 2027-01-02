@@ -5,6 +5,7 @@ import {
   SANDBOX_INTERCEPT_HTTPS_ENV,
 } from '../../../src/shared/container-intercept.js';
 import type { ControlDiagnosticProjector } from '../../../src/shared/control-diagnostics.js';
+import { CA_BUNDLE_ENV_VARS } from '../../../src/shared/runtime-environment.js';
 
 export type CertLogger = (message: string) => void;
 
@@ -92,10 +93,7 @@ export async function trustRuntimeCert(
 
   // NODE_EXTRA_CA_CERTS is additive in Node/Bun; the rest replace the default
   // store entirely, so they must point to the full bundle.
-  process.env.SSL_CERT_FILE = systemBundlePath;
-  process.env.CURL_CA_BUNDLE = systemBundlePath;
-  process.env.REQUESTS_CA_BUNDLE = systemBundlePath;
-  process.env.GIT_SSL_CAINFO = systemBundlePath;
+  for (const name of CA_BUNDLE_ENV_VARS) process.env[name] = systemBundlePath;
 }
 
 export async function installInterceptTrustIfEnabled(

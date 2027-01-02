@@ -133,9 +133,9 @@ export async function readJsonBody(request: Request, limitBytes: number): Promis
   if (!read.ok) {
     throw new V1Failure(413, 'payload_too_large', 'The request body is too large');
   }
-  const text = new TextDecoder().decode(read.bytes);
-  if (text.trim() === '') return undefined;
   try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes);
+    if (text.trim() === '') return undefined;
     return JSON.parse(text);
   } catch {
     throw invalid('invalid_json', 'The request body is not JSON');

@@ -6,7 +6,7 @@ import { benchmarkProfiles, probeActivations, profileRemeasures } from './db-sch
 import { profileFailureResetAssignments } from './profile-failure';
 import { readyProfileSql } from './profile-readiness';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
-import { dispatchLockHeld } from './scheduler';
+import { DISPATCH_LEASE_ID } from './scheduler-dispatch-lock.js';
 
 /** One registry pair the activation measures; the variant is in D1 storage form. */
 export type ProbeActivationPair = { model: string; variant: string };
@@ -124,15 +124,17 @@ export async function applyProbeActivations(
   // migration through the container rollout, and only after that is no instance of the
   // previous image still serving. Applying the rows under the lock would let one claim
   // them at its own revision, so the activation waits for the lock to be free.
-  if (await dispatchLockHeld(db, now)) return { queued: 0, readmitted: 0 };
   const { results } = await db
     .prepare(
       `SELECT action, model, variant, engine_identity, repetitions, requested_at
       FROM probe_activations
       WHERE router = ? AND required_revision <= ? AND (? IS NULL OR requested_at >= ?)
+        AND NOT EXISTS (
+          SELECT 1 FROM scheduler_dispatch_lock WHERE id = ? AND lease_until > ?
+        )
       ORDER BY action, model, variant`
     )
-    .bind(router, revision, requestedAfter, requestedAfter)
+    .bind(router, revision, requestedAfter, requestedAfter, DISPATCH_LEASE_ID, now)
     .all<StagedActivation>();
   if (results.length === 0) return { queued: 0, readmitted: 0 };
 

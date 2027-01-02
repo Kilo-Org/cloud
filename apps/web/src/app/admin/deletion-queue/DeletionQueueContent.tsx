@@ -680,23 +680,45 @@ function AddRequestsDialog({
                     }
                   }
                 }}
-                disabled={entries.length === 0 || previewMutation.isPending}
+                disabled={entries.length === 0 || previewMutation.isPending || submitting}
               >
                 Preview
               </Button>
               <Button
-                disabled={!canSubmit}
+                disabled={!canSubmit || previewMutation.isPending}
                 onClick={async () => {
                   if (!preview || preview.accepted.length === 0) return;
                   const version = submitVersion.current;
+                  const previewAtSubmit = previewVersion.current;
                   try {
-                    await submitMutation.mutateAsync({
+                    const results = await submitMutation.mutateAsync({
                       entries: preview.accepted.map(entry => ({
                         email: entry.email,
                         pylonTicket: entry.pylonTicket ?? undefined,
+                        ...(entry.email.trim() ? { trustedUserId: entry.userId } : {}),
                       })),
                     });
                     if (version !== submitVersion.current) return;
+                    const failures = results.flatMap(result =>
+                      result.status === 'invalid' || result.status === 'refused' ? [result] : []
+                    );
+                    if (failures.length > 0) {
+                      if (
+                        results.some(
+                          result =>
+                            result.status === 'enqueued' || result.status === 'already_active'
+                        )
+                      ) {
+                        onSubmitted();
+                      }
+                      if (previewAtSubmit === previewVersion.current) {
+                        previewVersion.current += 1;
+                        setPreview(null);
+                      }
+                      const codes = [...new Set(failures.map(failure => failure.code))].join(', ');
+                      toast.error(`Some requests could not be submitted: ${codes}`);
+                      return;
+                    }
                     toast.success('Requests submitted');
                     onSubmitted();
                     reset();
@@ -747,6 +769,7 @@ function SubstackCredentialDialog({
     trpc.admin.userDeletionQueue.deleteSubstackCredential.mutationOptions({ gcTime: 0 })
   );
   const meta = metaQuery.data;
+  const metaError = metaQuery.isError;
   const testResult = testMutation.data?.result;
   const busy = storeMutation.isPending || testMutation.isPending || deleteMutation.isPending;
   const totpWithoutCookie = Boolean(totpSecret.trim()) && !material.trim();
@@ -829,18 +852,25 @@ function SubstackCredentialDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3">
-          <p className="text-sm">
-            {meta?.configured
-              ? [
-                  meta.savedAt
-                    ? `Last updated by ${meta.savedByEmail ?? meta.savedByName ?? 'a user'} on ${formatTimestamp(meta.savedAt)}`
-                    : meta.savedByEmail || meta.savedByName
-                      ? `Last updated by ${meta.savedByEmail ?? meta.savedByName} · time not recorded`
-                      : 'Last user update time not recorded',
-                  meta.totpConfigured ? 'TOTP configured' : 'cookie only',
-                ].join(' · ')
-              : 'No credential stored'}
-          </p>
+          {metaError ? (
+            <p role="alert" className="text-status-warning text-sm">
+              Could not load stored credential metadata. Reload before changing the stored
+              credential.
+            </p>
+          ) : (
+            <p className="text-sm">
+              {meta?.configured
+                ? [
+                    meta.savedAt
+                      ? `Last updated by ${meta.savedByEmail ?? meta.savedByName ?? 'a user'} on ${formatTimestamp(meta.savedAt)}`
+                      : meta.savedByEmail || meta.savedByName
+                        ? `Last updated by ${meta.savedByEmail ?? meta.savedByName} · time not recorded`
+                        : 'Last user update time not recorded',
+                    meta.totpConfigured ? 'TOTP configured' : 'cookie only',
+                  ].join(' · ')
+                : 'No credential stored'}
+            </p>
+          )}
           {sessionRefreshedAt ? (
             <p className="text-muted-foreground text-xs">
               Session cookie refreshed automatically {formatTimestamp(sessionRefreshedAt)}
@@ -962,7 +992,7 @@ function SubstackCredentialDialog({
             </Button>
           ) : null}
           <Button
-            disabled={!material.trim() || busy}
+            disabled={!material.trim() || busy || metaError}
             onClick={async () => {
               const version = formVersionRef.current;
               const retireVersion = retireVersionRef.current;

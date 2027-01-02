@@ -16,6 +16,7 @@ import { security_findings, type SecurityFinding } from '@kilocode/db/schema';
 import { and, asc, count, eq, gt, inArray, sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { trackSecurityAgentAutoDismiss } from '../posthog-tracking';
+import { ownerFindingPredicate } from '../db/owner';
 import { getSecurityAgentConfig } from '../db/security-config';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import {
@@ -112,9 +113,10 @@ function toOwner(securityOwner: SecurityReviewOwner, userId: string): Owner {
 
 function ownerFindingCondition(owner: SecurityReviewOwner) {
   const identity = ownerIdentity(owner);
-  return identity.type === 'organization'
-    ? eq(security_findings.owned_by_organization_id, identity.id)
-    : eq(security_findings.owned_by_user_id, identity.id);
+  return ownerFindingPredicate({
+    type: identity.type === 'organization' ? 'org' : 'user',
+    id: identity.id,
+  });
 }
 
 /** Organization id for analytics events, or undefined for user-owned owners. */
@@ -124,9 +126,7 @@ function ownerOrganizationId(owner: Owner): string | undefined {
 
 function autoDismissCandidateCondition(owner: Owner) {
   return and(
-    owner.type === 'org'
-      ? eq(security_findings.owned_by_organization_id, owner.id)
-      : eq(security_findings.owned_by_user_id, owner.id),
+    ownerFindingPredicate(owner),
     eq(security_findings.status, 'open'),
     eq(security_findings.analysis_status, 'completed'),
     sql`(${security_findings.analysis}->'triage'->>'suggestedAction') = 'dismiss'`

@@ -13,6 +13,7 @@ const BITBUCKET_AUTHORIZE_URL = 'https://bitbucket.org/site/oauth2/authorize';
 const BITBUCKET_TOKEN_URL = 'https://bitbucket.org/site/oauth2/access_token';
 const BITBUCKET_CURRENT_USER_URL = 'https://api.bitbucket.org/2.0/user';
 const BITBUCKET_WORKSPACES_URL = 'https://api.bitbucket.org/2.0/user/workspaces';
+const BITBUCKET_REQUEST_TIMEOUT_MS = 10_000;
 const MAX_BITBUCKET_TOKEN_EXPIRY_SECONDS = 24 * 60 * 60;
 const MAX_BITBUCKET_WORKSPACE_PAGES = 20;
 
@@ -143,6 +144,7 @@ export async function exchangeBitbucketOAuthCode(code: string): Promise<Bitbucke
       'Content-Type': 'application/x-www-form-urlencoded',
     },
     body: body.toString(),
+    signal: AbortSignal.timeout(BITBUCKET_REQUEST_TIMEOUT_MS),
   });
 
   if (!response.ok) {
@@ -181,6 +183,7 @@ export async function fetchBitbucketUser(accessToken: string): Promise<Bitbucket
       Accept: 'application/json',
       Authorization: `Bearer ${accessToken}`,
     },
+    signal: AbortSignal.timeout(BITBUCKET_REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) {
     throw new Error(`Bitbucket current-user request failed (${response.status})`);
@@ -222,6 +225,7 @@ export async function fetchBitbucketWorkspaces(accessToken: string): Promise<Bit
         Accept: 'application/json',
         Authorization: `Bearer ${accessToken}`,
       },
+      signal: AbortSignal.timeout(BITBUCKET_REQUEST_TIMEOUT_MS),
     });
     if (!response.ok) {
       throw new Error(`Bitbucket workspace request failed (${response.status})`);

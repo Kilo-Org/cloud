@@ -11,8 +11,6 @@ import {
   countAndStoreEmbeddingUsage,
   countAndStoreTranscriptionUsage,
   EMBEDDING_RESPONSE_PRICE_WAIT_MS,
-  parseEmbeddingUsageFromResponse,
-  parseTranscriptionUsageFromResponse,
 } from './usage-accounting';
 import { createControlledClock } from '@kilocode/web-shared/tests/helpers/timed-body.helper';
 
@@ -887,173 +885,209 @@ describe.each<{
   }
 });
 
-describe('parseEmbeddingUsageFromResponse', () => {
+describe('countAndStoreEmbeddingUsage response parsing', () => {
+  beforeEach(() => {
+    mockedLogMicrodollarUsage.mockClear();
+    mockedProcessTokenData.mockClear();
+    mockedPrepareTokenData.mockClear();
+    jest.mocked(after).mockClear();
+    jest.mocked(sharedUsage.selectUsageCostFields).mockClear();
+    jest.mocked(captureException).mockClear();
+    jest.mocked(captureMessage).mockClear();
+  });
+
   function makeResponse(overrides: Record<string, unknown> = {}) {
     return JSON.stringify({
       id: 'embd-123',
       object: 'list',
       model: 'text-embedding-3-small',
-      usage: { prompt_tokens: 100, total_tokens: 100 },
+      usage: { prompt_tokens: 100, total_tokens: 100, cost: 0.00005 },
       data: [{ object: 'embedding', embedding: [0.1, 0.2], index: 0 }],
       ...overrides,
     });
   }
 
-  it('should use upstream cost field when available', () => {
+  async function parseEmbedding(
+    response: string,
+    provider: MicrodollarUsageContext['provider'] = 'openrouter'
+  ): Promise<MicrodollarUsageStats> {
+    const context: MicrodollarUsageContext = {
+      ...createMockUsageContext('embedding-user', 'unused@example.com', 0),
+      api_kind: 'embeddings',
+      provider,
+      requested_model: 'text-embedding-3-small',
+    };
+    const accounting = countAndStoreEmbeddingUsage(new Response(response), context, undefined);
+    await accounting.usagePromise;
+    expect(mockedLogMicrodollarUsage).toHaveBeenCalledTimes(1);
+    const result = mockedLogMicrodollarUsage.mock.calls[0]?.[0];
+    if (!result) throw new Error('expected embedding usage to be logged');
+    return result;
+  }
+
+  it('should use upstream cost field when available', async () => {
     const response = makeResponse({
       usage: { prompt_tokens: 100, total_tokens: 100, cost: 0.00005 },
     });
 
-    const result = parseEmbeddingUsageFromResponse(response, 200, 'openrouter');
+    const result = await parseEmbedding(response);
 
     expect(result.cost_mUsd).toBe(50);
   });
 
-  it('should default to 0 cost when upstream cost field is absent', () => {
+  it('should default to 0 cost when upstream cost field is absent', async () => {
     const response = makeResponse({
       usage: { prompt_tokens: 1000, total_tokens: 1000 },
     });
 
-    const result = parseEmbeddingUsageFromResponse(response, 200, 'openrouter');
+    const result = await parseEmbedding(response, 'direct-byok');
 
     expect(result.cost_mUsd).toBe(0);
   });
 
-  it('should extract id as messageId', () => {
+  it('should extract id as messageId', async () => {
     const response = makeResponse({ id: 'embd-abc' });
 
-    const result = parseEmbeddingUsageFromResponse(response, 200, 'openrouter');
+    const result = await parseEmbedding(response);
 
     expect(result.messageId).toBe('embd-abc');
   });
 
-  it('should set messageId to null when id is absent', () => {
+  it('should set messageId to null when id is absent', async () => {
     const response = makeResponse({});
     const parsed = JSON.parse(response);
     delete parsed.id;
 
-    const result = parseEmbeddingUsageFromResponse(JSON.stringify(parsed), 200, 'openrouter');
+    const result = await parseEmbedding(JSON.stringify(parsed));
 
     expect(result.messageId).toBeNull();
   });
 
-  it('should set hasError to true when model is empty', () => {
+  it('should set hasError to true when model is empty', async () => {
     const response = makeResponse({ model: '' });
 
-    const result = parseEmbeddingUsageFromResponse(response, 200, 'openrouter');
+    const result = await parseEmbedding(response);
 
     expect(result.hasError).toBe(true);
   });
 
-  it('should set hasError to false when model is present', () => {
+  it('should set hasError to false when model is present', async () => {
     const response = makeResponse({ model: 'text-embedding-3-small' });
 
-    const result = parseEmbeddingUsageFromResponse(response, 200, 'openrouter');
+    const result = await parseEmbedding(response);
 
     expect(result.hasError).toBe(false);
   });
 
-  it('should always set outputTokens to 0 and streamed/cancelled to false', () => {
+  it('should always set outputTokens to 0 and streamed/cancelled to false', async () => {
     const response = makeResponse();
 
-    const result = parseEmbeddingUsageFromResponse(response, 200, 'openrouter');
+    const result = await parseEmbedding(response);
 
     expect(result.outputTokens).toBe(0);
     expect(result.streamed).toBe(false);
     expect(result.cancelled).toBe(false);
   });
 
-  it('should extract prompt_tokens as inputTokens', () => {
+  it('should extract prompt_tokens as inputTokens', async () => {
     const response = makeResponse({
-      usage: { prompt_tokens: 42, total_tokens: 42 },
+      usage: { prompt_tokens: 42, total_tokens: 42, cost: 0.00005 },
     });
 
-    const result = parseEmbeddingUsageFromResponse(response, 200, 'openrouter');
+    const result = await parseEmbedding(response);
 
     expect(result.inputTokens).toBe(42);
   });
 
-  it('extracts the inference provider OpenRouter reports', () => {
-    const result = parseEmbeddingUsageFromResponse(
-      makeResponse({ provider: 'OpenAI' }),
-      200,
-      'openrouter'
-    );
+  it('extracts the inference provider OpenRouter reports', async () => {
+    const result = await parseEmbedding(makeResponse({ provider: 'OpenAI' }));
 
     expect(result.inference_provider).toBe('OpenAI');
   });
 
-  it('sets the inference provider to null when the response has none', () => {
-    const result = parseEmbeddingUsageFromResponse(makeResponse(), 200, 'openrouter');
+  it('sets the inference provider to null when the response has none', async () => {
+    const result = await parseEmbedding(makeResponse());
 
     expect(result.inference_provider).toBeNull();
   });
-});
 
-describe('parseEmbeddingUsageFromResponse upstream cost shapes', () => {
-  it('bills the upstream inference cost of a BYOK-served OpenRouter embedding', () => {
-    const response = JSON.stringify({
-      id: 'gen-emb-123',
-      object: 'list',
-      model: 'codestral-embed-2505',
-      usage: {
-        prompt_tokens: 3000,
-        total_tokens: 3000,
-        cost: 0.0000225,
-        is_byok: true,
-        cost_details: { upstream_inference_cost: 0.00045 },
-      },
-      provider: 'Mistral',
-    });
-
-    const result = parseEmbeddingUsageFromResponse(response, 200, 'openrouter');
-
-    expect(result.cost_mUsd).toBe(450);
-    expect(result.is_byok).toBe(true);
-  });
-
-  it('reads Vercel AI Gateway cost and credential type from providerMetadata', () => {
-    const response = JSON.stringify({
-      object: 'list',
-      model: 'mistral/codestral-embed',
-      usage: { prompt_tokens: 3000, total_tokens: 3000 },
-      providerMetadata: {
-        gateway: {
-          routing: {
-            modelAttempts: [
-              {
-                success: true,
-                providerAttempts: [{ provider: 'mistral', credentialType: 'byok', success: true }],
-              },
-            ],
-          },
-          cost: '0',
-          marketCost: '0.00045',
+  describe('upstream cost shapes', () => {
+    it('bills the upstream inference cost of a BYOK-served OpenRouter embedding', async () => {
+      const response = JSON.stringify({
+        id: 'gen-emb-123',
+        object: 'list',
+        model: 'codestral-embed-2505',
+        usage: {
+          prompt_tokens: 3000,
+          total_tokens: 3000,
+          cost: 0.0000225,
+          is_byok: true,
+          cost_details: { upstream_inference_cost: 0.00045 },
         },
-      },
+        provider: 'Mistral',
+      });
+
+      const result = await parseEmbedding(response);
+
+      expect(result.cost_mUsd).toBe(450);
+      expect(result.is_byok).toBe(true);
     });
 
-    const result = parseEmbeddingUsageFromResponse(response, 200, 'vercel');
+    it('reads Vercel AI Gateway cost and credential type from providerMetadata', async () => {
+      const response = JSON.stringify({
+        object: 'list',
+        model: 'mistral/codestral-embed',
+        usage: { prompt_tokens: 3000, total_tokens: 3000 },
+        providerMetadata: {
+          gateway: {
+            routing: {
+              modelAttempts: [
+                {
+                  success: true,
+                  providerAttempts: [
+                    { provider: 'mistral', credentialType: 'byok', success: true },
+                  ],
+                },
+              ],
+            },
+            cost: '0',
+            marketCost: '0.00045',
+          },
+        },
+      });
 
-    expect(result.cost_mUsd).toBe(450);
-    expect(result.is_byok).toBe(true);
-  });
+      const result = await parseEmbedding(response, 'vercel');
 
-  it('reads Vercel AI Gateway cost from snake_case provider_metadata, as the response does', () => {
-    const response = JSON.stringify({
-      object: 'list',
-      model: 'mistral/codestral-embed',
-      usage: { prompt_tokens: 3000, total_tokens: 3000 },
-      provider_metadata: { gateway: { cost: '0.00045', marketCost: '0.00045' } },
+      expect(result.cost_mUsd).toBe(450);
+      expect(result.is_byok).toBe(true);
     });
 
-    const result = parseEmbeddingUsageFromResponse(response, 200, 'openrouter');
+    it('reads Vercel AI Gateway cost from snake_case provider_metadata, as the response does', async () => {
+      const response = JSON.stringify({
+        object: 'list',
+        model: 'mistral/codestral-embed',
+        usage: { prompt_tokens: 3000, total_tokens: 3000 },
+        provider_metadata: { gateway: { cost: '0.00045', marketCost: '0.00045' } },
+      });
 
-    expect(result.cost_mUsd).toBe(450);
+      const result = await parseEmbedding(response, 'openrouter');
+
+      expect(result.cost_mUsd).toBe(450);
+    });
   });
 });
 
-describe('parseTranscriptionUsageFromResponse', () => {
+describe('countAndStoreTranscriptionUsage response parsing', () => {
+  beforeEach(() => {
+    mockedLogMicrodollarUsage.mockClear();
+    mockedProcessTokenData.mockClear();
+    mockedPrepareTokenData.mockClear();
+    jest.mocked(after).mockClear();
+    jest.mocked(sharedUsage.computeOpenRouterCostFields).mockClear();
+    jest.mocked(captureException).mockClear();
+    jest.mocked(captureMessage).mockClear();
+  });
+
   function makeResponse(overrides: Record<string, unknown> = {}) {
     return JSON.stringify({
       id: 'stt-123',
@@ -1071,22 +1105,48 @@ describe('parseTranscriptionUsageFromResponse', () => {
     });
   }
 
-  it('uses upstream cost and token fields', () => {
-    const result = parseTranscriptionUsageFromResponse(
-      makeResponse(),
-      200,
-      'openai/gpt-4o-mini-transcribe',
-      'openrouter',
-      null
+  async function parseTranscription(
+    response: string,
+    options: {
+      requestedModel?: string;
+      provider?: MicrodollarUsageContext['provider'];
+      generationId?: string | null;
+    } = {}
+  ): Promise<MicrodollarUsageStats> {
+    const {
+      requestedModel = 'openai/gpt-4o-mini-transcribe',
+      provider = 'openrouter',
+      generationId = null,
+    } = options;
+    const context: MicrodollarUsageContext = {
+      ...createMockUsageContext('transcription-user', 'unused@example.com', 0),
+      api_kind: 'audio_transcriptions',
+      provider,
+      requested_model: requestedModel,
+    };
+    const headers: Record<string, string> = generationId ? { 'x-generation-id': generationId } : {};
+    const accounting = countAndStoreTranscriptionUsage(
+      new Response(response, { headers }),
+      context,
+      undefined
     );
+    await accounting.usagePromise;
+    expect(mockedProcessTokenData).toHaveBeenCalledTimes(1);
+    const result = mockedProcessTokenData.mock.calls[0]?.[0];
+    if (!result) throw new Error('expected transcription usage to be recorded');
+    return result;
+  }
+
+  it('uses upstream cost and token fields', async () => {
+    const result = await parseTranscription(makeResponse());
 
     expect(result.cost_mUsd).toBe(20);
     expect(result.inputTokens).toBe(10);
     expect(result.outputTokens).toBe(4);
   });
 
-  it('uses BYOK upstream inference cost when present', () => {
-    const result = parseTranscriptionUsageFromResponse(
+  it('uses BYOK upstream inference cost when present', async () => {
+    const result = await parseTranscription(
       makeResponse({
         usage: {
           seconds: 2.5,
@@ -1097,55 +1157,35 @@ describe('parseTranscriptionUsageFromResponse', () => {
           is_byok: true,
           cost_details: { upstream_inference_cost: 0.00004 },
         },
-      }),
-      200,
-      'openai/gpt-4o-mini-transcribe',
-      'openrouter',
-      null
+      })
     );
 
     expect(result.cost_mUsd).toBe(40);
     expect(result.is_byok).toBe(true);
   });
 
-  it('does not store the audio duration as generation time', () => {
-    const result = parseTranscriptionUsageFromResponse(
-      makeResponse(),
-      200,
-      'openai/gpt-4o-mini-transcribe',
-      'openrouter',
-      null
-    );
+  it('does not store the audio duration as generation time', async () => {
+    const result = await parseTranscription(makeResponse());
 
-    expect(result.generation_time).toBeNull();
+    expect(result.generation_time).toBe(0);
   });
 
-  it('falls back to requested model when response model is absent', () => {
+  it('falls back to requested model when response model is absent', async () => {
     const parsed = JSON.parse(makeResponse());
     delete parsed.model;
 
-    const result = parseTranscriptionUsageFromResponse(
-      JSON.stringify(parsed),
-      200,
-      'openai/whisper-1',
-      'openrouter',
-      null
-    );
+    const result = await parseTranscription(JSON.stringify(parsed), {
+      requestedModel: 'openai/whisper-1',
+    });
 
     expect(result.model).toBe('openai/whisper-1');
   });
 
-  it('marks non-text responses as errors', () => {
+  it('marks non-text responses as errors', async () => {
     const parsed = JSON.parse(makeResponse());
     delete parsed.text;
 
-    const result = parseTranscriptionUsageFromResponse(
-      JSON.stringify(parsed),
-      200,
-      'openai/gpt-4o-mini-transcribe',
-      'openrouter',
-      null
-    );
+    const result = await parseTranscription(JSON.stringify(parsed));
 
     expect(result.hasError).toBe(true);
   });
@@ -1158,31 +1198,20 @@ describe('parseTranscriptionUsageFromResponse', () => {
       usage: { seconds: 2, cost: 0.00001 },
     });
 
-    beforeEach(() => {
-      jest.mocked(captureMessage).mockClear();
-    });
-
-    it('uses the x-generation-id header so the generation lookup can resolve the cost', () => {
-      const result = parseTranscriptionUsageFromResponse(
-        openRouterWhisperResponse,
-        200,
-        'openai/whisper-1',
-        'openrouter',
-        'gen-stt-123'
-      );
+    it('uses the x-generation-id header so the generation lookup can resolve the cost', async () => {
+      const result = await parseTranscription(openRouterWhisperResponse, {
+        requestedModel: 'openai/whisper-1',
+        generationId: 'gen-stt-123',
+      });
 
       expect(result.messageId).toBe('gen-stt-123');
       expect(captureMessage).not.toHaveBeenCalled();
     });
 
-    it('reports the unresolvable cost when there is no generation id', () => {
-      const result = parseTranscriptionUsageFromResponse(
-        openRouterWhisperResponse,
-        200,
-        'openai/whisper-1',
-        'openrouter',
-        null
-      );
+    it('reports the unresolvable cost when there is no generation id', async () => {
+      const result = await parseTranscription(openRouterWhisperResponse, {
+        requestedModel: 'openai/whisper-1',
+      });
 
       expect(result.messageId).toBeNull();
       expect(captureMessage).toHaveBeenCalledWith(

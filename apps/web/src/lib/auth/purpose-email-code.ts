@@ -4,6 +4,7 @@ import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { magic_link_tokens, type MagicLinkToken } from '@kilocode/db/schema';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { deleteExpiredRowsInBatches } from './delete-expired-rows';
 
 /**
  * One-time email codes for one `purpose` of `magic_link_tokens`. A correct
@@ -132,23 +133,13 @@ export const MAGIC_LINK_TOKEN_CLEANUP_MAX_BATCHES = 10;
  */
 export async function cleanupExpiredMagicLinkTokens(): Promise<number> {
   const cutoff = new Date(Date.now() - MAGIC_LINK_TOKEN_CLEANUP_GRACE_MS).toISOString();
-  let deleted = 0;
-  for (let batch = 0; batch < MAGIC_LINK_TOKEN_CLEANUP_MAX_BATCHES; batch += 1) {
-    const result = await db.execute(sql`
-      DELETE FROM ${magic_link_tokens}
-      WHERE token_hash = ANY (ARRAY(
-        SELECT token_hash FROM ${magic_link_tokens}
-        WHERE expires_at < ${cutoff}::timestamptz
-        ORDER BY expires_at ASC
-        LIMIT ${MAGIC_LINK_TOKEN_CLEANUP_BATCH_SIZE}
-        FOR UPDATE SKIP LOCKED
-      ))
-    `);
-    const batchDeleted = result.rowCount ?? 0;
-    deleted += batchDeleted;
-    if (batchDeleted < MAGIC_LINK_TOKEN_CLEANUP_BATCH_SIZE) break;
-  }
-  return deleted;
+  return deleteExpiredRowsInBatches({
+    table: magic_link_tokens,
+    keyColumn: 'token_hash',
+    cutoff,
+    batchSize: MAGIC_LINK_TOKEN_CLEANUP_BATCH_SIZE,
+    maxBatches: MAGIC_LINK_TOKEN_CLEANUP_MAX_BATCHES,
+  });
 }
 
 function codeHashesMatch(storedHash: string, candidateHash: string): boolean {

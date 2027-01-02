@@ -723,6 +723,56 @@ describe('scoped worker preparation', () => {
     ).toThrow();
   });
 
+  it('enforces the shared public preparation field validators', () => {
+    const parentWorktreeId = 'worktree_12345678-1234-4234-8234-123456789abc';
+    const stackMetadata = {
+      baseBranch: 'feature/parent',
+      baseSha: 'a'.repeat(40),
+      parentWorktreeId,
+    };
+    const organizationId = 'not-a-uuid-org';
+    const driftedInputs = [
+      { ...launch, ...stackMetadata, baseSha: 'A'.repeat(40) },
+      { ...launch, ...stackMetadata, baseBranch: 'feature/bad branch' },
+      { ...launch, ...stackMetadata, baseBranch: 'b'.repeat(256) },
+      { ...launch, ...stackMetadata, gitUrl: 'https:gitlab.com/group/project.git' },
+      {
+        ...launch,
+        ...stackMetadata,
+        platform: 'gitlab',
+        kilocodeOrganizationId: organizationId,
+      },
+      { ...launch, clientProvenance: 'agent-manager' },
+    ];
+    for (const input of driftedInputs) {
+      expect(() => validateScopedWorkerPreparation(scope, input)).toThrow();
+    }
+    const invalidOrganizationScope: CloudAgentAuthority = { ...scope, organizationId };
+    expect(() =>
+      validateScopedWorkerPreparation(invalidOrganizationScope, {
+        ...launch,
+        kilocodeOrganizationId: organizationId,
+      })
+    ).toThrow();
+    for (const clientProvenance of ['browser', 'mobile']) {
+      expect(
+        validateScopedWorkerPreparation(scope, {
+          ...webForwardedLaunch,
+          clientProvenance,
+        })
+      ).toEqual(launch);
+    }
+    expect(
+      validateScopedWorkerPreparation(scope, {
+        ...launch,
+        platform: 'github',
+        githubIntegrationId,
+        ...stackMetadata,
+        operationKey: '33333333-3333-4333-8333-333333333333',
+      })
+    ).toMatchObject({ stackOnWorktreeId: parentWorktreeId });
+  });
+
   it('binds organization worker preparation to exactly one organization', () => {
     const organizationId = '22345678-1234-4234-8234-123456789abc';
     const organizationScope: CloudAgentAuthority = { ...scope, organizationId };

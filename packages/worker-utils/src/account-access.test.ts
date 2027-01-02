@@ -552,14 +552,17 @@ describe('emailDomainSuffixes', () => {
 });
 
 describe('email domain blacklist lookups', () => {
-  it('blocks an address whose parent domain is listed, in one IN lookup', async () => {
+  it('blocks an address whose parent domain is listed, in bounded IN lookups', async () => {
     const { db, lookups } = blacklistDb(['example.com']);
     const cache = createEmailDomainBlacklistCache();
 
     expect(await cache.isBlacklisted(db, 'dev@Mail.Example.com')).toBe(true);
-    expect(lookups).toHaveLength(1);
-    expect(lookups[0]?.sql).toMatch(/^"blacklisted_domains"\."domain" in \(/);
-    expect(lookups[0]?.domains).toEqual(
+    expect(lookups.length).toBeGreaterThan(0);
+    for (const lookup of lookups) {
+      expect(lookup.sql).toMatch(/^"blacklisted_domains"\."domain" in \(/);
+      expect(lookup.domains.length).toBeLessThanOrEqual(1000);
+    }
+    expect(lookups.flatMap(lookup => lookup.domains)).toEqual(
       expect.arrayContaining([
         'mail.example.com',
         'ｍａｉｌ.example.com',
@@ -649,9 +652,9 @@ describe('email domain blacklist lookups', () => {
     expect(
       await findBlacklistedDomains(db, ['xn--mnchen-3ya.example.test', 'example.test'])
     ).toEqual(new Set(['xn--mnchen-3ya.example.test']));
-    expect(lookups).toHaveLength(1);
-    expect(lookups[0]?.domains).toContain('xn--mnchen-3ya.example.test');
-    expect(lookups[0]?.domains).toContain('münchen.example.test');
+    const queriedDomains = lookups.flatMap(lookup => lookup.domains);
+    expect(queriedDomains).toContain('xn--mnchen-3ya.example.test');
+    expect(queriedDomains).toContain('münchen.example.test');
   });
 
   it('matches compatibility and mixed-label legacy entries', async () => {
@@ -688,11 +691,13 @@ describe('createEmailDomainBlacklistCache', () => {
     const cache = createEmailDomainBlacklistCache();
 
     expect(await cache.isBlacklisted(db, 'a@mail.example.com')).toBe(true);
+    const initialLookups = lookups.length;
+    expect(initialLookups).toBeGreaterThan(0);
     expect(await cache.isBlacklisted(db, 'b@MAIL.example.com')).toBe(true);
-    expect(lookups).toHaveLength(1);
+    expect(lookups).toHaveLength(initialLookups);
 
     expect(await cache.isBlacklisted(db, 'a@example.com')).toBe(true);
-    expect(lookups).toHaveLength(2);
+    expect(lookups.length).toBeGreaterThan(initialLookups);
   });
 
   it('looks the host up again once the TTL has passed', async () => {
@@ -761,15 +766,27 @@ describe('createEmailDomainBlacklistCache', () => {
   });
 
   it('evicts the oldest host beyond 10,000 entries', async () => {
-    const { db, lookups } = blacklistDb([]);
+    let lookups = 0;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: async () => {
+            lookups += 1;
+            return [];
+          },
+        }),
+      }),
+    };
     const cache = createEmailDomainBlacklistCache();
 
-    for (let i = 0; i <= 10_000; i++) await cache.isBlacklisted(db, `dev@host${i}.test`);
-    expect(lookups).toHaveLength(10_001);
+    for (let i = 0; i <= 10_000; i++) {
+      await cache.isBlacklisted(db as never, `dev@host${i}.test`);
+    }
+    expect(lookups).toBe(10_001);
 
-    await cache.isBlacklisted(db, 'dev@host1.test');
-    expect(lookups).toHaveLength(10_001);
-    await cache.isBlacklisted(db, 'dev@host0.test');
-    expect(lookups).toHaveLength(10_002);
+    await cache.isBlacklisted(db as never, 'dev@host1.test');
+    expect(lookups).toBe(10_001);
+    await cache.isBlacklisted(db as never, 'dev@host0.test');
+    expect(lookups).toBe(10_002);
   });
 });

@@ -1,8 +1,8 @@
 import { parsePreviewTargetId } from '@kilocode/uts-contracts';
-import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '../shared/preview-port.js';
+import * as previewPort from '../shared/preview-port.js';
 import type { PreviewTarget } from '../shared/preview-target.js';
 
-export { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN };
+export const { PREVIEW_HOST_TEMPLATE_PORT, PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } = previewPort;
 
 const LABEL_PATTERN = /^([pw])([1-9][0-9]{3,4})-([0-9a-f]{32})$/;
 
@@ -61,9 +61,6 @@ export function previewLabel(targetId: string, port: number): string | null {
   if (target === null || !isValidPreviewPort(port)) return null;
   return labelFor(target.prefix, String(port), target.hex);
 }
-
-/** The placeholder the web app replaces with a port in `previewHostTemplate`. */
-export const PREVIEW_HOST_TEMPLATE_PORT = '{port}';
 
 /**
  * The preview hostname of a target with the port left as a placeholder, so the

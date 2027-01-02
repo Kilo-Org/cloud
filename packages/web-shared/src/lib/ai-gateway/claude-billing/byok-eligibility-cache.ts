@@ -1,4 +1,10 @@
-import type { ClaudeBillingOwner } from './owner';
+import {
+  CLAUDE_BILLING_OWNER_CACHE_MAX_ENTRIES,
+  CLAUDE_BILLING_OWNER_CACHE_TTL_MS,
+  createBoundedOwnerCache,
+} from './bounded-owner-cache';
+
+export { claudeBillingOwnerKey as claudeBillingByokEligibilityOwnerKey } from './owner';
 
 /**
  * Bounded, short-lived cache of the derived Claude billing BYOK catalog
@@ -13,36 +19,17 @@ import type { ClaudeBillingOwner } from './owner';
  */
 
 /** How long one eligibility result stays fresh. */
-export const CLAUDE_BILLING_BYOK_ELIGIBILITY_CACHE_TTL_MS = 30_000;
+export const CLAUDE_BILLING_BYOK_ELIGIBILITY_CACHE_TTL_MS = CLAUDE_BILLING_OWNER_CACHE_TTL_MS;
 
 /** Upper bound on cached owners; the oldest entry is evicted first (LRU). */
-export const CLAUDE_BILLING_BYOK_ELIGIBILITY_CACHE_MAX_ENTRIES = 1024;
+export const CLAUDE_BILLING_BYOK_ELIGIBILITY_CACHE_MAX_ENTRIES =
+  CLAUDE_BILLING_OWNER_CACHE_MAX_ENTRIES;
 
-type CacheEntry = {
-  active: boolean;
-  expiresAt: number;
-};
-
-type InflightEntry = {
-  promise: Promise<boolean>;
-};
-
-const entries = new Map<string, CacheEntry>();
-const inflight = new Map<string, InflightEntry>();
-let invalidationGeneration = 0;
-
-/**
- * Stable cache identity for an owner. Organization identifiers compare without
- * case, matching the database read.
- */
-export function claudeBillingByokEligibilityOwnerKey(owner: ClaudeBillingOwner): string {
-  switch (owner.kind) {
-    case 'personal':
-      return `user:${owner.kiloUserId}`;
-    case 'organization':
-      return `org:${owner.organizationId.toLowerCase()}`;
-  }
-}
+const cache = createBoundedOwnerCache<boolean>({
+  ttlMs: CLAUDE_BILLING_BYOK_ELIGIBILITY_CACHE_TTL_MS,
+  maxEntries: CLAUDE_BILLING_BYOK_ELIGIBILITY_CACHE_MAX_ENTRIES,
+  discardInflightOnAnyInvalidation: true,
+});
 
 /**
  * The current invalidation generation. Callers capture it before an async read
@@ -50,7 +37,7 @@ export function claudeBillingByokEligibilityOwnerKey(owner: ClaudeBillingOwner):
  * invalidation during the read discards the stale write.
  */
 export function claudeBillingByokEligibilityCacheGeneration(): number {
-  return invalidationGeneration;
+  return cache.generation();
 }
 
 /**
@@ -61,15 +48,8 @@ export function readClaudeBillingByokEligibilityCache(
   ownerKey: string,
   now: number = Date.now()
 ): boolean | null {
-  const entry = entries.get(ownerKey);
-  if (!entry) return null;
-  if (entry.expiresAt <= now) {
-    entries.delete(ownerKey);
-    return null;
-  }
-  entries.delete(ownerKey);
-  entries.set(ownerKey, entry);
-  return entry.active;
+  const result = cache.read(ownerKey, now);
+  return result.hit ? result.value : null;
 }
 
 /**
@@ -82,17 +62,7 @@ export function writeClaudeBillingByokEligibilityCache(
   generation: number,
   now: number = Date.now()
 ): void {
-  if (generation !== invalidationGeneration) return;
-  entries.delete(ownerKey);
-  entries.set(ownerKey, {
-    active,
-    expiresAt: now + CLAUDE_BILLING_BYOK_ELIGIBILITY_CACHE_TTL_MS,
-  });
-  while (entries.size > CLAUDE_BILLING_BYOK_ELIGIBILITY_CACHE_MAX_ENTRIES) {
-    const oldest = entries.keys().next().value;
-    if (oldest === undefined) break;
-    entries.delete(oldest);
-  }
+  cache.write(ownerKey, active, generation, now);
 }
 
 /**
@@ -104,27 +74,7 @@ export async function getOrLoadClaudeBillingByokEligibility(
   ownerKey: string,
   load: () => Promise<boolean>
 ): Promise<boolean> {
-  const cached = readClaudeBillingByokEligibilityCache(ownerKey);
-  if (cached !== null) return cached;
-
-  const pending = inflight.get(ownerKey);
-  if (pending) return await pending.promise;
-
-  const generation = invalidationGeneration;
-  const entry: InflightEntry = {
-    promise: Promise.resolve(false),
-  };
-  entry.promise = Promise.resolve()
-    .then(load)
-    .then(active => {
-      writeClaudeBillingByokEligibilityCache(ownerKey, active, generation);
-      return active;
-    })
-    .finally(() => {
-      if (inflight.get(ownerKey) === entry) inflight.delete(ownerKey);
-    });
-  inflight.set(ownerKey, entry);
-  return await entry.promise;
+  return cache.getOrLoad(ownerKey, async () => ({ value: await load() }));
 }
 
 /**
@@ -132,9 +82,7 @@ export async function getOrLoadClaudeBillingByokEligibility(
  * in-flight read for any owner cannot write a stale result.
  */
 export function invalidateClaudeBillingByokEligibility(ownerKey: string): void {
-  invalidationGeneration += 1;
-  entries.delete(ownerKey);
-  inflight.delete(ownerKey);
+  cache.invalidate(ownerKey);
 }
 
 /**
@@ -142,14 +90,10 @@ export function invalidateClaudeBillingByokEligibility(ownerKey: string): void {
  * that change a payer's status without knowing its owning scopes.
  */
 export function invalidateAllClaudeBillingByokEligibility(): void {
-  invalidationGeneration += 1;
-  entries.clear();
-  inflight.clear();
+  cache.invalidateAll();
 }
 
 /** Clears all cache state between tests. */
 export function resetClaudeBillingByokEligibilityCacheForTest(): void {
-  invalidationGeneration += 1;
-  entries.clear();
-  inflight.clear();
+  cache.resetForTest();
 }

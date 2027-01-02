@@ -33,6 +33,7 @@ import {
 import { organizationAccessQuery } from '@kilocode/worker-utils/organization-membership';
 import {
   admitsInteractiveOrganizationCredentialFromRow,
+  organizationSsoAuthorityRowsSql,
   organizationSsoDomainsSql,
 } from '@kilocode/worker-utils/organization-sso';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
@@ -433,6 +434,7 @@ async function checkAccount(
           id: organizations.id,
           deletedAt: organizations.deleted_at,
           domains: organizationSsoDomainsSql(organizations.id),
+          domainAuthorities: organizationSsoAuthorityRowsSql(organizations.id),
           parentOrganizationId: organizations.parent_organization_id,
           parentId: parentOrganizations.id,
           parentDeletedAt: parentOrganizations.deleted_at,
@@ -495,6 +497,9 @@ async function checkAccount(
           id: ssoOrganization.id,
           deletedAt: ssoOrganization.deletedAt ?? null,
           domains: ssoOrganization.domains ?? [],
+          ...(ssoOrganization.domainAuthorities != null && {
+            domainAuthorities: ssoOrganization.domainAuthorities,
+          }),
           parentOrganizationId: ssoOrganization.parentOrganizationId ?? null,
           parentId: ssoOrganization.parentId ?? null,
           parentDeletedAt: ssoOrganization.parentDeletedAt ?? null,

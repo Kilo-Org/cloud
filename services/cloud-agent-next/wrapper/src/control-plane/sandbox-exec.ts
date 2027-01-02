@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
+import { isLiveProcessState } from '../control/cgroup-leaf.js';
 import { spawnGated } from '../control/gated-spawn.js';
 import {
   acquireChildSubreaper,
@@ -409,10 +410,6 @@ function scheduleFailedExecLeafCleanup(leaf: ExecCgroupLeaf): void {
   step();
 }
 
-function liveProcessState(state: string): boolean {
-  return state !== 'Z' && state !== 'X' && state !== 'x';
-}
-
 const FALLBACK_SCAN_CONCURRENCY = 16;
 const FALLBACK_RESCAN_INTERVAL_MS = 150;
 const FALLBACK_TARGET_LIMIT = 128;
@@ -490,7 +487,7 @@ async function readFallbackScan(
         identity =>
           identity.pid !== process.pid &&
           !isKernelThread(identity) &&
-          liveProcessState(identity.state) &&
+          isLiveProcessState(identity.state) &&
           identity.group !== ownGroup &&
           identity.session !== ownSession
       )
@@ -1439,7 +1436,7 @@ export class SandboxExec {
         if (
           fresh.identity !== state.rootIdentity.identity ||
           isKernelThread(fresh) ||
-          !liveProcessState(fresh.state)
+          !isLiveProcessState(fresh.state)
         ) {
           return false;
         }
@@ -1582,7 +1579,7 @@ export class SandboxExec {
         if (
           excluded.has(identity.pid) ||
           isKernelThread(identity) ||
-          !liveProcessState(identity.state)
+          !isLiveProcessState(identity.state)
         ) {
           continue;
         }
@@ -1617,7 +1614,7 @@ export class SandboxExec {
       expanded = false;
       for (const identity of scan.entries.values()) {
         if (targets.has(identity.pid) || excluded.has(identity.pid)) continue;
-        if (isKernelThread(identity) || !liveProcessState(identity.state)) continue;
+        if (isKernelThread(identity) || !isLiveProcessState(identity.state)) continue;
         const session = identity.session ?? 0;
         if (
           knownPids.has(identity.parent) ||
@@ -1662,7 +1659,7 @@ export class SandboxExec {
         if (
           fresh.identity !== identity.identity ||
           isKernelThread(fresh) ||
-          !liveProcessState(fresh.state)
+          !isLiveProcessState(fresh.state)
         ) {
           continue;
         }

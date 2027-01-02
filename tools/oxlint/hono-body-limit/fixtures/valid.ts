@@ -265,3 +265,45 @@ void registerBoundedDefaultedTypedRoutes;
 void registerNonHonoTypedRoutes;
 void registerShadowedHonoTypeRoutes;
 void registerReassignedTypedRoutes;
+
+function textOnlyHelper(c: {
+  req: { text: () => Promise<string> };
+  json: (body: unknown) => unknown;
+}) {
+  return c.req.text();
+}
+
+app.post('/helper-text', async c => {
+  const body = await textOnlyHelper(c);
+  return c.json(body);
+});
+
+function unusedJsonHelper(c: {
+  req: { json: () => Promise<unknown> };
+  json: (body: unknown) => unknown;
+}) {
+  return c.req.json();
+}
+
+app.post('/helper-non-context', async c => {
+  const other = { req: { json: async () => ({}) } };
+  await unusedJsonHelper(other);
+  return c.json({ ok: true });
+});
+
+app.post('/helper-bounded', localLimit, async c => {
+  const body = await unusedJsonHelper(c);
+  return c.json(body);
+});
+
+function shadowedHelper(c: { req: { json: () => Promise<unknown> } }) {
+  {
+    const c = { req: { json: async () => ({}) } };
+    return c.req.json();
+  }
+}
+
+app.post('/helper-shadowed', async c => {
+  await shadowedHelper(c);
+  return c.json({ ok: true });
+});

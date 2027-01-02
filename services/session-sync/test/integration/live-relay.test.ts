@@ -2694,6 +2694,46 @@ it.each(['invalid', 'closed', 'deserialize-throws'] as const)(
   }
 );
 
+it.each(['invalid', 'closed', 'deserialize-throws'] as const)(
+  'continues reconstructing remaining sockets when closing a %s attachment throws',
+  async corruption => {
+    const fixture = await setup();
+    await fixture.connect('viewer');
+    await fixture.connect('runner');
+    await runInDurableObject(fixture.stub, async (_instance, state) => {
+      const server = relaySocket(state, attachment => attachment.ticket.role === 'viewer');
+      if (corruption === 'invalid') server.serializeAttachment({ ticket: 'invalid' });
+      if (corruption === 'closed') {
+        const saved = server.deserializeAttachment() as Record<string, unknown>;
+        server.serializeAttachment({ ...saved, closed: true });
+      }
+      const reading =
+        corruption === 'deserialize-throws'
+          ? vi.spyOn(server, 'deserializeAttachment').mockImplementation(() => {
+              throw new Error('Synthetic invalid native attachment');
+            })
+          : undefined;
+      const realClose = server.close.bind(server);
+      server.close = () => {
+        throw new Error('Synthetic already-closed transport');
+      };
+      try {
+        const restored = await reconstructRelay(state);
+        const cache = restored as unknown as { attachments: Map<WebSocket, unknown> };
+        expect(cache.attachments.size).toBe(1);
+        expect(cache.attachments.has(server)).toBe(false);
+        expect(state.getWebSockets().filter(ws => ws.readyState === WebSocket.OPEN)).toHaveLength(
+          2
+        );
+      } finally {
+        reading?.mockRestore();
+        server.close = realClose;
+        realClose(1000, 'Test finished');
+      }
+    });
+  }
+);
+
 it('rejects reconstructed attachments whose ticket exceeds the canonical lifetime', async () => {
   const fixture = await setup();
   const viewer = await fixture.connect('viewer');

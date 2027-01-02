@@ -5,6 +5,7 @@ import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { formFieldA11y } from '@/components/ui/form-field-a11y';
 import { FormFieldLabel } from '@/components/ui/form-field-label';
 import { Input } from '@/components/ui/input';
+import { INPUT_FRAME_CLASS } from '@/components/ui/input-frame';
 import { SectionHeader } from '@/components/ui/section-header';
 import { Text } from '@/components/ui/text';
 import { cn } from '@/lib/utils';
@@ -181,13 +182,8 @@ function FormField({
             // the class cannot be copied back wrong. No vertical padding: iOS
             // insets the already-centered text rect by it, drawing the value and
             // the placeholder below the middle (apps/mobile/AGENTS.md).
-            'rounded-md border border-input bg-background text-sm text-foreground',
-            // DESIGN.md's input recipe fills the field with `border.inputBg` (4 %
-            // white) over the canvas. `bg-background` is the canvas itself, so in
-            // dark the field had no surface of its own and only the border color
-            // separated it from the page. Light keeps the canvas fill, where the
-            // 45 % ink `--input` border already carries the field.
-            'dark:bg-[#FFFFFF0A]',
+            INPUT_FRAME_CLASS,
+            'text-sm text-foreground',
             'focus:border-ring',
             displayedError && 'border-destructive',
             disabled && 'opacity-50',

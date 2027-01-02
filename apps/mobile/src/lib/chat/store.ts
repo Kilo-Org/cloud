@@ -223,11 +223,6 @@ export function listChatsPage(
   return { chats, nextCursor: hasMore && last !== undefined ? last.cursor : null };
 }
 
-/** The first bounded page of a scope, newest first. */
-export function listChats(db: ChatDatabase, scope: string): ChatSummary[] {
-  return listChatsPage(db, scope).chats.map(({ cursor: _cursor, ...summary }) => summary);
-}
-
 /** One chat summary inside a scope, without reading the rest of the list. */
 export function chatSummaryOf(
   db: ChatDatabase,

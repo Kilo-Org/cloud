@@ -84,19 +84,6 @@ export function createRequestPromptInfoResolver(
   return { getSystemPromptKind, getPromptInfo };
 }
 
-export function extractPromptInfo(requestBodyParsed: GatewayRequest): PromptInfo {
-  if (requestBodyParsed.kind === 'messages') {
-    return extractMessagesPromptInfo(requestBodyParsed.body);
-  }
-  if (requestBodyParsed.kind === 'responses') {
-    return extractResponsesPromptInfo(requestBodyParsed.body);
-  }
-  if (requestBodyParsed.kind === 'generate_content') {
-    return extractGenerateContentPromptInfo(requestBodyParsed.body);
-  }
-  return extractChatCompletionsPromptInfo(requestBodyParsed.body);
-}
-
 /** The client guessed from the full system prompt, without reporting an unreadable body. */
 export function extractSystemPromptKind(
   requestBodyParsed: GatewayRequest

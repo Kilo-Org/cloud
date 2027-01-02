@@ -76,6 +76,12 @@ import {
   ServiceFeeObservationNotReadyError,
 } from '@/lib/service-fees/refunds';
 import { processStripePaymentEventHook } from '@/lib/stripe';
+import {
+  baseStripeEvent,
+  sampleStripeCharge,
+  sampleStripeChargeResponse,
+  sampleStripeDispute,
+} from '@/lib/stripe/stripe-test-helpers';
 
 const seatPriceId = [...SEAT_PRICE_IDS][0]!;
 const kiloPassPriceId =
@@ -84,13 +90,10 @@ const eventCreated = 1_800_000_000;
 
 function organizationEventBase() {
   return {
+    ...baseStripeEvent(),
     id: `evt_${Math.random().toString(36).slice(2)}`,
-    object: 'event' as const,
     api_version: '2026-09-30.endive',
     created: eventCreated,
-    livemode: false,
-    pending_webhooks: 0,
-    request: null,
   };
 }
 
@@ -168,14 +171,11 @@ function seatSubscriptionEventSubscription(): Stripe.Subscription {
 }
 
 function seatCharge(): Stripe.Charge {
-  return {
+  return sampleStripeCharge({
     id: 'ch_seat_webhook',
-    object: 'charge',
-    customer: null,
-    payment_intent: null,
     amount: 4_900,
     amount_refunded: 1_000,
-  } as unknown as Stripe.Charge;
+  });
 }
 
 describe('paid seat coverage webhook dispatch', () => {
@@ -393,15 +393,14 @@ describe('paid seat coverage webhook dispatch', () => {
   test.each(['charge.dispute.funds_withdrawn', 'charge.dispute.funds_reinstated'] as const)(
     '%s dispatches the dispute charge to the coverage handler',
     async type => {
-      const dispute = {
+      const dispute = sampleStripeDispute({
         id: 'dp_seat_webhook',
-        object: 'dispute',
         charge: 'ch_seat_webhook',
         amount: 4_900,
         status: 'under_review',
         created: eventCreated,
         currency: 'usd',
-      } as unknown as Stripe.Dispute;
+      });
       await processStripePaymentEventHook({
         ...organizationEventBase(),
         type,
@@ -425,7 +424,7 @@ describe('paid seat coverage webhook dispatch', () => {
     const client = await getStripeClient();
     const retrieveCharge = jest
       .spyOn(client.charges, 'retrieve')
-      .mockResolvedValue(seatCharge() as never);
+      .mockResolvedValue(sampleStripeChargeResponse(seatCharge()));
     const charge = seatCharge();
 
     try {
@@ -462,7 +461,7 @@ describe('paid seat coverage webhook dispatch', () => {
     const client = await getStripeClient();
     const retrieveCharge = jest
       .spyOn(client.charges, 'retrieve')
-      .mockResolvedValue(seatCharge() as never);
+      .mockResolvedValue(sampleStripeChargeResponse(seatCharge()));
     const charge = seatCharge();
 
     try {
@@ -496,19 +495,18 @@ describe('paid seat coverage webhook dispatch', () => {
   test.each(['charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed'] as const)(
     '%s dispatches the dispute charge to the coverage handler',
     async type => {
-      const dispute = {
+      const dispute = sampleStripeDispute({
         id: 'dp_seat_webhook',
-        object: 'dispute',
         charge: 'ch_seat_webhook',
         amount: 4_900,
         status: type === 'charge.dispute.closed' ? 'won' : 'needs_response',
         created: eventCreated,
         currency: 'usd',
-      } as unknown as Stripe.Dispute;
+      });
       const client = await getStripeClient();
       const retrieveCharge = jest
         .spyOn(client.charges, 'retrieve')
-        .mockResolvedValue(seatCharge() as never);
+        .mockResolvedValue(sampleStripeChargeResponse(seatCharge()));
 
       try {
         await processStripePaymentEventHook({

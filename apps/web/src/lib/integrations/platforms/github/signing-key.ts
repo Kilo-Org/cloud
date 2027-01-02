@@ -11,6 +11,7 @@ import {
 } from '@kilocode/db/github-identity';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
+import { RELEASE_REDIS_LEASE_SCRIPT, RENEW_REDIS_LEASE_SCRIPT } from '@/lib/redis-lease';
 import {
   githubUserSigningKeyGenerationLockRedisKey,
   githubUserSigningKeyGenerationRateLimitRedisKey,
@@ -55,20 +56,6 @@ export const SIGNING_KEY_GENERATION_RATE_LIMIT_WINDOW_SECONDS = 3600;
 
 const SIGNING_KEY_GENERATION_LEASE_TTL_MS = 60_000;
 const SIGNING_KEY_GENERATION_LEASE_RENEW_MS = 20_000;
-
-const RELEASE_SIGNING_KEY_GENERATION_LEASE_SCRIPT = `
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-  return redis.call('DEL', KEYS[1])
-end
-return 0
-`;
-
-const RENEW_SIGNING_KEY_GENERATION_LEASE_SCRIPT = `
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-  return redis.call('PEXPIRE', KEYS[1], ARGV[2])
-end
-return 0
-`;
 
 /** Fixed reasons only: key material and AWS messages never reach the message. */
 export class GitHubSigningKeyError extends Error {
@@ -144,7 +131,7 @@ async function releaseSigningKeyGenerationLease(kiloUserId: string, token: strin
   try {
     const redis = await getRedisClient();
     await redis.eval(
-      RELEASE_SIGNING_KEY_GENERATION_LEASE_SCRIPT,
+      RELEASE_REDIS_LEASE_SCRIPT,
       [githubUserSigningKeyGenerationLockRedisKey(kiloUserId)],
       [token]
     );
@@ -157,7 +144,7 @@ async function renewSigningKeyGenerationLease(kiloUserId: string, token: string)
   try {
     const redis = await getRedisClient();
     const renewed = await redis.eval(
-      RENEW_SIGNING_KEY_GENERATION_LEASE_SCRIPT,
+      RENEW_REDIS_LEASE_SCRIPT,
       [githubUserSigningKeyGenerationLockRedisKey(kiloUserId)],
       [token, String(SIGNING_KEY_GENERATION_LEASE_TTL_MS)]
     );

@@ -70,7 +70,7 @@ describe('uploadGzipStream', () => {
         active += 1;
         maxActive = Math.max(maxActive, active);
         const gate = deferred<{ etag: string }>();
-        uploads.push({ partNumber, value, gate });
+        uploads.push({ partNumber, value: value.slice(), gate });
         return gate.promise.then(part => {
           active -= 1;
           return part;
@@ -283,6 +283,154 @@ describe('uploadGzipStream', () => {
     expect(settled).toBe(true);
     expect(rejection).toBe(streamError);
     expect(stream.locked).toBe(false);
+  });
+
+  it('reuses a bounded set of part buffers across many parts and a short tail', async () => {
+    const partBytes = 8;
+    const partCount = 20;
+    const tailBytes = 3;
+    const source = new Uint8Array(partBytes * partCount + tailBytes);
+    for (let i = 0; i < source.length; i += 1) source[i] = i % 251;
+
+    const uploads: Array<{ partNumber: number; bytes: Uint8Array }> = [];
+    const backingBuffers = new Set<ArrayBufferLike>();
+    let active = 0;
+    let maxActive = 0;
+
+    const parts = await uploadGzipStream({
+      stream: new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let offset = 0; offset < source.length; offset += 5) {
+            controller.enqueue(source.slice(offset, offset + 5));
+          }
+          controller.close();
+        },
+      }),
+      partBytes,
+      maxConcurrency: 3,
+      uploadPart: async (partNumber, value) => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        backingBuffers.add(value.buffer);
+        uploads.push({ partNumber, bytes: value.slice() });
+        await Promise.resolve();
+        active -= 1;
+        return { etag: `etag-${partNumber}` };
+      },
+    });
+
+    expect(parts).toHaveLength(21);
+    expect(maxActive).toBeLessThanOrEqual(3);
+    expect(backingBuffers.size).toBeLessThanOrEqual(3);
+    expect(uploads.map(upload => upload.partNumber)).toEqual(
+      Array.from({ length: 21 }, (_, i) => i + 1)
+    );
+    for (const upload of uploads) {
+      const start = (upload.partNumber - 1) * partBytes;
+      const end = upload.partNumber === 21 ? source.length : start + partBytes;
+      expect(upload.bytes).toEqual(source.slice(start, end));
+    }
+  });
+
+  it('reuses one backing buffer for serialized uploads including a short final part', async () => {
+    const source = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+    const backingBuffers = new Set<ArrayBufferLike>();
+    const calls: Array<{
+      partNumber: number;
+      byteOffset: number;
+      byteLength: number;
+      bytes: Uint8Array;
+    }> = [];
+
+    const parts = await uploadGzipStream({
+      stream: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(source.slice(0, 7));
+          controller.enqueue(source.slice(7));
+          controller.close();
+        },
+      }),
+      partBytes: 4,
+      maxConcurrency: 1,
+      uploadPart: async (partNumber, value) => {
+        backingBuffers.add(value.buffer);
+        calls.push({
+          partNumber,
+          byteOffset: value.byteOffset,
+          byteLength: value.byteLength,
+          bytes: value.slice(),
+        });
+        await Promise.resolve();
+        return { etag: `etag-${partNumber}` };
+      },
+    });
+
+    expect(backingBuffers.size).toBe(1);
+    expect(parts).toEqual([
+      { partNumber: 1, etag: 'etag-1', sizeBytes: 4 },
+      { partNumber: 2, etag: 'etag-2', sizeBytes: 4 },
+      { partNumber: 3, etag: 'etag-3', sizeBytes: 4 },
+      { partNumber: 4, etag: 'etag-4', sizeBytes: 1 },
+    ]);
+    expect(calls).toEqual([
+      { partNumber: 1, byteOffset: 0, byteLength: 4, bytes: new Uint8Array([1, 2, 3, 4]) },
+      { partNumber: 2, byteOffset: 0, byteLength: 4, bytes: new Uint8Array([5, 6, 7, 8]) },
+      { partNumber: 3, byteOffset: 0, byteLength: 4, bytes: new Uint8Array([9, 10, 11, 12]) },
+      { partNumber: 4, byteOffset: 0, byteLength: 1, bytes: new Uint8Array([13]) },
+    ]);
+  });
+
+  it('holds distinct backing buffers for concurrent uploads and reuses a settled buffer', async () => {
+    const source = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    const uploads: Array<{
+      partNumber: number;
+      buffer: ArrayBufferLike;
+      bytes: Uint8Array;
+      gate: Deferred<{ etag: string }>;
+    }> = [];
+
+    const pending = uploadGzipStream({
+      stream: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(source);
+          controller.close();
+        },
+      }),
+      partBytes: 4,
+      maxConcurrency: 3,
+      uploadPart: (partNumber, value) => {
+        const gate = deferred<{ etag: string }>();
+        uploads.push({ partNumber, buffer: value.buffer, bytes: value.slice(), gate });
+        return gate.promise;
+      },
+    });
+
+    await flushMicrotasks();
+    expect(uploads.map(upload => upload.partNumber)).toEqual([1, 2, 3]);
+    expect(new Set(uploads.map(upload => upload.buffer)).size).toBe(3);
+    expect(uploads.map(upload => Array.from(upload.bytes))).toEqual([
+      [1, 2, 3, 4],
+      [5, 6, 7, 8],
+      [9, 10, 11, 12],
+    ]);
+
+    uploads[1].gate.resolve({ etag: 'etag-2' });
+    await flushMicrotasks();
+    expect(uploads.map(upload => upload.partNumber)).toEqual([1, 2, 3, 4]);
+    expect(uploads[3].buffer).toBe(uploads[1].buffer);
+    expect(uploads[3].buffer).not.toBe(uploads[0].buffer);
+    expect(uploads[3].buffer).not.toBe(uploads[2].buffer);
+    expect(Array.from(uploads[3].bytes)).toEqual([13, 14, 15, 16]);
+
+    uploads[0].gate.resolve({ etag: 'etag-1' });
+    uploads[2].gate.resolve({ etag: 'etag-3' });
+    uploads[3].gate.resolve({ etag: 'etag-4' });
+    await expect(pending).resolves.toEqual([
+      { partNumber: 1, etag: 'etag-1', sizeBytes: 4 },
+      { partNumber: 2, etag: 'etag-2', sizeBytes: 4 },
+      { partNumber: 3, etag: 'etag-3', sizeBytes: 4 },
+      { partNumber: 4, etag: 'etag-4', sizeBytes: 4 },
+    ]);
   });
 
   it('rejects invalid partBytes and maxConcurrency values', async () => {

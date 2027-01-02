@@ -124,17 +124,20 @@ describe('decideCustomRouter', () => {
     expect(mockedFindDecisionPool).toHaveBeenCalledWith({ type: 'org', id: 'org-1' }, 'team');
   });
 
-  it('answers router_not_found for an organization router without an organization context', async () => {
-    const result = await decideFor({ scope: 'org', slug: 'team' }, null);
+  it.each([null, ''])(
+    'answers router_not_found for an organization router with organization context %p',
+    async organizationId => {
+      const result = await decideFor({ scope: 'org', slug: 'team' }, organizationId);
 
-    expect(result).toEqual({
-      kind: 'rejected',
-      code: 'router_not_found',
-      message: 'Custom router not found',
-    });
-    expect(mockedFindDecisionPool).not.toHaveBeenCalled();
-    expect(decide).not.toHaveBeenCalled();
-  });
+      expect(result).toEqual({
+        kind: 'rejected',
+        code: 'router_not_found',
+        message: 'Custom router not found',
+      });
+      expect(mockedFindDecisionPool).not.toHaveBeenCalled();
+      expect(decide).not.toHaveBeenCalled();
+    }
+  );
 
   it('answers router_not_found for a missing router', async () => {
     mockedFindDecisionPool.mockResolvedValue(null);

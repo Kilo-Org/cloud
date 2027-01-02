@@ -150,7 +150,6 @@ export {
   applyDefaultProfile,
   clearDefaultProfile,
   getDefaultProfile,
-  getEffectiveDefaultProfileId,
   resolveEffectiveDefaultProfileId,
   type EffectiveDefaultProfileInput,
 } from './profile-service';
@@ -171,7 +170,6 @@ export {
   type ProfileVarSetInput,
   deleteVar,
   listVars,
-  getVarsForSession,
   type ProfileNetworkSecretPolicy,
   type VarForSession,
 } from './profile-vars-service';
@@ -187,7 +185,6 @@ export {
   writableCommands,
   setCommands,
   listCommands,
-  getCommandsForSession,
 } from './profile-commands-service';
 
 // MCP server CRUD + session helpers
@@ -261,7 +258,6 @@ export {
   createAgent,
   updateAgent,
   deleteAgent,
-  getAgentsForSession,
   type SessionAgents,
   type AgentCreateInput,
   type AgentUpdateInput,
@@ -319,7 +315,6 @@ export {
   bindProfileToRepo,
   unbindRepo,
   removeRepoBinding,
-  getBindingForRepo,
   listBindings,
   type RepoBinding,
 } from './repo-binding-service';

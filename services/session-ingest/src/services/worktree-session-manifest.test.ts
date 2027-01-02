@@ -1,13 +1,11 @@
-import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { WorktreeTransaction } from './worktree-deletion';
+import { describe, expect, it, vi } from 'vitest';
 import {
   appendWorktreeSessionManifestEntry,
-  lockWorktreeManifests,
   readWorktreeSessionManifest,
-  removeDeletedSessionsFromManifests,
   removeWorktreeSessionManifestSessions,
+  lockWorktreeManifests,
+  removeDeletedSessionsFromManifests,
   sessionManifestContainsSession,
 } from './worktree-session-manifest';
 
@@ -83,272 +81,287 @@ describe('worktree session manifest', () => {
   });
 });
 
-type RecordedStatement = {
-  kind: 'select' | 'update' | 'execute';
-  sql: string;
-  params: unknown[];
-  orderBy?: string;
-  lock?: unknown;
-  set?: Record<string, unknown>;
+type ManifestEntry = typeof first;
+
+type RecordedSelect = {
+  projection: Record<string, unknown>;
+  where: unknown;
+  orderBy: unknown;
+  limitCalled: boolean;
+  lock: string | undefined;
 };
 
-type SelectBuilder = {
-  from: () => SelectBuilder;
-  where: (value: unknown) => SelectBuilder;
-  orderBy: (value: unknown) => SelectBuilder;
-  limit: () => SelectBuilder;
-  for: (value: unknown) => SelectBuilder;
-  then: (
-    resolve: (value: unknown) => unknown,
-    reject?: (reason: unknown) => unknown
-  ) => Promise<unknown>;
-};
-
-type UpdateBuilder = {
-  set: (next: Record<string, unknown>) => UpdateBuilder;
-  where: (condition: unknown) => Promise<void>;
-};
-
-function createRecordingTransaction(initial: Record<string, unknown>) {
-  const manifests = new Map<string, unknown>(
-    Object.entries(initial).map(([id, manifest]) => [id, structuredClone(manifest)])
-  );
-  const statements: RecordedStatement[] = [];
+function createFakeTransaction(initial: Record<string, unknown>) {
   const dialect = new PgDialect();
+  const worktrees = new Map<string, unknown>(Object.entries(initial));
+  const selects: RecordedSelect[] = [];
+  const statements: string[] = [];
+  const executed: { sql: string; params: unknown[] }[] = [];
 
-  const queryOf = (expression: unknown) => {
-    if (expression && typeof expression === 'object' && 'queryChunks' in expression) {
-      return dialect.sqlToQuery(expression as SQL);
-    }
-    return undefined;
-  };
-  const collectStrings = (value: unknown, output: string[]) => {
-    if (typeof value === 'string') output.push(value);
-    else if (Array.isArray(value)) for (const item of value) collectStrings(item, output);
-  };
-  const matchingWorktreeIds = (condition: unknown) => {
-    const query = queryOf(condition);
-    if (!query) return [];
-    const values: string[] = [];
-    for (const param of query.params) collectStrings(param, values);
-    return [...new Set(values.filter(value => manifests.has(value)))].sort();
-  };
+  function resolveRows(record: RecordedSelect) {
+    const query = dialect.sqlToQuery(record.where as never);
+    const ids = query.params.map(String);
+    const ordered = record.orderBy === undefined ? ids : [...ids].sort();
+    return ordered
+      .filter(id => worktrees.has(String(id)))
+      .map(id => ({
+        worktreeId: id,
+        sessionManifest: worktrees.get(String(id)),
+        session_manifest: worktrees.get(String(id)),
+      }));
+  }
 
-  const select = () => {
-    let condition: unknown;
-    let orderBy: unknown;
-    let lock: unknown;
-    const builder: SelectBuilder = {
-      from: () => builder,
-      where: (value: unknown) => {
-        condition = value;
-        return builder;
-      },
-      orderBy: (value: unknown) => {
-        orderBy = value;
-        return builder;
-      },
-      limit: () => builder,
-      for: (value: unknown) => {
-        lock = value;
-        return builder;
-      },
-      then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) => {
-        const query = queryOf(condition);
-        const order = queryOf(orderBy);
-        statements.push({
-          kind: 'select',
-          sql: query?.sql ?? '',
-          params: query?.params ?? [],
-          orderBy: order?.sql,
-          lock,
-        });
-        const rows = matchingWorktreeIds(condition).map(worktree_id => ({
-          worktree_id,
-          session_manifest: structuredClone(manifests.get(worktree_id)),
-        }));
-        return Promise.resolve(rows).then(resolve, reject);
-      },
-    };
-    return builder;
-  };
-
-  const update = () => {
-    let values: Record<string, unknown> = {};
-    const builder: UpdateBuilder = {
-      set: (next: Record<string, unknown>) => {
-        values = next;
-        return builder;
-      },
-      where: (condition: unknown) => {
-        const query = queryOf(condition);
-        statements.push({
-          kind: 'update',
-          sql: query?.sql ?? '',
-          params: query?.params ?? [],
-          set: values,
-        });
-        if ('session_manifest' in values) {
-          for (const worktreeId of matchingWorktreeIds(condition)) {
-            manifests.set(worktreeId, structuredClone(values.session_manifest));
-          }
-        }
-        return Promise.resolve();
-      },
-    };
-    return builder;
-  };
-
-  const execute = (expression: unknown) => {
-    const query = queryOf(expression) ?? { sql: '', params: [] };
-    statements.push({ kind: 'execute', sql: query.sql, params: query.params });
-    for (const param of query.params) {
-      if (typeof param !== 'string') continue;
-      try {
-        const parsed: unknown = JSON.parse(param);
-        if (!Array.isArray(parsed)) continue;
-        for (const update of parsed) {
-          if (
-            update !== null &&
-            typeof update === 'object' &&
-            'worktree_id' in update &&
-            'session_manifest' in update &&
-            typeof update.worktree_id === 'string'
-          ) {
-            if (manifests.has(update.worktree_id)) {
-              manifests.set(update.worktree_id, structuredClone(update.session_manifest));
-            }
-          }
-        }
-      } catch {
-        // Not a JSON batch payload.
+  const tx = {
+    select(projection: Record<string, unknown>) {
+      const record: RecordedSelect = {
+        projection,
+        where: undefined,
+        orderBy: undefined,
+        limitCalled: false,
+        lock: undefined,
+      };
+      const chain = {
+        from() {
+          return chain;
+        },
+        where(condition: unknown) {
+          record.where = condition;
+          return chain;
+        },
+        orderBy(ordering: unknown) {
+          record.orderBy = ordering;
+          return chain;
+        },
+        limit() {
+          record.limitCalled = true;
+          return chain;
+        },
+        for(mode: string) {
+          record.lock = mode;
+          selects.push(record);
+          statements.push('select');
+          return Promise.resolve(resolveRows(record));
+        },
+      };
+      return chain;
+    },
+    update() {
+      const chain = {
+        set() {
+          return chain;
+        },
+        where() {
+          statements.push('update');
+          return Promise.resolve();
+        },
+      };
+      return chain;
+    },
+    execute(query: unknown) {
+      const compiled = dialect.sqlToQuery(query as never);
+      statements.push('execute');
+      executed.push({ sql: compiled.sql, params: compiled.params });
+      if (compiled.sql.trimStart().startsWith('UPDATE')) {
+        const updates = JSON.parse(String(compiled.params[0])) as {
+          worktree_id: string;
+          session_manifest: unknown;
+        }[];
+        for (const update of updates) worktrees.set(update.worktree_id, update.session_manifest);
       }
-    }
-    return Promise.resolve({ rows: [] });
+      return Promise.resolve();
+    },
   };
 
   return {
-    tx: { select, update, execute } as unknown as WorktreeTransaction,
+    tx: tx as never,
+    worktrees,
+    selects,
     statements,
-    manifests,
+    executed,
+    dialect,
   };
 }
 
-const entry = (index: number) => ({
-  sessionId: `ses_${String(index).padStart(26, '0')}`,
-  cloudAgentSessionId: `workspace_${String(index).padStart(8, '0')}-0000-4000-8000-000000000000`,
-  createdAt: `2026-01-${String(index).padStart(2, '0')}T00:00:00.000Z`,
-});
+describe('batched worktree manifest locking and removal', () => {
+  it('issues zero queries for empty input', async () => {
+    const fake = createFakeTransaction({});
+    const locked = await lockWorktreeManifests(fake.tx, []);
+    expect(locked.size).toBe(0);
+    expect(fake.statements).toEqual([]);
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
-
-describe('worktree manifest batch operations', () => {
-  it('skips locking queries for empty input and deduplicates ids in one ordered lock', async () => {
-    const empty = createRecordingTransaction({});
-    await lockWorktreeManifests(empty.tx, []);
-    expect(empty.statements).toEqual([]);
-
-    const recorded = createRecordingTransaction({ worktree_b: [], worktree_a: [] });
-    await lockWorktreeManifests(recorded.tx, ['worktree_b', 'missing', 'worktree_a', 'worktree_b']);
-    expect(recorded.statements).toHaveLength(1);
-    const [lock] = recorded.statements;
-    expect(lock?.kind).toBe('select');
-    expect(lock?.lock).toBe('update');
-    expect(lock?.orderBy).toMatch(/asc/i);
-    expect(lock?.params).toEqual([['missing', 'worktree_a', 'worktree_b']]);
+    await removeDeletedSessionsFromManifests(fake.tx, []);
+    expect(fake.statements).toEqual([]);
   });
 
-  it('skips manifest queries for empty and null-workspace inputs', async () => {
-    const recorded = createRecordingTransaction({ worktree_a: [] });
-    await removeDeletedSessionsFromManifests(recorded.tx, []);
-    await removeDeletedSessionsFromManifests(recorded.tx, [
-      { session_id: entry(1).sessionId, cloud_agent_worktree_id: null },
-    ]);
-    expect(recorded.statements).toEqual([]);
-  });
-
-  it('reads locked workspaces once and updates only changed rows once', async () => {
-    const a1 = entry(1);
-    const a2 = entry(2);
-    const b1 = entry(3);
-    const b2 = entry(4);
-    const b3 = entry(5);
-    const c1 = entry(6);
-    const invalidManifest = { broken: true };
-    const recorded = createRecordingTransaction({
-      worktree_a: [a1, a2],
-      worktree_b: [b1, b2, b3],
-      worktree_c: [c1],
-      worktree_invalid: invalidManifest,
+  it('locks deduplicated worktree ids in ascending order with one query', async () => {
+    const fake = createFakeTransaction({
+      wb: [second],
+      wa: [first],
     });
+    const locked = await lockWorktreeManifests(fake.tx, ['wb', 'wa', 'wb']);
+    expect(fake.statements).toEqual(['select']);
+    expect(locked).toEqual(
+      new Map([
+        ['wa', [first]],
+        ['wb', [second]],
+      ])
+    );
+
+    const [record] = fake.selects;
+    expect(record.lock).toBe('update');
+    expect(record.limitCalled).toBe(false);
+    expect(Object.keys(record.projection)).toEqual(['worktreeId', 'sessionManifest']);
+
+    const whereQuery = fake.dialect.sqlToQuery(record.where as never);
+    expect(whereQuery.sql).toContain('"worktree_id" in');
+    expect(whereQuery.params).toEqual(['wa', 'wb']);
+    const orderQuery = fake.dialect.sqlToQuery(record.orderBy as never);
+    expect(orderQuery.sql).toContain('"worktree_id" asc');
+  });
+
+  it('reuses locked manifests without re-selecting and writes one jsonb update', async () => {
+    const fake = createFakeTransaction({
+      wa: [first, second],
+      wb: [first],
+    });
+    const locked = await lockWorktreeManifests(fake.tx, ['wa', 'wb']);
+    fake.statements.length = 0;
+    fake.executed.length = 0;
+
+    await removeDeletedSessionsFromManifests(
+      fake.tx,
+      [
+        { session_id: first.sessionId, cloud_agent_worktree_id: 'wa' },
+        { session_id: first.sessionId, cloud_agent_worktree_id: 'wb' },
+      ],
+      locked
+    );
+
+    expect(fake.selects).toHaveLength(1);
+    expect(fake.statements).toEqual(['execute']);
+    expect(fake.executed).toHaveLength(1);
+    expect(fake.executed[0].sql).toContain('UPDATE');
+    expect(fake.executed[0].sql).toContain('cloud_agent_worktrees');
+    expect(fake.executed[0].sql).toContain('jsonb_to_recordset');
+    expect(fake.executed[0].sql).toContain('updated_at = now()');
+    expect(fake.executed[0].params).toHaveLength(1);
+    expect(JSON.parse(String(fake.executed[0].params[0]))).toEqual([
+      { worktree_id: 'wa', session_manifest: [second] },
+      { worktree_id: 'wb', session_manifest: [] },
+    ]);
+    expect(fake.worktrees.get('wa')).toEqual([second]);
+    expect(fake.worktrees.get('wb')).toEqual([]);
+  });
+
+  it('locks only missing ids and skips unchanged or disappeared workspaces', async () => {
+    const fake = createFakeTransaction({
+      wa: [first, second],
+      wb: [first, second],
+    });
+    const locked = new Map<string, unknown>([['wa', [first, second]]]);
+
+    await removeDeletedSessionsFromManifests(
+      fake.tx,
+      [
+        { session_id: 'ses_other', cloud_agent_worktree_id: 'wa' },
+        { session_id: second.sessionId, cloud_agent_worktree_id: 'wb' },
+        { session_id: second.sessionId, cloud_agent_worktree_id: 'gone' },
+        { session_id: second.sessionId, cloud_agent_worktree_id: null },
+      ],
+      locked
+    );
+
+    expect(fake.selects).toHaveLength(1);
+    expect(fake.selects[0].lock).toBe('update');
+    const whereQuery = fake.dialect.sqlToQuery(fake.selects[0].where as never);
+    expect(whereQuery.params).toEqual(['gone', 'wb']);
+    const orderQuery = fake.dialect.sqlToQuery(fake.selects[0].orderBy as never);
+    expect(orderQuery.sql).toContain('"worktree_id" asc');
+    expect(fake.executed).toHaveLength(1);
+    expect(JSON.parse(String(fake.executed[0].params[0]))).toEqual([
+      { worktree_id: 'wb', session_manifest: [first] },
+    ]);
+  });
+
+  it('skips unchanged manifests and warns on invalid ones', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const fake = createFakeTransaction({
+        wa: [first],
+        wb: { not: 'a manifest' },
+      });
+      const locked = await lockWorktreeManifests(fake.tx, ['wa', 'wb']);
+      fake.statements.length = 0;
 
-    await removeDeletedSessionsFromManifests(recorded.tx, [
-      { session_id: a2.sessionId, cloud_agent_worktree_id: 'worktree_a' },
-      { session_id: a2.sessionId, cloud_agent_worktree_id: 'worktree_a' },
-      { session_id: b2.sessionId, cloud_agent_worktree_id: 'worktree_b' },
-      { session_id: b1.sessionId, cloud_agent_worktree_id: 'worktree_b' },
-      { session_id: entry(9).sessionId, cloud_agent_worktree_id: 'worktree_c' },
-      { session_id: entry(10).sessionId, cloud_agent_worktree_id: 'worktree_invalid' },
-      { session_id: entry(11).sessionId, cloud_agent_worktree_id: 'worktree_missing' },
-      { session_id: entry(12).sessionId, cloud_agent_worktree_id: null },
-    ]);
+      await removeDeletedSessionsFromManifests(
+        fake.tx,
+        [
+          { session_id: 'ses_missing', cloud_agent_worktree_id: 'wa' },
+          { session_id: first.sessionId, cloud_agent_worktree_id: 'wb' },
+        ],
+        locked
+      );
 
-    expect(recorded.manifests.get('worktree_a')).toEqual([a1]);
-    expect(recorded.manifests.get('worktree_b')).toEqual([b3]);
-    expect(recorded.manifests.get('worktree_c')).toEqual([c1]);
-    expect(recorded.manifests.get('worktree_invalid')).toEqual(invalidManifest);
-
-    expect(recorded.statements.map(statement => statement.kind)).toEqual(['select', 'execute']);
-    const [read, update] = recorded.statements;
-    expect(read?.lock).toBe('update');
-    expect(read?.orderBy).toMatch(/asc/i);
-    expect(read?.params).toEqual([
-      ['worktree_a', 'worktree_b', 'worktree_c', 'worktree_invalid', 'worktree_missing'],
-    ]);
-    expect(update?.params).toHaveLength(1);
-    expect(update?.sql).toContain('jsonb_to_recordset');
-    expect(update?.sql).toContain('updated_at = now()');
-    expect(JSON.parse(String(update?.params[0]))).toEqual([
-      { worktree_id: 'worktree_a', session_manifest: [a1] },
-      { worktree_id: 'worktree_b', session_manifest: [b3] },
-    ]);
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toEqual({
-      event: 'worktree_session_manifest_invalid',
-      worktreeId: 'worktree_invalid',
-    });
+      expect(fake.statements).toEqual([]);
+      expect(fake.executed).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0][0]))).toEqual({
+        event: 'worktree_session_manifest_invalid',
+        worktreeId: 'wb',
+      });
+    } finally {
+      warn.mockRestore();
+    }
   });
 
-  it('keeps lock, read, and update statement counts constant as workspaces grow', async () => {
-    for (const count of [2, 12]) {
-      const worktreeIds = Array.from(
-        { length: count },
-        (_, index) => `worktree_${String(index).padStart(2, '0')}`
-      );
-      const remaining = entry(1);
-      const initial = Object.fromEntries(
-        worktreeIds.map(worktreeId => [worktreeId, [remaining, entry(2)]])
-      );
-      const recorded = createRecordingTransaction(initial);
-
-      await lockWorktreeManifests(recorded.tx, worktreeIds);
-      await removeDeletedSessionsFromManifests(
-        recorded.tx,
-        worktreeIds.flatMap(worktreeId => {
-          const row = { session_id: entry(2).sessionId, cloud_agent_worktree_id: worktreeId };
-          return [row, row];
-        })
-      );
-
-      expect(recorded.statements.filter(statement => statement.kind === 'select')).toHaveLength(2);
-      expect(recorded.statements.filter(statement => statement.kind === 'update')).toHaveLength(0);
-      expect(recorded.statements.filter(statement => statement.kind === 'execute')).toHaveLength(1);
-      for (const worktreeId of worktreeIds) {
-        expect(recorded.manifests.get(worktreeId)).toEqual([remaining]);
-      }
+  it('handles two-argument callers in O(1) statements regardless of workspace count', async () => {
+    const count = 50;
+    const initial: Record<string, ManifestEntry[]> = {};
+    const rows: { session_id: string; cloud_agent_worktree_id: string }[] = [];
+    for (let i = 0; i < count; i++) {
+      const worktreeId = `workspace_${String(i).padStart(3, '0')}`;
+      initial[worktreeId] = [first, second];
+      rows.push({ session_id: second.sessionId, cloud_agent_worktree_id: worktreeId });
     }
+    const fake = createFakeTransaction(initial);
+
+    await removeDeletedSessionsFromManifests(fake.tx, rows);
+
+    expect(fake.statements.filter(statement => statement === 'select')).toHaveLength(1);
+    expect(fake.statements.filter(statement => statement === 'execute')).toHaveLength(1);
+    expect(fake.statements).toHaveLength(2);
+    expect(JSON.parse(String(fake.executed[0].params[0]))).toHaveLength(count);
+    expect(fake.worktrees.get('workspace_000')).toEqual([first]);
+  });
+
+  it('preserves special characters, unicode, and empty manifests in JSONB', async () => {
+    const tricky = {
+      sessionId: 'ses_44444444444444444444444444',
+      cloudAgentSessionId: 'workspace_"quoted"\\slash_\u00e9\u4e2d',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const fake = createFakeTransaction({
+      wa: [tricky],
+      wb: [first],
+    });
+    const locked = await lockWorktreeManifests(fake.tx, ['wa', 'wb']);
+    fake.executed.length = 0;
+
+    await removeDeletedSessionsFromManifests(
+      fake.tx,
+      [
+        { session_id: tricky.sessionId, cloud_agent_worktree_id: 'wa' },
+        { session_id: first.sessionId, cloud_agent_worktree_id: 'wb' },
+      ],
+      locked
+    );
+
+    expect(fake.executed).toHaveLength(1);
+    expect(JSON.parse(String(fake.executed[0].params[0]))).toEqual([
+      { worktree_id: 'wa', session_manifest: [] },
+      { worktree_id: 'wb', session_manifest: [] },
+    ]);
+    expect(fake.worktrees.get('wa')).toEqual([]);
+    expect(fake.worktrees.get('wb')).toEqual([]);
   });
 });

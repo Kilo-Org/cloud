@@ -229,7 +229,11 @@ async function fetchIntoFile({
   if (!response.ok) {
     // The caller keeps no bytes from a failed status, so release the body
     // rather than leaving the connection's stream unread.
-    await response.body?.cancel();
+    try {
+      await response.body?.cancel();
+    } catch {
+      // The failed response carries no bytes worth keeping.
+    }
     throw new ShareRemoteFileError('download-http-status', { httpStatus: response.status });
   }
   if (maxBytes !== null) {

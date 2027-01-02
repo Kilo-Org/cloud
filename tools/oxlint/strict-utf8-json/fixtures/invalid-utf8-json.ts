@@ -98,3 +98,8 @@ const conditionalDecodedText = chooseWrapperBranch()
   ? new TextDecoder().decode(bytes)
   : new TextDecoder().decode(bytes);
 export const conditionalDecodedResult = JSON.parse(conditionalDecodedText); // reported
+
+let statementCachedDecoder: TextDecoder | null = null;
+statementCachedDecoder ??= new TextDecoder();
+const statementCachedText = statementCachedDecoder.decode(bytes);
+export const statementLogicalAssignment = JSON.parse(statementCachedText); // reported

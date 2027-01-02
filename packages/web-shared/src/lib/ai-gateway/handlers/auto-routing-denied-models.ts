@@ -69,11 +69,6 @@ async function authorize(request: NextRequest): Promise<Response | null> {
     legacy: authorization => legacyCheck(request, authorization),
     refuse: failure => {
       switch (failure.reason) {
-        case 'misconfigured':
-        case 'unavailable':
-          return Response.json({ error: 'server_misconfigured' }, { status: 500 });
-        case 'no_credentials':
-          return unauthorized();
         case 'mixed':
           return Response.json({ error: 'invalid_request' }, { status: 400 });
         case 'refused':

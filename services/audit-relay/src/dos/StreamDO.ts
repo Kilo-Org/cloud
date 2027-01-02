@@ -56,6 +56,8 @@ const CUSTODY_REGISTRATION_KEY = 'custody_registration';
 /** Retained pending rows inspected by one bounded expiry sweep per wake. */
 export const RETENTION_SWEEP_ROWS = 64;
 const PENDING_SWEEP_KEY = 'pending_sweep_cursor';
+/** Compact dead-letter expiry metadata prefix; populated once the backup expiry index is ready. */
+const BACKUP_EXPIRY_PREFIX = 'dead_letter_backup_expiry:';
 
 type PendingSweepCursor = {
   pending: string | null;
@@ -116,6 +118,17 @@ type LegacyCursor = { pending: string | null; hot: string | null; next: LegacyLa
 /** The durable drained marker: written and logged once, after legacy work reaches zero. */
 type LegacyDrained = { stream: string; at: number };
 
+/** One bounded retention scan per lane family, kept separate so the compact index can refresh. */
+type PendingExpiryScan = { next: number | null; truncated: boolean };
+type RetentionScan = { pending: PendingExpiryScan; backup: PendingExpiryScan };
+
+/** One cold-wake plan shared by the constructor watchdog and the following resume. */
+type WakeSnapshot = {
+  version: number;
+  probe: Promise<{ hasLegacyWork: boolean; pendingEmpty: boolean }>;
+  retention: Promise<RetentionScan> | null;
+};
+
 /**
  * The single bounded custody registration checkpoint this actor keeps: proof that the registry
  * accepted `stream` under `jurisdiction` at `registeredAt`. Replaced in place, expired after
@@ -167,6 +180,10 @@ export class StreamDO extends DurableObject<Env> {
   private backupStateTail: Promise<unknown> = Promise.resolve();
   /** The stream this instance already registered in the registry custody inventory. */
   private registeredStream: string | null = null;
+  /** The cold-wake plan computed by the constructor and reused by an immediate resume. */
+  private wakeSnapshot: WakeSnapshot | null = null;
+  /** Advances on every concurrent storage mutation that can invalidate a wake snapshot. */
+  private wakeVersion = 0;
   /** When `registeredStream` was accepted, or null for an ineligible name with no checkpoint. */
   private registeredAt: number | null = null;
   /** At most one in-flight registration per actor, shared by overlapping callers. */
@@ -178,8 +195,9 @@ export class StreamDO extends DurableObject<Env> {
     // been consumed by an unrelated run before this instance was evicted. One bounded listing
     // per lane on cold initialisation only, never trusting a counter a crash could strand.
     void ctx.blockConcurrencyWhile(async () => {
+      const snapshot = this.#takeWakeSnapshot();
       if (
-        (await this.#hasLegacyWork()) ||
+        (await snapshot.probe).hasLegacyWork ||
         ((await this.ctx.storage.get(LEGACY_STREAM_KEY)) !== undefined &&
           (await this.ctx.storage.get(LEGACY_DRAINED_KEY)) === undefined)
       ) {
@@ -188,8 +206,12 @@ export class StreamDO extends DurableObject<Env> {
           await this.ctx.storage.setAlarm(Date.now());
         }
       } else {
-        const expiryWake = await this.#earliestRetentionWake();
+        const scan = await this.#snapshotRetentionScan(snapshot);
+        const expiryWake = this.#mergeRetentionWake(scan.pending, scan.backup);
         if (expiryWake !== null) await this.#armAt(expiryWake);
+        // A negative plan arms no wake, so caching it would hide work retained or parked
+        // between the constructor and a later resume. Only a positive plan is reusable.
+        else if (this.wakeSnapshot === snapshot) this.wakeSnapshot = null;
       }
     });
   }
@@ -205,31 +227,76 @@ export class StreamDO extends DurableObject<Env> {
   async resumeLegacyDrain(stream?: string, capability?: string): Promise<void> {
     await assertDoCapability(this.env, 'StreamDO', 'resumeLegacyDrain', stream ?? '', capability);
     return this.#serialiseDrain(async () => {
-      if (stream !== undefined) {
-        if (!this.#ownsStream(stream)) {
-          console.error(JSON.stringify({ event: 'audit_relay.legacy_resume_misrouted', stream }));
-          return;
-        }
-        await this.#noteStream(stream);
-      }
-      if (!(await this.#registerCustodyStreams())) throw new Error('custody_registration_failed');
-      if (await this.#hasLegacyWork()) {
-        // A retry of this wake must not replace a failed delivery's scheduled backoff.
-        await this.#serialiseBackupState(async () => {
-          const scheduled = await this.ctx.storage.getAlarm();
-          if (scheduled === null || isStalePastAlarm(scheduled)) {
-            await this.ctx.storage.setAlarm(Date.now());
+      let snapshot = this.#takeWakeSnapshot();
+      // Detach from the shared field before any await; the local snapshot stays usable only
+      // while no concurrent mutation has advanced the wake version.
+      this.wakeSnapshot = null;
+      try {
+        if (stream !== undefined) {
+          if (!this.#ownsStream(stream)) {
+            console.error(JSON.stringify({ event: 'audit_relay.legacy_resume_misrouted', stream }));
+            return;
           }
-        });
-      } else {
-        const expiryWake = await this.#earliestRetentionWake();
-        if (expiryWake !== null) await this.#armAt(expiryWake);
-        await this.#noteDrainedIfDone();
+          await this.#noteStream(stream);
+        }
+        if (!(await this.#registerCustodyStreams())) throw new Error('custody_registration_failed');
+        for (;;) {
+          if (snapshot.version !== this.wakeVersion) snapshot = this.#newWakeSnapshot();
+          const { hasLegacyWork: legacyWork } = await snapshot.probe;
+          if (snapshot.version !== this.wakeVersion) {
+            snapshot = this.#newWakeSnapshot();
+            continue;
+          }
+          if (legacyWork) {
+            // A retry of this wake must not replace a failed delivery's scheduled backoff.
+            await this.#serialiseBackupState(async () => {
+              const scheduled = await this.ctx.storage.getAlarm();
+              if (scheduled === null || isStalePastAlarm(scheduled)) {
+                await this.ctx.storage.setAlarm(Date.now());
+              }
+            });
+            break;
+          }
+          const hadRetention = snapshot.retention !== null;
+          const scan = await this.#snapshotRetentionScan(snapshot);
+          if (snapshot.version !== this.wakeVersion) {
+            snapshot = this.#newWakeSnapshot();
+            continue;
+          }
+          let expiryWake = this.#mergeRetentionWake(scan.pending, scan.backup);
+          if (hadRetention) {
+            // A compact expiry index is one bounded metadata read; refresh it rather than
+            // reusing a snapshot deadline that may have moved. Raw legacy scans stay shared.
+            const indexedBackup = await this.#indexedBackupExpiry();
+            if (snapshot.version !== this.wakeVersion) {
+              snapshot = this.#newWakeSnapshot();
+              continue;
+            }
+            if (indexedBackup !== undefined) {
+              expiryWake = this.#mergeRetentionWake(scan.pending, indexedBackup);
+              if (snapshot.version !== this.wakeVersion) {
+                snapshot = this.#newWakeSnapshot();
+                continue;
+              }
+            }
+          }
+          if (expiryWake !== null) await this.#armAt(expiryWake);
+          if (snapshot.version !== this.wakeVersion) {
+            snapshot = this.#newWakeSnapshot();
+            continue;
+          }
+          await this.#noteDrainedIfDone(snapshot);
+          break;
+        }
+      } finally {
+        this.wakeSnapshot = null;
       }
     });
   }
 
   async alarm(): Promise<void> {
+    // The alarm mutates storage across its lanes, so any earlier cold-wake snapshot is stale.
+    this.wakeSnapshot = null;
     await this.#serialiseDrain(async () => {
       // Before any storage mutation, re-arm the safety net: the alarm that woke this run is
       // already consumed, so a kill or failed sweep must not strand remaining custody.
@@ -242,6 +309,8 @@ export class StreamDO extends DurableObject<Env> {
       let pendingWake: number | null = null;
       let laneDue: number | null = null;
       let backupDue: number | null = null;
+      let backupFailed = false;
+      let backupError: unknown = null;
       let settled = false;
       let activeLegacyWork = false;
       const parkedExpiries: number[] = [];
@@ -323,9 +392,19 @@ export class StreamDO extends DurableObject<Env> {
         const retained = await this.ctx.storage.get<backup.BackupCounters>(
           backup.DEAD_LETTER_BACKUP_COUNTERS_KEY
         );
-        backupDue = await backup.drain(this.#backupContext(), retained);
-        if (backupDue !== null) await this.#armAt(backupDue);
+        try {
+          backupDue = await backup.drain(this.#backupContext(), retained);
+          if (backupDue !== null) await this.#armAt(backupDue);
+        } catch (error) {
+          // A failed backfill or sweep must leave a continuation armed even for parked-only rows
+          // whose counters otherwise need no legacy watchdog. Back off like the legacy lanes so a
+          // persistent failure does not hot-loop the alarm.
+          await this.#armAt(Date.now() + LEGACY_DRAIN_RETRY_MS);
+          backupFailed = true;
+          backupError = error;
+        }
       }
+      if (backupFailed) throw backupError;
       if (settled && watchdogDue !== null && !activeLegacyWork) {
         // The run purged or drained everything the legacy watchdog was protecting: replace its
         // wake with any remaining retention expiry, or no wake at all.
@@ -361,13 +440,17 @@ export class StreamDO extends DurableObject<Env> {
    * A malformed row or one missing `admittedAt` asks for an immediate wake so the first sweep
    * stamps or removes it instead of inventing an unpersisted deadline.
    */
-  async #earliestPendingExpiry(): Promise<{ next: number | null; truncated: boolean }> {
+  async #earliestPendingExpiry(
+    skipPending = false
+  ): Promise<{ next: number | null; truncated: boolean }> {
     const now = Date.now();
     const [pending, parked] = await Promise.all([
-      this.ctx.storage.list<Partial<PendingRow>>({
-        prefix: PENDING_PREFIX,
-        limit: RETENTION_SWEEP_ROWS,
-      }),
+      skipPending
+        ? Promise.resolve(new Map<string, Partial<PendingRow>>())
+        : this.ctx.storage.list<Partial<PendingRow>>({
+            prefix: PENDING_PREFIX,
+            limit: RETENTION_SWEEP_ROWS,
+          }),
       this.ctx.storage.list<Partial<PendingRow>>({
         prefix: PENDING_PARKED_PREFIX,
         limit: RETENTION_SWEEP_ROWS,
@@ -400,15 +483,61 @@ export class StreamDO extends DurableObject<Env> {
     };
   }
 
-  /** Earliest retention expiry across every retained raw-payload lane in this object. */
-  async #earliestRetentionWake(): Promise<number | null> {
-    const [pending, backupExpiry] = await Promise.all([
-      this.#earliestPendingExpiry(),
-      backup.earliestBackupExpiry(this.ctx.storage),
-    ]);
+  /** Merges bounded expiry scans into one wake, keeping the immediate-wake truncation guard. */
+  #mergeRetentionWake(pending: PendingExpiryScan, backupExpiry: PendingExpiryScan): number | null {
     if (pending.truncated || backupExpiry.truncated) return Date.now();
     const wakes = [pending.next, backupExpiry.next].filter((wake): wake is number => wake !== null);
     return wakes.length > 0 ? Math.min(...wakes) : null;
+  }
+
+  /** Creates a wake plan pinned to the current mutation version. */
+  #newWakeSnapshot(): WakeSnapshot {
+    const probe = this.#probeLegacyWork();
+    // Keep the single shared promise's rejection observed even when a caller only awaits one
+    // branch, so a failed storage scan never becomes an unhandled rejection.
+    void probe.catch(() => {});
+    return {
+      version: this.wakeVersion,
+      probe,
+      retention: null,
+    };
+  }
+
+  /** The constructor's wake plan, created lazily once per wake. */
+  #takeWakeSnapshot(): WakeSnapshot {
+    if (this.wakeSnapshot === null) this.wakeSnapshot = this.#newWakeSnapshot();
+    return this.wakeSnapshot;
+  }
+
+  /** Invalidates the shared snapshot and marks any detached local snapshot stale. */
+  #invalidateWakeSnapshot(): void {
+    this.wakeVersion += 1;
+    this.wakeSnapshot = null;
+  }
+
+  /** Lazily shares one expiry scan within a wake snapshot, skipping a proved-empty pending lane. */
+  #snapshotRetentionScan(snapshot: WakeSnapshot): Promise<RetentionScan> {
+    if (snapshot.retention === null) {
+      snapshot.retention = (async () => {
+        const { pendingEmpty } = await snapshot.probe;
+        const [pending, backupExpiry] = await Promise.all([
+          this.#earliestPendingExpiry(pendingEmpty),
+          backup.earliestBackupExpiry(this.ctx.storage),
+        ]);
+        return { pending, backup: backupExpiry };
+      })();
+    }
+    return snapshot.retention;
+  }
+
+  /**
+   * Re-reads the compact dead-letter expiry index when it is populated, so a reused cold-wake
+   * snapshot cannot arm a stale backup deadline. Raw legacy scans stay shared by the snapshot.
+   */
+  async #indexedBackupExpiry(): Promise<PendingExpiryScan | undefined> {
+    const listed = await this.ctx.storage.list({ prefix: BACKUP_EXPIRY_PREFIX, limit: 1 });
+    if (listed.size === 0) return undefined;
+    return backup.earliestBackupExpiry(this.ctx.storage);
   }
 
   /**
@@ -941,7 +1070,9 @@ export class StreamDO extends DurableObject<Env> {
   ): Promise<backup.DeadLetterBackupAdmission> {
     const objectName = input.owner ?? backup.UNKNOWN_STREAM_OBJECT;
     await assertDoCapability(this.env, 'StreamDO', 'holdDeadLetterBackup', objectName, capability);
+    this.#invalidateWakeSnapshot();
     const outcome = await backup.hold(this.#backupContext(), input);
+    this.#invalidateWakeSnapshot();
     if (outcome.kind === 'held') {
       try {
         await this.#noteStream(input.owner ?? backup.UNKNOWN_STREAM_OBJECT);
@@ -1101,26 +1232,46 @@ export class StreamDO extends DurableObject<Env> {
       PENDING_PARKED_PREFIX,
       HOT_COPY_PREFIX,
       HOT_COPY_PARKED_PREFIX,
-      backup.CONFLICT_PREFIX,
     ]) {
       let startAfter: string | undefined;
       for (;;) {
-        const rows = await this.ctx.storage.list<{ stream?: unknown; owner?: unknown }>({
+        const rows = await this.ctx.storage.list<{ stream?: unknown }>({
           prefix,
           limit: LEGACY_DRAIN_ROWS_PER_ALARM,
           startAfter,
         });
         for (const [key, row] of rows) {
-          const stream =
-            prefix === backup.CONFLICT_PREFIX
-              ? (row?.owner ?? backup.UNKNOWN_STREAM_OBJECT)
-              : row?.stream;
+          const stream = row?.stream;
           if (typeof stream === 'string' && this.#ownsStream(stream))
             return this.#registerCustody(stream);
           startAfter = key;
         }
         if (rows.size < LEGACY_DRAIN_ROWS_PER_ALARM) break;
       }
+    }
+    // Once the expiry index is complete, parked custody discovery reads compact metadata only;
+    // during legacy backfill it keeps scanning raw conflict rows so registration still retries.
+    const indexed = await backup.indexedParkedBackupCustodyStream(this.ctx.storage, name =>
+      this.#ownsStream(name)
+    );
+    if (indexed.ready) {
+      if (indexed.stream !== null) return this.#registerCustody(indexed.stream);
+      return true;
+    }
+    let startAfter: string | undefined;
+    for (;;) {
+      const rows = await this.ctx.storage.list<{ stream?: unknown; owner?: unknown }>({
+        prefix: backup.CONFLICT_PREFIX,
+        limit: LEGACY_DRAIN_ROWS_PER_ALARM,
+        startAfter,
+      });
+      for (const [key, row] of rows) {
+        const stream = row?.owner ?? backup.UNKNOWN_STREAM_OBJECT;
+        if (typeof stream === 'string' && this.#ownsStream(stream))
+          return this.#registerCustody(stream);
+        startAfter = key;
+      }
+      if (rows.size < LEGACY_DRAIN_ROWS_PER_ALARM) break;
     }
     return true;
   }
@@ -1140,11 +1291,20 @@ export class StreamDO extends DurableObject<Env> {
    * The one-time drained marker, written only after pending work reaches zero and the
    * registry knows the stream. Parked rows stay in place and bar later class removal.
    */
-  async #noteDrainedIfDone(): Promise<void> {
+  async #noteDrainedIfDone(snapshot?: WakeSnapshot): Promise<void> {
     if ((await this.ctx.storage.get<LegacyDrained>(LEGACY_DRAINED_KEY)) !== undefined) return;
-    if (await this.#hasLegacyWork()) return;
+    const version = this.wakeVersion;
+    let checkedVersion = version;
+    if (snapshot !== undefined && snapshot.version === version) {
+      if ((await snapshot.probe).hasLegacyWork) return;
+    } else if (await this.#hasLegacyWork()) {
+      return;
+    }
+    checkedVersion = this.wakeVersion;
+    if (checkedVersion !== version && (await this.#hasLegacyWork())) return;
     const stream = this.registeredStream;
     if (stream === null || (await this.ctx.storage.get(LEGACY_STREAM_KEY)) !== stream) return;
+    if (this.wakeVersion !== checkedVersion && (await this.#hasLegacyWork())) return;
     await this.ctx.storage.put<LegacyDrained>(LEGACY_DRAINED_KEY, {
       stream,
       at: Date.now(),
@@ -1152,14 +1312,22 @@ export class StreamDO extends DurableObject<Env> {
     console.log(JSON.stringify({ event: 'audit_relay.legacy_drained', stream, count: 0 }));
   }
 
-  /** True while this actor holds any legacy row the alarm still owes work to. */
-  async #hasLegacyWork(): Promise<boolean> {
+  /** Probes both live legacy lanes and backup counters in one bounded pass. */
+  async #probeLegacyWork(): Promise<{ hasLegacyWork: boolean; pendingEmpty: boolean }> {
     const [pending, hot, retained] = await Promise.all([
       this.ctx.storage.list({ prefix: PENDING_PREFIX, limit: 1 }),
       this.ctx.storage.list({ prefix: HOT_COPY_PREFIX, limit: 1 }),
       this.ctx.storage.get<backup.BackupCounters>(backup.DEAD_LETTER_BACKUP_COUNTERS_KEY),
     ]);
-    return pending.size > 0 || hot.size > 0 || backup.needsWake(retained);
+    return {
+      pendingEmpty: pending.size === 0,
+      hasLegacyWork: pending.size > 0 || hot.size > 0 || backup.needsWake(retained),
+    };
+  }
+
+  /** True while this actor holds any legacy row the alarm still owes work to. */
+  async #hasLegacyWork(): Promise<boolean> {
+    return (await this.#probeLegacyWork()).hasLegacyWork;
   }
 
   /** This object is the namespace's stable id for `stream`; no network. */

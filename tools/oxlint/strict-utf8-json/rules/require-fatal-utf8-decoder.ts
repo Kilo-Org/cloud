@@ -97,7 +97,10 @@ function variableValues(variable: Variable): ESTree.Expression[] {
     const parent = identifier.parent;
     if (
       parent?.type === 'AssignmentExpression' &&
-      parent.operator === '=' &&
+      (parent.operator === '=' ||
+        parent.operator === '??=' ||
+        parent.operator === '||=' ||
+        parent.operator === '&&=') &&
       parent.left === identifier
     ) {
       values.push(parent.right);

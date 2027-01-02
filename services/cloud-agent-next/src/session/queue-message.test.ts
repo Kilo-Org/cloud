@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import jwt from 'jsonwebtoken';
 
+import type * as ModelPreflightModule from './model-preflight.js';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import type { Env } from '../types.js';
 import type { SessionId } from '../types/ids.js';
@@ -10,7 +11,8 @@ import { QUEUED_MESSAGE_LIMIT } from '../control-plane/session/messages.js';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { SESSION_READ_UNAVAILABLE_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
 
-vi.mock('./model-preflight.js', () => ({
+vi.mock('./model-preflight.js', async importOriginal => ({
+  ...(await importOriginal<typeof ModelPreflightModule>()),
   preflightExistingPromptModel: vi.fn(),
   preflightSessionRuntime: vi.fn(),
 }));
@@ -361,6 +363,44 @@ describe('preflightAndQueuePromptMessage', () => {
     });
 
     expect(getRuntimeAuthorizationStatus).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('overlaps pending bot authorization with Wave A reads and refuses before any write', async () => {
+    const metadataGate = Promise.withResolvers<SessionMetadata>();
+    const statusGate = Promise.withResolvers<{ state: 'active' }>();
+    const authGate = Promise.withResolvers<void>();
+    const getRuntimeAuthorizationStatus = vi.fn(() => statusGate.promise);
+    const send = makeSend({ type: 'ok' });
+    const currentAuthToken = jwt.sign({ aud: 'cloud-agent' }, 'fixture-signing');
+    vi.mocked(preflightSessionRuntime).mockReturnValue(metadataGate.promise);
+
+    const pending = preflightAndQueuePromptMessage(
+      promptInput,
+      {
+        env: makeEnv({ getRuntimeAuthorizationStatus, send }) as Env,
+        userId: 'user_abc',
+        authToken: currentAuthToken,
+        pendingAuthorization: authGate.promise,
+      },
+      'send'
+    );
+    await vi.waitFor(() => {
+      expect(preflightSessionRuntime).toHaveBeenCalledOnce();
+      expect(getRuntimeAuthorizationStatus).toHaveBeenCalledOnce();
+    });
+    expect(preflightExistingPromptModel).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+
+    authGate.reject(new TRPCError({ code: 'FORBIDDEN', message: 'Bot runtime stopped' }));
+    metadataGate.resolve(metadata);
+    statusGate.resolve({ state: 'active' });
+
+    await expect(pending).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Bot runtime stopped',
+    });
+    expect(preflightExistingPromptModel).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
   });
 

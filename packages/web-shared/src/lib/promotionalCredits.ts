@@ -247,25 +247,36 @@ export async function grantEntityCreditForCategory(
   return await grantCreditForCategoryConfig(entity, options, promotion);
 }
 
-export async function grantCreditForCategoryConfig(
-  entity: CreditEntity,
+type PromoGrantValidation =
+  | { success: true; amount_usd: number; promoCap: number | undefined }
+  | {
+      success: false;
+      result: { success: false; message: string; errorCode: PromoRedemptionErrorCode };
+    };
+
+function validatePromoGrant(
   options: GrantCreditOptions,
   promotion: PromoCreditCategoryConfig
-): Promise<GrantCreditResult> {
-  const user = entity.user;
+): PromoGrantValidation {
   if (options.counts_as_selfservice && !promotion.is_user_selfservicable) {
     return {
       success: false,
-      message: 'Invalid promotional code',
-      errorCode: PROMO_REDEMPTION_ERROR_CODES.invalid,
+      result: {
+        success: false,
+        message: 'Invalid promotional code',
+        errorCode: PROMO_REDEMPTION_ERROR_CODES.invalid,
+      },
     };
   }
 
   if (promotion.promotion_ends_at && new Date() > promotion.promotion_ends_at) {
     return {
       success: false,
-      message: 'This promotional code has expired',
-      errorCode: PROMO_REDEMPTION_ERROR_CODES.expired,
+      result: {
+        success: false,
+        message: 'This promotional code has expired',
+        errorCode: PROMO_REDEMPTION_ERROR_CODES.expired,
+      },
     };
   }
 
@@ -273,20 +284,41 @@ export async function grantCreditForCategoryConfig(
   if (amount_usd === undefined) {
     return {
       success: false,
-      message: `Missing required amount_usd for credit category ${promotion.credit_category}`,
-      errorCode: PROMO_REDEMPTION_ERROR_CODES.missing_amount,
+      result: {
+        success: false,
+        message: `Missing required amount_usd for credit category ${promotion.credit_category}`,
+        errorCode: PROMO_REDEMPTION_ERROR_CODES.missing_amount,
+      },
     };
   }
 
   const promoCap = promotion.total_redemptions_allowed;
-  const capped = typeof promoCap === 'number';
-  if (capped && promoCap <= 0) {
+  if (typeof promoCap === 'number' && promoCap <= 0) {
     return {
       success: false,
-      message: `This promotional code ${GRANT_MSG_CAP_REACHED}`,
-      errorCode: PROMO_REDEMPTION_ERROR_CODES.cap_reached,
+      result: {
+        success: false,
+        message: `This promotional code ${GRANT_MSG_CAP_REACHED}`,
+        errorCode: PROMO_REDEMPTION_ERROR_CODES.cap_reached,
+      },
     };
   }
+
+  return { success: true, amount_usd, promoCap };
+}
+
+export async function grantCreditForCategoryConfig(
+  entity: CreditEntity,
+  options: GrantCreditOptions,
+  promotion: PromoCreditCategoryConfig
+): Promise<GrantCreditResult> {
+  const user = entity.user;
+  const validation = validatePromoGrant(options, promotion);
+  if (!validation.success) {
+    return validation.result;
+  }
+  const { amount_usd, promoCap } = validation;
+  const capped = typeof promoCap === 'number';
   const useCapCache = !options.dbOrTx;
   if (capped && useCapCache && isPromoCapCachedExhausted(promotion.credit_category, promoCap)) {
     return {
@@ -417,26 +449,11 @@ export async function grantBulkPersonalCreditsForCategoryConfig(
 ): Promise<GrantCreditResult[]> {
   if (users.length === 0) return [];
 
-  if (options.counts_as_selfservice && !promotion.is_user_selfservicable) {
-    return users.map(() => ({ success: false, message: 'Invalid promotional code' }));
+  const validation = validatePromoGrant(options, promotion);
+  if (!validation.success) {
+    return users.map(() => ({ ...validation.result }));
   }
-  if (promotion.promotion_ends_at && new Date() > promotion.promotion_ends_at) {
-    return users.map(() => ({ success: false, message: 'This promotional code has expired' }));
-  }
-  const amount_usd = options.amount_usd ?? promotion.amount_usd;
-  if (amount_usd === undefined) {
-    return users.map(() => ({
-      success: false,
-      message: `Missing required amount_usd for credit category ${promotion.credit_category}`,
-    }));
-  }
-  const promoCap = promotion.total_redemptions_allowed;
-  if (typeof promoCap === 'number' && promoCap <= 0) {
-    return users.map(() => ({
-      success: false,
-      message: `This promotional code ${GRANT_MSG_CAP_REACHED}`,
-    }));
-  }
+  const { amount_usd, promoCap } = validation;
 
   const requiresPerUserFlow =
     typeof promoCap === 'number' ||
@@ -446,8 +463,20 @@ export async function grantBulkPersonalCreditsForCategoryConfig(
 
   const grantOne = async (user: BulkPromoGrantUser): Promise<GrantCreditResult> => {
     try {
+      const [fullUser] = await db
+        .select()
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, user.id))
+        .limit(1);
+      if (!fullUser) {
+        return {
+          success: false,
+          message: `User ${user.id} not found`,
+          errorCode: 'user_not_found',
+        };
+      }
       return await grantCreditForCategoryConfig(
-        { user: user as User, organization: null },
+        { user: fullUser, organization: null },
         options,
         promotion
       );

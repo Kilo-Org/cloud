@@ -63,15 +63,12 @@ const MAX_REPORTED_FLAGS = 100;
 /** A resolved PostHog flag value; `undefined` means the flag has no value. */
 type FlagValue = string | boolean | undefined;
 
-/** One read's answer: the variant value, or the flag's JSON payload (the two read kinds). */
-type FlagAnswer = { read: 'value'; value: FlagValue } | { read: 'payload'; payload: unknown };
-
 /** One read attempt, settled: either the SDK's answer or the reason there is none. */
-type FlagReadResult = { ok: true; answer: FlagAnswer } | { ok: false; error: unknown };
+type FlagReadResult = { ok: true; value: FlagValue } | { ok: false; error: unknown };
 
 /** One key's cache state. A key is in exactly one of these states. */
 type FlagCacheEntry =
-  | { kind: 'fresh'; answer: FlagAnswer; readAt: number }
+  | { kind: 'fresh'; value: FlagValue; readAt: number }
   | { kind: 'failed'; retryAfterMs: number; misses: number }
   | { kind: 'reading'; result: Promise<FlagReadResult> };
 
@@ -120,8 +117,6 @@ function shouldReportFailure(flagName: string, now: number): boolean {
 type FlagRead = {
   flagName: string;
   distinctId: string;
-  /** Whether this read wants the variant value or the flag's payload. */
-  read: 'value' | 'payload';
   /** Span operation recorded around the PostHog read. */
   op: string;
   /** Sentry `source` tag applied to the reported failure. */
@@ -139,12 +134,12 @@ type FlagRead = {
  * `JSON.stringify` keeps the encoding injective so no two property sets can
  * share a key. An absent and an empty object are the same key.
  */
-function cacheKey({ flagName, distinctId, personProperties, read }: FlagRead): string {
+function cacheKey({ flagName, distinctId, personProperties }: FlagRead): string {
   const entries = Object.entries(personProperties ?? {}).sort(([left], [right]) =>
     left < right ? -1 : left > right ? 1 : 0
   );
   const properties = entries.length > 0 ? JSON.stringify(entries) : '';
-  return `${flagName}\u0000${distinctId}\u0000${read}\u0000${properties}`;
+  return `${flagName}\u0000${distinctId}\u0000${properties}`;
 }
 
 /** Store an entry as the most recently used key, keeping the map under its cap. */
@@ -180,35 +175,25 @@ async function readFromPostHog({
   flagName,
   distinctId,
   personProperties,
-  read,
   op,
 }: FlagRead): Promise<FlagReadResult> {
   const deadline = Promise.withResolvers<typeof READ_TIMED_OUT>();
   const timer = setTimeout(deadline.resolve, FLAG_READ_TIMEOUT_MS, READ_TIMED_OUT);
 
   try {
-    const answer = await Promise.race([
-      startSpan({ name: flagName, op }, async (): Promise<FlagAnswer> => {
-        if (read === 'payload') {
-          return {
-            read: 'payload',
-            payload: await posthogClient.getFeatureFlagPayload(flagName, distinctId),
-          };
-        }
-        return {
-          read: 'value',
-          value: await posthogClient.getFeatureFlag(flagName, distinctId, { personProperties }),
-        };
+    const value = await Promise.race([
+      startSpan({ name: flagName, op }, async (): Promise<FlagValue> => {
+        return await posthogClient.getFeatureFlag(flagName, distinctId, { personProperties });
       }),
       deadline.promise,
     ]);
-    if (answer === READ_TIMED_OUT) {
+    if (value === READ_TIMED_OUT) {
       return {
         ok: false,
         error: new Error(`PostHog flag read did not answer within ${FLAG_READ_TIMEOUT_MS}ms`),
       };
     }
-    return { ok: true, answer };
+    return { ok: true, value };
   } catch (error) {
     return { ok: false, error };
   } finally {
@@ -225,7 +210,7 @@ async function readFromPostHog({
  * report by the number of distinct ids — then returns `undefined` so each caller
  * applies its own failure default.
  */
-async function readFlag(meta: FlagRead): Promise<FlagAnswer | undefined> {
+async function readFlag(meta: FlagRead): Promise<FlagValue> {
   const key = cacheKey(meta);
   const entry = flagCache.get(key);
   const now = Date.now();
@@ -236,7 +221,7 @@ async function readFlag(meta: FlagRead): Promise<FlagAnswer | undefined> {
 
   if (entry?.kind === 'fresh' && now - entry.readAt < FLAG_CACHE_TTL_MS) {
     storeEntry(key, entry);
-    return entry.answer;
+    return entry.value;
   }
   if (entry?.kind === 'failed' && now < entry.retryAfterMs) {
     storeEntry(key, entry);
@@ -245,7 +230,7 @@ async function readFlag(meta: FlagRead): Promise<FlagAnswer | undefined> {
   if (entry?.kind === 'reading') {
     storeEntry(key, entry);
     const result = await entry.result;
-    return result.ok ? result.answer : undefined;
+    return result.ok ? result.value : undefined;
   }
 
   const result = readFromPostHog(meta);
@@ -253,8 +238,8 @@ async function readFlag(meta: FlagRead): Promise<FlagAnswer | undefined> {
   const settled = await result;
 
   if (settled.ok) {
-    storeEntry(key, { kind: 'fresh', answer: settled.answer, readAt: Date.now() });
-    return settled.answer;
+    storeEntry(key, { kind: 'fresh', value: settled.value, readAt: Date.now() });
+    return settled.value;
   }
 
   if (shouldReportFailure(meta.flagName, Date.now())) {
@@ -283,12 +268,6 @@ export function resetFeatureFlagCache(): void {
   flagLastReportedAt.clear();
 }
 
-/** The variant value of one flag, or undefined on absence/failure. */
-async function readValue(meta: Omit<FlagRead, 'read'>): Promise<FlagValue> {
-  const answer = await readFlag({ ...meta, read: 'value' });
-  return answer?.read === 'value' ? answer.value : undefined;
-}
-
 /**
  * Reads a flag's variant value. For a multivariate flag this is the variant key
  * (`off`, `internal`, `10`, ...); an unset or unreadable flag answers `undefined`.
@@ -297,7 +276,7 @@ export async function readFeatureFlagValue(
   flagName: string,
   distinctId: string = 'server-config-fetch'
 ): Promise<FlagValue> {
-  return readValue({
+  return readFlag({
     flagName,
     distinctId,
     op: 'posthog-feature-flag-value',
@@ -305,25 +284,6 @@ export async function readFeatureFlagValue(
     logMessage: "Error reading feature flag value '%s':",
     extra: { flagName },
   });
-}
-
-/** A successful read can have no payload; an unavailable read must not be treated as empty. */
-export async function readFeatureFlagPayload(
-  flagName: string,
-  distinctId: string = 'server-config-fetch'
-): Promise<{ status: 'ok'; payload: unknown } | { status: 'unavailable' }> {
-  const answer = await readFlag({
-    flagName,
-    distinctId,
-    read: 'payload',
-    op: 'posthog-feature-flag-payload',
-    source: 'posthog_feature_flag_payload',
-    logMessage: "Error reading feature flag payload '%s':",
-    extra: { flagName },
-  });
-  return answer?.read === 'payload' && answer.payload !== undefined
-    ? { status: 'ok', payload: answer.payload }
-    : { status: 'unavailable' };
 }
 
 /**
@@ -338,7 +298,7 @@ export async function isFeatureFlagEnabled(
   distinctId: string = 'server-config-fetch'
 ): Promise<boolean> {
   return Boolean(
-    await readValue({
+    await readFlag({
       flagName,
       distinctId,
       op: 'posthog-feature-flag',
@@ -371,7 +331,7 @@ export async function isReleaseToggleEnabled(
   personProperties?: Record<string, string>
 ): Promise<boolean> {
   return (
-    (await readValue({
+    (await readFlag({
       flagName,
       distinctId,
       op: 'posthog-feature-flag-boolean',

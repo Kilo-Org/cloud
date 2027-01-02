@@ -1,6 +1,9 @@
 import 'server-only';
 
-import { CODE_REVIEW_CANCELLATION_MESSAGES } from '@kilocode/app-shared/code-review';
+import {
+  CODE_REVIEW_CANCELLATION_MESSAGES,
+  type CancelReviewTerminalReason,
+} from '@kilocode/app-shared/code-review';
 import { and, eq, isNull } from 'drizzle-orm';
 import { agent_configs, organizations, platform_integrations } from '@kilocode/db/schema';
 import { CodeReviewAgentConfigSchema } from '@kilocode/db/schema-types';
@@ -154,17 +157,23 @@ export function bitbucketPullRequestLockKey(input: {
 }
 
 export async function interruptCancelledReviews(
-  cancelledReviews: CancelledReviewRow[]
+  cancelledReviews: CancelledReviewRow[],
+  options?: {
+    message?: string;
+    terminalReason?: CancelReviewTerminalReason;
+  }
 ): Promise<void> {
+  const message = options?.message ?? CODE_REVIEW_CANCELLATION_MESSAGES.bitbucketPullRequestChanged;
+  const terminalReason = options?.terminalReason ?? 'superseded';
   await Promise.allSettled(
     cancelledReviews
       .filter(review => review.prevStatus === 'queued' || review.prevStatus === 'running')
       .map(review =>
         codeReviewWorkerClient.cancelReview(
           review.id,
-          CODE_REVIEW_CANCELLATION_MESSAGES.bitbucketPullRequestChanged,
+          message,
           review.latestActiveAttemptId ?? undefined,
-          'superseded'
+          terminalReason
         )
       )
   );

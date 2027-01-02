@@ -4,13 +4,15 @@ import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as SessionAccess from '../../session-access.js';
 import type * as BalanceValidation from '../../balance-validation.js';
+import type * as ModelPreflightModule from '../../session/model-preflight.js';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import type { HonoContext } from '../../hono-context.js';
 import type { Env } from '../../types.js';
 
 const { sendRpc } = vi.hoisted(() => ({ sendRpc: vi.fn() }));
 
-vi.mock('../../session/model-preflight.js', () => ({
+vi.mock('../../session/model-preflight.js', async importOriginal => ({
+  ...(await importOriginal<typeof ModelPreflightModule>()),
   preflightSessionRuntime: vi.fn(async () => undefined),
   preflightExistingPromptModel: vi.fn(async () => undefined),
 }));

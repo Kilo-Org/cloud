@@ -84,3 +84,8 @@ export const logicalAssignmentFatal = JSON.parse(
 
 const moduleFatalDecoder = new TextDecoder('utf-8', { fatal: true });
 export const moduleFatalJson = JSON.parse(moduleFatalDecoder.decode(bytes));
+
+let statementFatalDecoder: TextDecoder | null = null;
+statementFatalDecoder ??= new TextDecoder('utf-8', { fatal: true });
+const statementFatalText = statementFatalDecoder.decode(bytes);
+export const statementLogicalAssignmentFatal = JSON.parse(statementFatalText);

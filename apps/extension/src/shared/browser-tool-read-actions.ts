@@ -328,9 +328,10 @@ const normalizeConsoleLevel = (raw: string): ConsoleLevel => {
 };
 
 /**
- * Console messages buffered since the last top-level navigation, filtered by
- * severity. The session clears its buffer when the document is replaced, so
- * no in-page timing value is needed to scope messages to the current document.
+ * Applies the severity threshold to console messages the caller has already
+ * scoped. The session resets its since-navigation scope at each top-level
+ * navigation and clears the retained buffer only on a cross-origin navigation,
+ * so this function performs filtering only and does not scope messages itself.
  */
 const filterConsoleMessages = (
   messages: readonly BrowserConsoleMessage[],
@@ -666,9 +667,10 @@ interface ScreenshotClip {
 }
 
 /**
- * Shifts document-space boxes into another image origin (a viewport capture
- * starts at the scroll position). Nothing is dropped: the painter clamps boxes
- * that fall outside the image.
+ * Converts viewport-relative probe boxes into document space by adding the
+ * scroll position. Callers use the result for full-page and element-clip
+ * captures; viewport captures keep the boxes unchanged. Nothing is dropped:
+ * the painter clamps boxes that fall outside the image.
  */
 const translateBoxes = (
   boxes: readonly ScreenshotBox[],

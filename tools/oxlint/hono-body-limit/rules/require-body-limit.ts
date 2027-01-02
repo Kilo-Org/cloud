@@ -534,13 +534,75 @@ function isContextReqJsonCall(
   );
 }
 
+function localFunctionsForCallee(
+  sourceCode: SourceCode,
+  callee: ESTree.Expression,
+  usageNode: ESTree.Node
+): FunctionNode[] {
+  const target = unwrap(callee);
+  if (isFunctionNode(target)) return [target];
+  if (target.type !== 'Identifier') return [];
+  const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+  if (variable === null) return [];
+  const values = variableValuesAtUse(variable, usageNode);
+  if (values === null) return [];
+  return values.filter(isFunctionNode);
+}
+
+function parameterIdentifierAt(fn: FunctionNode, index: number): ESTree.Identifier | null {
+  const parameter = fn.params[index];
+  if (parameter === undefined) return null;
+  const target = parameter.type === 'AssignmentPattern' ? parameter.left : parameter;
+  return target.type === 'Identifier' ? target : null;
+}
+
+type HelperContextCall = {
+  readonly fn: FunctionNode;
+  readonly parameter: ESTree.Identifier;
+};
+
+function helperContextCalls(
+  sourceCode: SourceCode,
+  call: ESTree.CallExpression,
+  parameter: ESTree.Identifier
+): HelperContextCall[] {
+  const contextVariable = resolveVariable(
+    sourceCode,
+    parameter as unknown as ESTree.IdentifierReference
+  );
+  if (contextVariable === null) return [];
+  const functions = localFunctionsForCallee(sourceCode, call.callee, call);
+  if (functions.length === 0) return [];
+
+  const helperCalls: HelperContextCall[] = [];
+  for (let index = 0; index < call.arguments.length; index += 1) {
+    const argument = call.arguments[index];
+    if (argument === undefined || argument.type === 'SpreadElement') continue;
+    const target = unwrap(argument);
+    if (target.type !== 'Identifier') continue;
+    const argumentVariable = resolveVariable(
+      sourceCode,
+      target as unknown as ESTree.IdentifierReference
+    );
+    if (argumentVariable === null || argumentVariable !== contextVariable) continue;
+    for (const fn of functions) {
+      const helperParameter = parameterIdentifierAt(fn, index);
+      if (helperParameter !== null) {
+        helperCalls.push({ fn, parameter: helperParameter });
+      }
+    }
+  }
+  return helperCalls;
+}
+
 function collectMissingJsonReads(
   sourceCode: SourceCode,
   node: ESTree.Node,
   fn: FunctionNode,
   parameter: ESTree.Identifier,
   reported: Set<ESTree.CallExpression>,
-  matches: ESTree.CallExpression[]
+  matches: ESTree.CallExpression[],
+  functions: Set<FunctionNode> = new Set([fn])
 ): void {
   if (
     node.type === 'CallExpression' &&
@@ -550,8 +612,24 @@ function collectMissingJsonReads(
     reported.add(node);
     matches.push(node);
   }
+  if (node.type === 'CallExpression') {
+    for (const helper of helperContextCalls(sourceCode, node, parameter)) {
+      if (functions.has(helper.fn)) continue;
+      const nextFunctions = new Set(functions);
+      nextFunctions.add(helper.fn);
+      collectMissingJsonReads(
+        sourceCode,
+        helper.fn.body,
+        helper.fn,
+        helper.parameter,
+        reported,
+        matches,
+        nextFunctions
+      );
+    }
+  }
   for (const child of childNodes(node)) {
-    collectMissingJsonReads(sourceCode, child, fn, parameter, reported, matches);
+    collectMissingJsonReads(sourceCode, child, fn, parameter, reported, matches, functions);
   }
 }
 

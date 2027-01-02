@@ -41,6 +41,7 @@ export const SIGNALS_ENV = {
 } as const;
 
 export const MAX_FINDINGS_PER_RUN = 100;
+export const MAX_WEBHOOK_CONCURRENCY = 4;
 export const WEBHOOK_TIMEOUT_MS = 5000;
 /** Overall webhook dispatch budget for one run; later POSTs defer to the next run. */
 export const WEBHOOK_RUN_BUDGET_MS = 25_000;
@@ -328,72 +329,84 @@ export async function runSignalRunner(
   );
   summary.evaluated = bounded.length;
 
+  type WorkItem = { fingerprint: string; run: () => Promise<void> | void };
+  const findingWork: WorkItem[] = [];
+  const silentWork: WorkItem[] = [];
+
   for (const finding of bounded) {
-    const prior = current(finding.fingerprint);
-    const priorEpisode = prior?.episode ?? createClosedEpisode();
-    const dispatchedOpen = prior?.dispatchedOpen ?? false;
-    const baselineSeeded = prior?.baselineSeeded === true;
-    const baselineGated =
-      input.baselineDetectors.has(finding.detectorId) ||
-      (finding.source !== undefined && input.baselineSources?.has(finding.source) === true);
+    findingWork.push({
+      fingerprint: finding.fingerprint,
+      run: async () => {
+        const prior = current(finding.fingerprint);
+        const priorEpisode = prior?.episode ?? createClosedEpisode();
+        const dispatchedOpen = prior?.dispatchedOpen ?? false;
+        const baselineSeeded = prior?.baselineSeeded === true;
+        const baselineGated =
+          input.baselineDetectors.has(finding.detectorId) ||
+          (finding.source !== undefined && input.baselineSources?.has(finding.source) === true);
 
-    if (baselineGated) {
-      const episode = seedBaselineEpisode(priorEpisode, deps.nowMs);
-      if (payloadFor(finding, episode) === null) continue;
-      summary.changed.set(finding.fingerprint, {
-        episode,
-        finding,
-        dispatchedOpen,
-        baselineSeeded: true,
-      });
-      logJson(deps, {
-        event: 'o11y.signal.baseline',
-        fingerprint: finding.fingerprint,
-        detectorId: finding.detectorId,
-      });
-      continue;
-    }
+        if (baselineGated) {
+          const episode = seedBaselineEpisode(priorEpisode, deps.nowMs);
+          if (payloadFor(finding, episode) === null) return;
+          summary.changed.set(finding.fingerprint, {
+            episode,
+            finding,
+            dispatchedOpen,
+            baselineSeeded: true,
+          });
+          logJson(deps, {
+            event: 'o11y.signal.baseline',
+            fingerprint: finding.fingerprint,
+            detectorId: finding.detectorId,
+          });
+          return;
+        }
 
-    const transition = transitionSignalEpisode(priorEpisode, { kind: 'above', atMs: deps.nowMs });
-    if (transition.notify) {
-      // A notify transition is committed only after delivery; every other
-      // outcome leaves the prior state, so the next run notifies again.
-      const outcome = await deliver(finding, transition.state, transition.transition);
-      if (outcome === 'dispatched') {
+        const transition = transitionSignalEpisode(priorEpisode, {
+          kind: 'above',
+          atMs: deps.nowMs,
+        });
+        if (transition.notify) {
+          // A notify transition is committed only after delivery; every other
+          // outcome leaves the prior state, so the next run notifies again.
+          const outcome = await deliver(finding, transition.state, transition.transition);
+          if (outcome === 'dispatched') {
+            summary.changed.set(finding.fingerprint, {
+              episode: transition.state,
+              finding,
+              dispatchedOpen: config.dispatchMode === 'webhook',
+            });
+          }
+          return;
+        }
+        if (
+          config.dispatchMode === 'webhook' &&
+          chronicNotificationOwed(transition.state, dispatchedOpen, baselineSeeded)
+        ) {
+          // One-shot delivery for a chronic episode seeded while its baseline was
+          // collecting: 2xx marks it dispatched and clears baselineSeeded so later
+          // chronic ticks stay silent. Shadow mode never marks it dispatched, so
+          // switching to webhook still opens once.
+          const outcome = await deliver(finding, transition.state, 'chronic->chronic');
+          if (outcome === 'dispatched') {
+            summary.changed.set(finding.fingerprint, {
+              episode: transition.state,
+              finding,
+              dispatchedOpen: config.dispatchMode === 'webhook',
+            });
+          }
+          return;
+        }
+        // Non-notify progress (open->open, resolving->open, ...) persists with
+        // the latest evidence; it owes no POST.
+        if (payloadFor(finding, transition.state) === null) return;
         summary.changed.set(finding.fingerprint, {
           episode: transition.state,
           finding,
-          dispatchedOpen: config.dispatchMode === 'webhook',
+          dispatchedOpen,
+          ...(baselineSeeded ? { baselineSeeded: true } : {}),
         });
-      }
-      continue;
-    }
-    if (
-      config.dispatchMode === 'webhook' &&
-      chronicNotificationOwed(transition.state, dispatchedOpen, baselineSeeded)
-    ) {
-      // One-shot delivery for a chronic episode seeded while its baseline was
-      // collecting: 2xx marks it dispatched and clears baselineSeeded so later
-      // chronic ticks stay silent. Shadow mode never marks it dispatched, so
-      // switching to webhook still opens once.
-      const outcome = await deliver(finding, transition.state, 'chronic->chronic');
-      if (outcome === 'dispatched') {
-        summary.changed.set(finding.fingerprint, {
-          episode: transition.state,
-          finding,
-          dispatchedOpen: config.dispatchMode === 'webhook',
-        });
-      }
-      continue;
-    }
-    // Non-notify progress (open->open, resolving->open, ...) persists with
-    // the latest evidence; it owes no POST.
-    if (payloadFor(finding, transition.state) === null) continue;
-    summary.changed.set(finding.fingerprint, {
-      episode: transition.state,
-      finding,
-      dispatchedOpen,
-      ...(baselineSeeded ? { baselineSeeded: true } : {}),
+      },
     });
   }
 
@@ -407,27 +420,83 @@ export async function runSignalRunner(
     if (findingSource !== undefined && input.unavailableSources?.has(findingSource) === true) {
       continue;
     }
-    const transition = transitionSignalEpisode(prior.episode, { kind: 'below', atMs: deps.nowMs });
-    if (!transition.stateChanged) continue;
-    const closes = transition.state.state === 'closed' && prior.episode.state !== 'closed';
-    const { baselineSeeded: priorBaselineSeeded, ...priorWithoutSeeded } = prior;
-    if (!closes || !prior.dispatchedOpen) {
-      // Resolving clears any baseline seed; still-active baseline episodes keep it.
-      summary.changed.set(fingerprint, {
-        ...priorWithoutSeeded,
-        episode: transition.state,
-        ...(!closes && priorBaselineSeeded === true ? { baselineSeeded: true } : {}),
-      });
-      continue;
-    }
-    const outcome = await deliver(prior.finding, transition.state, transition.transition);
-    if (outcome === 'dispatched') {
-      summary.changed.set(fingerprint, {
-        ...priorWithoutSeeded,
-        episode: transition.state,
-        dispatchedOpen: false,
-      });
-    }
+    silentWork.push({
+      fingerprint,
+      run: async () => {
+        const transition = transitionSignalEpisode(prior.episode, {
+          kind: 'below',
+          atMs: deps.nowMs,
+        });
+        if (!transition.stateChanged) return;
+        const closes = transition.state.state === 'closed' && prior.episode.state !== 'closed';
+        const { baselineSeeded: priorBaselineSeeded, ...priorWithoutSeeded } = prior;
+        if (!closes || !prior.dispatchedOpen) {
+          // Resolving clears any baseline seed; still-active baseline episodes keep it.
+          summary.changed.set(fingerprint, {
+            ...priorWithoutSeeded,
+            episode: transition.state,
+            ...(!closes && priorBaselineSeeded === true ? { baselineSeeded: true } : {}),
+          });
+          return;
+        }
+        const outcome = await deliver(prior.finding, transition.state, transition.transition);
+        if (outcome === 'dispatched') {
+          summary.changed.set(fingerprint, {
+            ...priorWithoutSeeded,
+            episode: transition.state,
+            dispatchedOpen: false,
+          });
+        }
+      },
+    });
   }
+
+  // Dispatch independent work through a bounded, work-conserving pool. Findings take priority
+  // over silent-episode closes, and repeated findings of one fingerprint run strictly in input
+  // order so each sees the state left by the preceding attempt.
+  let activeCount = 0;
+  let pumping = false;
+  const activeFingerprints = new Set<string>();
+  let resolveAll: () => void = () => undefined;
+  const allDone = new Promise<void>(resolve => {
+    resolveAll = resolve;
+  });
+
+  function takeNextWork(): WorkItem | undefined {
+    for (const queue of [findingWork, silentWork]) {
+      const index = queue.findIndex(item => !activeFingerprints.has(item.fingerprint));
+      if (index !== -1) return queue.splice(index, 1)[0];
+    }
+    return undefined;
+  }
+
+  function maybeFinish(): void {
+    if (activeCount === 0 && findingWork.length === 0 && silentWork.length === 0) resolveAll();
+  }
+
+  function pump(): void {
+    if (pumping) return;
+    pumping = true;
+    try {
+      while (activeCount < MAX_WEBHOOK_CONCURRENCY) {
+        const item = takeNextWork();
+        if (item === undefined) break;
+        activeFingerprints.add(item.fingerprint);
+        activeCount += 1;
+        void Promise.resolve(item.run()).finally(() => {
+          activeFingerprints.delete(item.fingerprint);
+          activeCount -= 1;
+          pump();
+          maybeFinish();
+        });
+      }
+    } finally {
+      pumping = false;
+    }
+    maybeFinish();
+  }
+
+  pump();
+  await allDone;
   return summary;
 }

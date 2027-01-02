@@ -3857,32 +3857,46 @@ describe('api request log export', () => {
     expect(byField.get('enkrypt')).toContain(canary.enkryptMarker);
   });
 
-  it('fetches api request log payload blobs concurrently within a page', async () => {
-    const firstKey = apiRequestLogBlobKey({
-      id: 'first-id',
-      created_at: '2026-08-02T00:00:00.000Z',
-    });
-    const secondKey = apiRequestLogBlobKey({
-      id: 'second-id',
-      created_at: '2026-08-02T00:00:00.000Z',
-    });
+  it('fetches api request log payload blobs concurrently within a page and bounds in-flight reads', async () => {
+    const blobKey = (id: string) =>
+      apiRequestLogBlobKey({ id, created_at: '2026-08-02T00:00:00.000Z' });
+    const firstKey = blobKey('first-id');
+    const secondKey = blobKey('second-id');
+    const thirdKey = blobKey('third-id');
     const secondStarted = concurrencyGate();
+    const firstFinished = concurrencyGate();
+    let firstResolved = false;
+    let thirdStartedAfterFirstFinished = false;
     const readApiRequestLogBlob = async (key: string) => {
       if (key === firstKey) {
-        await withDeadline(
-          secondStarted.opened,
-          'first payload fetch waited for a second fetch that never started'
-        );
-        return JSON.stringify({ version: 2, request: {}, response: 'first', error: null });
+        try {
+          await withDeadline(
+            secondStarted.opened,
+            'first payload fetch waited for a second fetch that never started'
+          );
+          return JSON.stringify({ version: 2, request: {}, response: 'first', error: null });
+        } finally {
+          firstResolved = true;
+          firstFinished.open();
+        }
       }
-      secondStarted.open();
-      return JSON.stringify({ version: 2, request: {}, response: 'second', error: null });
+      if (key === secondKey) {
+        secondStarted.open();
+        await withDeadline(
+          firstFinished.opened,
+          'second payload fetch outlived the first fetch without being released'
+        );
+        return JSON.stringify({ version: 2, request: {}, response: 'second', error: null });
+      }
+      thirdStartedAfterFirstFinished = firstResolved;
+      return JSON.stringify({ version: 2, request: {}, response: 'third', error: null });
     };
     const adapter = requireAdapter(
       createSourceAdapters({
         warehouseQuery: async () => [
           { ...LOG_ROW, id: 'first-id', created_at: '2026-08-02T00:00:00.000Z' },
           { ...LOG_ROW, id: 'second-id', created_at: '2026-08-02T00:00:00.000Z' },
+          { ...LOG_ROW, id: 'third-id', created_at: '2026-08-02T00:00:00.000Z' },
         ],
         readApiRequestLogBlob,
       }),
@@ -3891,10 +3905,11 @@ describe('api request log export', () => {
 
     const page = await adapter.readPage?.(LOG_INPUT);
 
-    expect(secondKey).not.toBe(firstKey);
+    expect(new Set([firstKey, secondKey, thirdKey]).size).toBe(3);
+    expect(thirdStartedAfterFirstFinished).toBe(true);
     expect(
       page?.records.filter(record => record.field === 'response').map(record => record.value)
-    ).toEqual(['first', 'second']);
+    ).toEqual(['first', 'second', 'third']);
   });
 
   it('emits null payload fields when the object is missing or unparseable', async () => {
@@ -4067,28 +4082,46 @@ describe('v2 sessions and closed turns export', () => {
     expect(orgPage?.nextCursor).toBeNull();
   });
 
-  it('fetches cli_sessions_v2 transcripts concurrently within a page in row order', async () => {
+  it('fetches cli_sessions_v2 transcripts concurrently within a page, in row order and bounded', async () => {
     const secondStarted = concurrencyGate();
+    const firstFinished = concurrencyGate();
+    let firstResolved = false;
+    let thirdStartedAfterFirstFinished = false;
     const { adapters } = sessionHarness({
       rows: [
         { ...SESSION_ROW, session_id: 'ses_first', title: 'first' },
         { ...SESSION_ROW, session_id: 'ses_second', title: 'second' },
+        { ...SESSION_ROW, session_id: 'ses_third', title: 'third' },
       ],
       transcript: async input => {
         if (input.sessionId === 'ses_first') {
-          await withDeadline(
-            secondStarted.opened,
-            'first transcript fetch waited for a second fetch that never started'
-          );
-          return 'first transcript';
+          try {
+            await withDeadline(
+              secondStarted.opened,
+              'first transcript fetch waited for a second fetch that never started'
+            );
+            return 'first transcript';
+          } finally {
+            firstResolved = true;
+            firstFinished.open();
+          }
         }
-        secondStarted.open();
-        return 'second transcript';
+        if (input.sessionId === 'ses_second') {
+          secondStarted.open();
+          await withDeadline(
+            firstFinished.opened,
+            'second transcript fetch outlived the first fetch without being released'
+          );
+          return 'second transcript';
+        }
+        thirdStartedAfterFirstFinished = firstResolved;
+        return 'third transcript';
       },
     });
 
     const page = await requireAdapter(adapters, 'cli_sessions_v2').readPage?.(READ_PAGE_INPUT);
 
+    expect(thirdStartedAfterFirstFinished).toBe(true);
     expect(
       page?.records
         .filter(record => record.field === 'transcript')
@@ -4096,6 +4129,7 @@ describe('v2 sessions and closed turns export', () => {
     ).toEqual([
       { id: 'ses_first.owner-user', value: 'first transcript' },
       { id: 'ses_second.owner-user', value: 'second transcript' },
+      { id: 'ses_third.owner-user', value: 'third transcript' },
     ]);
   });
 

@@ -831,22 +831,31 @@ describe('refreshFilePartUrl', () => {
 
   it('shares one in-flight set with the sweep so a retry presign is not duplicated', async () => {
     const uuid = '11111111-1111-4111-8111-111111111111';
+    const uuid2 = '22222222-2222-4222-8222-222222222222';
+    // Neither part is due on mount (expiry > 120s), but both come due on the
+    // first 30s sweep tick.
     cacheRenewableEntry(
       'part-1',
       { uuid, filename: 'a.png' },
-      { url: `${R2_URL}/old`, urlExpiresAt: Date.now() - 1000 }
+      { url: `${R2_URL}/old`, urlExpiresAt: Date.now() + 130_000 }
     );
-    // Mount an unrelated, non-due part so the shared sweeper starts without
-    // touching part-1.
     cacheRenewableEntry(
       'part-2',
-      { uuid: '22222222-2222-4222-8222-222222222222', filename: 'b.png' },
-      { url: `${R2_URL}/old2`, urlExpiresAt: Date.now() + 900_000 }
+      { uuid: uuid2, filename: 'b.png' },
+      { url: `${R2_URL}/old2`, urlExpiresAt: Date.now() + 130_000 }
     );
-    await mountProbe(makeFilePart('part-2', '22222222-2222-4222-8222-222222222222', 'b.png'));
+    await mountProbe(makeFilePart('part-1', uuid, 'a.png'));
+    await mountProbe(makeFilePart('part-2', uuid2, 'b.png'));
 
-    // A retry presign that stays in flight across the sweep tick.
-    getAttachmentDownloadUrlMutate.mockReturnValue(new Promise<never>(() => undefined));
+    // A retry presign that stays in flight across the sweep tick, and a
+    // successful renewal for part-2 so the sweep provably executes.
+    getAttachmentDownloadUrlMutate
+      .mockReturnValueOnce(new Promise<never>(() => undefined))
+      .mockResolvedValueOnce({
+        signedUrl: `${R2_URL}/new2`,
+        key: 'k',
+        expiresAt: '2099-01-01T00:00:00Z',
+      });
 
     act(() => {
       void refreshFilePartUrl('part-1');
@@ -856,9 +865,22 @@ describe('refreshFilePartUrl', () => {
     expect(getFilePartCacheEntry('part-1')?.renewing).toBe(true);
 
     advance(30_000);
+    await flushMicrotasks();
 
-    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(1);
+    // part-2's renewal proves the sweep ran; part-1 was not presigned a second
+    // time by the sweep while its refresh was already in flight.
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(2);
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenNthCalledWith(1, {
+      messageUuid: uuid,
+      filename: 'a.png',
+    });
+    expect(getAttachmentDownloadUrlMutate).toHaveBeenNthCalledWith(2, {
+      messageUuid: uuid2,
+      filename: 'b.png',
+    });
     expect(getFilePartCacheEntry('part-1')?.renewing).toBe(true);
+    expect(getFilePartCacheEntry('part-2')?.url).toBe(`${R2_URL}/new2`);
+    expect(getFilePartCacheEntry('part-2')).not.toHaveProperty('renewing');
   });
 
   it('no-ops a retry during an in-flight sweep presign without clearing renewing early', async () => {

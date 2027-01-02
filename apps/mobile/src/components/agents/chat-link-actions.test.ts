@@ -1,5 +1,5 @@
 import * as Clipboard from 'expo-clipboard';
-import { Share } from 'react-native';
+import { AccessibilityInfo, Share } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner-native';
 
@@ -16,6 +16,7 @@ import {
 
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
   Share: { share: vi.fn(), dismissedAction: 'dismissedAction', sharedAction: 'sharedAction' },
 }));
 vi.mock('sonner-native', () => ({
@@ -23,9 +24,11 @@ vi.mock('sonner-native', () => ({
 }));
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
 
-// Share.share is a jest/vitest mock function assigned via vi.mock above, not a bound instance method.
+// Share.share and AccessibilityInfo.announceForAccessibility are vitest mock functions assigned via vi.mock above, not bound instance methods.
 // eslint-disable-next-line typescript-eslint/unbound-method -- see above
 const mockedShare = vi.mocked(Share.share);
+// eslint-disable-next-line typescript-eslint/unbound-method -- see above
+const mockedAnnounceForAccessibility = vi.mocked(AccessibilityInfo.announceForAccessibility);
 
 describe('chat link actions', () => {
   beforeEach(() => {
@@ -106,6 +109,7 @@ describe('chat link actions', () => {
       throw new Error('Expected a toast duration');
     }
     expect(options.duration).toBeGreaterThan(6000);
+    expect(mockedAnnounceForAccessibility).toHaveBeenCalledWith('Link copied');
   });
 
   it('retries only copying after a clipboard failure', async () => {
@@ -118,6 +122,7 @@ describe('chat link actions', () => {
     expect(toast.error).toHaveBeenCalledWith('Could not copy link', {
       action: { label: 'Try again', onClick: expect.any(Function) },
     });
+    expect(mockedAnnounceForAccessibility).toHaveBeenCalledWith('Could not copy link');
     const options = vi.mocked(toast.error).mock.calls[0]?.[1];
     if (!options?.action || typeof options.action !== 'object' || !('onClick' in options.action)) {
       throw new Error('Expected retry action');
@@ -140,6 +145,7 @@ describe('chat link actions', () => {
     expect(toast.error).toHaveBeenCalledWith('Could not copy link', {
       action: { label: 'Try again', onClick: expect.any(Function) },
     });
+    expect(mockedAnnounceForAccessibility).toHaveBeenCalledWith('Could not copy link');
   });
 
   it('shares the exact URL without treating dismissal as failure', async () => {
@@ -149,6 +155,7 @@ describe('chat link actions', () => {
 
     expect(mockedShare).toHaveBeenCalledWith({ message: 'https://kilo.ai/docs' });
     expect(toast.error).not.toHaveBeenCalled();
+    expect(mockedAnnounceForAccessibility).not.toHaveBeenCalled();
   });
 
   it('retries only sharing after a share failure', async () => {
@@ -161,6 +168,7 @@ describe('chat link actions', () => {
     expect(toast.error).toHaveBeenCalledWith('Could not share link', {
       action: { label: 'Try again', onClick: expect.any(Function) },
     });
+    expect(mockedAnnounceForAccessibility).toHaveBeenCalledWith('Could not share link');
     const options = vi.mocked(toast.error).mock.calls[0]?.[1];
     if (!options?.action || typeof options.action !== 'object' || !('onClick' in options.action)) {
       throw new Error('Expected retry action');

@@ -15,13 +15,7 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
-import {
-  SERVICE_ACCOUNT_EMAIL_DOMAIN,
-  SERVICE_ACCOUNT_USER_ID_PREFIX,
-  isServiceAccountUserId,
-  serviceAccountEmail,
-  serviceAccountUserId,
-} from '@kilocode/uts-contracts';
+import { serviceAccountEmail, serviceAccountUserId } from '@kilocode/uts-contracts';
 import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {
   lockLiveOrganizationForServiceAccountMutation,
@@ -31,17 +25,6 @@ import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-aut
 import { and, count, desc, eq, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
-export {
-  SERVICE_ACCOUNT_EMAIL_DOMAIN,
-  SERVICE_ACCOUNT_USER_ID_PREFIX,
-  isServiceAccountUserId,
-  serviceAccountEmail,
-  serviceAccountUserId,
-};
-export {
-  SERVICE_ACCOUNT_DELETED_REASON,
-  SERVICE_ACCOUNT_SUSPENDED_REASON,
-} from '@kilocode/web-shared/lib/organizations/service-account-teardown';
 export const DEFAULT_MAX_SERVICE_ACCOUNTS_PER_ORG = 100;
 
 export type ServiceAccountSummary = {

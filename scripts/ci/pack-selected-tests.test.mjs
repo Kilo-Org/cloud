@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { workspaceDirs } from '../affected-workspaces.mjs';
+import { WORKSPACE_EXCLUDES } from './full-inventory.mjs';
 import {
   MAX_BINS,
   MAX_MEMBERS_PER_BIN,
@@ -131,13 +133,30 @@ test('broad selection preserves every logical workspace and suite exactly once',
   assert.ok(!commands(flat(matrix)).some(c => /--shard=\d+\/(?:11|12)$/.test(c)));
 });
 
-test('every packable broad row carries an explicit measured weight', () => {
+test('every packable real workspace row carries an explicit measured weight', () => {
+  const root = fileURLToPath(new URL('../..', import.meta.url));
   const ctx = { runnerMedium: MED, runnerDefault: DEF, heartbeatResponsible: false };
-  const unmeasured = broad()
-    .filter(member => isPackable(member, ctx))
-    .filter(member => weightFor(member) === UNKNOWN_WEIGHT_SECONDS)
-    .map(logicalId);
-  assert.deepEqual(unmeasured, []);
+  const rows = [];
+  for (const dir of workspaceDirs(root)) {
+    if (WORKSPACE_EXCLUDES.some(entry => dir === entry || dir.startsWith(`${entry}/`))) continue;
+    let manifest;
+    try {
+      manifest = JSON.parse(readFileSync(`${root}/${dir}/package.json`, 'utf8'));
+    } catch {
+      continue;
+    }
+    if (!manifest.name || !manifest.scripts?.test) continue;
+    const suites = SPECIAL_SUITES[manifest.name] ?? [undefined];
+    for (const suite of suites) {
+      const member = { name: manifest.name, dir, ...(suite ? { suite } : {}), runner: MED };
+      if (isPackable(member, ctx)) rows.push(member);
+    }
+  }
+  assert.ok(rows.length > broad().length, 'the real workspace inventory exceeds the fixture');
+  assert.deepEqual(
+    rows.filter(member => weightFor(member) === UNKNOWN_WEIGHT_SECONDS).map(logicalId),
+    []
+  );
 });
 
 test('single workspace and empty selection retain their original semantics', () => {

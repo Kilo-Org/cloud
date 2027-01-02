@@ -382,9 +382,14 @@ describe('deploy', { concurrency: DEPLOY_CONCURRENCY }, () => {
     const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     assert.equal(manifest.scripts.deploy, 'node scripts/deploy.mjs');
     assert.equal(manifest.scripts.predeploy, undefined);
-    // The package CI command must run BOTH deploy-proof suites; keep the assertion about that
+    // The package CI command must run all four deploy-proof suites; keep the assertion about that
     // contract instead of pinning the whole runner line.
-    for (const suite of ['scripts/deploy.test.mjs', 'scripts/legacy-cancel.test.mjs']) {
+    for (const suite of [
+      'scripts/deploy.test.mjs',
+      'scripts/deploy-recovery.test.mjs',
+      'scripts/legacy-cancel.test.mjs',
+      'scripts/legacy-cancel-apply.test.mjs',
+    ]) {
       assert.match(manifest.scripts['test:deploy'], new RegExp(`(^|\\s)${suite}(\\s|$)`));
     }
     assert.match(manifest.scripts.test, /pnpm run test:deploy/);

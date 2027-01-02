@@ -3,7 +3,7 @@ import {
   MAX_EXCLUDED_BASE_BRANCHES,
   MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
   MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
-} from '@kilocode/db/schema-types';
+} from '@kilocode/app-shared/code-review';
 
 export type BranchExclusionAddScope = 'global' | 'repository';
 

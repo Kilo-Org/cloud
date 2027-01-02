@@ -2974,9 +2974,8 @@ export const RepositoryModelOverrideSchema = z.object({
 });
 export type RepositoryModelOverride = z.infer<typeof RepositoryModelOverrideSchema>;
 
-// A source branch name excluded from automatic reviews. Trim surrounding whitespace, then
-// reject remaining whitespace and Unicode control characters. Matching is exact and case-sensitive.
-// Defined in @kilocode/app-shared/code-review so mobile and persistence share one contract.
+// Excluded source-branch validation and list limits. Defined in
+// @kilocode/app-shared/code-review so mobile, web and persistence share one contract.
 export {
   ExcludedBaseBranchNameSchema,
   MAX_EXCLUDED_BASE_BRANCHES,

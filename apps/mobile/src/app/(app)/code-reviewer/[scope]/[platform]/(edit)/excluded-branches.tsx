@@ -12,7 +12,6 @@ import { ReviewerHeader } from '@/components/code-reviewer/reviewer-header';
 import { InvalidRouteState } from '@/components/invalid-route-state';
 import { QueryError } from '@/components/query-error';
 import { TabScreenScrollView } from '@/components/tab-screen';
-
 import { type ReviewerPlatform } from '@/lib/code-reviewer-config';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import {

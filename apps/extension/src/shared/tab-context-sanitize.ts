@@ -18,9 +18,16 @@ export const sanitizeTabContextUrl = (url: string): string => {
   }
 };
 
-/** Strips credentials, query and hash from a title that is itself a URL. */
+const normalizeTabContextTitle = (title: string): string =>
+  title.replaceAll(/[\p{Cc}\p{Cf}]/gu, '').trim();
+
+/** Whether a title keeps any visible text once control and format characters are ignored. */
+export const hasVisibleTabContextTitle = (title: string): boolean =>
+  normalizeTabContextTitle(title) !== '';
+
+/** Shortens a URL-valued title to its origin and path. */
 export const stripTabContextUrlDetails = (title: string): string => {
-  const normalized = title.replaceAll(/[\p{Cc}\p{Cf}]/gu, '').trim();
+  const normalized = normalizeTabContextTitle(title);
 
   return URL_PREFIX_PATTERN.test(normalized) ? sanitizeTabContextUrl(normalized) : title;
 };

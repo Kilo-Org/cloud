@@ -436,7 +436,7 @@ describe('selected tab context formatting', () => {
     expect(context).not.toContain('magic-link');
   });
 
-  it('drops URL user info, query and hash from URL-valued tab titles', () => {
+  it('removes URL details from URL-valued tab titles', () => {
     const url = new URL('https://example.com/reset?view=summary#frag-marker');
 
     url.username = 'SYN_USER';

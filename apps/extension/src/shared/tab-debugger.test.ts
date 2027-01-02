@@ -168,7 +168,7 @@ describe('tab debugger helpers', () => {
     ]);
   });
 
-  it('strips URL details from URL-valued target titles while preserving the real URL', async () => {
+  it('removes URL details from URL-valued target titles while preserving the real URL', async () => {
     const debuggerApi = createDebuggerApi({
       targets: [
         {
@@ -189,7 +189,7 @@ describe('tab debugger helpers', () => {
     ]);
   });
 
-  it('sanitizes URL fallbacks for targets with empty titles while preserving the real URL', async () => {
+  it('uses URL without details as fallback for targets with empty titles', async () => {
     const debuggerApi = createDebuggerApi({
       targets: [
         {
@@ -197,6 +197,12 @@ describe('tab debugger helpers', () => {
           title: '   ',
           type: 'page',
           url: 'https://example.com/reset?view=summary#section',
+        },
+        {
+          tabId: 6,
+          title: '\u200B',
+          type: 'page',
+          url: 'https://example.com/hidden?view=summary#section',
         },
       ],
     });
@@ -206,6 +212,11 @@ describe('tab debugger helpers', () => {
         id: 5,
         title: 'https://example.com/reset',
         url: 'https://example.com/reset?view=summary#section',
+      },
+      {
+        id: 6,
+        title: 'https://example.com/hidden',
+        url: 'https://example.com/hidden?view=summary#section',
       },
     ]);
   });
@@ -470,7 +481,7 @@ describe('tab debugger helpers', () => {
     ]);
   });
 
-  it('strips URL details from URL-valued tab titles through the tabs API', async () => {
+  it('removes URL details from URL-valued tab titles through the tabs API', async () => {
     const tabsApi: BrowserTabsApi = {
       query: () => [
         {
@@ -490,12 +501,22 @@ describe('tab debugger helpers', () => {
     ]);
   });
 
-  it('sanitizes URL fallbacks for tabs with missing titles through the tabs API', async () => {
+  it('uses URL without details as fallback for tabs with missing titles through the tabs API', async () => {
     const tabsApi: BrowserTabsApi = {
       query: () => [
         {
           id: 5,
           url: 'https://example.com/reset?view=summary#section',
+        },
+        {
+          id: 6,
+          title: '   ',
+          url: 'https://example.com/spaces?view=summary#section',
+        },
+        {
+          id: 7,
+          title: '\u200B',
+          url: 'https://example.com/hidden?view=summary#section',
         },
       ],
     };
@@ -505,6 +526,16 @@ describe('tab debugger helpers', () => {
         id: 5,
         title: 'https://example.com/reset',
         url: 'https://example.com/reset?view=summary#section',
+      },
+      {
+        id: 6,
+        title: 'https://example.com/spaces',
+        url: 'https://example.com/spaces?view=summary#section',
+      },
+      {
+        id: 7,
+        title: 'https://example.com/hidden',
+        url: 'https://example.com/hidden?view=summary#section',
       },
     ]);
   });

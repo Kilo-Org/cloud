@@ -65,6 +65,22 @@ function poll(input: { assume?: () => Promise<string>; status?: string; read?: (
 const fail = (code: AwsSetupError['code']) => () => {
   throw new AwsSetupError(code);
 };
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+async function waitUntil(check: () => boolean) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (check()) return;
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  throw new Error('condition was not reached');
+}
 
 describe('openAwsEc2PutSecretValue', () => {
   const owner = { organizationId: '11111111-1111-4111-8111-111111111111' };
@@ -671,6 +687,10 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
       liveEgressAllocationId?: string;
       permissionsBoundaryArn?: string;
       addressAssociationId?: string;
+      beforeFetch?: (input: {
+        url: string;
+        body: string;
+      }) => Promise<Response | undefined> | Response | undefined;
     } = {}
   ) {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', {
@@ -774,16 +794,18 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = input instanceof Request ? input.url : String(input);
+        const bodyText =
+          typeof init?.body === 'string'
+            ? init.body
+            : input instanceof Request
+              ? await input.clone().text()
+              : '';
+        const override = await options.beforeFetch?.({ url, body: bodyText });
+        if (override) return override;
         if (url.includes('kilo-releases.s3.us-east-1.amazonaws.com')) {
           return new Response(templateBody, { status: 200 });
         }
         if (url.includes('sts.us-east-1.amazonaws.com')) {
-          const bodyText =
-            typeof init?.body === 'string'
-              ? init.body
-              : input instanceof Request
-                ? await input.clone().text()
-                : '';
           if (
             bodyText.includes('kilo-controller-') &&
             !bodyText.includes(`ExternalId=${config.externalId}`)
@@ -805,13 +827,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
           );
         }
         if (url.includes('ec2.us-east-1.amazonaws.com')) {
-          const body =
-            typeof init?.body === 'string'
-              ? init.body
-              : input instanceof Request
-                ? await input.clone().text()
-                : '';
-          if (body.includes('Action=DescribeLaunchTemplateVersions')) {
+          if (bodyText.includes('Action=DescribeLaunchTemplateVersions')) {
             return new Response(
               `<DescribeLaunchTemplateVersionsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><launchTemplateVersionSet><item><launchTemplateId>${config.launchTemplateId}</launchTemplateId><versionNumber>1</versionNumber><launchTemplateData><imageId>${currentAmi}</imageId><instanceType>m7i.large</instanceType><instanceInitiatedShutdownBehavior>stop</instanceInitiatedShutdownBehavior><metadataOptions><httpEndpoint>disabled</httpEndpoint><httpProtocolIpv6>disabled</httpProtocolIpv6><instanceMetadataTags>disabled</instanceMetadataTags></metadataOptions><networkInterfaceSet><item><deviceIndex>0</deviceIndex><subnetId>${config.subnetId}</subnetId><associatePublicIpAddress>false</associatePublicIpAddress><deleteOnTermination>true</deleteOnTermination><groupSet><groupId>${config.securityGroupId}</groupId></groupSet></item></networkInterfaceSet><blockDeviceMappingSet><item><deviceName>/dev/xvda</deviceName><ebs><encrypted>true</encrypted><deleteOnTermination>true</deleteOnTermination><volumeType>gp3</volumeType><volumeSize>32</volumeSize></ebs></item></blockDeviceMappingSet></launchTemplateData></item></launchTemplateVersionSet></DescribeLaunchTemplateVersionsResponse>`,
               { status: 200 }
@@ -1017,6 +1033,313 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     expect(result.updateAvailable).toBe(false);
     expect(result.requiresStagedMigration).toBe(false);
     expect(result.changeSetCommand).toBeUndefined();
+  });
+
+  it('starts the egress address lookup alongside launch-template validation and keeps resolution errors first', async () => {
+    const templateGate = deferred<void>();
+    const addressGate = deferred<void>();
+    const started: string[] = [];
+    const f = sealedConnectedFixture(2, {
+      beforeFetch: async ({ url, body }) => {
+        if (!url.includes('ec2.us-east-1.amazonaws.com')) return undefined;
+        if (body.includes('Action=DescribeLaunchTemplateVersions')) {
+          started.push('template');
+          await templateGate.promise;
+          return new Response(
+            '<Response><Errors><Error><Code>InvalidLaunchTemplate</Code></Error></Errors></Response>',
+            { status: 422 }
+          );
+        }
+        started.push('address');
+        await addressGate.promise;
+        return new Response(
+          '<Response><Errors><Error><Code>InvalidAllocationID.NotFound</Code></Error></Errors></Response>',
+          { status: 400 }
+        );
+      },
+    });
+    const pending = createAwsEc2SetupService(f.env).revalidate(f.binding, f.envelope, f.roleArn);
+    await waitUntil(() => started.includes('template') && started.includes('address'));
+    addressGate.resolve();
+    templateGate.resolve();
+    await expect(pending).rejects.toMatchObject({ code: 'byoc_aws_stack_mismatch' });
+  });
+
+  it('resolves the stack egress check while the template and proxy prerequisites are still pending', async () => {
+    const stackGate = deferred<void>();
+    const templateGate = deferred<void>();
+    const started: string[] = [];
+    const f = sealedConnectedFixture(2, {
+      beforeFetch: async ({ url }) => {
+        if (url.includes('cloudformation.us-east-1.amazonaws.com')) {
+          started.push('stack');
+          await stackGate.promise;
+          return undefined;
+        }
+        if (url.includes('kilo-releases.s3.us-east-1.amazonaws.com')) {
+          started.push('template');
+          await templateGate.promise;
+          return undefined;
+        }
+        if (url.includes('ec2.us-east-1.amazonaws.com')) {
+          started.push('address');
+        }
+        return undefined;
+      },
+    });
+    const pending = createAwsEc2SetupService(f.env).updateInstructions(
+      f.binding,
+      f.envelope,
+      f.roleArn
+    );
+    await waitUntil(() => started.includes('stack') && started.includes('template'));
+    expect(started).not.toContain('address');
+    stackGate.resolve();
+    await waitUntil(() => started.includes('address'));
+    templateGate.resolve();
+    await expect(pending).resolves.toMatchObject({
+      egressAllocationId: 'eipalloc-0123456789abcdef0',
+    });
+  });
+
+  it('reports template failures ahead of a concurrent egress verification failure', async () => {
+    const stackGate = deferred<void>();
+    const templateGate = deferred<void>();
+    const started: string[] = [];
+    const f = sealedConnectedFixture(2, {
+      beforeFetch: async ({ url }) => {
+        if (url.includes('cloudformation.us-east-1.amazonaws.com')) {
+          started.push('stack');
+          await stackGate.promise;
+          return undefined;
+        }
+        if (url.includes('kilo-releases.s3.us-east-1.amazonaws.com')) {
+          started.push('template');
+          await templateGate.promise;
+          return new Response('denied', { status: 403 });
+        }
+        if (url.includes('ec2.us-east-1.amazonaws.com')) {
+          started.push('address');
+          return new Response(
+            '<DescribeAddressesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15"><addressesSet><item><allocationId>eipalloc-0123456789abcdef0</allocationId><publicIp>203.0.113.99</publicIp><associationId>eipassoc-0123456789abcdef0</associationId></item></addressesSet></DescribeAddressesResponse>',
+            { status: 200 }
+          );
+        }
+        return undefined;
+      },
+    });
+    const pending = createAwsEc2SetupService(f.env).updateInstructions(
+      f.binding,
+      f.envelope,
+      f.roleArn
+    );
+    await waitUntil(() => started.includes('stack') && started.includes('template'));
+    stackGate.resolve();
+    await waitUntil(() => started.includes('address'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    templateGate.resolve();
+    await expect(pending).rejects.toMatchObject({ code: 'byoc_aws_setup_unavailable' });
+  });
+
+  it('rejects a missing live egress allocation without starting an address lookup', async () => {
+    const ec2Requests: string[] = [];
+    const f = sealedConnectedFixture(2, {
+      liveEgressAllocationId: '',
+      beforeFetch: ({ url, body }) => {
+        if (url.includes('ec2.us-east-1.amazonaws.com')) ec2Requests.push(body);
+        return undefined;
+      },
+    });
+    await expect(
+      createAwsEc2SetupService(f.env).updateInstructions(f.binding, f.envelope, f.roleArn)
+    ).rejects.toMatchObject({ code: 'byoc_aws_stack_mismatch' });
+    expect(ec2Requests).toEqual([]);
+  });
+});
+
+describe('putSecret concurrency', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function putSecretFixture(
+    options: {
+      configRoleArn?: string;
+      enrollmentOwner?: string;
+      ssmFailure?: boolean;
+      tamperValue?: boolean;
+      valueGate?: ReturnType<typeof deferred<void>>;
+    } = {}
+  ) {
+    const owner = { userId: 'owner-1' };
+    const credentialId = crypto.randomUUID();
+    const installation = crypto.randomUUID();
+    const accountId = '123456789012';
+    const roleArn = `arn:aws:iam::${accountId}:role/kilo-controller-${installation}`;
+    const binding = { owner, credentialId, generation: installation };
+    const config = {
+      region: 'us-east-1' as const,
+      roleArn: options.configRoleArn ?? roleArn,
+      externalId: 'a'.repeat(64),
+      stackId: `arn:aws:cloudformation:us-east-1:${accountId}:stack/kilo-${credentialId}/1234`,
+      bucket: `kilo-${accountId}-artifacts`,
+      templateVersion: 2 as const,
+      subnetId: 'subnet-0123456789abcdef0',
+      securityGroupId: 'sg-0123456789abcdef0',
+      imageId: 'ami-0123456789abcdef0',
+      launchTemplateId: 'lt-0123456789abcdef0',
+      launchTemplateVersion: 1,
+      installation,
+      egressAllocationId: 'eipalloc-0123456789abcdef0',
+      egressIp: '203.0.113.10',
+    };
+    const kms = fakeKmsBinding();
+    const purpose = awsEc2ConfigurationEnvelope(owner, credentialId);
+    const envelope = await kms.seal('byoc-credentials', JSON.stringify(config), purpose.aad);
+    const valueAad = awsEc2PutSecretAad(owner, undefined);
+    const sealed = await kms.seal('byoc-credentials', 'network-value', valueAad);
+    const encodedValueAad = Buffer.from(valueAad).toString('base64');
+    const gatedBinding = {
+      fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+          additionalAuthenticatedData?: string;
+        };
+        if (
+          options.valueGate &&
+          url.endsWith(':decrypt') &&
+          body.additionalAuthenticatedData === encodedValueAad
+        ) {
+          await options.valueGate.promise;
+        }
+        return kms.binding.fetch(input, init);
+      },
+    };
+    const env = {
+      BYOC_AWS_IDS: options.enrollmentOwner ?? owner.userId,
+      AWS_BYOC_KILO_ROLE_ARN: 'arn:aws:iam::999999999999:role/kilo',
+      AWS_BYOC_CREDENTIALS: JSON.stringify({
+        accessKeyId: 'SYNTHETIC00000001',
+        secretAccessKey: 'synthetic',
+      }),
+      KMS_GCP: gatedBinding,
+    } as unknown as Env;
+    const requests: Array<{ url: string; body: string }> = [];
+    const ssmWrites: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const bodyText =
+          typeof init?.body === 'string'
+            ? init.body
+            : input instanceof Request
+              ? await input.clone().text()
+              : '';
+        requests.push({ url, body: bodyText });
+        if (url.includes('sts.us-east-1.amazonaws.com')) {
+          if (
+            bodyText.includes('kilo-controller-') &&
+            !bodyText.includes(`ExternalId=${config.externalId}`)
+          ) {
+            return new Response(
+              '<ErrorResponse><Error><Code>AccessDenied</Code></Error></ErrorResponse>',
+              { status: 403 }
+            );
+          }
+          return new Response(
+            `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15"><AssumeRoleResult><Credentials><AccessKeyId>SYNTHETIC00000000</AccessKeyId><SecretAccessKey>synthetic</SecretAccessKey><SessionToken>synthetic</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`,
+            { status: 200 }
+          );
+        }
+        if (url.includes('ssm.us-east-1.amazonaws.com')) {
+          ssmWrites.push(JSON.parse(bodyText) as Record<string, unknown>);
+          if (options.ssmFailure) {
+            return Response.json({ __type: 'AccessDeniedException' }, { status: 400 });
+          }
+          return Response.json({ Version: 1 });
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      })
+    );
+    return {
+      binding,
+      envelope,
+      roleArn,
+      installation,
+      env,
+      requests,
+      ssmWrites,
+      sealed: options.tamperValue ? { ...sealed, iv: 'AAAA' } : sealed,
+    };
+  }
+
+  it('overlaps value decryption with configuration opening and role assumption without writing early', async () => {
+    const valueGate = deferred<void>();
+    const f = await putSecretFixture({ valueGate });
+    const pending = createAwsEc2SetupService(f.env).putSecret(
+      f.binding,
+      f.envelope,
+      f.roleArn,
+      undefined,
+      f.sealed
+    );
+    await waitUntil(() => f.requests.some(request => request.url.includes('sts.')));
+    expect(f.ssmWrites).toEqual([]);
+    valueGate.resolve();
+    await expect(pending).resolves.toMatchObject({
+      installation: f.installation,
+      version: 1,
+    });
+    expect(f.ssmWrites).toHaveLength(1);
+    expect(f.ssmWrites[0]).toMatchObject({ Value: 'network-value' });
+  });
+
+  it('keeps value-decryption failure precedence over a failing controller branch without writing', async () => {
+    const f = await putSecretFixture({
+      enrollmentOwner: 'another-owner',
+      tamperValue: true,
+    });
+    await expect(
+      createAwsEc2SetupService(f.env).putSecret(
+        f.binding,
+        f.envelope,
+        f.roleArn,
+        undefined,
+        f.sealed
+      )
+    ).rejects.toMatchObject({ code: 'byoc_aws_secret_unavailable' });
+    expect(f.ssmWrites).toEqual([]);
+  });
+
+  it('rejects a mismatched controller role before any SSM write', async () => {
+    const f = await putSecretFixture({
+      configRoleArn: 'arn:aws:iam::123456789012:role/kilo-controller-other',
+    });
+    await expect(
+      createAwsEc2SetupService(f.env).putSecret(
+        f.binding,
+        f.envelope,
+        f.roleArn,
+        undefined,
+        f.sealed
+      )
+    ).rejects.toMatchObject({ code: 'byoc_aws_stack_mismatch' });
+    expect(f.ssmWrites).toEqual([]);
+  });
+
+  it('reports a failed SSM write without exposing its response text', async () => {
+    const f = await putSecretFixture({ ssmFailure: true });
+    await expect(
+      createAwsEc2SetupService(f.env).putSecret(
+        f.binding,
+        f.envelope,
+        f.roleArn,
+        undefined,
+        f.sealed
+      )
+    ).rejects.toMatchObject({ code: 'byoc_aws_secret_unavailable' });
+    expect(f.ssmWrites).toHaveLength(1);
   });
 });
 

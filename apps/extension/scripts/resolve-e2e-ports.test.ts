@@ -1,9 +1,11 @@
 /* eslint-disable import/no-nodejs-modules -- Runs the resolver as a real process to observe its command line contract. */
 import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { resolveE2ePorts } from './resolve-e2e-ports.mjs';
+import { loadDefaultPorts, resolveE2ePorts } from './resolve-e2e-ports.mjs';
 
 const SCRIPT_PATH = join(dirname(fileURLToPath(import.meta.url)), 'resolve-e2e-ports.mjs');
 
@@ -15,6 +17,48 @@ const devStatus = (services: { name: string; port: unknown }[], portOffset = 0):
 
 const runScript = (input: string) =>
   spawnSync(process.execPath, [SCRIPT_PATH], { encoding: 'utf8', input });
+
+describe('loadDefaultPorts', () => {
+  it('reads worker ports from the canonical Wrangler configs', () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), 'resolve-e2e-ports-'));
+    try {
+      const writeConfig = (dir: string, fileName: string, port: number) => {
+        const target = join(repoRoot, dir);
+        mkdirSync(target, { recursive: true });
+        writeFileSync(
+          join(target, fileName),
+          `{
+            // comment with trailing comma below
+            "dev": { "port": ${port}, },
+          }`
+        );
+      };
+      writeConfig('services/cloud-agent-next', 'wrangler.jsonc', 9794);
+      writeConfig('services/session-ingest', 'wrangler.jsonc', 9821);
+      writeConfig('services/uts', 'wrangler.dev.jsonc', 9800);
+
+      expect(loadDefaultPorts(repoRoot)).toStrictEqual({
+        'ai-gateway': 3010,
+        'cloud-agent-next': 9794,
+        'cloudflare-session-ingest': 9821,
+        nextjs: 3000,
+        uts: 9800,
+      });
+    } finally {
+      rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves the repository defaults from the canonical configs', () => {
+    expect(loadDefaultPorts()).toStrictEqual({
+      'ai-gateway': 3010,
+      'cloud-agent-next': 8794,
+      'cloudflare-session-ingest': 8821,
+      nextjs: 3000,
+      uts: 8800,
+    });
+  });
+});
 
 describe('e2e port resolution', () => {
   it('uses every port the dev stack reports', () => {

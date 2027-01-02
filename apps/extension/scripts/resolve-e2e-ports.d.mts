@@ -1,3 +1,5 @@
+export function loadDefaultPorts(repoRoot?: string): Record<string, number>;
+
 export function parseDevStatus(input: string): unknown;
 
 export function resolveE2ePorts(

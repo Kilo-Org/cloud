@@ -4,20 +4,29 @@
 // An unusable value falls back to the service default plus the stack's port offset.
 // Manual run: pnpm -s -w dev:status --json | node apps/extension/scripts/resolve-e2e-ports.mjs
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LOCAL_AI_GATEWAY_BASE_PORT } from '../../web/ai-gateway-rewrites.mjs';
+import { LOCAL_NEXTJS_BASE_PORT, readWranglerPort } from '../../../dev/local/wrangler-port.mjs';
 
 const MAX_PORT = 65_535;
 const ESCAPED_SINGLE_QUOTE = String.raw`'\''`;
+const REPO_ROOT = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
+
+/**
+ * @param {string} [repoRoot]
+ * @returns {Record<string, number>}
+ */
+export const loadDefaultPorts = (repoRoot = REPO_ROOT) => ({
+  'ai-gateway': LOCAL_AI_GATEWAY_BASE_PORT,
+  'cloud-agent-next': readWranglerPort(resolve(repoRoot, 'services/cloud-agent-next')),
+  'cloudflare-session-ingest': readWranglerPort(resolve(repoRoot, 'services/session-ingest')),
+  nextjs: LOCAL_NEXTJS_BASE_PORT,
+  uts: readWranglerPort(resolve(repoRoot, 'services/uts'), 'wrangler.dev.jsonc'),
+});
 
 /** @type {Record<string, number>} */
-const DEFAULT_PORTS = {
-  'ai-gateway': LOCAL_AI_GATEWAY_BASE_PORT,
-  'cloud-agent-next': 8794,
-  'cloudflare-session-ingest': 8821,
-  nextjs: 3000,
-  uts: 8800,
-};
+const DEFAULT_PORTS = loadDefaultPorts();
 
 const isRecord = value => typeof value === 'object' && value !== null;
 const isPort = value => Number.isInteger(value) && value >= 1 && value <= MAX_PORT;

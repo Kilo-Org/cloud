@@ -55,6 +55,22 @@ describe('getPreviewOptions', () => {
     await expect(caller.getPreviewOptions({ worktreeId: 'worktree_nope' })).rejects.toThrow();
   });
 
+  it('rejects unknown keys and non-UUID organization ids', async () => {
+    const caller = callerFor({});
+    await expect(
+      caller.getPreviewOptions({
+        cloudAgentSessionId: SESSION_ID,
+        extra: true,
+      } as never)
+    ).rejects.toThrow();
+    await expect(
+      caller.getPreviewOptions({
+        cloudAgentSessionId: SESSION_ID,
+        organizationId: 'not-a-uuid',
+      })
+    ).rejects.toThrow();
+  });
+
   it('rejects an organization-bound legacy token naming another organization or personal scope', async () => {
     const organizationId = '11111111-1111-4111-8111-111111111111';
     const caller = callerFor({}, 'user-1', { legacyTokenOrganizationId: organizationId });

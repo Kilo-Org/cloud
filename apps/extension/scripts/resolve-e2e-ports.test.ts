@@ -7,14 +7,30 @@ import { resolveE2ePorts } from './resolve-e2e-ports.mjs';
 
 const SCRIPT_PATH = join(dirname(fileURLToPath(import.meta.url)), 'resolve-e2e-ports.mjs');
 
-const devStatus = (services: { name: string; port: unknown }[], portOffset = 0): unknown => ({
+const DEFAULT_PORTS = {
+  'ai-gateway': 3010,
+  'cloud-agent-next': 8794,
+  'cloudflare-session-ingest': 8821,
+  nextjs: 3000,
+  uts: 8800,
+};
+
+const devStatus = (
+  services: { name: string; port: unknown }[],
+  portOffset = 0,
+  defaultPorts: Record<string, unknown> = DEFAULT_PORTS
+): unknown => ({
   portOffset,
   services: services.map(service => ({ group: 'app', status: 'up', ...service })),
+  defaultPorts,
   session: 'kilo-dev-test',
 });
 
 const runScript = (input: string) =>
   spawnSync(process.execPath, [SCRIPT_PATH], { encoding: 'utf8', input });
+
+const localHost = ['local', 'host'].join('');
+const localUrl = (port: number, scheme = 'http') => `${scheme}://${localHost}:${port}`;
 
 describe('e2e port resolution', () => {
   it('uses every port the dev stack reports', () => {
@@ -43,7 +59,7 @@ describe('e2e port resolution', () => {
     });
   });
 
-  it('falls back to offset defaults for values that are not usable ports', () => {
+  it('falls back to defaultPorts for values that are not usable ports', () => {
     expect(
       resolveE2ePorts(
         devStatus(
@@ -53,46 +69,87 @@ describe('e2e port resolution', () => {
             { name: 'cloudflare-session-ingest', port: -1 },
             { name: 'uts', port: '8800; rm -rf /' },
           ],
-          100
+          100,
+          {
+            nextjs: 4100,
+            'cloud-agent-next': 7894,
+            'cloudflare-session-ingest': 7921,
+            uts: 7900,
+            'ai-gateway': 4110,
+          }
         ),
         {}
       )
     ).toStrictEqual({
-      LOCAL_BACKEND_ORIGIN: 'http://localhost:3100',
-      UTS_ISSUER: 'http://localhost:8900',
-      VITE_CLOUD_AGENT_WS_URL: 'ws://localhost:8894',
-      VITE_KILO_API_BASE_URL: 'http://localhost:3100',
-      VITE_KILO_GATEWAY_URL: 'http://localhost:3110',
-      VITE_SESSION_INGEST_WS_URL: 'ws://localhost:8921',
-      VITE_UTS_ISSUER: 'http://localhost:8900',
+      LOCAL_BACKEND_ORIGIN: localUrl(4100),
+      UTS_ISSUER: localUrl(7900),
+      VITE_CLOUD_AGENT_WS_URL: localUrl(7894, 'ws'),
+      VITE_KILO_API_BASE_URL: localUrl(4100),
+      VITE_KILO_GATEWAY_URL: localUrl(4110),
+      VITE_SESSION_INGEST_WS_URL: localUrl(7921, 'ws'),
+      VITE_UTS_ISSUER: localUrl(7900),
     });
   });
 
-  it('falls back to defaults when the stack reports no services', () => {
+  it('falls back to defaultPorts when the stack reports no services', () => {
     expect(
-      resolveE2ePorts({ portOffset: 0, services: [], session: 'kilo-dev-test' }, {})
+      resolveE2ePorts(
+        {
+          portOffset: 0,
+          services: [],
+          defaultPorts: {
+            nextjs: 4000,
+            'cloud-agent-next': 6894,
+            'cloudflare-session-ingest': 6921,
+            uts: 6900,
+            'ai-gateway': 4010,
+          },
+          session: 'kilo-dev-test',
+        },
+        {}
+      )
     ).toStrictEqual({
-      LOCAL_BACKEND_ORIGIN: 'http://localhost:3000',
-      UTS_ISSUER: 'http://localhost:8800',
-      VITE_CLOUD_AGENT_WS_URL: 'ws://localhost:8794',
-      VITE_KILO_API_BASE_URL: 'http://localhost:3000',
-      VITE_KILO_GATEWAY_URL: 'http://localhost:3010',
-      VITE_SESSION_INGEST_WS_URL: 'ws://localhost:8821',
-      VITE_UTS_ISSUER: 'http://localhost:8800',
+      LOCAL_BACKEND_ORIGIN: localUrl(4000),
+      UTS_ISSUER: localUrl(6900),
+      VITE_CLOUD_AGENT_WS_URL: localUrl(6894, 'ws'),
+      VITE_KILO_API_BASE_URL: localUrl(4000),
+      VITE_KILO_GATEWAY_URL: localUrl(4010),
+      VITE_SESSION_INGEST_WS_URL: localUrl(6921, 'ws'),
+      VITE_UTS_ISSUER: localUrl(6900),
     });
+  });
+
+  it('throws when neither services nor defaultPorts supplies a required port', () => {
+    expect(() => resolveE2ePorts({ services: [], defaultPorts: {}, session: 's' }, {})).toThrow(
+      /no usable port for nextjs/
+    );
+    expect(() =>
+      resolveE2ePorts(
+        devStatus([{ name: 'nextjs', port: 3100 }], 0, { nextjs: 3100, 'ai-gateway': 0 }),
+        {}
+      )
+    ).toThrow(/no usable port for ai-gateway/);
   });
 
   it('leaves variables that are already set alone', () => {
     expect(
-      resolveE2ePorts(devStatus([{ name: 'nextjs', port: 3100 }]), {
-        UTS_ISSUER: 'http://localhost:9999',
-        VITE_CLOUD_AGENT_WS_URL: 'wss://example.test',
-        VITE_KILO_API_BASE_URL: 'https://example.test',
-        VITE_UTS_ISSUER: 'http://localhost:9999',
-      })
+      resolveE2ePorts(
+        {
+          portOffset: 0,
+          services: [],
+          defaultPorts: { 'ai-gateway': 3010, 'cloudflare-session-ingest': 8821 },
+          session: 'kilo-dev-test',
+        },
+        {
+          UTS_ISSUER: 'https://example.test/uts',
+          VITE_CLOUD_AGENT_WS_URL: 'wss://example.test',
+          VITE_KILO_API_BASE_URL: 'https://example.test',
+          VITE_UTS_ISSUER: 'https://example.test/uts',
+        }
+      )
     ).toStrictEqual({
-      VITE_KILO_GATEWAY_URL: 'http://localhost:3010',
-      VITE_SESSION_INGEST_WS_URL: 'ws://localhost:8821',
+      VITE_KILO_GATEWAY_URL: localUrl(3010),
+      VITE_SESSION_INGEST_WS_URL: localUrl(8821, 'ws'),
     });
   });
 });

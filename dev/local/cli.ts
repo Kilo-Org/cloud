@@ -14,6 +14,7 @@ import {
   getGroups,
   getAlwaysOnGroupIds,
   getGroupServiceNames,
+  getPortMap,
   resolveGroups,
   topologicalSort,
   portOffset,
@@ -1171,15 +1172,39 @@ async function isPortlessServiceUp(
   return isPortlessServiceHealthy(repoRoot, serviceName, paneHasRunningService(sessionName, pane));
 }
 
+function resolvedDefaultPorts(offset: number): Record<string, number> {
+  const originalOffset = portOffset;
+  if (offset !== originalOffset) {
+    applyPortOffset(offset);
+  }
+  try {
+    const ports: Record<string, number> = {};
+    for (const [name, port] of getPortMap()) {
+      if (port > 0) ports[name] = port;
+    }
+    return ports;
+  } finally {
+    if (offset !== originalOffset) {
+      applyPortOffset(originalOffset);
+    }
+  }
+}
+
 async function cmdStatus(repoRoot: string, isJson = false): Promise<void> {
   const sessionName = getSessionName();
   const manifest = readManifest(repoRoot);
   const activeManifest = manifest?.session === sessionName ? manifest : undefined;
   const statusPortOffset = activeManifest?.portOffset ?? portOffset;
+  const defaultPorts = resolvedDefaultPorts(statusPortOffset);
   if (!sessionExists(sessionName)) {
     if (isJson) {
       console.log(
-        JSON.stringify({ session: sessionName, portOffset: statusPortOffset, services: [] })
+        JSON.stringify({
+          session: sessionName,
+          portOffset: statusPortOffset,
+          services: [],
+          defaultPorts,
+        })
       );
     } else {
       console.log('No dev session running');
@@ -1194,7 +1219,12 @@ async function cmdStatus(repoRoot: string, isJson = false): Promise<void> {
   if (runningServices.length === 0) {
     if (isJson) {
       console.log(
-        JSON.stringify({ session: sessionName, portOffset: statusPortOffset, services: [] })
+        JSON.stringify({
+          session: sessionName,
+          portOffset: statusPortOffset,
+          services: [],
+          defaultPorts,
+        })
       );
     } else {
       console.log('No services running');
@@ -1236,6 +1266,7 @@ async function cmdStatus(repoRoot: string, isJson = false): Promise<void> {
       session: sessionName,
       portOffset: statusPortOffset,
       services: entries,
+      defaultPorts,
       ...(warnings.length > 0 ? { warnings } : {}),
     };
     console.log(JSON.stringify(result));

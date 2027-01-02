@@ -4,6 +4,7 @@ import {
   chmod,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   readlink,
   rm,
@@ -32,12 +33,17 @@ import {
 const fsFault = vi.hoisted(() => ({
   failRemovePath: undefined as string | undefined,
   capturedRemoved: [] as Array<{ path: string; contents: string }>,
+  beforeRead: undefined as ((path: string) => void) | undefined,
 }));
 
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof FsPromises>();
   return {
     ...actual,
+    readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      if (typeof args[0] === 'string') fsFault.beforeRead?.(args[0]);
+      return actual.readFile(...args);
+    },
     rm: async (
       path: Parameters<typeof actual.rm>[0],
       options?: Parameters<typeof actual.rm>[1]
@@ -174,6 +180,7 @@ function modernManifestWithBase64UrlSignatures(dual = false) {
 afterEach(async () => {
   fsFault.failRemovePath = undefined;
   fsFault.capturedRemoved.length = 0;
+  fsFault.beforeRead = undefined;
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) await rm(dir, { recursive: true, force: true });
@@ -1724,6 +1731,47 @@ describe('proxy updater subprocess timeout and abort resilience', () => {
     }
   }
 
+  function structuredMarker(proxyVersion: string, generation: string) {
+    return JSON.stringify({ proxyVersion, generation, readyAt: 1 });
+  }
+
+  async function readRecordedPids(pidFile: string): Promise<number[]> {
+    const raw = await readFile(pidFile, 'utf8');
+    const pids = raw
+      .split(/\s+/)
+      .filter(Boolean)
+      .map(Number)
+      .filter(pid => Number.isInteger(pid) && pid > 0);
+    expect(pids.length).toBeGreaterThanOrEqual(2);
+    return pids;
+  }
+
+  async function expectPidsGone(pidFile: string): Promise<void> {
+    const pids = await readRecordedPids(pidFile);
+    const deadline = Date.now() + 2_000;
+    for (const pid of pids) {
+      while (true) {
+        let alive = true;
+        try {
+          process.kill(pid, 0);
+        } catch {
+          alive = false;
+        }
+        if (alive) {
+          try {
+            const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
+            if (/\) Z /.test(stat)) alive = false;
+          } catch {
+            alive = false;
+          }
+        }
+        if (!alive) break;
+        if (Date.now() >= deadline) throw new Error(`stub process ${pid} was not killed`);
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    }
+  }
+
   async function setupUpdater() {
     const root = await makeTempDir();
     const stateDir = join(root, 'state');
@@ -1760,14 +1808,19 @@ describe('proxy updater subprocess timeout and abort resilience', () => {
 
     const f = await setupUpdater();
     const stubDir = await makeTempDir();
-    const syntaxStub = await writeStub(stubDir, 'node', '#!/bin/sh\nsleep 60\n');
+    const pidFile = join(stubDir, 'node.pids');
+    const syntaxStub = await writeStub(
+      stubDir,
+      'node',
+      `#!/bin/sh\necho $$ > "${pidFile}"\nsleep 60 &\necho $! >> "${pidFile}"\nwait\n`
+    );
     const restartProxy = vi.fn(async () => {
       await writeFile(f.readyFile, '{"ok":true}');
     });
     const checkSyntax = vi.fn(async (filePath: string, signal?: AbortSignal) => {
       await checkProxySyntax(filePath, {
         command: syntaxStub,
-        timeoutMs: 100,
+        timeoutMs: 500,
         ...(signal ? { signal } : {}),
       });
     });
@@ -1788,10 +1841,11 @@ describe('proxy updater subprocess timeout and abort resilience', () => {
     expect(Date.now() - started).toBeLessThan(3_000);
     expect(checkSyntax).toHaveBeenCalledTimes(1);
     expect(restartProxy).not.toHaveBeenCalled();
+    await expectPidsGone(pidFile);
     expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v1.sha256}`);
     expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
     expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
-    expect(existsSync(join(f.stateDir, 'releases', f.v2.sha256))).toBe(false);
+    expect(await readdir(join(f.stateDir, 'releases'))).toEqual([f.v1.sha256]);
     expect(
       await readFile(join(f.stateDir, 'releases', `${f.v1.sha256}`, 'sha256.txt'), 'utf8')
     ).toBe(`${f.v1.sha256}\n`);
@@ -1801,7 +1855,13 @@ describe('proxy updater subprocess timeout and abort resilience', () => {
     const f = await setupUpdater();
     const stubDir = await makeTempDir();
     const marker = join(stubDir, 'node.started');
-    const syntaxStub = await writeStub(stubDir, 'node', `#!/bin/sh\ntouch "${marker}"\nsleep 60\n`);
+    const pidFile = join(stubDir, 'node.pids');
+    const syntaxStub = await writeStub(
+      stubDir,
+      'node',
+      `#!/bin/sh\necho $$ > "${pidFile}"\nsleep 60 &\n` +
+        `echo $! >> "${pidFile}"\ntouch "${marker}"\nwait\n`
+    );
     const controller = new AbortController();
     const restartProxy = vi.fn(async () => {
       await writeFile(f.readyFile, '{"ok":true}');
@@ -1835,9 +1895,11 @@ describe('proxy updater subprocess timeout and abort resilience', () => {
     await rejection;
     expect(Date.now() - started).toBeLessThan(3_000);
     expect(restartProxy).not.toHaveBeenCalled();
+    await expectPidsGone(pidFile);
     expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v1.sha256}`);
     expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
     expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
+    expect(await readdir(join(f.stateDir, 'releases'))).toEqual([f.v1.sha256]);
   });
 
   it('rejects a pre-aborted signal before invoking dependency callbacks', async () => {
@@ -2021,6 +2083,228 @@ describe('proxy updater subprocess timeout and abort resilience', () => {
     expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v2.sha256}`);
     expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
     expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
+  });
+
+  it('completes activation when abort lands during readiness sleep and marker appears', async () => {
+    const f = await setupUpdater();
+    const controller = new AbortController();
+    const restartProxy = vi.fn(async () => {});
+    const result = await runProxyUpdate({
+      stateDir: f.stateDir,
+      readyFile: f.readyFile,
+      keys,
+      readReleaseParameter: async () => JSON.stringify(f.v2),
+      downloadBytes: async () => f.bytesV2,
+      checkSyntax: async () => {},
+      restartProxy,
+      sleep: async () => {
+        controller.abort(new Error('stop now'));
+        await writeFile(f.readyFile, structuredMarker(f.v2.version, 'gen-v2'));
+        throw controller.signal.reason;
+      },
+      readyTimeoutMs: 60_000,
+      signal: controller.signal,
+    });
+    expect(result).toEqual({
+      status: 'updated',
+      version: '2026.12.08-202',
+      sha256: f.v2.sha256,
+    });
+    expect(restartProxy).toHaveBeenCalledTimes(1);
+    expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v2.sha256}`);
+    expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
+    expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
+  });
+
+  it('resumes restart when an interrupted journal only sees a stale ready marker', async () => {
+    const f = await setupUpdater();
+    const controller = new AbortController();
+    const abortedRestart = vi.fn(async (signal?: AbortSignal) => {
+      await new Promise<void>((_, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        setTimeout(() => controller.abort(new Error('stop now')), 10);
+      });
+    });
+    await expect(
+      runProxyUpdate({
+        stateDir: f.stateDir,
+        readyFile: f.readyFile,
+        keys,
+        readReleaseParameter: async () => JSON.stringify(f.v2),
+        downloadBytes: async () => f.bytesV2,
+        checkSyntax: async () => {},
+        restartProxy: abortedRestart,
+        sleep: async () => {},
+        signal: controller.signal,
+      })
+    ).rejects.toThrow('stop now');
+    // The previous proxy reconnects and rewrites its old marker; it must not prove the
+    // candidate was restarted.
+    await writeFile(f.readyFile, structuredMarker(f.v1.version, 'gen-v1'));
+
+    const recoveryRestart = vi.fn(async () => {
+      await writeFile(f.readyFile, structuredMarker(f.v2.version, 'gen-v2'));
+    });
+    await expect(
+      runProxyUpdate({
+        stateDir: f.stateDir,
+        readyFile: f.readyFile,
+        keys,
+        readReleaseParameter: async () => {
+          throw new Error('must complete recovery before reading parameter');
+        },
+        downloadBytes: async () => {
+          throw new Error('must not download during recovery');
+        },
+        checkSyntax: async () => {},
+        restartProxy: recoveryRestart,
+        sleep: async () => {},
+      })
+    ).resolves.toEqual({
+      status: 'updated',
+      version: '2026.12.08-202',
+      sha256: f.v2.sha256,
+    });
+    expect(recoveryRestart).toHaveBeenCalledTimes(1);
+    expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v2.sha256}`);
+    expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
+    expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
+  });
+
+  it('aborts during parameter read or download without mutating live state', async () => {
+    {
+      const f = await setupUpdater();
+      const controller = new AbortController();
+      const readReleaseParameter = vi.fn(async (signal?: AbortSignal) => {
+        expect(signal).toBe(controller.signal);
+        controller.abort(new Error('stop now'));
+        return JSON.stringify(f.v2);
+      });
+      const downloadBytes = vi.fn(async () => f.bytesV2);
+      const checkSyntax = vi.fn(async () => {});
+      const restartProxy = vi.fn(async () => {});
+      await expect(
+        runProxyUpdate({
+          stateDir: f.stateDir,
+          readyFile: f.readyFile,
+          keys,
+          readReleaseParameter,
+          downloadBytes,
+          checkSyntax,
+          restartProxy,
+          sleep: async () => {},
+          signal: controller.signal,
+        })
+      ).rejects.toThrow('stop now');
+      expect(readReleaseParameter).toHaveBeenCalledTimes(1);
+      expect(downloadBytes).not.toHaveBeenCalled();
+      expect(checkSyntax).not.toHaveBeenCalled();
+      expect(restartProxy).not.toHaveBeenCalled();
+      expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v1.sha256}`);
+      expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
+      expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
+    }
+    {
+      const f = await setupUpdater();
+      const controller = new AbortController();
+      const downloadBytes = vi.fn(async (_url: string, signal?: AbortSignal) => {
+        expect(signal).toBe(controller.signal);
+        controller.abort(new Error('stop now'));
+        return f.bytesV2;
+      });
+      const checkSyntax = vi.fn(async () => {});
+      const restartProxy = vi.fn(async () => {});
+      await expect(
+        runProxyUpdate({
+          stateDir: f.stateDir,
+          readyFile: f.readyFile,
+          keys,
+          readReleaseParameter: async () => JSON.stringify(f.v2),
+          downloadBytes,
+          checkSyntax,
+          restartProxy,
+          sleep: async () => {},
+          signal: controller.signal,
+        })
+      ).rejects.toThrow('stop now');
+      expect(downloadBytes).toHaveBeenCalledTimes(1);
+      expect(checkSyntax).not.toHaveBeenCalled();
+      expect(restartProxy).not.toHaveBeenCalled();
+      expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v1.sha256}`);
+      expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
+      expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
+      expect(await readdir(join(f.stateDir, 'releases'))).toEqual([f.v1.sha256]);
+    }
+  });
+
+  it('does not return baked or up_to_date success after abort during parameter read', async () => {
+    for (const mode of ['baked', 'up_to_date', 'skipped_failed'] as const) {
+      const f = await setupUpdater();
+      if (mode === 'skipped_failed') {
+        await writeFile(join(f.stateDir, 'failed-sha256'), `${f.v2.sha256}\n`);
+      }
+      const controller = new AbortController();
+      const raw = mode === 'baked' ? 'baked' : JSON.stringify(mode === 'up_to_date' ? f.v1 : f.v2);
+      const downloadBytes = vi.fn(async () => f.bytesV2);
+      const restartProxy = vi.fn(async () => {});
+      await expect(
+        runProxyUpdate({
+          stateDir: f.stateDir,
+          readyFile: f.readyFile,
+          keys,
+          readReleaseParameter: async (signal?: AbortSignal) => {
+            expect(signal).toBe(controller.signal);
+            controller.abort(new Error('stop now'));
+            return raw;
+          },
+          downloadBytes,
+          checkSyntax: async () => {},
+          restartProxy,
+          sleep: async () => {},
+          signal: controller.signal,
+        })
+      ).rejects.toThrow('stop now');
+      expect(downloadBytes).not.toHaveBeenCalled();
+      expect(restartProxy).not.toHaveBeenCalled();
+      expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v1.sha256}`);
+      expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
+    }
+  });
+
+  it('aborts during up_to_date live digest read without downloading or repairing', async () => {
+    const f = await setupUpdater();
+    const controller = new AbortController();
+    let abortedDuringRead = false;
+    fsFault.beforeRead = path => {
+      if (path.endsWith('/current/stack-proxy.mjs')) {
+        abortedDuringRead = true;
+        controller.abort(new Error('stop now'));
+      }
+    };
+    const downloadBytes = vi.fn(async () => f.bytesV1);
+    const checkSyntax = vi.fn(async () => {});
+    const restartProxy = vi.fn(async () => {});
+    await expect(
+      runProxyUpdate({
+        stateDir: f.stateDir,
+        readyFile: f.readyFile,
+        keys,
+        readReleaseParameter: async () => JSON.stringify(f.v1),
+        downloadBytes,
+        checkSyntax,
+        restartProxy,
+        sleep: async () => {},
+        signal: controller.signal,
+      })
+    ).rejects.toThrow('stop now');
+    expect(abortedDuringRead).toBe(true);
+    expect(downloadBytes).not.toHaveBeenCalled();
+    expect(checkSyntax).not.toHaveBeenCalled();
+    expect(restartProxy).not.toHaveBeenCalled();
+    expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v1.sha256}`);
+    expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
+    expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
+    expect(await readdir(join(f.stateDir, 'releases'))).toEqual([f.v1.sha256]);
   });
 
   it('rolls back an interrupted activation when the resumed readiness wait fails', async () => {

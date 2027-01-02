@@ -330,11 +330,26 @@ describe('sandbox allocation settings service', () => {
     const rendered = renderCondition(state.selectQueries[0].condition);
     expect(rendered).toContain('repository_full_name');
     expect(rendered).toContain('repository_platform');
-    expect(rendered).toContain('owned_by_user_id');
+    expect(rendered).toContain('"owned_by_user_id" =');
+    expect(rendered).toContain('"owned_by_organization_id" is null');
     expect(DIALECT.sqlToQuery(state.selectQueries[0].condition as SQL).params).toEqual(
       expect.arrayContaining(['user_test', 'acme/repo-1', 'github'])
     );
 
     await expect(getRepoSandboxAllocation(db, OWNER, 'acme/missing', 'github')).resolves.toBeNull();
+  });
+
+  test('scopes repository allocation counts to the exclusive owner predicate', async () => {
+    const organization: ProfileOwner = { type: 'organization', id: 'org_test' };
+    const { db, state } = createAllocationTestDb([contextRow(organization)]);
+
+    await setRepoSandboxAllocation(db, organization, 'acme/web', 'github', 'cloudflare-shared');
+
+    expect(state.selectQueries).toHaveLength(2);
+    for (const query of state.selectQueries) {
+      const rendered = renderCondition(query.condition);
+      expect(rendered).toContain('"owned_by_organization_id" =');
+      expect(rendered).toContain('"owned_by_user_id" is null');
+    }
   });
 });

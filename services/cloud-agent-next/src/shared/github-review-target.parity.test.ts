@@ -10,6 +10,7 @@ import {
   createReviewHistoryBlockPattern as createCanonicalReviewHistoryBlockPattern,
 } from '@kilocode/app-shared/code-review';
 import { describe, expect, it } from 'vitest';
+import { controlPlaneRouteSpecSchema } from './control-plane-protocol.js';
 import {
   COUNCIL_VERDICT_BLOCK_DELIMITERS,
   GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER,
@@ -20,6 +21,10 @@ import {
   REVIEW_SUMMARY_HISTORY_ENTRY,
   createCouncilVerdictBlockPattern,
   createReviewHistoryBlockPattern,
+  githubReviewTargetSchema,
+  parseGitHubReviewTarget,
+  serializeGitHubReviewTarget,
+  type GitHubReviewTarget,
 } from './github-review-target.js';
 
 describe('github review summary marker mirror parity', () => {
@@ -55,6 +60,73 @@ describe('github review summary marker mirror parity', () => {
       expect(council.flags).toBe(canonicalCouncil.flags);
       expect(body.match(council)?.[0] ?? null).toBe(body.match(canonicalCouncil)?.[0] ?? null);
       expect(body.replace(council, '')).toBe(body.replace(canonicalCouncil, ''));
+    }
+  });
+});
+
+describe('github review target validation parity', () => {
+  const routeSpec = (target: unknown) => ({
+    sessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+    kiloSessionId: 'session_00000000-0000-4000-8000-000000000001',
+    directory: '/workspace/repo',
+    attemptId: 'attempt-1',
+    githubReviewTarget: target,
+  });
+
+  const validTarget = {
+    repo: 'owner/repo',
+    pullRequestNumber: 42,
+    appType: 'standard' as const,
+    botUserId: '123456',
+  };
+
+  it('accepts and round-trips the same valid targets at both boundaries', () => {
+    const validTargets: GitHubReviewTarget[] = [
+      validTarget,
+      { ...validTarget, appType: 'lite' },
+      {
+        ...validTarget,
+        repo: `${'a'.repeat(127)}/${'b'.repeat(128)}`,
+        botUserId: 'x'.repeat(256),
+      },
+    ];
+    for (const target of validTargets) {
+      expect(githubReviewTargetSchema.safeParse(target).success).toBe(true);
+      expect(controlPlaneRouteSpecSchema.safeParse(routeSpec(target)).success).toBe(true);
+      const raw = serializeGitHubReviewTarget(target);
+      expect(parseGitHubReviewTarget(raw)).toEqual(target);
+      expect(JSON.parse(raw)).toEqual(target);
+    }
+  });
+
+  it('rejects the same invalid targets at both boundaries', () => {
+    const invalidTargets: Array<[string, unknown]> = [
+      ['extra key', { ...validTarget, extra: true }],
+      ['missing field', { ...validTarget, botUserId: undefined }],
+      ['empty repo', { ...validTarget, repo: '' }],
+      ['overlong repo', { ...validTarget, repo: `${'a'.repeat(128)}/${'b'.repeat(129)}` }],
+      ['repo without slash', { ...validTarget, repo: 'ownerrepo' }],
+      ['repo with leading slash', { ...validTarget, repo: '/repo' }],
+      ['repo with trailing slash', { ...validTarget, repo: 'owner/' }],
+      ['repo with extra segment', { ...validTarget, repo: 'owner/repo/extra' }],
+      ['empty bot user id', { ...validTarget, botUserId: '' }],
+      ['overlong bot user id', { ...validTarget, botUserId: 'x'.repeat(257) }],
+      ['zero pull request', { ...validTarget, pullRequestNumber: 0 }],
+      ['negative pull request', { ...validTarget, pullRequestNumber: -1 }],
+      ['fractional pull request', { ...validTarget, pullRequestNumber: 1.5 }],
+      ['string pull request', { ...validTarget, pullRequestNumber: '42' }],
+      ['unknown app type', { ...validTarget, appType: 'enterprise' }],
+    ];
+    for (const [name, target] of invalidTargets) {
+      expect(githubReviewTargetSchema.safeParse(target).success, name).toBe(false);
+      expect(controlPlaneRouteSpecSchema.safeParse(routeSpec(target)).success, name).toBe(false);
+      expect(parseGitHubReviewTarget(JSON.stringify(target)), name).toBeNull();
+    }
+  });
+
+  it('returns null for absent, empty, or malformed JSON payloads', () => {
+    for (const raw of [undefined, null, '', '{', 'null', '[]', '"owner/repo"']) {
+      expect(parseGitHubReviewTarget(raw)).toBeNull();
     }
   });
 });

@@ -1,6 +1,5 @@
 import { buildLandingRedirectUrl } from '@/lib/landing-redirect';
 import { browserLandingPath } from '@/lib/app-link-safe-redirect';
-import { maybeInterceptWithSurvey } from '@/lib/survey-redirect';
 import { getProfileRedirectPath } from '@/lib/user/profile-redirect-path';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { throwIfSessionCheckUnavailable } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -27,5 +26,5 @@ export default async function GetStartedPage({ searchParams }: AppPageProps) {
     redirect('/account-verification');
   }
 
-  redirect(browserLandingPath(maybeInterceptWithSurvey(user, await getProfileRedirectPath(user))));
+  redirect(browserLandingPath(await getProfileRedirectPath(user)));
 }

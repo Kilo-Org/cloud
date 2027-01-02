@@ -3,7 +3,6 @@ import { logger } from '../logger.js';
 import { isTrustedCodeReviewAllocationOrigin } from '../session-identity.js';
 import type { WorkerDb } from '@kilocode/db/client';
 import { getSandboxAllocationCandidates, type ProfileOwner } from '@kilocode/cloud-agent-profile';
-import { repoFullNameFromGitUrl } from '@kilocode/worker-utils/git-url';
 import {
   allocationSupportsMultiRepository,
   isSelectableSandboxAllocation,
@@ -20,6 +19,7 @@ import {
   type SandboxAllocationCapability,
 } from '../sandbox-selection.js';
 import { requiredProviderCapability } from '../session-identity.js';
+import { hostedRepositoryFullName } from './environment-launch.js';
 import type { Env } from '../types.js';
 import type {
   SessionCreateRequest,
@@ -40,7 +40,7 @@ export function repositoryAllocationTarget(
 ): RepositoryAllocationTarget | undefined {
   if (repository.type === 'github') return { platform: 'github', fullName: repository.repo };
   if (repository.type === 'gitlab') {
-    const fullName = repoFullNameFromGitUrl(repository.url, repository.url);
+    const fullName = hostedRepositoryFullName(repository);
     return fullName ? { platform: 'gitlab', fullName } : undefined;
   }
   return undefined;

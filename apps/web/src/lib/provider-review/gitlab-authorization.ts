@@ -24,9 +24,9 @@ import type { Owner } from '@/lib/integrations/core/types';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import {
-  DEFAULT_GITLAB_INSTANCE_URL,
   GitLabInstanceUrlError,
   normalizeGitLabInstanceUrl,
+  readGitLabInstanceUrlFromMetadata,
 } from '@/lib/integrations/platforms/gitlab/instance-url';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -249,14 +249,9 @@ function actorFor(owner: GitLabReviewOwner): { userId: string; organizationId?: 
 }
 
 function readInstanceUrl(integration: PlatformIntegration): string {
-  const metadata = integration.metadata;
-  const raw =
-    typeof metadata === 'object' && metadata !== null && !Array.isArray(metadata)
-      ? (metadata as { gitlab_instance_url?: unknown }).gitlab_instance_url
-      : undefined;
   // Same rule as gitlab-integration-helpers.ts:128,182 — the stored metadata
   // is the only source, and an absent URL means gitlab.com.
-  const instanceUrl = typeof raw === 'string' && raw ? raw : DEFAULT_GITLAB_INSTANCE_URL;
+  const instanceUrl = readGitLabInstanceUrlFromMetadata(integration.metadata);
   try {
     return normalizeGitLabInstanceUrl(instanceUrl);
   } catch (error) {

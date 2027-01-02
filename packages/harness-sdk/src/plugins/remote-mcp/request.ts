@@ -37,6 +37,18 @@ interface RemoteMcpRequest {
 /** A runtime's `fetch`, as the caller hands it over. */
 type RemoteMcpFetch = (url: string | URL, init?: RemoteMcpRequest) => Promise<Response>;
 
+/**
+ * A runtime's `fetch`, pinned to the addresses the destination policy already
+ * validated so the runtime does not resolve the hostname again. The URL stays
+ * the canonical hostname URL, preserving TLS SNI, certificate verification and
+ * the HTTP `Host` header.
+ */
+type RemoteMcpPinnedFetch = (
+  url: string | URL,
+  addresses: readonly string[],
+  init?: RemoteMcpRequest
+) => Promise<Response>;
+
 /** Resolves a hostname to every address it answers with, within one signal. */
 type RemoteMcpHostResolver = (
   hostname: string,
@@ -55,9 +67,17 @@ interface RemoteMcpFetchHost {
   /**
    * Resolves a hostname to every address it answers with, when the runtime can
    * do so. Each address is checked against the destination policy before the
-   * request is handed to `fetch`.
+   * request is handed to `fetchPinned`, or to `fetch` when resolution is
+   * skipped. Supplying a resolver without `fetchPinned` fails closed for hosts
+   * that resolve.
    */
   resolveHostAddresses?: RemoteMcpHostResolver;
+  /**
+   * A `fetch` that connects only to the validated addresses. Required whenever
+   * `resolveHostAddresses` returns addresses for an outbound request, so the
+   * runtime cannot re-resolve the hostname past the destination policy.
+   */
+  fetchPinned?: RemoteMcpPinnedFetch;
 }
 
 /** How long discovery may take when the caller names no deadline. */
@@ -79,15 +99,20 @@ const parseUrl = (value: string): URL | undefined => {
   }
 };
 
+interface ValidatedDestination {
+  readonly url: URL;
+  readonly addresses: readonly string[] | undefined;
+}
+
 /**
  * Parses a destination URL, requires `http:` or `https:`, applies the
- * destination policy, and strips its fragment. Shared by outbound requests and
- * OAuth authorization redirects, which must follow the same policy.
+ * destination policy, and strips its fragment. Answers the validated
+ * addresses for outbound requests to pin, when resolution ran.
  */
-const validatedDestinationUrl = async (
+const validateDestination = async (
   requested: string | URL,
   policy: DestinationPolicy
-): Promise<URL> => {
+): Promise<ValidatedDestination> => {
   const parsed = parseUrl(typeof requested === 'string' ? requested : requested.href);
   if (parsed === undefined) {
     throw new Error('remote MCP request URL is invalid');
@@ -95,9 +120,18 @@ const validatedDestinationUrl = async (
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`remote MCP request must use http or https (${parsed.protocol})`);
   }
-  await assertAllowedResolvedDestination(parsed, policy);
+  const addresses = await assertAllowedResolvedDestination(parsed, policy);
   parsed.hash = '';
-  return parsed;
+  return { url: parsed, addresses };
+};
+
+/** Parses and validates a destination URL, answering only the canonical URL. */
+const validatedDestinationUrl = async (
+  requested: string | URL,
+  policy: DestinationPolicy
+): Promise<URL> => {
+  const { url } = await validateDestination(requested, policy);
+  return url;
 };
 
 /** A response URL without its fragment, or `undefined` when it cannot be parsed. */
@@ -164,7 +198,14 @@ const headersFor = (
   credential: Readonly<Record<string, string>>
 ): Readonly<Record<string, string>> => ({ ...server.headers, ...credential });
 
-export type { RemoteMcpFetch, RemoteMcpFetchHost, RemoteMcpHostResolver, RemoteMcpRequest };
+export type {
+  RemoteMcpFetch,
+  RemoteMcpFetchHost,
+  RemoteMcpHostResolver,
+  RemoteMcpPinnedFetch,
+  RemoteMcpRequest,
+  ValidatedDestination,
+};
 export {
   defaultCallTimeoutMs,
   defaultTimeoutMs,
@@ -172,5 +213,6 @@ export {
   discard,
   headersFor,
   redirected,
+  validateDestination,
   validatedDestinationUrl,
 };

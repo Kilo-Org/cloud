@@ -630,29 +630,6 @@ const waitForNavigationOrFallback = async (
   });
 };
 
-/**
- * Echo a short preview of an invalid script return value so the caller can
- * see what the script actually produced, plus the two valid shapes.
- */
-const invalidValueError = (value: unknown, dryRun: boolean, url: string): string => {
-  let preview = '';
-  try {
-    preview = JSON.stringify(value) ?? String(value);
-  } catch {
-    preview = String(value);
-  }
-  preview = shortenUrlInMessage(preview, url);
-  if (preview.length > 200) {
-    preview = `${preview.slice(0, 200)}…`;
-  }
-
-  const dryRunHint = dryRun
-    ? ' This was a dry run: clicks and fills are recorded, not performed, so content they would produce never appears — return early (e.g. after page.exists checks) instead of reading absent results.'
-    : '';
-
-  return `Workflow script returned an invalid value: ${preview}. Return { done: true, result } to finish, or { navigate: "<url>", state: { … } } to continue on another page.${dryRunHint}`;
-};
-
 const URL_CONTINUATION_CHARS = String.raw`[A-Za-z0-9_~/?#\[\]@$&*+=%-]`;
 const TRAILING_PUNCTUATION_WITH_CONTINUATION = String.raw`[.,;:!]${URL_CONTINUATION_CHARS}`;
 
@@ -666,12 +643,22 @@ const addUrlReplacements = (replacements: Map<string, string>, candidate: string
   if (shortenedUrl === '' || shortenedUrl === '[invalid URL]' || shortenedUrl === candidate) {
     return;
   }
-  const hashIndex = candidate.indexOf('#');
-  const withoutHash = hashIndex === -1 ? candidate : candidate.slice(0, hashIndex);
-  const withoutQueryOrHash = withoutHash.split('?')[0] ?? withoutHash;
-  for (const variant of [candidate, withoutHash, withoutQueryOrHash]) {
-    if (variant !== '' && variant !== shortenedUrl && !shortenedUrl.includes(variant)) {
-      replacements.set(variant, shortenedUrl);
+  const candidates = new Set([candidate]);
+  try {
+    // The browser normalizes URLs (root slash, host case, default port), so an
+    // error message can spell the same page differently from the tab URL.
+    candidates.add(new URL(candidate).href);
+  } catch {
+    // Not an absolute URL; the literal candidate is the only form to match.
+  }
+  for (const value of candidates) {
+    const hashIndex = value.indexOf('#');
+    const withoutHash = hashIndex === -1 ? value : value.slice(0, hashIndex);
+    const withoutQueryOrHash = withoutHash.split('?')[0] ?? withoutHash;
+    for (const variant of [value, withoutHash, withoutQueryOrHash]) {
+      if (variant !== '' && variant !== shortenedUrl && !shortenedUrl.includes(variant)) {
+        replacements.set(variant, shortenedUrl);
+      }
     }
   }
 };
@@ -694,6 +681,29 @@ export const shortenUrlInMessage = (
     'g'
   );
   return message.replace(pattern, match => replacements.get(match) ?? match);
+};
+
+/**
+ * Echo a short preview of an invalid script return value so the caller can
+ * see what the script actually produced, plus the two valid shapes.
+ */
+const invalidValueError = (value: unknown, dryRun: boolean, url: string): string => {
+  let preview = '';
+  try {
+    preview = JSON.stringify(value) ?? String(value);
+  } catch {
+    preview = String(value);
+  }
+  preview = shortenUrlInMessage(preview, url);
+  if (preview.length > 200) {
+    preview = `${preview.slice(0, 200)}…`;
+  }
+
+  const dryRunHint = dryRun
+    ? ' This was a dry run: clicks and fills are recorded, not performed, so content they would produce never appears — return early (e.g. after page.exists checks) instead of reading absent results.'
+    : '';
+
+  return `Workflow script returned an invalid value: ${preview}. Return { done: true, result } to finish, or { navigate: "<url>", state: { … } } to continue on another page.${dryRunHint}`;
 };
 
 const caughtErrorMessage = (error: unknown): string =>

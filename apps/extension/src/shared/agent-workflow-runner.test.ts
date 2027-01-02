@@ -818,6 +818,22 @@ describe('runWorkflow function', () => {
     expect(shortenUrlInMessage(`Failed at ${url}:value`, url)).toBe(`Failed at ${url}:value`);
   });
 
+  it('shortens a slash-normalized root URL when the tab URL omits the trailing slash', () => {
+    const url = 'https://shop.example.com?page=2#frag';
+
+    expect(shortenUrlInMessage('Could not read https://shop.example.com/?page=2#frag', url)).toBe(
+      'Could not read https://shop.example.com/'
+    );
+  });
+
+  it('shortens a URL whose host differs only by letter case', () => {
+    const url = 'https://SHOP.example.com/page?page=2#frag';
+
+    expect(
+      shortenUrlInMessage('Could not read https://shop.example.com/page?page=2#frag', url)
+    ).toBe('Could not read https://shop.example.com/page');
+  });
+
   it('shortens both the current page and navigation target in a navigation failure error', async () => {
     const workflow = await buildApprovedWorkflow();
     const pageUrl = 'https://shop.example.com/page?page=2#frag';

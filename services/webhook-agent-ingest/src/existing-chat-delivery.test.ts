@@ -206,9 +206,12 @@ describe('deliverExistingChatMessage', () => {
       h.cache.get.mockResolvedValue('stale-token');
       h.sendStatus.mockReturnValueOnce(status);
       mockMintToken.mockResolvedValue({ token: 'fresh-token', userId: 'user-1', isBot: false });
+      const waitUntil = vi.fn();
 
-      await deliverExistingChatMessage(h.env, h.stub, h.request, h.config);
+      await deliverExistingChatMessage(h.env, h.stub, h.request, h.config, { waitUntil });
 
+      expect(waitUntil).toHaveBeenCalledTimes(1);
+      await waitUntil.mock.calls[0]![0];
       expect(h.cache.delete).toHaveBeenCalledWith('webhook-token:modern:user-1');
       expect(mockMintToken).toHaveBeenCalledWith({
         userId: 'user-1',
@@ -279,9 +282,12 @@ describe('deliverExistingChatMessage', () => {
   it('caches a minted personal token in WEBHOOK_TOKEN_CACHE', async () => {
     const h = makeHarness();
     mockMintToken.mockResolvedValue({ token: 'minted-token', userId: 'user-1', isBot: false });
+    const waitUntil = vi.fn();
 
-    await deliverExistingChatMessage(h.env, h.stub, h.request, h.config);
+    await deliverExistingChatMessage(h.env, h.stub, h.request, h.config, { waitUntil });
 
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    await waitUntil.mock.calls[0]![0];
     expect(h.cache.get).toHaveBeenCalledWith('webhook-token:modern:user-1');
     expect(mockMintToken).toHaveBeenCalledWith({
       userId: 'user-1',

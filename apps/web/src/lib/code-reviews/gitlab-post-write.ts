@@ -1,9 +1,7 @@
 import 'server-only';
 
-import { TRPCError } from '@trpc/server';
 import type {
   AgentConfigOwner,
-  DeferredWorkGrantSettlement,
   upsertAgentConfigForOwner,
 } from '@/lib/agent-config/db/agent-configs';
 import {
@@ -17,15 +15,9 @@ import {
   syncGitLabWebhooksForIntegration,
   type GitLabWebhookSyncSummary,
 } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
-import {
-  settleFailedCodeReviewWrite,
-  type SettleFailedCodeReviewWriteInput,
-} from '@/lib/code-reviews/settle-failed-selection';
-import { toGitLabEnrollmentTRPCError } from '@/lib/integrations/platforms/gitlab/forge-grant';
-import {
-  enrollSelectedGitLabProjects,
-  repairGitLabForgeGrantEnrollment,
-} from '@/lib/integrations/gitlab-service';
+import type { SettleFailedCodeReviewWriteInput } from '@/lib/code-reviews/settle-failed-selection';
+import { settleGitLabDeferredWorkGrants } from '@/lib/code-reviews/gitlab-deferred-settlement';
+import { repairGitLabForgeGrantEnrollment } from '@/lib/integrations/gitlab-service';
 
 type WrittenCodeReviewConfigRow = Awaited<ReturnType<typeof upsertAgentConfigForOwner>>;
 
@@ -59,65 +51,16 @@ export type GitLabReviewConfigPostWriteInput = {
 export async function settleGitLabReviewConfigWrite(
   input: GitLabReviewConfigPostWriteInput
 ): Promise<void> {
-  const { owner, userId, platform, previousConfig, writtenConfigRow } = input;
-  // Run the reviewer work-grant settlement inside enrolment's final fenced
-  // transaction, so the `runtime_state` swap and outbox retirements commit
-  // atomically with the forge binding; publish the retirements only after that
-  // commit. When enrolment never runs or never reaches its binding write, settle
-  // standalone instead. Any failure before the atomic commit leaves the previous
-  // config, binding and grants in step: roll this write back under its fence and
-  // fail retryably — a repeat save of a half-settled selection would
-  // short-circuit consent and never recompute it.
-  let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
-  const settleAndThrow = async (error: unknown): Promise<never> => {
-    await writtenConfigRow.discardPreEnrolledWorkGrants();
-    await settleFailedCodeReviewWrite({
-      owner,
-      platform,
-      previousConfig: writtenConfigRow.predecessor ?? previousConfig,
-      writtenConfigRevision: writtenConfigRow.config_revision,
-      writtenUpdatedAt: writtenConfigRow.updated_at,
-      inserted: writtenConfigRow.inserted ?? false,
-    });
-    throw toGitLabEnrollmentTRPCError(
-      error,
-      'Code review settings could not finish applying. Try saving again.'
-    );
-  };
-  if (input.enroll) {
-    try {
-      await enrollSelectedGitLabProjects(
-        owner,
-        userId,
-        async tx => {
-          settlement = await writtenConfigRow.runDeferredSettlement(tx);
-          return settlement.outcome !== 'superseded';
-        },
-        {
-          id: writtenConfigRow.id,
-          configRevision: writtenConfigRow.config_revision,
-          updatedAt: writtenConfigRow.updated_at,
-        }
-      );
-    } catch (error) {
-      await settleAndThrow(error);
-    }
-  }
-  if (settlement.outcome === 'none') {
-    try {
-      settlement = await writtenConfigRow.runDeferredSettlement();
-    } catch (error) {
-      await settleAndThrow(error);
-    }
-  }
-  if (settlement.outcome === 'superseded') {
-    await writtenConfigRow.discardPreEnrolledWorkGrants();
-    throw new TRPCError({
-      code: 'CONFLICT',
-      message: 'Code review settings were changed by a newer save. Reload and try again.',
-    });
-  }
-  await writtenConfigRow.publishStagedRetirements(settlement.retirements);
+  const { owner, userId, writtenConfigRow } = input;
+  await settleGitLabDeferredWorkGrants({
+    owner,
+    userId,
+    platform: input.platform,
+    previousConfig: input.previousConfig,
+    written: writtenConfigRow,
+    enroll: input.enroll,
+    failureMessage: 'Code review settings could not finish applying. Try saving again.',
+  });
   const shouldRepair =
     input.repairUnchangedEnabledConnection &&
     (input.repairGuard === 'no_enroll' ? !input.enroll : !input.authorizesScope);

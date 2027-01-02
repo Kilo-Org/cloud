@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { MASKED_SECRET_VALUE } from './types';
 import {
   assertValidEnvironmentKey,
+  environmentRepositoryKey,
   environmentRepositoryMemberOf,
   environmentRepositoryMembers,
   isReservedEnvironmentKey,
@@ -164,6 +165,49 @@ describe('resolveEnvironmentIdentity', () => {
         bitbucketWorkspaceUuid: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       })
     ).toThrow();
+  });
+});
+
+describe('environmentRepositoryKey', () => {
+  it('normalizes GitHub and Bitbucket identities with platform prefixes', () => {
+    expect(environmentRepositoryKey({ platform: 'github', repoFullName: '  Acme/Web ' })).toBe(
+      'github:acme/web'
+    );
+    expect(
+      environmentRepositoryKey({
+        platform: 'bitbucket',
+        repoFullName: 'team/repo',
+        bitbucketWorkspaceUuid: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+        bitbucketRepositoryUuid: 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB',
+      })
+    ).toBe('bitbucket:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+    expect(environmentRepositoryKey({ platform: 'github', repoFullName: 'acme/web' })).not.toBe(
+      environmentRepositoryKey({ platform: 'gitlab', repoFullName: 'acme/web' })
+    );
+  });
+
+  it('uses the lowercased project path from the clone URL for GitLab keys', () => {
+    expect(
+      environmentRepositoryKey({
+        platform: 'gitlab',
+        repoFullName: 'stale/name',
+        gitlabCloneUrl: 'https://gitlab.com/Group/Sub/Project.git',
+      })
+    ).toBe('gitlab:group/sub/project');
+    expect(
+      environmentRepositoryKey({
+        platform: 'gitlab',
+        repoFullName: 'group/sub/project',
+        gitlabCloneUrl: 'https://gitlab.com/group/sub/project.git',
+      })
+    ).toBe('gitlab:group/sub/project');
+    expect(
+      environmentRepositoryKey({
+        platform: 'gitlab',
+        repoFullName: 'Group/Project',
+        gitlabCloneUrl: 'not-a-url',
+      })
+    ).toBe('gitlab:group/project');
   });
 });
 

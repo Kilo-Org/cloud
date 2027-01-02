@@ -14,16 +14,15 @@ import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { type BriefingPreferences } from '@/lib/agent-briefing';
-import { BRIEFING_PREFERENCES_GENERATION_KEY } from '@/lib/agent-briefing-preferences-key';
+import {
+  rollbackBriefingPreferences,
+  snapshotBriefingPreferences as snapshotPreferences,
+} from '@/lib/agent-briefing-preferences-mutation';
 import {
   briefingPickerDate,
   briefingPickerTime,
   briefingScheduleProblems,
 } from '@/lib/agent-briefing-schedule';
-import {
-  isLatestMutationGeneration,
-  nextMutationGeneration,
-} from '@/lib/hooks/mutation-generations';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { formatClockTime } from '@/lib/format';
@@ -106,16 +105,13 @@ export function ScheduleSettings({ preferences }: { readonly preferences: Stored
   const update = useMutation(
     trpc.agentBriefing.updatePreferences.mutationOptions({
       onMutate: async input => {
-        await client.cancelQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });
-        const generation = nextMutationGeneration(BRIEFING_PREFERENCES_GENERATION_KEY);
-        const previous = client.getQueriesData<BriefingPreferences>({
-          queryKey: trpc.agentBriefing.preferences.pathKey(),
-        });
-        client.setQueriesData<BriefingPreferences>(
-          { queryKey: trpc.agentBriefing.preferences.pathKey() },
-          data => (data ? { ...data, ...input } : data)
+        const queryKey = trpc.agentBriefing.preferences.pathKey();
+        await client.cancelQueries({ queryKey });
+        const context = snapshotPreferences(client, queryKey);
+        client.setQueriesData<BriefingPreferences>({ queryKey }, data =>
+          data ? { ...data, ...input } : data
         );
-        return { previous, generation };
+        return context;
       },
       onSuccess: () => {
         announcingToast.success(t('agentBriefing.saved'));
@@ -123,14 +119,7 @@ export function ScheduleSettings({ preferences }: { readonly preferences: Stored
       onError: (_error, _input, context) => {
         // The cache returns to the stored plan; the card, not a toast, says the
         // save failed, so the message stays where the values are.
-        if (
-          context &&
-          isLatestMutationGeneration(BRIEFING_PREFERENCES_GENERATION_KEY, context.generation)
-        ) {
-          for (const [key, value] of context.previous) {
-            client.setQueryData(key, value);
-          }
-        }
+        rollbackBriefingPreferences(client, context);
       },
       onSettled: () => {
         void client.invalidateQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });

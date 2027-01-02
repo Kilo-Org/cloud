@@ -19,6 +19,7 @@ import {
   TOUCH_TARGET_DP,
 } from '@/lib/a11y/tap-target';
 import { act, type TestRenderer } from '@/test/renderer';
+import { collectText } from '@/test/mounted-tree.test-helpers';
 import { compiledLengthDp } from '@/test/native-dimensions';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 import { CreditPurchaseScreen } from './credit-purchase-screen';
@@ -293,23 +294,6 @@ function legalLinkNodes(scope: TestRenderer.ReactTestInstance): TestRenderer.Rea
   );
 }
 
-function allText(renderer: TestRenderer.ReactTestRenderer): string {
-  const texts: string[] = [];
-  const walk = (instance: TestRenderer.ReactTestInstance): void => {
-    for (const child of instance.children) {
-      if (typeof child === 'string') {
-        texts.push(child);
-      } else if (typeof child === 'number') {
-        texts.push(String(child));
-      } else {
-        walk(child);
-      }
-    }
-  };
-  walk(renderer.root);
-  return texts.join(' ');
-}
-
 function tryAgainButton(
   renderer: TestRenderer.ReactTestRenderer
 ): TestRenderer.ReactTestInstance | undefined {
@@ -407,12 +391,12 @@ describe('CreditPurchaseScreen', () => {
       `Add ${packAmount('$100.00')} of credits, $109.99, Credits purchased through the App Store do not expire.`,
       `Add ${packAmount('$500.00')} of credits, $549.99, Credits purchased through the App Store do not expire.`,
     ]);
-    expect(allText(renderer)).toContain(`Add ${packAmount('$10.00')} of credits`);
-    expect(allText(renderer)).toContain(`Add ${packAmount('$500.00')} of credits`);
-    expect(allText(renderer)).toContain('$10.99');
-    expect(allText(renderer)).toContain('$549.99');
+    expect(collectText(renderer.root)).toContain(`Add ${packAmount('$10.00')} of credits`);
+    expect(collectText(renderer.root)).toContain(`Add ${packAmount('$500.00')} of credits`);
+    expect(collectText(renderer.root)).toContain('$10.99');
+    expect(collectText(renderer.root)).toContain('$549.99');
     expect(rows.every(row => (row.props as { disabled?: boolean }).disabled === false)).toBe(true);
-    expect(allText(renderer)).toContain('$1,234.00');
+    expect(collectText(renderer.root)).toContain('$1,234.00');
     const firstRow = rows[0];
     if (!firstRow) {
       throw new Error('expected four pack rows');
@@ -442,11 +426,11 @@ describe('CreditPurchaseScreen', () => {
     expect(labels[1]).toContain('These credits do not expire.');
     // One group sentence cannot describe rows that differ, so the group draws
     // neither policy; only the per-row labels state them.
-    expect(allText(renderer)).not.toContain(
+    expect(collectText(renderer.root)).not.toContain(
       'These credits expire one calendar year after purchase.'
     );
-    expect(allText(renderer)).not.toContain('These credits do not expire.');
-    expect(allText(renderer)).not.toContain(
+    expect(collectText(renderer.root)).not.toContain('These credits do not expire.');
+    expect(collectText(renderer.root)).not.toContain(
       'Credits purchased through the App Store do not expire.'
     );
     unmount();
@@ -467,8 +451,8 @@ describe('CreditPurchaseScreen', () => {
     const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
     await waitFor(() => packRows(renderer).length === 4);
 
-    expect(allText(renderer)).toContain('No expiring credits.');
-    expect(allText(renderer)).not.toContain('These credits do not expire.');
+    expect(collectText(renderer.root)).toContain('No expiring credits.');
+    expect(collectText(renderer.root)).not.toContain('These credits do not expire.');
     const labels = packRows(renderer).map(row => labelOf(row));
     expect(labels).toHaveLength(4);
     expect(labels.every(label => label.endsWith(', These credits do not expire.'))).toBe(true);
@@ -489,14 +473,14 @@ describe('CreditPurchaseScreen', () => {
     creditBlocks.entries = [{ balance_mUsd: 10_000_000, expiry_date: '2027-10-15T00:00:00Z' }];
 
     const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
-    await waitFor(() => allText(renderer).includes('in credits expires'));
+    await waitFor(() => collectText(renderer.root).includes('in credits expires'));
 
     const captions = renderer.root.findAll(
       node => String(node.type) === 'Text' && node.props.children === 'These credits do not expire.'
     );
     expect(captions).toHaveLength(1);
-    expect(allText(renderer)).toContain('in credits expires');
-    expect(allText(renderer)).not.toContain('Credit expiry unavailable.');
+    expect(collectText(renderer.root)).toContain('in credits expires');
+    expect(collectText(renderer.root)).not.toContain('Credit expiry unavailable.');
     const labels = packRows(renderer).map(row => labelOf(row));
     expect(labels.every(label => label.endsWith(', These credits do not expire.'))).toBe(true);
     unmount();
@@ -516,7 +500,7 @@ describe('CreditPurchaseScreen', () => {
     creditBlocks.state = 'error';
 
     const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
-    await waitFor(() => allText(renderer).includes('Credit expiry unavailable.'));
+    await waitFor(() => collectText(renderer.root).includes('Credit expiry unavailable.'));
 
     const captions = renderer.root.findAll(
       node => String(node.type) === 'Text' && node.props.children === 'These credits do not expire.'
@@ -545,7 +529,7 @@ describe('CreditPurchaseScreen', () => {
       node => String(node.type) === 'Text' && node.props.children === oneYearCaption
     );
     expect(captions).toHaveLength(1);
-    expect(allText(renderer)).toContain(oneYearCaption);
+    expect(collectText(renderer.root)).toContain(oneYearCaption);
     const labels = packRows(renderer).map(row => labelOf(row));
     expect(labels.every(label => label.endsWith(`, ${oneYearCaption}`))).toBe(true);
     unmount();
@@ -561,7 +545,7 @@ describe('CreditPurchaseScreen', () => {
     // The amount and the zone marker carry bidi isolates and the date a no-break
     // space; these assertions are about the sentence, not that carriage.
     const readable = () =>
-      allText(renderer)
+      collectText(renderer.root)
         .replaceAll(/[\u2066\u2068\u2069]/g, '')
         .replaceAll('\u00A0', ' ');
     await waitFor(() => readable().includes('$10.00 in credits expires'));
@@ -576,9 +560,9 @@ describe('CreditPurchaseScreen', () => {
     creditBlocks.entries = [{ balance_mUsd: 10_000_000, expiry_date: '2027-10-15T00:00:00Z' }];
 
     const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
-    await waitFor(() => allText(renderer).includes('***** in credits expires'));
+    await waitFor(() => collectText(renderer.root).includes('***** in credits expires'));
 
-    const text = allText(renderer);
+    const text = collectText(renderer.root);
     expect(text).toContain('*****');
     expect(text).not.toContain('$1,234.00');
     // The expiry note names the same balance slice, so it is masked too.
@@ -601,8 +585,8 @@ describe('CreditPurchaseScreen', () => {
 
     // Not yet known is not the same as known visible: the amount stays off
     // screen until the store answers.
-    expect(allText(renderer)).toContain('*****');
-    expect(allText(renderer)).not.toContain('$1,234.00');
+    expect(collectText(renderer.root)).toContain('*****');
+    expect(collectText(renderer.root)).not.toContain('$1,234.00');
     unmount();
   });
 
@@ -648,25 +632,27 @@ describe('CreditPurchaseScreen', () => {
     owner.fetchStoreProducts.mockRejectedValue(new Error('Failed to query product for sku'));
 
     const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
-    await waitFor(() => allText(renderer).includes('App Store products unavailable'));
+    await waitFor(() => collectText(renderer.root).includes('App Store products unavailable'));
 
     expect(packRows(renderer)).toHaveLength(0);
-    expect(allText(renderer)).toContain(
+    expect(collectText(renderer.root)).toContain(
       'Could not connect to the App Store. Check your connection and try again.'
     );
     // The iOS card names the App Store for both its title and its body; the
     // Google Play copy must never leak onto it.
-    expect(allText(renderer)).not.toContain('Google Play products unavailable');
-    expect(allText(renderer)).not.toContain(
+    expect(collectText(renderer.root)).not.toContain('Google Play products unavailable');
+    expect(collectText(renderer.root)).not.toContain(
       'Could not connect to Google Play. Check your connection and try again.'
     );
     // A store failure is not a catalog claim: the no-match body belongs to a
     // store that answered and priced no pack.
-    expect(allText(renderer)).not.toContain('No matching credit packs were returned by App Store.');
+    expect(collectText(renderer.root)).not.toContain(
+      'No matching credit packs were returned by App Store.'
+    );
     // The card is the one statement of the failure; no unpriced row repeats it.
-    expect(allText(renderer)).not.toContain('Price unavailable');
+    expect(collectText(renderer.root)).not.toContain('Price unavailable');
     // The store SDK's own wording never reaches the screen.
-    expect(allText(renderer)).not.toContain('Failed to query product');
+    expect(collectText(renderer.root)).not.toContain('Failed to query product');
 
     const retry = tryAgainButton(renderer);
     if (!retry) {
@@ -679,7 +665,7 @@ describe('CreditPurchaseScreen', () => {
     });
     await waitFor(() => packRows(renderer).length === 4);
 
-    expect(allText(renderer)).not.toContain('Price unavailable');
+    expect(collectText(renderer.root)).not.toContain('Price unavailable');
     unmount();
   });
 
@@ -688,14 +674,14 @@ describe('CreditPurchaseScreen', () => {
     owner.fetchStoreProducts.mockRejectedValue(new Error('Failed to query product for sku'));
 
     const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
-    await waitFor(() => allText(renderer).includes('Google Play products unavailable'));
+    await waitFor(() => collectText(renderer.root).includes('Google Play products unavailable'));
 
-    expect(allText(renderer)).toContain(
+    expect(collectText(renderer.root)).toContain(
       'Could not connect to Google Play. Check your connection and try again.'
     );
     // The App Store copy must never leak onto the Android card.
-    expect(allText(renderer)).not.toContain('App Store products unavailable');
-    expect(allText(renderer)).not.toContain(
+    expect(collectText(renderer.root)).not.toContain('App Store products unavailable');
+    expect(collectText(renderer.root)).not.toContain(
       'Could not connect to the App Store. Check your connection and try again.'
     );
     expect(packRows(renderer)).toHaveLength(0);
@@ -716,20 +702,24 @@ describe('CreditPurchaseScreen', () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(15_000);
       });
-      await settleTimers(() => allText(renderer).includes('Google Play products unavailable'));
+      await settleTimers(() =>
+        collectText(renderer.root).includes('Google Play products unavailable')
+      );
 
-      expect(allText(renderer)).toContain('Google Play products unavailable');
-      expect(allText(renderer)).toContain("Google Play didn't respond in time. Try again.");
-      expect(allText(renderer)).not.toContain(
+      expect(collectText(renderer.root)).toContain('Google Play products unavailable');
+      expect(collectText(renderer.root)).toContain(
+        "Google Play didn't respond in time. Try again."
+      );
+      expect(collectText(renderer.root)).not.toContain(
         'No matching credit packs were returned by Google Play.'
       );
-      expect(allText(renderer)).not.toContain(
+      expect(collectText(renderer.root)).not.toContain(
         'Could not connect to Google Play. Check your connection and try again.'
       );
       // The card above is the only statement of why no pack can be bought, so
       // the unpriced rows it would leave stay off the screen.
       expect(packRows(renderer)).toHaveLength(0);
-      expect(allText(renderer)).not.toContain('Price unavailable');
+      expect(collectText(renderer.root)).not.toContain('Price unavailable');
       unmount();
     } finally {
       vi.useRealTimers();
@@ -741,10 +731,14 @@ describe('CreditPurchaseScreen', () => {
     owner.fetchStoreProducts.mockResolvedValue([{ id: 'credits_usd250', displayPrice: '$249.99' }]);
 
     const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
-    await waitFor(() => allText(renderer).includes('Google Play products unavailable'));
+    await waitFor(() => collectText(renderer.root).includes('Google Play products unavailable'));
 
-    expect(allText(renderer)).toContain('No matching credit packs were returned by Google Play.');
-    expect(allText(renderer)).not.toContain("Google Play didn't respond in time. Try again.");
+    expect(collectText(renderer.root)).toContain(
+      'No matching credit packs were returned by Google Play.'
+    );
+    expect(collectText(renderer.root)).not.toContain(
+      "Google Play didn't respond in time. Try again."
+    );
     // A store that priced none of the catalogue is unavailable like a failed
     // one, so the card owns the area and the packs stay off the screen.
     expect(packRows(renderer)).toHaveLength(0);
@@ -779,7 +773,7 @@ describe('CreditPurchaseScreen', () => {
     const iosRows = rowState(ios.renderer);
     // The balance card states non-expiry, so the App Store disclosure rides in
     // the row labels only and the screen draws no expiry caption for it.
-    expect(allText(ios.renderer)).not.toContain(
+    expect(collectText(ios.renderer.root)).not.toContain(
       'Credits purchased through the App Store do not expire.'
     );
     const iosSkus = owner.fetchStoreProducts.mock.calls.at(-1)?.[0];
@@ -816,7 +810,7 @@ describe('CreditPurchaseScreen', () => {
     );
 
     const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
-    await waitFor(() => allText(renderer).includes('App Store products unavailable'));
+    await waitFor(() => collectText(renderer.root).includes('App Store products unavailable'));
     expect(packRows(renderer)).toHaveLength(0);
 
     const retry = tryAgainButton(renderer);
@@ -833,11 +827,11 @@ describe('CreditPurchaseScreen', () => {
     // placeholder replace it.
     expect(packRows(renderer)).toHaveLength(0);
     expect(placeholderShells(renderer)).toHaveLength(0);
-    expect(allText(renderer)).toContain('App Store products unavailable');
-    expect(allText(renderer)).toContain(
+    expect(collectText(renderer.root)).toContain('App Store products unavailable');
+    expect(collectText(renderer.root)).toContain(
       'Could not connect to the App Store. Check your connection and try again.'
     );
-    expect(allText(renderer)).not.toContain('Price unavailable');
+    expect(collectText(renderer.root)).not.toContain('Price unavailable');
     expect(renderer.root.findAll(node => String(node.type) === 'Skeleton')).toHaveLength(0);
     // The button that started the retry stays on screen, busy and still
     // labelled (a busy state action swaps only its leading icon for a
@@ -856,7 +850,7 @@ describe('CreditPurchaseScreen', () => {
       .mockResolvedValueOnce(STORE_LISTINGS);
 
     const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
-    await waitFor(() => allText(renderer).includes('App Store products unavailable'));
+    await waitFor(() => collectText(renderer.root).includes('App Store products unavailable'));
 
     const retry = tryAgainButton(renderer);
     if (!retry) {
@@ -866,9 +860,9 @@ describe('CreditPurchaseScreen', () => {
       (retry.props as { onPress?: () => void }).onPress?.();
       await Promise.resolve();
     });
-    await waitFor(() => allText(renderer).includes('$10.99'));
+    await waitFor(() => collectText(renderer.root).includes('$10.99'));
 
-    expect(allText(renderer)).not.toContain('App Store products unavailable');
+    expect(collectText(renderer.root)).not.toContain('App Store products unavailable');
     expect(packRows(renderer)).toHaveLength(4);
     unmount();
   });
@@ -888,7 +882,7 @@ describe('CreditPurchaseScreen', () => {
           )
         );
       };
-      await settleTimers(() => allText(renderer).includes('$10.99'));
+      await settleTimers(() => collectText(renderer.root).includes('$10.99'));
 
       // The store drops while the prices are cached, so the bounded wait fires
       // and the card above is the only visible statement: no row repeats it,
@@ -901,8 +895,8 @@ describe('CreditPurchaseScreen', () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(8000);
       });
-      expect(allText(renderer)).toContain('App Store products unavailable');
-      expect(allText(renderer)).not.toContain('Price unavailable');
+      expect(collectText(renderer.root)).toContain('App Store products unavailable');
+      expect(collectText(renderer.root)).not.toContain('Price unavailable');
 
       // The store reconnects with the cached prices still fresh, so React Query
       // keeps `status: success` and never refetches: only the connection itself
@@ -913,8 +907,8 @@ describe('CreditPurchaseScreen', () => {
         await Promise.resolve();
       });
 
-      expect(allText(renderer)).not.toContain('App Store products unavailable');
-      expect(allText(renderer)).toContain('$10.99');
+      expect(collectText(renderer.root)).not.toContain('App Store products unavailable');
+      expect(collectText(renderer.root)).toContain('$10.99');
       expect(packRows(renderer)).toHaveLength(4);
       unmount();
     } finally {
@@ -938,7 +932,7 @@ describe('CreditPurchaseScreen', () => {
     ).toContain(
       `Add ${packAmount('$500.00')} of credits, Price unavailable, Credits purchased through the App Store do not expire.`
     );
-    expect(allText(renderer)).toContain('Price unavailable');
+    expect(collectText(renderer.root)).toContain('Price unavailable');
     unmount();
   });
 
@@ -946,14 +940,14 @@ describe('CreditPurchaseScreen', () => {
     owner.fetchStoreProducts.mockRejectedValue(new Error('Failed to query product for sku'));
 
     const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
-    await waitFor(() => allText(renderer).includes('App Store products unavailable'));
+    await waitFor(() => collectText(renderer.root).includes('App Store products unavailable'));
 
     // The card is the one surface: no unpriced, disabled row repeats the
     // failure or offers a charge the store cannot complete.
     expect(packRows(renderer)).toHaveLength(0);
-    expect(allText(renderer)).not.toContain('Price unavailable');
-    expect(allText(renderer)).not.toContain(`Add ${packAmount('$10.00')} of credits`);
-    expect(allText(renderer)).not.toContain(
+    expect(collectText(renderer.root)).not.toContain('Price unavailable');
+    expect(collectText(renderer.root)).not.toContain(`Add ${packAmount('$10.00')} of credits`);
+    expect(collectText(renderer.root)).not.toContain(
       'Credits purchased through the App Store do not expire.'
     );
     unmount();
@@ -1007,7 +1001,7 @@ describe('CreditPurchaseScreen', () => {
     const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
     await waitFor(() => packRows(renderer).length === 4);
 
-    expect(allText(renderer)).toContain(
+    expect(collectText(renderer.root)).toContain(
       'The credits on this Apple Account belong to a different Kilo account. Sign in to that Kilo account to use them.'
     );
     expect(tryAgainButton(renderer)).toBeUndefined();
@@ -1163,7 +1157,9 @@ describe('CreditPurchaseScreen', () => {
     backend.response = { appAccountToken: '550e8400-e29b-41d4-a716-446655440000', products: [] };
 
     const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
-    await waitFor(() => allText(renderer).includes('Credit packs are unavailable right now.'));
+    await waitFor(() =>
+      collectText(renderer.root).includes('Credit packs are unavailable right now.')
+    );
 
     expect(packRows(renderer)).toHaveLength(0);
     expect(renderer.root.findAll(node => String(node.type) === 'Button')).toHaveLength(0);
@@ -1277,7 +1273,7 @@ describe('CreditPurchaseScreen', () => {
       const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
       await waitFor(
         () =>
-          allText(renderer).includes(DESCRIPTION_PREFIX) &&
+          collectText(renderer.root).includes(DESCRIPTION_PREFIX) &&
           renderer.root.findAll(() => true).some(node => surfaceOf(node) === scenario.expected)
       );
       const scroller = renderer.root.findByType(DetailScreenScrollView);
@@ -1439,13 +1435,13 @@ describe('CreditPurchaseScreen', () => {
     // card says instead of leaving the second line blank.
     const quiet = await renderWithProviders(createElement(CreditPurchaseScreen));
     await waitFor(() => packRows(quiet.renderer).length === 4);
-    expect(allText(quiet.renderer)).toContain('No expiring credits.');
+    expect(collectText(quiet.renderer.root)).toContain('No expiring credits.');
     quiet.unmount();
 
     creditBlocks.entries = [{ balance_mUsd: 10_000_000, expiry_date: '2027-10-15T00:00:00Z' }];
     const expiring = await renderWithProviders(createElement(CreditPurchaseScreen));
-    await waitFor(() => allText(expiring.renderer).includes('in credits expires'));
-    expect(allText(expiring.renderer)).not.toContain('No expiring credits.');
+    await waitFor(() => collectText(expiring.renderer.root).includes('in credits expires'));
+    expect(collectText(expiring.renderer.root)).not.toContain('No expiring credits.');
     expiring.unmount();
   });
 
@@ -1467,25 +1463,8 @@ describe('CreditPurchaseScreen', () => {
           : 0;
       return typeof value === 'number' ? value : 0;
     };
-    const textOf = (slot: TestRenderer.ReactTestInstance | undefined): string => {
-      if (!slot) {
-        return '';
-      }
-      const texts: string[] = [];
-      const walk = (instance: TestRenderer.ReactTestInstance): void => {
-        for (const child of instance.children) {
-          if (typeof child === 'string') {
-            texts.push(child);
-          } else if (typeof child === 'number') {
-            texts.push(String(child));
-          } else {
-            walk(child);
-          }
-        }
-      };
-      walk(slot);
-      return texts.join(' ');
-    };
+    const textOf = (slot: TestRenderer.ReactTestInstance | undefined): string =>
+      slot ? collectText(slot) : '';
     const cases: { state: string; expected: string; prepare: () => void }[] = [
       {
         state: 'reads pending',
@@ -1532,7 +1511,7 @@ describe('CreditPurchaseScreen', () => {
       creditBlocks.entries = [];
       scenario.prepare();
       const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
-      await waitFor(() => allText(renderer).includes(scenario.expected));
+      await waitFor(() => collectText(renderer.root).includes(scenario.expected));
       const card = renderer.root.findAll(
         node => (node.props as { testID?: string }).testID === 'credit-purchase-screen'
       )[0];
@@ -1588,7 +1567,7 @@ describe('CreditPurchaseScreen', () => {
     creditBlocks.entries = [];
     dimensions.fontScale = 1.5;
     const raised = await renderWithProviders(createElement(CreditPurchaseScreen));
-    await waitFor(() => allText(raised.renderer).includes('No expiring credits.'));
+    await waitFor(() => collectText(raised.renderer.root).includes('No expiring credits.'));
     const raisedCard = raised.renderer.root.findAll(
       node => (node.props as { testID?: string }).testID === 'credit-purchase-screen'
     )[0];
@@ -1625,7 +1604,9 @@ describe('CreditPurchaseScreen', () => {
     creditBlocks.state = 'error';
     creditBlocks.entries = [];
     const failed = await renderWithProviders(createElement(CreditPurchaseScreen));
-    await waitFor(() => allText(failed.renderer).includes('Failed to load balance. Tap to retry.'));
+    await waitFor(() =>
+      collectText(failed.renderer.root).includes('Failed to load balance. Tap to retry.')
+    );
     const [retry] = failed.renderer.root.findAll(
       node => (node.props as { accessibilityRole?: string }).accessibilityRole === 'button'
     );
@@ -1656,12 +1637,14 @@ describe('CreditPurchaseScreen', () => {
     identity.refetchAsync.mockResolvedValue(undefined);
 
     const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
-    await waitFor(() => allText(renderer).includes('Check your connection and try again.'));
+    await waitFor(() =>
+      collectText(renderer.root).includes('Check your connection and try again.')
+    );
 
-    expect(allText(renderer)).toContain('Could not load');
+    expect(collectText(renderer.root)).toContain('Could not load');
     expect(packRows(renderer)).toHaveLength(0);
     expect(placeholderShells(renderer)).toHaveLength(0);
-    expect(allText(renderer)).not.toContain('Credit packs are unavailable right now.');
+    expect(collectText(renderer.root)).not.toContain('Credit packs are unavailable right now.');
     // Never a blank pack area and never a spinner: the card offers the retry.
     const retry = tryAgainButton(renderer);
     expect(retry).toBeDefined();
@@ -1684,7 +1667,7 @@ describe('CreditPurchaseScreen', () => {
     const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
     await waitFor(() => packRows(renderer).length === 4);
 
-    expect(allText(renderer)).toContain('Completing purchase');
+    expect(collectText(renderer.root)).toContain('Completing purchase');
     const rows = packRows(renderer);
     // The in-flight row keeps its store price and its state, and the state takes
     // the note line, so the row keeps its height and the price stays announced.
@@ -1748,7 +1731,7 @@ describe('CreditPurchaseScreen', () => {
       await Promise.resolve();
     });
 
-    expect(allText(renderer)).toContain('$10.99');
+    expect(collectText(renderer.root)).toContain('$10.99');
     const rows = packRows(renderer);
     expect(rows).toHaveLength(4);
     expect(
@@ -1801,13 +1784,15 @@ describe('CreditPurchaseScreen', () => {
       });
       // eslint-disable-next-line no-await-in-loop -- wait for each purchase's balance refresh before the next
       await waitFor(
-        () => creditBlocks.fetchCount === count + 1 && allText(renderer).includes(expectedAmount)
+        () =>
+          creditBlocks.fetchCount === count + 1 &&
+          collectText(renderer.root).includes(expectedAmount)
       );
     }
 
     expect(toastMock.success).toHaveBeenCalledTimes(2);
     expect(toastMock.success).toHaveBeenCalledWith('Credits added to your balance.');
-    expect(allText(renderer)).toContain('$1,236.00');
+    expect(collectText(renderer.root)).toContain('$1,236.00');
     expect(packRows(renderer)).toHaveLength(4);
     unmount();
   });
@@ -1815,7 +1800,9 @@ describe('CreditPurchaseScreen', () => {
   it('retries a failed balance read when the retry target is pressed', async () => {
     creditBlocks.state = 'error';
     const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
-    await waitFor(() => allText(renderer).includes('Failed to load balance. Tap to retry.'));
+    await waitFor(() =>
+      collectText(renderer.root).includes('Failed to load balance. Tap to retry.')
+    );
     expect(creditBlocks.fetchCount).toBe(1);
 
     creditBlocks.state = 'ok';
@@ -1834,7 +1821,7 @@ describe('CreditPurchaseScreen', () => {
     await act(() => {
       (retry.props as { onPress: () => void }).onPress();
     });
-    await waitFor(() => allText(renderer).includes('$4,321.00'));
+    await waitFor(() => collectText(renderer.root).includes('$4,321.00'));
     expect(creditBlocks.fetchCount).toBe(2);
     unmount();
   });
@@ -1999,7 +1986,7 @@ describe('CreditPurchaseScreen unresolved purchase card', () => {
       labelOf(candidate).includes(waiting)
     );
     expect(waitingRowNode).toBeDefined();
-    expect(allText(renderer)).not.toContain(i18n.t('credits.storeTimedOut'));
+    expect(collectText(renderer.root)).not.toContain(i18n.t('credits.storeTimedOut'));
     const card = byTestId(renderer, waitCardId);
     if (!card) {
       throw new Error('expected the waiting card');
@@ -2061,7 +2048,7 @@ describe('CreditPurchaseScreen unresolved purchase card', () => {
     );
     await waitFor(() => packRows(withError).length === 4);
     expect(cards(withError)).toHaveLength(1);
-    expect(allText(withError)).toContain(i18n.t('credits.storeTimedOut'));
+    expect(collectText(withError.root)).toContain(i18n.t('credits.storeTimedOut'));
     unmount();
     unmountSecond();
   });
@@ -2111,18 +2098,5 @@ describe('CreditPurchaseScreen unresolved purchase card', () => {
 });
 
 function textWithinCard(card: TestRenderer.ReactTestInstance): string {
-  const texts: string[] = [];
-  const walk = (instance: TestRenderer.ReactTestInstance): void => {
-    for (const child of instance.children) {
-      if (typeof child === 'string') {
-        texts.push(child);
-      } else if (typeof child === 'number') {
-        texts.push(String(child));
-      } else {
-        walk(child);
-      }
-    }
-  };
-  walk(card);
-  return texts.join(' ');
+  return collectText(card);
 }

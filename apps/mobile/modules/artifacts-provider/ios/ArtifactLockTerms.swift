@@ -16,6 +16,7 @@ enum ArtifactLockTerms {
   static let backgroundedAtMonotonicMsKey = "artifactsBackgroundedAtMonotonicMs"
   static let backgroundedBootIdKey = "artifactsBackgroundedBootId"
   static let visibleKey = "artifactsVisible"
+  static let clearFencedKey = "artifactsClearFenced"
   static let visibleLockFileName = "artifacts-provider-visible.lock"
 
   static func nowMs(_ now: Date = Date()) -> Double {

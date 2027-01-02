@@ -20,6 +20,7 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@tanstack/react-query', () => ({
+  hashKey: (key: readonly unknown[]) => JSON.stringify(key),
   useQuery: vi.fn(),
 }));
 

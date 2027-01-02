@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { CONTROL_GIT_CREDENTIAL_RECORD_PATH } from '../../../src/shared/runtime-environment.js';
+import {
+  CONTROL_GIT_CREDENTIAL_RECORD_PATH,
+  gitCredentialUsername,
+  type GitCredentialPlatform,
+} from '../../../src/shared/runtime-environment.js';
 import {
   closePinnedDescriptor,
   ensureTrustedChildDirectory,
@@ -15,8 +19,7 @@ import {
 } from '../control-plane/sandbox-files.js';
 import type { ExecResult } from '../utils.js';
 
-/** Managed Git providers the platform can address a repository URL for. */
-export type GitCredentialPlatform = 'github' | 'gitlab' | 'bitbucket';
+export { gitCredentialUsername, type GitCredentialPlatform };
 
 /** Everything a credential record needs, minus the home it belongs to. */
 type RepositoryCredential = {
@@ -53,18 +56,6 @@ export function gitUrlCarriesCredential(gitUrl: string): boolean {
     return (url.protocol === 'http:' || url.protocol === 'https:') && url.username !== '';
   } catch {
     return false;
-  }
-}
-
-export function gitCredentialUsername(platform: GitCredentialPlatform | undefined): string {
-  switch (platform) {
-    case 'gitlab':
-      return 'oauth2';
-    case 'bitbucket':
-      return 'x-token-auth';
-    case 'github':
-    case undefined:
-      return 'x-access-token';
   }
 }
 

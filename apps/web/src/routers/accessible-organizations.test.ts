@@ -3,16 +3,29 @@ import type { EffectiveMembershipSsoRow } from '@kilocode/web-shared/lib/organiz
 import type { resolveEffectiveOrganizationSsoPoliciesFromRows } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import type * as EffectiveMembershipModule from '@kilocode/web-shared/lib/organizations/effective-membership';
 import type * as OrganizationSsoPolicyModule from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import type { resolveAccessibleOrganizationIds as ResolveAccessibleOrganizationIds } from './accessible-organizations';
+import type {
+  resolveAccessibleOrganizationIds as ResolveAccessibleOrganizationIds,
+  resolveSessionTenants as ResolveSessionTenants,
+} from './accessible-organizations';
 
 let resolveAccessibleOrganizationIds: typeof ResolveAccessibleOrganizationIds;
+let resolveSessionTenants: typeof ResolveSessionTenants;
 
+const mockEnsureOrganizationAccess = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockLoadEffectiveMembershipSsoRows = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockSelectCallerRoleRows = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockResolveEffectiveOrganizationSsoPoliciesFromRows =
   jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockResolveEffectiveOrganizationSsoPolicies =
   jest.fn<(...args: unknown[]) => Promise<unknown>>();
+
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/routers/organizations/utils');
+  return {
+    ...(actual as Record<string, unknown>),
+    ensureOrganizationAccess: (...args: unknown[]) => mockEnsureOrganizationAccess(...args),
+  };
+});
 
 jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
   const actual = jest.requireActual<typeof EffectiveMembershipModule>(
@@ -72,10 +85,12 @@ describe('resolveAccessibleOrganizationIds', () => {
   );
 
   beforeAll(async () => {
-    ({ resolveAccessibleOrganizationIds } = await import('./accessible-organizations'));
+    ({ resolveAccessibleOrganizationIds, resolveSessionTenants } =
+      await import('./accessible-organizations'));
   });
 
   beforeEach(() => {
+    mockEnsureOrganizationAccess.mockReset().mockResolvedValue(undefined);
     mockLoadEffectiveMembershipSsoRows.mockReset();
     mockSelectCallerRoleRows
       .mockReset()
@@ -173,5 +188,16 @@ describe('resolveAccessibleOrganizationIds', () => {
       code: 'SERVICE_UNAVAILABLE',
       message: 'Organization SSO policy is unavailable',
     });
+  });
+
+  it('treats a deprecated signed organization field as organization-bound for UTS credentials', async () => {
+    const boundCtx = ctx({
+      userBearerFamily: 'uts',
+      userBearerClientId: 'cli',
+      utsSignedOrganizationId: 'org-1',
+    });
+
+    await expect(resolveSessionTenants(boundCtx, undefined)).resolves.toEqual(['org-1']);
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledTimes(1);
   });
 });

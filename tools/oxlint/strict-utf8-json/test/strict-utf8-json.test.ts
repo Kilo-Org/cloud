@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const fixtureDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
+const repositoryRoot = path.join(fixtureDirectory, '..', '..', '..', '..');
 const oxlintBinary = path.join(
   fixtureDirectory,
   '..',
@@ -23,6 +24,46 @@ type OxlintOutput = {
     readonly message: string;
     readonly labels: readonly { readonly span: { readonly offset: number } }[];
   }[];
+};
+
+const stripJsonComments = (input: string): string => {
+  let output = '';
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < input.length; index++) {
+    const char = input[index];
+    if (inString) {
+      output += char;
+      if (escaped) {
+        escaped = false;
+      } else if (char === '\\') {
+        escaped = true;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      output += char;
+      continue;
+    }
+    if (char === '/' && input[index + 1] === '/') {
+      while (index < input.length && input[index] !== '\n') index++;
+      output += '\n';
+      continue;
+    }
+    if (char === '/' && input[index + 1] === '*') {
+      index += 2;
+      while (index < input.length && !(input[index] === '*' && input[index + 1] === '/')) {
+        index++;
+      }
+      index++;
+      continue;
+    }
+    output += char;
+  }
+  return output;
 };
 
 const runOxlint = (fixture: string) => {
@@ -81,6 +122,28 @@ test('reports non-fatal TextDecoder and Buffer decodes flowing into JSON.parse',
   }
   assert.equal(expected.length, 29);
   assert.equal(exitCode, 1);
+});
+
+test('applies the rule to cloud-agent-next production files outside tests and fixtures', () => {
+  const config = JSON.parse(
+    stripJsonComments(readFileSync(path.join(repositoryRoot, '.oxlintrc.json'), 'utf8'))
+  ) as {
+    overrides?: readonly {
+      files?: readonly string[];
+      excludeFiles?: readonly string[];
+      rules?: Record<string, string>;
+    }[];
+  };
+  const overrides = (config.overrides ?? []).filter(
+    override => override.rules?.['strict-utf8-json/require-fatal-utf8-decoder'] === 'error'
+  );
+
+  assert.equal(overrides.length, 1);
+  assert.ok(overrides[0]?.files?.includes('services/cloud-agent-next/src/**/*.ts'));
+  assert.ok(overrides[0]?.files?.includes('services/sts/src/**/*.ts'));
+  assert.ok(overrides[0]?.files?.includes('services/session-ingest/src/**/*.ts'));
+  assert.ok(overrides[0]?.excludeFiles?.includes('**/*.test.ts'));
+  assert.ok(overrides[0]?.excludeFiles?.includes('**/fixtures/**/*.ts'));
 });
 
 test('accepts fatal decoders, non-UTF-8 encodings, and decodes outside JSON.parse', async () => {

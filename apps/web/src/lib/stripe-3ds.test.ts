@@ -25,6 +25,20 @@ jest.mock('@/lib/kilo-pass-org/stripe-adapter', () => ({
   handleOrganizationKiloPassInvoicePaid: jest.fn().mockResolvedValue(true),
   handleOrganizationKiloPassPaymentAdverseForInvoice: jest.fn(),
   handleOrganizationKiloPassSubscriptionEvent: jest.fn(),
+  resolveOrganizationKiloPassSubscriptionItem: jest.fn(({ subscription }) =>
+    subscription?.items?.data?.find((item: Stripe.SubscriptionItem) => item.id === 'si_kilo_pass')
+  ),
+  prepareOrganizationKiloPassSeatCapacityFee: jest.fn(async ({ prorationDate }) => ({
+    prorationDate,
+    organizationPassItemId: 'si_kilo_pass',
+    shouldAttach: false,
+    assessmentKey: null,
+    assessment: null,
+    feeInvoiceItem: null,
+    expectedFeeMinor: 0,
+    commercialMetadata: null,
+  })),
+  attachPreparedOrganizationKiloPassServiceFee: jest.fn().mockResolvedValue(null),
   stagePreparedOrganizationKiloPassServiceFeeItem: jest.fn().mockResolvedValue(null),
   discardStagedOrganizationKiloPassServiceFeeItem: jest.fn().mockResolvedValue(undefined),
 }));

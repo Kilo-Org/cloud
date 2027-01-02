@@ -15,7 +15,6 @@ jest.mock('@/lib/trpc/client', () => ({
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
   UtsSessionProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
-jest.mock('@/components/auth/SignInHintEmailSyncer', () => ({ SignInHintEmailSyncer: () => null }));
 jest.mock('@/components/admin/step-up/step-up-error', () => ({
   stepUpRequirementFromError: () => null,
 }));

@@ -718,16 +718,13 @@ describe('UsageContent detailed breakdown entry', () => {
 });
 
 describe('UsageContent view switcher', () => {
-  it('shows the select-one-organization notice instead of compute charges for all organizations', async () => {
+  it('delegates all-organizations compute view to ComputeChargesSection with usage disabled', async () => {
     usage.calls = [];
-    const ui = await renderWithProviders(
-      createElement(UsageContent, {
-        scope: {
-          kind: 'all-organizations',
-          organizationIds: ['org-1', 'org-child-1'],
-        },
-      })
-    );
+    const scope = {
+      kind: 'all-organizations' as const,
+      organizationIds: ['org-1', 'org-child-1'],
+    };
+    const ui = await renderWithProviders(createElement(UsageContent, { scope }));
     const viewTabs = ui.renderer.root.find(
       node =>
         Object.is(node.type, 'SegmentedControl') &&
@@ -737,11 +734,13 @@ describe('UsageContent view switcher', () => {
       (viewTabs.props.onChange as (value: string) => void)('compute');
     });
 
-    expect(
-      ui.renderer.root.findAll(node => Object.is(node.type, 'ComputeChargesSection'))
-    ).toHaveLength(0);
-    const texts = ui.renderer.root.findAllByType('Text').map(node => node.props.children);
-    expect(texts).toContain(i18n.t('usage.compute.selectOneOrg'));
+    const sections = ui.renderer.root.findAll(node =>
+      Object.is(node.type, 'ComputeChargesSection')
+    );
+    expect(sections).toHaveLength(1);
+    expect(sections[0]?.props.scope).toEqual(scope);
+    expect(sections[0]?.props.range).toBe('30d');
+    expect(usage.calls.at(-1)?.[4]).toBe(false);
     ui.unmount();
   });
 

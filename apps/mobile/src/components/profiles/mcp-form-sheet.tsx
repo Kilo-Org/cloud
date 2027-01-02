@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { ERROR_KEYS, errorKeyFor, FIELD_FOR_ERROR } from '@/components/profiles/mcp-form-errors';
-import { type ProfileSaveRefusal } from '@/components/profiles/profile-save-failure';
+import { type ProfileSaveRefusal, profileSaveRefusalStatus } from './profile-save-failure';
 import {
   buildMcpServerPayload,
   initialMcpFormState,
@@ -163,16 +163,10 @@ export function McpFormSheet({
     { value: 'remote' as const, label: t('profiles.mcp.remoteType') },
   ];
 
-  // The one refusal line: a create past the cap names the cap as a warning, and
-  // any other refusal keeps the error tone.
-  let refusalMessage: string | null = null;
-  let refusalTone: 'warn' | 'error' = 'error';
-  if (saveFailure?.kind === 'limit') {
-    refusalMessage = t('profiles.mcp.limitReached', { max: MAX_PROFILE_MCP_SERVERS });
-    refusalTone = 'warn';
-  } else if (saveFailure?.kind === 'refused') {
-    refusalMessage = t('profiles.mcp.saveFailed');
-  }
+  const { message: refusalMessage, tone: refusalTone } = profileSaveRefusalStatus(saveFailure, {
+    limit: t('profiles.mcp.limitReached', { max: MAX_PROFILE_MCP_SERVERS }),
+    saveFailed: t('profiles.mcp.saveFailed'),
+  });
 
   return (
     <SessionPageSheet visible onClose={onClose} onRequestDismiss={requestDismiss}>

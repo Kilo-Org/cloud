@@ -1047,4 +1047,39 @@ describe('createItemExtractor incremental UTF-8 validation', () => {
     expect(counter.reads).toBeGreaterThanOrEqual(payload.byteLength);
     expect(counter.reads).toBeLessThan(payload.byteLength + 64);
   });
+
+  it('records whole-item byte spans aligned with pending items', () => {
+    const first = '{"type":"m","data":{"text":"a \\"quoted\\" é"}}';
+    const oversized = `{"pad":"${'x'.repeat(MAX_SINGLE_ITEM_BYTES)}"}`;
+    const second = '{"type":"m","data":{"text":"b"}}';
+    const payload = encoder.encode(`{"data":[${first}, ${oversized}, 42, ${second}]}`);
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+    writePayloadBytes(ext, payload);
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.pending).toHaveLength(2);
+    expect(ext.pendingItemByteLengths).toEqual([
+      encoder.encode(first).byteLength,
+      encoder.encode(second).byteLength,
+    ]);
+  });
+
+  it('does not accumulate item byte spans in streaming mode', () => {
+    const first = '{"type":"m","data":{"text":"a"}}';
+    const second = '{"type":"m","data":{"text":"b"}}';
+    const payload = encoder.encode(`{"data":[${first}, ${second}]}`);
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+    });
+    writePayloadBytes(ext, payload);
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.pending).toHaveLength(2);
+    expect(ext.pendingItemByteLengths).toEqual([]);
+  });
 });

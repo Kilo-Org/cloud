@@ -58,6 +58,7 @@ import {
 import {
   deciderRunScopeSql,
   minimumPromptRevisionFloorSql,
+  minimumPromptRevisionsCteSql,
   pendingOutputUngradedSql,
   profileInvalidationFenceSql,
   reusablePendingOutputPayloadSql,
@@ -549,46 +550,32 @@ function caseRequestCountSql(alias: string): string {
       AND prior.id <> ${alias}.id)`;
 }
 
-/** Recorded usage of the same case generation across all its model requests. */
-function caseSpendSql(alias: string): string {
-  return `(SELECT COALESCE(SUM(usage.microdollars), 0)
-    FROM paid_model_requests AS prior
-    JOIN paid_attempt_usage AS usage ON usage.model_request_id = prior.id
-    WHERE prior.engine_identity = ${alias}.engine_identity
-      AND prior.model = ${alias}.model
-      AND prior.variant = ${alias}.variant
-      AND prior.rep = ${alias}.rep
-      AND prior.case_id = ${alias}.case_id
-      AND prior.generation = ${alias}.generation)`;
-}
-
-/** Admitted-and-unbooked request predicate over the `prior` alias. */
-function isUnbookedCaseRequest(): string {
-  return `(prior.state = 'admitted'
-    AND NOT EXISTS (
-      SELECT 1 FROM paid_attempt_usage AS booked
-      WHERE booked.model_request_id = prior.id
-    ))`;
-}
-
-/** Spend already committed or reserved by admitted-but-unbooked requests of this generation. */
-function caseReservedSpendSql(alias: string): string {
-  return `((SELECT COUNT(*) FROM paid_model_requests AS prior
-    WHERE prior.engine_identity = ${alias}.engine_identity
-      AND prior.model = ${alias}.model
-      AND prior.variant = ${alias}.variant
-      AND prior.rep = ${alias}.rep
-      AND prior.case_id = ${alias}.case_id
-      AND prior.generation = ${alias}.generation
-      AND prior.id <> ${alias}.id
-      AND ${isUnbookedCaseRequest()}) * ${CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS})`;
-}
-
-/** Whether this exact case generation is inside both request and effective spend caps. */
+/**
+ * Whether this exact case generation is inside both request and effective spend caps.
+ * All three budget metrics come from one conditional-aggregation pass over the case
+ * generation, joining each model request to its single usage receipt at most once.
+ */
 function withinCaseBudgetSql(alias: string): string {
-  return `(${caseRequestCountSql(alias)} < ${CASE_INFERENCE_MAX_REQUESTS}
-    AND ${caseSpendSql(alias)} + ${caseReservedSpendSql(alias)}
-      + ${CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS} < ${CASE_INFERENCE_MAX_SPEND_MICRODOLLARS})`;
+  return `((SELECT
+      COALESCE(SUM(CASE
+        WHEN prior.state IN ('admitted', 'used', 'completed') AND prior.id <> ${alias}.id
+        THEN 1 ELSE 0 END), 0) < ${CASE_INFERENCE_MAX_REQUESTS}
+      AND COALESCE(SUM(usage.microdollars), 0)
+        + COALESCE(SUM(CASE
+          WHEN prior.id <> ${alias}.id
+            AND prior.state = 'admitted'
+            AND usage.model_request_id IS NULL
+          THEN 1 ELSE 0 END), 0) * ${CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS}
+        + ${CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS}
+          < ${CASE_INFERENCE_MAX_SPEND_MICRODOLLARS}
+    FROM paid_model_requests AS prior
+    LEFT JOIN paid_attempt_usage AS usage ON usage.model_request_id = prior.id
+    WHERE prior.engine_identity = ${alias}.engine_identity
+      AND prior.model = ${alias}.model
+      AND prior.variant = ${alias}.variant
+      AND prior.rep = ${alias}.rep
+      AND prior.case_id = ${alias}.case_id
+      AND prior.generation = ${alias}.generation))`;
 }
 
 export type PaidCaseBudget = {
@@ -636,33 +623,25 @@ export function paidCaseBudgetStatement(
   return db
     .prepare(
       `SELECT
-        (SELECT COUNT(*) FROM paid_model_requests AS model
-          WHERE ${caseKeyPredicate('model')} AND model.generation = ?
-            AND model.state IN ('admitted', 'used', 'completed')
-            AND model.id <> ?) AS executed_requests,
-        (SELECT COALESCE(SUM(usage.microdollars), 0)
-          FROM paid_model_requests AS model
-          JOIN paid_attempt_usage AS usage ON usage.model_request_id = model.id
-          WHERE ${caseKeyPredicate('model')} AND model.generation = ?) AS spend_microdollars,
-        (SELECT COUNT(*) * ${CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS}
-          FROM paid_model_requests AS model
-          WHERE ${caseKeyPredicate('model')} AND model.generation = ?
-            AND model.id <> ?
+        COALESCE(SUM(CASE
+          WHEN model.state IN ('admitted', 'used', 'completed') AND model.id <> ?
+          THEN 1 ELSE 0 END), 0) AS executed_requests,
+        COALESCE(SUM(usage.microdollars), 0) AS spend_microdollars,
+        COALESCE(SUM(CASE
+          WHEN model.id <> ?
             AND model.state = 'admitted'
-            AND NOT EXISTS (
-              SELECT 1 FROM paid_attempt_usage AS booked
-              WHERE booked.model_request_id = model.id
-            )) AS reserved_microdollars`
+            AND usage.model_request_id IS NULL
+          THEN 1 ELSE 0 END), 0) * ${CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS}
+          AS reserved_microdollars
+      FROM paid_model_requests AS model
+      LEFT JOIN paid_attempt_usage AS usage ON usage.model_request_id = model.id
+      WHERE ${caseKeyPredicate('model')} AND model.generation = ?`
     )
     .bind(
-      ...key,
-      input.generation,
+      input.excludeModelRequestId ?? '',
       input.excludeModelRequestId ?? '',
       ...key,
-      input.generation,
-      ...key,
-      input.generation,
-      input.excludeModelRequestId ?? ''
+      input.generation
     );
 }
 
@@ -908,7 +887,6 @@ export function enqueuePaidCaseBatchStatements(
         AND ${minimumPromptRevisionFloorSql({
           sourceCaseIdSql: 'stored.case_id',
           sourcePromptRevisionSql: 'stored.prompt_revision',
-          minimumRevisionsSql: '?',
         })}
         AND ${deciderRunScopeSql({
           runAlias: 'source',
@@ -999,7 +977,8 @@ export function enqueuePaidCaseBatchStatements(
       : []),
     db
       .prepare(
-        `WITH staged_slots AS MATERIALIZED (
+        `WITH ${minimumPromptRevisionsCteSql()},
+        staged_slots AS MATERIALIZED (
           SELECT
             selected.value AS value,
             run.engine_identity AS engine_identity,
@@ -1067,8 +1046,8 @@ export function enqueuePaidCaseBatchStatements(
           AND excluded.status IN ('queued', 'running', 'reused')`
       )
       .bind(
-        // The MATERIALIZED CTE appears before the outer SELECT, so the evidence predicate
-        // and selected-slot placeholders bind first, once per statement.
+        // The leading revision-map CTE binds the map first, then the evidence predicate
+        // and selected-slot placeholders bind once per statement.
         ...reuseBinds,
         plan,
         input.requestId,
@@ -1152,8 +1131,9 @@ export function markPaidCasesReusedBatchStatements(
   return [
     db
       .prepare(
-        `WITH evidence_scope(router, engine_identity, repetitions, minimum_revisions) AS (
-          SELECT ?, ?, ?, ?
+        `WITH ${minimumPromptRevisionsCteSql()},
+        evidence_scope(router, engine_identity, repetitions) AS (
+          SELECT ?, ?, ?
         ),
         selected_cases AS (
           SELECT
@@ -1197,7 +1177,6 @@ export function markPaidCasesReusedBatchStatements(
                 AND ${minimumPromptRevisionFloorSql({
                   sourceCaseIdSql: 'source.case_id',
                   sourcePromptRevisionSql: 'source.prompt_revision',
-                  minimumRevisionsSql: '(SELECT minimum_revisions FROM evidence_scope)',
                 })}
             )
             OR EXISTS (
@@ -1219,7 +1198,6 @@ export function markPaidCasesReusedBatchStatements(
                 AND ${minimumPromptRevisionFloorSql({
                   sourceCaseIdSql: 'source.case_id',
                   sourcePromptRevisionSql: 'source.prompt_revision',
-                  minimumRevisionsSql: '(SELECT minimum_revisions FROM evidence_scope)',
                 })}
                 AND ${reusablePendingOutputPayloadSql('source')}
                 AND ${pendingOutputUngradedSql('source')}
@@ -1228,10 +1206,10 @@ export function markPaidCasesReusedBatchStatements(
         ON CONFLICT DO NOTHING`
       )
       .bind(
+        JSON.stringify(evidence.minimumRevisions),
         evidence.router,
         evidence.engineIdentity,
         evidence.repetitions,
-        JSON.stringify(evidence.minimumRevisions),
         plan,
         input.requestId,
         at,

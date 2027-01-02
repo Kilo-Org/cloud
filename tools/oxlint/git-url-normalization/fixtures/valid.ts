@@ -37,6 +37,15 @@ export function regexTestWithLowercasedReceiver(url: string): boolean {
   return /\.git$/.test(lowered);
 }
 
+export function optionalChainingSuffix(value: string | null): boolean {
+  if (value?.toLowerCase()?.endsWith('.git')) return true;
+  return value?.toLowerCase().endsWith('.git') ?? false;
+}
+
+export function regexReplaceWithLowercasedReceiver(url: string): string {
+  return url.toLowerCase().replace(/\.git$/, '');
+}
+
 export function urlObjectInVariable(url: string): boolean {
   const parsed = new URL(url);
   return parsed.host === 'github.com';

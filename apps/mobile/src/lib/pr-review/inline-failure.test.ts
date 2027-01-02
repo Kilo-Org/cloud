@@ -10,13 +10,13 @@ import {
   PR_OPERATION_PERSISTENCE_FAILED_MESSAGE,
 } from '@/lib/pr-review/merge/pr-operation-ledger';
 
-// The classifier imports the Terms gate from the reply component; its terms
-// branch is the only async dependency this suite drives directly.
+// The classifier imports the Terms gate from its lib module; its terms branch
+// is the only async dependency this suite drives directly.
 const gate = vi.hoisted(() => ({
   ensureTermsAcceptedOutcome: vi.fn<(options?: unknown) => Promise<{ kind: string }>>(),
 }));
 
-vi.mock('@/components/pr-review/discussion/reply-input', () => ({
+vi.mock('@/lib/pr-review/ugc-terms-gate', () => ({
   ensureTermsAcceptedOutcome: gate.ensureTermsAcceptedOutcome,
 }));
 

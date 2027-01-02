@@ -6,7 +6,10 @@ import {
   type GlanceableAgentsSnapshot,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import {
+  _resetWidgetStoreClassCacheForTests,
+  WIDGET_STORE_CLASS_MARKER,
+} from '@/lib/auth/secure-store-gated';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import {
   confirmGlanceableOrgMembership,
@@ -31,6 +34,7 @@ import {
   unregisterGlanceableSink,
 } from '@/lib/glanceable/sink-registry';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
+import { GLANCEABLE_SNAPSHOT_KEY, HOME_WIDGET_DATA_KEY } from '@/lib/glanceable/widget-store';
 import {
   ACTIVE_USER_ID_KEY,
   ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY,
@@ -3265,7 +3269,9 @@ describe('runGlanceableBackgroundRefresh', () => {
   });
 
   it('reads nothing and writes nothing while signed out', async () => {
-    mocks.getItemAsync.mockImplementation(() => null);
+    mocks.getItemAsync.mockImplementation((key: string) =>
+      key === WIDGET_STORE_CLASS_MARKER.key ? WIDGET_STORE_CLASS_MARKER.value : null
+    );
     _setGlanceableSinksLoaderForTests(() => undefined);
     const sink = makeFakeSink();
     registerGlanceableSink(sink);
@@ -3278,6 +3284,81 @@ describe('runGlanceableBackgroundRefresh', () => {
     expect(sink.startOrUpdate).not.toHaveBeenCalled();
     unregisterGlanceableSink(sink);
   });
+
+  it.each([
+    ['rejecting', true],
+    ['unverified null', false],
+  ] as const)(
+    'fails closed without publishing when the restored organization selection is %s',
+    async (_label, rejects) => {
+      _resetGlanceablePersistForTests();
+      _resetWidgetStoreClassCacheForTests();
+      useMockPersistStore();
+      _setGlanceableSinksLoaderForTests(() => undefined);
+      const sink = makeFakeSink();
+      registerGlanceableSink(sink);
+      mocks.getItemAsync.mockImplementation((key: string) => {
+        if (key === ACTIVE_USER_ID_KEY) {
+          return Promise.resolve('u1');
+        }
+        if (key === ORGANIZATION_STORAGE_KEY) {
+          if (rejects) {
+            return Promise.reject(new Error('keychain locked'));
+          }
+          return Promise.resolve(null);
+        }
+        if (key === GLANCEABLE_SNAPSHOT_KEY || key === HOME_WIDGET_DATA_KEY) {
+          return Promise.resolve('not-json');
+        }
+        return Promise.resolve(null);
+      });
+
+      try {
+        expect(await runGlanceableBackgroundRefresh()).toBe(FAILED);
+        expect(mocks.activeSessionsList).not.toHaveBeenCalled();
+        expect(sink.publish).not.toHaveBeenCalled();
+        expect(sink.startOrUpdate).not.toHaveBeenCalled();
+      } finally {
+        unregisterGlanceableSink(sink);
+      }
+    }
+  );
+
+  it.each([
+    ['rejecting', true],
+    ['unverified null', false],
+  ] as const)(
+    'fails closed without publishing when the fallback organization selection is %s',
+    async (_label, rejects) => {
+      _resetGlanceablePersistForTests();
+      _resetWidgetStoreClassCacheForTests();
+      useMockPersistStore();
+      _setGlanceableSinksLoaderForTests(() => undefined);
+      const sink = makeFakeSink();
+      registerGlanceableSink(sink);
+      mocks.getItemAsync.mockImplementation((key: string) => {
+        if (key === ACTIVE_USER_ID_KEY) {
+          return Promise.resolve('u1');
+        }
+        if (key === ORGANIZATION_STORAGE_KEY) {
+          if (rejects) {
+            return Promise.reject(new Error('keychain locked'));
+          }
+          return Promise.resolve(null);
+        }
+        return Promise.resolve(null);
+      });
+
+      try {
+        expect(await runGlanceableBackgroundRefresh()).toBe(FAILED);
+        expect(mocks.activeSessionsList).not.toHaveBeenCalled();
+        expect(sink.publish).not.toHaveBeenCalled();
+        expect(sink.startOrUpdate).not.toHaveBeenCalled();
+      } finally {
+        unregisterGlanceableSink(sink);
+      }
+    }
+  );
 
   it('keeps the last snapshot and reports a failed run when the tray read fails', async () => {
     mockSecureStoreKeys();

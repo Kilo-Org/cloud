@@ -1423,6 +1423,25 @@ describe('TokenLedgerDO', () => {
     expect(listed.tokens[0]?.allowedBuckets).toEqual(['kilocode-sessions', 'cloud-agent-runtime']);
     expect(listed.tokens[0]?.allowedGrants).toEqual(allowedGrants);
 
+    const persisted = await runInDurableObject(stub, (_instance, state) => {
+      const allowedResources = state.storage.sql
+        .exec<{ allowedResources: string | null }>(
+          'SELECT allowed_resources AS allowedResources FROM read_proxy_token'
+        )
+        .one().allowedResources;
+      const issued = state.storage.sql
+        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+        .toArray()
+        .map(row => AuditEventSchema.parse(JSON.parse(row.event)))
+        .find(event => event.type === 'ai.kilo.internal_read_proxy.token.issued');
+      return { allowedResources, issued };
+    });
+    expect(persisted.allowedResources).toBe(JSON.stringify({ v: 2, grants: allowedGrants }));
+    expect(persisted.issued?.data.attributes.allowedGrantSpecs).toEqual([
+      'kilocode-sessions:sessions/org-1/',
+      'cloud-agent-runtime:',
+    ]);
+
     const auth = await stub.authenticateAndConsumeRate({
       tokenHash: await sha256Hex(minted.token),
       service: 'r2',
@@ -1547,7 +1566,9 @@ describe('TokenLedgerDO', () => {
     expect(
       await stub.mint({
         ...base,
-        allowedGrants: [{ bucket: 'kilocode-sessions', prefixes: [`sk-${'a'.repeat(16)}/`] }],
+        allowedGrants: [
+          { bucket: 'kilocode-sessions', prefixes: [`${['sk', 'a'.repeat(16)].join('-')}/`] },
+        ],
       })
     ).toEqual({ status: 'invalid_request', message: 'invalid R2 bucket binding' });
     expect(

@@ -19,11 +19,11 @@ describe('buildSelectableRepositories', () => {
 });
 
 describe('buildAllowedRepositoryFullNames', () => {
-  it('returns the deduped set of allowed full names', () => {
-    const allowed = buildAllowedRepositoryFullNames(fetched, manual);
+  it('allows only deduped repository full names from the fetched list', () => {
+    const allowed = buildAllowedRepositoryFullNames([...fetched, fetched[0]]);
     expect(allowed.has('org/a')).toBe(true);
-    expect(allowed.has('org/b')).toBe(true);
+    expect(allowed.has('org/b')).toBe(false);
     expect(allowed.has('org/not-listed')).toBe(false);
-    expect(allowed.size).toBe(2);
+    expect(allowed.size).toBe(1);
   });
 });

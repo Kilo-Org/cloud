@@ -26,6 +26,7 @@ import {
   JWKS_FETCH_TIMEOUT_MS,
   type Verifier,
 } from '@kilocode/verify';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import {
   buildScheduledJobFailureEvent,
   buildScheduledJobSuccessEvent,
@@ -270,12 +271,16 @@ async function runChecks(
   }
   // The request carries the token and, in staging, the bypass secret: a redirect is never
   // followed, it fails the run.
-  const response = await fetch(webUrl, {
-    method: 'POST',
-    headers,
-    redirect: 'manual',
-    signal: AbortSignal.timeout(WEB_CALL_TIMEOUT_MS),
-  });
+  const response = await fetchWithTimeout(
+    fetch,
+    webUrl,
+    {
+      method: 'POST',
+      headers,
+      redirect: 'manual',
+    },
+    WEB_CALL_TIMEOUT_MS
+  );
   metadata.web_status = response.status;
   if (response.status !== 200) {
     await response.body?.cancel();

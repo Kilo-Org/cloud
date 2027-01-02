@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "mobile-toast-a11y", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "mobile-toast-a11y/require-announcing-toast": "error"
+  }
+}

@@ -153,27 +153,36 @@ describe('dispatchQueuedBotIdentityLinkPurges', () => {
     expect(deleteMarker).not.toHaveBeenCalled();
   });
 
-  test('marks a malformed marker failed without calling the cleanup', async () => {
-    const row = makeRow(1);
-    row.payload = {} as ExternalSideEffectOutboxRow['payload'];
-    claim.mockResolvedValueOnce([row]);
-    markFailed.mockResolvedValueOnce(row);
+  test.each([
+    ['null', null],
+    ['a primitive', 'synthetic-payload'],
+    ['a missing userId', {}],
+    ['a non-string userId', { userId: 42 }],
+    ['an empty userId', { userId: '' }],
+  ])(
+    'marks a marker with %s payload failed without calling the cleanup',
+    async (_label, payload) => {
+      const row = makeRow(1);
+      row.payload = payload as unknown as ExternalSideEffectOutboxRow['payload'];
+      claim.mockResolvedValueOnce([row]);
+      markFailed.mockResolvedValueOnce(row);
 
-    await expect(dispatchQueuedBotIdentityLinkPurges({ limit: 1 })).resolves.toEqual({
-      reclaimed: 0,
-      claimed: 1,
-      delivered: 0,
-      retried: 0,
-      failed: 1,
-    });
+      await expect(dispatchQueuedBotIdentityLinkPurges({ limit: 1 })).resolves.toEqual({
+        reclaimed: 0,
+        claimed: 1,
+        delivered: 0,
+        retried: 0,
+        failed: 1,
+      });
 
-    expect(markFailed).toHaveBeenCalledWith(expect.anything(), {
-      id: row.id,
-      claimedAt: row.claimed_at!,
-      error: BOT_IDENTITY_PURGE_MALFORMED_ERROR,
-    });
-    expect(purge).not.toHaveBeenCalled();
-  });
+      expect(markFailed).toHaveBeenCalledWith(expect.anything(), {
+        id: row.id,
+        claimedAt: row.claimed_at!,
+        error: BOT_IDENTITY_PURGE_MALFORMED_ERROR,
+      });
+      expect(purge).not.toHaveBeenCalled();
+    }
+  );
 
   test('re-arms terminal failed purge rows before claiming work', async () => {
     rearm.mockResolvedValueOnce([makeRow(1)]);

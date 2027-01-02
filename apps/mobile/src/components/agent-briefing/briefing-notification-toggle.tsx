@@ -11,21 +11,14 @@ import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Text } from '@/components/ui/text';
 import { type BriefingPreferences, useBriefingPreferences } from '@/lib/agent-briefing';
-import { BRIEFING_PREFERENCES_GENERATION_KEY } from '@/lib/agent-briefing-preferences-key';
 import {
-  isLatestMutationGeneration,
-  nextMutationGeneration,
-} from '@/lib/hooks/mutation-generations';
+  isCurrentBriefingPreferencesMutation,
+  rollbackBriefingPreferences,
+  snapshotBriefingPreferences as snapshotPreferences,
+} from '@/lib/agent-briefing-preferences-mutation';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useTRPC } from '@/lib/trpc';
 import { useBriefingLocale } from './briefing-locale';
-
-function isCurrentPreferencesMutation(context: { generation: number } | undefined): boolean {
-  return (
-    context === undefined ||
-    isLatestMutationGeneration(BRIEFING_PREFERENCES_GENERATION_KEY, context.generation)
-  );
-}
 
 function useBriefingNotificationSwitch() {
   const trpc = useTRPC();
@@ -37,19 +30,16 @@ function useBriefingNotificationSwitch() {
   const update = useMutation(
     trpc.agentBriefing.updatePreferences.mutationOptions({
       onMutate: async input => {
-        await client.cancelQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });
-        const generation = nextMutationGeneration(BRIEFING_PREFERENCES_GENERATION_KEY);
-        const previous = client.getQueriesData<BriefingPreferences>({
-          queryKey: trpc.agentBriefing.preferences.pathKey(),
-        });
-        client.setQueriesData<BriefingPreferences>(
-          { queryKey: trpc.agentBriefing.preferences.pathKey() },
-          data => (data ? { ...data, ...input } : data)
+        const queryKey = trpc.agentBriefing.preferences.pathKey();
+        await client.cancelQueries({ queryKey });
+        const context = snapshotPreferences(client, queryKey);
+        client.setQueriesData<BriefingPreferences>({ queryKey }, data =>
+          data ? { ...data, ...input } : data
         );
-        return { previous, generation };
+        return context;
       },
       onSuccess: (data, _input, context) => {
-        if (!isCurrentPreferencesMutation(context)) {
+        if (!isCurrentBriefingPreferencesMutation(context)) {
           // A newer mutation owns the cache, so this response must not overwrite
           // it, but its successful write still has to reconcile with the server.
           void client.invalidateQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });
@@ -68,14 +58,7 @@ function useBriefingNotificationSwitch() {
         }
       },
       onError: (_error, _input, context) => {
-        if (
-          context &&
-          isLatestMutationGeneration(BRIEFING_PREFERENCES_GENERATION_KEY, context.generation)
-        ) {
-          for (const [key, value] of context.previous) {
-            client.setQueryData(key, value);
-          }
-        }
+        rollbackBriefingPreferences(client, context);
         toast.error(t('common.couldNotSaveSetting'));
         void client.invalidateQueries({ queryKey: trpc.agentBriefing.preferences.pathKey() });
       },

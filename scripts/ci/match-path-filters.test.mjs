@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { posix } from 'node:path';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, posix } from 'node:path';
 import test from 'node:test';
 
 import {
@@ -13,7 +22,9 @@ import {
 
 import {
   CAN_DISJOINT_PREFIXES,
+  MAX_RELATED_WEB_FILES,
   WEB_DISJOINT_PREFIXES,
+  WEB_JEST_TEST_RE,
   WEB_SOURCE_GUARD_TESTS,
   evaluateFilters,
   loadFilters,
@@ -200,10 +211,10 @@ test('scoped PR and merge_group web source changes select related web test mode 
     assert.equal(out.web_test_mode, 'related-sharded', eventName);
     assert.equal(
       out.web_test_shards,
-      '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]',
+      '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]',
       eventName
     );
-    assert.equal(out.web_test_shard_count, '20', eventName);
+    assert.equal(out.web_test_shard_count, '36', eventName);
     assert.deepEqual(JSON.parse(out.web_test_files), [
       'apps/web/src/routers/user-router.ts',
       ...WEB_SOURCE_GUARD_TESTS,
@@ -297,9 +308,9 @@ test('related web-test shard count uses the six-worker estimate with narrow fast
   assert.equal(testPlusSource.web_test_mode, 'related-sharded');
   assert.equal(
     testPlusSource.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]'
   );
-  assert.equal(testPlusSource.web_test_shard_count, '20');
+  assert.equal(testPlusSource.web_test_shard_count, '36');
 
   // Larger or heavy DB/integration test-only batches honor the calculated count.
   const mixedHeavyTests = select([
@@ -329,8 +340,11 @@ test('related web-test shard count uses the six-worker estimate with narrow fast
     Array.from({ length: 20 }, (_, index) => `apps/web/src/lib/module-${index}.ts`)
   );
   assert.equal(capped.web_test_mode, 'related-sharded');
-  assert.equal(capped.web_test_shards, '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]');
-  assert.equal(capped.web_test_shard_count, '20');
+  assert.equal(
+    capped.web_test_shards,
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]'
+  );
+  assert.equal(capped.web_test_shard_count, '36');
 });
 
 test('merge_group fails closed to full web tests for shared inputs, too many files, or no valid base', () => {
@@ -406,10 +420,10 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
       assert.equal(out.web_test_mode, 'related-sharded', `${label} (${eventName})`);
       assert.equal(
         out.web_test_shards,
-        '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]',
+        '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]',
         `${label} (${eventName})`
       );
-      assert.equal(out.web_test_shard_count, '20', `${label} (${eventName})`);
+      assert.equal(out.web_test_shard_count, '36', `${label} (${eventName})`);
       assert.deepEqual(
         JSON.parse(out.web_test_files),
         [...changedFiles, ...WEB_SOURCE_GUARD_TESTS],
@@ -435,7 +449,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
   assert.equal(neutralPlusWeb.web_test_mode, 'related-sharded');
   assert.equal(
     neutralPlusWeb.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]'
   );
   assert.deepEqual(JSON.parse(neutralPlusWeb.web_test_files), [
     'apps/web/src/routers/user-router.ts',
@@ -1363,7 +1377,7 @@ test('multi-PR merge_group batch with disjoint workspace edits preserves scoped 
   assert.equal(webPlusMobile.web_test_mode, 'related-sharded');
   assert.equal(
     webPlusMobile.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]'
   );
 
   const canTestPlusMobile = evaluateFilters({
@@ -1376,6 +1390,29 @@ test('multi-PR merge_group batch with disjoint workspace edits preserves scoped 
     eventName: 'merge_group',
   });
   assert.equal(canTestPlusMobile.cloud_agent_next_targeted_parts, '["unit-targeted"]');
+
+  // Services proven disjoint from cloud-agent-next keep targeted test mode
+  // even beside their source edits.
+  const canTestPlusAiAttribution = evaluateFilters({
+    changedFiles: [
+      'services/cloud-agent-next/src/uts-local-credentials.test.ts',
+      'services/ai-attribution/src/ai-attribution.worker.ts',
+    ],
+    baseValid: true,
+    eventName: 'merge_group',
+  });
+  assert.equal(canTestPlusAiAttribution.cloud_agent_next_targeted_parts, '["unit-targeted"]');
+
+  // git-token-service is imported by cloud-agent-next integration tests, so it fails closed.
+  const canTestPlusGitToken = evaluateFilters({
+    changedFiles: [
+      'services/cloud-agent-next/src/uts-local-credentials.test.ts',
+      'services/git-token-service/src/index.ts',
+    ],
+    baseValid: true,
+    eventName: 'merge_group',
+  });
+  assert.equal(canTestPlusGitToken.cloud_agent_next_targeted_parts, '[]');
 
   // Dependency manifests inside disjoint workspaces still fail closed.
   const webPlusMobileManifest = evaluateFilters({
@@ -1433,6 +1470,660 @@ test('multi-PR merge_group batch with disjoint workspace edits preserves scoped 
     eventName: 'merge_group',
   });
   assert.equal(canTestPlusWeb.cloud_agent_next_targeted_parts, '[]');
+});
+
+const buildRelatedWebRepo = (root, files = {}) => {
+  const write = (rel, body) => {
+    const target = join(root, rel);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, body);
+  };
+  write(
+    'apps/web/tsconfig.json',
+    JSON.stringify({
+      compilerOptions: {
+        paths: {
+          '@/*': ['./src/*'],
+          '@kilocode/web-shared/*': ['../../packages/web-shared/src/*'],
+        },
+      },
+    })
+  );
+  write(
+    'packages/web-shared/tsconfig.json',
+    JSON.stringify({
+      compilerOptions: { paths: { '@kilocode/web-shared/*': ['./src/*'] } },
+    })
+  );
+  write(
+    'apps/ai-gateway/tsconfig.json',
+    JSON.stringify({
+      compilerOptions: {
+        paths: {
+          '@/*': ['./src/*'],
+          '@kilocode/web-shared/*': ['../../packages/web-shared/src/*'],
+        },
+      },
+    })
+  );
+  write('apps/web/src/main.ts', 'export const main = 1;\n');
+  write('packages/web-shared/src/index.ts', 'export const shared = 1;\n');
+  write('apps/ai-gateway/src/index.ts', 'export const gateway = 1;\n');
+  for (const [rel, body] of Object.entries(files)) write(rel, body);
+  return write;
+};
+
+test('static reverse-import graph sizes related web shards from the exact reachable test count', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-graph-'));
+  try {
+    const files = { 'apps/web/src/lib/leaf.ts': 'export const leaf = 1;\n' };
+    files['apps/web/src/lib/consumer.ts'] =
+      "import { leaf } from './leaf';\nexport const consumer = leaf;\n";
+    files['apps/web/src/lib/leaf.test.ts'] =
+      "import { leaf } from './leaf';\nconst fixture = \"import x from './missing';\";\nexport const test = leaf ?? fixture;\n";
+    files['apps/web/src/lib/consumer.test.ts'] =
+      "import { consumer } from '@/lib/consumer';\nexport const test = consumer;\n";
+    const addTests = (name, count, indirect = false) => {
+      files[`apps/web/src/lib/${name}.ts`] = `export const ${name} = 1;\n`;
+      if (indirect) {
+        files[`apps/web/src/lib/${name}-consumer.ts`] =
+          `import { ${name} } from './${name}';\nexport const ${name}Consumer = ${name};\n`;
+      }
+      for (let index = 0; index < count; index++) {
+        const importPath = indirect ? `./${name}-consumer` : `./${name}`;
+        const imported = indirect ? `${name}Consumer` : name;
+        files[`apps/web/src/lib/${name}-${index}.test.ts`] =
+          `import { ${imported} } from '${importPath}';\nexport const test = ${imported};\n`;
+      }
+    };
+    addTests('medium', 10, true);
+    addTests('large', 40);
+    addTests('huge', 100);
+    addTests('max', 180);
+    buildRelatedWebRepo(root, files);
+    const select = changedFiles =>
+      evaluateFilters({ changedFiles, baseValid: true, eventName: 'pull_request', repoDir: root });
+
+    // leaf reaches two tests + 21 source guards = 23 -> 4 shards.
+    const leaf = select(['apps/web/src/lib/leaf.ts']);
+    assert.equal(leaf.web_test_mode, 'related-sharded');
+    assert.equal(leaf.web_test_shard_count, '4');
+    assert.deepEqual(JSON.parse(leaf.web_test_files), [
+      'apps/web/src/lib/leaf.ts',
+      ...WEB_SOURCE_GUARD_TESTS,
+    ]);
+
+    // 21 guards + 10, 40, 100, and 180 reachable tests cross the 30/60/120/200 thresholds.
+    assert.equal(select(['apps/web/src/lib/medium.ts']).web_test_shard_count, '6');
+    assert.equal(select(['apps/web/src/lib/large.ts']).web_test_shard_count, '12');
+    assert.equal(select(['apps/web/src/lib/huge.ts']).web_test_shard_count, '20');
+    assert.equal(select(['apps/web/src/lib/max.ts']).web_test_shard_count, '36');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('related web shard buckets match every reachable test count boundary', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-graph-buckets-'));
+  const savedGuards = [...WEB_SOURCE_GUARD_TESTS];
+  try {
+    buildRelatedWebRepo(root, {
+      'apps/web/src/lib/bucket-leaf.ts': 'export const bucketLeaf = 1;\n',
+      'apps/web/src/lib/bucket-leaf.test.ts':
+        "import { bucketLeaf } from './bucket-leaf';\nexport const test = bucketLeaf;\n",
+    });
+    const boundaries = [
+      [22, '4'],
+      [30, '4'],
+      [31, '6'],
+      [60, '6'],
+      [61, '12'],
+      [120, '12'],
+      [121, '20'],
+      [200, '20'],
+      [201, '36'],
+    ];
+    for (const [effectiveCount, expectedShards] of boundaries) {
+      WEB_SOURCE_GUARD_TESTS.splice(
+        0,
+        WEB_SOURCE_GUARD_TESTS.length,
+        ...Array.from(
+          { length: effectiveCount - 1 },
+          (_, index) => `apps/web/src/bucket-guard-${index}.test.ts`
+        )
+      );
+      const out = evaluateFilters({
+        changedFiles: ['apps/web/src/lib/bucket-leaf.ts'],
+        baseValid: true,
+        eventName: 'pull_request',
+        repoDir: root,
+      });
+      assert.equal(out.web_test_shard_count, expectedShards, `count ${effectiveCount}`);
+      assert.equal(JSON.parse(out.web_test_shards).length, Number(expectedShards));
+    }
+  } finally {
+    WEB_SOURCE_GUARD_TESTS.splice(0, WEB_SOURCE_GUARD_TESTS.length, ...savedGuards);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('string literals containing comment markers do not hide later imports or requires', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-graph-strings-'));
+  const savedGuards = [...WEB_SOURCE_GUARD_TESTS];
+  try {
+    WEB_SOURCE_GUARD_TESTS.splice(
+      0,
+      WEB_SOURCE_GUARD_TESTS.length,
+      ...Array.from({ length: 29 }, (_, index) => `apps/web/src/guard-${index}.test.ts`)
+    );
+    buildRelatedWebRepo(root, {
+      'apps/web/src/lib/string-leaf.ts': 'export const stringLeaf = 1;\n',
+      // The `/*` in the first literal and `*/` in the last would swallow the import
+      // if comments were stripped without skipping string literals.
+      'apps/web/src/lib/block-string.test.ts':
+        'const glob = "foo/*";\nimport { stringLeaf } from \'./string-leaf\';\nconst tail = "*/";\nexport const test = stringLeaf ?? glob ?? tail;\n',
+      // The `//` in the URL would swallow the require on the same line.
+      'apps/web/src/lib/line-string.test.ts':
+        'const url = "https://example.com"; const leafModule = require(\'./string-leaf\'); export const test = leafModule.stringLeaf ?? url;\n',
+    });
+    const out = evaluateFilters({
+      changedFiles: ['apps/web/src/lib/string-leaf.ts'],
+      baseValid: true,
+      eventName: 'pull_request',
+      repoDir: root,
+    });
+    // 29 guards + both literal-bearing tests = 31 -> 6; losing either drops to 30 -> 4.
+    assert.equal(out.web_test_shard_count, '6');
+  } finally {
+    WEB_SOURCE_GUARD_TESTS.splice(0, WEB_SOURCE_GUARD_TESTS.length, ...savedGuards);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('scanner handles regex literals and JSX text apostrophes before imports and requires', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-graph-literals-'));
+  const savedGuards = [...WEB_SOURCE_GUARD_TESTS];
+  try {
+    WEB_SOURCE_GUARD_TESTS.splice(
+      0,
+      WEB_SOURCE_GUARD_TESTS.length,
+      ...Array.from({ length: 28 }, (_, index) => `apps/web/src/guard-${index}.test.ts`)
+    );
+    buildRelatedWebRepo(root, {
+      'apps/web/src/lib/scanner-leaf.ts': 'export const scannerLeaf = 1;\n',
+      // An apostrophe in JSX text must terminate at the newline; otherwise a
+      // later `it's` closes the phantom string and the following `/*` is stripped.
+      'apps/web/src/lib/jsx-apostrophe.test.tsx':
+        "const view = <p>Don't</p>;\nconst marker = \"it's /*\";\nimport { scannerLeaf } from './scanner-leaf';\nexport const test = view ?? marker ?? scannerLeaf;\n",
+      // Same-line quote in a regex literal must not open a string that exposes `/*` across lines.
+      'apps/web/src/lib/regex-quote.test.ts':
+        'const pattern = /foo"bar/; const marker = "/*";\nimport { scannerLeaf } from \'./scanner-leaf\';\nexport const test = pattern ?? marker ?? scannerLeaf;\n',
+      // Unescaped `/*` inside a regex literal must not open a block comment before a require.
+      'apps/web/src/lib/regex-comment-token.test.ts':
+        "const pattern = /[/*]/; const loaded = require('./scanner-leaf');\nexport const test = pattern ?? loaded;\n",
+    });
+    const out = evaluateFilters({
+      changedFiles: ['apps/web/src/lib/scanner-leaf.ts'],
+      baseValid: true,
+      eventName: 'pull_request',
+      repoDir: root,
+    });
+    // 28 guards + all three literal-bearing tests = 31 -> 6.
+    assert.equal(out.web_test_shard_count, '6');
+  } finally {
+    WEB_SOURCE_GUARD_TESTS.splice(0, WEB_SOURCE_GUARD_TESTS.length, ...savedGuards);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('reverse-import graph follows export stars, dynamic imports, requires, index barrels, Jest mappings, and cross-root edges', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-graph-forms-'));
+  const savedGuards = [...WEB_SOURCE_GUARD_TESTS];
+  try {
+    WEB_SOURCE_GUARD_TESTS.splice(
+      0,
+      WEB_SOURCE_GUARD_TESTS.length,
+      ...Array.from({ length: 30 }, (_, index) => `apps/web/src/guard-${index}.test.ts`)
+    );
+    buildRelatedWebRepo(root, {
+      'apps/web/src/lib/reexport-leaf.ts': 'export const reexportLeaf = 1;\n',
+      'apps/web/src/lib/reexport-barrel.ts': "export * from './reexport-leaf';\n",
+      'apps/web/src/lib/export-star.test.ts':
+        "import { reexportLeaf } from './reexport-barrel';\nexport const test = reexportLeaf;\n",
+      'apps/web/src/lib/dynamic-leaf.ts': 'export const dynamicLeaf = 1;\n',
+      'apps/web/src/lib/dynamic.test.ts': "export const load = () => import('./dynamic-leaf');\n",
+      'apps/web/src/lib/require-leaf.ts': 'export const requireLeaf = 1;\n',
+      'apps/web/src/lib/require.test.ts':
+        "const loaded = require('./require-leaf');\nexport const test = loaded;\n",
+      'apps/web/src/lib/actual-leaf.ts': 'export const actualLeaf = 1;\n',
+      'apps/web/src/lib/actual.test.ts':
+        "const loaded = jest.requireActual('./actual-leaf');\nexport const test = loaded;\n",
+      'apps/web/src/lib/dir/dir-leaf.ts': 'export const dirLeaf = 1;\n',
+      'apps/web/src/lib/dir/index.ts': "export { dirLeaf } from './dir-leaf';\n",
+      'apps/web/src/lib/index-barrel.test.ts':
+        "import { dirLeaf } from './dir';\nexport const test = dirLeaf;\n",
+      'apps/web/src/lib/posthog-react.tsx': 'export const usePostHog = () => null;\n',
+      'apps/web/src/lib/posthog-mapping.test.ts':
+        "import { usePostHog } from 'posthog-js/react';\nexport const test = usePostHog;\n",
+      'apps/web/src/lib/adapter-leaf.ts': 'export const adapterLeaf = 1;\n',
+      'apps/web/src/tests/setup/__mocks__/lib/integrations/platforms/github/adapter.ts':
+        "import { adapterLeaf } from '@/lib/adapter-leaf';\nexport const adapter = adapterLeaf;\n",
+      'apps/web/src/lib/adapter-mapping.test.ts':
+        "import { adapter } from '@/lib/integrations/platforms/github/adapter';\nexport const test = adapter;\n",
+      'apps/web/src/lib/server-only-leaf.ts': 'export const serverOnlyLeaf = 1;\n',
+      'apps/web/src/tests/setup/__mocks__/server-only.js':
+        "import { serverOnlyLeaf } from '@/lib/server-only-leaf';\nexport default serverOnlyLeaf;\n",
+      'apps/web/src/lib/server-only-mapping.test.ts':
+        "import serverOnly from 'server-only';\nexport const test = serverOnly;\n",
+      'apps/web/src/lib/node-test-leaf.ts': 'export const nodeTestLeaf = 1;\n',
+      'apps/web/src/tests/setup/__mocks__/node-test.ts':
+        "import { nodeTestLeaf } from '@/lib/node-test-leaf';\nexport const it = () => nodeTestLeaf;\n",
+      'apps/web/src/lib/node-test-mapping.test.ts':
+        "import { it } from 'node:test';\nexport const test = it;\n",
+      'packages/web-shared/src/lib/shared-to-web.ts': 'export const sharedToWeb = 1;\n',
+      'apps/web/src/lib/shared-web.test.ts':
+        "import { sharedToWeb } from '@kilocode/web-shared/lib/shared-to-web';\nexport const test = sharedToWeb;\n",
+      'packages/web-shared/src/lib/shared-to-gateway.ts': 'export const sharedToGateway = 1;\n',
+      'apps/ai-gateway/src/shared-gateway.test.ts':
+        "import { sharedToGateway } from '@kilocode/web-shared/lib/shared-to-gateway';\nexport const test = sharedToGateway;\n",
+    });
+    const select = changedFiles =>
+      evaluateFilters({ changedFiles, baseValid: true, eventName: 'pull_request', repoDir: root });
+    for (const changedFile of [
+      'apps/web/src/lib/reexport-leaf.ts',
+      'apps/web/src/lib/dynamic-leaf.ts',
+      'apps/web/src/lib/require-leaf.ts',
+      'apps/web/src/lib/actual-leaf.ts',
+      'apps/web/src/lib/dir/dir-leaf.ts',
+      'apps/web/src/lib/posthog-react.tsx',
+      'apps/web/src/lib/adapter-leaf.ts',
+      'apps/web/src/lib/server-only-leaf.ts',
+      'apps/web/src/lib/node-test-leaf.ts',
+      'packages/web-shared/src/lib/shared-to-web.ts',
+      'packages/web-shared/src/lib/shared-to-gateway.ts',
+    ]) {
+      // 30 guards + exactly one reachable test = 31 -> 6 shards.
+      assert.equal(select([changedFile]).web_test_shard_count, '6', changedFile);
+    }
+  } finally {
+    WEB_SOURCE_GUARD_TESTS.splice(0, WEB_SOURCE_GUARD_TESTS.length, ...savedGuards);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('reverse-import graph weights reachable heavy tests above light unit tests', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-graph-heavy-'));
+  try {
+    const files = {
+      'apps/web/src/lib/light-source.ts': 'export const light = 1;\n',
+      'apps/web/src/lib/heavy-source.ts': 'export const heavy = 1;\n',
+    };
+    for (let index = 0; index < 15; index++) {
+      files[`apps/web/src/lib/light-${index}.test.ts`] =
+        "import { light } from './light-source';\nexport const test = light;\n";
+      files[`apps/web/src/routers/heavy-${index}.test.ts`] =
+        "import { heavy } from '@/lib/heavy-source';\nexport const test = heavy;\n";
+    }
+    buildRelatedWebRepo(root, files);
+    const select = changedFiles =>
+      evaluateFilters({ changedFiles, baseValid: true, eventName: 'pull_request', repoDir: root });
+    const light = select(['apps/web/src/lib/light-source.ts']);
+    const heavy = select(['apps/web/src/lib/heavy-source.ts']);
+    // 21 guards + 15 light tests = 36 -> 6 shards.
+    assert.equal(light.web_test_shard_count, '6');
+    // 21 guards + 15 heavy tests weighted 3x = 66 -> 12 shards.
+    assert.equal(heavy.web_test_shard_count, '12');
+    assert.ok(
+      Number(heavy.web_test_shard_count) > Number(light.web_test_shard_count),
+      'heavy reachable tests receive more shards than the same count of light tests'
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('web test-only detection accepts every Jest-enabled script test from jest.config.ts', () => {
+  const allowedScriptTests = [
+    'apps/web/src/scripts/mcp-catalog/catalog.test.ts',
+    'apps/web/src/scripts/openrouter/test-inference.test.ts',
+    'apps/web/src/scripts/ai-attribution/test-admin-attributions.test.ts',
+    'apps/web/src/scripts/lib/dry-run.test.ts',
+    'apps/web/src/scripts/lib/script-outcome.test.ts',
+    'apps/web/src/scripts/lib/script-entry-guard.test.ts',
+    'apps/web/src/scripts/lib/expire-credits-script-utils.test.ts',
+    'apps/web/src/scripts/d2026-03-18_expire-free-credits-revert.test.ts',
+    'apps/web/src/scripts/managed-indexing/smoke.test.ts',
+    'apps/web/src/scripts/managed-indexing/garbage-collect.test.ts',
+    'apps/web/src/scripts/d2025-07-15_fix-failed-top-ups.test.ts',
+    'apps/web/src/scripts/d2026-12-02_backfill-organization-stripe-trust-metadata.test.ts',
+    'apps/web/src/scripts/d2026-11-21_remove-unreadable-slack-integration.test.ts',
+    'apps/web/src/scripts/orgs/link-workos.test.ts',
+    'apps/web/src/scripts/email/test-transactional.test.ts',
+  ];
+  for (const file of allowedScriptTests) {
+    assert.equal(
+      webTestFromTestOnly({ test_only_packages: ['web'], test_only_files: [file] }),
+      'true',
+      file
+    );
+  }
+  assert.equal(
+    webTestFromTestOnly({
+      test_only_packages: ['web'],
+      test_only_files: ['apps/web/src/scripts/unlisted-script.test.ts'],
+    }),
+    'false'
+  );
+});
+
+test('related web shard sizing falls back to the high-fanout heuristic when the graph is incomplete or uncertain', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-graph-fallback-'));
+  try {
+    const write = buildRelatedWebRepo(root, {
+      'apps/web/src/lib/leaf.ts': 'export const leaf = 1;\n',
+      'apps/web/src/lib/leaf.test.ts':
+        "import { leaf } from './leaf';\nexport const test = leaf;\n",
+    });
+    const select = changedFiles =>
+      evaluateFilters({ changedFiles, baseValid: true, eventName: 'pull_request', repoDir: root });
+    assert.equal(select(['apps/web/src/lib/leaf.ts']).web_test_shard_count, '4');
+    // A changed file missing from the scanned checkout fails closed.
+    assert.equal(select(['apps/web/src/lib/deleted.ts']).web_test_shard_count, '36');
+    // A tsconfig path mapping that no longer matches the expected web roots fails closed.
+    write(
+      'apps/web/tsconfig.json',
+      JSON.stringify({
+        compilerOptions: {
+          paths: {
+            '@/*': ['./other/*'],
+            '@kilocode/web-shared/*': ['../../packages/web-shared/src/*'],
+          },
+        },
+      })
+    );
+    assert.equal(select(['apps/web/src/lib/leaf.ts']).web_test_shard_count, '36');
+    write(
+      'apps/web/tsconfig.json',
+      JSON.stringify({
+        compilerOptions: {
+          paths: {
+            '@/*': ['./src/*'],
+            '@kilocode/web-shared/*': ['../../packages/web-shared/src/*'],
+          },
+        },
+      })
+    );
+    assert.equal(select(['apps/web/src/lib/leaf.ts']).web_test_shard_count, '4');
+    // A malformed tsconfig fails closed.
+    write('apps/web/tsconfig.json', '{ "compilerOptions": { "paths": { "@/*": [');
+    assert.equal(select(['apps/web/src/lib/leaf.ts']).web_test_shard_count, '36');
+    write(
+      'apps/web/tsconfig.json',
+      JSON.stringify({
+        compilerOptions: {
+          paths: {
+            '@/*': ['./src/*'],
+            '@kilocode/web-shared/*': ['../../packages/web-shared/src/*'],
+          },
+        },
+      })
+    );
+    assert.equal(select(['apps/web/src/lib/leaf.ts']).web_test_shard_count, '4');
+    // An unresolved tsconfig alias fails closed even when the changed file exists.
+    write(
+      'apps/web/src/lib/broken.ts',
+      "import { missing } from '@/lib/does-not-exist';\nexport const broken = missing;\n"
+    );
+    assert.equal(select(['apps/web/src/lib/leaf.ts']).web_test_shard_count, '36');
+    rmSync(join(root, 'apps/web/src/lib/broken.ts'), { force: true });
+    assert.equal(select(['apps/web/src/lib/leaf.ts']).web_test_shard_count, '4');
+    // Without the ai-gateway root (sparse policy checkout) the graph is unavailable.
+    rmSync(join(root, 'apps/ai-gateway'), { recursive: true, force: true });
+    assert.equal(select(['apps/web/src/lib/leaf.ts']).web_test_shard_count, '36');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('bounded related web mode keeps 35 low-fanout leaf files related instead of 96 full shards', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-graph-bounded-leaves-'));
+  try {
+    const files = {};
+    const changedFiles = [];
+    for (let index = 0; index < 35; index++) {
+      const directory = index % 2 === 0 ? 'components' : 'lib';
+      const extension = index % 2 === 0 ? 'tsx' : 'ts';
+      const name = `leaf-${index}`;
+      const source = `apps/web/src/${directory}/${name}.${extension}`;
+      const testFile = `apps/web/src/${directory}/${name}.test.${extension}`;
+      changedFiles.push(source);
+      files[source] = `export const leaf${index} = ${index};\n`;
+      files[testFile] =
+        `import { leaf${index} } from './${name}';\n` + `export const test = leaf${index};\n`;
+    }
+    buildRelatedWebRepo(root, files);
+    const out = evaluateFilters({
+      changedFiles,
+      baseValid: true,
+      eventName: 'pull_request',
+      repoDir: root,
+    });
+    // 21 guards + 35 reachable light leaf tests = 56 -> 6 shards, not 96 full.
+    assert.equal(out.web_test_mode, 'related-sharded');
+    assert.equal(out.web_test_shard_count, '6');
+    assert.equal(JSON.parse(out.web_test_shards).length, 6);
+    assert.deepEqual(JSON.parse(out.web_test_files), [...changedFiles, ...WEB_SOURCE_GUARD_TESTS]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('bounded related web mode escalates high-fanout hubs above the weighted test ceiling to full shards', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-graph-bounded-hubs-'));
+  try {
+    const files = {};
+    const changedFiles = [];
+    for (let index = 0; index < 31; index++) {
+      const source = `apps/web/src/routers/hub-${index}.ts`;
+      changedFiles.push(source);
+      files[source] = `export const hub${index} = ${index};\n`;
+      for (let testIndex = 0; testIndex < 3; testIndex++) {
+        files[`apps/web/src/routers/hub-${index}-${testIndex}.test.ts`] =
+          `import { hub${index} } from './hub-${index}';\n` + `export const test = hub${index};\n`;
+      }
+    }
+    buildRelatedWebRepo(root, files);
+    const out = evaluateFilters({
+      changedFiles,
+      baseValid: true,
+      eventName: 'pull_request',
+      repoDir: root,
+    });
+    // 21 guards + 93 router tests weighted 3x = 300 > 240 -> full 96 shards.
+    assert.equal(out.web_test_mode, 'full');
+    assert.equal(out.web_test_shard_count, '96');
+    assert.deepEqual(JSON.parse(out.web_test_files), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('bounded related web mode keeps the 30-file fallback cutoff when the graph is unavailable or fails closed', () => {
+  const changedFiles = Array.from(
+    { length: 31 },
+    (_, index) => `apps/web/src/components/fallback-${index}.tsx`
+  );
+  const files = Object.fromEntries(
+    changedFiles.map((file, index) => [file, `export const fallback${index} = ${index};\n`])
+  );
+  const noRepoDir = evaluateFilters({
+    changedFiles,
+    baseValid: true,
+    eventName: 'pull_request',
+  });
+  assert.equal(noRepoDir.web_test_mode, 'full');
+  assert.equal(noRepoDir.web_test_shard_count, '96');
+  assert.deepEqual(JSON.parse(noRepoDir.web_test_files), []);
+
+  const root = mkdtempSync(join(tmpdir(), 'related-web-graph-bounded-fallback-'));
+  try {
+    const write = buildRelatedWebRepo(root, files);
+    const select = () =>
+      evaluateFilters({
+        changedFiles,
+        baseValid: true,
+        eventName: 'pull_request',
+        repoDir: root,
+      });
+    // With the working graph, 31 low-fanout files stay related: 21 guards -> 4 shards.
+    const related = select();
+    assert.equal(related.web_test_mode, 'related-sharded');
+    assert.equal(related.web_test_shard_count, '4');
+    // A malformed tsconfig makes the graph fail closed -> 30-file cutoff -> full.
+    write('apps/web/tsconfig.json', '{ "compilerOptions": { "paths": { "@/*": [');
+    const broken = select();
+    assert.equal(broken.web_test_mode, 'full');
+    assert.equal(broken.web_test_shard_count, '96');
+    assert.deepEqual(JSON.parse(broken.web_test_files), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('bounded related web mode escalates above 120 changed web files to full shards', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-graph-bounded-ceiling-'));
+  try {
+    const changedFiles = Array.from(
+      { length: 121 },
+      (_, index) => `apps/web/src/components/many-${index}.tsx`
+    );
+    const files = Object.fromEntries(
+      changedFiles.map((file, index) => [file, `export const many${index} = ${index};\n`])
+    );
+    buildRelatedWebRepo(root, files);
+    const atCeiling = evaluateFilters({
+      changedFiles: changedFiles.slice(0, 120),
+      baseValid: true,
+      eventName: 'pull_request',
+      repoDir: root,
+    });
+    assert.equal(atCeiling.web_test_mode, 'related-sharded');
+    assert.equal(atCeiling.web_test_shard_count, '4');
+    assert.equal(JSON.parse(atCeiling.web_test_files).length, MAX_RELATED_WEB_FILES);
+    const overCeiling = evaluateFilters({
+      changedFiles,
+      baseValid: true,
+      eventName: 'pull_request',
+      repoDir: root,
+    });
+    assert.equal(overCeiling.web_test_mode, 'full');
+    assert.equal(overCeiling.web_test_shard_count, '96');
+    assert.deepEqual(JSON.parse(overCeiling.web_test_files), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('WEB_JEST_TEST_RE src/scripts allowlist matches apps/web/jest.config.ts testPathIgnorePatterns', () => {
+  const text = readFileSync(new URL('../../apps/web/jest.config.ts', import.meta.url), 'utf8');
+  const body = jestConfigArrayBody(text, 'testPathIgnorePatterns: [');
+  let jestScriptPattern = null;
+  for (const rawLine of body.split('\n')) {
+    const line = rawLine.trim();
+    const match = /^'<rootDir>\/src\/scripts\/(\(\?!.+\))',?$/.exec(line);
+    if (!match) continue;
+    assert.equal(jestScriptPattern, null, 'expected one src/scripts ignore pattern');
+    jestScriptPattern = match[1];
+  }
+  assert.ok(
+    jestScriptPattern,
+    'apps/web/jest.config.ts testPathIgnorePatterns must ignore src/scripts with an allowlist'
+  );
+  assert.ok(jestScriptPattern.startsWith('(?!') && jestScriptPattern.endsWith(')'));
+  const splitTopLevelAlternatives = pattern => {
+    const parts = [];
+    let depth = 0;
+    let start = 0;
+    for (let index = 0; index < pattern.length; index++) {
+      const char = pattern[index];
+      if (char === '\\') {
+        index++;
+        continue;
+      }
+      if (char === '(') depth++;
+      else if (char === ')') depth--;
+      else if (char === '|' && depth === 0) {
+        parts.push(pattern.slice(start, index));
+        start = index + 1;
+      }
+    }
+    parts.push(pattern.slice(start));
+    return parts;
+  };
+  const expandInlineGroups = alternative => {
+    const match = /\(\?:([^()]+)\)/.exec(alternative);
+    if (!match) return [alternative];
+    const [whole, inner] = match;
+    return inner
+      .split('|')
+      .flatMap(option =>
+        expandInlineGroups(
+          alternative.slice(0, match.index) + option + alternative.slice(match.index + whole.length)
+        )
+      );
+  };
+  const normalize = pattern =>
+    splitTopLevelAlternatives(pattern)
+      .flatMap(expandInlineGroups)
+      .map(entry => entry.replace(/\\\\/g, '\\').replace(/\\\//g, '/'))
+      .sort();
+  const jestAllowlist = normalize(jestScriptPattern.slice(3, -1));
+  const marker = 'scripts\\/(?!';
+  const webSource = WEB_JEST_TEST_RE.source;
+  const start = webSource.indexOf(marker);
+  assert.ok(start >= 0, 'WEB_JEST_TEST_RE must carry the src/scripts allowlist');
+  let depth = 1;
+  let innerEnd = start + marker.length;
+  while (innerEnd < webSource.length) {
+    const char = webSource[innerEnd];
+    if (char === '\\') {
+      innerEnd += 2;
+      continue;
+    }
+    if (char === '(') depth++;
+    else if (char === ')') {
+      depth--;
+      if (depth === 0) break;
+    }
+    innerEnd++;
+  }
+  assert.ok(depth === 0, 'WEB_JEST_TEST_RE src/scripts allowlist must close');
+  const webAllowlist = normalize(webSource.slice(start + marker.length, innerEnd));
+  assert.deepEqual(webAllowlist, jestAllowlist);
+});
+
+test('small hub batch (<=30 files) exceeding 240 weighted tests stays related-sharded at 36 shards instead of escalating to full', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-i007-small-hub-'));
+  try {
+    const files = {
+      'apps/web/src/routers/hub.ts': 'export const hub = 1;\n',
+    };
+    for (let i = 0; i < 90; i++) {
+      files[`apps/web/src/routers/hub-consumer-${i}.test.ts`] =
+        "import { hub } from './hub';\nexport const x = hub;\n";
+    }
+    buildRelatedWebRepo(root, files);
+    const out = evaluateFilters({
+      changedFiles: ['apps/web/src/routers/hub.ts'],
+      baseValid: true,
+      eventName: 'pull_request',
+      repoDir: root,
+    });
+    assert.equal(out.web_test_mode, 'related-sharded');
+    assert.equal(out.web_test_shard_count, '36');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('WEB_DISJOINT_PREFIXES and CAN_DISJOINT_PREFIXES have zero workspace or relativeReferences edges from their target suites', () => {

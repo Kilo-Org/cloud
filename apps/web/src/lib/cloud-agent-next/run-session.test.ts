@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { CloudAgentEvent } from './event-types';
+import type { CloudAgentEvent } from '@kilocode/cloud-agent-sdk';
 import type { CloudAgentNextClient } from './cloud-agent-client';
 
 const mockDisconnect = jest.fn();

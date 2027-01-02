@@ -285,7 +285,7 @@ describe('androidSink start and update', () => {
     expect(getCurrentWidgetProps()?.statusLine).toBe('No agents waiting');
     expect(subscriptions).toEqual(new Set(['scope']));
 
-    publisher.applySnapshot(snapshotFor([{ status: 'busy' }], 1), CTX);
+    publisher.handleSessions([{ status: 'busy' }], CTX);
     await flushAsync();
     expect(mocks.getNotification()).toMatchObject({ title: '1 Working', text: '' });
 

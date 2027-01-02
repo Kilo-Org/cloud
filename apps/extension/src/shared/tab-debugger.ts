@@ -274,14 +274,18 @@ export type TabDebuggerRequest =
       readonly type: typeof DISPOSE_BROWSER_CALLER_MESSAGE;
     }
   | {
+      readonly caller: BrowserCaller;
       readonly tabId: number;
+      readonly takeOver?: boolean;
       readonly type: typeof WEB_MCP_DISCOVER_MESSAGE;
     }
   | {
       readonly arguments: string;
+      readonly caller: BrowserCaller;
       readonly definitionSignature: string;
       readonly documentId: string;
       readonly tabId: number;
+      readonly takeOver?: boolean;
       readonly toolName: string;
       readonly type: typeof WEB_MCP_EXECUTE_MESSAGE;
     }
@@ -330,8 +334,18 @@ export type TabDebuggerResponse =
       readonly type: typeof WEB_MCP_DISCOVER_MESSAGE;
     }
   | {
+      readonly ok: true;
+      readonly takeOver: BrowserTabTakeOverRequest;
+      readonly type: typeof WEB_MCP_DISCOVER_MESSAGE;
+    }
+  | {
       readonly result: EvalTabResult;
       readonly ok: true;
+      readonly type: typeof WEB_MCP_EXECUTE_MESSAGE;
+    }
+  | {
+      readonly ok: true;
+      readonly takeOver: BrowserTabTakeOverRequest;
       readonly type: typeof WEB_MCP_EXECUTE_MESSAGE;
     }
   | {
@@ -423,14 +437,18 @@ const tabDebuggerRequestSchema = z.union([
     type: z.literal(LIST_INSPECTABLE_TABS_MESSAGE),
   }),
   z.object({
+    caller: browserCallerSchema,
     tabId: z.number(),
+    takeOver: z.boolean().optional(),
     type: z.literal(WEB_MCP_DISCOVER_MESSAGE),
   }),
   z.object({
     arguments: z.string(),
+    caller: browserCallerSchema,
     definitionSignature: z.string(),
     documentId: z.string(),
     tabId: z.number(),
+    takeOver: z.boolean().optional(),
     toolName: z.string(),
     type: z.literal(WEB_MCP_EXECUTE_MESSAGE),
   }),
@@ -497,7 +515,25 @@ const tabDebuggerResponseSchema = z.union([
   }),
   z.object({
     ok: z.literal(true),
+    takeOver: z.object({
+      holderKind: z.literal('agent'),
+      sessionTitle: z.string(),
+      tabId: z.number(),
+    }),
+    type: z.literal(WEB_MCP_DISCOVER_MESSAGE),
+  }),
+  z.object({
+    ok: z.literal(true),
     result: evalTabResultSchema,
+    type: z.literal(WEB_MCP_EXECUTE_MESSAGE),
+  }),
+  z.object({
+    ok: z.literal(true),
+    takeOver: z.object({
+      holderKind: z.literal('agent'),
+      sessionTitle: z.string(),
+      tabId: z.number(),
+    }),
     type: z.literal(WEB_MCP_EXECUTE_MESSAGE),
   }),
   z.object({

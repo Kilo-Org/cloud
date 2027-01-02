@@ -7,6 +7,7 @@ import {
   EVAL_TAB_MESSAGE,
   TAB_NOT_INSPECTABLE_ERROR,
   WEB_MCP_DISCOVER_MESSAGE,
+  WEB_MCP_EXECUTE_MESSAGE,
 } from '@/src/shared/tab-debugger';
 import type {
   BrowserScriptingApi,
@@ -276,7 +277,11 @@ describe('background browser tool branch', () => {
 
     const response = await handleTabDebuggerRequest({
       debuggerApi: undefined,
-      request: { tabId: 41, type: WEB_MCP_DISCOVER_MESSAGE },
+      request: {
+        caller: { conversationId: 'conversation-1', kind: 'panel', panelId: 'panel-1' },
+        tabId: 41,
+        type: WEB_MCP_DISCOVER_MESSAGE,
+      },
       scriptingApi,
       tabsApi,
     });
@@ -289,6 +294,173 @@ describe('background browser tool branch', () => {
       },
       type: WEB_MCP_DISCOVER_MESSAGE,
     });
+  });
+
+  it('refuses WebMCP discovery and execution on an agent-held tab without running a page script', async () => {
+    const { api: debuggerApi } = createFakeDebuggerApi();
+    const tabs = new Map([
+      [60, { groupId: 7, id: 60, title: 'Example', url: 'https://example.com/' }],
+    ]);
+    const { api: baseTabs } = createFakeTabsApi(tabs);
+    const tabsApi: BrowserTabsApi & { readonly group: () => Promise<number> } = {
+      ...baseTabs,
+      group: async () => 7,
+    };
+    const tabGroupsApi: BrowserTabGroupsApi = { update: async () => undefined };
+    const executeScript = vi.fn(async () => [
+      { documentId: 'doc-1', result: { origin: 'https://example.com', tools: [] } },
+    ]);
+    const scriptingApi: BrowserScriptingApi = { executeScript };
+    const runtime = getBrowserRuntime({
+      debuggerApi,
+      scriptingApi,
+      tabGroupsApi,
+      tabsApi,
+    });
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: 60 });
+
+    const panelCaller = {
+      conversationId: 'conversation-1',
+      kind: 'panel',
+      panelId: 'panel-1',
+    } as const;
+    const discovery = await handleTabDebuggerRequest({
+      debuggerApi,
+      request: { caller: panelCaller, tabId: 60, type: WEB_MCP_DISCOVER_MESSAGE },
+      scriptingApi,
+      tabsApi,
+    });
+    const execution = await handleTabDebuggerRequest({
+      debuggerApi,
+      request: {
+        arguments: '{}',
+        caller: panelCaller,
+        definitionSignature: 'sig',
+        documentId: 'doc-1',
+        tabId: 60,
+        toolName: 'double',
+        type: WEB_MCP_EXECUTE_MESSAGE,
+      },
+      scriptingApi,
+      tabsApi,
+    });
+
+    expect(discovery).toMatchObject({
+      ok: true,
+      takeOver: { holderKind: 'agent', sessionTitle: 'Work', tabId: 60 },
+      type: WEB_MCP_DISCOVER_MESSAGE,
+    });
+    expect(execution).toMatchObject({
+      ok: true,
+      takeOver: { holderKind: 'agent', sessionTitle: 'Work', tabId: 60 },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+    expect(executeScript).not.toHaveBeenCalled();
+
+    const agentCaller = {
+      controllerId: 'controller-1',
+      kind: 'agent',
+      sessionHandle: 'session-1',
+    } as const;
+    const direct = await handleTabDebuggerRequest({
+      debuggerApi,
+      request: { caller: agentCaller, tabId: 60, type: WEB_MCP_DISCOVER_MESSAGE },
+      scriptingApi,
+      tabsApi,
+    });
+
+    expect(direct).toMatchObject({
+      ok: true,
+      result: { ok: false },
+      type: WEB_MCP_DISCOVER_MESSAGE,
+    });
+    expect(executeScript).not.toHaveBeenCalled();
+  });
+
+  it('runs WebMCP discovery and execution after the panel confirms a take-over', async () => {
+    const { api: debuggerApi } = createFakeDebuggerApi();
+    const tabs = new Map([
+      [61, { groupId: 7, id: 61, title: 'Example', url: 'https://example.com/' }],
+    ]);
+    const { api: baseTabs } = createFakeTabsApi(tabs);
+    const tabsApi: BrowserTabsApi & { readonly group: () => Promise<number> } = {
+      ...baseTabs,
+      group: async () => 7,
+    };
+    const tabGroupsApi: BrowserTabGroupsApi = { update: async () => undefined };
+    const executeScript = vi.fn(
+      async (details: Parameters<BrowserScriptingApi['executeScript']>[0]) =>
+        details.target !== undefined && 'documentIds' in (details.target as Record<string, unknown>)
+          ? [{ result: { ok: true, value: 'done' } }]
+          : [{ documentId: 'doc-1', result: { origin: 'https://example.com', tools: [] } }]
+    );
+    const scriptingApi: BrowserScriptingApi = { executeScript };
+    const runtime = getBrowserRuntime({
+      debuggerApi,
+      scriptingApi,
+      tabGroupsApi,
+      tabsApi,
+    });
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-2',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-2', tabId: 61 });
+
+    const panelCaller = {
+      conversationId: 'conversation-1',
+      kind: 'panel',
+      panelId: 'panel-1',
+    } as const;
+    const discovery = await handleTabDebuggerRequest({
+      debuggerApi,
+      request: {
+        caller: panelCaller,
+        tabId: 61,
+        takeOver: true,
+        type: WEB_MCP_DISCOVER_MESSAGE,
+      },
+      scriptingApi,
+      tabsApi,
+    });
+    const execution = await handleTabDebuggerRequest({
+      debuggerApi,
+      request: {
+        arguments: '{}',
+        caller: panelCaller,
+        definitionSignature: 'sig',
+        documentId: 'doc-1',
+        tabId: 61,
+        takeOver: true,
+        toolName: 'double',
+        type: WEB_MCP_EXECUTE_MESSAGE,
+      },
+      scriptingApi,
+      tabsApi,
+    });
+
+    expect(discovery).toMatchObject({
+      ok: true,
+      result: {
+        ok: true,
+        value: { documentId: 'doc-1', tabOrigin: 'https://example.com', tools: [] },
+      },
+      type: WEB_MCP_DISCOVER_MESSAGE,
+    });
+    expect(execution).toStrictEqual({
+      ok: true,
+      result: { ok: true, value: 'done' },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+    expect(executeScript).toHaveBeenCalledTimes(2);
   });
 
   it('tells a safe-mode message the dialog is the user’s to answer, naming no tool it cannot call', async () => {

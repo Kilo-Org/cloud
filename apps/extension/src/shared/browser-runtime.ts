@@ -104,7 +104,12 @@ import type {
 } from './browser-tool-session';
 import { AGENT_TAB_WAIT_MS } from './browser-tab-leases';
 import type { TabLeaseRegistry, TabSessionOwner } from './browser-tab-leases';
-import { getInspectableTab, isInspectablePageUrl } from './tab-debugger';
+import {
+  discoverWebMcpToolsInTab,
+  executeWebMcpToolInTab,
+  getInspectableTab,
+  isInspectablePageUrl,
+} from './tab-debugger';
 import type {
   BrowserScriptingApi,
   BrowserTabsApi,
@@ -177,6 +182,28 @@ export type BrowserToolRunOutcome =
       readonly kind: 'unsupported';
       readonly result: EvalTabResult;
     };
+
+export interface BrowserWebMcpDiscoverInput {
+  readonly caller: BrowserCaller;
+  readonly tabId: number;
+  /** A panel sets this only after its take-over confirmation. */
+  readonly takeOver?: boolean;
+}
+
+export interface BrowserWebMcpExecuteInput {
+  readonly arguments: string;
+  readonly caller: BrowserCaller;
+  readonly definitionSignature: string;
+  readonly documentId: string;
+  readonly tabId: number;
+  /** A panel sets this only after its take-over confirmation. */
+  readonly takeOver?: boolean;
+  readonly toolName: string;
+}
+
+export type BrowserWebMcpOutcome =
+  | { readonly kind: 'needs_take_over'; readonly owner: TabSessionOwner }
+  | { readonly kind: 'result'; readonly result: EvalTabResult };
 
 export interface BrowserEvalRunInput {
   readonly caller: BrowserCaller;
@@ -328,8 +355,12 @@ export interface BrowserRuntime {
   readonly disposeCaller: (caller: BrowserCaller) => number;
   /** Tab closed or left the extension's reach: drop the session, its lease and its override. */
   readonly disposeTab: (tabId: number) => Promise<void>;
+  /** Discovers a tab's WebMCP tools under its caller's lease. */
+  readonly discoverWebMcp: (input: BrowserWebMcpDiscoverInput) => Promise<BrowserWebMcpOutcome>;
   /** Runs workflow `page` scripts through the tab's one attachment. */
   readonly evalInTab: (input: BrowserEvalRunInput) => Promise<EvalTabResult>;
+  /** Executes a tab's WebMCP tool under its caller's lease. */
+  readonly executeWebMcp: (input: BrowserWebMcpExecuteInput) => Promise<BrowserWebMcpOutcome>;
   /** The sessions the group controller knows, for the settings UI. */
   readonly listSessions: () => BrowserTabGroupSessionSummary[];
   /** Creates the session's group `Kilo · <title>` (or tracks tabs without one). */
@@ -6908,6 +6939,94 @@ export const createBrowserRuntime = ({
     });
   };
 
+  const runWebMcp = async (
+    {
+      caller,
+      tabId,
+      takeOver,
+    }: { readonly caller: BrowserCaller; readonly tabId: number; readonly takeOver?: boolean },
+    task: () => Promise<EvalTabResult>
+  ): Promise<BrowserWebMcpOutcome> => {
+    // A CLI agent reaches WebMCP through browser_webmcp_list / browser_webmcp_call inside runTool, where its grants
+    // and per-tab session state are already checked.
+    if (caller.kind === 'agent') {
+      return {
+        kind: 'result',
+        result: {
+          error:
+            'Agent sessions must use browser_webmcp_list or browser_webmcp_call to access WebMCP tools.',
+          ok: false,
+        },
+      };
+    }
+
+    if (responseInterceptPersistence !== undefined) {
+      await interceptHydration.promise;
+    }
+
+    await restoreSessions();
+
+    const lease = await leases.acquire(tabId, caller, {
+      currentOwner: () => liveSessionOwner(tabId),
+      ...(takeOver === undefined ? {} : { takeOver }),
+    });
+
+    if (lease.kind === 'needs_take_over') {
+      return { kind: 'needs_take_over', owner: lease.owner };
+    }
+
+    if (lease.kind === 'busy') {
+      return { kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } };
+    }
+
+    if (lease.kind === 'taken') {
+      return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+    }
+
+    // Only a confirmed take-over ends the agent's in-flight call; a holder re-entering its own lease ends nothing.
+    if (lease.takeover !== undefined) {
+      inFlight.get(tabId)?.();
+    }
+
+    return runExclusive<BrowserWebMcpOutcome>(tabId, async () => {
+      await disarmTabInterceptor(tabId);
+      takeOverDownloads(tabId);
+
+      return { kind: 'result', result: await task() };
+    });
+  };
+
+  const discoverWebMcp = async (input: BrowserWebMcpDiscoverInput): Promise<BrowserWebMcpOutcome> =>
+    runWebMcp(input, async () => {
+      if (scriptingApi === undefined) {
+        return { error: 'WebMCP discovery API is unavailable.', ok: false };
+      }
+
+      const discovery = await discoverWebMcpToolsInTab({
+        scriptingApi,
+        tabId: input.tabId,
+        tabsApi,
+      });
+
+      return discovery.ok ? { ok: true, value: discovery.value } : discovery;
+    });
+
+  const executeWebMcp = async (input: BrowserWebMcpExecuteInput): Promise<BrowserWebMcpOutcome> =>
+    runWebMcp(input, async () => {
+      if (scriptingApi === undefined) {
+        return { error: 'WebMCP execution API is unavailable.', ok: false };
+      }
+
+      return executeWebMcpToolInTab({
+        arguments: input.arguments,
+        definitionSignature: input.definitionSignature,
+        documentId: input.documentId,
+        scriptingApi,
+        tabId: input.tabId,
+        toolName: input.toolName,
+      });
+    });
+
   const evalInTab = async ({
     caller,
     code,
@@ -7306,9 +7425,11 @@ export const createBrowserRuntime = ({
         pruneSessionIncarnations();
       }
     },
+    discoverWebMcp,
     disposeCaller,
     disposeTab,
     evalInTab,
+    executeWebMcp,
     listSessions: () => groups.listSessions(),
     noteTabCreated,
     noteTabGroupRemoved,

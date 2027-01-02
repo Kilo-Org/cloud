@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { WebMcpToolCallEvent } from '@/src/shared/agent-conversation';
+import type { BrowserCaller } from '@/src/shared/browser-caller';
 import {
   WEB_MCP_DISCOVER_MESSAGE,
   WEB_MCP_EXECUTE_MESSAGE,
@@ -7,6 +8,7 @@ import {
 } from '@/src/shared/tab-debugger';
 import type { EvalTabResult, WebMcpDiscoveryResult } from '@/src/shared/tab-debugger';
 import { capRemoteMcpToolResult, MAX_REMOTE_MCP_RESULT_CHARS } from '@/src/shared/remote-mcp-tools';
+import { requestTabTakeOver } from './browser-tab-takeover';
 import { sendTabDebuggerMessage } from './tab-debugger-transport';
 
 /*
@@ -43,13 +45,19 @@ const parseWebMcpResult = (value: unknown) => {
  * the turn.
  */
 export const discoverWebMcpTools = async (
-  tabId: number
+  tabId: number,
+  caller: BrowserCaller
 ): Promise<WebMcpDiscoveryResult | undefined> => {
   const parsedResponse = await sendTabDebuggerMessage(
-    { tabId, type: WEB_MCP_DISCOVER_MESSAGE },
+    { caller, tabId, takeOver: false, type: WEB_MCP_DISCOVER_MESSAGE },
     'Failed to discover WebMCP tools.'
   );
   if (!parsedResponse.ok) {
+    return undefined;
+  }
+
+  // Discovery never asks for a take-over: the model has not touched the page yet.
+  if ('takeOver' in parsedResponse.response) {
     return undefined;
   }
 
@@ -68,21 +76,69 @@ export const discoverWebMcpTools = async (
  * a stale call (the page re-registered the tool after the turn started) fails
  * with a stale-tool error instead of running against the wrong definition.
  */
-export const executeWebMcpToolCall = async (event: WebMcpToolCallEvent): Promise<EvalTabResult> => {
+export const executeWebMcpToolCall = async (
+  event: WebMcpToolCallEvent,
+  caller: BrowserCaller,
+  signal?: AbortSignal
+): Promise<EvalTabResult> => {
   try {
-    const parsedResponse = await sendTabDebuggerMessage(
-      {
-        arguments: JSON.stringify(event.arguments),
-        definitionSignature: event.definitionSignature,
-        documentId: event.documentId,
-        tabId: event.tabId,
-        toolName: event.name,
-        type: WEB_MCP_EXECUTE_MESSAGE,
-      },
-      'Failed to run WebMCP tool.'
-    );
+    const send = (takeOver: boolean) =>
+      sendTabDebuggerMessage(
+        {
+          arguments: JSON.stringify(event.arguments),
+          caller,
+          definitionSignature: event.definitionSignature,
+          documentId: event.documentId,
+          tabId: event.tabId,
+          takeOver,
+          toolName: event.name,
+          type: WEB_MCP_EXECUTE_MESSAGE,
+        },
+        'Failed to run WebMCP tool.'
+      );
+
+    let parsedResponse = await send(false);
     if (!parsedResponse.ok) {
       return { error: parsedResponse.error, ok: false };
+    }
+
+    if ('takeOver' in parsedResponse.response) {
+      const { takeOver } = parsedResponse.response;
+      const answer = await requestTabTakeOver({
+        sessionTitle: takeOver.sessionTitle,
+        signal,
+        tabId: takeOver.tabId,
+      });
+
+      if (answer === 'stopped' || signal?.aborted === true) {
+        return { error: 'Stopped before the tab was taken over.', ok: false };
+      }
+
+      if (answer === 'cancel') {
+        return {
+          error: `The tab stays with ${takeOver.sessionTitle}. Ask the user to stop that session or choose another tab.`,
+          ok: false,
+        };
+      }
+
+      parsedResponse = await send(true);
+      if (!parsedResponse.ok) {
+        return { error: parsedResponse.error, ok: false };
+      }
+
+      if ('takeOver' in parsedResponse.response) {
+        return {
+          error: 'The tab is still held by another browser session (tab_busy). Retry the call.',
+          ok: false,
+        };
+      }
+    }
+
+    if ('takeOver' in parsedResponse.response) {
+      return {
+        error: 'The tab is still held by another browser session (tab_busy). Retry the call.',
+        ok: false,
+      };
     }
 
     if (!parsedResponse.response.result.ok) {

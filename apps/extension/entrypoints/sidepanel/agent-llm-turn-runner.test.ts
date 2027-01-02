@@ -255,7 +255,11 @@ describe('safe turn runner workflow wiring', () => {
 
     const prepared = await prepareTools!();
 
-    expect(discoverWebMcpTools).toHaveBeenCalledWith(7);
+    expect(discoverWebMcpTools).toHaveBeenCalledWith(7, {
+      conversationId: 'conversation-1',
+      kind: 'panel',
+      panelId: 'panel-1',
+    });
     expect(prepared).toHaveLength(tools.length + 1);
     expect(prepared.at(-1)!.function.name).toBe('double');
   });
@@ -1491,7 +1495,11 @@ describe('dangerous turn runner workflow wiring', () => {
 
     const prepared = await prepareTools!();
 
-    expect(discoverWebMcpTools).toHaveBeenCalledWith(7);
+    expect(discoverWebMcpTools).toHaveBeenCalledWith(7, {
+      conversationId: 'conversation-1',
+      kind: 'panel',
+      panelId: 'panel-1',
+    });
     expect(prepared).toHaveLength(tools.length + 1);
     expect(prepared.at(-1)!.function.name).toBe('double');
   });
@@ -1555,11 +1563,18 @@ describe('dangerous turn runner workflow wiring', () => {
       await options.executeToolCall(toolCall);
     });
 
+    const signal = new AbortController().signal;
+
     await runAgentLlmTurn(
-      buildOptions({ mode: 'dangerous', workflowToolContext: makeWorkflowCtx() })
+      buildOptions({ mode: 'dangerous', signal, workflowToolContext: makeWorkflowCtx() })
     );
 
     expect(executeWebMcpToolCall).toHaveBeenCalledOnce();
+    expect(executeWebMcpToolCall).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'double', tabId: 7 }),
+      { conversationId: 'conversation-1', kind: 'panel', panelId: 'panel-1' },
+      signal
+    );
     expect(executeWorkflowToolCall).not.toHaveBeenCalled();
   });
 

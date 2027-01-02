@@ -50,8 +50,6 @@ import {
   RELEASE_BROWSER_CALLER_MESSAGE,
   WEB_MCP_DISCOVER_MESSAGE,
   WEB_MCP_EXECUTE_MESSAGE,
-  discoverWebMcpToolsInTab,
-  executeWebMcpToolInTab,
   isTabDebuggerRequest,
   listInspectableTabs,
   listInspectableTabsWithTabsApi,
@@ -302,38 +300,69 @@ export const handleTabDebuggerRequest = async ({
     }
 
     if (request.type === WEB_MCP_DISCOVER_MESSAGE) {
-      if (scriptingApi) {
+      if (scriptingApi === undefined || tabsApi === undefined) {
+        return { error: 'WebMCP discovery API is unavailable.', ok: false };
+      }
+
+      const runtime = runtimeFor(tabsApi);
+      const outcome = await runtime.discoverWebMcp({
+        caller: request.caller,
+        tabId: request.tabId,
+        ...(request.takeOver === undefined ? {} : { takeOver: request.takeOver }),
+      });
+
+      if (outcome.kind === 'needs_take_over') {
         return {
           ok: true,
-          result: await discoverWebMcpToolsInTab({
-            scriptingApi,
+          takeOver: {
+            holderKind: 'agent',
+            sessionTitle: outcome.owner.title ?? 'Kilo CLI session',
             tabId: request.tabId,
-            tabsApi,
-          }),
+          },
           type: WEB_MCP_DISCOVER_MESSAGE,
         };
       }
 
-      return { error: 'WebMCP discovery API is unavailable.', ok: false };
+      return {
+        ok: true,
+        result: outcome.result,
+        type: WEB_MCP_DISCOVER_MESSAGE,
+      };
     }
 
     if (request.type === WEB_MCP_EXECUTE_MESSAGE) {
-      if (scriptingApi) {
+      if (scriptingApi === undefined || tabsApi === undefined) {
+        return { error: 'WebMCP execution API is unavailable.', ok: false };
+      }
+
+      const runtime = runtimeFor(tabsApi);
+      const outcome = await runtime.executeWebMcp({
+        arguments: request.arguments,
+        caller: request.caller,
+        definitionSignature: request.definitionSignature,
+        documentId: request.documentId,
+        tabId: request.tabId,
+        ...(request.takeOver === undefined ? {} : { takeOver: request.takeOver }),
+        toolName: request.toolName,
+      });
+
+      if (outcome.kind === 'needs_take_over') {
         return {
           ok: true,
-          result: await executeWebMcpToolInTab({
-            arguments: request.arguments,
-            definitionSignature: request.definitionSignature,
-            documentId: request.documentId,
-            scriptingApi,
+          takeOver: {
+            holderKind: 'agent',
+            sessionTitle: outcome.owner.title ?? 'Kilo CLI session',
             tabId: request.tabId,
-            toolName: request.toolName,
-          }),
+          },
           type: WEB_MCP_EXECUTE_MESSAGE,
         };
       }
 
-      return { error: 'WebMCP execution API is unavailable.', ok: false };
+      return {
+        ok: true,
+        result: outcome.result,
+        type: WEB_MCP_EXECUTE_MESSAGE,
+      };
     }
 
     if (request.type === EVAL_TAB_MESSAGE) {

@@ -1382,7 +1382,50 @@ describe('tab debugger helpers', () => {
   });
 
   it('accepts the WebMCP discover and execute request shapes', () => {
-    expect(isTabDebuggerRequest({ tabId: 7, type: WEB_MCP_DISCOVER_MESSAGE })).toBe(true);
+    const caller = { kind: 'workflow', runId: 'run-1' } as const;
+
+    expect(
+      isTabDebuggerRequest({
+        caller,
+        tabId: 7,
+        type: WEB_MCP_DISCOVER_MESSAGE,
+      })
+    ).toBe(true);
+    expect(
+      isTabDebuggerRequest({
+        caller,
+        tabId: 7,
+        takeOver: true,
+        type: WEB_MCP_DISCOVER_MESSAGE,
+      })
+    ).toBe(true);
+    expect(
+      isTabDebuggerRequest({
+        arguments: '{}',
+        caller,
+        definitionSignature: '["double","Double","D","https://example.com",{}]',
+        documentId: 'doc-1',
+        tabId: 7,
+        toolName: 'double',
+        type: WEB_MCP_EXECUTE_MESSAGE,
+      })
+    ).toBe(true);
+    expect(
+      isTabDebuggerRequest({
+        arguments: '{}',
+        caller,
+        definitionSignature: '["double","Double","D","https://example.com",{}]',
+        documentId: 'doc-1',
+        tabId: 7,
+        takeOver: true,
+        toolName: 'double',
+        type: WEB_MCP_EXECUTE_MESSAGE,
+      })
+    ).toBe(true);
+  });
+
+  it('rejects WebMCP discover and execute requests without a caller', () => {
+    expect(isTabDebuggerRequest({ tabId: 7, type: WEB_MCP_DISCOVER_MESSAGE })).toBe(false);
     expect(
       isTabDebuggerRequest({
         arguments: '{}',
@@ -1392,7 +1435,7 @@ describe('tab debugger helpers', () => {
         toolName: 'double',
         type: WEB_MCP_EXECUTE_MESSAGE,
       })
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it('accepts the WebMCP discover and execute response shapes', () => {
@@ -1407,6 +1450,21 @@ describe('tab debugger helpers', () => {
       isTabDebuggerResponse({
         ok: true,
         result: { ok: true, value: '{"doubled":42}' },
+        type: WEB_MCP_EXECUTE_MESSAGE,
+      })
+    ).toBe(true);
+    const takeOver = { holderKind: 'agent', sessionTitle: 'Kilo CLI session', tabId: 7 };
+    expect(
+      isTabDebuggerResponse({
+        ok: true,
+        takeOver,
+        type: WEB_MCP_DISCOVER_MESSAGE,
+      })
+    ).toBe(true);
+    expect(
+      isTabDebuggerResponse({
+        ok: true,
+        takeOver,
         type: WEB_MCP_EXECUTE_MESSAGE,
       })
     ).toBe(true);

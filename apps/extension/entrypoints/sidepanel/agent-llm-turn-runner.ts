@@ -224,7 +224,7 @@ export const runAgentLlmTurn = ({
 
     // Snapshot after the lookup so a navigation update that raced it does not discard a discovery of the now-settled document.
     const discoveryGeneration = webMcpDocumentGeneration;
-    const discovery = await discoverWebMcpTools(selectedTabId);
+    const discovery = await discoverWebMcpTools(selectedTabId, browserCaller);
 
     if (discoveryGeneration !== webMcpDocumentGeneration) {
       // Discard the potentially stale result and retry once against the new generation before falling back.
@@ -286,7 +286,7 @@ export const runAgentLlmTurn = ({
 
       if (isWebMcpToolCallEvent(toolCall)) {
         try {
-          const result = await executeWebMcpToolCall(toolCall);
+          const result = await executeWebMcpToolCall(toolCall, browserCaller, options.signal);
           // WebMCP tools are page-defined and not proven read-only: a successful call can re-register page tools without changing the document.
           invalidateWebMcpDiscovery();
           return result;

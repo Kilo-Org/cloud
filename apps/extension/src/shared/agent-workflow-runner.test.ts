@@ -412,7 +412,7 @@ describe('runWorkflow function', () => {
     });
   });
 
-  it('blocks navigation to an encoded traversal outside pathPrefix', async () => {
+  it('blocks navigation to an encoded path outside pathPrefix', async () => {
     const workflow = await buildApprovedWorkflow({ pathPrefix: '/products' });
     const deps = createDeps({
       evalResponses: [

@@ -244,6 +244,16 @@ describe('matchesWorkflowScope function', () => {
     expect(matchesWorkflowScope(uppercaseOrigin, 'https://other.example.com/page')).toBe(false);
   });
 
+  it('matches normalized origin forms', () => {
+    const defaultPortOrigin = { scopeOrigin: 'https://shop.example.com:443' };
+    expect(matchesWorkflowScope(defaultPortOrigin, 'https://shop.example.com/page')).toBe(true);
+    expect(matchesWorkflowScope(defaultPortOrigin, 'http://shop.example.com/page')).toBe(false);
+    const uppercaseSchemeOrigin = { scopeOrigin: 'HTTPS://shop.example.com' };
+    expect(matchesWorkflowScope(uppercaseSchemeOrigin, 'https://shop.example.com/page')).toBe(true);
+    const pathOrigin = { scopeOrigin: 'https://shop.example.com/products' };
+    expect(matchesWorkflowScope(pathOrigin, 'https://shop.example.com/products/page')).toBe(false);
+  });
+
   it('accepts exact origin match with any path', () => {
     expect(matchesWorkflowScope(base, 'https://shop.example.com/any/path')).toBe(true);
     expect(matchesWorkflowScope(base, 'https://shop.example.com/')).toBe(true);
@@ -274,7 +284,7 @@ describe('matchesWorkflowScope function', () => {
     expect(matchesWorkflowScope(withPrefix, 'https://shop.example.com/checkout')).toBe(false);
   });
 
-  it('rejects encoded traversal and separator variants', () => {
+  it('rejects encoded path variants outside pathPrefix', () => {
     const withPrefix = { ...base, pathPrefix: '/products' };
     const rejectedUrls = [
       'https://shop.example.com/products/%2e%2e/admin',
@@ -292,6 +302,10 @@ describe('matchesWorkflowScope function', () => {
       'https://shop.example.com/admin/../products/foo',
       'https://shop.example.com\\other/products/foo',
       'https://shop.example.com/products/..\t/admin',
+      'https://shop.example.com/products/%2e%2e%00/admin',
+      'https://shop.example.com/products/%2e%2e%09/admin',
+      'https://shop.example.com/products/..%00/admin',
+      'https://shop.example.com/products/..%20/admin',
       'https://shop.example.com/products/discount-50%25/%252e%252e/%252e%252e/admin',
     ];
     for (const url of rejectedUrls) {
@@ -398,6 +412,10 @@ describe('matchesWorkflowScope function', () => {
     expect(
       matchesWorkflowScope(trailingPercentPrefix, 'https://shop.example.com/discount-50%25/page')
     ).toBe(false);
+    const relativePrefix = { ...base, pathPrefix: 'products' };
+    expect(matchesWorkflowScope(relativePrefix, 'https://shop.example.com/products/page')).toBe(
+      false
+    );
   });
 
   it('matches literal and encoded segments in the same pathPrefix', () => {

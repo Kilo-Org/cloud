@@ -179,13 +179,22 @@ const MAX_PATH_DECODE_PASSES = 5;
 const normalizePathSeparators = (value: string): string =>
   value.replaceAll('\\', '/').replaceAll(/\/{2,}/g, '/');
 
+const stripControlCharacters = (value: string): string =>
+  value.replaceAll(/[\s\S]/g, character => {
+    const code = character.codePointAt(0) ?? 0;
+    return code > 31 && code !== 127 ? character : '';
+  });
+
+const dotSegmentStem = (segment: string): string =>
+  stripControlCharacters(segment.split(';', 1)[0] ?? '').replaceAll(/ +$/g, '');
+
 const resolveDotSegments = (value: string): string => {
   const resolved: string[] = [];
   let lastWasDotSegment = false;
 
   for (const segment of value.split('/')) {
     if (segment !== '') {
-      const [stem] = segment.split(';', 1);
+      const stem = dotSegmentStem(segment);
       if (stem === '.') {
         lastWasDotSegment = true;
       } else if (stem === '..') {
@@ -287,7 +296,20 @@ const extractRawPathname = (url: string, fallback: string): string => {
   return queryStart === -1 ? withoutHash : withoutHash.slice(0, queryStart);
 };
 
+const normalizeScopeOrigin = (value: string): string | undefined => {
+  try {
+    const parsed = new URL(value);
+    return parsed.href === `${parsed.origin}/` ? parsed.origin : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 const matchesNormalizedPath = (pathname: string, pathPrefix: string): boolean => {
+  if (!pathPrefix.startsWith('/')) {
+    return false;
+  }
+
   const prefixRepresentations = buildPathRepresentations(pathPrefix);
   if (prefixRepresentations === undefined) {
     return false;
@@ -338,7 +360,8 @@ export const matchesWorkflowScope = (
 ): boolean => {
   try {
     const parsed = new URL(url);
-    if (parsed.origin.toLowerCase() !== workflow.scopeOrigin.toLowerCase()) {
+    const scopeOrigin = normalizeScopeOrigin(workflow.scopeOrigin);
+    if (scopeOrigin === undefined || parsed.origin !== scopeOrigin) {
       return false;
     }
 

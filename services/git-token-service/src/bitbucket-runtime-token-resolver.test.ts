@@ -17,7 +17,6 @@ import { BitbucketApiError, type BitbucketRepository } from './bitbucket-api.js'
 import {
   buildOrgBitbucketRuntimeLookupQuery,
   listBitbucketRepositories,
-  parseCachedBitbucketRepository,
   resolveBitbucketCapabilitySubject,
   resolveBitbucketToken,
 } from './bitbucket-runtime-token-resolver.js';
@@ -658,43 +657,23 @@ describe('Bitbucket runtime token resolver unified organization lookup', () => {
       expect(database.updates).toBe(1);
     }
   );
-});
 
-describe('parseCachedBitbucketRepository', () => {
-  it('projects a valid cached entry to the API repository shape', () => {
-    expect(
-      parseCachedBitbucketRepository(
-        {
-          id: repositoryUuid,
-          name: 'Widgets',
-          full_name: 'acme/widgets',
-          private: true,
-          default_branch: 'main',
-        },
-        workspaceUuid
-      )
-    ).toEqual({
-      status: 'available',
-      repository: {
-        id: repositoryUuid,
-        workspaceUuid,
-        name: 'Widgets',
-        fullName: 'acme/widgets',
-        private: true,
-        defaultBranch: 'main',
-      },
-    });
-  });
-
-  it('returns repository_not_found for a missing or malformed entry', () => {
-    expect(parseCachedBitbucketRepository(null, workspaceUuid)).toEqual({
-      status: 'repository_not_found',
-    });
-    expect(
-      parseCachedBitbucketRepository(
-        { id: repositoryUuid, name: '', full_name: 'acme/widgets', private: true },
-        workspaceUuid
-      )
-    ).toEqual({ status: 'repository_not_found' });
-  });
+  it.each([
+    ['missing', { repository: null }],
+    [
+      'malformed',
+      { repository: { id: repositoryUuid, name: '', full_name: 'acme/widgets', private: true } },
+    ],
+  ] as const)(
+    'returns repository_not_found for a %s cached repository entry',
+    async (_label, metadataOverrides) => {
+      resetDatabase(workspaceIntegrationRow(metadataOverrides));
+      await expect(resolveBitbucketToken(rsaEnv, tokenParams())).resolves.toEqual({
+        success: false,
+        reason: 'repository_not_found',
+      });
+      expect(database.selects).toBe(1);
+      expect(database.updates).toBe(1);
+    }
+  );
 });

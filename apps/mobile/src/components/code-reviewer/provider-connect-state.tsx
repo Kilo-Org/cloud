@@ -1,5 +1,4 @@
 import { GitBranch, GitMerge } from '@/components/ui/icons';
-import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
@@ -7,7 +6,7 @@ import { GitHubIcon } from '@/components/icons/github-icon';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { PERSONAL_SCOPE } from '@/lib/hooks/use-code-reviewer';
-import { launchConnectGateBrowser } from '@/lib/pr-review/connect-gate-platform';
+import { useConnectGateBrowserLaunch } from '@/lib/pr-review/use-connect-gate-browser-launch';
 
 const PLATFORM_CONFIG = {
   github: {
@@ -62,9 +61,7 @@ export function ProviderConnectState<T>({
   onConnected: () => Promise<T>;
 }>) {
   const { t } = useTranslation();
-  const [connecting, setConnecting] = useState(false);
-  const connectAbort = useRef<AbortController | null>(null);
-  useEffect(() => () => connectAbort.current?.abort(), []);
+  const { connecting, launch } = useConnectGateBrowserLaunch();
   const {
     icon: Icon,
     actionIcon: ActionIcon,
@@ -75,43 +72,30 @@ export function ProviderConnectState<T>({
     adminOnlyDescription,
   } = PLATFORM_CONFIG[platform];
 
-  const connect = async () => {
-    // A retry supersedes the attempt still waiting: abort it first, so its late
-    // report cannot speak for this one or clear the new attempt's busy state.
-    connectAbort.current?.abort();
-    const controller = new AbortController();
-    connectAbort.current = controller;
-    const isAborted = () => controller.signal.aborted;
-    setConnecting(true);
-    try {
-      const orgId = scope === PERSONAL_SCOPE ? undefined : scope;
-      const url = await appShellHandoffUrl(
-        platform === 'github'
-          ? { page: 'github-app', ...(orgId ? { organizationId: orgId } : {}) }
-          : { page: 'integration', platform: 'gitlab', ...(orgId ? { organizationId: orgId } : {}) }
-      );
-      if (isAborted()) {
-        return;
-      }
-      await launchConnectGateBrowser(url, {
-        signal: controller.signal,
-        onOpenFailure: () => {
-          announcingToast.error(t(errorMessage));
-        },
-        onReturn: async () => {
-          await onConnected();
-        },
-      });
-    } catch {
-      if (!isAborted()) {
+  const connect = () =>
+    launch({
+      resolveUrl: () => {
+        const orgId = scope === PERSONAL_SCOPE ? undefined : scope;
+        return appShellHandoffUrl(
+          platform === 'github'
+            ? { page: 'github-app', ...(orgId ? { organizationId: orgId } : {}) }
+            : {
+                page: 'integration',
+                platform: 'gitlab',
+                ...(orgId ? { organizationId: orgId } : {}),
+              }
+        );
+      },
+      onOpenFailure: () => {
         announcingToast.error(t(errorMessage));
-      }
-    } finally {
-      if (!isAborted()) {
-        setConnecting(false);
-      }
-    }
-  };
+      },
+      onFailure: () => {
+        announcingToast.error(t(errorMessage));
+      },
+      onReturn: async () => {
+        await onConnected();
+      },
+    });
 
   return (
     <EmptyState

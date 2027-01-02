@@ -98,6 +98,10 @@
     {
       "name": "guarded-stream-cancel",
       "specifier": "../../tools/oxlint/guarded-stream-cancel/index.ts"
+    },
+    {
+      "name": "mobile-single-push-route",
+      "specifier": "../../tools/oxlint/mobile-single-push-route/index.ts"
     }
   ],
   "options": {
@@ -454,6 +458,7 @@
     "mobile-toast-a11y/require-announcing-toast": "error",
     "no-json-stringify-equality/no-json-stringify-equality": "error",
     "guarded-stream-cancel/require-rejection-handling": "error",
+    "mobile-single-push-route/require-single-push-route": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 
@@ -1096,6 +1101,55 @@
       "files": ["src/components/account/data-export-row.tsx"],
       "rules": {
         "own-property-lookup/require-own-property-guard": "error"
+      }
+    },
+    {
+      // Existing mobile screens still call `router.push` directly from JSX
+      // `onPress` handlers; they are grandfathered here so new press handlers
+      // route through useSinglePushRoute()/pushOnce instead and cannot stack the
+      // same route twice on a fast double tap.
+      "files": [
+        "src/components/account-settings-screen.tsx",
+        "src/components/account/provider-key-provider-picker-screen.tsx",
+        "src/components/account/provider-keys-screen.tsx",
+        "src/components/agent-briefing/briefing-detail-screen.tsx",
+        "src/components/agent-briefing/briefing-list-screen.tsx",
+        "src/components/agent-briefing/briefing-notification-toggle.tsx",
+        "src/components/agent-briefing/briefing-session-list.tsx",
+        "src/components/agent-briefing/briefing-source-row.tsx",
+        "src/components/agents/model-picker-content.tsx",
+        "src/components/chat/model-catalog-rows.tsx",
+        "src/components/cloud-triggers/trigger-deliveries.tsx",
+        "src/components/cloud-triggers/triggers-list-screen.tsx",
+        "src/components/code-reviewer/council-refusal-screen.tsx",
+        "src/components/credits/credits-links.tsx",
+        "src/components/home/product-choices.tsx",
+        "src/components/kilo-pass/kilo-pass-subscription-screen.tsx",
+        "src/components/moderation/report-receipts-screen.tsx",
+        "src/components/notification-history-screen.tsx",
+        "src/components/organization/hub-screen.tsx",
+        "src/components/organization/members-screen.tsx",
+        "src/components/organization/organization-boundary.tsx",
+        "src/components/personal-invoices-screen.tsx",
+        "src/components/pr-review/merge/pr-merge-section-provider.tsx",
+        "src/components/pr-review/merge/pr-merge-section.tsx",
+        "src/components/pr-review/pr-review-inbox-list.tsx",
+        "src/components/preferences-screen.tsx",
+        "src/components/profile-screen.tsx",
+        "src/components/profiles/profile-overview-screen.tsx",
+        "src/components/ssh/backup-export-screen.tsx",
+        "src/components/ssh/forwards/session-forwards-sheet.tsx",
+        "src/components/ssh/host-credential-fields.tsx",
+        "src/components/ssh/hosts-actions.tsx",
+        "src/components/ssh/hosts-screen.tsx",
+        "src/components/ssh/session/ssh-terminal-screen.tsx",
+        "src/components/todos/session-todo-link.tsx",
+        "src/components/todos/todo-lists-screen.tsx",
+        "src/components/todos/up-next-section.tsx",
+        "src/components/usage/feature-adoption-section.tsx"
+      ],
+      "rules": {
+        "mobile-single-push-route/require-single-push-route": "off"
       }
     },
     {

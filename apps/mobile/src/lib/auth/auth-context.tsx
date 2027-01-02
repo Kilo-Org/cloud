@@ -64,6 +64,8 @@ import { clearHideThinkingPreference } from '@/lib/hooks/use-hide-thinking-prefe
 import {
   clearSessionScopedState,
   clearSystemSearchIndexOnSignedOutLaunch,
+  hasPendingNotificationDismissal,
+  retryPendingNotificationDismissal,
 } from '@/lib/auth/session-scoped-state';
 import { takeAccountIndependentLaunchUrl } from '@/lib/native-launcher-surfaces';
 import { resetPurchaseErrorToastDedup } from '@/lib/credits/use-store-credit-purchase';
@@ -332,6 +334,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         markRestoredAuthenticatedOwner();
         restore.store.publishMobileGrant(session, restore.epoch);
         void restore.store.warmMobileGrantTokens(restore.epoch);
+        void retryPendingNotificationDismissal();
       } else {
         clearSystemSearchIndexOnSignedOutLaunch();
         // A process killed during sign-out can leave the previous account on the
@@ -496,13 +499,23 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // killed around the account switch cannot restore the new session over
           // the previous account's stored state.
           clearAccountPreferences();
-          await Promise.allSettled([
+          const teardownResults = await Promise.allSettled([
             clearToolSummaryTranslations(),
             clearSessionAttentionForSignOut(),
             clearCacheScopeForSignOut(readCachedUserId(queryClient)),
             clearAccountTelemetry(),
             clearSessionScopedStateBounded(),
           ]);
+          const sessionScopedResult = teardownResults[4];
+          if (sessionScopedResult.status === 'rejected') {
+            const crossAccountSwitch =
+              !previousSignOut &&
+              leavingSshAccountId !== null &&
+              leavingSshAccountId !== session.subject.userId;
+            if (crossAccountSwitch || (await hasPendingNotificationDismissal())) {
+              throw sessionScopedResult.reason;
+            }
+          }
         });
         // Close admission before publishing the pending generation. The second bump
         // fences what was scheduled while the clears and the grant write ran.

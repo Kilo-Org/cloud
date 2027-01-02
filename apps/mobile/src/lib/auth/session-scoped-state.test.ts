@@ -194,10 +194,14 @@ import {
   writeSession,
 } from '@/lib/ssh/session/session-store';
 import { trackInFlightConnect, waitForSshClear } from '@/lib/ssh/session/native-teardown';
-import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
+import { PENDING_CLEAR_REGISTRY_KEY, SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
+import { resetPendingClearRegistryCache } from '@/lib/hooks/pending-clear-registry';
 import {
+  _resetNotificationDismissalStateForTests,
   clearSessionScopedState,
   clearSystemSearchIndexOnSignedOutLaunch,
+  hasPendingNotificationDismissal,
+  retryPendingNotificationDismissal,
 } from './session-scoped-state';
 import {
   markNeedsInputPosted,
@@ -447,8 +451,18 @@ async function flushMicrotasks(turns: number): Promise<void> {
   await flushMicrotasks(turns - 1);
 }
 
+function hasStoredNotificationDismissalMarker(): boolean {
+  const raw = secureStoreMock.items.get(PENDING_CLEAR_REGISTRY_KEY);
+  if (raw === undefined) {
+    return false;
+  }
+  const parsed = JSON.parse(raw) as { keys?: string[] };
+  return parsed.keys?.includes('delivered-notifications') ?? false;
+}
+
 beforeEach(async () => {
   vi.clearAllMocks();
+  _resetNotificationDismissalStateForTests();
   clearDiffFileSliceCache();
   clearSideBySideRowCache();
   clearHighlightCacheForTests();
@@ -493,6 +507,7 @@ beforeEach(async () => {
   takeCreatedKeyId();
   await clearSshSessionOwner();
   await waitForSshClear();
+  resetPendingClearRegistryCache();
   vi.clearAllMocks();
 });
 
@@ -519,22 +534,155 @@ describe('clearSessionScopedState', () => {
     expect(report).not.toHaveBeenCalled();
   });
 
-  it('reports a rejected delivered-notification dismissal and keeps clearing', async () => {
+  it('rejects after reporting a failed dismissal, falling back per notification, and recording the pending marker', async () => {
     const failure = new Error('notification shade unavailable');
     notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
+    notificationsMock.getPresentedNotificationsAsync.mockResolvedValueOnce([
+      { request: { identifier: 'notification-a' } },
+      { request: { identifier: 'notification-b' } },
+    ]);
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
+    const clearing = clearSessionScopedState();
+    expect(notificationsMock.dismissAllNotificationsAsync).toHaveBeenCalledTimes(1);
+    await expect(clearing).rejects.toBe(failure);
 
-    await vi.waitFor(() => {
-      expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
-        error: failure,
-        level: 'warning',
-        tags: { 'error.subsystem': 'notifications', 'error.operation': 'dismiss-all' },
-      });
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'notifications', 'error.operation': 'dismiss-all' },
     });
+    expect(notificationsMock.getPresentedNotificationsAsync).toHaveBeenCalledTimes(1);
+    expect(notificationsMock.dismissNotificationAsync).toHaveBeenCalledWith('notification-a');
+    expect(notificationsMock.dismissNotificationAsync).toHaveBeenCalledWith('notification-b');
     expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
+    expect(hasStoredNotificationDismissalMarker()).toBe(true);
+  });
+
+  it('clears the pending notification-dismissal marker after a later successful dismissal', async () => {
+    const failure = new Error('notification shade unavailable');
+    notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
+    await expect(clearSessionScopedState()).rejects.toBe(failure);
+    expect(hasStoredNotificationDismissalMarker()).toBe(true);
+
+    await clearSessionScopedState();
+
+    expect(hasStoredNotificationDismissalMarker()).toBe(false);
+  });
+
+  it('reports a synchronous dismissal throw, falls back, and records the pending marker', async () => {
+    const failure = new Error('native notification module unavailable');
+    notificationsMock.dismissAllNotificationsAsync.mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    await expect(clearSessionScopedState()).rejects.toBe(failure);
+
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'notifications', 'error.operation': 'dismiss-all' },
+    });
+    expect(notificationsMock.getPresentedNotificationsAsync).toHaveBeenCalledTimes(1);
+    expect(hasStoredNotificationDismissalMarker()).toBe(true);
+  });
+
+  it('reports fallback enumeration and per-notification failures while keeping the marker', async () => {
+    const failure = new Error('notification shade unavailable');
+    const presentedFailure = new Error('presented notifications unavailable');
+    const dismissFailure = new Error('single dismissal unavailable');
+    notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
+    notificationsMock.getPresentedNotificationsAsync.mockRejectedValueOnce(presentedFailure);
+
+    await expect(clearSessionScopedState()).rejects.toBe(failure);
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: presentedFailure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'notifications', 'error.operation': 'get-presented' },
+    });
+    expect(hasStoredNotificationDismissalMarker()).toBe(true);
+
+    notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
+    notificationsMock.getPresentedNotificationsAsync.mockResolvedValueOnce([
+      { request: { identifier: 'notification-a' } },
+    ]);
+    notificationsMock.dismissNotificationAsync.mockRejectedValueOnce(dismissFailure);
+
+    await expect(clearSessionScopedState()).rejects.toBe(failure);
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: dismissFailure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'notifications', 'error.operation': 'dismiss-fallback' },
+    });
+    expect(hasStoredNotificationDismissalMarker()).toBe(true);
+  });
+
+  it('clears an older failure marker when a newer dismissal succeeds before fallback finishes', async () => {
+    const failure = new Error('notification shade unavailable');
+    const presented = Promise.withResolvers<{ request: { identifier: string } }[]>();
+    notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
+    notificationsMock.getPresentedNotificationsAsync.mockReturnValueOnce(presented.promise);
+
+    const first = clearSessionScopedState();
+    await flushMicrotasks(3);
+    expect(hasStoredNotificationDismissalMarker()).toBe(true);
+
+    const second = clearSessionScopedState();
+    await second;
+    presented.resolve([]);
+    await expect(first).rejects.toBe(failure);
+
+    expect(hasStoredNotificationDismissalMarker()).toBe(false);
+  });
+
+  it('keeps a newer failure marker when an older dismissal resolves later', async () => {
+    const failure = new Error('notification shade unavailable');
+    const firstDismissal = Promise.withResolvers<undefined>();
+    notificationsMock.dismissAllNotificationsAsync.mockReturnValueOnce(firstDismissal.promise);
+    notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
+
+    const first = clearSessionScopedState();
+    await flushMicrotasks(3);
+    const second = clearSessionScopedState();
+    await expect(second).rejects.toBe(failure);
+    expect(hasStoredNotificationDismissalMarker()).toBe(true);
+
+    firstDismissal.resolve(undefined);
+    await expect(first).resolves.toBeUndefined();
+
+    expect(hasStoredNotificationDismissalMarker()).toBe(true);
+    await expect(hasPendingNotificationDismissal()).resolves.toBe(true);
+  });
+
+  it('does not report a stale pending marker while a newer dismissal is removing it', async () => {
+    const failure = new Error('notification shade unavailable');
+    notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
+    await expect(clearSessionScopedState()).rejects.toBe(failure);
+    expect(hasStoredNotificationDismissalMarker()).toBe(true);
+
+    const deletionStarted = Promise.withResolvers<undefined>();
+    const releaseDeletion = Promise.withResolvers<undefined>();
+    const originalDelete = secureStoreMock.deleteItemAsync.getMockImplementation();
+    secureStoreMock.deleteItemAsync.mockImplementation(async key => {
+      if (key === PENDING_CLEAR_REGISTRY_KEY) {
+        deletionStarted.resolve(undefined);
+        await releaseDeletion.promise;
+      }
+      await originalDelete?.(key);
+    });
+
+    try {
+      const clearing = clearSessionScopedState();
+      await deletionStarted.promise;
+      const pendingDuringRemoval = hasPendingNotificationDismissal();
+      releaseDeletion.resolve(undefined);
+      await clearing;
+      await expect(pendingDuringRemoval).resolves.toBe(false);
+      await expect(hasPendingNotificationDismissal()).resolves.toBe(false);
+    } finally {
+      if (originalDelete !== undefined) {
+        secureStoreMock.deleteItemAsync.mockImplementation(originalDelete);
+      }
+    }
   });
 
   it('clears highlighted diff text, drafts, branch overrides, route slots, and merge banners', () => {
@@ -743,14 +891,12 @@ describe('clearSessionScopedState', () => {
     expect(shareMock.clearAccountStagedShareNavigation).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps clearing after a staged-share clear throws', () => {
+  it('keeps clearing after a staged-share clear throws', async () => {
     shareMock.clearAccountStagedSharePayloads.mockImplementationOnce(() => {
       throw new Error('share store unavailable');
     });
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
+    await expect(clearSessionScopedState()).resolves.toBeUndefined();
 
     expect(shareMock.clearAccountStagedShareNavigation).toHaveBeenCalledTimes(1);
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
@@ -887,6 +1033,46 @@ describe('clearSessionScopedState', () => {
   });
 });
 
+describe('hasPendingNotificationDismissal', () => {
+  it('reads a persisted pending marker after a cold start', async () => {
+    const failure = new Error('notification shade unavailable');
+    notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
+    await expect(clearSessionScopedState()).rejects.toBe(failure);
+    _resetNotificationDismissalStateForTests();
+
+    await expect(hasPendingNotificationDismissal()).resolves.toBe(true);
+  });
+
+  it('returns false when the persisted registry is unreadable', async () => {
+    secureStoreMock.getItemAsync.mockRejectedValueOnce(new Error('keychain unavailable'));
+
+    await expect(hasPendingNotificationDismissal()).resolves.toBe(false);
+  });
+});
+
+describe('retryPendingNotificationDismissal', () => {
+  it('does not call any OS notification API when no pending marker is stored', async () => {
+    await retryPendingNotificationDismissal();
+
+    expect(notificationsMock.dismissAllNotificationsAsync).not.toHaveBeenCalled();
+    expect(notificationsMock.getPresentedNotificationsAsync).not.toHaveBeenCalled();
+    expect(notificationsMock.dismissNotificationAsync).not.toHaveBeenCalled();
+  });
+
+  it('retries dismissal and clears the stored marker', async () => {
+    const failure = new Error('notification shade unavailable');
+    notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
+    await expect(clearSessionScopedState()).rejects.toBe(failure);
+    expect(hasStoredNotificationDismissalMarker()).toBe(true);
+    notificationsMock.dismissAllNotificationsAsync.mockClear();
+
+    await retryPendingNotificationDismissal();
+
+    expect(notificationsMock.dismissAllNotificationsAsync).toHaveBeenCalledTimes(1);
+    expect(hasStoredNotificationDismissalMarker()).toBe(false);
+  });
+});
+
 describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
   it('re-runs the idempotent OS search clear for the signed-out launch', () => {
     clearSystemSearchIndexOnSignedOutLaunch();
@@ -1003,6 +1189,35 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(2);
   });
 
+  it('does not leave a notification-dismissal failure unhandled during the signed-out launch', async () => {
+    const unhandled = vi.fn();
+    const onUnhandled = () => {
+      unhandled();
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(
+        new Error('notification shade unavailable')
+      );
+
+      clearSystemSearchIndexOnSignedOutLaunch();
+      await vi.waitFor(() => {
+        expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith(
+          expect.objectContaining({
+            level: 'warning',
+            tags: { 'error.subsystem': 'notifications', 'error.operation': 'dismiss-all' },
+          })
+        );
+      });
+      await flushMicrotasks(5);
+
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(hasStoredNotificationDismissalMarker()).toBe(true);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
   it('reports a failed re-clear through telemetry and never throws', async () => {
     const failure = new Error('The system search index failed with code 2.');
     nativeSearchMock.clearSystemSearchIndex.mockRejectedValue(failure);
@@ -1112,14 +1327,12 @@ describe('clearSessionScopedState', () => {
     }
   });
 
-  it('still deletes the mirror and reaps when an earlier member throws', () => {
+  it('still deletes the mirror and reaps when an earlier member throws', async () => {
     mocks.clearTrustedHosts.mockImplementationOnce(() => {
       throw new Error('secure store unavailable');
     });
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
+    await expect(clearSessionScopedState()).resolves.toBeUndefined();
 
     expect(fakeFs.deleted).toEqual([MIRROR_ROOT_URI]);
     expect(mocks.reapTempFiles).toHaveBeenCalledWith({ all: true });
@@ -1127,14 +1340,12 @@ describe('clearSessionScopedState', () => {
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
   });
 
-  it('still reaps when the sync-engine memo reset throws', () => {
+  it('still reaps when the sync-engine memo reset throws', async () => {
     mocks.resetArtifactMirrorSyncState.mockImplementationOnce(() => {
       throw new Error('engine memo held');
     });
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
+    await expect(clearSessionScopedState()).resolves.toBeUndefined();
 
     expect(fakeFs.deleted).toEqual([MIRROR_ROOT_URI]);
     expect(mocks.reapTempFiles).toHaveBeenCalledWith({ all: true });
@@ -1142,14 +1353,12 @@ describe('clearSessionScopedState', () => {
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
   });
 
-  it('still clears PR recents and OS search when temp-file cleanup throws', () => {
+  it('still clears PR recents and OS search when temp-file cleanup throws', async () => {
     mocks.reapTempFiles.mockImplementationOnce(() => {
       throw new Error('temp files unavailable');
     });
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
+    await expect(clearSessionScopedState()).resolves.toBeUndefined();
 
     expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);

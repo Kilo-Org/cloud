@@ -41,7 +41,17 @@ function categoryWeight(testPath, normalized) {
     if (isDbTestFile(testPath) || usesOwnPostgres(testPath)) return INTEGRATION_WEIGHT;
   }
   if (/(?:^|\/)lib\/integrations\//.test(normalized)) return ROUTER_WEIGHT;
-  if (/(?:^|\/)lib\/kilo-pass\//.test(normalized)) return ROUTER_WEIGHT;
+  if (/(?:^|\/)lib\/kilo-pass(?:-org)?\//.test(normalized)) return ROUTER_WEIGHT;
+  if (/(?:^|\/)lib\/providers\//.test(normalized)) {
+    // Provider sync/catalog suites that touch the cloned PostgreSQL worker database are heavier
+    // than path-only unit tests (some hold open transactions to prove lock ordering); pure
+    // provider config suites stay at UNIT_WEIGHT.
+    if (isDbTestFile(testPath)) return ROUTER_WEIGHT;
+  }
+  if (/(?:^|\/)lib\/trpc\//.test(normalized)) {
+    // Real-DB tRPC context/router suites mirror routers/ cost; pure tRPC helpers stay light.
+    if (isDbTestFile(testPath)) return ROUTER_WEIGHT;
+  }
   if (/(?:^|\/)deletion-queue\//.test(normalized)) return ROUTER_WEIGHT;
   if (/(?:^|\/)routers\//.test(normalized)) return ROUTER_WEIGHT;
   if (/(?:^|\/)app\/api\//.test(normalized)) return API_ROUTE_WEIGHT;
@@ -110,9 +120,9 @@ function partitionTests(tests, shardCount) {
     }
     if (dbTests.length > 0 && pureTests.length > 0) {
       // DB-backed suites carry template migration, worker DB clone, and Postgres query latency
-      // (~2x per weight unit vs pure suites), so weight DB shard allocation 2:1 to balance
+      // (~3x per weight unit vs pure suites), so weight DB shard allocation 3:1 to balance
       // DB and pure shard wall-clock while keeping pure shards completely Postgres-free.
-      const DB_SHARD_COST_MULTIPLIER = 2;
+      const DB_SHARD_COST_MULTIPLIER = 3;
       const effectiveDbWeight = dbWeight * DB_SHARD_COST_MULTIPLIER;
       const totalEffectiveWeight = effectiveDbWeight + pureWeight;
       const proportional = Math.round((shardCount * effectiveDbWeight) / totalEffectiveWeight);

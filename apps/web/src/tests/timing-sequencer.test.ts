@@ -4,10 +4,17 @@ import { join } from 'node:path';
 
 type TestEntry = { path: string };
 type ShardOptions = { shardIndex: number; shardCount: number };
+type Partition = {
+  shards: TestEntry[][];
+  split: boolean;
+  dbShardCount: number;
+  pureShardCount: number;
+};
 
 type SequencerModule = (new (options: unknown) => {
   shard: (tests: TestEntry[], options: ShardOptions) => TestEntry[];
 }) & {
+  partitionTests: (tests: TestEntry[], shardCount: number) => Partition;
   shardTests: (tests: TestEntry[], options: ShardOptions) => TestEntry[];
   testWeight: (testPath: string) => number;
 };
@@ -175,6 +182,42 @@ describe('timing-sequencer', () => {
     expect(sequencerModule.testWeight('/repo/apps/web/src/lib/foo/x.integration.test.ts')).toBe(8);
   });
 
+  it('weights real-DB provider and tRPC suites above pure config helpers', () => {
+    const fixtureRoot = mkdtempSync(join(tmpdir(), 'timing-sequencer-provider-'));
+    try {
+      const providersDir = join(
+        fixtureRoot,
+        'apps',
+        'web',
+        'src',
+        'lib',
+        'providers',
+        'openrouter'
+      );
+      const trpcDir = join(fixtureRoot, 'packages', 'web-shared', 'src', 'lib', 'trpc');
+      mkdirSync(providersDir, { recursive: true });
+      mkdirSync(trpcDir, { recursive: true });
+      const dbProviderSuite = join(providersDir, 'sync-alias-pins.test.ts');
+      const pureProviderSuite = join(providersDir, 'config.test.ts');
+      const dbTrpcSuite = join(trpcDir, 'init.test.ts');
+      writeFileSync(
+        dbProviderSuite,
+        "import { db } from '@kilocode/web-shared/lib/drizzle';\nexport { db };\n"
+      );
+      writeFileSync(pureProviderSuite, 'export const x = 1;\n');
+      writeFileSync(
+        dbTrpcSuite,
+        "import { db } from '@kilocode/web-shared/lib/drizzle';\nexport { db };\n"
+      );
+
+      expect(sequencerModule.testWeight(dbProviderSuite)).toBe(4);
+      expect(sequencerModule.testWeight(pureProviderSuite)).toBe(1);
+      expect(sequencerModule.testWeight(dbTrpcSuite)).toBe(4);
+    } finally {
+      rmSync(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+
   it('keeps 72-shard partitioning deterministic, disjoint, and complete across DB and pure suites', () => {
     const fixtureRoot = mkdtempSync(join(tmpdir(), 'timing-sequencer-72-'));
     try {
@@ -216,6 +259,9 @@ describe('timing-sequencer', () => {
     ).toBe(4);
     expect(
       sequencerModule.testWeight('/repo/apps/web/src/lib/kilo-pass/checkout-session.test.ts')
+    ).toBe(4);
+    expect(
+      sequencerModule.testWeight('/repo/apps/web/src/lib/kilo-pass-org/consumption.test.ts')
     ).toBe(4);
     expect(
       sequencerModule.testWeight(
@@ -266,6 +312,49 @@ describe('timing-sequencer', () => {
     );
     expect(() => sequencerModule.shardTests(tests, { shardIndex: 0, shardCount: 6 })).toThrow();
     expect(() => sequencerModule.shardTests(tests, { shardIndex: 7, shardCount: 6 })).toThrow();
+  });
+
+  it('calibrates 72 shards with a 3x DB cost multiplier so DB and pure shard loads balance', () => {
+    const dbEntries = Array.from({ length: 100 }, (_, i) => ({
+      path: `/repo/apps/web/src/integration/db-${i}.integration.test.ts`,
+    }));
+    const pureEntries = Array.from({ length: 1000 }, (_, i) => ({
+      path: `/repo/apps/web/src/lib/pure-${i}.test.ts`,
+    }));
+    const tests = [...dbEntries, ...pureEntries];
+    const partition = sequencerModule.partitionTests(tests, 72);
+
+    expect(partition.split).toBe(true);
+    expect(partition.shards).toHaveLength(72);
+    expect(partition.dbShardCount).toBe(51);
+    expect(partition.pureShardCount).toBe(21);
+
+    const seen = new Set<string>();
+    const loads: number[] = [];
+    for (const [index, slice] of partition.shards.entries()) {
+      expect(slice.length).toBeGreaterThan(0);
+      expect(slice.every(test => test.path.includes('.integration.test.ts'))).toBe(
+        index < partition.dbShardCount
+      );
+      expect(slice.every(test => test.path.includes('/pure-'))).toBe(
+        index >= partition.dbShardCount
+      );
+      for (const test of slice) {
+        expect(seen.has(test.path)).toBe(false);
+        seen.add(test.path);
+      }
+      loads.push(slice.reduce((sum, test) => sum + sequencerModule.testWeight(test.path), 0));
+    }
+    expect(seen.size).toBe(tests.length);
+
+    const maxDbLoad = Math.max(...loads.slice(0, partition.dbShardCount));
+    const maxPureLoad = Math.max(...loads.slice(partition.dbShardCount));
+    expect(maxDbLoad).toBe(16);
+    expect(maxPureLoad).toBe(48);
+    // 16 weight units * 3x DB cost matches the 48-unit pure shard; SHARD_COST_MULTIPLIER 2
+    // would leave only 44 DB shards with a 24-unit max (50% worse) and fail these assertions.
+    expect(maxDbLoad * 3).toBe(maxPureLoad);
+    expect(maxDbLoad).toBeLessThan(24);
   });
 
   it('isolates DB-backed suites onto dedicated DB shards so pure shards contain zero DB suites', () => {

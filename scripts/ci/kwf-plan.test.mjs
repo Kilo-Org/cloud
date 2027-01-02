@@ -2393,12 +2393,12 @@ test('partition drift and protected changed files fail closed to postgres for al
     };
     const timingShardsPath = join(dir, 'scripts/ci/web-test-timing-shards.cjs');
     const timingShardsSource = readFileSync(timingShardsPath, 'utf8');
-    assert.match(timingShardsSource, /const DB_SHARD_COST_MULTIPLIER = 2;/);
+    assert.match(timingShardsSource, /const DB_SHARD_COST_MULTIPLIER = 3;/);
     writeFileSync(
       timingShardsPath,
       timingShardsSource.replace(
-        'const DB_SHARD_COST_MULTIPLIER = 2;',
-        'const DB_SHARD_COST_MULTIPLIER = 3;'
+        'const DB_SHARD_COST_MULTIPLIER = 3;',
+        'const DB_SHARD_COST_MULTIPLIER = 2;'
       )
     );
     assert.equal(

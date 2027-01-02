@@ -26,6 +26,57 @@ const MAX_LIVE_WORKSPACES = 100;
 /** One budget for the whole report: a wedged DO must not hold the environment write open. */
 const PIN_READ_DEADLINE_MS = 10_000;
 
+/**
+ * A workspace's spec environment id is immutable once adopted, while `cloud_agent_worktrees`
+ * does not store it. Remember sandbox placement -> environment id mappings so repeated secret
+ * pin lookups can skip SandboxControl DOs that belong to unrelated environments.
+ */
+export const WORKSPACE_ENVIRONMENT_CACHE_MAX_ENTRIES = 1024;
+export const WORKSPACE_ENVIRONMENT_CACHE_TTL_MS = 15 * 60_000;
+
+type WorkspaceEnvironmentCacheEntry = { environmentId: string; expiresAt: number };
+
+const workspaceEnvironmentCache = new Map<string, WorkspaceEnvironmentCacheEntry>();
+
+function cachedWorkspaceEnvironmentId(sandboxId: string, now: number): string | undefined {
+  const entry = workspaceEnvironmentCache.get(sandboxId);
+  if (entry === undefined) return undefined;
+  if (entry.expiresAt <= now) {
+    workspaceEnvironmentCache.delete(sandboxId);
+    return undefined;
+  }
+  // Refresh recency for LRU eviction.
+  workspaceEnvironmentCache.delete(sandboxId);
+  workspaceEnvironmentCache.set(sandboxId, entry);
+  return entry.environmentId;
+}
+
+function rememberWorkspaceEnvironmentId(
+  sandboxId: string,
+  environmentId: string,
+  now: number
+): void {
+  workspaceEnvironmentCache.delete(sandboxId);
+  workspaceEnvironmentCache.set(sandboxId, {
+    environmentId: environmentId.toLowerCase(),
+    expiresAt: now + WORKSPACE_ENVIRONMENT_CACHE_TTL_MS,
+  });
+  while (workspaceEnvironmentCache.size > WORKSPACE_ENVIRONMENT_CACHE_MAX_ENTRIES) {
+    const oldest = workspaceEnvironmentCache.keys().next().value;
+    if (oldest === undefined) break;
+    workspaceEnvironmentCache.delete(oldest);
+  }
+}
+
+/** Drop cached workspace environment mappings, optionally for one sandbox only. */
+export function invalidateWorkspaceEnvironmentCache(sandboxId?: string): void {
+  if (sandboxId === undefined) {
+    workspaceEnvironmentCache.clear();
+  } else {
+    workspaceEnvironmentCache.delete(sandboxId);
+  }
+}
+
 export type PinnedParameters = (parameters: readonly string[]) => Promise<readonly string[]>;
 
 export type EnvironmentSecretPins = {
@@ -146,17 +197,32 @@ export async function collectEnvironmentSecretPins(
     if (unplaced) logPinRefusal('workspace_placement_unavailable');
     return { safe: false, parameters: [] };
   }
-  const reads = [...sandboxIds].map(sandboxId => readWorkspacePins(env, sandboxId, deadlineAt));
+  const now = Date.now();
+  const sandboxIdsToRead: string[] = [];
+  for (const sandboxId of sandboxIds) {
+    const cachedEnvironmentId = cachedWorkspaceEnvironmentId(sandboxId, now);
+    if (cachedEnvironmentId !== undefined && cachedEnvironmentId !== targetEnvironmentId) continue;
+    sandboxIdsToRead.push(sandboxId);
+  }
+  const reads = sandboxIdsToRead.map(sandboxId => readWorkspacePins(env, sandboxId, deadlineAt));
   const results = await Promise.allSettled(reads);
   const parameters = new Set<string>();
   for (const result of results) {
     if (result.status !== 'fulfilled') continue;
-    const pins = result.value;
+    const {
+      sandboxId,
+      environmentId: pinnedEnvironmentId,
+      parameters: pinnedParameters,
+    } = result.value;
+    if (pinnedEnvironmentId !== null) {
+      rememberWorkspaceEnvironmentId(sandboxId, pinnedEnvironmentId, now);
+    }
     // A workspace with no recorded environment may still hold secrets from an older
     // configuration; keep its parameters too.
-    if (pins.environmentId !== null && pins.environmentId.toLowerCase() !== targetEnvironmentId)
+    if (pinnedEnvironmentId !== null && pinnedEnvironmentId.toLowerCase() !== targetEnvironmentId) {
       continue;
-    for (const parameter of pins.parameters) parameters.add(parameter);
+    }
+    for (const parameter of pinnedParameters) parameters.add(parameter);
   }
   const failed = results.some(result => result.status === 'rejected');
   if (failed) logPinRefusal('workspace_pin_unavailable');
@@ -174,12 +240,13 @@ function readWorkspacePins(
   env: Pick<Env, 'SANDBOX_CONTROL'>,
   sandboxId: string,
   deadlineAt: number
-): Promise<{ environmentId: string | null; parameters: string[] }> {
-  return withCallScope({ deadlineAt }, async () =>
-    getSandboxControlStub(env, sandboxId, {
+): Promise<{ sandboxId: string; environmentId: string | null; parameters: string[] }> {
+  return withCallScope({ deadlineAt }, async () => ({
+    sandboxId,
+    ...(await getSandboxControlStub(env, sandboxId, {
       retry: stubRetryForDeadline(deadlineAt),
-    }).workspaceNetworkSecretPins()
-  );
+    }).workspaceNetworkSecretPins()),
+  }));
 }
 
 /** The candidate filter `networkSecretWrites` accepts. */

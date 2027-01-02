@@ -61,6 +61,7 @@ const pendingActivationSchema = z.discriminatedUnion('kind', [
     sha256: z.string().min(1),
     target: z.string().min(1),
     rollbackTarget: z.string().min(1).nullable(),
+    phase: z.enum(['prepared', 'activating', 'rolling_back']).optional(),
   }),
   z.object({
     kind: z.literal('baked'),
@@ -68,6 +69,7 @@ const pendingActivationSchema = z.discriminatedUnion('kind', [
   }),
 ]);
 type PendingActivation = z.infer<typeof pendingActivationSchema>;
+type ReleasePendingActivation = Extract<PendingActivation, { kind: 'release' }>;
 
 export type ProxyUpdateResult =
   | { status: 'baked' }
@@ -220,16 +222,33 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     await syncDirectory(deps.stateDir);
   };
   const rollbackActivation = async (pending: PendingActivation): Promise<ProxyUpdateResult> => {
+    if (pending.kind === 'release') {
+      // Persist the failure marker and rollback phase before restoring current so a crash
+      // after the symlink is restored is not mistaken for a pre-swap crash on recovery.
+      await writePendingActivation({ ...pending, phase: 'rolling_back' });
+      await atomicWriteFile(failedFile, `${pending.sha256}\n`);
+    }
     if (pending.rollbackTarget) {
       await atomicSymlink(currentLink, pending.rollbackTarget);
     } else {
       await rm(currentLink, { force: true });
     }
-    if (pending.kind === 'release') {
-      await atomicWriteFile(failedFile, `${pending.sha256}\n`);
-    }
     await rm(deps.readyFile, { force: true });
     await deps.restartProxy();
+    const ready = await waitForReady({
+      readyFile: deps.readyFile,
+      hasReadyMarker: hasReady,
+      timeoutMs: deps.readyTimeoutMs ?? 30_000,
+      sleep,
+      now,
+    });
+    if (!ready) {
+      throw new Error(
+        pending.kind === 'baked'
+          ? 'Baked proxy did not become ready; restored previous release did not become ready'
+          : 'Rolled back proxy release did not become ready'
+      );
+    }
     await removePendingActivation();
     if (pending.kind === 'baked') {
       throw new Error('Baked proxy did not become ready; restored previous release');
@@ -240,7 +259,22 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   // Complete any activation that was interrupted before readiness or rollback finished.
   const pending = await readPendingActivation(pendingFile);
   if (pending) {
-    return await rollbackActivation(pending);
+    if (pending.kind === 'release') {
+      const currentTargetOnRecovery = await readSymlinkTarget(currentLink);
+      const expectedRollbackTarget = pending.rollbackTarget ?? undefined;
+      const preSwapCrash =
+        currentTargetOnRecovery === expectedRollbackTarget &&
+        (pending.phase === 'prepared' ||
+          (pending.phase === undefined && (await readOptionalFile(failedFile)) !== pending.sha256));
+      if (!preSwapCrash) {
+        return await rollbackActivation(pending);
+      }
+      // The live symlink never reached the new release; drop the stale journal and evaluate
+      // the SSM parameter normally without blacklisting the unactivated release.
+      await removePendingActivation();
+    } else {
+      return await rollbackActivation(pending);
+    }
   }
 
   const raw = (await deps.readReleaseParameter())?.trim();
@@ -320,7 +354,7 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   const repairing = currentTarget === releaseRelative;
   const previousTarget = repairing ? await readSymlinkTarget(previousLink) : currentTarget;
   const rollbackTarget = previousTarget === releaseRelative ? undefined : previousTarget;
-  const pendingForRelease: PendingActivation = {
+  const pendingForRelease: ReleasePendingActivation = {
     kind: 'release',
     version: manifest.version,
     sha256: manifest.sha256,
@@ -337,7 +371,7 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     await deps.checkSyntax(scriptPath);
     if (repairing) {
       // The live release is about to be overwritten in place; persist the rollback plan first.
-      await writePendingActivation(pendingForRelease);
+      await writePendingActivation({ ...pendingForRelease, phase: 'activating' });
       if (existsSync(releaseDir)) {
         // Never unlink the directory that current points at, even briefly.
         await rename(join(stagingDir, 'version.txt'), join(releaseDir, 'version.txt'));
@@ -353,7 +387,7 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
       }
       await rename(stagingDir, releaseDir);
       // Persist the rollback plan before swapping the live current symlink.
-      await writePendingActivation(pendingForRelease);
+      await writePendingActivation({ ...pendingForRelease, phase: 'prepared' });
     }
   } catch (error) {
     await rm(stagingDir, { recursive: true, force: true }).catch(() => {});

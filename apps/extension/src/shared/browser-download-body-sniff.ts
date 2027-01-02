@@ -2,6 +2,7 @@
  * What Chrome does with a document response that names no media type: its
  * sniffer reads the first bytes, renders what it knows, and saves the rest.
  */
+import { PNG_SIGNATURE } from './browser-png';
 
 /** The bytes Chromium's sniffer reads before it settles on a media type. */
 const SNIFFED_BODY_BYTES = 1445;
@@ -23,7 +24,7 @@ const SAVED_SIGNATURES: readonly string[] = [
  */
 const RENDERED_SIGNATURES: readonly string[] = [
   '%PDF-',
-  '\u0089PNG\r\n\u001A\n',
+  String.fromCharCode(...PNG_SIGNATURE),
   'GIF87a',
   'GIF89a',
   '\u00FF\u00D8\u00FF',

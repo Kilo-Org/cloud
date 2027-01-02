@@ -1,13 +1,7 @@
 /* eslint-disable max-lines -- zero-copy stream recording helpers share PNG fixtures with the suite. */
 import { describe, expect, it, vi } from 'vitest';
-import { recompressPng, recompressPngBase64 } from './browser-png';
-import {
-  pngChunk,
-  pngChunksOf,
-  pngCompressionLevelOf,
-  pngScanlinesOf,
-  writeRgbPng,
-} from './browser-png-test-images';
+import { pngCompressionLevelOf, recompressPng, recompressPngBase64 } from './browser-png';
+import { pngChunk, pngChunksOf, pngScanlinesOf, writeRgbPng } from './browser-png-test-images';
 
 const NativeBlob = globalThis.Blob;
 const NativeReadableStream = globalThis.ReadableStream;
@@ -345,6 +339,19 @@ describe('png re-deflate', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('reads FLEVEL from IDAT chunks, ignoring IDAT bytes in other chunk payloads', () => {
+    const lookalike = pngChunk('tEXt', Buffer.from([73, 68, 65, 84, 255, 255]));
+    const png = writeRgbPng({ extraChunks: [lookalike], level: 0 });
+
+    expect(pngCompressionLevelOf(png)).toBe(0);
+  });
+
+  it('reads FLEVEL across split, empty, and one-byte leading IDAT chunks', () => {
+    const png = withLeadingIdatChunks(writeRgbPng({ level: 0 }), [0, 1]);
+
+    expect(pngCompressionLevelOf(png)).toBe(0);
   });
 });
 

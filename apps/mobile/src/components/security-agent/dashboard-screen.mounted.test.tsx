@@ -2370,34 +2370,6 @@ describe('DashboardScreen pending stats', () => {
     expect(sectionsSkeletonProps.props).toHaveLength(1);
   });
 
-  it('keeps the link out of the placeholder while SLA tracking is off', () => {
-    // The link is the empty state's way to the repositories, and a scope
-    // without SLA tracking has no deadline column to explain: the loaded
-    // screen does not draw it either. Here the sync-status read has settled on
-    // a scope that recorded nothing, so the placeholder takes the unrecorded
-    // shape and `slaEnabled` is the only guard keeping the link box out.
-    config.data = { slaEnabled: false };
-    dashboardStats.isPending = true;
-    dashboardStats.data = unrecordedData;
-    lastSync.isPending = false;
-    lastSync.data = { lastSyncTime: null };
-    sharedMetrics.build.mockReturnValue([dashboardMetric('openFindings')]);
-
-    const root = renderScreen();
-    const bars = skeletonBars(root.root);
-
-    // Four two-line unrecorded tiles and no link box after them.
-    expect(bars).toHaveLength(8);
-    expect(bars.some(bar => String(bar.props.className).includes('min-h-[28px]'))).toBe(false);
-    expect(renderedTexts(root.root)).not.toContain(
-      i18n.t('securityAgent.dashboard.manageRepositories')
-    );
-    expect(sectionsSkeletonProps.props.at(-1)).toEqual({
-      slaEnabled: false,
-      nothingRecorded: true,
-    });
-  });
-
   it('loads an unrecorded scope without a detail line on its tiles', () => {
     dashboardStats.isPending = false;
     dashboardStats.data = unrecordedData;

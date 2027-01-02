@@ -769,6 +769,7 @@ function SubstackCredentialDialog({
     trpc.admin.userDeletionQueue.deleteSubstackCredential.mutationOptions({ gcTime: 0 })
   );
   const meta = metaQuery.data;
+  const metaError = metaQuery.isError;
   const testResult = testMutation.data?.result;
   const busy = storeMutation.isPending || testMutation.isPending || deleteMutation.isPending;
   const totpWithoutCookie = Boolean(totpSecret.trim()) && !material.trim();
@@ -851,18 +852,25 @@ function SubstackCredentialDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3">
-          <p className="text-sm">
-            {meta?.configured
-              ? [
-                  meta.savedAt
-                    ? `Last updated by ${meta.savedByEmail ?? meta.savedByName ?? 'a user'} on ${formatTimestamp(meta.savedAt)}`
-                    : meta.savedByEmail || meta.savedByName
-                      ? `Last updated by ${meta.savedByEmail ?? meta.savedByName} · time not recorded`
-                      : 'Last user update time not recorded',
-                  meta.totpConfigured ? 'TOTP configured' : 'cookie only',
-                ].join(' · ')
-              : 'No credential stored'}
-          </p>
+          {metaError ? (
+            <p role="alert" className="text-status-warning text-sm">
+              Could not load stored credential metadata. Reload before changing the stored
+              credential.
+            </p>
+          ) : (
+            <p className="text-sm">
+              {meta?.configured
+                ? [
+                    meta.savedAt
+                      ? `Last updated by ${meta.savedByEmail ?? meta.savedByName ?? 'a user'} on ${formatTimestamp(meta.savedAt)}`
+                      : meta.savedByEmail || meta.savedByName
+                        ? `Last updated by ${meta.savedByEmail ?? meta.savedByName} · time not recorded`
+                        : 'Last user update time not recorded',
+                    meta.totpConfigured ? 'TOTP configured' : 'cookie only',
+                  ].join(' · ')
+                : 'No credential stored'}
+            </p>
+          )}
           {sessionRefreshedAt ? (
             <p className="text-muted-foreground text-xs">
               Session cookie refreshed automatically {formatTimestamp(sessionRefreshedAt)}
@@ -984,7 +992,7 @@ function SubstackCredentialDialog({
             </Button>
           ) : null}
           <Button
-            disabled={!material.trim() || busy}
+            disabled={!material.trim() || busy || metaError}
             onClick={async () => {
               const version = formVersionRef.current;
               const retireVersion = retireVersionRef.current;

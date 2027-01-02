@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import {
   lstat,
@@ -14,7 +13,6 @@ import {
 } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { promisify } from 'node:util';
 import { z } from 'zod';
 import {
   awsStackProxyEnvFilePathSchema,
@@ -22,6 +20,15 @@ import {
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import { isEntrypoint } from './entrypoint.js';
 import { createInstanceRole, createProxyControlAws } from './proxy-aws.js';
+import {
+  assertValidCommandTimeout,
+  DEFAULT_COMMAND_TIMEOUT_MS,
+  DEFAULT_RESTART_TIMEOUT_MS,
+  restartProxyService,
+  runCommand,
+  throwIfAborted,
+  type CommandOptions,
+} from './proxy-command.js';
 import {
   MAX_RELEASE_BYTES,
   parseProxyReleaseManifest,
@@ -33,11 +40,35 @@ import { DEFAULT_READY_FILE, DEFAULT_STATE_DIR } from './proxy-paths.js';
 
 export { canonicalProxyReleasePayload, verifyProxyReleaseSignature } from './proxy-release.js';
 export type { ProxyReleaseManifest, ReleaseKeySet } from './proxy-release.js';
+export {
+  CommandTimeoutError,
+  DEFAULT_COMMAND_TIMEOUT_MS,
+  DEFAULT_RESTART_TIMEOUT_MS,
+  restartProxyService,
+} from './proxy-command.js';
+export type { CommandOptions } from './proxy-command.js';
 export { DEFAULT_READY_FILE, DEFAULT_STATE_DIR };
 
-const execFileAsync = promisify(execFile);
-
 export const DEFAULT_KEYS_FILE = '/opt/kilo/proxy/release-keys.json';
+export const DEFAULT_SYNTAX_CHECK_TIMEOUT_MS = DEFAULT_COMMAND_TIMEOUT_MS;
+const DEFAULT_SYNTAX_CHECK_COMMAND = '/usr/local/bin/node';
+
+export interface CheckProxySyntaxOptions extends CommandOptions {
+  command?: string;
+}
+
+export async function checkProxySyntax(
+  filePath: string,
+  options: CheckProxySyntaxOptions = {}
+): Promise<void> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_SYNTAX_CHECK_TIMEOUT_MS;
+  throwIfAborted(options.signal);
+  assertValidCommandTimeout(timeoutMs);
+  await runCommand(options.command ?? DEFAULT_SYNTAX_CHECK_COMMAND, ['--check', filePath], {
+    timeoutMs,
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+  });
+}
 const keyIdSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 
 export const proxyReleaseManifestSchema = z.unknown().transform((value, ctx) => {
@@ -59,6 +90,7 @@ const activationPhaseSchema = z.enum([
   'activating',
   'restarting',
   'ready',
+  'interrupted',
   'rolling_back',
 ]);
 
@@ -97,14 +129,15 @@ export interface ProxyUpdaterDeps {
   stateDir: string;
   readyFile: string;
   keys: ReleaseKeySet;
-  readReleaseParameter: () => Promise<string | undefined>;
-  downloadBytes: (url: string) => Promise<Uint8Array>;
-  checkSyntax: (filePath: string) => Promise<void>;
-  restartProxy: () => Promise<void>;
+  readReleaseParameter: (signal?: AbortSignal) => Promise<string | undefined>;
+  downloadBytes: (url: string, signal?: AbortSignal) => Promise<Uint8Array>;
+  checkSyntax: (filePath: string, signal?: AbortSignal) => Promise<void>;
+  restartProxy: (signal?: AbortSignal) => Promise<void>;
   hasReadyMarker?: (path: string) => Promise<boolean>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   readyTimeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 async function readOptionalFile(path: string): Promise<string | undefined> {
@@ -199,12 +232,22 @@ async function waitForReady(input: {
   timeoutMs: number;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
+  signal?: AbortSignal;
 }): Promise<boolean> {
   const deadline = input.now() + input.timeoutMs;
   while (true) {
+    // Readiness observed before the abort was noticed means the restart succeeded; never
+    // let a late abort turn a healthy activation into a rollback on the next poll.
     if (await input.hasReadyMarker(input.readyFile)) return true;
+    throwIfAborted(input.signal);
     if (input.now() >= deadline) return false;
-    await input.sleep(500);
+    try {
+      await input.sleep(500);
+    } catch (error) {
+      if (!input.signal?.aborted) throw error;
+      if (await input.hasReadyMarker(input.readyFile)) return true;
+      throw error;
+    }
   }
 }
 
@@ -229,9 +272,14 @@ async function pruneOldReleases(stateDir: string, keepTargets: Array<string | un
  * `kilo-proxy.service` with automatic rollback to previous/baked on readiness failure.
  */
 export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdateResult> {
-  const sleep = deps.sleep ?? (ms => delay(ms));
+  const { signal } = deps;
+  throwIfAborted(signal);
+  const sleep = deps.sleep ?? (signal ? ms => delay(ms, undefined, { signal }) : ms => delay(ms));
   const now = deps.now ?? Date.now;
   const hasReady = deps.hasReadyMarker ?? (async path => existsSync(path));
+  const invokeCheckSyntax = (filePath: string) =>
+    signal ? deps.checkSyntax(filePath, signal) : deps.checkSyntax(filePath);
+  const invokeRestartProxy = () => (signal ? deps.restartProxy(signal) : deps.restartProxy());
   const currentLink = join(deps.stateDir, 'current');
   const previousLink = join(deps.stateDir, 'previous');
 
@@ -266,13 +314,14 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
       await rm(currentLink, { force: true });
     }
     await rm(deps.readyFile, { force: true });
-    await deps.restartProxy();
+    await invokeRestartProxy();
     const ready = await waitForReady({
       readyFile: deps.readyFile,
       hasReadyMarker: hasReady,
-      timeoutMs: deps.readyTimeoutMs ?? 30_000,
+      timeoutMs: deps.readyTimeoutMs ?? DEFAULT_RESTART_TIMEOUT_MS,
       sleep,
       now,
+      ...(signal !== undefined ? { signal } : {}),
     });
     if (!ready) {
       throw new Error(
@@ -318,6 +367,28 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     pending.phase = 'ready';
     await writePendingActivation(pending);
   };
+  const readyMarkerMatches = async (
+    marker: StructuredReadyMarker | undefined,
+    pending: PendingActivation,
+    expectedVersion: string
+  ): Promise<boolean> => {
+    if (!marker || marker.proxyVersion !== expectedVersion || !marker.generation) return false;
+    if (pending.kind === 'release' && pending.previousGeneration === undefined) {
+      // Without a recorded previous generation a stale marker with the same proxy version is
+      // only ambiguous for same-version activations (in-place repair or re-release). Compare
+      // the rollback target's version, like the legacy-journal path, so version-distinct
+      // upgrades can still recover from a healthy candidate marker after a crash.
+      if (pending.repairing) return false;
+      if (pending.rollbackTarget) {
+        const previousVersion = await readOptionalFile(
+          join(deps.stateDir, pending.rollbackTarget, 'version.txt')
+        );
+        if (previousVersion === pending.version) return false;
+      }
+      return true;
+    }
+    return marker.generation !== pending.previousGeneration;
+  };
   const reconcilePendingActivation = async (pending: PendingActivation): Promise<boolean> => {
     const failedSha = await readOptionalFile(failedFile);
     if (pending.kind === 'release') {
@@ -345,50 +416,14 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     const expectedVersion = pending.kind === 'release' ? pending.version : 'baked';
     const marker = await readStructuredReadyMarker(deps.readyFile);
     if (pending.phase === 'restarting') {
-      if (!marker || marker.proxyVersion !== expectedVersion) return false;
-      if (
-        pending.previousGeneration !== undefined &&
-        marker.generation === pending.previousGeneration
-      ) {
-        return false;
-      }
+      if (!(await readyMarkerMatches(marker, pending, expectedVersion))) return false;
       return await hasReady(deps.readyFile);
     }
     // Legacy journal without a phase: require a structured ready marker for this version.
     if (pending.phase !== undefined) return false;
-    if (!marker || marker.proxyVersion !== expectedVersion) return false;
+    if (!(await readyMarkerMatches(marker, pending, expectedVersion))) return false;
     return await hasReady(deps.readyFile);
   };
-
-  // Reconcile an activation journal left behind after readiness before deciding to roll back.
-  const pending = await readPendingActivation(pendingFile);
-  if (pending) {
-    if (pending.kind === 'release') {
-      const currentTargetOnRecovery = await readSymlinkTarget(currentLink);
-      const expectedRollbackTarget = pending.rollbackTarget ?? undefined;
-      const preSwapCrash =
-        currentTargetOnRecovery === expectedRollbackTarget &&
-        (pending.phase === 'prepared' ||
-          (pending.phase === undefined && (await readOptionalFile(failedFile)) !== pending.sha256));
-      if (preSwapCrash) {
-        // The live symlink never reached the new release; drop the stale journal and evaluate
-        // the SSM parameter normally without blacklisting the unactivated release.
-        await removePendingActivation();
-      } else if (await reconcilePendingActivation(pending)) {
-        if (pending.phase !== 'ready') await markPhaseReady(pending);
-        return await finalizePendingActivation(pending);
-      } else {
-        return await rollbackActivation(pending);
-      }
-    } else if (await reconcilePendingActivation(pending)) {
-      if (pending.phase !== 'ready') await markPhaseReady(pending);
-      return await finalizePendingActivation(pending);
-    } else {
-      return await rollbackActivation(pending);
-    }
-  }
-
-  const raw = (await deps.readReleaseParameter())?.trim();
 
   const restartAndConfirmReady = async (pending: PendingActivation) => {
     const previousMarker = await readStructuredReadyMarker(deps.readyFile);
@@ -403,31 +438,110 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
       return false;
     }
     try {
-      await deps.restartProxy();
+      await invokeRestartProxy();
       return await waitForReady({
         readyFile: deps.readyFile,
         hasReadyMarker: hasReady,
-        timeoutMs: deps.readyTimeoutMs ?? 30_000,
+        timeoutMs: deps.readyTimeoutMs ?? DEFAULT_RESTART_TIMEOUT_MS,
         sleep,
         now,
+        ...(signal !== undefined ? { signal } : {}),
       });
-    } catch {
+    } catch (error) {
+      if (signal?.aborted) throw error;
       // A restart error is not readiness. Fall through and restore the known-good release.
       return false;
     }
   };
 
+  const confirmReleaseReady = async (pending: ReleasePendingActivation) => {
+    try {
+      return await restartAndConfirmReady(pending);
+    } catch (error) {
+      if (signal?.aborted) {
+        // Record the abort as retryable so the next poll resumes readiness confirmation
+        // instead of treating current as a failed activation and blacklisting it.
+        await writePendingActivation({ ...pending, phase: 'interrupted' });
+      }
+      throw error;
+    }
+  };
+
+  // Reconcile an activation journal left behind after readiness before deciding to roll back.
+  const pending = await readPendingActivation(pendingFile);
+  if (pending) {
+    const currentTargetOnRecovery = await readSymlinkTarget(currentLink);
+    if (pending.kind === 'release') {
+      const expectedRollbackTarget = pending.rollbackTarget ?? undefined;
+      if (pending.phase === 'interrupted' && currentTargetOnRecovery === pending.target) {
+        // The previous invocation aborted after swapping current. Abort is not a failed
+        // activation: resume readiness confirmation instead of rolling back and blacklisting.
+        // Only a structured marker for the candidate generation proves it restarted; a
+        // stale marker from the previous proxy must still trigger a restart.
+        const marker = await readStructuredReadyMarker(deps.readyFile);
+        let ready =
+          (await readyMarkerMatches(marker, pending, pending.version)) &&
+          (await hasReady(deps.readyFile));
+        if (!ready) {
+          ready = await confirmReleaseReady(pending);
+        }
+        if (ready) {
+          await markPhaseReady(pending);
+          return await finalizePendingActivation(pending);
+        }
+        return await rollbackActivation(pending);
+      }
+      const preSwapCrash =
+        currentTargetOnRecovery === expectedRollbackTarget &&
+        (pending.phase === 'prepared' ||
+          (pending.phase === undefined && (await readOptionalFile(failedFile)) !== pending.sha256));
+      if (preSwapCrash) {
+        // The live symlink never reached the new release; drop the stale journal and evaluate
+        // the SSM parameter normally without blacklisting the unactivated release.
+        await removePendingActivation();
+      } else if (await reconcilePendingActivation(pending)) {
+        if (pending.phase !== 'ready') await markPhaseReady(pending);
+        return await finalizePendingActivation(pending);
+      } else {
+        return await rollbackActivation(pending);
+      }
+    } else if (
+      pending.phase === 'prepared' &&
+      currentTargetOnRecovery === (pending.rollbackTarget ?? undefined)
+    ) {
+      // Aborted before the baked revert removed `current`; drop the pre-swap journal so the
+      // next evaluation retries the revert instead of rolling back and restarting the release.
+      await removePendingActivation();
+    } else if (await reconcilePendingActivation(pending)) {
+      if (pending.phase !== 'ready') await markPhaseReady(pending);
+      return await finalizePendingActivation(pending);
+    } else {
+      return await rollbackActivation(pending);
+    }
+  }
+
+  const raw = (
+    signal ? await deps.readReleaseParameter(signal) : await deps.readReleaseParameter()
+  )?.trim();
+  throwIfAborted(signal);
+
   if (!raw || raw === 'baked') {
     const existingTarget = await readSymlinkTarget(currentLink);
-    if (!existingTarget) return { status: 'baked' };
+    if (!existingTarget) {
+      throwIfAborted(signal);
+      return { status: 'baked' };
+    }
     const existingMarker = await readStructuredReadyMarker(deps.readyFile);
+    throwIfAborted(signal);
     const pendingForBaked: PendingActivation = {
       kind: 'baked',
       rollbackTarget: existingTarget,
-      phase: 'activating',
+      phase: 'prepared',
       ...(existingMarker?.generation ? { previousGeneration: existingMarker.generation } : {}),
     };
+    throwIfAborted(signal);
     await writePendingActivation(pendingForBaked);
+    throwIfAborted(signal);
     await rm(currentLink, { force: true });
     if (await restartAndConfirmReady(pendingForBaked)) {
       await markPhaseReady(pendingForBaked);
@@ -452,20 +566,29 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     ? await readOptionalFile(join(deps.stateDir, currentTarget, 'sha256.txt'))
     : undefined;
   if (currentSha === manifest.sha256) {
+    let liveReleaseVerified = false;
     try {
       verifyProxyReleaseDigests(await readFile(join(currentLink, 'stack-proxy.mjs')), manifest);
-      return { status: 'up_to_date', version: manifest.version, sha256: manifest.sha256 };
+      liveReleaseVerified = true;
     } catch {
       // The digest marker can outlive the script. Only a verified download can repair it.
+    }
+    throwIfAborted(signal);
+    if (liveReleaseVerified) {
+      return { status: 'up_to_date', version: manifest.version, sha256: manifest.sha256 };
     }
   }
 
   const failedSha = await readOptionalFile(failedFile);
   if (failedSha === manifest.sha256) {
+    throwIfAborted(signal);
     return { status: 'skipped_failed', sha256: manifest.sha256 };
   }
 
-  const bytes = await deps.downloadBytes(manifest.url);
+  const bytes = signal
+    ? await deps.downloadBytes(manifest.url, signal)
+    : await deps.downloadBytes(manifest.url);
+  throwIfAborted(signal);
   verifyProxyReleaseDigests(bytes, manifest);
 
   const stagingDir = join(releasesDir, `.stage-${manifest.sha256}-${process.pid}`);
@@ -492,7 +615,9 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     await writeFile(scriptPath, bytes, { mode: 0o644 });
     await writeFile(join(stagingDir, 'version.txt'), `${manifest.version}\n`, { mode: 0o644 });
     await writeFile(join(stagingDir, 'sha256.txt'), `${manifest.sha256}\n`, { mode: 0o644 });
-    await deps.checkSyntax(scriptPath);
+    throwIfAborted(signal);
+    await invokeCheckSyntax(scriptPath);
+    throwIfAborted(signal);
     if (repairing) {
       // The live release is about to be overwritten in place; persist the rollback plan first.
       await writePendingActivation({ ...pendingForRelease, phase: 'activating' });
@@ -510,6 +635,7 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
         await rm(releaseDir, { recursive: true, force: true });
       }
       await rename(stagingDir, releaseDir);
+      throwIfAborted(signal);
       // Persist the rollback plan before swapping the live current symlink.
       await writePendingActivation({ ...pendingForRelease, phase: 'prepared' });
     }
@@ -519,10 +645,11 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   }
 
   // Live update: swap current, restart only kilo-proxy.service and verify readiness.
+  throwIfAborted(signal);
   if (!repairing) {
     await atomicSymlink(currentLink, releaseRelative);
   }
-  const becameReady = await restartAndConfirmReady(pendingForRelease);
+  const becameReady = await confirmReleaseReady(pendingForRelease);
   if (becameReady) {
     await markPhaseReady(pendingForRelease);
     return await finalizePendingActivation(pendingForRelease);
@@ -532,10 +659,12 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   return await rollbackActivation(pendingForRelease);
 }
 
-async function boundedDownload(url: string): Promise<Uint8Array> {
+async function boundedDownload(url: string, signal?: AbortSignal): Promise<Uint8Array> {
+  throwIfAborted(signal);
+  const timeoutSignal = AbortSignal.timeout(30_000);
   const response = await fetch(url, {
     redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
+    signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal,
   });
   if (!response.ok) {
     await response.body?.cancel();
@@ -581,20 +710,26 @@ async function runCli(modeArg: string | undefined) {
   const role = createInstanceRole();
   const identity = await role.identity();
   const aws = createProxyControlAws({ role, identity });
-  const result = await runProxyUpdate({
-    stateDir: env.KILO_PROXY_STATE_DIR ?? DEFAULT_STATE_DIR,
-    readyFile: env.KILO_READY_FILE ?? DEFAULT_READY_FILE,
-    keys,
-    readReleaseParameter: () => aws.readParameter(env.KILO_PROXY_RELEASE_PARAM),
-    downloadBytes: boundedDownload,
-    checkSyntax: async filePath => {
-      await execFileAsync('/usr/local/bin/node', ['--check', filePath]);
-    },
-    restartProxy: async () => {
-      await execFileAsync('systemctl', ['restart', 'kilo-proxy.service']);
-    },
-  });
-  console.log(JSON.stringify(result));
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
+  try {
+    const result = await runProxyUpdate({
+      stateDir: env.KILO_PROXY_STATE_DIR ?? DEFAULT_STATE_DIR,
+      readyFile: env.KILO_READY_FILE ?? DEFAULT_READY_FILE,
+      keys,
+      readReleaseParameter: signal => aws.readParameter(env.KILO_PROXY_RELEASE_PARAM, signal),
+      downloadBytes: (url, signal) => boundedDownload(url, signal),
+      checkSyntax: (filePath, signal) => checkProxySyntax(filePath, signal ? { signal } : {}),
+      restartProxy: signal => restartProxyService(signal ? { signal } : {}),
+      signal: controller.signal,
+    });
+    console.log(JSON.stringify(result));
+  } finally {
+    process.off('SIGTERM', stop);
+    process.off('SIGINT', stop);
+  }
 }
 
 if (isEntrypoint(process.argv[1], import.meta.url)) {

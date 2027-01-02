@@ -8,7 +8,11 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { eq } from 'drizzle-orm';
 import { describe, it, expect, vi } from 'vitest';
 import { requests, triggerConfig } from '../../src/db/sqlite-schema';
-import { CONFIG_MEMO_TTL_MS, type TriggerDO } from '../../src/dos/TriggerDO';
+import {
+  CONFIG_MEMO_TTL_MS,
+  ENQUEUE_RECOVERY_BATCH_SIZE,
+  type TriggerDO,
+} from '../../src/dos/TriggerDO';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { validateWebhookBody } from '@kilocode/worker-utils/webhook-body-validation';
 import {
@@ -3689,6 +3693,344 @@ describe('enqueue pending recovery', () => {
       const staleMarkers = await state.storage.list({ prefix: 'manualScheduledRequest:' });
       expect(staleMarkers.size).toBe(0);
     });
+  });
+
+  it('batches multiple orphaned pending webhook enqueues into one sendBatch call', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'batch-success';
+    const stub = await configuredTrigger(namespace, triggerId);
+    const ids = ['batch-orphan-1', 'batch-orphan-2', 'batch-orphan-3', 'batch-orphan-4'];
+    for (const id of ids) {
+      await seedRequest(stub, { id, enqueuePending: 1 });
+    }
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    const sendBatchSpy = vi
+      .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'sendBatch')
+      .mockImplementation(async () => {});
+    let selectCalls = 0;
+    let updateCalls = 0;
+    try {
+      await runInDurableObject(stub, async instance => {
+        const db = (
+          instance as unknown as {
+            db: {
+              select: (...args: unknown[]) => unknown;
+              update: (...args: unknown[]) => unknown;
+            };
+          }
+        ).db;
+        const selectSpy = vi.spyOn(db, 'select');
+        const updateSpy = vi.spyOn(db, 'update');
+        try {
+          await instance.alarm();
+        } finally {
+          selectCalls = selectSpy.mock.calls.length;
+          updateCalls = updateSpy.mock.calls.length;
+          selectSpy.mockRestore();
+          updateSpy.mockRestore();
+        }
+      });
+
+      expect(sendBatchSpy).toHaveBeenCalledTimes(1);
+      expect(sendSpy).not.toHaveBeenCalled();
+      const messages = sendBatchSpy.mock.calls[0]?.[0] as Array<{
+        body: { requestId: string };
+        contentType: string;
+      }>;
+      expect(messages).toHaveLength(ids.length);
+      expect(messages.map(message => message.body.requestId).sort()).toEqual(ids);
+      expect(messages.every(message => message.contentType === 'json')).toBe(true);
+      // One revalidation SELECT, one confirmation UPDATE, and zero per-row statements.
+      expect(selectCalls).toBeLessThanOrEqual(4);
+      expect(updateCalls).toBe(1);
+    } finally {
+      sendSpy.mockRestore();
+      sendBatchSpy.mockRestore();
+    }
+
+    for (const id of ids) {
+      expect(await readRow(stub, id)).toMatchObject({
+        process_status: 'captured',
+        enqueue_pending: 0,
+      });
+    }
+  });
+
+  it('marks failed batch rows per source without overwriting concurrently claimed rows', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'batch-failure';
+    const stub = await configuredTrigger(namespace, triggerId);
+    await seedRequest(stub, {
+      id: 'batch-fail-webhook',
+      enqueuePending: 1,
+      idempotencyKey: 'batch-fail-webhook-key',
+    });
+    await seedRequest(stub, {
+      id: 'batch-fail-scheduled',
+      enqueuePending: 1,
+      triggerSource: 'scheduled',
+    });
+    await seedRequest(stub, {
+      id: 'batch-fail-claimed',
+      enqueuePending: 1,
+      idempotencyKey: 'batch-fail-claimed-key',
+    });
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    const sendBatchSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'sendBatch');
+    try {
+      const outcomes = await runInDurableObject(stub, async instance => {
+        const started = Promise.withResolvers<void>();
+        const gate = Promise.withResolvers<void>();
+        sendBatchSpy.mockImplementationOnce(async () => {
+          started.resolve();
+          await gate.promise;
+          throw new Error('queue unavailable');
+        });
+        const alarmPromise = instance.alarm();
+        await started.promise;
+        const claimedDuplicatePromise = instance.captureRequest({
+          ...webhookRequest,
+          headers: { 'idempotency-key': 'batch-fail-claimed-key' },
+        });
+        const failedDuplicatePromise = instance.captureRequest({
+          ...webhookRequest,
+          headers: { 'idempotency-key': 'batch-fail-webhook-key' },
+        });
+        await instance.updateRequest('batch-fail-claimed', { process_status: 'inprogress' });
+        gate.resolve();
+        await alarmPromise;
+        return {
+          claimed: await claimedDuplicatePromise,
+          failed: await failedDuplicatePromise,
+        };
+      });
+
+      expect(outcomes.claimed).toEqual({
+        success: true,
+        requestId: 'batch-fail-claimed',
+        deduplicated: true,
+      });
+      expect(outcomes.failed).toEqual({
+        success: false,
+        error: 'Failed to queue request for processing',
+      });
+      expect(sendBatchSpy).toHaveBeenCalledTimes(1);
+      expect(sendSpy).not.toHaveBeenCalled();
+    } finally {
+      sendSpy.mockRestore();
+      sendBatchSpy.mockRestore();
+    }
+
+    expect(await readRow(stub, 'batch-fail-webhook')).toMatchObject({
+      process_status: 'failed',
+      enqueue_pending: 0,
+      error_message: 'Queue enqueue failed: queue unavailable',
+    });
+    expect(await readRow(stub, 'batch-fail-scheduled')).toMatchObject({
+      process_status: 'failed',
+      enqueue_pending: 0,
+      error_message: 'Queue enqueue failed',
+    });
+    expect(await readRow(stub, 'batch-fail-claimed')).toMatchObject({
+      process_status: 'inprogress',
+      enqueue_pending: 0,
+      error_message: null,
+      completed_at: null,
+    });
+  });
+
+  it('recovers more than 90 orphaned rows in bounded sendBatch chunks', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'batch-chunking';
+    const stub = await configuredTrigger(namespace, triggerId);
+    const totalRows = ENQUEUE_RECOVERY_BATCH_SIZE + 5;
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage);
+      for (let index = 0; index < totalRows; index++) {
+        db.insert(requests)
+          .values({
+            id: `chunk-orphan-${String(index).padStart(3, '0')}`,
+            timestamp: '2026-01-01T00:00:00.000Z',
+            method: 'POST',
+            path: '/webhook',
+            headers: '{}',
+            body: '{}',
+            process_status: 'captured',
+            enqueue_pending: 1,
+            trigger_source: 'webhook',
+          })
+          .run();
+      }
+    });
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    const sendBatchSpy = vi
+      .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'sendBatch')
+      .mockImplementation(async () => {});
+    try {
+      await runInDurableObject(stub, async instance => {
+        await instance.alarm();
+      });
+      expect(ENQUEUE_RECOVERY_BATCH_SIZE).toBe(90);
+      expect(sendBatchSpy).toHaveBeenCalledTimes(2);
+      expect(sendSpy).not.toHaveBeenCalled();
+      expect(sendBatchSpy.mock.calls.map(call => (call[0] as unknown[]).length)).toEqual([90, 5]);
+    } finally {
+      sendSpy.mockRestore();
+      sendBatchSpy.mockRestore();
+    }
+
+    const rows = await runInDurableObject(stub, async (_instance, state) =>
+      drizzle(state.storage).select().from(requests).all()
+    );
+    expect(rows).toHaveLength(totalRows);
+    expect(rows.every(row => row.process_status === 'captured' && row.enqueue_pending === 0)).toBe(
+      true
+    );
+  });
+
+  it('keeps a recovered batch enqueued when confirming enqueue_pending fails', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'batch-confirm-write-failure';
+    const stub = await configuredTrigger(namespace, triggerId);
+    const ids = ['batch-confirm-1', 'batch-confirm-2'];
+    for (const id of ids) {
+      await seedRequest(stub, { id, enqueuePending: 1 });
+    }
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    const sendBatchSpy = vi
+      .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'sendBatch')
+      .mockImplementation(async () => {});
+    try {
+      await runInDurableObject(stub, async instance => {
+        const db = (instance as unknown as { db: { update: (...args: unknown[]) => unknown } }).db;
+        const updateSpy = vi.spyOn(db, 'update').mockImplementation(() => {
+          throw new Error('sqlite busy');
+        });
+        try {
+          await instance.alarm();
+        } finally {
+          updateSpy.mockRestore();
+        }
+      });
+      expect(sendBatchSpy).toHaveBeenCalledTimes(1);
+      expect(sendSpy).not.toHaveBeenCalled();
+    } finally {
+      sendSpy.mockRestore();
+      sendBatchSpy.mockRestore();
+    }
+
+    for (const id of ids) {
+      expect(await readRow(stub, id)).toMatchObject({
+        process_status: 'captured',
+        enqueue_pending: 1,
+        error_message: null,
+      });
+    }
+  });
+
+  it('exits batch recovery without writes when the trigger is deleted while sendBatch is in flight', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'batch-delete-in-flight';
+    const stub = await configuredTrigger(namespace, triggerId);
+    await seedRequest(stub, { id: 'batch-delete-1', enqueuePending: 1 });
+    await seedRequest(stub, { id: 'batch-delete-2', enqueuePending: 1 });
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    const sendBatchSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'sendBatch');
+    try {
+      const deleted = await runInDurableObject(stub, async instance => {
+        const started = Promise.withResolvers<void>();
+        const gate = Promise.withResolvers<void>();
+        sendBatchSpy.mockImplementationOnce(async () => {
+          started.resolve();
+          await gate.promise;
+        });
+        const alarmPromise = instance.alarm();
+        await started.promise;
+        const result = await instance.deleteTrigger();
+        const db = (
+          instance as unknown as {
+            db: {
+              select: (...args: unknown[]) => unknown;
+              update: (...args: unknown[]) => unknown;
+            };
+          }
+        ).db;
+        const selectSpy = vi.spyOn(db, 'select');
+        const updateSpy = vi.spyOn(db, 'update');
+        try {
+          gate.resolve();
+          await expect(alarmPromise).resolves.toBeUndefined();
+          expect(selectSpy).not.toHaveBeenCalled();
+          expect(updateSpy).not.toHaveBeenCalled();
+        } finally {
+          selectSpy.mockRestore();
+          updateSpy.mockRestore();
+        }
+        return result;
+      });
+      expect(deleted).toEqual({ success: true });
+      expect(sendBatchSpy).toHaveBeenCalledTimes(1);
+      expect(sendSpy).not.toHaveBeenCalled();
+    } finally {
+      sendSpy.mockRestore();
+      sendBatchSpy.mockRestore();
+    }
+  });
+
+  it('skips failure updates when sendBatch rejects after the trigger was deleted', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'batch-delete-in-flight-reject';
+    const stub = await configuredTrigger(namespace, triggerId);
+    await seedRequest(stub, { id: 'batch-delete-reject-1', enqueuePending: 1 });
+    await seedRequest(stub, { id: 'batch-delete-reject-2', enqueuePending: 1 });
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    const sendBatchSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'sendBatch');
+    try {
+      const deleted = await runInDurableObject(stub, async instance => {
+        const started = Promise.withResolvers<void>();
+        const gate = Promise.withResolvers<void>();
+        sendBatchSpy.mockImplementationOnce(async () => {
+          started.resolve();
+          await gate.promise;
+          throw new Error('queue unavailable');
+        });
+        const alarmPromise = instance.alarm();
+        await started.promise;
+        const result = await instance.deleteTrigger();
+        const db = (
+          instance as unknown as {
+            db: {
+              select: (...args: unknown[]) => unknown;
+              update: (...args: unknown[]) => unknown;
+            };
+          }
+        ).db;
+        const selectSpy = vi.spyOn(db, 'select');
+        const updateSpy = vi.spyOn(db, 'update');
+        try {
+          gate.resolve();
+          await expect(alarmPromise).resolves.toBeUndefined();
+          expect(selectSpy).not.toHaveBeenCalled();
+          expect(updateSpy).not.toHaveBeenCalled();
+        } finally {
+          selectSpy.mockRestore();
+          updateSpy.mockRestore();
+        }
+        return result;
+      });
+      expect(deleted).toEqual({ success: true });
+      expect(sendBatchSpy).toHaveBeenCalledTimes(1);
+      expect(sendSpy).not.toHaveBeenCalled();
+    } finally {
+      sendSpy.mockRestore();
+      sendBatchSpy.mockRestore();
+    }
   });
 });
 

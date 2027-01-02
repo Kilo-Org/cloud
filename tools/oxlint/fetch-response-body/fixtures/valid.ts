@@ -729,6 +729,39 @@ export async function interfaceExtendsFetchCancel() {
   return response;
 }
 
+async function consumeStreamedBody(response: Response): Promise<void> {
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  try {
+    while (true) {
+      const { done } = await reader.read();
+      if (done) break;
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+export async function streamedReaderConsumeHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (!response.ok) {
+    await consumeStreamedBody(response);
+    return { ok: false };
+  }
+  return response;
+}
+
+export async function inlineReaderCancelBeforeEarlyReturn() {
+  const response = await fetch(url);
+  if (!response.ok) {
+    const reader = response.body?.getReader();
+    if (reader) await reader.cancel();
+    return { ok: false };
+  }
+  return response;
+}
+
 function wrapAfterLabeledBreak(response: Response, mode: string): Response {
   outer: {
     switch (mode) {

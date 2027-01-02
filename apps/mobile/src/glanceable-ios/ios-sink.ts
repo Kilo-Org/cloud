@@ -216,9 +216,21 @@ function translate(key: string): string {
  * the publisher records the ask before it emits, and redraws once the binding
  * lands, so the flag matches the counts in the same state.
  */
-function isApprovableAskRecorded(): boolean {
+function approvableAskBinding(): { approveSessionId: string; approvePermissionId: string } | null {
   const ask = getWaitingAsk();
-  return ask?.status === 'permission' && ask.isCloudAgent && ask.boundPermissionId !== null;
+  if (
+    ask?.status !== 'permission' ||
+    !ask.isCloudAgent ||
+    ask.boundPermissionId === null ||
+    ask.kiloSessionId.length === 0 ||
+    ask.boundPermissionId.length === 0
+  ) {
+    return null;
+  }
+  return {
+    approveSessionId: ask.kiloSessionId,
+    approvePermissionId: ask.boundPermissionId,
+  };
 }
 
 // Re-exported because the interaction and widget suites import them from the
@@ -238,15 +250,17 @@ function liveActivityContentState(
 ): GlanceableLiveActivityProps {
   pruneActionNotice(fullSnapshot);
   const hasNeedsInput = snapshot.needsInput > 0;
+  const binding = approvableAskBinding();
   const contentState = buildGlanceableLiveActivityContentState(
     snapshot,
-    isApprovableAskRecorded(),
+    binding !== null,
     hasNeedsInput ? (getActionNotice() ?? undefined) : undefined
   );
+  const boundState = binding === null ? contentState : { ...contentState, ...binding };
   if (!hasNeedsInput || !isActionApproving()) {
-    return contentState;
+    return boundState;
   }
-  return { ...contentState, approving: true };
+  return { ...boundState, approving: true };
 }
 
 /**

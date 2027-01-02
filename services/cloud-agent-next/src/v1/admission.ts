@@ -3,6 +3,7 @@ import type { BillingPolicyAdmission, ComputeBillingPolicy } from '@kilocode/con
 import {
   CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION,
   CLOUDFLARE_CONTAINERS_INSTANCES,
+  getSandboxAllocation,
   getSandboxAllocationInstance,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
@@ -844,11 +845,11 @@ export type EnvironmentBuildTargetAdmission = {
 function builderAllocationForTarget(
   target: Extract<EnvironmentBuildTarget, { provider: 'cloudflare-containers' }>
 ): SandboxAllocation {
-  const allocation = allocationForProviderSize(
-    'kilo-managed',
-    target.instance === 'standard-4' ? 'large' : 'small'
-  );
-  if (allocation === null) {
+  const allocation = getSandboxAllocation({
+    provider: { id: 'cloudflare-containers', account: 'kilo' },
+    instanceType: target.instance,
+  });
+  if (allocation === undefined) {
     throw new Error(`No kilo-managed allocation serves builder instance ${target.instance}`);
   }
   return allocation;

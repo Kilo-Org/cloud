@@ -454,11 +454,11 @@ export function validateScopedWorkerPreparation(authority: CloudAgentAuthority, 
     gitUrl === undefined
       ? {}
       : parsed.platform === 'gitlab'
-        ? { gitlabProject: gitUrl.pathname.slice(1).replace(/\.git$/, '') }
+        ? { gitlabProject: gitUrl.pathname.slice(1).replace(/\.git$/i, '') }
         : parsed.platform === 'bitbucket'
           ? {
               bitbucketRepo: {
-                fullName: gitUrl.pathname.slice(1).replace(/\.git$/, ''),
+                fullName: gitUrl.pathname.slice(1).replace(/\.git$/i, ''),
                 workspaceUuid: parsed.bitbucketWorkspaceUuid,
                 repositoryUuid: parsed.bitbucketRepositoryUuid,
               },

@@ -211,6 +211,109 @@ export function normalizePrObservationEvent(
   return null;
 }
 
+type PrObservationCheck = z.infer<typeof shared.prCheckSchema>;
+type PrObservationThreadEvent = EventIdentity & {
+  kind: 'thread';
+  prNumber: number;
+  rootId: string | null;
+  threadId: string | null;
+  state: z.infer<typeof shared.prThreadStateSchema>;
+  fromComment: boolean;
+};
+
+function resetChecksForHead(state: shared.PrObservations, sha: string) {
+  if (state.headSha === sha) return;
+  state.headSha = sha;
+  state.checks = [];
+  state.checksTruncated = false;
+  state.checksObserved = false;
+  state.checksComplete = false;
+  if (state.mergeability?.headSha !== sha) state.mergeability = undefined;
+}
+
+function applyCheckTransition(
+  state: shared.PrObservations,
+  check: PrObservationCheck,
+  index: number | undefined
+): { index: number | undefined; stale: boolean } {
+  const old = index === undefined ? undefined : state.checks[index];
+  const next = { ...check };
+  next.outcome ??= shared.resolvePrCheckOutcome(next);
+  next.failed = next.outcome === 'failed';
+  if (old && index !== undefined) {
+    const nextId = BigInt(next.id);
+    const oldId = BigInt(old.id);
+    if (nextId < oldId || (nextId === oldId && next.attempt < old.attempt)) {
+      return { index, stale: true };
+    }
+    if (nextId === oldId && next.attempt === old.attempt) {
+      if (old.at && (!next.at || Date.parse(next.at) < Date.parse(old.at))) {
+        return { index, stale: true };
+      }
+      if (next.at === old.at && next.phase < old.phase) return { index, stale: true };
+      if (next.at === old.at && next.phase === old.phase) {
+        next.failed ||= old.failed;
+        if (old.failed || old.outcome === 'failed') {
+          next.failed = true;
+          next.outcome = 'failed';
+        }
+      }
+    }
+    state.checks[index] = next;
+    return { index, stale: false };
+  }
+  if (state.checks.length < shared.PR_OBSERVATION_LIMIT) {
+    const nextIndex = state.checks.length;
+    state.checks.push(next);
+    return { index: nextIndex, stale: false };
+  }
+  state.checksTruncated = true;
+  return { index: undefined, stale: false };
+}
+
+type ThreadTransition =
+  | { type: 'unknown' }
+  | { type: 'unchanged' }
+  | { type: 'updated'; index: number; previousThreadId: string | null }
+  | { type: 'added'; index: number }
+  | { type: 'truncated' };
+
+function applyThreadTransition(
+  state: shared.PrObservations,
+  event: PrObservationThreadEvent,
+  oldIndex: number | undefined
+): ThreadTransition {
+  const old = oldIndex === undefined ? undefined : state.threads[oldIndex];
+  if (!event.rootId && !old) {
+    state.threadsUnknown = true;
+    return { type: 'unknown' };
+  }
+  if (old && oldIndex !== undefined) {
+    if (event.fromComment) {
+      if (event.state === 'unknown') {
+        old.state = 'unknown';
+        state.threadsTruncated = true;
+      }
+      return { type: 'unchanged' };
+    }
+    const previousThreadId = old.threadId;
+    if (event.threadId) old.threadId = event.threadId;
+    // GitHub supplies no resolution revision; this cache reflects the last received action.
+    old.state = event.state;
+    return { type: 'updated', index: oldIndex, previousThreadId };
+  }
+  if (event.rootId) {
+    if (state.threads.length < shared.PR_OBSERVATION_LIMIT) {
+      const index = state.threads.length;
+      state.threads.push({ rootId: event.rootId, threadId: event.threadId, state: event.state });
+      return { type: 'added', index };
+    }
+    state.threadsTruncated = true;
+    return { type: 'truncated' };
+  }
+  return { type: 'unchanged' };
+}
+
 export function reducePrObservations(
   raw: unknown,
   currentHeadSha: string | null,
@@ -280,49 +383,13 @@ export function reducePrObservations(
       }
       resetIfNull();
       const current = state as shared.PrObservations;
-      if (current.headSha !== event.sha) {
-        current.headSha = event.sha;
-        current.checks = [];
-        current.checksTruncated = false;
-        current.checksObserved = false;
-        current.checksComplete = false;
-        if (current.mergeability?.headSha !== event.sha) current.mergeability = undefined;
-        checkIndexByKey.clear();
+      if (current.headSha !== event.sha) checkIndexByKey.clear();
+      resetChecksForHead(current, event.sha);
+      const existingIndex = checkIndexByKey.get(event.check.key);
+      const result = applyCheckTransition(current, event.check, existingIndex);
+      if (!result.stale && existingIndex === undefined && result.index !== undefined) {
+        checkIndexByKey.set(event.check.key, result.index);
       }
-      const index = checkIndexByKey.get(event.check.key);
-      const old = index === undefined ? undefined : current.checks[index];
-      const next = { ...event.check };
-      next.outcome ??= shared.resolvePrCheckOutcome(next);
-      next.failed = next.outcome === 'failed';
-      if (old && index !== undefined) {
-        const nextId = BigInt(next.id);
-        const oldId = BigInt(old.id);
-        if (nextId < oldId || (nextId === oldId && next.attempt < old.attempt)) {
-          stateIsValid = true;
-          continue;
-        }
-        if (nextId === oldId && next.attempt === old.attempt) {
-          if (old.at && (!next.at || Date.parse(next.at) < Date.parse(old.at))) {
-            stateIsValid = true;
-            continue;
-          }
-          if (next.at === old.at && next.phase < old.phase) {
-            stateIsValid = true;
-            continue;
-          }
-          if (next.at === old.at && next.phase === old.phase) {
-            next.failed ||= old.failed;
-            if (old.failed || old.outcome === 'failed') {
-              next.failed = true;
-              next.outcome = 'failed';
-            }
-          }
-        }
-        current.checks[index] = next;
-      } else if (current.checks.length < shared.PR_OBSERVATION_LIMIT) {
-        checkIndexByKey.set(event.check.key, current.checks.length);
-        current.checks.push(next);
-      } else current.checksTruncated = true;
       stateIsValid = true;
       continue;
     }
@@ -345,39 +412,17 @@ export function reducePrObservations(
         }
       }
     }
-    const old = oldIndex === undefined ? undefined : current.threads[oldIndex];
-    if (!event.rootId && !old) {
-      current.threadsUnknown = true;
-      stateIsValid = true;
-      continue;
-    }
-    if (old && oldIndex !== undefined) {
-      if (event.fromComment) {
-        if (event.state === 'unknown') {
-          old.state = 'unknown';
-          current.threadsTruncated = true;
-        }
-        stateIsValid = true;
-        continue;
+    const result = applyThreadTransition(current, event, oldIndex);
+    if (result.type === 'updated') {
+      if (event.threadId && result.previousThreadId !== event.threadId) {
+        if (result.previousThreadId !== null) removeThreadId(result.previousThreadId, result.index);
+        addThreadId(event.threadId, result.index);
       }
-      if (event.threadId && old.threadId !== event.threadId) {
-        if (old.threadId !== null) removeThreadId(old.threadId, oldIndex);
-        old.threadId = event.threadId;
-        addThreadId(event.threadId, oldIndex);
+    } else if (result.type === 'added') {
+      if (event.rootId !== null && !rootIndex.has(event.rootId)) {
+        rootIndex.set(event.rootId, result.index);
       }
-      // GitHub supplies no resolution revision; this cache reflects the last received action.
-      old.state = event.state;
-    } else if (event.rootId) {
-      if (current.threads.length < shared.PR_OBSERVATION_LIMIT) {
-        const newIndex = current.threads.length;
-        current.threads.push({
-          rootId: event.rootId,
-          threadId: event.threadId,
-          state: event.state,
-        });
-        if (!rootIndex.has(event.rootId)) rootIndex.set(event.rootId, newIndex);
-        if (event.threadId !== null) addThreadId(event.threadId, newIndex);
-      } else current.threadsTruncated = true;
+      if (event.threadId !== null) addThreadId(event.threadId, result.index);
     }
     stateIsValid = true;
   }
@@ -401,64 +446,17 @@ export function reducePrObservation(
   const finish = () => shared.withPrObservationSummary(state);
   if (event.kind === 'check') {
     if (event.sha !== currentHeadSha?.toLowerCase()) return parsed.success ? finish() : null;
-    if (state.headSha !== event.sha) {
-      state.headSha = event.sha;
-      state.checks = [];
-      state.checksTruncated = false;
-      state.checksObserved = false;
-      state.checksComplete = false;
-      if (state.mergeability?.headSha !== event.sha) state.mergeability = undefined;
-    }
+    resetChecksForHead(state, event.sha);
     const index = state.checks.findIndex(check => check.key === event.check.key);
-    const old = state.checks[index];
-    const next = { ...event.check };
-    next.outcome ??= shared.resolvePrCheckOutcome(next);
-    next.failed = next.outcome === 'failed';
-    if (old) {
-      const nextId = BigInt(next.id);
-      const oldId = BigInt(old.id);
-      if (nextId < oldId || (nextId === oldId && next.attempt < old.attempt)) return finish();
-      if (nextId === oldId && next.attempt === old.attempt) {
-        if (old.at && (!next.at || Date.parse(next.at) < Date.parse(old.at))) return finish();
-        if (next.at === old.at && next.phase < old.phase) return finish();
-        if (next.at === old.at && next.phase === old.phase) {
-          next.failed ||= old.failed;
-          if (old.failed || old.outcome === 'failed') {
-            next.failed = true;
-            next.outcome = 'failed';
-          }
-        }
-      }
-      state.checks[index] = next;
-    } else if (state.checks.length < shared.PR_OBSERVATION_LIMIT) state.checks.push(next);
-    else state.checksTruncated = true;
+    applyCheckTransition(state, event.check, index === -1 ? undefined : index);
     return finish();
   }
   state.threadsObserved = true;
-  const old = state.threads.find(
+  const found = state.threads.findIndex(
     thread =>
       thread.rootId === event.rootId ||
       (event.threadId !== null && thread.threadId === event.threadId)
   );
-  if (!event.rootId && !old) {
-    state.threadsUnknown = true;
-    return finish();
-  }
-  if (old) {
-    if (event.fromComment) {
-      if (event.state === 'unknown') {
-        old.state = 'unknown';
-        state.threadsTruncated = true;
-      }
-      return finish();
-    }
-    if (event.threadId) old.threadId = event.threadId;
-    // GitHub supplies no resolution revision; this cache reflects the last received action.
-    old.state = event.state;
-  } else if (event.rootId) {
-    if (state.threads.length < shared.PR_OBSERVATION_LIMIT)
-      state.threads.push({ rootId: event.rootId, threadId: event.threadId, state: event.state });
-    else state.threadsTruncated = true;
-  }
+  applyThreadTransition(state, event, found === -1 ? undefined : found);
   return finish();
 }

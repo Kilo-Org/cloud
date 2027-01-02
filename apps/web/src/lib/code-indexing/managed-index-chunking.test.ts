@@ -1,4 +1,9 @@
-import { streamChunks, streamIndexedChunks, type ChunkMetadata } from '../managed-index-chunking';
+import {
+  streamChunks,
+  streamIndexedChunks,
+  type ChunkerConfig,
+  type ChunkMetadata,
+} from '../managed-index-chunking';
 
 function createStreamFromString(content: string): ReadableStream<string> {
   return new ReadableStream({
@@ -12,7 +17,7 @@ function createStreamFromString(content: string): ReadableStream<string> {
 async function collectChunks(
   stream: ReadableStream<string>,
   metadata: ChunkMetadata,
-  config?: { maxChunkChars?: number; minChunkChars?: number; overlapLines?: number }
+  config?: Partial<ChunkerConfig>
 ) {
   const chunks = [];
   for await (const chunk of streamChunks(stream, metadata, config)) {
@@ -58,7 +63,7 @@ describe('streamChunks', () => {
       const chunks = await collectChunks(stream, baseMetadata, {
         maxChunkChars: 100,
         minChunkChars: 10,
-        overlapLines: 2,
+        overlapChars: 14,
       });
 
       expect(chunks.length).toBeGreaterThan(0);
@@ -76,7 +81,7 @@ describe('streamChunks', () => {
       const chunks = await collectChunks(stream, baseMetadata, {
         maxChunkChars: 100,
         minChunkChars: 10,
-        overlapLines: 2,
+        overlapChars: 14,
       });
 
       expect(chunks).toHaveLength(1);
@@ -92,7 +97,7 @@ describe('streamChunks', () => {
       const chunks = await collectChunks(stream, baseMetadata, {
         maxChunkChars: 100,
         minChunkChars: 10,
-        overlapLines: 2,
+        overlapChars: 14,
       });
 
       expect(chunks).toHaveLength(0);
@@ -108,7 +113,7 @@ describe('streamChunks', () => {
       const chunks = await collectChunks(stream, baseMetadata, {
         maxChunkChars: 100,
         minChunkChars: 10,
-        overlapLines: 2,
+        overlapChars: 14,
       });
 
       expect(chunks.length).toBeGreaterThan(0);
@@ -128,7 +133,7 @@ describe('streamChunks', () => {
       const chunks = await collectChunks(stream, baseMetadata, {
         maxChunkChars: 100,
         minChunkChars: 10,
-        overlapLines: 2,
+        overlapChars: 14,
       });
 
       expect(chunks.length).toBe(0);
@@ -143,7 +148,7 @@ describe('streamChunks', () => {
       const chunks = await collectChunks(stream, baseMetadata, {
         maxChunkChars: 100,
         minChunkChars: 10,
-        overlapLines: 2,
+        overlapChars: 14,
       });
 
       const allContent = chunks.map(c => c.codeChunk).join('\n');
@@ -164,7 +169,7 @@ describe('streamChunks', () => {
       const chunks = await collectChunks(stream, baseMetadata, {
         maxChunkChars: 100,
         minChunkChars: 10,
-        overlapLines: 2,
+        overlapChars: 14,
       });
 
       const allContent = chunks.map(c => c.codeChunk).join('\n');
@@ -181,7 +186,7 @@ describe('streamChunks', () => {
       const chunks = await collectChunks(stream, baseMetadata, {
         maxChunkChars: 100,
         minChunkChars: 10,
-        overlapLines: 2,
+        overlapChars: 14,
       });
 
       const allContent = chunks.map(c => c.codeChunk).join('\n');
@@ -199,7 +204,7 @@ describe('streamChunks', () => {
       const chunks = await collectChunks(stream, baseMetadata, {
         maxChunkChars: 100,
         minChunkChars: 10,
-        overlapLines: 2,
+        overlapChars: 14,
       });
 
       expect(chunks).toHaveLength(0);
@@ -213,7 +218,7 @@ describe('streamChunks', () => {
       const chunks = await collectChunks(stream, baseMetadata, {
         maxChunkChars: 100,
         minChunkChars: 10,
-        overlapLines: 2,
+        overlapChars: 14,
       });
 
       const allContent = chunks.map(c => c.codeChunk).join('\n');
@@ -232,7 +237,7 @@ describe('streamChunks', () => {
       const chunks = await collectChunks(stream, baseMetadata, {
         maxChunkChars: 50,
         minChunkChars: 10,
-        overlapLines: 3,
+        overlapChars: 21,
       });
 
       expect(chunks.length).toBeGreaterThan(1);
@@ -241,10 +246,7 @@ describe('streamChunks', () => {
         const currentChunkLines = chunks[i].codeChunk.split('\n');
         const nextChunkLines = chunks[i + 1].codeChunk.split('\n');
 
-        const overlapFound = currentChunkLines
-          .slice(-3)
-          .some(line => nextChunkLines.includes(line));
-        expect(overlapFound).toBe(true);
+        expect(nextChunkLines.slice(0, 3)).toEqual(currentChunkLines.slice(-3));
       }
     });
 
@@ -256,7 +258,7 @@ describe('streamChunks', () => {
       const chunks = await collectChunks(stream, baseMetadata, {
         maxChunkChars: 50,
         minChunkChars: 10,
-        overlapLines: 2,
+        overlapChars: 14,
       });
 
       expect(chunks[0].startLine).toBe(1);
@@ -280,7 +282,7 @@ describe('streamChunks', () => {
       const chunks = await collectChunks(stream, baseMetadata, {
         maxChunkChars: 100,
         minChunkChars: 10,
-        overlapLines: 2,
+        overlapChars: 14,
       });
 
       for (const chunk of chunks) {
@@ -305,7 +307,7 @@ describe('streamChunks', () => {
       const chunks = await collectChunks(stream, baseMetadata, {
         maxChunkChars: 50,
         minChunkChars: 10,
-        overlapLines: 2,
+        overlapChars: 14,
       });
 
       const lineNumbers = new Set<number>();
@@ -328,7 +330,7 @@ describe('streamChunks', () => {
       const chunks = await collectChunks(stream, baseMetadata, {
         maxChunkChars: 100,
         minChunkChars: 10,
-        overlapLines: 2,
+        overlapChars: 14,
       });
 
       const allContent = chunks.map(c => c.codeChunk).join('\n');
@@ -354,7 +356,7 @@ describe('streamChunks', () => {
       const chunks = await collectChunks(stream, baseMetadata, {
         maxChunkChars: 100,
         minChunkChars: 10,
-        overlapLines: 2,
+        overlapChars: 14,
       });
 
       const allContent = chunks.map(c => c.codeChunk).join('\n');
@@ -369,7 +371,7 @@ describe('streamChunks', () => {
       const chunks = await collectChunks(stream, baseMetadata, {
         maxChunkChars: 100,
         minChunkChars: 10,
-        overlapLines: 2,
+        overlapChars: 14,
       });
 
       const allContent = chunks.map(c => c.codeChunk).join('\n');
@@ -386,7 +388,7 @@ describe('streamChunks', () => {
       const chunks = await collectChunks(stream, baseMetadata, {
         maxChunkChars: 100,
         minChunkChars: 10,
-        overlapLines: 2,
+        overlapChars: 14,
       });
 
       const allContent = chunks.map(c => c.codeChunk).join('\n');

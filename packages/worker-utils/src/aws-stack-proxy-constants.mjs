@@ -6,3 +6,11 @@ export const AWS_STACK_PROXY_VM_PORT = 3129;
  * and DHCP points sandbox DNS at it, so a sandbox can name the signature endpoint.
  */
 export const AWS_STACK_PROXY_VM_ADDRESS = '10.84.0.10';
+/** Worker route the release workflow calls to verify the rollout reached every target. */
+export const AWS_STACK_PROXY_RELEASE_HEALTH_PATH = '/internal/aws-stack-proxy/health';
+/** Prefix of the Worker's WebSocket link route; the installation id sits between prefix and suffix. */
+export const AWS_STACK_PROXY_LINK_PATH_PREFIX = '/aws-stack-proxy/';
+/** Suffix of the Worker's WebSocket link route. */
+export const AWS_STACK_PROXY_LINK_PATH_SUFFIX = '/link';
+/** OIDC audience the release workflow mints its health-check token for. */
+export const AWS_STACK_PROXY_RELEASE_HEALTH_OIDC_AUDIENCE = 'byoc-proxy-health';

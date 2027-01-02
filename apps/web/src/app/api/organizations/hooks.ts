@@ -774,62 +774,6 @@ export function useOrganizationSubscriptionLink() {
   const trpc = useTRPC();
   return useMutation(trpc.organizations.subscription.getSubscriptionStripeUrl.mutationOptions());
 }
-export function useCancelOrganizationSubscription() {
-  const trpc = useTRPC();
-  const onSuccess = useInvalidateAllOrganizationData();
-
-  return useMutation(
-    trpc.organizations.subscription.cancel.mutationOptions({
-      onSuccess,
-    })
-  );
-}
-
-export function useStopOrganizationSubscriptionCancellation() {
-  const trpc = useTRPC();
-  const onSuccess = useInvalidateAllOrganizationData();
-
-  return useMutation(
-    trpc.organizations.subscription.stopCancellation.mutationOptions({
-      onSuccess,
-    })
-  );
-}
-
-export function useChangeBillingCycle() {
-  const trpc = useTRPC();
-  const onSuccess = useInvalidateAllOrganizationData();
-  return useMutation(
-    trpc.organizations.subscription.changeBillingCycle.mutationOptions({
-      onSuccess,
-    })
-  );
-}
-
-export function useCancelBillingCycleChange() {
-  const trpc = useTRPC();
-  const onSuccess = useInvalidateAllOrganizationData();
-  return useMutation(
-    trpc.organizations.subscription.cancelBillingCycleChange.mutationOptions({
-      onSuccess,
-    })
-  );
-}
-
-export function useUpdateOrganizationSeatCount() {
-  const trpc = useTRPC();
-  const onSuccess = useInvalidateAllOrganizationData();
-  return useMutation(
-    trpc.organizations.subscription.updateSeatCount.mutationOptions({
-      onSuccess,
-    })
-  );
-}
-
-export function useGetCustomerPortalUrl() {
-  const trpc = useTRPC();
-  return useMutation(trpc.organizations.subscription.getCustomerPortalUrl.mutationOptions());
-}
 
 /// SSO DOMAIN HOOKS ///
 

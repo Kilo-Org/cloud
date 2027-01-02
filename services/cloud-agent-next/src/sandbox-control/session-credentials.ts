@@ -745,7 +745,7 @@ export function canonicalRepositoryUrl(
       diagnostic?.record({ grantPhase: 'validation', grantFailureReason: 'repository_url' });
       invalidCredentials();
     }
-    const path = url.pathname.replace(/\.git$/, '').slice(1);
+    const path = url.pathname.replace(/\.git$/i, '').slice(1);
     if (
       path.split('/').length < 2 ||
       path.split('/').some(part => !/^[A-Za-z0-9_.-]+$/.test(part) || part === '.' || part === '..')

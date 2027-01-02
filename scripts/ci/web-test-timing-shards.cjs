@@ -16,6 +16,48 @@ const API_ROUTE_WEIGHT = 3;
 const UNIT_WEIGHT = 1;
 const FILE_SIZE_WEIGHT_BYTES = 40_000;
 
+// Files that occupied the 96-shard web-test tail on 2027-01-02 (shards 30,
+// 14, 21, 52, and 46). Their path categories underestimate measured duration
+// by 2-11x, so LPT packed several of them onto one shard. Give each its
+// measured weight (ceil(measuredMs / 1300), preserving the category scale)
+// so LPT spreads them instead of stacking them.
+const HEAVY_FILE_WEIGHTS = Object.freeze({
+  'apps/web/src/app/api/auth/pending-link/email-code/route.test.ts': 5,
+  'apps/web/src/app/api/auto-routing/mode/route.test.ts': 8,
+  'apps/web/src/app/api/device-auth/token/route.test.ts': 6,
+  'apps/web/src/lib/auto-routing-analytics/turn-row-source.continuations.test.ts': 24,
+  'apps/web/src/lib/discord-bot.test.ts': 7,
+  'apps/web/src/lib/integrations/github-apps-service.test.ts': 7,
+  'apps/web/src/lib/kilo-pass-org/service.test.ts': 10,
+  'apps/web/src/lib/kilo-pass/google-play-notifications.test.ts': 5,
+  'apps/web/src/lib/kiloclaw/kiloclaw-subscription-alignment-script.test.ts': 6,
+  'apps/web/src/lib/kiloclaw/personal-subscription-destroy-collapse.test.ts': 8,
+  'apps/web/src/lib/security-agent/db/security-audit-report.test.ts': 17,
+  'apps/web/src/lib/stripe/index.test.ts': 20,
+  'apps/web/src/lib/user/soft-delete-user.test.ts': 38,
+  'apps/web/src/routers/admin-read-proxy-router.test.ts': 10,
+  'apps/web/src/routers/admin-session-traces.test.ts': 16,
+  'apps/web/src/routers/admin/byok-only-providers-router.test.ts': 10,
+  'apps/web/src/routers/admin/preferred-provider-order-router.test.ts': 7,
+  'apps/web/src/routers/admin/support-access-router.test.ts': 20,
+  'apps/web/src/routers/cloud-agent-next-failures-router.test.ts': 10,
+  'apps/web/src/routers/kiloclaw-billing-router.status.test.ts': 20,
+  'apps/web/src/routers/linear-router.test.ts': 7,
+  'apps/web/src/routers/organizations/organization-onboarding-router.test.ts': 7,
+  'apps/web/src/routers/organizations/organization-sso-domain-writer.test.ts': 16,
+  'apps/web/src/routers/platform-integrations-router.test.ts': 13,
+  'apps/web/src/routers/usage-analytics-sources.test.ts': 45,
+  'apps/web/src/routers/user-router.notification-history.test.ts': 14,
+  'packages/web-shared/src/lib/ai-gateway/gateway-settings-candidates.test.ts': 7,
+  'packages/web-shared/src/lib/ai-gateway/providers/get-provider.partner-custom-llm.test.ts': 6,
+});
+function heavyFileWeight(normalized) {
+  for (const [suffix, weight] of Object.entries(HEAVY_FILE_WEIGHTS)) {
+    if (normalized === suffix || normalized.endsWith(`/${suffix}`)) return weight;
+  }
+  return 0;
+}
+
 function statSizeBytes(testPath, sizeCache) {
   if (sizeCache?.has(testPath)) return sizeCache.get(testPath);
   let size = 0;
@@ -61,7 +103,7 @@ function categoryWeight(testPath, normalized) {
 function testWeight(testPath, sizeCache) {
   const normalized = testPath.replace(/\\/g, '/');
   const sizeWeight = Math.ceil(statSizeBytes(testPath, sizeCache) / FILE_SIZE_WEIGHT_BYTES);
-  return Math.max(categoryWeight(testPath, normalized), sizeWeight);
+  return Math.max(categoryWeight(testPath, normalized), sizeWeight, heavyFileWeight(normalized));
 }
 
 /**

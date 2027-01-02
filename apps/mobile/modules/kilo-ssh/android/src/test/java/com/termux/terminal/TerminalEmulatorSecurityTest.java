@@ -98,6 +98,22 @@ public class TerminalEmulatorSecurityTest {
             "\u001b[200~a\rb\u001b[201~",
             new String(transport.written.toByteArray(), StandardCharsets.UTF_8)
         );
+
+        transport.written.reset();
+        feed(emulator, "\u001b[?2004l");
+        emulator.paste("a\u0000b\u0003c\u0004d\u0008e\u000bf\u000cg\u000fh\u001ai\u001bj\u001fk\u007fl");
+        assertEquals(
+            "abcdefghijkl",
+            new String(transport.written.toByteArray(), StandardCharsets.UTF_8)
+        );
+
+        transport.written.reset();
+        feed(emulator, "\u001b[?2004h");
+        emulator.paste("\u0003\u0004\u000b\u000c\u000f\u001a\u001b\u007f\u0085");
+        assertEquals(
+            "",
+            new String(transport.written.toByteArray(), StandardCharsets.UTF_8)
+        );
     }
 
     @Test

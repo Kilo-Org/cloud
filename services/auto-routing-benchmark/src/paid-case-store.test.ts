@@ -2887,8 +2887,24 @@ describe('staging reuse and paused reopen', () => {
       sqlText.includes('INSERT INTO paid_benchmark_request_cases')
     );
     expect(insert).toBeDefined();
-    expect(insert).toContain('WITH staged_slots AS MATERIALIZED');
+    expect(insert).toContain('minimum_prompt_revisions AS MATERIALIZED');
+    expect(insert?.match(/minimum_prompt_revisions AS MATERIALIZED/g)).toHaveLength(1);
+    expect(insert).not.toContain('json_type');
     expect(insert?.match(/case_results AS stored/g)).toHaveLength(1);
+
+    markPaidCasesReusedBatchStatements(capturingDb, {
+      requestId: 'request-a',
+      cases: [{ key: stageKey('case-1'), coveredByKilo: false, requireEvidence: true }],
+      evidence: {
+        router: 'efficient',
+        engineIdentity: ENGINE,
+        repetitions: 1,
+        minimumRevisions: { 'case-1': 1 },
+      },
+    });
+    const reuseWrite = captured.find(sqlText => sqlText.includes('evidence_scope'));
+    expect(reuseWrite?.match(/minimum_prompt_revisions AS MATERIALIZED/g)).toHaveLength(1);
+    expect(reuseWrite).not.toContain('json_type');
   });
 
   it('stages reused and unusable settled slots in one batch', async () => {

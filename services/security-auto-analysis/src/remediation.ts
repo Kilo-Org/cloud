@@ -60,6 +60,7 @@ import {
   ApplyAutoRemediationCommandSchema,
   CancelRemediationRequestSchema,
   ManualRemediationStartRequestSchema,
+  escapeUntrustedBlockText,
   escapeUntrustedJson,
   resolveSecurityAgentModels,
   toSecurityAgentCommandOwner,
@@ -462,10 +463,6 @@ function buildFindingUrl(env: Env, findingId: string): string {
   const baseUrl =
     env.SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL?.replace(/\/$/, '') ?? 'https://app.kilo.ai';
   return `${baseUrl}/security-agent/findings?findingId=${findingId}`;
-}
-
-function escapeUntrustedBlockText(value: string): string {
-  return value.replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 export function buildRemediationPrompt(params: {

@@ -23,14 +23,18 @@ import type { Env } from '../types.js';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import type { QueueAckResponse } from '../router/schemas.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
-import type {} from '../control-plane/session/session-do.js';
+import type { SessionRuntimeAuthorizationStatus } from '../control-plane/session/session-do.js';
 import { QUEUED_MESSAGE_LIMIT } from '../control-plane/session/messages.js';
 import {
   buildControlPlaneMessagePayload,
   ControlPlaneMessageInputError,
 } from './control-plane-session-input.js';
 import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol.js';
-import { preflightExistingPromptModel, preflightSessionRuntime } from './model-preflight.js';
+import {
+  assertPrefetchedMetadataIdentity,
+  preflightExistingPromptModel,
+  preflightSessionRuntime,
+} from './model-preflight.js';
 import { sendSessionDO } from './session-send-rpc.js';
 import { readSessionDO } from './session-read-rpc.js';
 import {
@@ -53,6 +57,8 @@ import { assertSandboxV1Enabled, assertWorkspaceEntitled } from '../v1/admission
 import { V1Failure, invalid } from '../v1/errors.js';
 import { requireSandbox } from '../v1/workspaces.js';
 import { ISOLATED_REPOSITORY_MODEL } from '../kilo/isolated-repository-gateway.js';
+
+export { assertPrefetchedMetadataIdentity } from './model-preflight.js';
 
 type AdmissionFailureCode = Extract<SessionMessageAdmissionResult, { success: false }>['code'];
 type NonTransientExecutionCode = Exclude<AdmissionFailureCode, RetryableResultCode>;
@@ -145,6 +151,11 @@ export type QueueMessageContext = {
   /** The request's cancellation signal, when the caller has one. */
   signal?: AbortSignal;
   /**
+   * Bot authorization already validated locally and still in flight. Prompt
+   * admission overlaps it with the Wave A reads and checks it before any write.
+   */
+  pendingAuthorization?: Promise<void>;
+  /**
    * Set only by `/v1` admission paths that already enforced sandbox-v1 rollout,
    * workspace entitlement, and the isolated-repository model policy.
    */
@@ -213,20 +224,6 @@ async function assertSandboxV1MessageAdmission(input: {
   }
 }
 
-export function assertPrefetchedMetadataIdentity(
-  prefetched: SessionMetadata | null | undefined,
-  userId: string,
-  cloudAgentSessionId: string
-): void {
-  if (prefetched == null) return;
-  if (
-    prefetched.identity.userId !== userId ||
-    prefetched.identity.sessionId !== cloudAgentSessionId
-  ) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session metadata identity mismatch' });
-  }
-}
-
 export type RuntimeAuthorizationInspection = {
   workspaceSessionId: string | undefined;
   decodedClaims: unknown;
@@ -234,18 +231,28 @@ export type RuntimeAuthorizationInspection = {
   expectedOldId?: string;
 };
 
+export type RuntimeAuthorizationInspectionResolution =
+  | { needsStatus: false; inspection: RuntimeAuthorizationInspection }
+  | {
+      needsStatus: true;
+      claims: unknown;
+      cloudAgentScoped: boolean;
+      authToken: string | undefined;
+    };
+
 /**
- * Read-only half of runtime-authorization preflight: decides whether the send
- * may proceed on its current authorization, must recover an expired one, or is
- * refused. Performs no writes so it can run alongside the other Wave A reads.
+ * Decides locally whether the caller's runtime-authorization status must be
+ * read, so Wave A can start the single Session DO read only when it is needed.
  */
-export async function inspectRuntimeAuthorizationStatus(
-  cloudAgentSessionId: string,
+export function resolveRuntimeAuthorizationInspection(
   ctx: QueueMessageContext
-): Promise<RuntimeAuthorizationInspection> {
+): RuntimeAuthorizationInspectionResolution {
   const authToken = ctx.authToken;
   if (!authToken && !ctx.utsWrite && !ctx.requireRuntimeAuthorization) {
-    return { workspaceSessionId: undefined, decodedClaims: null };
+    return {
+      needsStatus: false,
+      inspection: { workspaceSessionId: undefined, decodedClaims: null },
+    };
   }
   const claims = authToken ? jwt.decode(authToken) : null;
   const scoped = claims !== null && typeof claims === 'object';
@@ -254,19 +261,26 @@ export async function inspectRuntimeAuthorizationStatus(
     !ctx.requireRuntimeAuthorization &&
     (!scoped || !('aud' in claims || 'tokenPurpose' in claims || 'credentialExchange' in claims))
   ) {
-    return { workspaceSessionId: undefined, decodedClaims: claims };
+    return {
+      needsStatus: false,
+      inspection: { workspaceSessionId: undefined, decodedClaims: claims },
+    };
   }
   const cloudAgentScoped = scoped && 'cloudAgentAuthority' in claims;
-  const sessionId = cloudAgentSessionId as SessionId;
-  const budget = ctx.replayBudget ?? createDOReplayBudget();
-  const state = await readSessionDO(
-    ctx.env,
-    ctx.userId,
-    sessionId,
-    'getRuntimeAuthorizationStatus',
-    async stub => stub.getRuntimeAuthorizationStatus(),
-    budget
-  );
+  return { needsStatus: true, claims, cloudAgentScoped, authToken };
+}
+
+/**
+ * Turns one stored runtime-authorization status into the inspection the send
+ * stages consume, preserving the refusal and expiry rules in one place.
+ */
+export function interpretRuntimeAuthorizationStatus(
+  cloudAgentSessionId: string,
+  ctx: QueueMessageContext,
+  state: SessionRuntimeAuthorizationStatus,
+  resolution: Extract<RuntimeAuthorizationInspectionResolution, { needsStatus: true }>
+): RuntimeAuthorizationInspection {
+  const claims = resolution.claims;
   // `legacy` is a credential-compatibility status for a stored authorization,
   // not the retired `agent_*` session plane.
   if (state.state === 'legacy' || state.state === 'active') {
@@ -280,7 +294,7 @@ export async function inspectRuntimeAuthorizationStatus(
     );
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
   }
-  if (cloudAgentScoped || !authToken) {
+  if (resolution.cloudAgentScoped || !resolution.authToken) {
     logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'preflight', 'delegation_expired');
     if (ctx.utsWrite === 'personal-runtime-control') {
       throw new TRPCError({
@@ -296,6 +310,30 @@ export async function inspectRuntimeAuthorizationStatus(
     decodedClaims: claims,
     expectedOldId: state.id,
   };
+}
+
+/**
+ * Read-only half of runtime-authorization preflight: decides whether the send
+ * may proceed on its current authorization, must recover an expired one, or is
+ * refused. Performs no writes so it can run alongside the other Wave A reads.
+ */
+export async function inspectRuntimeAuthorizationStatus(
+  cloudAgentSessionId: string,
+  ctx: QueueMessageContext
+): Promise<RuntimeAuthorizationInspection> {
+  const resolution = resolveRuntimeAuthorizationInspection(ctx);
+  if (!resolution.needsStatus) return resolution.inspection;
+  const sessionId = cloudAgentSessionId as SessionId;
+  const budget = ctx.replayBudget ?? createDOReplayBudget();
+  const state = await readSessionDO(
+    ctx.env,
+    ctx.userId,
+    sessionId,
+    'getRuntimeAuthorizationStatus',
+    async stub => stub.getRuntimeAuthorizationStatus(),
+    budget
+  );
+  return interpretRuntimeAuthorizationStatus(cloudAgentSessionId, ctx, state, resolution);
 }
 
 /**
@@ -496,8 +534,12 @@ export async function preflightAndAdmitPromptMessage<T>(
   admit: (input: QueueMessageInput, ctx: QueueMessageContext) => Promise<T>
 ): Promise<T> {
   const prefetched = ctx.prefetchedMetadata;
+  const authorizationResult = ctx.pendingAuthorization?.then(
+    () => ({ ok: true as const }),
+    (error: unknown) => ({ ok: false as const, error })
+  );
   assertPrefetchedMetadataIdentity(prefetched, ctx.userId, input.cloudAgentSessionId);
-  const [metadataResult, statusResult] = await Promise.allSettled([
+  const [metadataResult, statusResult, authResult] = await Promise.allSettled([
     preflightSessionRuntime({
       env: ctx.env,
       ctx: ctx.executionCtx,
@@ -508,7 +550,10 @@ export async function preflightAndAdmitPromptMessage<T>(
       ...(prefetched === undefined ? {} : { metadata: prefetched }),
     }),
     inspectRuntimeAuthorizationStatus(input.cloudAgentSessionId, ctx),
+    authorizationResult ?? Promise.resolve({ ok: true as const }),
   ]);
+  if (authResult.status === 'rejected') throw authResult.reason;
+  if (!authResult.value.ok) throw authResult.value.error;
   if (metadataResult.status === 'rejected') throw metadataResult.reason;
   if (statusResult.status === 'rejected') throw statusResult.reason;
   return preflightAndAdmitContinuation(input, ctx, procedure, admit, {

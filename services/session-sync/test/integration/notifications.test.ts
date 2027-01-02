@@ -1,8 +1,14 @@
 import { SESSION_TITLE_MAX_CHARS } from '@kilocode/session-ingest-contracts';
 import { SELF, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+
+import type { Env } from '../../src/env';
+import { notifications } from '../../src/notifications/routes';
+import * as secrets from '../../src/secrets';
+import { sessionSyncTestSecrets } from '../sts-secrets';
 
 import {
   getSessionNotificationsDOStub,
@@ -97,6 +103,56 @@ async function reconstruct(
     }
     await callback(restored, state);
   });
+}
+
+function ticketRequest(token?: string): Request {
+  return new Request('https://session-sync.test/notifications/ticket', {
+    method: 'POST',
+    ...(token === undefined ? {} : { headers: { authorization: `Bearer ${token}` } }),
+  });
+}
+
+function ticketEnv(overrides: Partial<Env> = {}): Env {
+  return {
+    ...testEnv,
+    SESSION_SYNC_LOCAL_SECRET_BINDINGS: 'true',
+    SESSION_SYNC_SECRET: sessionSyncTestSecrets.SESSION_SYNC_SECRET,
+    ...overrides,
+  };
+}
+
+async function signedGrant(
+  principal: Principal,
+  options: {
+    payload?: Record<string, unknown>;
+    iat?: number;
+    exp?: number;
+    issuer?: string;
+    audience?: string;
+  } = {}
+): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT({
+    version: 1,
+    tenant: principal.tenant,
+    env: testEnv.ENVIRONMENT,
+    ...(options.payload ?? {}),
+  })
+    .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+    .setIssuer(options.issuer ?? 'session-sync')
+    .setAudience(options.audience ?? 'session-sync')
+    .setSubject(principal.userID)
+    .setIssuedAt(options.iat ?? now)
+    .setExpirationTime(options.exp ?? now + 60)
+    .sign(new TextEncoder().encode(sessionSyncTestSecrets.SESSION_SYNC_SECRET));
+}
+
+function utsAccessToken(): string {
+  const header = btoa(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt' }))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replace(/=+$/, '');
+  return `${header}.e30.c2ln`;
 }
 
 async function fixture() {
@@ -911,6 +967,140 @@ describe('session notifications', () => {
     });
     await f.stream.barrier();
     expect(f.stream.events.filter(event => event.type === 'session.deleted')).toHaveLength(1);
+  });
+
+  it('verifies a legacy sync grant once and reuses its signing key for the ticket', async () => {
+    const principal = personal(`ticket-once-${crypto.randomUUID()}`);
+    const limit = vi.fn(async () => ({ success: true }));
+    const reads = vi.spyOn(secrets, 'readSessionSyncSecret');
+    try {
+      const response = await notifications.fetch(ticketRequest(await grant(principal)), {
+        ...ticketEnv(),
+        USER_REQUEST_LIMITER: { limit } as unknown as Env['USER_REQUEST_LIMITER'],
+      });
+      expect(response.status).toBe(200);
+      const body = z
+        .object({ ticket: z.string(), expiresAt: z.string() })
+        .parse(await response.json());
+      expect(body.ticket.split('.')).toHaveLength(3);
+      expect(limit).toHaveBeenCalledExactlyOnceWith({ key: principal.userID });
+      expect(reads).toHaveBeenCalledTimes(1);
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
+  it('rate-limits verified legacy grants before signing notification tickets', async () => {
+    const principal = personal(`ticket-limited-${crypto.randomUUID()}`);
+    const limit = vi.fn(async () => ({ success: false }));
+    const reads = vi.spyOn(secrets, 'readSessionSyncSecret');
+    try {
+      const response = await notifications.fetch(ticketRequest(await grant(principal)), {
+        ...ticketEnv(),
+        USER_REQUEST_LIMITER: { limit } as unknown as Env['USER_REQUEST_LIMITER'],
+      });
+      expect(response.status).toBe(429);
+      expect(await response.json()).toMatchObject({ error: { code: 'rate_limited' } });
+      expect(limit).toHaveBeenCalledExactlyOnceWith({ key: principal.userID });
+      expect(reads).toHaveBeenCalledTimes(1);
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
+  it.each([
+    ['a PAT', `kilo_pat_${'A'.repeat(49)}`],
+    ['a UTS access token', utsAccessToken()],
+  ])('rejects %s before the feed, database, key lookup, or limiter', async (_name, token) => {
+    const limit = vi.fn(async () => ({ success: true }));
+    const feed = {
+      head: vi.fn(async () => ({ status: 'unavailable' as const })),
+      list: vi.fn(async () => ({ status: 'unavailable' as const })),
+      bootstrap: vi.fn(async () => ({ status: 'unavailable' as const })),
+      jwks: vi.fn(async () => ({ status: 'unavailable' as const })),
+    };
+    const reads = vi.spyOn(secrets, 'readSessionSyncSecret');
+    try {
+      const response = await notifications.fetch(ticketRequest(token), {
+        ...ticketEnv(),
+        USER_REQUEST_LIMITER: { limit } as unknown as Env['USER_REQUEST_LIMITER'],
+        UTS_FEED: feed as unknown as Env['UTS_FEED'],
+        HYPERDRIVE: {
+          connectionString: 'postgresql://synthetic:synthetic@127.0.0.1:1/none',
+        } as Hyperdrive,
+      });
+      expect(response.status).toBe(401);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({
+        error: { code: 'invalid_grant', message: 'A legacy sync grant is required' },
+      });
+      expect(limit).not.toHaveBeenCalled();
+      for (const method of Object.values(feed)) expect(method).not.toHaveBeenCalled();
+      expect(reads).not.toHaveBeenCalled();
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
+  it('preserves missing bearer, missing environment, and invalid grant responses', async () => {
+    const principal = personal(`ticket-errors-${crypto.randomUUID()}`);
+    const now = Math.floor(Date.now() / 1000);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const reads = vi.spyOn(secrets, 'readSessionSyncSecret');
+    try {
+      const missing = await notifications.fetch(ticketRequest(), ticketEnv());
+      expect(missing.status).toBe(401);
+      expect(missing.headers.get('cache-control')).toBe('no-store');
+      expect(await missing.json()).toEqual({
+        error: { code: 'unauthenticated', message: 'A sync grant is required' },
+      });
+
+      const unconfigured = await notifications.fetch(ticketRequest(await grant(principal)), {
+        ...ticketEnv(),
+        ENVIRONMENT: undefined,
+      });
+      expect(unconfigured.status).toBe(503);
+      expect(unconfigured.headers.get('cache-control')).toBe('no-store');
+      expect(await unconfigured.json()).toEqual({
+        error: { code: 'auth_unavailable', message: 'Authentication is temporarily unavailable' },
+      });
+      expect(reads).not.toHaveBeenCalled();
+
+      const invalidTokens = [
+        'not-a-grant',
+        await signedGrant(principal, { iat: now - 120, exp: now - 60 }),
+        await signedGrant(principal, { iat: now + 30, exp: now + 60 }),
+        await signedGrant(principal, { payload: { env: 'production' } }),
+        await signedGrant(principal, { issuer: 'kilo' }),
+        await signedGrant(principal, { audience: 'kilo-api' }),
+      ];
+      for (const token of invalidTokens) {
+        const response = await notifications.fetch(ticketRequest(token), ticketEnv());
+        expect(response.status).toBe(401);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expect(await response.json()).toEqual({
+          error: { code: 'invalid_grant', message: 'The sync grant is invalid or expired' },
+        });
+      }
+      expect(reads).toHaveBeenCalledTimes(invalidTokens.length);
+
+      const outage = await notifications.fetch(ticketRequest(await grant(principal)), {
+        ...ticketEnv(),
+        SESSION_SYNC_SECRET: undefined,
+      });
+      expect(outage.status).toBe(503);
+      expect(outage.headers.get('cache-control')).toBe('no-store');
+      expect(await outage.json()).toEqual({
+        error: { code: 'auth_unavailable', message: 'Authentication is temporarily unavailable' },
+      });
+      expect(log).toHaveBeenCalledWith('Session sync auth dependency failure', {
+        operation: 'authorize',
+        errorClass: 'Error',
+      });
+    } finally {
+      reads.mockRestore();
+      log.mockRestore();
+    }
   });
 
   it('bounds incoming frames and client rates', async () => {

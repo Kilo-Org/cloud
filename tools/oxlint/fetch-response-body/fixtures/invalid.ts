@@ -654,3 +654,18 @@ export async function defaultConstructorFetchEarlyReturn(client: DefaultConstruc
   if (flag) return { ok: false }; // reported
   return response;
 }
+
+function acquireStreamReader(response: Response): void {
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  reader.releaseLock();
+}
+
+export async function acquiredReaderWithoutCancelEarlyReturn() {
+  const response = await fetch(url);
+  if (flag) {
+    acquireStreamReader(response);
+    return { ok: false }; // reported
+  }
+  return response;
+}

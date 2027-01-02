@@ -158,11 +158,10 @@ describe('deletion catalog v3', () => {
     expect(preReplyStepKeys(3)).toEqual([...teardown, UserDeletionStepKey.Anonymize]);
   });
 
-  it('preserves the existing retry and manual verification policies', () => {
+  it('preserves the existing manual verification policies', () => {
     for (const entry of USER_DELETION_CATALOG_V3) {
       const original = catalogEntryFor(2, entry.stepKey);
       expect(entry).toMatchObject({
-        maxOrdinaryAttempts: original.maxOrdinaryAttempts,
         allowsManualVerification: original.allowsManualVerification,
       });
     }

@@ -95,12 +95,6 @@ export type KFactoryProfileStore = {
     instructionId: string,
     input: { content: string }
   ): Promise<void>;
-  createSkill(
-    profileId: string,
-    input: { name: string; rawMarkdown: string }
-  ): Promise<{ id: string }>;
-  updateSkill(profileId: string, skillId: string, input: { rawMarkdown: string }): Promise<void>;
-  deleteSkill(profileId: string, skillId: string): Promise<void>;
   syncSkills(profileId: string, plan: KFactorySkillSyncPlan): Promise<KFactorySkillSyncResult>;
 };
 
@@ -427,18 +421,6 @@ export function createCloudProfileStore(input: {
 
     updateInstruction(profileId, instructionId, instruction) {
       return updateInstruction(input.db, profileId, instructionId, instruction, owner);
-    },
-
-    createSkill(profileId, skill) {
-      return createCustomSkill(input.db, profileId, skill, owner);
-    },
-
-    updateSkill(profileId, skillId, skill) {
-      return updateSkill(input.db, profileId, skillId, skill, owner);
-    },
-
-    deleteSkill(profileId, skillId) {
-      return deleteSkill(input.db, profileId, skillId, owner);
     },
 
     syncSkills,

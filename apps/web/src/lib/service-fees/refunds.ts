@@ -29,6 +29,7 @@ import {
   type ServiceFeeRefundAllocation,
   type ServiceFeeRefundPage,
 } from '@kilocode/web-shared/lib/service-fees/refund-allocation';
+import { listAllStripePages } from '@kilocode/web-shared/lib/service-fees/values';
 import {
   getInvoiceLineInvoiceItemId,
   isKiloClawInvoiceLine,
@@ -644,7 +645,7 @@ async function listChargeRefunds(
     return { items: charge.refunds?.data ?? [], complete: false };
   }
 
-  const items = await listAllPages(startingAfter =>
+  const items = await listAllStripePages(startingAfter =>
     stripe.refunds.list({
       charge: charge.id,
       limit: PAGE_SIZE,
@@ -955,7 +956,7 @@ async function observePreSettlementCreditNoteRefund(params: {
   let authoritativeCurrent: ServiceFeeCreditNoteObservation | undefined;
   if (creditNotes) {
     try {
-      const allNotes = await listAllPages(startingAfter =>
+      const allNotes = await listAllStripePages(startingAfter =>
         creditNotes.list({
           invoice: params.invoiceId,
           limit: PAGE_SIZE,
@@ -1153,7 +1154,7 @@ async function listInvoiceCreditNotes(
     };
   }
 
-  const items = await listAllPages(startingAfter =>
+  const items = await listAllStripePages(startingAfter =>
     creditNotes.list({
       invoice: invoiceId,
       limit: PAGE_SIZE,
@@ -1174,7 +1175,7 @@ async function listCreditNoteLines(
   if (!creditNotes) {
     return { items: creditNote.lines?.data ?? [], complete: false };
   }
-  const items = await listAllPages(startingAfter =>
+  const items = await listAllStripePages(startingAfter =>
     creditNotes.listLineItems(creditNote.id, {
       limit: PAGE_SIZE,
       ...(startingAfter ? { starting_after: startingAfter } : {}),
@@ -1191,7 +1192,7 @@ async function listInvoiceLines(
   if (!invoices) {
     return { items: [], complete: false };
   }
-  const items = await listAllPages(startingAfter =>
+  const items = await listAllStripePages(startingAfter =>
     invoices.listLineItems(invoiceId, {
       limit: PAGE_SIZE,
       ...(startingAfter ? { starting_after: startingAfter } : {}),
@@ -1225,24 +1226,6 @@ function classifyCreditNoteLine(
   }
   if (isSeatInvoiceLine(invoiceLine) || isKiloClawInvoiceLine(invoiceLine)) return 'ignored';
   return 'product';
-}
-
-async function listAllPages<T extends { id: string }>(
-  listPage: (startingAfter: string | undefined) => Promise<ServiceFeeRefundPage<T>>
-): Promise<T[]> {
-  const rows: T[] = [];
-  let startingAfter: string | undefined;
-
-  for (;;) {
-    const page = await listPage(startingAfter);
-    rows.push(...page.data);
-    if (!page.has_more) return rows;
-    const cursor = page.data.at(-1)?.id;
-    if (!cursor) {
-      throw new Error('stripe page is marked has_more without a cursor');
-    }
-    startingAfter = cursor;
-  }
 }
 
 function ignoredResult(

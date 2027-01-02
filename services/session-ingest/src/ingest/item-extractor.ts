@@ -115,6 +115,10 @@ function isScalarDelimiter(byte: number): boolean {
 
 export function createItemExtractor(r2Key: string, options: ItemExtractorOptions = {}) {
   const pending: Record<string, unknown>[] = [];
+  // Raw whole-item JSON byte spans aligned 1-to-1 with `pending`. Completed
+  // object items are recorded from the byte lexer; oversized and non-object
+  // elements never enter `pending` and are not recorded.
+  const pendingItemByteLengths: number[] = [];
   let parseError: Error | null = null;
   let skippedItemCount = 0;
   let oversizedItemCount = 0;
@@ -747,6 +751,9 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         (lexerItemType === 'object' || lexerItemType === 'array') &&
         lexerStack.length < lexerItemRootDepth
       ) {
+        if (!lexerByteSkipping && lexerItemType === 'object' && options.validateStructure) {
+          pendingItemByteLengths.push(lexerItemBytes);
+        }
         endLexerItem();
         return true;
       }
@@ -1287,6 +1294,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   return {
     tokenizer: { write, end },
     pending,
+    pendingItemByteLengths,
     getParseError: () => parseError,
     getDataArray: () => dataArray,
     hasUniqueDataArray: () => rootDataMembers === 1 && dataArray === 'present',

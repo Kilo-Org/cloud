@@ -1029,6 +1029,17 @@ function responseBodyOwner(sourceCode: SourceCode, expression: ESTree.Expression
   return object.type === 'Identifier' ? bindingFromIdentifier(sourceCode, object) : null;
 }
 
+function responseReaderOwner(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression
+): Binding | null {
+  const value = unwrap(expression);
+  if (value.type !== 'CallExpression') return null;
+  const callee = unwrap(value.callee);
+  if (callee.type !== 'MemberExpression' || memberPropertyName(callee) !== 'getReader') return null;
+  return responseBodyOwner(sourceCode, callee.object as ESTree.Expression);
+}
+
 function argumentConsumesResponse(
   argument: ESTree.Expression | ESTree.SpreadElement,
   target: RefTarget
@@ -1716,7 +1727,9 @@ function collectHelperBodyAliases(
     if (node.type === 'VariableDeclaration' && node.kind === 'const') {
       for (const declaration of node.declarations) {
         if (declaration.id.type !== 'Identifier' || declaration.init === null) continue;
-        const owner = responseBodyOwner(sourceCode, declaration.init);
+        const owner =
+          responseBodyOwner(sourceCode, declaration.init) ??
+          responseReaderOwner(sourceCode, declaration.init);
         if (owner === null || !bindingsMatch(owner, target.response)) continue;
         const alias = bindingFromIdentifier(sourceCode, declaration.id);
         if (!aliases.some(existing => bindingsMatch(existing, alias))) aliases.push(alias);
@@ -2351,7 +2364,9 @@ function analyzeProgram(
             parent?.type === 'VariableDeclaration' &&
             (parent as ESTree.VariableDeclaration).kind === 'const';
           if (isConst) {
-            const owner = responseBodyOwner(sourceCode, node.init);
+            const owner =
+              responseBodyOwner(sourceCode, node.init) ??
+              responseReaderOwner(sourceCode, node.init);
             if (owner !== null) {
               addBodyAlias(owner, bindingFromIdentifier(sourceCode, node.id), node);
             }

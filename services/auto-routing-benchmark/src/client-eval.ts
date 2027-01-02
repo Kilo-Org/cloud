@@ -29,13 +29,16 @@ import type { Hono } from 'hono';
 import type * as z from 'zod';
 import { DECIDER_CLI_TIMEOUT_MS, deciderCliPrompt } from './cli-runner';
 import {
+  acknowledgeGraderUsageAndReleaseGrading,
   claimClientCaseGrading,
   clearPendingGraderUsage,
   clientCaseKey,
   clientCaseRan,
   clientPairKey,
+  createClientProfile,
   deleteClientCaseUpload,
-  ensureClientProfile,
+  deleteClientCaseUploadAndReleaseGradingLease,
+  findClientProfileAndCase,
   getClientCase,
   groupClientProfilesByPair,
   isCurrentClientProfile,
@@ -44,6 +47,8 @@ import {
   releaseClientCaseGrading,
   releaseClientCaseGradingLease,
   saveClientCaseResult,
+  type ClientProfileRow,
+  type StoredClientCase,
 } from './client-profiles';
 import { getBenchmarkConfigPolicy } from './config';
 import {
@@ -201,6 +206,23 @@ export async function gradeClientEvalResult(
   }
   const entryKey = customRouterEntryKey(request.entry);
   const entry = request.entries.find(candidate => customRouterEntryKey(candidate) === entryKey);
+  const identity = {
+    ownerType: request.ownerType,
+    ownerId: request.ownerId,
+    router: request.baseRouter,
+    entry: request.entry,
+    variant: request.variant,
+    engineIdentity: current.engineIdentity,
+    repetitions: current.repetitions,
+  };
+  // The read-only profile/case lookup is independent of entry resolution, so start it
+  // immediately. Swallow a rejection here so an invalid upload failing validation below
+  // does not leave an unhandled rejection; the await below still observes the failure.
+  const lookup = findClientProfileAndCase(db, identity, {
+    caseId: request.caseId,
+    rep: request.rep,
+  });
+  lookup.catch(() => {});
   const { resolved } = entry
     ? await resolveCustomRouterEntries([entry], request.clientEvalEntryKeys, deps.source, {
         db,
@@ -218,21 +240,23 @@ export async function gradeClientEvalResult(
 
   const now = deps.now?.() ?? new Date();
   const nowIso = now.toISOString();
-  const profile = await ensureClientProfile(
-    db,
-    {
-      ownerType: request.ownerType,
-      ownerId: request.ownerId,
-      router: request.baseRouter,
-      entry: request.entry,
-      variant: request.variant,
-      engineIdentity: current.engineIdentity,
-      repetitions: current.repetitions,
-    },
-    nowIso
-  );
+  const existing = await lookup;
+  let profile: ClientProfileRow;
+  let stored: StoredClientCase | null;
+  if (existing) {
+    profile = existing.profile;
+    stored = existing.stored;
+  } else {
+    // Only a validated upload may create a profile. A concurrent insert is resolved by the
+    // conflict-safe upsert, and the case is re-read because that upload may have stored it.
+    profile = await createClientProfile(db, identity, nowIso);
+    stored = await getClientCase(db, {
+      profileId: profile.id,
+      caseId: request.caseId,
+      rep: request.rep,
+    });
+  }
   const caseKey = { profileId: profile.id, caseId: request.caseId, rep: request.rep };
-  const stored = await getClientCase(db, caseKey);
   if (stored?.ran) {
     return settleStoredClientCase(db, caseKey, stored, deps);
   }
@@ -267,6 +291,7 @@ export async function gradeClientEvalResult(
     }
   }
   let completed = false;
+  let claimSettled = false;
   try {
     if (gradingToken !== null) {
       // A grading that finished between the first read and the claim leaves a score to return.
@@ -337,10 +362,40 @@ export async function gradeClientEvalResult(
 
     if (usage !== null) {
       if (!(await recordGraderUsage(deps, usage))) {
-        await deleteClientCaseUpload(db, { ...caseKey, revision });
+        if (gradingToken !== null) {
+          try {
+            await deleteClientCaseUploadAndReleaseGradingLease(
+              db,
+              { ...caseKey, revision },
+              { key: caseKey, token: gradingToken }
+            );
+            claimSettled = true;
+          } catch {
+            // The combined cleanup failed; still remove the unbilled result and let the finally
+            // block attempt the lease release separately.
+            await deleteClientCaseUpload(db, { ...caseKey, revision });
+          }
+        } else {
+          await deleteClientCaseUpload(db, { ...caseKey, revision });
+        }
         throw graderUsageNotRecorded();
       }
-      await clearPendingGraderUsage(db, { ...caseKey, revision });
+      if (gradingToken !== null) {
+        try {
+          await acknowledgeGraderUsageAndReleaseGrading(
+            db,
+            { ...caseKey, revision },
+            { key: caseKey, token: gradingToken }
+          );
+          claimSettled = true;
+        } catch {
+          // A claim-release failure must not undo a successful billed grading: acknowledge the
+          // pending usage on its own and let the finally block retry the release best-effort.
+          await clearPendingGraderUsage(db, { ...caseKey, revision });
+        }
+      } else {
+        await clearPendingGraderUsage(db, { ...caseKey, revision });
+      }
     }
 
     completed = true;
@@ -349,7 +404,7 @@ export async function gradeClientEvalResult(
     // A successful grading removes the claim; a failed or unbilled one only releases the active
     // lease so its attempt count survives the retry. A failed release leaves the claim to
     // expire, so it must not fail a finished grading.
-    if (gradingToken !== null) {
+    if (gradingToken !== null && !claimSettled) {
       const release = completed
         ? releaseClientCaseGrading(db, caseKey, gradingToken)
         : releaseClientCaseGradingLease(db, caseKey, gradingToken);

@@ -740,7 +740,7 @@ export const getViewportScreenshotWithTabsApi = async ({
 
     try {
       await updateTab(tabId, { active: true });
-      const onActivated = tabsApi.onActivated;
+      const { onActivated } = tabsApi;
       let tabSwitchedDuringCapture = false;
       const handleActivated = (activeInfo: {
         readonly tabId: number;

@@ -890,7 +890,7 @@ describe('tab debugger helpers', () => {
     let activeTabId = 1;
     let activatedListener:
       | ((activeInfo: { readonly tabId: number; readonly windowId: number }) => void)
-      | undefined;
+      | null = null;
     const tabsApi: BrowserTabsApi = {
       captureVisibleTab: () => {
         activatedListener?.({ tabId: 9, windowId: 3 });
@@ -905,7 +905,7 @@ describe('tab debugger helpers', () => {
           events.push('addListener');
         },
         removeListener: () => {
-          activatedListener = undefined;
+          activatedListener = null;
           events.push('removeListener');
         },
       },
@@ -922,14 +922,14 @@ describe('tab debugger helpers', () => {
       ok: false,
     });
     expect(events).toStrictEqual(['update:7', 'addListener', 'removeListener', 'update:1']);
-    expect(activatedListener).toBeUndefined();
+    expect(activatedListener).toBeNull();
   });
 
   it('ignores onActivated events for other windows', async () => {
     let activeTabId = 1;
     let activatedListener:
       | ((activeInfo: { readonly tabId: number; readonly windowId: number }) => void)
-      | undefined;
+      | null = null;
     const tabsApi: BrowserTabsApi = {
       captureVisibleTab: () => {
         activatedListener?.({ tabId: 9, windowId: 4 });
@@ -941,7 +941,7 @@ describe('tab debugger helpers', () => {
           activatedListener = listener;
         },
         removeListener: () => {
-          activatedListener = undefined;
+          activatedListener = null;
         },
       },
       query: () => [{ id: activeTabId, title: 'Active', url: 'https://kilo.ai/', windowId: 3 }],
@@ -961,14 +961,14 @@ describe('tab debugger helpers', () => {
         width: 1,
       },
     });
-    expect(activatedListener).toBeUndefined();
+    expect(activatedListener).toBeNull();
   });
 
   it('treats onActivated events in any window as a switch when the target window is unknown', async () => {
     let activeTabId = 1;
     let activatedListener:
       | ((activeInfo: { readonly tabId: number; readonly windowId: number }) => void)
-      | undefined;
+      | null = null;
     const tabsApi: BrowserTabsApi = {
       captureVisibleTab: () => {
         activatedListener?.({ tabId: 9, windowId: 4 });
@@ -980,7 +980,7 @@ describe('tab debugger helpers', () => {
           activatedListener = listener;
         },
         removeListener: () => {
-          activatedListener = undefined;
+          activatedListener = null;
         },
       },
       query: () => [{ id: activeTabId, title: 'Active', url: 'https://kilo.ai/' }],
@@ -994,7 +994,7 @@ describe('tab debugger helpers', () => {
       error: 'The selected tab was not active at capture time.',
       ok: false,
     });
-    expect(activatedListener).toBeUndefined();
+    expect(activatedListener).toBeNull();
   });
 
   it('decodes only the PNG header when reading viewport screenshot dimensions', async () => {

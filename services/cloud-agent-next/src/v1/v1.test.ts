@@ -158,7 +158,7 @@ describe('the /v1 error envelope', () => {
   it('challenges every 401 and 403 insufficient_scope response with WWW-Authenticate', () => {
     expect(
       v1Error(401, 'unauthorized', 'Authentication is required').headers.get('www-authenticate')
-    ).toBe('Bearer');
+    ).toBe('Bearer error="invalid_token"');
     expect(
       v1Error(403, 'insufficient_scope', 'The credential does not permit this route').headers.get(
         'www-authenticate'
@@ -167,11 +167,20 @@ describe('the /v1 error envelope', () => {
     expect(v1Error(403, 'forbidden', 'Forbidden').headers.get('www-authenticate')).toBeNull();
   });
 
-  it('challenges non-unauthorized 401 codes with the default Bearer challenge', () => {
+  it('challenges non-unauthorized 401 codes with the default invalid_token challenge', () => {
     const response = v1Error(401, 'invalid_token', 'The access token is invalid');
     expect(response.status).toBe(401);
-    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(response.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
     expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('includes error=invalid_token when a 401 preserves an explicit challenge', () => {
+    const response = new V1Failure(401, 'unauthorized', 'Expired', {
+      wwwAuthenticate: 'Bearer error="invalid_token", error_description="The token expired"',
+    }).response();
+    expect(response.headers.get('www-authenticate')).toBe(
+      'Bearer error="invalid_token", error_description="The token expired"'
+    );
   });
 
   it('preserves an explicit challenge on a non-unauthorized 401', () => {

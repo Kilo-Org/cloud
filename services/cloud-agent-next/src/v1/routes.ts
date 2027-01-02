@@ -16,7 +16,7 @@ import { logControlDiagnostic, sanitizeDiagnosticToken } from '../sandbox-contro
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
 import { requestContext } from '../request-context.js';
-import { authenticateV1, type V1Auth } from './auth.js';
+import { authenticateV1, v1InvalidTokenChallenge, type V1Auth } from './auth.js';
 import { assertFactoryRepository, assertFactoryRequestLive } from './factory-workflow.js';
 import { answerFactoryInteraction, sendFactoryMessage, stopFactoryChat } from './factory-chat.js';
 import { readChangeFile, readChangesCapture } from './changes.js';
@@ -1044,7 +1044,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         }
         return await handlers[route.id](c, auth);
       } catch (error) {
-        return handleFailure(route.id, error);
+        return handleFailure(route.id, error, c.env);
       }
     });
   }
@@ -1068,8 +1068,15 @@ const TRPC_STATUS: Partial<Record<TRPCError['code'], number>> = {
 };
 
 /** Logs every failure once under the route, then answers it with the public envelope. */
-function handleFailure(routeId: V1RouteId, error: unknown): Response {
-  const failure = publicFailure(error);
+function handleFailure(routeId: V1RouteId, error: unknown, env: Env): Response {
+  const caught = publicFailure(error);
+  const failure =
+    caught.status === 401 && caught.options.wwwAuthenticate === undefined
+      ? new V1Failure(caught.status, caught.code, caught.message, {
+          ...caught.options,
+          wwwAuthenticate: v1InvalidTokenChallenge(env),
+        })
+      : caught;
   logControlDiagnostic(
     'cloud_agent_sandbox_v1_failure',
     {

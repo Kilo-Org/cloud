@@ -64,7 +64,7 @@ export function v1Error(
   const wwwAuthenticate =
     options.wwwAuthenticate ??
     (status === 401
-      ? 'Bearer'
+      ? 'Bearer error="invalid_token"'
       : status === 403 && code === 'insufficient_scope'
         ? 'Bearer error="insufficient_scope"'
         : undefined);
@@ -100,8 +100,10 @@ export class V1Failure extends Error {
   }
 }
 
-export const unauthorized = (message = 'Authentication is required') =>
-  new V1Failure(401, 'unauthorized', message);
+export const unauthorized = (
+  message = 'Authentication is required',
+  options: V1ErrorOptions = {}
+) => new V1Failure(401, 'unauthorized', message, options);
 
 export const forbidden = (code: string, message: string) => new V1Failure(403, code, message);
 

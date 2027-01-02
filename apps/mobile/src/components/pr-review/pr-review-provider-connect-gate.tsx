@@ -286,8 +286,6 @@ export function ProviderConnectGate({
       // The mismatch CTA opens the integration page for an owner that already has
       // a GitLab row, so it answers to the same role rule as a re-authorization.
       const action = selectPrReviewConnectAction({
-        platform,
-        view: view === 'instance-mismatch' ? 'reconnect' : view,
         organizationId,
         canManageOrganizationBilling: permission.status === 'ready' ? permission.canEdit : null,
       });

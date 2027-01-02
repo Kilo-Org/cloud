@@ -12,7 +12,10 @@ import { clearSessionPreviewStore } from '@/components/agents/session-preview-st
 import { clearCondenseTranscriptCache } from '@/components/agents/session-transcript';
 import { clearToolCardImageCache } from '@/components/agents/tool-card-image-cache';
 import { clearClipboardImages } from '@/lib/agent-attachments/clipboard-image';
-import { clearSessionCatalogBestEffort } from '@/lib/app-actions/session-catalog';
+import {
+  clearSessionCatalog,
+  clearSessionCatalogBestEffort,
+} from '@/lib/app-actions/session-catalog';
 import { rotateKey as rotateStartAgentOperationKey } from '@/lib/app-actions/start-agent-operation-key';
 import { clearArtifactMirror } from '@/lib/artifacts/artifact-mirror';
 import { resetArtifactMirrorSyncState } from '@/lib/artifacts/artifact-mirror-sync';
@@ -130,16 +133,41 @@ async function clearSearchIndexBestEffortTracked(): Promise<void> {
 }
 
 async function clearSessionCatalogTracked(): Promise<void> {
-  await trackDeviceClear(clearSessionCatalogBestEffort());
+  await trackDeviceClear(clearSessionCatalog());
+}
+
+async function clearSessionCatalogBestEffortTracked(): Promise<void> {
+  await clearSessionCatalogBestEffort();
 }
 
 type ClearStep = () => void | Promise<void>;
+
+type DurableClearSteps = {
+  readonly clearSearchIndex: ClearStep;
+  readonly clearRecentPrs: ClearStep;
+  readonly clearSessionCatalog: ClearStep;
+  readonly onDurableError?: (error: unknown) => void;
+};
 
 /**
  * The durable and device-wide clears shared by the account boundary and the
  * signed-out-launch re-clear.
  */
-function createDurableSessionClears(clearSearchIndexStep: ClearStep): readonly ClearStep[] {
+function createDurableSessionClears({
+  clearSearchIndex,
+  clearRecentPrs: clearRecentPrsStep,
+  clearSessionCatalog: clearSessionCatalogStep,
+  onDurableError,
+}: DurableClearSteps): readonly ClearStep[] {
+  const durable =
+    (step: ClearStep): ClearStep =>
+    async () => {
+      try {
+        await step();
+      } catch (error) {
+        onDurableError?.(error);
+      }
+    };
   return [
     // The OS notification shade is device-wide, so delivered notifications from
     // the previous account must be dismissed rather than left actionable.
@@ -147,9 +175,9 @@ function createDurableSessionClears(clearSearchIndexStep: ClearStep): readonly C
     // The link allowlist and the separate image-host trust are both SecureStore
     // preferences. An account boundary must drop both, or a host trusted by the
     // previous account keeps auto-loading its images for the next one.
-    durableClear(clearTrustedHosts, waitForTrustedHostsClear),
-    durableClear(clearTrustedImageHosts, waitForTrustedImageHostsClear),
-    durableClear(forgetMcpState, waitForMcpStateClears),
+    durable(durableClear(clearTrustedHosts, waitForTrustedHostsClear)),
+    durable(durableClear(clearTrustedImageHosts, waitForTrustedImageHostsClear)),
+    durable(durableClear(forgetMcpState, waitForMcpStateClears)),
     clearUserSessionTitles,
     // Wiping the mirror is what makes "signed out shows nothing to browse" true;
     // dropping the engine memo keeps a completed run from repopulating it. The
@@ -159,24 +187,24 @@ function createDurableSessionClears(clearSearchIndexStep: ClearStep): readonly C
     // previous account's folders.
     clearArtifactMirror,
     notifyArtifactsChanged,
-    clearRecentPrsBestEffort,
+    durable(clearRecentPrsStep),
     // The index collector holds an in-memory snapshot of the parsed recents;
     // dropping it keeps the previous account's list out of the next collection
     // even when the durable delete is behind a locked keychain.
     clearRecentPrsCollectionCache,
-    clearViewedFiles,
+    durable(clearViewedFiles),
     // The phone's search index is device-wide, not scoped to the signed-in
     // session, so without this the previous account's session, pull-request and
     // security titles stay searchable in Spotlight and Android app search after a
     // sign-out or an account switch.
-    clearSearchIndexStep,
-    clearKnownSystemSearchOrganizations,
+    durable(clearSearchIndex),
+    durable(clearKnownSystemSearchOrganizations),
     // The App Intents session catalog is device-wide for the same reason, and it
     // is the same titles in another place: without this, Shortcuts and Siri would
     // keep offering the previous account's sessions after a sign-out or an
     // account switch, and the next sync would republish them from the cache that
     // has not been cleared yet.
-    clearSessionCatalogTracked,
+    durable(clearSessionCatalogStep),
     // The launcher shortcuts, quick-settings tile and Quick Actions are
     // device-wide and their labels come from the signed-in account's sessions, so
     // a launch with no stored session must not keep offering the previous
@@ -189,25 +217,27 @@ function createDurableSessionClears(clearSearchIndexStep: ClearStep): readonly C
     // launcher surfaces and the relaunch restore derive from. The account
     // boundary deletes both with the other account-bound records, so both belong
     // to the account that is signed in.
-    durableClear(clearLastOpenedSession, waitForLastOpenedSessionClear),
-    durableClear(clearLastRoute, waitForLastRouteClear),
+    durable(durableClear(clearLastOpenedSession, waitForLastOpenedSessionClear)),
+    durable(durableClear(clearLastRoute, waitForLastRouteClear)),
     // The remembered scope names title a header by organization id, and an
     // organization the next account does not belong to must never keep painting
     // the previous account's name, so they go with the other account-bound
     // records.
-    durableClear(clearScopeNames, waitForScopeNamesClear),
+    durable(durableClear(clearScopeNames, waitForScopeNamesClear)),
     // Live SSH sessions, port forwards, SFTP transfers, in-memory credentials,
     // biometric key unlock state, and native sockets belong to one authenticated
     // account and must never survive sign-out or be adopted by the next user.
     // Native connections can also outlive a JavaScript runtime on Android via the
     // foreground service, so a signed-out launch must disconnect any survivors.
-    durableClear(clearSshSessionsBestEffort, waitForSshClear),
+    durable(durableClear(clearSshSessionsBestEffort, waitForSshClear)),
   ];
 }
 
-const DURABLE_SESSION_CLEARS: readonly ClearStep[] = createDurableSessionClears(
-  clearSearchIndexBestEffortTracked
-);
+const DURABLE_SESSION_CLEARS: readonly ClearStep[] = createDurableSessionClears({
+  clearSearchIndex: clearSearchIndexBestEffortTracked,
+  clearRecentPrs: clearRecentPrsBestEffort,
+  clearSessionCatalog: clearSessionCatalogBestEffortTracked,
+});
 
 /**
  * Drop the stored PR recents at an account boundary.
@@ -219,7 +249,7 @@ const DURABLE_SESSION_CLEARS: readonly ClearStep[] = createDurableSessionClears(
  * FIFO-chained per key and unfenced, so it lands after any in-flight recents
  * write and a later write for the new account chains behind it.
  */
-async function clearRecentPrsBestEffort(): Promise<void> {
+async function clearRecentPrsAndReport(): Promise<void> {
   try {
     await clearRecentPrs();
   } catch (error) {
@@ -228,6 +258,16 @@ async function clearRecentPrsBestEffort(): Promise<void> {
       level: 'warning',
       tags: { 'error.subsystem': 'recent-prs', 'error.operation': 'clear' },
     });
+    throw error;
+  }
+}
+
+/** Best-effort recents clear for the signed-out-launch re-clear. */
+async function clearRecentPrsBestEffort(): Promise<void> {
+  try {
+    await clearRecentPrsAndReport();
+  } catch {
+    // Reported already; the next signed-out launch retries the clear.
   }
 }
 
@@ -249,34 +289,34 @@ async function clearRecentPrsBestEffort(): Promise<void> {
  * shortcuts and tile, the per-organization code reviewer analytics platform and
  * period selection, the durable last-opened-session and last-route records, the
  * remembered Code Reviewer scope names, and live SSH sessions, port forwards,
- * SFTP transfers, key unlock state, and SSH session ownership. Every member is
- * best-effort except the OS search-index clear; one member's throw falls through
- * to the members after it, and to the caller's own sign-in/sign-out state reset.
- * Every in-memory member is cleared before the call returns, and the promise
- * resolves once the device-wide clears and the durable deletes settle, so a
- * boundary awaits it before the next grant is stored: a process killed around
- * the switch cannot restore the next session over the previous account's state.
- * A rejected search-index clear is reported through telemetry, the remaining
- * clears still run and settle, and the promise then rejects so an account switch
- * cannot treat the failed wipe as successful. The signed-out-launch re-clear
- * retries the device-wide and durable members.
+ * SFTP transfers, key unlock state, and SSH session ownership. Durable clears
+ * record their failures while the remaining clears still run, and the promise
+ * rejects with the first durable failure after everything settles; in-memory
+ * and UI-only clears stay best-effort, and a member's throw falls through to
+ * the members after it. Every in-memory member is cleared before the call
+ * returns, and the promise resolves once the device-wide clears and the durable
+ * deletes settle, so a boundary awaits it before the next grant is stored: a
+ * process killed around the switch cannot restore the next session over the
+ * previous account's state. The signed-out-launch re-clear retries the
+ * device-wide and durable members best-effort.
  *
  * Both boundaries call this: the sign-out body and the account switch. A clear
  * that only the sign-out path ran would let a direct switch hand the next
  * account the previous one's choice.
  */
 export async function clearSessionScopedState(): Promise<void> {
-  const searchIndexErrors: unknown[] = [];
-  const clears = createDurableSessionClears(async () => {
-    try {
-      await clearSearchIndexTracked();
-    } catch (error) {
-      searchIndexErrors.push(error);
-    }
+  const durableErrors: unknown[] = [];
+  const clears = createDurableSessionClears({
+    clearSearchIndex: clearSearchIndexTracked,
+    clearRecentPrs: clearRecentPrsAndReport,
+    clearSessionCatalog: clearSessionCatalogTracked,
+    onDurableError: error => {
+      durableErrors.push(error);
+    },
   });
   await runClears([...clears, ...IN_MEMORY_SESSION_CLEARS]);
-  if (searchIndexErrors.length > 0) {
-    throw searchIndexErrors[0];
+  if (durableErrors.length > 0) {
+    throw durableErrors[0];
   }
 }
 

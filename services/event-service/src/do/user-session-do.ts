@@ -283,16 +283,78 @@ export class UserSessionDO extends DurableObject<Env> {
 
       const sockets = this.ctx.getWebSockets();
       let delivered = false;
+      const snapshot = new Map<WebSocket, SocketState>();
+      type PendingRevalidation = { ok: true; live: boolean } | { ok: false; error: unknown };
+      const pendingRevalidations = new Map<WebSocket, Promise<PendingRevalidation>>();
 
+      // Start every due check before awaiting any of them so distinct sessions do not
+      // wait behind each other's revocation-feed reads.
       for (const ws of sockets) {
         const state = this.getState(ws);
+        snapshot.set(ws, state);
+        if (!state.contexts.has(context) || state.utsSid === undefined) continue;
+        const now = Date.now();
+        if (
+          !utsSocketRecheckDue(state, now) &&
+          !utsSocketAuthorizationExpired(state, now) &&
+          !utsSocketUncheckedGap(state, now)
+        ) {
+          continue;
+        }
+        pendingRevalidations.set(
+          ws,
+          this.revalidateUtsSocket(ws, state).then(
+            result => ({ ok: true as const, live: result.live }),
+            (error: unknown) => ({ ok: false as const, error })
+          )
+        );
+      }
+
+      const hasPendingRevalidations = pendingRevalidations.size > 0;
+      for (const ws of sockets) {
+        let state = hasPendingRevalidations ? this.getState(ws) : snapshot.get(ws);
+        if (state === undefined) continue;
+        const pending = pendingRevalidations.get(ws);
+        if (pending !== undefined) {
+          const result = await pending;
+          if (!result.ok) throw result.error;
+          if (!result.live) continue;
+          state = this.getState(ws);
+        }
+        // A UTS socket that lost its liveness fields while a feed wait was in flight
+        // fails closed instead of falling back to legacy delivery.
+        if (snapshot.get(ws)?.utsSid !== undefined && state.utsSid === undefined) continue;
         if (!state.contexts.has(context)) continue;
         let deliveredState = state;
         if (state.utsSid !== undefined) {
-          const revalidation = await this.revalidateUtsSocket(ws, state);
-          if (!revalidation.live) continue;
-          deliveredState = revalidation.state;
-          if (!deliveredState.contexts.has(context)) continue;
+          // Re-read and reapply the liveness gate after any feed wait so a concurrent
+          // unsubscribe, close, expiry or attachment update cannot deliver stale state.
+          let live = true;
+          for (;;) {
+            if (!deliveredState.contexts.has(context) || deliveredState.utsSid === undefined) {
+              live = false;
+              break;
+            }
+            if (ws.readyState !== WebSocket.OPEN) {
+              live = false;
+              break;
+            }
+            const now = Date.now();
+            if (
+              !utsSocketRecheckDue(deliveredState, now) &&
+              !utsSocketAuthorizationExpired(deliveredState, now) &&
+              !utsSocketUncheckedGap(deliveredState, now)
+            ) {
+              break;
+            }
+            const revalidation = await this.revalidateUtsSocket(ws, deliveredState);
+            if (!revalidation.live) {
+              live = false;
+              break;
+            }
+            deliveredState = this.getState(ws);
+          }
+          if (!live) continue;
         }
         deliveredState.seq += 1;
         this.saveState(ws, deliveredState);
@@ -418,6 +480,18 @@ export class UserSessionDO extends DurableObject<Env> {
         ...(options.force !== undefined ? { force: options.force } : {}),
         persist: patch => {
           const current = this.getState(ws);
+          // Do not stamp a recheck onto a different UTS record that replaced this one
+          // while its feed read was in flight.
+          if (
+            current.utsSid !== state.utsSid ||
+            current.utsSub !== state.utsSub ||
+            current.utsIssuedAt !== state.utsIssuedAt ||
+            current.utsKid !== state.utsKid ||
+            current.utsOrg !== state.utsOrg
+          ) {
+            revalidatedState = current;
+            return;
+          }
           const next = { ...current, ...patch };
           this.saveState(ws, next);
           revalidatedState = next;

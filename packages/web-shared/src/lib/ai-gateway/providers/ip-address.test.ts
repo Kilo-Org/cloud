@@ -54,7 +54,8 @@ describe('IP policy', () => {
     expect(isPublicIp('2606:4700:4700::1111')).toBe(true);
     expect(isPublicIp('[2606:4700:4700::1111]')).toBe(true);
     expect(isPublicIp(`2606:4700:4700::${dotted(8, 8, 8, 8)}`)).toBe(true);
-    expect(isPublicIp(`::ffff:${dotted(8, 8, 8, 8)}`)).toBe(true);
+    expect(isPublicIp(`::ffff:${dotted(8, 8, 8, 8)}`)).toBe(false);
+    expect(isPublicIp(`::ffff:${dotted(8, 8, 8, 8)}`, { allowIpv4Mapped: true })).toBe(true);
     expect(isPublicIp('2606:4700:4700::1111%eth0')).toBe(true);
   });
 
@@ -157,6 +158,9 @@ describe('isIpAddress', () => {
     `::ffff:${dotted(1000, 0, 1, 1)}`,
     '[::1',
     '::1]',
+    'fe80::1%',
+    'fe80::1%a%b',
+    '2606:4700:4700::1111%]',
   ])('rejects invalid literal %s', address => {
     expect(isIpAddress(address)).toBe(false);
   });

@@ -18,17 +18,24 @@ describe('isPublicIp', () => {
     '2001:200::1',
     '2001:1000::1',
     `2606:4700:4700::${dotted(8, 8, 8, 8)}`,
-    `::ffff:${dotted(8, 8, 8, 8)}`,
     '2606:4700:4700::1111%eth0',
   ])('accepts public address %s', address => {
     expect(isPublicIp(address)).toBe(true);
   });
 
-  it('treats IPv4-mapped IPv6 addresses as non-public only when requested', () => {
-    expect(isPublicIp(`::ffff:${dotted(8, 8, 8, 8)}`)).toBe(true);
-    expect(isPublicIp(`::ffff:${dotted(8, 8, 8, 8)}`, { allowIpv4Mapped: false })).toBe(false);
-    expect(isPublicIp('::ffff:127.0.0.1', { allowIpv4Mapped: false })).toBe(false);
+  it('treats IPv4-mapped IPv6 addresses as non-public unless explicitly allowed', () => {
+    expect(isPublicIp(`::ffff:${dotted(8, 8, 8, 8)}`)).toBe(false);
+    expect(isPublicIp(`::ffff:${dotted(8, 8, 8, 8)}`, { allowIpv4Mapped: true })).toBe(true);
+    expect(isPublicIp('::ffff:127.0.0.1', { allowIpv4Mapped: true })).toBe(false);
   });
+
+  it.each(['fe80::1%', 'fe80::1%a%b', '2606:4700:4700::1111%]', '2606:4700:4700::1111%eth 0'])(
+    'rejects malformed IPv6 zone suffix %j',
+    address => {
+      expect(isPublicIp(address)).toBe(false);
+      expect(isIpAddress(address)).toBe(false);
+    }
+  );
 
   it.each([
     dotted(10, 0, 0, 1),
@@ -46,6 +53,7 @@ describe('isPublicIp', () => {
     'fc00::1',
     'fe80::1',
     '::ffff:127.0.0.1',
+    `::ffff:${dotted(8, 8, 8, 8)}`,
     `2606:4700:4700::${dotted(1000, 0, 1, 1)}`,
   ])('rejects non-public address %s', address => {
     expect(isPublicIp(address)).toBe(false);

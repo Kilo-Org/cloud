@@ -42,7 +42,7 @@ export const isNonPublicHostname = (rawHostname: string): boolean => {
     return true;
   }
   if (isIpAddress(hostname)) {
-    return !isPublicIp(hostname);
+    return !isPublicIp(hostname, { allowIpv4Mapped: true });
   }
   if (hostname.includes(':')) {
     return true;

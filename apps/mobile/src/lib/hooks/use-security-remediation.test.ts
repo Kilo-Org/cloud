@@ -12,7 +12,10 @@ import {
 } from './use-security-remediation';
 import { REMEDIATION_UNAVAILABLE_COPY } from '@kilocode/app-shared/security-agent';
 import { i18n } from '@/i18n';
-import { getRemediationUnavailableKey } from '@/lib/security-agent-copy';
+import {
+  getRemediationUnavailableKey,
+  getSecurityAnalysisDetailDescription,
+} from '@/lib/security-agent-copy';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 
 type MutationOptions = {
@@ -437,6 +440,47 @@ describe('remediation outcomes announce through announcingToast', () => {
       expect(rawToastSuccessMock).not.toHaveBeenCalled();
     }
   );
+});
+
+describe('getSecurityAnalysisDetailDescription', () => {
+  it('prefers the sandbox summary over reasoning', () => {
+    expect(
+      getSecurityAnalysisDetailDescription('exploitable', {
+        sandboxSummary: 'summary detail',
+        sandboxReasoning: 'reasoning detail',
+      })
+    ).toBe('summary detail');
+  });
+
+  it.each(['exploitable', 'not-exploitable', 'unknown'] as const)(
+    'falls back to sandbox reasoning for %s when summary is empty',
+    state => {
+      expect(
+        getSecurityAnalysisDetailDescription(state, {
+          sandboxSummary: '',
+          sandboxReasoning: 'reasoning detail',
+        })
+      ).toBe('reasoning detail');
+    }
+  );
+
+  it('uses dynamic error and triage reasoning where applicable', () => {
+    expect(
+      getSecurityAnalysisDetailDescription('failed', { analysisError: 'analysis failed' })
+    ).toBe('analysis failed');
+    expect(
+      getSecurityAnalysisDetailDescription('safe-to-dismiss', { triageReasoning: 'triage detail' })
+    ).toBe('triage detail');
+  });
+
+  it('falls back to localized copy when dynamic fields are empty', () => {
+    expect(getSecurityAnalysisDetailDescription('queued', {})).toBe(
+      i18n.t('securityAgent.analysisState.queuedDescription')
+    );
+    expect(getSecurityAnalysisDetailDescription('completed', { sandboxSummary: 'ignored' })).toBe(
+      i18n.t('securityAgent.analysisState.completedDescription')
+    );
+  });
 });
 
 const REMEDIATION_FALLBACK_KEY = 'securityAgent.remediation.unavailable';

@@ -26,6 +26,7 @@ import {
   isActiveRemediationStatus,
   isSupersededFinding,
   remediationNeedsAnalysisRefresh,
+  resolveSecurityAnalysisDynamicText,
   SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS,
   SECURITY_REMEDIATION_ORIGINS,
   type SecurityFinding,
@@ -134,6 +135,81 @@ describe('getSecurityFindingAnalysisState', () => {
   });
 });
 
+describe('resolveSecurityAnalysisDynamicText', () => {
+  const states = [
+    'queued',
+    'analyzing',
+    'failed',
+    'extraction-failed',
+    'exploitable',
+    'not-exploitable',
+    'unknown',
+    'safe-to-dismiss',
+    'manual-review',
+    'analysis-required',
+    'completed',
+    'not-analyzed',
+  ] as const;
+
+  it.each(['exploitable', 'not-exploitable', 'unknown'] as const)(
+    'prefers sandbox summary then reasoning for %s',
+    state => {
+      expect(
+        resolveSecurityAnalysisDynamicText(state, {
+          sandboxSummary: 'summary',
+          sandboxReasoning: 'reasoning',
+        })
+      ).toBe('summary');
+      expect(
+        resolveSecurityAnalysisDynamicText(state, {
+          sandboxSummary: '',
+          sandboxReasoning: 'reasoning',
+        })
+      ).toBe('reasoning');
+      expect(resolveSecurityAnalysisDynamicText(state, {})).toBe('');
+    }
+  );
+
+  it.each(['safe-to-dismiss', 'manual-review', 'analysis-required'] as const)(
+    'uses triage reasoning for %s',
+    state => {
+      expect(resolveSecurityAnalysisDynamicText(state, { triageReasoning: 'triage' })).toBe(
+        'triage'
+      );
+      expect(resolveSecurityAnalysisDynamicText(state, {})).toBe('');
+    }
+  );
+
+  it('uses the analysis error for failed', () => {
+    expect(resolveSecurityAnalysisDynamicText('failed', { analysisError: 'boom' })).toBe('boom');
+    expect(resolveSecurityAnalysisDynamicText('failed', {})).toBe('');
+  });
+
+  it.each(
+    states.filter(
+      state =>
+        ![
+          'failed',
+          'exploitable',
+          'not-exploitable',
+          'unknown',
+          'safe-to-dismiss',
+          'manual-review',
+          'analysis-required',
+        ].includes(state)
+    )
+  )('returns empty dynamic text for %s', state => {
+    expect(
+      resolveSecurityAnalysisDynamicText(state, {
+        analysisError: 'boom',
+        sandboxSummary: 'summary',
+        sandboxReasoning: 'reasoning',
+        triageReasoning: 'triage',
+      })
+    ).toBe('');
+  });
+});
+
 describe('getSecurityAnalysisPresentation', () => {
   it('presents a queued analysis as a spinning warning', () => {
     const presentation = getSecurityAnalysisPresentation(
@@ -199,6 +275,29 @@ describe('getSecurityAnalysisPresentation', () => {
       icon: 'shield-alert',
       tooltip: 'Reachable from public API',
     });
+  });
+  it.each<
+    [
+      'exploitable' | 'not-exploitable' | 'unknown',
+      NonNullable<SecurityFindingAnalysis['sandboxAnalysis']>['isExploitable'],
+    ]
+  >([
+    ['exploitable', true],
+    ['not-exploitable', false],
+    ['unknown', 'unknown'],
+  ])('falls back to sandbox reasoning for %s when summary is empty', (expectedState, value) => {
+    const finding = makeFinding({
+      analysis_status: 'completed',
+      analysis: makeAnalysis({
+        sandboxAnalysis: makeSandbox({
+          isExploitable: value,
+          summary: '',
+          exploitabilityReasoning: 'reasoning detail',
+        }),
+      }),
+    });
+    expect(getSecurityFindingAnalysisState('completed', finding.analysis)).toBe(expectedState);
+    expect(getSecurityAnalysisPresentation(finding).tooltip).toBe('reasoning detail');
   });
 
   it('presents ruled-out exploitability as success', () => {

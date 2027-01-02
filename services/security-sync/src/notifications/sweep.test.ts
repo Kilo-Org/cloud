@@ -80,6 +80,7 @@ function createStagedRecoveryDb(
 ) {
   const operations: string[] = [];
   const dialect = new PgDialect();
+  const publishStagedQueries: Array<{ sql: string; params: unknown[] }> = [];
   const canonicalizeQueries: Array<{ sql: string; params: unknown[] }> = [];
   const countQueries: RenderedQuery[] = [];
   const auditValues: Array<Record<string, unknown>> = [];
@@ -91,7 +92,7 @@ function createStagedRecoveryDb(
   const db = {
     update: () => ({
       set: (values: Record<string, unknown>) => ({
-        where: () => ({
+        where: (condition: unknown) => ({
           returning: async () => {
             updateCount++;
             if (updateCount === 1) {
@@ -99,6 +100,13 @@ function createStagedRecoveryDb(
               return [];
             }
             operations.push(values.status === 'pending' ? 'publish-staged' : 'update');
+            if (values.status === 'pending') {
+              const rendered = dialect.sqlToQuery(condition as never);
+              publishStagedQueries.push(rendered);
+              return stagedRows
+                .filter(row => rendered.params.includes(String(row.notificationId)))
+                .map(row => ({ id: String(row.notificationId) }));
+            }
             return [{ id: 'notification-1' }];
           },
         }),
@@ -176,7 +184,7 @@ function createStagedRecoveryDb(
     },
   };
 
-  return { db, operations, canonicalizeQueries, auditValues, countQueries };
+  return { db, operations, canonicalizeQueries, auditValues, countQueries, publishStagedQueries };
 }
 
 function createPendingSweepDb(options: {
@@ -711,6 +719,107 @@ describe('runSecurityNotificationSweep', () => {
     );
   });
 
+  it('batches ineligible pending cancellations by reason during dispatch selection', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const pendingBase = {
+      kind: 'new_finding',
+      status: 'pending',
+      attemptCount: 0,
+      ownedByOrganizationId: null,
+      repoFullName: 'acme/api',
+      findingStatus: 'open',
+      severity: 'high',
+      slaDueAt: null,
+      ignoredReason: null,
+    };
+    const { db, cancellationUpdates } = createSlaMaterializationDb({
+      states: [
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-1',
+          isEnabled: true,
+          config: slaConfig({ new_finding_notifications_enabled: true }),
+        },
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-disabled',
+          isEnabled: false,
+          config: {},
+        },
+      ],
+      userRecipients: ['user-1'],
+      pendingDueRows: [
+        {
+          ...pendingBase,
+          notificationId: 'notification-ineligible-1',
+          findingId: 'finding-ineligible-1',
+          recipientUserId: 'user-1',
+          ownedByUserId: 'user-1',
+          findingStatus: 'ignored',
+        },
+        {
+          ...pendingBase,
+          notificationId: 'notification-ineligible-2',
+          findingId: 'finding-ineligible-2',
+          recipientUserId: 'user-1',
+          ownedByUserId: null,
+        },
+        {
+          ...pendingBase,
+          notificationId: 'notification-disabled-1',
+          findingId: 'finding-disabled-1',
+          recipientUserId: 'user-disabled',
+          ownedByUserId: 'user-disabled',
+        },
+        {
+          ...pendingBase,
+          notificationId: 'notification-disabled-2',
+          findingId: 'finding-disabled-2',
+          recipientUserId: 'user-disabled',
+          ownedByUserId: 'user-disabled',
+        },
+      ],
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+      BACKEND_API_URL: 'https://web.test',
+      INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
+    });
+
+    expect(result).toMatchObject({ processed: 0, cancelled: 4 });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(cancellationUpdates).toHaveLength(2);
+    const updatesByReason = new Map(
+      cancellationUpdates.map(update => [String(update.values.error_message), update])
+    );
+    expect([...updatesByReason.keys()].sort()).toEqual([
+      'finding_ineligible',
+      'security_agent_disabled',
+    ]);
+    for (const update of cancellationUpdates) {
+      expect(update.where.sql).toMatch(
+        /"security_finding_notifications"\."status" in \(\$\d+,\s*\$\d+,\s*\$\d+\)/
+      );
+      expect(update.where.params).toEqual(expect.arrayContaining(['staged', 'pending', 'sending']));
+    }
+    expect(updatesByReason.get('finding_ineligible')!.where.params).toEqual(
+      expect.arrayContaining(['notification-ineligible-1', 'notification-ineligible-2'])
+    );
+    expect(updatesByReason.get('finding_ineligible')!.where.params).not.toContain(
+      'notification-disabled-1'
+    );
+    expect(updatesByReason.get('security_agent_disabled')!.where.params).toEqual(
+      expect.arrayContaining(['notification-disabled-1', 'notification-disabled-2'])
+    );
+    expect(updatesByReason.get('security_agent_disabled')!.where.params).not.toContain(
+      'notification-ineligible-1'
+    );
+  });
+
   it('canonicalizes owner-scoped duplicate findings before publishing staged notifications', async () => {
     vi.spyOn(console, 'info').mockImplementation(() => undefined);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -771,7 +880,7 @@ describe('runSecurityNotificationSweep', () => {
       slaDueAt: '2026-06-08T10:00:00.000Z',
       canonicalFindingId: '22222222-2222-4222-8222-222222222222',
     };
-    const { db, operations } = createStagedRecoveryDb(
+    const { db, operations, publishStagedQueries } = createStagedRecoveryDb(
       { new_finding_notifications_enabled: true },
       [
         {
@@ -810,7 +919,11 @@ describe('runSecurityNotificationSweep', () => {
     expect(operations.filter(op => op === 'canonicalize')).toHaveLength(1);
     const auditInserts = operations.filter(op => op === 'insert-audit:security.finding.superseded');
     expect(auditInserts).toHaveLength(1);
-    expect(operations.filter(op => op === 'publish-staged')).toHaveLength(2);
+    expect(operations.filter(op => op === 'publish-staged')).toHaveLength(1);
+    expect(publishStagedQueries).toHaveLength(1);
+    expect(publishStagedQueries[0]!.params).toEqual(
+      expect.arrayContaining(['notification-1', 'notification-2', 'staged'])
+    );
   });
 
   it('counts only due pending rows for enabled owner configs when sizing admission', async () => {
@@ -1455,6 +1568,7 @@ function createSlaMaterializationDb(options: {
   const candidateQueries: RenderedQuery[] = [];
   const orderByQueries: RenderedQuery[] = [];
   const reactivationUpdates: Array<{ values: Record<string, unknown>; where: RenderedQuery }> = [];
+  const cancellationUpdates: Array<{ values: Record<string, unknown>; where: RenderedQuery }> = [];
   const insertBatches: Array<Array<Record<string, unknown>>> = [];
   let notificationLimitCount = 0;
 
@@ -1519,10 +1633,17 @@ function createSlaMaterializationDb(options: {
           const isReactivation =
             values.status === 'pending' && 'attempt_count' in values && 'sent_at' in values;
           const isClaim = values.status === 'sending';
+          const isCancellation = values.status === 'cancelled';
           const isRecoverStuck =
             values.status === 'pending' && !('attempt_count' in values) && !('sent_at' in values);
           if (isReactivation) {
             reactivationUpdates.push({
+              values,
+              where: dialect.sqlToQuery(condition as never),
+            });
+          }
+          if (isCancellation) {
+            cancellationUpdates.push({
               values,
               where: dialect.sqlToQuery(condition as never),
             });
@@ -1532,6 +1653,12 @@ function createSlaMaterializationDb(options: {
               if (isRecoverStuck) return [];
               if (isReactivation) {
                 return (options.reactivatedIds ?? []).map(id => ({ id }));
+              }
+              if (isCancellation) {
+                const rendered = dialect.sqlToQuery(condition as never);
+                return (options.pendingDueRows ?? [])
+                  .filter(row => rendered.params.includes(String(row.notificationId)))
+                  .map(row => ({ id: String(row.notificationId) }));
               }
               if (isClaim) {
                 const rendered = dialect.sqlToQuery(condition as never);
@@ -1581,7 +1708,14 @@ function createSlaMaterializationDb(options: {
     },
   };
 
-  return { db, candidateQueries, orderByQueries, reactivationUpdates, insertBatches };
+  return {
+    db,
+    candidateQueries,
+    orderByQueries,
+    reactivationUpdates,
+    cancellationUpdates,
+    insertBatches,
+  };
 }
 
 async function flushMicrotasks(turns = 500): Promise<void> {

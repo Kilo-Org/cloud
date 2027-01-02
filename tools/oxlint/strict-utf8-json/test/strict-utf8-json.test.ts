@@ -113,7 +113,7 @@ test('reports non-fatal TextDecoder and Buffer decodes flowing into JSON.parse',
       assert.ok(!diagnostic?.message.includes('Buffer.prototype.toString()'));
     }
   }
-  assert.equal(expected.length, 35);
+  assert.equal(expected.length, 36);
   assert.equal(exitCode, 1);
 });
 

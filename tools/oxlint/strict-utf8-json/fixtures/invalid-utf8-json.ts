@@ -103,3 +103,11 @@ let statementCachedDecoder: TextDecoder | null = null;
 statementCachedDecoder ??= new TextDecoder();
 const statementCachedText = statementCachedDecoder.decode(bytes);
 export const statementLogicalAssignment = JSON.parse(statementCachedText); // reported
+
+declare function useLegacyDecoderAndNonFatal(): boolean;
+let cachedAndNonFatalDecoder: TextDecoder | null = null;
+if (useLegacyDecoderAndNonFatal()) {
+  cachedAndNonFatalDecoder = new TextDecoder('utf-8', { fatal: true });
+}
+const cachedAndNonFatalText = (cachedAndNonFatalDecoder &&= new TextDecoder()).decode(bytes);
+export const logicalAssignmentAndNonFatal = JSON.parse(cachedAndNonFatalText); // reported

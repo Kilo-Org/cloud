@@ -237,7 +237,10 @@ function decoderStatus(
     if (target.operator === '=') {
       return decoderStatus(sourceCode, target.right, seen);
     }
-    if (target.operator === '??=' || target.operator === '||=' || target.operator === '&&=') {
+    if (target.operator === '&&=') {
+      return decoderStatus(sourceCode, target.right, seen);
+    }
+    if (target.operator === '??=' || target.operator === '||=') {
       const leftStatus = decoderStatus(sourceCode, target.left as ESTree.Expression, seen);
       const rightStatus = decoderStatus(sourceCode, target.right, seen);
       if (leftStatus === 'nonfatal' || rightStatus === 'nonfatal') return 'nonfatal';

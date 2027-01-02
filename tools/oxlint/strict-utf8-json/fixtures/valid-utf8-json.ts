@@ -89,3 +89,11 @@ let statementFatalDecoder: TextDecoder | null = null;
 statementFatalDecoder ??= new TextDecoder('utf-8', { fatal: true });
 const statementFatalText = statementFatalDecoder.decode(bytes);
 export const statementLogicalAssignmentFatal = JSON.parse(statementFatalText);
+
+declare function useLegacyDecoderAnd(): boolean;
+let cachedAndDecoder: TextDecoder | null = null;
+if (useLegacyDecoderAnd()) cachedAndDecoder = new TextDecoder();
+const cachedAndText = (cachedAndDecoder &&= new TextDecoder('utf-8', {
+  fatal: true,
+})).decode(bytes);
+export const logicalAssignmentAndFatal = JSON.parse(cachedAndText);

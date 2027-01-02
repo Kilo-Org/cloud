@@ -267,12 +267,12 @@ const BRIEFING_SUMMARY_IN_PROGRESS: Record<BriefingSummary['status'], boolean> =
 export function isBriefingSummaryInProgress(
   status: BriefingSummary['status'] | undefined
 ): boolean {
-  return status !== undefined && BRIEFING_SUMMARY_IN_PROGRESS[status];
+  return status !== undefined && BRIEFING_SUMMARY_IN_PROGRESS[status] === true;
 }
 
 /** Whether a briefing summary has reached a final state and stops polling. */
 export function isBriefingSummaryTerminal(status: BriefingSummary['status'] | undefined): boolean {
-  return status !== undefined && !BRIEFING_SUMMARY_IN_PROGRESS[status];
+  return status !== undefined && BRIEFING_SUMMARY_IN_PROGRESS[status] === false;
 }
 
 export type BriefingScorecard = z.infer<typeof briefingScorecardSchema>;

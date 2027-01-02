@@ -1,5 +1,9 @@
 import * as z from 'zod';
 import {
+  cloudAgentWorktreeIdSchema,
+  hostedWorkspacePullRequestRefreshStatusSchema,
+} from '@kilocode/session-ingest-contracts';
+import {
   getPrObservationSummary,
   prObservationSummarySchema,
   type PrObservationSummary,
@@ -77,6 +81,70 @@ export function normalizeGitHubReviewDecision(
 }
 
 const PR_HEAD_SHA_PATTERN = /^[a-f\d]{40}$/i;
+
+const workspacePullRequestCountSchema = z.number().int().nonnegative();
+
+export const workspacePullRequestChecksSchema = z
+  .object({
+    total: workspacePullRequestCountSchema,
+    passed: workspacePullRequestCountSchema,
+    failed: workspacePullRequestCountSchema,
+    pending: workspacePullRequestCountSchema,
+    skipped: workspacePullRequestCountSchema,
+    unknown: workspacePullRequestCountSchema,
+    complete: z.boolean(),
+    available: z.boolean(),
+  })
+  .strict();
+
+export const workspacePullRequestSummarySchema = z
+  .object({
+    url: z.string().min(1).max(2048),
+    number: z.number().int().positive(),
+    state: pullRequestSummaryStateSchema,
+    title: z.string().max(1024).nullable(),
+    headSha: z.string().regex(PR_HEAD_SHA_PATTERN).nullable(),
+    lastSyncedAt: z.string().min(1),
+    review: z
+      .object({
+        decision: workspaceReviewDecisionSchema.nullable(),
+        available: z.boolean(),
+        pending: z.boolean(),
+      })
+      .strict(),
+    checks: workspacePullRequestChecksSchema,
+    conversations: z
+      .object({
+        unresolved: workspacePullRequestCountSchema.nullable(),
+        complete: z.boolean(),
+      })
+      .strict(),
+    mergeability: z
+      .object({
+        mergeable: z.boolean().nullable(),
+        state: z.string().max(100).nullable(),
+        complete: z.boolean(),
+      })
+      .strict(),
+    partial: z.boolean(),
+    unavailable: z.array(z.enum(['checks', 'statuses', 'reviews'])),
+  })
+  .strict();
+
+export type WorkspacePullRequestSummary = z.infer<typeof workspacePullRequestSummarySchema>;
+
+export const hostedWorkspacePullRequestRefreshOutputSchema = z
+  .object({
+    workspaceId: cloudAgentWorktreeIdSchema,
+    pullRequest: workspacePullRequestSummarySchema.nullable(),
+    refresh: z
+      .object({
+        status: hostedWorkspacePullRequestRefreshStatusSchema,
+        retryAt: z.string().nullable(),
+      })
+      .strict(),
+  })
+  .strict();
 
 /**
  * Validate a stored PR head SHA. Malformed values are treated as absent so

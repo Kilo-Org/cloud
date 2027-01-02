@@ -54,34 +54,6 @@ function publishPreparedEnkryptBenchmark(
   };
 }
 
-/**
- * Publishes a stored Enkrypt benchmark as a fresh/stale snapshot view.
- *
- * Rejects benchmarks that fail schema validation, have a non-finite `now`, or
- * were ingested after `now`. A verification is accepted only when it is
- * schema-valid, its `checkedAt` is at least the benchmark's `ingestedAt` and at
- * most `now`, and its `scoreHash` matches the benchmark score fingerprint.
- * Otherwise `lastCheckedAt` falls back to `ingestedAt`. Freshness is
- * `now < lastCheckedAt + ENKRYPT_STALE_AFTER_MS`; a verified check updates
- * freshness without implying re-evaluation. Inputs are not mutated.
- */
-export function publishEnkryptBenchmark(
-  value: unknown,
-  now = Date.now(),
-  verification?: unknown
-): EnkryptPublishedBenchmark | undefined {
-  const benchmark = prepareEnkryptBenchmark(value);
-  if (!benchmark || !Number.isFinite(now) || benchmark.ingestedAt > now) return undefined;
-  const checkedAt = verifiedCheckAt(
-    benchmark,
-    () => fingerprintEnkryptScore(benchmark.data),
-    verification
-  );
-  const lastCheckedAt =
-    checkedAt !== undefined && checkedAt <= now ? checkedAt : benchmark.ingestedAt;
-  return publishPreparedEnkryptBenchmark(benchmark, lastCheckedAt, now);
-}
-
 type PublicModel = Pick<ModelStats, 'openrouterId' | 'isActive' | 'isStealth'>;
 type StatModel = PublicModel & Pick<ModelStats, 'benchmarks' | 'openrouterData'>;
 

@@ -50,6 +50,7 @@ import { BRIEFING_MAX_EXCERPT_SOURCE_ROWS } from '../ingest/briefing-excerpt';
 import { INACTIVITY_TIMEOUT_MS, POST_CLOSE_DRAIN_MS } from './session-metrics';
 import { RUNNING_COST_SEED_BATCH_BYTES } from './running-cost-seed';
 import {
+  SESSION_METRICS_WINDOW_INLINE_BODY_BYTES,
   SESSION_METRICS_WINDOW_MAX_ROW_BYTES,
   SESSION_METRICS_WINDOW_MAX_ROWS,
 } from './session-metrics-window';
@@ -608,12 +609,10 @@ describe('SessionIngestDO emitSessionMetrics cost persist ordering', () => {
         return undefined;
       }),
       all: vi.fn(() => {
-        // alarm meta load: returns rows with key/value
-        // emitSessionMetrics item load: returns item_type/item_data rows
-        // Distinguish by whether the last where bound a single eq key used for items.
-        // Simpler: track call site via select columns shape.
+        // alarm meta load: returns rows with key/value, while the metrics anchor lookup has
+        // no anchors in this fixture.
         return (selectQuery as { _allKind?: 'meta' | 'items' })._allKind === 'items'
-          ? ingestItemRows
+          ? []
           : [...meta.entries()].map(([key, value]) => ({ key, value }));
       }),
     };
@@ -648,6 +647,15 @@ describe('SessionIngestDO emitSessionMetrics cost persist ordering', () => {
     });
 
     const db = {
+      all: vi.fn(() =>
+        ingestItemRows.map((row, index) => ({
+          ...row,
+          id: index + 1,
+          item_id: `message/${index}`,
+          body_bytes: new TextEncoder().encode(row.item_data).byteLength,
+          dropped: 0,
+        }))
+      ),
       select: originalSelect,
       insert: vi.fn(() => ({
         values: vi.fn((values: { key?: string; value?: string | null }) => ({
@@ -1160,6 +1168,42 @@ describe('SessionIngestDO live activity + cost persist', () => {
     };
 
     const db = {
+      all: vi.fn((query: unknown) => {
+        const text = sqlFragmentText(query);
+        if (text.includes('sqlite_master')) return [{ name: 'ingest_items' }];
+        if (!text.includes('session_diff')) {
+          return [...itemRows.values()].map(row => ({ id: row.id, item_data: row.item_data }));
+        }
+        const projected = (row: {
+          id: number;
+          item_id: string;
+          item_type: string;
+          item_data: string;
+          item_data_r2_key: string | null;
+        }) => {
+          const bytes = new TextEncoder().encode(row.item_data).byteLength;
+          const dropped =
+            row.item_data_r2_key !== null ||
+            bytes > SESSION_METRICS_WINDOW_MAX_ROW_BYTES ||
+            row.item_data === '';
+          const inline = bytes <= SESSION_METRICS_WINDOW_INLINE_BODY_BYTES;
+          return {
+            id: row.id,
+            item_id: row.item_id,
+            item_type: row.item_type,
+            item_data: dropped || !inline ? '' : row.item_data,
+            body_bytes: dropped ? 0 : bytes,
+            dropped: dropped ? 1 : 0,
+          };
+        };
+        const scanned = [...itemRows.values()]
+          .filter(row => row.item_type !== 'session_diff')
+          .sort((left, right) => right.id - left.id)
+          .slice(0, SESSION_METRICS_WINDOW_MAX_ROWS)
+          .map(projected);
+        metricsWindowRowsRead += scanned.length;
+        return scanned;
+      }),
       select: vi.fn((columns?: unknown) => {
         selectLimit = Infinity;
         orderedQuery = false;

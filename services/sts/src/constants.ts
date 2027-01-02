@@ -111,7 +111,7 @@ export const REFRESHER_CHECK_INTERVAL_MS = REFRESH_INTERVAL_MS + 60 * 1000;
  * it. 30 s, not 5 s: each object sends fewer, larger queue messages. Each message still holds
  * at most 500 events and 60 KB: `AuditLog.relay` reads at most 20 batches of 500 rows per alarm
  * (10,000 rows, about 330 rows a second per object) and splits a batch over 60 KB into more
- * sends. The `kilo-audit` consumer scales independently of producer objects (`max_batch_size: 10`
+ * sends. The `kilo-audit` consumer scales independently of producer objects (`max_batch_size: 100`
  * in `services/audit-relay/wrangler.jsonc`). A row reaches the queue within about 30 s of its
  * append (about 90 s when that relay fails), then the archive and Axiom once the consumer takes
  * it.

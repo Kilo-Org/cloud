@@ -27,10 +27,27 @@ const toastErrorMock = vi.fn();
 const mutateMock = vi.fn();
 const reconcileFirstPageMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 
+type SkippedRepositoriesCache = { projectId: number; repoFullName: string; reason: string }[];
+type SkippedRepositoriesUpdater = (
+  old: SkippedRepositoriesCache | undefined
+) => SkippedRepositoriesCache | undefined;
+
 let lastCapturedOptions: MutationOptions | null = null;
 let reviewConfigCache: { selectedRepositoryIds: (number | string)[] } | undefined = undefined;
+let skippedRepositoriesCache: SkippedRepositoriesCache | undefined = undefined;
 
-const setQueryDataMock = vi.fn((_key: unknown, updater: unknown) => {
+function isSkippedRepositoriesQueryKey(key: unknown): boolean {
+  return Array.isArray(key) && key[0] === 'codeReviewerGitLabSkippedRepositories';
+}
+
+const setQueryDataMock = vi.fn((key: unknown, updater: unknown) => {
+  if (isSkippedRepositoriesQueryKey(key)) {
+    skippedRepositoriesCache =
+      typeof updater === 'function'
+        ? (updater as SkippedRepositoriesUpdater)(skippedRepositoriesCache)
+        : (updater as SkippedRepositoriesCache | undefined);
+    return;
+  }
   if (typeof updater === 'function') {
     reviewConfigCache = (updater as (old: typeof reviewConfigCache) => typeof reviewConfigCache)(
       reviewConfigCache
@@ -56,7 +73,8 @@ vi.mock('react', () => ({
 // One object for every `useQueryClient` call, so an assertion can name the
 // client the hook handed the reconcile.
 const queryClientMock = {
-  getQueryData: () => reviewConfigCache,
+  getQueryData: (key: unknown) =>
+    isSkippedRepositoriesQueryKey(key) ? skippedRepositoriesCache : reviewConfigCache,
   setQueryData: setQueryDataMock,
   invalidateQueries: invalidateQueriesMock,
   getQueryCache: () => ({
@@ -219,6 +237,7 @@ function fireRefetch(scope: string, selectedRepositoryIds: (number | string)[]) 
 beforeEach(() => {
   lastCapturedOptions = null;
   reviewConfigCache = undefined;
+  skippedRepositoriesCache = undefined;
   subscriptionState.capturedSubscribe = null;
   personalPatchMutateMock.mockReset();
   orgPatchMutateMock.mockReset();
@@ -783,6 +802,26 @@ describe('useSaveReviewConfigDelta mutationFn payload shape', () => {
     });
 
     expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+
+  it('prunes a re-selected repository from the cached skipped list on a delta save', async () => {
+    reviewConfigCache = { selectedRepositoryIds: [7] };
+    skippedRepositoriesCache = [
+      { projectId: 7, repoFullName: 'acme/site', reason: 'No access' },
+      { projectId: 11, repoFullName: 'acme/api', reason: 'No access' },
+    ];
+    const { deltaOptions } = getToggleRepo('org_42', 'gitlab');
+
+    await deltaOptions.mutationFn?.({
+      add: [7],
+      remove: [],
+      optimisticSelection: [7],
+      authEpoch: currentAuthEpoch(),
+    });
+
+    expect(skippedRepositoriesCache).toEqual([
+      { projectId: 11, repoFullName: 'acme/api', reason: 'No access' },
+    ]);
   });
 });
 

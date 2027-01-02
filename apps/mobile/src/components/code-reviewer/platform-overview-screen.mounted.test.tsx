@@ -1013,6 +1013,21 @@ describe('PlatformOverviewScreen GitLab skipped repositories', () => {
     expect(texts).not.toContain('acme/site');
     expect(texts).not.toContain('2 repositories were turned off while enabling Code Reviewer');
   });
+
+  it('hides the notice when Code Reviewer is disabled', async () => {
+    skippedRepositories.list = SKIPPED;
+    config.data = makeConfig({
+      isEnabled: false,
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [],
+    });
+
+    const renderer = await render('org-1', 'gitlab');
+    const texts = collectText(renderer.toJSON());
+
+    expect(texts).not.toContain('acme/site');
+    expect(texts).not.toContain('2 repositories were turned off while enabling Code Reviewer');
+  });
 });
 
 describe('PlatformOverviewScreen GitLab webhook warning', () => {

@@ -20,6 +20,7 @@ import {
   announceReviewerSaveFailure,
   gitLabWebhookWarningQueryKey,
   isPersonal,
+  reconcileSkippedRepositoriesAfterSave,
   toNumericRepositoryIds,
   toPersonalPlatform,
   useReviewConfigCacheReader,
@@ -79,6 +80,15 @@ function useSaveReviewConfigDelta(scope: string, platform: ReviewerPlatform) {
             webhookWarningQueryKey,
             result.webhookSync.errors.length > 0
           );
+        }
+        if (platform === 'gitlab') {
+          const cached = queryClient.getQueryData<ReviewConfigData>(queryKey);
+          reconcileSkippedRepositoriesAfterSave(queryClient, {
+            scope,
+            platform,
+            repositorySelectionMode: cached?.repositorySelectionMode,
+            selectedRepositoryIds: vars.optimisticSelection,
+          });
         }
         return result;
       }),

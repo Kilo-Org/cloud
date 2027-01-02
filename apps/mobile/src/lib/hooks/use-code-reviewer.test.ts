@@ -857,6 +857,72 @@ describe('useSaveReviewConfig GitLab webhook warning flag', () => {
   });
 });
 
+describe('useSaveReviewConfig GitLab skipped repository reconciliation', () => {
+  const SKIPPED_KEY = ['codeReviewerGitLabSkippedRepositories', 'org_42', 'gitlab'];
+  const SKIPPED = [
+    { projectId: 7, repoFullName: 'acme/site', reason: 'No access' },
+    { projectId: 11, repoFullName: 'acme/api', reason: 'Token missing' },
+  ];
+
+  function isSkippedKey(key: unknown) {
+    return (
+      Array.isArray(key) &&
+      key[0] === SKIPPED_KEY[0] &&
+      key[1] === SKIPPED_KEY[1] &&
+      key[2] === SKIPPED_KEY[2]
+    );
+  }
+
+  function installSkippedCache(initial: typeof SKIPPED, mode: 'all' | 'selected') {
+    let skipped = initial;
+    getQueryDataMock.mockImplementation((key: unknown) => {
+      if (isSkippedKey(key)) {
+        return skipped;
+      }
+      if (Array.isArray(key) && key[2] === 'getReviewConfig') {
+        return { repositorySelectionMode: mode, selectedRepositoryIds: [] };
+      }
+      return undefined;
+    });
+    setQueryDataMock.mockImplementation((key: unknown, updater: unknown) => {
+      if (isSkippedKey(key)) {
+        skipped =
+          typeof updater === 'function'
+            ? (updater as (old: typeof SKIPPED) => typeof SKIPPED)(skipped)
+            : (updater as typeof SKIPPED);
+      }
+    });
+    return () => skipped;
+  }
+
+  it('prunes a re-selected repository from the cached skipped list on save', async () => {
+    const readSkipped = installSkippedCache(SKIPPED, 'selected');
+    const opts = getSaveOptions('org_42', 'gitlab');
+
+    await opts.mutationFn?.({ selectedRepositoryIds: [7] });
+
+    expect(readSkipped()).toEqual([SKIPPED[1]]);
+  });
+
+  it('clears the cached skipped list when the selection switches to all repositories', async () => {
+    const readSkipped = installSkippedCache(SKIPPED, 'all');
+    const opts = getSaveOptions('org_42', 'gitlab');
+
+    await opts.mutationFn?.({ repositorySelectionMode: 'all' });
+
+    expect(readSkipped()).toEqual([]);
+  });
+
+  it('does not touch the cached skipped list for a non-selection save', async () => {
+    const readSkipped = installSkippedCache(SKIPPED, 'selected');
+    const opts = getSaveOptions('org_42', 'gitlab');
+
+    await opts.mutationFn?.({ focusAreas: ['security'] });
+
+    expect(readSkipped()).toEqual(SKIPPED);
+  });
+});
+
 describe('useSaveReviewConfig onError', () => {
   it('toasts the thrown error message and does not call invalidateQueries from onError', async () => {
     personalPatchMutateMock.mockReset();

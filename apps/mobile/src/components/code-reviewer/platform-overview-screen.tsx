@@ -183,14 +183,18 @@ export function PlatformOverviewScreen({
   // The classification owns the body state, so the rows are built from the
   // data it classified as present.
   const data = configBody.body.status === 'ready' ? config.data : undefined;
-  // Re-selecting a repository that was skipped means the user fixed it; drop
-  // its stale notice entry without any extra imperative sync state.
-  const visibleSkippedRepositories =
-    data?.repositorySelectionMode === 'selected'
-      ? skippedRepositories.filter(
-          repository => !data.selectedRepositoryIds.includes(repository.projectId)
-        )
-      : skippedRepositories;
+  // A disabled reviewer keeps no skipped-repository notice (the cache can
+  // outlive an external disable). In selected mode, re-selecting a repository
+  // that was skipped means the user fixed it; drop its stale notice entry
+  // without any extra imperative sync state.
+  let visibleSkippedRepositories = skippedRepositories;
+  if (data?.isEnabled !== true) {
+    visibleSkippedRepositories = [];
+  } else if (data.repositorySelectionMode === 'selected') {
+    visibleSkippedRepositories = skippedRepositories.filter(
+      repository => !data.selectedRepositoryIds.includes(repository.projectId)
+    );
+  }
   // Repositories must actually be in scope before automatic reviews can run
   // "blind" — 'all' mode always qualifies, 'selected' mode needs at least
   // one chosen repo. Only blocks turning the toggle ON; an already-enabled

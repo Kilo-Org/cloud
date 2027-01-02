@@ -680,6 +680,45 @@ function gitLabSkippedRepositoriesQueryKey(scope: string, platform: ReviewerPlat
   return ['codeReviewerGitLabSkippedRepositories', scope, platform] as const;
 }
 
+/**
+ * Prunes cached skipped GitLab repositories after a successful selection save:
+ * switching to all repositories clears the list, and selecting a skipped
+ * repository drops its stale entry so a later deselect cannot revive it.
+ */
+export function reconcileSkippedRepositoriesAfterSave(
+  queryClient: QueryClient,
+  {
+    scope,
+    platform,
+    repositorySelectionMode,
+    selectedRepositoryIds,
+  }: {
+    scope: string;
+    platform: ReviewerPlatform;
+    repositorySelectionMode?: 'all' | 'selected' | undefined;
+    selectedRepositoryIds?: readonly (number | string)[] | undefined;
+  }
+): void {
+  if (platform !== 'gitlab') {
+    return;
+  }
+  const queryKey = gitLabSkippedRepositoriesQueryKey(scope, platform);
+  const previous = queryClient.getQueryData<SkippedGitLabRepository[]>(queryKey);
+  if (!Array.isArray(previous) || previous.length === 0) {
+    return;
+  }
+  if (repositorySelectionMode === 'all') {
+    queryClient.setQueryData<SkippedGitLabRepository[]>(queryKey, []);
+    return;
+  }
+  const selectedIds = new Set(selectedRepositoryIds);
+  const remaining = previous.filter(repository => !selectedIds.has(repository.projectId));
+  if (remaining.length === previous.length) {
+    return;
+  }
+  queryClient.setQueryData<SkippedGitLabRepository[]>(queryKey, remaining);
+}
+
 const EMPTY_SKIPPED_REPOSITORIES: SkippedGitLabRepository[] = [];
 
 /**
@@ -838,6 +877,18 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
         ctx.webhookWarningQueryKey,
         webhookSync.errors.length > 0
       );
+    }
+    if (
+      ctx.platform === 'gitlab' &&
+      (rawSelectedRepositoryIds !== undefined || patch.repositorySelectionMode !== undefined)
+    ) {
+      const cached = ctx.queryClient.getQueryData<ReviewConfigData>(ctx.queryKey);
+      reconcileSkippedRepositoriesAfterSave(ctx.queryClient, {
+        scope: ctx.scope,
+        platform: ctx.platform,
+        repositorySelectionMode: patch.repositorySelectionMode ?? cached?.repositorySelectionMode,
+        selectedRepositoryIds: rawSelectedRepositoryIds ?? cached?.selectedRepositoryIds,
+      });
     }
     return result;
   };

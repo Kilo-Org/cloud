@@ -474,7 +474,7 @@ test('worker caps honor lower workspace config limits', () => {
   assert.equal(capOf(member('notifications', 0, 'node')), '1');
   assert.equal(capOf(member('notifications', 0, 'workers-1')), String(PACKED_WORKER_CAP));
   assert.equal(capOf(member('cloudflare-uts', 0, 'shard-1')), '2');
-  for (let shard = 1; shard <= 4; shard++) {
+  for (let shard = 1; shard <= 8; shard++) {
     const cap = capOf(member('cloudflare-uts', 0, `repo-script-${shard}`));
     assert.equal(cap, String(PACKED_WORKER_CAP), `repo-script-${shard} keeps the Node cap`);
     assert.notEqual(cap, '2', `repo-script-${shard} is not capped to Workerd`);

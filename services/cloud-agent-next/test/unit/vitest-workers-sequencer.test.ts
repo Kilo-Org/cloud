@@ -91,7 +91,7 @@ function predictedMaxLoad(shards: TestSpecification[][]): number {
 }
 
 describe('workers timing sequencer', () => {
-  it('partitions every integration file plus unlisted new files across 64 shards exactly once', async () => {
+  it('partitions every integration file plus unlisted new files across 112 shards exactly once', async () => {
     const specs = [...integrationFiles(), ...UNLISTED_NEW_FILES].map(fakeSpec);
     const shards = await collectShardPartition(specs);
     expect(shards).toHaveLength(WORKERS_SHARD_COUNT);

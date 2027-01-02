@@ -2661,9 +2661,9 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     assert.ok(CLOUD_AGENT_FULL_PARTS.includes(part), `${part} is selected`);
   }
   assert.ok(
-    !CLOUD_AGENT_FULL_PARTS.includes('workers-65') &&
-      !CLOUD_AGENT_FULL_PARTS.includes('workers-66'),
-    'only the 64 worker shards are listed'
+    CLOUD_AGENT_FULL_PARTS.includes('workers-112') &&
+      !CLOUD_AGENT_FULL_PARTS.includes('workers-113'),
+    'only the 112 worker shards are listed'
   );
   assert.ok(
     !CLOUD_AGENT_FULL_PARTS.includes('wrapper-other'),
@@ -2696,7 +2696,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
       `${oldStep} is folded into the shared runner`
     );
   }
-  for (let shard = 1; shard <= 64; shard += 1) {
+  for (let shard = 1; shard <= 112; shard += 1) {
     assert.ok(CLOUD_AGENT_FULL_PARTS.includes(`workers-${shard}`), `workers-${shard} is selected`);
   }
   const runnerScript = readFileSync(
@@ -2705,7 +2705,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   );
   for (const command of [
     '--shard="$SHARD/8"',
-    '--shard="$SHARD/64"',
+    '--shard="$SHARD/112"',
     '--shard="$SHARD/3"',
     "find src -name '*.test.ts' ! -name 'process.test.ts'",
     'awk -v shard="$SHARD" \'(NR - 1) % 8 == shard - 1\'',
@@ -3008,8 +3008,8 @@ test('packed cloud-agent-next rows run every logical part with its original comm
     {
       row: 'workers-2+workers-44',
       expectedCalls: [
-        'workers-2\tpnpm\t--filter cloud-agent-next run test:integration --shard=2/64',
-        'workers-44\tpnpm\t--filter cloud-agent-next run test:integration --shard=44/64',
+        'workers-2\tpnpm\t--filter cloud-agent-next run test:integration --shard=2/112',
+        'workers-44\tpnpm\t--filter cloud-agent-next run test:integration --shard=44/112',
       ],
       logical: ['workers-2', 'workers-44'],
     },
@@ -3114,8 +3114,8 @@ test('a failed first cloud-agent-next part does not stop the second and fails th
       });
       assert.equal(run.result.status, 1, run.result.stderr);
       assert.deepEqual(run.calls, [
-        'workers-2\tpnpm\t--filter cloud-agent-next run test:integration --shard=2/64',
-        'workers-44\tpnpm\t--filter cloud-agent-next run test:integration --shard=44/64',
+        'workers-2\tpnpm\t--filter cloud-agent-next run test:integration --shard=2/112',
+        'workers-44\tpnpm\t--filter cloud-agent-next run test:integration --shard=44/112',
       ]);
       assert.ok(
         run.result.stdout.includes(`Cloud Agent logical part workers-2: ${expectedStatuses[0]}`),
@@ -3419,7 +3419,7 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
     ['workers-1+workers-3+workers-4', /Invalid Cloud Agent row/],
     ['unit-1+workers-2', /Invalid Cloud Agent row/],
     ['other-pg-1+other-pg-2', /Invalid Cloud Agent row/],
-    ['workers-65', /Invalid Cloud Agent row/],
+    ['workers-113', /Invalid Cloud Agent row/],
   ]) {
     const malformedRoot = mkdtempSync(join(tmpdir(), 'cloud-agent-malformed-'));
     try {
@@ -3431,7 +3431,7 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
       rmSync(malformedRoot, { recursive: true, force: true });
     }
   }
-  assert.equal(cloudAgentFullRows.length, 84);
+  assert.equal(cloudAgentFullRows.length, 77);
   assert.ok(cloudAgentFullRows.every(row => !/^other-pg-.*\+/.test(row)));
   assert.equal(cloudAgentFullRows.filter(row => row.startsWith('other-pg-')).length, 3);
 });
@@ -6503,7 +6503,7 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   );
   assert.equal(
     steps.find(step => step.name === 'Run tests').if.trim(),
-    `!matrix.workspace.bin && matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && matrix.workspace.name != 'cloudflare-session-sync' && matrix.workspace.name != 'notifications' && matrix.workspace.name != 'cloudflare-internal-read-proxy' && matrix.workspace.name != 'kilo-extension' && ${cached}`
+    `!matrix.workspace.bin && matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && matrix.workspace.name != 'cloudflare-session-sync' && matrix.workspace.name != 'notifications' && matrix.workspace.name != 'cloudflare-internal-read-proxy' && matrix.workspace.name != 'kilo-extension' && matrix.workspace.name != '@kilocode/db' && ${cached}`
   );
   assert.equal(
     steps.find(step => step.name === 'Run kilo-extension tests').if.trim(),
@@ -7601,6 +7601,10 @@ test('the UTS suite partitions are in the required test fan-in', () => {
     'repo-script-2',
     'repo-script-3',
     'repo-script-4',
+    'repo-script-5',
+    'repo-script-6',
+    'repo-script-7',
+    'repo-script-8',
   ];
   for (const suite of suites) {
     assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
@@ -9403,7 +9407,7 @@ test('cloud-agent-next main push selects dependency parts from affected files', 
   });
   assert.ok(gitToken.parts.includes('workers-1'));
   assert.ok(gitToken.parts.includes('workers-48'));
-  assert.ok(gitToken.parts.includes('workers-64'));
+  assert.ok(gitToken.parts.includes('workers-112'));
   assert.ok(gitToken.parts.includes('wrapper-process'));
   assert.ok(gitToken.parts.includes('other-pg-3'));
 
@@ -9441,7 +9445,7 @@ test('cloud-agent-next main push selects dependency parts from affected files', 
     test_only_files: [envTest],
   });
   assert.ok(full.parts.includes('workers-48'));
-  assert.ok(full.parts.includes('workers-64'));
+  assert.ok(full.parts.includes('workers-112'));
 });
 
 test('every workflow service container image is pinned to a digest', () => {
@@ -9591,7 +9595,10 @@ test('packed commands and install filters match the legacy workflow steps', () =
     return [bin.toLowerCase(), ...rest.map(part => part.replace(/>$/, ''))];
   };
   const cases = [
-    [{ name: '@kilocode/db', dir: 'packages/db' }, 'Run tests'],
+    [
+      { name: '@kilocode/db', dir: 'packages/db', suite: 'shard-1' },
+      'Run @kilocode/db test shards',
+    ],
     ...['mint-core', 'mint-policy', 'mint-ci', 'mint-refusals', 'rest-1', 'rest-24'].map(suite => [
       { name: 'cloudflare-sts', dir: 'services/sts', suite },
       suite.startsWith('mint-') ? 'Run STS mint tests' : 'Run remaining STS tests',
@@ -9612,7 +9619,7 @@ test('packed commands and install filters match the legacy workflow steps', () =
       { name: 'cloudflare-uts', dir: 'services/uts', suite: `shard-${shard}` },
       'Run UTS Worker test shards',
     ]),
-    ...[1, 2, 3, 4].map(shard => [
+    ...[1, 2, 3, 4, 5, 6, 7, 8].map(shard => [
       { name: 'cloudflare-uts', dir: 'services/uts', suite: `repo-script-${shard}` },
       'Run UTS repo, script, and unit tests',
     ]),

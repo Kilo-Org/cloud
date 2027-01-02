@@ -200,6 +200,7 @@ function workspaceSteps(identity) {
     return ['Run tests'];
   }
   if (name === 'kilo-extension') return ['Run kilo-extension tests'];
+  if (name === '@kilocode/db') return ['Run @kilocode/db test shards'];
   if (name === 'cloudflare-sts') {
     if (suite.startsWith('mint-')) return ['Run STS mint tests'];
     if (suite.startsWith('rest-')) return ['Run remaining STS tests'];

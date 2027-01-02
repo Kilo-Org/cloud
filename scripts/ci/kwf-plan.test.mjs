@@ -1711,8 +1711,8 @@ test('standalone workspaces stay native and never poison suite ci', () => {
         member => member.name === 'cloudflare-uts' && member.suite?.startsWith('repo-script-')
       )
     );
-    assert.equal(utsTasks.length, 4, 'all cloudflare-uts repo-script shards exist');
-    for (let shard = 1; shard <= 4; shard++) {
+    assert.equal(utsTasks.length, 8, 'all cloudflare-uts repo-script shards exist');
+    for (let shard = 1; shard <= 8; shard++) {
       const suite = `repo-script-${shard}`;
       const task = utsTasks.find(entry =>
         entry.input.members.some(
@@ -1723,8 +1723,8 @@ test('standalone workspaces stay native and never poison suite ci', () => {
       assert.equal(task.profile, 'normal');
       const resolved = resolveTaskCommand(task, { cwd: repoRoot, runnerTemp: '/tmp' });
       assert.equal(resolved.supported, true);
-      const step = resolved.steps.slice(1).find(entry => entry.args.includes(`--shard=${shard}/4`));
-      assert.ok(step, `${suite} runs --shard=${shard}/4`);
+      const step = resolved.steps.slice(1).find(entry => entry.args.includes(`--shard=${shard}/8`));
+      assert.ok(step, `${suite} runs --shard=${shard}/8`);
       assert.ok(step.args.includes('vitest.node.config.ts'), `${suite} uses the Node config`);
       assert.equal(step.env.VITEST_MAX_WORKERS, '4', `${suite} keeps the Node worker cap`);
     }

@@ -63,52 +63,45 @@ const fullRows = [
   'workers-16',
   'workers-17',
   'workers-18',
-  'workers-19',
-  'workers-20',
-  'workers-21',
-  'workers-22',
-  'workers-23',
-  'workers-24',
-  'workers-25',
-  'workers-26',
-  'workers-27',
-  'workers-28',
-  'workers-29',
-  'workers-30',
-  'workers-31',
-  'workers-32',
-  'workers-33',
-  'workers-34',
-  'workers-35',
-  'workers-36',
-  'workers-37',
-  'workers-38',
-  'workers-39',
-  'workers-40',
-  'workers-41',
-  'workers-42',
-  'workers-43',
-  'workers-44',
-  'workers-45',
-  'workers-46',
-  'workers-47',
-  'workers-48',
-  'workers-49',
-  'workers-50',
-  'workers-51',
-  'workers-52',
-  'workers-53',
-  'workers-54',
-  'workers-55',
-  'workers-56',
-  'workers-57',
-  'workers-58',
-  'workers-59',
-  'workers-60',
-  'workers-61',
-  'workers-62',
-  'workers-63',
-  'workers-64',
+  'workers-19+workers-98',
+  'workers-20+workers-99',
+  'workers-21+workers-90',
+  'workers-22+workers-91',
+  'workers-23+workers-92',
+  'workers-24+workers-93',
+  'workers-25+workers-85',
+  'workers-26+workers-86',
+  'workers-27+workers-87',
+  'workers-28+workers-88',
+  'workers-29+workers-89',
+  'workers-30+workers-95+workers-100',
+  'workers-31+workers-81',
+  'workers-32+workers-82',
+  'workers-33+workers-83',
+  'workers-34+workers-84',
+  'workers-35+workers-97+workers-104+workers-105',
+  'workers-36+workers-106+workers-107+workers-108+workers-109',
+  'workers-37+workers-71',
+  'workers-38+workers-72',
+  'workers-39+workers-73',
+  'workers-40+workers-74',
+  'workers-41+workers-75',
+  'workers-42+workers-69',
+  'workers-43+workers-70',
+  'workers-44+workers-76+workers-101',
+  'workers-45+workers-77+workers-102',
+  'workers-46+workers-63',
+  'workers-47+workers-64',
+  'workers-48+workers-65',
+  'workers-49+workers-66',
+  'workers-50+workers-59',
+  'workers-51+workers-58',
+  'workers-52+workers-56',
+  'workers-53+workers-57',
+  'workers-54+workers-60+workers-94',
+  'workers-55+workers-61+workers-96+workers-103',
+  'workers-62+workers-67+workers-68',
+  'workers-78+workers-79+workers-80+workers-110+workers-111+workers-112',
   'wrapper-process',
   'wrapper-other-1+wrapper-other-6',
   'wrapper-other-2',
@@ -1052,94 +1045,15 @@ exit "\${FAKE_CURL_EXIT:-0}"
 
 test('full expansion is unchanged', () => {
   const expectedFullParts = [
-    'unit-1',
-    'unit-2',
-    'unit-3',
-    'unit-4',
-    'unit-5',
-    'unit-6',
-    'unit-7',
-    'unit-8',
-    'workers-1',
-    'workers-2',
-    'workers-3',
-    'workers-4',
-    'workers-5',
-    'workers-6',
-    'workers-7',
-    'workers-8',
-    'workers-9',
-    'workers-10',
-    'workers-11',
-    'workers-12',
-    'workers-13',
-    'workers-14',
-    'workers-15',
-    'workers-16',
-    'workers-17',
-    'workers-18',
-    'workers-19',
-    'workers-20',
-    'workers-21',
-    'workers-22',
-    'workers-23',
-    'workers-24',
-    'workers-25',
-    'workers-26',
-    'workers-27',
-    'workers-28',
-    'workers-29',
-    'workers-30',
-    'workers-31',
-    'workers-32',
-    'workers-33',
-    'workers-34',
-    'workers-35',
-    'workers-36',
-    'workers-37',
-    'workers-38',
-    'workers-39',
-    'workers-40',
-    'workers-41',
-    'workers-42',
-    'workers-43',
-    'workers-44',
-    'workers-45',
-    'workers-46',
-    'workers-47',
-    'workers-48',
-    'workers-49',
-    'workers-50',
-    'workers-51',
-    'workers-52',
-    'workers-53',
-    'workers-54',
-    'workers-55',
-    'workers-56',
-    'workers-57',
-    'workers-58',
-    'workers-59',
-    'workers-60',
-    'workers-61',
-    'workers-62',
-    'workers-63',
-    'workers-64',
+    ...Array.from({ length: 8 }, (_, index) => `unit-${index + 1}`),
+    ...Array.from({ length: 112 }, (_, index) => `workers-${index + 1}`),
     'wrapper-process',
-    'wrapper-other-1',
-    'wrapper-other-2',
-    'wrapper-other-3',
-    'wrapper-other-4',
-    'wrapper-other-5',
-    'wrapper-other-6',
-    'wrapper-other-7',
-    'wrapper-other-8',
+    ...Array.from({ length: 8 }, (_, index) => `wrapper-other-${index + 1}`),
     'other',
-    'other-pg-1',
-    'other-pg-2',
-    'other-pg-3',
+    ...Array.from({ length: 3 }, (_, index) => `other-pg-${index + 1}`),
   ];
   assert.deepEqual([...CLOUD_AGENT_FULL_PARTS], expectedFullParts);
-  assert.equal(CLOUD_AGENT_FULL_PARTS.length, 85);
+  assert.equal(CLOUD_AGENT_FULL_PARTS.length, 133);
   assert.equal(isValidCloudAgentParts(CLOUD_AGENT_FULL_PARTS), true);
   assert.equal(isValidCloudAgentParts(['unit-1', 'unit-1']), false);
   assert.equal(isValidCloudAgentParts(['unit-1', 'not-a-part']), false);
@@ -1157,8 +1071,8 @@ test('full expansion is unchanged', () => {
     '${{ fromJSON(needs.changes.outputs.cloud_agent_next_rows) }}'
   );
   assert.equal(job.name, 'cloud-agent-next (${{ matrix.part }})');
-  assert.equal(fullRows.length, 84);
-  assert.equal(new Set(logicalPartsFromRows(fullRows)).size, 85);
+  assert.equal(fullRows.length, 77);
+  assert.equal(new Set(logicalPartsFromRows(fullRows)).size, 133);
   assert.deepEqual(
     [...new Set(logicalPartsFromRows(fullRows))].sort(),
     [...CLOUD_AGENT_FULL_PARTS].sort()
@@ -1194,7 +1108,7 @@ test('full expansion is unchanged', () => {
   for (const command of [
     'pnpm --filter cloud-agent-next typecheck:fake-llm',
     'pnpm --filter cloud-agent-next test --shard="$SHARD/8"',
-    'pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/64"',
+    'pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/112"',
     'pnpm --filter cloud-agent-next test:aws-runtime-bundle',
     'pnpm --filter cloud-agent-next test:aws-templates',
     'pnpm --filter cloud-agent-next test:checkers',
@@ -1238,7 +1152,7 @@ test('planner row validator rejects non-arrays, malformed rows, and duplicate lo
     ['workers-44+workers-2'],
     ['unit-1+workers-2'],
     ['workers-1+workers-2+workers-3'],
-    ['workers-65'],
+    ['workers-113'],
     ['other+unit-1'],
     ['workers-1', 'workers-1'],
     ['workers-2+workers-44', 'workers-2'],
@@ -1284,10 +1198,10 @@ test('cloud-agent-next full plan exposes 84 physical rows for 85 logical obligat
     affected: {},
   });
   assert.deepEqual(plan.rows, fullRows);
-  assert.equal(plan.rows.length, 84);
-  assert.deepEqual(new Set(plan.rows).size, 84);
+  assert.equal(plan.rows.length, 77);
+  assert.deepEqual(new Set(plan.rows).size, 77);
   assert.deepEqual(logicalPartsFromRows(plan.rows).sort(), [...CLOUD_AGENT_FULL_PARTS].sort());
-  assert.equal(new Set(logicalPartsFromRows(plan.rows)).size, 85);
+  assert.equal(new Set(logicalPartsFromRows(plan.rows)).size, 133);
 });
 
 test('partial cloud-agent-next selections never widen a pair partner', () => {
@@ -1481,13 +1395,13 @@ test('full planner CLI emits 84 physical rows covering 85 logical obligations', 
   );
   const parts = JSON.parse(outputs.parts);
   const rows = JSON.parse(outputs.rows);
-  assert.equal(parts.length, 85);
-  assert.equal(rows.length, 84);
+  assert.equal(parts.length, 133);
+  assert.equal(rows.length, 77);
   assert.deepEqual(rows, fullRows);
-  assert.equal(new Set(rows).size, 84);
+  assert.equal(new Set(rows).size, 77);
   const logical = logicalPartsFromRows(rows);
-  assert.equal(logical.length, 85);
-  assert.equal(new Set(logical).size, 85);
+  assert.equal(logical.length, 133);
+  assert.equal(new Set(logical).size, 133);
   assert.deepEqual([...logical].sort(), [...CLOUD_AGENT_FULL_PARTS].sort());
 });
 
@@ -2061,7 +1975,7 @@ function lanedRunnerFixture(t) {
     join(bin, 'pnpm'),
     [
       '#!/bin/sh',
-      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/64.*/\\1/p\')',
+      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/112.*/\\1/p\')',
       'if [ "${STUB_IGNORE_TERM:-}" = "1" ]; then trap \'echo tick >> "$STUB_DIR/term-seen-$shard"\' TERM; fi',
       'echo $$ > "$STUB_DIR/pid-$shard"',
       'echo "start $(date +%s%N) suffix=$CLOUD_AGENT_VITE_CACHE_SUFFIX tmpdir=$TMPDIR" >> "$STUB_DIR/log-$shard"',
@@ -2287,7 +2201,7 @@ function multiPartLanedRunnerFixture(t) {
     join(bin, 'pnpm'),
     [
       '#!/bin/sh',
-      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/64.*/\\1/p\')',
+      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/112.*/\\1/p\')',
       'echo $$ > "$STUB_DIR/pid-$shard"',
       'echo "start $(date +%s%N) suffix=$CLOUD_AGENT_VITE_CACHE_SUFFIX tmpdir=$TMPDIR" >> "$STUB_DIR/log-$shard"',
       'case "$shard" in 2) other=12 ;; 12) other=2 ;; *) other="" ;; esac',
@@ -2390,7 +2304,7 @@ function sequentialRunnerFixture(t) {
     join(bin, 'pnpm'),
     [
       '#!/bin/sh',
-      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/64.*/\\1/p\')',
+      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/112.*/\\1/p\')',
       'echo "start $(date +%s%N) suffix=${CLOUD_AGENT_VITE_CACHE_SUFFIX}" >> "$STUB_DIR/log-$shard"',
       'sleep "${STUB_SLEEP:-0.1}"',
       'echo "end $(date +%s%N)" >> "$STUB_DIR/log-$shard"',
@@ -2606,7 +2520,7 @@ test('partial lane completion keeps one result row per logical part on cancellat
     join(bin, 'pnpm'),
     [
       '#!/bin/sh',
-      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/64.*/\\1/p\')',
+      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/112.*/\\1/p\')',
       'echo $$ > "$STUB_DIR/pid-$shard"',
       'echo "start $(date +%s%N)" >> "$STUB_DIR/log-$shard"',
       'if [ "$shard" = "1" ]; then echo "end $(date +%s%N)" >> "$STUB_DIR/log-$shard"; exit 0; fi',

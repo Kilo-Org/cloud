@@ -397,8 +397,8 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
       member => member.name === 'cloudflare-uts' && member.suite?.startsWith('repo-script-')
     )
   );
-  assert.equal(utsRepoTasks.length, 4, 'full plan includes all cloudflare-uts repo-script shards');
-  for (let shard = 1; shard <= 4; shard++) {
+  assert.equal(utsRepoTasks.length, 8, 'full plan includes all cloudflare-uts repo-script shards');
+  for (let shard = 1; shard <= 8; shard++) {
     const suite = `repo-script-${shard}`;
     const task = utsRepoTasks.find(entry =>
       entry.input.members.some(member => member.name === 'cloudflare-uts' && member.suite === suite)
@@ -3380,7 +3380,7 @@ test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX
     '4',
     'normal parallel member uses packedWorkerCap'
   );
-  for (let shard = 1; shard <= 4; shard++) {
+  for (let shard = 1; shard <= 8; shard++) {
     const suite = `repo-script-${shard}`;
     const repoScript = resolveTaskCommand(
       {
@@ -3398,7 +3398,7 @@ test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX
     );
     const repoScriptStep = repoScript.steps
       .slice(1)
-      .find(entry => entry.args.includes(`--shard=${shard}/4`));
+      .find(entry => entry.args.includes(`--shard=${shard}/8`));
     assert.ok(repoScriptStep, `cloudflare-uts ${suite} step is emitted`);
     assert.ok(repoScriptStep.args.includes('vitest.node.config.ts'));
     assert.equal(

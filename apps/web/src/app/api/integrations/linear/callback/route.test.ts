@@ -36,60 +36,18 @@ import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
 import {
-  admitsSsoPolicy,
-  browserSsoProof,
-  interactiveSsoProof,
-  type EffectiveOrganizationSsoPolicy,
-} from '@kilocode/app-shared/organizations/sso-policy';
+  createMockAssertOrganizationSso,
+  DEFAULT_SSO_POLICY,
+  REQUIRED_SSO_POLICY,
+  type MockSsoPolicyState,
+} from '@/lib/organizations/organization-sso-policy-test-helpers';
 import type { InteractiveOrganizationSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
 const mockIsEnabledForBot = jest.fn();
 const mockConsumeProviderOAuthAttempt = jest.fn(async (_input: unknown) => true);
 const mockCancelProviderOAuthAttempt = jest.fn(async (_input: unknown) => true);
-let mockSsoPolicy: EffectiveOrganizationSsoPolicy | 'error' = {
-  status: 'not_required',
-  organizationId: 'org_1',
-};
-const mockAssertOrganizationSso = jest.fn(
-  async (ctx: InteractiveOrganizationSsoContext, organizationId: string) => {
-    if (mockSsoPolicy === 'error') {
-      throw new TRPCError({
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Organization SSO policy is unavailable',
-      });
-    }
-    const policy = mockSsoPolicy;
-    const utsSso = ctx.utsInteractiveSso;
-    let admitted: boolean;
-    if (ctx.userBearerFamily !== 'uts' || utsSso === undefined) {
-      if (ctx.browserSso === undefined) return;
-      admitted = admitsSsoPolicy(
-        policy,
-        browserSsoProof({
-          kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-          workosOrganizationId: ctx.browserSso.workosOrganizationId,
-        })
-      );
-    } else {
-      admitted = admitsSsoPolicy(
-        policy,
-        interactiveSsoProof({
-          amr: utsSso.amr,
-          tokenOrganizationId: ctx.signedOrganizationId,
-          ...(utsSso.ssoOrganizationId !== undefined && {
-            workosOrganizationId: utsSso.ssoOrganizationId,
-          }),
-        })
-      );
-    }
-    if (!admitted) {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message: `This organization requires SSO sign-in (${organizationId})`,
-      });
-    }
-  }
-);
+let mockSsoPolicy: MockSsoPolicyState = DEFAULT_SSO_POLICY;
+const mockAssertOrganizationSso = createMockAssertOrganizationSso(() => mockSsoPolicy);
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
@@ -200,15 +158,6 @@ const mockedGetPlatformIntegrationById = jest.mocked(getPlatformIntegrationById)
 const mockedCanKiloUserAccessPlatformIntegration = jest.mocked(
   canKiloUserAccessPlatformIntegration
 );
-
-const REQUIRED_SSO_POLICY: EffectiveOrganizationSsoPolicy = {
-  status: 'required',
-  organizationId: 'org_1',
-  source: 'self',
-  sourceOrganizationId: 'org_1',
-  domains: ['example.com'],
-  workosOrganizationId: 'org_workos_1',
-};
 
 const USER_ID = '034489e8-19e0-4479-9d69-2edad719e847';
 const OTHER_USER_ID = 'c00b91a1-6959-4b04-9ef8-e8d37b340f4a';
@@ -1088,7 +1037,7 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
 describe('GET /api/integrations/linear/callback bot-link flow', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockSsoPolicy = { status: 'not_required', organizationId: 'org_1' };
+    mockSsoPolicy = DEFAULT_SSO_POLICY;
 
     mockedGetUserFromAuth.mockResolvedValue({
       user: {

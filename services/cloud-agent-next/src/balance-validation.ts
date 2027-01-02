@@ -450,31 +450,6 @@ export function extractBalanceRequestScope(procedure: string, input: unknown): B
 }
 
 /**
- * Extracts organization ID from tRPC input in URL query params.
- * For GET requests (subscriptions), input is JSON-encoded in the 'input' query param.
- */
-export function extractOrgIdFromUrl(url: URL): string | undefined {
-  const inputParam = url.searchParams.get('input');
-  if (!inputParam) return undefined;
-
-  try {
-    const input: unknown = JSON.parse(inputParam);
-    if (input && typeof input === 'object' && 'kilocodeOrganizationId' in input) {
-      const value = (input as Record<string, unknown>).kilocodeOrganizationId;
-      if (typeof value === 'string') {
-        return value;
-      }
-    }
-  } catch (error) {
-    throw new Error(
-      `Failed to parse tRPC input: ${error instanceof Error ? error.message : String(error)}`
-    );
-  }
-
-  return undefined;
-}
-
-/**
  * Set of V2 mutation procedure names that require balance validation.
  *
  * Includes both the legacy (`initiateFromKilocodeSessionV2`, `sendMessageV2`)

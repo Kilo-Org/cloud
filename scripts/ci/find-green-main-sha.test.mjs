@@ -422,6 +422,125 @@ test('require-check-name walks main commits for the newest commit with both kwf/
   }
 });
 
+test('require-check-name rejects non-main Check Suite provenance on commit-walk and exact-sha paths', () => {
+  const newer = sha(2);
+  const older = sha(1);
+  const suiteCases = [
+    { suite: { id: 1001, head_branch: 'feat/foo' }, run: checkRun() },
+    { suite: { id: 1001, head_branch: 'feat/main' }, run: checkRun() },
+    { suite: { id: 1001, head_branch: 'gh-readonly-queue/other/pr-1' }, run: checkRun() },
+    { suite: { id: 1001, head_branch: null }, run: checkRun() },
+    {
+      suite: null,
+      run: checkRun({ check_suite: undefined, check_suite_id: null }),
+    },
+  ];
+
+  for (const { suite, run } of suiteCases) {
+    const checkSuitesById = { 1001: suite ?? { id: 1001, head_branch: 'main' } };
+    const ghApi = fakeGh({
+      workflowRuns: [legacyRun(newer), legacyRun(older)],
+      checkRunsBySha: {
+        [newer]: [run],
+        [older]: [checkRun({ check_suite: { id: 2002 } })],
+      },
+      checkSuitesById: { ...checkSuitesById, 2002: { id: 2002, head_branch: 'main' } },
+    });
+    const result = findLatestGreenMainSha(
+      {
+        repo: REPO,
+        workflow: 'ci.yml',
+        ancestor: 'HEAD',
+        checkName: 'kwf/ci',
+        requireCheckName: true,
+      },
+      { ghApi, isAncestor: () => true, listCommits: () => [newer, older] }
+    );
+    assert.equal(
+      result,
+      older,
+      `a non-main Check Suite ${JSON.stringify(suite?.head_branch)} must not admit the newer commit`
+    );
+    assert.equal(
+      ghApi.calls.includes(
+        `repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${newer}&event=push&per_page=100`
+      ),
+      false,
+      'a rejected commit must not be queried for its ci.yml push run'
+    );
+
+    const exactGh = fakeGh({
+      workflowRuns: [legacyRun(newer)],
+      checkRunsBySha: { [newer]: [run] },
+      checkSuitesById,
+    });
+    assert.equal(
+      findLatestGreenMainSha(
+        {
+          repo: REPO,
+          workflow: 'ci.yml',
+          ancestor: 'HEAD',
+          exactSha: newer,
+          checkName: 'kwf/ci',
+          requireCheckName: true,
+        },
+        { ghApi: exactGh, isAncestor: () => true, listCommits: noGit.listCommits }
+      ),
+      '',
+      `a non-main Check Suite ${JSON.stringify(suite?.head_branch)} must not admit the exact commit`
+    );
+    assert.equal(
+      exactGh.calls.some(path => path.includes('/actions/workflows/')),
+      false,
+      'a rejected exact commit must not be queried for its ci.yml push run'
+    );
+  }
+});
+
+test('require-check-name returns the newest eligible commit and stops before older commits', () => {
+  const newer = sha(4);
+  const newestEligible = sha(3);
+  const olderEligible = sha(2);
+  const oldest = sha(1);
+  const ghApi = fakeGh({
+    workflowRuns: [
+      legacyRun(newer, { conclusion: 'failure' }),
+      legacyRun(newestEligible),
+      legacyRun(olderEligible),
+      legacyRun(oldest),
+    ],
+    checkRunsBySha: {
+      [newer]: [checkRun()],
+      [newestEligible]: [checkRun()],
+      [olderEligible]: [checkRun()],
+      [oldest]: [checkRun()],
+    },
+  });
+  const result = findLatestGreenMainSha(
+    {
+      repo: REPO,
+      workflow: 'ci.yml',
+      ancestor: 'HEAD',
+      checkName: 'kwf/ci',
+      requireCheckName: true,
+    },
+    {
+      ghApi,
+      isAncestor: () => true,
+      listCommits: () => [newer, newestEligible, olderEligible, oldest],
+    }
+  );
+  assert.equal(result, newestEligible, 'the newest commit eligible in both systems is selected');
+  const checkRunCalls = ghApi.calls.filter(path => path.includes('/check-runs?'));
+  assert.deepEqual(
+    checkRunCalls,
+    [newer, newestEligible].map(
+      commit => `repos/${REPO}/commits/${commit}/check-runs?check_name=kwf%2Fci&per_page=100`
+    ),
+    'commits older than the first eligible commit must not be checked'
+  );
+});
+
 test('require-check-name requires both kwf/ci and ci.yml success on the exact-sha path', () => {
   const target = sha(2);
   const options = {

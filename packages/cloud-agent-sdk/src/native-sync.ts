@@ -25,6 +25,7 @@ import { cloudAgentSdkRuntime } from './runtime';
 import {
   hasUnresolvedKilo2Assets,
   kilo2AssetKey,
+  kilo2AttachmentUriScheme,
   readKilo2FileReferences,
   type Kilo2FileReference,
 } from './kilo2-source-messages';
@@ -393,7 +394,8 @@ function nativeAssetURLsAfterMessages(
     if (before?.message === item.message) continue;
     for (const file of readKilo2FileReferences(item.message)) {
       const key = kilo2AssetKey(file.id, file.uri, file.mime);
-      if (/^(media:|data:)/.test(file.uri) || assetURLs[key] === undefined) continue;
+      const scheme = kilo2AttachmentUriScheme(file.uri);
+      if (scheme !== 'workspace' || assetURLs[key] === undefined) continue;
       const replaced =
         file.contentIndex === undefined
           ? before?.message.files !== item.message.files

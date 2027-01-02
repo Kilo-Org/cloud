@@ -19,9 +19,18 @@ export function isCompactionSummaryPart(
   return part.type === 'text' && part.metadata?.['compactionSummary'] === true;
 }
 
-/** Inline bytes are the only URI a display may build without authorization. */
-function isInlineDataUri(uri: string): boolean {
-  return uri.startsWith('data:');
+export type Kilo2AttachmentUriScheme = 'inline' | 'remote' | 'media' | 'workspace';
+
+/**
+ * The single classification of attachment URIs used by projection, snapshot resolution,
+ * and sync invalidation. Inline bytes are the only URI a display may build without
+ * authorization; absolute remote references are permanent and never resolved.
+ */
+export function kilo2AttachmentUriScheme(uri: string): Kilo2AttachmentUriScheme {
+  if (uri.startsWith('data:')) return 'inline';
+  if (/^https?:\/\//.test(uri)) return 'remote';
+  if (uri.startsWith('media:')) return 'media';
+  return 'workspace';
 }
 
 export type Kilo2ContentLayout = { positions: Map<string, number>; next: number };
@@ -185,20 +194,21 @@ function resolveKilo2FileReference(
   assetURLs?: Readonly<Record<string, string>>,
   unavailable?: ReadonlySet<string>
 ): ResolvedKilo2FileReference | undefined {
+  const scheme = kilo2AttachmentUriScheme(file.uri);
   // Inline bytes need neither an asset key nor an authorization lookup.
-  if (isInlineDataUri(file.uri)) return undefined;
+  if (scheme === 'inline') return undefined;
   const key = kilo2AssetKey(file.id, file.uri, file.mime);
   const resolvedURL = assetURLs?.[key];
   const isUnavailable = unavailable?.has(key) === true;
   if (resolvedURL !== undefined)
     return { key, resolvedURL, unavailable: isUnavailable, unresolved: false, incomplete: false };
-  const http = /^https?:\/\//.test(file.uri);
+  const remote = scheme === 'remote';
   return {
     key,
     resolvedURL,
     unavailable: isUnavailable,
-    unresolved: !http && !isUnavailable,
-    incomplete: !http || isUnavailable,
+    unresolved: !remote && !isUnavailable,
+    incomplete: !remote || isUnavailable,
   };
 }
 
@@ -243,7 +253,7 @@ export function isPermanentKilo2Asset(
   unavailable?: ReadonlySet<string>
 ): boolean {
   return (
-    /^https?:\/\//.test(file.uri) ||
+    kilo2AttachmentUriScheme(file.uri) === 'remote' ||
     unavailable?.has(kilo2AssetKey(file.id, file.uri, file.mime)) === true
   );
 }
@@ -308,7 +318,7 @@ function kilo2FileURL(
   file: Kilo2FileReference,
   options: Kilo2ProjectionOptions
 ): string | undefined {
-  if (isInlineDataUri(file.uri)) return file.uri;
+  if (kilo2AttachmentUriScheme(file.uri) === 'inline') return file.uri;
   const resolved = options.assetURLs?.[kilo2AssetKey(file.id, file.uri, file.mime)];
   if (resolved !== undefined) return resolved;
   // A permanent reference has no display in any context, so its file part is withheld and
@@ -385,7 +395,7 @@ export function projectSingleKilo2Message(
           const uri =
             typeof file.data === 'string' && file.data !== ''
               ? `data:${file.mime};base64,${file.data}`
-              : file.source.type === 'uri' && isInlineDataUri(file.source.uri)
+              : file.source.type === 'uri' && kilo2AttachmentUriScheme(file.source.uri) === 'inline'
                 ? file.source.uri
                 : typeof file.uri === 'string'
                   ? file.uri
@@ -397,7 +407,7 @@ export function projectSingleKilo2Message(
           // the reference rules below.
           const url =
             file.data === ''
-              ? isInlineDataUri(uri)
+              ? kilo2AttachmentUriScheme(uri) === 'inline'
                 ? uri
                 : options.assetURLs?.[kilo2AssetKey(id, uri, file.mime)]
               : kilo2FileURL({ id, uri, mime: file.mime, fileIndex: index }, options);

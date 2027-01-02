@@ -9,6 +9,7 @@ import {
   hasUnresolvedKilo2Assets,
   hasIncompleteKilo2Assets,
   kilo2AssetKey,
+  kilo2AttachmentUriScheme,
   readKilo2FileReferences,
   readKilo2Messages,
   type Kilo2FileReference,
@@ -337,9 +338,10 @@ async function resolveSnapshotAssets(
   for (const item of snapshot.messages) {
     if (item.incomplete) continue;
     for (const file of readKilo2FileReferences(item.message)) {
+      const scheme = kilo2AttachmentUriScheme(file.uri);
       // Inline bytes need no mapping; an absolute remote reference can never be bound to a stored
       // asset.
-      if (file.uri.startsWith('data:') || /^https?:\/\//.test(file.uri)) continue;
+      if (scheme === 'inline' || scheme === 'remote') continue;
       const split =
         file.contentIndex === undefined ? undefined : item.partOrdinals?.[file.contentIndex];
       const owner =
@@ -355,7 +357,7 @@ async function resolveSnapshotAssets(
         !mapping ||
         mapping.reference !== file.uri ||
         mapping.mime !== file.mime ||
-        (file.uri.startsWith('media:') && file.uri !== `media:${mapping.blob.hash}`)
+        (scheme === 'media' && file.uri !== `media:${mapping.blob.hash}`)
       ) {
         unavailable.add(kilo2AssetKey(file.id, file.uri, file.mime));
         continue;

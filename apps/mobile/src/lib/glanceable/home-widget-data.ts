@@ -75,7 +75,7 @@ function normalizeDetails(next: HomeWidgetDetails): HomeWidgetDetails {
   };
 }
 
-function sameDetails(a: HomeWidgetDetails, b: HomeWidgetDetails): boolean {
+export function sameHomeWidgetDetails(a: HomeWidgetDetails, b: HomeWidgetDetails): boolean {
   return (
     (a.approvalKey ?? null) === (b.approvalKey ?? null) &&
     (a.primaryKind ?? null) === (b.primaryKind ?? null) &&
@@ -118,7 +118,7 @@ function sameSnapshot(a: GlanceableAgentsSnapshot, b: GlanceableAgentsSnapshot):
 }
 
 function sameData(a: HomeWidgetData, b: HomeWidgetData): boolean {
-  return sameSnapshot(a.snapshot, b.snapshot) && sameDetails(a.details, b.details);
+  return sameSnapshot(a.snapshot, b.snapshot) && sameHomeWidgetDetails(a.details, b.details);
 }
 
 function changed(): void {
@@ -219,7 +219,7 @@ export function setHomeWidgetDetails(
   checkedAt: number | null = null
 ): void {
   const normalized = normalizeDetails(next);
-  if (confirmedAt === checkedAt && sameDetails(details, normalized)) {
+  if (confirmedAt === checkedAt && sameHomeWidgetDetails(details, normalized)) {
     return;
   }
   details = normalized;
@@ -250,7 +250,9 @@ export function subscribeHomeWidgetData(listener: () => void): () => void {
 
 export function clearHomeWidgetData(): void {
   const alreadyEmpty =
-    lastData === null && confirmedAt === null && sameDetails(details, emptyHomeWidgetDetails());
+    lastData === null &&
+    confirmedAt === null &&
+    sameHomeWidgetDetails(details, emptyHomeWidgetDetails());
   if (!writtenInProcess) {
     // The first in-process clear arms the restore fence and clears any stale
     // disk record even when nothing is in memory yet.
@@ -294,7 +296,7 @@ export function rememberHomeWidgetData(data: HomeWidgetData): boolean {
 
 function acceptHomeWidgetData(next: HomeWidgetData): true {
   const unchanged =
-    lastData !== null && sameData(lastData, next) && sameDetails(details, next.details);
+    lastData !== null && sameData(lastData, next) && sameHomeWidgetDetails(details, next.details);
   if (!writtenInProcess || !unchanged) {
     writtenInProcess = true;
     epoch += 1;

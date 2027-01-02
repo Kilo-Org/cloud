@@ -17,12 +17,13 @@ export const CAN_TARGETED_TEST_PATTERNS = [
   CAN_POSTGRES_TEST_RE,
 ];
 
+export const CLOUD_AGENT_WORKERS_SHARD_COUNT = 96;
 export const CLOUD_AGENT_UNIT_PARTS = Object.freeze(
   Array.from({ length: 8 }, (_, index) => `unit-${index + 1}`)
 );
 export const CLOUD_AGENT_FULL_PARTS = Object.freeze([
   ...CLOUD_AGENT_UNIT_PARTS,
-  ...Array.from({ length: 48 }, (_, index) => `workers-${index + 1}`),
+  ...Array.from({ length: CLOUD_AGENT_WORKERS_SHARD_COUNT }, (_, index) => `workers-${index + 1}`),
   'wrapper-process',
   ...Array.from({ length: 8 }, (_, index) => `wrapper-other-${index + 1}`),
   'other',
@@ -36,8 +37,8 @@ export const CLOUD_AGENT_TARGETED_PARTS = Object.freeze([
 
 // Weight in seconds per logical part for row packing. Unit, wrapper, and
 // other-* entries come from median row-runner timings across six successful
-// full-plan merge-group runs (2026-12-28); workers-1..48 entries are
-// recalibrated from measured standalone suite durations under the weighted
+// full-plan merge-group runs (2026-12-28); workers-1..96 entries are
+// calibrated from measured standalone suite durations under the weighted
 // LPT workers sequencer (2027-01-01). A part with no entry packs at default.
 export const CLOUD_AGENT_PART_SECONDS = Object.freeze({
   'unit-1': 26,
@@ -96,6 +97,54 @@ export const CLOUD_AGENT_PART_SECONDS = Object.freeze({
   'workers-46': 31,
   'workers-47': 31,
   'workers-48': 30,
+  'workers-49': 33,
+  'workers-50': 32,
+  'workers-51': 31,
+  'workers-52': 30,
+  'workers-53': 30,
+  'workers-54': 30,
+  'workers-55': 29,
+  'workers-56': 28,
+  'workers-57': 28,
+  'workers-58': 27,
+  'workers-59': 26,
+  'workers-60': 26,
+  'workers-61': 26,
+  'workers-62': 26,
+  'workers-63': 25,
+  'workers-64': 25,
+  'workers-65': 25,
+  'workers-66': 25,
+  'workers-67': 25,
+  'workers-68': 25,
+  'workers-69': 24,
+  'workers-70': 24,
+  'workers-71': 23,
+  'workers-72': 23,
+  'workers-73': 23,
+  'workers-74': 23,
+  'workers-75': 23,
+  'workers-76': 23,
+  'workers-77': 23,
+  'workers-78': 23,
+  'workers-79': 23,
+  'workers-80': 23,
+  'workers-81': 22,
+  'workers-82': 22,
+  'workers-83': 22,
+  'workers-84': 22,
+  'workers-85': 22,
+  'workers-86': 22,
+  'workers-87': 22,
+  'workers-88': 22,
+  'workers-89': 22,
+  'workers-90': 22,
+  'workers-91': 22,
+  'workers-92': 22,
+  'workers-93': 22,
+  'workers-94': 22,
+  'workers-95': 22,
+  'workers-96': 22,
   'wrapper-process': 5,
   'wrapper-other-1': 27,
   'wrapper-other-2': 42,

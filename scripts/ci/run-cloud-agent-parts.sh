@@ -168,7 +168,7 @@ run_workers_part() {
     return 0
   fi
   local SHARD="${logical#workers-}"
-  run_cloud_agent_child "$logical" pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/48"
+  run_cloud_agent_child "$logical" pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/${CLOUD_AGENT_WORKERS_SHARD_COUNT:-96}"
 }
 
 run_wrapper_targeted_part() {

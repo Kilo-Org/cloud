@@ -28,7 +28,11 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { and, eq, gt, inArray, notInArray, or, sql, desc } from 'drizzle-orm';
 import { z } from 'zod';
-import type { AutomationRuntimeAdmissionSchema } from '@kilocode/uts-contracts';
+import {
+  UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE,
+  UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE,
+  type AutomationRuntimeAdmissionSchema,
+} from '@kilocode/uts-contracts';
 import { timingSafeEqual } from '@kilocode/encryption';
 import migrations from '../../drizzle/migrations';
 import {
@@ -1538,9 +1542,9 @@ export class TriggerDO extends DurableObject<Env> {
           eq(triggerConfigTable.is_active, 1),
           sql`${triggerConfigTable.namespace} || '/' || ${triggerConfigTable.trigger_id} = ${source.target}`,
           sql`${triggerConfigTable.org_id} IS ${source.organizationId}`,
-          source.scope === 'cloud-agent-next:webhook.personal.execute'
+          source.scope === UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE
             ? eq(triggerConfigTable.user_id, source.subject)
-            : source.scope === 'cloud-agent-next:webhook.creator.execute'
+            : source.scope === UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE
               ? eq(triggerConfigTable.execution_user_id, source.subject)
               : sql`${triggerConfigTable.execution_user_id} IS NULL`,
           phase === 'continue'

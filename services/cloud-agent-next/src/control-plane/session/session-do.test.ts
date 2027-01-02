@@ -814,7 +814,7 @@ it('publishes a live sandbox status frame and broadcasts it as a non-persisted s
     sessionId,
     registration: null,
     liveState: { publishSandboxStatus },
-    ctx: { waitUntil },
+    ctx: { waitUntil, getWebSockets: () => [{}] },
     streamHandler: () => ({ broadcastEvent }),
   }) as unknown as { onSandboxStatusFrame(data: unknown): void };
 
@@ -854,6 +854,106 @@ it('ignores an invalid sandbox status frame without publishing or broadcasting',
   expect(publishSandboxStatus).not.toHaveBeenCalled();
   expect(broadcastEvent).not.toHaveBeenCalled();
   expect(waitUntil).not.toHaveBeenCalled();
+});
+
+it('wakes chat waiters without stream work when no stream socket is connected', () => {
+  const wake = vi.fn();
+  const findById = vi.fn();
+  const streamHandler = vi.fn();
+  const waitUntil = vi.fn();
+  const event = {
+    id: 5,
+    execution_id: 'exec_1',
+    session_id: 'session_streamless',
+    stream_event_type: 'output',
+    payload: '{}',
+    timestamp: 1000,
+  };
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    sessionId: 'session_streamless',
+    chatEventWaiters: { wake },
+    eventQueries: { findById },
+    streamHandler,
+    ctx: { waitUntil, getWebSockets: () => [] },
+  }) as unknown as { broadcast(value: typeof event): void };
+
+  instance.broadcast(event);
+
+  expect(wake).toHaveBeenCalledExactlyOnceWith('changed');
+  expect(findById).not.toHaveBeenCalled();
+  expect(streamHandler).not.toHaveBeenCalled();
+  expect(waitUntil).not.toHaveBeenCalled();
+});
+
+it('keeps stream broadcast work while a listed stream socket is closed or hibernated', async () => {
+  const wake = vi.fn();
+  const findById = vi.fn(() => ({
+    id: 5,
+    execution_id: 'exec_1',
+    session_id: 'session_closed',
+    stream_event_type: 'output',
+    payload: '{}',
+    timestamp: 1000,
+    mutation_cursor: 9,
+  }));
+  const broadcastEvent = vi.fn(async () => {});
+  const streamHandler = vi.fn(() => ({ broadcastEvent }));
+  const waitUntil = vi.fn<(task: Promise<unknown>) => void>();
+  const event = {
+    id: 5,
+    execution_id: 'exec_1',
+    session_id: 'session_closed',
+    stream_event_type: 'output',
+    payload: '{}',
+    timestamp: 1000,
+  };
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    sessionId: 'session_closed',
+    chatEventWaiters: { wake },
+    eventQueries: { findById },
+    streamHandler,
+    ctx: { waitUntil, getWebSockets: () => [{ readyState: WebSocket.CLOSED }] },
+  }) as unknown as { broadcast(value: typeof event): void };
+
+  instance.broadcast(event);
+
+  expect(wake).toHaveBeenCalledExactlyOnceWith('changed');
+  expect(findById).toHaveBeenCalledExactlyOnceWith(5);
+  expect(streamHandler).toHaveBeenCalledOnce();
+  expect(waitUntil).toHaveBeenCalledOnce();
+  await waitUntil.mock.calls[0]?.[0];
+  expect(broadcastEvent).toHaveBeenCalledExactlyOnceWith({
+    ...event,
+    mutation_cursor: 9,
+  });
+});
+
+it('keeps stream broadcast work when a socket exists without a local cursor lookup', async () => {
+  const broadcastEvent = vi.fn(async () => {});
+  const findById = vi.fn();
+  const waitUntil = vi.fn<(task: Promise<unknown>) => void>();
+  const event = {
+    id: 0,
+    execution_id: '',
+    session_id: 'session_live',
+    stream_event_type: 'cloud.sandbox.status',
+    payload: '{}',
+    timestamp: 1000,
+    mutation_cursor: 3,
+  };
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    sessionId: 'session_live',
+    chatEventWaiters: { wake: vi.fn() },
+    eventQueries: { findById },
+    streamHandler: () => ({ broadcastEvent }),
+    ctx: { waitUntil, getWebSockets: () => [{}] },
+  }) as unknown as { broadcast(value: typeof event): void };
+
+  instance.broadcast(event);
+
+  expect(findById).not.toHaveBeenCalled();
+  await waitUntil.mock.calls[0]?.[0];
+  expect(broadcastEvent).toHaveBeenCalledExactlyOnceWith(event);
 });
 
 it('bounds a sandbox status snapshot read by the sandbox RPC deadline', async () => {

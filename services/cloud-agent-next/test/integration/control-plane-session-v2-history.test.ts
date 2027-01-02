@@ -2023,6 +2023,56 @@ describe('workspace DO history and mutation cursors', () => {
     });
   });
 
+  it('reads ancillary bootstrap in constant statements with ordered greedy selection', async () => {
+    const { stub, sessionId } = await fixture();
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage);
+      const queries = createSessionEventQueries(db, state.storage);
+      const store = (name: string, timestamp: number, padding: number) =>
+        queries.upsert({
+          executionId: '',
+          sessionId,
+          streamEventType: 'kilocode',
+          entityId: `commit/${name}`,
+          timestamp,
+          payload: JSON.stringify({
+            event: 'autocommit_completed',
+            type: 'autocommit_completed',
+            properties: { commitMessage: name, padding: 'x'.repeat(padding) },
+          }),
+        });
+      store('old', 10, 100);
+      store('tie-low', 20, 100);
+      store('tie-high', 20, 100);
+      store('oversized', 30, 900);
+      store('newest', 40, 200);
+
+      const statements: string[] = [];
+      const measuredDb = drizzle(state.storage, {
+        logger: { logQuery: query => statements.push(query) },
+      });
+      const measured = createSessionEventQueries(measuredDb, state.storage);
+      const messages = (events: Array<{ payload: string }>) =>
+        events.map(
+          event =>
+            (JSON.parse(event.payload) as { properties: { commitMessage: string } }).properties
+              .commitMessage
+        );
+
+      statements.length = 0;
+      const bounded = measured.readAncillaryBootstrap(2_000, 10);
+      expect(statements).toHaveLength(1);
+      expect(messages(bounded.events)).toEqual(['tie-high', 'newest']);
+      expect(bounded.omittedItemCount).toBe(3);
+
+      statements.length = 0;
+      const limited = measured.readAncillaryBootstrap(10_000, 2);
+      expect(statements).toHaveLength(1);
+      expect(messages(limited.events)).toEqual(['oversized', 'newest']);
+      expect(limited.omittedItemCount).toBe(3);
+    });
+  });
+
   it('never resurrects seed history over live removals and shares one cursor namespace', async () => {
     const { stub, sessionId, kiloSessionId } = await fixture();
     await runInDurableObject(stub, (_instance, state) => {

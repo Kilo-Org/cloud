@@ -86,6 +86,10 @@ type HeldLiveEvents = {
   bytes: number;
   budget: ReplayBudget;
   overflowed: boolean;
+  /** True while deferred pre-replay work runs before replay/held flush starts. */
+  preparing: boolean;
+  skipReplay: boolean;
+  filters: StreamFilters;
 };
 
 /**
@@ -94,6 +98,26 @@ type HeldLiveEvents = {
  * creates a handler for each call.
  */
 const replayingSockets = new WeakMap<WebSocket, HeldLiveEvents>();
+
+/** Attendance cleanup hooks for server-initiated closes, which emit no webSocketClose event. */
+const streamSocketCloseHooks = new WeakMap<WebSocket, (ws: WebSocket) => void>();
+
+function closeStreamSocket(ws: WebSocket, code: number, reason: string): void {
+  closeWebSocketQuietly(ws, code, reason);
+  const hook = streamSocketCloseHooks.get(ws);
+  if (hook === undefined) return;
+  streamSocketCloseHooks.delete(ws);
+  hook(ws);
+}
+
+function releaseHeldEvents(ws: WebSocket): void {
+  const held = replayingSockets.get(ws);
+  if (held === undefined) return;
+  replayingSockets.delete(ws);
+  held.budget.heldBytes -= held.bytes;
+  held.bytes = 0;
+  held.events = [];
+}
 
 type SentSandboxStatus = { observedAt: number; fingerprint: string };
 
@@ -146,12 +170,95 @@ function isUnavailableSandboxStatus(snapshot: unknown): boolean {
   );
 }
 
+function shouldDropDuringPreparation(
+  held: HeldLiveEvents,
+  event: StoredEvent,
+  currentCursor: number | undefined
+): boolean {
+  const { filters } = held;
+  if (held.skipReplay) {
+    if (
+      event.id > 0 &&
+      filters.afterCursor !== undefined &&
+      event.mutation_cursor !== undefined &&
+      event.mutation_cursor <= filters.afterCursor
+    )
+      return true;
+    return filters.fromId !== undefined && event.id > 0 && event.id <= filters.fromId;
+  }
+  if (filters.afterCursor !== undefined && currentCursor !== undefined) {
+    return (
+      event.id > 0 && event.mutation_cursor !== undefined && event.mutation_cursor <= currentCursor
+    );
+  }
+  if (filters.fromId !== undefined) {
+    // Rows after the fromId cursor are read fresh by replay; updates to existing
+    // rows at or below it are only reachable through this hold.
+    return event.id > filters.fromId;
+  }
+  return event.id > 0;
+}
+
+function eventBytes(event: StoredEvent): number {
+  return Buffer.byteLength(event.payload, 'utf8');
+}
+
+/**
+ * Drops events captured during deferred preparation that replay already covers
+ * (or that predate the client's requested cursor) before replay or skipReplay
+ * flush starts.
+ */
+function filterHeldEventsAfterPreparation(ws: WebSocket, throughCursor: number | undefined): void {
+  const held = replayingSockets.get(ws);
+  if (held === undefined || !held.preparing) return;
+  const { filters } = held;
+  const previousBytes = held.bytes;
+  let bytes = 0;
+  held.events = held.events.filter(event => {
+    let keep: boolean;
+    if (held.skipReplay) {
+      // A replay=false client never receives stored rows from replay, so live
+      // events that arrived during preparation must be flushed as long as they
+      // are past the client's requested cursor. Historical rows were already
+      // dropped by holdForReplay.
+      keep =
+        !(
+          event.id > 0 &&
+          filters.afterCursor !== undefined &&
+          event.mutation_cursor !== undefined &&
+          event.mutation_cursor <= filters.afterCursor
+        ) && !(filters.fromId !== undefined && event.id > 0 && event.id <= filters.fromId);
+    } else if (filters.afterCursor !== undefined && throughCursor !== undefined) {
+      keep = !(
+        event.id > 0 &&
+        event.mutation_cursor !== undefined &&
+        event.mutation_cursor <= throughCursor
+      );
+    } else if (filters.fromId !== undefined) {
+      keep = event.id <= filters.fromId;
+    } else {
+      keep = event.id <= 0;
+    }
+    if (keep) bytes += eventBytes(event);
+    return keep;
+  });
+  held.bytes = bytes;
+  held.budget.heldBytes += bytes - previousBytes;
+}
+
 /** Keeps a live event for a replaying socket. Returns false when the socket is not replaying. */
-function holdForReplay(ws: WebSocket, event: StoredEvent): boolean {
+function holdForReplay(
+  ws: WebSocket,
+  event: StoredEvent,
+  currentCursor?: number,
+  historical = false
+): boolean {
   const held = replayingSockets.get(ws);
   if (held === undefined) return false;
   if (held.overflowed) return true;
-  const bytes = Buffer.byteLength(event.payload, 'utf8');
+  if (historical) return true;
+  if (held.preparing && shouldDropDuringPreparation(held, event, currentCursor)) return true;
+  const bytes = eventBytes(event);
   if (
     held.events.length >= MAX_HELD_LIVE_EVENTS ||
     held.bytes + bytes > MAX_HELD_LIVE_BYTES ||
@@ -162,7 +269,7 @@ function holdForReplay(ws: WebSocket, event: StoredEvent): boolean {
     held.bytes = 0;
     held.events = [];
     held.overflowed = true;
-    closeWebSocketQuietly(ws, UTS_SOCKET_RETRY_CLOSE_CODE, 'Live events outpaced replay');
+    closeStreamSocket(ws, UTS_SOCKET_RETRY_CLOSE_CODE, 'Live events outpaced replay');
     return true;
   }
   held.bytes += bytes;
@@ -254,6 +361,11 @@ export type StreamHandlerOptions = {
   derivePendingInteractions?: () => Promise<ConnectedEventData['pendingInteractions']>;
   readPendingInteractions?: () => ConnectedEventData['pendingInteractions'];
   getPreparationSnapshots?: () => Promise<StoredEvent[]>;
+  /**
+   * Deferred pre-replay work (history hydration and text flush) run after the
+   * upgrade is answered and before the replay cursor is captured.
+   */
+  prepareReplay?: () => Promise<void> | void;
   getUpdateCursor?: () => number;
   getAncillaryBootstrap?: () => Promise<{ events: StoredEvent[]; omittedItemCount: number }>;
   /**
@@ -265,6 +377,11 @@ export type StreamHandlerOptions = {
   getSandboxStatus?: () => Promise<SandboxStatusSnapshot>;
   checkUtsRevoked?: UtsSocketRevocationChecker;
   armUtsSocketAlarm?: () => Promise<void>;
+  /**
+   * Notified when the server closes a stream socket itself: those closes never
+   * deliver webSocketClose to the Session DO, so attendance cleanup must run here.
+   */
+  onSocketClosed?: (ws: WebSocket) => void;
 };
 
 function socketMaySend(ws: WebSocket, authorization?: StreamAttachment): boolean {
@@ -272,11 +389,11 @@ function socketMaySend(ws: WebSocket, authorization?: StreamAttachment): boolean
   if (authorization === undefined || authorization.utsSid === undefined) return true;
   const now = Date.now();
   if (utsSocketAuthorizationExpired(authorization, now)) {
-    closeWebSocketQuietly(ws, 1008, 'Session expired');
+    closeStreamSocket(ws, 1008, 'Session expired');
     return false;
   }
   if (utsSocketUncheckedGap(authorization, now)) {
-    closeWebSocketQuietly(ws, UTS_SOCKET_RETRY_CLOSE_CODE, 'Session revalidation required');
+    closeStreamSocket(ws, UTS_SOCKET_RETRY_CLOSE_CODE, 'Session revalidation required');
     return false;
   }
   return true;
@@ -328,6 +445,11 @@ export function createStreamHandler(
     authorization?: StreamAttachment,
     replaySlotReserved = false
   ): Promise<boolean> => {
+    const existing = replayingSockets.get(ws);
+    if (existing?.overflowed) {
+      releaseHeldEvents(ws);
+      return false;
+    }
     if (!replaySlotReserved) {
       if (budget.activeReplays >= MAX_CONCURRENT_REPLAYS) return false;
       budget.activeReplays += 1;
@@ -336,12 +458,19 @@ export function createStreamHandler(
     let totalBytesSent = 0;
     let totalEventsSent = 0;
     let replayRounds = 0;
-    const held: HeldLiveEvents = {
-      events: [],
-      bytes: 0,
-      budget,
-      overflowed: false,
-    };
+    const held: HeldLiveEvents =
+      existing !== undefined && existing.budget === budget
+        ? existing
+        : {
+            events: [],
+            bytes: 0,
+            budget,
+            overflowed: false,
+            preparing: false,
+            skipReplay: false,
+            filters,
+          };
+    held.preparing = false;
     replayingSockets.set(ws, held);
     try {
       let cursor: EventId | undefined = filters.fromId;
@@ -443,11 +572,23 @@ export function createStreamHandler(
         )
           return false;
       }
+      const afterCursorReplay = filters.afterCursor !== undefined && throughCursor !== undefined;
       for (const event of held.events) {
-        // A replayed row already contains every change up to its own cursor.
-        const replayedCursor = changedRows.get(event.id) ?? throughCursor ?? 0;
-        if (event.mutation_cursor !== undefined && event.mutation_cursor <= replayedCursor)
-          continue;
+        const replayedByQuery = afterCursorReplay
+          ? true
+          : filters.fromId === undefined
+            ? event.id > 0
+            : event.id > filters.fromId;
+        if (replayedByQuery) {
+          // A replayed row already contains every change up to its own cursor.
+          const replayedCursor = changedRows.get(event.id) ?? throughCursor ?? 0;
+          if (
+            event.id > 0 &&
+            event.mutation_cursor !== undefined &&
+            event.mutation_cursor <= replayedCursor
+          )
+            continue;
+        }
         if (!socketMaySend(ws, authorization)) return false;
         const status =
           event.stream_event_type === 'cloud.sandbox.status'
@@ -487,8 +628,7 @@ export function createStreamHandler(
       );
       return false;
     } finally {
-      replayingSockets.delete(ws);
-      budget.heldBytes -= held.bytes;
+      releaseHeldEvents(ws);
       if (!replaySlotReserved) budget.activeReplays -= 1;
     }
   };
@@ -556,17 +696,32 @@ export function createStreamHandler(
       const client = pair[0];
       const server = pair[1];
       let replaySlotHeld = false;
+      let heldInstalled = false;
       try {
-        const updateCursor = options?.getUpdateCursor?.();
-
         // Accept the WebSocket with hibernation support
         // Use a single 'stream' tag since tags are capped at 10
         state.acceptWebSocket(server, ['stream']);
         server.serializeAttachment(attachment);
+        if (options?.onSocketClosed !== undefined) {
+          const onSocketClosed = options.onSocketClosed;
+          streamSocketCloseHooks.set(server, ws => onSocketClosed(ws));
+        }
         if (!skipReplay) {
           budget.activeReplays += 1;
           replaySlotHeld = true;
         }
+        // Install the live-event hold before any await so a broadcast in the
+        // grant gap, hydration or replay cannot advance the socket past stored rows.
+        replayingSockets.set(server, {
+          events: [],
+          bytes: 0,
+          budget,
+          overflowed: false,
+          preparing: true,
+          skipReplay,
+          filters,
+        });
+        heldInstalled = true;
         if (utsSocket !== null) await options?.armUtsSocketAlarm?.();
         const sendIfAuthorized = (message: string) => {
           if (socketMaySend(server, attachment)) server.send(message);
@@ -575,275 +730,338 @@ export function createStreamHandler(
           .withFields({ sessionId, connectedClientCount: state.getWebSockets('stream').length })
           .info('Client stream WebSocket registered');
 
-        if (!skipReplay) {
-          const replayed = await runReplay(server, filters, updateCursor, attachment, true);
-          if (server.readyState !== WebSocket.OPEN) {
-            return new Response(null, { status: 101, webSocket: client });
-          }
-          if (!replayed && updateCursor !== undefined) {
-            server.close(1011, 'Historical replay failed');
-            return new Response(null, { status: 101, webSocket: client });
-          }
-        }
-
-        const sendPreparationSnapshots = async () => {
-          if (!options?.getPreparationSnapshots) return;
-          const snapshots = await options.getPreparationSnapshots();
-          for (const snapshot of snapshots) {
-            if (!matchesFilters({ ...snapshot, id: 0 }, filters)) continue;
-            sendIfAuthorized(
-              serializeStreamEvent(
-                snapshot,
-                sessionId,
-                updateCursor === undefined ? 0 : snapshot.id
-              )
-            );
-          }
+        // Transfer the upgrade-time reservation to the background task. The
+        // slot stays held through deferred preparation so more than the replay
+        // cap cannot be upgraded while preparation is pending.
+        let backgroundReplaySlotHeld = replaySlotHeld;
+        replaySlotHeld = false;
+        const releaseBackgroundReplaySlot = () => {
+          if (!backgroundReplaySlotHeld) return;
+          backgroundReplaySlotHeld = false;
+          budget.activeReplays -= 1;
         };
-
-        const ancillary = await options?.getAncillaryBootstrap?.();
-        if (!socketMaySend(server, attachment)) {
-          return new Response(null, { status: 101, webSocket: client });
-        }
-        for (const event of ancillary?.events ?? []) {
-          if (!matchesFilters({ ...event, id: 0 }, filters)) continue;
-          sendIfAuthorized(serializeStreamEvent(event, sessionId));
-        }
-
-        const derivedPendingInteractions = options?.readPendingInteractions
-          ? undefined
-          : await options?.derivePendingInteractions?.();
-        const [cloudStatus, sessionStatus, queued] = await Promise.all([
-          options?.deriveCloudStatus?.(),
-          options?.deriveSessionStatus?.(),
-          options?.deriveQueuedMessages?.() ?? [],
-        ]);
-        if (!socketMaySend(server, attachment)) {
-          return new Response(null, { status: 101, webSocket: client });
-        }
-        const pendingInteractions = options?.readPendingInteractions
-          ? options.readPendingInteractions()
-          : derivedPendingInteractions;
-        const sendSnapshot = (
-          streamEventType:
-            | 'kilocode'
-            | 'cloud.message.queued'
-            | 'cloud.message.sent'
-            | 'cloud.message.completed'
-            | 'cloud.message.failed',
-          data: unknown,
-          timestamp: number
-        ) => {
-          if (
-            !matchesFilters(
-              {
-                id: 0,
-                execution_id: '',
-                session_id: sessionId,
-                stream_event_type: streamEventType,
-                payload: '',
-                timestamp,
-              },
-              filters
-            )
-          )
-            return;
-          sendIfAuthorized(
-            JSON.stringify({
-              eventId: 0,
-              sessionId,
-              streamEventType,
-              timestamp: new Date(timestamp).toISOString(),
-              data,
-            })
-          );
-        };
-        for (const msg of queued) {
-          if (msg.completedAt !== undefined) {
-            sendSnapshot('cloud.message.completed', { messageId: msg.messageId }, msg.completedAt);
-            continue;
-          }
-          if (!msg.terminalFailure) continue;
-          sendSnapshot(
-            'cloud.message.queued',
-            { messageId: msg.messageId, content: msg.content, delivery: 'queued' },
-            msg.timestamp
-          );
-          const { timestamp, ...failure } = msg.terminalFailure;
-          sendSnapshot('cloud.message.failed', failure, timestamp);
-        }
-
-        const connectedData: ConnectedEventData = {};
-        if (ancillary) connectedData.ancillaryOmittedItemCount = ancillary.omittedItemCount;
-        if (bootstrap) connectedData.bootstrapPending = true;
-        if (cloudStatus) connectedData.cloudStatus = cloudStatus;
-        if (sessionStatus) connectedData.sessionStatus = sessionStatus;
-        if (pendingInteractions) connectedData.pendingInteractions = pendingInteractions;
-        if (updateCursor !== undefined) {
-          connectedData.activeMessageId =
-            queued.find(message => message.delivery === 'sent')?.messageId ?? null;
-        }
-        sendIfAuthorized(
-          JSON.stringify({
-            eventId: 0,
-            sessionId,
-            streamEventType: 'connected' as const,
-            ...(updateCursor === undefined ? {} : { cursor: updateCursor }),
-            timestamp: new Date().toISOString(),
-            data: connectedData,
-          })
-        );
-
-        // The durable hosted state follows the transcript replay on every connect, so it never
-        // depends on the client's cursor or on the metadata read that opened the chat.
-        const hostedEventTypes = filters.eventTypes;
-        const shouldSendHostedStatus =
-          !hostedEventTypes ||
-          hostedEventTypes.length === 0 ||
-          hostedEventTypes.includes('cloud.hosted.status');
-        if (options?.deriveHostedStorageLimit !== undefined && shouldSendHostedStatus) {
+        const background = (async () => {
           try {
-            const hostedStorageLimit = await options.deriveHostedStorageLimit();
+            // Let the 101 reach the caller before history-sized synchronous work.
+            await new Promise<void>(resolve => setTimeout(resolve, 0));
+            if (server.readyState !== WebSocket.OPEN) return;
+            if (!socketMaySend(server, attachment)) return;
+            await options?.prepareReplay?.();
+            if (server.readyState !== WebSocket.OPEN) return;
+            if (!socketMaySend(server, attachment)) return;
+            const updateCursor = options?.getUpdateCursor?.();
+            filterHeldEventsAfterPreparation(server, updateCursor);
+
+            if (!skipReplay) {
+              let replayed: boolean;
+              try {
+                replayed = await runReplay(server, filters, updateCursor, attachment, true);
+              } finally {
+                releaseBackgroundReplaySlot();
+              }
+              if (server.readyState !== WebSocket.OPEN) return;
+              if (!replayed && updateCursor !== undefined) {
+                closeStreamSocket(server, 1011, 'Historical replay failed');
+                return;
+              }
+            } else {
+              const held = replayingSockets.get(server);
+              if (held !== undefined) {
+                for (const event of held.events) {
+                  if (!socketMaySend(server, attachment)) return;
+                  const status =
+                    event.stream_event_type === 'cloud.sandbox.status'
+                      ? sandboxStatusFromPayload(event.payload)
+                      : null;
+                  if (status !== null && !shouldSendSandboxStatus(server, status)) continue;
+                  server.send(serializeStreamEvent(event, sessionId));
+                  if (status !== null) rememberSandboxStatus(server, status);
+                }
+                releaseHeldEvents(server);
+              }
+            }
+
+            const sendPreparationSnapshots = async () => {
+              if (!options?.getPreparationSnapshots) return;
+              const snapshots = await options.getPreparationSnapshots();
+              for (const snapshot of snapshots) {
+                if (!matchesFilters({ ...snapshot, id: 0 }, filters)) continue;
+                sendIfAuthorized(
+                  serializeStreamEvent(
+                    snapshot,
+                    sessionId,
+                    updateCursor === undefined ? 0 : snapshot.id
+                  )
+                );
+              }
+            };
+
+            const ancillary = await options?.getAncillaryBootstrap?.();
+            if (!socketMaySend(server, attachment)) return;
+            for (const event of ancillary?.events ?? []) {
+              if (!matchesFilters({ ...event, id: 0 }, filters)) continue;
+              sendIfAuthorized(serializeStreamEvent(event, sessionId));
+            }
+
+            const derivedPendingInteractions = options?.readPendingInteractions
+              ? undefined
+              : await options?.derivePendingInteractions?.();
+            const [cloudStatus, sessionStatus, queued] = await Promise.all([
+              options?.deriveCloudStatus?.(),
+              options?.deriveSessionStatus?.(),
+              options?.deriveQueuedMessages?.() ?? [],
+            ]);
+            if (!socketMaySend(server, attachment)) return;
+            const pendingInteractions = options?.readPendingInteractions
+              ? options.readPendingInteractions()
+              : derivedPendingInteractions;
+            const sendSnapshot = (
+              streamEventType:
+                | 'kilocode'
+                | 'cloud.message.queued'
+                | 'cloud.message.sent'
+                | 'cloud.message.completed'
+                | 'cloud.message.failed',
+              data: unknown,
+              timestamp: number
+            ) => {
+              if (
+                !matchesFilters(
+                  {
+                    id: 0,
+                    execution_id: '',
+                    session_id: sessionId,
+                    stream_event_type: streamEventType,
+                    payload: '',
+                    timestamp,
+                  },
+                  filters
+                )
+              )
+                return;
+              sendIfAuthorized(
+                JSON.stringify({
+                  eventId: 0,
+                  sessionId,
+                  streamEventType,
+                  timestamp: new Date(timestamp).toISOString(),
+                  data,
+                })
+              );
+            };
+            for (const msg of queued) {
+              if (msg.completedAt !== undefined) {
+                sendSnapshot(
+                  'cloud.message.completed',
+                  { messageId: msg.messageId },
+                  msg.completedAt
+                );
+                continue;
+              }
+              if (!msg.terminalFailure) continue;
+              sendSnapshot(
+                'cloud.message.queued',
+                { messageId: msg.messageId, content: msg.content, delivery: 'queued' },
+                msg.timestamp
+              );
+              const { timestamp, ...failure } = msg.terminalFailure;
+              sendSnapshot('cloud.message.failed', failure, timestamp);
+            }
+
+            const connectedData: ConnectedEventData = {};
+            if (ancillary) connectedData.ancillaryOmittedItemCount = ancillary.omittedItemCount;
+            if (bootstrap) connectedData.bootstrapPending = true;
+            if (cloudStatus) connectedData.cloudStatus = cloudStatus;
+            if (sessionStatus) connectedData.sessionStatus = sessionStatus;
+            if (pendingInteractions) connectedData.pendingInteractions = pendingInteractions;
+            if (updateCursor !== undefined) {
+              connectedData.activeMessageId =
+                queued.find(message => message.delivery === 'sent')?.messageId ?? null;
+            }
             sendIfAuthorized(
               JSON.stringify({
                 eventId: 0,
                 sessionId,
-                streamEventType: 'cloud.hosted.status' as const,
+                streamEventType: 'connected' as const,
+                ...(updateCursor === undefined ? {} : { cursor: updateCursor }),
                 timestamp: new Date().toISOString(),
-                data: { cloudSessionId: sessionId, hostedStorageLimit },
+                data: connectedData,
               })
             );
-          } catch {
-            // Optional state must not fail the bootstrap: the next connect tries again.
-            logger.warn('Hosted storage state unavailable');
-          }
-        }
-        if (pendingInteractions) {
-          const timestamp = Date.now();
-          for (const properties of pendingInteractions.questions) {
-            sendSnapshot(
-              'kilocode',
-              { type: 'question.asked', event: 'question.asked', properties },
-              timestamp
-            );
-          }
-          for (const properties of pendingInteractions.permissions) {
-            sendSnapshot(
-              'kilocode',
-              { type: 'permission.asked', event: 'permission.asked', properties },
-              timestamp
-            );
-          }
-        }
-        await sendPreparationSnapshots();
 
-        if (options?.getSandboxStatus) {
-          const eventTypes = filters.eventTypes;
-          const allowsSandboxStatus =
-            !eventTypes || eventTypes.length === 0 || eventTypes.includes('cloud.sandbox.status');
-          // A live proxy frame that arrived during bootstrap already carries current status.
-          if (allowsSandboxStatus && !sentSandboxStatuses.has(server)) {
-            try {
-              const sandbox = await options.getSandboxStatus();
-              if (!socketMaySend(server, attachment)) {
-                return new Response(null, { status: 101, webSocket: client });
-              }
-              // A live frame that arrived while this read was in flight carries
-              // current status; a timed-out fallback snapshot must not replace it,
-              // but a newer valid snapshot still advances the client.
-              const status = sandboxStatusState(sandbox);
-              const skipUnavailable =
-                sentSandboxStatuses.has(server) && isUnavailableSandboxStatus(sandbox);
-              if (
-                !skipUnavailable &&
-                (status === null || shouldSendSandboxStatus(server, status))
-              ) {
+            // The durable hosted state follows the transcript replay on every connect, so it never
+            // depends on the client's cursor or on the metadata read that opened the chat.
+            const hostedEventTypes = filters.eventTypes;
+            const shouldSendHostedStatus =
+              !hostedEventTypes ||
+              hostedEventTypes.length === 0 ||
+              hostedEventTypes.includes('cloud.hosted.status');
+            if (options?.deriveHostedStorageLimit !== undefined && shouldSendHostedStatus) {
+              try {
+                const hostedStorageLimit = await options.deriveHostedStorageLimit();
                 sendIfAuthorized(
                   JSON.stringify({
                     eventId: 0,
                     sessionId,
-                    streamEventType: 'cloud.sandbox.status' as const,
+                    streamEventType: 'cloud.hosted.status' as const,
                     timestamp: new Date().toISOString(),
-                    data: sandbox,
+                    data: { cloudSessionId: sessionId, hostedStorageLimit },
                   })
                 );
-                if (status !== null) rememberSandboxStatus(server, status);
+              } catch {
+                // Optional state must not fail the bootstrap: the next connect tries again.
+                logger.warn('Hosted storage state unavailable');
               }
-            } catch {
-              // Optional state must not fail the bootstrap: the next connect tries again.
-              logger.warn('Sandbox status unavailable');
             }
-          }
-        }
+            if (pendingInteractions) {
+              const timestamp = Date.now();
+              for (const properties of pendingInteractions.questions) {
+                sendSnapshot(
+                  'kilocode',
+                  { type: 'question.asked', event: 'question.asked', properties },
+                  timestamp
+                );
+              }
+              for (const properties of pendingInteractions.permissions) {
+                sendSnapshot(
+                  'kilocode',
+                  { type: 'permission.asked', event: 'permission.asked', properties },
+                  timestamp
+                );
+              }
+            }
+            await sendPreparationSnapshots();
 
-        for (const msg of queued) {
-          if (msg.terminalFailure || msg.completedAt !== undefined) continue;
-          sendSnapshot(
-            'cloud.message.queued',
-            { messageId: msg.messageId, content: msg.content, delivery: 'queued' },
-            msg.timestamp
-          );
-          if (msg.delivery === 'sent') {
-            sendSnapshot(
-              'cloud.message.sent',
-              {
-                messageId: msg.messageId,
-                delivery: 'sent',
-                ...(msg.turnType === 'command' ? { turnType: 'command' } : {}),
-              },
-              msg.timestamp
-            );
-          }
-        }
+            if (options?.getSandboxStatus) {
+              const eventTypes = filters.eventTypes;
+              const allowsSandboxStatus =
+                !eventTypes ||
+                eventTypes.length === 0 ||
+                eventTypes.includes('cloud.sandbox.status');
+              // A live proxy frame that arrived during bootstrap already carries current status.
+              if (allowsSandboxStatus && !sentSandboxStatuses.has(server)) {
+                try {
+                  const sandbox = await options.getSandboxStatus();
+                  if (!socketMaySend(server, attachment)) return;
+                  // A live frame that arrived while this read was in flight carries
+                  // current status; a timed-out fallback snapshot must not replace it,
+                  // but a newer valid snapshot still advances the client.
+                  const status = sandboxStatusState(sandbox);
+                  const skipUnavailable =
+                    sentSandboxStatuses.has(server) && isUnavailableSandboxStatus(sandbox);
+                  if (
+                    !skipUnavailable &&
+                    (status === null || shouldSendSandboxStatus(server, status))
+                  ) {
+                    sendIfAuthorized(
+                      JSON.stringify({
+                        eventId: 0,
+                        sessionId,
+                        streamEventType: 'cloud.sandbox.status' as const,
+                        timestamp: new Date().toISOString(),
+                        data: sandbox,
+                      })
+                    );
+                    if (status !== null) rememberSandboxStatus(server, status);
+                  }
+                } catch {
+                  // Optional state must not fail the bootstrap: the next connect tries again.
+                  logger.warn('Sandbox status unavailable');
+                }
+              }
+            }
 
-        // Send the cached slash-command catalog on connect only when the client
-        // filters allow it. If the wrapper hasn't pushed yet the list is empty;
-        // the wrapper's later push will arrive via the normal broadcast path.
-        // We never call back to the wrapper here — the cache is the source of
-        // truth for connecting clients.
-        if (options?.getAvailableCommands) {
-          const eventTypes = filters.eventTypes;
-          const shouldSendCatalog =
-            !eventTypes || eventTypes.length === 0 || eventTypes.includes('commands.available');
+            for (const msg of queued) {
+              if (msg.terminalFailure || msg.completedAt !== undefined) continue;
+              sendSnapshot(
+                'cloud.message.queued',
+                { messageId: msg.messageId, content: msg.content, delivery: 'queued' },
+                msg.timestamp
+              );
+              if (msg.delivery === 'sent') {
+                sendSnapshot(
+                  'cloud.message.sent',
+                  {
+                    messageId: msg.messageId,
+                    delivery: 'sent',
+                    ...(msg.turnType === 'command' ? { turnType: 'command' } : {}),
+                  },
+                  msg.timestamp
+                );
+              }
+            }
 
-          if (shouldSendCatalog) {
-            const data = await options.getAvailableCommands();
-            sendIfAuthorized(
-              JSON.stringify({
-                // eventId: 0 — synthetic, non-persisted (same sentinel as the connected event above)
-                eventId: 0,
-                executionId: null,
+            // Send the cached slash-command catalog on connect only when the client
+            // filters allow it. If the wrapper hasn't pushed yet the list is empty;
+            // the wrapper's later push will arrive via the normal broadcast path.
+            // We never call back to the wrapper here — the cache is the source of
+            // truth for connecting clients.
+            if (options?.getAvailableCommands) {
+              const eventTypes = filters.eventTypes;
+              const shouldSendCatalog =
+                !eventTypes || eventTypes.length === 0 || eventTypes.includes('commands.available');
+
+              if (shouldSendCatalog) {
+                const data = await options.getAvailableCommands();
+                sendIfAuthorized(
+                  JSON.stringify({
+                    // eventId: 0 — synthetic, non-persisted (same sentinel as the connected event above)
+                    eventId: 0,
+                    executionId: null,
+                    sessionId,
+                    streamEventType: 'commands.available' as const,
+                    timestamp: new Date().toISOString(),
+                    data,
+                  })
+                );
+              }
+            }
+
+            if (bootstrap) {
+              sendIfAuthorized(
+                JSON.stringify({
+                  eventId: 0,
+                  sessionId,
+                  streamEventType: 'bootstrap.complete',
+                  ...(updateCursor === undefined ? {} : { cursor: updateCursor }),
+                  timestamp: new Date().toISOString(),
+                  data: {},
+                })
+              );
+            }
+          } catch (error) {
+            logger
+              .withFields({
                 sessionId,
-                streamEventType: 'commands.available' as const,
-                timestamp: new Date().toISOString(),
-                data,
+                error: error instanceof Error ? error.message : String(error),
               })
-            );
+              .error('Client stream handshake failed');
+            if (server.readyState === WebSocket.OPEN) {
+              try {
+                server.send(
+                  JSON.stringify(createErrorMessage('WS_INTERNAL_ERROR', 'Stream handshake failed'))
+                );
+              } catch {
+                // The socket already closed.
+              }
+            }
+            closeStreamSocket(server, 1011, 'Stream handshake failed');
+          } finally {
+            releaseBackgroundReplaySlot();
+            releaseHeldEvents(server);
           }
-        }
-
-        if (bootstrap) {
-          sendIfAuthorized(
-            JSON.stringify({
-              eventId: 0,
-              sessionId,
-              streamEventType: 'bootstrap.complete',
-              ...(updateCursor === undefined ? {} : { cursor: updateCursor }),
-              timestamp: new Date().toISOString(),
-              data: {},
-            })
-          );
-        }
-
+        })();
+        state.waitUntil(background);
         return new Response(null, { status: 101, webSocket: client });
       } catch (error) {
+        if (heldInstalled) releaseHeldEvents(server);
         logger
           .withFields({
             sessionId,
             error: error instanceof Error ? error.message : String(error),
           })
           .error('Client stream handshake failed');
-        closeWebSocketQuietly(server, 1011, 'Stream handshake failed');
+        closeStreamSocket(server, 1011, 'Stream handshake failed');
         // Keep the Worker's 503 mapping: the stream did not fail, the hop did.
         if (isTransientDurableObjectFailure(error)) throw error;
         return new Response('Stream handshake failed', { status: 500 });
@@ -890,7 +1108,10 @@ export function createStreamHandler(
      *
      * @param event - The stored event to broadcast
      */
-    async broadcastEvent(event: StoredEvent): Promise<void> {
+    async broadcastEvent(
+      event: StoredEvent,
+      broadcastOptions?: { historical?: boolean }
+    ): Promise<void> {
       const allWs = state.getWebSockets('stream');
       const status =
         event.stream_event_type === 'cloud.sandbox.status'
@@ -929,7 +1150,15 @@ export function createStreamHandler(
           if (!attachment) continue;
           if (!matchesFilters(event, attachment.filters)) continue;
           if (!socketMaySend(ws, attachment)) continue;
-          if (holdForReplay(ws, event)) continue;
+          if (
+            holdForReplay(
+              ws,
+              event,
+              options?.getUpdateCursor?.(),
+              broadcastOptions?.historical === true
+            )
+          )
+            continue;
           if (
             attachment.utsSid !== undefined &&
             options?.checkUtsRevoked !== undefined &&

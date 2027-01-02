@@ -300,6 +300,29 @@ describe('openSystemFeedStream', () => {
     }
   );
 
+  it('classifies an upstream error envelope during startup as retryable', async () => {
+    const log = vi.spyOn(logger, 'withFields');
+    const upstream = socketDouble();
+    upstream.socket.accept.mockImplementation(() => {
+      upstream.push({
+        type: 'error',
+        code: 'WS_INTERNAL_ERROR',
+        message: 'Stream handshake failed',
+      });
+    });
+    const response = await openFeed(() => upstream.upgrade);
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('1');
+    await expect(response.json()).resolves.toMatchObject({ error: 'KILO_SESSION_READ_RETRYABLE' });
+    expect(upstream.socket.close).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledExactlyOnceWith({
+      event: 'system_feed_start',
+      outcome: 'KILO_SESSION_READ_RETRYABLE',
+      upstream: 'ended',
+    });
+  });
+
   it('returns retryable JSON and closes the socket when startup replay exceeds its bound', async () => {
     const log = vi.spyOn(logger, 'withFields');
     const upstream = socketDouble();

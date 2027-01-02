@@ -390,6 +390,7 @@ import type { StreamEvent, StoredEvent } from '../../websocket/types.js';
 import {
   createStreamHandler,
   formatStreamEvent,
+  getConnectedStreamClientCount,
   type QueuedMessageSnapshot,
 } from '../../websocket/stream.js';
 import {
@@ -6789,7 +6790,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           rootKiloSessionId: registration.spec.kiloSessionId,
           userId: metadata.identity.userId,
           isCurrent: () => this.registration === registration,
-          broadcast: event => this.broadcast(event),
+          broadcast: event => this.broadcast(event, false, 'hydration'),
         });
       })().finally(() => {
         if (this.historyHydrations.get(kiloSessionId) === hydration)
@@ -7830,18 +7831,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         return new Response('Sandbox unavailable', { status: 503 });
       }
     }
-    try {
-      // Replay ends with bootstrap.complete, so history must land before the replay starts.
-      await this.ensureClientHistory();
-    } catch (error) {
-      // The live stream does not need old history; hydration resumes on the next read.
-      logger
-        .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
-        .warn('Session history hydration failed before stream connect');
-    }
-    if (this.registration === null) return new Response('Session not found', { status: 404 });
-    // Replay sends the stored part row; later deltas must extend all text sent before it.
-    this.partText.flush();
     const response = this.streamHandler().handleStreamRequest(request);
     if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket')
       this.ctx.waitUntil(this.openSandboxStatusSubscription());
@@ -7878,9 +7867,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * an outbound WebSocket is not hibernatable, so opening one for a bare
    * bootstrap read would keep this object active after the user left.
    */
-  private hasAttendingSandboxSocket(): boolean {
+  private hasAttendingSandboxSocket(exclude?: WebSocket): boolean {
     return (
-      this.ctx.getWebSockets('stream').some(socket => socket.readyState === WebSocket.OPEN) ||
+      this.ctx
+        .getWebSockets('stream')
+        .some(socket => socket !== exclude && socket.readyState === WebSocket.OPEN) ||
       hasBrowserTerminalSocket(this.ctx)
     );
   }
@@ -8070,8 +8061,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     });
   }
 
-  private closeSandboxStatusSubscriptionIfIdle(): void {
-    if (this.hasAttendingSandboxSocket()) return;
+  private closeSandboxStatusSubscriptionIfIdle(exclude?: WebSocket): void {
+    if (this.hasAttendingSandboxSocket(exclude)) return;
     this.cancelSandboxStatusReopen();
     const socket = this.sandboxStatusSubscription;
     this.sandboxStatusSubscription = null;
@@ -8139,6 +8130,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   private streamHandler() {
     return createStreamHandler(this.ctx, this.eventQueries, this.sessionId, {
+      prepareReplay: async () => {
+        try {
+          await this.ensureClientHistory();
+        } catch (error) {
+          // The live stream does not need old history; hydration resumes on the next read.
+          logger
+            .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
+            .warn('Session history hydration failed before stream connect');
+        }
+        if (this.registration === null) throw new Error('Session not found');
+        // Replay sends the stored part row; later deltas must extend all text sent before it.
+        this.partText.flush();
+      },
       deriveCloudStatus: async () => this.deriveCloudStatus(),
       deriveHostedStorageLimit: () => readHostedRefusal(this.ctx.storage.kv) !== undefined,
       deriveQueuedMessages: async () => this.deriveQueuedMessages(),
@@ -8151,6 +8155,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getAncillaryBootstrap: async () => this.eventQueries.readAncillaryBootstrap(),
       checkUtsRevoked: this.utsSocketRevocationChecker(),
       armUtsSocketAlarm: () => this.armUtsSocketAlarm(),
+      onSocketClosed: ws => this.closeSandboxStatusSubscriptionIfIdle(ws),
     });
   }
 
@@ -9523,32 +9528,34 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     };
   }
 
-  private broadcast(event: StoredEvent, buffered = false): void {
+  private broadcast(event: StoredEvent, buffered = false, origin?: 'hydration'): void {
     // A buffered text delta names the stored row but has not written it, so it is a live
     // update: the waiters coalesce it instead of flushing the buffer on every token.
     this.chatEventWaiters.wake(buffered ? 'delta' : event.id > 0 ? 'changed' : 'delta');
-    this.dispatchStreamEvent(event);
+    this.dispatchStreamEvent(event, origin);
   }
 
-  private dispatchStreamEvent(event: StoredEvent): void {
+  private dispatchStreamEvent(event: StoredEvent, origin?: 'hydration'): void {
+    if (getConnectedStreamClientCount(this.ctx) === 0) return;
     const stored =
       event.id > 0 && event.mutation_cursor === undefined
         ? this.eventQueries.findById(event.id)
         : null;
+    const payload = stored === null ? event : { ...event, mutation_cursor: stored.mutation_cursor };
+    const broadcast =
+      origin === 'hydration'
+        ? this.streamHandler().broadcastEvent(payload, { historical: true })
+        : this.streamHandler().broadcastEvent(payload);
     this.ctx.waitUntil(
-      this.streamHandler()
-        .broadcastEvent(
-          stored === null ? event : { ...event, mutation_cursor: stored.mutation_cursor }
-        )
-        .catch((error: unknown) => {
-          logger
-            .withFields({
-              sessionId: this.sessionId,
-              eventId: event.id,
-              error: error instanceof Error ? error.name : 'UnknownError',
-            })
-            .error('Stream broadcast failed');
-        })
+      broadcast.catch((error: unknown) => {
+        logger
+          .withFields({
+            sessionId: this.sessionId,
+            eventId: event.id,
+            error: error instanceof Error ? error.name : 'UnknownError',
+          })
+          .error('Stream broadcast failed');
+      })
     );
   }
 

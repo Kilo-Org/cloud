@@ -2366,11 +2366,7 @@ export class SandboxFiles {
   ): { type: SandboxFileEntry['type']; size: null; mtimeMs: null } | null {
     if (!(listedNames?.has(name) ?? fs.readdirSync(this.dirFdPath(dirfd)).includes(name)))
       return null;
-    const probeFlags =
-      this.probeFlags() |
-      this.flags.O_CLOEXEC |
-      (process.platform === 'darwin' ? 0 : this.flags.O_NOFOLLOW);
-    const probe = this.libc().openat(dirfd, cstring(name), probeFlags, 0);
+    const probe = this.libc().openat(dirfd, cstring(name), probeOpenFlags(this.flags), 0);
     if (probe >= 0) {
       try {
         if (fs.fstatSync(probe).isSymbolicLink())
@@ -2380,11 +2376,6 @@ export class SandboxFiles {
       }
     }
     return { type: 'other', size: null, mtimeMs: null };
-  }
-
-  /** Flags that open a symlink itself rather than its target. */
-  private probeFlags(): number {
-    return process.platform === 'darwin' ? 0x200000 : 0o10000000;
   }
 
   private async waitHook(resolved: ResolvedWorkspacePath): Promise<void> {

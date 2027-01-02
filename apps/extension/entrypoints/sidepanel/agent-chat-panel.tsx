@@ -1122,7 +1122,7 @@ export const AgentChatPanel = ({
       setRemoteMcpToolWarning(remoteMcpWarning);
 
       let allowWorkflowsInSafeMode = false;
-      let allowWebMcpInSafeMode = false;
+      let { allowWebMcpInSafeMode } = DEFAULT_WEB_MCP_SETTINGS;
       if (runMode === 'safe') {
         const [settings, webMcpSettings] = await Promise.all([
           loadWorkflowSettings(storage),

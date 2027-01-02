@@ -172,8 +172,11 @@ const setVirtualWindowStart = (windowStart: number): void => {
   virtualWindowStart = windowStart;
 };
 
+const historyNextPageParam = (lastPage: { nextCursor: string | null }): string | undefined =>
+  lastPage.nextCursor ?? undefined;
+
 describe('new session form', () => {
-  it('invalidates only active sessions and keeps cached history fresh after cloud creation', async () => {
+  it('adds the new session to cached history without refetching or invalidating it after cloud creation', async () => {
     setupVirtualizerMock();
     prepareSessionMutate.mockReset();
     prepareSessionMutate.mockResolvedValue({ kiloSessionId: 'session-1' });
@@ -184,11 +187,36 @@ describe('new session form', () => {
     queryClient.setQueryData(historyKey, {
       pageParams: [undefined, 'cursor-2', 'cursor-3', 'cursor-4', 'cursor-5'],
       pages: [
-        { cliSessions: [{ id: 'session-old-1' }], nextCursor: 'cursor-2' },
-        { cliSessions: [{ id: 'session-old-2' }], nextCursor: 'cursor-3' },
-        { cliSessions: [{ id: 'session-old-3' }], nextCursor: 'cursor-4' },
-        { cliSessions: [{ id: 'session-old-4' }], nextCursor: 'cursor-5' },
-        { cliSessions: [{ id: 'session-old-5' }], nextCursor: null },
+        {
+          cliSessions: [
+            { session_id: 'session-old-1', title: 'Old 1', updated_at: '2026-07-30T12:00:00.000Z' },
+          ],
+          nextCursor: 'cursor-2',
+        },
+        {
+          cliSessions: [
+            { session_id: 'session-old-2', title: 'Old 2', updated_at: '2026-07-30T11:00:00.000Z' },
+          ],
+          nextCursor: 'cursor-3',
+        },
+        {
+          cliSessions: [
+            { session_id: 'session-old-3', title: 'Old 3', updated_at: '2026-07-30T10:00:00.000Z' },
+          ],
+          nextCursor: 'cursor-4',
+        },
+        {
+          cliSessions: [
+            { session_id: 'session-old-4', title: 'Old 4', updated_at: '2026-07-30T09:00:00.000Z' },
+          ],
+          nextCursor: 'cursor-5',
+        },
+        {
+          cliSessions: [
+            { session_id: 'session-old-5', title: 'Old 5', updated_at: '2026-07-30T08:00:00.000Z' },
+          ],
+          nextCursor: null,
+        },
       ],
     });
     const onCreated = vi.fn();
@@ -218,16 +246,83 @@ describe('new session form', () => {
     ]);
     expect(queryClient.getQueryState(historyKey)?.isInvalidated).toBe(false);
 
+    const cachedHistory = queryClient.getQueryData<{
+      pageParams: unknown[];
+      pages: {
+        cliSessions: { session_id: string; title: string | null; updated_at: string }[];
+        nextCursor: string | null;
+      }[];
+    }>(historyKey);
+    expect(cachedHistory).toStrictEqual({
+      pageParams: [undefined, 'cursor-2', 'cursor-3', 'cursor-4', 'cursor-5'],
+      pages: [
+        {
+          cliSessions: [
+            {
+              session_id: 'session-1',
+              title: 'Fix the build',
+              updated_at: expect.any(String) as unknown,
+            },
+            {
+              session_id: 'session-old-1',
+              title: 'Old 1',
+              updated_at: '2026-07-30T12:00:00.000Z',
+            },
+          ],
+          nextCursor: 'cursor-2',
+        },
+        {
+          cliSessions: [
+            {
+              session_id: 'session-old-2',
+              title: 'Old 2',
+              updated_at: '2026-07-30T11:00:00.000Z',
+            },
+          ],
+          nextCursor: 'cursor-3',
+        },
+        {
+          cliSessions: [
+            {
+              session_id: 'session-old-3',
+              title: 'Old 3',
+              updated_at: '2026-07-30T10:00:00.000Z',
+            },
+          ],
+          nextCursor: 'cursor-4',
+        },
+        {
+          cliSessions: [
+            {
+              session_id: 'session-old-4',
+              title: 'Old 4',
+              updated_at: '2026-07-30T09:00:00.000Z',
+            },
+          ],
+          nextCursor: 'cursor-5',
+        },
+        {
+          cliSessions: [
+            {
+              session_id: 'session-old-5',
+              title: 'Old 5',
+              updated_at: '2026-07-30T08:00:00.000Z',
+            },
+          ],
+          nextCursor: null,
+        },
+      ],
+    });
+
     const observer = new InfiniteQueryObserver(queryClient, {
-      getNextPageParam: (lastPage: { nextCursor: string | null }) =>
-        lastPage.nextCursor ?? undefined,
+      getNextPageParam: historyNextPageParam,
       initialPageParam: undefined as string | undefined,
       queryFn: ({ pageParam }) => listHistorySessions(pageParam),
       queryKey: historyKey,
       staleTime: 60_000,
     });
     const unsubscribe = observer.subscribe(() => {});
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await Promise.resolve();
     expect(listHistorySessions).not.toHaveBeenCalled();
     unsubscribe();
   });

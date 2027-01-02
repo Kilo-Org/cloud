@@ -1,6 +1,7 @@
 /* eslint-disable import/max-dependencies */
 /* eslint-disable max-lines -- Cohesive single-purpose new-session form; splitting would scatter form state */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
@@ -39,6 +40,7 @@ import {
   activeSessionsQueryKey,
   cliInstancesQueryKey,
   MODEL_PREFERENCES_QUERY_ROOT,
+  sessionHistoryQueryKey,
   sessionRepositoriesQueryKey,
 } from '@/src/shared/side-panel-query-options';
 import { thinkingEffortLabel } from '@/src/shared/kilo-api-client';
@@ -54,6 +56,70 @@ import { useModelPreferences } from './use-model-preferences';
 const PROMPT_MIN_LENGTH = 3;
 const PROMPT_MAX_LENGTH = CLOUD_AGENT_PROMPT_MAX_LENGTH;
 const MODE = 'code' as const;
+
+interface CachedHistorySession {
+  readonly session_id: string;
+  readonly title: string | null;
+  readonly updated_at: string;
+}
+
+interface CachedHistoryPage {
+  readonly cliSessions: readonly CachedHistorySession[];
+  readonly nextCursor?: string | null;
+}
+
+interface CachedHistoryData {
+  readonly pageParams: readonly unknown[];
+  readonly pages: readonly CachedHistoryPage[];
+}
+
+/**
+ * Keep a newly created cloud session visible once it leaves Active without
+ * marking the cached History pages stale and refetching them while the
+ * session is still running. The server response replaces this optimistic row
+ * on the next scheduled History refresh.
+ */
+const prependCreatedSessionToCachedHistory = (
+  queryClient: QueryClient,
+  {
+    organizationId,
+    sessionId,
+    title,
+    token,
+  }: {
+    readonly organizationId: string | null;
+    readonly sessionId: string;
+    readonly title: string;
+    readonly token: string;
+  }
+): void => {
+  const historyKey = sessionHistoryQueryKey({ organizationId, token });
+  const history = queryClient.getQueryData<CachedHistoryData>(historyKey);
+  const firstPage = history?.pages[0];
+  if (history === undefined || firstPage === undefined) {
+    return;
+  }
+  if (
+    history.pages.some(page => page.cliSessions.some(session => session.session_id === sessionId))
+  ) {
+    return;
+  }
+  const createdSession: CachedHistorySession = {
+    session_id: sessionId,
+    title,
+    updated_at: new Date().toISOString(),
+  };
+  queryClient.setQueryData<CachedHistoryData>(historyKey, {
+    ...history,
+    pages: [
+      {
+        ...firstPage,
+        cliSessions: [createdSession, ...firstPage.cliSessions],
+      },
+      ...history.pages.slice(1),
+    ],
+  });
+};
 
 /**
  * Synthetic first row for a CLI target: keep the CLI on its own configured
@@ -864,6 +930,12 @@ export const AgentsNewSession = ({
 
       void queryClient.invalidateQueries({
         queryKey: activeSessionsQueryKey({ organizationId, token }),
+      });
+      prependCreatedSessionToCachedHistory(queryClient, {
+        organizationId,
+        sessionId: kiloSessionId,
+        title: trimmed,
+        token,
       });
 
       captureEvent(CONVERSATION_CREATED_EVENT, { mode: 'agents' });

@@ -1289,25 +1289,26 @@ describe('paid billing outbox', () => {
     });
 
     it('populates ambient trace context in the Worker default fetch handler', async () => {
-      const spy = vi
-        .spyOn(app, 'fetch')
-        .mockImplementation(async () => Response.json(currentTraceContext() ?? null));
-      try {
-        const response = await worker.fetch(
-          new Request('https://benchmark.test/any', {
-            headers: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
-          }),
-          env() as unknown as Env,
-          {} as ExecutionContext
-        );
-        expect(await response.json()).toEqual({
-          traceparent: TRACEPARENT,
-          tracestate: TRACESTATE,
-          traceId: TRACE_ID,
-        });
-      } finally {
-        spy.mockRestore();
-      }
+      const response = await worker.fetch(
+        new Request(`https://benchmark.test${TRACE_CONTEXT_ROUTE}`, {
+          headers: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+        }),
+        env() as unknown as Env,
+        {} as ExecutionContext
+      );
+      expect(await response.json()).toEqual({
+        traceparent: TRACEPARENT,
+        tracestate: TRACESTATE,
+        traceId: TRACE_ID,
+      });
+      const invalid = await worker.fetch(
+        new Request(`https://benchmark.test${TRACE_CONTEXT_ROUTE}`, {
+          headers: { traceparent: `00-${'0'.repeat(32)}-${PARENT_ID}-01`, tracestate: TRACESTATE },
+        }),
+        env() as unknown as Env,
+        {} as ExecutionContext
+      );
+      expect(await invalid.json()).toBeNull();
     });
 
     it('sanitizes case upstream trace headers without falling back to ambient context', () => {

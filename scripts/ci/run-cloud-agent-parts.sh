@@ -431,7 +431,18 @@ build_wrapper_bundles() {
   cd "$build_dir/services/cloud-agent-next/wrapper"
   bun install --production
   ln -sfn "$build_dir/services/cloud-agent-next/wrapper/node_modules" "$build_dir/node_modules"
-  ln -s "$repo_root/services/cloud-agent-next/node_modules/@sentry/cli" node_modules/@sentry/cli
+  local sentry_cli_source="$repo_root/services/cloud-agent-next/node_modules/@sentry/cli"
+  if [ ! -e "$sentry_cli_source" ] && [ -n "${GITHUB_WORKSPACE:-}" ]; then
+    local workspace_sentry_cli="$GITHUB_WORKSPACE/services/cloud-agent-next/node_modules/@sentry/cli"
+    if [ -e "$workspace_sentry_cli" ]; then
+      sentry_cli_source="$workspace_sentry_cli"
+    fi
+  fi
+  if [ ! -e "$sentry_cli_source" ]; then
+    echo "::error::build_wrapper_bundles could not find @sentry/cli in the repository or GITHUB_WORKSPACE" >&2
+    return 1
+  fi
+  ln -s "$sentry_cli_source" node_modules/@sentry/cli
   bun run build.ts --install-dir "$build_dir/bin"
 }
 

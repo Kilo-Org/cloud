@@ -1903,6 +1903,134 @@ test('other runner prints captured check output and running checks before cancel
   }
 });
 
+function runWrapperBuild(t, { repoHasSentry, workspaceHasSentry, githubWorkspace }) {
+  const dir = mkdtempSync(join(tmpdir(), 'cloud-agent-wrapper-build-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = join(dir, 'repo');
+  mkdirSync(join(repo, 'services/cloud-agent-next/wrapper/src/shared'), { recursive: true });
+  mkdirSync(join(repo, 'services/cloud-agent-next/scripts'), { recursive: true });
+  writeFileSync(join(repo, 'services/cloud-agent-next/scripts/sentry-source-maps.ts'), '');
+  mkdirSync(join(repo, 'packages/sandbox-sdk/src'), { recursive: true });
+  writeFileSync(join(repo, 'packages/sandbox-sdk/src/terminal-protocol.ts'), '');
+  const repoSentry = join(repo, 'services/cloud-agent-next/node_modules/@sentry/cli');
+  if (repoHasSentry) mkdirSync(repoSentry, { recursive: true });
+
+  const workspace = join(dir, 'workspace');
+  mkdirSync(workspace, { recursive: true });
+  const workspaceSentry = join(workspace, 'services/cloud-agent-next/node_modules/@sentry/cli');
+  if (workspaceHasSentry) mkdirSync(workspaceSentry, { recursive: true });
+
+  const bin = join(dir, 'bin');
+  const out = join(dir, 'out');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(out, { recursive: true });
+  writeFileSync(
+    join(bin, 'bun'),
+    [
+      '#!/usr/bin/env bash',
+      'set -eu',
+      'case "${1:-}:${2:-}" in',
+      '  install:--production) mkdir -p node_modules/@sentry ;;',
+      '  run:build.ts)',
+      '    readlink node_modules/@sentry/cli > "$STUB_OUT/link"',
+      '    printf "%s\\n" "${GITHUB_WORKSPACE-__unset__}" > "$STUB_OUT/workspace"',
+      '    ;;',
+      '  *) echo "unexpected bun args: $*" >&2; exit 66 ;;',
+      'esac',
+      '',
+    ].join('\n')
+  );
+  chmodSync(join(bin, 'bun'), 0o755);
+
+  const scriptText = readFileSync(new URL('./run-cloud-agent-parts.sh', import.meta.url), 'utf8');
+  const start = scriptText.indexOf('build_wrapper_bundles() {');
+  const end = scriptText.indexOf('\nnow_ms() {', start);
+  assert.ok(start >= 0 && end > start, 'build_wrapper_bundles is defined');
+  const driver = join(dir, 'driver.sh');
+  writeFileSync(
+    driver,
+    [
+      '#!/usr/bin/env bash',
+      'set -uo pipefail',
+      'repo_root="$FAKE_REPO_ROOT"',
+      scriptText.slice(start, end),
+      'build_wrapper_bundles',
+      '',
+    ].join('\n')
+  );
+  const env = {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH}`,
+    RUNNER_TEMP: join(dir, 'runner-temp'),
+    FAKE_REPO_ROOT: repo,
+    STUB_OUT: out,
+  };
+  if (githubWorkspace === 'unset') {
+    delete env.GITHUB_WORKSPACE;
+  } else if (githubWorkspace === 'empty') {
+    env.GITHUB_WORKSPACE = '';
+  } else {
+    env.GITHUB_WORKSPACE = workspace;
+  }
+  mkdirSync(env.RUNNER_TEMP, { recursive: true });
+  const result = spawnSync('bash', [driver], {
+    cwd: repo,
+    encoding: 'utf8',
+    env,
+    timeout: 30000,
+  });
+  return {
+    result,
+    repoSentry,
+    workspaceSentry,
+    workspace,
+    link: existsSync(join(out, 'link'))
+      ? readFileSync(join(out, 'link'), 'utf8').trim()
+      : undefined,
+    workspaceSeen: existsSync(join(out, 'workspace'))
+      ? readFileSync(join(out, 'workspace'), 'utf8').replace(/\n$/, '')
+      : undefined,
+  };
+}
+
+test('wrapper build resolves @sentry/cli from the script repository without mutating GITHUB_WORKSPACE', t => {
+  for (const workspaceState of ['set', 'unset', 'empty']) {
+    const run = runWrapperBuild(t, {
+      repoHasSentry: true,
+      workspaceHasSentry: true,
+      githubWorkspace: workspaceState,
+    });
+    assert.equal(run.result.status, 0, `${workspaceState}: ${run.result.stderr}`);
+    assert.equal(run.link, run.repoSentry, `${workspaceState}: links repository dependency`);
+    assert.equal(
+      run.workspaceSeen,
+      workspaceState === 'set' ? run.workspace : workspaceState === 'empty' ? '' : '__unset__',
+      `${workspaceState}: child sees unmodified GITHUB_WORKSPACE`
+    );
+  }
+});
+
+test('wrapper build falls back to GITHUB_WORKSPACE @sentry/cli only when present and fails clearly when absent', t => {
+  const fallback = runWrapperBuild(t, {
+    repoHasSentry: false,
+    workspaceHasSentry: true,
+    githubWorkspace: 'set',
+  });
+  assert.equal(fallback.result.status, 0, fallback.result.stderr);
+  assert.equal(fallback.link, fallback.workspaceSentry);
+
+  for (const workspaceState of ['set', 'unset', 'empty']) {
+    const missing = runWrapperBuild(t, {
+      repoHasSentry: false,
+      workspaceHasSentry: false,
+      githubWorkspace: workspaceState,
+    });
+    assert.notEqual(missing.result.status, 0, workspaceState);
+    assert.match(missing.result.stderr, /@sentry\/cli/);
+    assert.equal(missing.link, undefined, `${workspaceState}: no dangling symlink created`);
+  }
+});
+
 function lanedRunnerFixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'cloud-agent-laned-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

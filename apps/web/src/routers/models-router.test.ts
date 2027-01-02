@@ -505,6 +505,17 @@ describe('modelsRouter.stats', () => {
     jest.restoreAllMocks();
   });
 
+  it('lists every active model when slug is omitted from an input object', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse(benchmark.ingestedAt));
+    const entries = [statsEntry('active'), statsEntry('inactive', { isActive: false })];
+    mockGetModelStatsSnapshot.mockResolvedValue(statsSnapshot(entries));
+
+    const result = (await caller().stats({})) as PublishedModelStat[];
+
+    expect(result.map(stat => stat.slug)).toEqual(['active']);
+    jest.restoreAllMocks();
+  });
+
   it('withholds scores from an expired snapshot while returning active metadata', async () => {
     const now = Date.parse(benchmark.ingestedAt);
     jest.spyOn(Date, 'now').mockReturnValue(now);

@@ -25944,14 +25944,11 @@
       "type": "object",
       "properties": {
         "slug": {
+          "description": "Model slug to read; omit input to list every active model.",
           "type": "string",
-          "minLength": 1,
-          "description": "Model slug to read; omit input to list every active model."
+          "minLength": 1
         }
-      },
-      "required": [
-        "slug"
-      ]
+      }
     },
     "tags": [
       "models",

@@ -91,13 +91,14 @@ export const modelsRouter = createTRPCRouter({
             .string()
             .trim()
             .min(1)
+            .optional()
             .describe('Model slug to read; omit input to list every active model.'),
         })
         .optional()
     )
     .query(async ({ ctx, input }) => {
       const snapshot = await getModelStatsSnapshot({ fromDb: ctx.fromDb });
-      if (!input) return publishActiveModelStats(snapshot);
+      if (!input?.slug) return publishActiveModelStats(snapshot);
       const published = publishModelStatsBySlug(snapshot, input.slug);
       if (!published) {
         throw new TRPCError({

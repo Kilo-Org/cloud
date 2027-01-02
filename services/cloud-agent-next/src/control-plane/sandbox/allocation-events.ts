@@ -17,6 +17,13 @@ import {
   type AllocationState,
 } from './allocation.js';
 import { readAllocationState, upsertAllocationState } from './allocation-store.js';
+import {
+  createRetryDemandDeadline,
+  createRetryExpired,
+  createRetryExpiryAt,
+  createRetryWorkspaceDeadlineAt,
+  type CreateFailure,
+} from './factory-create-retry.js';
 import { runCreate, type LaunchOwners } from './launch.js';
 import { revokeStaleWorkspaceScmGrant, type WorkspaceScm } from './workspace-scm.js';
 import type { AllocationCommit, Platform } from './platform.js';
@@ -27,7 +34,7 @@ import {
   type ProviderRuntimeOwners,
 } from './provider-runtime.js';
 import { dispatchProviderPin } from './provider-pin.js';
-import { listRoutes, pendingRouteDeadlineAt } from './routes.js';
+import { listRoutes } from './routes.js';
 import { resetRuntimeContract } from './runtime-contract.js';
 import { resetRuntimeIdentity } from './runtime-identity.js';
 import { markRuntimeProxyOriginAllocation } from './runtime-proxy-origin-gate.js';
@@ -51,7 +58,6 @@ import {
   requiresExactWorkspaceStop,
   requiresSandboxV1,
   workspaceMutable,
-  workspacePrepareDeadlineAt,
 } from './workspace-spec.js';
 import { startWorkspaceStop, workspaceIdleDue, workspaceReconnectAt } from './workspace-stop.js';
 import { scheduleRetainedWorkspaceRelease } from './workspace-teardown.js';
@@ -59,7 +65,6 @@ import { dropWorkspaceScmGrant } from './workspace-scm.js';
 import { closeWrapperConnection, type WrapperLink } from './wrapper-link.js';
 
 type AllocationDatabase = ReturnType<typeof drizzle>;
-type CreateFailure = Extract<AllocationEvent, { type: 'create-failed' }>;
 
 /**
  * The allocation row: its read and each write, by what the write is for. A write that moves the row
@@ -190,10 +195,7 @@ export async function applyAllocationEvent(
   const explicitFreshStop =
     workspaceSpec?.spec.repositoryPolicy === 'isolated-read-only' &&
     workspaceSpec.desiredState === 'stopped';
-  const factoryPrepareDeadline =
-    requireStopConfirmation && owners.prepare.dispatching(workspaceSpec.prepareAttempt)
-      ? workspacePrepareDeadlineAt(workspaceSpec)
-      : null;
+  const factoryPrepareDeadline = createRetryWorkspaceDeadlineAt(workspaceSpec, owners.prepare);
   let factoryRetryToDispatch: CreateFailure | undefined;
   if (
     event.type === 'tick' &&
@@ -212,14 +214,11 @@ export async function applyAllocationEvent(
     const retry = storage.kv.get<CreateFailure>(FACTORY_CREATE_RETRY);
     if (retry?.nextAllocationId === previous.allocationId) {
       factoryRetryToDispatch = retry;
-      const deadline = Math.max(
-        factoryPrepareDeadline ?? 0,
-        (await pendingRouteDeadlineAt(db)) ?? 0
-      );
+      const deadline = await createRetryDemandDeadline(db, workspaceSpec, owners.prepare);
       const hasDemand = deadline > event.at;
       if (
         hasDemand &&
-        event.at >= (retry.retryDeadlineAt ?? Infinity) &&
+        createRetryExpired(deadline, retry.retryDeadlineAt, event.at) &&
         previous.allocationId !== null
       ) {
         event = {
@@ -318,16 +317,14 @@ export async function applyAllocationEvent(
         allocationId: previous.allocationId,
         nextAllocationId: event.nextAllocationId,
         retryAllowed: event.retryAllowed,
-        retryDeadlineAt: Math.max(
-          factoryPrepareDeadline ?? 0,
-          (await pendingRouteDeadlineAt(db)) ?? 0
-        ),
+        retryDeadlineAt: await createRetryDemandDeadline(db, workspaceSpec, owners.prepare),
       };
     }
     if (event.type === 'create-failed' && event.allocationId === previous.allocationId) {
       const { retryDeadlineAt, at } = event;
       const retryBudgetExpired =
-        event.retryBudgetExpired || (retryDeadlineAt !== undefined && retryDeadlineAt <= at);
+        event.retryBudgetExpired ||
+        (retryDeadlineAt !== undefined && createRetryExpired(retryDeadlineAt, undefined, at));
       event = {
         ...event,
         ...(retryBudgetExpired && { retryBudgetExpired: true }),
@@ -370,11 +367,8 @@ export async function applyAllocationEvent(
       !explicitFreshStop &&
       workspaceMutable(db)
     ) {
-      const demandUntil = Math.max(
-        factoryPrepareDeadline ?? 0,
-        (await pendingRouteDeadlineAt(db)) ?? 0
-      );
-      const retryDeadlineAt = Math.min(demandUntil, retry.retryDeadlineAt ?? Infinity);
+      const demandUntil = await createRetryDemandDeadline(db, workspaceSpec, owners.prepare);
+      const retryDeadlineAt = createRetryExpiryAt(demandUntil, retry.retryDeadlineAt);
       event = {
         ...event,
         retryCreate: { ...retry, at: event.at, retryAllowed: true, retryDeadlineAt },

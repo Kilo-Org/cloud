@@ -4,7 +4,7 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type * as DiagnosticsModule from '../../sandbox-control/diagnostics.js';
 import type * as DownloadedStartupModule from '../../sandbox-control/downloaded-startup.js';
-import type { ProviderAdapter } from '../../sandbox-control/provider.js';
+import { ProviderCreationError, type ProviderAdapter } from '../../sandbox-control/provider.js';
 import {
   COMPUTE_ADMISSION_TIMEOUT_MS,
   CONTROL_PLANE_TIMERS,
@@ -1210,6 +1210,107 @@ describe('sandbox serial queue and launch window resilience', () => {
     expect(failCreation).toHaveBeenCalledWith(ALLOCATION_ID, false, 'billing_unavailable');
     expect(dispatch).not.toHaveBeenCalled();
     await new Promise(resolve => realSetTimeout(resolve, 300));
+  });
+
+  it('keeps the meter retry deadline when an exact-stop create failure has no live demand', async () => {
+    const f = await sqliteFixture();
+    seedWorkspace(f.db, { factoryGrantId: '00000000-0000-4000-8000-000000000002' });
+    const enqueue = serialQueue();
+    const create = vi.fn(async () => {
+      throw new ProviderCreationError('meter_unavailable');
+    });
+    const adapter = { create } as unknown as ProviderAdapter;
+    const pin: StoredProviderPin = {
+      provider: 'cloudflare-containers',
+      allocationName: SANDBOX_ID,
+      configuration: { provider: 'cloudflare-containers' },
+      billing: null,
+      containment: null,
+    };
+    const creating: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'creating',
+      allocationId: ALLOCATION_ID,
+      createDeadlineAt: Date.now() + 60_000,
+      createAttempt: 1,
+    };
+    const dispatch = vi.fn(async (_event: { type: string; retryDeadlineAt?: number }) => creating);
+    const owners = {
+      allocation: { read: vi.fn(async () => creating) },
+      launch: createLaunchState(),
+      lease: {
+        readBillingAdmission: vi.fn(() => undefined),
+        recordBillingAdmission: vi.fn(),
+        admit: vi.fn(async () => ({
+          ok: true as const,
+          freshAdmission: { policy: 'charged' as const, admitted: true as const },
+        })),
+      },
+      provider: {
+        pin: () => pin,
+        adapter: () => adapter,
+        harness: async () => 'kilo2',
+        containment: () => ({}),
+        setHarness: (harness: string) => ({ runtime_harness: harness }),
+        allocationName: () => SANDBOX_ID,
+        stopRef: vi.fn(),
+        kind: () => 'cloudflare-containers',
+        leaseMs: () => 60_000,
+        durable: () => false,
+        build: vi.fn(),
+        bind: vi.fn(),
+      },
+      wrapper: {
+        expect: () => ({}),
+        expected: async () => undefined,
+      },
+      prepare: { authorizes: () => false, dispatching: () => false },
+      teardown: { retained: () => undefined, releaseStarted: () => false },
+      routes: {
+        context: () => ({ db: f.db, now: () => Date.now() }),
+        sendPrepare: vi.fn(),
+        failCreation: vi.fn(async () => {}),
+        failCreationNow: vi.fn(async () => {}),
+      },
+      stop: {
+        inFlight: () => false,
+        factoryGrantDenied: () => false,
+        read: async () => ({}),
+      },
+      pending: {},
+      snapshots: {},
+    } as never;
+    const platform = {
+      sandboxId: SANDBOX_ID,
+      env: () => ({
+        WORKER_URL: 'https://worker.example.test',
+        RUNTIME_RELEASE_DESCRIPTOR_KILO2: 'descriptor',
+        RUNTIME_STARTUP_MODE: 'downloaded',
+        NATIVE_RUNTIME_IMAGE: 'runtime-free',
+        NEXTAUTH_SECRET: 'fixture-value',
+      }),
+      timers: () => CONTROL_PLANE_TIMERS.sandbox,
+      waitUntil: vi.fn(),
+      enqueue,
+      dispatch,
+      reschedule: vi.fn(async () => {}),
+      armBy: vi.fn(async () => {}),
+    } as never;
+    const startedAt = Date.now();
+
+    await expect(
+      settleWithin(runCreate(platform, f.storage, f.db as never, owners, ALLOCATION_ID), 1_000)
+    ).resolves.toBeUndefined();
+    expect(create).toHaveBeenCalledOnce();
+    const savedDeadline = f.kvStore.get('native_billing_admission_deadline') as
+      | { deadlineAt: number }
+      | undefined;
+    expect(savedDeadline?.deadlineAt).toBeGreaterThan(startedAt);
+    const failed = dispatch.mock.calls
+      .map(([event]) => event)
+      .find(event => event.type === 'create-failed');
+    expect(failed).toBeDefined();
+    expect(failed?.retryDeadlineAt).toBe(savedDeadline?.deadlineAt);
   });
 
   it('aborts a timed-out launch preflight and runs a fresh preflight on the next launch', async () => {

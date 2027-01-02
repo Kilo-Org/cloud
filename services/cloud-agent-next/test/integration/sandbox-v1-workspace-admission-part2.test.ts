@@ -1,12 +1,18 @@
 import { ContainerUsageAdmissionError } from '@kilocode/container-usage';
 import { evictDurableObject, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { sandboxIdForWorktree } from '../../src/v1/workspaces.js';
 import { readWorkspaceSpec } from '../../src/control-plane/sandbox/workspace-spec.js';
 import { workspaceDirectory } from '../../src/control-plane/sandbox/workspace-placement.js';
 import { ProviderCreationError } from '../../src/sandbox-control/provider.js';
 import { waitFor } from './wait-for.js';
 import { FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS } from '../../src/shared/control-plane-timers.js';
+import {
+  createFakeCredentialBroker,
+  fakeOutboundContainerId,
+  FAKE_DOWNLOADED_RUNTIME_ENV,
+} from './helpers/fake-credentials.js';
 import { alarmAt, seedAllocation } from './helpers/sandbox-control.js';
 import { setComputeAdmission, setTimers } from './helpers/sandbox-seams.js';
 import {
@@ -16,9 +22,13 @@ import {
   admitted,
   adoptedStub,
   ec2Placement,
+  fakeProvider,
   installTestDoubles,
+  kilo2ReleaseDescriptor,
   prepareSpec,
   prepareToReady,
+  sandboxNamespace,
+  spec,
 } from './sandbox-v1-workspace.helpers.js';
 
 describe('sandbox v1 admission and previews without chats (part 2)', () => {
@@ -332,6 +342,129 @@ describe('sandbox v1 admission and previews without chats (part 2)', () => {
       );
     }
   );
+
+  it('expires an isolated-read-only create retry during preflight', async () => {
+    const fetchOriginal = globalThis.fetch;
+    vi.stubGlobal('fetch', (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (input instanceof URL && input.pathname === '/api/v1/isolated/ready') {
+        return Promise.resolve(Response.json({ isolatedRepositoryInferenceVersion: 1 }));
+      }
+      return fetchOriginal(input, init);
+    });
+    onTestFinished(() => vi.unstubAllGlobals());
+    const sandboxId = await sandboxIdForWorktree(WORKSPACE_ID);
+    const stub = sandboxNamespace.getByName(sandboxId);
+    const provider = fakeProvider();
+    const organizationId = '22222222-2222-4222-8222-222222222222';
+    const owner = { userId: USER_ID, orgId: organizationId };
+    const directory = workspaceDirectory(WORKSPACE_ID, owner, null);
+    const repository = 'acme/widgets';
+    const repositoryAuthority = {
+      integrationId: '33333333-3333-4333-8333-333333333333',
+      repositoryId: 1729,
+    };
+    const broker = createFakeCredentialBroker();
+    const issue = vi.fn(async (input: { githubRepo?: string; readOnly?: true }) => ({
+      ...(await broker.issueGitHubSessionCapability(input)),
+      ...(input.readOnly
+        ? { ...repositoryAuthority, readOnly: true as const, ownedByOrganizationId: organizationId }
+        : {}),
+    }));
+    const release = new TextEncoder().encode(
+      JSON.stringify({ ...JSON.parse(kilo2ReleaseDescriptor()), freshAllocation: '1' })
+    );
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', release));
+    const descriptor = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+    await installTestDoubles(stub, provider, {
+      ENVIRONMENT: 'development',
+      SANDBOX_V1_ENABLED_IDS: organizationId,
+      CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED: 'true',
+      RUNTIME_HANDLE_ISSUER: 'uts',
+      SANDBOX_GRANT_ISSUER: 'uts',
+      STS: { mintTokens: async () => ({}) },
+      RUNTIME_RELEASE_DESCRIPTOR_KILO2: descriptor,
+      RUNTIME_RELEASE_BUCKET: {
+        ...FAKE_DOWNLOADED_RUNTIME_ENV.RUNTIME_RELEASE_BUCKET,
+        get: async () => ({ size: release.byteLength, body: new Response(release).body }),
+      },
+      GIT_TOKEN_SERVICE: {
+        supportsReadOnlyGitHubSessionCapability: async () => true,
+        issueGitHubSessionCapability: issue,
+      },
+      SANDBOX_CONTAINERS: {
+        idFromName: (name: string) => ({ toString: () => fakeOutboundContainerId(name) }),
+        getByName: () => ({ supportsIsolatedReadOnlyRepository: async () => true }),
+      },
+      SESSION_SYNC: {},
+    });
+    await stub.adoptWorkspace({
+      workspaceId: WORKSPACE_ID,
+      contract: 'sandbox_v1',
+      origin: 'sandbox-v1',
+      spec: spec({
+        mode: 'repository',
+        directory,
+        owner,
+        payer: { type: 'org', id: organizationId },
+        placement: {},
+        repositories: [{ fullName: repository }],
+        repositoryPolicy: 'isolated-read-only',
+        repositoryAuthority,
+      }),
+    });
+    const create = vi
+      .spyOn(provider.adapter, 'create')
+      .mockRejectedValueOnce(new Error('transient'));
+    const fence = vi.fn().mockResolvedValueOnce('retryable').mockResolvedValue('terminal');
+    provider.adapter.fenceAndStop = fence;
+    await runInDurableObject(stub, instance => {
+      setTimers(instance, { providerStopLadderMs: [30_000], providerCreateRetryMs: 30_000 });
+    });
+    await expect(
+      stub.prepareV1WorkspaceSandbox({
+        spec: {
+          ...prepareSpec,
+          directory,
+          mode: 'repository',
+          git: { url: `https://github.com/${repository}.git`, platform: 'github' },
+        },
+      })
+    ).resolves.toEqual({});
+    const failed = await waitFor(async () => {
+      const current = await stub.getAllocationState();
+      expect(current).toMatchObject({ kind: 'stopping', stopPending: true, createAttempt: 1 });
+      return current;
+    });
+    expect(create).toHaveBeenCalledOnce();
+    expect(fence).toHaveBeenCalledExactlyOnceWith(
+      null,
+      expect.objectContaining({ intentId: failed.allocationId })
+    );
+    if (failed.stopAt === null) throw new Error('Expected a retryable stop');
+    await alarmAt(stub, failed.stopAt);
+    const retry = await stub.getAllocationState();
+    expect(retry).toMatchObject({ kind: 'creating', createAttempt: 1 });
+    expect(retry.allocationId).not.toBe(failed.allocationId);
+    if (retry.createDeadlineAt === null) throw new Error('Expected a create retry');
+    await runInDurableObject(stub, (instance, { storage }) => {
+      setComputeAdmission(instance, async () => {
+        const key = 'factory-create-retry-after-stop';
+        const pending = storage.kv.get<Record<string, unknown>>(key);
+        if (pending) storage.kv.put(key, { ...pending, retryDeadlineAt: Date.now() });
+        return admitted();
+      });
+    });
+    await alarmAt(stub, retry.createDeadlineAt);
+    await waitFor(() =>
+      runInDurableObject(stub, (_, { storage }) => {
+        expect(readWorkspaceSpec(drizzle(storage, { logger: false }))).toMatchObject({
+          lastError: 'sandbox_create_failed',
+        });
+        expect(storage.kv.get('factory-create-retry-after-stop')).toBeUndefined();
+      })
+    );
+    expect(create).toHaveBeenCalledOnce();
+  });
 
   it('recovers an orphaned Factory provider call after eviction with an exact provider fence', async () => {
     const grantId = crypto.randomUUID();

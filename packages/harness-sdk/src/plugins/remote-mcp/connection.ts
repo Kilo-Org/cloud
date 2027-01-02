@@ -160,12 +160,13 @@ const runAttempt = <A>(
 const withServer = <A>(
   server: RemoteMcpServer,
   deps: RemoteMcpClientDeps,
-  use: (connection: Connection) => Effect.Effect<A, RemoteMcpError>
+  use: (connection: Connection) => Effect.Effect<A, RemoteMcpError>,
+  timeoutMs: number = deps.timeoutMs ?? defaultCallTimeoutMs
 ): Effect.Effect<A, RemoteMcpError> =>
   Effect.scoped(
     Effect.gen(function* () {
       const deadline = yield* Effect.acquireRelease(
-        Effect.sync(() => makeDeadline(deps.timeoutMs ?? defaultCallTimeoutMs, deps.signal)),
+        Effect.sync(() => makeDeadline(timeoutMs, deps.signal)),
         made => Effect.sync(made.stop)
       );
       const credential = yield* credentialFor(server, deps.token, deadline);

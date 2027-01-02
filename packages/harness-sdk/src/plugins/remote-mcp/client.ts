@@ -109,18 +109,6 @@ const called = (
     catch: cause => (cause instanceof RemoteMcpError ? cause : failed(server, cause)),
   });
 
-/**
- * The deps discovery runs under: the caller's `discoverTimeoutMs`, else its
- * `timeoutMs`, else 15 seconds, stands in for the `timeoutMs` that `withServer`
- * reads. A call keeps `deps` untouched, so its deadline is `timeoutMs`, else
- * 60 seconds: longer than a remote tool is waited on inline (`tools.ts`), so a
- * call the session moves to the background can still answer.
- */
-const discoveryDeps = (deps: RemoteMcpClientDeps): RemoteMcpClientDeps => ({
-  ...deps,
-  timeoutMs: deps.discoverTimeoutMs ?? deps.timeoutMs ?? defaultTimeoutMs,
-});
-
 /** The mapper that tells the surface about a call the server did not answer. */
 const tellingSurface =
   (deps: RemoteMcpClientDeps) =>
@@ -139,7 +127,17 @@ const tellingSurface =
  * is replaced rather than reused.
  */
 const remoteMcpClient = (server: RemoteMcpServer, deps: RemoteMcpClientDeps): RemoteMcpClient => ({
-  tools: withServer(server, discoveryDeps(deps), connection => discovered(connection, server)),
+  /*
+   * Discovery uses `discoverTimeoutMs`, else `timeoutMs`, else 15 seconds; a
+   * call uses `timeoutMs`, else 60 seconds, longer than a remote tool is
+   * waited on inline (`tools.ts`), so a backgrounded call can still answer.
+   */
+  tools: withServer(
+    server,
+    deps,
+    connection => discovered(connection, server),
+    deps.discoverTimeoutMs ?? deps.timeoutMs ?? defaultTimeoutMs
+  ),
   call: (name, args) =>
     withServer(server, deps, connection => called(connection, server, { name, args })).pipe(
       Effect.mapError(tellingSurface(deps))

@@ -92,6 +92,18 @@ describe('marker writes', () => {
     );
   });
 
+  it('rejects a grant with an empty subject without modifying storage', async () => {
+    const storage = memoryStorage({
+      'local:kiloAccountOwner': '{"grantId":"existing","subject":"s"}',
+    });
+    await expect(
+      claimGrant(storage, { grantId: crypto.randomUUID(), subject: '' })
+    ).rejects.toThrow(/grant/u);
+    await expect(storage.getItem('local:kiloAccountOwner')).resolves.toBe(
+      '{"grantId":"existing","subject":"s"}'
+    );
+  });
+
   it('strips extra properties when writing markers', async () => {
     const grantId = crypto.randomUUID();
     const grant = { extra: true, grantId, subject: 'subject-1' } as const;

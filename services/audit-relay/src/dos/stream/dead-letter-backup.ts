@@ -373,7 +373,10 @@ async function bulkStorageWrite(
     }
     operations.push(storage.put(entries));
   }
-  await Promise.all(operations);
+  const settled = await Promise.allSettled(operations);
+  for (const result of settled) {
+    if (result.status === 'rejected') throw result.reason;
+  }
 }
 
 async function writeStateBatch(

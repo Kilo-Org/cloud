@@ -1665,6 +1665,101 @@ describe('dead-letter backup legacy drain', () => {
     });
   });
 
+  it('waits for every bulk storage chunk to settle before rethrowing the first failure', async () => {
+    const stream = uniqueStream('backup-bulk-settle-failure');
+    const stub = getStreamDOStub(env, stream);
+    const now = Date.now();
+    const expiredAt = now - ARCHIVE_RETENTION_MS - 60_000;
+    const bytes = bodyOf('bulk settle payload');
+    const total = 70;
+    const expiryPrefix = 'dead_letter_backup_expiry:';
+    const conflictPrefix = 'dead_letter_backup_conflict:';
+    const stamp = (value: number): string => String(value).padStart(15, '0');
+    const entries: Record<string, unknown> = {};
+    for (let index = 0; index < total; index += 1) {
+      const storedKey = `expired-${String(index).padStart(4, '0')}`;
+      entries[conflictPrefix + storedKey] = {
+        key: storedKey,
+        owner: stream,
+        heldAt: expiredAt,
+        bytes,
+        size: bytes.byteLength,
+        conflict: { detail: 'content', at: expiredAt },
+      };
+      entries[`${expiryPrefix}${stamp(expiredAt)}:c:${storedKey}`] = {
+        lane: 'conflict',
+        at: expiredAt,
+        size: bytes.byteLength,
+        malformed: false,
+        log: { queue: null, stream: null, fromSeq: null, toSeq: null, fate: null },
+        detail: 'content',
+        conflictAt: expiredAt,
+        owner: stream,
+      };
+    }
+    await runInDurableObject(stub, async (_instance, state) => {
+      const keys = Object.keys(entries);
+      for (let index = 0; index < keys.length; index += 64) {
+        const chunk: Record<string, unknown> = {};
+        for (const key of keys.slice(index, index + 64)) chunk[key] = entries[key];
+        await state.storage.put(chunk);
+      }
+      await state.storage.put(DEAD_LETTER_BACKUP_COUNTERS_KEY, {
+        rows: total,
+        bytes: bytes.byteLength * total,
+        conflicts: total,
+        unpaged: 0,
+      });
+      await state.storage.put('dead_letter_backup_expiry_migration', {
+        active: null,
+        activeDone: true,
+        conflicts: null,
+        conflictsDone: true,
+      });
+    });
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const live: BackupContext = {
+        storage: state.storage,
+        bucket: env.AUDIT_ARCHIVE,
+        ownsStream: () => true,
+        noteStream: async () => {},
+        serialiseState: work => work(),
+        backoffMs: () => 1_000,
+      };
+      const counters = await state.storage.get<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY);
+      let bulkDeleteCalls = 0;
+      let secondChunkSettled = false;
+      const restore = patchStorageMethod(
+        state.storage,
+        'delete',
+        original =>
+          function (this: unknown, ...args: unknown[]) {
+            bulkDeleteCalls += 1;
+            if (bulkDeleteCalls === 1) {
+              return Promise.reject(new Error('bulk delete failed'));
+            }
+            if (bulkDeleteCalls === 2) {
+              return new Promise(resolve => {
+                setTimeout(() => {
+                  secondChunkSettled = true;
+                  resolve(undefined);
+                }, 20);
+              });
+            }
+            return original.apply(this, args);
+          }
+      );
+      try {
+        await expect(drain(live, counters)).rejects.toThrow('bulk delete failed');
+        expect(bulkDeleteCalls).toBe(2);
+        expect(secondChunkSettled).toBe(true);
+      } finally {
+        restore();
+      }
+    });
+  });
+
   it('chunks expiry-index backfill writes into bounded bulk puts', async () => {
     const stream = uniqueStream('backup-backfill-bulk-storage');
     const stub = getStreamDOStub(env, stream);

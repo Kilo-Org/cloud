@@ -398,13 +398,25 @@ function runBestEffort(params: {
   })();
 }
 
-async function runDeferredOrInline(params: {
-  ctx: ExecutionContext | undefined;
+async function dispatchLifecycleEvent(params: {
+  env: CloudflareEnv;
+  db: WorkerDb;
   findingId: string;
-  label: string;
-  fn: () => Promise<void>;
+  event: 'analysis_completed' | 'analysis_failed';
+  ctx: ExecutionContext | undefined;
 }): Promise<void> {
-  const task = runBestEffort(params);
+  const task = runBestEffort({
+    findingId: params.findingId,
+    label: 'lifecycle-push',
+    fn: () =>
+      dispatchSecurityLifecycleEventForFinding({
+        env: params.env,
+        db: params.db,
+        findingId: params.findingId,
+        event: params.event,
+        ctx: params.ctx,
+      }),
+  });
   if (params.ctx) {
     params.ctx.waitUntil(task);
     return;
@@ -713,18 +725,12 @@ export async function finalizeFailedAnalysisCallbackFromEnv(params: {
     preloaded: params.preloaded,
   });
   if (result.status === 'failed-finalized') {
-    await runDeferredOrInline({
-      ctx: params.ctx,
+    await dispatchLifecycleEvent({
+      env: params.env,
+      db,
       findingId: params.findingId,
-      label: 'lifecycle-push',
-      fn: () =>
-        dispatchSecurityLifecycleEventForFinding({
-          env: params.env,
-          db,
-          findingId: params.findingId,
-          event: 'analysis_failed',
-          ctx: params.ctx,
-        }),
+      event: 'analysis_failed',
+      ctx: params.ctx,
     });
   }
   return result;
@@ -841,36 +847,24 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
     },
   });
   if (result.status === 'completed-finalized') {
-    await runDeferredOrInline({
-      ctx: params.ctx,
+    await dispatchLifecycleEvent({
+      env: params.env,
+      db,
       findingId: params.findingId,
-      label: 'lifecycle-push',
-      fn: () =>
-        dispatchSecurityLifecycleEventForFinding({
-          env: params.env,
-          db,
-          findingId: params.findingId,
-          event: 'analysis_completed',
-          ctx: params.ctx,
-        }),
+      event: 'analysis_completed',
+      ctx: params.ctx,
     });
   } else if (
     result.status === 'result-missing' ||
     result.status === 'result-too-large' ||
     result.status === 'result-refused'
   ) {
-    await runDeferredOrInline({
-      ctx: params.ctx,
+    await dispatchLifecycleEvent({
+      env: params.env,
+      db,
       findingId: params.findingId,
-      label: 'lifecycle-push',
-      fn: () =>
-        dispatchSecurityLifecycleEventForFinding({
-          env: params.env,
-          db,
-          findingId: params.findingId,
-          event: 'analysis_failed',
-          ctx: params.ctx,
-        }),
+      event: 'analysis_failed',
+      ctx: params.ctx,
     });
   }
   return result;
@@ -931,18 +925,12 @@ async function settleDeterministicCallbackFailure(params: {
     },
   });
   if (transition.status === 'failed') {
-    await runDeferredOrInline({
-      ctx: params.ctx,
+    await dispatchLifecycleEvent({
+      env: params.env,
+      db,
       findingId: params.findingId,
-      label: 'lifecycle-push',
-      fn: () =>
-        dispatchSecurityLifecycleEventForFinding({
-          env: params.env,
-          db,
-          findingId: params.findingId,
-          event: 'analysis_failed',
-          ctx: params.ctx,
-        }),
+      event: 'analysis_failed',
+      ctx: params.ctx,
     });
   }
   return transition.status === 'stale-attempt' ? 'no-active-attempt' : 'settled';

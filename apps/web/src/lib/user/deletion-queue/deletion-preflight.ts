@@ -350,9 +350,8 @@ async function evaluateDeletionPreflight(
   const { email, currentUser } = identity;
   if (
     !effectiveRequest.user_id &&
-    effectiveRequest.cloud_subject_resolution ===
-      UserDeletionCloudSubjectResolution.AuthoritativeAbsence &&
-    currentUser
+    currentUser &&
+    effectiveRequest.cloud_subject_resolution !== UserDeletionCloudSubjectResolution.Unresolved
   ) {
     return {
       request: effectiveRequest,

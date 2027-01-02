@@ -142,8 +142,12 @@ test('applies the rule to cloud-agent-next production files outside tests and fi
   assert.ok(overrides[0]?.files?.includes('services/cloud-agent-next/src/**/*.ts'));
   assert.ok(overrides[0]?.files?.includes('services/sts/src/**/*.ts'));
   assert.ok(overrides[0]?.files?.includes('services/session-ingest/src/**/*.ts'));
+  assert.ok(overrides[0]?.files?.includes('apps/web/src/lib/**/*.ts'));
   assert.ok(overrides[0]?.excludeFiles?.includes('**/*.test.ts'));
   assert.ok(overrides[0]?.excludeFiles?.includes('**/fixtures/**/*.ts'));
+  assert.ok(
+    !overrides[0]?.excludeFiles?.includes('apps/web/src/lib/cloud-agent-next/aws-setup-client.ts')
+  );
 });
 
 test('accepts fatal decoders, non-UTF-8 encodings, and decodes outside JSON.parse', async () => {

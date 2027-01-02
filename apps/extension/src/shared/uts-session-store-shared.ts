@@ -80,18 +80,29 @@ export function readStoreRecordsInRange(
   return promise;
 }
 
+/**
+ * The exclusive upper bound for every string key that starts with `prefix`, or `undefined`
+ * when the prefix ends in code units that cannot be incremented.
+ */
+export function prefixUpperBound(prefix: string): string | undefined {
+  for (let end = prefix.length; end > 0; end--) {
+    // IndexedDB orders string keys by UTF-16 code units, including lone surrogates.
+    // oxlint-disable-next-line unicorn/prefer-code-point -- Bounds must use UTF-16 code units, matching IndexedDB key ordering.
+    const last = prefix.charCodeAt(end - 1);
+    if (last !== 65_535) {
+      // oxlint-disable-next-line unicorn/prefer-code-point -- Bounds must use UTF-16 code units, matching IndexedDB key ordering.
+      return `${prefix.slice(0, end - 1)}${String.fromCharCode(last + 1)}`;
+    }
+  }
+  return undefined;
+}
+
 /** Bounds every string key that starts with `prefix`. */
 export function prefixedKeyRange(prefix: string): IDBKeyRange {
-  let end = prefix.length;
-  while (end > 0 && prefix.charCodeAt(end - 1) === 0xffff) {
-    end--;
-  }
-  if (end === 0) {
-    return IDBKeyRange.lowerBound(prefix);
-  }
-  const last = prefix.charCodeAt(end - 1);
-  const upper = `${prefix.slice(0, end - 1)}${String.fromCharCode(last + 1)}`;
-  return IDBKeyRange.bound(prefix, upper, false, true);
+  const upper = prefixUpperBound(prefix);
+  return upper === undefined
+    ? IDBKeyRange.lowerBound(prefix)
+    : IDBKeyRange.bound(prefix, upper, false, true);
 }
 
 // eslint-disable-next-line max-params -- database, store, operation and abort signal are separate boundary inputs

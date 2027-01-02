@@ -1,6 +1,7 @@
 /* eslint-disable max-classes-per-file, max-lines, vitest/no-hooks -- fake IndexedDB classes model the browser API and each test needs a fresh database. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OrgSessionRecord } from './uts-org-session-store';
+import { prefixedKeyRange, prefixUpperBound } from './uts-session-store-shared';
 import {
   listOrgSessions,
   listRetiringOrgSessions,
@@ -40,21 +41,27 @@ class FakeRequest extends EventTarget {
 
 class FakeKeyRange {
   readonly lower: string;
-  readonly upper: string;
+  readonly upper: string | undefined;
   readonly lowerOpen: boolean;
   readonly upperOpen: boolean;
-  constructor(lower: string, upper: string, lowerOpen: boolean, upperOpen: boolean) {
+  // eslint-disable-next-line max-params -- the fake mirrors the four bound fields of IDBKeyRange.
+  constructor(lower: string, upper: string | undefined, lowerOpen: boolean, upperOpen: boolean) {
     this.lower = lower;
     this.upper = upper;
     this.lowerOpen = lowerOpen;
     this.upperOpen = upperOpen;
   }
+  // eslint-disable-next-line max-params -- the fake mirrors IDBKeyRange.bound's positional arguments.
   static bound(lower: string, upper: string, lowerOpen = false, upperOpen = false): FakeKeyRange {
     return new FakeKeyRange(lower, upper, lowerOpen, upperOpen);
   }
+  static lowerBound(lower: string, lowerOpen = false): FakeKeyRange {
+    return new FakeKeyRange(lower, undefined, lowerOpen, false);
+  }
   includes(key: string): boolean {
     const aboveLower = this.lowerOpen ? key > this.lower : key >= this.lower;
-    const belowUpper = this.upperOpen ? key < this.upper : key <= this.upper;
+    const belowUpper =
+      this.upper === undefined || (this.upperOpen ? key < this.upper : key <= this.upper);
     return aboveLower && belowUpper;
   }
 }
@@ -64,6 +71,7 @@ class FakeObjectStore {
   private readonly data: Map<string, unknown>;
   private readonly tx: FakeTransaction;
   private readonly reads: string[];
+  // eslint-disable-next-line max-params -- the fake mirrors the store's data, transaction and read recorder.
   constructor(name: string, data: Map<string, unknown>, tx: FakeTransaction, reads: string[]) {
     this.name = name;
     this.data = data;
@@ -71,7 +79,7 @@ class FakeObjectStore {
     this.reads = reads;
   }
   private matchingKeys(query?: FakeKeyRange): string[] {
-    const keys = [...this.data.keys()].sort();
+    const keys = [...this.data.keys()].toSorted();
     return query === undefined ? keys : keys.filter(key => query.includes(key));
   }
   get(key: string): FakeRequest {
@@ -288,6 +296,80 @@ describe('environment-separated organization storage', () => {
     vi.unstubAllGlobals();
   });
 
+  it('computes exclusive prefix upper bounds and yields none for all-maximal suffixes', () => {
+    const cases = [
+      ['account-1:', 'account-1;'],
+      ['a\uFFFF', 'b'],
+      ['a\uFFFF\uFFFF', 'b'],
+      ['', undefined],
+      ['\uFFFF', undefined],
+      ['\uFFFF\uFFFF', undefined],
+    ] as const;
+    for (const [prefix, expected] of cases) {
+      expect(prefixUpperBound(prefix)).toBe(expected);
+    }
+  });
+
+  it('bounds prefixes by UTF-16 code units with an exclusive upper bound', () => {
+    const range = prefixedKeyRange('account-1:');
+    // eslint-disable-next-line typescript/no-unsafe-type-assertion -- test inspects the fake IDBKeyRange installed above
+    const fakeRange = range as unknown as FakeKeyRange;
+    const candidates = ['account-1:', 'account-1:org', 'account-1;', 'account-10:org'];
+    expect(candidates.filter(key => fakeRange.includes(key))).toStrictEqual([
+      'account-1:',
+      'account-1:org',
+    ]);
+    expect(fakeRange).toMatchObject({
+      lower: 'account-1:',
+      lowerOpen: false,
+      upper: 'account-1;',
+      upperOpen: true,
+    });
+  });
+
+  it('carries trailing 0xffff code units into the upper bound', () => {
+    const oneTrailing = prefixedKeyRange('a\uFFFF');
+    // eslint-disable-next-line typescript/no-unsafe-type-assertion -- test inspects the fake IDBKeyRange installed above
+    const oneTrailingRange = oneTrailing as unknown as FakeKeyRange;
+    expect(
+      ['a\uFFFF', 'a\uFFFFchild', 'b'].filter(key => oneTrailingRange.includes(key))
+    ).toStrictEqual(['a\uFFFF', 'a\uFFFFchild']);
+    expect(oneTrailingRange).toMatchObject({
+      lower: 'a\uFFFF',
+      upper: 'b',
+      upperOpen: true,
+    });
+
+    const multipleTrailing = prefixedKeyRange('a\uFFFF\uFFFF');
+    // eslint-disable-next-line typescript/no-unsafe-type-assertion -- test inspects the fake IDBKeyRange installed above
+    const multipleTrailingRange = multipleTrailing as unknown as FakeKeyRange;
+    expect(
+      ['a\uFFFF\uFFFFchild', 'b'].filter(key => multipleTrailingRange.includes(key))
+    ).toStrictEqual(['a\uFFFF\uFFFFchild']);
+    expect(multipleTrailingRange).toMatchObject({
+      lower: 'a\uFFFF\uFFFF',
+      upper: 'b',
+      upperOpen: true,
+    });
+  });
+
+  it('falls back to a lower bound when no code unit can be incremented', () => {
+    const cases = [
+      ['', ['', 'child', '\uFFFE']],
+      ['\uFFFF', ['\uFFFF', '\uFFFFchild']],
+      ['\uFFFF\uFFFF', ['\uFFFF\uFFFF', '\uFFFF\uFFFFchild']],
+    ] as const;
+    for (const [prefix, expected] of cases) {
+      const range = prefixedKeyRange(prefix);
+      // eslint-disable-next-line typescript/no-unsafe-type-assertion -- test inspects the fake IDBKeyRange installed above
+      const fakeRange = range as unknown as FakeKeyRange;
+      expect(
+        [prefix, `${prefix}child`, '\uFFFE'].filter(key => fakeRange.includes(key))
+      ).toStrictEqual(expected);
+      expect(fakeRange).toMatchObject({ lower: prefix, lowerOpen: false, upper: undefined });
+    }
+  });
+
   it('names a distinct database and channel per environment', () => {
     expect(utsOrgSessionStore('development')).toBe('kilo-uts-org-development');
     expect(utsOrgSessionStore('production')).toBe('kilo-uts-org-production');
@@ -493,6 +575,11 @@ describe('environment-separated organization storage', () => {
     await writeRetiringOrgSession('development', identity, revoking);
     await writeOrgSession(
       'development',
+      { accountId: 'a', organizationId: otherOrganizationId },
+      { ...revoking, accountId: 'a', organizationId: otherOrganizationId }
+    );
+    await writeOrgSession(
+      'development',
       { accountId: 'account-10', organizationId },
       {
         ...revoking,
@@ -542,10 +629,22 @@ describe('environment-separated organization storage', () => {
       ...revoking,
       grantId: secondGrantId,
     });
+    await writeRetiringOrgSession(
+      'development',
+      { accountId, organizationId: '00000000-0000-4000-8000-000000000000' },
+      { ...revoking, organizationId: '00000000-0000-4000-8000-000000000000' }
+    );
     await writeRetiringOrgSession('development', identity, {
       ...revoking,
       accountId: 'other-account',
       grantId: wrongIdentityGrantId,
+    });
+    const wrongOrganizationId = '55555555-5555-4555-8555-555555555555';
+    const wrongOrganizationGrantId = '88888888-8888-4888-8888-888888888888';
+    await writeRetiringOrgSession('development', identity, {
+      ...revoking,
+      grantId: wrongOrganizationGrantId,
+      organizationId: wrongOrganizationId,
     });
     await writeOrgSession('development', identity, revoking);
     await writeRetiringOrgSession(
@@ -569,6 +668,7 @@ describe('environment-separated organization storage', () => {
         `account-1:${organizationId}:revoking:${revoking.grantId}`,
         `account-1:${organizationId}:revoking:${secondGrantId}`,
         `account-1:${organizationId}:revoking:${wrongIdentityGrantId}`,
+        `account-1:${organizationId}:revoking:${wrongOrganizationGrantId}`,
       ].toSorted()
     );
     expect(found.map(entry => entry.key).toSorted()).toStrictEqual(

@@ -430,8 +430,10 @@ function wrapperServerRuntimeDirectory(override: string | undefined): string {
 
 export class InvalidKiloConfigurationError extends Error {}
 
-function writeKiloConfigContentFile(content: string): number {
-  const root = wrapperServerRuntimeDirectory(undefined);
+function writeKiloConfigContentFile(content: string, wrapperRuntimeRoot?: string): number {
+  const root = wrapperServerRuntimeDirectory(
+    wrapperRuntimeRoot ?? (process.platform === 'linux' ? '/run/kilo-wrapper-env' : undefined)
+  );
   const file = join(root, `config-${randomBytes(16).toString('hex')}`);
   const writer = openSync(file, 'wx', 0o600);
   let reader: number | undefined;
@@ -452,20 +454,29 @@ function writeKiloConfigContentFile(content: string): number {
   }
 }
 
-// The callback must spawn synchronously: the parent releases its copy before returning.
-export function withKiloConfig<T>(
-  config: KiloRuntimeConfig | undefined,
-  supportsConfigContentFile: boolean,
-  launch: (overlay: Record<string, string>, configFd?: number) => T
-): T {
-  if (!config) return launch({});
+export function serializeKiloConfig(
+  config: KiloRuntimeConfig,
+  supportsConfigContentFile: boolean
+): string {
   const content = JSON.stringify(config);
   const limit = supportsConfigContentFile ? MAX_KILO_CONFIG_FILE_BYTES : MAX_KILO_CONFIG_BYTES;
   if (Buffer.byteLength(content) > limit)
     throw new InvalidKiloConfigurationError('Kilo configuration is too large');
+  return content;
+}
+
+// The callback must spawn synchronously: the parent releases its copy before returning.
+export function withKiloConfig<T>(
+  config: KiloRuntimeConfig | undefined,
+  supportsConfigContentFile: boolean,
+  launch: (overlay: Record<string, string>, configFd?: number) => T,
+  wrapperRuntimeRoot?: string
+): T {
+  if (!config) return launch({});
+  const content = serializeKiloConfig(config, supportsConfigContentFile);
   if (!supportsConfigContentFile)
     return launch({ KILO_CONFIG_CONTENT: content, OPENCODE_CONFIG_CONTENT: content });
-  const fd = writeKiloConfigContentFile(content);
+  const fd = writeKiloConfigContentFile(content, wrapperRuntimeRoot);
   try {
     return launch({ KILO_CONFIG_CONTENT_FILE: '/proc/self/fd/3' }, fd);
   } finally {

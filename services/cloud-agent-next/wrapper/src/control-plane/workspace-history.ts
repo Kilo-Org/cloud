@@ -2,6 +2,7 @@ import type {
   ControlPlaneRouteSpec,
   WorkspaceHistorySession,
 } from '../../../src/shared/control-plane-protocol.js';
+import type { KiloRuntimeInput } from '../../../src/shared/runtime-environment.js';
 import type { Harness } from './harness.js';
 import type { HistoryPageRequest } from './history-requests.js';
 import { withTimeoutAndAbort } from '../utils.js';
@@ -55,7 +56,7 @@ export function createWorkspaceHistoryPreloader(deps: {
   async function preload(
     client: Harness,
     spec: ControlPlaneRouteSpec,
-    env: Record<string, string>,
+    { env, config }: KiloRuntimeInput,
     signal: AbortSignal
   ): Promise<void> {
     const readRecent = deps.readRecent;
@@ -87,6 +88,7 @@ export function createWorkspaceHistoryPreloader(deps: {
                   sessionId: session.kiloSessionId,
                   directory: spec.directory,
                   env,
+                  config,
                   signal: budget,
                   restoreFiles: false,
                   readHistoryPage: cursor =>

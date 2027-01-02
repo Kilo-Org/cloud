@@ -1549,6 +1549,52 @@ describe('createPreparationManager', () => {
     expect(setupOutput).toBeDefined();
   });
 
+  it('rejects oversized overlays before git, setup or runtime admission', async () => {
+    const harness = createHarness();
+    const spec = routeSpec({
+      git: { url: 'https://github.com/example/repo.git', platform: 'github' },
+      setupCommands: ['npm install'],
+      mcp: {
+        docs: {
+          type: 'remote',
+          url: 'https://example.test',
+          headers: { Authorization: 'x'.repeat(160 * 1024) },
+        },
+      },
+    });
+    await harness.manager.prepare(spec);
+    expect(harness.frames.at(-1)).toMatchObject({
+      type: 'session.failed',
+      reason: 'invalid_configuration',
+    });
+    expect(harness.gitCalls).toEqual([]);
+    expect(harness.setupCalls).toEqual([]);
+    expect(harness.ensureCalls()).toBe(0);
+  });
+
+  it('preserves a healthy runtime when a credential refresh exceeds the overlay limit', async () => {
+    const harness = createHarness();
+    const spec = routeSpec();
+    await harness.manager.prepare(spec);
+    expect(harness.manager.isPrepared(spec.sessionId)).toBe(true);
+    const failure = await harness.manager
+      .installCredentials({
+        sessionId: spec.sessionId,
+        kilo: { token: 'x'.repeat(160 * 1024) },
+      })
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(InvalidKiloConfigurationError);
+    expect(harness.installCalls).toEqual([]);
+    expect(harness.removeCalls).toEqual([]);
+    expect(harness.manager.isPrepared(spec.sessionId)).toBe(true);
+    await harness.manager.installCredentials({
+      sessionId: spec.sessionId,
+      kilo: { token: 'renewed' },
+    });
+    expect(harness.installCalls[0].env.KILOCODE_TOKEN).toBe('renewed');
+    expect(harness.ensureCalls()).toBe(1);
+  });
+
   it('fails a shared-runtime route without retrying when the warm runtime MCP config drifted', async () => {
     const harness = createHarness();
     harness.setEnsureError(new KiloWorktreeMcpMismatchError());

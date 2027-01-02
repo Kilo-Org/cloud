@@ -1794,18 +1794,18 @@ export function createOwnedProcessScope(
               stdio: configFd === undefined ? 'pipe' : ['pipe', 'pipe', 'pipe', configFd],
             });
         // Node types cannot infer the three pipes when stdio includes a fourth descriptor.
-        if (!child.stdin || !child.stdout || !child.stderr)
-          throw new Error('Missing owned process pipes');
         const record: OwnedChild = {
           process: child as ChildProcessWithoutNullStreams,
           exited: false,
         };
+        child.once('error', () => {
+          if (child.pid === undefined) record.exited = true;
+        });
+        if (!child.stdin || !child.stdout || !child.stderr)
+          throw new Error('Missing owned process pipes');
         children.add(record);
         child.once('exit', () => {
           record.exited = true;
-        });
-        child.once('error', () => {
-          if (child.pid === undefined) record.exited = true;
         });
         if (child.pid !== undefined) {
           used = true;

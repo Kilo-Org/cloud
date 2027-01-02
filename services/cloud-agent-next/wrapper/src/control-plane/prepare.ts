@@ -1,5 +1,6 @@
 import type { KiloRuntimeConfig } from '../../../src/shared/runtime-environment.js';
-import { InvalidKiloConfigurationError } from '../kilo-server-auth.js';
+import { InvalidKiloConfigurationError, serializeKiloConfig } from '../kilo-server-auth.js';
+import { kilo2RuntimeEnvironment, runtimeHarness } from './runtime-harness.js';
 import { spawn } from 'node:child_process';
 import type { HistoryPageRequest } from './history-requests.js';
 import { createWorkspaceHistoryPreloader } from './workspace-history.js';
@@ -540,6 +541,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         : {}),
     };
   }
+  const backend = runtimeHarness();
   const workspaceHistory = createWorkspaceHistoryPreloader({
     readRecent: deps.readRecentHistory,
     readPage: deps.readHistoryPage,
@@ -2144,6 +2146,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           gitSigning: credentials?.git?.signing,
         }
       );
+      serializeKiloConfig(config, backend.supportsConfigContentFile);
       const builtEnv = withRuntimeProfileEnvironment(env, spec);
       const redact = createSecretRedactor(
         inheritedEnv,
@@ -2271,7 +2274,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
                       : undefined,
                     snapshotRestore
                   ),
-                  workspaceHistory.preload(client, spec, builtEnv, stepSignal),
+                  workspaceHistory.preload(client, spec, { env: builtEnv, config }, stepSignal),
                 ]);
               });
             } catch (error) {
@@ -2547,13 +2550,16 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         gitSigning: credentials.git?.signing,
       }
     );
+    serializeKiloConfig(config, backend.supportsConfigContentFile);
     const nextEnv = withRuntimeProfileEnvironment(env, route.spec);
-    await deps.runtimes.installCredentials(
-      route.key,
-      (await deps.runtimeEnvironment?.(route.spec, nextEnv)) ?? nextEnv,
-      cloudAgentMcp,
-      config
-    );
+    const runtimeEnv = (await deps.runtimeEnvironment?.(route.spec, nextEnv)) ?? nextEnv;
+    if (backend.kind === 'kilo2') {
+      serializeKiloConfig(
+        kilo2RuntimeEnvironment({ env: runtimeEnv, config }).config,
+        backend.supportsConfigContentFile
+      );
+    }
+    await deps.runtimes.installCredentials(route.key, runtimeEnv, cloudAgentMcp, config);
     commitWorkspaceMcpGrant(route.key, cloudAgentMcp);
     if (credentials.git?.token && route.spec.git) {
       // The helper re-reads the record on the next git command, so the agent's

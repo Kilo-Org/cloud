@@ -342,6 +342,7 @@ async function awaitUntilAborted<T>(
 export type KiloProcessSpawnDeps = {
   harness?: ReturnType<typeof runtimeHarness>;
   createScope?: typeof createOwnedProcessScope;
+  wrapperRuntimeRoot?: string;
 };
 
 export async function defaultSpawnKiloProcess(
@@ -379,8 +380,6 @@ export async function defaultSpawnKiloProcess(
       : { env: baseEnv, config: input.config };
   input.signal?.throwIfAborted();
   const placement = admitControlWorkload(input.workload);
-  const processes = (deps.createScope ?? createOwnedProcessScope)(placement);
-  input.onProcessScope?.(processes);
   const credential = createKiloServerCredential(backend.username);
   const preparedEnv = prepareKiloServerSpawnEnv(
     env,
@@ -401,25 +400,34 @@ export async function defaultSpawnKiloProcess(
     config
   );
   // Own process group via the owned-process scope's detached spawn.
-  let proc: ReturnType<typeof processes.spawn>;
+  let processes: OwnedProcessScope | undefined;
+  let proc: ReturnType<OwnedProcessScope['spawn']>;
   try {
-    proc = withKiloConfig(config, backend.supportsConfigContentFile, (overlay, configFd) =>
-      processes.spawn(backend.cli, ['serve', '--hostname=127.0.0.1', '--port=0'], {
-        cwd: input.directory,
-        ...(workloadIdentity === undefined
-          ? {}
-          : { uid: workloadIdentity.uid, gid: workloadIdentity.gid }),
-        env: {
-          ...preparedEnv.env,
-          ...credential.env,
-          ...overlay,
-        },
-        configFd,
-        postGateEnv,
-      })
+    const scope = (deps.createScope ?? createOwnedProcessScope)(placement);
+    processes = scope;
+    input.onProcessScope?.(scope);
+    proc = withKiloConfig(
+      config,
+      backend.supportsConfigContentFile,
+      (overlay, configFd) =>
+        scope.spawn(backend.cli, ['serve', '--hostname=127.0.0.1', '--port=0'], {
+          cwd: input.directory,
+          ...(workloadIdentity === undefined
+            ? {}
+            : { uid: workloadIdentity.uid, gid: workloadIdentity.gid }),
+          env: {
+            ...preparedEnv.env,
+            ...credential.env,
+            ...overlay,
+          },
+          configFd,
+          postGateEnv,
+        }),
+      deps.wrapperRuntimeRoot
     );
   } catch (error) {
     preparedEnv.cleanup();
+    processes?.dispose();
     throw error;
   }
   const exited = watchKiloProcessExit(proc, () => preparedEnv.cleanup());

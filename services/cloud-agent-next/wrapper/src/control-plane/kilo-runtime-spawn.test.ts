@@ -49,6 +49,9 @@ function createFakeChild(output: string): FakeChild {
 
 function fakeScope(options: { listener?: boolean } = {}): OwnedProcessScope {
   return {
+    dispose() {
+      return true;
+    },
     spawn(command: string, args: string[], options: SpawnCall['options']) {
       spawnCalls.push({ command, args, options });
       return createFakeChild(readyLine) as unknown as ReturnType<OwnedProcessScope['spawn']>;
@@ -92,13 +95,34 @@ async function waitFor(condition: () => boolean, timeoutMs = 10_000): Promise<vo
 describe('defaultSpawnKiloProcess listener recording', () => {
   const directories: string[] = [];
 
-  it('creates a new file-backed overlay for each capable launch and closes parent descriptors', async () => {
+  it('disposes the owned scope if the final overlay is too large to launch', async () => {
     const { directory, env } = tempEnvironment();
+    let disposed = false;
+    const scope = fakeScope();
+    scope.dispose = () => {
+      disposed = true;
+      return true;
+    };
+    const failure = await defaultSpawnKiloProcess(
+      { directory, env, config: { name: 'x'.repeat(160 * 1024) } },
+      { ...deps, createScope: () => scope }
+    ).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ message: 'Kilo configuration is too large' });
+    expect(disposed).toBe(true);
+    expect(spawnCalls).toHaveLength(0);
+  });
+
+  it('creates a new file-backed overlay for each capable launch and closes parent descriptors', async () => {
+    const { directory, env, runtimeDirectory } = tempEnvironment();
     readyLine = 'kilo server listening on https://example.test:43210\n';
     for (const id of ['first', 'replacement']) {
       const runtime = await defaultSpawnKiloProcess(
         { directory, env, config: { id, name: 'x'.repeat(160 * 1024) } },
-        { ...deps, harness: { ...fakeBackend, supportsConfigContentFile: true } }
+        {
+          ...deps,
+          wrapperRuntimeRoot: runtimeDirectory,
+          harness: { ...fakeBackend, supportsConfigContentFile: true },
+        }
       );
       const launch = spawnCalls.at(-1)!.options;
       expect(launch.env?.KILO_CONFIG_CONTENT_FILE).toBe('/proc/self/fd/3');

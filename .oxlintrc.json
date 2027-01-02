@@ -328,9 +328,9 @@
       }
     },
     {
-      // Verification parsers read protocol bytes with TextDecoder before JSON.parse,
-      // so invalid UTF-8 must fail closed instead of being replaced with U+FFFD.
-      "files": ["packages/verify/src/**/*.ts"],
+      // Verification and shared contract parsers read protocol bytes with TextDecoder before
+      // JSON.parse, so invalid UTF-8 must fail closed instead of being replaced with U+FFFD.
+      "files": ["packages/verify/src/**/*.ts", "packages/*-contracts/src/**/*.ts"],
       "excludeFiles": [
         "**/*.test.ts",
         "**/__tests__/**/*.ts",

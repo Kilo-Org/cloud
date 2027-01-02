@@ -20,3 +20,20 @@ export const fromDecoded = JSON.parse(decoded); // reported
 export const fromBinding = JSON.parse(decodedFromBinding); // reported
 export const globalParse = globalThis.JSON.parse(new TextDecoder().decode(bytes)); // reported
 export const bracketParse = JSON['parse'](new TextDecoder().decode(bytes)); // reported
+
+declare function readBody(): Promise<Uint8Array>;
+declare const schema: { safeParse(value: unknown): unknown };
+const moduleDecoder = new TextDecoder();
+
+export async function awaitedDecodeJson() {
+  return JSON.parse(new TextDecoder().decode(await readBody())); // reported
+}
+
+export function moduleDecoderJson(input: Uint8Array) {
+  return JSON.parse(moduleDecoder.decode(input)); // reported
+}
+
+export function rawBindingJson(input: Uint8Array) {
+  const raw = new TextDecoder().decode(input);
+  return schema.safeParse(JSON.parse(raw)); // reported
+}

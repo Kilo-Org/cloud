@@ -38,6 +38,7 @@ import {
   cloudAgentAuthorityProcedureKind,
   cloudAgentManagementProcedures,
   isCloudAgentAuthorityHttpPathAllowed,
+  parseCloudAgentManagementTarget,
   cloudAgentRepositoryListInputSchema,
   cloudAgentScopedProcedure,
   cloudAgentScopedProcedureNames,
@@ -1542,6 +1543,43 @@ describe('worker management procedure metadata', () => {
     ]) {
       expect(Object.hasOwn(cloudAgentManagementProcedures, path)).toBe(false);
     }
+  });
+
+  it('derives management targets and canonical ID validators from the operation registries', () => {
+    const sessionId = 'workspace_12345678-1234-4234-8234-123456789abc';
+    const worktreeId = 'worktree_12345678-1234-4234-8234-123456789abc';
+    const messageId = 'msg_018f1e2d3c4bAbCdEfGhIjKlMn';
+    expect(
+      parseCloudAgentManagementTarget('sendMessageV2', {
+        cloudAgentSessionId: sessionId,
+        messageId,
+        expectedWorktreeId: worktreeId,
+        extra: true,
+      })
+    ).toEqual({ childSessionId: sessionId, expectedWorktreeId: worktreeId });
+    expect(
+      parseCloudAgentManagementTarget('getEgressAudit', { cloudAgentSessionId: sessionId })
+    ).toEqual({ childSessionId: sessionId });
+    expect(parseCloudAgentManagementTarget('interruptSession', { sessionId })).toEqual({
+      childSessionId: sessionId,
+    });
+    expect(parseCloudAgentManagementTarget('listChildSessions', { limit: 20 })).toBeUndefined();
+    expect(
+      parseCloudAgentManagementTarget('getMessageResult', {
+        cloudAgentSessionId: sessionId,
+        messageId,
+        expectedWorktreeId: 'not-a-worktree',
+      })
+    ).toBeUndefined();
+    expect(
+      parseCloudAgentManagementTarget('sendMessageV2', {
+        cloudAgentSessionId: 'not-a-session',
+        messageId,
+      })
+    ).toBeUndefined();
+    expect(
+      parseCloudAgentManagementTarget('interruptSession', { sessionId: 'not-a-session' })
+    ).toBeUndefined();
   });
 });
 

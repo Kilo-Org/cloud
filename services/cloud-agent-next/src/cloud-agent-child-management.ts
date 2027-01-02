@@ -10,6 +10,7 @@ import {
   cloudAgentAuthorityProcedureKind,
   cloudAgentAuthorityProcedures,
   cloudAgentManagementProcedures,
+  parseCloudAgentManagementTarget,
   validateCloudAgentAuthorityRequest,
   type CloudAgentAuthority,
   type CloudAgentManagementPath,
@@ -48,41 +49,6 @@ function selfTargetForbidden(): TRPCError {
     message: 'Cloud Agent target cannot be the parent session',
     cause: { error: CLOUD_AGENT_SELF_TARGET_ERROR_CODE, retryable: false },
   });
-}
-
-function targetFromRawInput(path: CloudAgentManagementPath, rawInput: unknown) {
-  if (path === 'listChildSessions') return undefined;
-  if (
-    [
-      'interruptSession',
-      'getSessionMessagesPage',
-      'getSessionToolPartDetail',
-      'answerQuestion',
-      'rejectQuestion',
-      'cancelQueuedMessage',
-    ].includes(path)
-  ) {
-    const parsed = z
-      .object({ sessionId: z.string().min(1) })
-      .passthrough()
-      .safeParse(rawInput);
-    return parsed.success ? { childSessionId: parsed.data.sessionId } : undefined;
-  }
-  const parsed = z
-    .object({
-      cloudAgentSessionId: z.string().min(1),
-      expectedWorktreeId: z.string().min(1).optional(),
-    })
-    .passthrough()
-    .safeParse(rawInput);
-  return parsed.success
-    ? {
-        childSessionId: parsed.data.cloudAgentSessionId,
-        ...(parsed.data.expectedWorktreeId === undefined
-          ? {}
-          : { expectedWorktreeId: parsed.data.expectedWorktreeId }),
-      }
-    : undefined;
 }
 
 function mapParentAuthorityError(error: unknown): TRPCError {
@@ -219,8 +185,16 @@ export async function assertCloudAgentManagementRequest(input: {
   ) {
     throw forbidden('Cloud Agent authority does not permit this procedure');
   }
+  let createWorktreeRequest:
+    | {
+        sourceCloudAgentSessionId: string;
+        operationKey: string;
+        kiloSessionId?: string;
+        kilocodeOrganizationId?: string;
+      }
+    | undefined;
   try {
-    const request =
+    createWorktreeRequest =
       input.path === 'createWorktreeChat'
         ? z
             .object({
@@ -234,12 +208,12 @@ export async function assertCloudAgentManagementRequest(input: {
     validateCloudAgentAuthorityRequest(
       input.authority,
       procedure,
-      request
+      createWorktreeRequest
         ? {
-            cloudAgentSessionId: request.sourceCloudAgentSessionId,
-            operationKey: request.operationKey,
-            kiloSessionId: request.kiloSessionId,
-            organizationId: request.kilocodeOrganizationId,
+            cloudAgentSessionId: createWorktreeRequest.sourceCloudAgentSessionId,
+            operationKey: createWorktreeRequest.operationKey,
+            kiloSessionId: createWorktreeRequest.kiloSessionId,
+            organizationId: createWorktreeRequest.kilocodeOrganizationId,
           }
         : input.rawInput
     );
@@ -294,11 +268,10 @@ export async function assertCloudAgentManagementRequest(input: {
   }
   const target =
     input.path === 'createWorktreeChat'
-      ? {
-          childSessionId: z.object({ sourceCloudAgentSessionId: z.string() }).parse(input.rawInput)
-            .sourceCloudAgentSessionId,
-        }
-      : targetFromRawInput(input.path, input.rawInput);
+      ? createWorktreeRequest === undefined
+        ? undefined
+        : { childSessionId: createWorktreeRequest.sourceCloudAgentSessionId }
+      : parseCloudAgentManagementTarget(input.path, input.rawInput);
   if (target === undefined) {
     if (input.path === 'listChildSessions') return undefined;
     await assertParentAuthority(input.env, input.authority);

@@ -28,6 +28,7 @@ type SessionForwards = {
   records: Map<string, ForwardRecord>;
   nativeSessionId: string | null;
   statuses: ReadonlyMap<string, ForwardStatus>;
+  pendingErrorIds: Set<string>;
 };
 
 type StartContext = {
@@ -176,6 +177,7 @@ function entryFor(sessionId: string): SessionForwards {
     records: new Map(),
     nativeSessionId: null,
     statuses: EMPTY_STATUSES,
+    pendingErrorIds: new Set(),
   };
   sessions.set(sessionId, created);
   return created;
@@ -188,8 +190,21 @@ function updateRecord(
 ): SessionForwards {
   const entry = entryFor(sessionId);
   entry.records.set(forwardId, record);
+  prunePendingErrors(entry);
   refreshSession(entry);
   return entry;
+}
+
+function prunePendingErrors(entry: SessionForwards): void {
+  if (entry.pendingErrorIds.size === 0) {
+    return;
+  }
+  for (const record of entry.records.values()) {
+    if (record.kind === 'starting') {
+      return;
+    }
+  }
+  entry.pendingErrorIds.clear();
 }
 
 function setRecord(sessionId: string, forwardId: string, record: ForwardRecord): void {
@@ -230,6 +245,15 @@ async function completeStart(
       sessions.get(sessionId) !== entry ||
       entry.records.get(forward.id) !== starting
     ) {
+      entry.pendingErrorIds.delete(handle.forwardId);
+      prunePendingErrors(entry);
+      await stopQuietly(handle);
+      return;
+    }
+    if (entry.pendingErrorIds.has(handle.forwardId)) {
+      entry.pendingErrorIds.delete(handle.forwardId);
+      updateRecord(sessionId, forward.id, { kind: 'failed', code: 'Forwarding' });
+      scheduleNotification(sessionId);
       await stopQuietly(handle);
       return;
     }
@@ -347,11 +371,18 @@ export async function autoStartForwards(
 }
 
 /**
- * The package reported a forward failure on a native session. The event names
- * no forward, so every listener of that connection is marked failed: the
- * session-level failure is what took them down.
+ * The package reported a forward failure on a native session. When the event
+ * names the native forward, only that listener is marked failed and stopped,
+ * including one that is still starting. Without an id, every listener of that
+ * connection is marked failed: the session-level failure took them all down.
  */
-export async function handleForwardError(nativeSessionId: string): Promise<void> {
+export async function handleForwardError(
+  nativeSessionId: string,
+  nativeForwardId?: string
+): Promise<void> {
+  if (nativeForwardId?.length === 0) {
+    return;
+  }
   const found = [...sessions.entries()].find(
     ([, item]) => item.nativeSessionId === nativeSessionId
   );
@@ -359,6 +390,36 @@ export async function handleForwardError(nativeSessionId: string): Promise<void>
     return;
   }
   const [sessionId, entry] = found;
+  if (nativeForwardId !== undefined) {
+    let matched: { forwardId: string; handle: Forward } | undefined = undefined;
+    for (const [forwardId, record] of entry.records) {
+      if (record.kind === 'listening' && record.handle.forwardId === nativeForwardId) {
+        matched = { forwardId, handle: record.handle };
+        break;
+      }
+    }
+    if (matched !== undefined) {
+      entry.pendingErrorIds.delete(nativeForwardId);
+      updateRecord(sessionId, matched.forwardId, { kind: 'failed', code: 'Forwarding' });
+      notifyNow([sessionId]);
+      await stopQuietly(matched.handle);
+      return;
+    }
+    let hasStarting = false;
+    for (const record of entry.records.values()) {
+      if (record.kind === 'starting') {
+        hasStarting = true;
+        break;
+      }
+    }
+    if (hasStarting) {
+      entry.pendingErrorIds.add(nativeForwardId);
+    } else {
+      entry.pendingErrorIds.delete(nativeForwardId);
+    }
+    return;
+  }
+  entry.pendingErrorIds.clear();
   const handles: Forward[] = [];
   let changed = false;
   for (const [forwardId, record] of entry.records) {
@@ -422,6 +483,7 @@ export function adoptForwards(
     }
   }
   if (changed || created) {
+    prunePendingErrors(entry);
     refreshSession(entry);
     notifyNow([sessionId]);
   }

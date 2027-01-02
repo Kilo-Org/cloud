@@ -1,6 +1,7 @@
 import type { Layer } from 'effect';
 import type { SessionStore, StoreError } from '../../core/storage.js';
-import type { SqlDriver, SqlMethod, SqlValue } from './driver.js';
+import type { Gate, SqlDriver, SqlMethod, SqlValue } from './driver.js';
+import { gateFor } from './driver.js';
 import { layerSqliteStore } from './sqlite.js';
 
 /**
@@ -137,101 +138,6 @@ const release = async (pools: Map<string, Pool>): Promise<void> => {
 };
 
 /**
- * One connection, one line at a time for writes and any number of readers: a
- * read spans two awaits, and SQLite cannot write while a cursor is open. Readers
- * share; a writer takes the connection alone, queued ahead of later readers.
- */
-interface Gate {
-  readonly share: <A>(work: () => Promise<A>) => Promise<A>;
-  readonly alone: <A>(work: () => Promise<A>) => Promise<A>;
-}
-
-interface Queue {
-  readers: number;
-  writing: boolean;
-  readonly waiting: { readonly write: boolean; readonly grant: () => void }[];
-}
-
-/** Serves what waits, in the order it arrived: a writer alone, readers together. */
-const serve = (queue: Queue): void => {
-  while (queue.waiting.length > 0) {
-    const [head] = queue.waiting;
-    /* A writer needs the connection empty; a reader needs no writer in it, and
-       stops at one that is queued ahead of it so a stream of reads cannot keep
-       a write waiting forever. */
-    const blocked =
-      head === undefined || (head.write ? queue.writing || queue.readers > 0 : queue.writing);
-    if (blocked) {
-      return;
-    }
-    queue.waiting.shift();
-    if (head.write) {
-      queue.writing = true;
-    } else {
-      queue.readers += 1;
-    }
-    head.grant();
-  }
-};
-
-const gateOf = (): Gate => {
-  const queue: Queue = { readers: 0, writing: false, waiting: [] };
-
-  const acquire = (write: boolean): Promise<() => void> => {
-    const { promise, resolve } = Promise.withResolvers<() => void>();
-    queue.waiting.push({
-      write,
-      grant: () => {
-        resolve(() => {
-          if (write) {
-            queue.writing = false;
-          } else {
-            queue.readers -= 1;
-          }
-          serve(queue);
-        });
-      },
-    });
-    serve(queue);
-    return promise;
-  };
-
-  const through = async <A>(write: boolean, work: () => Promise<A>): Promise<A> => {
-    const done = await acquire(write);
-    try {
-      return await work();
-    } finally {
-      done();
-    }
-  };
-
-  return {
-    share: work => through(false, work),
-    alone: work => through(true, work),
-  };
-};
-
-/**
- * One gate per database object, not per store: the mobile app builds one store
- * per organization over the one open database, and two stores that each held
- * their own gate would interleave with each other anyway.
- *
- * A `WeakMap` keys it to the database, so the gate goes away with the database
- * and nothing here keeps one alive.
- */
-const gates = new WeakMap<ExpoDatabase, Gate>();
-
-const gateOfDatabase = (database: ExpoDatabase): Gate => {
-  const held = gates.get(database);
-  if (held !== undefined) {
-    return held;
-  }
-  const made = gateOf();
-  gates.set(database, made);
-  return made;
-};
-
-/**
  * Runs one statement and gives back what the seam expects: the rows by
  * position, from Expo's raw result, which is the shape the store maps onto the
  * selected columns. A `get` that finds nothing answers with no row: the store
@@ -256,31 +162,35 @@ const runOn = async (
 /**
  * Adapts a database to the driver seam.
  *
- * A run is a write and takes the connection alone; everything else shares it.
- * The store's own write queue already keeps two writes in one line, and this is
- * the other half: a read never straddles one.
+ * A run is a write and takes the connection alone; everything else shares it,
+ * using the same per-handle gate the store transactions hold. When the store
+ * builds the driver itself it passes no gate, because its connection already
+ * holds the gate for the whole operation or transaction.
  */
-const expoDriver = (database: ExpoDatabase): SqlDriver => {
+const driverFor = (database: ExpoDatabase, gate: Gate | undefined): SqlDriver => {
   const cache: PoolCache = { pools: new Map(), latest: undefined };
-  const gate = gateOfDatabase(database);
   let released = false;
 
+  const run = async (sql: string, params: readonly SqlValue[], method: SqlMethod) => {
+    const pool = poolFor(cache, sql, released);
+    if (cache.pools.size > MAX_POOLS) {
+      await evictOverflow(cache.pools);
+    }
+    const statement = await take(pool, database, sql);
+    let known = false;
+    try {
+      const answer = await runOn(statement, params, method);
+      known = true;
+      return answer;
+    } finally {
+      await put(pool, statement, known);
+    }
+  };
+
   const driver = (sql: string, params: readonly SqlValue[], method: SqlMethod) =>
-    (method === 'run' ? gate.alone : gate.share)(async () => {
-      const pool = poolFor(cache, sql, released);
-      if (cache.pools.size > MAX_POOLS) {
-        await evictOverflow(cache.pools);
-      }
-      const statement = await take(pool, database, sql);
-      let known = false;
-      try {
-        const answer = await runOn(statement, params, method);
-        known = true;
-        return answer;
-      } finally {
-        await put(pool, statement, known);
-      }
-    });
+    gate === undefined
+      ? run(sql, params, method)
+      : (method === 'run' ? gate.alone : gate.share)(() => run(sql, params, method));
 
   return Object.assign(driver, {
     handle: database,
@@ -291,9 +201,11 @@ const expoDriver = (database: ExpoDatabase): SqlDriver => {
   });
 };
 
+const expoDriver = (database: ExpoDatabase): SqlDriver => driverFor(database, gateFor(database));
+
 /** Opens the store on a database the caller already opened, and still closes. */
 const layerExpoStore = (database: ExpoDatabase): Layer.Layer<SessionStore, StoreError> =>
-  layerSqliteStore(expoDriver(database));
+  layerSqliteStore(driverFor(database, undefined));
 
 export type { ExpoDatabase, ExpoStatement };
 export { expoDriver, layerExpoStore };

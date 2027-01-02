@@ -296,22 +296,21 @@ describe('environment-separated organization storage', () => {
     await expect(
       readRetiringOrgSession('development', identity, retiringKey)
     ).resolves.toStrictEqual(revoking);
-    await expect(
-      readRetiringOrgSession('development', identity, `${retiringKey}:missing`)
-    ).resolves.toBeUndefined();
-    await expect(
-      readRetiringOrgSession('development', { accountId: 'account-2', organizationId }, retiringKey)
-    ).resolves.toBeUndefined();
-    await expect(
-      readRetiringOrgSession(
+    const missing = [
+      await readRetiringOrgSession('development', identity, `${retiringKey}:missing`),
+      await readRetiringOrgSession(
+        'development',
+        { accountId: 'account-2', organizationId },
+        retiringKey
+      ),
+      await readRetiringOrgSession(
         'development',
         { accountId, organizationId: '44444444-4444-4444-8444-444444444444' },
         retiringKey
-      )
-    ).resolves.toBeUndefined();
-    await expect(
-      readRetiringOrgSession('development', identity, `${accountId}:${organizationId}`)
-    ).resolves.toBeUndefined();
+      ),
+      await readRetiringOrgSession('development', identity, `${accountId}:${organizationId}`),
+    ];
+    expect(missing).toStrictEqual([undefined, undefined, undefined, undefined]);
     expect(storeReadCounts).toStrictEqual({ get: 5, scan: 0 });
   });
 

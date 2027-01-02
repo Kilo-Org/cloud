@@ -7,7 +7,6 @@ import {
   linkedAvgCostUsd,
   toCustomRouterEntryRef,
   type AutoRouter,
-  type BenchmarkConfig,
   type BenchmarkPair,
   type BenchmarkProfileFailure,
   type CandidatePricing,
@@ -497,7 +496,7 @@ async function resolveCustomRouterMeasurementContext(
 /** Table assembly materializes client rollups; status reads keep their own overlay reads. */
 async function loadCustomRouterMeasurements(
   db: D1Database,
-  config: BenchmarkConfig,
+  config: PolicySettingSource,
   context: CustomRouterBenchmarkContext,
   source: CatalogSource
 ): Promise<CustomRouterMeasurements> {
@@ -530,7 +529,7 @@ async function loadCustomRouterMeasurements(
  */
 export async function assembleCustomRouterTable(
   db: D1Database,
-  config: BenchmarkConfig,
+  config: PolicySettingSource,
   context: CustomRouterBenchmarkContext,
   source: CatalogSource & { now?: Date }
 ): Promise<CustomRoutingTableResponse> {
@@ -796,7 +795,7 @@ export async function assembleCustomRouterTable(
 async function readLegacyServingTargets(
   db: D1Database,
   context: CustomRouterBenchmarkContext,
-  baseRouter: BenchmarkConfig['router'],
+  baseRouter: AutoRouter,
   aliases: readonly string[]
 ): Promise<Map<string, { target: string | null; ambiguous: boolean }>> {
   const models = new Set(aliases);
@@ -1425,7 +1424,7 @@ export async function lookupCustomRouterStatusesBatch(
  */
 export async function computeCustomRouterReadinessVersion(
   db: D1Database,
-  config: BenchmarkConfig,
+  config: PolicySettingSource,
   context: CustomRouterBenchmarkContext,
   source: CatalogSource
 ): Promise<string> {
@@ -1477,7 +1476,7 @@ export async function computeCustomRouterReadinessVersion(
  */
 export async function lookupCustomRouterBlockers(
   db: D1Database,
-  config: BenchmarkConfig,
+  config: PolicySettingSource,
   request: CustomRouterBlockedModelsRequest,
   source: CatalogSource
 ): Promise<CustomRouterBlockedModelsResponse> {

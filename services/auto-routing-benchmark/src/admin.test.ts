@@ -141,6 +141,15 @@ vi.mock('./db', async importOriginal => {
       return latest ? { table: latest.table, publishedAt: latest.publishedAt } : null;
     }
   );
+  const listPendingCurrentProfiles = vi.fn<typeof actual.listPendingCurrentProfiles>();
+  const listQueuedRemeasures = vi.fn<typeof actual.listQueuedRemeasures>().mockResolvedValue([]);
+  const listPendingQueueWork = vi.fn<typeof actual.listPendingQueueWork>(async (...args) => {
+    const [pending, remeasures] = await Promise.all([
+      listPendingCurrentProfiles(...args),
+      listQueuedRemeasures(...args),
+    ]);
+    return [pending, remeasures];
+  });
   return {
     ...actual,
     getConfigRows: vi.fn(),
@@ -171,12 +180,13 @@ vi.mock('./db', async importOriginal => {
     countCaseResultsByLane: vi.fn().mockResolvedValue([]),
     listLaneFailures: vi.fn().mockResolvedValue([]),
     reuseDeciderCaseResults: vi.fn().mockResolvedValue(0),
-    listQueuedRemeasures: vi.fn().mockResolvedValue([]),
+    listQueuedRemeasures,
     copyRemeasureBaselines: vi.fn().mockResolvedValue(0),
     settleRemeasuresForRun: vi.fn().mockResolvedValue('published'),
     markStaleRunsFailed: vi.fn(),
     listStaleRunningDeciderRuns: vi.fn(),
-    listPendingCurrentProfiles: vi.fn(),
+    listPendingCurrentProfiles,
+    listPendingQueueWork,
     syncPlatformRegistryRows: vi.fn(),
     listReadyCurrentProfilesForEntries: vi.fn(),
     getSummariesForRuns: vi.fn(),

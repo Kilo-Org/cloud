@@ -163,6 +163,15 @@ vi.mock('./paid-case-store', async importOriginal => {
 vi.mock('./db', async importOriginal => {
   const actual = await importOriginal<typeof DbModule>();
   const getLatestRoutingTable = vi.fn<typeof actual.getLatestRoutingTable>();
+  const listPendingCurrentProfiles = vi.fn<typeof actual.listPendingCurrentProfiles>();
+  const listQueuedRemeasures = vi.fn<typeof actual.listQueuedRemeasures>().mockResolvedValue([]);
+  const listPendingQueueWork = vi.fn<typeof actual.listPendingQueueWork>(async (...args) => {
+    const [pending, remeasures] = await Promise.all([
+      listPendingCurrentProfiles(...args),
+      listQueuedRemeasures(...args),
+    ]);
+    return [pending, remeasures];
+  });
   return {
     ...actual,
     countCaseResultsByLane: vi.fn(),
@@ -206,8 +215,9 @@ vi.mock('./db', async importOriginal => {
     replaceModelSummaries: vi.fn(),
     saveRoutingTable: vi.fn(),
     upsertCaseResult: vi.fn(),
-    listPendingCurrentProfiles: vi.fn(),
-    listQueuedRemeasures: vi.fn().mockResolvedValue([]),
+    listPendingCurrentProfiles,
+    listQueuedRemeasures,
+    listPendingQueueWork,
     settleRemeasuresForRun: vi.fn().mockResolvedValue('published'),
     listStaleRunningDeciderRuns: vi.fn(),
     markProfilesFailedForRun: vi.fn(),

@@ -19,6 +19,7 @@ import {
 } from '../../plugins/app-intent-copy.js';
 import { mergeIntoResourcesPhase } from '../../plugins/app-intent-resources.js';
 import { installPublisher, sourceFiles } from '../../plugins/kilo-app-intents-sources.js';
+import { findApplicationTargetUuid } from '../../plugins/xcode-target-helpers.js';
 import {
   APP_ACTION_IDS,
   APP_ACTION_SLUGS,
@@ -470,6 +471,29 @@ describe('app.config.ts', () => {
 });
 
 describe('the app-target Resources phase', () => {
+  it('finds the quoted application target and skips extensions and comments', () => {
+    const project = {
+      pbxNativeTargetSection: () => ({
+        widget: { productType: '"com.apple.product-type.app-extension"' },
+        app: { productType: '"com.apple.product-type.application"' },
+        app_comment: { productType: '"com.apple.product-type.application"' },
+      }),
+    };
+
+    expect(findApplicationTargetUuid(project)).toBe('app');
+  });
+
+  it('returns nothing when only an extension target exists', () => {
+    const project = {
+      pbxNativeTargetSection: () => ({
+        widget: { productType: '"com.apple.product-type.app-extension"' },
+        widget_comment: 'Widget',
+      }),
+    };
+
+    expect(findApplicationTargetUuid(project)).toBeUndefined();
+  });
+
   it('leaves the app target one Resources phase', () => {
     // Xcode keeps one per target: with a second it warns "target has multiple
     // Copy Bundle Resources build phases, which may cause it to build

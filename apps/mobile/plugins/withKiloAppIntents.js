@@ -4,27 +4,12 @@ const path = require('path');
 const { withAppDelegate, withDangerousMod, withXcodeProject } = require('expo/config-plugins');
 
 const { APP_TARGET_SOURCES, installPublisher, sourceFiles } = require('./kilo-app-intents-sources');
+const { findApplicationTargetUuid, unquote } = require('./xcode-target-helpers.js');
 
 // App Intents must compile in the app target: the static KiloAppActions pod
 // has no bundle in the built app for the system to load intents metadata
 // from. The pod keeps the Expo bridge and catalog store; every Swift file in
 // `ios/AppIntents` is copied into the generated app target at prebuild.
-
-const APPLICATION_PRODUCT_TYPE = 'com.apple.product-type.application';
-
-const unquote = value => String(value ?? '').replaceAll('"', '');
-
-// `pbxTargetByName` returns the target body, which carries no uuid; match the
-// application product type in the native target section instead.
-function applicationTargetUuid(project) {
-  const targets = project.pbxNativeTargetSection();
-  const uuid = Object.keys(targets).find(
-    key =>
-      !key.endsWith('_comment') && unquote(targets[key].productType) === APPLICATION_PRODUCT_TYPE
-  );
-  if (!uuid) throw new Error('withKiloAppIntents: no application target in the Xcode project');
-  return uuid;
-}
 
 function withCopiedSources(config) {
   return withDangerousMod(config, [
@@ -47,7 +32,8 @@ function withCopiedSources(config) {
 function withSources(config) {
   return withXcodeProject(config, cfg => {
     const project = cfg.modResults;
-    const uuid = applicationTargetUuid(project);
+    const uuid = findApplicationTargetUuid(project);
+    if (!uuid) throw new Error('withKiloAppIntents: no application target in the Xcode project');
     // Xcode rejects a second Sources phase as duplicate tasks; join the app
     // target's existing phase through its app group.
     const groups = project.hash.project.objects.PBXGroup;

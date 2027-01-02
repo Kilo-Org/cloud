@@ -44,7 +44,7 @@ import {
   MAX_REQUESTS,
   clampRequestLimit,
 } from '../util/constants';
-import { enqueueWebhookDeliveries, enqueueWebhookDelivery } from '../util/queue';
+import { enqueueWebhookDeliveries } from '../util/queue';
 import {
   assertWebhookSecretStrength,
   compareWebhookSecret,
@@ -1055,7 +1055,14 @@ export class TriggerDO extends DurableObject<Env> {
         }
       } else if (existing.processStatus === 'captured' && existing.enqueuePending === 1) {
         // No live enqueue holds this row: a restart or eviction interrupted the previous send.
-        const enqueued = await this.enqueueCapturedRequest(existing.id, currentConfig, generation);
+        const enqueued =
+          (
+            await this.enqueueCapturedRequests(
+              [{ id: existing.id, triggerSource: 'webhook' }],
+              currentConfig,
+              generation
+            )
+          ).get(existing.id) ?? false;
         if (this.wasDeletedSince(generation)) {
           return { success: false as const, error: 'Trigger not configured or inactive' };
         }
@@ -1154,7 +1161,14 @@ export class TriggerDO extends DurableObject<Env> {
       )
       .run({ unboundedLimit: -1 });
 
-    const enqueued = await this.enqueueCapturedRequest(requestId, config, generation);
+    const enqueued =
+      (
+        await this.enqueueCapturedRequests(
+          [{ id: requestId, triggerSource: 'webhook' }],
+          config,
+          generation
+        )
+      ).get(requestId) ?? false;
     // The trigger can go away while the delivery is queued; it must not be reported as captured.
     if (this.wasDeletedSince(generation)) {
       return { success: false, error: 'Trigger not configured or inactive' };
@@ -1779,12 +1793,14 @@ export class TriggerDO extends DurableObject<Env> {
       )
       .run();
 
-    const enqueued = await this.enqueueCapturedRequest(
-      requestId,
-      config,
-      generation,
-      'Queue enqueue failed'
-    );
+    const enqueued =
+      (
+        await this.enqueueCapturedRequests(
+          [{ id: requestId, triggerSource: 'scheduled' }],
+          config,
+          generation
+        )
+      ).get(requestId) ?? false;
     // A delete during the send wiped the trigger and its rows: report it as gone, so the
     // alarm neither marks `last_scheduled_at` nor arms the next occurrence.
     if (this.wasDeletedSince(generation)) {
@@ -1795,95 +1811,6 @@ export class TriggerDO extends DurableObject<Env> {
     }
 
     return { success: true, requestId };
-  }
-
-  /**
-   * Sends one captured request to the delivery queue and confirms or resolves its durable
-   * `enqueue_pending` flag. Registers in `activeEnqueues` before awaiting so concurrent callers
-   * in this isolate coalesce onto the same send.
-   */
-  private enqueueCapturedRequest(
-    requestId: string,
-    config: TriggerConfig,
-    generation: number,
-    fixedErrorMessage?: string
-  ): Promise<boolean> {
-    const deferred = Promise.withResolvers<boolean>();
-    this.activeEnqueues.set(requestId, deferred.promise);
-    void (async () => {
-      try {
-        let sent = false;
-        let enqueued = false;
-        try {
-          await enqueueWebhookDelivery(this.env.WEBHOOK_DELIVERY_QUEUE, {
-            namespace: config.namespace,
-            triggerId: config.triggerId,
-            requestId,
-          });
-          sent = true;
-          enqueued = true;
-        } catch (enqueueError) {
-          // A delete during the send wiped the row this branch would mark failed.
-          if (!this.wasDeletedSince(generation)) {
-            const detail =
-              enqueueError instanceof Error ? enqueueError.message : String(enqueueError);
-            logger.error('Failed to enqueue webhook delivery, marking request as failed', {
-              requestId,
-              error: detail,
-            });
-            const failed = this.db
-              .update(requestsTable)
-              .set({
-                process_status: 'failed',
-                enqueue_pending: 0,
-                completed_at: new Date().toISOString(),
-                error_message: fixedErrorMessage ?? `Queue enqueue failed: ${detail}`,
-              })
-              .where(
-                and(
-                  eq(requestsTable.id, requestId),
-                  eq(requestsTable.process_status, 'captured'),
-                  eq(requestsTable.enqueue_pending, 1)
-                )
-              )
-              .returning({ id: requestsTable.id })
-              .all();
-            if (failed.length === 0) {
-              // The row was claimed or completed while the send was in flight. Do not overwrite
-              // that newer state; report it as enqueued instead of failed.
-              const row = this.db
-                .select({ processStatus: requestsTable.process_status })
-                .from(requestsTable)
-                .where(eq(requestsTable.id, requestId))
-                .get();
-              enqueued = row !== undefined && row.processStatus !== 'failed';
-            }
-          }
-        }
-        if (sent && !this.wasDeletedSince(generation)) {
-          // The send already succeeded: a failed confirmation write must not mark the request
-          // failed, or the consumer would skip a delivery that is in the queue.
-          try {
-            this.db
-              .update(requestsTable)
-              .set({ enqueue_pending: 0 })
-              .where(eq(requestsTable.id, requestId))
-              .run();
-          } catch (confirmError) {
-            logger.error('Failed to confirm webhook delivery enqueue', {
-              requestId,
-              error: confirmError instanceof Error ? confirmError.message : String(confirmError),
-            });
-          }
-        }
-        deferred.resolve(enqueued);
-      } catch (error) {
-        deferred.reject(error);
-      } finally {
-        this.activeEnqueues.delete(requestId);
-      }
-    })();
-    return deferred.promise;
   }
 
   private getOrphanedPendingEnqueues(): Array<{
@@ -1945,20 +1872,7 @@ export class TriggerDO extends DurableObject<Env> {
       if (stillPending.length === 0) {
         continue;
       }
-      if (stillPending.length === 1) {
-        const row = stillPending[0];
-        if (row === undefined) {
-          continue;
-        }
-        await this.enqueueCapturedRequest(
-          row.id,
-          config,
-          generation,
-          row.triggerSource === 'scheduled' ? 'Queue enqueue failed' : undefined
-        );
-      } else {
-        await this.enqueueCapturedRequestBatch(stillPending, config, generation);
-      }
+      await this.enqueueCapturedRequests(stillPending, config, generation);
       if (this.wasDeletedSince(generation)) {
         return;
       }
@@ -1966,15 +1880,16 @@ export class TriggerDO extends DurableObject<Env> {
   }
 
   /**
-   * Sends several captured requests in one `sendBatch` call and confirms or resolves their durable
+   * Sends captured requests to the delivery queue and confirms or resolves their durable
    * `enqueue_pending` flags. Registers every row in `activeEnqueues` before awaiting so concurrent
    * callers in this isolate coalesce onto the same send.
    */
-  private async enqueueCapturedRequestBatch(
+  private async enqueueCapturedRequests(
     rows: readonly { id: string; triggerSource: string }[],
     config: TriggerConfig,
     generation: number
-  ): Promise<void> {
+  ): Promise<Map<string, boolean>> {
+    if (rows.length === 0) return new Map();
     const ids = rows.map(row => row.id);
     const deferreds = new Map<string, ReturnType<typeof Promise.withResolvers<boolean>>>();
     for (const id of ids) {
@@ -2067,9 +1982,16 @@ export class TriggerDO extends DurableObject<Env> {
           });
         }
       }
-      for (const [id, deferred] of deferreds) {
-        deferred.resolve(sent ? true : (resolved?.get(id) ?? false));
+      let results: Map<string, boolean>;
+      if (sent) {
+        results = new Map(ids.map(id => [id, true]));
+      } else {
+        results = resolved ?? new Map(ids.map(id => [id, false]));
       }
+      for (const [id, deferred] of deferreds) {
+        deferred.resolve(results.get(id) ?? false);
+      }
+      return results;
     } catch (error) {
       for (const deferred of deferreds.values()) {
         // Rejecting an unawaited deferred would surface an unhandled rejection; concurrent

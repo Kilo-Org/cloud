@@ -69,7 +69,9 @@ export async function awsSetupRequest<T>(
     if (!response.body) throw new Error('AWS setup response is empty');
     const result = await readBoundedStream(response.body, 128 * 1024);
     if (!result.ok) throw new Error('AWS setup response is too large');
-    const body: unknown = JSON.parse(new TextDecoder().decode(result.bytes));
+    const body: unknown = JSON.parse(
+      new TextDecoder('utf-8', { fatal: true }).decode(result.bytes)
+    );
     if (!response.ok) {
       const error = z.object({ error: z.string() }).safeParse(body);
       if (error.success && knownError(error.data.error)) {

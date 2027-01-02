@@ -416,7 +416,6 @@
         "apps/web/src/lib/admin-secrets/sts-secret-crud-client.ts",
         "apps/web/src/lib/auth/apple-jwks.ts",
         "apps/web/src/lib/auth/bounded-json.ts",
-        "apps/web/src/lib/cloud-agent-next/aws-setup-client.ts",
         "apps/web/src/lib/cloudflare/analytics-graphql.ts",
         "apps/web/src/lib/integrations/platforms/github/admin-response.ts",
         "apps/web/src/lib/integrations/platforms/github/webhook-handler.ts",

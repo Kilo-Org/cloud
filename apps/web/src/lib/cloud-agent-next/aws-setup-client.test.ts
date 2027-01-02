@@ -136,6 +136,23 @@ describe('AWS setup retry marker', () => {
     expect((terminal as { cause?: unknown }).cause).toBeUndefined();
   });
 
+  it('fails closed on malformed UTF-8 instead of substituting replacement characters', async () => {
+    const { fetch, awsSetupRequest } = harness();
+    const encoder = new TextEncoder();
+    const bytes = new Uint8Array([
+      ...encoder.encode('{"label":"before'),
+      0xff,
+      ...encoder.encode('after"}'),
+    ]);
+    fetch.mockResolvedValue(new Response(bytes));
+    const schema = z.object({ label: z.string() });
+
+    const failure = await awsSetupRequest(input, schema).catch(error => error);
+
+    expect(failure).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect((failure as { cause?: unknown }).cause).toBeUndefined();
+  });
+
   it('does not mark a transport failure even for a retryable check', async () => {
     const { fetch, awsSetupRequest } = harness();
     fetch.mockRejectedValue(new Error('network down'));

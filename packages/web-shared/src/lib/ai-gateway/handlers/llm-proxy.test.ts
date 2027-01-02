@@ -536,6 +536,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () =
   return {
     candidateModelIdsFromTable: actual.candidateModelIdsFromTable,
     createPolicyEvaluationMemo: actual.createPolicyEvaluationMemo,
+    mayNameCatalogModeKeyModel: actual.mayNameCatalogModeKeyModel,
+    resolveCatalogModeCandidateIds: actual.resolveCatalogModeCandidateIds,
     // The policies these tests pass are partial; `collectDeniedAutoRoutingModelIds` stands in for it.
     policyNeedsCandidateEvaluation: jest.fn(() => false),
     collectDeniedAutoRoutingModelIds: jest.fn().mockResolvedValue([]),

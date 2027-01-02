@@ -2252,9 +2252,13 @@ describe('workflow metadata index and cache', () => {
     ]);
 
     const metadata = await loadAgentWorkflowMetadata(storage);
-    expect(metadata.map(item => item.id).sort()).toStrictEqual([first.id, second.id].sort());
+    expect(
+      metadata.map(item => item.id).toSorted((left, right) => left.localeCompare(right))
+    ).toStrictEqual([first.id, second.id].toSorted((left, right) => left.localeCompare(right)));
     const loaded = await loadAgentWorkflows(storage);
-    expect(loaded.map(workflow => workflow.id).sort()).toStrictEqual([first.id, second.id].sort());
+    expect(
+      loaded.map(workflow => workflow.id).toSorted((left, right) => left.localeCompare(right))
+    ).toStrictEqual([first.id, second.id].toSorted((left, right) => left.localeCompare(right)));
   });
 
   it('preserves concurrent workflow updates to distinct records in metadata and storage', async () => {
@@ -2285,9 +2289,11 @@ describe('workflow metadata index and cache', () => {
       deleteAgentWorkflow(storage, second.id),
     ]);
 
-    expect(deleted.map(workflow => workflow?.id).sort()).toStrictEqual(
-      [first.id, second.id].sort()
-    );
+    expect(
+      deleted
+        .map(workflow => workflow?.id ?? '')
+        .toSorted((left, right) => left.localeCompare(right))
+    ).toStrictEqual([first.id, second.id].toSorted((left, right) => left.localeCompare(right)));
     await expect(loadAgentWorkflowMetadata(storage)).resolves.toStrictEqual([]);
     await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([]);
     expect(storage.values.has(itemKey(first.id))).toBe(false);

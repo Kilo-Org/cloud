@@ -1377,7 +1377,7 @@ export const saveAgentWorkflows = async (
   );
 };
 
-export const addAgentWorkflow = async (
+export const addAgentWorkflow = (
   storageArea: AgentWorkflowsStorageArea,
   input: AgentWorkflowInput,
   scope: WorkflowWriteScope = captureWorkflowWriteScope()
@@ -1417,7 +1417,7 @@ export const addAgentWorkflow = async (
 };
 
 // eslint-disable-next-line max-params -- The store, target id, updates, and captured write scope are separate inputs.
-export const updateAgentWorkflow = async (
+export const updateAgentWorkflow = (
   storageArea: AgentWorkflowsStorageArea,
   id: string,
   updates: Partial<AgentWorkflowInput>,
@@ -1471,7 +1471,7 @@ export const updateAgentWorkflow = async (
     };
   });
 
-export const deleteAgentWorkflow = async (
+export const deleteAgentWorkflow = (
   storageArea: AgentWorkflowsStorageArea,
   id: string
 ): Promise<AgentWorkflow | undefined> => {

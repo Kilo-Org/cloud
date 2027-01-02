@@ -1135,6 +1135,31 @@ describe('admission transaction re-checks', () => {
       },
     });
   });
+
+  it('re-arms the active build wakeup when snapshot resolution needs a replacement build', async () => {
+    const harness = await createHarness();
+    seedBuild(harness.store, {
+      id: BUILD_ID,
+      request_id: REQUEST_ID,
+      revision: SCOPE.configurationRevision,
+      state: 'preparing',
+      deadline_at: NOW + 30 * 60_000,
+    });
+
+    const resolution = await harness.coordinator.resolveSnapshot({
+      reference: SCOPE,
+      actorUserId: ACTOR_USER_ID,
+      provider: 'cloudflare-containers',
+    });
+
+    expect(resolution).toMatchObject({
+      snapshot: null,
+      reason: 'missing',
+      admission: { status: 'active', buildId: BUILD_ID },
+    });
+    expect(harness.store.activeBuild()?.id).toBe(BUILD_ID);
+    expect(harness.alarms).toEqual([NOW + PREPARING_TICK_MS]);
+  });
 });
 
 describe('runner trace propagation through the Durable Object', () => {

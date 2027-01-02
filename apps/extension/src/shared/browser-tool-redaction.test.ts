@@ -933,6 +933,147 @@ describe('body redaction', () => {
 
     expect(performance.now() - startedAt).toBeLessThan(1500);
   });
+
+  it('redacts URL and form values in the same string value', () => {
+    expect(
+      redactSensitiveBody(
+        JSON.stringify({
+          value: 'user=ada&password=v1&next=https://a.example/?token=u1',
+        })
+      )
+    ).toBe(
+      JSON.stringify(
+        { value: 'user=ada&password=[REDACTED]&next=https://a.example/?token=[REDACTED]' },
+        null,
+        2
+      )
+    );
+    expect(
+      redactSensitiveBody(
+        JSON.stringify({ value: 'user=ada password=v1 https://a.example/?token=u1' })
+      )
+    ).toBe(JSON.stringify({ value: 'user=ada password=[REDACTED]' }, null, 2));
+  });
+
+  it('redacts encoded and URL values in the same string value', () => {
+    const result = redactSensitiveBody(
+      JSON.stringify({
+        value: 'next=https%3A%2F%2Fa.example%2F%3Ftoken%3De1&url=https://a.example/?token=u2',
+      })
+    );
+
+    expect(result).toBeDefined();
+    expect(result).not.toMatch(/e1|u2/u);
+  });
+
+  it('redacts valid escapes around a malformed escape in form and JSON values', () => {
+    const encoded = 'https%3A%2F%2Fa.example%2F%3Ftoken%3Du1%ZZ';
+
+    expect(redactSensitiveBody(`next=${encoded}`)).toBe('next=[REDACTED]');
+    expect(redactSensitiveBody(JSON.stringify({ next: encoded }))).toBe(
+      JSON.stringify({ next: '[REDACTED]' }, null, 2)
+    );
+  });
+
+  it('continues redaction after malformed nested JSON in string and event-stream values', () => {
+    expect(redactSensitiveBody(JSON.stringify({ value: '{"token":"t1"} password=s1' }))).toBe(
+      JSON.stringify({ value: '{"token":"[REDACTED]"} password=[REDACTED]' }, null, 2)
+    );
+    expect(redactSensitiveBody('data: {"token":"t2"} password=s2\n\n')).toBe(
+      'data: {"token":"[REDACTED]"} password=[REDACTED]\n\n'
+    );
+    expect(redactSensitiveBody('data: {"ok":true} password=s3\n\n')).toBe(
+      'data: {"ok":true} password=[REDACTED]\n\n'
+    );
+  });
+
+  it('redacts prefixed, callback, and assigned objects inside string values', () => {
+    const xssi = `)]}',\n{"password":"x1"}`;
+    const values = ['callback({"password":"q1"})', xssi, 'export default {"password":"a1"}'];
+
+    for (const value of values) {
+      const result = redactSensitiveBody(JSON.stringify({ value }));
+
+      expect(result).toBeDefined();
+      expect(result).toContain('[REDACTED]');
+      expect(result).not.toMatch(/[qxa]1/u);
+    }
+  });
+
+  it('redacts trailing credentials after wrapped and assigned JSON in string values', () => {
+    const prettyToken = JSON.stringify({ token: '[REDACTED]' }, null, 2);
+
+    expect(
+      redactSensitiveBody(JSON.stringify({ value: 'callback({"token":"t1"}) password=s1' }))
+    ).toBe(JSON.stringify({ value: `callback(${prettyToken}) password=[REDACTED]` }, null, 2));
+    expect(
+      redactSensitiveBody(JSON.stringify({ value: 'const x = {"token":"t2"}; password=s2' }))
+    ).toBe(JSON.stringify({ value: `const x = ${prettyToken}; password=[REDACTED]` }, null, 2));
+    expect(redactSensitiveBody('callback({"token":"t3"}) password=s3')).toBe(
+      `callback(${prettyToken}) password=[REDACTED]`
+    );
+    expect(redactSensitiveBody('const x = {"token":"t4"}; password=s4')).toBe(
+      `const x = ${prettyToken}; password=[REDACTED]`
+    );
+  });
+
+  it('redacts prefixed objects in multipart parts and event-stream data', () => {
+    const multipart = [
+      '--BOUNDARY',
+      'Content-Disposition: form-data; name="note"',
+      '',
+      'callback({"password":"m1"})',
+      '--BOUNDARY--',
+      '',
+    ].join('\n');
+    const multipartResult = redactSensitiveBody(multipart);
+    const sseResult = redactSensitiveBody('data: callback({"password":"s1"})\n\n');
+
+    expect(multipartResult).toContain('[REDACTED]');
+    expect(multipartResult).not.toContain('m1');
+    expect(sseResult).toContain('[REDACTED]');
+    expect(sseResult).not.toContain('s1');
+  });
+
+  it('decodes multipart field names before matching', () => {
+    const body = [
+      '--BOUNDARY',
+      'Content-Disposition: form-data; name="pass%77ord"',
+      '',
+      'hunter2',
+      '--BOUNDARY--',
+      '',
+    ].join('\n');
+
+    expect(redactSensitiveBody(body)).toBe(
+      [
+        '--BOUNDARY',
+        'Content-Disposition: form-data; name="pass%77ord"',
+        '',
+        '[REDACTED]',
+        '--BOUNDARY--',
+        '',
+      ].join('\n')
+    );
+  });
+
+  it('redacts many expanding event-stream events in one pass', () => {
+    const event = 'data: {"password":"p1"}\n\n';
+    const startedAt = performance.now();
+    const result = redactSensitiveBody(event.repeat(20_000));
+
+    expect(performance.now() - startedAt).toBeLessThan(1500);
+    expect(result).toBeDefined();
+    expect(result).not.toContain('p1');
+  });
+
+  it('redacts a single event-stream value that expands to many lines', () => {
+    const data = JSON.stringify(Array.from({ length: 70_000 }, () => ({ password: 'p1' })));
+    const result = redactSensitiveBody(`data: ${data}\n\n`);
+
+    expect(result).toBeDefined();
+    expect(result).not.toContain('p1');
+  });
 });
 
 describe('base64 body redaction', () => {

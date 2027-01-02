@@ -12,10 +12,13 @@ import {
   createSensitiveValueMasker,
   dropPathsSchema,
   dropTargetSchema,
+  grantsNavigationOrigin,
   maskSnapshotLineName,
   originPatternMatches,
+  parseNavigationUrl,
   STALE_REF_ERROR,
   toBrowserOrigin,
+  validateNavigationUrl,
   webMcpCallArgumentError,
   webMcpCallArgumentsSchema,
 } from './browser-agent-checks';
@@ -157,15 +160,6 @@ const SCRIPTING_NAVIGATION_TIMEOUT_MS = 15_000;
  * reports, and a short grace ends that wait instead of the full timeout.
  */
 const SCRIPTING_NAVIGATION_QUIET_MS = 1000;
-/** URL schemes a navigation allows: pages loaded over HTTP(S), plus file pages when the caller holds a grant for them. */
-const ALLOWED_NAVIGATION_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:']);
-
-/** True when any of the caller's navigate grants covers the destination url's origin. */
-const grantsNavigationOrigin = (origins: readonly string[], url: string): boolean => {
-  const origin = toBrowserOrigin(url);
-
-  return origin !== undefined && origins.some(pattern => originPatternMatches(pattern, origin));
-};
 
 /** A tab's url before an action, so the wait can tell a navigation from an action that changed nothing. */
 const readTabUrl = async (
@@ -4333,11 +4327,9 @@ export const createBrowserToolSession = ({
   ): Promise<BrowserToolCallResult> => {
     const update = tabsApi.update?.bind(tabsApi);
     const current = await tabsApi.get?.(tabId);
-    let destination: URL | undefined = undefined;
+    let destination = parseNavigationUrl(url);
 
-    try {
-      destination = new URL(url);
-    } catch {
+    if (destination === undefined) {
       try {
         destination = new URL(url, current?.url);
       } catch {
@@ -4358,12 +4350,10 @@ export const createBrowserToolSession = ({
       };
     }
 
-    if (
-      !ALLOWED_NAVIGATION_PROTOCOLS.has(destination.protocol) &&
-      !(granted === true && destination.protocol === 'file:')
-    ) {
-      const scheme = destination.protocol.slice(0, -1);
-      return { error: `Refusing to navigate to a ${scheme}: URL.`, ok: false };
+    const validation = validateNavigationUrl(destination.href, granted === true);
+
+    if (!validation.ok) {
+      return { error: validation.error, ok: false };
     }
 
     if (update === undefined) {

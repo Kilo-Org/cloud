@@ -1,14 +1,28 @@
+import { gunzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
   ARCHIVE_READ_MAX_COMPRESSED_BYTES,
   ARCHIVE_READ_MAX_INFLATED_BYTES,
   type ArchiveBucket,
+  gzipBytes,
   gzipJson,
+  gzipText,
   putImmutable,
   readArchivedObjectBounded,
   readAtMost,
 } from '../src/relay/archive';
 import { auditBatch, env } from './helpers';
+
+describe('gzip helpers', () => {
+  it('compresses exact UTF-8 bytes for text, JSON, and byte input', async () => {
+    const text = 'café 你好 🚀';
+    const json = { text };
+    const fromBytes = await gzipBytes(new TextEncoder().encode(text));
+    expect(gunzipSync(new Uint8Array(fromBytes)).toString()).toBe(text);
+    expect(gunzipSync(new Uint8Array(await gzipText(text))).toString()).toBe(text);
+    expect(gunzipSync(new Uint8Array(await gzipJson(json))).toString()).toBe(JSON.stringify(json));
+  });
+});
 
 /** The legacy hot-copy drain still reads the old envelope under strict size limits. */
 describe('readArchivedObjectBounded', () => {

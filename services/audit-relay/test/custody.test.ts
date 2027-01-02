@@ -1,4 +1,8 @@
-import { createScheduledController, runInDurableObject } from 'cloudflare:test';
+import {
+  abortAllDurableObjects,
+  createScheduledController,
+  runInDurableObject,
+} from 'cloudflare:test';
 import { afterEach, expect, it, vi } from 'vitest';
 import worker from '../src';
 import {
@@ -284,6 +288,35 @@ it.each(['hot copy', 'dead letter'])(
     );
   }
 );
+
+it('discovers parked dead-letter custody from compact metadata after indexing', async () => {
+  const stream = uniqueStream('custody-parked-indexed');
+  const stub = getStreamDOStub(env, stream);
+  await runInDurableObject(stub, async (instance, state) => {
+    await state.storage.put({
+      'dead_letter_backup_conflict:fixture': { owner: stream },
+      dead_letter_backup_counters: { rows: 1, bytes: 10, conflicts: 1, unpaged: 0 },
+    });
+    await instance.alarm();
+  });
+  await abortAllDurableObjects();
+  const restarted = getStreamDOStub(env, stream);
+  await runInDurableObject(restarted, async (instance, state) => {
+    const calls: StorageListOptions[] = [];
+    const lists = stubStorageList(state.storage, options => {
+      calls.push(options);
+      return undefined;
+    });
+    try {
+      await instance.resumeLegacyDrain(stream);
+    } finally {
+      lists.restore();
+    }
+    expect(calls.some(call => call.prefix === 'dead_letter_backup_conflict:')).toBe(false);
+    expect(calls.some(call => call.prefix === 'dead_letter_backup:')).toBe(false);
+    expect(calls.some(call => call.prefix === 'dead_letter_backup_expiry:')).toBe(true);
+  });
+});
 
 it('derives hole custody completeness from scan state and ignores legacy scan_complete', async () => {
   const stream = uniqueStream('custody-holes');

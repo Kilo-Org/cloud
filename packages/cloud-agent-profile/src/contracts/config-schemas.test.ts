@@ -280,6 +280,12 @@ describe('profile input contracts', () => {
     expect(
       createProfileBodySchema.safeParse({
         name: 'default',
+        commands: Array.from({ length: MAX_PROFILE_COMMANDS + 1 }, () => ''),
+      }).success
+    ).toBe(false);
+    expect(
+      createProfileBodySchema.safeParse({
+        name: 'default',
         commands: [...atCap, 'echo over'],
       }).success
     ).toBe(false);

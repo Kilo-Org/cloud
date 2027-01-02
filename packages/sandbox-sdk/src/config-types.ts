@@ -259,12 +259,22 @@ const profileVarInputSchema = z.strictObject({
   networkSecret: networkSecretPolicySchema.optional(),
 });
 
-/** The service drops whitespace-only rows before applying the cap; the schema uses the same filter. */
+/**
+ * The service drops whitespace-only rows before applying the cap; the schema uses the same filter.
+ * The raw array is still bounded so blank rows cannot pad it without limit: at most one full set
+ * of blank rows may accompany the writable commands.
+ */
 const profileCommandsInputSchema = z
   .array(z.string().max(MAX_PROFILE_COMMAND_LENGTH))
+  .max(MAX_PROFILE_COMMANDS * 2)
   .refine(
-    commands =>
-      commands.filter(command => command.trim().length > 0).length <= MAX_PROFILE_COMMANDS,
+    commands => {
+      const writableCount = commands.filter(command => command.trim().length > 0).length;
+      return (
+        writableCount <= MAX_PROFILE_COMMANDS &&
+        commands.length - writableCount <= MAX_PROFILE_COMMANDS
+      );
+    },
     { message: `Profiles are limited to ${MAX_PROFILE_COMMANDS} setup commands` }
   );
 

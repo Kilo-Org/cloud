@@ -10,8 +10,11 @@ import { SheetHeader } from '@/components/sheet-header';
 import { Sheet } from '@/components/ui/sheet';
 import { Text } from '@/components/ui/text';
 
-/** Text with line breaks, controls, or format/bidi characters needs confirmation. */
-const HAS_LINE_BREAK_OR_CONTROL = /[\r\n\u2028\u2029\p{Cc}\p{Cf}]/u;
+/**
+ * Text with line breaks, controls, or format/bidi characters needs confirmation.
+ * Tab is preserved by both native paste paths, so a single-line tab input goes straight through.
+ */
+const HAS_LINE_BREAK_OR_CONTROL = /[\r\n\u2028\u2029]|(?!\t)\p{Cc}|\p{Cf}/u;
 
 type TerminalPaste = Readonly<{
   /** Pastes the clipboard, asking first when it holds several lines or control characters. */

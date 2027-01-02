@@ -346,7 +346,7 @@ export function PrReviewOverview({
       ) : (
         // The provider merge arm (s6): the merge affordance and the
         // capability-gated auto-merge row, pushing the ref's own sheet route.
-        <PrMergeSectionProvider prRef={queries.ref} state={data.state} headSha={data.headSha} />
+        <PrMergeSectionProvider prRef={queries.ref} headSha={data.headSha} state={data.state} />
       )}
 
       <Text variant="muted" className="text-xs">

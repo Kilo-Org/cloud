@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { type ReactNode, useMemo } from 'react';
+import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
 import { useTranslation } from 'react-i18next';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 
@@ -15,6 +16,7 @@ import {
   isAllowedMergeMethod,
   type PrMergeMethod,
 } from '@/lib/pr-review/merge/merge-blocked-reasons';
+import { isValidHeadSha, normalizeHeadSha } from '@/lib/pr-review/merge/head-sha';
 import { parseParam } from '@/lib/route-params';
 import {
   buildPrMergeStateQueryOptions,
@@ -64,10 +66,9 @@ export function PrReviewMergeScreen() {
 
   const mode = params.mode === 'enable-auto-merge' ? 'enable-auto-merge' : 'merge';
   const expectedHeadShaParam = parseParam(params.expectedHeadSha);
-  const reviewedHeadSha =
-    expectedHeadShaParam !== null && /^[0-9a-f]{6,64}$/i.test(expectedHeadShaParam)
-      ? expectedHeadShaParam
-      : undefined;
+  const reviewedHeadSha = isValidHeadSha(expectedHeadShaParam)
+    ? normalizeHeadSha(expectedHeadShaParam)
+    : undefined;
   const requestedMethod = parseParam(params.method) ?? '';
   const method: PrMergeMethod = isAllowedMergeMethod(requestedMethod) ? requestedMethod : 'merge';
   const sheetTitle =
@@ -126,12 +127,19 @@ export function PrReviewMergeScreen() {
   const capabilitiesReady = !needsAutoMergeCapability || capabilitiesQuery.data !== undefined;
 
   if (pr.data && mergeStateReady && capabilitiesReady) {
+    const liveHeadSha = normalizeHeadSha(pr.data.headSha);
+    const sheetIdentity = providerPrScopedKey(
+      providerRef ?? undefined,
+      `${owner}/${repo}#${number}`
+    );
+    const sheetKey = reviewedHeadSha ? `${sheetIdentity}:${reviewedHeadSha}` : sheetIdentity;
     return (
       <PrMergeSheet
+        key={sheetKey}
         owner={owner}
         repoName={repo}
         number={number}
-        headSha={pr.data.headSha}
+        headSha={liveHeadSha}
         reviewedHeadSha={reviewedHeadSha}
         isCrossRepo={pr.data.isCrossRepo}
         prNodeId={pr.data.prNodeId}

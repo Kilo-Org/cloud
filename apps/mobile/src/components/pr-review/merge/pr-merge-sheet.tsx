@@ -36,6 +36,7 @@ import { usePrMergeDraft } from '@/components/pr-review/merge/use-pr-merge-draft
 import { usePrMergeSubmit } from '@/components/pr-review/merge/use-pr-merge-submit';
 import { providerPrNounKey } from '@/components/pr-review/pr-review-provider-noun';
 import { defaultCommitTitle } from '@/lib/pr-review/merge/merge-commit-defaults';
+import { normalizeHeadSha } from '@/lib/pr-review/merge/head-sha';
 import { providerPrMergeRepoSettings, type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 
 // flexGrow makes the ScrollView's content container at least the viewport
@@ -142,19 +143,20 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
   const { height: windowHeight } = useWindowDimensions();
   // Pin the reviewed head per PR identity: an overview refetch that brings a
   // new head must not silently replace the fence the reviewed sheet submits.
+  const liveHeadSha = normalizeHeadSha(headSha);
+  const reviewedHead = normalizeHeadSha(reviewedHeadSha ?? headSha);
   const headIdentityKey = providerPrScopedKey(prRef, `${owner}/${repoName}#${number}`);
   const [pinnedHead, setPinnedHead] = useState(() => ({
     identityKey: headIdentityKey,
-    sha: reviewedHeadSha ?? headSha,
+    sha: reviewedHead,
   }));
   useEffect(() => {
     if (pinnedHead.identityKey === headIdentityKey) {
       return;
     }
-    setPinnedHead({ identityKey: headIdentityKey, sha: reviewedHeadSha ?? headSha });
-  }, [pinnedHead.identityKey, headIdentityKey, reviewedHeadSha, headSha]);
-  const pinnedHeadSha =
-    pinnedHead.identityKey === headIdentityKey ? pinnedHead.sha : (reviewedHeadSha ?? headSha);
+    setPinnedHead({ identityKey: headIdentityKey, sha: reviewedHead });
+  }, [pinnedHead.identityKey, headIdentityKey, reviewedHead]);
+  const pinnedHeadSha = pinnedHead.identityKey === headIdentityKey ? pinnedHead.sha : reviewedHead;
   const {
     settled,
     titleRef,
@@ -212,7 +214,7 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
     repoName,
     number,
     headSha: pinnedHeadSha,
-    liveHeadSha: headSha,
+    liveHeadSha,
     prNodeId,
     mode,
     prRef,
@@ -226,7 +228,7 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
     onDismiss,
   });
   const headChangedNotice = headChanged
-    ? `${t('prReview.mutationError.conflict')} (${pinnedHeadSha.slice(0, 7)} → ${headSha.slice(0, 7)})`
+    ? `${t('prReview.mutationError.conflict')} (${pinnedHeadSha.slice(0, 7)} → ${liveHeadSha.slice(0, 7)})`
     : null;
 
   useEffect(() => {

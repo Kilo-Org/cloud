@@ -282,7 +282,7 @@ describe('PrReviewScreen Submit review reachability', () => {
           title: 'Fix the thing',
           state: 'open',
           mergeable: true,
-          headSha: 'head-1',
+          headSha: 'abc123',
           counts: { changedFiles: 1 },
         },
         isLoading: false,
@@ -520,7 +520,7 @@ describe('PrReviewScreen Merge action', () => {
     mergeable: true,
     mergeableState: 'clean',
     number: 7,
-    headSha: 'a'.repeat(40),
+    headSha: 'abc123',
     counts: { changedFiles: 1 },
     repo: { allowMergeCommit: true, allowSquashMerge: true, allowRebaseMerge: false },
   };
@@ -581,7 +581,7 @@ describe('PrReviewScreen Merge action', () => {
           number: '7',
           mode: 'merge',
           method: 'merge',
-          expectedHeadSha: 'a'.repeat(40),
+          expectedHeadSha: 'abc123',
         },
       });
     }
@@ -609,6 +609,20 @@ describe('PrReviewScreen Merge action', () => {
     expect(button?.props).toEqual(expect.objectContaining({ disabled: true }));
   });
 
+  it.each(['', '   ', 'head-1'])(
+    'disables Merge when the loaded head SHA is invalid (%j)',
+    headSha => {
+      prQueryResult = {
+        data: { ...MERGEABLE_OVERVIEW, headSha },
+        isLoading: false,
+        isError: false,
+        isFetching: false,
+      };
+      const button = findHeaderMergeButton();
+      expect(button?.props).toEqual(expect.objectContaining({ disabled: true }));
+    }
+  );
+
   it('offers Merge for an open provider merge request and pushes its own sheet route', () => {
     // A GitLab/Bitbucket arm normalizes `mergeable` to null, so the gate keys
     // off the request state and the sheet reads the provider restrictions.
@@ -622,7 +636,7 @@ describe('PrReviewScreen Merge action', () => {
         mergeable: null,
         mergeableState: null,
         number: 12,
-        headSha: 'b'.repeat(40),
+        headSha: 'abc123',
         repo: { allowMergeCommit: true, allowSquashMerge: true, allowRebaseMerge: false },
       },
       isLoading: false,
@@ -645,7 +659,7 @@ describe('PrReviewScreen Merge action', () => {
     onPress?.();
 
     expect(routerPush).toHaveBeenCalledWith(
-      `/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=merge&method=merge&expectedHeadSha=${'b'.repeat(40)}`
+      '/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=merge&method=merge&expectedHeadSha=abc123'
     );
   });
 });
@@ -890,6 +904,7 @@ describe('PrReviewScreen fixed header and disabled actions', () => {
         title: 'Bump the dep',
         state: 'open',
         mergeable: true,
+        headSha: 'abc123',
         webUrl: 'https://gl.example.com/group/repo/-/merge_requests/12',
       },
       isLoading: false,
@@ -935,7 +950,7 @@ describe('PrReviewScreen fixed header and disabled actions', () => {
           title: 'Bump the dep',
           state: 'open',
           mergeable: true,
-          headSha: 'head-1',
+          headSha: 'abc123',
           counts: { changedFiles: 2 },
         },
         isLoading: false,
@@ -960,7 +975,7 @@ describe('PrReviewScreen fixed header and disabled actions', () => {
         node: element,
         type: 'PrReviewFilesTab',
         prop: 'headSha',
-        value: 'head-1',
+        value: 'abc123',
       });
       const discussionBody = findElement({
         node: element,
@@ -995,7 +1010,7 @@ describe('PrReviewScreen fixed header and disabled actions', () => {
 
   it('keeps every tab reachable while a retryable read keeps the loaded request', () => {
     prQueryResult = {
-      data: { title: 'Bump the dep', state: 'open', mergeable: true, headSha: 'head-1' },
+      data: { title: 'Bump the dep', state: 'open', mergeable: true, headSha: 'abc123' },
       isLoading: false,
       isError: true,
       error: { data: { code: 'BAD_GATEWAY' } },

@@ -197,6 +197,20 @@ describe('PrMergeSheet submission', () => {
     expect(button(renderer, 'Merge').props.disabled).toBe(true);
   });
 
+  it('treats reviewed and live head SHAs case-insensitively and submits the canonical form', async () => {
+    const lowercase = `abcdef${'0'.repeat(34)}`;
+    const uppercase = lowercase.toUpperCase();
+    const renderer = await mount({ headSha: lowercase, reviewedHeadSha: uppercase });
+    expect(visibleText(renderer)).not.toContain(
+      'This changed while you were working on it. Reload it and try again.'
+    );
+    expect(button(renderer, 'Merge').props.disabled).toBe(false);
+    await submit(renderer);
+    expect(state.merge.mutateAsync).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ expectedHeadSha: lowercase })
+    );
+  });
+
   it('resets the pinned head when the sheet switches to another PR identity', async () => {
     const renderer = await mount({
       headSha: 'a'.repeat(40),

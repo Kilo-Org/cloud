@@ -11,6 +11,7 @@ import { providerPrMergeTitles } from '@/components/pr-review/merge/pr-merge-tit
 import { providerPrNounKey } from '@/components/pr-review/pr-review-provider-noun';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import { type AllowedMergeMethod } from '@/lib/pr-review/merge/merge-blocked-reasons';
+import { normalizeHeadSha } from '@/lib/pr-review/merge/head-sha';
 import { applyMergeSuccessEffects } from '@/lib/pr-review/merge/merge-success-effects';
 import {
   isPrOperationNotAdmitted,
@@ -79,7 +80,7 @@ export function usePrMergeSubmit({
   // the latch reads the live kind through this ref rather than the closure the
   // notice captured when it was pressed.
   const inlineErrorKindRef = useLatestRef(inlineErrorKind);
-  const headChanged = headSha !== liveHeadSha;
+  const headChanged = normalizeHeadSha(headSha) !== normalizeHeadSha(liveHeadSha);
   const headChangedRef = useLatestRef(headChanged);
   const ref = useMemo(() => ({ owner, repo: repoName, number }), [owner, repoName, number]);
   const mergeMutation = useMergePullRequestMutation(prRef ?? ref);
@@ -135,7 +136,7 @@ export function usePrMergeSubmit({
     if (prRef) {
       const commitMessage = messageRef.current.trim();
       return {
-        expectedHeadSha: headSha,
+        expectedHeadSha: normalizeHeadSha(headSha),
         ...(prRef.platform === 'gitlab'
           ? {
               squash: method === 'squash',
@@ -156,13 +157,13 @@ export function usePrMergeSubmit({
       commitTitle: titleRef.current.trim().length > 0 ? titleRef.current.trim() : undefined,
       commitMessage: messageRef.current.trim().length > 0 ? messageRef.current.trim() : undefined,
       deleteBranch: showDeleteBranchToggle ? deleteBranch : false,
-      expectedHeadSha: headSha,
+      expectedHeadSha: normalizeHeadSha(headSha),
     };
   }
 
   function buildAutoMergeInput(): EnableAutoMergeVars {
     if (prRef) {
-      return { expectedHeadSha: headSha };
+      return { expectedHeadSha: normalizeHeadSha(headSha) };
     }
     const autoMethod: 'MERGE' | 'SQUASH' | 'REBASE' = (() => {
       if (method === 'merge') {
@@ -178,7 +179,7 @@ export function usePrMergeSubmit({
       method: autoMethod,
       commitTitle: titleRef.current.trim().length > 0 ? titleRef.current.trim() : undefined,
       commitMessage: messageRef.current.trim().length > 0 ? messageRef.current.trim() : undefined,
-      expectedHeadOid: headSha,
+      expectedHeadOid: normalizeHeadSha(headSha),
     };
   }
 

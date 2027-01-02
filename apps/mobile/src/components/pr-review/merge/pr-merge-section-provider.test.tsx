@@ -63,15 +63,18 @@ const BITBUCKET_REF: ProviderPrRef = {
   prId: 42,
 };
 
+const HEAD_SHA = 'abc123def456';
+
 async function mount(
   prRef: ProviderPrRef,
-  state: 'open' | 'closed' | 'merged'
+  state: 'open' | 'closed' | 'merged',
+  headSha = HEAD_SHA
 ): Promise<TestRenderer.ReactTestRenderer> {
   let renderer: TestRenderer.ReactTestRenderer | null = null;
   await act(async () => {
     await Promise.resolve();
     renderer = TestRenderer.create(
-      createElement(PrMergeSectionProvider, { prRef, state, headSha: 'a'.repeat(40) })
+      createElement(PrMergeSectionProvider, { prRef, headSha, state })
     );
   });
   // eslint-disable-next-line typescript-eslint/no-unnecessary-condition -- the closure assignment cannot cross into TS's narrow
@@ -134,7 +137,7 @@ describe('PrMergeSectionProvider (s6)', () => {
       findButton(renderer, 'Merge')?.();
     });
     expect(routerPush).toHaveBeenCalledWith(
-      `/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=merge&expectedHeadSha=${'a'.repeat(40)}`
+      `/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=merge&expectedHeadSha=${HEAD_SHA}`
     );
     renderer.unmount();
   });
@@ -145,10 +148,19 @@ describe('PrMergeSectionProvider (s6)', () => {
       findButton(renderer, 'Enable auto-merge')?.();
     });
     expect(routerPush).toHaveBeenCalledWith(
-      `/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=enable-auto-merge&expectedHeadSha=${'a'.repeat(40)}`
+      `/(app)/pr-review/gitlab/group/sub/repo/12/merge?mode=enable-auto-merge&expectedHeadSha=${HEAD_SHA}`
     );
     renderer.unmount();
   });
+
+  it.each(['', '   ', 'head-1'])(
+    'offers no merge CTAs when the overview head SHA is invalid (%j)',
+    async headSha => {
+      const renderer = await mount(GITLAB_REF, 'open', headSha);
+      expect(renderer.root.findAll(node => String(node.type) === 'Button')).toHaveLength(0);
+      renderer.unmount();
+    }
+  );
 
   it('renders only the closed sentence with provider wording on a closed GitLab merge request', async () => {
     const renderer = await mount(GITLAB_REF, 'closed');

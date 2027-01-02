@@ -184,6 +184,59 @@ function traceStorageCalls(storage: DurableObjectStorage): {
   };
 }
 
+type BulkWriteCall = {
+  method: 'delete' | 'put';
+  keys: number;
+  batched: boolean;
+};
+
+function traceBulkWrites(storage: DurableObjectStorage): {
+  calls: BulkWriteCall[];
+  restore: () => void;
+} {
+  const calls: BulkWriteCall[] = [];
+  const restoreDelete = patchStorageMethod(
+    storage,
+    'delete',
+    original =>
+      function (this: unknown, ...args: unknown[]) {
+        const keys = args[0];
+        calls.push({
+          method: 'delete',
+          keys: Array.isArray(keys) ? keys.length : 1,
+          batched: Array.isArray(keys),
+        });
+        return original.apply(this, args);
+      }
+  );
+  const restorePut = patchStorageMethod(
+    storage,
+    'put',
+    original =>
+      function (this: unknown, ...args: unknown[]) {
+        const entries = args[0];
+        const batched = typeof entries !== 'string';
+        const keyCount =
+          batched && entries !== null && typeof entries === 'object'
+            ? Object.keys(entries).length
+            : 1;
+        calls.push({
+          method: 'put',
+          keys: keyCount,
+          batched,
+        });
+        return original.apply(this, args);
+      }
+  );
+  return {
+    calls,
+    restore: () => {
+      restorePut();
+      restoreDelete();
+    },
+  };
+}
+
 /**
  * One backup row exactly as the previous build held it: the row, its due-index entry and its
  * counters, due now. Returns the immutable R2 key the row owes its write to.
@@ -1493,6 +1546,195 @@ describe('dead-letter backup legacy drain', () => {
       } finally {
         trace.restore();
       }
+    });
+  });
+
+  it('chunks a large expiry sweep into bounded bulk deletes and puts', async () => {
+    const stream = uniqueStream('backup-sweep-bulk-storage');
+    const stub = getStreamDOStub(env, stream);
+    const now = Date.now();
+    const expiredAt = now - ARCHIVE_RETENTION_MS - 60_000;
+    const heldAt = now - 30_000;
+    const bytes = bodyOf('compact metadata payload');
+    const expiredCount = 120;
+    const movedCount = 130;
+    const stamp = (value: number): string => String(value).padStart(15, '0');
+    const expiryPrefix = 'dead_letter_backup_expiry:';
+    const conflictPrefix = 'dead_letter_backup_conflict:';
+    const entries: Record<string, unknown> = {};
+    for (let index = 0; index < expiredCount; index += 1) {
+      const storedKey = `expired-${String(index).padStart(4, '0')}`;
+      entries[conflictPrefix + storedKey] = {
+        key: storedKey,
+        owner: stream,
+        heldAt: expiredAt,
+        bytes,
+        size: bytes.byteLength,
+        conflict: { detail: 'content', at: expiredAt },
+      };
+      entries[`${expiryPrefix}${stamp(expiredAt)}:c:${storedKey}`] = {
+        lane: 'conflict',
+        at: expiredAt,
+        size: bytes.byteLength,
+        malformed: false,
+        log: { queue: null, stream: null, fromSeq: null, toSeq: null, fate: null },
+        detail: 'content',
+        conflictAt: expiredAt,
+        owner: stream,
+      };
+    }
+    for (let index = 0; index < movedCount; index += 1) {
+      const storedKey = `moved-${String(index).padStart(4, '0')}`;
+      entries[conflictPrefix + storedKey] = {
+        key: storedKey,
+        owner: stream,
+        heldAt,
+        bytes,
+        size: bytes.byteLength,
+        conflict: { detail: 'content', at: heldAt },
+      };
+      entries[`${expiryPrefix}${stamp(expiredAt)}:c:${storedKey}`] = {
+        lane: 'conflict',
+        at: heldAt,
+        size: bytes.byteLength,
+        malformed: false,
+        log: { queue: null, stream: null, fromSeq: null, toSeq: null, fate: null },
+        detail: 'content',
+        conflictAt: heldAt,
+        owner: stream,
+      };
+    }
+    await runInDurableObject(stub, async (_instance, state) => {
+      const keys = Object.keys(entries);
+      for (let index = 0; index < keys.length; index += 64) {
+        const chunk: Record<string, unknown> = {};
+        for (const key of keys.slice(index, index + 64)) chunk[key] = entries[key];
+        await state.storage.put(chunk);
+      }
+      await state.storage.put(DEAD_LETTER_BACKUP_COUNTERS_KEY, {
+        rows: expiredCount + movedCount,
+        bytes: bytes.byteLength * (expiredCount + movedCount),
+        conflicts: expiredCount + movedCount,
+        unpaged: 0,
+      });
+      await state.storage.put('dead_letter_backup_expiry_migration', {
+        active: null,
+        activeDone: true,
+        conflicts: null,
+        conflictsDone: true,
+      });
+    });
+
+    let bulkCalls: BulkWriteCall[] = [];
+    await runInDurableObject(stub, async (_instance, state) => {
+      const live: BackupContext = {
+        storage: state.storage,
+        bucket: env.AUDIT_ARCHIVE,
+        ownsStream: () => true,
+        noteStream: async () => {},
+        serialiseState: work => work(),
+        backoffMs: () => 1_000,
+      };
+      const counters = await state.storage.get<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY);
+      const trace = traceBulkWrites(state.storage);
+      try {
+        await drain(live, counters);
+        bulkCalls = [...trace.calls];
+      } finally {
+        trace.restore();
+      }
+    });
+
+    const deleteCalls = bulkCalls.filter(call => call.method === 'delete');
+    const putCalls = bulkCalls.filter(call => call.method === 'put');
+    expect(bulkCalls.every(call => call.batched && call.keys > 0 && call.keys <= 128)).toBe(true);
+    expect(deleteCalls.map(call => call.keys)).toEqual([128, 128, 114]);
+    expect(putCalls.map(call => call.keys)).toEqual([128, 3]);
+    const state = await backupState(stub);
+    expect(state.active).toEqual([]);
+    expect(state.conflicts).toHaveLength(movedCount);
+    expect(state.counters).toEqual({
+      rows: movedCount,
+      bytes: bytes.byteLength * movedCount,
+      conflicts: movedCount,
+      unpaged: 0,
+      page: EMPTY_PAGE,
+    });
+    await runInDurableObject(stub, async (_instance, storage) => {
+      expect((await storage.storage.list({ prefix: expiryPrefix })).size).toBe(movedCount);
+    });
+  });
+
+  it('chunks expiry-index backfill writes into bounded bulk puts', async () => {
+    const stream = uniqueStream('backup-backfill-bulk-storage');
+    const stub = getStreamDOStub(env, stream);
+    const now = Date.now();
+    const heldAt = now - 30_000;
+    const bytes = bodyOf('legacy bulk payload');
+    const total = 200;
+    const entries: Record<string, unknown> = {};
+    for (let index = 0; index < total; index += 1) {
+      const key = `legacy-${String(index).padStart(4, '0')}`;
+      entries[`dead_letter_backup_conflict:${key}`] = {
+        key,
+        owner: stream,
+        heldAt,
+        bytes,
+        size: bytes.byteLength,
+        conflict: { detail: 'content', at: heldAt },
+      };
+    }
+    await runInDurableObject(stub, async (_instance, state) => {
+      const keys = Object.keys(entries);
+      for (let index = 0; index < keys.length; index += 64) {
+        const chunk: Record<string, unknown> = {};
+        for (const key of keys.slice(index, index + 64)) chunk[key] = entries[key];
+        await state.storage.put(chunk);
+      }
+      await state.storage.put(DEAD_LETTER_BACKUP_COUNTERS_KEY, {
+        rows: total,
+        bytes: bytes.byteLength * total,
+        conflicts: total,
+        unpaged: 0,
+      });
+    });
+
+    let bulkCalls: BulkWriteCall[] = [];
+    await runInDurableObject(stub, async (_instance, state) => {
+      const live: BackupContext = {
+        storage: state.storage,
+        bucket: env.AUDIT_ARCHIVE,
+        ownsStream: () => true,
+        noteStream: async () => {},
+        serialiseState: work => work(),
+        backoffMs: () => 1_000,
+      };
+      const counters = await state.storage.get<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY);
+      const trace = traceBulkWrites(state.storage);
+      try {
+        await drain(live, counters);
+        bulkCalls = [...trace.calls];
+      } finally {
+        trace.restore();
+      }
+    });
+
+    expect(bulkCalls.every(call => call.method === 'put' && call.batched)).toBe(true);
+    expect(bulkCalls.every(call => call.keys > 0 && call.keys <= 128)).toBe(true);
+    expect(bulkCalls.map(call => call.keys)).toEqual([128, 73]);
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(await isBackupExpiryIndexReady(state.storage)).toBe(true);
+      const expiry = await state.storage.list({ prefix: 'dead_letter_backup_expiry:' });
+      const raw = await state.storage.list({ prefix: 'dead_letter_backup_conflict:' });
+      expect(expiry.size).toBe(total);
+      expect(raw.size).toBe(total);
+    });
+    const state = await backupState(stub);
+    expect(state.counters).toEqual({
+      rows: total,
+      bytes: bytes.byteLength * total,
+      conflicts: total,
+      unpaged: 0,
     });
   });
 

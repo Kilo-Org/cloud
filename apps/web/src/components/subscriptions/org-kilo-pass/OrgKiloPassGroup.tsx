@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { formatDateLabel } from '../helpers';
 import { formatOrgPassMoney } from './formatters';
-import { toCondition, toOrgKiloPassTerms } from './mappers';
+import { toCondition } from './mappers';
 import { OrgKiloPassGroupShell } from './OrgKiloPassGroupShell';
 import { OrgKiloPassSubscriptionCard } from './OrgKiloPassSubscriptionCard';
 
@@ -26,7 +26,7 @@ export function OrgKiloPassGroup({
   );
   const summary = summaryQuery.data;
   const agreement = summary?.agreement;
-  const terms = agreement ? toOrgKiloPassTerms(agreement) : null;
+  const terms = agreement ? agreement.terms : null;
   const commercialState = summary?.commercialState ?? undefined;
   const condition = toCondition(summary?.processingCondition ?? null);
   const isEnded = commercialState === 'ended';

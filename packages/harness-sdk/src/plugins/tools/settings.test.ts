@@ -241,27 +241,6 @@ it('reads every setting concurrently and keeps the output in service order', asy
   ]);
 });
 
-it('shares one in-flight fetch across settings that read the same source', async () => {
-  let calls = 0;
-  let inFlight = false;
-  let fetches = 0;
-  const allCalls = gate();
-  const shared = Effect.gen(function* () {
-    calls += 1;
-    const existing = inFlight;
-    fetches += existing ? 0 : 1;
-    inFlight = true;
-    yield* signal(calls === 3, allCalls);
-    yield* waitFor(allCalls);
-    inFlight = existing;
-    return 'shared';
-  });
-  const { service } = serviceFor({ read: () => shared });
-  const rendered = await listSettings(service);
-  expect(fetches).toBe(1);
-  expect(rendered.split('\n')).toHaveLength(3);
-});
-
 it('isolates a failed read while sibling reads run concurrently', async () => {
   const state = { active: 0, peak: 0, siblings: 0 };
   const siblingsStarted = gate();

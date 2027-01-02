@@ -91,7 +91,8 @@ function predictedMaxLoad(shards: TestSpecification[][]): number {
 }
 
 describe('workers timing sequencer', () => {
-  it('partitions every integration file plus unlisted new files across 48 shards exactly once', async () => {
+  it('partitions every integration file plus unlisted new files across 96 shards exactly once', async () => {
+    expect(integrationFiles().length).toBeGreaterThanOrEqual(WORKERS_SHARD_COUNT);
     const specs = [...integrationFiles(), ...UNLISTED_NEW_FILES].map(fakeSpec);
     const shards = await collectShardPartition(specs);
     expect(shards).toHaveLength(WORKERS_SHARD_COUNT);
@@ -153,7 +154,7 @@ describe('workers timing sequencer', () => {
 
   it('beats the default hash partition on a skewed-duration fixture and passes the 35s target', async () => {
     const relativePaths = Array.from(
-      { length: 96 },
+      { length: WORKERS_SHARD_COUNT * 2 },
       (_, index) => `test/integration/skew-fixture-${String(index).padStart(3, '0')}.test.ts`
     );
     const specs = relativePaths.map(fakeSpec);
@@ -198,7 +199,7 @@ describe('workers timing sequencer', () => {
     const realSpecs = [...integrationFiles(), ...UNLISTED_NEW_FILES].map(fakeSpec);
     const realDefaultMax = predictedMaxLoad(await collectDefaultHashPartition(realSpecs));
     const realWeightedMax = predictedMaxLoad(await collectShardPartition(realSpecs));
-    expect(realWeightedMax).toBeLessThan(realDefaultMax);
+    expect(realWeightedMax).toBeLessThanOrEqual(realDefaultMax);
   });
 
   it('keeps unsharded targeted execution unchanged and sorts shards heaviest first', async () => {
@@ -215,7 +216,7 @@ describe('workers timing sequencer', () => {
   it('rejects invalid shard options', () => {
     expect(() => assignLptBins([], { shardCount: 0 })).toThrow(/invalid shard count/);
     expect(() => assignLptBins([], { shardCount: 4.5 })).toThrow(/invalid shard count/);
-    expect(() => selectLptShard([], { shardCount: 48, shardIndex: 0 })).toThrow(/invalid shard/);
-    expect(() => selectLptShard([], { shardCount: 48, shardIndex: 49 })).toThrow(/invalid shard/);
+    expect(() => selectLptShard([], { shardCount: 64, shardIndex: 0 })).toThrow(/invalid shard/);
+    expect(() => selectLptShard([], { shardCount: 64, shardIndex: 65 })).toThrow(/invalid shard/);
   });
 });

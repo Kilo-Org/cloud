@@ -25,11 +25,14 @@ import {
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { redactErrorForLog } from '@kilocode/worker-utils';
 import { logger } from './logger.js';
+import { hasUnsafeTargetEncoding, isLocalFacadeUrl } from './kilo/kilo-targets.js';
 import {
   resolveRuntimeCredentialProxyRoute,
   type RuntimeCredentialProxyRoute,
 } from './kilo/runtime-credential-proxy-routes.js';
 import { RUNTIME_CREDENTIAL_PROXY_AUDIENCE } from './shared/runtime-credential-proxy-handle.js';
+
+export { isLocalFacadeUrl };
 
 const sessionClaimsSchema = z
   .object({
@@ -657,14 +660,8 @@ export function runtimeCredentialProxyBaseUrl(workerUrl: string): string | null 
  * deployment prefix), never an API route. Older Kilo releases append their own
  * `/api/...` paths while newer releases normalize configured bases first.
  */
-const LOCAL_FACADE_HOSTNAMES = new Set(['localhost', '127.0.0.1', 'host.docker.internal']);
-
-export function isLocalFacadeUrl(url: URL): boolean {
-  return LOCAL_FACADE_HOSTNAMES.has(url.hostname);
-}
-
 export function runtimeCredentialProxyFacadeBaseUrl(workerUrl: string): string | null {
-  if (hasUnsafeFacadePathEncoding(workerUrl)) return null;
+  if (hasUnsafeTargetEncoding(workerUrl)) return null;
   try {
     const url = new URL(workerUrl);
     const prefix = url.pathname.replace(/\/+$/, '');
@@ -694,30 +691,6 @@ export function gitCommitSigningFacadeUrl(workerUrl: string | undefined): string
   if (!workerUrl) return null;
   const facade = runtimeCredentialProxyFacadeBaseUrl(workerUrl);
   return facade === null ? null : `${facade}/api/git-sign`;
-}
-
-function hasUnsafeFacadePathEncoding(value: string): boolean {
-  let decoded = value;
-  for (let depth = 0; depth < 8; depth++) {
-    if (
-      decoded.includes('\\') ||
-      /%(?:2f|5c)/i.test(decoded) ||
-      /(?:^|\/)(?:\.|%2e){1,2}(?=\/|[?#]|$)/i.test(decoded) ||
-      [...decoded].some(
-        character => character.charCodeAt(0) <= 0x20 || character.charCodeAt(0) === 0x7f
-      )
-    ) {
-      return true;
-    }
-    try {
-      const next = decodeURIComponent(decoded);
-      if (next === decoded) return false;
-      decoded = next;
-    } catch {
-      return true;
-    }
-  }
-  return true;
 }
 
 export function runtimeCredentialProxyUpstream(

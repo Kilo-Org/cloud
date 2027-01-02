@@ -8,6 +8,7 @@ import {
   type GatewayCustomRouterEntry,
 } from '@kilocode/auto-routing-contracts';
 import type { ResolvedAutoModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { resolveCustomRouterOwner } from '@kilocode/web-shared/lib/ai-gateway/auto-model/custom-router';
 import { resolveCatalogVariant } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
 import {
   findCustomRouter,
@@ -195,14 +196,7 @@ export async function checkAutoDecision(params: {
   }
   let dispatchModel = payload.model;
   if (reference) {
-    const owner: CustomRouterOwner | null =
-      reference.scope === 'user'
-        ? params.organizationBot === true
-          ? null
-          : { type: 'user', id: params.userId }
-        : params.organizationId === null
-          ? null
-          : { type: 'org', id: params.organizationId };
+    const owner = resolveCustomRouterOwner(reference, params);
     const pool = await checkSavedPool({ owner, slug: reference.slug, payload });
     if (!pool.ok) return { kind: 'rejected', reason: pool.reason };
     dispatchModel = pool.dispatchModel;

@@ -30,6 +30,7 @@ export const PACKED_TIMEOUT_MINUTES = 30;
 export const MEMBER_TIMEOUT_MINUTES = 8;
 
 export const SPECIAL_SUITES = {
+  '@kilocode/db': range('shard-', 2),
   'cloudflare-sts': [
     'mint-core',
     'mint-policy',
@@ -39,7 +40,7 @@ export const SPECIAL_SUITES = {
     ...range('node-', 4),
   ],
   'cloudflare-internal-read-proxy': range('shard-', 2),
-  'cloudflare-uts': [...range('shard-', 24), ...range('repo-script-', 4)],
+  'cloudflare-uts': [...range('shard-', 24), ...range('repo-script-', 8)],
   'auto-routing-benchmark': [
     ...range('vitest-', 8),
     'deploy-1',
@@ -97,7 +98,9 @@ export const WEIGHTS = {};
   [
     26, 30, 25, 24, 28, 25, 23, 30, 29, 28, 26, 23, 21, 26, 24, 26, 16, 24, 23, 27, 28, 29, 30, 31,
   ].forEach((s, i) => put('cloudflare-uts', `shard-${i + 1}`, s));
-  [30, 30, 30, 30].forEach((s, i) => put('cloudflare-uts', `repo-script-${i + 1}`, s));
+  [29, 29, 29, 29, 29, 29, 29, 29].forEach((s, i) =>
+    put('cloudflare-uts', `repo-script-${i + 1}`, s)
+  );
   [24, 16, 13, 25, 13, 18, 12, 13].forEach((s, i) =>
     put('auto-routing-benchmark', `vitest-${i + 1}`, s)
   );
@@ -115,8 +118,9 @@ export const WEIGHTS = {};
     put('cloudflare-session-sync', `shard-${i + 1}`, s)
   );
   put('cloudflare-session-sync', 'scripts', 14);
+  put('@kilocode/db', 'shard-1', 29);
+  put('@kilocode/db', 'shard-2', 29);
   for (const [name, s] of Object.entries({
-    '@kilocode/db': 35,
     '@kilocode/cloud-agent-profile': 13,
     'event-service': 31,
     'cloudflare-ai-attribution': 5,
@@ -234,9 +238,11 @@ export function commandFor(member, scriptsFiles = null) {
         'repo',
         '--project',
         'script',
-        `--shard=${shard('repo-script-')}/4`,
+        `--shard=${shard('repo-script-')}/8`,
       ];
   }
+  if (name === '@kilocode/db' && suite?.startsWith('shard-'))
+    return ['pnpm', '--filter', name, 'test', `--shard=${shard('shard-')}/2`];
   if (name === 'auto-routing-benchmark') {
     if (suite?.startsWith('vitest-'))
       return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('vitest-')}/8`];
@@ -323,6 +329,9 @@ export function isPackable(member, ctx = {}) {
   if (member.fast) return false;
   if (member.suite === 'python') return false;
   if (ALWAYS_ISOLATED.has(member.name)) return false;
+  // Each UTS repo/script shard runs the Node vitest projects; give every
+  // shard its own isolated job so two never share a packed bin's runner.
+  if (member.name === 'cloudflare-uts' && member.suite?.startsWith('repo-script-')) return false;
   if (member.name === 'cloudflare-session-ingest' && ctx.heartbeatResponsible) return false;
   const suites = SPECIAL_SUITES[member.name];
   if (suites) {
@@ -390,9 +399,12 @@ export function packMatrix(
   const solo = eligible.filter(isHeavyWorkerdSuite);
   const rest = eligible.filter(m => !isHeavyWorkerdSuite(m));
   if (solo.length > MAX_BINS) throw new Error('heavy workerd suites exceed packed bin capacity');
-  // Heavy rows (>TARGET_LANE_SECONDS) occupy a lane of their own; their
-  // solo-lane seconds are not packable, so the exact lane demand is heavy
-  // lanes plus packed light lanes.
+  // Heavy rows (>TARGET_LANE_SECONDS) are contention-sensitive: two heavy
+  // lanes running concurrently in one bin stretch each past its measured
+  // solo duration (35s -> 52-54s). Give every heavy row its own empty solo
+  // bin (lane 0 only, closed to light rows) whenever the bin budget allows;
+  // otherwise pair two heavy rows per bin, and only let light rows share a
+  // bin with a heavy row when even pairing cannot fit under MAX_BINS.
   const heavy = rest.filter(m => memberWeight(m) > TARGET_LANE_SECONDS);
   const light = rest.filter(m => memberWeight(m) <= TARGET_LANE_SECONDS);
   const heavyCount = heavy.length;
@@ -409,10 +421,9 @@ export function packMatrix(
   let maxSameWorkspaceBins = 0;
   for (const [name, count] of heavyByWorkspace) {
     maxHeavyPerWorkspace = Math.max(maxHeavyPerWorkspace, count);
-    // A heavy lane stays alone, and same-workspace rows cannot run in
-    // parallel lanes of one bin, so same-workspace lights need enough
-    // distinct bins (via FFD over their actual weights) without that
-    // workspace's heavy rows.
+    // Same-workspace rows cannot run in parallel lanes of one bin, so
+    // same-workspace lights need enough distinct bins (via FFD over their
+    // actual weights) alongside that workspace's heavy lanes.
     const lightBinsForWorkspace = minLanesForWeights(
       lightWeightsByWorkspace.get(name) ?? [],
       TARGET_LANE_SECONDS
@@ -429,23 +440,25 @@ export function packMatrix(
       minLanesForWeights(list, TARGET_LANE_SECONDS)
     );
   const memberCapBins = Math.ceil(rest.length / MAX_MEMBERS_PER_BIN);
-  const restBinCount =
-    rest.length === 0
+  const lightMemberCapBins = Math.ceil(light.length / MAX_MEMBERS_PER_BIN);
+  const lightBinCount =
+    light.length === 0
       ? 0
-      : Math.min(
-          MAX_BINS - solo.length,
-          Math.max(
-            heavyBins,
-            maxHeavyPerWorkspace,
-            maxSameWorkspaceBins,
-            binsForLanes,
-            maxLightWorkspaceBins,
-            memberCapBins,
-            1
-          )
-        );
-  if (restBinCount * MAX_MEMBERS_PER_BIN < rest.length)
-    throw new Error('eligible rows exceed packed bin capacity');
+      : Math.max(Math.ceil(lightLanes / 2), maxLightWorkspaceBins, lightMemberCapBins, 1);
+  const soloHeavyMode = solo.length + heavyCount + lightBinCount <= MAX_BINS;
+  const pairedHeavyMode = !soloHeavyMode && solo.length + heavyBins + lightBinCount <= MAX_BINS;
+  const emptyBin = () => ({
+    members: [],
+    loads: [0, 0],
+    laneCounts: [0, 0],
+    laneHeavy: [false, false],
+  });
+  const sortMembers = list =>
+    [...list].sort(
+      (a, b) =>
+        memberWeight(b) - memberWeight(a) ||
+        (logicalId(a) < logicalId(b) ? -1 : logicalId(a) > logicalId(b) ? 1 : 0)
+    );
   const soloBins = solo.map(member => {
     const weight = memberWeight(member);
     return {
@@ -455,17 +468,88 @@ export function packMatrix(
       laneHeavy: [weight > TARGET_LANE_SECONDS, false],
     };
   });
-  const bins = Array.from({ length: restBinCount }, () => ({
-    members: [],
-    loads: [0, 0],
-    laneCounts: [0, 0],
-    laneHeavy: [false, false],
-  }));
-  const sorted = [...rest].sort(
-    (a, b) =>
-      memberWeight(b) - memberWeight(a) ||
-      (logicalId(a) < logicalId(b) ? -1 : logicalId(a) > logicalId(b) ? 1 : 0)
-  );
+  let placementMode = soloHeavyMode ? 'solo' : pairedHeavyMode ? 'paired' : 'mixed';
+  let bins = [];
+  let toPlace = [];
+  if (placementMode === 'solo') {
+    for (const member of heavy) {
+      const weight = memberWeight(member);
+      soloBins.push({
+        members: [{ ...member, lane: 0 }],
+        loads: [weight, 0],
+        laneCounts: [1, 0],
+        laneHeavy: [true, false],
+      });
+    }
+    if (lightBinCount * MAX_MEMBERS_PER_BIN < light.length)
+      throw new Error('eligible rows exceed packed bin capacity');
+    bins = Array.from({ length: lightBinCount }, emptyBin);
+    toPlace = light;
+  } else if (placementMode === 'paired') {
+    // Pair heavy rows two per bin in separate lanes. Same-workspace pairs
+    // cannot share a bin, so placement opens an extra pair bin while the
+    // remaining budget allows it.
+    const pairBins = [];
+    const pairBudget = MAX_BINS - solo.length - lightBinCount;
+    let paired = true;
+    for (const member of sortMembers(heavy)) {
+      const weight = memberWeight(member);
+      let choice = null;
+      for (let bi = 0; bi < pairBins.length && !choice; bi++) {
+        for (let lane = 0; lane < 2 && !choice; lane++) {
+          const bin = pairBins[bi];
+          if (bin.laneCounts[lane] !== 0) continue;
+          if (bin.members.some(m => m.name === member.name && m.lane !== lane)) continue;
+          choice = { bi, lane };
+        }
+      }
+      if (!choice) {
+        if (pairBins.length >= pairBudget) {
+          paired = false;
+          break;
+        }
+        pairBins.push(emptyBin());
+        choice = { bi: pairBins.length - 1, lane: 0 };
+      }
+      const bin = pairBins[choice.bi];
+      bin.members.push({ ...member, lane: choice.lane });
+      bin.loads[choice.lane] += weight;
+      bin.laneCounts[choice.lane] += 1;
+      bin.laneHeavy[choice.lane] = true;
+    }
+    if (paired) {
+      if (lightBinCount * MAX_MEMBERS_PER_BIN < light.length)
+        throw new Error('eligible rows exceed packed bin capacity');
+      soloBins.push(...pairBins.filter(bin => bin.members.length > 0));
+      bins = Array.from({ length: lightBinCount }, emptyBin);
+      toPlace = light;
+    } else {
+      // Even pairing exceeded the ceiling: fall back to the mixed layout.
+      placementMode = 'mixed';
+    }
+  }
+  if (placementMode === 'mixed') {
+    const restBinCount =
+      rest.length === 0
+        ? 0
+        : Math.min(
+            MAX_BINS - solo.length,
+            Math.max(
+              heavyBins,
+              maxHeavyPerWorkspace,
+              maxSameWorkspaceBins,
+              binsForLanes,
+              maxLightWorkspaceBins,
+              memberCapBins,
+              1
+            )
+          );
+    if (restBinCount * MAX_MEMBERS_PER_BIN < rest.length)
+      throw new Error('eligible rows exceed packed bin capacity');
+    bins = Array.from({ length: restBinCount }, emptyBin);
+    toPlace = rest;
+  }
+  const sorted = sortMembers(toPlace);
   for (const member of sorted) {
     const weight = memberWeight(member);
     const isHeavy = weight > TARGET_LANE_SECONDS;
@@ -512,11 +596,11 @@ export function packMatrix(
     // cluster), open another bin while the ceiling allows it; never stack a
     // heavy lane or silently drop an obligation.
     if (!choice) {
-      if (solo.length + bins.length >= MAX_BINS)
+      if (soloBins.length + bins.length >= MAX_BINS)
         throw new Error(
           `packed bin capacity of ${MAX_BINS} cannot place ${logicalId(member)} without stacking`
         );
-      bins.push({ members: [], loads: [0, 0], laneCounts: [0, 0], laneHeavy: [false, false] });
+      bins.push(emptyBin());
       choice = { bi: bins.length - 1, lane: 0 };
     }
     const bin = bins[choice.bi];

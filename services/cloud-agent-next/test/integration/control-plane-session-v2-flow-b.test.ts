@@ -427,9 +427,14 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
     });
     const messages = await drainStream(stream);
     // The legacy path keeps the old phase key so old wrappers are unchanged.
-    expect(
-      preparingRows(messages).some(row => row.step === phase && row.action === 'step_started')
-    ).toBe(true);
+    const commandRow = preparingRows(messages).find(
+      row => row.stepId === 'setup_command:0' && row.action === 'step_started'
+    );
+    expect(commandRow).toMatchObject({
+      step: phase,
+      commandIndex: 0,
+      commandCount: 1,
+    });
     stream.close();
   });
 

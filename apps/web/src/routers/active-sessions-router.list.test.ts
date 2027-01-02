@@ -467,7 +467,7 @@ describe('active-sessions-router.list', () => {
     }
   });
 
-  it('returns unenriched sessions when the enrichment DB query fails', async () => {
+  it('fails closed when the enrichment DB query fails', async () => {
     const sessionId = 'ses_active_enrich_db_fail_1234';
     fetchSpy = mockWorkerSessions([
       {
@@ -478,9 +478,8 @@ describe('active-sessions-router.list', () => {
       },
     ]);
 
-    // Force the enrichment Drizzle query to throw. The router must catch
-    // the failure and return the parsed sessions unenriched — NOT an empty
-    // list.
+    // Force the enrichment Drizzle query to throw. The router must fail
+    // closed rather than return unverified sessions.
     const originalSelect = db.select.bind(db);
     const selectSpy = jest.spyOn(db, 'select').mockImplementation(fields => {
       if (
@@ -496,19 +495,11 @@ describe('active-sessions-router.list', () => {
 
     try {
       const caller = await createCallerForUser(regularUser.id);
-      const result = await caller.activeSessions.list();
 
-      expect(result.sessions).toEqual([
-        {
-          id: sessionId,
-          status: 'running',
-          title: 'db fail',
-          connectionId: 'conn-3',
-          createdOnPlatform: undefined,
-          createdAt: undefined,
-          updatedAt: undefined,
-        },
-      ]);
+      await expect(caller.activeSessions.list()).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Failed to resolve the organization context for active sessions',
+      });
     } finally {
       selectSpy.mockRestore();
     }
@@ -806,8 +797,8 @@ describe('active-sessions-router.list', () => {
 
       try {
         await expect(caller.activeSessions.list()).rejects.toMatchObject({
-          code: 'FORBIDDEN',
-          message: 'This organization requires SSO sign-in',
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to resolve the organization context for active sessions',
         });
       } finally {
         selectSpy.mockRestore();
@@ -936,7 +927,7 @@ describe('active-sessions-router.list', () => {
       expect(byId.get(nullTitleId)?.title).toBe('cli live title');
     });
 
-    it('on enrichment DB failure: unfiltered degrades, filtered contexts reject', async () => {
+    it('on enrichment DB failure: all contexts reject', async () => {
       const organization = await createTestOrganization(
         'Active Sessions Enrich Fail Org',
         regularUser.id,
@@ -963,8 +954,8 @@ describe('active-sessions-router.list', () => {
         'session_id' in fields &&
         !('run_open' in fields);
 
-      // Unfiltered: best-effort unenriched passthrough (same contract as the
-      // existing enrichment-failure test). Match the enrichment projection so
+      // Unfiltered: fail closed like the filtered contexts, so unverified
+      // heartbeat rows cannot pass through. Match the enrichment projection so
       // the speculative membership preload is not affected.
       const unfilteredSelectSpy = jest.spyOn(db, 'select').mockImplementation(fields => {
         if (isEnrichmentSelect(fields)) {
@@ -973,18 +964,10 @@ describe('active-sessions-router.list', () => {
         return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
       });
       try {
-        const unfiltered = await caller.activeSessions.list();
-        expect(unfiltered.sessions).toEqual([
-          {
-            id: personalId,
-            status: 'running',
-            title: 'db fail filtered',
-            connectionId: 'conn-fail',
-            createdOnPlatform: undefined,
-            createdAt: undefined,
-            updatedAt: undefined,
-          },
-        ]);
+        await expect(caller.activeSessions.list()).rejects.toMatchObject({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to resolve the organization context for active sessions',
+        });
       } finally {
         unfilteredSelectSpy.mockRestore();
       }

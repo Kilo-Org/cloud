@@ -73,6 +73,7 @@ export function useBrowserViewer() {
   return {
     status: uts?.status ?? 'loading',
     identityPending: user === undefined,
+    identityUnavailable: viewer.kind === 'unavailable',
     id: user?.id,
     kiloUserId: user?.id,
     name: user?.google_user_name,

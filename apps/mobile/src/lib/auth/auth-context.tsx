@@ -65,6 +65,7 @@ import {
   clearSessionScopedState,
   clearSystemSearchIndexOnSignedOutLaunch,
   hasPendingNotificationDismissal,
+  isNotificationDismissalFailure,
   retryPendingNotificationDismissal,
 } from '@/lib/auth/session-scoped-state';
 import { takeAccountIndependentLaunchUrl } from '@/lib/native-launcher-surfaces';
@@ -184,33 +185,30 @@ const BOUNDARY_CLEAR_TIMEOUT_MS = 5000;
 /**
  * Clears the session-scoped state and waits for its device-wide and durable
  * deletes, so the next account is published over an empty device. The wait is
- * bounded: a native clear that never answers rejects the wait so the sign-in
- * boundary can apply its incomplete-clear guard without hanging.
+ * bounded: a native clear that never answers must not hold the sign-in screen.
+ * When the sign-in boundary asks to fail on timeout, an unanswered clear rejects
+ * the wait so the incomplete-clear guard applies without hanging. The late
+ * clear stays observed after a timeout wins the race, so a rejection that
+ * arrives later is never unhandled.
  */
-async function clearSessionScopedStateBounded(): Promise<void> {
-  const state = { timedOut: false };
-  const { promise: timeout, resolve } = Promise.withResolvers<'timeout'>();
+async function clearSessionScopedStateBounded(
+  options: {
+    readonly failOnTimeout?: boolean;
+  } = {}
+): Promise<void> {
+  const { failOnTimeout = false } = options;
+  const clearing = clearSessionScopedState();
+  void Promise.allSettled([clearing]);
+  const { promise: timeout, reject, resolve } = Promise.withResolvers<undefined>();
   const timer = setTimeout(() => {
-    state.timedOut = true;
-    resolve('timeout');
+    if (failOnTimeout) {
+      reject(new Error('Timed out clearing session-scoped state'));
+    } else {
+      resolve(undefined);
+    }
   }, BOUNDARY_CLEAR_TIMEOUT_MS);
   try {
-    const clearing = (async () => {
-      try {
-        await clearSessionScopedState();
-        return 'cleared' as const;
-      } catch (error) {
-        if (state.timedOut) {
-          // A clear that rejects after the timeout must not become an unhandled rejection.
-          return 'cleared' as const;
-        }
-        throw error;
-      }
-    })();
-    const outcome = await Promise.race([clearing, timeout]);
-    if (outcome === 'timeout') {
-      throw new Error('Session-scoped state clear timed out.');
-    }
+    await Promise.race([clearing, timeout]);
   } finally {
     clearTimeout(timer);
   }
@@ -517,21 +515,27 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // killed around the account switch cannot restore the new session over
           // the previous account's stored state.
           clearAccountPreferences();
-          const teardownResults = await Promise.allSettled([
+          const sessionClears = await Promise.allSettled([
             clearToolSummaryTranslations(),
             clearSessionAttentionForSignOut(),
             clearCacheScopeForSignOut(readCachedUserId(queryClient)),
             clearAccountTelemetry(),
-            clearSessionScopedStateBounded(),
+            clearSessionScopedStateBounded({ failOnTimeout: true }),
           ]);
-          const sessionScopedResult = teardownResults[4];
-          if (sessionScopedResult.status === 'rejected') {
-            const crossAccountSwitch =
-              !previousSignOut &&
-              leavingSshAccountId !== null &&
-              leavingSshAccountId !== session.subject.userId;
-            if (crossAccountSwitch || (await hasPendingNotificationDismissal())) {
-              throw sessionScopedResult.reason;
+          const failedSessionClear = sessionClears[4];
+          if (failedSessionClear.status === 'rejected') {
+            let shouldThrow = true;
+            if (isNotificationDismissalFailure(failedSessionClear.reason)) {
+              const crossAccountSwitch =
+                !previousSignOut &&
+                leavingSshAccountId !== null &&
+                leavingSshAccountId !== session.subject.userId;
+              if (!crossAccountSwitch && !(await hasPendingNotificationDismissal())) {
+                shouldThrow = false;
+              }
+            }
+            if (shouldThrow) {
+              throw failedSessionClear.reason;
             }
           }
         });

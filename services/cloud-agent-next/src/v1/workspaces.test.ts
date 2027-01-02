@@ -307,6 +307,18 @@ function layers(): SandboxLayers {
   };
 }
 
+it('persists placement without a duplicate provider field', () => {
+  const spec = workspaceSpecFor({
+    owner: { userId: 'user-1', orgId: null },
+    label: null,
+    idleTimeoutSeconds: 120,
+    layers: { ...layers(), egressMode: 'allowlist', egressAllowlist: ['example.com'] },
+  });
+  expect(spec.provider).toBe('kilo-managed');
+  expect(spec.placement).toEqual({ egressMode: 'allowlist', egressAllowlist: ['example.com'] });
+  expect(spec.idleTimeoutMs).toBe(120_000);
+});
+
 it('conceals other sandboxes of the same user, tenant and repository from a Factory grant', async () => {
   const principal = { userId: 'user-1', orgId: crypto.randomUUID() };
   const factory = {

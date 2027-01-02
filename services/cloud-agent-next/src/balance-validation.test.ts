@@ -15,8 +15,8 @@ import {
   extractProcedureName,
   extractProcedureNames,
   extractBalanceRequestScope,
+  isBatchTrpcRequest,
   readTrpcCalls,
-  extractOrgIdFromUrl,
   BALANCE_REQUIRED_MUTATIONS,
 } from './balance-validation.js';
 import type { Env } from './types.js';
@@ -1459,7 +1459,67 @@ describe('balance-validation', () => {
     );
   });
 
+  describe('isBatchTrpcRequest', () => {
+    it('treats batch=1 as a batch request', () => {
+      expect(isBatchTrpcRequest(new URL('https://worker.test/trpc/start?batch=1'))).toBe(true);
+    });
+
+    it.each([
+      'https://worker.test/trpc/start',
+      'https://worker.test/trpc/start?batch=false',
+      'https://worker.test/trpc/start?batch=true',
+      'https://worker.test/trpc/start?batch=0',
+      'https://worker.test/trpc/start?batch=1,',
+      'https://worker.test/trpc/start?batch=',
+    ])('treats %s as a non-batch request', url => {
+      expect(isBatchTrpcRequest(new URL(url))).toBe(false);
+    });
+  });
+
   describe('readTrpcCalls', () => {
+    it('parses comma-separated procedures and keyed inputs for batch=1', async () => {
+      const request = new Request('https://worker.test/trpc/start%2Csend?batch=1', {
+        method: 'POST',
+        body: JSON.stringify({
+          0: { options: { kilocodeOrganizationId: 'org-a' } },
+          1: { id: 'b' },
+        }),
+      });
+
+      await expect(readTrpcCalls(request, new URL(request.url))).resolves.toEqual({
+        success: true,
+        isBatch: true,
+        calls: [
+          { procedure: 'start', input: { options: { kilocodeOrganizationId: 'org-a' } } },
+          { procedure: 'send', input: { id: 'b' } },
+        ],
+      });
+    });
+
+    it.each(['true', '0', '1,', 'false', ''])(
+      'reads a single-procedure input for batch=%s',
+      async batch => {
+        const request = new Request(
+          `https://worker.test/trpc/start?batch=${encodeURIComponent(batch)}`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ options: { kilocodeOrganizationId: 'org-a' } }),
+          }
+        );
+
+        await expect(readTrpcCalls(request, new URL(request.url))).resolves.toEqual({
+          success: true,
+          isBatch: false,
+          calls: [
+            {
+              procedure: 'start',
+              input: { options: { kilocodeOrganizationId: 'org-a' } },
+            },
+          ],
+        });
+      }
+    );
+
     it('maps each batch input by call index', async () => {
       const request = new Request('https://worker.test/trpc/start%2Csend?batch=1', {
         method: 'POST',
@@ -1627,64 +1687,6 @@ describe('balance-validation', () => {
     it('returns an empty scope for non-object inputs', () => {
       expect(extractBalanceRequestScope('start', null)).toEqual({});
       expect(extractBalanceRequestScope('start', 'start')).toEqual({});
-    });
-  });
-
-  describe('extractOrgIdFromUrl', () => {
-    it('extracts orgId from basic URL with simple string value', () => {
-      const input = { kilocodeOrganizationId: 'org-123' };
-      const url = new URL(
-        `https://example.com/trpc/test?input=${encodeURIComponent(JSON.stringify(input))}`
-      );
-      expect(extractOrgIdFromUrl(url)).toBe('org-123');
-    });
-
-    it('handles URL-encoded values without double-decoding (regression test)', () => {
-      // This canary string was used to detect the original double-decoding bug.
-      // When URL-encoded:
-      // - `%` in `95%` becomes `%25`
-      // - `+` becomes `%2B`
-      // If double-decoding occurred, `%25` would incorrectly become `%`
-      const canaryString = 'decode test +95% and 75%';
-      const input = { kilocodeOrganizationId: canaryString };
-      const url = new URL(
-        `https://example.com/trpc/test?input=${encodeURIComponent(JSON.stringify(input))}`
-      );
-
-      // url.searchParams.get() decodes once, and JSON.parse handles the rest
-      // The function should NOT double-decode
-      expect(extractOrgIdFromUrl(url)).toBe(canaryString);
-    });
-
-    it('returns undefined when input parameter is missing', () => {
-      const url = new URL('https://example.com/trpc/test');
-      expect(extractOrgIdFromUrl(url)).toBeUndefined();
-    });
-
-    it('throws an error when input parameter is invalid JSON', () => {
-      const url = new URL('https://example.com/trpc/test?input=not-valid-json');
-      expect(() => extractOrgIdFromUrl(url)).toThrow('Failed to parse tRPC input');
-    });
-
-    it('returns undefined when kilocodeOrganizationId field is missing from input', () => {
-      const input = { sessionId: 'session-456' };
-      const url = new URL(
-        `https://example.com/trpc/test?input=${encodeURIComponent(JSON.stringify(input))}`
-      );
-      expect(extractOrgIdFromUrl(url)).toBeUndefined();
-    });
-
-    it('returns undefined when kilocodeOrganizationId is not a string', () => {
-      const input = { kilocodeOrganizationId: 12345 };
-      const url = new URL(
-        `https://example.com/trpc/test?input=${encodeURIComponent(JSON.stringify(input))}`
-      );
-      expect(extractOrgIdFromUrl(url)).toBeUndefined();
-    });
-
-    it('returns undefined when input is null', () => {
-      const url = new URL(`https://example.com/trpc/test?input=${encodeURIComponent('null')}`);
-      expect(extractOrgIdFromUrl(url)).toBeUndefined();
     });
   });
 

@@ -139,33 +139,14 @@ export async function createAccountLinkingSession(params: {
   return { fingerprint, openAiIntentId, bindingCookie };
 }
 
-export async function getAccountLinkingSession(
-  expectedFingerprint?: string
-): Promise<AccountLinkingSession | null> {
-  const result = await readAccountLinkingSession(false, expectedFingerprint);
-  // A scoped connect is authorized only by its stored, single-use intent.
-  return result?.session.openAiIntentId === undefined ? (result?.session ?? null) : null;
-}
-
 export async function peekAccountLinkingSession() {
-  const result = await readAccountLinkingSession(true);
-  if (result?.fingerprint === undefined) return null;
-  return { session: result.session, fingerprint: result.fingerprint };
-}
-
-async function readAccountLinkingSession(peek: boolean, expectedFingerprint?: string) {
   const cookieStore = await cookies();
   const sessionCookie = cookieStore.get(LINKING_COOKIE_NAME);
 
   if (!sessionCookie?.value) {
     return null;
   }
-  const fingerprint =
-    peek || expectedFingerprint !== undefined
-      ? createHash('sha256').update(sessionCookie.value).digest('hex')
-      : undefined;
-  if (expectedFingerprint !== undefined && fingerprint !== expectedFingerprint) return null;
-  if (!peek) await clearAccountLinkingSession();
+  const fingerprint = createHash('sha256').update(sessionCookie.value).digest('hex');
 
   let payload: unknown;
   try {

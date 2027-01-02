@@ -1,10 +1,8 @@
-import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { dirname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { promisify } from 'node:util';
 import { z } from 'zod';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import {
@@ -12,6 +10,17 @@ import {
   awsStackProxyEnvV2Schema,
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import { isEntrypoint } from './entrypoint.js';
+import {
+  abortError,
+  assertValidCommandTimeout,
+  CommandTimeoutError,
+  DEFAULT_COMMAND_TIMEOUT_MS,
+  DEFAULT_RESTART_TIMEOUT_MS,
+  restartProxyService,
+  runCommand,
+  throwIfAborted,
+  type CommandOptions,
+} from './proxy-command.js';
 import {
   createInstanceRole,
   createProxyControlAws,
@@ -34,8 +43,13 @@ export {
   DEFAULT_READY_FILE,
   DEFAULT_SIGNAL_MARKER_FILE,
 };
-
-const execFileAsync = promisify(execFile);
+export {
+  CommandTimeoutError,
+  DEFAULT_COMMAND_TIMEOUT_MS,
+  DEFAULT_RESTART_TIMEOUT_MS,
+  restartProxyService,
+};
+export type { CommandOptions };
 
 export interface ProxyClaimConfig {
   installationId: string;
@@ -56,8 +70,8 @@ export interface ProxyClaimDeps {
   identity: InstanceIdentity;
   networkState: () => Promise<InstanceNetworkState>;
   aws: ProxyControlAws;
-  configureLocalAddress: (address: string) => Promise<void>;
-  removeLocalAddress: (address: string) => Promise<void>;
+  configureLocalAddress: (address: string, signal?: AbortSignal) => Promise<void>;
+  removeLocalAddress: (address: string, signal?: AbortSignal) => Promise<void>;
   writeExpectedEgressIp: (path: string, publicIp: string) => Promise<void>;
   readExpectedEgressIp: (path: string) => Promise<string | undefined>;
   hasReadyMarker: (path: string) => Promise<boolean>;
@@ -75,9 +89,9 @@ export interface ProxyClaimDeps {
   hasClaimYielded: (path: string) => Promise<boolean>;
   writeClaimYielded: (path: string) => Promise<void>;
   removeClaimYielded: (path: string) => Promise<void>;
-  restartProxy: () => Promise<void>;
+  restartProxy: (signal?: AbortSignal) => Promise<void>;
   /** Whether kilo-proxy.service is running, so a failed boot claim can be recovered. */
-  proxyRunning: () => Promise<boolean>;
+  proxyRunning: (signal?: AbortSignal) => Promise<boolean>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   assignTimeoutMs?: number;
@@ -331,7 +345,9 @@ async function acquireClaimWithoutTakeover(
     throwIfAborted(signal);
     await deps.writeClaimYielded(yieldedFile);
     throwIfAborted(signal);
-    await deps.removeLocalAddress(proxyAddress).catch(() => {});
+    await (
+      signal ? deps.removeLocalAddress(proxyAddress, signal) : deps.removeLocalAddress(proxyAddress)
+    ).catch(() => {});
     if (
       shouldReleasePrivateIp({
         observedHolders,
@@ -442,7 +458,9 @@ async function acquireClaimWithoutTakeover(
     }
 
     throwIfAborted(signal);
-    await deps.configureLocalAddress(proxyAddress);
+    await (signal
+      ? deps.configureLocalAddress(proxyAddress, signal)
+      : deps.configureLocalAddress(proxyAddress));
     awaitingImdsOwnership = true;
     try {
       await waitForImdsOwnership({
@@ -456,8 +474,13 @@ async function acquireClaimWithoutTakeover(
       });
     } catch (error) {
       if (signal?.aborted) throw error;
-      await deps.removeLocalAddress(proxyAddress).catch(() => {});
+      await (
+        signal
+          ? deps.removeLocalAddress(proxyAddress, signal)
+          : deps.removeLocalAddress(proxyAddress)
+      ).catch(() => {});
       awaitingImdsOwnership = false;
+      throwIfAborted(signal);
       const raced = await describeClaimState(deps, signal).catch(() => undefined);
       if (raced) {
         const racedOwner = peerClaimOwner({
@@ -476,11 +499,17 @@ async function acquireClaimWithoutTakeover(
   } catch (error) {
     if (!signal?.aborted) {
       if (awaitingImdsOwnership) {
-        await deps.removeLocalAddress(proxyAddress).catch(() => {});
+        await (
+          signal
+            ? deps.removeLocalAddress(proxyAddress, signal)
+            : deps.removeLocalAddress(proxyAddress)
+        ).catch(() => {});
       }
       if (newlyAssignedPrivateIp) {
         newlyAssignedPrivateIp = false;
-        await unassignPrivateIp().catch(() => {});
+        if (!signal?.aborted) {
+          await unassignPrivateIp().catch(() => {});
+        }
       }
     }
     throw error;
@@ -750,14 +779,6 @@ export interface ProxyClaimReconcileLoopOptions {
   onError?: (error: unknown) => void;
 }
 
-function abortError(signal: AbortSignal): unknown {
-  return signal.reason ?? new DOMException('The operation was aborted', 'AbortError');
-}
-
-function throwIfAborted(signal?: AbortSignal) {
-  if (signal?.aborted) throw abortError(signal);
-}
-
 function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;
   if (signal.aborted) {
@@ -889,9 +910,11 @@ export async function proxyClaimReconcile(
     await deps.removeClaimYielded(yieldedFile).catch(() => {});
     throwIfAborted(signal);
     // Re-assert local address in case DHCP lease renewal flushed the secondary /32.
-    await deps.configureLocalAddress(deps.config.proxyAddress);
+    await (signal
+      ? deps.configureLocalAddress(deps.config.proxyAddress, signal)
+      : deps.configureLocalAddress(deps.config.proxyAddress));
     throwIfAborted(signal);
-    if (!(await deps.proxyRunning())) {
+    if (!(await (signal ? deps.proxyRunning(signal) : deps.proxyRunning()))) {
       throwIfAborted(signal);
       // The boot claim can fail on a transient preflight while the ENI still owns both
       // addresses, and systemd then never starts the dependent proxy. Mark the confirmed
@@ -899,7 +922,7 @@ export async function proxyClaimReconcile(
       // not run the takeover claim. Then start the proxy.
       await deps.writeClaimConfirmed(confirmedFile);
       throwIfAborted(signal);
-      await deps.restartProxy();
+      await (signal ? deps.restartProxy(signal) : deps.restartProxy());
       return { action: 'started' };
     }
     return { action: 'healthy' };
@@ -909,7 +932,11 @@ export async function proxyClaimReconcile(
   throwIfAborted(signal);
   await deps.removeReadyMarker(readyFile).catch(() => {});
   throwIfAborted(signal);
-  await deps.removeLocalAddress(deps.config.proxyAddress).catch(() => {});
+  await (
+    signal
+      ? deps.removeLocalAddress(deps.config.proxyAddress, signal)
+      : deps.removeLocalAddress(deps.config.proxyAddress)
+  ).catch(() => {});
 
   throwIfAborted(signal);
   const result = await acquireClaimWithoutTakeover(deps, {
@@ -935,12 +962,12 @@ export async function proxyClaimReconcile(
   throwIfAborted(signal);
   await deps.removeClaimYielded(yieldedFile).catch(() => {});
   throwIfAborted(signal);
-  await deps.restartProxy();
+  await (signal ? deps.restartProxy(signal) : deps.restartProxy());
   return { action: result.hadPrivateIp ? 'reassociated_eip' : 'reclaimed' };
 }
 
-async function defaultNetworkDevice(): Promise<string> {
-  const { stdout } = await execFileAsync('ip', ['-o', 'route', 'show', 'default']);
+async function defaultNetworkDevice(options: CommandOptions = {}): Promise<string> {
+  const stdout = await runCommand('ip', ['-o', 'route', 'show', 'default'], options);
   const match = /\bdev\s+([^\s]+)/.exec(stdout);
   if (!match?.[1]) throw new Error('Default network interface not found');
   return match[1];
@@ -955,8 +982,12 @@ export function hasKernelAddress(
   );
 }
 
-async function replaceKernelAddress(address: string, dev: string) {
-  await execFileAsync('ip', ['addr', 'replace', `${address}/32`, 'dev', dev, 'noprefixroute']);
+async function replaceKernelAddress(address: string, dev: string, options: CommandOptions = {}) {
+  await runCommand(
+    'ip',
+    ['addr', 'replace', `${address}/32`, 'dev', dev, 'noprefixroute'],
+    options
+  );
 }
 
 export async function configureKernelAddress(
@@ -965,23 +996,45 @@ export async function configureKernelAddress(
     interfaces?: ReturnType<typeof networkInterfaces>;
     defaultDevice?: () => Promise<string>;
     replaceAddress?: (address: string, dev: string) => Promise<void>;
+    timeoutMs?: number;
+    signal?: AbortSignal;
   } = {}
 ) {
+  const commandOptions: CommandOptions = {
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+  };
+  throwIfAborted(options.signal);
+  if (options.timeoutMs !== undefined) assertValidCommandTimeout(options.timeoutMs);
   if (hasKernelAddress(address, options.interfaces)) return;
-  const dev = await (options.defaultDevice ?? defaultNetworkDevice)();
-  await (options.replaceAddress ?? replaceKernelAddress)(address, dev);
+  const defaultDevice = options.defaultDevice ?? (() => defaultNetworkDevice(commandOptions));
+  const replaceAddress =
+    options.replaceAddress ??
+    ((target: string, device: string) => replaceKernelAddress(target, device, commandOptions));
+  const dev = await defaultDevice();
+  await replaceAddress(address, dev);
 }
 
-async function removeKernelAddress(address: string) {
-  const dev = await defaultNetworkDevice();
-  await execFileAsync('ip', ['addr', 'del', `${address}/32`, 'dev', dev]).catch(() => {});
-}
-
-async function checkProxySystemdActive(): Promise<boolean> {
+export async function removeKernelAddress(
+  address: string,
+  options: CommandOptions = {}
+): Promise<void> {
+  throwIfAborted(options.signal);
+  if (options.timeoutMs !== undefined) assertValidCommandTimeout(options.timeoutMs);
+  const dev = await defaultNetworkDevice(options);
   try {
-    await execFileAsync('systemctl', ['is-active', '--quiet', 'kilo-proxy.service']);
+    await runCommand('ip', ['addr', 'del', `${address}/32`, 'dev', dev], options);
+  } catch (error) {
+    if (error instanceof CommandTimeoutError || options.signal?.aborted) throw error;
+  }
+}
+
+async function checkProxySystemdActive(options: CommandOptions = {}): Promise<boolean> {
+  try {
+    await runCommand('systemctl', ['is-active', '--quiet', 'kilo-proxy.service'], options);
     return true;
-  } catch {
+  } catch (error) {
+    if (error instanceof CommandTimeoutError || options.signal?.aborted) throw error;
     return false;
   }
 }
@@ -991,10 +1044,18 @@ export async function isProxyServiceRunning(
   options: {
     fileExists?: (path: string) => boolean;
     systemdActive?: () => Promise<boolean>;
+    timeoutMs?: number;
+    signal?: AbortSignal;
   } = {}
 ): Promise<boolean> {
+  throwIfAborted(options.signal);
+  if (options.timeoutMs !== undefined) assertValidCommandTimeout(options.timeoutMs);
   if ((options.fileExists ?? existsSync)(readyFile)) return true;
-  return (options.systemdActive ?? checkProxySystemdActive)();
+  if (options.systemdActive) return options.systemdActive();
+  return checkProxySystemdActive({
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+  });
 }
 
 async function writeFileAtomically(path: string, content: string) {
@@ -1063,8 +1124,9 @@ async function runCli(mode: string | undefined) {
     identity,
     networkState: () => role.networkState(),
     aws,
-    configureLocalAddress: configureKernelAddress,
-    removeLocalAddress: removeKernelAddress,
+    configureLocalAddress: (address, signal) =>
+      configureKernelAddress(address, signal ? { signal } : {}),
+    removeLocalAddress: (address, signal) => removeKernelAddress(address, signal ? { signal } : {}),
     writeExpectedEgressIp: async (path, publicIp) => {
       await writeFileAtomically(path, `${publicIp}\n`);
     },
@@ -1085,10 +1147,8 @@ async function runCli(mode: string | undefined) {
       await writeFileAtomically(path, `${new Date().toISOString()}\n`);
     },
     hasSignalMarker: async path => existsSync(path),
-    restartProxy: async () => {
-      await execFileAsync('systemctl', ['restart', 'kilo-proxy.service']);
-    },
-    proxyRunning: async () => isProxyServiceRunning(readyFile),
+    restartProxy: signal => restartProxyService(signal ? { signal } : {}),
+    proxyRunning: signal => isProxyServiceRunning(readyFile, signal ? { signal } : {}),
     hasClaimConfirmed: async path => existsSync(path),
     writeClaimConfirmed: async path => {
       await writeFileAtomically(path, `${new Date().toISOString()}\n`);
@@ -1107,19 +1167,21 @@ async function runCli(mode: string | undefined) {
   } else if (mode === 'signal') {
     const result = await proxyClaimSignal(deps);
     console.log(JSON.stringify(result));
-  } else if (mode === 'reconcile') {
-    const result = await proxyClaimReconcile(deps);
-    console.log(JSON.stringify(result));
   } else {
     const controller = new AbortController();
     const stop = () => controller.abort();
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
     try {
-      await proxyClaimReconcileLoop(deps, {
-        signal: controller.signal,
-        onResult: result => console.log(JSON.stringify(result)),
-      });
+      if (mode === 'reconcile') {
+        const result = await proxyClaimReconcile(deps, controller.signal);
+        console.log(JSON.stringify(result));
+      } else {
+        await proxyClaimReconcileLoop(deps, {
+          signal: controller.signal,
+          onResult: result => console.log(JSON.stringify(result)),
+        });
+      }
     } finally {
       process.off('SIGTERM', stop);
       process.off('SIGINT', stop);

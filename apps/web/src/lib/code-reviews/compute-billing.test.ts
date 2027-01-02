@@ -13,7 +13,7 @@ jest.mock('@/lib/bounded-service-fetch', () => ({
   fetchWithinBudget: (...args: unknown[]) => mockFetchWithinBudget(...args),
 }));
 
-import { isCodeReviewComputeBillingEnabled, readCodeReviewComputeBilling } from './compute-billing';
+import { readCodeReviewComputeBilling } from './compute-billing';
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
 
@@ -50,7 +50,7 @@ describe('Code Review compute billing placement', () => {
     );
   });
 
-  it('keeps the legacy boolean helper for a dedicated review container', async () => {
+  it('reads billing status for a dedicated review container', async () => {
     mockFetchWithinBudget.mockResolvedValueOnce(
       Response.json({
         enabled: true,
@@ -59,9 +59,14 @@ describe('Code Review compute billing placement', () => {
         placement: 'dedicated',
       })
     );
-    await expect(
-      isCodeReviewComputeBillingEnabled({ type: 'user', id: 'oauth/user' })
-    ).resolves.toBe(true);
+    await expect(readCodeReviewComputeBilling({ type: 'user', id: 'oauth/user' })).resolves.toEqual(
+      {
+        enabled: true,
+        policy: 'charged',
+        admitted: true,
+        placement: 'dedicated',
+      }
+    );
     expect(mockFetchWithinBudget).toHaveBeenLastCalledWith(
       'https://cloud-agent.test/internal/code-review/billing/user/oauth%2Fuser',
       { headers: { 'x-internal-api-key': 'test-internal-secret' }, cache: 'no-store' }

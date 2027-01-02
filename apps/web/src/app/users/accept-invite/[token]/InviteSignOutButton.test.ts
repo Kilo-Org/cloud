@@ -1,9 +1,9 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- @swc/jest does not hoist `jest.mock` above imports, so the mocked module and the component that imports it are required after the mock registers. */
 import * as React from 'react';
-import { createRequire } from 'module';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 import type { InviteSignOutButton as InviteSignOutButtonType } from './InviteSignOutButton';
 
 type MockAttemptOptions = {
@@ -25,85 +25,6 @@ Object.assign(globalThis, { React });
 const { InviteSignOutButton } = require('./InviteSignOutButton') as {
   InviteSignOutButton: typeof InviteSignOutButtonType;
 };
-
-type LinkedomParseHtml = (html: string) => {
-  window: typeof globalThis & {
-    HTMLElement: typeof HTMLElement;
-    Element: typeof Element;
-    Node: typeof Node;
-    Text: typeof Text;
-    Comment: typeof Comment;
-    DocumentFragment: typeof DocumentFragment;
-    Document: typeof Document;
-    SVGElement: typeof SVGElement;
-    Event: typeof Event;
-    CustomEvent: typeof CustomEvent;
-    navigator: Navigator;
-  };
-  document: Document;
-};
-
-function installLinkedomDom(): { cleanup: () => void; container: HTMLElement } {
-  const requireFromHere = createRequire(__filename);
-  const loadLinkedom = (): { parseHTML: LinkedomParseHtml } => {
-    try {
-      return requireFromHere('linkedom') as { parseHTML: LinkedomParseHtml };
-    } catch {
-      return requireFromHere(
-        '../../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom'
-      ) as { parseHTML: LinkedomParseHtml };
-    }
-  };
-  const { parseHTML } = loadLinkedom();
-  const { window, document } = parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-  const previous = {
-    window: globalThis.window,
-    document: globalThis.document,
-    HTMLElement: globalThis.HTMLElement,
-    Element: globalThis.Element,
-    Node: globalThis.Node,
-    Text: globalThis.Text,
-    Comment: globalThis.Comment,
-    DocumentFragment: globalThis.DocumentFragment,
-    Document: globalThis.Document,
-    SVGElement: globalThis.SVGElement,
-    Event: globalThis.Event,
-    CustomEvent: globalThis.CustomEvent,
-    navigator: globalThis.navigator,
-    requestAnimationFrame: globalThis.requestAnimationFrame,
-    cancelAnimationFrame: globalThis.cancelAnimationFrame,
-    IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
-      .IS_REACT_ACT_ENVIRONMENT,
-  };
-  Object.assign(globalThis, {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Text: window.Text,
-    Comment: window.Comment,
-    DocumentFragment: window.DocumentFragment,
-    Document: window.Document,
-    SVGElement: window.SVGElement,
-    Event: window.Event,
-    CustomEvent: window.CustomEvent,
-    navigator: window.navigator,
-    requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0),
-    cancelAnimationFrame: (id: number) => clearTimeout(id),
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-  return {
-    container: container as unknown as HTMLElement,
-    cleanup: () => {
-      Object.assign(globalThis, previous);
-    },
-  };
-}
 
 describe('InviteSignOutButton', () => {
   beforeEach(() => {
@@ -128,7 +49,12 @@ describe('InviteSignOutButton', () => {
 
   it('signs out of this browser only through the shared hook, never every browser', async () => {
     const onSigningOutChange = jest.fn();
-    const dom = installLinkedomDom();
+    const dom = installLinkedom({
+      globals: {
+        requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0),
+        cancelAnimationFrame: (id: number) => clearTimeout(id),
+      },
+    });
     let root!: Root;
     act(() => {
       root = createRoot(dom.container);
@@ -196,7 +122,12 @@ describe('InviteSignOutButton', () => {
   });
 
   it('does not sign out while disabled by the surrounding view', async () => {
-    const dom = installLinkedomDom();
+    const dom = installLinkedom({
+      globals: {
+        requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0),
+        cancelAnimationFrame: (id: number) => clearTimeout(id),
+      },
+    });
     let root!: Root;
     act(() => {
       root = createRoot(dom.container);
@@ -231,7 +162,12 @@ describe('InviteSignOutButton', () => {
       return false;
     });
     const onSigningOutChange = jest.fn();
-    const dom = installLinkedomDom();
+    const dom = installLinkedom({
+      globals: {
+        requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0),
+        cancelAnimationFrame: (id: number) => clearTimeout(id),
+      },
+    });
     let root!: Root;
     act(() => {
       root = createRoot(dom.container);

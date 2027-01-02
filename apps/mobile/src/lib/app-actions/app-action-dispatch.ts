@@ -23,7 +23,11 @@ import {
   parseAppActionPayload,
 } from './app-action-contract';
 import { setPendingAppAction } from './pending-app-action';
-import { preflightStartAgent } from './start-agent-preflight';
+import {
+  preflightStartAgent,
+  retryableStartFailure,
+  startCancelledResult,
+} from './start-agent-preflight';
 
 /** The `StartAgent` request without its discriminant: what `start-agent.ts` takes. */
 type StartAgentInput = Omit<Extract<AppActionRequest, { action: 'StartAgent' }>, 'action'>;
@@ -156,12 +160,16 @@ export async function dispatchAppActionRequest(
     if (isStale()) {
       return startCancelledResult();
     }
-    if (result.ok && result.sessionId !== undefined) {
-      // The move the in-app create makes through `replaceWithAgentSession`
-      // (`session-detail-routes.ts:45`): show the session the run created. The
-      // app may have been closed when the action ran, so park instead of
-      // navigating — the tabs consumer navigates once the shell is ready.
-      setPendingAppAction({ action: 'OpenSession', sessionId: result.sessionId });
+    // The move the in-app create makes through `replaceWithAgentSession`
+    // (`session-detail-routes.ts:45`): show the session the run created. The
+    // app may have been closed when the action ran, so park instead of
+    // navigating — the tabs consumer navigates once the shell is ready.
+    if (
+      result.ok &&
+      result.sessionId !== undefined &&
+      !setPendingAppAction({ action: 'OpenSession', sessionId: result.sessionId })
+    ) {
+      return startCancelledResult();
     }
     return result;
   }
@@ -169,7 +177,9 @@ export async function dispatchAppActionRequest(
   if (request.action === 'OpenNeedsInput') {
     // Data-dependent: the tabs consumer answers it from the live list once that
     // list has settled, so park the request and report that it was accepted.
-    setPendingAppAction(request);
+    if (!setPendingAppAction(request)) {
+      return cancelledActionResult(request);
+    }
     return { ok: true, action: 'OpenNeedsInput', message: '' };
   }
 
@@ -182,7 +192,9 @@ export async function dispatchAppActionRequest(
   // `getSpawnedAgentSessionPath` does rather than re-deriving the check the
   // refusal just made.
   const href = appActionHref(request) as string;
-  setPendingAppAction(request);
+  if (!setPendingAppAction(request)) {
+    return cancelledActionResult(request);
+  }
   return {
     ok: true,
     action: request.action,
@@ -228,13 +240,7 @@ async function runStartAgent(
         return startCancelledResult();
       }
       await captureAppActionError(error, 'resolve_start_agent_repository');
-      return {
-        ok: false,
-        action: 'StartAgent',
-        retryable: true,
-        code: 'start-failed',
-        message: i18n.t('agentChat.session.serviceUnavailable'),
-      };
+      return retryableStartFailure();
     }
   }
   let confirmed = false;
@@ -245,13 +251,7 @@ async function runStartAgent(
       return startCancelledResult();
     }
     await captureAppActionError(error, 'confirm_start_agent');
-    return {
-      ok: false,
-      action: 'StartAgent',
-      retryable: true,
-      code: 'start-failed',
-      message: i18n.t('agentChat.session.serviceUnavailable'),
-    };
+    return retryableStartFailure();
   }
   if (isStale() || !confirmed || !isAppUnlocked()) {
     return startCancelledResult();
@@ -266,26 +266,20 @@ async function runStartAgent(
       return startCancelledResult();
     }
     await captureAppActionError(error, 'start_agent');
-    return {
-      ok: false,
-      action: 'StartAgent',
-      retryable: true,
-      code: 'start-failed',
-      message: i18n.t('agentChat.session.serviceUnavailable'),
-    };
+    return retryableStartFailure();
   }
 }
 
 /**
- * The result a cancelled confirmation reports: the distinct non-retryable
- * `start-cancelled` code, and a message no consumer shows as an error.
+ * The result an open action reports when sign-out prevents it from parking:
+ * non-retryable, mapped to the native `cancelled` outcome.
  */
-function startCancelledResult(): AppActionResult {
+function cancelledActionResult(request: AppActionRequest): AppActionResult {
   return {
     ok: false,
-    action: 'StartAgent',
+    action: request.action,
     retryable: false,
-    code: 'start-cancelled',
+    code: 'cancelled',
     message: i18n.t('common.cancelled'),
   };
 }

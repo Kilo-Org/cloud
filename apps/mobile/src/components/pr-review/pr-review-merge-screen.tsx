@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { type ReactNode, useMemo } from 'react';
+import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
 import { useTranslation } from 'react-i18next';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 
@@ -15,6 +16,7 @@ import {
   isAllowedMergeMethod,
   type PrMergeMethod,
 } from '@/lib/pr-review/merge/merge-blocked-reasons';
+import { isValidHeadSha, normalizeHeadSha } from '@/lib/pr-review/merge/head-sha';
 import { parseParam } from '@/lib/route-params';
 import {
   buildPrMergeStateQueryOptions,
@@ -56,11 +58,10 @@ export function PrReviewMergeScreen() {
   const params = useLocalSearchParams<Params>();
 
   const rawExpectedHeadSha = parseParam(params.expectedHeadSha);
-  const expectedHeadSha =
-    rawExpectedHeadSha !== null && /^[0-9a-f]{6,64}$/i.test(rawExpectedHeadSha)
-      ? rawExpectedHeadSha
-      : null;
-  const hasExpectedHeadSha = expectedHeadSha !== null;
+  const reviewedHeadSha = isValidHeadSha(rawExpectedHeadSha)
+    ? normalizeHeadSha(rawExpectedHeadSha)
+    : null;
+  const hasExpectedHeadSha = reviewedHeadSha !== null;
 
   // The provider route carries the identity segments; the GitHub route the
   // plain triple. Exactly one parses — the provider layout redirects a
@@ -131,17 +132,27 @@ export function PrReviewMergeScreen() {
   const capabilitiesReady = !needsAutoMergeCapability || capabilitiesQuery.data !== undefined;
 
   if (
-    expectedHeadSha !== null &&
-    pr.data?.headSha === expectedHeadSha &&
+    reviewedHeadSha !== null &&
+    pr.data &&
+    isValidHeadSha(pr.data.headSha) &&
+    normalizeHeadSha(pr.data.headSha) === reviewedHeadSha &&
     mergeStateReady &&
     capabilitiesReady
   ) {
+    const liveHeadSha = normalizeHeadSha(pr.data.headSha);
+    const sheetIdentity = providerPrScopedKey(
+      providerRef ?? undefined,
+      `${owner}/${repo}#${number}`
+    );
+    const sheetKey = `${sheetIdentity}:${reviewedHeadSha}`;
     return (
       <PrMergeSheet
+        key={sheetKey}
         owner={owner}
         repoName={repo}
         number={number}
-        headSha={expectedHeadSha}
+        headSha={liveHeadSha}
+        reviewedHeadSha={reviewedHeadSha}
         isCrossRepo={pr.data.isCrossRepo}
         prNodeId={pr.data.prNodeId}
         title={pr.data.title}
@@ -168,8 +179,10 @@ export function PrReviewMergeScreen() {
   }
 
   const headRejected =
-    expectedHeadSha === null ||
-    (pr.data !== undefined ? pr.data.headSha !== expectedHeadSha : false);
+    reviewedHeadSha === null ||
+    (pr.data !== undefined
+      ? !isValidHeadSha(pr.data.headSha) || normalizeHeadSha(pr.data.headSha) !== reviewedHeadSha
+      : false);
   let body: ReactNode = null;
   if (headRejected) {
     body = (

@@ -287,10 +287,10 @@ describe('shouldRepairRestoredRoute', () => {
     expect(
       shouldRepairRestoredRoute({
         recordedHref: '/(app)/agent-chat/ses_1?via=push',
-        restoredRoute: '/agent-chat/ses_2',
+        restoredRoute: '/agent-chat/ses_1',
         launchOpenedAppRoute: false,
       })
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it('does not repair without a record', () => {

@@ -23,6 +23,16 @@ export const CUSTOM_ROUTER_NOT_FOUND = {
   message: 'Custom router not found',
 } as const satisfies CustomRouterResolution;
 
+export function resolveCustomRouterOwner(
+  reference: Pick<CustomRouterReference, 'scope'>,
+  params: { userId: string; organizationId: string | null; organizationBot?: boolean }
+): CustomRouterOwner | null {
+  if (reference.scope === 'user') {
+    return params.organizationBot === true ? null : { type: 'user', id: params.userId };
+  }
+  return params.organizationId ? { type: 'org', id: params.organizationId } : null;
+}
+
 // The gateway path considers gateway entries only, and a custom router never routes outside its
 // pool: the worker owns null decisions, and the gateway serves exactly the entry it picked.
 export async function decideCustomRouter(params: {
@@ -39,14 +49,7 @@ export async function decideCustomRouter(params: {
     aliasTargets: ReadonlyMap<string, string>
   ) => Promise<CustomRouterDecisionOutcome>;
 }): Promise<CustomRouterResolution> {
-  const owner: CustomRouterOwner | null =
-    params.reference.scope === 'user'
-      ? params.organizationBot === true
-        ? null
-        : { type: 'user', id: params.userId }
-      : params.organizationId
-        ? { type: 'org', id: params.organizationId }
-        : null;
+  const owner = resolveCustomRouterOwner(params.reference, params);
   const pool = owner ? await findDecisionPool(owner, params.reference.slug) : null;
   if (!pool) return CUSTOM_ROUTER_NOT_FOUND;
   const { router, aliasTargets } = pool;

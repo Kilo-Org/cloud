@@ -263,6 +263,46 @@ describe('parsePatch', () => {
     expect(addLine?.noNewlineAtEndOfFile).toBe(true);
   });
 
+  it.each([
+    ['line separator', '\u2028'],
+    ['paragraph separator', '\u2029'],
+    ['carriage return', '\r'],
+  ])('preserves a later hunk heading containing a %s', (_name, terminator) => {
+    const patch = [
+      'diff --git a/file.ts b/file.ts',
+      '@@ -1,1 +1,1 @@',
+      '-old first',
+      '+new first',
+      `@@ -10,1 +10,1 @@ function before${terminator}function after`,
+      '-old second',
+      '+new second',
+    ].join('\n');
+
+    const result = parsePatch(patch);
+    expect(result.hunks).toHaveLength(2);
+    expect(firstHunk(result.hunks).lines).toHaveLength(2);
+    expect(nthHunk(result.hunks, 1).header).toBe(
+      `@@ -10,1 +10,1 @@ function before${terminator}function after`
+    );
+    expect(nthHunk(result.hunks, 1).lines).toHaveLength(2);
+  });
+
+  it('preserves earlier hunks when a later hunk header is malformed', () => {
+    const patch = [
+      'diff --git a/file.ts b/file.ts',
+      '@@ -1,1 +1,1 @@',
+      '-old first',
+      '+new first',
+      '@@ not a valid header @@',
+      '-old second',
+      '+new second',
+    ].join('\n');
+
+    const result = parsePatch(patch);
+    expect(result.hunks).toHaveLength(1);
+    expect(firstHunk(result.hunks).lines).toHaveLength(2);
+  });
+
   it('returns an empty hunks array for a malformed hunk header', () => {
     const patch = [
       'diff --git a/x.ts b/x.ts',

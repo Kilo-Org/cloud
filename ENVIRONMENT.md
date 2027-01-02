@@ -1118,6 +1118,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `R2_BUCKET_NAME_USER_DATA_EXPORT` | `worker:user-data-export` (`R2_BUCKET_NAME`) | — | `user-data-export` | Cloudflare Worker Wrangler non-secret variable `R2_BUCKET_NAME`. |
 | `R2_CLI_SESSIONS_BUCKET_NAME` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `kilocode-cli-sessions` | Production non-secret Vercel config for R2_CLI_SESSIONS_BUCKET_NAME. |
 | `R2_ENDPOINT` | `worker:cloud-agent-next` | — | `https://e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage…` | Cloudflare Worker Wrangler non-secret variable `R2_ENDPOINT`. |
+| `R2_GRANTS_V2_ENABLED` | `worker:internal-read-proxy` | — | `false` | Cloudflare Worker Wrangler non-secret variable `R2_GRANTS_V2_ENABLED`. |
 | `R2_WEBHOOK_EVENTS_BUCKET_NAME` | `vercel:kilocode-app` | — | `webhook-events` | Production non-secret Vercel config for R2_WEBHOOK_EVENTS_BUCKET_NAME. |
 | `REAPER_INTERVAL_MS` | `worker:cloud-agent-next`, `worker:cloud-agent-next-dev` | — | `300000` | Cloudflare Worker Wrangler non-secret variable `REAPER_INTERVAL_MS`. |
 | `RELEASE_SMOKE_PAYER_ORGANIZATION_ID` | `vercel:kilocode-app` | — | `94947e28-8963-4217-9d15-da7c0531023a` | Production non-secret Vercel configuration variable `RELEASE_SMOKE_PAYER_ORGANIZATION_ID` for kilocode-app. |

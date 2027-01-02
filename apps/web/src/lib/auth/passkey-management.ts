@@ -19,6 +19,7 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { deleteExpiredRowsInBatches } from './delete-expired-rows';
 
 export type { PasskeyManagementOperation };
 
@@ -685,21 +686,11 @@ export const PASSKEY_MANAGEMENT_AUTHORIZATION_CLEANUP_MAX_BATCHES = 10;
 export async function deleteExpiredPasskeyManagementAuthorizations(
   cutoff: string
 ): Promise<number> {
-  let deleted = 0;
-  for (let batch = 0; batch < PASSKEY_MANAGEMENT_AUTHORIZATION_CLEANUP_MAX_BATCHES; batch += 1) {
-    const result = await db.execute(sql`
-      DELETE FROM ${passkey_management_authorizations}
-      WHERE id = ANY (ARRAY(
-        SELECT id FROM ${passkey_management_authorizations}
-        WHERE expires_at < ${cutoff}::timestamptz
-        ORDER BY expires_at ASC
-        LIMIT ${PASSKEY_MANAGEMENT_AUTHORIZATION_CLEANUP_BATCH_SIZE}
-        FOR UPDATE SKIP LOCKED
-      ))
-    `);
-    const batchDeleted = result.rowCount ?? 0;
-    deleted += batchDeleted;
-    if (batchDeleted < PASSKEY_MANAGEMENT_AUTHORIZATION_CLEANUP_BATCH_SIZE) break;
-  }
-  return deleted;
+  return deleteExpiredRowsInBatches({
+    table: passkey_management_authorizations,
+    keyColumn: 'id',
+    cutoff,
+    batchSize: PASSKEY_MANAGEMENT_AUTHORIZATION_CLEANUP_BATCH_SIZE,
+    maxBatches: PASSKEY_MANAGEMENT_AUTHORIZATION_CLEANUP_MAX_BATCHES,
+  });
 }

@@ -33,7 +33,7 @@ import {
   loadSubscriptionSnapshot,
   snapshotPairs,
 } from './subscriptions';
-import { caseSplitForId, isGradedSweepResult, summarizeSweep } from './scoreboard/sweep';
+import { caseSplitForId, isGradedSweepResult, summarizeSweepResults } from './scoreboard/sweep';
 import type { OfflineSweep, OfflineSweepSummary } from './scoreboard/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { ACTIVE_MEASUREMENT_REVISION, PROBE_REVISION } from './measurement-revision';
@@ -83,70 +83,106 @@ export function optimizeThresholdPolicy(params: {
   profile: ProductionTokenProfile | null;
   pricing: ReadonlyMap<string, CandidatePricing | null>;
 }): ThresholdOptimization | null {
-  const splitPairs = params.pairs.map(pair => ({
-    ...pair,
-    results: pair.results.map(result => ({ ...result, split: caseSplitForId(result.caseId) })),
-  }));
+  // A case's split depends only on its ID, so cache it for this optimizer call
+  // instead of hashing the same case for every model, route, and rep.
+  const splitByCaseId = new Map<string, 'train' | 'heldOut'>();
+  const splitFor = (caseId: string) => {
+    let split = splitByCaseId.get(caseId);
+    if (split === undefined) {
+      split = caseSplitForId(caseId);
+      splitByCaseId.set(caseId, split);
+    }
+    return split;
+  };
+
   // Probe-ineligible pairs are absent from the agentic routes only, so coverage
   // is per route: every pair present on a route must cover that route's exact
   // case set, but no pair must be present on every route.
-  const supportByRoute = new Map<string, string>();
-  for (const pair of splitPairs) {
-    const casesByRoute = new Map<string, string[]>();
-    for (const result of pair.results) {
-      if (!isGradedSweepResult(result) || result.costUsd === null) return null;
-      let cases = casesByRoute.get(result.routeKey);
-      if (!cases) {
-        cases = [];
-        casesByRoute.set(result.routeKey, cases);
-      }
-      cases.push(JSON.stringify([result.split, result.caseId, result.rep]));
-    }
-    for (const [route, cases] of casesByRoute) {
-      if (new Set(cases).size !== cases.length) return null;
-      const support = JSON.stringify(cases.toSorted());
-      const previous = supportByRoute.get(route);
-      if (previous !== undefined && previous !== support) return null;
-      supportByRoute.set(route, support);
-    }
-  }
-  const summaries = summarizeSweep(splitPairs);
-
+  const supportByRoute = new Map<string, Set<string>>();
   // Every model on a route is graded on the same held-out cases, so the sample
   // size is the distinct case ids per route, not the sum over models.
   const heldOutCaseIdsByRoute = new Map<string, Set<string>>();
-  for (const pair of splitPairs) {
-    for (const result of pair.results) {
-      if (result.split !== 'heldOut' || !isGradedSweepResult(result)) continue;
-      let caseIds = heldOutCaseIdsByRoute.get(result.routeKey);
-      if (!caseIds) {
-        caseIds = new Set();
-        heldOutCaseIdsByRoute.set(result.routeKey, caseIds);
+  const byRoute = new Map<
+    string,
+    Map<string, { train?: OfflineSweepSummary; heldOut?: OfflineSweepSummary }>
+  >();
+  for (const pair of params.pairs) {
+    const casesByRoute = new Map<string, Set<string>>();
+    const resultsByRoute = new Map<
+      string,
+      {
+        train: OfflineSweep['pairs'][number]['results'];
+        heldOut: OfflineSweep['pairs'][number]['results'];
       }
-      caseIds.add(result.caseId);
+    >();
+    for (const result of pair.results) {
+      if (!isGradedSweepResult(result) || result.costUsd === null) return null;
+      const split = splitFor(result.caseId);
+      let keys = casesByRoute.get(result.routeKey);
+      if (!keys) {
+        keys = new Set();
+        casesByRoute.set(result.routeKey, keys);
+      }
+      const supportKey = `${result.caseId.length}:${result.caseId}:${result.rep}`;
+      if (keys.has(supportKey)) return null;
+      keys.add(supportKey);
+      if (split === 'heldOut') {
+        let caseIds = heldOutCaseIdsByRoute.get(result.routeKey);
+        if (!caseIds) {
+          caseIds = new Set();
+          heldOutCaseIdsByRoute.set(result.routeKey, caseIds);
+        }
+        caseIds.add(result.caseId);
+      }
+      let groups = resultsByRoute.get(result.routeKey);
+      if (!groups) {
+        groups = { train: [], heldOut: [] };
+        resultsByRoute.set(result.routeKey, groups);
+      }
+      groups[split].push(result);
+    }
+    const pairKey = benchmarkPairKey({ model: pair.model, variant: pair.variant });
+    for (const [route, keys] of casesByRoute) {
+      const previous = supportByRoute.get(route);
+      if (previous === undefined) supportByRoute.set(route, keys);
+      else if (previous.size !== keys.size || [...keys].some(key => !previous.has(key))) {
+        return null;
+      }
+      const groups = resultsByRoute.get(route);
+      if (!groups) continue;
+      let candidates = byRoute.get(route);
+      if (!candidates) {
+        candidates = new Map();
+        byRoute.set(route, candidates);
+      }
+      const entry: { train?: OfflineSweepSummary; heldOut?: OfflineSweepSummary } =
+        candidates.get(pairKey) ?? {};
+      for (const split of ['train', 'heldOut'] as const) {
+        const results = groups[split];
+        if (results.length === 0) continue;
+        const metrics = summarizeSweepResults(results);
+        const summary: OfflineSweepSummary = {
+          model: pair.model,
+          variant: pair.variant,
+          routeKey: route,
+          split,
+          accuracy: metrics.accuracy,
+          cases: metrics.cases,
+          errors: metrics.errors,
+          avgCostUsd: metrics.avgCostUsd,
+          p50LatencyMs: metrics.p50LatencyMs,
+          p50TtftMs: metrics.p50TtftMs,
+        };
+        if (split === 'train') entry.train = summary;
+        else entry.heldOut = summary;
+      }
+      candidates.set(pairKey, entry);
     }
   }
   let heldOutCases = 0;
   for (const caseIds of heldOutCaseIdsByRoute.values()) heldOutCases += caseIds.size;
 
-  const byRoute = new Map<
-    string,
-    Map<string, { train?: OfflineSweepSummary; heldOut?: OfflineSweepSummary }>
-  >();
   let evaluableRoutes = 0;
-  for (const summary of summaries) {
-    const key = benchmarkPairKey({ model: summary.model, variant: summary.variant });
-    let candidates = byRoute.get(summary.routeKey);
-    if (!candidates) {
-      candidates = new Map();
-      byRoute.set(summary.routeKey, candidates);
-    }
-    const entry: { train?: OfflineSweepSummary; heldOut?: OfflineSweepSummary } =
-      candidates.get(key) ?? {};
-    if (summary.split === 'train') entry.train = summary;
-    else entry.heldOut = summary;
-    candidates.set(key, entry);
-  }
   for (const candidates of byRoute.values()) {
     if (
       [...candidates.values()].some(

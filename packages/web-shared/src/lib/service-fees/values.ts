@@ -2,6 +2,30 @@ import type Stripe from 'stripe';
 
 export const ISO_CURRENCY_PATTERN = /^[a-z]{3}$/;
 
+export type StripePage<T> = {
+  data: readonly T[];
+  has_more: boolean;
+};
+
+export async function listAllStripePages<T extends { id: string }>(
+  listPage: (startingAfter: string | undefined) => PromiseLike<StripePage<T>>,
+  missingCursorError = 'stripe page is marked has_more without a cursor'
+): Promise<T[]> {
+  const rows: T[] = [];
+  let startingAfter: string | undefined;
+
+  for (;;) {
+    const page = await listPage(startingAfter);
+    rows.push(...page.data);
+    if (!page.has_more) return rows;
+    const cursor = page.data.at(-1)?.id;
+    if (!cursor) {
+      throw new Error(missingCursorError);
+    }
+    startingAfter = cursor;
+  }
+}
+
 const SERVICE_FEE_FAILURE_CODE_PATTERN = /^[a-z][a-z0-9_]{0,99}$/;
 
 /** Trimmed text, or null when the value is not a string or trims to nothing. */

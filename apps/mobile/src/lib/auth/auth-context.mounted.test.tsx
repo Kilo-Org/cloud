@@ -12,6 +12,7 @@ import {
   isSignOutTeardownActive,
   setSignOutActive,
 } from '@/lib/auth/sign-out-state';
+import { discardMobileSession } from '@/lib/auth/uts-login';
 import { getAuthenticatedOwner, subscribeAuthenticatedOwner } from '@/lib/context-scope';
 import {
   clearAccountBoundPendingDeepLink,
@@ -52,6 +53,9 @@ const hoisted = vi.hoisted(() => {
     restoreMobileGrant: vi.fn(),
     persistMobileGrant: vi.fn(),
     publishMobileGrant: vi.fn(),
+    discardMobileSession: vi.fn<(session: unknown) => Promise<void>>(() =>
+      Promise.resolve(undefined)
+    ),
     warmMobileGrantTokens: vi.fn(() => Promise.resolve(undefined)),
     retireMobileGrant:
       vi.fn<
@@ -65,6 +69,7 @@ const hoisted = vi.hoisted(() => {
     writeSignedOutSnapshotAndEnd: vi.fn<(options?: { skipTokenCleanup?: boolean }) => void>(),
     clearSessionScopedState: vi.fn<() => Promise<void>>(),
     hasPendingNotificationDismissal: vi.fn<() => Promise<boolean>>(() => Promise.resolve(false)),
+    isNotificationDismissalFailure: vi.fn<(error: unknown) => boolean>(() => false),
     retryPendingNotificationDismissal: vi.fn<() => Promise<void>>(() => Promise.resolve(undefined)),
     clearToolSummaryTranslationPreference: vi.fn<() => void>(),
     clearGatewayTranscriptionPreference: vi.fn<() => void>(),
@@ -114,7 +119,7 @@ vi.mock('@/lib/auth/uts-session', () => ({
 }));
 
 vi.mock('@/lib/auth/uts-login', () => ({
-  discardMobileSession: vi.fn(() => Promise.resolve(undefined)),
+  discardMobileSession: hoisted.discardMobileSession,
   authorizeMobile: vi.fn(() => Promise.resolve(null)),
 }));
 
@@ -205,6 +210,7 @@ vi.mock('@/lib/auth/session-scoped-state', () => ({
   clearSessionScopedState: hoisted.clearSessionScopedState,
   clearSystemSearchIndexOnSignedOutLaunch: vi.fn(),
   hasPendingNotificationDismissal: hoisted.hasPendingNotificationDismissal,
+  isNotificationDismissalFailure: hoisted.isNotificationDismissalFailure,
   retryPendingNotificationDismissal: hoisted.retryPendingNotificationDismissal,
 }));
 vi.mock('@/lib/native-launcher-surfaces', () => ({
@@ -324,6 +330,7 @@ beforeEach(() => {
   hoisted.unregisterActivityTokensAndTombstone.mockResolvedValue(undefined);
   hoisted.clearSessionScopedState.mockResolvedValue(undefined);
   hoisted.hasPendingNotificationDismissal.mockReset().mockResolvedValue(false);
+  hoisted.isNotificationDismissalFailure.mockReset().mockReturnValue(false);
   hoisted.retryPendingNotificationDismissal.mockReset().mockResolvedValue(undefined);
   hoisted.flushLastPostHogEvent.mockResolvedValue(undefined);
   hoisted.readCachedUserId.mockReturnValue(null);
@@ -472,6 +479,50 @@ describe('AuthProvider refused-grant teardown', () => {
 });
 
 describe('AuthProvider durable session-scoped clear awaiting', () => {
+  it('completes sign-out when the session-scoped clear rejects', async () => {
+    const auth = await mount();
+    hoisted.clearSessionScopedState.mockRejectedValueOnce(new Error('search clear failed'));
+    let signedOut = false;
+
+    await act(async () => {
+      await auth.signOut();
+      signedOut = true;
+    });
+
+    expect(signedOut).toBe(true);
+    expect(hoisted.clearSessionScopedState).toHaveBeenCalledTimes(1);
+    expect(isSignOutTeardownActive()).toBe(false);
+  });
+
+  it('releases sign-out when the session-scoped clear never answers', async () => {
+    const auth = await mount();
+    const started = Promise.withResolvers<undefined>();
+    const unanswered = Promise.withResolvers<undefined>();
+    hoisted.clearSessionScopedState.mockImplementationOnce(() => {
+      started.resolve(undefined);
+      return unanswered.promise;
+    });
+    let signedOut = false;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => {
+        const signingOut = (async () => {
+          await auth.signOut();
+          signedOut = true;
+        })();
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(5000);
+        await signingOut;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(signedOut).toBe(true);
+    expect(hoisted.clearSessionScopedState).toHaveBeenCalledTimes(1);
+    expect(isSignOutTeardownActive()).toBe(false);
+  });
+
   it('waits for durable session-scoped clears before sign-out completes', async () => {
     const auth = await mount();
     const gate = Promise.withResolvers<undefined>();
@@ -613,9 +664,10 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
     expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
   });
 
-  it('allows a same-account reauthorization when clearing rejects without a pending dismissal marker', async () => {
+  it('allows a same-account reauthorization when a stale notification dismissal fails without a pending marker', async () => {
     const auth = await mountSignedIn();
     hoisted.clearSessionScopedState.mockRejectedValueOnce(new Error('clear failed'));
+    hoisted.isNotificationDismissalFailure.mockReturnValueOnce(true);
     hoisted.hasPendingNotificationDismissal.mockResolvedValueOnce(false);
 
     await act(async () => {
@@ -625,9 +677,10 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
     expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
   });
 
-  it('allows a fresh signed-out sign-in when clearing rejects with no leaving account or pending marker', async () => {
+  it('allows a fresh signed-out sign-in when a stale notification dismissal fails without a pending marker', async () => {
     const auth = await mount();
     hoisted.clearSessionScopedState.mockRejectedValueOnce(new Error('clear failed'));
+    hoisted.isNotificationDismissalFailure.mockReturnValueOnce(true);
     hoisted.hasPendingNotificationDismissal.mockResolvedValueOnce(false);
 
     await act(async () => {
@@ -1242,7 +1295,7 @@ describe('AuthProvider account boundary', () => {
     );
   });
 
-  it('stops waiting for a clear that never answers', async () => {
+  it('refuses a sign-in whose session-scoped clear never answers', async () => {
     const auth = await mount();
     const started = Promise.withResolvers<undefined>();
     const unanswered = Promise.withResolvers<undefined>();
@@ -1254,41 +1307,43 @@ describe('AuthProvider account boundary', () => {
     try {
       await act(async () => {
         const signingIn = auth.signInWithUtsSession(session, new AbortController().signal);
-        await started.promise;
-        await vi.advanceTimersByTimeAsync(5000);
-        await signingIn;
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
-  });
-
-  it('refuses sign-in when the bounded clear times out with a pending notification dismissal', async () => {
-    const auth = await mount();
-    const started = Promise.withResolvers<undefined>();
-    const unanswered = Promise.withResolvers<undefined>();
-    hoisted.clearSessionScopedState.mockImplementationOnce(() => {
-      started.resolve(undefined);
-      return unanswered.promise;
-    });
-    hoisted.hasPendingNotificationDismissal.mockResolvedValueOnce(true);
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    try {
-      await act(async () => {
-        const signingIn = auth.signInWithUtsSession(session, new AbortController().signal);
-        const rejection = expect(signingIn).rejects.toThrow(
-          'Session-scoped state clear timed out.'
+        const refusal = expect(signingIn).rejects.toThrow(
+          'Timed out clearing session-scoped state'
         );
         await started.promise;
         await vi.advanceTimersByTimeAsync(5000);
-        await rejection;
+        await refusal;
       });
     } finally {
       vi.useRealTimers();
     }
-    expect(hoisted.hasPendingNotificationDismissal).toHaveBeenCalledTimes(1);
     expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+  });
+
+  it('blocks sign-in when the session-scoped clear rejects, discards the session, and keeps the parked link', async () => {
+    const auth = await mount();
+    const failure = new Error('system search index clear failed');
+    hoisted.clearSessionScopedState.mockRejectedValueOnce(failure);
+    hoisted.takeLaunchUrl.mockReturnValueOnce('kiloapp:///cloud/sessions/new');
+
+    await act(async () => {
+      await expect(auth.signInWithUtsSession(session, new AbortController().signal)).rejects.toBe(
+        failure
+      );
+    });
+
+    expect(discardMobileSession).toHaveBeenCalledWith(session);
+    expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+    expect(setPendingDeepLink).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
+    expect(setPendingDeepLink).toHaveBeenCalledWith(
+      'kiloapp:///cloud/sessions/new',
+      'universal-link'
+    );
   });
 
   it('blocks a direct account switch when the bounded clear times out', async () => {
@@ -1308,7 +1363,7 @@ describe('AuthProvider account boundary', () => {
       await act(async () => {
         const signingIn = auth.signInWithUtsSession(incoming, new AbortController().signal);
         const rejection = expect(signingIn).rejects.toThrow(
-          'Session-scoped state clear timed out.'
+          'Timed out clearing session-scoped state'
         );
         await started.promise;
         await vi.advanceTimersByTimeAsync(5000);

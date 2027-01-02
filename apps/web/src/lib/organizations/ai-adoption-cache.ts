@@ -5,6 +5,7 @@ import {
   organizationAIAdoptionLockRedisKey,
   organizationAIAdoptionRedisKey,
 } from '@kilocode/web-shared/lib/redis-keys';
+import { RELEASE_REDIS_LEASE_SCRIPT, RENEW_REDIS_LEASE_SCRIPT } from '@/lib/redis-lease';
 
 const CACHE_TTL_SECONDS = 60 * 60;
 // Lease lifetime, renewed while compute runs, so it only bounds how long a crashed owner blocks
@@ -16,22 +17,6 @@ const LOCK_RENEW_MS = 5_000;
 const WAIT_BUDGET_MS = 20_000;
 const INITIAL_POLL_MS = 50;
 const MAX_POLL_MS = 500;
-
-// Deletes the lock only while this owner still holds it, so an owner that outlived its TTL
-// cannot release the lock a later owner acquired.
-const RELEASE_LOCK_SCRIPT = `
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-  return redis.call('DEL', KEYS[1])
-end
-return 0
-`;
-
-const RENEW_LOCK_SCRIPT = `
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-  return redis.call('PEXPIRE', KEYS[1], ARGV[2])
-end
-return 0
-`;
 
 type CacheKeyInput = Parameters<typeof organizationAIAdoptionRedisKey>[0];
 
@@ -109,7 +94,7 @@ async function releaseLock(
 ): Promise<void> {
   try {
     const redis = await getRedisClient();
-    await redis.eval(RELEASE_LOCK_SCRIPT, [lockKey], [token]);
+    await redis.eval(RELEASE_REDIS_LEASE_SCRIPT, [lockKey], [token]);
   } catch (error) {
     console.warn('AI adoption cache lock release failed', { error });
   }
@@ -122,7 +107,7 @@ async function renewLock(
 ): Promise<void> {
   try {
     const redis = await getRedisClient();
-    await redis.eval(RENEW_LOCK_SCRIPT, [lockKey], [token, String(ttlMs)]);
+    await redis.eval(RENEW_REDIS_LEASE_SCRIPT, [lockKey], [token, String(ttlMs)]);
   } catch (error) {
     console.warn('AI adoption cache lock renewal failed', { error });
   }

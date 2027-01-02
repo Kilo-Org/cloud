@@ -1,14 +1,15 @@
 import React from 'react';
 import { Writable } from 'node:stream';
 import { renderToPipeableStream } from 'react-dom/server';
-import {
-  HydrationBoundary,
-  QueryClient,
-  QueryClientProvider,
-  hydrate,
-} from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { parseHTML } from 'linkedom';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import {
+  collectElements,
+  hydratedQueryData,
+  type TestElement,
+  type TestElementProps,
+} from '@/tests/helpers/react-tree.helper';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -129,42 +130,24 @@ jest.mock('./PersonalBYOKPageClient', () => ({
   PersonalBYOKPageClient: mockPersonalBYOKPageClient,
 }));
 
-type PageElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
-type PageElement = React.ReactElement<PageElementProps>;
-
-function collectElements(node: React.ReactNode): PageElement[] {
-  if (!React.isValidElement<PageElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
-}
-
-function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unknown {
-  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
-  if (!boundary) throw new Error('missing HydrationBoundary');
-  const client = new QueryClient();
-  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
-  const data = client.getQueryData(key);
-  client.clear();
-  return data;
-}
-
 async function loadPage() {
   return (await import('./page')).default;
 }
 
-function findDeferredContent(page: PageElement): PageElement | undefined {
+function findDeferredContent(page: TestElement): TestElement | undefined {
   if (page.type !== React.Suspense) return undefined;
   return React.Children.toArray(page.props.children).find(
-    (child): child is PageElement =>
-      React.isValidElement<PageElementProps>(child) && typeof child.type === 'function'
+    (child): child is TestElement =>
+      React.isValidElement<TestElementProps>(child) && typeof child.type === 'function'
   );
 }
 
 async function startPageContent() {
   const PersonalBYOKPage = await loadPage();
-  const page = (await PersonalBYOKPage()) as PageElement;
+  const page = (await PersonalBYOKPage()) as TestElement;
   const deferred = findDeferredContent(page);
   const contentPromise = deferred
-    ? (deferred.type as (props: PageElementProps) => Promise<React.ReactNode>)(deferred.props)
+    ? (deferred.type as (props: TestElementProps) => Promise<React.ReactNode>)(deferred.props)
     : Promise.resolve<React.ReactNode>(page);
   return { page, contentPromise };
 }
@@ -195,11 +178,11 @@ function createDeferredContent(promise: Promise<React.ReactNode>) {
   };
 }
 
-function toStreamableTree(element: PageElement): React.ReactElement {
+function toStreamableTree(element: TestElement): React.ReactElement {
   if (element.type !== React.Suspense) return element;
   const children = React.Children.toArray(element.props.children).map(child => {
-    if (React.isValidElement<PageElementProps>(child) && typeof child.type === 'function') {
-      const content = (child.type as (props: PageElementProps) => Promise<React.ReactNode>)(
+    if (React.isValidElement<TestElementProps>(child) && typeof child.type === 'function') {
+      const content = (child.type as (props: TestElementProps) => Promise<React.ReactNode>)(
         child.props
       );
       return React.createElement(createDeferredContent(Promise.resolve(content)));
@@ -215,7 +198,7 @@ type StreamedShell = {
   abort: () => void;
 };
 
-function renderStreamedShell(element: PageElement): StreamedShell {
+function renderStreamedShell(element: TestElement): StreamedShell {
   const chunks: string[] = [];
   let resolveShell: (html: string) => void = () => {};
   let rejectShell: (error: unknown) => void = () => {};
@@ -427,7 +410,7 @@ describe('PersonalBYOKPage prefetch', () => {
     const PersonalBYOKPage = await loadPage();
     const pagePromise = PersonalBYOKPage();
     const raced = await Promise.race([
-      pagePromise.then(element => ({ kind: 'page' as const, element: element as PageElement })),
+      pagePromise.then(element => ({ kind: 'page' as const, element: element as TestElement })),
       new Promise<{ kind: 'blocked' }>(resolve => {
         setImmediate(() => resolve({ kind: 'blocked' }));
       }),

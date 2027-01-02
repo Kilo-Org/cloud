@@ -59,6 +59,7 @@ import { clearAccountStagedSharePayloads } from '@/lib/share-payload';
 import { waitForSshClear } from '@/lib/ssh/session/native-teardown';
 import { clearSshSessionsBestEffort } from '@/lib/ssh/session/teardown';
 import { clearRecentPrsCollectionCache } from '@/lib/system-search-collect';
+import { clearKnownSystemSearchOrganizations } from '@/lib/system-search-known-organizations';
 import { reportSystemSearchFailure } from '@/lib/system-search-telemetry';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { reapTempFiles } from '@/lib/temp-file-registry';
@@ -78,6 +79,17 @@ class NotificationDismissalFailure extends Error {
     this.name = 'NotificationDismissalFailure';
     this.error = error;
   }
+}
+
+const notificationDismissalFailures = new WeakSet<Error>();
+
+/**
+ * Whether a rejection came from a failed notification dismissal rather than a
+ * failed device-wide clear. Used by the sign-in guard to allow a reauthorization
+ * whose notification failure was already superseded by a newer dismissal.
+ */
+export function isNotificationDismissalFailure(error: unknown): boolean {
+  return error instanceof Error && notificationDismissalFailures.has(error);
 }
 
 /** Test-only reset for the in-memory pending-dismissal flag. */
@@ -297,18 +309,19 @@ export async function retryPendingNotificationDismissal(): Promise<void> {
 }
 
 /**
- * Clear the OS search index. The call starts at once and never rejects: a
- * rejection is reported instead of swallowed. A timeout
- * is not reported: the next signed-out launch repeats the clear. The clear
- * is idempotent: it wipes the app's whole search domain and the fingerprint
- * ledger the indexer diffs against, so the next sync re-indexes whatever the
- * active account can see.
+ * Clear the OS search index. A rejection is reported and rethrown so an account
+ * boundary cannot treat a failed wipe as successful. A timeout is not reported:
+ * the next signed-out launch repeats the clear. The clear is idempotent: it
+ * wipes the app's whole search domain and the fingerprint ledger the indexer
+ * diffs against, so the next sync re-indexes whatever the active account can
+ * see.
  */
-async function clearSearchIndexBestEffort(): Promise<void> {
+async function clearSearchIndexAndReport(): Promise<void> {
   try {
     await clearSystemSearchIndex();
   } catch (error) {
     reportSystemSearchFailure('clear', error);
+    throw error;
   }
 }
 
@@ -343,7 +356,15 @@ function clearPublishedLauncherSurfaces(): void {
 // The writers of these two device-wide stores wait for the clear, so a late one
 // cannot wipe what the next account published.
 async function clearSearchIndexTracked(): Promise<void> {
-  await trackDeviceClear(clearSearchIndexBestEffort());
+  await trackDeviceClear(clearSearchIndexAndReport());
+}
+
+async function clearSearchIndexBestEffortTracked(): Promise<void> {
+  try {
+    await clearSearchIndexTracked();
+  } catch {
+    // Reported already; the next signed-out launch retries the clear.
+  }
 }
 
 async function clearSessionCatalogTracked(): Promise<void> {
@@ -356,68 +377,75 @@ type ClearStep = () => void | Promise<void>;
  * The durable and device-wide clears shared by the account boundary and the
  * signed-out-launch re-clear.
  */
-const DURABLE_SESSION_CLEARS: readonly ClearStep[] = [
-  // The OS notification shade is device-wide, so delivered notifications from
-  // the previous account must be dismissed rather than left actionable.
-  dismissDeliveredNotifications,
-  // The link allowlist and the separate image-host trust are both SecureStore
-  // preferences. An account boundary must drop both, or a host trusted by the
-  // previous account keeps auto-loading its images for the next one.
-  durableClear(clearTrustedHosts, waitForTrustedHostsClear),
-  durableClear(clearTrustedImageHosts, waitForTrustedImageHostsClear),
-  durableClear(forgetMcpState, waitForMcpStateClears),
-  clearUserSessionTitles,
-  // Wiping the mirror is what makes "signed out shows nothing to browse" true;
-  // dropping the engine memo keeps a completed run from repopulating it. The
-  // wipe alone is invisible to an open Files app, which keeps the listing it
-  // last read until the platform provider says the tree changed, so the
-  // provider is signalled after the wipe — an empty location, never the
-  // previous account's folders.
-  clearArtifactMirror,
-  notifyArtifactsChanged,
-  clearRecentPrsBestEffort,
-  // The index collector holds an in-memory snapshot of the parsed recents;
-  // dropping it keeps the previous account's list out of the next collection
-  // even when the durable delete is behind a locked keychain.
-  clearRecentPrsCollectionCache,
-  clearViewedFiles,
-  // The phone's search index is device-wide, not scoped to the signed-in
-  // session, so without this the previous account's session, pull-request and
-  // security titles stay searchable in Spotlight and Android app search after a
-  // sign-out or an account switch.
-  clearSearchIndexTracked,
-  // The App Intents session catalog is device-wide for the same reason, and it
-  // is the same titles in another place: without this, Shortcuts and Siri would
-  // keep offering the previous account's sessions after a sign-out or an
-  // account switch, and the next sync would republish them from the cache that
-  // has not been cleared yet.
-  clearSessionCatalogTracked,
-  // The launcher shortcuts, quick-settings tile and Quick Actions are
-  // device-wide and their labels come from the signed-in account's sessions, so
-  // a launch with no stored session must not keep offering the previous
-  // account's session. Recording the clear in the surface revision makes a
-  // publisher that mounts later write its own derivation instead of trusting
-  // the surface it wrote before.
-  clearPublishedLauncherSurfaces,
-  // The durable last-opened session record and the last-route record are read
-  // through the active account's user id, and they are also the inputs the
-  // launcher surfaces and the relaunch restore derive from. The account
-  // boundary deletes both with the other account-bound records, so both belong
-  // to the account that is signed in.
-  durableClear(clearLastOpenedSession, waitForLastOpenedSessionClear),
-  durableClear(clearLastRoute, waitForLastRouteClear),
-  // The remembered scope names title a header by organization id, and an
-  // organization the next account does not belong to must never keep painting
-  // the previous account's name, so they go with the other account-bound
-  // records.
-  durableClear(clearScopeNames, waitForScopeNamesClear),
-  // Live SSH sessions, port forwards, SFTP transfers, in-memory credentials,
-  // biometric key unlock state, and native sockets belong to one authenticated
-  // account and must never survive sign-out or be adopted by the next user.
-  // Native connections can also outlive a JavaScript runtime on Android via the
-  // foreground service, so a signed-out launch must disconnect any survivors.
-  durableClear(clearSshSessionsBestEffort, waitForSshClear),
-];
+function createDurableSessionClears(clearSearchIndexStep: ClearStep): readonly ClearStep[] {
+  return [
+    // The OS notification shade is device-wide, so delivered notifications from
+    // the previous account must be dismissed rather than left actionable.
+    dismissDeliveredNotifications,
+    // The link allowlist and the separate image-host trust are both SecureStore
+    // preferences. An account boundary must drop both, or a host trusted by the
+    // previous account keeps auto-loading its images for the next one.
+    durableClear(clearTrustedHosts, waitForTrustedHostsClear),
+    durableClear(clearTrustedImageHosts, waitForTrustedImageHostsClear),
+    durableClear(forgetMcpState, waitForMcpStateClears),
+    clearUserSessionTitles,
+    // Wiping the mirror is what makes "signed out shows nothing to browse" true;
+    // dropping the engine memo keeps a completed run from repopulating it. The
+    // wipe alone is invisible to an open Files app, which keeps the listing it
+    // last read until the platform provider says the tree changed, so the
+    // provider is signalled after the wipe — an empty location, never the
+    // previous account's folders.
+    clearArtifactMirror,
+    notifyArtifactsChanged,
+    clearRecentPrsBestEffort,
+    // The index collector holds an in-memory snapshot of the parsed recents;
+    // dropping it keeps the previous account's list out of the next collection
+    // even when the durable delete is behind a locked keychain.
+    clearRecentPrsCollectionCache,
+    clearViewedFiles,
+    // The phone's search index is device-wide, not scoped to the signed-in
+    // session, so without this the previous account's session, pull-request and
+    // security titles stay searchable in Spotlight and Android app search after a
+    // sign-out or an account switch.
+    clearSearchIndexStep,
+    clearKnownSystemSearchOrganizations,
+    // The App Intents session catalog is device-wide for the same reason, and it
+    // is the same titles in another place: without this, Shortcuts and Siri would
+    // keep offering the previous account's sessions after a sign-out or an
+    // account switch, and the next sync would republish them from the cache that
+    // has not been cleared yet.
+    clearSessionCatalogTracked,
+    // The launcher shortcuts, quick-settings tile and Quick Actions are
+    // device-wide and their labels come from the signed-in account's sessions, so
+    // a launch with no stored session must not keep offering the previous
+    // account's session. Recording the clear in the surface revision makes a
+    // publisher that mounts later write its own derivation instead of trusting
+    // the surface it wrote before.
+    clearPublishedLauncherSurfaces,
+    // The durable last-opened session record and the last-route record are read
+    // through the active account's user id, and they are also the inputs the
+    // launcher surfaces and the relaunch restore derive from. The account
+    // boundary deletes both with the other account-bound records, so both belong
+    // to the account that is signed in.
+    durableClear(clearLastOpenedSession, waitForLastOpenedSessionClear),
+    durableClear(clearLastRoute, waitForLastRouteClear),
+    // The remembered scope names title a header by organization id, and an
+    // organization the next account does not belong to must never keep painting
+    // the previous account's name, so they go with the other account-bound
+    // records.
+    durableClear(clearScopeNames, waitForScopeNamesClear),
+    // Live SSH sessions, port forwards, SFTP transfers, in-memory credentials,
+    // biometric key unlock state, and native sockets belong to one authenticated
+    // account and must never survive sign-out or be adopted by the next user.
+    // Native connections can also outlive a JavaScript runtime on Android via the
+    // foreground service, so a signed-out launch must disconnect any survivors.
+    durableClear(clearSshSessionsBestEffort, waitForSshClear),
+  ];
+}
+
+const DURABLE_SESSION_CLEARS: readonly ClearStep[] = createDurableSessionClears(
+  clearSearchIndexBestEffortTracked
+);
 
 /**
  * Drop the stored PR recents at an account boundary.
@@ -466,16 +494,37 @@ async function clearRecentPrsBestEffort(): Promise<void> {
  * is stored: a process killed around the switch cannot restore the next
  * session over the previous account's state. A notification-dismissal failure
  * is reported through telemetry, recorded for retry, and rethrown after the
- * remaining clears settle; other member failures are ignored after the
- * remaining clears settle, and the signed-out-launch re-clear retries the
- * device-wide and durable members.
+ * remaining clears settle; a rejected search-index clear is reported through
+ * telemetry, the remaining clears still run and settle, and the promise then
+ * rejects so an account switch cannot treat the failed wipe as successful.
+ * Other member failures are ignored after the remaining clears settle, and the
+ * signed-out-launch re-clear retries the device-wide and durable members.
  *
  * Both boundaries call this: the sign-out body and the account switch. A clear
  * that only the sign-out path ran would let a direct switch hand the next
  * account the previous one's choice.
  */
 export async function clearSessionScopedState(): Promise<void> {
-  await runClears(SESSION_SCOPED_CLEARS);
+  const searchIndexErrors: unknown[] = [];
+  const clears = createDurableSessionClears(async () => {
+    try {
+      await clearSearchIndexTracked();
+    } catch (error) {
+      searchIndexErrors.push(error);
+    }
+  });
+  let notificationFailure: Error | undefined = undefined;
+  try {
+    await runClears([...clears, ...IN_MEMORY_SESSION_CLEARS]);
+  } catch (error) {
+    notificationFailure = error instanceof Error ? error : new Error(String(error));
+  }
+  if (searchIndexErrors.length > 0) {
+    throw searchIndexErrors[0];
+  }
+  if (notificationFailure !== undefined) {
+    throw notificationFailure;
+  }
 }
 
 const IN_MEMORY_SESSION_CLEARS: readonly ClearStep[] = [
@@ -569,11 +618,6 @@ const IN_MEMORY_SESSION_CLEARS: readonly ClearStep[] = [
   clearAccountStagedShareNavigation,
 ];
 
-const SESSION_SCOPED_CLEARS: readonly ClearStep[] = [
-  ...DURABLE_SESSION_CLEARS,
-  ...IN_MEMORY_SESSION_CLEARS,
-];
-
 /**
  * Starts every clear in order before the first await, then waits for the ones
  * that finish later. One failed clear never stops the clears that follow it;
@@ -595,7 +639,9 @@ async function runClears(clears: readonly ClearStep[]): Promise<void> {
     result => result !== undefined && result.error instanceof NotificationDismissalFailure
   );
   if (failure !== undefined) {
-    throw (failure.error as NotificationDismissalFailure).error;
+    const original = (failure.error as NotificationDismissalFailure).error;
+    notificationDismissalFailures.add(original);
+    throw original;
   }
 }
 

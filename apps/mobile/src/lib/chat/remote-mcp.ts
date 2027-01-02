@@ -13,7 +13,8 @@ import {
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { connectionRefusesWrites } from '@/lib/hooks/use-offline-banner-state';
-import { withRemoteMcpFetchMarking } from '@/lib/telemetry/mcp-sse-probe';
+import { isExpectedMcpAnswer, withRemoteMcpFetchMarking } from '@/lib/telemetry/mcp-sse-probe';
+import { createNetworkErrorFetch } from '@/lib/telemetry/network-errors';
 
 import {
   forgetCallResults,
@@ -32,6 +33,7 @@ import {
   revisionOf,
 } from './remote-mcp-cache';
 import { credentialDeps, serverValue } from './remote-mcp-credentials';
+import { remoteMcpFetch } from './remote-mcp-fetch';
 import {
   discoveryOf,
   type RemoteMcpDiscovery,
@@ -105,6 +107,16 @@ export type RemoteMcpRequest = {
 
 const AUTOMATIC_TIMEOUT_MS = 4000;
 const RETRY_TIMEOUT_MS = 15_000;
+
+/**
+ * The Expo fetch client does not pass through the global fetch wrapper
+ * installed by error reporting, so compose the same network-error observation
+ * here before marking remote MCP requests.
+ */
+const observedRemoteMcpFetch = createNetworkErrorFetch(remoteMcpFetch, {
+  source: 'fetch',
+  isExpectedAnswer: isExpectedMcpAnswer,
+});
 
 /**
  * A view's document is read while the row that draws it is on screen, so it is
@@ -193,7 +205,10 @@ function depsFor(
       kind: 'unauthorized',
       cause: 'the server is no longer active',
     });
-  const marked: RemoteMcpClientDeps['fetch'] = withRemoteMcpFetchMarking(fetch, server.url);
+  const marked: RemoteMcpClientDeps['fetch'] = withRemoteMcpFetchMarking(
+    observedRemoteMcpFetch,
+    server.url
+  );
   const credentials = credentialDeps(server);
   const read = credentials.token;
   const token =

@@ -1,3 +1,4 @@
+import type { MintResult } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   advanceHostedLease,
@@ -118,7 +119,7 @@ function envWith(
     env: {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
       STS: {
-        mintTokens: async () => ({
+        mintTokens: async (): Promise<MintResult> => ({
           status: 'ok' as const,
           tokens: [
             {
@@ -186,7 +187,7 @@ describe('hosted precreate', () => {
 
   it('keeps a transient STS failure retryable and only a missing binding unconfigured', async () => {
     const { env } = envWith(() => ({}));
-    env.STS.mintTokens = async () => ({ status: 'refused', reason: 'unavailable' }) as never;
+    env.STS.mintTokens = async () => ({ status: 'unavailable', retryAfterSeconds: 1 });
     await expect(precreateHostedSession(env, undefined, identity)).resolves.toBe('failed');
 
     await expect(
@@ -674,7 +675,7 @@ describe('hosted lease deadline and fault resilience', () => {
     vi.useFakeTimers();
     try {
       const { env, requests } = envWith(() => ({ session: binding().session }));
-      env.STS.mintTokens = (() => new Promise(() => {})) as never;
+      env.STS.mintTokens = () => new Promise<MintResult>(() => {});
       const startedAt = Date.now();
       let settled = false;
       let result: boolean | undefined;

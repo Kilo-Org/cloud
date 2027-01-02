@@ -1,7 +1,11 @@
-import { ApiMetricsParamsSchema } from '@kilocode/app-shared/observability';
-import { describe, expect, it } from 'vitest';
+import {
+  API_METRICS_MAX_BATCH_BYTES,
+  API_METRICS_MAX_BATCH_RECORDS,
+  ApiMetricsParamsSchema,
+} from '@kilocode/app-shared/observability';
+import { describe, expect, it, vi } from 'vitest';
 import { SessionMetricsParamsSchema } from './session-metrics-schema';
-import { writeApiMetricsDataPoint } from './o11y-analytics';
+import { writeApiMetricsDataPoint, writeApiMetricsDataPoints } from './o11y-analytics';
 import { writeSessionMetricsDataPoint } from './session-metrics-analytics';
 import {
   API_METRICS_STREAM_SCHEMA,
@@ -365,6 +369,245 @@ describe('metrics stream schema contracts', () => {
     expect(parsedUsed.length).toBeGreaterThan(0);
     expect(parsedUsed.length).toBeLessThan(toolsUsed.length);
     expect(parsedUsed[0]).toBe(oversizedTool.slice(0, 256));
+  });
+
+  it('returns immediately for empty batches and bypasses full-record serialization for single writes', async () => {
+    const params = ApiMetricsParamsSchema.parse({
+      kiloUserId: 'user-1',
+      isAnonymous: false,
+      isStreaming: false,
+      userByok: false,
+      provider: 'anthropic',
+      requestedModel: 'claude',
+      resolvedModel: 'claude-sonnet',
+      toolsAvailable: ['function:get_weather'],
+      toolsUsed: ['function:get_weather'],
+      ttfbMs: 10,
+      completeRequestMs: 20,
+      statusCode: 200,
+    });
+
+    const empty = captureStreamRecord((env, waitUntil) =>
+      writeApiMetricsDataPoints([], 'kilo-gateway', env, waitUntil)
+    );
+    expect(empty.records).toHaveLength(0);
+    expect(empty.aeDataPoints).toHaveLength(0);
+    expect(empty.waitUntilPromises).toHaveLength(0);
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      const { records, waitUntilPromises } = captureStreamRecord((env, waitUntil) =>
+        writeApiMetricsDataPoints([params], 'kilo-gateway', env, waitUntil)
+      );
+      await Promise.all(waitUntilPromises);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toHaveLength(1);
+      const recordCalls = stringifySpy.mock.calls.filter(([value]) => {
+        if (typeof value !== 'object' || value === null) return false;
+        return (
+          'resolved_model' in value &&
+          'tools_available' in value &&
+          'tools_used' in value &&
+          'created_at' in value
+        );
+      });
+      expect(recordCalls).toHaveLength(0);
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
+
+  it('does not stringify full records when splitting multi-record batches', async () => {
+    const makeParams = (index: number) =>
+      ApiMetricsParamsSchema.parse({
+        kiloUserId: `user-${index}`,
+        isAnonymous: false,
+        isStreaming: true,
+        userByok: false,
+        provider: 'anthropic',
+        requestedModel: 'claude',
+        resolvedModel: 'claude-sonnet',
+        toolsAvailable: ['function:get_weather', `function:tool_${index}`],
+        toolsUsed: ['function:get_weather'],
+        ttfbMs: 10,
+        completeRequestMs: 20,
+        statusCode: 200,
+      });
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      const { records, waitUntilPromises } = captureStreamRecord((env, waitUntil) =>
+        writeApiMetricsDataPoints([makeParams(1), makeParams(2)], 'kilo-gateway', env, waitUntil)
+      );
+      await Promise.all(waitUntilPromises);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toHaveLength(2);
+      const recordCalls = stringifySpy.mock.calls.filter(([value]) => {
+        if (typeof value !== 'object' || value === null) return false;
+        return (
+          'resolved_model' in value &&
+          'tools_available' in value &&
+          'tools_used' in value &&
+          'created_at' in value
+        );
+      });
+      expect(recordCalls).toHaveLength(0);
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
+
+  it('computes exact serialized record bytes at batch boundaries for edge-case fields', async () => {
+    const baseParams = (overrides: Record<string, unknown> = {}) =>
+      ApiMetricsParamsSchema.parse({
+        kiloUserId: 'user-1',
+        isAnonymous: false,
+        isStreaming: false,
+        userByok: false,
+        provider: 'anthropic',
+        requestedModel: 'claude',
+        resolvedModel: 'claude-sonnet',
+        toolsAvailable: [],
+        toolsUsed: [],
+        ttfbMs: 10,
+        completeRequestMs: 20,
+        statusCode: 200,
+        ...overrides,
+      });
+
+    const captureRecord = async (params: ReturnType<typeof baseParams>) => {
+      const { records, waitUntilPromises } = captureStreamRecord((env, waitUntil) =>
+        writeApiMetricsDataPoint(params, 'kilo-gateway', env, waitUntil)
+      );
+      await Promise.all(waitUntilPromises);
+      return records[0][0] as Record<string, unknown>;
+    };
+    const recordBytes = (record: Record<string, unknown>) =>
+      Buffer.byteLength(JSON.stringify(record), 'utf8');
+
+    const fillerBaseRecord = await captureRecord(baseParams({ requestedModel: 'f' }));
+    const fillerBaseBytes = recordBytes(fillerBaseRecord);
+    const fillerParams = (padLength: number) =>
+      baseParams({ requestedModel: 'f'.repeat(padLength) });
+
+    const edgeCases: Record<string, unknown>[] = [
+      {
+        requestedModel: 'claude-opus',
+        mode: 'build',
+        streamOutcome: 'completed',
+        tokens: {
+          inputTokens: 10,
+          outputTokens: 20,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 3,
+          totalTokens: 30,
+        },
+        toolsAvailable: ['function:get_weather', 'function:searchDocs'],
+        toolsUsed: ['function:get_weather'],
+      },
+      {
+        requestedModel: 'claude-\u00e9-\u4e2d\u6587',
+        resolvedModel: 'model-\ud83d\ude00-\u00e9\u00e8\u00ea',
+        mode: 'plan-\u00fc',
+        toolsAvailable: ['function:caf\u00e9', 'function:\ud83d\ude00'],
+      },
+      {
+        requestedModel: 'lone-\ud800-high-\udc00-low-\ud800\ud800',
+        toolsAvailable: ['function:lone-\udfff', 'function:\ud800'],
+        toolsUsed: ['function:\udc00-tail'],
+      },
+      {
+        requestedModel: 'ctl-\u0000\u0001\u0008\u0009\u000a\u000c\u000d\u001f-\u007f',
+        resolvedModel: 'quotes-"and"-backslash-\\-both-\\"',
+        mode: 'mode-"\\\n',
+        toolsAvailable: ['function:"quoted"', 'function:back\\slash', 'function:line\nbreak'],
+        toolsUsed: ['function:tab\there'],
+      },
+      {
+        requestedModel: 'truncated-tools',
+        toolsAvailable: [
+          `function:"${'a'.repeat(300)}"`,
+          `function:\\${'b'.repeat(300)}`,
+          `function:\ud800${'c'.repeat(300)}`,
+        ],
+        toolsUsed: [`"${'\\"\n\ud800'.repeat(100)}`],
+      },
+    ];
+
+    for (const overrides of edgeCases) {
+      const interestingParams = baseParams(overrides);
+      const interestingRecord = await captureRecord(interestingParams);
+      const interestingBytes = recordBytes(interestingRecord);
+
+      // Batch JSON adds 2 bytes for "[]" and 1 byte for the separating comma.
+      const padForTotal = (totalBytes: number) => {
+        const desiredFillerBytes = totalBytes - interestingBytes - 3;
+        return desiredFillerBytes - fillerBaseBytes + 1;
+      };
+
+      const atLimit = captureStreamRecord((env, waitUntil) =>
+        writeApiMetricsDataPoints(
+          [fillerParams(padForTotal(API_METRICS_MAX_BATCH_BYTES)), interestingParams],
+          'kilo-gateway',
+          env,
+          waitUntil
+        )
+      );
+      expect(atLimit.records).toHaveLength(1);
+      expect(atLimit.records[0]).toHaveLength(2);
+
+      const overLimit = captureStreamRecord((env, waitUntil) =>
+        writeApiMetricsDataPoints(
+          [fillerParams(padForTotal(API_METRICS_MAX_BATCH_BYTES + 1)), interestingParams],
+          'kilo-gateway',
+          env,
+          waitUntil
+        )
+      );
+      expect(overLimit.records).toHaveLength(2);
+      expect(overLimit.records.map(batch => batch.length)).toEqual([1, 1]);
+    }
+  });
+
+  it('bounds multi-record batches by record count and isolates oversized records', async () => {
+    const makeParams = (index: number, overrides: Record<string, unknown> = {}) =>
+      ApiMetricsParamsSchema.parse({
+        kiloUserId: `user-${index}`,
+        isAnonymous: false,
+        isStreaming: false,
+        userByok: false,
+        provider: 'anthropic',
+        requestedModel: 'claude',
+        resolvedModel: 'claude-sonnet',
+        toolsAvailable: [],
+        toolsUsed: [],
+        ttfbMs: 10,
+        completeRequestMs: 20,
+        statusCode: 200,
+        ...overrides,
+      });
+
+    const countBatch = Array.from({ length: API_METRICS_MAX_BATCH_RECORDS + 2 }, (_, index) =>
+      makeParams(index)
+    );
+    const counted = captureStreamRecord((env, waitUntil) =>
+      writeApiMetricsDataPoints(countBatch, 'kilo-gateway', env, waitUntil)
+    );
+    expect(counted.records.map(batch => batch.length)).toEqual([API_METRICS_MAX_BATCH_RECORDS, 2]);
+
+    const oversized = makeParams(0, {
+      requestedModel: 'x'.repeat(API_METRICS_MAX_BATCH_BYTES + 100),
+    });
+    const isolated = captureStreamRecord((env, waitUntil) =>
+      writeApiMetricsDataPoints(
+        [makeParams(1), oversized, makeParams(2)],
+        'kilo-gateway',
+        env,
+        waitUntil
+      )
+    );
+    expect(isolated.records.map(batch => batch.length)).toEqual([1, 1, 1]);
+    expect(isolated.aeDataPoints).toHaveLength(3);
   });
 
   it('bounds the API metrics model sampling index while preserving the raw stream model', async () => {

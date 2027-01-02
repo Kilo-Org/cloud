@@ -1406,6 +1406,61 @@ describe('outbound credential RPC deadlines and abort propagation', () => {
     await expect(pending).resolves.toEqual([{ ok: false, retryable: true }]);
   });
 
+  it('does not preempt a valid workspace refresh that finishes inside its 30s owner budget', async () => {
+    const f = fixture();
+    f.containers.outboundCredentialTarget.mockReturnValueOnce(
+      new Promise<OutboundCredentialTarget | null>(resolve => {
+        setTimeout(() => resolve('sandbox'), 3_000);
+      })
+    );
+    f.resolveCredential.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          setTimeout(() => resolve({ credential: 'workspace-refreshed' }), 29_000);
+        })
+    );
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+
+    const pending = resolveOutboundCredential(
+      f.env,
+      requestFor(credential, `container:${SANDBOX_ID}`)
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(f.resolveCredential).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(29_000);
+
+    await expect(pending).resolves.toEqual({ credential: 'workspace-refreshed' });
+  });
+
+  it('does not preempt a valid builder admission that finishes inside its 15s owner budget', async () => {
+    const f = fixture();
+    vi.spyOn(crypto.subtle, 'digest').mockResolvedValue(
+      new Uint8Array(32).fill(7).buffer as ArrayBuffer
+    );
+    const physicalBuilderId = await builderSandboxId(ENVIRONMENT_ID);
+    const credential = createControlPlaneCredential(
+      builderCredentialScope(ENVIRONMENT_ID),
+      'github'
+    );
+    f.buildResolveCredential.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          setTimeout(() => resolve({ credential: 'builder-refreshed' }), 15_000);
+        })
+    );
+
+    const pending = resolveOutboundCredential(f.env, {
+      ...requestFor(credential, `container:${physicalBuilderId}`),
+      credentialTarget: 'environment-build',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.buildResolveCredential).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(15_000);
+
+    await expect(pending).resolves.toEqual({ credential: 'builder-refreshed' });
+  });
+
   it('stops waiting immediately on caller abort and preserves non-retryable aborts', async () => {
     const f = fixture();
     const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');

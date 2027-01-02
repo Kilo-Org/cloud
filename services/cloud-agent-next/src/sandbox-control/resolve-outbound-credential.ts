@@ -12,8 +12,12 @@ import type { SandboxContainers } from '../sandbox-containers/SandboxContainers.
 
 export type OutboundCredentialTarget = 'sandbox' | 'environment-build';
 
-/** Bounds a single outbound credential resolution across all of its Durable Object RPCs. */
-export const OUTBOUND_CREDENTIAL_RPC_TIMEOUT_MS = 5_000;
+/**
+ * Backstop for one outbound credential resolution across its Durable Object RPCs.
+ * Must outlast the callee-owned bounds: 30s workspace grant issuance plus lookup
+ * overhead, 23s hosted-repository authorization and 15s builder admission.
+ */
+export const OUTBOUND_CREDENTIAL_RPC_TIMEOUT_MS = 40_000;
 
 export type OutboundCredentialCallOptions = {
   deadlineAt?: number;

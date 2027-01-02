@@ -14,6 +14,7 @@ import { i18n } from '@/i18n';
 import { act, type ReactTestInstance } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { scrollTo } from '@/test/scroll-view-mock';
+import { changeField, existingModes, findField, storedMode } from './mode-form.test-helpers';
 
 const mutations = vi.hoisted(() => ({
   create: { isPending: false, mutate: vi.fn() },
@@ -129,41 +130,7 @@ const identifierHint = i18n.t('organization.modes.identifierHint');
 /** 99 characters: 25 three-letter words joined by hyphens, twice the bound. */
 const LONG_MODE_NAME = Array.from({ length: 25 }, () => 'abc').join('-');
 
-function storedMode(id: string, name: string, slug: string): OrgMode {
-  return {
-    id,
-    organization_id: 'org-1',
-    name,
-    slug,
-    created_by: 'user-1',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-    config: {
-      roleDefinition: `You are the ${name} mode.`,
-      description: '',
-      whenToUse: '',
-      customInstructions: '',
-      groups: ['read'],
-    },
-  };
-}
-
-const existingModes: readonly OrgMode[] = [
-  storedMode('mode-1', 'Architect', 'architect'),
-  storedMode('mode-2', 'Reviewer', 'reviewer'),
-];
-
 type WidgetProps = Record<string, unknown>;
-
-function findField(root: ReactTestInstance, label: string): ReactTestInstance {
-  const field = root
-    .findAll(node => node.type === FormField)
-    .find(node => (node.props as WidgetProps).label === label);
-  if (!field) {
-    throw new Error(`field ${label} was not rendered`);
-  }
-  return field;
-}
 
 function fieldProps(root: ReactTestInstance, label: string): WidgetProps {
   return findField(root, label).props as WidgetProps;
@@ -175,21 +142,6 @@ function pressHandler(value: unknown): () => void {
     throw new TypeError('expected a press handler');
   }
   return value as () => void;
-}
-
-/** A field's text prop, read the same way. */
-function textHandler(value: unknown): (text: string) => void {
-  if (typeof value !== 'function') {
-    throw new TypeError('expected a change handler');
-  }
-  return value as (text: string) => void;
-}
-
-function changeField(root: ReactTestInstance, label: string, value: string): void {
-  const onChangeText = textHandler(fieldProps(root, label).onChangeText);
-  act(() => {
-    onChangeText(value);
-  });
 }
 
 type LayoutHandler = (event: { nativeEvent: { layout: { y: number } } }) => void;

@@ -17,6 +17,7 @@ import { describe, expect, it, vi } from 'vitest';
 import '@/i18n';
 import type * as ReactI18next from 'react-i18next';
 import { PrDiffFloatingActions } from './pr-diff-floating-actions';
+import { findElement } from '../pr-review-element-tree.test-helpers';
 import { type PendingReviewItem } from '@/lib/pr-review/pending-review-provider';
 import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 import { type SelectionState } from '@/lib/pr-review/diff-selection';
@@ -90,46 +91,6 @@ const baseProps = {
   selection: null as SelectionState | null,
   onClearSelection: vi.fn(),
 };
-
-type FindElementArgs = {
-  node: unknown;
-  type: string;
-  prop: string;
-  value: unknown;
-};
-
-function findElement({ node, type, prop, value }: FindElementArgs): React.ReactElement | null {
-  if (React.isValidElement(node)) {
-    const element = node;
-    const props = element.props as Record<string, unknown>;
-    if (element.type === type && props[prop] === value) {
-      return element;
-    }
-    const children = props.children;
-    if (Array.isArray(children)) {
-      for (const child of children) {
-        const found = findElement({ node: child, type, prop, value });
-        if (found) {
-          return found;
-        }
-      }
-    } else if (children !== undefined && children !== null) {
-      const found = findElement({ node: children, type, prop, value });
-      if (found) {
-        return found;
-      }
-    }
-  }
-  if (Array.isArray(node)) {
-    for (const child of node) {
-      const found = findElement({ node: child, type, prop, value });
-      if (found) {
-        return found;
-      }
-    }
-  }
-  return null;
-}
 
 function findSubmitButton() {
   // eslint-disable-next-line new-cap

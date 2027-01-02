@@ -28,6 +28,13 @@ import { MIN_TAP_TARGET_DP, TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
 import { compiledLengthDp } from '@/test/native-dimensions';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
+import {
+  anomalyRule,
+  byType,
+  settingsFixture,
+  texts,
+  thresholdRule,
+} from './spend-alerts-screen.mounted.test-helpers';
 
 const getQueryFn = vi.hoisted(() => vi.fn());
 const saveMutationFn = vi.hoisted(() => vi.fn());
@@ -150,114 +157,16 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 }));
 // Everything the validators need from the formatter, in the en-US shape the
 // tests write values in.
-vi.mock('@/lib/format', () => {
-  const normalizeLocalizedNumber = (value: string) => {
-    const normalized = value.trim().replaceAll(',', '');
-    return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(normalized) ? normalized : null;
-  };
-  return {
-    formatPrefixedMoney: (amount: number) => `$${amount}`,
-    formatPrefixedUsd: (amount: number) => `$${amount}`,
-    formatNumber: String,
-    formatList: (values: readonly string[]) => values.join(' and '),
-    normalizeLocalizedNumber,
-    parseLocalizedNumber: (value: string) => {
-      const normalized = normalizeLocalizedNumber(value);
-      if (normalized === null) {
-        return null;
-      }
-      const parsed = Number(normalized);
-      return Number.isFinite(parsed) ? parsed : null;
-    },
-  };
+vi.mock('@/lib/format', async () => {
+  const { createFormatMock } = await import('./spend-alerts-screen.mounted.test-helpers');
+  return createFormatMock();
 });
-
-type RuleFixture = {
-  kind: 'threshold' | 'anomaly';
-  enabled: boolean;
-  threshold: number | null;
-  windowHours: number | null;
-  multiplierBasisPoints: number | null;
-  emailEnabled: boolean;
-  pushEnabled: boolean;
-  firing: boolean;
-};
-
-function thresholdRule(overrides: Partial<RuleFixture> = {}): RuleFixture {
-  return {
-    kind: 'threshold',
-    enabled: true,
-    threshold: 25,
-    windowHours: 24,
-    multiplierBasisPoints: null,
-    emailEnabled: true,
-    pushEnabled: false,
-    firing: false,
-    ...overrides,
-  };
-}
-
-function anomalyRule(overrides: Partial<RuleFixture> = {}): RuleFixture {
-  return {
-    kind: 'anomaly',
-    enabled: true,
-    threshold: null,
-    windowHours: null,
-    multiplierBasisPoints: 200,
-    emailEnabled: true,
-    pushEnabled: false,
-    firing: false,
-    ...overrides,
-  };
-}
-
-function settingsFixture(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    scope: 'personal',
-    scopeName: 'Ada',
-    canManage: true,
-    pushCategoryEnabled: true,
-    pushChannelBlocked: false,
-    enabled: true,
-    rules: [thresholdRule(), anomalyRule()],
-    spend: {
-      spend24hMicrodollars: 1_500_000,
-      spend7dMicrodollars: 2_000_000,
-      baselineHourlyMicrodollars: null,
-    },
-    ...overrides,
-  };
-}
 
 async function mountScreen(organizationId?: string) {
   const view = await renderWithProviders(
     createElement(SpendAlertsScreen, organizationId == null ? {} : { organizationId })
   );
   return view;
-}
-
-function collectText(node: unknown): string[] {
-  if (node == null || typeof node === 'boolean') {
-    return [];
-  }
-  if (typeof node === 'string' || typeof node === 'number') {
-    return [String(node)];
-  }
-  if (Array.isArray(node)) {
-    return node.flatMap(item => collectText(item));
-  }
-  if (typeof node === 'object' && 'children' in node) {
-    return collectText((node as { children?: unknown }).children);
-  }
-  return [];
-}
-
-function texts(renderer: ReactTestRenderer): string[] {
-  return collectText(renderer.toJSON());
-}
-
-function byType(renderer: ReactTestRenderer, nodeType: string): ReactTestInstance[] {
-  return renderer.root.findAll(node => node.type === nodeType);
 }
 
 function switchByLabel(renderer: ReactTestRenderer, label: string): ReactTestInstance | undefined {

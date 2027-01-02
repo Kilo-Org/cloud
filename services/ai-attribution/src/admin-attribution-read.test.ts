@@ -127,15 +127,7 @@ describe('AttributionTrackerDO reads', () => {
     const addedLines = [
       { id: 1, attributions_metadata_id: 1, line_number: 1, line_hash: 'constructor' },
     ];
-    const tracker = trackerWith([
-      groupRows,
-      groupRows,
-      [{ count: 1 }],
-      [{ count: 0 }],
-      rows,
-      addedLines,
-      [],
-    ]);
+    const tracker = trackerWith([groupRows, groupRows, rows, addedLines, []]);
 
     const { summary } = tracker.getDebugData(TARGET);
 
@@ -216,7 +208,7 @@ describe('admin attribution routes', () => {
   it('serves branch counts as numbers for any stored branch string', async () => {
     const rows = [metadata('constructor', 1), metadata('constructor', 2)];
     const groupRows = [{ status: 'accepted', branch: 'constructor', count: 2 }];
-    mockTracker = trackerWith([groupRows, groupRows, [{ count: 0 }], [{ count: 0 }], rows, [], []]);
+    mockTracker = trackerWith([groupRows, groupRows, rows, [], []]);
 
     const response = await request(
       '/admin/debug-data?organization_id=org-1&project_id=project-1&file_path=src%2Findex.ts'

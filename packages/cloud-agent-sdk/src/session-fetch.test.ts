@@ -9,7 +9,7 @@ import type { KiloSessionId } from './types';
 const SESSION_ID = 'ses_12345678901234567890123456' as KiloSessionId;
 
 describe('readFetchSessionErrorCode', () => {
-  it('prefers data.code, then shape.data.code, then string shape.code', () => {
+  it('prefers data.code, then shape.data.code, then top-level code', () => {
     expect(
       readFetchSessionErrorCode({
         data: { code: 'DATA_CODE' },
@@ -25,7 +25,7 @@ describe('readFetchSessionErrorCode', () => {
     ).toBe('SHAPE_DATA_CODE');
     expect(
       readFetchSessionErrorCode({ shape: { code: 'SHAPE_CODE' }, code: 'TOP_LEVEL_CODE' })
-    ).toBe('SHAPE_CODE');
+    ).toBe('TOP_LEVEL_CODE');
   });
 
   it('keeps the top-level code fallback for plain errors', () => {
@@ -35,7 +35,17 @@ describe('readFetchSessionErrorCode', () => {
     ).toBe('NOT_FOUND');
   });
 
-  it('ignores numeric JSON-RPC shape.code values', () => {
+  it('ignores non-string data.code and falls through to shape.data.code', () => {
+    expect(
+      readFetchSessionErrorCode({
+        data: { code: 404 },
+        shape: { data: { code: 'SHAPE_DATA_CODE' } },
+      })
+    ).toBe('SHAPE_DATA_CODE');
+  });
+
+  it('ignores string and numeric JSON-RPC shape.code values', () => {
+    expect(readFetchSessionErrorCode({ shape: { code: 'NOT_FOUND' } })).toBeUndefined();
     expect(readFetchSessionErrorCode({ shape: { code: -32000 } })).toBeUndefined();
     expect(readFetchSessionErrorCode({ shape: { code: 404 } })).toBeUndefined();
   });
@@ -49,7 +59,7 @@ describe('readFetchSessionErrorCode', () => {
 
 describe('fetchSessionWithNotFoundRetry', () => {
   it('retries NOT_FOUND at the default cadence until success', async () => {
-    const notFound = { shape: { code: 'NOT_FOUND' } };
+    const notFound = { shape: { data: { code: 'NOT_FOUND' } } };
     const query = jest
       .fn()
       .mockRejectedValueOnce(notFound)
@@ -78,7 +88,7 @@ describe('fetchSessionWithNotFoundRetry', () => {
   });
 
   it('does not retry non-NOT_FOUND errors', async () => {
-    const conflict = { shape: { code: 'CONFLICT' } };
+    const conflict = { shape: { data: { code: 'CONFLICT' } } };
     const query = jest.fn().mockRejectedValue(conflict);
     const sleep = jest.fn().mockResolvedValue(undefined);
 

@@ -907,7 +907,7 @@ describe('scoped snapshot', () => {
     expect(snapshot.lines).toStrictEqual([{ depth: 0, name: 'Submit', ref: 'e2', role: 'button' }]);
   });
 
-  it('ignores a second top-level document root alongside the tree’s own root', () => {
+  it('renders nothing when a second top-level document root is present', () => {
     const snapshot = buildScopedSnapshot({
       ownerFrameByBackendNodeId: new Map(),
       readableTrees: new Map(),
@@ -925,7 +925,7 @@ describe('scoped snapshot', () => {
       withheld: new Map(),
     });
 
-    expect(snapshot.lines).toStrictEqual([{ depth: 0, name: 'Submit', ref: 'e2', role: 'button' }]);
+    expect(snapshot.lines).toStrictEqual([]);
   });
 
   it('ignores an extra top-level subtree that is not a document root', () => {
@@ -949,7 +949,7 @@ describe('scoped snapshot', () => {
     expect(snapshot.lines).toStrictEqual([{ depth: 0, name: 'Submit', ref: 'e2', role: 'button' }]);
   });
 
-  it('ignores an extra top-level document root that precedes the document root', () => {
+  it('renders nothing when an extra top-level document root precedes the document root', () => {
     const snapshot = buildScopedSnapshot({
       ownerFrameByBackendNodeId: new Map(),
       readableTrees: new Map(),
@@ -967,7 +967,7 @@ describe('scoped snapshot', () => {
       withheld: new Map(),
     });
 
-    expect(snapshot.lines).toStrictEqual([{ depth: 0, name: 'Submit', ref: 'e2', role: 'button' }]);
+    expect(snapshot.lines).toStrictEqual([]);
   });
 
   it('ignores an extra top-level subtree that precedes the document root', () => {
@@ -1058,6 +1058,27 @@ describe('scoped snapshot', () => {
           role: { value: 'StaticText' },
         },
         { backendDOMNodeId: 1, childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+        { backendDOMNodeId: 2, name: { value: 'Submit' }, nodeId: '2', role: { value: 'button' } },
+      ],
+      withheld: new Map(),
+    });
+
+    expect(snapshot.lines).toStrictEqual([]);
+  });
+
+  it('renders nothing when several unanchored top-level document roots are present', () => {
+    const snapshot = buildScopedSnapshot({
+      ownerFrameByBackendNodeId: new Map(),
+      readableTrees: new Map(),
+      topNodes: [
+        { childIds: ['6'], nodeId: '5', role: { value: 'RootWebArea' } },
+        {
+          backendDOMNodeId: 11,
+          name: { value: 'other document text' },
+          nodeId: '6',
+          role: { value: 'StaticText' },
+        },
+        { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
         { backendDOMNodeId: 2, name: { value: 'Submit' }, nodeId: '2', role: { value: 'button' } },
       ],
       withheld: new Map(),

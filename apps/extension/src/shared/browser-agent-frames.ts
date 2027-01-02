@@ -648,21 +648,15 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
     const ownDocumentRoots = documentRoots.filter(
       node => node.backendDOMNodeId === undefined || !owners.has(node.backendDOMNodeId)
     );
-    // Multiple anchored top-level document roots, or multiple unanchored ones, render nothing.
+    // Only a single unowned top-level document root identifies this tree's document.
     // A tree without any top-level document root falls back to the first top-level node.
-    const anchoredDocumentRoots = ownDocumentRoots.filter(
-      node => node.backendDOMNodeId !== undefined
-    );
     const [firstTopLevel] = topLevel;
-    const [onlyAnchoredDocumentRoot] = anchoredDocumentRoots;
     const [onlyOwnDocumentRoot] = ownDocumentRoots;
     let root: AxNode | undefined = undefined;
 
     if (documentRoots.length === 0) {
       root = firstTopLevel;
-    } else if (anchoredDocumentRoots.length === 1) {
-      root = onlyAnchoredDocumentRoot;
-    } else if (anchoredDocumentRoots.length === 0 && ownDocumentRoots.length === 1) {
+    } else if (ownDocumentRoots.length === 1) {
       root = onlyOwnDocumentRoot;
     }
 

@@ -292,7 +292,15 @@ export async function claimRowsForOwner(
             (
               NOT ${blocked}
               AND coalesce(config_row.is_enabled, false)
-              AND config_row.config->>'auto_analysis_enabled' = 'true'
+              AND coalesce(
+                CASE
+                  WHEN jsonb_typeof(config_row.config) = 'string'
+                    AND pg_input_is_valid(config_row.config #>> '{}', 'jsonb')
+                  THEN (config_row.config #>> '{}')::jsonb
+                  ELSE config_row.config
+                END ->> 'auto_analysis_enabled',
+                ''
+              ) = 'true'
               AND ${params.maxPerOwner} > 0
             ) AS eligible
           FROM (SELECT 1) AS anchor

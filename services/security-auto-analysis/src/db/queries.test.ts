@@ -256,6 +256,8 @@ describe('claimRowsForOwner', () => {
     expect(statements[1]!.sql).toContain('GREATEST(');
     expect(statements[1]!.sql).toContain('UPDATE security_analysis_queue');
     expect(statements[1]!.sql).toContain('FOR UPDATE SKIP LOCKED');
+    expect(statements[1]!.sql).toContain('jsonb_typeof');
+    expect(statements[1]!.sql).toContain('pg_input_is_valid');
     expect(statements.map(statement => statement.sql).join(' ')).not.toContain('::uuid');
   });
 

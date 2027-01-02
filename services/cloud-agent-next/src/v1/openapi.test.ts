@@ -152,6 +152,13 @@ describe('the cached /v1 OpenAPI document', () => {
     };
     collectFullNameSchemas(schema);
     expect(fullNameSchemas.some(fullName => fullName.pattern === repositoryPattern)).toBe(true);
+
+    const publishedPattern = new RegExp(repositoryPattern!);
+    for (const mixedCase of ['O/R', 'Kilo-Org/Repo.Name', 'acme/repo_1']) {
+      expect(isolatedReadOnlyRepositorySchema.safeParse(mixedCase).success).toBe(true);
+      expect(publishedPattern.test(mixedCase)).toBe(true);
+    }
+    expect(publishedPattern.test('-owner/repo')).toBe(false);
   });
 
   it('derives the shared operation and sandbox response schemas from canonical contracts', () => {

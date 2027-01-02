@@ -7,7 +7,7 @@
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -15,7 +15,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const scriptPath = join(scriptsDir, 'assert-expo-config.mjs');
 const appDir = join(scriptsDir, '..');
-const fixturePath = join(scriptsDir, 'fixtures', 'expo-config.json');
+const fixtureSourcePath = join(scriptsDir, 'fixtures', 'expo-config.json');
+const easProject = JSON.parse(
+  readFileSync(join(scriptsDir, '../../../packages/env-config/src/eas-project.json'), 'utf8')
+) as { projectId: string[] };
+const canonicalProjectId = easProject.projectId.join('-');
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -39,21 +43,40 @@ type MutableFixture = {
   };
   extra: {
     [key: string]: unknown;
-    eas: { build: { experimental: { ios: { appExtensions: AppExtension[] } } } };
+    eas: {
+      projectId?: string;
+      build: { experimental: { ios: { appExtensions: AppExtension[] } } };
+    };
   };
   /** Replaced with a value no check can read, to prove the exit-2 classification. */
   plugins: unknown;
 };
 
-/** Writes a mutated fixture into a fresh temp dir and returns its path. */
-function writeVariant(mutate: (config: MutableFixture) => void): string {
-  const config = JSON.parse(readFileSync(fixturePath, 'utf8')) as MutableFixture;
-  mutate(config);
+/** Writes a fixture snapshot into a fresh temp dir and returns its path. */
+function writeFixture(config: MutableFixture): string {
   const dir = mkdtempSync(join(tmpdir(), 'expo-config-'));
   tempDirs.push(dir);
   const path = join(dir, 'expo-config.json');
   writeFileSync(path, JSON.stringify(config, null, 2));
   return path;
+}
+
+/** Loads the committed fixture with the canonical EAS project ID applied. */
+function readFixture(): MutableFixture {
+  const config = JSON.parse(readFileSync(fixtureSourcePath, 'utf8')) as MutableFixture;
+  config.extra.eas.projectId = canonicalProjectId;
+  return config;
+}
+
+function canonicalFixture(): string {
+  return writeFixture(readFixture());
+}
+
+/** Writes a mutated fixture into a fresh temp dir and returns its path. */
+function writeVariant(mutate: (config: MutableFixture) => void): string {
+  const config = readFixture();
+  mutate(config);
+  return writeFixture(config);
 }
 
 function run(argv: string[], env: Record<string, string | undefined> = {}, cwd = appDir) {
@@ -90,19 +113,19 @@ const withExtensionTestingMode = () =>
 
 describe('assert-expo-config', () => {
   it('passes the committed fixture under the production profile', () => {
-    const { status, output } = run(['--config', fixturePath, '--profile', 'production']);
+    const { status, output } = run(['--config', canonicalFixture(), '--profile', 'production']);
     expect(status).toBe(0);
     expect(output).toContain('profile: production');
   });
 
   it('passes the committed fixture when no profile is specified', () => {
-    const { status, output } = run(['--config', fixturePath]);
+    const { status, output } = run(['--config', canonicalFixture()]);
     expect(status).toBe(0);
     expect(output).toContain('profile: none');
   });
 
   it('passes the committed fixture under the development profile', () => {
-    const { status, output } = run(['--config', fixturePath, '--profile', 'development']);
+    const { status, output } = run(['--config', canonicalFixture(), '--profile', 'development']);
     expect(status).toBe(0);
     expect(output).toContain('profile: development');
   });
@@ -120,6 +143,20 @@ describe('assert-expo-config', () => {
     expect(run(['--config', both]).status).toBe(0);
     expect(run(['--config', onlyLegacy]).status).toBe(1);
     expect(run(['--config', reversed]).output).toContain('with Kilo links first');
+  });
+
+  it('fails when extra.eas.projectId drifts from the canonical project ID or is missing', () => {
+    const drifted = writeVariant(config => {
+      config.extra.eas.projectId = '00000000-0000-0000-0000-000000000000';
+    });
+    const missing = writeVariant(config => {
+      delete config.extra.eas.projectId;
+    });
+    for (const path of [drifted, missing]) {
+      const { status, output } = run(['--config', path]);
+      expect(status).toBe(1);
+      expect(output).toContain('extra.eas.projectId');
+    }
   });
 
   it('fails the File Provider testing-mode entitlement under production', () => {
@@ -309,7 +346,7 @@ describe('assert-expo-config', () => {
 
   it('resolves a relative --config from the app directory, not the caller cwd', () => {
     const { status, output } = run(
-      ['--config', 'scripts/fixtures/expo-config.json', '--profile', 'production'],
+      ['--config', relative(appDir, canonicalFixture()), '--profile', 'production'],
       {},
       join(appDir, '..')
     );
@@ -318,7 +355,7 @@ describe('assert-expo-config', () => {
   });
 
   it('exits 2 for a profile eas.json does not define', () => {
-    const { status, output } = run(['--config', fixturePath, '--profile', 'productionn']);
+    const { status, output } = run(['--config', canonicalFixture(), '--profile', 'productionn']);
     expect(status).toBe(2);
     expect(output).toContain('productionn');
   });
@@ -333,14 +370,14 @@ describe('assert-expo-config', () => {
   });
 
   it('exits 2 for an unknown flag', () => {
-    const { status, output } = run(['--config', fixturePath, '--unknown-flag', 'x']);
+    const { status, output } = run(['--config', canonicalFixture(), '--unknown-flag', 'x']);
     expect(status).toBe(2);
     expect(output).toContain('--config');
     expect(output).toContain('--profile');
   });
 
   it('exits 2 when --profile has no value', () => {
-    expect(run(['--config', fixturePath, '--profile']).status).toBe(2);
+    expect(run(['--config', canonicalFixture(), '--profile']).status).toBe(2);
   });
 
   it('exits 2 when --config has no value', () => {

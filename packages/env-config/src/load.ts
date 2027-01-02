@@ -169,7 +169,7 @@ export function loadManifest(manifestPath: string): LoadedManifest {
     let raw: unknown;
     try {
       const text = fs.readFileSync(filePath, 'utf8');
-      raw = parseYaml(text);
+      raw = parseYaml(text, { merge: true });
     } catch (error) {
       // Report file, line/col, and error code only — never raw source excerpts.
       issues.push(`${relPath}: YAML parse error (${formatSafeYamlError(error)})`);

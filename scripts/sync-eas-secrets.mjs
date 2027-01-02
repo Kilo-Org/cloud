@@ -1,7 +1,8 @@
 import { z } from 'zod';
+import EAS_PROJECT from '../packages/env-config/src/eas-project.json' with { type: 'json' };
 
 const EXPO_URL = 'https://api.expo.dev/graphql';
-const APP_ID = '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4';
+const APP_ID = EAS_PROJECT.projectId.join('-');
 const ACCOUNT_NAME = 'kilocode';
 const NAME = 'SENTRY_AUTH_TOKEN';
 const VISIBILITY = 'SECRET';

@@ -15,6 +15,7 @@ import {
 import { ANDROID_PACKAGE_NAME } from '../src/lib/android-app-identity.js';
 import { APP_HOST } from '../src/lib/url-contract.js';
 import IOS_APP_CONTRACT from '../plugins/ios-app-contract.json' with { type: 'json' };
+import EAS_PROJECT from '../../../packages/env-config/src/eas-project.json' with { type: 'json' };
 import {
   SPLASH_BACKGROUND_COLOR,
   SPLASH_LOGO_IMAGE,
@@ -31,6 +32,7 @@ import { PERMISSION_PROMPT_PLIST_KEYS } from '../src/i18n/permission-prompt-loca
 // these must match the resolved build-time output, not the raw app.config.ts
 // source.
 const BUNDLE_IDENTIFIER = IOS_APP_CONTRACT.bundleIdentifier;
+const EAS_PROJECT_ID = EAS_PROJECT.projectId.join('-');
 const LEGACY_SCHEME = 'kiloapp';
 const UTS_CALLBACK_SCHEME = 'com.kilocode.kiloapp';
 // The one host this app claims on the web. The universal-link claim, the
@@ -363,6 +365,10 @@ check(
 check(
   config.extra?.router?.headOrigin === HEAD_ORIGIN,
   `extra.router.headOrigin must be "${HEAD_ORIGIN}"`
+);
+check(
+  config.extra?.eas?.projectId === EAS_PROJECT_ID,
+  `extra.eas.projectId must be "${EAS_PROJECT_ID}"`
 );
 
 // iOS honors `UNNotificationInterruptionLevel.timeSensitive` only when the app

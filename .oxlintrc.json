@@ -1060,7 +1060,13 @@
       // AbortSignal.timeout timers cannot be cancelled in workerd, so they stay
       // pinned open after the bounded work settles. Use fetchWithTimeout or
       // withTimeoutSignal from worker-utils instead.
-      "files": ["packages/worker-utils/src/**/*.ts", "services/usage-ingest/src/**/*.ts"],
+      "files": [
+        "packages/worker-utils/src/**/*.ts",
+        "services/usage-ingest/src/**/*.ts",
+        "services/cloud-agent-next/src/**/*.ts"
+      ],
+      // Pre-existing cloud-agent-next production call sites below are deferred
+      // for separate review; keep this exclusion list limited to those verified sites.
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",
@@ -1069,7 +1075,23 @@
         "**/test/**/*.ts",
         "**/tests/**/*.ts",
         "**/fixtures/**/*.ts",
-        "**/*-fixture.ts"
+        "**/*-fixture.ts",
+        "services/cloud-agent-next/src/bot-work-grant.ts",
+        "services/cloud-agent-next/src/byoc/aws-credential-resolver.ts",
+        "services/cloud-agent-next/src/byoc/aws-ec2-runtime.ts",
+        "services/cloud-agent-next/src/byoc/aws-ec2-setup.ts",
+        "services/cloud-agent-next/src/byoc/aws-ec2-stack.ts",
+        "services/cloud-agent-next/src/control-plane/session/history-hydration.ts",
+        "services/cloud-agent-next/src/kilo/isolated-repository-gateway.ts",
+        "services/cloud-agent-next/src/router/handlers/hosted-workspace-pull-request-refresh.ts",
+        "services/cloud-agent-next/src/router/handlers/hosted-workspace-pull-request.ts",
+        "services/cloud-agent-next/src/sandbox-control/runtime-bootstrap.ts",
+        "services/cloud-agent-next/src/session-ingest-runtime-token.ts",
+        "services/cloud-agent-next/src/uts-entry-ticket.ts",
+        "services/cloud-agent-next/src/uts/runtime-delegation.ts",
+        "services/cloud-agent-next/src/v1/environments.ts",
+        "services/cloud-agent-next/src/v1/factory-workflow.ts",
+        "services/cloud-agent-next/src/v1/workspaces.ts"
       ],
       "rules": {
         "no-abort-signal-timeout/no-abort-signal-timeout": "error"

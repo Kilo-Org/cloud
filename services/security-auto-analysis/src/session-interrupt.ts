@@ -55,7 +55,7 @@ export async function interruptAnalysisCloudAgentSession(params: {
       })
     );
     if (!response.ok) {
-      logger.warn('Cloud Agent analysis session interrupt returned non-OK status', {
+      logger.warn('Cloud Agent session interrupt returned non-OK status', {
         cloud_agent_session_id: params.cloudAgentSessionId,
         finding_id: params.findingId,
         command_id: params.commandId,
@@ -63,7 +63,7 @@ export async function interruptAnalysisCloudAgentSession(params: {
       });
     }
   } catch (error) {
-    logger.warn('Cloud Agent analysis session interrupt failed', {
+    logger.warn('Cloud Agent session interrupt failed', {
       cloud_agent_session_id: params.cloudAgentSessionId,
       finding_id: params.findingId,
       command_id: params.commandId,

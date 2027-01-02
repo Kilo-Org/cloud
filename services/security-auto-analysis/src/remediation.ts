@@ -102,6 +102,7 @@ import {
   UnconfirmedSessionRegistrationError,
 } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { logger, sanitizedExceptionName } from './logger.js';
+import { interruptAnalysisCloudAgentSession } from './session-interrupt.js';
 import {
   stsBrokerProof,
   readSecurityAutoAnalysisInternalApiSecret,
@@ -1228,37 +1229,6 @@ async function getAttemptCancellationRequestedAt(
   return row?.cancellationRequestedAt ?? null;
 }
 
-async function interruptCloudAgentSession(params: {
-  env: Env;
-  authToken: string;
-  cloudAgentSessionId: string;
-}): Promise<void> {
-  try {
-    const response = await params.env.CLOUD_AGENT_NEXT.fetch(
-      new Request('https://cloud-agent-next/trpc/interruptSession', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${params.authToken}`,
-        },
-        redirect: 'manual',
-        body: JSON.stringify({ sessionId: params.cloudAgentSessionId }),
-      })
-    );
-    if (!response.ok) {
-      logger.warn('Cloud Agent remediation interrupt returned non-OK status', {
-        cloud_agent_session_id: params.cloudAgentSessionId,
-        status: response.status,
-      });
-    }
-  } catch (error) {
-    logger.warn('Cloud Agent remediation interrupt failed', {
-      cloud_agent_session_id: params.cloudAgentSessionId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
-
 async function finalizeAttemptCancellation(params: {
   db: WorkerDb;
   finding: SecurityFindingRecord;
@@ -1460,10 +1430,11 @@ async function launchAttempt(params: {
   if (!runningTransitioned) return { status: 'claim-lost' };
 
   if (await getAttemptCancellationRequestedAt(params.db, params.attempt.id)) {
-    await interruptCloudAgentSession({
+    await interruptAnalysisCloudAgentSession({
       env: params.env,
       authToken,
       cloudAgentSessionId,
+      findingId: params.finding.id,
     });
     const cancelled = await finalizeAttemptCancellation({
       db: params.db,
@@ -3118,10 +3089,11 @@ export async function cancelRemediation(params: {
       resolveRuntimeEnvironment(params.env.ENVIRONMENT),
       owner.type === 'org' ? owner.id : undefined
     );
-    await interruptCloudAgentSession({
+    await interruptAnalysisCloudAgentSession({
       env: params.env,
       authToken,
       cloudAgentSessionId: attempt.cloud_agent_session_id,
+      findingId: attempt.finding_id,
     });
   }
   return { success: true, status: 'cancellation_requested' };

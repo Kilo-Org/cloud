@@ -222,8 +222,17 @@ const isEntryCurrent = (
   entry.generation === generation &&
   entry.accountGeneration === accountScopeGeneration();
 
-export const invalidateAgentMemoriesCache = (storageArea?: AgentMemoriesStorageArea): void => {
-  invalidateMemorySearchTokenCache();
+export const invalidateAgentMemoriesCache = (
+  storageArea?: AgentMemoriesStorageArea,
+  memoryIds?: readonly string[]
+): void => {
+  if (memoryIds === undefined) {
+    invalidateMemorySearchTokenCache();
+  } else {
+    for (const memoryId of new Set(memoryIds)) {
+      invalidateMemorySearchTokenCache(memoryId);
+    }
+  }
   if (storageArea !== undefined) {
     const entry = cacheEntries.get(storageArea);
     if (entry !== undefined) {
@@ -235,6 +244,37 @@ export const invalidateAgentMemoriesCache = (storageArea?: AgentMemoriesStorageA
   for (const entry of cacheEntries.values()) {
     invalidateEntry(entry);
   }
+};
+
+const collectChangedMemoryIds = (
+  previous: readonly AgentMemory[],
+  next: readonly AgentMemory[]
+): string[] => {
+  const previousById = new Map(previous.map(memory => [memory.id, memory] as const));
+  const nextIds = new Set(next.map(memory => memory.id));
+  const changedIds: string[] = [];
+
+  for (const memory of next) {
+    const prior = previousById.get(memory.id);
+    if (
+      prior === undefined ||
+      prior.createdAt !== memory.createdAt ||
+      prior.note !== memory.note ||
+      prior.pageUrl !== memory.pageUrl ||
+      prior.text !== memory.text ||
+      prior.truncated !== memory.truncated
+    ) {
+      changedIds.push(memory.id);
+    }
+  }
+
+  for (const memory of previous) {
+    if (!nextIds.has(memory.id)) {
+      changedIds.push(memory.id);
+    }
+  }
+
+  return changedIds;
 };
 
 const loadSnapshotWithEntry = async (
@@ -292,9 +332,14 @@ export const saveAgentMemories = async (
   if (!isScopeCurrent(scope)) {
     return;
   }
-  invalidateAgentMemoriesCache(storageArea);
+  const previous = normalizeAgentMemories(await storageArea.getItem(scope.memoriesKey));
+  if (!isScopeCurrent(scope)) {
+    return;
+  }
+  const changedIds = collectChangedMemoryIds(previous, normalized);
+  invalidateAgentMemoriesCache(storageArea, changedIds);
   await storageArea.setItem(scope.memoriesKey, normalized);
-  invalidateAgentMemoriesCache(storageArea);
+  invalidateAgentMemoriesCache(storageArea, changedIds);
 };
 
 const loadMemoriesForScope = async (
@@ -336,9 +381,9 @@ export const addAgentMemory = async (
 
   const memory = toAgentMemory(agentMemorySchema.parse(candidate));
   if (isScopeCurrent(scope)) {
-    invalidateAgentMemoriesCache(storageArea);
+    invalidateAgentMemoriesCache(storageArea, [memory.id]);
     await storageArea.setItem(scope.memoriesKey, [...memories, memory]);
-    invalidateAgentMemoriesCache(storageArea);
+    invalidateAgentMemoriesCache(storageArea, [memory.id]);
   }
   return memory;
 };
@@ -352,12 +397,12 @@ export const deleteAgentMemory = async (
   if (!isScopeCurrent(scope)) {
     return;
   }
-  invalidateAgentMemoriesCache(storageArea);
+  invalidateAgentMemoriesCache(storageArea, [id]);
   await storageArea.setItem(
     scope.memoriesKey,
     memories.filter(memory => memory.id !== id)
   );
-  invalidateAgentMemoriesCache(storageArea);
+  invalidateAgentMemoriesCache(storageArea, [id]);
 };
 
 export const savePendingAgentMemoryDraft = async (

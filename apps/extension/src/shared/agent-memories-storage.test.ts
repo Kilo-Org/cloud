@@ -7,6 +7,7 @@ import {
   MAX_MEMORY_PAGE_TITLE_LENGTH,
   agentMemoryInputSchema,
   sanitizeMemoryPageTitle,
+  searchAgentMemories,
   storedAgentMemoriesSchema,
 } from './agent-memories';
 import type { AgentMemory, PendingAgentMemoryDraft } from './agent-memories';
@@ -386,6 +387,158 @@ describe('agent memories storage', () => {
     await expect(loadAgentMemoryById(storage, 'replacement')).resolves.toStrictEqual(replacement);
   });
 
+  it('reuses unrelated search tokens across local add, delete, and save mutations', async () => {
+    const storage = createStorage();
+    const keep = await addAgentMemory(storage, {
+      ...baseInput,
+      text: 'unchanged related token memory',
+    });
+    const doomed = await addAgentMemory(storage, {
+      ...baseInput,
+      createdAt: baseInput.createdAt + 1,
+      text: 'removable marker memory',
+    });
+    await searchAgentMemories(await loadAgentMemories(storage), 'unchanged');
+
+    const originalToLowerCase = String.prototype.toLowerCase;
+    const lowerCased: string[] = [];
+    const toLowerCase = vi.spyOn(String.prototype, 'toLowerCase').mockImplementation(function (
+      this: string
+    ) {
+      lowerCased.push(this);
+      return originalToLowerCase.call(this);
+    });
+
+    const tokenized = (memory: AgentMemory): boolean =>
+      lowerCased.some(value => value.includes(memory.text));
+
+    try {
+      lowerCased.length = 0;
+      const added = await addAgentMemory(storage, {
+        ...baseInput,
+        createdAt: baseInput.createdAt + 2,
+        text: 'fresh added memory',
+      });
+      await searchAgentMemories(await loadAgentMemories(storage), 'unchanged');
+      expect(tokenized(keep)).toBe(false);
+      expect(tokenized(doomed)).toBe(false);
+      expect(tokenized(added)).toBe(true);
+
+      lowerCased.length = 0;
+      await deleteAgentMemory(storage, doomed.id);
+      await searchAgentMemories(await loadAgentMemories(storage), 'unchanged');
+      expect(tokenized(keep)).toBe(false);
+      expect(tokenized(doomed)).toBe(false);
+
+      lowerCased.length = 0;
+      const updatedKeep: AgentMemory = { ...keep, text: 'updated related token memory' };
+      await saveAgentMemories(storage, [updatedKeep, added]);
+      await searchAgentMemories(await loadAgentMemories(storage), 'updated');
+      expect(tokenized(keep)).toBe(false);
+      expect(tokenized(added)).toBe(false);
+      expect(tokenized(updatedKeep)).toBe(true);
+    } finally {
+      toLowerCase.mockRestore();
+    }
+  });
+
+  it('invalidates only changed memories when saving edits and deletions', async () => {
+    const storage = createStorage();
+    const untouched = await addAgentMemory(storage, {
+      ...baseInput,
+      text: 'untouched stable memory',
+    });
+    const noteChanged = await addAgentMemory(storage, {
+      ...baseInput,
+      createdAt: baseInput.createdAt + 1,
+      text: 'note change target memory',
+    });
+    const urlChanged = await addAgentMemory(storage, {
+      ...baseInput,
+      createdAt: baseInput.createdAt + 2,
+      text: 'url change target memory',
+    });
+    const createdAtChanged = await addAgentMemory(storage, {
+      ...baseInput,
+      createdAt: baseInput.createdAt + 3,
+      text: 'createdAt change target memory',
+    });
+    const truncatedChanged = await addAgentMemory(storage, {
+      ...baseInput,
+      createdAt: baseInput.createdAt + 4,
+      text: 'truncated change target memory',
+    });
+    const doomed = await addAgentMemory(storage, {
+      ...baseInput,
+      createdAt: baseInput.createdAt + 5,
+      text: 'deleted target memory',
+    });
+    await searchAgentMemories(await loadAgentMemories(storage), 'target');
+
+    const originalToLowerCase = String.prototype.toLowerCase;
+    const lowerCased: string[] = [];
+    const toLowerCase = vi.spyOn(String.prototype, 'toLowerCase').mockImplementation(function (
+      this: string
+    ) {
+      lowerCased.push(this);
+      return originalToLowerCase.call(this);
+    });
+
+    const tokenized = (memory: AgentMemory): boolean =>
+      lowerCased.some(value => value.includes(memory.text));
+
+    try {
+      lowerCased.length = 0;
+      await saveAgentMemories(storage, [
+        untouched,
+        { ...noteChanged, note: 'updated note' },
+        { ...urlChanged, pageUrl: 'https://example.com/updated' },
+        { ...createdAtChanged, createdAt: createdAtChanged.createdAt + 100 },
+        { ...truncatedChanged, truncated: true },
+      ]);
+      await searchAgentMemories(await loadAgentMemories(storage), 'target');
+      expect(tokenized(untouched)).toBe(false);
+      expect(tokenized(noteChanged)).toBe(true);
+      expect(tokenized(urlChanged)).toBe(true);
+      expect(tokenized(createdAtChanged)).toBe(true);
+      expect(tokenized(truncatedChanged)).toBe(true);
+
+      lowerCased.length = 0;
+      await searchAgentMemories([doomed], 'target');
+      expect(tokenized(doomed)).toBe(true);
+    } finally {
+      toLowerCase.mockRestore();
+    }
+  });
+
+  it('clears all search tokens when the cache is invalidated without memory ids', async () => {
+    const storage = createStorage();
+    const memory = await addAgentMemory(storage, {
+      ...baseInput,
+      text: 'explicit invalidation marker',
+    });
+    await searchAgentMemories([memory], 'explicit');
+
+    const originalToLowerCase = String.prototype.toLowerCase;
+    let tokenized = false;
+    const toLowerCase = vi.spyOn(String.prototype, 'toLowerCase').mockImplementation(function (
+      this: string
+    ) {
+      if (this.includes(memory.text)) {
+        tokenized = true;
+      }
+      return originalToLowerCase.call(this);
+    });
+
+    try {
+      invalidateAgentMemoriesCache(storage);
+      await searchAgentMemories([memory], 'explicit');
+      expect(tokenized).toBe(true);
+    } finally {
+      toLowerCase.mockRestore();
+    }
+  });
+
   it('does not commit a stale in-flight snapshot read after invalidation', async () => {
     // Watchable storage serves a committed stale snapshot without re-reading, so the fence must block the commit.
     const stale: AgentMemory = { ...baseInput, id: 'stale' };
@@ -469,6 +622,35 @@ describe('agent memories storage', () => {
     expect(storages[1]?.unwatch).toHaveBeenCalledOnce();
     expect(storages[0]?.unwatch).not.toHaveBeenCalled();
     expect(storages.at(-1)?.unwatch).not.toHaveBeenCalled();
+  });
+
+  it('does not persist an in-flight save when the account switches', async () => {
+    const storage = createStorage();
+    try {
+      setAccountScope('account-a');
+      const existing = await addAgentMemory(storage, baseInput);
+
+      const started = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      const getItem = storage.getItem.bind(storage);
+      storage.getItem = async () => {
+        started.resolve();
+        await gate.promise;
+        return getItem('local:kiloAgentMemories:account-a');
+      };
+
+      const save = saveAgentMemories(storage, [{ ...existing, text: 'updated text' }]);
+      await started.promise;
+      setAccountScope('account-b');
+      gate.resolve();
+      await save;
+
+      expect(storage.values.get('local:kiloAgentMemories:account-a')).toStrictEqual([existing]);
+      expect(storage.values.has('local:kiloAgentMemories:account-b')).toBe(false);
+      expect(storage.values.has('local:kiloAgentMemories')).toBe(false);
+    } finally {
+      setAccountScope(null);
+    }
   });
 
   it('does not persist an in-flight add when the account switches', async () => {

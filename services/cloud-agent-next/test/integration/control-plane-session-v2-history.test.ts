@@ -7,6 +7,7 @@ import { kiloSdkPartSchema } from '@kilocode/session-ingest-contracts';
 import { cloudSessionMessagesPageSchema } from '../../../../packages/cloud-agent-sdk/src/schemas.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import {
+  BUFFERED_CURSOR_BLOCK_SIZE,
   createSessionEventQueries,
   type SessionEventQueries,
 } from '../../src/control-plane/session/event-queries.js';
@@ -453,7 +454,11 @@ describe('workspace DO history and mutation cursors', () => {
         }));
       const before = await readStored();
       expect(before.text).toBe('Stored');
-      const committed = { cursor: before.cursor + 1, text: 'Stored and streamed' };
+      // The flush commits past the delta's reserved cursor block.
+      const committed = {
+        cursor: before.cursor + BUFFERED_CURSOR_BLOCK_SIZE,
+        text: 'Stored and streamed',
+      };
       const attempts = [];
       const replies = [];
       const result = await readSessionDO(

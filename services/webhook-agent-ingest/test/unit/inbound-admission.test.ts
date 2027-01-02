@@ -80,7 +80,11 @@ describe('inbound webhook admission', () => {
   ] as const)('maps %s from captureRequest to %i', async (error, status) => {
     const { post } = harness({ captureResult: { success: false, error } });
 
-    expect((await post('user/user-1/trigger-1')).status).toBe(status);
+    const response = await post('user/user-1/trigger-1');
+    expect(response.status).toBe(status);
+    if (status === 401) {
+      expect(response.headers.get('WWW-Authenticate')).toBe('Bearer');
+    }
   });
 
   it('maps Body validation failed from captureRequest to 400 with issues', async () => {

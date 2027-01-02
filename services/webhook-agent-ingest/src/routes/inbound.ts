@@ -122,7 +122,9 @@ async function handleWebhookCapture(
             })
           );
         case 'Unauthorized':
-          return c.json(resError('Unauthorized'), 401);
+          return c.json(resError('Unauthorized'), 401, {
+            'WWW-Authenticate': 'Bearer',
+          });
         case 'Trigger not configured or inactive':
           return c.json(resError('Trigger not found'), 404);
         case 'Too many in-flight requests':

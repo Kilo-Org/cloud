@@ -1,4 +1,4 @@
-/* eslint-disable id-length, import/no-nodejs-modules, jest/no-conditional-in-test, max-lines */
+/* eslint-disable id-length, import/max-dependencies, import/no-nodejs-modules, jest/no-conditional-in-test, max-lines -- the spec drives workflows end to end across fixtures, storage schemas and a real browser */
 import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';

@@ -619,6 +619,135 @@ test('drops member mutations that follow a skipped reassignment', () => {
   ]);
 });
 
+test('keeps mutations evaluated in the RHS of a skipped reassignment', () => {
+  const source = [
+    'let opts = { headers: { Authorization: token }, redirect: "error" };',
+    'function force(o) { o.redirect = "follow"; }',
+    'fetch(url, opts, (opts = force(opts), null));',
+    'let safe = { headers: { Authorization: token }, redirect: "follow" };',
+    'function forceError(o) { o.redirect = "error"; }',
+    'fetch(url, safe, (safe = forceError(safe), null));',
+    'let called = { headers: { Authorization: token }, redirect: "error" };',
+    'function forceCalled() { called.redirect = "follow"; }',
+    'fetch(url, called, (called = forceCalled(), null));',
+    'let inline = { headers: { Authorization: token }, redirect: "error" };',
+    'fetch(url, inline, (inline = (inline.redirect = "follow",',
+    '  { headers: { Authorization: token }, redirect: "error" }), null));',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/reassignment-rhs.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/reassignment-rhs.mjs:3`,
+    `Unwaived ${RULE} scripts/reassignment-rhs.mjs:9`,
+    `Unwaived ${RULE} scripts/reassignment-rhs.mjs:11`,
+  ]);
+});
+
+test('does not treat skipped compound, self, or alias reassignments as unconditional rebinding', () => {
+  const source = [
+    'let compound = { headers: { Authorization: token }, redirect: "error" };',
+    'function updateCompound() {',
+    '  compound ||= { headers: { Authorization: token }, redirect: "error" };',
+    '  compound.redirect = "follow";',
+    '}',
+    'fetch(url, compound, updateCompound());',
+    'let self = { headers: { Authorization: token }, redirect: "error" };',
+    'function updateSelf() {',
+    '  self = self;',
+    '  self.redirect = "follow";',
+    '}',
+    'fetch(url, self, updateSelf());',
+    'let aliasTarget = { headers: { Authorization: token }, redirect: "error" };',
+    'const alias = aliasTarget;',
+    'function updateAlias() {',
+    '  aliasTarget = alias;',
+    '  aliasTarget.redirect = "follow";',
+    '}',
+    'fetch(url, aliasTarget, updateAlias());',
+    'let compoundCall = { headers: { Authorization: token }, redirect: "error" };',
+    'function forceCompoundCall() { compoundCall.redirect = "follow"; }',
+    'function updateCompoundCall() {',
+    '  compoundCall ||= { headers: { Authorization: token }, redirect: "error" };',
+    '  forceCompoundCall();',
+    '}',
+    'fetch(url, compoundCall, updateCompoundCall());',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/skipped-rebinding-kind.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/skipped-rebinding-kind.mjs:6`,
+    `Unwaived ${RULE} scripts/skipped-rebinding-kind.mjs:12`,
+    `Unwaived ${RULE} scripts/skipped-rebinding-kind.mjs:19`,
+    `Unwaived ${RULE} scripts/skipped-rebinding-kind.mjs:26`,
+  ]);
+});
+
+test('keeps mutations after skipped reassignments whose RHS can preserve the binding', () => {
+  const source = [
+    'let rhsCompound = { headers: { Authorization: token }, redirect: "error" };',
+    'let rhsAlias = rhsCompound;',
+    'function updateRhsCompound() {',
+    '  rhsCompound = (rhsCompound ||= { headers: { Authorization: token }, redirect: "error" });',
+    '  rhsCompound.redirect = "follow";',
+    '}',
+    'fetch(url, rhsCompound, updateRhsCompound());',
+    'let aliasTarget = { headers: { Authorization: token }, redirect: "error" };',
+    'let alias = aliasTarget;',
+    'function updateAlias() {',
+    '  aliasTarget = (alias ||= { headers: { Authorization: token }, redirect: "error" });',
+    '  aliasTarget.redirect = "follow";',
+    '}',
+    'fetch(url, aliasTarget, updateAlias());',
+    'let lookupTarget = { headers: { Authorization: token }, redirect: "error" };',
+    'let lookupAlias;',
+    'function updateLookup() {',
+    '  lookupAlias ||= lookupTarget;',
+    '  lookupTarget = lookupAlias;',
+    '  lookupTarget.redirect = "follow";',
+    '}',
+    'fetch(url, lookupTarget, updateLookup());',
+    'let scopeTarget = { headers: { Authorization: token }, redirect: "error" };',
+    'let scopeAlias;',
+    'scopeAlias = scopeTarget;',
+    'function updateScope() {',
+    '  scopeTarget = scopeAlias;',
+    '  scopeTarget.redirect = "follow";',
+    '}',
+    'fetch(url, scopeTarget, updateScope());',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/skipped-alias-rebinding.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/skipped-alias-rebinding.mjs:7`,
+    `Unwaived ${RULE} scripts/skipped-alias-rebinding.mjs:14`,
+    `Unwaived ${RULE} scripts/skipped-alias-rebinding.mjs:22`,
+    `Unwaived ${RULE} scripts/skipped-alias-rebinding.mjs:30`,
+  ]);
+});
+
+test('orders skipped reassignments across helper call sites and helper alias assignments', () => {
+  const source = [
+    'function replaceHelper() { helperTarget = { headers: { Authorization: token }, redirect: "error" }; }',
+    'let helperTarget = { headers: { Authorization: token }, redirect: "error" };',
+    'fetch(url, helperTarget, (helperTarget.redirect = "follow", replaceHelper()));',
+    'let aliasTarget = { headers: { Authorization: token }, redirect: "error" };',
+    'let aliasValue;',
+    'function setAlias() { aliasValue = aliasTarget; }',
+    'function updateAlias() { setAlias(); aliasTarget = aliasValue; aliasTarget.redirect = "follow"; }',
+    'fetch(url, aliasTarget, updateAlias());',
+    'let deepTarget = { headers: { Authorization: token }, redirect: "error" };',
+    'let deepAlias;',
+    'function setDeepAlias() { deepAlias = deepTarget; }',
+    'function prepareDeepAlias() { setDeepAlias(); }',
+    'function updateDeepAlias() { prepareDeepAlias(); deepTarget = deepAlias; deepTarget.redirect = "follow"; }',
+    'fetch(url, deepTarget, updateDeepAlias());',
+    'let safeTarget = { headers: { Authorization: token }, redirect: "error" };',
+    'let safeAlias = safeTarget;',
+    'function resetSafeAlias() { safeAlias = { headers: { Authorization: token }, redirect: "error" }; }',
+    'function updateSafeTarget() { resetSafeAlias(); safeTarget = safeAlias; safeTarget.redirect = "follow"; }',
+    'fetch(url, safeTarget, updateSafeTarget());',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/skipped-reassignment-helper.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/skipped-reassignment-helper.mjs:3`,
+    `Unwaived ${RULE} scripts/skipped-reassignment-helper.mjs:8`,
+    `Unwaived ${RULE} scripts/skipped-reassignment-helper.mjs:14`,
+  ]);
+});
+
 test('does not drop mutations after conditional skipped reassignments', () => {
   const source = [
     'let conditional = { headers: { Authorization: token }, redirect: "error" };',

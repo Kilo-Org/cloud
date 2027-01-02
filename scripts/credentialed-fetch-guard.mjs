@@ -77,6 +77,10 @@ function isFunctionNode(node) {
   return Boolean(node && FUNCTION_TYPES.has(node.type));
 }
 
+function isLogicalAssignmentOperator(operator) {
+  return operator === '||=' || operator === '&&=' || operator === '??=';
+}
+
 function isHeadersConstructor(callee) {
   const value = unwrap(callee);
   if (value?.type === 'Identifier') return value.name === 'Headers';
@@ -903,6 +907,190 @@ class SourceAnalyzer {
     ).map(item => item.event);
   }
 
+  skippedReassignmentOrder(event, order) {
+    // Preserve the owner-relative order (which carries call-site coordinates
+    // for propagated mutations) and complete at the reassignment's end so
+    // mutations nested in the RHS stay before the binding update while
+    // mutations after it remain suppressed.
+    const completed = order.slice(0, -1);
+    completed.push(event.end ?? order[order.length - 1] ?? event.start, Infinity);
+    return completed;
+  }
+
+  isEnclosingOwner(candidate, owner) {
+    if (candidate === null) return true;
+    if (owner === null) return false;
+    if (candidate === owner) return true;
+    return (
+      typeof candidate.start === 'number' &&
+      typeof candidate.end === 'number' &&
+      typeof owner.start === 'number' &&
+      typeof owner.end === 'number' &&
+      candidate.start <= owner.start &&
+      owner.end <= candidate.end
+    );
+  }
+
+  effectiveReassignmentsBeforeLookup(
+    binding,
+    owner,
+    cutoff,
+    inheritedConditional,
+    visiting = new Set()
+  ) {
+    const entries = [];
+    for (const event of binding.reassignments) {
+      if ((event.ownerFunction ?? null) !== owner) continue;
+      const start = event.aliasCall ? event.aliasCall.end : event.start;
+      if (start >= cutoff) continue;
+      entries.push({
+        reassignment: event,
+        conditional: Boolean(event.conditional || inheritedConditional),
+        order: this.eventOrderWithinOwner(event, owner),
+        precedesLookup: true,
+      });
+    }
+    for (const call of this.callsByOwner.get(owner) ?? []) {
+      if (!call.callee) continue;
+      if (call.node.end > cutoff) continue;
+      if (visiting.has(call.callee) || visiting.has(call.node)) continue;
+      const nextVisiting = new Set(visiting);
+      nextVisiting.add(call.callee);
+      nextVisiting.add(call.node);
+      for (const entry of this.effectiveReassignmentsBeforeLookup(
+        binding,
+        call.callee,
+        Infinity,
+        inheritedConditional || call.conditional,
+        nextVisiting
+      )) {
+        entries.push({
+          ...entry,
+          order: [call.node.end, ...entry.order],
+        });
+      }
+    }
+    return entries;
+  }
+
+  expressionAliasesBinding(node, scope, position, owner, binding, seen = new Set()) {
+    const value = unwrap(node);
+    if (!value) return false;
+    switch (value.type) {
+      case 'Identifier': {
+        const resolved = this.resolveBinding(value.name, scope);
+        if (!resolved) return false;
+        if (resolved === binding) return true;
+        if (seen.has(resolved)) return false;
+        const nextSeen = new Set(seen);
+        nextSeen.add(resolved);
+        const entries = this.effectiveReassignmentsBeforeLookup(resolved, owner, position, false);
+        for (const reassignment of resolved.reassignments) {
+          const reassignmentOwner = reassignment.ownerFunction ?? null;
+          if (reassignmentOwner === owner) continue;
+          if (!this.isEnclosingOwner(reassignmentOwner, owner)) continue;
+          entries.push({
+            reassignment,
+            conditional: Boolean(reassignment.conditional),
+            order: this.eventOrderWithinOwner(reassignment, reassignmentOwner),
+            precedesLookup: reassignmentOwner === owner || reassignment.start < position,
+          });
+        }
+        entries.sort((left, right) => this.compareEventOrders(right.order, left.order));
+        for (const entry of entries) {
+          const reassignment = entry.reassignment;
+          const reassignmentOwner = reassignment.ownerFunction ?? null;
+          if (reassignment.operator === '=') {
+            if (
+              this.expressionAliasesBinding(
+                reassignment.right,
+                reassignment.scope,
+                reassignment.start,
+                reassignmentOwner,
+                binding,
+                nextSeen
+              )
+            ) {
+              return true;
+            }
+            if (!entry.conditional && entry.precedesLookup) return false;
+            continue;
+          }
+          if (isLogicalAssignmentOperator(reassignment.operator)) {
+            if (
+              this.expressionAliasesBinding(
+                reassignment.right,
+                reassignment.scope,
+                reassignment.start,
+                reassignmentOwner,
+                binding,
+                nextSeen
+              )
+            ) {
+              return true;
+            }
+            continue;
+          }
+          if (!entry.conditional && entry.precedesLookup) return false;
+        }
+        return Boolean(
+          resolved.init &&
+          this.expressionAliasesBinding(
+            resolved.init,
+            resolved.locationScope ?? resolved.scope,
+            resolved.locationStart ?? position,
+            owner,
+            binding,
+            nextSeen
+          )
+        );
+      }
+      case 'ConditionalExpression':
+        return (
+          this.expressionAliasesBinding(value.consequent, scope, position, owner, binding, seen) ||
+          this.expressionAliasesBinding(value.alternate, scope, position, owner, binding, seen)
+        );
+      case 'LogicalExpression':
+        return (
+          this.expressionAliasesBinding(value.left, scope, position, owner, binding, seen) ||
+          this.expressionAliasesBinding(value.right, scope, position, owner, binding, seen)
+        );
+      case 'SequenceExpression': {
+        const last = value.expressions[value.expressions.length - 1];
+        return last
+          ? this.expressionAliasesBinding(last, scope, position, owner, binding, seen)
+          : false;
+      }
+      case 'AssignmentExpression':
+        if (value.operator === '=') {
+          return this.expressionAliasesBinding(value.right, scope, position, owner, binding, seen);
+        }
+        if (isLogicalAssignmentOperator(value.operator)) {
+          return (
+            this.expressionAliasesBinding(value.left, scope, position, owner, binding, seen) ||
+            this.expressionAliasesBinding(value.right, scope, position, owner, binding, seen)
+          );
+        }
+        return false;
+      case 'AwaitExpression':
+        return this.expressionAliasesBinding(value.argument, scope, position, owner, binding, seen);
+      default:
+        return false;
+    }
+  }
+
+  reassignmentUnconditionallyRebinds(binding, event) {
+    if (event.conditional) return false;
+    if (event.operator !== '=') return false;
+    return !this.expressionAliasesBinding(
+      event.right,
+      event.scope,
+      event.start,
+      event.ownerFunction ?? null,
+      binding
+    );
+  }
+
   collectLocalEventSequence(
     binding,
     owner,
@@ -922,8 +1110,12 @@ class SourceAnalyzer {
       const order = this.eventOrderWithinOwner(event, owner);
       if (event.kind === 'reassignment') {
         if (!reassignmentsAllowed || start >= cutoff) {
-          if (event.conditional) conditionalSkippedReassignmentOrders.push(order);
-          else skippedReassignmentOrders.push(order);
+          const skippedOrder = this.skippedReassignmentOrder(event, order);
+          if (!this.reassignmentUnconditionallyRebinds(binding, event)) {
+            conditionalSkippedReassignmentOrders.push(skippedOrder);
+          } else {
+            skippedReassignmentOrders.push(skippedOrder);
+          }
           continue;
         }
       } else {

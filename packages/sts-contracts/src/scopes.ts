@@ -671,6 +671,8 @@ export const CODE_REVIEW_PRODUCTION_ORIGIN =
   'https://kilo-code-review-worker.engineering-e11.workers.dev';
 export const PAGES_PRODUCTION_ORIGIN = 'https://pages.kiloapps.io';
 export const O11Y_PRODUCTION_ORIGIN = 'https://o11y.kiloapps.io';
+export const AI_GATEWAY_SECURE_PROXY_PRODUCTION_ORIGIN =
+  'https://kilocode-ai-gateway-secure-proxy.vercel.app';
 export { LOCAL_SERVICE_HOST as O11Y_LOCAL_HOST };
 export const O11Y_LOCAL_PORT = 8829;
 export const O11Y_LOCAL_ORIGIN = `http://${LOCAL_SERVICE_HOST}:${O11Y_LOCAL_PORT}`;

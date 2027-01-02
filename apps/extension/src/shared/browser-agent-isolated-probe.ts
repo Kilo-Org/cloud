@@ -66,6 +66,7 @@ export interface IsolatedTargetProbeAnswer {
 export const MAIN_FRAME_ID = 0;
 
 const probeTextSchema = z.string();
+const unknownValueSchema = z.unknown();
 const framePayloadSchema = z.object({
   origin: z.string(),
   owners: z.array(z.number().nullable()).optional(),
@@ -251,7 +252,7 @@ export const readIsolatedSensitivePresence = async (
   frameId: string
 ): Promise<'absent' | 'present' | 'unknown'> => {
   const [answer] = await runProbe(probe, { kind: 'presence' }, [Number(frameId)]);
-  const payload = parseSensitiveFieldPresence(parsePayload(answer?.result, z.unknown()));
+  const payload = parseSensitiveFieldPresence(parsePayload(answer?.result, unknownValueSchema));
 
   if (payload === undefined) {
     return 'unknown';

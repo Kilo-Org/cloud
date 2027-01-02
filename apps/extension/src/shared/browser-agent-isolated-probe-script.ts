@@ -28,12 +28,14 @@ interface ProbeBox {
   readonly width: number;
 }
 
+// eslint-disable-next-line max-params -- serialized probe takes kind, selector, optional target, and optional serialized rules
 export const runIsolatedAgentProbe = (
   kind: string,
   selector: string,
   target?: unknown,
   rules?: string
 ): string | Element | null => {
+  // eslint-disable-next-line init-declarations -- absent or invalid rules leave the probe rules undefined
   let probeRules: IsolatedAgentProbeRules | undefined;
 
   if (rules !== undefined && rules !== '') {
@@ -510,7 +512,11 @@ export const runIsolatedAgentProbe = (
   if (kind === 'focused') {
     const shadowHostableTags = probeRules?.shadowHostableHtmlTags;
 
-    if (!Array.isArray(shadowHostableTags)) {
+    if (
+      !Array.isArray(shadowHostableTags) ||
+      // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected probe rules at the world boundary
+      !shadowHostableTags.every(tag => typeof tag === 'string')
+    ) {
       return JSON.stringify({});
     }
 
@@ -594,7 +600,7 @@ export const runIsolatedAgentProbe = (
     if (
       // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected probe rules at the world boundary
       typeof maxHiddenTextNodes !== 'number' ||
-      !Number.isFinite(maxHiddenTextNodes) ||
+      !Number.isInteger(maxHiddenTextNodes) ||
       maxHiddenTextNodes < 0
     ) {
       return JSON.stringify({ hidden: [...candidateSet].filter(candidate => candidate !== '') });

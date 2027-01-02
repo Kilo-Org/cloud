@@ -446,6 +446,20 @@ describe('isolated agent probe in the page', () => {
     expect(runInPage('<div id="host"></div>', 'focused', { rules: null })).toStrictEqual({});
   });
 
+  it('fails closed when the isolated probe rules are malformed', () => {
+    expect(
+      runInPage('<p style="display: none">Secret</p><p>Visible</p>', 'hidden-text', {
+        rules: { ...ISOLATED_AGENT_PROBE_RULES, maxHiddenTextNodes: 1.5 },
+        selector: JSON.stringify(['Secret', 'Visible']),
+      })
+    ).toStrictEqual({ hidden: ['Secret', 'Visible'] });
+    expect(
+      runInPage('<div id="host"></div>', 'focused', {
+        rules: { ...ISOLATED_AGENT_PROBE_RULES, shadowHostableHtmlTags: [123] },
+      })
+    ).toStrictEqual({});
+  });
+
   it('uses the supplied hidden-text node cap', () => {
     const answer = runInPage('<p>Visible</p><p>Late</p>', 'hidden-text', {
       rules: { ...ISOLATED_AGENT_PROBE_RULES, maxHiddenTextNodes: 0 },

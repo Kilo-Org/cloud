@@ -92,6 +92,12 @@ function makeTrpcStub() {
       listActiveCommands: { queryKey: () => ['securityAgent', 'listActiveCommands'] },
       getOrphanedRepositories: { queryKey: () => ['securityAgent', 'getOrphanedRepositories'] },
       getAuditReport: { queryKey: () => ['securityAgent', 'getAuditReport'] },
+      getAuditReportSummary: {
+        queryKey: () => ['securityAgent', 'getAuditReportSummary'],
+      },
+      listAuditReportFindingEvents: {
+        queryKey: () => ['securityAgent', 'listAuditReportFindingEvents'],
+      },
     },
     organizations: {
       securityAgent: {
@@ -111,6 +117,10 @@ function makeTrpcStub() {
         listActiveCommands: { queryKey: orgKey('listActiveCommands') },
         getOrphanedRepositories: { queryKey: orgKey('getOrphanedRepositories') },
         getAuditReport: { queryKey: orgKey('getAuditReport') },
+        getAuditReportSummary: { queryKey: orgKey('getAuditReportSummary') },
+        listAuditReportFindingEvents: {
+          queryKey: orgKey('listAuditReportFindingEvents'),
+        },
       },
     },
   };
@@ -195,6 +205,8 @@ describe('invalidateAllSecurityLifecycleScopes', () => {
       ['securityAgent', 'listActiveCommands'],
       ['securityAgent', 'getOrphanedRepositories'],
       ['securityAgent', 'getAuditReport'],
+      ['securityAgent', 'getAuditReportSummary'],
+      ['securityAgent', 'listAuditReportFindingEvents'],
       ['organizations', 'securityAgent', 'getFinding'],
       ['organizations', 'securityAgent', 'getAnalysis'],
       ['organizations', 'securityAgent', 'getAnalysisCapacity'],
@@ -210,6 +222,8 @@ describe('invalidateAllSecurityLifecycleScopes', () => {
       ['organizations', 'securityAgent', 'listActiveCommands'],
       ['organizations', 'securityAgent', 'getOrphanedRepositories'],
       ['organizations', 'securityAgent', 'getAuditReport'],
+      ['organizations', 'securityAgent', 'getAuditReportSummary'],
+      ['organizations', 'securityAgent', 'listAuditReportFindingEvents'],
     ]) {
       expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey });
     }
@@ -324,6 +338,8 @@ describe('subscribeToSecurityLifecycleInvalidation', () => {
       ['securityAgent', 'getConfig'],
       ['securityAgent', 'getOrphanedRepositories'],
       ['securityAgent', 'getAuditReport'],
+      ['securityAgent', 'getAuditReportSummary'],
+      ['securityAgent', 'listAuditReportFindingEvents'],
       ['organizations', 'securityAgent', 'getStats'],
       ['organizations', 'securityAgent', 'getDashboardStats'],
       ['organizations', 'securityAgent', 'getLastSyncTime'],
@@ -333,6 +349,8 @@ describe('subscribeToSecurityLifecycleInvalidation', () => {
       ['organizations', 'securityAgent', 'getConfig'],
       ['organizations', 'securityAgent', 'getOrphanedRepositories'],
       ['organizations', 'securityAgent', 'getAuditReport'],
+      ['organizations', 'securityAgent', 'getAuditReportSummary'],
+      ['organizations', 'securityAgent', 'listAuditReportFindingEvents'],
     ];
 
     listeners.appState('active');

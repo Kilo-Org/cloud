@@ -56,9 +56,14 @@ import {
   type SecurityFindingWithRemediation,
 } from '@/lib/security-agent/db/security-remediation';
 import {
+  SecurityAgentAuditReportFindingEventsInputSchema,
   SecurityAgentAuditReportInputSchema,
   SecurityAgentAuditReportQueryError,
   getSecurityAgentAuditReport,
+  getSecurityAgentAuditReportSummary,
+  listSecurityAgentAuditReportFindingEvents,
+  normalizeSecurityAgentAuditReportPeriod,
+  type SecurityAgentAuditReportFindingEventsInput,
   type SecurityAgentAuditReportInput,
   type SecurityAgentAuditReportOwner,
 } from '@/lib/security-agent/db/security-audit-report';
@@ -375,14 +380,11 @@ async function logPlatformAdminAuditReportAccess(params: {
   });
 }
 
-async function assembleAuditReportResponse<TExtra>(params: {
+async function prepareAuditReportAccess<TExtra>(params: {
   ctx: AuditReportContext;
   input: SecurityAgentAuditReportInput & TExtra;
   deps: SecurityAgentDeps<TExtra>;
-}): Promise<
-  | { status: 'ok'; report: Awaited<ReturnType<typeof getSecurityAgentAuditReport>> }
-  | { status: 'query_failed'; message: 'Report query did not finish' }
-> {
+}): Promise<{ owner: SecurityAgentAuditReportOwner; unmaskActors: boolean }> {
   const owner = await resolveAuditReportOwner(
     params.ctx,
     params.deps.resolveOwner(params.ctx, params.input)
@@ -407,6 +409,19 @@ async function assembleAuditReportResponse<TExtra>(params: {
     });
   }
 
+  return { owner, unmaskActors };
+}
+
+async function assembleAuditReportResponse<TExtra>(params: {
+  ctx: AuditReportContext;
+  input: SecurityAgentAuditReportInput & TExtra;
+  deps: SecurityAgentDeps<TExtra>;
+}): Promise<
+  | { status: 'ok'; report: Awaited<ReturnType<typeof getSecurityAgentAuditReport>> }
+  | { status: 'query_failed'; message: 'Report query did not finish' }
+> {
+  const { owner, unmaskActors } = await prepareAuditReportAccess(params);
+
   try {
     const report = await getSecurityAgentAuditReport({
       owner,
@@ -422,6 +437,79 @@ async function assembleAuditReportResponse<TExtra>(params: {
       });
     }
     return { status: 'ok', report };
+  } catch (error) {
+    if (error instanceof SecurityAgentAuditReportQueryError) {
+      return { status: 'query_failed', message: 'Report query did not finish' };
+    }
+    throw error;
+  }
+}
+
+async function assembleAuditReportSummaryResponse<TExtra>(params: {
+  ctx: AuditReportContext;
+  input: SecurityAgentAuditReportInput & TExtra;
+  deps: SecurityAgentDeps<TExtra>;
+}): Promise<
+  | { status: 'ok'; summary: Awaited<ReturnType<typeof getSecurityAgentAuditReportSummary>> }
+  | { status: 'query_failed'; message: 'Report query did not finish' }
+> {
+  const { owner, unmaskActors } = await prepareAuditReportAccess(params);
+
+  try {
+    const summary = await getSecurityAgentAuditReportSummary({
+      owner,
+      input: params.input,
+      isRequestingUserKiloAdmin: unmaskActors,
+    });
+    if (unmaskActors) {
+      await logPlatformAdminAuditReportAccess({
+        ctx: params.ctx,
+        organizationId: owner.id,
+        periodStart: summary.period.start,
+        periodEndExclusive: summary.period.endExclusive,
+      });
+    }
+    return { status: 'ok', summary };
+  } catch (error) {
+    if (error instanceof SecurityAgentAuditReportQueryError) {
+      return { status: 'query_failed', message: 'Report query did not finish' };
+    }
+    throw error;
+  }
+}
+
+async function assembleAuditReportFindingEventsResponse<TExtra>(params: {
+  ctx: AuditReportContext;
+  input: SecurityAgentAuditReportFindingEventsInput & TExtra;
+  deps: SecurityAgentDeps<TExtra>;
+}): Promise<
+  | {
+      status: 'ok';
+      events: Awaited<ReturnType<typeof listSecurityAgentAuditReportFindingEvents>>['events'];
+      nextCursor: Awaited<
+        ReturnType<typeof listSecurityAgentAuditReportFindingEvents>
+      >['nextCursor'];
+    }
+  | { status: 'query_failed'; message: 'Report query did not finish' }
+> {
+  const { owner, unmaskActors } = await prepareAuditReportAccess(params);
+
+  try {
+    const page = await listSecurityAgentAuditReportFindingEvents({
+      owner,
+      input: params.input,
+      isRequestingUserKiloAdmin: unmaskActors,
+    });
+    if (unmaskActors) {
+      const period = normalizeSecurityAgentAuditReportPeriod(params.input);
+      await logPlatformAdminAuditReportAccess({
+        ctx: params.ctx,
+        organizationId: owner.id,
+        periodStart: period.start,
+        periodEndExclusive: period.endExclusive,
+      });
+    }
+    return { status: 'ok', ...page };
   } catch (error) {
     if (error instanceof SecurityAgentAuditReportQueryError) {
       return { status: 'query_failed', message: 'Report query did not finish' };
@@ -2542,6 +2630,40 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         input: SecurityAgentAuditReportInput & TExtra;
       }) => {
         return assembleAuditReportResponse({
+          ctx,
+          input: rawInput,
+          deps,
+        });
+      },
+    },
+
+    getAuditReportSummary: {
+      inputSchema: SecurityAgentAuditReportInputSchema,
+      handler: async ({
+        ctx,
+        input: rawInput,
+      }: {
+        ctx: AuditReportContext;
+        input: SecurityAgentAuditReportInput & TExtra;
+      }) => {
+        return assembleAuditReportSummaryResponse({
+          ctx,
+          input: rawInput,
+          deps,
+        });
+      },
+    },
+
+    listAuditReportFindingEvents: {
+      inputSchema: SecurityAgentAuditReportFindingEventsInputSchema,
+      handler: async ({
+        ctx,
+        input: rawInput,
+      }: {
+        ctx: AuditReportContext;
+        input: SecurityAgentAuditReportFindingEventsInput & TExtra;
+      }) => {
+        return assembleAuditReportFindingEventsResponse({
           ctx,
           input: rawInput,
           deps,

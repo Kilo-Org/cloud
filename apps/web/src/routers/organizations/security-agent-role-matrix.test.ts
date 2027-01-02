@@ -165,6 +165,14 @@ const billingProcedures: Array<{ name: string; input: Record<string, unknown> }>
   { name: 'deleteFindingsByRepository', input: { repoFullName: 'acme/api' } },
   { name: 'autoDismissEligible', input: {} },
   { name: 'getAuditReport', input: {} },
+  { name: 'getAuditReportSummary', input: {} },
+  {
+    name: 'listAuditReportFindingEvents',
+    input: {
+      findingId: crypto.randomUUID(),
+      dataThrough: new Date().toISOString(),
+    },
+  },
 ];
 
 function expectsDeny(gate: Gate, roleKey: RoleKey): boolean {

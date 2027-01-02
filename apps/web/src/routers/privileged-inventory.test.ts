@@ -294,6 +294,8 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
       'autoRoutingAnalytics.getSavingsBreakdown',
       'codeIndexing.search',
       'organizations.securityAgent.getAuditReport',
+      'organizations.securityAgent.getAuditReportSummary',
+      'organizations.securityAgent.listAuditReportFindingEvents',
     ];
 
     for (const route of routes) {

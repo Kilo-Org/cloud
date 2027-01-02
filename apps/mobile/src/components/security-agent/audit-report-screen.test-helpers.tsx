@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- shared audit-report screen mount harness, fixtures, and query helpers live together */
 // Test support for audit-report-screen.mounted.test.tsx,
 // audit-report-screen-evidence.mounted.test.tsx, and
 // audit-report-screen-timestamps.mounted.test.tsx: the module-mock harness, the
@@ -24,7 +25,15 @@ import { AuditReportScreen } from './audit-report-screen';
 const hoisted = vi.hoisted(() => ({
   personalQueryOptions: vi.fn(),
   orgQueryOptions: vi.fn(),
+  personalEventsOptions: vi.fn(),
+  orgEventsOptions: vi.fn(),
   useQuery: vi.fn(),
+  useInfiniteQuery: vi.fn(),
+  useQueryClient: vi.fn(() => ({
+    getQueryCache: () => ({ find: () => undefined }),
+  })),
+  onlineManager: { subscribe: vi.fn(() => () => undefined) },
+  currentFindingEvents: new Map<string, unknown[]>(),
   formatDate: vi.fn(String),
 }));
 
@@ -58,8 +67,11 @@ const flashListMock = vi.hoisted(
 
 export const personalQueryOptions = hoisted.personalQueryOptions;
 export const orgQueryOptions = hoisted.orgQueryOptions;
+export const personalEventsOptions = hoisted.personalEventsOptions;
+export const orgEventsOptions = hoisted.orgEventsOptions;
 export const formatDate = hoisted.formatDate;
 const useQuery = hoisted.useQuery;
+const useInfiniteQuery = hoisted.useInfiniteQuery;
 
 vi.mock('react-native', () => ({
   View: 'View',
@@ -72,11 +84,28 @@ vi.mock('@/components/ui/icons', () => ({
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
-    securityAgent: { getAuditReport: { queryOptions: personalQueryOptions } },
-    organizations: { securityAgent: { getAuditReport: { queryOptions: orgQueryOptions } } },
+    securityAgent: {
+      getAuditReportSummary: { queryOptions: personalQueryOptions },
+      listAuditReportFindingEvents: { infiniteQueryOptions: personalEventsOptions },
+    },
+    organizations: {
+      securityAgent: {
+        getAuditReportSummary: { queryOptions: orgQueryOptions },
+        listAuditReportFindingEvents: { infiniteQueryOptions: orgEventsOptions },
+      },
+    },
   }),
 }));
-vi.mock('@tanstack/react-query', () => ({ useQuery: hoisted.useQuery }));
+vi.mock('@tanstack/react-query', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    useQuery: hoisted.useQuery,
+    useInfiniteQuery: hoisted.useInfiniteQuery,
+    useQueryClient: hoisted.useQueryClient,
+    onlineManager: hoisted.onlineManager,
+  };
+});
 // Faithful mirror of the real classifier (covered by its own suite): only the
 // literal 'personal' scope is personal.
 vi.mock('@kilocode/app-shared/security-agent', async importOriginal => {
@@ -221,6 +250,31 @@ export function makeReport(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function readReport(data: unknown): Record<string, unknown> | undefined {
+  if (typeof data !== 'object' || data === null || !('status' in data)) {
+    return undefined;
+  }
+  const record = data as Record<string, unknown>;
+  if (record.status !== 'ok') {
+    return undefined;
+  }
+  const report = record.report ?? record.summary;
+  return typeof report === 'object' && report !== null
+    ? (report as Record<string, unknown>)
+    : undefined;
+}
+
+function normalizeSummaryData(data: unknown): unknown {
+  if (typeof data !== 'object' || data === null || !('status' in data)) {
+    return data;
+  }
+  const record = data as Record<string, unknown>;
+  if (record.status === 'ok' && 'report' in record && !('summary' in record)) {
+    return { ...record, summary: record.report };
+  }
+  return data;
+}
+
 export function setQueryState(state: {
   isLoading?: boolean;
   isError?: boolean;
@@ -229,15 +283,30 @@ export function setQueryState(state: {
   error?: unknown;
   data?: unknown;
 }) {
+  const report = readReport(state.data);
+  hoisted.currentFindingEvents.clear();
+  const findings = report?.findings;
+  if (Array.isArray(findings)) {
+    for (const finding of findings) {
+      if (typeof finding === 'object' && finding !== null) {
+        const record = finding as Record<string, unknown>;
+        if (typeof record.findingId === 'string') {
+          const events = Array.isArray(record.events) ? record.events : [];
+          hoisted.currentFindingEvents.set(record.findingId, events);
+        }
+      }
+    }
+  }
+  const { data: _rawData, ...rest } = state;
   useQuery.mockReturnValue({
     isLoading: false,
     isError: false,
     isPending: false,
     isPaused: false,
     error: null,
-    data: undefined,
     refetch: vi.fn(),
-    ...state,
+    ...rest,
+    data: normalizeSummaryData(state.data),
   });
 }
 
@@ -297,10 +366,51 @@ export function useQueryEnabledFlags(): boolean[] {
   });
 }
 
+function installInfiniteQueryMocks(): void {
+  personalEventsOptions.mockImplementation((input: { findingId: string }, options: object) => ({
+    ...options,
+    input,
+    queryKey: ['events', input.findingId],
+  }));
+  orgEventsOptions.mockImplementation((input: { findingId: string }, options: object) => ({
+    ...options,
+    input,
+    queryKey: ['events', input.findingId],
+  }));
+  useInfiniteQuery.mockImplementation((options: { input?: { findingId?: string } }) => ({
+    data: {
+      pages: [
+        {
+          status: 'ok',
+          events: hoisted.currentFindingEvents.get(options.input?.findingId ?? '') ?? [],
+          nextCursor: null,
+        },
+      ],
+      pageParams: [undefined],
+    },
+    isPending: false,
+    isError: false,
+    isFetchingNextPage: false,
+    isFetchNextPageError: false,
+    hasNextPage: false,
+    fetchNextPage: vi.fn(),
+    refetch: vi.fn(),
+  }));
+}
+
+installInfiniteQueryMocks();
+
 export function resetQueryMocks(): void {
   personalQueryOptions.mockClear();
   orgQueryOptions.mockClear();
+  personalEventsOptions.mockReset();
+  orgEventsOptions.mockReset();
   useQuery.mockClear();
   useQuery.mockReset();
+  useInfiniteQuery.mockClear();
+  useInfiniteQuery.mockReset();
+  hoisted.onlineManager.subscribe.mockClear();
+  installInfiniteQueryMocks();
+  hoisted.currentFindingEvents.clear();
   formatDate.mockClear();
 }

@@ -23,7 +23,7 @@ const SECURITY_SCOPE_QUERY_SCOPES = [
 
 const VOLATILE_SECURITY_QUERY_SCOPES = ['findings', 'findingDetails', 'analysis'] as const;
 
-type SecurityRefreshDeps = {
+type RefreshDeps = {
   trpc: ReturnType<typeof useTRPC>;
   queryClient: QueryClient;
 };
@@ -31,11 +31,7 @@ type SecurityRefreshDeps = {
 /** Leading-edge window during which overlapping recovery triggers share one pass. */
 export const FULL_INVALIDATION_COALESCE_MS = 1000;
 
-type SecurityRefreshState = {
-  scopes: Map<string, number>;
-  allRefreshedAt: number;
-  deps?: SecurityRefreshDeps;
-};
+type RefreshState = { scopes: Map<string, number>; allRefreshedAt: number; deps?: RefreshDeps };
 
 type RefreshExclusions = {
   personal: boolean;
@@ -43,14 +39,14 @@ type RefreshExclusions = {
   volatileOnly?: boolean;
 };
 
-const refreshStates = new WeakMap<QueryClient, SecurityRefreshState>();
+const refreshStates = new WeakMap<QueryClient, RefreshState>();
 
-function getRefreshState(queryClient: QueryClient): SecurityRefreshState {
+function getRefreshState(queryClient: QueryClient): RefreshState {
   const existing = refreshStates.get(queryClient);
   if (existing) {
     return existing;
   }
-  const state: SecurityRefreshState = {
+  const state: RefreshState = {
     scopes: new Map(),
     allRefreshedAt: Number.NEGATIVE_INFINITY,
   };
@@ -58,7 +54,7 @@ function getRefreshState(queryClient: QueryClient): SecurityRefreshState {
   return state;
 }
 
-function pruneRefreshState(state: SecurityRefreshState, now: number): void {
+function pruneRefreshState(state: RefreshState, now: number): void {
   for (const [scope, refreshedAt] of state.scopes) {
     if (now - refreshedAt >= FULL_INVALIDATION_COALESCE_MS) {
       state.scopes.delete(scope);
@@ -70,12 +66,12 @@ function pruneRefreshState(state: SecurityRefreshState, now: number): void {
 }
 
 /** Keeps the latest tRPC deps for a QueryClient without importing expo-notifications. */
-export function registerSecurityRefreshDeps(deps: SecurityRefreshDeps): void {
+export function registerSecurityRefreshDeps(deps: RefreshDeps): void {
   getRefreshState(deps.queryClient).deps = deps;
 }
 
 /** Removes the deps and coalescing window when the lifecycle subscription unmounts. */
-export function unregisterSecurityRefreshDeps(deps: SecurityRefreshDeps): void {
+export function unregisterSecurityRefreshDeps(deps: RefreshDeps): void {
   const state = refreshStates.get(deps.queryClient);
   if (!state || state.deps !== deps) {
     return;
@@ -106,6 +102,8 @@ function personalRecoveryMetadataKeys(trpc: ReturnType<typeof useTRPC>): (readon
     ...personalCommandMetadataKeys(trpc),
     trpc.securityAgent.getOrphanedRepositories.queryKey(),
     trpc.securityAgent.getAuditReport.queryKey(),
+    trpc.securityAgent.getAuditReportSummary.queryKey(),
+    trpc.securityAgent.listAuditReportFindingEvents.queryKey(),
   ];
 }
 
@@ -120,6 +118,8 @@ function organizationRecoveryMetadataKeys(
     agent.listActiveCommands.queryKey(ownerInput),
     agent.getOrphanedRepositories.queryKey(ownerInput),
     agent.getAuditReport.queryKey(ownerInput),
+    agent.getAuditReportSummary.queryKey(ownerInput),
+    agent.listAuditReportFindingEvents.queryKey(ownerInput),
   ];
 }
 
@@ -155,6 +155,8 @@ function organizationPrefixMetadataKeys(
     agent.getConfig.queryKey(),
     agent.getOrphanedRepositories.queryKey(),
     agent.getAuditReport.queryKey(),
+    agent.getAuditReportSummary.queryKey(),
+    agent.listAuditReportFindingEvents.queryKey(),
   ];
 }
 
@@ -168,7 +170,7 @@ function invalidateKeys(
   }
 }
 
-function invalidateSecurityScope(deps: SecurityRefreshDeps, scope: string): void {
+function invalidateSecurityScope(deps: RefreshDeps, scope: string): void {
   const { trpc, queryClient } = deps;
   void invalidateSecurityQueryScopes(deps, scope, SECURITY_SCOPE_QUERY_SCOPES);
   if (isPersonalSecurityScope(scope)) {
@@ -203,7 +205,7 @@ function keyTargetsExcludedOrganization(
 }
 
 function reconcileOrganizationListExcluding(
-  deps: SecurityRefreshDeps,
+  deps: RefreshDeps,
   prefixKey: readonly unknown[],
   predicate: (query: { queryKey: readonly unknown[] }) => boolean
 ): void {
@@ -223,7 +225,7 @@ function reconcileOrganizationListExcluding(
 }
 
 function invalidateAllSecurityScopesInternal(
-  deps: SecurityRefreshDeps,
+  deps: RefreshDeps,
   exclusions?: RefreshExclusions
 ): void {
   const { trpc, queryClient } = deps;
@@ -259,7 +261,7 @@ function invalidateAllSecurityScopesInternal(
  * coalescing state. Used by the lifecycle subscription's explicit full pass and
  * exposed for tests.
  */
-export function invalidateAllSecurityScopes(deps: SecurityRefreshDeps): void {
+export function invalidateAllSecurityScopes(deps: RefreshDeps): void {
   invalidateAllSecurityScopesInternal(deps);
 }
 
@@ -269,7 +271,7 @@ function keyTargetsListFindings(queryKey: readonly unknown[]): boolean {
   return path.some(segment => segment === 'listFindings');
 }
 
-function isScopeRefreshBlocked(state: SecurityRefreshState, scope: string): boolean {
+function isScopeRefreshBlocked(state: RefreshState, scope: string): boolean {
   return state.scopes.has(scope);
 }
 
@@ -305,7 +307,7 @@ function fallbackScopeRefresh(queryClient: QueryClient, scope: string): boolean 
  * Refreshes one security scope through the shared per-QueryClient coalescing
  * window. A different scope in the same window is not blocked.
  */
-export function refreshSecurityScope(deps: SecurityRefreshDeps, scope: string): boolean {
+export function refreshSecurityScope(deps: RefreshDeps, scope: string): boolean {
   const state = getRefreshState(deps.queryClient);
   const now = Date.now();
   pruneRefreshState(state, now);
@@ -324,7 +326,7 @@ export function refreshSecurityScope(deps: SecurityRefreshDeps, scope: string): 
  * refreshed in the window. Low-churn and aggregate families stay owned by
  * their mutations, pull-to-refresh, and single-scope route focus refreshes.
  */
-export function refreshAllSecurityScopes(deps: SecurityRefreshDeps): boolean {
+export function refreshAllSecurityScopes(deps: RefreshDeps): boolean {
   const state = getRefreshState(deps.queryClient);
   const now = Date.now();
   pruneRefreshState(state, now);

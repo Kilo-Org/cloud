@@ -10,7 +10,10 @@ import {
   buildSecurityAgentAuditReportFromRows,
   defaultSecurityAgentAuditReportInput,
   getSecurityAgentAuditReport,
+  getSecurityAgentAuditReportSummary,
+  listSecurityAgentAuditReportFindingEvents,
   normalizeSecurityAgentAuditReportPeriod,
+  SECURITY_AGENT_AUDIT_REPORT_FINDING_EVENTS_PAGE_SIZE,
   SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS,
   SECURITY_AGENT_AUDIT_REPORT_MAX_SERIALIZED_BYTES,
   SECURITY_AGENT_AUDIT_REPORT_PAGE_SIZE,
@@ -867,6 +870,195 @@ describe('getSecurityAgentAuditReport', () => {
       stage: 'request',
     });
   });
+});
+
+describe('getSecurityAgentAuditReportSummary and finding event pagination', () => {
+  it('returns the full report header, counts, and finding summaries without event payloads', async () => {
+    const owner = await createIntegrationOwner();
+    const findingId = randomUUID();
+    const occurredAt = new Date(Date.now() - 1_000).toISOString();
+    const eventIds = Array.from({ length: 3 }, () => randomUUID());
+
+    await db.insert(security_audit_log).values(
+      eventIds.map((id, index) => ({
+        id,
+        owned_by_user_id: owner.id,
+        actor_type: SecurityAuditLogActorType.System,
+        action: SecurityAuditLogAction.FindingCreated,
+        resource_type: 'security_finding',
+        resource_id: findingId,
+        finding_id: findingId,
+        occurred_at: occurredAt,
+        created_at: occurredAt,
+        finding_snapshot: findingSnapshot(findingId),
+        metadata: { source_alert_number: index + 1 },
+      }))
+    );
+
+    const input = { startDate: dateOnly(occurredAt), endDate: dateOnly(occurredAt) };
+    const report = await getSecurityAgentAuditReport({
+      owner,
+      input,
+      isRequestingUserKiloAdmin: false,
+    });
+    const summary = await getSecurityAgentAuditReportSummary({
+      owner,
+      input,
+      isRequestingUserKiloAdmin: false,
+    });
+
+    expect(summary.owner).toEqual(report.owner);
+    expect(summary.period).toEqual(report.period);
+    expect(summary.dataThrough).toEqual(expect.any(String));
+    expect(summary.summary).toEqual(report.summary);
+    expect(summary.totalFindingCount).toBe(report.totalFindingCount);
+    expect(summary.availableRepositories).toEqual(report.availableRepositories);
+    expect(summary.findings).toEqual(
+      report.findings.map(({ events: _events, ...summaryFinding }) => summaryFinding)
+    );
+    expect(summary.findings.every(finding => !('events' in finding))).toBe(true);
+  }, 20_000);
+
+  it('pages a finding events timeline with a keyset cursor pinned to summary dataThrough', async () => {
+    const owner = await createIntegrationOwner();
+    const findingId = randomUUID();
+    const occurredAt = new Date(Date.now() - 5_000).toISOString();
+    const summary = await getSecurityAgentAuditReportSummary({
+      owner,
+      input: { startDate: dateOnly(occurredAt), endDate: dateOnly(occurredAt) },
+      isRequestingUserKiloAdmin: false,
+    });
+    const dataThrough = summary.dataThrough;
+    const lateEventId = randomUUID();
+
+    const sameTimeIds = Array.from({ length: 5 }, () => randomUUID()).sort();
+    await db.insert(security_audit_log).values(
+      sameTimeIds.map(id => ({
+        id,
+        owned_by_user_id: owner.id,
+        actor_type: SecurityAuditLogActorType.System,
+        action: SecurityAuditLogAction.FindingCreated,
+        resource_type: 'security_finding',
+        resource_id: findingId,
+        finding_id: findingId,
+        occurred_at: occurredAt,
+        created_at: occurredAt,
+        finding_snapshot: findingSnapshot(findingId),
+      }))
+    );
+    await db.insert(security_audit_log).values({
+      id: lateEventId,
+      owned_by_user_id: owner.id,
+      actor_type: SecurityAuditLogActorType.System,
+      action: SecurityAuditLogAction.FindingCreated,
+      resource_type: 'security_finding',
+      resource_id: findingId,
+      finding_id: findingId,
+      occurred_at: occurredAt,
+      created_at: new Date(Date.now() + 60_000).toISOString(),
+      finding_snapshot: findingSnapshot(findingId),
+    });
+
+    const baseInput = {
+      findingId,
+      dataThrough,
+      startDate: dateOnly(occurredAt),
+      endDate: dateOnly(occurredAt),
+      limit: 2,
+    };
+    const page1 = await listSecurityAgentAuditReportFindingEvents({
+      owner,
+      input: baseInput,
+      isRequestingUserKiloAdmin: false,
+    });
+    expect(page1.events.map(event => event.id)).toEqual(sameTimeIds.slice(0, 2));
+    expect(page1.nextCursor).toEqual({
+      occurredAt: expect.any(String),
+      id: sameTimeIds[1],
+    });
+    expect(page1.events.some(event => event.id === lateEventId)).toBe(false);
+
+    const page2 = await listSecurityAgentAuditReportFindingEvents({
+      owner,
+      input: { ...baseInput, cursor: page1.nextCursor ?? undefined },
+      isRequestingUserKiloAdmin: false,
+    });
+    expect(page2.events.map(event => event.id)).toEqual(sameTimeIds.slice(2, 4));
+
+    const page3 = await listSecurityAgentAuditReportFindingEvents({
+      owner,
+      input: { ...baseInput, cursor: page2.nextCursor ?? undefined },
+      isRequestingUserKiloAdmin: false,
+    });
+    expect(page3.events.map(event => event.id)).toEqual(sameTimeIds.slice(4));
+    expect(page3.nextCursor).toBeNull();
+    expect([page1, page2, page3].flatMap(page => page.events.map(event => event.id))).toEqual(
+      sameTimeIds
+    );
+  }, 20_000);
+
+  it('caps finding event pages at the shared page size and emits one scan statement', async () => {
+    const owner = await createIntegrationOwner();
+    const findingId = randomUUID();
+    const occurredAt = new Date(Date.now() - 1_000).toISOString();
+    const eventIds = Array.from(
+      { length: SECURITY_AGENT_AUDIT_REPORT_FINDING_EVENTS_PAGE_SIZE + 1 },
+      () => randomUUID()
+    );
+    await db.insert(security_audit_log).values(
+      eventIds.map(id => ({
+        id,
+        owned_by_user_id: owner.id,
+        actor_type: SecurityAuditLogActorType.System,
+        action: SecurityAuditLogAction.FindingCreated,
+        resource_type: 'security_finding',
+        resource_id: findingId,
+        finding_id: findingId,
+        occurred_at: occurredAt,
+        created_at: occurredAt,
+        finding_snapshot: findingSnapshot(findingId),
+      }))
+    );
+
+    const querySpy = jest.spyOn(Client.prototype, 'query');
+    let statements: string[] = [];
+    let page: Awaited<ReturnType<typeof listSecurityAgentAuditReportFindingEvents>> | undefined;
+    try {
+      page = await listSecurityAgentAuditReportFindingEvents({
+        owner,
+        input: {
+          findingId,
+          dataThrough: new Date(Date.now() + 60_000).toISOString(),
+          startDate: dateOnly(occurredAt),
+          endDate: dateOnly(occurredAt),
+          limit: 100,
+        },
+        isRequestingUserKiloAdmin: false,
+      });
+      statements = querySpy.mock.calls.map((call: unknown[]) => {
+        const first = call[0];
+        if (typeof first === 'string') return first;
+        if (first && typeof first === 'object' && 'text' in first) {
+          const text = (first as { text?: unknown }).text;
+          return typeof text === 'string' ? text : '';
+        }
+        return '';
+      });
+    } finally {
+      querySpy.mockRestore();
+    }
+    if (!page) throw new Error('Audit report finding events were not produced');
+    const selects = statements.filter(statement => /^\s*select\b/i.test(statement));
+
+    expect(page.events).toHaveLength(SECURITY_AGENT_AUDIT_REPORT_FINDING_EVENTS_PAGE_SIZE);
+    expect(page.nextCursor).not.toBeNull();
+    expect(selects).toHaveLength(1);
+    expect(selects[0]).toMatch(/order by/i);
+    expect(selects[0]).toMatch(/limit\s+\$?\d+/i);
+    expect(
+      statements.filter(statement => /set\s+local\s+statement_timeout/i.test(statement))
+    ).toHaveLength(1);
+  }, 20_000);
 });
 
 describe('buildSecurityAgentAuditReportFromRows', () => {

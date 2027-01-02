@@ -561,15 +561,6 @@ interface GuardSettlement {
   readonly allowed?: readonly string[] | undefined;
 }
 
-/**
- * The guard for a browser without the optional `downloads` permission. A tab
- * cannot refuse a download itself — chrome.debugger blocks the download domain
- * — but it can intercept the response that would become one: a navigation whose
- * response carries `Content-Disposition: attachment` is aborted before its body
- * is delivered, so no file is ever created. Every other response is continued,
- * so an ordinary click pays one round trip. `undefined` when the target cannot
- * intercept, so the caller can refuse instead.
- */
 /** One guard a call runs: `settle` reports which of the call's own downloads it stopped. */
 interface DownloadGuard {
   readonly settle: () => Promise<GuardSettlement>;
@@ -1526,9 +1517,10 @@ const lateDownloadError = (files: readonly DownloadReport[]): string => {
  * `Document` requests, so the set they form says nothing about which one the step named; the order does.
  *
  * `scope` is what the approval may cover. A file this call's requests named is the step's own, so its page is what the
- * repeat buys — a page that regenerates its link on every click downloads the same file. No request named any stopped
- * file (a `blob:`, or a file Chrome named only once it was saved), so the step's own file is unknown: the first
- * stopped file stands for it, every file is named, and only that exact url may pass on the repeat.
+ * repeat buys — a page that regenerates its link on every click downloads the same file. When no request named any
+ * stopped file (a `blob:`, or a file Chrome named only once it was saved), a single stopped file is the step's own by
+ * being the only one it started, so its page is what the repeat buys. Among multiple such files the step's own file is
+ * unknown: the first stands for it, every file is named, and only that exact url may pass on the repeat.
  */
 const ownDownloadOf = <File extends { readonly url?: string | undefined }>(
   files: readonly File[],
@@ -1696,10 +1688,13 @@ const awaitStartedDownload = async ({
 };
 
 /**
- * The guard that uses the optional `downloads` permission: the browser names a
- * download when it creates it, and every item this call started is cancelled
- * and its file deleted. It is the only guard: it sees `blob:` and `data:`
- * downloads, which issue no network request at all.
+ * The legacy guard, for a browser with the optional `downloads` permission but
+ * without `onDeterminingFilename`: the browser names a download when it creates
+ * it, and every item this call started is cancelled and its file deleted. It is
+ * the `legacy` tier of the call's guard selection, not the only guard: `hold`
+ * decides an item before its file exists, and `intercept` fails the response
+ * when the permission is absent. It sees `blob:` and `data:` downloads, which
+ * issue no network request at all.
  *
  * Everything it waits for is bounded and cheap — a cancel, one state read, a
  * short search for a download that lands after the command returned — because
@@ -3944,7 +3939,10 @@ export const createBrowserRuntime = ({
     await Promise.all([...tabs].map(tabId => disarmTabInterceptor(tabId, dormant)));
   };
 
-  /** Arms again after an idle disarm before a call runs, so a delayed response is still guarded. */
+  /**
+   * Resets the idle disarm timer for armed interceptors; when it expires with no in-flight work, they become
+   * dormant.
+   */
   const scheduleInterceptIdleDisarm = (): void => {
     clearInterceptIdleTimer();
 
@@ -4557,8 +4555,9 @@ export const createBrowserRuntime = ({
    * Asks the tab's target to refuse downloads, the deprecated page-level spelling
    * of the browser method. `chrome.debugger` refuses it — it is classified as a
    * browser-level command, which a tab attachment may not send — so this is
-   * defence in depth for a target that does honour it; `armDownloadGuard` is the
-   * guard that always runs.
+   * defence in depth for a target that does honour it. When it is rejected, the
+   * call's selected download guard (`hold`, `intercept`, or `legacy`) still
+   * handles downloads; the legacy guard cancels items after they start.
    */
   const setDownloadBehavior = async (
     session: BrowserToolSession,

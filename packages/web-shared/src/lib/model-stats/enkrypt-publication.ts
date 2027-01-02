@@ -14,12 +14,12 @@ import {
   type ModelStatsCacheMetadata,
 } from './model-stats-cache';
 
-type PreparedBenchmark = Readonly<{
+export type PreparedBenchmark = Readonly<{
   data: EnkryptBenchmark;
   ingestedAt: number;
 }>;
 
-function prepareEnkryptBenchmark(value: unknown): PreparedBenchmark | undefined {
+export function prepareEnkryptBenchmark(value: unknown): PreparedBenchmark | undefined {
   const result = EnkryptBenchmarkSchema.safeParse(value);
   if (!result.success) return undefined;
   const ingestedAt = Date.parse(result.data.ingestedAt);
@@ -27,7 +27,7 @@ function prepareEnkryptBenchmark(value: unknown): PreparedBenchmark | undefined 
   return { data: result.data, ingestedAt };
 }
 
-function verifiedCheckAt(
+export function verifiedCheckAt(
   benchmark: PreparedBenchmark,
   scoreHash: () => string,
   verification: unknown
@@ -40,7 +40,7 @@ function verifiedCheckAt(
   return checkedAt;
 }
 
-function publishPreparedEnkryptBenchmark(
+export function publishPreparedEnkryptBenchmark(
   benchmark: PreparedBenchmark,
   lastCheckedAt: number,
   now: number

@@ -170,6 +170,27 @@ describe('readToolDiagnostics', () => {
           ?.message;
 
       expect(truncate(`${'a'.repeat(399)}e\u0301`)).toBe(`${'a'.repeat(399)}\u2026`);
+      expect(truncate(`${'a'.repeat(399)}\u0E01\u0E31${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(399)}\u2026`
+      );
+      expect(truncate(`${'a'.repeat(398)}\u0E01\u0E33${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(398)}\u0E01\u0E33\u2026`
+      );
+      expect(truncate(`${'a'.repeat(398)}\u0645\u064E${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(398)}\u0645\u064E\u2026`
+      );
+      expect(truncate(`${'a'.repeat(399)}\u102B\u102C${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(398)}\u2026`
+      );
+      expect(truncate(`${'a'.repeat(399)}\u1038${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(399)}\u1038\u2026`
+      );
+      expect(truncate(`${'a'.repeat(399)}\u1A61${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(399)}\u1A61\u2026`
+      );
+      expect(truncate(`${'a'.repeat(399)}\uAA7B${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(399)}\uAA7B\u2026`
+      );
       expect(truncate(`${'a'.repeat(398)}e\u0301${'b'.repeat(100)}`)).toBe(
         `${'a'.repeat(398)}e\u0301\u2026`
       );
@@ -184,6 +205,9 @@ describe('readToolDiagnostics', () => {
       );
       expect(truncate(`${'a'.repeat(398)}\u{1F44D}\u{1F3FD}${'b'.repeat(10)}`)).toBe(
         `${'a'.repeat(398)}\u2026`
+      );
+      expect(truncate(`${'a'.repeat(398)}\u{1F3FD}${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(398)}\u{1F3FD}\u2026`
       );
     } finally {
       Object.defineProperty(Intl, 'Segmenter', {

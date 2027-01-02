@@ -1389,9 +1389,10 @@ describe('proxy updater subprocess timeout and abort resilience', () => {
       await writeFile(f.readyFile, '{"ok":true}');
     });
     const checkSyntax = vi.fn(async (filePath: string, signal?: AbortSignal) => {
+      expect(signal).toBe(controller.signal);
       await checkProxySyntax(filePath, {
         command: syntaxStub,
-        signal: signal ?? controller.signal,
+        ...(signal ? { signal } : {}),
       });
     });
     const update = runProxyUpdate({
@@ -1425,6 +1426,8 @@ describe('proxy updater subprocess timeout and abort resilience', () => {
     const f = await setupUpdater();
     const controller = new AbortController();
     controller.abort(new Error('stop now'));
+    const readReleaseParameter = vi.fn(async () => JSON.stringify(f.v2));
+    const downloadBytes = vi.fn(async () => f.bytesV2);
     const checkSyntax = vi.fn(async () => {});
     const restartProxy = vi.fn(async () => {});
     await expect(
@@ -1432,15 +1435,21 @@ describe('proxy updater subprocess timeout and abort resilience', () => {
         stateDir: f.stateDir,
         readyFile: f.readyFile,
         keys,
-        readReleaseParameter: async () => JSON.stringify(f.v2),
-        downloadBytes: async () => f.bytesV2,
+        readReleaseParameter,
+        downloadBytes,
         checkSyntax,
         restartProxy,
         signal: controller.signal,
       })
     ).rejects.toThrow('stop now');
+    expect(readReleaseParameter).not.toHaveBeenCalled();
+    expect(downloadBytes).not.toHaveBeenCalled();
     expect(checkSyntax).not.toHaveBeenCalled();
     expect(restartProxy).not.toHaveBeenCalled();
+    expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v1.sha256}`);
+    expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
+    expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
+    expect(existsSync(join(f.stateDir, 'releases', f.v2.sha256))).toBe(false);
   });
 
   it('rethrows aborts during candidate restart without rollback or blacklisting', async () => {
@@ -1473,7 +1482,36 @@ describe('proxy updater subprocess timeout and abort resilience', () => {
       await readFile(join(f.stateDir, 'pending-activation.json'), 'utf8')
     ) as { phase?: string; sha256: string };
     expect(pending.sha256).toBe(f.v2.sha256);
-    expect(pending.phase).toBe('prepared');
+    expect(pending.phase).toBe('interrupted');
+    expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
+
+    const recoveryRestart = vi.fn(async () => {
+      await writeFile(f.readyFile, '{"ok":true}');
+    });
+    await expect(
+      runProxyUpdate({
+        stateDir: f.stateDir,
+        readyFile: f.readyFile,
+        keys,
+        readReleaseParameter: async () => {
+          throw new Error('must complete recovery before reading parameter');
+        },
+        downloadBytes: async () => {
+          throw new Error('must not download during recovery');
+        },
+        checkSyntax: async () => {},
+        restartProxy: recoveryRestart,
+        sleep: async () => {},
+      })
+    ).resolves.toEqual({
+      status: 'updated',
+      version: '2026.12.08-202',
+      sha256: f.v2.sha256,
+    });
+    expect(recoveryRestart).toHaveBeenCalledTimes(1);
+    expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v2.sha256}`);
+    expect(await readlink(join(f.stateDir, 'previous'))).toBe(`releases/${f.v1.sha256}`);
+    expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
     expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
   });
 
@@ -1501,8 +1539,121 @@ describe('proxy updater subprocess timeout and abort resilience', () => {
     ).rejects.toThrow('stop now');
     expect(restartProxy).toHaveBeenCalledTimes(1);
     expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v2.sha256}`);
-    expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(true);
+    const pending = JSON.parse(
+      await readFile(join(f.stateDir, 'pending-activation.json'), 'utf8')
+    ) as { phase?: string; sha256: string };
+    expect(pending.phase).toBe('interrupted');
+    expect(pending.sha256).toBe(f.v2.sha256);
     expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
+
+    const recoveryRestart = vi.fn(async () => {
+      await writeFile(f.readyFile, '{"ok":true}');
+    });
+    await expect(
+      runProxyUpdate({
+        stateDir: f.stateDir,
+        readyFile: f.readyFile,
+        keys,
+        readReleaseParameter: async () => {
+          throw new Error('must complete recovery before reading parameter');
+        },
+        downloadBytes: async () => {
+          throw new Error('must not download during recovery');
+        },
+        checkSyntax: async () => {},
+        restartProxy: recoveryRestart,
+        sleep: async () => {},
+      })
+    ).resolves.toEqual({
+      status: 'updated',
+      version: '2026.12.08-202',
+      sha256: f.v2.sha256,
+    });
+    expect(recoveryRestart).toHaveBeenCalledTimes(1);
+    expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v2.sha256}`);
+    expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
+    expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
+  });
+
+  it('completes activation when readiness is observed before the abort is handled', async () => {
+    const f = await setupUpdater();
+    const controller = new AbortController();
+    const restartProxy = vi.fn(async () => {});
+    const result = await runProxyUpdate({
+      stateDir: f.stateDir,
+      readyFile: f.readyFile,
+      keys,
+      readReleaseParameter: async () => JSON.stringify(f.v2),
+      downloadBytes: async () => f.bytesV2,
+      checkSyntax: async () => {},
+      restartProxy,
+      hasReadyMarker: async () => {
+        controller.abort(new Error('stop now'));
+        return true;
+      },
+      sleep: async () => {},
+      signal: controller.signal,
+    });
+    expect(result).toEqual({
+      status: 'updated',
+      version: '2026.12.08-202',
+      sha256: f.v2.sha256,
+    });
+    expect(restartProxy).toHaveBeenCalledTimes(1);
+    expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v2.sha256}`);
+    expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
+    expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
+  });
+
+  it('rolls back an interrupted activation when the resumed readiness wait fails', async () => {
+    const f = await setupUpdater();
+    const controller = new AbortController();
+    const restartProxy = vi.fn(async (signal?: AbortSignal) => {
+      await new Promise<void>((_, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        setTimeout(() => controller.abort(new Error('stop now')), 10);
+      });
+    });
+    await expect(
+      runProxyUpdate({
+        stateDir: f.stateDir,
+        readyFile: f.readyFile,
+        keys,
+        readReleaseParameter: async () => JSON.stringify(f.v2),
+        downloadBytes: async () => f.bytesV2,
+        checkSyntax: async () => {},
+        restartProxy,
+        sleep: async () => {},
+        signal: controller.signal,
+      })
+    ).rejects.toThrow('stop now');
+
+    let recoveryCalls = 0;
+    const recoveryRestart = vi.fn(async () => {
+      recoveryCalls += 1;
+      if (recoveryCalls === 1) throw new Error('candidate still failing');
+      await writeFile(f.readyFile, '{"ok":true}');
+    });
+    await expect(
+      runProxyUpdate({
+        stateDir: f.stateDir,
+        readyFile: f.readyFile,
+        keys,
+        readReleaseParameter: async () => JSON.stringify(f.v2),
+        downloadBytes: async () => f.bytesV2,
+        checkSyntax: async () => {},
+        restartProxy: recoveryRestart,
+        sleep: async () => {},
+      })
+    ).resolves.toEqual({
+      status: 'rolled_back',
+      version: '2026.12.08-202',
+      sha256: f.v2.sha256,
+    });
+    expect(recoveryRestart).toHaveBeenCalledTimes(2);
+    expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v1.sha256}`);
+    expect((await readFile(join(f.stateDir, 'failed-sha256'), 'utf8')).trim()).toBe(f.v2.sha256);
+    expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
   });
 
   it('rolls back with failed-sha256 when candidate restart times out without abort', async () => {
@@ -1658,6 +1809,8 @@ describe('proxy updater subprocess timeout and abort resilience', () => {
       if (fault === 'pre-aborted') {
         const controller = new AbortController();
         controller.abort(new Error('stop now'));
+        const readReleaseParameter = vi.fn(async () => JSON.stringify(f.v2));
+        const downloadBytes = vi.fn(async () => f.bytesV2);
         const checkSyntax = vi.fn(async () => {});
         const restartProxy = vi.fn(async () => {});
         await expect(
@@ -1665,13 +1818,15 @@ describe('proxy updater subprocess timeout and abort resilience', () => {
             stateDir: f.stateDir,
             readyFile: f.readyFile,
             keys,
-            readReleaseParameter: async () => JSON.stringify(f.v2),
-            downloadBytes: async () => f.bytesV2,
+            readReleaseParameter,
+            downloadBytes,
             checkSyntax,
             restartProxy,
             signal: controller.signal,
           })
         ).rejects.toThrow('stop now');
+        expect(readReleaseParameter).not.toHaveBeenCalled();
+        expect(downloadBytes).not.toHaveBeenCalled();
         expect(checkSyntax).not.toHaveBeenCalled();
         expect(restartProxy).not.toHaveBeenCalled();
       } else if (fault === 'syntax-timeout') {
@@ -1692,9 +1847,10 @@ describe('proxy updater subprocess timeout and abort resilience', () => {
         const controller = new AbortController();
         const checkSyntax = async (filePath: string, signal?: AbortSignal) => {
           controller.abort(new Error('stop now'));
+          expect(signal).toBe(controller.signal);
           await checkProxySyntax(filePath, {
             command: syntaxStub,
-            signal: signal ?? controller.signal,
+            ...(signal ? { signal } : {}),
           });
         };
         await expect(

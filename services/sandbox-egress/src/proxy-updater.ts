@@ -92,7 +92,7 @@ const pendingActivationSchema = z.discriminatedUnion('kind', [
     sha256: z.string().min(1),
     target: z.string().min(1),
     rollbackTarget: z.string().min(1).nullable(),
-    phase: z.enum(['prepared', 'activating', 'rolling_back']).optional(),
+    phase: z.enum(['prepared', 'activating', 'interrupted', 'rolling_back']).optional(),
   }),
   z.object({
     kind: z.literal('baked'),
@@ -203,14 +203,18 @@ async function waitForReady(input: {
 }): Promise<boolean> {
   const deadline = input.now() + input.timeoutMs;
   while (true) {
-    throwIfAborted(input.signal);
-    if (await input.hasReadyMarker(input.readyFile)) {
-      throwIfAborted(input.signal);
-      return true;
-    }
+    // Readiness observed before the abort was noticed means the restart succeeded; never
+    // let a late abort turn a healthy activation into a rollback on the next poll.
+    if (await input.hasReadyMarker(input.readyFile)) return true;
     throwIfAborted(input.signal);
     if (input.now() >= deadline) return false;
-    await input.sleep(500);
+    try {
+      await input.sleep(500);
+    } catch (error) {
+      if (!input.signal?.aborted) throw error;
+      if (await input.hasReadyMarker(input.readyFile)) return true;
+      throw error;
+    }
   }
 }
 
@@ -300,29 +304,6 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     return { status: 'rolled_back', version: pending.version, sha256: pending.sha256 };
   };
 
-  // Complete any activation that was interrupted before readiness or rollback finished.
-  const pending = await readPendingActivation(pendingFile);
-  if (pending) {
-    if (pending.kind === 'release') {
-      const currentTargetOnRecovery = await readSymlinkTarget(currentLink);
-      const expectedRollbackTarget = pending.rollbackTarget ?? undefined;
-      const preSwapCrash =
-        currentTargetOnRecovery === expectedRollbackTarget &&
-        (pending.phase === 'prepared' ||
-          (pending.phase === undefined && (await readOptionalFile(failedFile)) !== pending.sha256));
-      if (!preSwapCrash) {
-        return await rollbackActivation(pending);
-      }
-      // The live symlink never reached the new release; drop the stale journal and evaluate
-      // the SSM parameter normally without blacklisting the unactivated release.
-      await removePendingActivation();
-    } else {
-      return await rollbackActivation(pending);
-    }
-  }
-
-  const raw = (await deps.readReleaseParameter())?.trim();
-
   const restartAndConfirmReady = async () => {
     await rm(deps.readyFile, { force: true });
     try {
@@ -341,6 +322,53 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
       return false;
     }
   };
+
+  const completeReleaseActivation = async (pending: ReleasePendingActivation) => {
+    await removePendingActivation();
+    await rm(failedFile, { force: true });
+    if (pending.rollbackTarget && pending.rollbackTarget !== pending.target) {
+      await atomicSymlink(previousLink, pending.rollbackTarget);
+    } else {
+      await rm(previousLink, { force: true });
+    }
+    await pruneOldReleases(deps.stateDir, [pending.target, pending.rollbackTarget ?? undefined]);
+  };
+
+  // Complete any activation that was interrupted before readiness or rollback finished.
+  const pending = await readPendingActivation(pendingFile);
+  if (pending) {
+    if (pending.kind === 'release') {
+      const currentTargetOnRecovery = await readSymlinkTarget(currentLink);
+      const expectedRollbackTarget = pending.rollbackTarget ?? undefined;
+      if (pending.phase === 'interrupted' && currentTargetOnRecovery === pending.target) {
+        // The previous invocation aborted after swapping current. Abort is not a failed
+        // activation: resume readiness confirmation instead of rolling back and blacklisting.
+        let ready = await hasReady(deps.readyFile);
+        if (!ready) {
+          ready = await restartAndConfirmReady();
+        }
+        if (ready) {
+          await completeReleaseActivation(pending);
+          return { status: 'updated', version: pending.version, sha256: pending.sha256 };
+        }
+        return await rollbackActivation(pending);
+      }
+      const preSwapCrash =
+        currentTargetOnRecovery === expectedRollbackTarget &&
+        (pending.phase === 'prepared' ||
+          (pending.phase === undefined && (await readOptionalFile(failedFile)) !== pending.sha256));
+      if (!preSwapCrash) {
+        return await rollbackActivation(pending);
+      }
+      // The live symlink never reached the new release; drop the stale journal and evaluate
+      // the SSM parameter normally without blacklisting the unactivated release.
+      await removePendingActivation();
+    } else {
+      return await rollbackActivation(pending);
+    }
+  }
+
+  const raw = (await deps.readReleaseParameter())?.trim();
 
   if (!raw || raw === 'baked') {
     const existingTarget = await readSymlinkTarget(currentLink);
@@ -446,20 +474,21 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   if (!repairing) {
     await atomicSymlink(currentLink, releaseRelative);
   }
-  const becameReady = await restartAndConfirmReady();
+  let becameReady: boolean;
+  try {
+    becameReady = await restartAndConfirmReady();
+  } catch (error) {
+    if (signal?.aborted) {
+      // Record the abort as retryable so the next poll resumes readiness confirmation
+      // instead of treating current as a failed activation and blacklisting it.
+      await writePendingActivation({ ...pendingForRelease, phase: 'interrupted' });
+    }
+    throw error;
+  }
   if (becameReady) {
     // Retire the journal as soon as readiness is confirmed so a crash during
     // best-effort cleanup cannot roll back and blacklist the healthy release.
-    await removePendingActivation();
-    await rm(failedFile, { force: true });
-    if (repairing) {
-      if (previousTarget === releaseRelative) await rm(previousLink, { force: true });
-    } else if (currentTarget) {
-      await atomicSymlink(previousLink, currentTarget);
-    } else {
-      await rm(previousLink, { force: true });
-    }
-    await pruneOldReleases(deps.stateDir, [releaseRelative, rollbackTarget]);
+    await completeReleaseActivation(pendingForRelease);
     return { status: 'updated', version: manifest.version, sha256: manifest.sha256 };
   }
 

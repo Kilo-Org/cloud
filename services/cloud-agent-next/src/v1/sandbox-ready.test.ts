@@ -9,7 +9,13 @@ import { getPgDb } from '../db/pg.js';
 import { hashToSandboxId } from '../sandbox-id.js';
 import { getV1WorkspaceControl } from './workspace-peer.js';
 import { V1Failure } from './errors.js';
-import { CONTROL_REFUSAL_STATUS, controlRefusalStatus } from '../shared/control-refusal-status.js';
+import {
+  CONTROL_REFUSALS,
+  CONTROL_REFUSAL_STATUS,
+  controlRefusal,
+  controlRefusalStatus,
+  type ControlRefusal,
+} from '../shared/control-refusal-status.js';
 import {
   assertWorkspaceEntitled,
   loadWorkspaceDeletionForOwner,
@@ -1072,15 +1078,38 @@ describe('controlError refusal status mapping', () => {
     expect(failure).toMatchObject({ status, code: expectedCode });
   });
 
-  it('uses the shared refusal status table for workspace_not_ready and capacity', () => {
-    for (const code of ['workspace_not_ready', 'capacity']) {
-      const failure = controlError({ code, message: 'refused', retryable: false });
-      expect(failure.status).toBe(CONTROL_REFUSAL_STATUS[code]);
+  it('derives every shared refusal status and retryability from the table', () => {
+    const refusals = CONTROL_REFUSALS as unknown as Record<string, ControlRefusal>;
+    for (const code of Object.keys(refusals)) {
+      const original = refusals[code];
+      const mutatedPreservesRetryable = !original.preservesRetryable;
+      refusals[code] = { status: 599, preservesRetryable: mutatedPreservesRetryable };
+      try {
+        const failure = controlError({ code, message: 'refused', retryable: true });
+        expect(failure.status).toBe(599);
+        expect(failure.code).toBe(code === 'not_ready' ? 'sandbox_not_running' : code);
+        expect(failure.options.retryable).toBe(mutatedPreservesRetryable ? true : undefined);
+      } finally {
+        refusals[code] = original;
+      }
+    }
+  });
+
+  it('couples each refusal code retryability to its shared table entry', () => {
+    for (const [code, entry] of Object.entries(CONTROL_REFUSALS)) {
+      expect(controlRefusal(code)).toEqual(entry);
+      expect(CONTROL_REFUSAL_STATUS[code]).toBe(entry.status);
+      expect(controlRefusalStatus(code)).toBe(entry.status);
+      for (const retryable of [false, true]) {
+        const failure = controlError({ code, message: 'refused', retryable });
+        expect(failure.options.retryable).toBe(entry.preservesRetryable ? retryable : undefined);
+      }
     }
   });
 
   it('does not resolve inherited Object.prototype keys as refusal statuses', () => {
     for (const code of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(controlRefusal(code)).toBeUndefined();
       expect(controlRefusalStatus(code)).toBeUndefined();
       expect(controlError({ code, message: 'refused', retryable: false })).toMatchObject({
         status: 400,

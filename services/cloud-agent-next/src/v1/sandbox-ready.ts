@@ -1,5 +1,5 @@
 import type { Env } from '../types.js';
-import { controlRefusalStatus } from '../shared/control-refusal-status.js';
+import { controlRefusal } from '../shared/control-refusal-status.js';
 import type { V1Auth } from './auth.js';
 import { assertWorkspaceEntitled } from './admission.js';
 import { V1Failure } from './errors.js';
@@ -243,10 +243,15 @@ export function controlError(
       retryAfterSeconds: 2,
     });
   }
-  const status = controlRefusalStatus(error.code);
-  if (status !== undefined) {
+  const refusal = controlRefusal(error.code);
+  if (refusal !== undefined) {
     const code = error.code === 'not_ready' ? 'sandbox_not_running' : error.code;
-    return new V1Failure(status, code, error.message, { retryable: error.retryable });
+    return new V1Failure(
+      refusal.status,
+      code,
+      error.message,
+      refusal.preservesRetryable ? { retryable: error.retryable } : {}
+    );
   }
   if (error.code === 'idempotency_conflict') {
     return new V1Failure(409, error.code, error.message);

@@ -224,37 +224,47 @@ const decodePercentPass = (value: string, strictMalformed: boolean): string | un
   return malformed ? undefined : decoded;
 };
 
-const decodePathValue = (value: string, failOnMalformed: boolean): string | undefined => {
-  let current = value;
+const PERCENT_ESCAPE_TOKEN = /(%[0-9a-fA-F]{2})/;
+
+const encodePathChunk = (value: string): string => {
+  if (value.includes('%')) {
+    return value;
+  }
+  try {
+    return encodeURI(value);
+  } catch {
+    return value;
+  }
+};
+
+const canonicalizeRawPath = (value: string): string =>
+  normalizePathSeparators(value)
+    .split(PERCENT_ESCAPE_TOKEN)
+    .map((part, index) => (index % 2 === 1 ? part.toUpperCase() : encodePathChunk(part)))
+    .join('');
+
+const normalizeRawPath = (value: string): string => resolveDotSegments(canonicalizeRawPath(value));
+
+const buildPathRepresentations = (value: string): string[] | undefined => {
+  let current = normalizeRawPath(value);
+  const representations = [current];
   for (let pass = 0; pass < MAX_PATH_DECODE_PASSES; pass++) {
     if (!current.includes('%')) {
-      return current;
+      return representations;
     }
-    const decoded = decodePercentPass(current, pass === 0 && failOnMalformed);
+    const decoded = decodePercentPass(current, pass === 0);
     if (decoded === undefined) {
-      return failOnMalformed ? undefined : current;
+      return undefined;
     }
-    if (decoded === current) {
-      return current;
+    const normalized = resolveDotSegments(normalizePathSeparators(decoded));
+    if (normalized === current) {
+      return representations;
     }
-    current = decoded;
+    representations.push(normalized);
+    current = normalized;
   }
-  return failOnMalformed ? undefined : current;
+  return current.includes('%') ? undefined : representations;
 };
-
-const normalizePathPrefix = (prefix: string): string | undefined => {
-  const decoded = decodePathValue(normalizePathSeparators(prefix), true);
-  if (decoded === undefined) {
-    return undefined;
-  }
-  return resolveDotSegments(decoded);
-};
-
-const canonicalizePercentCase = (value: string): string =>
-  value.replaceAll(/%[0-9a-f]{2}/gi, match => match.toUpperCase());
-
-const normalizeRawPath = (value: string): string =>
-  resolveDotSegments(canonicalizePercentCase(normalizePathSeparators(value)));
 
 const extractRawPathname = (url: string, fallback: string): string => {
   const cleaned = url.replaceAll(/[\t\n\r]/g, '');
@@ -278,17 +288,18 @@ const extractRawPathname = (url: string, fallback: string): string => {
 };
 
 const matchesNormalizedPath = (pathname: string, pathPrefix: string): boolean => {
-  const normalizedPrefix = normalizePathPrefix(pathPrefix);
-  if (normalizedPrefix === undefined) {
+  const prefixRepresentations = buildPathRepresentations(pathPrefix);
+  if (prefixRepresentations === undefined) {
     return false;
   }
 
-  const rawPrefix = normalizeRawPath(pathPrefix);
-  const rawNormalized = canonicalizePercentCase(normalizePathSeparators(pathname));
+  const rawPrefix = prefixRepresentations[0];
+  if (rawPrefix === undefined) {
+    return false;
+  }
+  const rawNormalized = canonicalizeRawPath(pathname);
   const rawResolved = resolveDotSegments(rawNormalized);
-  const matchesPrefix = (candidate: string): boolean =>
-    candidate.startsWith(normalizedPrefix) || candidate.startsWith(rawPrefix);
-  if (!matchesPrefix(rawNormalized) || !matchesPrefix(rawResolved)) {
+  if (!rawNormalized.startsWith(rawPrefix) || !rawResolved.startsWith(rawPrefix)) {
     return false;
   }
 
@@ -302,7 +313,9 @@ const matchesNormalizedPath = (pathname: string, pathPrefix: string): boolean =>
       return false;
     }
     const normalized = resolveDotSegments(normalizePathSeparators(decoded));
-    if (!normalized.startsWith(normalizedPrefix)) {
+    const prefixAtPass =
+      prefixRepresentations[Math.min(pass + 1, prefixRepresentations.length - 1)] ?? rawPrefix;
+    if (!normalized.startsWith(prefixAtPass)) {
       return false;
     }
     if (decoded === current) {

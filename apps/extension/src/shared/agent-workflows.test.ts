@@ -328,6 +328,41 @@ describe('matchesWorkflowScope function', () => {
       false
     );
   });
+
+  it('accepts literal and multi-encoded pathPrefix values', () => {
+    const literalSpacesPrefix = { ...base, pathPrefix: '/a b' };
+    expect(matchesWorkflowScope(literalSpacesPrefix, 'https://shop.example.com/a%20b/start')).toBe(
+      true
+    );
+    expect(matchesWorkflowScope(literalSpacesPrefix, 'https://shop.example.com/a b/start')).toBe(
+      true
+    );
+    expect(matchesWorkflowScope(literalSpacesPrefix, 'https://shop.example.com/ab/start')).toBe(
+      false
+    );
+
+    const literalUnicodePrefix = { ...base, pathPrefix: '/products/café' };
+    expect(
+      matchesWorkflowScope(literalUnicodePrefix, 'https://shop.example.com/products/caf%C3%A9')
+    ).toBe(true);
+    expect(
+      matchesWorkflowScope(literalUnicodePrefix, 'https://shop.example.com/products/café/menu')
+    ).toBe(true);
+    expect(
+      matchesWorkflowScope(literalUnicodePrefix, 'https://shop.example.com/products/cafe')
+    ).toBe(false);
+
+    const doubleEncodedPrefix = { ...base, pathPrefix: '/a%2520b' };
+    expect(
+      matchesWorkflowScope(doubleEncodedPrefix, 'https://shop.example.com/a%2520b/start')
+    ).toBe(true);
+    expect(matchesWorkflowScope(doubleEncodedPrefix, 'https://shop.example.com/a%2520b')).toBe(
+      true
+    );
+    expect(matchesWorkflowScope(doubleEncodedPrefix, 'https://shop.example.com/a%20b/start')).toBe(
+      false
+    );
+  });
 });
 
 describe('searchAgentWorkflows function', () => {

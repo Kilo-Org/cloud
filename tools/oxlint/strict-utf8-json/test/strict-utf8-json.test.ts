@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -78,6 +78,14 @@ test('accepts fatal decoders, non-UTF-8 encodings, and decodes outside JSON.pars
   assert.equal(exitCode, 0);
 });
 
+const removeStaleFixtures = () => {
+  for (const entry of readdirSync(stsContractsSourceDirectory)) {
+    if (entry.startsWith(fixturePrefix)) {
+      rmSync(path.join(stsContractsSourceDirectory, entry), { recursive: true, force: true });
+    }
+  }
+};
+
 const nonFatalJsonSource = [
   'const bytes = new Uint8Array([123, 125]);',
   'export function parseJson(): unknown {',
@@ -87,6 +95,7 @@ const nonFatalJsonSource = [
 ].join('\n');
 
 test('enforces the fatal decoder rule in shared contract packages', async () => {
+  removeStaleFixtures();
   const fixturePath = path.join(stsContractsSourceDirectory, `${fixturePrefix}${randomUUID()}.ts`);
   try {
     writeFileSync(fixturePath, nonFatalJsonSource);
@@ -108,6 +117,7 @@ test('enforces the fatal decoder rule in shared contract packages', async () => 
 });
 
 test('excludes test and fixture files from the fatal decoder rule in shared contract packages', async () => {
+  removeStaleFixtures();
   const fixtureRoot = path.join(stsContractsSourceDirectory, `${fixturePrefix}${randomUUID()}`);
   const fixtures = [
     'test/fixture.ts',
@@ -117,8 +127,9 @@ test('excludes test and fixture files from the fatal decoder rule in shared cont
     'sample.test.ts',
     'sample-fixture.ts',
   ];
+  const controlFixture = 'control.ts';
   try {
-    for (const fixture of fixtures) {
+    for (const fixture of [...fixtures, controlFixture]) {
       const fixturePath = path.join(fixtureRoot, fixture);
       mkdirSync(path.dirname(fixturePath), { recursive: true });
       writeFileSync(fixturePath, nonFatalJsonSource);
@@ -126,12 +137,17 @@ test('excludes test and fixture files from the fatal decoder rule in shared cont
     const { exitCode, stdout } = await runOxlintAt(
       repoRoot,
       '.oxlintrc.json',
-      fixtures.map(fixture => path.relative(repoRoot, path.join(fixtureRoot, fixture)))
+      [...fixtures, controlFixture].map(fixture =>
+        path.relative(repoRoot, path.join(fixtureRoot, fixture))
+      )
     );
     const report = JSON.parse(stdout) as OxlintOutput;
 
-    assert.deepEqual(report.diagnostics, []);
-    assert.equal(exitCode, 0);
+    assert.deepEqual(
+      report.diagnostics.map(diagnostic => diagnostic.code),
+      ['strict-utf8-json(require-fatal-utf8-decoder)']
+    );
+    assert.equal(exitCode, 1);
   } finally {
     rmSync(fixtureRoot, { recursive: true, force: true });
   }

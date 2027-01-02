@@ -1,7 +1,13 @@
 import { asc, and, eq, inArray } from 'drizzle-orm';
 
 import { blobs, entities, receipts } from '../../db/sqlite-schema';
-import { LIMITS, utf8Bytes, type BatchRequest, type Principal, type Receipt } from '../../protocol';
+import {
+  encodeInlineValue,
+  LIMITS,
+  type BatchRequest,
+  type Principal,
+  type Receipt,
+} from '../../protocol';
 import { raise, toReceipt, update, writable, type Db, type Meta, type ReceiptRow } from './session';
 import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 type BatchWork = { pruneMs: number; pruneAttempts: number; pruneError?: unknown };
@@ -96,8 +102,13 @@ export function apply(
       row = { value: null, blob_hash: blob.hash, blob_bytes: blob.bytes, inline_bytes: 0 };
       touched.add(blob.hash);
     } else {
-      const value = JSON.stringify(change.value);
-      row = { value, blob_hash: null, blob_bytes: null, inline_bytes: utf8Bytes(value) };
+      const encoded = encodeInlineValue(change, change.value);
+      row = {
+        value: encoded.value,
+        blob_hash: null,
+        blob_bytes: null,
+        inline_bytes: encoded.bytes,
+      };
     }
 
     db.insert(entities)

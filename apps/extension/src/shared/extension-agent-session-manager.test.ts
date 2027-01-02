@@ -338,6 +338,35 @@ describe('fetchSessionWithNotFoundRetry', () => {
     expect(sleep.mock.calls.map(([ms]) => ms)).toStrictEqual([200, 400, 800, 1000, 1000]);
   });
 
+  it('scales the retry cap above 1000ms when delayMs is larger', async () => {
+    const queryMock = vi
+      .fn()
+      .mockRejectedValueOnce(notFoundError())
+      .mockRejectedValueOnce(notFoundError())
+      .mockRejectedValueOnce(notFoundError())
+      .mockResolvedValueOnce(ok);
+    const sleep = vi.fn(async (_ms: number) => {});
+    const random = vi.spyOn(Math, 'random');
+    for (const value of [0, 1, 1]) {
+      random.mockReturnValueOnce(value);
+    }
+
+    try {
+      await expect(
+        fetchSessionWithNotFoundRetry(SESSION_ID, {
+          delayMs: 2000,
+          query: queryMock as unknown as QueryFn,
+          sleep,
+        })
+      ).resolves.toBe(ok);
+    } finally {
+      random.mockRestore();
+    }
+
+    expect(queryMock).toHaveBeenCalledTimes(4);
+    expect(sleep.mock.calls.map(([ms]) => ms)).toStrictEqual([1000, 2000, 2000]);
+  });
+
   it('keeps every default retry delay positive, jittered, and bounded by 1000ms', async () => {
     const queryMock = vi.fn(async () => {
       throw notFoundError();

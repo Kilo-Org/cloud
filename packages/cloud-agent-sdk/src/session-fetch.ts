@@ -8,10 +8,12 @@ const NOT_FOUND_RETRY_MIN_JITTER = 0.5;
 
 /**
  * Exponential backoff with jitter for NOT_FOUND retries: delay doubles per
- * attempt, caps at the configured retry delay, then applies 50-100% jitter.
+ * attempt, caps at the greater of the configured base delay and
+ * `FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS`, then applies 50-100% jitter.
  */
 function notFoundRetryDelayMs(attempt: number, baseDelayMs: number): number {
-  const exponential = Math.min(baseDelayMs * 2 ** attempt, FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS);
+  const maxDelayMs = Math.max(baseDelayMs, FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS);
+  const exponential = Math.min(baseDelayMs * 2 ** attempt, maxDelayMs);
   const jittered = exponential * (NOT_FOUND_RETRY_MIN_JITTER + Math.random() * 0.5);
   return Math.max(1, Math.round(jittered));
 }

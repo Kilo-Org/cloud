@@ -7,12 +7,13 @@ import { z } from 'zod';
 const nonEmptyStringSchema = z.string().min(1);
 
 const omitUndefined = <Value extends object>(value: Value): Value => {
-  for (const [key, entry] of Object.entries(value)) {
+  const result: Value = { ...value };
+  for (const [key, entry] of Object.entries(result)) {
     if (entry === undefined) {
-      Reflect.deleteProperty(value, key);
+      Reflect.deleteProperty(result, key);
     }
   }
-  return value;
+  return result;
 };
 
 // SDK OAuthClientInformation: client_id is required; other fields are optional.
@@ -116,15 +117,15 @@ export const toolsStoreSchema = z.object({ tools: z.record(z.string(), z.unknown
 
 export type RemoteMcpStatus = z.infer<typeof statusSchema>;
 
-export type RemoteMcpOAuthState = z.infer<typeof oauthStateSchema>;
+export type RemoteMcpOAuthState = Readonly<z.infer<typeof oauthStateSchema>>;
 
-export type RemoteMcpAuth = z.infer<typeof authSchema>;
+export type RemoteMcpAuth = Readonly<z.infer<typeof authSchema>>;
 
-export type RemoteMcpCachedTool = z.infer<typeof cachedToolSchema>;
+export type RemoteMcpCachedTool = Readonly<z.infer<typeof cachedToolSchema>>;
 
-export type RemoteMcpServerRecord = z.infer<typeof serverRecordSchema>;
+export type RemoteMcpServerRecord = Readonly<z.infer<typeof serverRecordSchema>>;
 
-export type RemoteMcpLegacyServer = z.infer<typeof legacyServerSchema>;
+export type RemoteMcpLegacyServer = Readonly<z.infer<typeof legacyServerSchema>>;
 
 export type RemoteMcpServer = Readonly<
   Omit<z.infer<typeof remoteMcpServerSchema>, 'cachedTools'>

@@ -961,7 +961,7 @@ describe('AWS build admission authority', () => {
     expect(resolveBuildScmCredential.mock.calls[0]?.[0]).toMatchObject({ grantValidated: true });
   });
 
-  it('caches decrypted BYOC configuration within TTL and invalidates failures and explicit clears', async () => {
+  it('caches decrypted BYOC configuration within TTL and retries after failures', async () => {
     let now = 1_000_000;
     const reference = vi.fn(async () => input.reference as unknown as EnvironmentReference);
     const actorAccess = vi.fn(async () => 'manage' as const);
@@ -979,16 +979,12 @@ describe('AWS build admission authority', () => {
     await expect(admit()).resolves.toMatchObject({ ok: true });
     expect(resolveByocConfig).toHaveBeenCalledTimes(2);
 
-    services.invalidateByocConfig();
-    await expect(admit()).resolves.toMatchObject({ ok: true });
-    expect(resolveByocConfig).toHaveBeenCalledTimes(3);
-
-    services.invalidateByocConfig();
+    now += 15_000;
     resolveByocConfig.mockRejectedValueOnce(new Error('configuration unavailable'));
     await expect(admit()).resolves.toMatchObject({ ok: false, status: 503 });
-    expect(resolveByocConfig).toHaveBeenCalledTimes(4);
+    expect(resolveByocConfig).toHaveBeenCalledTimes(3);
     await expect(admit()).resolves.toMatchObject({ ok: true });
-    expect(resolveByocConfig).toHaveBeenCalledTimes(5);
+    expect(resolveByocConfig).toHaveBeenCalledTimes(4);
   });
 
   it('deduplicates concurrent BYOC configuration resolutions', async () => {
@@ -1196,6 +1192,29 @@ describe('createAwsByocConfigurationCache', () => {
     expect(resolve).toHaveBeenCalledTimes(33);
     await cache.resolve(sources[1]);
     expect(resolve).toHaveBeenCalledTimes(34);
+  });
+
+  it('invalidates one source or every cached entry', async () => {
+    const resolve = vi.fn(async () => EC2_TEST_CONFIG);
+    const cache = createAwsByocConfigurationCache({ now: () => 0, resolve });
+    const first = { organizationId: 'org-1', credentialId: 'credential-1' } as ByocSource;
+    const second = { organizationId: 'org-2', credentialId: 'credential-2' } as ByocSource;
+
+    await cache.resolve(first);
+    await cache.resolve(second);
+    await cache.resolve(first);
+    await cache.resolve(second);
+    expect(resolve).toHaveBeenCalledTimes(2);
+
+    cache.invalidate(first);
+    await cache.resolve(first);
+    await cache.resolve(second);
+    expect(resolve).toHaveBeenCalledTimes(3);
+
+    cache.invalidate();
+    await cache.resolve(first);
+    await cache.resolve(second);
+    expect(resolve).toHaveBeenCalledTimes(5);
   });
 });
 

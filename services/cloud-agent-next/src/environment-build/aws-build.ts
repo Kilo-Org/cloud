@@ -436,7 +436,6 @@ export function createAwsEnvironmentBuildServices(
       if (scm.state(scmTarget(contexts.pinned(buildId))) !== 'retired')
         throw new BuildInactiveError();
     },
-    invalidateByocConfig: (): void => byocConfiguration.invalidate(),
     async audit(buildId: string, proof: AwsEgressProof, value: unknown) {
       try {
         const verified = await verifyAdmissionAuthority(buildId);

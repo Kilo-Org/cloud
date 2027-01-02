@@ -1385,21 +1385,9 @@ function estimateJsonArrayItemLength(value: unknown, depth: number): number {
   return estimateJsonLength(value, depth);
 }
 
-// oxlint-disable-next-line no-control-regex -- JSON must escape control characters and lone surrogates
-const JSON_SPECIAL_CHAR = /["\\\u0000-\u001f\ud800-\udfff]/g;
-
 function jsonStringLength(value: string): number {
   let length = 2;
-  let copiedUntil = 0;
-  JSON_SPECIAL_CHAR.lastIndex = 0;
-  for (;;) {
-    const match = JSON_SPECIAL_CHAR.exec(value);
-    if (match === null) {
-      length += value.length - copiedUntil;
-      break;
-    }
-    const index = match.index;
-    length += index - copiedUntil;
+  for (let index = 0; index < value.length; index++) {
     const code = value.charCodeAt(index);
     if (
       code === 34 ||
@@ -1411,23 +1399,20 @@ function jsonStringLength(value: string): number {
       code === 13
     ) {
       length += 2;
-      copiedUntil = index + 1;
     } else if (code < 0x20) {
       length += 6;
-      copiedUntil = index + 1;
     } else if (code >= 0xd800 && code <= 0xdbff) {
       const next = value.charCodeAt(index + 1);
       if (next >= 0xdc00 && next <= 0xdfff) {
         length += 2;
-        copiedUntil = index + 2;
-        JSON_SPECIAL_CHAR.lastIndex = index + 2;
+        index++;
       } else {
         length += 6;
-        copiedUntil = index + 1;
       }
-    } else {
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
       length += 6;
-      copiedUntil = index + 1;
+    } else {
+      length += 1;
     }
   }
   return length;

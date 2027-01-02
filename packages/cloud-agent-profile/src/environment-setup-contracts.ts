@@ -5,6 +5,10 @@ import type {
   EnvironmentSetupSecretRequest,
 } from '@kilocode/db/schema-types';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
+import {
+  ENVIRONMENT_SETUP_RUN_STATUSES,
+  ENVIRONMENT_SETUP_RUN_STATUS_METADATA,
+} from '@kilocode/db/schema-types';
 
 export {
   ENVIRONMENT_SETUP_RUN_STATUSES,
@@ -38,21 +42,31 @@ export type {
 
 export type PublishSetupRunMode = 'gate' | 'owner' | 'force';
 
+function publishableStatuses(
+  predicate: (requirement: 'owner' | 'force' | null) => boolean
+): EnvironmentSetupRunStatus[] {
+  return ENVIRONMENT_SETUP_RUN_STATUSES.filter(status =>
+    predicate(ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status].publishRequirement)
+  );
+}
+
+const OWNER_PUBLISHABLE_SETUP_RUN_STATUSES = publishableStatuses(
+  requirement => requirement === 'owner'
+);
+
 export const PUBLISHABLE_SETUP_RUN_STATUSES: Record<
   PublishSetupRunMode,
   readonly EnvironmentSetupRunStatus[]
 > = {
-  gate: ['running', 'verifying'],
-  owner: ['running', 'verifying'],
-  force: ['running', 'verifying', 'publish_conflict', 'failed'],
+  gate: OWNER_PUBLISHABLE_SETUP_RUN_STATUSES,
+  owner: OWNER_PUBLISHABLE_SETUP_RUN_STATUSES,
+  force: publishableStatuses(requirement => requirement !== null),
 };
 
 export function publishSetupRunRequirement(
   status: EnvironmentSetupRunStatus
 ): 'owner' | 'force' | null {
-  if (PUBLISHABLE_SETUP_RUN_STATUSES.owner.includes(status)) return 'owner';
-  if (PUBLISHABLE_SETUP_RUN_STATUSES.force.includes(status)) return 'force';
-  return null;
+  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status]?.publishRequirement ?? null;
 }
 
 export const ENVIRONMENT_SETUP_LIMITS = {

@@ -503,7 +503,7 @@ describe('POST /api/auth/apple-notifications', () => {
         ])
       );
 
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(413);
       expect(await response.json()).toEqual({ error: 'Payload too large' });
       expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
@@ -516,7 +516,7 @@ describe('POST /api/auth/apple-notifications', () => {
     it('rejects an unsupported content type without verifying or capturing', async () => {
       const response = await POST(rawPost({ contentType: 'text/plain', body: 'fake-apple-jwt' }));
 
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(415);
       expect(await response.json()).toEqual({ error: 'Unsupported content type' });
       expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
@@ -525,7 +525,7 @@ describe('POST /api/auth/apple-notifications', () => {
     it('rejects a POST without a content type', async () => {
       const response = await POST(rawPost({}));
 
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(415);
       expect(await response.json()).toEqual({ error: 'Unsupported content type' });
       expect(mockCaptureException).not.toHaveBeenCalled();
     });
@@ -554,7 +554,7 @@ describe('POST /api/auth/apple-notifications', () => {
     it('rejects Object.prototype property names as unsupported content types', async () => {
       const response = await POST(rawPost({ contentType: 'constructor', body: 'payload=x' }));
 
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(415);
       expect(await response.json()).toEqual({ error: 'Unsupported content type' });
       expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
@@ -569,7 +569,7 @@ describe('POST /api/auth/apple-notifications', () => {
         })
       );
 
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(413);
       expect(await response.json()).toEqual({ error: 'Payload too large' });
       expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
@@ -584,7 +584,7 @@ describe('POST /api/auth/apple-notifications', () => {
         })
       );
 
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(413);
       expect(await response.json()).toEqual({ error: 'Payload too large' });
       expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
@@ -600,7 +600,7 @@ describe('POST /api/auth/apple-notifications', () => {
       );
 
       expect(response.status).toBe(400);
-      expect(await response.json()).toEqual({ error: 'Payload too large' });
+      expect(await response.json()).toEqual({ error: 'Invalid body' });
       expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
     });
@@ -614,7 +614,7 @@ describe('POST /api/auth/apple-notifications', () => {
         ])
       );
 
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(413);
       expect(await response.json()).toEqual({ error: 'Payload too large' });
       expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
@@ -642,7 +642,7 @@ describe('POST /api/auth/apple-notifications', () => {
         })
       );
 
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(413);
       expect(await response.json()).toEqual({ error: 'Payload too large' });
       expect(cancelled).toBe(true);
       expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();

@@ -215,10 +215,11 @@ class NotificationBodyTooLargeError extends Error {}
 
 async function readBoundedBody(request: NextRequest): Promise<Uint8Array> {
   const contentLength = request.headers.get('content-length');
-  if (
-    contentLength !== null &&
-    (!/^\d+$/.test(contentLength) || Number(contentLength) > MAX_NOTIFICATION_BODY_BYTES)
-  ) {
+  if (contentLength !== null && !/^\d+$/.test(contentLength)) {
+    void request.body?.cancel().catch(() => undefined);
+    throw new Error('Invalid content-length header');
+  }
+  if (contentLength !== null && Number(contentLength) > MAX_NOTIFICATION_BODY_BYTES) {
     void request.body?.cancel().catch(() => undefined);
     throw new NotificationBodyTooLargeError();
   }
@@ -254,7 +255,7 @@ export async function POST(request: NextRequest) {
     const encoding = contentType ? bodyEncoding(contentType) : null;
     if (!contentType || !encoding) {
       attempt.failureReason = 'unsupported_content_type';
-      return NextResponse.json({ error: 'Unsupported content type' }, { status: 400 });
+      return NextResponse.json({ error: 'Unsupported content type' }, { status: 415 });
     }
 
     let body: Uint8Array;
@@ -263,7 +264,7 @@ export async function POST(request: NextRequest) {
     } catch (error) {
       if (error instanceof NotificationBodyTooLargeError) {
         attempt.failureReason = 'payload_too_large';
-        return NextResponse.json({ error: 'Payload too large' }, { status: 400 });
+        return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
       }
       attempt.failureReason = 'invalid_body';
       return NextResponse.json({ error: 'Invalid body' }, { status: 400 });

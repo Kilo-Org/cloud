@@ -1,7 +1,9 @@
-import { expect, it } from 'vitest';
+import { runInDurableObject } from 'cloudflare:test';
+import { expect, it, vi } from 'vitest';
 
+import { getSessionSyncDOStub } from '../../src/dos/SessionSyncDO';
 import { LIMITS, pageSchema } from '../../src/protocol';
-import { batch, client, newSessionID, personal } from '../helpers';
+import { batch, client, newSessionID, personal, testEnv } from '../helpers';
 
 it('resumes pagination after a maximum-length Unicode entity ID', async () => {
   const api = client(personal(`unicode-${crypto.randomUUID()}`));
@@ -70,4 +72,48 @@ it('seeks across kinds and byte-truncated pages without skipping or repeating ro
   } while (cursor);
   expect(pages).toBe(3);
   expect(seen).toEqual(expected);
+});
+
+it('reads a page with one ordered entity range query', async () => {
+  const principal = personal(`pages-single-${crypto.randomUUID()}`);
+  const api = client(principal);
+  const id = newSessionID();
+  const source = crypto.randomUUID();
+  expect((await api.register(id, source)).status).toBe(201);
+  expect(
+    (
+      await api.apply(
+        id,
+        batch(source, 0, 1, [
+          { op: 'put', kind: 'message', id: 'msg_1', value: 1 },
+          { op: 'put', kind: 'message', id: 'msg_2', value: 2 },
+          { op: 'put', kind: 'message', id: 'msg_3', value: 3 },
+        ])
+      )
+    ).status
+  ).toBe(200);
+
+  const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID: id });
+  await runInDurableObject(stub, async (instance, state) => {
+    const exec = vi.spyOn(state.storage.sql, 'exec');
+    try {
+      const result = await instance.readEntities({ principal, sessionID: id, limit: 100 });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      const page = pageSchema.parse(JSON.parse(await new Response(result.value).text()));
+      expect(page.entities.map(entity => entity.id)).toEqual(['msg_1', 'msg_2', 'msg_3']);
+      expect(page.next).toBeNull();
+      const entityReads = exec.mock.calls
+        .map(([statement]) => String(statement))
+        .filter(
+          statement =>
+            /^\s*select\b/i.test(statement) &&
+            /\bfrom\s+"?entities"?\b/i.test(statement) &&
+            /\border\s+by\b/i.test(statement)
+        );
+      expect(entityReads).toHaveLength(1);
+    } finally {
+      exec.mockRestore();
+    }
+  });
 });

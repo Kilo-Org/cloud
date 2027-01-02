@@ -16,9 +16,15 @@ vi.mock('cloudflare:workers', () => ({
 }));
 
 const rosterMocks = vi.hoisted(() => ({
-  releaseLiveRoster: vi.fn(async () => undefined),
+  releaseLiveRoster: vi.fn(async (_db: unknown, _params: unknown) => undefined),
   claimLiveRoster: vi.fn(
-    async (): Promise<{ claimed: Array<{ sessionId: string; fence: string }> }> => ({ claimed: [] })
+    async (
+      _db: unknown,
+      _params: unknown
+    ): Promise<{
+      claimed: Array<{ sessionId: string; fence: string }>;
+      refused: string[];
+    }> => ({ claimed: [], refused: [] })
   ),
 }));
 
@@ -212,7 +218,7 @@ describe('TenantConnectionDO heartbeat', () => {
     rosterMocks.releaseLiveRoster.mockReset();
     rosterMocks.releaseLiveRoster.mockResolvedValue(undefined);
     rosterMocks.claimLiveRoster.mockReset();
-    rosterMocks.claimLiveRoster.mockResolvedValue({ claimed: [] });
+    rosterMocks.claimLiveRoster.mockResolvedValue({ claimed: [], refused: [] });
     dbMocks.getWorkerDb.mockClear();
   });
 
@@ -244,7 +250,7 @@ describe('TenantConnectionDO heartbeat', () => {
       deserializeAttachment: () => attachment,
     };
     const confirmedClaims = [{ sessionId: SESSION_ID, fence: crypto.randomUUID() }];
-    rosterMocks.claimLiveRoster.mockResolvedValueOnce({ claimed: confirmedClaims });
+    rosterMocks.claimLiveRoster.mockResolvedValueOnce({ claimed: confirmedClaims, refused: [] });
     const heartbeat = JSON.stringify({
       type: 'heartbeat',
       instanceId: attachment.instanceId,
@@ -329,6 +335,462 @@ describe('TenantConnectionDO heartbeat', () => {
       error.mockRestore();
     }
   });
+
+  it('reuses a confirmed roster for reordered and duplicate heartbeats with per-frame acknowledgements', async () => {
+    const start = Date.now();
+    let now = start;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const setup = await setupHeartbeat({ now: start });
+      const claims = [
+        { sessionId: SESSION_ID, fence: crypto.randomUUID() },
+        { sessionId: NEW_SESSION_ID, fence: crypto.randomUUID() },
+      ];
+      rosterMocks.claimLiveRoster.mockResolvedValue({ claimed: claims, refused: [] });
+      const ids = Array.from({ length: 4 }, () => crypto.randomUUID());
+
+      await setup.instance.webSocketMessage(
+        setup.socket as never,
+        heartbeatFrame(setup.instanceId, [SESSION_ID, NEW_SESSION_ID], ids[0])
+      );
+      now = start + 5_000;
+      await setup.instance.webSocketMessage(
+        setup.socket as never,
+        heartbeatFrame(setup.instanceId, [NEW_SESSION_ID, SESSION_ID], ids[1])
+      );
+      now = start + 10_000;
+      await setup.instance.webSocketMessage(
+        setup.socket as never,
+        heartbeatFrame(setup.instanceId, [SESSION_ID, NEW_SESSION_ID, SESSION_ID], ids[2])
+      );
+      expect(rosterMocks.claimLiveRoster).toHaveBeenCalledTimes(1);
+
+      now = start + 15_000;
+      await setup.instance.webSocketMessage(
+        setup.socket as never,
+        heartbeatFrame(setup.instanceId, [SESSION_ID, NEW_SESSION_ID], ids[3])
+      );
+      expect(rosterMocks.claimLiveRoster).toHaveBeenCalledTimes(2);
+      expect(setup.send).toHaveBeenCalledTimes(4);
+      for (const [index, id] of ids.entries()) {
+        expect(setup.send).toHaveBeenNthCalledWith(
+          index + 1,
+          JSON.stringify({
+            type: 'heartbeat_ack',
+            confirmationId: id,
+            confirmedClaims: claims,
+          })
+        );
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('claims changed and empty rosters without reusing earlier confirmations', async () => {
+    const start = Date.now();
+    let now = start;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const setup = await setupHeartbeat({ now: start });
+      const fenceA = crypto.randomUUID();
+      const fenceB = crypto.randomUUID();
+      rosterMocks.claimLiveRoster
+        .mockResolvedValueOnce({
+          claimed: [{ sessionId: SESSION_ID, fence: fenceA }],
+          refused: [],
+        })
+        .mockResolvedValueOnce({
+          claimed: [{ sessionId: NEW_SESSION_ID, fence: fenceB }],
+          refused: [],
+        })
+        .mockResolvedValueOnce({ claimed: [], refused: [] });
+      const ids = Array.from({ length: 4 }, () => crypto.randomUUID());
+
+      await setup.instance.webSocketMessage(
+        setup.socket as never,
+        heartbeatFrame(setup.instanceId, [SESSION_ID], ids[0])
+      );
+      now = start + 1_000;
+      await setup.instance.webSocketMessage(
+        setup.socket as never,
+        heartbeatFrame(setup.instanceId, [NEW_SESSION_ID], ids[1])
+      );
+      now = start + 2_000;
+      await setup.instance.webSocketMessage(
+        setup.socket as never,
+        heartbeatFrame(setup.instanceId, [], ids[2])
+      );
+      now = start + 3_000;
+      await setup.instance.webSocketMessage(
+        setup.socket as never,
+        heartbeatFrame(setup.instanceId, [], ids[3])
+      );
+
+      expect(rosterMocks.claimLiveRoster).toHaveBeenCalledTimes(3);
+      expect(rosterMocks.claimLiveRoster.mock.calls[1]?.[1]).toMatchObject({
+        sessionIds: [NEW_SESSION_ID],
+        releaseSessionIds: [SESSION_ID],
+      });
+      expect(rosterMocks.claimLiveRoster.mock.calls[2]?.[1]).toMatchObject({
+        sessionIds: [],
+        releaseSessionIds: [NEW_SESSION_ID],
+      });
+      expect(setup.send).toHaveBeenNthCalledWith(
+        1,
+        JSON.stringify({
+          type: 'heartbeat_ack',
+          confirmationId: ids[0],
+          confirmedClaims: [{ sessionId: SESSION_ID, fence: fenceA }],
+        })
+      );
+      expect(setup.send).toHaveBeenNthCalledWith(
+        2,
+        JSON.stringify({
+          type: 'heartbeat_ack',
+          confirmationId: ids[1],
+          confirmedClaims: [{ sessionId: NEW_SESSION_ID, fence: fenceB }],
+        })
+      );
+      for (const [index, id] of ids.slice(2).entries()) {
+        expect(setup.send).toHaveBeenNthCalledWith(
+          index + 3,
+          JSON.stringify({
+            type: 'heartbeat_ack',
+            confirmationId: id,
+            confirmedClaims: [],
+          })
+        );
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('retries a partially refused roster and only confirms claimed fences', async () => {
+    const start = Date.now();
+    let now = start;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const setup = await setupHeartbeat({ now: start });
+      const fenceA = crypto.randomUUID();
+      const fenceB = crypto.randomUUID();
+      const firstClaim = { sessionId: SESSION_ID, fence: fenceA };
+      const secondClaim = { sessionId: NEW_SESSION_ID, fence: fenceB };
+      const claimed = [firstClaim, secondClaim];
+      rosterMocks.claimLiveRoster
+        .mockResolvedValueOnce({ claimed: [firstClaim], refused: [NEW_SESSION_ID] })
+        .mockResolvedValueOnce({ claimed, refused: [] });
+      const first = crypto.randomUUID();
+      const second = crypto.randomUUID();
+
+      await setup.instance.webSocketMessage(
+        setup.socket as never,
+        heartbeatFrame(setup.instanceId, [SESSION_ID, NEW_SESSION_ID], first)
+      );
+      now = start + 1_000;
+      await setup.instance.webSocketMessage(
+        setup.socket as never,
+        heartbeatFrame(setup.instanceId, [SESSION_ID, NEW_SESSION_ID], second)
+      );
+
+      expect(rosterMocks.claimLiveRoster).toHaveBeenCalledTimes(2);
+      expect(setup.send).toHaveBeenNthCalledWith(
+        1,
+        JSON.stringify({
+          type: 'heartbeat_ack',
+          confirmationId: first,
+          confirmedClaims: [firstClaim],
+        })
+      );
+      expect(setup.send).toHaveBeenNthCalledWith(
+        2,
+        JSON.stringify({
+          type: 'heartbeat_ack',
+          confirmationId: second,
+          confirmedClaims: claimed,
+        })
+      );
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('checks UTS revocation on a cached heartbeat before acknowledging', async () => {
+    const start = Date.now();
+    let now = start;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const setup = await setupHeartbeat({ now: start });
+      rosterMocks.claimLiveRoster.mockResolvedValue({
+        claimed: [{ sessionId: SESSION_ID, fence: crypto.randomUUID() }],
+        refused: [],
+      });
+
+      await setup.instance.webSocketMessage(
+        setup.socket as never,
+        heartbeatFrame(setup.instanceId, [SESSION_ID], crypto.randomUUID())
+      );
+      expect(rosterMocks.claimLiveRoster).toHaveBeenCalledTimes(1);
+      expect(setup.send).toHaveBeenCalledTimes(1);
+
+      now = start + 10_000;
+      await setup.fixture.setRevokedKids([setup.kid]);
+      const callsBefore = { ...setup.fixture.calls };
+      await setup.instance.webSocketMessage(
+        setup.socket as never,
+        heartbeatFrame(setup.instanceId, [SESSION_ID], crypto.randomUUID())
+      );
+      await settleUntil(
+        () =>
+          setup.fixture.calls.head > callsBefore.head && setup.fixture.calls.list > callsBefore.list
+      );
+      for (let turn = 0; turn < 50; turn += 1) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      const sentBeforeRevocation = setup.send.mock.calls.length;
+      now = start + 11_000;
+      await setup.instance.webSocketMessage(
+        setup.socket as never,
+        heartbeatFrame(setup.instanceId, [SESSION_ID], crypto.randomUUID())
+      );
+
+      expect(rosterMocks.claimLiveRoster).toHaveBeenCalledTimes(1);
+      expect(setup.send).toHaveBeenCalledTimes(sentBeforeRevocation);
+      expect(setup.close).toHaveBeenCalledWith(4401, 'Grant check refused');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('closes without acknowledging when a cached heartbeat passes the grant expiry', async () => {
+    const start = Date.now();
+    let now = start;
+    const expiresAt = Math.floor(start / 1000) + 10;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const setup = await setupHeartbeat({ now: start, expiresAt });
+      rosterMocks.claimLiveRoster.mockResolvedValue({
+        claimed: [{ sessionId: SESSION_ID, fence: crypto.randomUUID() }],
+        refused: [],
+      });
+
+      await setup.instance.webSocketMessage(
+        setup.socket as never,
+        heartbeatFrame(setup.instanceId, [SESSION_ID], crypto.randomUUID())
+      );
+      expect(setup.send).toHaveBeenCalledTimes(1);
+
+      now = expiresAt * 1000;
+      await setup.instance.webSocketMessage(
+        setup.socket as never,
+        heartbeatFrame(setup.instanceId, [SESSION_ID], crypto.randomUUID())
+      );
+
+      expect(rosterMocks.claimLiveRoster).toHaveBeenCalledTimes(1);
+      expect(setup.send).toHaveBeenCalledTimes(1);
+      expect(setup.close).toHaveBeenCalledWith(1012, 'Renew roster credential');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('waits for an in-flight claim before releasing and suppresses a post-close acknowledgement', async () => {
+    const start = Date.now();
+    const setup = await setupHeartbeat({ now: start });
+    const deferred = Promise.withResolvers<{
+      claimed: Array<{ sessionId: string; fence: string }>;
+      refused: string[];
+    }>();
+    rosterMocks.claimLiveRoster.mockReturnValueOnce(deferred.promise);
+    const fence = crypto.randomUUID();
+
+    const heartbeat = setup.instance.webSocketMessage(
+      setup.socket as never,
+      heartbeatFrame(setup.instanceId, [SESSION_ID], crypto.randomUUID())
+    );
+    await settleUntil(() => rosterMocks.claimLiveRoster.mock.calls.length === 1);
+    const closing = setup.instance.webSocketClose(setup.socket as never, 1000, 'done');
+    await Promise.resolve();
+    expect(rosterMocks.releaseLiveRoster).not.toHaveBeenCalled();
+    expect(setup.close).not.toHaveBeenCalled();
+
+    deferred.resolve({ claimed: [{ sessionId: SESSION_ID, fence }], refused: [] });
+    await Promise.all([heartbeat, closing]);
+
+    expect(setup.send).not.toHaveBeenCalled();
+    expect(rosterMocks.releaseLiveRoster).toHaveBeenCalledTimes(1);
+    expect(rosterMocks.releaseLiveRoster).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: 'usr_1',
+      organizationId: null,
+      incarnation: setup.attachment.incarnation,
+      sessionIds: [SESSION_ID],
+    });
+    expect(setup.close).toHaveBeenCalledWith(1000, 'done');
+  });
+
+  it('does not reuse renewals after hibernating into a new Durable Object instance', async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const setup = await setupHeartbeat({ now: start });
+      rosterMocks.claimLiveRoster.mockResolvedValue({
+        claimed: [{ sessionId: SESSION_ID, fence: crypto.randomUUID() }],
+        refused: [],
+      });
+
+      await setup.instance.webSocketMessage(
+        setup.socket as never,
+        heartbeatFrame(setup.instanceId, [SESSION_ID], crypto.randomUUID())
+      );
+      expect(rosterMocks.claimLiveRoster).toHaveBeenCalledTimes(1);
+      expect(setup.send).toHaveBeenCalledTimes(1);
+
+      const revived = makeDO({ WORKER_ENV: 'development', UTS_FEED: setup.fixture.feed });
+      await revived.webSocketMessage(
+        setup.socket as never,
+        heartbeatFrame(setup.instanceId, [SESSION_ID], crypto.randomUUID())
+      );
+
+      expect(rosterMocks.claimLiveRoster).toHaveBeenCalledTimes(2);
+      expect(setup.send).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('coalesces identical in-flight heartbeats into one claim and acknowledges each frame', async () => {
+    const start = Date.now();
+    const setup = await setupHeartbeat({ now: start });
+    const deferred = Promise.withResolvers<{
+      claimed: Array<{ sessionId: string; fence: string }>;
+      refused: string[];
+    }>();
+    rosterMocks.claimLiveRoster.mockReturnValueOnce(deferred.promise);
+    const fence = crypto.randomUUID();
+    const first = crypto.randomUUID();
+    const second = crypto.randomUUID();
+
+    const firstHeartbeat = setup.instance.webSocketMessage(
+      setup.socket as never,
+      heartbeatFrame(setup.instanceId, [SESSION_ID], first)
+    );
+    await settleUntil(() => rosterMocks.claimLiveRoster.mock.calls.length === 1);
+    const secondHeartbeat = setup.instance.webSocketMessage(
+      setup.socket as never,
+      heartbeatFrame(setup.instanceId, [SESSION_ID, SESSION_ID], second)
+    );
+    deferred.resolve({ claimed: [{ sessionId: SESSION_ID, fence }], refused: [] });
+    await Promise.all([firstHeartbeat, secondHeartbeat]);
+
+    expect(rosterMocks.claimLiveRoster).toHaveBeenCalledTimes(1);
+    expect(setup.send).toHaveBeenCalledTimes(2);
+    expect(setup.send).toHaveBeenNthCalledWith(
+      1,
+      JSON.stringify({
+        type: 'heartbeat_ack',
+        confirmationId: first,
+        confirmedClaims: [{ sessionId: SESSION_ID, fence }],
+      })
+    );
+    expect(setup.send).toHaveBeenNthCalledWith(
+      2,
+      JSON.stringify({
+        type: 'heartbeat_ack',
+        confirmationId: second,
+        confirmedClaims: [{ sessionId: SESSION_ID, fence }],
+      })
+    );
+  });
+
+  it('processes the latest changed roster after an in-flight claim without stale acknowledgements', async () => {
+    const start = Date.now();
+    const setup = await setupHeartbeat({ now: start });
+    const firstClaim = Promise.withResolvers<{
+      claimed: Array<{ sessionId: string; fence: string }>;
+      refused: string[];
+    }>();
+    const latestClaim = Promise.withResolvers<{
+      claimed: Array<{ sessionId: string; fence: string }>;
+      refused: string[];
+    }>();
+    rosterMocks.claimLiveRoster
+      .mockReturnValueOnce(firstClaim.promise)
+      .mockReturnValueOnce(latestClaim.promise);
+    const firstFence = crypto.randomUUID();
+    const latestFence = crypto.randomUUID();
+    const superseded = crypto.randomUUID();
+    const latest = crypto.randomUUID();
+
+    const firstHeartbeat = setup.instance.webSocketMessage(
+      setup.socket as never,
+      heartbeatFrame(setup.instanceId, [SESSION_ID], crypto.randomUUID())
+    );
+    await settleUntil(() => rosterMocks.claimLiveRoster.mock.calls.length === 1);
+    const supersededHeartbeat = setup.instance.webSocketMessage(
+      setup.socket as never,
+      heartbeatFrame(setup.instanceId, [NEW_SESSION_ID], superseded)
+    );
+    const latestHeartbeat = setup.instance.webSocketMessage(
+      setup.socket as never,
+      heartbeatFrame(setup.instanceId, [DROPPED_SESSION_ID], latest)
+    );
+    await supersededHeartbeat;
+
+    firstClaim.resolve({
+      claimed: [{ sessionId: SESSION_ID, fence: firstFence }],
+      refused: [],
+    });
+    await settleUntil(() => rosterMocks.claimLiveRoster.mock.calls.length === 2);
+    expect(rosterMocks.claimLiveRoster.mock.calls[1]?.[1]).toMatchObject({
+      sessionIds: [DROPPED_SESSION_ID],
+      releaseSessionIds: [SESSION_ID],
+    });
+    latestClaim.resolve({
+      claimed: [{ sessionId: DROPPED_SESSION_ID, fence: latestFence }],
+      refused: [],
+    });
+    await Promise.all([firstHeartbeat, latestHeartbeat]);
+
+    expect(rosterMocks.claimLiveRoster).toHaveBeenCalledTimes(2);
+    expect(setup.send).toHaveBeenCalledTimes(1);
+    expect(setup.send).toHaveBeenCalledWith(
+      JSON.stringify({
+        type: 'heartbeat_ack',
+        confirmationId: latest,
+        confirmedClaims: [{ sessionId: DROPPED_SESSION_ID, fence: latestFence }],
+      })
+    );
+  });
+
+  it('rejects an instance change while the first claim is in flight', async () => {
+    const start = Date.now();
+    const setup = await setupHeartbeat({ now: start, pinInstance: false });
+    const deferred = Promise.withResolvers<{
+      claimed: Array<{ sessionId: string; fence: string }>;
+      refused: string[];
+    }>();
+    rosterMocks.claimLiveRoster.mockReturnValueOnce(deferred.promise);
+    const fence = crypto.randomUUID();
+
+    const firstHeartbeat = setup.instance.webSocketMessage(
+      setup.socket as never,
+      heartbeatFrame(setup.instanceId, [SESSION_ID], crypto.randomUUID())
+    );
+    await settleUntil(() => rosterMocks.claimLiveRoster.mock.calls.length === 1);
+
+    await setup.instance.webSocketMessage(
+      setup.socket as never,
+      heartbeatFrame(crypto.randomUUID(), [SESSION_ID], crypto.randomUUID())
+    );
+    expect(setup.close).toHaveBeenCalledWith(1008, 'Instance changed');
+
+    deferred.resolve({ claimed: [{ sessionId: SESSION_ID, fence }], refused: [] });
+    await firstHeartbeat;
+
+    expect(rosterMocks.claimLiveRoster).toHaveBeenCalledTimes(1);
+    expect(setup.send).not.toHaveBeenCalled();
+  });
 });
 
 function makeDO(env: Partial<Env> = {}) {
@@ -342,10 +804,94 @@ function makeDO(env: Partial<Env> = {}) {
   );
 }
 
+type FixtureAttachment = {
+  sub: string;
+  sid: string;
+  issuedAt: number;
+  expiresAt: number;
+  organizationId: null;
+  incarnation: string;
+  claims: Array<{ sessionId: string; fence: string }>;
+  instanceId?: string;
+  kid: string;
+};
+
+async function setupHeartbeat(
+  options: {
+    now?: number;
+    expiresAt?: number;
+    instanceId?: string;
+    pinInstance?: boolean;
+    claims?: Array<{ sessionId: string; fence: string }>;
+  } = {}
+) {
+  const fixture = await createUtsFixture();
+  const { kid } = decodeProtectedHeader(
+    await fixture.mint({ aud: 'session-ingest', scope: 'session-ingest:live.register' })
+  );
+  if (!kid) throw new Error('Missing fixture signing key');
+  const instanceId = options.instanceId ?? crypto.randomUUID();
+  const now = options.now ?? Date.now();
+  const base = {
+    sub: 'usr_1',
+    sid: crypto.randomUUID(),
+    issuedAt: Math.floor(now / 1000),
+    expiresAt: options.expiresAt ?? 4_102_444_800,
+    organizationId: null,
+    incarnation: crypto.randomUUID(),
+    claims: options.claims ?? [],
+    kid,
+  };
+  let attachment: FixtureAttachment =
+    options.pinInstance === false ? base : { ...base, instanceId };
+  const send = vi.fn();
+  const close = vi.fn();
+  const socket = {
+    readyState: WebSocket.OPEN,
+    close,
+    send,
+    deserializeAttachment: () => attachment,
+    serializeAttachment: (value: FixtureAttachment) => {
+      attachment = value;
+    },
+  };
+  const instance = makeDO({ WORKER_ENV: 'development', UTS_FEED: fixture.feed });
+  return {
+    fixture,
+    instance,
+    socket,
+    send,
+    close,
+    instanceId,
+    kid,
+    get attachment(): FixtureAttachment {
+      return attachment;
+    },
+  };
+}
+
+function heartbeatFrame(instanceId: string, sessionIds: string[], confirmationId?: string): string {
+  return JSON.stringify({
+    type: 'heartbeat',
+    instanceId,
+    sessionIds,
+    ...(confirmationId === undefined ? {} : { confirmationId }),
+  });
+}
+
+async function settleUntil(predicate: () => boolean): Promise<void> {
+  for (let turn = 0; turn < 100 && !predicate(); turn += 1) {
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  if (!predicate()) throw new Error('Timed out waiting for asynchronous work');
+}
+
 describe('TenantConnectionDO WebSocket close', () => {
   beforeEach(() => {
     rosterMocks.releaseLiveRoster.mockReset();
     rosterMocks.releaseLiveRoster.mockResolvedValue(undefined);
+    rosterMocks.claimLiveRoster.mockReset();
+    rosterMocks.claimLiveRoster.mockResolvedValue({ claimed: [], refused: [] });
     dbMocks.getWorkerDb.mockClear();
   });
 

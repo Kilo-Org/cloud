@@ -569,7 +569,7 @@
                   "Effect": "Allow",
                   "Action": "ssm:GetParameter",
                   "Resource": {
-                    "Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/kilo/${InstallationId}/proxy-release"
+                    "Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ProxyReleaseParameter}"
                   }
                 },
                 {
@@ -775,7 +775,7 @@
         "UserData": {
           "Fn::Base64": {
             "Fn::Sub": [
-              "#kilo-proxy-env v2\nKILO_ORIGIN=${KiloOrigin}\nKILO_INSTALLATION_ID=${InstallationId}\nKILO_PROXY_ADDRESS=10.84.0.10\nKILO_LAUNCH_BUCKET=${Artifacts}\nKILO_KMS_KEY_ARN=${StackKey.Arn}\nKILO_EGRESS_ALLOCATION_ID=${ResolvedEgressAllocationId}\nKILO_PROXY_RELEASE_PARAM=/kilo/${InstallationId}/proxy-release\nKILO_STACK_NAME=${AWS::StackName}\nKILO_PROXY_RESOURCE_ID=ProxyInstance\nKILO_PUBLIC_SUBNET_ID=${PublicSubnet}\n",
+              "#kilo-proxy-env v2\nKILO_ORIGIN=${KiloOrigin}\nKILO_INSTALLATION_ID=${InstallationId}\nKILO_PROXY_ADDRESS=10.84.0.10\nKILO_LAUNCH_BUCKET=${Artifacts}\nKILO_KMS_KEY_ARN=${StackKey.Arn}\nKILO_EGRESS_ALLOCATION_ID=${ResolvedEgressAllocationId}\nKILO_PROXY_RELEASE_PARAM=${ProxyReleaseParameter}\nKILO_STACK_NAME=${AWS::StackName}\nKILO_PROXY_RESOURCE_ID=ProxyInstance\nKILO_PUBLIC_SUBNET_ID=${PublicSubnet}\n",
               {
                 "ResolvedEgressAllocationId": {
                   "Fn::If": [

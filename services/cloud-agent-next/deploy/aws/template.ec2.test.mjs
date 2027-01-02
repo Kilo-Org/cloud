@@ -10,6 +10,7 @@ import {
   AWS_STACK_PROXY_VM_ADDRESS,
   AWS_STACK_PROXY_VM_PORT,
 } from '../../../../packages/worker-utils/src/aws-stack-proxy-constants.mjs';
+import { proxyReleaseParameterPath } from '../../../sandbox-egress/src/proxy-release.ts';
 import { PROTECTED_STACK_RESOURCE_IDS, renderStackPolicy } from './stack-policy.ec2.mjs';
 
 const template = JSON.parse(readFileSync(new URL('template.ec2.json', import.meta.url), 'utf8'));
@@ -212,7 +213,7 @@ test('the stack proxy claims 10.84.0.10 and the retained Elastic IP via Option B
       'KILO_LAUNCH_BUCKET=${Artifacts}',
       'KILO_KMS_KEY_ARN=${StackKey.Arn}',
       'KILO_EGRESS_ALLOCATION_ID=${ResolvedEgressAllocationId}',
-      'KILO_PROXY_RELEASE_PARAM=/kilo/${InstallationId}/proxy-release',
+      'KILO_PROXY_RELEASE_PARAM=${ProxyReleaseParameter}',
       'KILO_STACK_NAME=${AWS::StackName}',
       'KILO_PROXY_RESOURCE_ID=ProxyInstance',
       'KILO_PUBLIC_SUBNET_ID=${PublicSubnet}',
@@ -222,6 +223,10 @@ test('the stack proxy claims 10.84.0.10 and the retained Elastic IP via Option B
   assert.deepEqual(
     userDataVars.ResolvedEgressAllocationId,
     template.Outputs.EgressAllocationId.Value
+  );
+  assert.equal(
+    resources.ProxyReleaseParameter.Properties.Name['Fn::Sub'],
+    proxyReleaseParameterPath('${InstallationId}')
   );
 });
 
@@ -260,9 +265,9 @@ test('the proxy role reads launch documents, secrets, release param, and claims 
     proxy.KeepProxyAuthority.Resource['Fn::Sub'],
     /:parameter\/kilo\/\$\{InstallationId\}\/proxy-ca$/
   );
-  assert.match(
+  assert.equal(
     proxy.ReadProxyRelease.Resource['Fn::Sub'],
-    /:parameter\/kilo\/\$\{InstallationId\}\/proxy-release$/
+    'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ProxyReleaseParameter}'
   );
   assert.match(
     proxy.ReadSandboxSecrets.Resource['Fn::Sub'],

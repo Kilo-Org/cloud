@@ -96,14 +96,6 @@ function toTransferGrant(grant: VerifiedGrant): SandboxTransferGrant | undefined
   return { identity: grant.identity, scopes: grant.scopes, expiresAt: grant.exp * 1000 };
 }
 
-export function validateSandboxTransferGrant(
-  authorization: string | null,
-  secret: string | null
-): SandboxTransferGrant | undefined {
-  const grant = verifyGrant(authorization, secret);
-  return grant ? toTransferGrant(grant) : undefined;
-}
-
 /**
  * Validates a transfer grant, or a legacy control log grant when explicitly
  * opted in, in a single verification pass.

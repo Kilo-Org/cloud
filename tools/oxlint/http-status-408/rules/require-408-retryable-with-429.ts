@@ -3,7 +3,12 @@ import type { ESTree, SourceCode } from '@oxlint/plugins';
 
 type ComparisonKind = 'upperBound' | 'exclude429' | 'exclude408';
 
-type RetryComparisonKind = 'retryUpperBound' | 'include429' | 'include408';
+type RetryComparisonKind =
+  | 'retryUpperBound'
+  | 'include429'
+  | 'include408'
+  | 'exclude429'
+  | 'exclude408';
 
 type StatusComparison = {
   readonly operandKey: string;
@@ -193,6 +198,26 @@ function matchRetryComparison(
   expression: ESTree.Expression
 ): RetryComparison | null {
   const target = unwrap(expression);
+  if (target.type === 'UnaryExpression' && target.operator === '!') {
+    const argument = unwrap(target.argument as ESTree.Expression);
+    if (argument.type !== 'BinaryExpression') return null;
+    const left = argument.left as ESTree.Expression;
+    const right = argument.right as ESTree.Expression;
+    if (argument.operator === '===' || argument.operator === '==') {
+      const excluded429 = statusKeyForLiteral(sourceCode, left, right, 429);
+      if (excluded429 !== null) return { operandKey: excluded429, kind: 'exclude429' };
+      const excluded408 = statusKeyForLiteral(sourceCode, left, right, 408);
+      if (excluded408 !== null) return { operandKey: excluded408, kind: 'exclude408' };
+      return null;
+    }
+    if (argument.operator === '!==' || argument.operator === '!=') {
+      const included429 = statusKeyForLiteral(sourceCode, left, right, 429);
+      if (included429 !== null) return { operandKey: included429, kind: 'include429' };
+      const included408 = statusKeyForLiteral(sourceCode, left, right, 408);
+      if (included408 !== null) return { operandKey: included408, kind: 'include408' };
+    }
+    return null;
+  }
   if (target.type !== 'BinaryExpression') return null;
   if (target.operator === '===' || target.operator === '==') {
     const left = target.left as ESTree.Expression;
@@ -201,6 +226,15 @@ function matchRetryComparison(
     if (included429 !== null) return { operandKey: included429, kind: 'include429' };
     const included408 = statusKeyForLiteral(sourceCode, left, right, 408);
     if (included408 !== null) return { operandKey: included408, kind: 'include408' };
+    return null;
+  }
+  if (target.operator === '!==' || target.operator === '!=') {
+    const left = target.left as ESTree.Expression;
+    const right = target.right as ESTree.Expression;
+    const excluded429 = statusKeyForLiteral(sourceCode, left, right, 429);
+    if (excluded429 !== null) return { operandKey: excluded429, kind: 'exclude429' };
+    const excluded408 = statusKeyForLiteral(sourceCode, left, right, 408);
+    if (excluded408 !== null) return { operandKey: excluded408, kind: 'exclude408' };
     return null;
   }
   if (
@@ -288,7 +322,7 @@ export const require408RetryableWith429Rule = defineRule({
     type: 'problem',
     docs: {
       description:
-        'Require 4xx HTTP status classifiers that exclude 429 to also exclude 408 (Request Timeout).',
+        'Require HTTP status classifiers that exclude 429 from permanent 4xx failures or retry 429 and 5xx failures to also handle 408 (Request Timeout).',
     },
     messages: {
       require408RetryableWith429:
@@ -331,13 +365,20 @@ export const require408RetryableWith429Rule = defineRule({
           if (comparison === null) continue;
           let flags = retryFlagsByOperand.get(comparison.operandKey);
           if (flags === undefined) {
-            flags = { retryUpperBound: false, include429: false, include408: false };
+            flags = {
+              retryUpperBound: false,
+              include429: false,
+              include408: false,
+              exclude429: false,
+              exclude408: false,
+            };
             retryFlagsByOperand.set(comparison.operandKey, flags);
           }
           flags[comparison.kind] = true;
         }
         for (const flags of retryFlagsByOperand.values()) {
-          if (flags.retryUpperBound && flags.include429 && !flags.include408) {
+          const misses408Retry = flags.include429 || flags.exclude408;
+          if (flags.retryUpperBound && misses408Retry && !flags.include408 && !flags.exclude429) {
             context.report({ node, messageId: 'require408RetryableWith429' });
             return;
           }

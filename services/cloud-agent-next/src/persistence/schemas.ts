@@ -22,6 +22,7 @@ import {
   createEncryptedEnvelopeSchema,
 } from '@kilocode/encryption/gcp-kms';
 import { webSearchProviderSchema } from '@kilocode/app-shared/cloud-agent';
+import { GATE_THRESHOLDS } from '@kilocode/app-shared/code-review';
 import { MAX_SESSION_ENV_VAR_VALUE_LENGTH } from '@kilocode/app-shared/agent-profile';
 import { networkSecretsSchema } from '@kilocode/worker-utils/network-secrets';
 import { GitHubAppTypeSchema } from '@kilocode/worker-utils/github-authorization';
@@ -254,7 +255,7 @@ export const MetadataSchema = z.object({
   condenseOnComplete: z.boolean().optional(),
   appendSystemPrompt: z.string().max(10000).optional(),
   shallow: z.boolean().optional(),
-  gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
+  gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
 
   // Lifecycle
   preparedAt: z.number().optional(),

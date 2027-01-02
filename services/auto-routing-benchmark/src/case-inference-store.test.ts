@@ -722,11 +722,13 @@ describe('case inference end to end through the store (A/B, refusal rotation)', 
       return next;
     });
 
+    const counted = countingD1(db);
+    bindings = { ...bindings, BENCH_DB: counted.db };
     const resolved = await createCaseInferenceDeps(bindings);
     const modelRequestId = crypto.randomUUID();
     const response = await handleCaseInference(
       { ...resolved, fetchImpl: fetch },
-      { api: 'chat/completions', request: await caseRequest(modelRequestId), db }
+      { api: 'chat/completions', request: await caseRequest(modelRequestId), db: counted.db }
     );
     expect(response.status).toBe(200);
     // Both candidates were tried in turn, never the same assignment twice.
@@ -741,6 +743,74 @@ describe('case inference end to end through the store (A/B, refusal rotation)', 
       .prepare("SELECT owner_id FROM benchmark_case_payers WHERE status = 'detached'")
       .all() as { owner_id: string }[];
     expect(detached).toHaveLength(1);
+    // Identity is reused from the initial snapshot across the rotation, and each selection
+    // batch also carries its permit/budget check: initial batch, two selections and the
+    // refusal batch.
+    expect(counted.roundTrips()).toBe(4);
+  });
+
+  it('refuses between rotations when the pair becomes permanently failed', async () => {
+    seedPool();
+    seedPool({
+      requestId: '55555555-5555-4555-8555-555555555556',
+      ownerId: 'user-2',
+      slug: 'pool-two',
+      router: 'frontier',
+      routerId: '22222222-2222-4222-8222-222222222222',
+    });
+    const counted = countingD1(db);
+    bindings = { ...bindings, BENCH_DB: counted.db };
+    const resolved = await createCaseInferenceDeps(bindings);
+    let upstreamCalls = 0;
+    vi.stubGlobal('fetch', async () => {
+      upstreamCalls += 1;
+      sqlite
+        .prepare(
+          `INSERT INTO benchmark_profiles
+            (model, variant, engine_identity, repetitions, status, failure_reason, requested_at,
+              updated_at)
+          VALUES ('vendor/alpha', 'high', 'engine-test', 3, 'unavailable',
+            'Model or variant is unavailable in the executable benchmark catalog.', ?, ?)`
+        )
+        .run(AT, AT);
+      return gatewayReply('refused');
+    });
+    const response = await handleCaseInference(
+      { ...resolved, fetchImpl: fetch },
+      { api: 'chat/completions', request: await caseRequest(crypto.randomUUID()), db: counted.db }
+    );
+    expect(upstreamCalls).toBe(1);
+    expect(response.status).toBe(409);
+    expect(response.headers.get('x-kilo-benchmark-stop')).toBe('model_permanently_failed');
+    // The rotation batch saw the fresh veto before choosing or detaching the next payer.
+    expect(
+      sqlite
+        .prepare(
+          'SELECT state, reason, owner_type, owner_id, pool_request_id FROM paid_model_requests'
+        )
+        .all()
+    ).toEqual([
+      {
+        state: 'refused',
+        reason: 'permanently_failed',
+        owner_type: null,
+        owner_id: null,
+        pool_request_id: null,
+      },
+    ]);
+    expect(
+      sqlite.prepare("SELECT owner_id FROM benchmark_case_payers WHERE status = 'detached'").all()
+    ).toEqual([{ owner_id: 'user-1' }]);
+    expect(
+      (
+        sqlite.prepare('SELECT COUNT(*) AS c FROM paid_model_request_attempts').get() as {
+          c: number;
+        }
+      ).c
+    ).toBe(1);
+    // Initial batch, first selection with its permit/budget check, refusal batch, and the
+    // rotation selection batch with the fresh veto.
+    expect(counted.roundTrips()).toBe(4);
   });
 
   it('stops with its own no_payer verdict when the only payer refuses after an earlier call billed', async () => {
@@ -808,6 +878,8 @@ describe('case inference end to end through the store (A/B, refusal rotation)', 
           'Model or variant is unavailable in the executable benchmark catalog.', ?, ?)`
       )
       .run(AT, AT);
+    const counted = countingD1(db);
+    bindings = { ...bindings, BENCH_DB: counted.db };
     const resolved = await createCaseInferenceDeps(bindings);
     const upstreamCalls: string[] = [];
     const response = await handleCaseInference(
@@ -818,11 +890,13 @@ describe('case inference end to end through the store (A/B, refusal rotation)', 
           throw new Error('no provider call may happen');
         }) as unknown as typeof fetch,
       },
-      { api: 'chat/completions', request: await caseRequest(crypto.randomUUID()), db }
+      { api: 'chat/completions', request: await caseRequest(crypto.randomUUID()), db: counted.db }
     );
     expect(response.status).toBe(409);
     expect(response.headers.get('x-kilo-benchmark-stop')).toBe('model_permanently_failed');
     expect(upstreamCalls).toHaveLength(0);
+    // The veto arrived in the initial batch: no separate identity query or selection batch.
+    expect(counted.roundTrips()).toBe(1);
     // No selection was written and no account was blamed for a terminal model state.
     expect(
       (sqlite.prepare('SELECT COUNT(*) AS c FROM paid_model_requests').get() as { c: number }).c
@@ -1302,8 +1376,20 @@ describe('outstanding receipt: one payer chains two logical calls', () => {
       ownerId?: string;
       platform?: boolean;
     } = {}
-  ): void {
+  ): {
+    id: string;
+    usageId: string;
+    ownerType: 'user' | 'organization';
+    ownerId: string | null;
+    projectId: string;
+  } {
     const platform = input.platform === true;
+    const id = crypto.randomUUID();
+    const usageId = crypto.randomUUID();
+    const ownerId = platform ? null : (input.ownerId ?? 'user-1');
+    const projectId = platform
+      ? BENCHMARK_PLATFORM_PROJECT_ID
+      : benchmarkProjectId({ scope: 'user', slug: 'pool-one', routerId: ROUTER_ID });
     sqlite
       .prepare(
         `INSERT INTO paid_model_requests (
@@ -1314,21 +1400,26 @@ describe('outstanding receipt: one payer chains two logical calls', () => {
           ?, 'chat/completions', 'bench-user', ?, ?)`
       )
       .run(
-        crypto.randomUUID(),
+        id,
         input.caseId ?? 'case-a',
         platform ? null : POOL_REQUEST,
         crypto.randomUUID(),
         platform ? null : 'user',
-        platform ? null : (input.ownerId ?? 'user-1'),
+        ownerId,
         platform ? 1 : 0,
         platform ? ORG_ID : null,
-        crypto.randomUUID(),
-        platform
-          ? BENCHMARK_PLATFORM_PROJECT_ID
-          : benchmarkProjectId({ scope: 'user', slug: 'pool-one', routerId: ROUTER_ID }),
+        usageId,
+        projectId,
         AT,
         AT
       );
+    return {
+      id,
+      usageId,
+      ownerType: platform ? 'organization' : 'user',
+      ownerId: platform ? ORG_ID : ownerId,
+      projectId,
+    };
   }
 
   it('blocks on the same payer outstanding permit from a different slot', async () => {
@@ -1628,6 +1719,225 @@ describe('outstanding receipt: one payer chains two logical calls', () => {
 
     expect(response.headers.get('x-kilo-benchmark-stop')).toBe('not_live');
     expect(forwarded).toHaveLength(forwardsBefore);
+  }, 30_000);
+
+  function receiptFetch(
+    prior: ReturnType<typeof seedAdmittedPermit>,
+    status: 'recorded' | 'pending'
+  ): typeof fetch {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+      const href = String(url);
+      if (href.includes(RECEIPTS_PATH)) {
+        if (typeof init?.body !== 'string') throw new Error('receipt body was not a string');
+        const asked = JSON.parse(init.body) as { usageIds: string[] };
+        calls.push(...asked.usageIds);
+        return Response.json({
+          receipts: asked.usageIds.map(usageId => ({
+            usageId,
+            status,
+            microdollars: status === 'recorded' ? 1_000 : null,
+            payerType: prior.ownerType,
+            payerId: prior.ownerId,
+            projectId: prior.projectId,
+            requestedModel: 'vendor/alpha',
+            model: 'vendor/alpha',
+            createdAt: AT,
+          })),
+        });
+      }
+      return new Response('data: ok\n\n', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream', 'x-kilo-benchmark-admission': 'admitted' },
+      });
+    });
+    return fetch;
+  }
+
+  it('books a genuinely blocking cross-case receipt before dispatch', async () => {
+    seedPool();
+    const prior = seedAdmittedPermit({ caseId: 'case-from-another-slot' });
+    const counted = countingD1(db);
+    bindings = { ...bindings, BENCH_DB: counted.db };
+    const resolved = await createCaseInferenceDeps(bindings);
+    const receiptCalls: string[] = [];
+    const stub = receiptFetch(prior, 'recorded');
+    vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+      if (String(url).includes(RECEIPTS_PATH)) {
+        const asked = JSON.parse(init?.body as string) as { usageIds: string[] };
+        receiptCalls.push(...asked.usageIds);
+      }
+      return stub(url, init);
+    });
+
+    const response = await handleCaseInference(
+      { ...resolved, fetchImpl: fetch },
+      {
+        api: 'chat/completions',
+        request: await caseRequest(crypto.randomUUID()),
+        db: counted.db,
+      }
+    );
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(receiptCalls).toEqual([prior.usageId]);
+    expect(
+      sqlite.prepare('SELECT state FROM paid_model_requests WHERE id = ?').get(prior.id)
+    ).toEqual({ state: 'completed' });
+    // Initial batch, selection batch with the blocked permit/budget check, receipt discovery +
+    // read, one booking batch + inspection update, and the post-reconcile check.
+    expect(counted.roundTrips()).toBe(7);
+  });
+
+  it('keeps a pending prior receipt blocked without forwarding', async () => {
+    seedPool();
+    const prior = seedAdmittedPermit();
+    const counted = countingD1(db);
+    bindings = { ...bindings, BENCH_DB: counted.db };
+    const resolved = await createCaseInferenceDeps(bindings);
+    receiptFetch(prior, 'pending');
+    let forwards = 0;
+    const stub = fetch;
+    vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+      if (!String(url).includes(RECEIPTS_PATH)) forwards += 1;
+      return stub(url, init);
+    });
+
+    const response = await handleCaseInference(
+      { ...resolved, fetchImpl: fetch },
+      {
+        api: 'chat/completions',
+        request: await caseRequest(crypto.randomUUID()),
+        db: counted.db,
+      }
+    );
+    expect(response.status).toBe(409);
+    expect(response.headers.get('x-kilo-benchmark-stop')).toBe('infra_unavailable');
+    expect(await response.json()).toMatchObject({ error: { code: 'receipt_unconfirmed' } });
+    expect(forwards).toBe(0);
+    expect(
+      sqlite.prepare('SELECT state FROM paid_model_requests WHERE id = ?').get(prior.id)
+    ).toEqual({ state: 'admitted' });
+    // Initial batch, selection with the blocked permit/budget check, receipt discovery/read,
+    // inspection update and the post-reconcile check.
+    expect(counted.roundTrips()).toBe(6);
+  }, 30_000);
+
+  it('reconciles a reservation-heavy budget instead of treating it as final', async () => {
+    seedPool();
+    const spent = seedExecutedModelRequest({ state: 'completed' });
+    seedModelRequestUsage(spent, 6_000_000);
+    const counted = countingD1(db);
+    bindings = { ...bindings, BENCH_DB: counted.db };
+    const prior = seedAdmittedPermit();
+    const resolved = await createCaseInferenceDeps(bindings);
+    vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+      if (String(url).includes(RECEIPTS_PATH)) {
+        const asked = JSON.parse(init?.body as string) as { usageIds: string[] };
+        return Response.json({
+          receipts: asked.usageIds.map(usageId => ({
+            usageId,
+            status: 'recorded',
+            microdollars: 1_000,
+            payerType: prior.ownerType,
+            payerId: prior.ownerId,
+            projectId: prior.projectId,
+            requestedModel: 'vendor/alpha',
+            model: 'vendor/alpha',
+            createdAt: AT,
+          })),
+        });
+      }
+      return new Response('data: ok\n\n', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream', 'x-kilo-benchmark-admission': 'admitted' },
+      });
+    });
+    const reconcilePayer = vi.fn(resolved.reconcilePayer!);
+    const response = await handleCaseInference(
+      { ...resolved, reconcilePayer, fetchImpl: fetch },
+      {
+        api: 'chat/completions',
+        request: await caseRequest(crypto.randomUUID()),
+        db: counted.db,
+      }
+    );
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(reconcilePayer).toHaveBeenCalledTimes(1);
+    expect(
+      sqlite.prepare('SELECT state FROM paid_model_requests WHERE id = ?').get(prior.id)
+    ).toEqual({ state: 'completed' });
+    expect(counted.roundTrips()).toBe(7);
+  }, 30_000);
+
+  it('leaves a prior platform-covered permit outside the case generation untouched', async () => {
+    sqlite.prepare('UPDATE benchmark_case_runs SET platform_covered = 1').run();
+    seedAdmittedPermit({ platform: true, caseId: 'case-from-another-slot' });
+    const counted = countingD1(db);
+    bindings = { ...bindings, BENCH_DB: counted.db };
+    const resolved = await createCaseInferenceDeps(bindings);
+    const reconcilePayer = vi.fn(resolved.reconcilePayer!);
+    const response = await handleCaseInference(
+      {
+        ...resolved,
+        reconcilePayer,
+        fetchImpl: (async () =>
+          new Response('data: ok\n\n', {
+            status: 200,
+            headers: {
+              'content-type': 'text/event-stream',
+              'x-kilo-benchmark-admission': 'admitted',
+            },
+          })) as unknown as typeof fetch,
+      },
+      {
+        api: 'chat/completions',
+        request: await caseRequest(crypto.randomUUID()),
+        db: counted.db,
+      }
+    );
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(reconcilePayer).not.toHaveBeenCalled();
+    expect(counted.roundTrips()).toBe(2);
+  });
+
+  it('cancels a blocked request while its receipt read is in flight', async () => {
+    seedPool();
+    const prior = seedAdmittedPermit();
+    const counted = countingD1(db);
+    bindings = { ...bindings, BENCH_DB: counted.db };
+    const resolved = await createCaseInferenceDeps(bindings);
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+      if (String(url).includes(RECEIPTS_PATH)) {
+        const settled = Promise.withResolvers<Response>();
+        const abort = () => settled.reject(new Error('aborted'));
+        if (init?.signal?.aborted === true) abort();
+        else init?.signal?.addEventListener('abort', abort, { once: true });
+        started.resolve();
+        return settled.promise;
+      }
+      throw new Error('no provider call may happen');
+    });
+    const baseRequest = await caseRequest(crypto.randomUUID());
+    const abortedRequest = new Request(baseRequest, { signal: controller.signal });
+    const pending = handleCaseInference(
+      { ...resolved, fetchImpl: fetch },
+      { api: 'chat/completions', request: abortedRequest, db: counted.db }
+    );
+    await started.promise;
+    controller.abort();
+    const response = await pending;
+    expect(response.status).toBe(499);
+    expect(response.headers.get('x-kilo-benchmark-stop')).toBe('cancelled');
+    expect(await response.json()).toMatchObject({ error: { code: 'cancelled' } });
+    expect(
+      sqlite.prepare('SELECT state FROM paid_model_requests WHERE id = ?').get(prior.id)
+    ).toEqual({ state: 'admitted' });
+    expect(counted.roundTrips()).toBe(5);
   }, 30_000);
 });
 
@@ -2038,9 +2348,11 @@ describe('case inference store reads', () => {
     const counted = countingD1(db);
     bindings = { ...bindings, BENCH_DB: counted.db };
     const resolved = await createCaseInferenceDeps(bindings);
+    const reconcilePayer = vi.fn(resolved.reconcilePayer!);
     const response = await handleCaseInference(
       {
         ...resolved,
+        reconcilePayer,
         fetchImpl: (async () =>
           new Response('data: ok\n\n', {
             status: 200,
@@ -2058,9 +2370,69 @@ describe('case inference store reads', () => {
     );
     expect(response.status).toBe(200);
     await response.text();
-    // Live fence + budget batch, two payer-selection reads, one receipt reconcile read and
-    // one outstanding-permit + budget batch.
-    expect(counted.roundTrips()).toBe(5);
+    // One initial batch (live fence + budget + identity/veto snapshot) and one selection
+    // batch carrying the outstanding-permit + budget check. A clear payer skips receipt
+    // reconciliation.
+    expect(reconcilePayer).not.toHaveBeenCalled();
+    expect(counted.roundTrips()).toBe(2);
+  });
+
+  it('validates a supplied payer snapshot against the signed invocation', async () => {
+    seedPool();
+    const counted = countingD1(db);
+    bindings = { ...bindings, BENCH_DB: counted.db };
+    const resolved = await createCaseInferenceDeps(bindings);
+    const snapshot = {
+      runId: INVOCATION.runId,
+      generation: INVOCATION.generation,
+      engineIdentity: INVOCATION.engineIdentity,
+      model: INVOCATION.model,
+      variant: INVOCATION.variant,
+      rep: INVOCATION.repetition,
+      caseId: INVOCATION.caseId,
+      benchmarkUserId: 'bench-user',
+      benchmarkOrgId: ORG_ID,
+      router: 'efficient',
+      repetitions: 3,
+      vetoStatus: null,
+    };
+    for (const mismatched of [
+      { ...snapshot, runId: 'run-other' },
+      { ...snapshot, generation: INVOCATION.generation + 1 },
+      { ...snapshot, model: 'vendor/other' },
+      { ...snapshot, caseId: 'case-other' },
+    ]) {
+      counted.reset();
+      const result = await resolved.resolvePayer!({
+        invocation: INVOCATION,
+        api: 'chat/completions',
+        modelRequestId: crypto.randomUUID(),
+        payerSnapshot: mismatched,
+      });
+      expect(result).toBeNull();
+      expect(counted.roundTrips()).toBe(0);
+    }
+    counted.reset();
+    const absent = await resolved.resolvePayer!({
+      invocation: INVOCATION,
+      api: 'chat/completions',
+      modelRequestId: crypto.randomUUID(),
+      payerSnapshot: null,
+    });
+    expect(absent).toBeNull();
+    expect(counted.roundTrips()).toBe(0);
+
+    counted.reset();
+    const selected = await resolved.resolvePayer!({
+      invocation: INVOCATION,
+      api: 'chat/completions',
+      modelRequestId: crypto.randomUUID(),
+      payerSnapshot: snapshot,
+    });
+    if (!selected || 'refused' in selected) throw new Error('expected a signed payer');
+    // The snapshot supplies identity, so only the selection batch reaches D1.
+    expect(selected.ownerId).toBe('user-1');
+    expect(counted.roundTrips()).toBe(1);
   });
 
   it('answers a raced outstanding receipt in three store reads', async () => {

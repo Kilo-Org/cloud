@@ -21,3 +21,19 @@ export function classifyProfileSaveRefusal<ConflictKind extends string>(
   }
   return { kind: 'refused' };
 }
+
+export type ProfileSaveRefusalStatus = { message: string | null; tone: 'warn' | 'error' };
+
+/** Maps a refusal to the sheet's refusal line; conflicts and no refusal show nothing. */
+export function profileSaveRefusalStatus<ConflictKind extends string>(
+  saveFailure: ProfileSaveRefusal<ConflictKind> | null | undefined,
+  copy: { readonly limit: string; readonly saveFailed: string }
+): ProfileSaveRefusalStatus {
+  if (saveFailure?.kind === 'limit') {
+    return { message: copy.limit, tone: 'warn' };
+  }
+  if (saveFailure?.kind === 'refused') {
+    return { message: copy.saveFailed, tone: 'error' };
+  }
+  return { message: null, tone: 'error' };
+}

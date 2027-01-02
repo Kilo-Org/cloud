@@ -19,10 +19,7 @@ import {
 import { createOperationCoordinator } from '@/components/agents/use-history-backfill';
 import { sortActiveSessionsByCreatedAt } from '@/lib/active-session-order';
 import { stabilizeSessionIdSet } from '@/lib/stable-string-set';
-import {
-  filterActiveSessionsByOrganization,
-  selectActiveExclusionIds,
-} from '@/lib/active-sessions-live';
+import { filterActiveSessionsByOrganization } from '@/lib/active-sessions-live';
 import {
   collectSearchPages,
   collectUnfilteredPages,
@@ -320,20 +317,6 @@ function useAgentSessionsCore(
     return stable;
   }, [activeSessions]);
 
-  // Unfiltered cache ids for history exclusion. Differs from
-  // `activeSessionIds` (org-filtered, tray-oriented) by also covering live
-  // rows the org filter hides until enrichment — the Agents list excludes
-  // those from history immediately (direct move into the tray at enrichment).
-  // The departure-refetch effect below intentionally keeps diffing the
-  // filtered set: an unenriched row that disappears re-renders from the
-  // already-loaded stored pages as soon as the exclusion lifts.
-  // Compatibility: the old Agents combined list used it for exclusion; remove
-  // when no caller remains.
-  const activeExclusionIds = useMemo(
-    () => selectActiveExclusionIds(active.canRead ? (active.data?.sessions ?? []) : []),
-    [active.canRead, active.data]
-  );
-
   // Departure-triggered stored reset. Only the active poll has a refetch
   // interval (10s); the stored/history list does not. When a session id
   // leaves the active set, the just-terminated session has not yet shown up
@@ -397,7 +380,6 @@ function useAgentSessionsCore(
     storedSessions,
     activeSessions,
     activeSessionIds,
-    activeExclusionIds,
     isLoading: stored.isLoading || active.isLoading,
     isError: stored.isError || active.isError,
     // Stored and active sessions come from independent queries with very

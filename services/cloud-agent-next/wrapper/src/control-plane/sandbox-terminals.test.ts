@@ -68,13 +68,13 @@ function withDeadline<T>(promise: Promise<T>, timeoutMs: number, label: string):
  * label injected failures and never touches real processes or production systems.
  */
 function injectSessionDiscoveryFault(seed: number, failures: number) {
-  const original = fsSync.readFileSync;
+  const original = fs.readFile;
   const fault: { failuresRemaining: number; restore: () => void } = {
     failuresRemaining: failures,
     restore: () => {},
   };
   let state = seed >>> 0;
-  const spy = spyOn(fsSync, 'readFileSync').mockImplementation(((...args: unknown[]) => {
+  const spy = spyOn(fs, 'readFile').mockImplementation(((...args: unknown[]) => {
     const file = args[0];
     if (
       typeof file === 'string' &&
@@ -83,12 +83,14 @@ function injectSessionDiscoveryFault(seed: number, failures: number) {
     ) {
       if (Number.isFinite(fault.failuresRemaining)) fault.failuresRemaining -= 1;
       state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
-      throw Object.assign(new Error(`injected /proc EIO (seed=${seed}, state=${state})`), {
-        code: 'EIO',
-      });
+      return Promise.reject(
+        Object.assign(new Error(`injected /proc EIO (seed=${seed}, state=${state})`), {
+          code: 'EIO',
+        })
+      );
     }
-    return Reflect.apply(original, fsSync, args);
-  }) as unknown as typeof fsSync.readFileSync);
+    return Reflect.apply(original, fs, args);
+  }) as unknown as typeof fs.readFile);
   fault.restore = () => spy.mockRestore();
   return fault;
 }
@@ -394,6 +396,60 @@ describe('SandboxTerminals', () => {
     }
   );
 
+  it('performs no synchronous /proc reads while closing terminals', async () => {
+    startTerminals();
+    const id = crypto.randomUUID();
+    create(id);
+    const connection = await connect(id);
+    await waitForShellReady(connection);
+    const originalReadFileSync = fsSync.readFileSync;
+    const originalReaddirSync = fsSync.readdirSync;
+    const syncProcCalls: string[] = [];
+    const readSpy = spyOn(fsSync, 'readFileSync').mockImplementation(((...args: unknown[]) => {
+      if (typeof args[0] === 'string' && args[0].startsWith('/proc')) {
+        syncProcCalls.push(args[0]);
+      }
+      return Reflect.apply(originalReadFileSync, fsSync, args);
+    }) as unknown as typeof fsSync.readFileSync);
+    const dirSpy = spyOn(fsSync, 'readdirSync').mockImplementation(((...args: unknown[]) => {
+      if (typeof args[0] === 'string' && args[0].startsWith('/proc')) {
+        syncProcCalls.push(args[0]);
+      }
+      return Reflect.apply(originalReaddirSync, fsSync, args);
+    }) as unknown as typeof fsSync.readdirSync);
+    try {
+      await withDeadline(terminals.closeAll(), 2_000, 'terminal teardown');
+    } finally {
+      readSpy.mockRestore();
+      dirSpy.mockRestore();
+    }
+    expect(syncProcCalls).toEqual([]);
+  });
+
+  it('shares bounded /proc snapshots across session discovery retries', async () => {
+    startTerminals({}, 2_000);
+    const id = crypto.randomUUID();
+    create(id);
+    const connection = await connect(id);
+    await waitForShellReady(connection);
+    const originalReaddir = fs.readdir;
+    let procScans = 0;
+    const spy = spyOn(fs, 'readdir').mockImplementation(((...args: unknown[]) => {
+      if (args[0] === '/proc') procScans += 1;
+      return Reflect.apply(originalReaddir, fs, args);
+    }) as unknown as typeof fs.readdir);
+    const fault = injectSessionDiscoveryFault(0x5eed, Number.POSITIVE_INFINITY);
+    try {
+      await withDeadline(terminals.closeAll(), 2_000, 'bounded retry teardown');
+    } finally {
+      fault.restore();
+      spy.mockRestore();
+    }
+    expect(procScans).toBeGreaterThan(0);
+    expect(procScans).toBeLessThanOrEqual(8);
+    expect(terminals.live).toBe(0);
+  });
+
   it('kills a SIGHUP-ignoring shell session on closeAll before resolving', async () => {
     startTerminals({}, 200);
     const { connection, marker, shellPid, jobPid } = await startHupIgnoringShell(
@@ -453,6 +509,79 @@ describe('SandboxTerminals', () => {
       expect(exit).toEqual({ type: 'exit', exitCode: null, signal: 'SIGKILL' });
       expect(terminals.live).toBe(0);
       expect(isRunning(shellPid)).toBe(false);
+    }
+  );
+
+  it.skipIf(Bun.which('setsid') === null || !existsSync('/proc'))(
+    'retries a transient wrapper stat failure during SIGKILL escalation',
+    async () => {
+      startTerminals({ maxLifetimeMs: 5_000 }, 100);
+      const { connection, marker, shellPid, jobPid } = await startHupIgnoringShell(
+        crypto.randomUUID()
+      );
+      const ownStat = `/proc/${process.pid}/stat`;
+      const originalReadFile = fs.readFile;
+      const originalKill = process.kill;
+      let failNextOwnStat = false;
+      let failedOwnStat = false;
+      const readSpy = spyOn(fs, 'readFile').mockImplementation(((...args: unknown[]) => {
+        if (args[0] === ownStat && failNextOwnStat) {
+          failNextOwnStat = false;
+          failedOwnStat = true;
+          return Promise.reject(
+            Object.assign(new Error('injected transient /proc EIO'), { code: 'EIO' })
+          );
+        }
+        return Reflect.apply(originalReadFile, fs, args);
+      }) as unknown as typeof fs.readFile);
+      const killSpy = spyOn(process, 'kill').mockImplementation(((...args: unknown[]) => {
+        const result = Reflect.apply(originalKill, process, args);
+        if (args[1] === 'SIGHUP') failNextOwnStat = true;
+        return result;
+      }) as unknown as typeof process.kill);
+      try {
+        await withDeadline(terminals.closeAll(), 1_500, 'SIGKILL escalation retry teardown');
+      } finally {
+        killSpy.mockRestore();
+        readSpy.mockRestore();
+      }
+      expect(failedOwnStat).toBe(true);
+      expect(await connection.closed).toBe(1000);
+      const exit = sandboxTerminalExitMessageSchema.parse(JSON.parse(connection.texts[0] ?? '{}'));
+      expect(exit).toEqual({ type: 'exit', exitCode: null, signal: 'SIGKILL' });
+      await expectSessionTerminated(marker, shellPid, jobPid);
+    }
+  );
+
+  it.skipIf(Bun.which('setsid') === null || !existsSync('/proc') || Bun.which('python3') === null)(
+    'kills a remaining session member after the session leader has exited',
+    async () => {
+      startTerminals({}, 200);
+      const id = crypto.randomUUID();
+      create(id);
+      const connection = await connect(id);
+      await waitForShellReady(connection);
+      type(
+        connection,
+        `python3 -c 'import os,signal,sys,time; signal.signal(signal.SIGHUP, signal.SIG_IGN); os.setpgid(0, int(sys.argv[1])); print("KILO_JOINED=%d" % os.getpid(), flush=True); time.sleep(30)' $$ &\n`
+      );
+      await until(
+        () => /KILO_JOINED=\d+/.test(connection.output),
+        'the helper to join the shell process group'
+      );
+      const joinedPid = Number(/KILO_JOINED=(\d+)/.exec(connection.output)?.[1]);
+      try {
+        await withDeadline(terminals.closeAll(), 1_500, 'remaining session member teardown');
+        await until(() => !isRunning(joinedPid), 'the remaining session member to exit');
+      } finally {
+        try {
+          process.kill(joinedPid, 'SIGKILL');
+        } catch {
+          // Already exited.
+        }
+      }
+      expect(await connection.closed).toBe(1000);
+      expect(terminals.live).toBe(0);
     }
   );
 

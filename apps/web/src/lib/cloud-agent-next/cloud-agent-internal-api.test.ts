@@ -266,6 +266,25 @@ describe('readCloudAgentWidgetApprovalKey', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    it('stops before sending when acquiring the secret exhausts the widget budget clock', async () => {
+      let now = 1_000;
+      const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+      const fetchMock = respond(new Response(JSON.stringify({ approvalKey: 'b'.repeat(64) })));
+      installServerSecretRead(async () => {
+        now += 2_000;
+        return 'sts-delivered-secret';
+      });
+
+      try {
+        const error = await readCloudAgentWidgetApprovalKey(input).catch((cause: unknown) => cause);
+        expect(error).toBeInstanceOf(ServiceFetchTimeoutError);
+        expect((error as ServiceFetchTimeoutError).totalBudgetMs).toBe(1_500);
+        expect(fetchMock).not.toHaveBeenCalled();
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
     it('ends a secret read that outlasts the widget budget without a request', async () => {
       const fetchMock = respond(new Response(JSON.stringify({ approvalKey: 'b'.repeat(64) })));
       installServerSecretRead(() => new Promise<string>(() => undefined));

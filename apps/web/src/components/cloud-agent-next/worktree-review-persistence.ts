@@ -39,7 +39,7 @@ export type WorktreeReviewMaintenanceStorage = Pick<Storage, 'getItem' | 'setIte
 
 export type WorktreeReviewPersistenceOptions = {
   timeoutMs?: number;
-  createDb?: () => MiniDb<PersistedWorktreeReviewDraft>;
+  createDb?: () => MiniDb<StoredWorktreeReviewDraft>;
   store?: ReturnType<typeof createStore>;
   now?: () => number;
   storage?: WorktreeReviewMaintenanceStorage | null;
@@ -179,11 +179,11 @@ function createPersistenceInternal(
     logFailure();
     invalidate();
   };
-  let database: MiniDb<PersistedWorktreeReviewDraft>;
+  let database: MiniDb<StoredWorktreeReviewDraft>;
   try {
     database =
       options.createDb?.() ??
-      new MiniDb<PersistedWorktreeReviewDraft>({ name: 'kilocode-worktree-review-drafts' });
+      new MiniDb<StoredWorktreeReviewDraft>({ name: 'kilocode-worktree-review-drafts' });
   } catch {
     fail();
     return {
@@ -277,7 +277,7 @@ function createPersistenceInternal(
                 atomStore.set(database.set, key, {
                   ...parsed.data,
                   savedAt: nowMs,
-                } as StoredWorktreeReviewDraft),
+                }),
               timeoutMs
             );
             savedAt = nowMs;
@@ -350,9 +350,7 @@ function createPersistenceInternal(
       return normalized;
     },
     async save(key, value) {
-      await run(() =>
-        atomStore.set(database.set, key, { ...value, savedAt: now() } as StoredWorktreeReviewDraft)
-      );
+      await run(() => atomStore.set(database.set, key, { ...value, savedAt: now() }));
     },
     async clear(key) {
       await run(() => atomStore.set(database.delete, key));

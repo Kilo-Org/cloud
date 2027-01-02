@@ -33,7 +33,6 @@ import {
   StreamTicketResponseSchema,
 } from '@/lib/cloud-agent-stream-ticket';
 import { trpcClient } from '@/lib/trpc';
-import { CREATION_IN_PROGRESS_MESSAGE } from '@/lib/operation-markers';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isRequestDeadlineError } from '@/lib/telemetry/abort-classification';
 import { createNativeUserWebConnectionLifecycleHooks } from '@/lib/user-web-connection-lifecycle';
@@ -147,37 +146,7 @@ export function isStalledTransportError(error: unknown): boolean {
   return isRequestDeadlineError(error);
 }
 
-/**
- * tRPC codes transient enough to keep the same cloud-prepare `operationKey`
- * across a retry. Any other typed code is a terminal rejection and rotates it.
- */
-const CLOUD_PREPARE_TRANSIENT_CODES = new Set([
-  'INTERNAL_SERVER_ERROR',
-  'BAD_GATEWAY',
-  'SERVICE_UNAVAILABLE',
-  'GATEWAY_TIMEOUT',
-  'TIMEOUT',
-  'TOO_MANY_REQUESTS',
-]);
-
-/** Stable message the ledger returns on a same-key in-flight duplicate (plan P1-A-08b). */
-const CLOUD_PREPARE_IN_PROGRESS_MESSAGE = CREATION_IN_PROGRESS_MESSAGE;
-
-/**
- * True when a `prepareSession` failure may be retried with the SAME
- * `operationKey`: `creation_in_progress`, a transient 5xx, or a codeless
- * transport failure (the ledger reconciles the ambiguous prior attempt).
- */
-export function isCloudPrepareRetryableError(error: unknown): boolean {
-  const code = readFetchSessionErrorCode(error);
-  if (code === undefined) {
-    return true;
-  }
-  if (code === 'CONFLICT') {
-    return error instanceof Error && error.message === CLOUD_PREPARE_IN_PROGRESS_MESSAGE;
-  }
-  return CLOUD_PREPARE_TRANSIENT_CODES.has(code);
-}
+export { isCloudPrepareRetryableError } from './cloud-prepare-retryable';
 
 const CANCEL_QUEUED_UPGRADE_REQUIRED_CODE = 'CLI_UPGRADE_REQUIRED';
 

@@ -13,7 +13,7 @@ import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK, SignJWT 
 import { z } from 'zod';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import { managerLoginClaims, type ManagerLoginClaims } from '../manager/config';
-import { KeyLock } from './key-lock';
+import { KeyLock, KeyLockTimeoutError } from './key-lock';
 import {
   managerAuthRpcIdentity,
   UTS_MANAGER_AUTH_DO_CLASS,
@@ -46,6 +46,13 @@ export const MANAGER_AUTH_LOAD_DEADLINE_MS = 1_000;
 
 /** The most callers coalesced behind one load attempt before later callers fail fast. */
 export const MANAGER_AUTH_MAX_LOAD_WAITERS = 128;
+
+/**
+ * How long a JWKS read may wait for an overlapping first-login key creation, covering its own auth
+ * check too. Strictly below the 1.5 s JWKS caller deadline so a busy key creation answers
+ * `unavailable` instead of letting the caller abort the RPC.
+ */
+export const MANAGER_AUTH_JWKS_LOCK_WAIT_MS = 1_000;
 
 export type ManagerJwksResult =
   | { status: 'ok'; jwks: ManagerJwks }
@@ -145,14 +152,22 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
   }
 
   async jwks(auth?: string): Promise<ManagerJwksResult> {
+    const deadlineAt = Date.now() + MANAGER_AUTH_JWKS_LOCK_WAIT_MS;
     const gate = await this.#checkAuth('jwks', auth);
     if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
     if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
     if (gate.mode === 'unavailable') return { status: 'unavailable' };
-    // An overlapping first login must finish persisting its key before this read answers.
-    return this.#keyCreation.busy
-      ? await this.#keyCreation.run(async () => this.#jwks())
-      : this.#jwks();
+    // An overlapping first login must finish persisting its key before this read answers, but its
+    // wait stays below the caller's JWKS deadline.
+    if (!this.#keyCreation.busy) return this.#jwks();
+    const waitTimeoutMs = deadlineAt - Date.now();
+    if (waitTimeoutMs <= 0) return { status: 'unavailable' };
+    try {
+      return await this.#keyCreation.run(async () => this.#jwks(), { waitTimeoutMs });
+    } catch (error) {
+      if (error instanceof KeyLockTimeoutError) return { status: 'unavailable' };
+      throw error;
+    }
   }
 
   #jwks(): ManagerJwksResult {
@@ -169,6 +184,7 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
     if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
     if (gate.mode === 'unavailable') return { status: 'unavailable' };
     const signing = await this.#signing();
+    if (signing.status === 'unavailable') return { status: 'unavailable' };
     if (signing.status === 'refused') return { status: 'misconfigured', reason: signing.reason };
     const jwt = await new SignJWT({})
       .setProtectedHeader({
@@ -186,23 +202,47 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
     return { status: 'signed', jwt };
   }
 
-  async #signing(): Promise<ReadyOrRefused> {
+  async #signing(): Promise<ReadyOrRefused | { status: 'unavailable' }> {
     const phase = this.#phase;
     if (phase.status === 'ready' || phase.status === 'refused') return phase;
-    return await this.#keyCreation.run(async (): Promise<ReadyOrRefused> => {
-      const current = this.#phase;
-      if (current.status === 'ready' || current.status === 'refused') return current;
-      if (current.status === 'unloaded') throw new Error('manager auth key is not loaded');
-      const stored: unknown = await this.ctx.storage.get(LOGIN_KEY_NAME);
-      const key = stored === undefined ? await createKey() : StoredLoginKeySchema.parse(stored);
-      const ready: ReadyOrRefused = { status: 'ready', signing: await adopt(key) };
-      if (stored === undefined) {
-        await this.ctx.storage.put(LOGIN_KEY_NAME, key);
-        console.log(JSON.stringify({ event: 'uts.manager_auth.key_created', kid: key.kid }));
-      }
-      this.#phase = ready;
-      return ready;
-    });
+    try {
+      return await this.#keyCreation.run(
+        async (signal): Promise<ReadyOrRefused | { status: 'unavailable' }> => {
+          const bail = (): ReadyOrRefused | { status: 'unavailable' } | null => {
+            if (signal.aborted) return { status: 'unavailable' };
+            const latest = this.#phase;
+            if (latest.status === 'ready' || latest.status === 'refused') return latest;
+            if (latest.status === 'unloaded') return { status: 'unavailable' };
+            return null;
+          };
+          const current = this.#phase;
+          if (current.status === 'ready' || current.status === 'refused') return current;
+          if (current.status === 'unloaded') throw new Error('manager auth key is not loaded');
+          const stored: unknown = await this.ctx.storage.get(LOGIN_KEY_NAME);
+          const afterGet = bail();
+          if (afterGet !== null) return afterGet;
+          const key = stored === undefined ? await createKey() : StoredLoginKeySchema.parse(stored);
+          const afterKey = bail();
+          if (afterKey !== null) return afterKey;
+          const ready: ReadyOrRefused = { status: 'ready', signing: await adopt(key) };
+          const afterAdopt = bail();
+          if (afterAdopt !== null) return afterAdopt;
+          if (stored === undefined) {
+            await this.ctx.storage.put(LOGIN_KEY_NAME, key);
+            const afterPut = bail();
+            if (afterPut !== null) return afterPut;
+            console.log(JSON.stringify({ event: 'uts.manager_auth.key_created', kid: key.kid }));
+          }
+          const afterLog = bail();
+          if (afterLog !== null) return afterLog;
+          this.#phase = ready;
+          return ready;
+        }
+      );
+    } catch (error) {
+      if (error instanceof KeyLockTimeoutError) return { status: 'unavailable' };
+      throw error;
+    }
   }
 
   /**

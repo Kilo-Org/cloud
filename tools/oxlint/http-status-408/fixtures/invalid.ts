@@ -106,3 +106,23 @@ export function retriesRateLimitAndServerErrorsWithNegated408Inequality(status: 
 export function retriesRateLimitAndServerErrorsWithNegated408Equality(status: number) {
   return status === 429 || status >= 500 || !(status === 408); // reported
 }
+
+export function retriesRateLimitAndServerErrorsWithNegated408InequalityOnly(status: number) {
+  return status !== 408 || status >= 500; // reported
+}
+
+export function retriesRateLimitAndServerErrorsWithLooseNegated408InequalityOnly(status: number) {
+  return status != 408 || status >= 500; // reported
+}
+
+export function retriesRateLimitAndServerErrorsWithNegated408EqualityOnly(status: number) {
+  return !(status === 408) || status >= 500; // reported
+}
+
+export function retriesRateLimitAndServerErrorsWithDoubleNegated429Inequality(status: number) {
+  return !(status !== 429) || status >= 500; // reported
+}
+
+export function retriesRateLimitAndServerErrorsWithLooseDoubleNegated429Inequality(status: number) {
+  return !(status != 429) || status >= 500; // reported
+}

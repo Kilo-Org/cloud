@@ -1,15 +1,19 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import jwt from 'jsonwebtoken';
 
 import type * as ModelPreflightModule from './model-preflight.js';
+import type * as MetadataModule from './metadata.js';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import type { Env } from '../types.js';
 import type { SessionId } from '../types/ids.js';
 import type { CustomerBillingFailure, SessionMessageAdmissionResult } from '../execution/types.js';
 import { QUEUED_MESSAGE_LIMIT } from '../control-plane/session/messages.js';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
-import { SESSION_READ_UNAVAILABLE_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  SESSION_READ_UNAVAILABLE_MESSAGES,
+  UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+} from '@kilocode/app-shared/cloud-agent-error';
 
 vi.mock('./model-preflight.js', async importOriginal => ({
   ...(await importOriginal<typeof ModelPreflightModule>()),
@@ -152,6 +156,10 @@ beforeEach(() => {
   sandboxV1AdmissionMocks.requireSandbox.mockReset().mockResolvedValue(sandboxHandle());
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe('preflightAndQueuePromptMessage', () => {
   it('runs stored-session, runtime-authorization and model preflight before the send RPC and projects a queued acknowledgment', async () => {
     const send = makeSend({ type: 'ok' });
@@ -187,6 +195,7 @@ describe('preflightAndQueuePromptMessage', () => {
       userId: 'user_abc',
       cloudAgentSessionId: 'workspace_existing',
       procedure: 'send',
+      replayBudget: expect.any(Object),
     });
     expect(preflightExistingPromptModel).toHaveBeenCalledWith({
       env,
@@ -194,6 +203,7 @@ describe('preflightAndQueuePromptMessage', () => {
       cloudAgentSessionId: 'workspace_existing',
       requestedModel: 'kilo/anthropic/claude-sonnet-4',
       procedure: 'send',
+      replayBudget: expect.any(Object),
     });
     expect(vi.mocked(preflightExistingPromptModel).mock.invocationCallOrder[0]).toBeLessThan(
       send.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
@@ -479,6 +489,160 @@ describe('preflightAndQueuePromptMessage', () => {
       )
     ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Session not found' });
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe('caller signal fallback when replayBudget is omitted', () => {
+  it('aborts a stalled runtime-authorization read via ctx.signal', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const getRuntimeAuthorizationStatus = vi.fn(() => {
+      started.resolve();
+      return new Promise(() => {});
+    });
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ getRuntimeAuthorizationStatus, send }) as Env;
+
+    const pending = preflightAndQueuePromptMessage(
+      promptInput,
+      { env, userId: 'user_abc', requireRuntimeAuthorization: true, signal: controller.signal },
+      'send'
+    );
+    await started.promise;
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: SESSION_READ_UNAVAILABLE_MESSAGES.getRuntimeAuthorizationStatus,
+    });
+    expect(getRuntimeAuthorizationStatus).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('aborts a stalled metadata read through preflight via ctx.signal', async () => {
+    const actualMetadata = await vi.importActual<typeof MetadataModule>('./metadata.js');
+    const actualPreflight =
+      await vi.importActual<typeof ModelPreflightModule>('./model-preflight.js');
+    vi.useFakeTimers();
+    vi.mocked(fetchSessionMetadata).mockImplementation(actualMetadata.fetchSessionMetadata);
+    vi.mocked(preflightSessionRuntime).mockImplementation(actualPreflight.preflightSessionRuntime);
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const getMetadata = vi.fn(() => {
+      started.resolve();
+      return new Promise(() => {});
+    });
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ getMetadata, send }) as Env;
+
+    const pending = preflightAndQueuePromptMessage(
+      promptInput,
+      { env, userId: 'user_abc', signal: controller.signal },
+      'send'
+    );
+    await started.promise;
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: SESSION_READ_UNAVAILABLE_MESSAGES.getMetadata,
+    });
+    expect(vi.mocked(preflightSessionRuntime).mock.calls[0]?.[0].replayBudget?.signal).toBe(
+      controller.signal
+    );
+    expect(getMetadata).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds a stalled metadata read at the default deadline without a caller signal', async () => {
+    const actualMetadata = await vi.importActual<typeof MetadataModule>('./metadata.js');
+    const actualPreflight =
+      await vi.importActual<typeof ModelPreflightModule>('./model-preflight.js');
+    vi.useFakeTimers();
+    vi.mocked(fetchSessionMetadata).mockImplementation(actualMetadata.fetchSessionMetadata);
+    vi.mocked(preflightSessionRuntime).mockImplementation(actualPreflight.preflightSessionRuntime);
+    const started = Promise.withResolvers<void>();
+    const getMetadata = vi.fn(() => {
+      started.resolve();
+      return new Promise(() => {});
+    });
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ getMetadata, send }) as Env;
+
+    const pending = preflightAndQueuePromptMessage(
+      promptInput,
+      { env, userId: 'user_abc' },
+      'send'
+    );
+    await started.promise;
+    const assertion = expect(pending).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: SESSION_READ_UNAVAILABLE_MESSAGES.getMetadata,
+    });
+    expect(vi.mocked(preflightSessionRuntime).mock.calls[0]?.[0].replayBudget).toMatchObject({
+      callerDeadlineAt: Infinity,
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await assertion;
+    expect(getMetadata).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('aborts a stalled send via ctx.signal without replaying', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const send = vi.fn(() => {
+      started.resolve();
+      return new Promise(() => {});
+    });
+    const env = makeEnv({ send }) as Env;
+
+    const pending = preflightAndQueuePromptMessage(
+      promptInput,
+      { env, userId: 'user_abc', signal: controller.signal },
+      'send'
+    );
+    await started.promise;
+    const budget = vi.mocked(preflightSessionRuntime).mock.calls[0]?.[0].replayBudget;
+    expect(budget?.signal).toBe(controller.signal);
+    const replay = vi.spyOn(budget!, 'replay');
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+    });
+    expect(send).toHaveBeenCalledOnce();
+    expect(replay).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('skips DO RPCs when ctx.signal is already aborted', async () => {
+    const actualMetadata = await vi.importActual<typeof MetadataModule>('./metadata.js');
+    const actualPreflight =
+      await vi.importActual<typeof ModelPreflightModule>('./model-preflight.js');
+    vi.useFakeTimers();
+    vi.mocked(fetchSessionMetadata).mockImplementation(actualMetadata.fetchSessionMetadata);
+    vi.mocked(preflightSessionRuntime).mockImplementation(actualPreflight.preflightSessionRuntime);
+    const controller = new AbortController();
+    controller.abort();
+    const getRuntimeAuthorizationStatus = vi.fn();
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ getRuntimeAuthorizationStatus, send }) as Env;
+
+    await expect(
+      preflightAndQueuePromptMessage(
+        promptInput,
+        { env, userId: 'user_abc', requireRuntimeAuthorization: true, signal: controller.signal },
+        'send'
+      )
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(getRuntimeAuthorizationStatus).not.toHaveBeenCalled();
+    expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

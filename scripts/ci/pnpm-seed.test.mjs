@@ -1844,6 +1844,7 @@ test('seed publish triggers and job gates are exactly main only', () => {
   assert.deepEqual(WORKFLOW.concurrency, {
     group: 'publish-ci-pnpm-seed',
     'cancel-in-progress': false,
+    queue: 'max',
   });
   const conditions = {
     prepare:

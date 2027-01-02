@@ -174,6 +174,11 @@ const V1_FAILURE_STATUS_TO_TRPC: Record<number, TRPCCodeName> = {
   503: 'SERVICE_UNAVAILABLE',
 };
 
+function withCallerReplayBudget(ctx: QueueMessageContext): QueueMessageContext {
+  if (ctx.replayBudget !== undefined) return ctx;
+  return { ...ctx, replayBudget: createDOReplayBudget(ctx.signal) };
+}
+
 function isSandboxV1Session(metadata: SessionMetadata): boolean {
   return (
     metadata.identity.createdOnPlatform === 'sandbox-v1' ||
@@ -324,7 +329,7 @@ export async function inspectRuntimeAuthorizationStatus(
   const resolution = resolveRuntimeAuthorizationInspection(ctx);
   if (!resolution.needsStatus) return resolution.inspection;
   const sessionId = cloudAgentSessionId as SessionId;
-  const budget = ctx.replayBudget ?? createDOReplayBudget();
+  const budget = ctx.replayBudget ?? createDOReplayBudget(ctx.signal);
   const state = await readSessionDO(
     ctx.env,
     ctx.userId,
@@ -484,7 +489,8 @@ export async function preflightAndAdmitContinuation<T>(
   admit: (input: QueueMessageInput, ctx: QueueMessageContext) => Promise<T>,
   reads: ContinuationPreflightReads
 ): Promise<T> {
-  const metadata = reads.metadata !== undefined ? reads.metadata : ctx.prefetchedMetadata;
+  const effectiveCtx = withCallerReplayBudget(ctx);
+  const metadata = reads.metadata !== undefined ? reads.metadata : effectiveCtx.prefetchedMetadata;
   if (!ctx.sandboxV1AdmissionVerified && metadata != null && isSandboxV1Session(metadata)) {
     await assertSandboxV1MessageAdmission({
       env: ctx.env,
@@ -494,29 +500,29 @@ export async function preflightAndAdmitContinuation<T>(
   }
   await completeRuntimeAuthorizationRecovery(
     input.cloudAgentSessionId,
-    ctx,
+    effectiveCtx,
     reads.runtimeAuthorization,
     metadata
   );
   const renewal = renewWorkspaceAuthorityForUserSend({
-    env: ctx.env,
-    ctx: ctx.executionCtx,
-    userId: ctx.userId,
-    authToken: ctx.authToken,
+    env: effectiveCtx.env,
+    ctx: effectiveCtx.executionCtx,
+    userId: effectiveCtx.userId,
+    authToken: effectiveCtx.authToken,
     decodedClaims: reads.runtimeAuthorization.decodedClaims,
     workspaceSessionId: reads.runtimeAuthorization.workspaceSessionId,
-    ...(ctx.signal === undefined ? {} : { signal: ctx.signal }),
+    ...(effectiveCtx.signal === undefined ? {} : { signal: effectiveCtx.signal }),
   });
-  const modelPreflight = ctx.botModelAuthorized
+  const modelPreflight = effectiveCtx.botModelAuthorized
     ? Promise.resolve()
     : preflightExistingPromptModel({
-        env: ctx.env,
-        ctx: ctx.executionCtx,
-        userId: ctx.userId,
+        env: effectiveCtx.env,
+        ctx: effectiveCtx.executionCtx,
+        userId: effectiveCtx.userId,
         cloudAgentSessionId: input.cloudAgentSessionId,
         requestedModel: input.agent?.model,
         procedure,
-        replayBudget: ctx.replayBudget,
+        replayBudget: effectiveCtx.replayBudget,
         ...(metadata === undefined ? {} : { metadata }),
       });
   const [renewalResult, modelResult] = await Promise.allSettled([renewal, modelPreflight]);
@@ -524,7 +530,10 @@ export async function preflightAndAdmitContinuation<T>(
   // before model validation, so it still wins when both reject.
   if (renewalResult.status === 'rejected') throw renewalResult.reason;
   if (modelResult.status === 'rejected') throw modelResult.reason;
-  return admit(input, metadata === undefined ? ctx : { ...ctx, prefetchedMetadata: metadata });
+  return admit(
+    input,
+    metadata === undefined ? effectiveCtx : { ...effectiveCtx, prefetchedMetadata: metadata }
+  );
 }
 
 export async function preflightAndAdmitPromptMessage<T>(
@@ -533,30 +542,31 @@ export async function preflightAndAdmitPromptMessage<T>(
   procedure: string,
   admit: (input: QueueMessageInput, ctx: QueueMessageContext) => Promise<T>
 ): Promise<T> {
-  const prefetched = ctx.prefetchedMetadata;
-  const authorizationResult = ctx.pendingAuthorization?.then(
+  const effectiveCtx = withCallerReplayBudget(ctx);
+  const prefetched = effectiveCtx.prefetchedMetadata;
+  const authorizationResult = effectiveCtx.pendingAuthorization?.then(
     () => ({ ok: true as const }),
     (error: unknown) => ({ ok: false as const, error })
   );
-  assertPrefetchedMetadataIdentity(prefetched, ctx.userId, input.cloudAgentSessionId);
+  assertPrefetchedMetadataIdentity(prefetched, effectiveCtx.userId, input.cloudAgentSessionId);
   const [metadataResult, statusResult, authResult] = await Promise.allSettled([
     preflightSessionRuntime({
-      env: ctx.env,
-      ctx: ctx.executionCtx,
-      userId: ctx.userId,
+      env: effectiveCtx.env,
+      ctx: effectiveCtx.executionCtx,
+      userId: effectiveCtx.userId,
       cloudAgentSessionId: input.cloudAgentSessionId,
       procedure,
-      replayBudget: ctx.replayBudget,
+      replayBudget: effectiveCtx.replayBudget,
       ...(prefetched === undefined ? {} : { metadata: prefetched }),
     }),
-    inspectRuntimeAuthorizationStatus(input.cloudAgentSessionId, ctx),
+    inspectRuntimeAuthorizationStatus(input.cloudAgentSessionId, effectiveCtx),
     authorizationResult ?? Promise.resolve({ ok: true as const }),
   ]);
   if (authResult.status === 'rejected') throw authResult.reason;
   if (!authResult.value.ok) throw authResult.value.error;
   if (metadataResult.status === 'rejected') throw metadataResult.reason;
   if (statusResult.status === 'rejected') throw statusResult.reason;
-  return preflightAndAdmitContinuation(input, ctx, procedure, admit, {
+  return preflightAndAdmitContinuation(input, effectiveCtx, procedure, admit, {
     metadata: metadataResult.value,
     runtimeAuthorization: statusResult.value,
   });
@@ -584,7 +594,12 @@ async function queueControlPlaneMessage(
   const metadata =
     ctx.prefetchedMetadata !== undefined
       ? ctx.prefetchedMetadata
-      : await fetchSessionMetadata(ctx.env, ctx.userId, sessionId, ctx.replayBudget);
+      : await fetchSessionMetadata(
+          ctx.env,
+          ctx.userId,
+          sessionId,
+          ctx.replayBudget ?? createDOReplayBudget(ctx.signal)
+        );
   if (!metadata) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }
@@ -609,9 +624,8 @@ async function queueControlPlaneMessage(
     }
     throw error;
   }
-  // Callback, workspace and v1 callers pass no budget: this fallback is
-  // intentionally free of a caller deadline. Its added wait is bounded by the
-  // budget itself, and the replay repeats an idempotent payload.
+  // Callers that bypass prompt or continuation preflight still get a budget
+  // here, so the send keeps its default call deadline and idempotent replay.
   const result = await sendSessionDO(
     ctx.env,
     ctx.userId,
@@ -620,7 +634,7 @@ async function queueControlPlaneMessage(
       ...payload,
       ...(input.unattendedMode === undefined ? {} : { unattendedMode: input.unattendedMode }),
     },
-    ctx.replayBudget ?? createDOReplayBudget()
+    ctx.replayBudget ?? createDOReplayBudget(ctx.signal)
   );
   if (result.type === 'session-not-found') {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });

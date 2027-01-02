@@ -1,13 +1,10 @@
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath, URL } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 
 import { expect, it } from 'vitest';
 
 import { NATIVE_TOOL_SCHEMA_LIMITS } from '../../src/lib/chat/native-tool-schema-bounds';
-import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
+import { runSwiftChecks, swiftToolchain } from '../../src/test/swift-toolchain';
 
 const moduleSource = readFileSync(
   new URL('ios/KiloAppleModelModule.swift', import.meta.url),
@@ -31,32 +28,6 @@ function swiftFunctionSource(name: string): string {
 }
 
 const toolchain = swiftToolchain();
-
-type SwiftCheck = {
-  readonly prefix: string;
-  readonly binaryName: string;
-  readonly sources: readonly string[];
-};
-
-function runSwiftChecks(
-  [command, ...compilerArgs]: SwiftToolchain,
-  { prefix, binaryName, sources }: SwiftCheck
-): void {
-  const directory = mkdtempSync(join(tmpdir(), prefix));
-  const binary = join(directory, binaryName);
-  try {
-    execFileSync(command, [
-      ...compilerArgs,
-      '-parse-as-library',
-      ...sources.map(source => fileURLToPath(new URL(source, import.meta.url))),
-      '-o',
-      binary,
-    ]);
-    expect(execFileSync(binary, { encoding: 'utf8' })).toContain('all checks passed');
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
 
 it('uses the counted transcript budget for generation and reported truncation', () => {
   const responseLimitSource = swiftFunctionSource('responseLimit');
@@ -182,7 +153,10 @@ if (toolchain === undefined) {
     runSwiftChecks(toolchain, {
       prefix: 'apple-model-budget-',
       binaryName: 'budget-tests',
-      sources: ['ios/AppleModelBudget.swift', 'tests/AppleModelBudgetTests.swift'],
+      sources: [
+        new URL('ios/AppleModelBudget.swift', import.meta.url),
+        new URL('tests/AppleModelBudgetTests.swift', import.meta.url),
+      ],
     });
   });
 
@@ -190,7 +164,10 @@ if (toolchain === undefined) {
     runSwiftChecks(toolchain, {
       prefix: 'apple-model-retry-',
       binaryName: 'retry-tests',
-      sources: ['ios/AppleModelRetry.swift', 'tests/AppleModelRetryTests.swift'],
+      sources: [
+        new URL('ios/AppleModelRetry.swift', import.meta.url),
+        new URL('tests/AppleModelRetryTests.swift', import.meta.url),
+      ],
     });
   });
 
@@ -198,7 +175,10 @@ if (toolchain === undefined) {
     runSwiftChecks(toolchain, {
       prefix: 'apple-model-tool-schema-',
       binaryName: 'tool-schema-tests',
-      sources: ['ios/AppleModelToolSchema.swift', 'tests/AppleModelToolSchemaTests.swift'],
+      sources: [
+        new URL('ios/AppleModelToolSchema.swift', import.meta.url),
+        new URL('tests/AppleModelToolSchemaTests.swift', import.meta.url),
+      ],
     });
   });
 
@@ -206,7 +186,10 @@ if (toolchain === undefined) {
     runSwiftChecks(toolchain, {
       prefix: 'apple-model-stream-delta-',
       binaryName: 'stream-delta-tests',
-      sources: ['ios/AppleModelStreamDelta.swift', 'tests/AppleModelStreamDeltaTests.swift'],
+      sources: [
+        new URL('ios/AppleModelStreamDelta.swift', import.meta.url),
+        new URL('tests/AppleModelStreamDeltaTests.swift', import.meta.url),
+      ],
     });
   });
 
@@ -214,7 +197,10 @@ if (toolchain === undefined) {
     runSwiftChecks(toolchain, {
       prefix: 'apple-model-tool-round-',
       binaryName: 'tool-round-tests',
-      sources: ['ios/AppleModelToolRound.swift', 'tests/AppleModelToolRoundTests.swift'],
+      sources: [
+        new URL('ios/AppleModelToolRound.swift', import.meta.url),
+        new URL('tests/AppleModelToolRoundTests.swift', import.meta.url),
+      ],
     });
   });
 }

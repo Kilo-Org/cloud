@@ -72,7 +72,7 @@ test('reports 4xx classifiers that exclude 429 without excluding 408', async () 
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 27);
+  assert.equal(expected.length, 32);
   assert.equal(exitCode, 1);
 });
 

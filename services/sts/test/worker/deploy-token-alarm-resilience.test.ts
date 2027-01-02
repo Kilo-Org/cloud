@@ -1,4 +1,5 @@
 import { runInDurableObject } from 'cloudflare:test';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { expect, it, vi } from 'vitest';
 import { STALE_ALARM_GRACE_MS } from '../../src/audit/log';
 import {
@@ -8,14 +9,21 @@ import {
   DEPLOY_TOKEN_DELETES_PER_ALARM,
   DEPLOY_TOKEN_MINT_BUDGET_MS,
 } from '../../src/constants';
-import { DeployTokenDO, type DeployTokenMintRequest } from '../../src/dos/DeployTokenDO';
+import * as schema from '../../src/db/deploy-token-schema';
+import {
+  DeployTokenDO,
+  accountLimitQuery,
+  type DeployTokenMintRequest,
+} from '../../src/dos/DeployTokenDO';
 import { getDeployTokenStub } from '../../src/dos/stubs';
 import {
   CALLER,
   alarmNow,
+  authority,
   bouncerGrant,
   cloudflareIso,
   github,
+  grantIndex,
   installFakes,
   type FakeCloudflare,
 } from './helpers/deploy-token';
@@ -53,6 +61,46 @@ function callerJson(workload: string): string {
   return JSON.stringify({ ...CALLER, workload });
 }
 
+function holdFirstDigest() {
+  const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+  const gate = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  let held = false;
+  const spy = vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (algorithm, data) => {
+    if (!held) {
+      held = true;
+      entered.resolve();
+      await gate.promise;
+    }
+    return await originalDigest(algorithm, data);
+  });
+  return {
+    entered: entered.promise,
+    release: () => {
+      gate.resolve();
+    },
+    restore: () => {
+      gate.resolve();
+      spy.mockRestore();
+    },
+  };
+}
+
+async function deployTokenState(tokenId: string) {
+  return await runInDurableObject(stub(), (_instance, state) => {
+    const db = drizzle(state.storage, { schema });
+    return {
+      row: state.storage.sql
+        .exec<{ state: string; delete_cause: string | null }>(
+          'SELECT state, delete_cause FROM deploy_token WHERE token_id = ?',
+          tokenId
+        )
+        .one(),
+      outstanding: accountLimitQuery(db, 0).get()?.outstanding ?? -1,
+    };
+  });
+}
+
 async function seedExpiredActiveTokens(
   cloudflare: FakeCloudflare,
   count: number,
@@ -86,6 +134,99 @@ async function seedExpiredActiveTokens(
     }
   });
 }
+
+it('does not re-mark a token deleted concurrently with grant withdrawal', async () => {
+  const cloudflare = installFakes(github);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const minted = await stub().mint(mintRequest());
+  if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
+  const digest = holdFirstDigest();
+  DeployTokenDO.policyIndexOverride = grantIndex({ ...bouncerGrant(), zones: [] });
+  try {
+    const revoked = await runInDurableObject(stub(), async (instance, state) => {
+      const alarm = instance.alarm();
+      await digest.entered;
+      const outcome = await instance.revoke({
+        environment: config.environment,
+        caller: { ...CALLER },
+        tokenId: minted.tokenId,
+      });
+      digest.release();
+      await alarm;
+      await state.storage.deleteAlarm();
+      return outcome;
+    });
+    expect(revoked).toEqual({ status: 'revoked' });
+  } finally {
+    digest.restore();
+    DeployTokenDO.policyIndexOverride = authority.policies;
+  }
+
+  const after = await deployTokenState(minted.tokenId);
+  expect(after.row).toEqual({ state: 'deleted', delete_cause: null });
+  expect(after.outstanding).toBe(0);
+  expect(warn.mock.calls.some(([message]) => String(message).includes('grant was withdrawn'))).toBe(
+    false
+  );
+  expect(cloudflare.deletes()).toHaveLength(1);
+});
+
+it('does not overwrite a caller deletion cause after a concurrent failed revoke', async () => {
+  const cloudflare = installFakes(github);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const minted = await stub().mint(mintRequest());
+  if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
+  cloudflare.setDeleteStatus(502);
+  const digest = holdFirstDigest();
+  DeployTokenDO.policyIndexOverride = grantIndex({ ...bouncerGrant(), zones: [] });
+  try {
+    const revoked = await runInDurableObject(stub(), async (instance, state) => {
+      const alarm = instance.alarm();
+      await digest.entered;
+      const outcome = await instance.revoke({
+        environment: config.environment,
+        caller: { ...CALLER },
+        tokenId: minted.tokenId,
+      });
+      digest.release();
+      await alarm;
+      await state.storage.deleteAlarm();
+      return outcome;
+    });
+    expect(revoked).toMatchObject({ status: 'unavailable' });
+  } finally {
+    digest.restore();
+    DeployTokenDO.policyIndexOverride = authority.policies;
+  }
+
+  const after = await deployTokenState(minted.tokenId);
+  expect(after.row).toEqual({ state: 'active', delete_cause: 'caller' });
+  expect(warn.mock.calls.some(([message]) => String(message).includes('grant was withdrawn'))).toBe(
+    false
+  );
+});
+
+it('marks and revokes a withdrawn grant when no revoke races the alarm', async () => {
+  const cloudflare = installFakes(github);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const minted = await stub().mint(mintRequest());
+  if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
+  DeployTokenDO.policyIndexOverride = grantIndex({ ...bouncerGrant(), zones: [] });
+  try {
+    await runInDurableObject(stub(), async (instance, state) => {
+      await instance.alarm();
+      await state.storage.deleteAlarm();
+    });
+  } finally {
+    DeployTokenDO.policyIndexOverride = authority.policies;
+  }
+
+  const after = await deployTokenState(minted.tokenId);
+  expect(after.row).toEqual({ state: 'deleted', delete_cause: null });
+  expect(after.outstanding).toBe(0);
+  expect(cloudflare.tokens.size).toBe(0);
+});
 
 it('reconstructs the expiry alarm on cold start at account_limit and unblocks minting after reaping', async () => {
   const start = 1_800_100_000_000;

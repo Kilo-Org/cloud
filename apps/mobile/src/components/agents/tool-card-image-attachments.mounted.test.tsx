@@ -1,157 +1,32 @@
 /* eslint-disable max-lines -- cohesive mounted suite: preview buttons, pending placeholder frame, lazy viewer, and decode-failure recovery share one harness */
 import '@/i18n';
-import { type FilePart, type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { createElement } from 'react';
-import { act, TestRenderer } from '@/test/renderer';
+import { act, type TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  expoFileSystemMock,
+  fileInstances,
+  flushCacheWrites,
+  flushMicrotasks,
+  makeAttachment,
+  makeToolPart,
+  mount,
+  TEST_SESSION,
+  texts,
+  unmount,
+} from './tool-card-attachments.mounted.test-helpers';
 import { ToolCardImageAttachments } from './tool-card-image-attachments';
-import { ToolAttachmentSessionContext } from './tool-attachment-session-context';
 import { __resetToolCardImageCacheForTests, cacheToolAttachment } from './tool-card-image-cache';
 
-type FileInstance = {
-  exists: boolean;
-  uri: string;
-  write: (content: string) => Promise<void>;
-  move: (destination: unknown, options?: { overwrite?: boolean }) => Promise<void>;
-  delete?: () => void;
-  filename: string;
-  directory?: { name?: string };
-};
-
-const fileInstances: FileInstance[] = [];
-
-const expoFileSystemMock = vi.hoisted(() => {
-  const directoryCreate = vi.fn();
-  const Directory = vi.fn(function DirectoryMock(_base: unknown, name: string) {
-    return {
-      name,
-      create: directoryCreate,
-    };
-  });
-  const File = vi.fn(function FileMock(
-    directory: { name?: string },
-    filename: string
-  ): FileInstance {
-    const instance: FileInstance = {
-      exists: false,
-      uri: `file:///cache/tool-card-images/${filename}`,
-      write: vi.fn(() => Promise.resolve()),
-      move: vi.fn(() => Promise.resolve()),
-      delete: vi.fn(() => undefined),
-      filename,
-      directory,
-    };
-    fileInstances.push(instance);
-    return instance;
-  });
-  return {
-    Directory,
-    File,
-    Paths: { cache: 'file:///cache' },
-    directoryCreate,
-    /** Queue the final-name + `<final>.tmp-<n>` pair a write attempt builds;
-     *  the awaited write runs on the temp instance. */
-    mockPendingWrite(write: () => Promise<void>): void {
-      const factory = File.getMockImplementation();
-      File.mockImplementationOnce(function FilePending(
-        directory: { name?: string },
-        filename: string
-      ) {
-        const existing = factory?.(directory, filename) as FileInstance;
-        File.mockImplementationOnce(function FileTemp(dir: { name?: string }, name: string) {
-          const instance: FileInstance = {
-            ...(factory?.(dir, name) as FileInstance),
-            write: vi.fn(() => write()),
-          };
-          fileInstances.push(instance);
-          return instance;
-        });
-        return existing;
-      });
-    },
-  };
-});
-
-vi.mock('expo-file-system', () => ({
-  Directory: expoFileSystemMock.Directory,
-  File: expoFileSystemMock.File,
-  Paths: expoFileSystemMock.Paths,
-}));
-
-vi.mock('@/lib/share-remote-file', () => ({
-  SHARE_DOWNLOAD_MAX_BYTES: 25 * 1024 * 1024,
-  getSafeCacheFilename: ({ id, filename }: { id: string; filename: string }) => {
-    const sanitized = filename.replaceAll(/[^a-zA-Z0-9._-]/g, '_');
-    const [kind, sessionId, partId] = JSON.parse(id) as [string, string, string];
-    const legacyPart = kind === 'file' ? `file-${partId}` : partId;
-    const scoped = sessionId === 'session-1' ? legacyPart : `${sessionId}-${legacyPart}`;
-    return `${scoped}-${sanitized}`;
-  },
-}));
-
-vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View' }));
 vi.mock('@/components/ui/icons', () => ({ AlertCircle: 'AlertCircle', ImageOff: 'ImageOff' }));
 vi.mock('@/components/ui/image-viewer', () => ({ ImageViewer: 'ImageViewer' }));
 vi.mock('@/components/ui/image', () => ({ Image: 'Image' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
-vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
-vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ mutedForeground: '#666666' }),
-}));
 
-function makeAttachment(id: string, mime: string, url: string): FilePart {
-  return {
-    id,
-    sessionID: 'session-1',
-    messageID: 'message-1',
-    type: 'file',
-    mime,
-    url,
-  };
-}
-
-function makeToolPart(attachments: FilePart[]): ToolPart {
-  return {
-    id: 'part-1',
-    sessionID: 'session-1',
-    messageID: 'message-1',
-    type: 'tool',
-    callID: 'call-1',
-    tool: 'read',
-    state: {
-      status: 'completed',
-      input: { filePath: '/repo/shot.png' },
-      output: 'Image read successfully',
-      title: 'read',
-      metadata: {},
-      time: { start: 0, end: 1 },
-      attachments,
-    },
-  };
-}
-
-async function flushMicrotasks(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-}
-
-async function flushCacheWrites(): Promise<void> {
-  await new Promise<void>(resolve => {
-    setTimeout(() => {
-      resolve();
-    }, 0);
-  });
-  await flushMicrotasks();
-}
-
-const TEST_SESSION = 'session-1';
+const IMAGE_TOOL_OVERRIDES = {
+  input: { filePath: '/repo/shot.png' },
+  output: 'Image read successfully',
+};
 
 async function seedImageCache(sessionId = TEST_SESSION): Promise<void> {
   cacheToolAttachment(sessionId, 'part-1', {
@@ -166,34 +41,6 @@ beforeEach(() => {
   fileInstances.length = 0;
   __resetToolCardImageCacheForTests();
 });
-
-async function mount(part: ToolPart): Promise<TestRenderer.ReactTestRenderer> {
-  const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
-    current: undefined,
-  };
-  await act(async () => {
-    await Promise.resolve();
-    rendererRef.current = TestRenderer.create(
-      createElement(
-        ToolAttachmentSessionContext.Provider,
-        { value: TEST_SESSION },
-        createElement(ToolCardImageAttachments, { part })
-      )
-    );
-  });
-  const renderer = rendererRef.current;
-  if (!renderer) {
-    throw new Error('renderer was not created');
-  }
-  return renderer;
-}
-
-async function unmount(renderer: TestRenderer.ReactTestRenderer): Promise<void> {
-  await act(async () => {
-    await Promise.resolve();
-    renderer.unmount();
-  });
-}
 
 function previewButtons(root: TestRenderer.ReactTestInstance): TestRenderer.ReactTestInstance[] {
   return root.findAll(
@@ -210,28 +57,16 @@ function viewers(root: TestRenderer.ReactTestInstance): TestRenderer.ReactTestIn
   );
 }
 
-function texts(root: TestRenderer.ReactTestInstance): string[] {
-  return root
-    .findAll(node => typeof node.type === 'string' && (node.type as string) === 'Text')
-    .map(node => {
-      const children = node.props.children;
-      if (Array.isArray(children)) {
-        return children.join('');
-      }
-      return String(children ?? '');
-    });
-}
-
 describe('ToolCardImageAttachments mounted', () => {
   it('renders one preview for a two-attachment part and mounts the viewer lazily', async () => {
     await act(async () => {
       await seedImageCache();
     });
-    const part = makeToolPart([
-      makeAttachment('att-1', 'image/png', ''),
-      makeAttachment('att-2', 'image/jpeg', ''),
-    ]);
-    const renderer = await mount(part);
+    const part = makeToolPart(
+      [makeAttachment('att-1', 'image/png', ''), makeAttachment('att-2', 'image/jpeg', '')],
+      IMAGE_TOOL_OVERRIDES
+    );
+    const renderer = await mount(ToolCardImageAttachments, part);
     const root = renderer.root;
 
     expect(previewButtons(root)).toHaveLength(1);
@@ -260,7 +95,10 @@ describe('ToolCardImageAttachments mounted', () => {
     await act(async () => {
       await seedImageCache();
     });
-    const renderer = await mount(makeToolPart([makeAttachment('att-1', 'image/png', '')]));
+    const renderer = await mount(
+      ToolCardImageAttachments,
+      makeToolPart([makeAttachment('att-1', 'image/png', '')], IMAGE_TOOL_OVERRIDES)
+    );
     const root = renderer.root;
 
     expect(previewButtons(root)).toHaveLength(0);
@@ -287,11 +125,11 @@ describe('ToolCardImageAttachments mounted', () => {
   });
 
   it('shows one unavailable row and no preview when the cache is empty', async () => {
-    const part = makeToolPart([
-      makeAttachment('att-1', 'image/png', ''),
-      makeAttachment('att-2', 'image/jpeg', ''),
-    ]);
-    const renderer = await mount(part);
+    const part = makeToolPart(
+      [makeAttachment('att-1', 'image/png', ''), makeAttachment('att-2', 'image/jpeg', '')],
+      IMAGE_TOOL_OVERRIDES
+    );
+    const renderer = await mount(ToolCardImageAttachments, part);
     const root = renderer.root;
 
     expect(previewButtons(root)).toHaveLength(0);
@@ -307,7 +145,10 @@ describe('ToolCardImageAttachments mounted', () => {
     await act(async () => {
       await seedImageCache('session-other');
     });
-    const renderer = await mount(makeToolPart([makeAttachment('att-1', 'image/png', '')]));
+    const renderer = await mount(
+      ToolCardImageAttachments,
+      makeToolPart([makeAttachment('att-1', 'image/png', '')], IMAGE_TOOL_OVERRIDES)
+    );
     const root = renderer.root;
 
     expect(previewButtons(root)).toHaveLength(0);
@@ -317,7 +158,7 @@ describe('ToolCardImageAttachments mounted', () => {
   });
 
   it('renders nothing when the part has no image attachments', async () => {
-    const renderer = await mount(makeToolPart([]));
+    const renderer = await mount(ToolCardImageAttachments, makeToolPart([], IMAGE_TOOL_OVERRIDES));
 
     expect(renderer.toJSON()).toBeNull();
 
@@ -328,7 +169,10 @@ describe('ToolCardImageAttachments mounted', () => {
     await act(async () => {
       await seedImageCache();
     });
-    const renderer = await mount(makeToolPart([makeAttachment('att-1', 'image/png', '')]));
+    const renderer = await mount(
+      ToolCardImageAttachments,
+      makeToolPart([makeAttachment('att-1', 'image/png', '')], IMAGE_TOOL_OVERRIDES)
+    );
     const root = renderer.root;
 
     expect(previewButtons(root)).toHaveLength(1);
@@ -351,7 +195,10 @@ describe('ToolCardImageAttachments mounted', () => {
     await act(async () => {
       await seedImageCache();
     });
-    const renderer = await mount(makeToolPart([makeAttachment('att-1', 'image/png', '')]));
+    const renderer = await mount(
+      ToolCardImageAttachments,
+      makeToolPart([makeAttachment('att-1', 'image/png', '')], IMAGE_TOOL_OVERRIDES)
+    );
     const image = renderer.root.find(node => (node.type as string) === 'Image');
     act(() => {
       (image.props.onError as () => void)();
@@ -372,7 +219,10 @@ describe('ToolCardImageAttachments mounted', () => {
   });
 
   it('flips the unavailable row to a preview when the cache write lands after mount', async () => {
-    const renderer = await mount(makeToolPart([makeAttachment('att-1', 'image/png', '')]));
+    const renderer = await mount(
+      ToolCardImageAttachments,
+      makeToolPart([makeAttachment('att-1', 'image/png', '')], IMAGE_TOOL_OVERRIDES)
+    );
     const root = renderer.root;
 
     expect(previewButtons(root)).toHaveLength(0);

@@ -109,8 +109,20 @@ export function disjunctionWithNegated429Inequality(status: number) {
   return status !== 429 || status >= 500;
 }
 
-export function disjunctionWithNegated408InequalityOnly(status: number) {
-  return status !== 408 || status >= 500;
+export function disjunctionWithNegated429InequalityAnd408Exclusion(status: number) {
+  return status !== 429 || status !== 408 || status >= 500;
+}
+
+export function disjunctionWithNegated429EqualityAnd408Exclusion(status: number) {
+  return !(status === 429) || status !== 408 || status >= 500;
+}
+
+export function disjunctionWithDoubleNegated408Inequality(status: number) {
+  return status === 429 || !(status !== 408) || status >= 500;
+}
+
+export function disjunctionWithDoubleNegated408LooseInequality(status: number) {
+  return status === 429 || !(status != 408) || status >= 500;
 }
 
 export function disjunctionWith4xxBound(status: number) {

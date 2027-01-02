@@ -113,6 +113,14 @@ public final class ArtifactsProviderModule: Module {
       self.setVisible(visible)
     }
 
+    Function("setArtifactsProviderFenced") { (fenced: Bool) in
+      self.setFenced(fenced)
+    }
+
+    Function("isArtifactsProviderFenced") {
+      self.isFenced()
+    }
+
     OnCreate {
       self.stateLock.lock()
       self.foreground = true
@@ -203,6 +211,28 @@ public final class ArtifactsProviderModule: Module {
 
   private func writeVisibleLocked(_ visible: Bool) {
     Self.sharedDefaults?.set(visible, forKey: ArtifactLockTerms.visibleKey)
+  }
+
+  /**
+   Persists the clear fence that withholds the mirror after a failed mirror
+   clear, independent of the App Lock switch or visibility. Signals the root
+   only when the persisted value changes so an unchanged fence does not churn
+   the Files app.
+   */
+  private func setFenced(_ fenced: Bool) {
+    stateLock.lock()
+    let previous = Self.sharedDefaults?.bool(forKey: ArtifactLockTerms.clearFencedKey) ?? false
+    Self.sharedDefaults?.set(fenced, forKey: ArtifactLockTerms.clearFencedKey)
+    stateLock.unlock()
+    if previous != fenced {
+      notifyArtifactsChanged()
+    }
+  }
+
+  private func isFenced() -> Bool {
+    stateLock.lock()
+    defer { stateLock.unlock() }
+    return Self.sharedDefaults?.bool(forKey: ArtifactLockTerms.clearFencedKey) ?? false
   }
 
   /** Fresh processes and terminated apps never start serving unlocked content. */

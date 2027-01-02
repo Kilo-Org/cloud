@@ -850,9 +850,6 @@ describe('selectRemoteRowSpokenMeta', () => {
     await i18n.changeLanguage('ar');
     expect(
       selectRemoteRowSpokenMeta({
-        variant: 'list',
-        needsInput: false,
-        scheduled: true,
         scheduledWake: 'wake',
         costSpoken: null,
         timeSpoken: 'activity',
@@ -862,9 +859,6 @@ describe('selectRemoteRowSpokenMeta', () => {
 
   it('keeps cost and activity alongside a scheduled wake', () => {
     const result = selectRemoteRowSpokenMeta({
-      variant: 'list',
-      needsInput: false,
-      scheduled: true,
       scheduledWake: 'tomorrow',
       costSpoken: '12 cents',
       timeSpoken: '5 minutes ago',
@@ -875,39 +869,28 @@ describe('selectRemoteRowSpokenMeta', () => {
   });
 
   it.each([
-    {
-      variant: 'list',
-      needsInput: true,
-      scheduled: false,
-      scheduledWake: null,
-      expected: 'cost 12 cents, 5 minutes ago',
-    },
-    {
-      variant: 'list',
-      needsInput: false,
-      scheduled: true,
-      scheduledWake: null,
-      expected: 'cost 12 cents, 5 minutes ago',
-    },
-    { variant: 'card', needsInput: true, scheduled: false, scheduledWake: null, expected: null },
-    {
-      variant: 'card',
-      needsInput: false,
-      scheduled: true,
-      scheduledWake: 'tomorrow',
-      expected: 'tomorrow',
-    },
-    { variant: 'card', needsInput: false, scheduled: true, scheduledWake: null, expected: null },
+    { scheduledWake: null, expected: 'cost 12 cents, 5 minutes ago' },
+    { scheduledWake: 'tomorrow', expected: 'tomorrow, cost 12 cents, 5 minutes ago' },
   ] as const)(
-    'preserves $variant metadata precedence for needsInput=$needsInput, scheduled=$scheduled, wake=$scheduledWake',
-    ({ expected, ...state }) => {
+    'speaks wake=$scheduledWake before cost and activity',
+    ({ expected, scheduledWake }) => {
       expect(
         selectRemoteRowSpokenMeta({
-          ...state,
+          scheduledWake,
           costSpoken: '12 cents',
           timeSpoken: '5 minutes ago',
         })
       ).toBe(expected);
     }
   );
+
+  it('returns null when there are no clauses', () => {
+    expect(
+      selectRemoteRowSpokenMeta({
+        scheduledWake: null,
+        costSpoken: null,
+        timeSpoken: null,
+      })
+    ).toBeNull();
+  });
 });

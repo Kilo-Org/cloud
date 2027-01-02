@@ -3,7 +3,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { base64UrlEncode, computeHubMac, decodePairingKey } from './encoding';
-import { LOCAL_AGENT_ENDPOINT_STALE_MS, LOCAL_AGENT_ENDPOINTS_STORAGE_KEY } from './endpoints';
+import {
+  LOCAL_AGENT_ENDPOINT_STALE_MS,
+  LOCAL_AGENT_ENDPOINTS_STORAGE_KEY,
+  pruneLocalAgentEndpoints,
+} from './endpoints';
 import type { LoopbackSocketConnect, LoopbackSocketHandlers } from './loopback-transport';
 import {
   LOCAL_AGENT_CONTROLLERS_STORAGE_KEY,
@@ -677,8 +681,47 @@ describe('local agents host over a loopback endpoint', () => {
       expect(endpointReads).toBeGreaterThan(readsBefore);
     });
     await flushTasks();
+    const readsAfterRefresh = endpointReads;
+    harness.clock.now = 1000 + 30_000;
+    harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+    await flushTasks();
+    await flushTasks();
+    expect(endpointReads).toBe(readsAfterRefresh);
     expect(statusWrites).toBe(baseline);
     host.stop();
+  });
+
+  it('invalidates the endpoint snapshot cache on endpoint storage events and host stop', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    let endpointReads = 0;
+    const baseStorage = { ...harness.storage };
+    harness.storage.getItem = key => {
+      if (key === LOCAL_AGENT_ENDPOINTS_STORAGE_KEY) {
+        endpointReads += 1;
+      }
+
+      return baseStorage.getItem(key);
+    };
+    const host = startHost(harness);
+    await host.ready;
+    await flushTasks();
+    await pruneLocalAgentEndpoints(harness.storage, { isConnected: () => false, now: 1000 });
+    const cachedReads = endpointReads;
+
+    await pruneLocalAgentEndpoints(harness.storage, { isConnected: () => false, now: 1001 });
+    expect(endpointReads).toBe(cachedReads);
+
+    harness.storage.notify(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY);
+    await pruneLocalAgentEndpoints(harness.storage, { isConnected: () => false, now: 1002 });
+    expect(endpointReads).toBe(cachedReads + 1);
+
+    await pruneLocalAgentEndpoints(harness.storage, { isConnected: () => false, now: 1003 });
+    expect(endpointReads).toBe(cachedReads + 1);
+
+    host.stop();
+    await pruneLocalAgentEndpoints(harness.storage, { isConnected: () => false, now: 1004 });
+    expect(endpointReads).toBe(cachedReads + 2);
   });
 
   it('serves steady-state session RPCs without rereading the controller registry', async () => {

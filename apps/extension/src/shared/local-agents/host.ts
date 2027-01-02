@@ -17,6 +17,8 @@ import { createLocalAgentDispatcher } from './dispatcher';
 import type { LocalAgentBrowserBridge } from './browser-bridge';
 import { createUnavailableBrowserBridge } from './browser-bridge';
 import {
+  LOCAL_AGENT_ENDPOINTS_STORAGE_KEY,
+  invalidateLocalAgentEndpointCache,
   pruneLocalAgentEndpoints,
   saveLocalAgentEndpoint,
   touchLocalAgentEndpoint,
@@ -1334,6 +1336,11 @@ export const startLocalAgentsHost = (
 
   if (watch !== undefined) {
     cleanup.push(watch(LOCAL_AGENT_SETTINGS_STORAGE_KEY, refreshSettingsQuietly));
+    cleanup.push(
+      watch(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, () => {
+        invalidateLocalAgentEndpointCache(storage);
+      })
+    );
   }
 
   refreshSettingsQuietly();
@@ -1346,6 +1353,7 @@ export const startLocalAgentsHost = (
       freshPairingTabs.clear();
       pageOpenedTabs.clear();
       registry.invalidate();
+      invalidateLocalAgentEndpointCache(storage);
 
       for (const remove of cleanup) {
         remove();

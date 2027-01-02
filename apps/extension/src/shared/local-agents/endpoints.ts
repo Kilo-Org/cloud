@@ -21,6 +21,7 @@ import type { LocalAgentStorageArea } from './storage';
 export const LOCAL_AGENT_ENDPOINTS_STORAGE_KEY = 'local:kiloLocalAgentEndpoints';
 export const LOCAL_AGENT_ENDPOINT_STALE_MS = 24 * 60 * 60 * 1000;
 export const LOCAL_AGENT_ENDPOINT_REFRESH_MS = 60 * 60 * 1000;
+export const MAX_CACHED_ENDPOINTS = 64;
 
 export const storedEndpointSchema = localAgentStoredEndpointSchema.extend({
   lastConnectedAt: z.number().optional(),
@@ -43,6 +44,19 @@ type LocalAgentReadEndpoint = z.infer<typeof storedEndpointSchema>;
 /* Two pairing navigations can land in the same tick; one queue keeps every
    read-modify-write on the endpoints key ordered. */
 const endpointWrites = createSerialAsyncChain();
+
+type CachedEndpointSnapshot = {
+  endpoints: LocalAgentSavedEndpoint[];
+  connectedHubIds: Set<string>;
+  expiresAt: number;
+  prunedAt: number;
+};
+
+const endpointSnapshots = new WeakMap<LocalAgentStorageArea, CachedEndpointSnapshot>();
+
+export const invalidateLocalAgentEndpointCache = (storage: LocalAgentStorageArea): void => {
+  endpointSnapshots.delete(storage);
+};
 
 const readEndpoints = async (storage: LocalAgentStorageArea): Promise<LocalAgentReadEndpoint[]> => {
   const parsed = storedEndpointsSchema.safeParse(
@@ -68,8 +82,14 @@ const writeEndpoints = async (
   storage: LocalAgentStorageArea,
   endpoints: LocalAgentReadEndpoint[]
 ): Promise<void> => {
+  // Invalidate before the write so a failed write never leaves a stale snapshot behind.
+  invalidateLocalAgentEndpointCache(storage);
   await storage.setItem(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, { endpoints });
 };
+
+const copyEndpoint = (endpoint: LocalAgentSavedEndpoint): LocalAgentSavedEndpoint => ({
+  ...endpoint,
+});
 
 export const loadLocalAgentEndpoints = (
   storage: LocalAgentStorageArea
@@ -130,29 +150,72 @@ export const pruneLocalAgentEndpoints = (
   { isConnected, now }: { isConnected: (hubId: string) => boolean; now: number }
 ): Promise<LocalAgentSavedEndpoint[]> =>
   endpointWrites.enqueue(async () => {
+    const cached = endpointSnapshots.get(storage);
+
+    if (cached !== undefined && now >= cached.prunedAt && now < cached.expiresAt) {
+      const sameConnections = cached.endpoints.every(
+        endpoint => isConnected(endpoint.hubId) === cached.connectedHubIds.has(endpoint.hubId)
+      );
+
+      if (sameConnections) {
+        return cached.endpoints.map(copyEndpoint);
+      }
+    }
+
     const current = await readEndpoints(storage);
     let changed = false;
-    const next = current.flatMap(endpoint => {
+    const connectedHubIds = new Set<string>();
+    const next: LocalAgentSavedEndpoint[] = [];
+
+    for (const endpoint of current) {
       const stamped = endpoint.lastConnectedAt ?? now;
       const age = now - stamped;
       const connected = isConnected(endpoint.hubId);
 
+      if (connected) {
+        connectedHubIds.add(endpoint.hubId);
+      }
+
       if (!connected && age > LOCAL_AGENT_ENDPOINT_STALE_MS) {
         changed = true;
-
-        return [];
+        continue;
       }
 
       const lastConnectedAt = connected && age > LOCAL_AGENT_ENDPOINT_REFRESH_MS ? now : stamped;
 
       changed ||= lastConnectedAt !== endpoint.lastConnectedAt;
-
-      return [{ ...endpoint, lastConnectedAt }];
-    });
+      next.push({ ...endpoint, lastConnectedAt });
+    }
 
     if (changed) {
       await writeEndpoints(storage, next);
     }
 
-    return next;
+    if (next.length > MAX_CACHED_ENDPOINTS) {
+      invalidateLocalAgentEndpointCache(storage);
+    } else {
+      let expiresAt = Infinity;
+
+      for (const endpoint of next) {
+        const connected = connectedHubIds.has(endpoint.hubId);
+        const threshold = connected
+          ? LOCAL_AGENT_ENDPOINT_REFRESH_MS
+          : LOCAL_AGENT_ENDPOINT_STALE_MS;
+
+        expiresAt = Math.min(expiresAt, endpoint.lastConnectedAt + threshold, now + threshold);
+      }
+
+      if (!Number.isFinite(expiresAt)) {
+        expiresAt = now + LOCAL_AGENT_ENDPOINT_REFRESH_MS;
+      }
+
+      endpointSnapshots.set(storage, {
+        connectedHubIds,
+        endpoints: next,
+        expiresAt,
+        prunedAt: now,
+      });
+    }
+
+    return next.map(copyEndpoint);
   });

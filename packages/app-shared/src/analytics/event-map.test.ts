@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
 
+import { SECURITY_COMMAND_TYPES } from '@kilocode/app-shared/security-agent';
 import { ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
 
 import {
@@ -40,6 +41,7 @@ import {
   PURCHASE_SETTLED_EVENT,
   QUESTION_ANSWERED_EVENT,
   SECURITY_COMMAND_SETTLED_EVENT,
+  SECURITY_INTENT_FOR_COMMAND_TYPE,
   SECURITY_INTENTS,
   isSecurityLedgerIntent,
   SESSION_CREATED_EVENT,
@@ -334,6 +336,39 @@ describe('browser extension event schemas', () => {
 });
 
 describe('security intent map', () => {
+  it('keys the map by the shared command-type authority', () => {
+    expect(new Set(Object.keys(SECURITY_INTENT_FOR_COMMAND_TYPE))).toEqual(
+      new Set(SECURITY_COMMAND_TYPES)
+    );
+  });
+
+  it('maps every command type to exactly one intent and covers every intent', () => {
+    const commandTypes = Object.keys(SECURITY_INTENT_FOR_COMMAND_TYPE);
+    const intents = Object.values(SECURITY_INTENT_FOR_COMMAND_TYPE);
+
+    // The map is a bijection: every command type has exactly one intent and no
+    // two command types share an intent.
+    expect(commandTypes).toHaveLength(4);
+    expect(new Set(intents).size).toBe(commandTypes.length);
+
+    // The intents cover every SECURITY_INTENTS member. `sync` maps to
+    // `manual_sync`, so an array-equality assertion between the command types
+    // and the intents can never pass.
+    expect(new Set(intents)).toEqual(new Set(SECURITY_INTENTS));
+  });
+
+  it('pins the exact command-to-intent pairing', () => {
+    // A value swap (e.g. `sync: 'dismiss_finding'`) would pass the key-set and
+    // value-set assertions above, so pin the whole map. `sync` must map to the
+    // legacy ledger intent `manual_sync` that deployed producers emit.
+    expect(SECURITY_INTENT_FOR_COMMAND_TYPE).toEqual({
+      sync: 'manual_sync',
+      dismiss_finding: 'dismiss_finding',
+      start_analysis: 'start_analysis',
+      apply_auto_remediation: 'apply_auto_remediation',
+    });
+  });
+
   it('accepts exactly the SECURITY_INTENTS members and rejects other strings', () => {
     for (const intent of SECURITY_INTENTS) {
       expect(isSecurityLedgerIntent(intent)).toBe(true);

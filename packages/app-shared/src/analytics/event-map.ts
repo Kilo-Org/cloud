@@ -13,6 +13,7 @@
  */
 import { PERMISSION_RESPONSES } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
+import type { SecurityCommandType } from '@kilocode/app-shared/security-agent';
 import {
   KILO_PASS_CADENCES,
   KILO_PASS_PURCHASE_KINDS,
@@ -147,6 +148,16 @@ export function isSecurityLedgerIntent(value: string): value is SecurityLedgerIn
   return (SECURITY_INTENTS as readonly string[]).includes(value);
 }
 
+/**
+ * Ledger intent per security command type. The ledger intent names predate the
+ * command tuple: the `sync` command type uses the `manual_sync` intent.
+ */
+export const SECURITY_INTENT_FOR_COMMAND_TYPE = {
+  sync: 'manual_sync',
+  dismiss_finding: 'dismiss_finding',
+  start_analysis: 'start_analysis',
+  apply_auto_remediation: 'apply_auto_remediation',
+} as const satisfies Record<SecurityCommandType, (typeof SECURITY_INTENTS)[number]>;
 export const PR_RECONCILE_RESULTS = [
   'confirmed_completed',
   'confirmed_absent',

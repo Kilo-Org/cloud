@@ -67,8 +67,8 @@ test('reports paired JSON.stringify equality comparisons exactly once each', asy
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 12);
-  assert.equal(report.diagnostics.length, 12);
+  assert.equal(expected.length, 19);
+  assert.equal(report.diagnostics.length, 19);
   assert.equal(exitCode, 1);
 });
 

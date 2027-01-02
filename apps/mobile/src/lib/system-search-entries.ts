@@ -605,6 +605,40 @@ export function planRemovesClosedOrganizationDocument(input: {
   );
 }
 
+/** The organization ids referenced by any of the given documents. */
+export function organizationIdsOfDocuments(
+  documents: readonly SystemSearchDocument[]
+): Set<string> {
+  const organizations = new Set<string>();
+  for (const document of documents) {
+    for (const source of sourceKeysOfIndexedDocument(document)) {
+      const organizationId = organizationIdOfSourceScope(source);
+      if (organizationId !== null) {
+        organizations.add(organizationId);
+      }
+    }
+  }
+  return organizations;
+}
+
+/**
+ * Whether any of the given documents belongs to an organization a settled
+ * membership read no longer names.
+ */
+export function documentsContainClosedOrganization(input: {
+  documents: readonly SystemSearchDocument[];
+  accessibleOrganizations: ReadonlySet<string> | null | undefined;
+}): boolean {
+  if (input.accessibleOrganizations === null || input.accessibleOrganizations === undefined) {
+    return false;
+  }
+  return input.documents.some(document =>
+    sourceKeysOfIndexedDocument(document).some(source =>
+      isClosedOrganizationScope(source, input.accessibleOrganizations)
+    )
+  );
+}
+
 /**
  * The source scopes that may remove one indexed document. A document whose
  * fingerprint names its own source (a provider pull request) is matched on

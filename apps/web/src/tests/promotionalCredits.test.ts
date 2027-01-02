@@ -335,6 +335,59 @@ describe('grantCreditForCategory', () => {
     }
   );
 
+  it.each([
+    {
+      name: 'self-service ineligible',
+      options: { credit_category: 'bulk-invalid', counts_as_selfservice: true },
+      promotion: { credit_category: 'bulk-invalid', amount_usd: 10 },
+      errorCode: PROMO_REDEMPTION_ERROR_CODES.invalid,
+      message: 'Invalid promotional code',
+    },
+    {
+      name: 'expired',
+      options: { credit_category: 'bulk-expired', counts_as_selfservice: false },
+      promotion: {
+        credit_category: 'bulk-expired',
+        amount_usd: 10,
+        promotion_ends_at: new Date(Date.now() - 1000),
+      },
+      errorCode: PROMO_REDEMPTION_ERROR_CODES.expired,
+      message: 'This promotional code has expired',
+    },
+    {
+      name: 'missing amount',
+      options: { credit_category: 'bulk-missing-amount', counts_as_selfservice: false },
+      promotion: { credit_category: 'bulk-missing-amount' },
+      errorCode: PROMO_REDEMPTION_ERROR_CODES.missing_amount,
+      message: 'Missing required amount_usd for credit category bulk-missing-amount',
+    },
+    {
+      name: 'non-positive cap',
+      options: { credit_category: 'bulk-cap', counts_as_selfservice: false },
+      promotion: {
+        credit_category: 'bulk-cap',
+        amount_usd: 10,
+        total_redemptions_allowed: 0,
+      },
+      errorCode: PROMO_REDEMPTION_ERROR_CODES.cap_reached,
+      message: `This promotional code ${GRANT_MSG_CAP_REACHED}`,
+    },
+  ])(
+    'reports structured error code for bulk promo grant $name validation failure',
+    async ({ options, promotion, errorCode, message }) => {
+      const results = await grantBulkPersonalCreditsForCategoryConfig(
+        [mockUser, mockUser],
+        options,
+        promotion
+      );
+
+      expect(results).toEqual([
+        { success: false, message, errorCode },
+        { success: false, message, errorCode },
+      ]);
+    }
+  );
+
   it('checks the redemption cap with a bounded existence query', async () => {
     const user = await insertTestUser();
     const category = `BOUNDED_CAP_QUERY_${crypto.randomUUID()}`;
@@ -1073,5 +1126,45 @@ describe('grantCreditForCategory', () => {
       .from(credit_transactions)
       .where(eq(credit_transactions.credit_category, 'COUNT_QUERY_TEST'));
     expect(rows).toHaveLength(0);
+  });
+
+  it('loads the full user for per-user bulk grants and rejects missing users', async () => {
+    const recipient = await insertTestUser();
+    const category = `BULK_PER_USER_${crypto.randomUUID()}`;
+    const seenStripeCustomerIds: (string | null)[] = [];
+    const promotion: PromoCreditCategoryConfig = {
+      credit_category: category,
+      amount_usd: 5,
+      is_idempotent: true,
+      customer_requirement: customerInfo => {
+        seenStripeCustomerIds.push(customerInfo.user.stripe_customer_id);
+        return { success: true };
+      },
+    };
+    const missingId = crypto.randomUUID();
+
+    const previousSkipStripeApi = process.env.SKIP_STRIPE_API;
+    process.env.SKIP_STRIPE_API = 'true';
+    let results: Awaited<ReturnType<typeof grantBulkPersonalCreditsForCategoryConfig>>;
+    try {
+      results = await grantBulkPersonalCreditsForCategoryConfig(
+        [
+          { id: recipient.id, google_user_email: recipient.google_user_email },
+          { id: missingId, google_user_email: `missing-${crypto.randomUUID()}@example.com` },
+        ],
+        { credit_category: category, counts_as_selfservice: false },
+        promotion
+      );
+    } finally {
+      if (previousSkipStripeApi === undefined) delete process.env.SKIP_STRIPE_API;
+      else process.env.SKIP_STRIPE_API = previousSkipStripeApi;
+    }
+
+    expect(results[0]?.success).toBe(true);
+    expect(results[1]).toMatchObject({
+      success: false,
+      errorCode: 'user_not_found',
+    });
+    expect(seenStripeCustomerIds).toEqual([recipient.stripe_customer_id]);
   });
 });

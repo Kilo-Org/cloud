@@ -4,14 +4,14 @@ import { BaseSequencer, type TestSpecification, type Vitest } from 'vitest/node'
 import { z } from 'zod';
 
 // Deterministic duration-weighted sharding for the cloud-agent-next Worker
-// integration suite. `scripts/ci/run-cloud-agent-parts.sh` runs it as 64
-// `--shard=N/64` jobs; Vitest's default sequencer slices by SHA-1 file count,
+// integration suite. `scripts/ci/run-cloud-agent-parts.sh` runs it as 96
+// `--shard=N/96` jobs; Vitest's default sequencer slices by SHA-1 file count,
 // which bunches the slow integration suites into the tail shards. Longest-
 // processing-time-first bin packing over the measured per-file durations
-// spreads those files across all 64 shards.
+// spreads those files across all 96 shards.
 
 export const WORKERS_ROOT = fileURLToPath(new URL('.', import.meta.url));
-export const WORKERS_SHARD_COUNT = 64;
+export const WORKERS_SHARD_COUNT = 96;
 
 const positiveFiniteMs = z.number().finite().positive();
 

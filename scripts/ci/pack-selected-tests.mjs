@@ -30,6 +30,7 @@ export const PACKED_TIMEOUT_MINUTES = 30;
 export const MEMBER_TIMEOUT_MINUTES = 8;
 
 export const SPECIAL_SUITES = {
+  '@kilocode/db': range('shard-', 2),
   'cloudflare-sts': [
     'mint-core',
     'mint-policy',
@@ -39,7 +40,7 @@ export const SPECIAL_SUITES = {
     ...range('node-', 4),
   ],
   'cloudflare-internal-read-proxy': range('shard-', 2),
-  'cloudflare-uts': [...range('shard-', 24), ...range('repo-script-', 4)],
+  'cloudflare-uts': [...range('shard-', 24), ...range('repo-script-', 8)],
   'auto-routing-benchmark': [
     ...range('vitest-', 8),
     'deploy-1',
@@ -97,7 +98,9 @@ export const WEIGHTS = {};
   [
     26, 30, 25, 24, 28, 25, 23, 30, 29, 28, 26, 23, 21, 26, 24, 26, 16, 24, 23, 27, 28, 29, 30, 31,
   ].forEach((s, i) => put('cloudflare-uts', `shard-${i + 1}`, s));
-  [30, 30, 30, 30].forEach((s, i) => put('cloudflare-uts', `repo-script-${i + 1}`, s));
+  [29, 29, 29, 29, 29, 29, 29, 29].forEach((s, i) =>
+    put('cloudflare-uts', `repo-script-${i + 1}`, s)
+  );
   [24, 16, 13, 25, 13, 18, 12, 13].forEach((s, i) =>
     put('auto-routing-benchmark', `vitest-${i + 1}`, s)
   );
@@ -115,8 +118,9 @@ export const WEIGHTS = {};
     put('cloudflare-session-sync', `shard-${i + 1}`, s)
   );
   put('cloudflare-session-sync', 'scripts', 14);
+  put('@kilocode/db', 'shard-1', 29);
+  put('@kilocode/db', 'shard-2', 29);
   for (const [name, s] of Object.entries({
-    '@kilocode/db': 35,
     '@kilocode/cloud-agent-profile': 13,
     'event-service': 31,
     'cloudflare-ai-attribution': 5,
@@ -234,9 +238,11 @@ export function commandFor(member, scriptsFiles = null) {
         'repo',
         '--project',
         'script',
-        `--shard=${shard('repo-script-')}/4`,
+        `--shard=${shard('repo-script-')}/8`,
       ];
   }
+  if (name === '@kilocode/db' && suite?.startsWith('shard-'))
+    return ['pnpm', '--filter', name, 'test', `--shard=${shard('shard-')}/2`];
   if (name === 'auto-routing-benchmark') {
     if (suite?.startsWith('vitest-'))
       return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('vitest-')}/8`];
@@ -323,6 +329,9 @@ export function isPackable(member, ctx = {}) {
   if (member.fast) return false;
   if (member.suite === 'python') return false;
   if (ALWAYS_ISOLATED.has(member.name)) return false;
+  // Each UTS repo/script shard runs the Node vitest projects; give every
+  // shard its own isolated job so two never share a packed bin's runner.
+  if (member.name === 'cloudflare-uts' && member.suite?.startsWith('repo-script-')) return false;
   if (member.name === 'cloudflare-session-ingest' && ctx.heartbeatResponsible) return false;
   const suites = SPECIAL_SUITES[member.name];
   if (suites) {

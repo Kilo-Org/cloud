@@ -20,6 +20,7 @@ import {
   storedDraft,
   submit,
   update,
+  visibleText,
 } from './pr-merge-sheet.test-support';
 
 const ref = { platform: 'github', owner: 'octocat', repo: 'hello', number: 1 } as const;
@@ -160,6 +161,79 @@ describe('PrMergeSheet submission', () => {
       expect(baseProps.onDismiss).toHaveBeenCalledOnce();
     });
     expect(storedDraft()).toBeNull();
+  });
+
+  it('keeps the mounted reviewed head when the overview head advances', async () => {
+    const renderer = await mount();
+    const pinned = baseProps.headSha;
+    const moved = 'b'.repeat(40);
+    await update(renderer, { headSha: moved });
+    const text = visibleText(renderer);
+    expect(text).toContain('This changed while you were working on it. Reload it and try again.');
+    expect(text).toContain(`${pinned.slice(0, 7)} → ${moved.slice(0, 7)}`);
+    expect(button(renderer, 'Merge').props.disabled).toBe(true);
+    expect(state.merge.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('refuses an already-open confirmation when the head advances', async () => {
+    const renderer = await mount();
+    await press(renderer, 'Merge');
+    expect(hosts(renderer, 'ConfirmDialog')).toHaveLength(1);
+    await update(renderer, { headSha: 'b'.repeat(40) });
+    expect(visibleText(renderer)).toContain(
+      'This changed while you were working on it. Reload it and try again.'
+    );
+    await press(renderer, 'Confirm Merge');
+    expect(state.merge.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('warns when the route reviewed head differs from the live head', async () => {
+    const reviewed = 'c'.repeat(40);
+    const live = 'd'.repeat(40);
+    const renderer = await mount({ headSha: live, reviewedHeadSha: reviewed });
+    const text = visibleText(renderer);
+    expect(text).toContain('This changed while you were working on it. Reload it and try again.');
+    expect(text).toContain(`${reviewed.slice(0, 7)} → ${live.slice(0, 7)}`);
+    expect(button(renderer, 'Merge').props.disabled).toBe(true);
+  });
+
+  it('treats reviewed and live head SHAs case-insensitively and submits the canonical form', async () => {
+    const lowercase = `abcdef${'0'.repeat(34)}`;
+    const uppercase = lowercase.toUpperCase();
+    const renderer = await mount({ headSha: lowercase, reviewedHeadSha: uppercase });
+    expect(visibleText(renderer)).not.toContain(
+      'This changed while you were working on it. Reload it and try again.'
+    );
+    expect(button(renderer, 'Merge').props.disabled).toBe(false);
+    await submit(renderer);
+    expect(state.merge.mutateAsync).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ expectedHeadSha: lowercase })
+    );
+  });
+
+  it('resets the pinned head when the sheet switches to another PR identity', async () => {
+    const renderer = await mount({
+      headSha: 'a'.repeat(40),
+      reviewedHeadSha: 'a'.repeat(40),
+    });
+    await update(renderer, {
+      number: 2,
+      headSha: 'b'.repeat(40),
+      reviewedHeadSha: undefined,
+    });
+    expect(visibleText(renderer)).not.toContain(
+      'This changed while you were working on it. Reload it and try again.'
+    );
+    expect(button(renderer, 'Merge').props.disabled).toBe(false);
+    await update(renderer, {
+      number: 2,
+      headSha: 'c'.repeat(40),
+      reviewedHeadSha: undefined,
+    });
+    const text = visibleText(renderer);
+    expect(text).toContain('This changed while you were working on it. Reload it and try again.');
+    expect(text).toContain('bbbbbbb → ccccccc');
+    expect(button(renderer, 'Merge').props.disabled).toBe(true);
   });
 
   it('does not offer confirmation when every merge method is disabled', async () => {

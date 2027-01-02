@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import { user_deletion_provider_credentials } from '@kilocode/db/schema';
 import { UserDeletionProviderScope } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   decryptDeletionCredential,
   encryptDeletionCredential,
@@ -626,6 +627,57 @@ describe('Substack credential storage', () => {
       status: 'error',
       errorCode: 'substack_totp_invalid',
     });
+  });
+
+  it('propagates encryption-key read failures instead of reporting no TOTP', async () => {
+    const actor = await insertTestUser({ is_admin: true });
+    await replaceSubstackCredential({
+      material: 'connect.sid=abc',
+      totpSecret: RFC_SECRET,
+      actorKiloUserId: actor.id,
+    });
+    const originalRead = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(async () => {
+      throw new Error('STS unavailable');
+    });
+    try {
+      await expect(getSubstackCredentialMeta()).rejects.toThrow(
+        'Deletion encryption credential unavailable'
+      );
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalRead;
+    }
+  });
+
+  it('propagates a blank encryption key configuration error', async () => {
+    const actor = await insertTestUser({ is_admin: true });
+    await replaceSubstackCredential({
+      material: 'connect.sid=abc',
+      totpSecret: RFC_SECRET,
+      actorKiloUserId: actor.id,
+    });
+    const originalRead = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(async () => '   ');
+    try {
+      await expect(getSubstackCredentialMeta()).rejects.toThrow(
+        'USER_DELETION_ENCRYPTION_KEY is not configured'
+      );
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalRead;
+    }
+  });
+
+  it('propagates malformed ciphertext failures', async () => {
+    const actor = await insertTestUser({ is_admin: true });
+    await db.insert(user_deletion_provider_credentials).values({
+      provider_scope: UserDeletionProviderScope.Substack,
+      encrypted_material: 'not-a-ciphertext',
+      updated_by_kilo_user_id: actor.id,
+    });
+
+    await expect(getSubstackCredentialMeta()).rejects.toThrow(
+      'Invalid encrypted value format: expected iv:authTag:encrypted'
+    );
   });
 
   it('persists a refreshed cookie with compare-and-swap preserving the TOTP secret', async () => {

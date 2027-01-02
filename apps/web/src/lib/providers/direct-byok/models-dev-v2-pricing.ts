@@ -3,6 +3,7 @@ import {
   type ModelPricing,
   type ModelTokenRates,
 } from '@kilocode/db/schema-types';
+import { isDeepStrictEqual } from 'node:util';
 import * as z from 'zod';
 
 type Tier = ModelPricing[number];
@@ -226,12 +227,11 @@ export function modelsDevV2Pricing(cost: unknown, asOf = new Date()): ModelPrici
       const pricing = ratesAt(text, start_context_length, date, factors);
       const tier: Tier = { start_context_length, ...pricing };
       if (!timed) return tier;
-      const base = JSON.stringify(pricing);
       const windows = schedule(time => {
         const replacement = ratesAt(text, start_context_length, date, factors, time);
         let factor = 1;
         for (const rule of multipliers) if (rule.when(time)) factor *= rule.factor;
-        if (JSON.stringify(replacement) === base) {
+        if (isDeepStrictEqual(replacement, pricing)) {
           return factor === 1 ? undefined : { multiplier: factor };
         }
         // Apply multipliers after overrides, storing a single replacement per window.
@@ -239,7 +239,7 @@ export function modelsDevV2Pricing(cost: unknown, asOf = new Date()): ModelPrici
           const rate = replacement[key];
           if (rate !== undefined) replacement[key] = rate * factor;
         }
-        return JSON.stringify(replacement) === base ? undefined : { pricing: replacement };
+        return isDeepStrictEqual(replacement, pricing) ? undefined : { pricing: replacement };
       });
       if (windows.length) tier.time_adjustments = windows;
       return tier;

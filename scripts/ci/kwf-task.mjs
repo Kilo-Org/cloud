@@ -27,7 +27,11 @@ import { fileURLToPath } from 'node:url';
 import { LINT_GROUPS, PACKAGE_TYPECHECK_GROUPS } from '../affected-workspaces.mjs';
 import { isMainModule } from '../validate.mjs';
 import { WIRING_SHARD_COUNT } from '../ci-wiring-suites.mjs';
-import { CAN_TARGETED_TEST_PATTERNS, isValidCloudAgentRows } from './cloud-agent-plan.mjs';
+import {
+  CAN_TARGETED_TEST_PATTERNS,
+  CLOUD_AGENT_WORKERS_SHARD_COUNT,
+  isValidCloudAgentRows,
+} from './cloud-agent-plan.mjs';
 import { DB_SUITES } from './full-inventory.mjs';
 import { FULL_WEB_SHARDS } from './match-path-filters.mjs';
 import {
@@ -1382,6 +1386,7 @@ function buildCommands(kind, input, options = {}) {
         RUNNER_TEMP: runnerTemp,
         GITHUB_WORKSPACE: workspaceRoot,
         POSTGRES_URL: POSTGRES_BASE_URL,
+        CLOUD_AGENT_WORKERS_SHARD_COUNT: String(CLOUD_AGENT_WORKERS_SHARD_COUNT),
       };
       if (files.length > 0) env.TARGETED_FILES = JSON.stringify(files);
       if (targetedFromTestOnly) env.TARGETED_FROM_TEST_ONLY = 'true';

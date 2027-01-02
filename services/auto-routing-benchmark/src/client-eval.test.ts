@@ -557,6 +557,7 @@ describe('client eval (real SQLite)', () => {
       { id: 'empty-output', exit_code: 0, timed_out: 0, output: '' },
       { id: 'nonzero-exit', exit_code: 1, timed_out: 0, output: exactAnswer },
       { id: 'timed-out', exit_code: 0, timed_out: 1, output: exactAnswer },
+      { id: 'overflow-output', exit_code: 0, timed_out: 0, output: 'x'.repeat(200_000) },
       { id: 'success', exit_code: 0, timed_out: 0, output: exactAnswer },
     ];
     const insert = sqlite.prepare(
@@ -591,9 +592,18 @@ describe('client eval (real SQLite)', () => {
       { case_id: 'empty-output', ran: false },
       { case_id: 'nonzero-exit', ran: false },
       { case_id: 'null-exit', ran: false },
+      { case_id: 'overflow-output', ran: true },
       { case_id: 'success', ran: true },
       { case_id: 'timed-out', ran: false },
     ]);
+    const generated = drizzle(db)
+      .select({ case_id: clientCaseResults.case_id })
+      .from(clientCaseResults)
+      .where(clientCaseRanSql)
+      .toSQL();
+    expect(generated.sql).toMatch(/octet_length\([^)]*output[^)]*\)/i);
+    expect(generated.sql).not.toMatch(/"?output"?\s*<>/i);
+    expect(generated.params).not.toContain('');
     for (const expected of expectedRuns) {
       await expect(
         getClientCase(db, { profileId: profile.id, caseId: expected.case_id, rep: 0 })

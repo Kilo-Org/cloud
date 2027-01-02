@@ -357,6 +357,71 @@ describe('platform catalog expansion', () => {
     expect(passes).toBe(1);
   });
 
+  it('scans catalog data once across repeated resolution, pricing, and admission lookups', () => {
+    let scans = 0;
+    const parsed = BenchmarkModelCatalogSchema.parse({
+      data: [
+        { id: '~vendor/latest', alias_target: 'vendor/current' },
+        {
+          id: 'vendor/current',
+          opencode: { variants: { high: { reasoning: { effort: 'high' } } } },
+          pricing: { prompt: '0.001', completion: '0.002' },
+        },
+        { id: 'vendor/plain' },
+      ],
+    });
+    const catalog = {
+      ...parsed,
+      data: new Proxy(parsed.data, {
+        get(target, property, receiver) {
+          if (property === Symbol.iterator || property === 'map' || property === 'forEach') {
+            scans += 1;
+          }
+          return Reflect.get(target, property, receiver);
+        },
+      }),
+    };
+    const config = { deciderModels: [{ id: '~vendor/latest' }, { id: 'vendor/current' }] };
+    expect(platformRegistryEntries(config, catalog)).toEqual([
+      { model: 'vendor/current', variant: 'high' },
+    ]);
+    expect(catalogModelVariants(catalog, '~vendor/latest')).toEqual({
+      model: 'vendor/current',
+      variants: ['high'],
+    });
+    expect(catalogModelVariants(catalog, '~vendor/latest')).toEqual({
+      model: 'vendor/current',
+      variants: ['high'],
+    });
+    expect(
+      catalogSupportsBenchmarkPair(catalog, { model: 'vendor/current', variant: 'high' })
+    ).toBe(true);
+    expect(
+      benchmarkPairUnavailability(catalog, { model: 'vendor/current', variant: 'high' })
+    ).toBeNull();
+    const prices = catalogCandidatePrices(catalog);
+    expect(prices.get('~vendor/latest')).toBeNull();
+    expect(prices.get('vendor/current')).toEqual({
+      promptUsdPerToken: 0.001,
+      completionUsdPerToken: 0.002,
+      cacheReadUsdPerToken: null,
+    });
+    const index = createBenchmarkModelCatalogIndex(catalog);
+    expect(index.candidatePrices().has('~vendor/latest')).toBe(false);
+    expect(index.modelVariants('~vendor/latest')).toEqual({
+      model: 'vendor/current',
+      variants: ['high'],
+    });
+    expect(scans).toBe(1);
+
+    invalidateBenchmarkModelCatalogCache();
+    expect(catalogModelVariants(catalog, 'vendor/plain')).toEqual({
+      model: 'vendor/plain',
+      variants: [null],
+    });
+    expect(scans).toBe(2);
+  });
+
   it('expands manual and auto models into all and only explicit reasoning configurations', () => {
     expect(
       platformRegistryEntries(

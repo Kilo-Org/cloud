@@ -369,10 +369,16 @@ export async function collectSystemSearchDocuments(
     settledSessionScopes.some(
       organizationId => organizationId !== null && !accessibleOrganizations.has(organizationId)
     );
+  const hasRevokedSessionCandidate =
+    accessibleOrganizations !== null &&
+    sessions.some(
+      session =>
+        session.organizationId !== null && !accessibleOrganizations.has(session.organizationId)
+    );
   let sessionCatalog: SessionCatalogEntry[] | null = null;
   if (hasOpenableSettledScope) {
     sessionCatalog = catalogEntries(sessions, accessibleOrganizations);
-  } else if (hasRevokedSettledScope) {
+  } else if (hasRevokedSettledScope || hasRevokedSessionCandidate) {
     sessionCatalog = [];
   }
   return {

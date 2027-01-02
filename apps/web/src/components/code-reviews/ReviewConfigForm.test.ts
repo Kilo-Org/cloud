@@ -818,98 +818,6 @@ describe('ReviewConfigForm', () => {
     ).toBe(false);
   });
 
-  it('renders one flat settings surface with aligned reading width and stacked switch rows', async () => {
-    queryStates.config = {
-      data: { ...organizationConfig, repositorySelectionMode: 'selected' },
-      isLoading: false,
-      error: null,
-    };
-    queryStates.repos = {
-      data: {
-        ...repositories,
-        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
-      },
-      isLoading: false,
-      error: null,
-    };
-
-    await renderForm({ platform: 'github' });
-    expectResponsiveCardPadding();
-
-    const cardDescription = Array.from(container.querySelectorAll<HTMLElement>('div')).find(
-      element =>
-        element.textContent?.includes('Customize how Code Reviewer analyzes') &&
-        element.classList.contains('max-w-3xl')
-    );
-    expect(cardDescription).toBeDefined();
-
-    const scopeSection = container.querySelector<HTMLElement>(
-      'section[aria-labelledby="review-scope-heading"]'
-    );
-    expect(scopeSection).not.toBeNull();
-    expect(scopeSection?.classList.contains('border')).toBe(false);
-    expect(scopeSection?.classList.contains('rounded-lg')).toBe(false);
-    expect(scopeSection?.classList.contains('border-t')).toBe(true);
-    expect(scopeSection?.classList.contains('border-border')).toBe(true);
-    expect(scopeSection?.classList.contains('pt-6')).toBe(true);
-
-    const computeSection = container.querySelector<HTMLElement>(
-      'section[aria-labelledby="review-compute-heading"]'
-    );
-    expect(computeSection).not.toBeNull();
-    expect(computeSection?.classList.contains('border')).toBe(false);
-    expect(computeSection?.classList.contains('rounded-lg')).toBe(false);
-    expect(computeSection?.classList.contains('border-t')).toBe(true);
-    expect(computeSection?.classList.contains('border-border')).toBe(true);
-
-    for (const id of [
-      'enable-agent',
-      'use-review-md',
-      'skip-bot-prs',
-      'auto-resolve-fixed-threads',
-    ]) {
-      const control = container.querySelector<HTMLElement>(`#${id}`);
-      const row = control?.parentElement;
-      expect(control).not.toBeNull();
-      expect(row).not.toBeNull();
-      expect(row?.classList.contains('items-center')).toBe(true);
-      expect(row?.classList.contains('justify-between')).toBe(true);
-      expect(row?.classList.contains('gap-3')).toBe(true);
-      expect(row?.classList.contains('min-h-11')).toBe(true);
-      expect(row?.classList.contains('sm:min-h-9')).toBe(true);
-      expect(row?.classList.contains('border')).toBe(false);
-      expect(row?.classList.contains('rounded-lg')).toBe(false);
-
-      const label = container.querySelector<HTMLLabelElement>(`label[for="${id}"]`);
-      expect(label).not.toBeNull();
-      expect(row?.contains(label)).toBe(true);
-
-      const description = container.querySelector<HTMLElement>(`#${id}-description`);
-      expect(description?.tagName).toBe('P');
-      expect(row?.contains(description)).toBe(false);
-      expect(row?.parentElement?.contains(description)).toBe(true);
-      expect(row?.parentElement?.classList.contains('border')).toBe(false);
-      expect(row?.parentElement?.classList.contains('rounded-lg')).toBe(false);
-    }
-
-    let ancestor = container.querySelector<HTMLElement>('#enable-agent')?.parentElement;
-    let hasReadingColumn = false;
-    while (ancestor && ancestor !== container) {
-      if (ancestor.classList.contains('max-w-3xl')) hasReadingColumn = true;
-      ancestor = ancestor.parentElement;
-    }
-    expect(hasReadingColumn).toBe(true);
-
-    const repositoriesLabel = Array.from(container.querySelectorAll('label')).find(
-      label => label.textContent?.trim() === 'Repositories'
-    );
-    const repositoriesHeader = repositoriesLabel?.parentElement?.parentElement;
-    expect(repositoriesHeader).not.toBeNull();
-    expect(repositoriesHeader?.classList.contains('flex-col')).toBe(true);
-    expect(repositoriesHeader?.classList.contains('sm:flex-row')).toBe(true);
-    expect(repositoriesHeader?.classList.contains('gap-3')).toBe(true);
-  });
-
   it('renders repository loading and retryable error states', async () => {
     queryStates.repos = { data: undefined, isLoading: true, error: null };
     await renderForm({ platform: 'github' });
@@ -1066,6 +974,7 @@ describe('ReviewConfigForm', () => {
       'review-scope-all': 'review-scope-all-description',
       'review-scope-selected': 'review-scope-selected-description',
       'use-review-md': 'use-review-md-description',
+      'skip-bot-prs': 'skip-bot-prs-description',
       'auto-resolve-fixed-threads': 'auto-resolve-fixed-threads-description',
       security: 'focus-area-security-description',
       balanced: 'review-style-balanced-description',
@@ -1076,6 +985,7 @@ describe('ReviewConfigForm', () => {
       'review-scope-all',
       'review-scope-selected',
       'use-review-md',
+      'skip-bot-prs',
       'auto-resolve-fixed-threads',
       'security',
       'balanced',

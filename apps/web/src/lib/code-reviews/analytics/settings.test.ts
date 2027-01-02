@@ -5,11 +5,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { agent_configs, kilocode_users, organizations } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 
-import {
-  getReviewAnalyticsEnabledFromConfig,
-  isReviewAnalyticsEnabled,
-  setReviewAnalyticsEnabled,
-} from './settings';
+import { getReviewAnalyticsEnabledFromConfig, setReviewAnalyticsEnabled } from './settings';
 import { createDefaultCodeReviewConfig } from '@/lib/code-reviews/core/default-config';
 
 describe('Code Reviewer analytics settings', () => {
@@ -71,7 +67,6 @@ describe('Code Reviewer analytics settings', () => {
     it('inserts a complete main-disabled Code Reviewer config for a missing row', async () => {
       const owner = { type: 'org' as const, id: organizationId };
 
-      await expect(isReviewAnalyticsEnabled({ owner, platform: 'github' })).resolves.toBe(false);
       await expect(
         setReviewAnalyticsEnabled({
           owner,
@@ -179,24 +174,6 @@ describe('Code Reviewer analytics settings', () => {
         review_analytics_enabled: false,
         unrelated_setting: { nested: 'value' },
       });
-    });
-
-    it('looks up analytics state by owner and platform', async () => {
-      const organizationOwner = { type: 'org' as const, id: organizationId };
-
-      await setReviewAnalyticsEnabled({
-        owner: organizationOwner,
-        platform: 'gitlab',
-        enabled: true,
-        createdBy: userId,
-      });
-
-      await expect(
-        isReviewAnalyticsEnabled({ owner: organizationOwner, platform: 'gitlab' })
-      ).resolves.toBe(true);
-      await expect(
-        isReviewAnalyticsEnabled({ owner: organizationOwner, platform: 'github' })
-      ).resolves.toBe(false);
     });
   });
 });

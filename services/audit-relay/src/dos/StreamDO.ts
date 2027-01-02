@@ -242,6 +242,8 @@ export class StreamDO extends DurableObject<Env> {
       let pendingWake: number | null = null;
       let laneDue: number | null = null;
       let backupDue: number | null = null;
+      let backupFailed = false;
+      let backupError: unknown = null;
       let settled = false;
       let activeLegacyWork = false;
       const parkedExpiries: number[] = [];
@@ -323,9 +325,19 @@ export class StreamDO extends DurableObject<Env> {
         const retained = await this.ctx.storage.get<backup.BackupCounters>(
           backup.DEAD_LETTER_BACKUP_COUNTERS_KEY
         );
-        backupDue = await backup.drain(this.#backupContext(), retained);
-        if (backupDue !== null) await this.#armAt(backupDue);
+        try {
+          backupDue = await backup.drain(this.#backupContext(), retained);
+          if (backupDue !== null) await this.#armAt(backupDue);
+        } catch (error) {
+          // A failed backfill or sweep must leave a continuation armed even for parked-only rows
+          // whose counters otherwise need no legacy watchdog. Back off like the legacy lanes so a
+          // persistent failure does not hot-loop the alarm.
+          await this.#armAt(Date.now() + LEGACY_DRAIN_RETRY_MS);
+          backupFailed = true;
+          backupError = error;
+        }
       }
+      if (backupFailed) throw backupError;
       if (settled && watchdogDue !== null && !activeLegacyWork) {
         // The run purged or drained everything the legacy watchdog was protecting: replace its
         // wake with any remaining retention expiry, or no wake at all.
@@ -1101,26 +1113,46 @@ export class StreamDO extends DurableObject<Env> {
       PENDING_PARKED_PREFIX,
       HOT_COPY_PREFIX,
       HOT_COPY_PARKED_PREFIX,
-      backup.CONFLICT_PREFIX,
     ]) {
       let startAfter: string | undefined;
       for (;;) {
-        const rows = await this.ctx.storage.list<{ stream?: unknown; owner?: unknown }>({
+        const rows = await this.ctx.storage.list<{ stream?: unknown }>({
           prefix,
           limit: LEGACY_DRAIN_ROWS_PER_ALARM,
           startAfter,
         });
         for (const [key, row] of rows) {
-          const stream =
-            prefix === backup.CONFLICT_PREFIX
-              ? (row?.owner ?? backup.UNKNOWN_STREAM_OBJECT)
-              : row?.stream;
+          const stream = row?.stream;
           if (typeof stream === 'string' && this.#ownsStream(stream))
             return this.#registerCustody(stream);
           startAfter = key;
         }
         if (rows.size < LEGACY_DRAIN_ROWS_PER_ALARM) break;
       }
+    }
+    // Once the expiry index is complete, parked custody discovery reads compact metadata only;
+    // during legacy backfill it keeps scanning raw conflict rows so registration still retries.
+    const indexed = await backup.indexedParkedBackupCustodyStream(this.ctx.storage, name =>
+      this.#ownsStream(name)
+    );
+    if (indexed.ready) {
+      if (indexed.stream !== null) return this.#registerCustody(indexed.stream);
+      return true;
+    }
+    let startAfter: string | undefined;
+    for (;;) {
+      const rows = await this.ctx.storage.list<{ stream?: unknown; owner?: unknown }>({
+        prefix: backup.CONFLICT_PREFIX,
+        limit: LEGACY_DRAIN_ROWS_PER_ALARM,
+        startAfter,
+      });
+      for (const [key, row] of rows) {
+        const stream = row?.owner ?? backup.UNKNOWN_STREAM_OBJECT;
+        if (typeof stream === 'string' && this.#ownsStream(stream))
+          return this.#registerCustody(stream);
+        startAfter = key;
+      }
+      if (rows.size < LEGACY_DRAIN_ROWS_PER_ALARM) break;
     }
     return true;
   }

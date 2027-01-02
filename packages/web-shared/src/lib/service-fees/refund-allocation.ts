@@ -1,6 +1,9 @@
 import type Stripe from 'stripe';
 
-import { assertNonNegativeSafeInteger } from '@kilocode/web-shared/lib/service-fees/values';
+import {
+  assertNonNegativeSafeInteger,
+  listAllStripePages,
+} from '@kilocode/web-shared/lib/service-fees/values';
 
 export const SERVICE_FEE_REFUND_PRODUCT_METADATA_KEY = 'serviceFeeRefundProductMinor';
 export const SERVICE_FEE_REFUND_FEE_METADATA_KEY = 'serviceFeeRefundFeeMinor';
@@ -69,23 +72,13 @@ export async function listAllChargeRefunds(
   stripe: ServiceFeeRefundLister,
   chargeId: string
 ): Promise<Stripe.Refund[]> {
-  const rows: Stripe.Refund[] = [];
-  let startingAfter: string | undefined;
-
-  for (;;) {
-    const page = await stripe.refunds.list({
+  return listAllStripePages(startingAfter =>
+    stripe.refunds.list({
       charge: chargeId,
       limit: PAGE_SIZE,
       ...(startingAfter ? { starting_after: startingAfter } : {}),
-    });
-    rows.push(...page.data);
-    if (!page.has_more) return rows;
-    const cursor = page.data.at(-1)?.id;
-    if (!cursor) {
-      throw new Error('stripe page is marked has_more without a cursor');
-    }
-    startingAfter = cursor;
-  }
+    })
+  );
 }
 
 /**

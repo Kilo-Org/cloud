@@ -245,6 +245,9 @@ export class AttributionTrackerDO extends DurableObject<Env> {
     this.db = drizzle(ctx.storage, { logger: false });
     void this.ctx.blockConcurrencyWhile(async () => {
       await migrate(this.db, migrations);
+      // The composite index supersedes the legacy single-column lookup index, so
+      // existing durable objects stop maintaining a second B-tree for it.
+      this.db.run(sql`DROP INDEX IF EXISTS idx_attribution_added`);
       logger.info('Database migrated');
     });
   }

@@ -17,9 +17,6 @@ import {
   gatewayProtectedResourceMetadataUrl,
 } from '../oauth-discovery';
 
-/** The credentials one accept mode admits: its legacy check and its STS verifier. */
-export type InternalCredentialAcceptance = { legacy: boolean; sts: boolean };
-
 /**
  * The gateway routes whose STS deployment is production only (the Auto Routing Worker's policy
  * read, the Benchmark Worker's case inference). Each one keeps one verifier per instance, so its
@@ -27,19 +24,17 @@ export type InternalCredentialAcceptance = { legacy: boolean; sts: boolean };
  *
  * Vercel production accepts only scoped STS tokens. Other environments retain legacy admission.
  */
-/** A bare JWS bearer: three base64url segments. A value with a comma is refused before this. */
-const JWS_BEARER = /^Bearer +[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+ *$/i;
 
 /** Shared refusal; each route renders it in its own response shape. */
 export type InternalAuthFailure =
-  | { reason: 'misconfigured' | 'no_credentials' | 'mixed' | 'unavailable' | 'workload' }
+  | { reason: 'mixed' | 'workload' }
   | { reason: 'refused'; result: VerifyFailure };
 
 export type InternalAuthPolicy<T> = {
   /** The exact STS workload this route accepts. */
   workload: string;
   /** The route's legacy shared-secret check; the shared flow never reads the secret itself. */
-  legacy(authorization: string | null, mode: InternalCredentialAcceptance): Promise<T | Response>;
+  legacy(authorization: string | null): Promise<T | Response>;
   /** The route's refusal response for a failure the shared flow detects. */
   refuse(failure: InternalAuthFailure): Response | Promise<Response>;
   /** The route's post-verification acceptance check; STS acceptance is observed only if it admits. */
@@ -77,28 +72,35 @@ export function productionStsRoute(config: {
   );
   let verifier: Verifier<false> | undefined;
   const isProduction = () => process.env.VERCEL_ENV === 'production';
-  const acceptance = (): InternalCredentialAcceptance =>
-    isProduction() ? { legacy: false, sts: true } : { legacy: true, sts: false };
+  const verifyProduction = async (authorization: string | null): Promise<VerifyResult> => {
+    if (verifier === undefined) {
+      verifier = createVerifier({
+        audience,
+        environment: 'production',
+        sts: {
+          issuer,
+          jwks: httpJwksSource(issuer),
+        },
+        resourceMetadataUrl: metadataUrl,
+      });
+    }
+    return await verifier.verify(authorization, { issuer: 'sts', scope }, { waitUntil });
+  };
   return {
     scope,
     resource,
     metadataUrl,
     metadata() {
-      if (!acceptance().sts || !isProduction()) return new Response(null, { status: 404 });
+      if (!isProduction()) return new Response(null, { status: 404 });
       return gatewayProtectedResourceMetadataResponse(resource, [issuer], [scope], {
         headers: { 'cache-control': 'public, max-age=300' },
       });
     },
     async authenticate<T>(request: Request, policy: InternalAuthPolicy<T>): Promise<T | Response> {
-      const mode = acceptance();
-      if (!mode.legacy && !mode.sts) return policy.refuse({ reason: 'no_credentials' });
       const authorization = request.headers.get('authorization');
-      if (mode.sts && authorization?.includes(',')) return policy.refuse({ reason: 'mixed' });
-      if (mode.legacy && (!mode.sts || !authorization || !JWS_BEARER.test(authorization))) {
-        return await policy.legacy(authorization, mode);
-      }
-      const result = await this.verify(authorization);
-      if (result === null) return policy.refuse({ reason: 'unavailable' });
+      if (!isProduction()) return await policy.legacy(authorization);
+      if (authorization?.includes(',')) return policy.refuse({ reason: 'mixed' });
+      const result = await verifyProduction(authorization);
       if (!result.ok) return policy.refuse({ reason: 'refused', result });
       if (result.caller.kind !== 'service' || result.caller.workload !== policy.workload) {
         return policy.refuse({ reason: 'workload' });
@@ -110,18 +112,7 @@ export function productionStsRoute(config: {
     },
     async verify(authorization) {
       if (!isProduction()) return null;
-      if (verifier === undefined) {
-        verifier = createVerifier({
-          audience,
-          environment: 'production',
-          sts: {
-            issuer,
-            jwks: httpJwksSource(issuer),
-          },
-          resourceMetadataUrl: metadataUrl,
-        });
-      }
-      return await verifier.verify(authorization, { issuer: 'sts', scope }, { waitUntil });
+      return await verifyProduction(authorization);
     },
   };
 }

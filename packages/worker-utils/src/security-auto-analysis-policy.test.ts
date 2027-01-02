@@ -120,6 +120,14 @@ describe('SecurityReviewOwnerSchema', () => {
     expect(SecurityReviewOwnerSchema.parse({ organizationId })).toEqual({ organizationId });
   });
 
+  it('canonicalizes mixed-case organization UUIDs to lowercase', () => {
+    expect(
+      SecurityReviewOwnerSchema.parse({
+        organizationId: '00000000-0000-4000-8000-00000000000A',
+      })
+    ).toEqual({ organizationId: '00000000-0000-4000-8000-00000000000a' });
+  });
+
   it('accepts a single user owner', () => {
     expect(SecurityReviewOwnerSchema.parse({ userId: 'user-1' })).toEqual({ userId: 'user-1' });
   });

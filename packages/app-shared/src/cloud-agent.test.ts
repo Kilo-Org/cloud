@@ -17,11 +17,69 @@ import {
   COMPUTE_CHARGES_MAX_RANGE_MS,
   COMPUTE_CHARGE_PAGE_SIZE,
   cloudAgentAttachmentKey,
+  cloudAgentAttachmentSandboxDirectory,
+  cloudAgentAttachmentSandboxUrl,
   cloudAgentFileLabel,
   computeHourlyUsdFromCentsPerSecond,
   meetsCloudAgentMinimumBalance,
+  parseCloudAgentAttachmentSandboxUrl,
   parseGitHubPrUrl,
 } from './cloud-agent';
+
+describe('cloudAgentAttachmentSandboxPath', () => {
+  const sessionId = 'session-1';
+  const userId = 'user-1';
+  const messageUuid = '00000000-0000-4000-8000-000000000001';
+  const filename = 'notes.md';
+
+  it('builds the canonical sandbox directory and file URL', () => {
+    expect(cloudAgentAttachmentSandboxDirectory({ sessionId, userId, messageUuid })).toBe(
+      `/tmp/attachments/${sessionId}/${userId}/${messageUuid}`
+    );
+    expect(cloudAgentAttachmentSandboxUrl({ sessionId, userId, messageUuid, filename })).toBe(
+      `file:///tmp/attachments/${sessionId}/${userId}/${messageUuid}/${filename}`
+    );
+  });
+
+  it('parses strict sandbox URLs and enforces UUID message segments when requested', () => {
+    const url = `file:///tmp/attachments/${sessionId}/${userId}/${messageUuid}/${filename}`;
+    expect(parseCloudAgentAttachmentSandboxUrl(url, { requireUuid: true })).toEqual({
+      sessionId,
+      userId,
+      messageUuid,
+      filename,
+    });
+    expect(
+      parseCloudAgentAttachmentSandboxUrl(
+        `file:///tmp/attachments/${sessionId}/${userId}/legacy/${filename}`,
+        { requireUuid: true }
+      )
+    ).toBeUndefined();
+    expect(
+      parseCloudAgentAttachmentSandboxUrl(
+        `file:///tmp/attachments/${sessionId}/${userId}/legacy/${filename}`
+      )?.messageUuid
+    ).toBe('legacy');
+  });
+
+  it('rejects extra, missing, and trailing sandbox path segments', () => {
+    expect(
+      parseCloudAgentAttachmentSandboxUrl(
+        `file:///tmp/attachments/${sessionId}/${userId}/${messageUuid}/${filename}/extra`
+      )
+    ).toBeUndefined();
+    expect(
+      parseCloudAgentAttachmentSandboxUrl(
+        `file:///tmp/attachments/${sessionId}/${userId}/${messageUuid}/${filename}/`
+      )
+    ).toBeUndefined();
+    expect(
+      parseCloudAgentAttachmentSandboxUrl(
+        `file:///tmp/attachments-drifted/${sessionId}/${userId}/${messageUuid}/${filename}`
+      )
+    ).toBeUndefined();
+  });
+});
 
 describe('cloudAgentAttachmentKey', () => {
   it('interpolates the default cloud-agent service segment without altering inputs', () => {

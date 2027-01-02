@@ -4,7 +4,11 @@ import * as Sentry from '@sentry/react-native';
 import { File, Paths } from 'expo-file-system';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { cloudAgentAttachmentKey } from '@kilocode/app-shared/cloud-agent';
+import {
+  CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE,
+  cloudAgentAttachmentKey,
+  parseCloudAgentAttachmentSandboxUrl,
+} from '@kilocode/app-shared/cloud-agent';
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
 import { announceForA11y } from '@/lib/a11y/announce';
@@ -234,13 +238,6 @@ function announceComposerFull(): void {
   );
 }
 
-// A cloud-agent sandbox URL encodes the R2 key of a stored attachment:
-//   file:///tmp/attachments/<sessionId>/<userId>/<messageUuid>/<filename>
-// whose R2 key is `<userId>/cloud-agent/<messageUuid>/<filename>` (see
-// services/cloud-agent-next/src/utils/attachment-download.ts). The last
-// segment is the wire's remote filename.
-const RESTORED_ATTACHMENT_URL = /^file:\/\/\/tmp\/attachments\/([^/]+)\/([^/]+)\/([^/]+)\/([^/]+)$/;
-
 // The optimistic cloud-agent file part's `url` encodes the original upload
 // path and remote filename as `cloud-agent://<messageUuid>/<filename>`. The
 // SDK has the upload `attachments.path` but not the userId, so the sandbox
@@ -250,12 +247,17 @@ const RESTORED_ATTACHMENT_URL = /^file:\/\/\/tmp\/attachments\/([^/]+)\/([^/]+)\
 const CLOUD_AGENT_RESTORE_URL = /^cloud-agent:\/\/([^/]+)\/([^/]+)$/;
 
 // A presigned R2 GET URL (remote attachment parts) carries the object key in
-// its path: `<endpoint>/<bucket>/<userId>/cloud-agent/<messageUuid>/<filename>`
-// (see services/cloud-agent-next/src/utils/attachment-download.ts). Recover
-// the message UUID and the remote filename from that path so a cancel-restore
-// re-sends under the original upload path instead of the rotated one, and so
-// the admission marker never carries the signed URL's query credentials.
-const SIGNED_CLOUD_AGENT_URL = /\/cloud-agent\/([^/]+)\/([^/]+)$/;
+// its path: `<endpoint>/<bucket>/<userId>/<service>/<messageUuid>/<filename>`.
+// Recover the message UUID and the remote filename from that path so a
+// cancel-restore re-sends under the original upload path instead of the
+// rotated one, and so the admission marker never carries the signed URL's
+// query credentials.
+const SIGNED_CLOUD_AGENT_URL = new RegExp(
+  `/${CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE}/([^/]+)/([^/]+)$`
+);
+const CLOUD_AGENT_OBJECT_KEY = new RegExp(
+  `(?:^|\\/)([^/]+)\\/${CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE}\\/([^/]+)\\/([^/]+)$`
+);
 
 type ResolvedRestoredAttachmentReference = {
   remoteKey: string;
@@ -276,18 +278,17 @@ function resolveRestoredAttachmentReference(input: {
   filename?: string;
   url: string;
 }): ResolvedRestoredAttachmentReference {
-  const sandbox = RESTORED_ATTACHMENT_URL.exec(input.url);
+  const sandbox = parseCloudAgentAttachmentSandboxUrl(input.url);
   if (sandbox) {
-    const userId = sandbox[2];
-    const messageUuid = sandbox[3];
-    const filename = sandbox[4];
-    if (userId !== undefined && messageUuid !== undefined && filename !== undefined) {
-      return {
-        remoteKey: cloudAgentAttachmentKey({ userId, messageUuid, filename }),
-        remoteFilename: filename,
-        messageUuid,
-      };
-    }
+    return {
+      remoteKey: cloudAgentAttachmentKey({
+        userId: sandbox.userId,
+        messageUuid: sandbox.messageUuid,
+        filename: sandbox.filename,
+      }),
+      remoteFilename: sandbox.filename,
+      messageUuid: sandbox.messageUuid,
+    };
   }
   const cloudRestore = CLOUD_AGENT_RESTORE_URL.exec(input.url);
   if (cloudRestore) {
@@ -308,7 +309,7 @@ function resolveRestoredAttachmentReference(input: {
     const filename = signed[2];
     if (messageUuid !== undefined && filename !== undefined) {
       return {
-        remoteKey: `cloud-agent/${messageUuid}/${filename}`,
+        remoteKey: `${CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE}/${messageUuid}/${filename}`,
         remoteFilename: filename,
         messageUuid,
       };
@@ -329,28 +330,24 @@ function resolveRestoredAttachmentReference(input: {
  */
 function restoredReferenceIdentity(value: string): string {
   const withoutQueryHash = value.split(/[?#]/)[0] ?? value;
-  const sandbox = RESTORED_ATTACHMENT_URL.exec(withoutQueryHash);
+  const sandbox = parseCloudAgentAttachmentSandboxUrl(withoutQueryHash);
   if (sandbox) {
-    const messageUuid = sandbox[3];
-    const filename = sandbox[4];
-    if (messageUuid !== undefined && filename !== undefined) {
-      return `cloud-agent/${messageUuid}/${filename}`;
-    }
+    return `${CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE}/${sandbox.messageUuid}/${sandbox.filename}`;
   }
   const cloudRestore = CLOUD_AGENT_RESTORE_URL.exec(withoutQueryHash);
   if (cloudRestore) {
     const messageUuid = cloudRestore[1];
     const filename = cloudRestore[2];
     if (messageUuid !== undefined && filename !== undefined) {
-      return `cloud-agent/${messageUuid}/${filename}`;
+      return `${CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE}/${messageUuid}/${filename}`;
     }
   }
-  const cloudKey = /(?:^|\/)([^/]+)\/cloud-agent\/([^/]+)\/([^/]+)$/.exec(withoutQueryHash);
+  const cloudKey = CLOUD_AGENT_OBJECT_KEY.exec(withoutQueryHash);
   if (cloudKey) {
     const messageUuid = cloudKey[2];
     const filename = cloudKey[3];
     if (messageUuid !== undefined && filename !== undefined) {
-      return `cloud-agent/${messageUuid}/${filename}`;
+      return `${CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE}/${messageUuid}/${filename}`;
     }
   }
   return withoutQueryHash;
@@ -378,17 +375,17 @@ function releasableObjectKey(value: string): string | undefined {
     !isHttpUrl &&
     (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(withoutQueryHash) ||
       withoutQueryHash.startsWith('/') ||
-      withoutQueryHash.startsWith('cloud-agent/'))
+      withoutQueryHash.startsWith(`${CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE}/`))
   ) {
     return undefined;
   }
-  const cloudKey = /(?:^|\/)([^/]+)\/cloud-agent\/([^/]+)\/([^/]+)$/.exec(withoutQueryHash);
+  const cloudKey = CLOUD_AGENT_OBJECT_KEY.exec(withoutQueryHash);
   if (cloudKey) {
     const userId = cloudKey[1];
     const messageUuid = cloudKey[2];
     const filename = cloudKey[3];
     if (userId !== undefined && messageUuid !== undefined && filename !== undefined) {
-      return `${userId}/cloud-agent/${messageUuid}/${filename}`;
+      return `${userId}/${CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE}/${messageUuid}/${filename}`;
     }
   }
   if (isHttpUrl) {

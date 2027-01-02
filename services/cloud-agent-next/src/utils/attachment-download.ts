@@ -5,7 +5,9 @@ import {
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
 } from '@kilocode/worker-utils/cloud-agent-attachments';
 import {
+  CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE,
   cloudAgentAttachmentKey,
+  cloudAgentAttachmentSandboxDirectory,
   type CloudAgentAttachmentService,
 } from '@kilocode/app-shared/cloud-agent';
 import type { Attachments } from '../router/schemas.js';
@@ -19,7 +21,9 @@ export type PresignedAttachment = {
 };
 
 export function deriveAttachmentService(createdOnPlatform?: string): AttachmentService {
-  return createdOnPlatform === 'app-builder' ? 'app-builder' : 'cloud-agent';
+  return createdOnPlatform === 'app-builder'
+    ? 'app-builder'
+    : CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE;
 }
 
 function sanitizeLocalPathSegment(value: string): string {
@@ -65,7 +69,11 @@ export async function buildPresignedAttachments(
   validateAttachments(attachments);
 
   const messageUuid = attachments.path;
-  const tmpDir = `/tmp/attachments/${sanitizeLocalPathSegment(sessionId)}/${sanitizeLocalPathSegment(userId)}/${messageUuid}`;
+  const tmpDir = cloudAgentAttachmentSandboxDirectory({
+    sessionId: sanitizeLocalPathSegment(sessionId),
+    userId: sanitizeLocalPathSegment(userId),
+    messageUuid,
+  });
 
   const presignedAttachments: PresignedAttachment[] = [];
   for (const filename of attachments.files) {

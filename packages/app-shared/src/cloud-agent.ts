@@ -80,7 +80,23 @@ export type CloudAgentAttachments = {
 /** The storage service segment used unless a session opts into another one. */
 export const CLOUD_AGENT_ATTACHMENT_DEFAULT_SERVICE = 'cloud-agent';
 
+/** Root directory inside a Cloud Agent sandbox holding attachment files. */
+export const CLOUD_AGENT_ATTACHMENT_SANDBOX_ROOT = '/tmp/attachments';
+
 export type CloudAgentAttachmentService = 'cloud-agent' | 'app-builder';
+
+export type CloudAgentAttachmentSandboxPath = {
+  sessionId: string;
+  userId: string;
+  messageUuid: string;
+  filename: string;
+};
+
+const CLOUD_AGENT_ATTACHMENT_SANDBOX_URL = new RegExp(
+  `^file://${CLOUD_AGENT_ATTACHMENT_SANDBOX_ROOT}/([^/]+)/([^/]+)/([^/]+)/([^/]+)$`
+);
+const CLOUD_AGENT_ATTACHMENT_MESSAGE_UUID =
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
 /**
  * Canonical R2 object key for a Cloud Agent attachment.
@@ -100,6 +116,54 @@ export function cloudAgentAttachmentKey({
   service?: CloudAgentAttachmentService;
 }): string {
   return `${userId}/${service}/${messageUuid}/${filename}`;
+}
+
+/** Canonical sandbox directory for one attachment message. */
+export function cloudAgentAttachmentSandboxDirectory({
+  sessionId,
+  userId,
+  messageUuid,
+}: {
+  sessionId: string;
+  userId: string;
+  messageUuid: string;
+}): string {
+  return `${CLOUD_AGENT_ATTACHMENT_SANDBOX_ROOT}/${sessionId}/${userId}/${messageUuid}`;
+}
+
+/** Canonical `file://` sandbox URL for a Cloud Agent attachment. */
+export function cloudAgentAttachmentSandboxUrl({
+  sessionId,
+  userId,
+  messageUuid,
+  filename,
+}: CloudAgentAttachmentSandboxPath): string {
+  return `file://${cloudAgentAttachmentSandboxDirectory({ sessionId, userId, messageUuid })}/${filename}`;
+}
+
+/**
+ * Parse a Cloud Agent sandbox attachment URL. Preview and artifact readers
+ * require a UUID message segment; restore admission accepts legacy paths.
+ */
+export function parseCloudAgentAttachmentSandboxUrl(
+  url: string,
+  { requireUuid = false }: { requireUuid?: boolean } = {}
+): CloudAgentAttachmentSandboxPath | undefined {
+  const match = CLOUD_AGENT_ATTACHMENT_SANDBOX_URL.exec(url);
+  if (!match) return undefined;
+  const [, sessionId, userId, messageUuid, filename] = match;
+  if (
+    sessionId === undefined ||
+    userId === undefined ||
+    messageUuid === undefined ||
+    filename === undefined
+  ) {
+    return undefined;
+  }
+  if (requireUuid && !CLOUD_AGENT_ATTACHMENT_MESSAGE_UUID.test(messageUuid)) {
+    return undefined;
+  }
+  return { sessionId, userId, messageUuid, filename };
 }
 
 /**

@@ -449,6 +449,101 @@ describe('executable benchmark catalog', () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
+  it('refreshes a cached catalog that lacks a requested variant', async () => {
+    const minted = utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json(minted))
+      .mockResolvedValueOnce(
+        Response.json({
+          data: [
+            {
+              id: 'candidate/model',
+              opencode: { variants: { low: { reasoning: { effort: 'low' } } } },
+            },
+          ],
+        })
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          data: [
+            {
+              id: 'candidate/model',
+              opencode: {
+                variants: {
+                  low: { reasoning: { effort: 'low' } },
+                  high: { reasoning: { effort: 'high' } },
+                },
+              },
+            },
+          ],
+        })
+      );
+    const identity = resolveBenchmarkIdentity(config);
+    await fetchExecutableBenchmarkModelCatalog(env, identity, fetch);
+    const fresh = await fetchExecutableBenchmarkModelCatalog(
+      env,
+      identity,
+      fetch,
+      undefined,
+      undefined,
+      { requiredModelPairs: [{ model: 'candidate/model', variant: 'high' }] }
+    );
+    const variants = fresh.data[0]?.opencode?.variants;
+    expect(variants && Object.keys(variants)).toEqual(['low', 'high']);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    const cached = await fetchExecutableBenchmarkModelCatalog(
+      env,
+      identity,
+      fetch,
+      undefined,
+      undefined,
+      { requiredModelPairs: [{ model: 'candidate/model', variant: 'high' }] }
+    );
+    expect(cached.data).toEqual(fresh.data);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('refreshes a cached catalog whose alias target entry is missing', async () => {
+    const minted = utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json(minted))
+      .mockResolvedValueOnce(
+        Response.json({ data: [{ id: '~vendor/latest', alias_target: 'vendor/model' }] })
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          data: [
+            { id: '~vendor/latest', alias_target: 'vendor/model' },
+            { id: 'vendor/model', supported_parameters: ['tools'] },
+          ],
+        })
+      );
+    const identity = resolveBenchmarkIdentity(config);
+    await fetchExecutableBenchmarkModelCatalog(env, identity, fetch);
+    const fresh = await fetchExecutableBenchmarkModelCatalog(
+      env,
+      identity,
+      fetch,
+      undefined,
+      undefined,
+      { requiredModelIds: ['~vendor/latest'] }
+    );
+    expect(fresh.data.map(model => model.id)).toEqual(['~vendor/latest', 'vendor/model']);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    const cached = await fetchExecutableBenchmarkModelCatalog(
+      env,
+      identity,
+      fetch,
+      undefined,
+      undefined,
+      { requiredModelIds: ['~vendor/latest'] }
+    );
+    expect(cached.data).toEqual(fresh.data);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it('isolates cached catalogs by API URL and benchmark identity', async () => {
     const minted = utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
     const productionUrl = 'https://api.kilo.ai';

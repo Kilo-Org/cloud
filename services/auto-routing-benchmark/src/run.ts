@@ -1715,7 +1715,12 @@ export async function drainQueue(
     fetch,
     undefined,
     options.ctx,
-    { requiredModelIds: [...pending, ...remeasures].map(row => row.model) }
+    {
+      requiredModelPairs: [...pending, ...remeasures].map(row => ({
+        model: row.model,
+        variant: variantFromStorage(row.variant),
+      })),
+    }
   );
   const checked = pending.map(row => ({
     row,

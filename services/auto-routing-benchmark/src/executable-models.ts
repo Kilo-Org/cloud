@@ -1,4 +1,8 @@
-import type { BenchmarkIdentity } from '@kilocode/auto-routing-contracts';
+import {
+  ALIAS_MODEL_PREFIX,
+  resolveConcreteCatalogModel,
+  type BenchmarkIdentity,
+} from '@kilocode/auto-routing-contracts';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type * as z from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -7,7 +11,11 @@ import {
   invalidateBenchmarkBotTokenCache,
   type BenchmarkBotTokenEnv,
 } from './benchmark-token';
-import { BenchmarkModelCatalogSchema, catalogModelIsBenchmarkEligible } from './platform-models';
+import {
+  BenchmarkModelCatalogSchema,
+  catalogModelIsBenchmarkEligible,
+  catalogSupportsBenchmarkPair,
+} from './platform-models';
 import { currentTraceContext, withTraceRequestInit } from './trace';
 
 const CATALOG_CACHE_MAX_ENTRIES = 16;
@@ -43,13 +51,34 @@ function catalogCacheFor(env: BenchmarkBotTokenEnv, fetchImpl: typeof fetch): Ca
   return cache;
 }
 
+type RequiredModelPair = { model: string; variant: string | null };
+
 function catalogCoversModels(
   catalog: z.infer<typeof BenchmarkModelCatalogSchema>,
-  requiredModelIds: readonly string[] | undefined
+  requiredModelIds: readonly string[] | undefined,
+  requiredModelPairs: readonly RequiredModelPair[] | undefined
 ): boolean {
-  if (requiredModelIds === undefined) return true;
-  const present = new Set(catalog.data.map(model => model.id));
-  return requiredModelIds.every(modelId => present.has(modelId));
+  if (requiredModelIds === undefined && requiredModelPairs === undefined) return true;
+  const modelsById = new Map(catalog.data.map(model => [model.id, model]));
+  if (requiredModelIds !== undefined) {
+    for (const modelId of requiredModelIds) {
+      if (!modelsById.has(modelId)) return false;
+      // Aliases resolve only through a concrete target entry in the same catalog.
+      if (
+        modelId.startsWith(ALIAS_MODEL_PREFIX) &&
+        resolveConcreteCatalogModel(modelId, modelsById) === undefined
+      ) {
+        return false;
+      }
+    }
+  }
+  if (
+    requiredModelPairs !== undefined &&
+    !requiredModelPairs.every(pair => catalogSupportsBenchmarkPair(catalog, pair))
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function cacheCatalog(cache: CatalogCacheMap, key: string, entry: CatalogCacheEntry): void {
@@ -75,6 +104,8 @@ export async function fetchExecutableBenchmarkModelCatalog(
     bypassCache?: boolean;
     /** Models the caller is about to resolve; a cached catalog missing one is refreshed. */
     requiredModelIds?: readonly string[];
+    /** Exact model/variant pairs the caller is about to resolve; a cached catalog missing one is refreshed. */
+    requiredModelPairs?: readonly RequiredModelPair[];
   } = {}
 ): Promise<z.infer<typeof BenchmarkModelCatalogSchema>> {
   const { benchmarkUserId, benchmarkOrgId } = identity;
@@ -87,7 +118,9 @@ export async function fetchExecutableBenchmarkModelCatalog(
     const cached = cache.get(cacheKey);
     if (cached !== undefined) {
       if (cached.expiresAt > Date.now()) {
-        if (catalogCoversModels(cached.catalog, options.requiredModelIds)) {
+        if (
+          catalogCoversModels(cached.catalog, options.requiredModelIds, options.requiredModelPairs)
+        ) {
           cache.delete(cacheKey);
           cache.set(cacheKey, cached);
           return cached.catalog;

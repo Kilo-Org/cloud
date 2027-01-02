@@ -28,7 +28,7 @@ type CategoryItem<C extends ImportCategory> = CategoryDiff<C>['added'][number]['
 export type ImportSelection = Record<ImportCategory, boolean>;
 
 /** One formatted field-level difference inside a changed definition. */
-export type ImportFieldChangeView = Readonly<{
+type ImportFieldChangeView = Readonly<{
   field: string;
   before: string;
   after: string;
@@ -84,6 +84,29 @@ function isReactivated(before: unknown, after: unknown): boolean {
   );
 }
 
+function stringifyJson(value: unknown): string | undefined {
+  // `JSON.stringify` returns undefined for values it omits, which its
+  // TypeScript declaration does not reflect.
+  return JSON.stringify(value);
+}
+
+function stringifyDisplayValue(value: unknown): string {
+  try {
+    const serialized = stringifyJson(value);
+    if (serialized !== undefined) {
+      return serialized;
+    }
+  } catch {
+    // Values JSON cannot serialize, such as BigInt or cyclic records, still
+    // need a readable row instead of breaking the whole preview.
+  }
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- decoded JSON has no scalar types left here; keep the fallback total for unusual callers
+  if (typeof value === 'symbol' || typeof value === 'bigint') {
+    return String(value);
+  }
+  return 'null';
+}
+
 function escapeValue(value: unknown): string {
   if (value === null || value === undefined) {
     return 'null';
@@ -99,14 +122,7 @@ function escapeValue(value: unknown): string {
   if (typeof value === 'boolean' || typeof value === 'number') {
     return String(value);
   }
-  if (isRecord(value)) {
-    return JSON.stringify(value);
-  }
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- decoded JSON has no scalar types left here; keep the fallback total for unusual callers
-  if (typeof value === 'symbol' || typeof value === 'bigint') {
-    return String(value);
-  }
-  return 'null';
+  return stringifyDisplayValue(value);
 }
 
 function windowPair(before: string, after: string) {

@@ -138,6 +138,24 @@ const CHANGED_PREVIEW = {
   issues: [],
 };
 
+const OVERWRITE_PREVIEW = {
+  agents: { added: [], changed: [] },
+  commands: {
+    added: [],
+    changed: [
+      {
+        id: 'deploy',
+        before: { name: 'deploy', enabled: true },
+        after: { name: 'deploy', enabled: true, template: 'npm test' },
+        changes: [{ field: 'template', before: 'npm run test', after: 'npm test' }],
+      },
+    ],
+  },
+  skills: { added: [], changed: [] },
+  instructions: { added: [], changed: [] },
+  issues: [],
+};
+
 function findOne(root: ReactTestInstance, type: string): ReactTestInstance {
   const node = root.findAll(candidate => candidate.type === type)[0];
   if (node === undefined) {
@@ -343,10 +361,24 @@ describe('ProfileConfigImportSheet preview', () => {
     pressDone(renderer.root);
     expect(h.confirm).toHaveBeenCalledTimes(1);
     const request = h.confirm.mock.calls[0]?.[0] as { message: string };
-    expect(request.message).toContain('profiles.importConfigOverwriteMessage');
-    expect(request.message).toContain('release: common.disabled → common.enabled');
-    expect(request.message).toContain('deploy: common.disabled → common.enabled');
+    expect(request.message).toBe(
+      'profiles.importConfigOverwriteMessage\n\nrelease: common.disabled → common.enabled\ndeploy: common.disabled → common.enabled'
+    );
     expect(request.message).not.toContain('notes');
+    expect(h.applyMutateAsync).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+
+  it('shows only the overwrite message when no selected definition reactivates', async () => {
+    h.previewMutateAsync.mockResolvedValue(OVERWRITE_PREVIEW);
+    const { mounted } = await mountSheet();
+    const { renderer } = mounted;
+    await enterPreview(renderer.root);
+
+    pressDone(renderer.root);
+    expect(h.confirm).toHaveBeenCalledTimes(1);
+    const request = h.confirm.mock.calls[0]?.[0] as { message: string };
+    expect(request.message).toBe('profiles.importConfigOverwriteMessage');
     expect(h.applyMutateAsync).not.toHaveBeenCalled();
     mounted.unmount();
   });

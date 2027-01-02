@@ -246,6 +246,33 @@ describe('importCategoryViews', () => {
     ]);
   });
 
+  it('does not reactivate when the after snapshot is not a record or lacks enabled', () => {
+    const disabledCommand = { ...command('before'), enabled: false };
+    const withoutEnabled = {
+      name: 'without-enabled',
+      description: null,
+      template: '',
+      agent: null,
+      model: null,
+      subtask: false,
+    } satisfies Omit<CommandItem, 'enabled'> as CommandItem;
+    const views = importCategoryViews(
+      makePreview({
+        commands: {
+          added: [],
+          changed: [
+            changed('cmd-after-scalar', disabledCommand, 'after' as unknown as CommandItem, []),
+            changed('cmd-after-missing-enabled', disabledCommand, withoutEnabled, []),
+          ],
+        },
+      })
+    );
+    expect(views[0]?.items).toMatchObject([
+      { reactivates: false, changes: [] },
+      { label: 'without-enabled', reactivates: false, changes: [] },
+    ]);
+  });
+
   it('only reactivates when both snapshots carry the enabled transition', () => {
     const disabledCommand = { ...command('disabled'), enabled: false };
     const enabledCommand = command('enabled');
@@ -410,6 +437,60 @@ describe('importCategoryViews', () => {
     ]);
   });
 
+  it('windows a long value when the other side is its shorter prefix', () => {
+    const prefix = 'a'.repeat(30);
+    const views = importCategoryViews(
+      makePreview({
+        commands: {
+          added: [],
+          changed: [
+            changed('cmd-explain', command('explain'), command('explain'), [
+              {
+                field: 'description',
+                before: `${prefix}LONG${'b'.repeat(100)}`,
+                after: `${prefix}SHORT`,
+              },
+            ]),
+          ],
+        },
+      })
+    );
+    expect(views[0]?.items[0]?.changes).toEqual([
+      {
+        field: 'description',
+        before: `…${'a'.repeat(20)}LONG${'b'.repeat(56)}…`,
+        after: `${prefix}SHORT`,
+      },
+    ]);
+  });
+
+  it('omits the trailing window marker when the slice ends exactly at the value end', () => {
+    const prefix = 'a'.repeat(60);
+    const views = importCategoryViews(
+      makePreview({
+        commands: {
+          added: [],
+          changed: [
+            changed('cmd-explain', command('explain'), command('explain'), [
+              {
+                field: 'description',
+                before: `${prefix}${'b'.repeat(60)}`,
+                after: `${prefix}${'c'.repeat(60)}`,
+              },
+            ]),
+          ],
+        },
+      })
+    );
+    expect(views[0]?.items[0]?.changes).toEqual([
+      {
+        field: 'description',
+        before: `…${'a'.repeat(20)}${'b'.repeat(60)}`,
+        after: `…${'a'.repeat(20)}${'c'.repeat(60)}`,
+      },
+    ]);
+  });
+
   it('formats null, empty, multiline, and long-prefix field values for display', () => {
     const longPrefix = 'a'.repeat(120);
     const views = importCategoryViews(
@@ -474,6 +555,7 @@ describe('importCategoryViews', () => {
             changed('cmd-explain', command('explain'), command('explain'), [
               { field: 'symbol', before: Symbol('old'), after: Symbol('new') },
               { field: 'bigint', before: 12n, after: 34n },
+              { field: 'nested', before: { count: 1n }, after: { count: 2n } },
               { field: 'callable', before: () => 'old', after: () => 'new' },
             ]),
           ],
@@ -483,6 +565,7 @@ describe('importCategoryViews', () => {
     expect(views[0]?.items[0]?.changes).toEqual([
       { field: 'symbol', before: 'Symbol(old)', after: 'Symbol(new)' },
       { field: 'bigint', before: '12', after: '34' },
+      { field: 'nested', before: 'null', after: 'null' },
       { field: 'callable', before: 'null', after: 'null' },
     ]);
   });

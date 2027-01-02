@@ -235,6 +235,8 @@ harness has in the registry; name on each session the ones it may use.
 import { Effect, Layer } from 'effect';
 import { openSession, ToolRegistry, type Tool } from '@kilocode/harness-sdk';
 
+type City = { city: string };
+
 const weather: Tool = {
   definition: {
     name: 'weather',
@@ -245,7 +247,7 @@ const weather: Tool = {
       required: ['city'],
     },
   },
-  run: call => Effect.succeed(`It is raining in ${String(JSON.parse(call.arguments).city)}.`),
+  run: call => Effect.succeed(`It is raining in ${(JSON.parse(call.arguments) as City).city}.`),
 };
 
 const withTools = Layer.merge(layers, Layer.succeed(ToolRegistry, { tools: [weather] }));

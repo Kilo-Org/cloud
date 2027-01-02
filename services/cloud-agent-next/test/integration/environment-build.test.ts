@@ -2563,69 +2563,81 @@ describe('environment build admission-alarm fault injection', () => {
     return runInDurableObject(harness.stub, (_instance, state) => state.storage.getAlarm());
   }
 
-  it('rejects a failed alarm write without committing the queued build, then retries once', async () => {
-    const harness = await setup();
-    await useRuntimeAlarm(harness);
-    const requestId = crypto.randomUUID();
-    let failureArmed = true;
-    let restoreSetAlarm: () => void = () => {};
-    await runInDurableObject(harness.stub, (_instance, state) => {
-      const original = state.storage.setAlarm;
-      Object.assign(state.storage, {
-        setAlarm: async (at: number | Date) => {
-          if (failureArmed) {
-            failureArmed = false;
-            throw new Error('injected alarm write failure');
-          }
-          await Reflect.apply(original, state.storage, [at]);
-        },
+  /** Keep admission alarms in the future so the runtime cannot consume them during assertions. */
+  async function withFutureClock<T>(run: () => Promise<T>): Promise<T> {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 86_400_000);
+    try {
+      return await run();
+    } finally {
+      clock.mockRestore();
+    }
+  }
+
+  it('rejects a failed alarm write without committing the queued build, then retries once', () =>
+    withFutureClock(async () => {
+      const harness = await setup();
+      await useRuntimeAlarm(harness);
+      const requestId = crypto.randomUUID();
+      let failureArmed = true;
+      let restoreSetAlarm: () => void = () => {};
+      await runInDurableObject(harness.stub, (_instance, state) => {
+        const original = state.storage.setAlarm;
+        Object.assign(state.storage, {
+          setAlarm: async (at: number | Date) => {
+            if (failureArmed) {
+              failureArmed = false;
+              throw new Error('injected alarm write failure');
+            }
+            await Reflect.apply(original, state.storage, [at]);
+          },
+        });
+        restoreSetAlarm = () => {
+          Object.assign(state.storage, { setAlarm: original });
+        };
       });
-      restoreSetAlarm = () => {
-        Object.assign(state.storage, { setAlarm: original });
-      };
-    });
 
-    await expect(manualBuild(harness, requestId)).rejects.toThrow('injected alarm write failure');
-    expect(failureArmed).toBe(false);
-    expect(await status(harness)).toMatchObject({ activeBuild: null, latestBuild: null });
+      await expect(manualBuild(harness, requestId)).rejects.toThrow('injected alarm write failure');
+      expect(failureArmed).toBe(false);
+      expect(await status(harness)).toMatchObject({ activeBuild: null, latestBuild: null });
 
-    restoreSetAlarm();
-    const retried = await manualBuild(harness, requestId);
-    expect(retried).toMatchObject({ status: 'accepted', created: true });
-    expect(await status(harness)).toMatchObject({
-      activeBuild: { state: 'queued' },
-    });
-    expect(await currentAlarm(harness)).not.toBeNull();
-  });
-
-  it('keeps a future wakeup when a crash happens after the admission commit', async () => {
-    const harness = await setup();
-    await useRuntimeAlarm(harness);
-    let crashed = false;
-    let restoreTransactionSync: () => void = () => {};
-    await runInDurableObject(harness.stub, (_instance, state) => {
-      const original = state.storage.transactionSync;
-      Object.assign(state.storage, {
-        transactionSync: <T>(write: () => T): T => {
-          const result = Reflect.apply(original, state.storage, [write]) as T;
-          if (!crashed) {
-            crashed = true;
-            throw new Error('injected crash after commit');
-          }
-          return result;
-        },
+      restoreSetAlarm();
+      const retried = await manualBuild(harness, requestId);
+      expect(retried).toMatchObject({ status: 'accepted', created: true });
+      expect(await status(harness)).toMatchObject({
+        activeBuild: { state: 'queued' },
       });
-      restoreTransactionSync = () => {
-        Object.assign(state.storage, { transactionSync: original });
-      };
-    });
+      expect(await currentAlarm(harness)).not.toBeNull();
+    }));
 
-    await expect(manualBuild(harness)).rejects.toThrow('injected crash after commit');
-    expect(crashed).toBe(true);
-    expect(await status(harness)).toMatchObject({ activeBuild: { state: 'queued' } });
-    expect(await currentAlarm(harness)).not.toBeNull();
-    restoreTransactionSync();
-  });
+  it('keeps a future wakeup when a crash happens after the admission commit', () =>
+    withFutureClock(async () => {
+      const harness = await setup();
+      await useRuntimeAlarm(harness);
+      let crashed = false;
+      let restoreTransactionSync: () => void = () => {};
+      await runInDurableObject(harness.stub, (_instance, state) => {
+        const original = state.storage.transactionSync;
+        Object.assign(state.storage, {
+          transactionSync: <T>(write: () => T): T => {
+            const result = Reflect.apply(original, state.storage, [write]) as T;
+            if (!crashed) {
+              crashed = true;
+              throw new Error('injected crash after commit');
+            }
+            return result;
+          },
+        });
+        restoreTransactionSync = () => {
+          Object.assign(state.storage, { transactionSync: original });
+        };
+      });
+
+      await expect(manualBuild(harness)).rejects.toThrow('injected crash after commit');
+      expect(crashed).toBe(true);
+      expect(await status(harness)).toMatchObject({ activeBuild: { state: 'queued' } });
+      expect(await currentAlarm(harness)).not.toBeNull();
+      restoreTransactionSync();
+    }));
 
   it('re-arms a missing queued wakeup on acceptedBuild recovery and preserves an earlier valid alarm', async () => {
     const harness = await setup();

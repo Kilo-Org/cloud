@@ -1210,6 +1210,42 @@ describe('proxy activation crash recovery (deterministic seeded fault injection)
     expect((await readFile(join(state2.stateDir, 'failed-sha256'), 'utf8')).trim()).toBe(v2.sha256);
   });
 
+  it('reconciles a version-distinct restarting journal without a previous generation', async () => {
+    const state = await setupState();
+    // The baseline proxy wrote the legacy unstructured marker, so no generation is recorded.
+    await expect(
+      runProxyUpdate(state.base(v1, bytesV1, state.readyRestart))
+    ).resolves.toMatchObject({ status: 'updated' });
+    const crash = crashOnRestart();
+    void runProxyUpdate(state.base(v2, bytesV2, crash.restartProxy));
+    await crash.reached;
+    const pending = JSON.parse(await readFile(journalPath(state.stateDir), 'utf8')) as {
+      phase?: string;
+      previousGeneration?: string;
+    };
+    expect(pending.phase).toBe('restarting');
+    expect(pending.previousGeneration).toBeUndefined();
+    await writeFile(state.readyFile, structuredMarker(v2.version, 'gen-v2'));
+
+    const recoverDeps = {
+      ...state.base(v2, bytesV2, state.readyRestart),
+      downloadBytes: vi.fn(async () => {
+        throw new Error('must not redownload a reconciled release');
+      }),
+      restartProxy: vi.fn(async () => {
+        throw new Error('must not restart a reconciled release');
+      }),
+    };
+    await expect(runProxyUpdate(recoverDeps)).resolves.toEqual({
+      status: 'updated',
+      version: v2.version,
+      sha256: v2.sha256,
+    });
+    expect(recoverDeps.restartProxy).not.toHaveBeenCalled();
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v2.sha256}`);
+    expect(existsSync(join(state.stateDir, 'failed-sha256'))).toBe(false);
+  });
+
   it('rolls back an activating journal even when a matching ready marker survives', async () => {
     const state = await setupState();
     await activateBaseline(state, v1, bytesV1, 'gen-v1');

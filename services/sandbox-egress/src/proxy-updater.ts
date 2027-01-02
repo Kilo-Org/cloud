@@ -266,20 +266,6 @@ async function pruneOldReleases(stateDir: string, keepTargets: Array<string | un
   }
 }
 
-function isReadyMarkerFor(
-  marker: StructuredReadyMarker | undefined,
-  expectedVersion: string,
-  previousGeneration: string | undefined
-): boolean {
-  if (!marker || marker.proxyVersion !== expectedVersion) return false;
-  if (!marker.generation) return false;
-  // Without the previous generation a stale marker with the same proxy version (for example
-  // from a still-running proxy during an in-place repair) is indistinguishable from a fresh
-  // generation. Require a recorded baseline generation before trusting recovery markers.
-  if (previousGeneration === undefined) return false;
-  return marker.generation !== previousGeneration;
-}
-
 /**
  * Evaluates the stack's SSM proxy-release parameter, verifies all signatures and digests +
  * syntax check, atomically swaps `/var/lib/kilo-proxy/current`, and restarts only
@@ -381,6 +367,28 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     pending.phase = 'ready';
     await writePendingActivation(pending);
   };
+  const readyMarkerMatches = async (
+    marker: StructuredReadyMarker | undefined,
+    pending: PendingActivation,
+    expectedVersion: string
+  ): Promise<boolean> => {
+    if (!marker || marker.proxyVersion !== expectedVersion || !marker.generation) return false;
+    if (pending.kind === 'release' && pending.previousGeneration === undefined) {
+      // Without a recorded previous generation a stale marker with the same proxy version is
+      // only ambiguous for same-version activations (in-place repair or re-release). Compare
+      // the rollback target's version, like the legacy-journal path, so version-distinct
+      // upgrades can still recover from a healthy candidate marker after a crash.
+      if (pending.repairing) return false;
+      if (pending.rollbackTarget) {
+        const previousVersion = await readOptionalFile(
+          join(deps.stateDir, pending.rollbackTarget, 'version.txt')
+        );
+        if (previousVersion === pending.version) return false;
+      }
+      return true;
+    }
+    return marker.generation !== pending.previousGeneration;
+  };
   const reconcilePendingActivation = async (pending: PendingActivation): Promise<boolean> => {
     const failedSha = await readOptionalFile(failedFile);
     if (pending.kind === 'release') {
@@ -408,23 +416,12 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     const expectedVersion = pending.kind === 'release' ? pending.version : 'baked';
     const marker = await readStructuredReadyMarker(deps.readyFile);
     if (pending.phase === 'restarting') {
-      if (!isReadyMarkerFor(marker, expectedVersion, pending.previousGeneration)) return false;
+      if (!(await readyMarkerMatches(marker, pending, expectedVersion))) return false;
       return await hasReady(deps.readyFile);
     }
     // Legacy journal without a phase: require a structured ready marker for this version.
     if (pending.phase !== undefined) return false;
-    if (!marker || marker.proxyVersion !== expectedVersion) return false;
-    if (pending.kind === 'release' && pending.previousGeneration === undefined) {
-      if (pending.repairing) return false;
-      if (pending.rollbackTarget) {
-        const previousVersion = await readOptionalFile(
-          join(deps.stateDir, pending.rollbackTarget, 'version.txt')
-        );
-        if (previousVersion === pending.version) return false;
-      }
-    } else if (!marker.generation || marker.generation === pending.previousGeneration) {
-      return false;
-    }
+    if (!(await readyMarkerMatches(marker, pending, expectedVersion))) return false;
     return await hasReady(deps.readyFile);
   };
 
@@ -483,7 +480,7 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
         // stale marker from the previous proxy must still trigger a restart.
         const marker = await readStructuredReadyMarker(deps.readyFile);
         let ready =
-          isReadyMarkerFor(marker, pending.version, pending.previousGeneration) &&
+          (await readyMarkerMatches(marker, pending, pending.version)) &&
           (await hasReady(deps.readyFile));
         if (!ready) {
           ready = await confirmReleaseReady(pending);

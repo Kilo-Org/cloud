@@ -256,19 +256,6 @@ export function toWidgetProps(props: GlanceableViewProps): Partial<GlanceableVie
 }
 
 /**
- * The widget's stale frame: the same counts under the delayed copy, for the
- * timeline entry that lands once a whole stale window has passed with no
- * refresh. The counts stay — they are still the last thing the device knew —
- * and only the claim that they are current is dropped.
- */
-function buildStaleWidgetProps(
-  snapshot: GlanceableAgentsSnapshot,
-  translate: (key: string) => string
-): Partial<GlanceableViewProps> {
-  return toWidgetProps(buildGlanceableViewProps({ ...snapshot, status: 'stale' }, {}, translate));
-}
-
-/**
  * The sample the widget gallery draws: the approved Needs input layout with
  * two waiting agents and others working, scheduled and idle, checked at 9:41.
  * The gallery is inside the unlocked app, so sample titles are allowed; no
@@ -338,21 +325,6 @@ function staleTimelineBoundary(snapshot: GlanceableAgentsSnapshot): number | nul
   }
   const staleAt = parseTimestamp(snapshot.updatedAt).getTime() + GLANCEABLE_STALE_MS;
   return staleAt >= parseTimestamp(snapshot.expiresAt).getTime() ? null : staleAt;
-}
-
-/**
- * The delayed frame, when there is a claim worth retracting. Counts only: an
- * empty or waiting surface asserts nothing that can go out of date, and a
- * `stale` frame after `expiresAt` would only undo the expiry frame behind it.
- */
-export function staleTimelineFrame(
-  snapshot: GlanceableAgentsSnapshot,
-  translate: (key: string) => string
-): { date: Date; props: Partial<GlanceableViewProps> }[] {
-  const staleAt: number | null = staleTimelineBoundary(snapshot);
-  return staleAt === null
-    ? []
-    : [{ date: new Date(staleAt), props: buildStaleWidgetProps(snapshot, translate) }];
 }
 
 /**

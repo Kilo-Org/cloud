@@ -67,8 +67,8 @@ import {
   buildGlanceableLiveActivityContentState,
   buildGlanceableViewProps,
   type GlanceableViewProps,
-  staleTimelineFrame,
   toWidgetProps,
+  widgetTimelineFrames,
 } from './view-props';
 
 // Native surfaces are unreachable under vitest: expo-widgets factories, the
@@ -3006,13 +3006,16 @@ describe('buildGlanceableViewProps', () => {
   });
 
   it('keeps the title on the stale frame and off the expired and terminal frames', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
     setSurfaceExtras({ newestSessionTitle: 'Fix the flaky test', actionFeedback: null });
     const happy = snapshotFor([{ status: 'busy' }], 0);
+    const props = buildGlanceableViewProps(happy, {}, translateCopy);
+    const frames = widgetTimelineFrames(happy, props, translateCopy) ?? [];
     // Stale still draws rows, so the reserved slot keeps its line; the expired
     // and terminal frames assert no work at all, title included.
-    expect(staleTimelineFrame(happy, translateCopy)[0]?.props.newestTitle).toBe(
-      'Newest: Fix the flaky test'
-    );
+    const staleFrame = frames.find(frame => frame.date.getTime() === NOW + GLANCEABLE_STALE_MS);
+    expect(staleFrame?.props.newestTitle).toBe('Newest: Fix the flaky test');
     const expired = buildGlanceableViewProps(
       snapshotFor([{ status: 'busy' }], 0, 'expired'),
       {},

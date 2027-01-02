@@ -6,7 +6,7 @@ import {
 } from '@kilocode/db/schema';
 import { StoredAgentConfigSchema, type AgentConfig } from '@kilocode/db/schema-types';
 import { isReservedAgentSlug } from '@kilocode/app-shared/agent-profile';
-import { and, eq, count, sql } from 'drizzle-orm';
+import { and, eq, count, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileAgentResponse } from './types';
 import {
@@ -154,7 +154,10 @@ export async function getProfileAgents(
       : undefined;
   const ownership =
     personalUserId !== undefined
-      ? sql`(${agent_environment_profiles.owned_by_organization_id} = ${owner.id} OR ${agent_environment_profiles.owned_by_user_id} = ${personalUserId})`
+      ? or(
+          buildOwnershipCondition(owner),
+          buildOwnershipCondition({ type: 'user', id: personalUserId })
+        )
       : buildOwnershipCondition(owner);
 
   if (profileId === undefined) {

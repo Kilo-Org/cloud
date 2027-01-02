@@ -83,8 +83,8 @@ export function buildEffectiveDefaultLookup(
     condition: and(
       eq(agent_environment_profiles.is_default, true),
       or(
-        eq(agent_environment_profiles.owned_by_user_id, personalUserId),
-        eq(agent_environment_profiles.owned_by_organization_id, owner.id)
+        buildOwnershipCondition({ type: 'user', id: personalUserId }),
+        buildOwnershipCondition(owner)
       )
     ) as SQL,
     orderBy: sql`case when ${agent_environment_profiles.owned_by_user_id} = ${personalUserId} then 0 else 1 end`,

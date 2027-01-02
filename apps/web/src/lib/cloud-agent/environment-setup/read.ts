@@ -9,8 +9,10 @@ import {
 import { and, desc, eq, getTableColumns, inArray, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
+  buildEnvironmentOwnershipCondition,
   getEnvironments,
   isOpenSetupRunStatus,
+  setupRunOwnershipCondition,
   type EnvironmentOwner,
   type EnvironmentResponse,
   type EnvironmentSetupRunStatus,
@@ -203,18 +205,6 @@ export function setupRunListCompactToken(
   return hashTokenParts(runs.flatMap(run => [run.id, run.token]));
 }
 
-function setupRunOwnerCondition(owner: EnvironmentOwner) {
-  return owner.type === 'user'
-    ? eq(runsTable.owned_by_user_id, owner.id)
-    : eq(runsTable.owned_by_organization_id, owner.id);
-}
-
-function environmentOwnerCondition(owner: EnvironmentOwner) {
-  return owner.type === 'user'
-    ? eq(environmentsTable.owned_by_user_id, owner.id)
-    : eq(environmentsTable.owned_by_organization_id, owner.id);
-}
-
 const runTokenSql = sql<string>`encode(sha256(convert_to(concat_ws(E'\x1f',
   ${runsTable.id}::text,
   ${runsTable.status}::text,
@@ -305,7 +295,9 @@ async function readEnvironmentTokens(
   const rows = await db
     .select({ id: environmentsTable.id, token: environmentTokenSql })
     .from(environmentsTable)
-    .where(and(inArray(environmentsTable.id, uniqueIds), environmentOwnerCondition(owner)));
+    .where(
+      and(inArray(environmentsTable.id, uniqueIds), buildEnvironmentOwnershipCondition(owner))
+    );
   return new Map(rows.map(row => [row.id, row.token]));
 }
 
@@ -322,7 +314,9 @@ async function readEnvironmentNamesAndTokens(
       token: environmentTokenSql,
     })
     .from(environmentsTable)
-    .where(and(inArray(environmentsTable.id, uniqueIds), environmentOwnerCondition(owner)));
+    .where(
+      and(inArray(environmentsTable.id, uniqueIds), buildEnvironmentOwnershipCondition(owner))
+    );
   return new Map(rows.map(row => [row.id, { name: row.name, token: row.token }]));
 }
 
@@ -368,7 +362,10 @@ export async function setupRunBySessionWithToken(
     .select({ ...getTableColumns(runsTable), runToken: runTokenSql })
     .from(runsTable)
     .where(
-      and(eq(runsTable.cloud_agent_session_id, cloudAgentSessionId), setupRunOwnerCondition(owner))
+      and(
+        eq(runsTable.cloud_agent_session_id, cloudAgentSessionId),
+        setupRunOwnershipCondition(owner)
+      )
     )
     .limit(1);
   if (!row) return null;
@@ -405,7 +402,7 @@ export async function setupRunsForEnvironmentWithTokens(
     .from(runsTable)
     .where(
       and(
-        setupRunOwnerCondition(owner),
+        setupRunOwnershipCondition(owner),
         or(
           eq(runsTable.target_environment_id, environmentId),
           eq(runsTable.draft_environment_id, environmentId),
@@ -477,7 +474,7 @@ export async function setupRunCompact(
   const [row] = await db
     .select(compactRunSelection)
     .from(runsTable)
-    .where(and(eq(runsTable.id, runId), setupRunOwnerCondition(owner)))
+    .where(and(eq(runsTable.id, runId), setupRunOwnershipCondition(owner)))
     .limit(1);
   if (!row) throw new TRPCError({ code: 'NOT_FOUND', message: 'Setup run not found' });
   const [compact] = await toCompactRuns([row], owner);
@@ -493,7 +490,10 @@ export async function setupRunBySessionCompact(
     .select(compactRunSelection)
     .from(runsTable)
     .where(
-      and(eq(runsTable.cloud_agent_session_id, cloudAgentSessionId), setupRunOwnerCondition(owner))
+      and(
+        eq(runsTable.cloud_agent_session_id, cloudAgentSessionId),
+        setupRunOwnershipCondition(owner)
+      )
     )
     .limit(1);
   if (!row) return null;
@@ -510,7 +510,7 @@ export async function setupRunsForEnvironmentCompact(
     .from(runsTable)
     .where(
       and(
-        setupRunOwnerCondition(owner),
+        setupRunOwnershipCondition(owner),
         or(
           eq(runsTable.target_environment_id, environmentId),
           eq(runsTable.draft_environment_id, environmentId),

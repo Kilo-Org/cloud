@@ -491,6 +491,10 @@ export {
   type EnvironmentSandboxRepository,
 } from './environment-repositories';
 export {
+  buildEnvironmentOwnershipCondition,
+  setupRunOwnershipCondition,
+} from './environment-lookup';
+export {
   networkSecretWrites,
   type AwsNetworkSecretStore,
   type NetworkSecretWrites,

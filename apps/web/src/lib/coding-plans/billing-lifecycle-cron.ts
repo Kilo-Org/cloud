@@ -11,7 +11,7 @@ import {
   type DrizzleTransaction,
 } from '@kilocode/db/credit-expiration';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
-import { getEffectiveKiloPassThreshold } from '@kilocode/web-shared/lib/kilo-pass/threshold';
+import { getEffectiveKiloPassThreshold } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   codingPlanTerminationValues,
@@ -715,7 +715,7 @@ async function sweepRenewals(
         bonusUserIds.map(kiloUserId =>
           bonusLimit(async () => {
             try {
-              await evaluateCodingPlanUsageBonus(kiloUserId, nowIso);
+              await evaluateCodingPlanUsageBonus(kiloUserId);
             } catch (error) {
               logError('Coding plan usage bonus evaluation failed', {
                 user_id: kiloUserId,

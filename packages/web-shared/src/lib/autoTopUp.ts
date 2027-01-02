@@ -27,7 +27,7 @@ import {
 } from '@kilocode/worker-utils/account-access';
 import { sendAutoTopUpFailedEmail } from '@kilocode/web-shared/lib/email';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 import { KiloPassIssuanceItemKind } from '@kilocode/web-shared/lib/kilo-pass/enums';
 
 import {
@@ -156,7 +156,7 @@ async function readOrganizationAutoTopUpThresholdCents(
 async function shouldWaitForKiloPassBonusCredits(kiloUserId: string): Promise<boolean> {
   const subscription = await getKiloPassStateForUser(db, kiloUserId);
   if (!subscription) return false;
-  if (isStripeSubscriptionEnded(subscription.status)) return false;
+  if (isKiloPassSubscriptionEndedStatus(subscription.status)) return false;
 
   const lastIssuance = await db
     .select({ id: kilo_pass_issuances.id })

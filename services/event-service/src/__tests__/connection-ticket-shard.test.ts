@@ -62,6 +62,57 @@ function assertSweepAlarm(alarm: number, expiresAt: number): void {
   expect(alarm).toBeLessThan(expiresAt + 10_000);
 }
 
+async function probeTransactions<T>(
+  stub: DurableObjectStub<ConnectionTicketDO>,
+  run: (instance: ConnectionTicketDO) => Promise<T>,
+  options: { failMarkerPut?: () => boolean } = {}
+): Promise<{ value: T; markerReads: number; markerWrites: number }> {
+  return runInDurableObject(stub, async (instance, state) => {
+    let markerReads = 0;
+    let markerWrites = 0;
+    const transaction = state.storage.transaction.bind(state.storage);
+    const spy = vi.spyOn(state.storage, 'transaction').mockImplementation(callback =>
+      transaction(txn => {
+        const raw = txn as unknown as {
+          get(key: string): Promise<unknown>;
+          put(keyOrEntries: string | Record<string, unknown>, value?: unknown): Promise<void>;
+        };
+        const proxied = new Proxy(txn, {
+          get(target, property) {
+            if (property === 'get') {
+              return (key: string) => {
+                if (key === '_shard') markerReads += 1;
+                return raw.get(key);
+              };
+            }
+            if (property === 'put') {
+              return (keyOrEntries: string | Record<string, unknown>, value?: unknown) => {
+                if (keyOrEntries === '_shard') {
+                  if (options.failMarkerPut?.() === true) {
+                    return Promise.reject(new Error('marker write failed'));
+                  }
+                  markerWrites += 1;
+                  return raw.put(keyOrEntries, value);
+                }
+                return value === undefined ? raw.put(keyOrEntries) : raw.put(keyOrEntries, value);
+              };
+            }
+            const member = Reflect.get(target, property, target);
+            return typeof member === 'function' ? member.bind(target) : member;
+          },
+        });
+        return callback(proxied);
+      })
+    );
+    try {
+      const value = await run(instance);
+      return { value, markerReads, markerWrites };
+    } finally {
+      spy.mockRestore();
+    }
+  });
+}
+
 describe('event-service connection ticket MAC', () => {
   const objectId = 'a'.repeat(64);
   const expiresAt = Date.now() + 30_000;
@@ -198,30 +249,38 @@ describe('event-service shard connection ticket Durable Object', () => {
     expect(snapshot.keys).toEqual(['_shard', ...keys].sort());
     assertSweepAlarm(await sweepAlarm(stub), expiresAt);
 
-    await expect(stub.consume(`${tickets[0]!.secret}-forged`)).resolves.toBeNull();
+    const forged = await probeTransactions(stub, instance =>
+      instance.consume(`${tickets[0]!.secret}-forged`)
+    );
+    expect(forged.value).toBeNull();
+    expect(forged.markerReads).toBe(0);
     await expect(storageSnapshot(stub)).resolves.toEqual(snapshot);
 
-    await expect(stub.consume(tickets[1]!.secret)).resolves.toEqual({
+    const consumed = await probeTransactions(stub, instance =>
+      instance.consume(tickets[1]!.secret)
+    );
+    expect(consumed.value).toEqual({
       userId: 'shard-user-1',
     });
+    expect(consumed.markerReads).toBe(0);
     snapshot = await storageSnapshot(stub);
     expect(snapshot.marker).toBe(true);
     expect(snapshot.legacy).toBeUndefined();
     expect(snapshot.keys).toEqual(['_shard', keys[0]!, keys[2]!].sort());
     expect(snapshot.alarm).not.toBeNull();
 
-    const results = await Promise.all([
-      stub.consume(tickets[0]!.secret),
-      stub.consume(tickets[0]!.secret),
-    ]);
-    expect(results.filter(result => result !== null)).toEqual([
+    const concurrent = await probeTransactions(stub, instance =>
+      Promise.all([instance.consume(tickets[0]!.secret), instance.consume(tickets[0]!.secret)])
+    );
+    expect(concurrent.value.filter(result => result !== null)).toEqual([
       {
         userId: 'shard-user-0',
         deviceSessionId: tickets[0]!.deviceSessionId,
         mintedAt: now,
       },
     ]);
-    expect(results.filter(result => result === null)).toHaveLength(1);
+    expect(concurrent.value.filter(result => result === null)).toHaveLength(1);
+    expect(concurrent.markerReads).toBe(0);
 
     snapshot = await storageSnapshot(stub);
     expect(snapshot.marker).toBe(true);
@@ -229,7 +288,9 @@ describe('event-service shard connection ticket Durable Object', () => {
     expect(snapshot.keys).toEqual(['_shard', keys[2]!].sort());
     expect(snapshot.alarm).not.toBeNull();
 
-    await expect(stub.consume(tickets[2]!.secret)).resolves.toEqual({ userId: 'shard-user-2' });
+    const last = await probeTransactions(stub, instance => instance.consume(tickets[2]!.secret));
+    expect(last.value).toEqual({ userId: 'shard-user-2' });
+    expect(last.markerReads).toBe(0);
     snapshot = await storageSnapshot(stub);
     expect(snapshot.marker).toBe(true);
     expect(snapshot.legacy).toBeUndefined();
@@ -296,15 +357,108 @@ describe('event-service shard connection ticket Durable Object', () => {
       expect(await state.storage.get('_shard')).toBeUndefined();
     });
 
-    await expect(stub.consume(first.secret)).resolves.toEqual({ userId: 'named-shard-first' });
+    const firstConsume = await probeTransactions(stub, instance => instance.consume(first.secret));
+    expect(firstConsume.value).toEqual({ userId: 'named-shard-first' });
+    expect(firstConsume.markerReads).toBe(1);
+    expect(firstConsume.markerWrites).toBe(1);
     let snapshot = await storageSnapshot(stub);
     expect(snapshot.marker).toBe(true);
     expect(snapshot.legacy).toBeUndefined();
     expect(snapshot.keys).toEqual(['_shard', secondKey].sort());
 
-    await expect(stub.consume(second.secret)).resolves.toEqual({ userId: 'named-shard-second' });
+    const secondConsume = await probeTransactions(stub, instance =>
+      instance.consume(second.secret)
+    );
+    expect(secondConsume.value).toEqual({ userId: 'named-shard-second' });
+    expect(secondConsume.markerReads).toBe(0);
     snapshot = await storageSnapshot(stub);
     expect(snapshot.marker).toBe(true);
+    expect(snapshot.keys).toEqual(['_shard']);
+  });
+
+  it('retries a cold named shard marker write after a failed transaction and caches on success', async () => {
+    const namespace = ticketNamespace();
+    const stub = namespace.get(namespace.idFromName(`ticket-shard-${crypto.randomUUID()}`));
+    const expiresAt = Date.now() + 60_000;
+    const first: TicketMintRequest = {
+      userId: 'named-retry-first',
+      secret: crypto.randomUUID(),
+      expiresAt,
+    };
+    const second: TicketMintRequest = {
+      userId: 'named-retry-second',
+      secret: crypto.randomUUID(),
+      expiresAt,
+    };
+    const firstKey = await ticketStorageKey(first.secret);
+    const secondKey = await ticketStorageKey(second.secret);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put(firstKey, first);
+      await state.storage.put(secondKey, second);
+      expect(await state.storage.get('_shard')).toBeUndefined();
+    });
+
+    const failed = await probeTransactions(
+      stub,
+      async instance => {
+        await expect(instance.consume(first.secret)).rejects.toThrow('marker write failed');
+      },
+      { failMarkerPut: () => true }
+    );
+    expect(failed.markerReads).toBe(1);
+    expect(failed.markerWrites).toBe(0);
+    let snapshot = await storageSnapshot(stub);
+    expect(snapshot.marker).toBeUndefined();
+    expect(snapshot.keys).toEqual([firstKey, secondKey].sort());
+
+    const retried = await probeTransactions(stub, instance => instance.consume(first.secret));
+    expect(retried.value).toEqual({ userId: 'named-retry-first' });
+    expect(retried.markerReads).toBe(1);
+    expect(retried.markerWrites).toBe(1);
+
+    const warm = await probeTransactions(stub, instance => instance.consume(second.secret));
+    expect(warm.value).toEqual({ userId: 'named-retry-second' });
+    expect(warm.markerReads).toBe(0);
+    snapshot = await storageSnapshot(stub);
+    expect(snapshot.marker).toBe(true);
+    expect(snapshot.legacy).toBeUndefined();
+    expect(snapshot.keys).toEqual(['_shard']);
+  });
+
+  it('reads the marker once for an unnamed shard object and reuses the cache', async () => {
+    const stub = freshUniqueTicket();
+    const expiresAt = Date.now() + 60_000;
+    const first: TicketMintRequest = {
+      userId: 'unnamed-shard-first',
+      secret: crypto.randomUUID(),
+      expiresAt,
+    };
+    const second: TicketMintRequest = {
+      userId: 'unnamed-shard-second',
+      secret: crypto.randomUUID(),
+      expiresAt,
+    };
+    const firstKey = await ticketStorageKey(first.secret);
+    const secondKey = await ticketStorageKey(second.secret);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('_shard', true);
+      await state.storage.put(firstKey, first);
+      await state.storage.put(secondKey, second);
+    });
+
+    const firstConsume = await probeTransactions(stub, instance => instance.consume(first.secret));
+    expect(firstConsume.value).toEqual({ userId: 'unnamed-shard-first' });
+    expect(firstConsume.markerReads).toBe(1);
+    expect(firstConsume.markerWrites).toBe(0);
+
+    const secondConsume = await probeTransactions(stub, instance =>
+      instance.consume(second.secret)
+    );
+    expect(secondConsume.value).toEqual({ userId: 'unnamed-shard-second' });
+    expect(secondConsume.markerReads).toBe(0);
+    const snapshot = await storageSnapshot(stub);
+    expect(snapshot.marker).toBe(true);
+    expect(snapshot.legacy).toBeUndefined();
     expect(snapshot.keys).toEqual(['_shard']);
   });
 
@@ -571,11 +725,14 @@ describe('event-service legacy single-ticket Durable Object', () => {
       await state.storage.put('sentinel', 'deleteAll must remove this too');
     });
 
-    await expect(stub.consume(input.secret)).resolves.toEqual({
+    const consumed = await probeTransactions(stub, instance => instance.consume(input.secret));
+    expect(consumed.value).toEqual({
       userId: input.userId,
       deviceSessionId: input.deviceSessionId,
       mintedAt: input.mintedAt,
     });
+    expect(consumed.markerReads).toBe(1);
+    expect(consumed.markerWrites).toBe(0);
     await expect(storageSnapshot(stub)).resolves.toEqual({
       keys: [],
       marker: undefined,

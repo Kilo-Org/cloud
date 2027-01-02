@@ -155,7 +155,11 @@ export class ConnectionTicketDO extends DurableObject<Env> {
         isShard = true;
       }
       if (isShard) {
-        if (isNamedShard && (await txn.get<boolean>(shardMarkerKey)) !== true) {
+        if (
+          isNamedShard &&
+          !this.isShardCached &&
+          (await txn.get<boolean>(shardMarkerKey)) !== true
+        ) {
           await txn.put<boolean>(shardMarkerKey, true);
         }
         // A shard holds many tickets at once: burn only the matching key and leave the

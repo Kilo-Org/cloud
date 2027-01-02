@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { DIRECT_CLOUD_AGENT_MODES } from '@kilocode/app-shared/agent-profile';
 import {
   CLOUD_AGENT_SESSION_ID_PATTERN,
+  branchNameSchema,
   cloudAgentSessionIdSchema,
   cloudAgentWorktreeIdSchema,
   fullCommitShaCaseInsensitiveSchema,
@@ -143,7 +144,7 @@ export const requestedEnvironmentSchema = z
         z
           .object({
             repoFullName: z.string().min(1).max(500),
-            branch: z.string().min(1).max(255).optional(),
+            branch: branchNameSchema.optional(),
           })
           .strict()
       )

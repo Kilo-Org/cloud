@@ -1,8 +1,6 @@
 import { normalizeRepoFullName } from '@kilocode/cloud-agent-profile';
 import type { SessionCreateRequest } from './session-requests.js';
 
-type RequestedEnvironment = NonNullable<SessionCreateRequest['requestedEnvironment']>;
-
 /**
  * The environment selection as the create-intent fingerprint hashes it. The
  * server matches additional repositories by normalized name and ignores their
@@ -10,8 +8,8 @@ type RequestedEnvironment = NonNullable<SessionCreateRequest['requestedEnvironme
  * same: entries are normalized and sorted, and an empty list is dropped.
  */
 export function canonicalRequestedEnvironment(
-  requested: RequestedEnvironment | undefined
-): RequestedEnvironment | undefined {
+  requested: SessionCreateRequest['requestedEnvironment']
+): SessionCreateRequest['requestedEnvironment'] {
   if (requested === undefined) return undefined;
   const entries = (requested.repositories ?? [])
     .map(entry => ({ ...entry, repoFullName: normalizeRepoFullName(entry.repoFullName) }))

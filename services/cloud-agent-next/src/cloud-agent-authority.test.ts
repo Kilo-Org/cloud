@@ -472,6 +472,22 @@ describe('scoped worker preparation', () => {
       },
       {
         ...requestedEnvironment,
+        repositories: [{ repoFullName: 'acme/other', branch: '-x' }],
+      },
+      {
+        ...requestedEnvironment,
+        repositories: [{ repoFullName: 'acme/other', branch: 'feature/a..b' }],
+      },
+      {
+        ...requestedEnvironment,
+        repositories: [{ repoFullName: 'acme/other', branch: 'feature/@{bad' }],
+      },
+      {
+        ...requestedEnvironment,
+        repositories: [{ repoFullName: 'acme/other', branch: "feature/unsafe'quote" }],
+      },
+      {
+        ...requestedEnvironment,
         repositories: [{ repoFullName: 'acme/other', extra: true }],
       },
     ]) {

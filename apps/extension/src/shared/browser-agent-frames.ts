@@ -641,8 +641,30 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
 
     // Only the tree's own root may render; other top-level nodes belong to another document.
     const topLevel = nodes.filter(node => !childIds.has(node.nodeId));
-    const root =
-      topLevel.find(node => collapseWhitespace(axText(node.role)) === 'RootWebArea') ?? topLevel[0];
+    const documentRoots = topLevel.filter(
+      node => collapseWhitespace(axText(node.role)) === 'RootWebArea'
+    );
+    // A root that is an owner node in this tree belongs to a child frame, not to this document.
+    const ownDocumentRoots = documentRoots.filter(
+      node => node.backendDOMNodeId === undefined || !owners.has(node.backendDOMNodeId)
+    );
+    // Multiple anchored top-level document roots, or multiple unanchored ones, render nothing.
+    // A tree without any top-level document root falls back to the first top-level node.
+    const anchoredDocumentRoots = ownDocumentRoots.filter(
+      node => node.backendDOMNodeId !== undefined
+    );
+    const [firstTopLevel] = topLevel;
+    const [onlyAnchoredDocumentRoot] = anchoredDocumentRoots;
+    const [onlyOwnDocumentRoot] = ownDocumentRoots;
+    let root: AxNode | undefined = undefined;
+
+    if (documentRoots.length === 0) {
+      root = firstTopLevel;
+    } else if (anchoredDocumentRoots.length === 1) {
+      root = onlyAnchoredDocumentRoot;
+    } else if (anchoredDocumentRoots.length === 0 && ownDocumentRoots.length === 1) {
+      root = onlyOwnDocumentRoot;
+    }
 
     if (root !== undefined) {
       visit(root, depth, false);

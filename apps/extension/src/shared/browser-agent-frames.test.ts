@@ -949,6 +949,27 @@ describe('scoped snapshot', () => {
     expect(snapshot.lines).toStrictEqual([{ depth: 0, name: 'Submit', ref: 'e2', role: 'button' }]);
   });
 
+  it('ignores an extra top-level document root that precedes the document root', () => {
+    const snapshot = buildScopedSnapshot({
+      ownerFrameByBackendNodeId: new Map(),
+      readableTrees: new Map(),
+      topNodes: [
+        { childIds: ['6'], nodeId: '5', role: { value: 'RootWebArea' } },
+        {
+          backendDOMNodeId: 11,
+          name: { value: 'other document text' },
+          nodeId: '6',
+          role: { value: 'StaticText' },
+        },
+        { backendDOMNodeId: 1, childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+        { backendDOMNodeId: 2, name: { value: 'Submit' }, nodeId: '2', role: { value: 'button' } },
+      ],
+      withheld: new Map(),
+    });
+
+    expect(snapshot.lines).toStrictEqual([{ depth: 0, name: 'Submit', ref: 'e2', role: 'button' }]);
+  });
+
   it('ignores an extra top-level subtree that precedes the document root', () => {
     const snapshot = buildScopedSnapshot({
       ownerFrameByBackendNodeId: new Map(),
@@ -968,6 +989,81 @@ describe('scoped snapshot', () => {
     });
 
     expect(snapshot.lines).toStrictEqual([{ depth: 0, name: 'Submit', ref: 'e2', role: 'button' }]);
+  });
+
+  it('renders nothing when the only top-level document root belongs to a child frame', () => {
+    const snapshot = buildScopedSnapshot({
+      ownerFrameByBackendNodeId: new Map([[1, 'f1']]),
+      readableTrees: new Map(),
+      topNodes: [
+        {
+          backendDOMNodeId: 3,
+          name: { value: 'unrelated text' },
+          nodeId: '3',
+          role: { value: 'StaticText' },
+        },
+        { backendDOMNodeId: 1, childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+        {
+          backendDOMNodeId: 2,
+          name: { value: 'child text' },
+          nodeId: '2',
+          role: { value: 'StaticText' },
+        },
+      ],
+      withheld: new Map(),
+    });
+
+    expect(snapshot.lines).toStrictEqual([]);
+  });
+
+  it('renders nothing when every top-level document root belongs to a child frame', () => {
+    const snapshot = buildScopedSnapshot({
+      ownerFrameByBackendNodeId: new Map([
+        [1, 'f1'],
+        [4, 'f2'],
+      ]),
+      readableTrees: new Map(),
+      topNodes: [
+        { backendDOMNodeId: 1, childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+        {
+          backendDOMNodeId: 2,
+          name: { value: 'child text' },
+          nodeId: '2',
+          role: { value: 'StaticText' },
+        },
+        { backendDOMNodeId: 4, childIds: ['5'], nodeId: '4', role: { value: 'RootWebArea' } },
+        {
+          backendDOMNodeId: 5,
+          name: { value: 'other child text' },
+          nodeId: '5',
+          role: { value: 'StaticText' },
+        },
+      ],
+      withheld: new Map(),
+    });
+
+    expect(snapshot.lines).toStrictEqual([]);
+  });
+
+  it('renders nothing when several anchored top-level document roots are present', () => {
+    const snapshot = buildScopedSnapshot({
+      ownerFrameByBackendNodeId: new Map(),
+      readableTrees: new Map(),
+      topNodes: [
+        { backendDOMNodeId: 5, childIds: ['6'], nodeId: '5', role: { value: 'RootWebArea' } },
+        {
+          backendDOMNodeId: 11,
+          name: { value: 'other document text' },
+          nodeId: '6',
+          role: { value: 'StaticText' },
+        },
+        { backendDOMNodeId: 1, childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+        { backendDOMNodeId: 2, name: { value: 'Submit' }, nodeId: '2', role: { value: 'button' } },
+      ],
+      withheld: new Map(),
+    });
+
+    expect(snapshot.lines).toStrictEqual([]);
   });
 
   it('never renders the label or inlined children of an unknown frame node', () => {

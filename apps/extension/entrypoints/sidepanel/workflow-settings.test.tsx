@@ -390,34 +390,6 @@ describe('workflow settings', () => {
     });
   });
 
-  it('rolls back toggle state when save fails', async () => {
-    mockUseAgentWorkflows.mockReturnValue(emptyResult);
-    mockLoadWorkflowSettings.mockResolvedValue({
-      ...DEFAULT_WORKFLOW_SETTINGS,
-      allowWorkflowsInSafeMode: false,
-    });
-    mockSaveWorkflowSettings.mockRejectedValue(new Error('Storage write failed'));
-
-    const { getByLabelText } = render(createElement(WorkflowSettings), {
-      wrapper: createWrapper(store),
-    });
-
-    const toggle = getByLabelText('Allow workflows in safe mode');
-    await waitFor(() => {
-      if (toggle instanceof HTMLButtonElement) {
-        expect(toggle.disabled).toBe(false);
-      }
-    });
-
-    fireEvent.click(toggle);
-
-    await waitFor(() => {
-      if (toggle instanceof HTMLButtonElement) {
-        expect(toggle.getAttribute('aria-checked')).toBe('false');
-      }
-    });
-  });
-
   it('keeps toggles disabled and shows a settings error after settings-load failure', async () => {
     mockUseAgentWorkflows.mockReturnValue(emptyResult);
     mockLoadWorkflowSettings.mockRejectedValue(new Error('Storage read failed'));

@@ -910,14 +910,14 @@ export async function lookupCustomRouterStatuses(
   context: CustomRouterStatusRequest,
   source: CatalogSource & { now?: Date }
 ): Promise<CustomRouterStatusResponse> {
-  const [result] = await lookupCustomRouterStatusesBatch(
+  const [result] = await lookupCustomRouterStatusesBatchDetailed(
     db,
     [context],
     new Map<AutoRouter, PolicySettingSource>([[context.baseRouter, config]]),
     source
   );
   if (!result) throw new Error('missing custom-router status result');
-  if (!result.ok) throw new Error(result.error);
+  if (!result.ok) throw result.cause ?? new Error(result.error);
   const { ok: _ok, ...response } = result;
   return response;
 }
@@ -1078,6 +1078,14 @@ function batchErrorMessage(error: unknown): string {
   return formatError(error).error;
 }
 
+type DetailedCustomRouterStatus =
+  | Extract<CustomRouterStatusBatchItem, { ok: true }>
+  | { ok: false; error: string; cause?: unknown };
+
+function failedStatus(error: unknown): { ok: false; error: string; cause: unknown } {
+  return { ok: false, error: batchErrorMessage(error), cause: error };
+}
+
 /**
  * Batch variant of {@link lookupCustomRouterStatuses}: positionally aligned with `requests`,
  * sharing benchmark config, catalog, cutover, profile and owner reads across the batch. An
@@ -1090,8 +1098,18 @@ export async function lookupCustomRouterStatusesBatch(
   configs: ReadonlyMap<AutoRouter, PolicySettingSource>,
   source: CatalogSource & { now?: Date }
 ): Promise<CustomRouterStatusBatchItem[]> {
+  const results = await lookupCustomRouterStatusesBatchDetailed(db, requests, configs, source);
+  return results.map(result => (result.ok ? result : { ok: false, error: result.error }));
+}
+
+async function lookupCustomRouterStatusesBatchDetailed(
+  db: D1Database,
+  requests: readonly CustomRouterStatusRequest[],
+  configs: ReadonlyMap<AutoRouter, PolicySettingSource>,
+  source: CatalogSource & { now?: Date }
+): Promise<DetailedCustomRouterStatus[]> {
   if (requests.length === 0) return [];
-  const results = new Array<CustomRouterStatusBatchItem | undefined>(requests.length);
+  const results = new Array<DetailedCustomRouterStatus | undefined>(requests.length);
   const active: {
     index: number;
     context: CustomRouterStatusRequest;
@@ -1108,7 +1126,7 @@ export async function lookupCustomRouterStatusesBatch(
     }
     active.push({ index, context, config });
   });
-  if (active.length === 0) return results as CustomRouterStatusBatchItem[];
+  if (active.length === 0) return results as DetailedCustomRouterStatus[];
 
   const measuredAsModelsForItems = (
     items: readonly { context: CustomRouterStatusRequest }[]
@@ -1134,12 +1152,12 @@ export async function lookupCustomRouterStatusesBatch(
   const catalogOutcome = needsCatalog
     ? fetchBenchmarkModelCatalog(source.catalogEnv, source.fetchImpl).then(
         catalog => ({ ok: true as const, catalog }),
-        (error: unknown) => ({ ok: false as const, error: batchErrorMessage(error) })
+        (error: unknown) => ({ ok: false as const, error })
       )
     : Promise.resolve({ ok: true as const, catalog: null });
   const cutoverOutcome = readBenchmarkCutover(db).then(
     cutoverAt => ({ ok: true as const, cutoverAt }),
-    (error: unknown) => ({ ok: false as const, error: batchErrorMessage(error) })
+    (error: unknown) => ({ ok: false as const, error })
   );
   const activeByBaseRouter = new Map<AutoRouter, typeof active>();
   for (const item of active) {
@@ -1220,16 +1238,16 @@ export async function lookupCustomRouterStatusesBatch(
 
   const pending = active.filter(item => {
     if (!catalogResult.ok && contextNeedsCatalog(item.context)) {
-      results[item.index] = { ok: false, error: catalogResult.error };
+      results[item.index] = failedStatus(catalogResult.error);
       return false;
     }
     if (!cutoverResult.ok) {
-      results[item.index] = { ok: false, error: cutoverResult.error };
+      results[item.index] = failedStatus(cutoverResult.error);
       return false;
     }
     return true;
   });
-  if (pending.length === 0) return results as CustomRouterStatusBatchItem[];
+  if (pending.length === 0) return results as DetailedCustomRouterStatus[];
 
   const byBaseRouter = new Map<AutoRouter, typeof pending>();
   for (const item of pending) {
@@ -1262,8 +1280,8 @@ export async function lookupCustomRouterStatusesBatch(
         }
       }
     } catch (error) {
-      const message = batchErrorMessage(error);
-      for (const item of items) results[item.index] = { ok: false, error: message };
+      const failure = failedStatus(error);
+      for (const item of items) results[item.index] = failure;
       return;
     }
 
@@ -1284,7 +1302,7 @@ export async function lookupCustomRouterStatusesBatch(
         );
         resolvedItems.push({ index: item.index, context: item.context, resolved });
       } catch (error) {
-        results[item.index] = { ok: false, error: batchErrorMessage(error) };
+        results[item.index] = failedStatus(error);
       }
     }
     if (resolvedItems.length === 0) return;
@@ -1315,7 +1333,7 @@ export async function lookupCustomRouterStatusesBatch(
     // each failure is confined to the items that needed the failed read.
     const platformRowsOutcome = loadProfileRowsForPairs(db, baseRouter, allPairs).then(
       rows => ({ ok: true as const, rows: groupPlatformRows(rows) }),
-      (error: unknown) => ({ ok: false as const, error: batchErrorMessage(error) })
+      (error: unknown) => ({ ok: false as const, error })
     );
     const ownerReadsOutcome = Promise.all(
       [...owners.values()].map(async group => {
@@ -1392,7 +1410,7 @@ export async function lookupCustomRouterStatusesBatch(
             reads: { clientRows, paidRequestedPairs, legacy, benchmarkSummaries },
           };
         } catch (error) {
-          return { ok: false as const, group, error: batchErrorMessage(error) };
+          return { ok: false as const, group, error };
         }
       })
     );
@@ -1401,16 +1419,16 @@ export async function lookupCustomRouterStatusesBatch(
       ownerReadsOutcome,
     ]);
     if (!platformRowsResult.ok) {
-      const message = platformRowsResult.error;
-      for (const item of resolvedItems) results[item.index] = { ok: false, error: message };
+      const failure = failedStatus(platformRowsResult.error);
+      for (const item of resolvedItems) results[item.index] = failure;
       return;
     }
     const platformRows = platformRowsResult.rows;
     for (const ownerRead of ownerReads) {
       if (!ownerRead.ok) {
-        const message = ownerRead.error;
+        const failure = failedStatus(ownerRead.error);
         for (const item of ownerRead.group.items) {
-          results[item.index] = { ok: false, error: message };
+          results[item.index] = failure;
         }
         continue;
       }
@@ -1445,7 +1463,7 @@ export async function lookupCustomRouterStatusesBatch(
   await Promise.all(
     [...byBaseRouter].map(([baseRouter, items]) => processBaseRouter(baseRouter, items))
   );
-  return results as CustomRouterStatusBatchItem[];
+  return results as DetailedCustomRouterStatus[];
 }
 
 /**

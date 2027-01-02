@@ -654,6 +654,19 @@ async function applyPageCrossings(
     ioLimiter
   );
 
+  // A sibling page window may have reserved some of these cache entries while
+  // its own prefetch chunks are still in flight. Wait for those reads without
+  // holding an I/O slot: observations waiting on a deferred while occupying a
+  // slot could take every slot and starve the KV chunks that resolve it.
+  await Promise.allSettled(
+    eligible.flatMap(({ sample }) => {
+      const pending = episodeReads.get(
+        episodeCacheKey(scope, sample.provider, sample.model, sample.clientName)
+      );
+      return pending ? [pending] : [];
+    })
+  );
+
   await forEachWithConcurrency(
     eligible,
     async ({ key, sample, alert }) => {

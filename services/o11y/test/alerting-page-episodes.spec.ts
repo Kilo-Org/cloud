@@ -1082,6 +1082,104 @@ describe('evaluateAlerts SLO page episodes', () => {
     ).toHaveLength(0);
   });
 
+  it('does not deadlock when a sibling page window awaits episode reads across more than six KV chunks', async () => {
+    const models = Array.from({ length: 706 }, (_, index) => `m${index}`);
+    const lastModels = models.slice(700).reverse();
+    const aboveRow = (model: string) => ({
+      provider: 'openai',
+      model,
+      client_name: 'kilo-gateway',
+      weighted_errors: 1_000,
+      weighted_total: 10_000,
+    });
+    const kv = makeKv();
+    const typed = kv as unknown as {
+      get: (key: string | string[]) => Promise<string | null | Map<string, string | null>>;
+    };
+    const baseGet = typed.get;
+    const bulkGates = Array.from({ length: 7 }, () => createDeferred());
+    const startedBulkCalls = new Set<number>();
+    const startedWaiters: Array<() => void> = [];
+    let episodeBulkIndex = 0;
+    typed.get = async keyOrKeys => {
+      if (
+        Array.isArray(keyOrKeys) &&
+        keyOrKeys.length > 0 &&
+        keyOrKeys.every(key => key.startsWith('o11y:episode:page:error_rate:'))
+      ) {
+        const index = episodeBulkIndex++;
+        if (index < bulkGates.length) {
+          startedBulkCalls.add(index);
+          for (const waiter of startedWaiters.splice(0)) waiter();
+          await bulkGates[index].promise;
+        }
+      }
+      return baseGet(keyOrKeys);
+    };
+    const waitForBulkCall = async (index: number): Promise<void> => {
+      while (!startedBulkCalls.has(index)) {
+        await new Promise<void>(resolve => startedWaiters.push(resolve));
+      }
+    };
+    const long30Gate = createDeferred();
+    const { fetchFn } = makeFetch({
+      mode: 'empty',
+      backlog: 0,
+      rows: sql => {
+        if (!sql.includes("blob4 = '1'")) return [];
+        if (sql.includes("INTERVAL '30' MINUTE") || sql.includes("INTERVAL '3' MINUTE")) {
+          return lastModels.map(aboveRow);
+        }
+        return models.map(aboveRow);
+      },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = fetchUrl(input);
+        if (url.endsWith('/analytics_engine/sql')) {
+          const sql = requestBody(init);
+          if (sql.includes("blob4 = '1'") && sql.includes("INTERVAL '30' MINUTE")) {
+            await long30Gate.promise;
+          }
+        }
+        return fetchFn(input, init);
+      })
+    );
+    const configs = models.map(model => ({ ...errorConfig, model }));
+    const evaluation = evaluateAlerts(makeEnv(kv, makeConfigNamespace(configs, [])));
+    const evaluationOutcome = evaluation.then(
+      () => 'resolved',
+      err => `rejected: ${err instanceof Error ? err.message : String(err)}`
+    );
+
+    try {
+      // Hold the 30m window's query so the 5m window reserves every episode
+      // key and starts its first chunks first.
+      await waitForBulkCall(4);
+      long30Gate.resolve();
+      await waitForBulkCall(5);
+      bulkGates[0].resolve();
+      await waitForBulkCall(6);
+      // Let the 30m window finish its queries and reach its observation phase.
+      await new Promise(resolve => setTimeout(resolve, 10));
+      for (const gate of bulkGates.slice(1)) gate.resolve();
+
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const outcome = await Promise.race([
+        evaluationOutcome,
+        new Promise<string>(resolve => {
+          timer = setTimeout(() => resolve('timeout'), 3_000);
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      expect(outcome).toBe('resolved');
+    } finally {
+      long30Gate.resolve();
+      for (const gate of bulkGates) gate.resolve();
+    }
+  });
+
   it('falls back to single-key episode reads when a page-crossing bulk read fails', async () => {
     const models = ['m0', 'm1'];
     const kv = makeKv();

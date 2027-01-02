@@ -625,4 +625,304 @@ describe('verifyKiloSessionToken (apps/web is the trust anchor)', () => {
     });
     expect(missingLogs[0]).not.toContain(claimToken);
   });
+
+  it('coalesces concurrent cold-start misses and clones identities', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const expiresAt = Math.floor(Date.now() / 1000) + 60;
+    const authority = {
+      version: 1 as const,
+      ownerId: 'user-7',
+      parentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+      organizationId: null,
+      authorizationId: '22222222-2222-4222-8222-222222222222',
+      expiresAt,
+    };
+    const { calls, fetchImpl } = fetchStub(async () => {
+      await gate;
+      return Response.json({ id: 'user-7', cloudAgentAuthority: authority });
+    });
+    const base = { webBaseUrl: 'https://app.kilo.ai', token: 'coalesce-token', fetchImpl };
+    const originator = verifyKiloSessionToken({
+      ...base,
+      trace: {
+        traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        spanId: '00f067aa0ba902b7',
+      },
+    });
+    const joiner = verifyKiloSessionToken(base);
+    expect(calls).toHaveLength(1);
+    release();
+    const [first, second] = await Promise.all([originator, joiner]);
+    expect(calls).toHaveLength(1);
+    expect(first).toEqual({ kiloUserId: 'user-7', cloudAgentAuthority: authority });
+    expect(second).toEqual(first);
+    first!.kiloUserId = 'mutated';
+    first!.cloudAgentAuthority!.ownerId = 'mutated';
+    expect(second!.kiloUserId).toBe('user-7');
+    expect(second!.cloudAgentAuthority!.ownerId).toBe('user-7');
+    expect(await verifyKiloSessionToken(base)).toEqual({
+      kiloUserId: 'user-7',
+      cloudAgentAuthority: authority,
+    });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('coalesces concurrent misses right after the cache TTL expires', async () => {
+    let nowMs = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let firstCall = true;
+    const { calls, fetchImpl } = fetchStub(async () => {
+      if (firstCall) {
+        firstCall = false;
+        return Response.json({ id: 'user-7' });
+      }
+      await gate;
+      return Response.json({ id: 'user-7' });
+    });
+    const options = {
+      webBaseUrl: 'https://app.kilo.ai',
+      token: 'ttl-coalesce-token',
+      fetchImpl,
+    };
+    await verifyKiloSessionToken(options);
+    nowMs += 5_001;
+    const a = verifyKiloSessionToken(options);
+    const b = verifyKiloSessionToken(options);
+    expect(calls).toHaveLength(2);
+    release();
+    expect(await Promise.all([a, b])).toEqual([{ kiloUserId: 'user-7' }, { kiloUserId: 'user-7' }]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('coalesces concurrent failures without caching and logs once', async () => {
+    const logs = captureErrorLogs();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let outcome: 'fail' | 'ok' = 'fail';
+    const { calls, fetchImpl } = fetchStub(async () => {
+      if (outcome === 'fail') {
+        await gate;
+        return new Response('unauthorized', { status: 401 });
+      }
+      return Response.json({ id: 'user-7' });
+    });
+    const options = {
+      webBaseUrl: 'https://app.kilo.ai',
+      token: 'failure-coalesce-token',
+      fetchImpl,
+    };
+    const a = verifyKiloSessionToken(options);
+    const b = verifyKiloSessionToken(options);
+    expect(calls).toHaveLength(1);
+    release();
+    expect(await Promise.all([a, b])).toEqual([null, null]);
+    expect(calls).toHaveLength(1);
+    expect(parseSingleLog(logs)).toEqual({
+      event: 'kilo_mcp.session_token_verify.failed',
+      reason: 'http_error',
+      status: 401,
+    });
+    outcome = 'ok';
+    expect(await verifyKiloSessionToken(options)).toEqual({ kiloUserId: 'user-7' });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('bounds tracked flights without evicting live work', async () => {
+    const releases: Array<() => void> = [];
+    const { calls, fetchImpl } = fetchStub(
+      async () =>
+        new Promise<Response>(resolve => {
+          releases.push(() => resolve(Response.json({ id: 'user-7' })));
+        })
+    );
+    const optionsFor = (index: number) => ({
+      webBaseUrl: 'https://app.kilo.ai',
+      token: `bounded-flight-${index}`,
+      fetchImpl,
+    });
+    const originators = Array.from({ length: 256 }, (_, index) =>
+      verifyKiloSessionToken(optionsFor(index))
+    );
+    expect(calls).toHaveLength(256);
+    const trackedJoiner = verifyKiloSessionToken(optionsFor(0));
+    expect(calls).toHaveLength(256);
+    const overflow = verifyKiloSessionToken(optionsFor(256));
+    expect(calls).toHaveLength(257);
+    // The overflow token was not tracked, so another call for it starts its own lookup.
+    const overflowAgain = verifyKiloSessionToken(optionsFor(256));
+    expect(calls).toHaveLength(258);
+    // Tracking the overflow did not evict the live flight for token 0.
+    const liveAfterOverflow = verifyKiloSessionToken(optionsFor(0));
+    expect(calls).toHaveLength(258);
+    for (const release of releases) release();
+    const results = await Promise.all([
+      ...originators,
+      trackedJoiner,
+      liveAfterOverflow,
+      overflow,
+      overflowAgain,
+    ]);
+    expect(calls).toHaveLength(258);
+    for (const result of results) expect(result).toEqual({ kiloUserId: 'user-7' });
+  });
+
+  it('prunes expired flights before tracking an overflow request', async () => {
+    let nowMs = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    const releases: Array<() => void> = [];
+    const { calls, fetchImpl } = fetchStub(
+      async () =>
+        new Promise<Response>(resolve => {
+          releases.push(() => resolve(Response.json({ id: 'user-7' })));
+        })
+    );
+    const optionsFor = (index: number) => ({
+      webBaseUrl: 'https://app.kilo.ai',
+      token: `pruned-flight-${index}`,
+      fetchImpl,
+    });
+    const originators = Array.from({ length: 256 }, (_, index) =>
+      verifyKiloSessionToken(optionsFor(index))
+    );
+    expect(calls).toHaveLength(256);
+    nowMs += 6_001;
+    const afterDeadline = verifyKiloSessionToken(optionsFor(256));
+    expect(calls).toHaveLength(257);
+    // After pruning expired entries, the new request is tracked and coalesces.
+    const joiner = verifyKiloSessionToken(optionsFor(256));
+    expect(calls).toHaveLength(257);
+    for (const release of releases) release();
+    const results = await Promise.all([...originators, afterDeadline, joiner]);
+    expect(calls).toHaveLength(257);
+    for (const result of results) expect(result).toEqual({ kiloUserId: 'user-7' });
+  });
+
+  it('fences waiting joiners and cache writes across clearKiloSessionTokenCache()', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let responseNumber = 0;
+    const { calls, fetchImpl } = fetchStub(async () => {
+      responseNumber += 1;
+      if (responseNumber === 1) {
+        await gate;
+        return Response.json({ id: 'pre-clear' });
+      }
+      return Response.json({ id: 'post-clear' });
+    });
+    const options = {
+      webBaseUrl: 'https://app.kilo.ai',
+      token: 'generation-token',
+      fetchImpl,
+    };
+    const originator = verifyKiloSessionToken(options);
+    const joiner = verifyKiloSessionToken(options);
+    expect(calls).toHaveLength(1);
+    clearKiloSessionTokenCache();
+    expect(await joiner).toBeNull();
+    release();
+    expect(await originator).toEqual({ kiloUserId: 'pre-clear' });
+    expect(await verifyKiloSessionToken(options)).toEqual({ kiloUserId: 'post-clear' });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('does not let a late pre-clear failure evict a post-clear cached identity', async () => {
+    const logs = captureErrorLogs();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let callNumber = 0;
+    const { calls, fetchImpl } = fetchStub(async () => {
+      callNumber += 1;
+      if (callNumber === 1) {
+        await gate;
+        return new Response('unauthorized', { status: 401 });
+      }
+      return Response.json({ id: 'post-clear' });
+    });
+    const options = {
+      webBaseUrl: 'https://app.kilo.ai',
+      token: 'generation-eviction-token',
+      fetchImpl,
+    };
+    const stale = verifyKiloSessionToken(options);
+    expect(calls).toHaveLength(1);
+    clearKiloSessionTokenCache();
+    expect(await verifyKiloSessionToken(options)).toEqual({ kiloUserId: 'post-clear' });
+    expect(calls).toHaveLength(2);
+    release();
+    expect(await stale).toBeNull();
+    expect(logs).toHaveLength(1);
+    expect(await verifyKiloSessionToken(options)).toEqual({ kiloUserId: 'post-clear' });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('cleans up the tracked flight when verification throws unexpectedly', async () => {
+    const logs = captureErrorLogs();
+    const { calls, fetchImpl } = fetchStub(async () => Response.json({ id: 'user-7' }));
+    let shouldThrow = true;
+    const throwingOptions = {
+      webBaseUrl: 'https://app.kilo.ai',
+      token: 'unexpected-throw-token',
+      get fetchImpl() {
+        if (shouldThrow) {
+          shouldThrow = false;
+          throw new Error('unexpected fetch access failure');
+        }
+        return fetchImpl;
+      },
+    };
+    expect(await verifyKiloSessionToken(throwingOptions)).toBeNull();
+    expect(calls).toHaveLength(0);
+    expect(parseSingleLog(logs)).toEqual({
+      event: 'kilo_mcp.session_token_verify.failed',
+      reason: 'fetch_error',
+      errorName: 'Error',
+    });
+    expect(
+      await verifyKiloSessionToken({
+        webBaseUrl: 'https://app.kilo.ai',
+        token: 'unexpected-throw-token',
+        fetchImpl,
+      })
+    ).toEqual({ kiloUserId: 'user-7' });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('expires a stale flight at its deadline so waiting joiners stop polling', async () => {
+    let nowMs = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const { calls, fetchImpl } = fetchStub(async () => {
+      await gate;
+      return Response.json({ id: 'user-7' });
+    });
+    const options = {
+      webBaseUrl: 'https://app.kilo.ai',
+      token: 'deadline-token',
+      fetchImpl,
+    };
+    const originator = verifyKiloSessionToken(options);
+    const joiner = verifyKiloSessionToken(options);
+    expect(calls).toHaveLength(1);
+    nowMs += 6_001;
+    expect(await joiner).toBeNull();
+    release();
+    expect(await originator).toEqual({ kiloUserId: 'user-7' });
+  });
 });

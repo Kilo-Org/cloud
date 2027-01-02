@@ -1,11 +1,17 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   EnvironmentForSession,
+  EnvironmentOwner,
   EnvironmentReference,
   MergeProfileConfigurationArgs,
   MergeProfileConfigurationResult,
 } from '@kilocode/cloud-agent-profile';
 import type { NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
+import type { Env } from '../types.js';
+import {
+  ENVIRONMENT_SECRET_READ_RECORD_TIMEOUT_MS,
+  recordEnvironmentSecretRead,
+} from '../environment-secret-reads.js';
 import type { V1ResolvedPlacement } from './admission.js';
 import {
   environmentFromLoad,
@@ -935,5 +941,171 @@ describe('the profile merge of a sandbox resolution', () => {
       }
     ).catch((error: unknown) => error);
     expect(failure).toMatchObject({ status: 403, code: 'profile_access_denied' });
+  });
+});
+
+// Deterministic fixtures: user ids are case-sensitive, organization and environment ids are
+// canonical lowercase UUIDs.
+const SEED_TIME_MS = 1_700_000_000_000;
+const MARKER_USER: EnvironmentOwner = { type: 'user', id: 'Owner-Case-Sensitive' };
+const MARKER_ORG: EnvironmentOwner = {
+  type: 'organization',
+  id: '00000000-0000-4000-8000-000000000001',
+};
+const MARKER_ENVIRONMENT_ID = '00000000-0000-4000-8000-000000000002';
+const UPPER_MARKER_ENVIRONMENT_ID = MARKER_ENVIRONMENT_ID.toUpperCase();
+
+type RecordSecretRead = (input: { ownerType: string; ownerId: string }) => Promise<void>;
+
+function makeMarkerEnv(recordSecretRead: RecordSecretRead) {
+  const recordSecretReadMock = vi.fn(recordSecretRead);
+  const getByName = vi.fn(() => ({ recordSecretRead: recordSecretReadMock }));
+  const env = {
+    ENVIRONMENT_BUILD: { getByName },
+  } as unknown as Pick<Env, 'ENVIRONMENT_BUILD'>;
+  return { env, getByName, recordSecretReadMock };
+}
+
+/** Observe a promise without leaving a rejected branch unhandled or hanging the test. */
+function settle<T>(promise: Promise<T>) {
+  return promise.then(
+    value => ({ status: 'fulfilled' as const, value }),
+    error => ({ status: 'rejected' as const, error })
+  );
+}
+
+describe('recordEnvironmentSecretRead', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('times out a never-settling marker write at the default 5s deadline with one attempt', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(SEED_TIME_MS);
+    const pendingWrite = new Promise<void>(() => {});
+    const { env, getByName, recordSecretReadMock } = makeMarkerEnv(() => pendingWrite);
+
+    const pending = settle(recordEnvironmentSecretRead(env, MARKER_USER, MARKER_ENVIRONMENT_ID));
+
+    await vi.advanceTimersByTimeAsync(ENVIRONMENT_SECRET_READ_RECORD_TIMEOUT_MS - 1);
+    await expect(Promise.race([pending, Promise.resolve('still-pending' as const)])).resolves.toBe(
+      'still-pending'
+    );
+
+    await vi.advanceTimersByTimeAsync(1);
+    const outcome = await Promise.race([pending, Promise.resolve('still-pending' as const)]);
+
+    expect(outcome).not.toBe('still-pending');
+    if (outcome === 'still-pending') throw new Error('unreachable');
+    expect(outcome.status).toBe('rejected');
+    if (outcome.status !== 'rejected') throw new Error('unreachable');
+    expect(outcome.error).toBeInstanceOf(DOMException);
+    expect((outcome.error as DOMException).name).toBe('TimeoutError');
+    expect(getByName).toHaveBeenCalledTimes(1);
+    expect(recordSecretReadMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds an explicit deadlineAt and never retries the write', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(SEED_TIME_MS);
+    const pendingWrite = new Promise<void>(() => {});
+    const { env, recordSecretReadMock } = makeMarkerEnv(() => pendingWrite);
+    const deadlineAt = SEED_TIME_MS + 750;
+
+    const pending = settle(
+      recordEnvironmentSecretRead(env, MARKER_USER, MARKER_ENVIRONMENT_ID, deadlineAt)
+    );
+
+    await vi.advanceTimersByTimeAsync(749);
+    const beforeDeadline = await Promise.race([pending, Promise.resolve('still-pending' as const)]);
+    expect(beforeDeadline).toBe('still-pending');
+
+    await vi.advanceTimersByTimeAsync(1);
+    const outcome = await Promise.race([pending, Promise.resolve('still-pending' as const)]);
+
+    expect(outcome).not.toBe('still-pending');
+    if (outcome === 'still-pending' || outcome.status !== 'rejected') {
+      throw new Error('expected a TimeoutError rejection');
+    }
+    expect((outcome.error as DOMException).name).toBe('TimeoutError');
+    expect(recordSecretReadMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an already-expired deadline without invoking the stub', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(SEED_TIME_MS);
+    const { env, getByName, recordSecretReadMock } = makeMarkerEnv(async () => {});
+
+    const outcome = await settle(
+      recordEnvironmentSecretRead(env, MARKER_USER, MARKER_ENVIRONMENT_ID, SEED_TIME_MS - 1)
+    );
+
+    expect(outcome.status).toBe('rejected');
+    if (outcome.status !== 'rejected') throw new Error('unreachable');
+    expect((outcome.error as DOMException).name).toBe('TimeoutError');
+    expect(getByName).not.toHaveBeenCalled();
+    expect(recordSecretReadMock).not.toHaveBeenCalled();
+  });
+
+  it('normalizes organization and environment ids while preserving user-id casing', async () => {
+    const { env, getByName, recordSecretReadMock } = makeMarkerEnv(async () => {});
+
+    await recordEnvironmentSecretRead(env, MARKER_ORG, UPPER_MARKER_ENVIRONMENT_ID);
+    expect(getByName).toHaveBeenNthCalledWith(1, MARKER_ENVIRONMENT_ID.toLowerCase());
+    expect(recordSecretReadMock).toHaveBeenNthCalledWith(1, {
+      ownerType: 'organization',
+      ownerId: MARKER_ORG.id.toLowerCase(),
+    });
+
+    await recordEnvironmentSecretRead(env, MARKER_USER, UPPER_MARKER_ENVIRONMENT_ID);
+    expect(getByName).toHaveBeenNthCalledWith(2, MARKER_ENVIRONMENT_ID.toLowerCase());
+    expect(recordSecretReadMock).toHaveBeenNthCalledWith(2, {
+      ownerType: 'user',
+      ownerId: MARKER_USER.id,
+    });
+  });
+
+  it('propagates an immediate marker write failure without retrying', async () => {
+    const failure = Object.assign(new Error('Durable Object unavailable'), { retryable: true });
+    const { env, recordSecretReadMock } = makeMarkerEnv(async () => {
+      throw failure;
+    });
+
+    const outcome = await settle(
+      recordEnvironmentSecretRead(env, MARKER_USER, MARKER_ENVIRONMENT_ID)
+    );
+
+    expect(outcome).toEqual({ status: 'rejected', error: failure });
+    expect(recordSecretReadMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports the deadline once and leaves no unhandled late rejection', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(SEED_TIME_MS);
+    const late = Promise.withResolvers<void>();
+    const { env } = makeMarkerEnv(() => late.promise);
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const pending = settle(recordEnvironmentSecretRead(env, MARKER_USER, MARKER_ENVIRONMENT_ID));
+      await vi.advanceTimersByTimeAsync(ENVIRONMENT_SECRET_READ_RECORD_TIMEOUT_MS);
+      const outcome = await Promise.race([pending, Promise.resolve('still-pending' as const)]);
+
+      expect(outcome).not.toBe('still-pending');
+      if (outcome === 'still-pending' || outcome.status !== 'rejected') {
+        throw new Error('expected a TimeoutError rejection');
+      }
+      expect((outcome.error as DOMException).name).toBe('TimeoutError');
+
+      late.reject(new Error('late marker write failure'));
+      await vi.advanceTimersByTimeAsync(0);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
   });
 });

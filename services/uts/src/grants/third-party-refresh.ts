@@ -15,6 +15,7 @@ import {
   thirdPartyRotatedTokens,
 } from '../db/schema';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
+import { preparedHoldAccountMaskSql } from '../subjects/predicates';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   serviceAccountDelegationAdmitted,
@@ -157,7 +158,15 @@ export async function lockCurrentSelectedOrgMcpGrant(
     .innerJoin(clientSource, eq(clientSource.clientId, family.clientId))
     .innerJoin(consent, eq(consent.id, family.consentId))
     .leftJoin(token, eq(token.familyId, family.id))
-    .innerJoin(accounts, and(eq(accounts.id, family.accountId), eq(accounts.status, 'active')))
+    .innerJoin(
+      accounts,
+      and(
+        eq(accounts.id, family.accountId),
+        authorityFenceChecked
+          ? eq(accounts.status, 'active')
+          : sql<boolean>`(${accounts.status} = 'active' OR ${preparedHoldAccountMaskSql(accounts.status, accounts.id)})`
+      )
+    )
     .where(filters)
     .for('update', { of: [family] });
   const browserId = source?.browserId ?? null;

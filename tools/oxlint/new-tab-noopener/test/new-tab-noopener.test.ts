@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const fixtureDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
+const repositoryRoot = path.join(fixtureDirectory, '..', '..', '..', '..');
 const oxlintBinary = path.join(
   fixtureDirectory,
   '..',
@@ -23,6 +24,48 @@ type OxlintOutput = {
     readonly message: string;
     readonly labels: readonly { readonly span: { readonly offset: number } }[];
   }[];
+};
+
+const stripJsonComments = (input: string): string => {
+  let output = '';
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < input.length; index++) {
+    const char = input[index];
+    if (inString) {
+      output += char;
+      if (escaped) {
+        escaped = false;
+      } else if (char === '\\') {
+        escaped = true;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      output += char;
+      continue;
+    }
+    if (char === '/' && input[index + 1] === '/') {
+      while (index < input.length && input[index] !== '\n') {
+        index++;
+      }
+      output += '\n';
+      continue;
+    }
+    if (char === '/' && input[index + 1] === '*') {
+      index += 2;
+      while (index < input.length && !(input[index] === '*' && input[index + 1] === '/')) {
+        index++;
+      }
+      index++;
+      continue;
+    }
+    output += char;
+  }
+  return output;
 };
 
 const runOxlint = (fixture: string) => {
@@ -70,6 +113,26 @@ test('reports new-tab links and window.open calls missing noopener or noreferrer
   );
   assert.equal(expected.length, 34);
   assert.equal(exitCode, 1);
+});
+
+test('applies the rule to all web component TSX files outside tests and fixtures', () => {
+  const config = JSON.parse(
+    stripJsonComments(readFileSync(path.join(repositoryRoot, '.oxlintrc.json'), 'utf8'))
+  ) as {
+    overrides?: readonly {
+      files?: readonly string[];
+      excludeFiles?: readonly string[];
+      rules?: Record<string, string>;
+    }[];
+  };
+  const overrides = (config.overrides ?? []).filter(
+    override => override.rules?.['new-tab-noopener/require-noopener-noreferrer'] === 'error'
+  );
+
+  assert.equal(overrides.length, 1);
+  assert.deepEqual(overrides[0].files, ['apps/web/src/components/**/*.tsx']);
+  assert.ok(overrides[0].excludeFiles?.includes('**/*.test.tsx'));
+  assert.ok(overrides[0].excludeFiles?.includes('**/fixtures/**/*.tsx'));
 });
 
 test('accepts same-tab links, non-window open calls, and calls with both tokens', async () => {

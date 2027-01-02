@@ -33,7 +33,7 @@ const discovered = (over: Partial<RemoteMcpServerState> = {}): RemoteMcpServerSt
 });
 
 describe('the remote server rows', () => {
-  it('gives every remote row enable, edit and delete', () => {
+  it('gives every remote row its identity and status', () => {
     const rows = remoteServerRows(
       [stored()],
       [discovered({ status: 'ready', toolCount: 3, retryable: false })]
@@ -49,8 +49,6 @@ describe('the remote server rows', () => {
         toolCount: 3,
         retry: false,
         signIn: false,
-        canEdit: true,
-        canDelete: true,
       },
     ]);
   });

@@ -25,4 +25,7 @@ export const voiceInputController = createVoiceInputController(
 // transcription has to surface the mic button without an app restart.
 subscribeToGatewayTranscriptionEnabled(() => {
   voiceInputController.refreshAvailability();
+  if (!isGatewayTranscriptionEnabled()) {
+    voiceInputController.abortEngine('gateway');
+  }
 });

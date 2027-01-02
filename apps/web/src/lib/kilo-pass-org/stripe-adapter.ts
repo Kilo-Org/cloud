@@ -24,10 +24,8 @@ import {
 import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { getOrganizationPaymentTrustMetadata } from '@/lib/organizations/organization-billing';
 import {
-  handleKiloPassInvoiceCreated,
   SERVICE_FEE_FAILURE_APPLICATION,
   type KiloPassInvoiceCreatedDependencies,
-  type KiloPassInvoiceCreatedResult,
   type KiloPassInvoiceCreatedStripe,
 } from '@/lib/service-fees/invoice-created';
 import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
@@ -229,49 +227,6 @@ async function lookupOrganizationKiloPassPurchaseChannel(
     return agreement.purchaseChannel;
   }
   return null;
-}
-
-/**
- * Attach at most one non-discountable service fee to a self-service org Kilo
- * Pass draft invoice. The fee is calculated from the aggregate net Kilo Pass
- * product only; seats and existing fee lines are excluded. Exact-organization
- * exemption is used with no hierarchy inheritance. Tax-unapproved and other
- * fee-domain failures persist `missed` and return normally.
- *
- * Used by `createOrganizationKiloPassCheckout`, which already holds the draft
- * invoice id. `handleUpdateSeatCount` must not call this: it previews, decides,
- * and persists outside the seat advisory lock, then attaches only the prepared
- * invoice item with `attachPreparedOrganizationKiloPassServiceFee`.
- * Resolve the pass item with `resolveOrganizationKiloPassSubscriptionItem`
- * instead of first-non-seat; this attach never changes the bound item, period,
- * quantity, or capacity.
- */
-export async function attachOrganizationKiloPassServiceFeeToDraftInvoice(
-  params: OrganizationKiloPassServiceFeeAttachment
-): Promise<KiloPassInvoiceCreatedResult> {
-  const createdStores = params.store === undefined ? createServiceFeeStores() : undefined;
-  const store = params.store ?? createdStores?.assessments;
-  if (store === undefined) {
-    throw new Error('organization Kilo Pass service-fee store is unavailable');
-  }
-  return handleKiloPassInvoiceCreated({
-    invoice: params.invoice,
-    stripe: params.stripe ?? (await defaultInvoiceCreatedStripe()),
-    store,
-    deps: {
-      findEffectiveExemption: createdStores
-        ? async (organizationId, at) =>
-            getEffectiveOrganizationServiceFeeExemption({
-              store: createdStores.exemptions,
-              organizationId,
-              at,
-            })
-        : undefined,
-      getOrganizationPurchaseChannel: lookupOrganizationKiloPassPurchaseChannel,
-      ...params.deps,
-      ownsSynchronousAttachment: true,
-    },
-  });
 }
 
 export type OrganizationKiloPassSeatCapacityStripe = InvoiceLineItemListClient & {
@@ -714,16 +669,6 @@ async function defaultSeatCapacityStripe(): Promise<OrganizationKiloPassSeatCapa
     invoices: stripe.invoices,
     invoiceItems: stripe.invoiceItems,
     prices: stripe.prices,
-  };
-}
-
-async function defaultInvoiceCreatedStripe(): Promise<KiloPassInvoiceCreatedStripe> {
-  const stripe = await getStripeClient();
-  return {
-    prices: stripe.prices,
-    invoices: stripe.invoices,
-    invoiceItems: stripe.invoiceItems,
-    subscriptions: stripe.subscriptions,
   };
 }
 

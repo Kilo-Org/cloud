@@ -9,6 +9,13 @@ import {
 } from '@kilocode/app-shared/observability';
 import { USAGE_WRITER_TELEMETRY } from '@kilocode/worker-utils';
 import { registerAlertingConfigRoutes } from '../src/alerting/config-routes';
+import {
+  MAX_QUEUE_ID_CACHE_ENTRIES,
+  QUEUE_ID_CACHE_TTL_MS,
+  USAGE_QUEUE_NAME,
+  clearUsageQueueIdCache,
+  queryUsageQueueBacklog,
+} from '../src/alerting/usage-queue-backlog-query';
 import { readUsageWriterCounts } from '../src/alerting/usage-writer-counts';
 import { createAxiomClient } from '../src/signals/axiom';
 import { STS_ENV, o11yBearer, stsJwks } from './sts-request-auth';
@@ -29,7 +36,40 @@ const table = {
   ],
 };
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  clearUsageQueueIdCache();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const QUEUE_ID = 'a'.repeat(32);
+
+function queueEnv(accountId: string): Parameters<typeof queryUsageQueueBacklog>[0] {
+  return {
+    O11Y_CF_ACCOUNT_ID: accountId,
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    STS: stsBundle({ O11Y_CF_CONTAINERS_API_TOKEN: 'fixture' }),
+  };
+}
+
+function queueResponse(queueId: string, name = USAGE_QUEUE_NAME) {
+  return Response.json({
+    success: true,
+    result: [{ queue_id: queueId, queue_name: name }],
+    result_info: { total_pages: 1 },
+  });
+}
+
+function metricsResponse(backlog: number) {
+  return Response.json({
+    success: true,
+    result: { backlog_count: backlog, backlog_bytes: 100, oldest_message_timestamp_ms: 0 },
+  });
+}
+
+function urlOf(input: RequestInfo | URL): string {
+  return input instanceof Request ? input.url : input.toString();
+}
 
 it('queries one fixed minute per observation bucket and rejects partial or missing aggregates', async () => {
   const start = Date.UTC(2026, 1, 1);
@@ -91,6 +131,216 @@ it.each([
   expect(await readUsageWriterCounts(createAxiomClient(fetcher, 'fixture'), Date.now())).toBeNull();
 });
 
+it('reuses one queue ID lookup across repeated polls while fetching live metrics', async () => {
+  const calls: string[] = [];
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = urlOf(input);
+    calls.push(url);
+    if (url.includes('queues?name=')) return queueResponse(QUEUE_ID);
+    if (url.endsWith(`/queues/${QUEUE_ID}/metrics`)) return metricsResponse(10);
+    throw new Error('Unexpected request');
+  });
+
+  const queryEnv = queueEnv('account-repeat');
+  for (let i = 0; i < 3; i++) {
+    const result = await queryUsageQueueBacklog(queryEnv);
+    expect(result.queueId).toBe(QUEUE_ID);
+    expect(result.backlogCount).toBe(10);
+  }
+
+  expect(calls.filter(url => url.includes('queues?name='))).toHaveLength(1);
+  expect(calls.filter(url => url.endsWith('/metrics'))).toHaveLength(3);
+});
+
+it('coalesces concurrent cold queue ID lookups into a single upstream call', async () => {
+  let lookupCalls = 0;
+  let metricsCalls = 0;
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = urlOf(input);
+    if (url.includes('queues?name=')) {
+      lookupCalls++;
+      return queueResponse(QUEUE_ID);
+    }
+    if (url.endsWith(`/queues/${QUEUE_ID}/metrics`)) {
+      metricsCalls++;
+      return metricsResponse(5);
+    }
+    throw new Error('Unexpected request');
+  });
+
+  const queryEnv = queueEnv('account-concurrent');
+  const results = await Promise.all([
+    queryUsageQueueBacklog(queryEnv),
+    queryUsageQueueBacklog(queryEnv),
+    queryUsageQueueBacklog(queryEnv),
+  ]);
+
+  expect(results.map(result => result.queueId)).toEqual([QUEUE_ID, QUEUE_ID, QUEUE_ID]);
+  expect(lookupCalls).toBe(1);
+  expect(metricsCalls).toBe(3);
+});
+
+it('evicts a failed queue ID lookup so the next poll retries', async () => {
+  let lookupCalls = 0;
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = urlOf(input);
+    if (url.includes('queues?name=')) {
+      lookupCalls++;
+      if (lookupCalls === 1) return new Response('unavailable', { status: 503 });
+      return queueResponse(QUEUE_ID);
+    }
+    if (url.endsWith(`/queues/${QUEUE_ID}/metrics`)) return metricsResponse(7);
+    throw new Error('Unexpected request');
+  });
+
+  const queryEnv = queueEnv('account-lookup-failure');
+  await expect(queryUsageQueueBacklog(queryEnv)).rejects.toThrow('Queue lookup request failed');
+  const result = await queryUsageQueueBacklog(queryEnv);
+  expect(result.backlogCount).toBe(7);
+  expect(lookupCalls).toBe(2);
+});
+
+it('refreshes the queue ID lookup after TTL expiry and explicit invalidation', async () => {
+  let lookupCalls = 0;
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = urlOf(input);
+    if (url.includes('queues?name=')) {
+      lookupCalls++;
+      return queueResponse(QUEUE_ID);
+    }
+    if (url.endsWith(`/queues/${QUEUE_ID}/metrics`)) return metricsResponse(3);
+    throw new Error('Unexpected request');
+  });
+
+  const start = 1_000_000;
+  const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+  const queryEnv = queueEnv('account-ttl');
+
+  await queryUsageQueueBacklog(queryEnv);
+  expect(lookupCalls).toBe(1);
+
+  now.mockReturnValue(start + QUEUE_ID_CACHE_TTL_MS - 1);
+  await queryUsageQueueBacklog(queryEnv);
+  expect(lookupCalls).toBe(1);
+
+  now.mockReturnValue(start + QUEUE_ID_CACHE_TTL_MS);
+  await queryUsageQueueBacklog(queryEnv);
+  expect(lookupCalls).toBe(2);
+
+  clearUsageQueueIdCache('account-ttl');
+  await queryUsageQueueBacklog(queryEnv);
+  expect(lookupCalls).toBe(3);
+
+  clearUsageQueueIdCache();
+  await queryUsageQueueBacklog(queryEnv);
+  expect(lookupCalls).toBe(4);
+});
+
+it('evicts a stale cached queue ID when metrics fail so the next poll re-resolves', async () => {
+  const oldId = 'a'.repeat(32);
+  const newId = 'b'.repeat(32);
+  let currentId = oldId;
+  let failMetrics = false;
+  let lookupCalls = 0;
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = urlOf(input);
+    if (url.includes('queues?name=')) {
+      lookupCalls++;
+      return queueResponse(currentId);
+    }
+    if (url.endsWith(`/queues/${oldId}/metrics`)) {
+      if (failMetrics) return new Response('gone', { status: 404 });
+      return metricsResponse(1);
+    }
+    if (url.endsWith(`/queues/${newId}/metrics`)) return metricsResponse(2);
+    throw new Error('Unexpected request');
+  });
+
+  const queryEnv = queueEnv('account-metrics-failure');
+  expect((await queryUsageQueueBacklog(queryEnv)).queueId).toBe(oldId);
+  expect(lookupCalls).toBe(1);
+
+  currentId = newId;
+  failMetrics = true;
+  await expect(queryUsageQueueBacklog(queryEnv)).rejects.toThrow('Queue metrics request failed');
+  const result = await queryUsageQueueBacklog(queryEnv);
+  expect(result.queueId).toBe(newId);
+  expect(result.backlogCount).toBe(2);
+  expect(lookupCalls).toBe(2);
+});
+
+it('isolates cached queue IDs by account', async () => {
+  const ids: Record<string, string> = {
+    'account-a': 'a'.repeat(32),
+    'account-b': 'b'.repeat(32),
+  };
+  const lookupCalls = new Map<string, number>();
+  const metricsIds: string[] = [];
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = urlOf(input);
+    const account = url.match(/\/accounts\/([^/]+)\//)?.[1] ?? '';
+    if (url.includes('queues?name=')) {
+      lookupCalls.set(account, (lookupCalls.get(account) ?? 0) + 1);
+      return queueResponse(ids[account]);
+    }
+    const metricsId = url.match(/\/queues\/([^/]+)\/metrics$/)?.[1];
+    if (metricsId) {
+      metricsIds.push(metricsId);
+      return metricsResponse(4);
+    }
+    throw new Error('Unexpected request');
+  });
+
+  const envA = queueEnv('account-a');
+  const envB = queueEnv('account-b');
+  expect((await queryUsageQueueBacklog(envA)).queueId).toBe(ids['account-a']);
+  expect((await queryUsageQueueBacklog(envB)).queueId).toBe(ids['account-b']);
+  expect((await queryUsageQueueBacklog(envA)).queueId).toBe(ids['account-a']);
+  expect((await queryUsageQueueBacklog(envB)).queueId).toBe(ids['account-b']);
+
+  expect(lookupCalls.get('account-a')).toBe(1);
+  expect(lookupCalls.get('account-b')).toBe(1);
+  expect(metricsIds).toEqual([
+    ids['account-a'],
+    ids['account-b'],
+    ids['account-a'],
+    ids['account-b'],
+  ]);
+});
+
+it('evicts the least recently used queue ID entry at capacity', async () => {
+  const lookupCalls = new Map<string, number>();
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = urlOf(input);
+    const account = url.match(/\/accounts\/([^/]+)\//)?.[1] ?? '';
+    if (url.includes('queues?name=')) {
+      lookupCalls.set(account, (lookupCalls.get(account) ?? 0) + 1);
+      return queueResponse(QUEUE_ID);
+    }
+    if (url.endsWith(`/queues/${QUEUE_ID}/metrics`)) return metricsResponse(6);
+    throw new Error('Unexpected request');
+  });
+
+  const accounts = Array.from(
+    { length: MAX_QUEUE_ID_CACHE_ENTRIES + 1 },
+    (_, index) => `account-${index}`
+  );
+  for (const account of accounts.slice(0, MAX_QUEUE_ID_CACHE_ENTRIES)) {
+    await queryUsageQueueBacklog(queueEnv(account));
+  }
+  // Refresh account-0 so account-1 becomes the oldest entry.
+  await queryUsageQueueBacklog(queueEnv(accounts[0]));
+  await queryUsageQueueBacklog(queueEnv(accounts[MAX_QUEUE_ID_CACHE_ENTRIES]));
+
+  expect(lookupCalls.get(accounts[0])).toBe(1);
+  expect(lookupCalls.get(accounts[1])).toBe(1);
+
+  await queryUsageQueueBacklog(queueEnv(accounts[0]));
+  expect(lookupCalls.get(accounts[0])).toBe(1);
+
+  await queryUsageQueueBacklog(queueEnv(accounts[1]));
+  expect(lookupCalls.get(accounts[1])).toBe(2);
+});
 it('authenticates both live reads and returns only the requested observation', async () => {
   const app = new Hono<{ Bindings: Env }>();
   registerAlertingConfigRoutes(app);

@@ -2,22 +2,8 @@ import {
   toCondition,
   toCurrentAllocation,
   toCurrentAllocations,
-  toDetailPresentation,
-  toOrgKiloPassTerms,
   toSetupAllocations,
-  toSetupTerms,
 } from './mappers';
-import type { OrgKiloPassTerms } from './types';
-
-const starterTerms: OrgKiloPassTerms = {
-  tier: 'tier_19',
-  tierName: 'Starter',
-  pricePerPassUsd: 19,
-  baseCreditsPerPassUsd: 19,
-  bonusCreditsPerPassUsd: 4,
-  unlockSpendPerPassUsd: 19,
-  bonusMode: 'after_base',
-};
 
 describe('organization Kilo Pass mappers', () => {
   test('maps processing conditions onto customer-facing conditions', () => {
@@ -96,32 +82,6 @@ describe('organization Kilo Pass mappers', () => {
       organizationName: 'Engineering',
       baseCreditsUsd: 0,
       kind: 'child',
-    });
-  });
-
-  test('uses versioned API terms', () => {
-    const apiTerms = {
-      ...starterTerms,
-      tier: 'tier_49' as const,
-      tierName: 'Pro (negotiated)',
-      pricePerPassUsd: 39,
-    };
-
-    expect(toOrgKiloPassTerms({ tier: 'tier_49', terms: apiTerms })).toBe(apiTerms);
-  });
-
-  test('uses setup terms from the API', () => {
-    const apiTerms = [starterTerms];
-
-    expect(toSetupTerms({ paidSeatCount: 6, terms: apiTerms })).toBe(apiTerms);
-  });
-
-  test('resolves detail presentation from versioned fields', () => {
-    const apiTerms = { ...starterTerms, tierName: 'Starter (legacy)' };
-
-    expect(toDetailPresentation({ tier: 'tier_19', terms: apiTerms, cadence: 'yearly' })).toEqual({
-      terms: apiTerms,
-      cadence: 'yearly',
     });
   });
 

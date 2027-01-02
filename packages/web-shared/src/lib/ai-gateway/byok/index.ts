@@ -56,9 +56,12 @@ async function deriveModelInferenceUserByokProviders(
   vercelModelId: string,
   vercelModelMetadata: GatewayModelMap
 ): Promise<UserByokProviderId[]> {
+  const vercelModel = Object.hasOwn(vercelModelMetadata, vercelModelId)
+    ? vercelModelMetadata[vercelModelId]
+    : undefined;
   const providers: UserByokProviderId[] = [
     ...new Set(
-      vercelModelMetadata[vercelModelId]?.endpoints
+      vercelModel?.endpoints
         .map(ep => getVercelUserByokProviderIdForEndpoint(ep.provider_name ?? ep.tag))
         .filter(providerId => providerId !== undefined) ?? []
     ),

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
-import React, { act, createElement } from 'react';
+import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { installLinkedomDom } from './linkedom-test-utils';
 import {
   getLatestSandboxStatus,
   publishSandboxStatusDisconnected,
@@ -151,51 +151,9 @@ describe('sandbox status push fan-out', () => {
   });
 });
 
-type LinkedomParseHtml = (html: string) => {
-  document: Document;
-  window: typeof globalThis & { Event: typeof Event };
-};
-
-function installDom() {
-  const requireFromHere = createRequire(__filename);
-  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-  const { parseHTML } = requireFromNext('linkedom') as { parseHTML: LinkedomParseHtml };
-  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
-  const globals = globalThis as typeof globalThis & Record<string, unknown>;
-  const previous = new Map<string, PropertyDescriptor | undefined>();
-  for (const name of ['window', 'document', 'HTMLElement', 'Element', 'Node', 'Event', 'self']) {
-    previous.set(name, Object.getOwnPropertyDescriptor(globals, name));
-  }
-  const replacements = {
-    React,
-    window,
-    document,
-    self: window,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Event: window.Event,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  for (const [name, value] of Object.entries(replacements)) {
-    Object.defineProperty(globals, name, { value, configurable: true, writable: true });
-  }
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-  return {
-    container,
-    cleanup: () => {
-      for (const [name, descriptor] of previous) {
-        if (descriptor) Object.defineProperty(globals, name, descriptor);
-        else Reflect.deleteProperty(globals, name);
-      }
-    },
-  };
-}
-
 describe('useSandboxStatus', () => {
   let root: Root;
-  let dom: ReturnType<typeof installDom>;
+  let dom: ReturnType<typeof installLinkedomDom>;
   let observed: { scopeId: string | null; value: SandboxStatusSnapshot | null };
 
   function Probe({ scopeId }: { scopeId: string | null }) {
@@ -209,7 +167,7 @@ describe('useSandboxStatus', () => {
   }
 
   beforeEach(() => {
-    dom = installDom();
+    dom = installLinkedomDom();
     root = createRoot(dom.container);
     observed = { scopeId: null, value: null };
   });

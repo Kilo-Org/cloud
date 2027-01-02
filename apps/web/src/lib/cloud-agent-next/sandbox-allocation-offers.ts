@@ -4,7 +4,6 @@ import { TRPCError } from '@trpc/server';
 import {
   UNSUPPORTED_REVIEW_COMPUTE_PROVIDER_REASON,
   getSandboxAllocation,
-  isReviewComputeAllocation,
   reviewComputeAllocationReason,
   sandboxAllocationSchema,
   sandboxSelectionCapabilitiesSchema,
@@ -235,15 +234,6 @@ export function assertAllocationOffered(
   if (reason) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: reason });
   }
-}
-
-/**
- * Whether an allocation is eligible for code reviews under the shared rule in
- * `@kilocode/worker-utils/sandbox-allocation`.
- */
-export function allocationSupportsCodeReview(allocation: string): boolean {
-  const parsed = sandboxAllocationSchema.safeParse(allocation);
-  return parsed.success && isReviewComputeAllocation(parsed.data);
 }
 
 /**

@@ -1,5 +1,6 @@
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
 import type { Harness } from './harness.js';
+import { KILO_ACTIVITY_DIRECTORY_LIMIT } from '../kilo-api.js';
 import { withTimeoutAndAbort } from '../utils.js';
 import type { KiloFeedEvent } from './kilo-event-feed.js';
 import type { HarnessActivityEvent } from './harness-activity.js';
@@ -137,7 +138,7 @@ export function createRuntimeActivity(options: RuntimeActivityOptions) {
   ): void {
     if (lifetime.signal.aborted || event.nativeRuntimeId !== options.nativeRuntimeId) return;
     if (event.directory) directories.add(event.directory);
-    if (directories.size > 64) {
+    if (directories.size > KILO_ACTIVITY_DIRECTORY_LIMIT) {
       fault('activity_capacity');
       return;
     }

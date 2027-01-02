@@ -106,130 +106,187 @@ export async function dispatchDueOwners(
   discoveredRemediationAttempts: number;
   enqueuedRemediationMessages: number;
 }> {
-  const { db, reconciliation } = await runDispatcherStage({
-    stage: 'stale_analysis_queue_reconciliation',
-    dispatchId,
-    env,
-    operation: async () => {
-      const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
-      const reconciliation = await reconcileStaleAnalysisQueueRows(db);
-      return { db, reconciliation };
-    },
-    successTags: ({ reconciliation }) => ({
-      requeued_pending_count: reconciliation.requeuedPendingCount,
-      failed_running_count: reconciliation.failedRunningCount,
-    }),
-  });
+  const pendingQueueSends: Promise<void>[] = [];
+  const launchQueueSend = (
+    stage: DispatcherStage,
+    operation: () => Promise<void>,
+    successTags: () => Record<string, number>
+  ) => {
+    const promise = runDispatcherStage({ stage, dispatchId, env, operation, successTags });
+    // Keep rejections observed until all pending sends settle at the end of the dispatch.
+    promise.catch(() => {});
+    pendingQueueSends.push(promise);
+  };
 
-  const now = Date.now();
-  const { commandLifecycleConfig, commandReconciliation } = await runDispatcherStage({
-    stage: 'stale_command_reconciliation',
-    dispatchId,
-    env,
-    operation: async () => {
-      const commandLifecycleConfig = getSecurityAgentCommandLifecycleConfig(env);
-      const commandReconciliation = await reconcileStaleSecurityAgentCommands(db, {
-        acceptedBefore: new Date(now - commandLifecycleConfig.acceptedCommandTimeoutMs),
-        runningBefore: new Date(now - commandLifecycleConfig.runningCommandTimeoutMs),
-      });
-      return { commandLifecycleConfig, commandReconciliation };
-    },
-    successTags: ({ commandReconciliation }) => ({
-      stale_accepted_command_count: commandReconciliation.staleAccepted.length,
-      stale_running_command_count: commandReconciliation.staleRunning.length,
-    }),
-  });
-
-  logStalledCommands(commandReconciliation);
-
-  const remediationReconciliation = await runDispatcherStage({
-    stage: 'stale_remediation_launch_reconciliation',
-    dispatchId,
-    env,
-    operation: () =>
-      recoverStaleRemediationLaunchAttempts(db, {
-        env,
-        claimedBefore: new Date(now - REMEDIATION_LAUNCH_RECLAIM_TIMEOUT_MS),
-        ctx,
+  const runSequentialStages = async () => {
+    const { db, reconciliation } = await runDispatcherStage({
+      stage: 'stale_analysis_queue_reconciliation',
+      dispatchId,
+      env,
+      operation: async () => {
+        const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
+        const reconciliation = await reconcileStaleAnalysisQueueRows(db);
+        return { db, reconciliation };
+      },
+      successTags: ({ reconciliation }) => ({
+        requeued_pending_count: reconciliation.requeuedPendingCount,
+        failed_running_count: reconciliation.failedRunningCount,
       }),
-    successTags: result => ({
-      requeued_stale_remediation_launch_count: result.requeuedCount,
-      failed_stale_remediation_launch_count: result.failedCount,
-      cancelled_stale_remediation_launch_count: result.cancelledCount,
-    }),
-  });
+    });
 
-  const deletedCommandCount = await runDispatcherStage({
-    stage: 'retained_command_deletion',
-    dispatchId,
-    env,
-    operation: () =>
-      deleteRetainedSecurityAgentCommands(
-        db,
-        new Date(now - commandLifecycleConfig.commandRetentionMs)
-      ),
-    successTags: count => ({ deleted_terminal_command_count: count }),
-  });
-
-  const owners = await runDispatcherStage({
-    stage: 'due_owner_discovery',
-    dispatchId,
-    env,
-    operation: () => discoverDueOwners(db, DISPATCH_OWNER_LIMIT),
-    successTags: result => ({ discovered_owner_count: result.length }),
-  });
-
-  const messages = owners.map(owner => ({
-    body: {
-      ownerType: owner.type,
-      ownerId: owner.id,
+    const now = Date.now();
+    const owners = await runDispatcherStage({
+      stage: 'due_owner_discovery',
       dispatchId,
-      enqueuedAt: new Date().toISOString(),
-    },
-    contentType: 'json' as const,
-  }));
+      env,
+      operation: () => discoverDueOwners(db, DISPATCH_OWNER_LIMIT),
+      successTags: result => ({ discovered_owner_count: result.length }),
+    });
 
-  await runDispatcherStage({
-    stage: 'owner_queue_sends',
-    dispatchId,
-    env,
-    operation: async () => {
-      for (let i = 0; i < messages.length; i += QUEUE_SEND_BATCH_LIMIT) {
-        await env.OWNER_QUEUE.sendBatch(messages.slice(i, i + QUEUE_SEND_BATCH_LIMIT));
-      }
-    },
-    successTags: () => ({ enqueued_owner_message_count: messages.length }),
-  });
+    const messages = owners.map(owner => ({
+      body: {
+        ownerType: owner.type,
+        ownerId: owner.id,
+        dispatchId,
+        enqueuedAt: new Date().toISOString(),
+      },
+      contentType: 'json' as const,
+    }));
 
-  const remediationAttemptIds = await runDispatcherStage({
-    stage: 'remediation_attempt_discovery',
-    dispatchId,
-    env,
-    operation: () => discoverQueuedRemediationAttempts(db, DISPATCH_REMEDIATION_ATTEMPT_LIMIT),
-    successTags: result => ({ discovered_remediation_attempt_count: result.length }),
-  });
-  const remediationMessages = remediationAttemptIds.map(attemptId => ({
-    body: {
-      attemptId,
+    launchQueueSend(
+      'owner_queue_sends',
+      async () => {
+        for (let i = 0; i < messages.length; i += QUEUE_SEND_BATCH_LIMIT) {
+          await env.OWNER_QUEUE.sendBatch(messages.slice(i, i + QUEUE_SEND_BATCH_LIMIT));
+        }
+      },
+      () => ({ enqueued_owner_message_count: messages.length })
+    );
+
+    const { commandLifecycleConfig, commandReconciliation } = await runDispatcherStage({
+      stage: 'stale_command_reconciliation',
       dispatchId,
-      enqueuedAt: new Date().toISOString(),
-    },
-    contentType: 'json' as const,
-  }));
+      env,
+      operation: async () => {
+        const commandLifecycleConfig = getSecurityAgentCommandLifecycleConfig(env);
+        const commandReconciliation = await reconcileStaleSecurityAgentCommands(db, {
+          acceptedBefore: new Date(now - commandLifecycleConfig.acceptedCommandTimeoutMs),
+          runningBefore: new Date(now - commandLifecycleConfig.runningCommandTimeoutMs),
+        });
+        return { commandLifecycleConfig, commandReconciliation };
+      },
+      successTags: ({ commandReconciliation }) => ({
+        stale_accepted_command_count: commandReconciliation.staleAccepted.length,
+        stale_running_command_count: commandReconciliation.staleRunning.length,
+      }),
+    });
 
-  await runDispatcherStage({
-    stage: 'remediation_queue_sends',
-    dispatchId,
-    env,
-    operation: async () => {
-      for (let i = 0; i < remediationMessages.length; i += QUEUE_SEND_BATCH_LIMIT) {
-        await env.REMEDIATION_ATTEMPT_QUEUE.sendBatch(
-          remediationMessages.slice(i, i + QUEUE_SEND_BATCH_LIMIT)
-        );
-      }
-    },
-    successTags: () => ({ enqueued_remediation_message_count: remediationMessages.length }),
-  });
+    logStalledCommands(commandReconciliation);
+
+    const remediationReconciliation = await runDispatcherStage({
+      stage: 'stale_remediation_launch_reconciliation',
+      dispatchId,
+      env,
+      operation: () =>
+        recoverStaleRemediationLaunchAttempts(db, {
+          env,
+          claimedBefore: new Date(now - REMEDIATION_LAUNCH_RECLAIM_TIMEOUT_MS),
+          ctx,
+        }),
+      successTags: result => ({
+        requeued_stale_remediation_launch_count: result.requeuedCount,
+        failed_stale_remediation_launch_count: result.failedCount,
+        cancelled_stale_remediation_launch_count: result.cancelledCount,
+      }),
+    });
+
+    const remediationAttemptIds = await runDispatcherStage({
+      stage: 'remediation_attempt_discovery',
+      dispatchId,
+      env,
+      operation: () => discoverQueuedRemediationAttempts(db, DISPATCH_REMEDIATION_ATTEMPT_LIMIT),
+      successTags: result => ({ discovered_remediation_attempt_count: result.length }),
+    });
+
+    const remediationMessages = remediationAttemptIds.map(attemptId => ({
+      body: {
+        attemptId,
+        dispatchId,
+        enqueuedAt: new Date().toISOString(),
+      },
+      contentType: 'json' as const,
+    }));
+
+    launchQueueSend(
+      'remediation_queue_sends',
+      async () => {
+        for (let i = 0; i < remediationMessages.length; i += QUEUE_SEND_BATCH_LIMIT) {
+          await env.REMEDIATION_ATTEMPT_QUEUE.sendBatch(
+            remediationMessages.slice(i, i + QUEUE_SEND_BATCH_LIMIT)
+          );
+        }
+      },
+      () => ({ enqueued_remediation_message_count: remediationMessages.length })
+    );
+
+    const deletedCommandCount = await runDispatcherStage({
+      stage: 'retained_command_deletion',
+      dispatchId,
+      env,
+      operation: () =>
+        deleteRetainedSecurityAgentCommands(
+          db,
+          new Date(now - commandLifecycleConfig.commandRetentionMs)
+        ),
+      successTags: count => ({ deleted_terminal_command_count: count }),
+    });
+
+    return {
+      reconciliation,
+      commandReconciliation,
+      remediationReconciliation,
+      deletedCommandCount,
+      owners,
+      messages,
+      remediationAttemptIds,
+      remediationMessages,
+    };
+  };
+
+  let stageResults: Awaited<ReturnType<typeof runSequentialStages>> | undefined;
+  let stageFailure: unknown;
+  let failed = false;
+  try {
+    stageResults = await runSequentialStages();
+  } catch (error) {
+    failed = true;
+    stageFailure = error;
+  }
+
+  const settledQueueSends = await Promise.allSettled(pendingQueueSends);
+  if (failed) {
+    throw stageFailure;
+  }
+  const rejectedQueueSend = settledQueueSends.find(
+    (result): result is PromiseRejectedResult => result.status === 'rejected'
+  );
+  if (rejectedQueueSend) {
+    throw rejectedQueueSend.reason;
+  }
+  if (!stageResults) {
+    throw stageFailure;
+  }
+
+  const {
+    reconciliation,
+    commandReconciliation,
+    remediationReconciliation,
+    deletedCommandCount,
+    owners,
+    messages,
+    remediationAttemptIds,
+    remediationMessages,
+  } = stageResults;
 
   logger
     .withTags({

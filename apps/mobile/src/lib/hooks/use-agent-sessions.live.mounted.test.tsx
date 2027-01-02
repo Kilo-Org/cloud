@@ -376,7 +376,15 @@ describe('live query presentation and refresh contracts', () => {
   it('posts an app-owned needs-input notification from a cached raise and dismisses it when answered', async () => {
     state.mountSync = true;
     client.setQueryData(QUERY_KEY, {
-      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      sessions: [
+        makeCached({
+          id: 'ses_1',
+          title: 'Fix the bug',
+          status: 'question',
+          statusUpdatedAt: '2026-09-18T21:00:00.000Z',
+          organizationId: null,
+        }),
+      ],
     });
     await render();
     await waitForNotification(() => {
@@ -396,8 +404,14 @@ describe('live query presentation and refresh contracts', () => {
     await act(async () => {
       client.setQueryData(QUERY_KEY, {
         sessions: [
-          makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' }),
-          makeCached({ id: 'ses_2', status: 'running' }),
+          makeCached({
+            id: 'ses_1',
+            title: 'Fix the bug',
+            status: 'question',
+            statusUpdatedAt: '2026-09-18T21:00:00.000Z',
+            organizationId: null,
+          }),
+          makeCached({ id: 'ses_2', status: 'running', organizationId: null }),
         ],
       });
       await flush();
@@ -409,7 +423,14 @@ describe('live query presentation and refresh contracts', () => {
 
     await act(async () => {
       client.setQueryData(QUERY_KEY, {
-        sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'running' })],
+        sessions: [
+          makeCached({
+            id: 'ses_1',
+            title: 'Fix the bug',
+            status: 'running',
+            organizationId: null,
+          }),
+        ],
       });
       await flush();
     });
@@ -418,10 +439,103 @@ describe('live query presentation and refresh contracts', () => {
     });
   });
 
+  it('withholds raising rows outside the active personal context and publishes matching rows', async () => {
+    state.mountSync = true;
+    client.setQueryData(QUERY_KEY, {
+      sessions: [
+        makeCached({
+          id: 'personal',
+          title: 'Mine',
+          status: 'question',
+          organizationId: null,
+        }),
+        makeCached({ id: 'unattributed', title: 'Unattributed', status: 'question' }),
+        makeCached({
+          id: 'other-org',
+          title: 'Elsewhere',
+          status: 'permission',
+          organizationId: 'org-other',
+        }),
+      ],
+    });
+    await render();
+    await waitForNotification(() => {
+      expect(state.scheduleNotificationAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ identifier: 'needs-input:personal' })
+      );
+    });
+    expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    expect(state.scheduleNotificationAsync.mock.calls.map(c => c[0].identifier)).toEqual([
+      'needs-input:personal',
+    ]);
+    expect(getPostedNeedsInputEntry('unattributed')).toBeUndefined();
+    expect(getPostedNeedsInputEntry('other-org')).toBeUndefined();
+
+    // A standing notification whose row loses its organization attribution is
+    // dismissed rather than preserved under the active context.
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, {
+        sessions: [makeCached({ id: 'personal', title: 'Mine', status: 'question' })],
+      });
+      await flush();
+    });
+    await waitForNotification(() => {
+      expect(state.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:personal');
+    });
+  });
+
+  it('withholds raising rows from other contexts in an organization scope and publishes matching rows', async () => {
+    state.organization.organizationId = 'org-1';
+    state.mountSync = true;
+    client.setQueryData(makeActiveSessionsQueryKey('org-1'), {
+      sessions: [
+        makeCached({
+          id: 'org-mine',
+          title: 'Org session',
+          status: 'question',
+          organizationId: 'org-1',
+        }),
+        makeCached({ id: 'org-unattributed', title: 'Unattributed', status: 'question' }),
+        makeCached({
+          id: 'org-other',
+          title: 'Elsewhere',
+          status: 'question',
+          organizationId: 'org-2',
+        }),
+        makeCached({
+          id: 'org-personal',
+          title: 'Personal',
+          status: 'permission',
+          organizationId: null,
+        }),
+      ],
+    });
+    await render();
+    await waitForNotification(() => {
+      expect(state.scheduleNotificationAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ identifier: 'needs-input:org-mine' })
+      );
+    });
+    expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    expect(state.scheduleNotificationAsync.mock.calls.map(c => c[0].identifier)).toEqual([
+      'needs-input:org-mine',
+    ]);
+    expect(getPostedNeedsInputEntry('org-unattributed')).toBeUndefined();
+    expect(getPostedNeedsInputEntry('org-other')).toBeUndefined();
+    expect(getPostedNeedsInputEntry('org-personal')).toBeUndefined();
+  });
+
   it('keeps the planner row when an external clear drops only the posted marker', async () => {
     state.mountSync = true;
     client.setQueryData(QUERY_KEY, {
-      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      sessions: [
+        makeCached({
+          id: 'ses_1',
+          title: 'Fix the bug',
+          status: 'question',
+          organizationId: null,
+        }),
+      ],
     });
     await render();
     await waitForNotification(() => {
@@ -431,15 +545,27 @@ describe('live query presentation and refresh contracts', () => {
     clearPostedNeedsInputNotification('ses_1');
     await act(async () => {
       client.setQueryData(QUERY_KEY, {
-        sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+        sessions: [
+          makeCached({
+            id: 'ses_1',
+            title: 'Fix the bug',
+            status: 'question',
+            organizationId: null,
+          }),
+        ],
       });
       await flush();
     });
     await act(async () => {
       client.setQueryData(QUERY_KEY, {
         sessions: [
-          makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' }),
-          makeCached({ id: 'ses_2', status: 'running' }),
+          makeCached({
+            id: 'ses_1',
+            title: 'Fix the bug',
+            status: 'question',
+            organizationId: null,
+          }),
+          makeCached({ id: 'ses_2', status: 'running', organizationId: null }),
         ],
       });
       await flush();
@@ -454,7 +580,14 @@ describe('live query presentation and refresh contracts', () => {
   it('does not duplicate a server carrier after an OS swipe is detected', async () => {
     state.mountSync = true;
     client.setQueryData(QUERY_KEY, {
-      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      sessions: [
+        makeCached({
+          id: 'ses_1',
+          title: 'Fix the bug',
+          status: 'question',
+          organizationId: null,
+        }),
+      ],
     });
     await render();
     await waitForNotification(() => {
@@ -464,15 +597,27 @@ describe('live query presentation and refresh contracts', () => {
     await act(async () => {
       await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('absent');
       client.setQueryData(QUERY_KEY, {
-        sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+        sessions: [
+          makeCached({
+            id: 'ses_1',
+            title: 'Fix the bug',
+            status: 'question',
+            organizationId: null,
+          }),
+        ],
       });
       await flush();
     });
     await act(async () => {
       client.setQueryData(QUERY_KEY, {
         sessions: [
-          makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' }),
-          makeCached({ id: 'ses_2', status: 'running' }),
+          makeCached({
+            id: 'ses_1',
+            title: 'Fix the bug',
+            status: 'question',
+            organizationId: null,
+          }),
+          makeCached({ id: 'ses_2', status: 'running', organizationId: null }),
         ],
       });
       await flush();
@@ -487,7 +632,14 @@ describe('live query presentation and refresh contracts', () => {
   it('dismisses the answered result and retires its reply result after an answered clear', async () => {
     state.mountSync = true;
     client.setQueryData(QUERY_KEY, {
-      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      sessions: [
+        makeCached({
+          id: 'ses_1',
+          title: 'Fix the bug',
+          status: 'question',
+          organizationId: null,
+        }),
+      ],
     });
     await render();
     await waitForNotification(() => {
@@ -498,7 +650,14 @@ describe('live query presentation and refresh contracts', () => {
     clearPostedNeedsInputNotification('ses_1');
     await act(async () => {
       client.setQueryData(QUERY_KEY, {
-        sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'running' })],
+        sessions: [
+          makeCached({
+            id: 'ses_1',
+            title: 'Fix the bug',
+            status: 'running',
+            organizationId: null,
+          }),
+        ],
       });
       await flush();
     });
@@ -511,7 +670,14 @@ describe('live query presentation and refresh contracts', () => {
   it('does not double-post when the mount remounts', async () => {
     state.mountSync = true;
     client.setQueryData(QUERY_KEY, {
-      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      sessions: [
+        makeCached({
+          id: 'ses_1',
+          title: 'Fix the bug',
+          status: 'question',
+          organizationId: null,
+        }),
+      ],
     });
     await render();
     await waitForNotification(() => {
@@ -534,7 +700,14 @@ describe('live query presentation and refresh contracts', () => {
     state.preferencesRequest.mockResolvedValue({ agentAttention: false });
     client.setQueryData(preferencesKey(), { agentAttention: false });
     client.setQueryData(QUERY_KEY, {
-      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      sessions: [
+        makeCached({
+          id: 'ses_1',
+          title: 'Fix the bug',
+          status: 'question',
+          organizationId: null,
+        }),
+      ],
     });
     await render();
     expect(state.scheduleNotificationAsync).not.toHaveBeenCalled();
@@ -547,7 +720,14 @@ describe('live query presentation and refresh contracts', () => {
     const preferences = deferred<{ agentAttention: boolean }>();
     state.preferencesRequest.mockReturnValue(preferences.promise);
     client.setQueryData(QUERY_KEY, {
-      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      sessions: [
+        makeCached({
+          id: 'ses_1',
+          title: 'Fix the bug',
+          status: 'question',
+          organizationId: null,
+        }),
+      ],
     });
     await render();
     expect(state.scheduleNotificationAsync).not.toHaveBeenCalled();
@@ -566,7 +746,14 @@ describe('live query presentation and refresh contracts', () => {
   it('dismisses a posted raise when agentAttention is turned off', async () => {
     state.mountSync = true;
     client.setQueryData(QUERY_KEY, {
-      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      sessions: [
+        makeCached({
+          id: 'ses_1',
+          title: 'Fix the bug',
+          status: 'question',
+          organizationId: null,
+        }),
+      ],
     });
     await render();
     await waitForNotification(() => {
@@ -585,7 +772,14 @@ describe('live query presentation and refresh contracts', () => {
   it('replaces a re-published raise in place so a later recompute does not re-post it', async () => {
     state.mountSync = true;
     client.setQueryData(QUERY_KEY, {
-      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'permission' })],
+      sessions: [
+        makeCached({
+          id: 'ses_1',
+          title: 'Fix the bug',
+          status: 'permission',
+          organizationId: null,
+        }),
+      ],
     });
     await render();
     await waitForNotification(() => {
@@ -598,7 +792,14 @@ describe('live query presentation and refresh contracts', () => {
     // the new action set under the same per-session identifier.
     await act(async () => {
       client.setQueryData(QUERY_KEY, {
-        sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+        sessions: [
+          makeCached({
+            id: 'ses_1',
+            title: 'Fix the bug',
+            status: 'question',
+            organizationId: null,
+          }),
+        ],
       });
       await flush();
     });
@@ -615,8 +816,13 @@ describe('live query presentation and refresh contracts', () => {
     await act(async () => {
       client.setQueryData(QUERY_KEY, {
         sessions: [
-          makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' }),
-          makeCached({ id: 'ses_2', status: 'running' }),
+          makeCached({
+            id: 'ses_1',
+            title: 'Fix the bug',
+            status: 'question',
+            organizationId: null,
+          }),
+          makeCached({ id: 'ses_2', status: 'running', organizationId: null }),
         ],
       });
       await flush();
@@ -627,7 +833,14 @@ describe('live query presentation and refresh contracts', () => {
   it('re-plans needs-input notifications only for data-changing cache events', async () => {
     state.mountSync = true;
     client.setQueryData(QUERY_KEY, {
-      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      sessions: [
+        makeCached({
+          id: 'ses_1',
+          title: 'Fix the bug',
+          status: 'question',
+          organizationId: null,
+        }),
+      ],
     });
     await render();
     await waitForNotification(() => {
@@ -653,7 +866,14 @@ describe('live query presentation and refresh contracts', () => {
     // A data update that leaves the raise re-plans and dismisses it.
     await act(async () => {
       client.setQueryData(QUERY_KEY, {
-        sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'running' })],
+        sessions: [
+          makeCached({
+            id: 'ses_1',
+            title: 'Fix the bug',
+            status: 'running',
+            organizationId: null,
+          }),
+        ],
       });
       await flush();
     });
@@ -666,7 +886,14 @@ describe('live query presentation and refresh contracts', () => {
   it('dismisses a posted raise when the active-sessions query is removed', async () => {
     state.mountSync = true;
     client.setQueryData(QUERY_KEY, {
-      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      sessions: [
+        makeCached({
+          id: 'ses_1',
+          title: 'Fix the bug',
+          status: 'question',
+          organizationId: null,
+        }),
+      ],
     });
     await render();
     await waitForNotification(() => {
@@ -710,6 +937,54 @@ describe('live query presentation and refresh contracts', () => {
     });
     expect(live().hasAcceptedSuccess).toBe(true);
     expect(live().activeSessions).toEqual([]);
+  });
+
+  it('drops the previous account live rows immediately on an auth epoch bump and cache clear', async () => {
+    client.setQueryData(QUERY_KEY, {
+      sessions: [makeCached({ id: 'account-a', organizationId: null })],
+    });
+    await render();
+    expect(live().activeSessions.map((row: { id: string }) => row.id)).toEqual(['account-a']);
+
+    await act(async () => {
+      client.clear();
+      bumpAuthEpoch();
+      state.auth.authEpoch = currentAuthEpoch();
+      await flush();
+    });
+
+    expect(live().activeSessions).toEqual([]);
+  });
+
+  it('does not retain confirmed rows from the previous account across an auth epoch bump', async () => {
+    const initial = deferred<CachedActiveSessionsData>();
+    state.request.mockReturnValue(initial.promise);
+    await render();
+    await act(async () => {
+      initial.resolve({ sessions: [makeCached({ id: 'account-a', organizationId: null })] });
+      await flush();
+    });
+    expect(live().activeSessions.map((row: { id: string }) => row.id)).toEqual(['account-a']);
+
+    // A manual empty write leaves the accepted session set populated, so the
+    // surface would rely on the retained rows until a server answer confirms
+    // it; the same batch bumps the auth epoch to switch accounts.
+    const confirmation = deferred<CachedActiveSessionsData>();
+    state.request.mockReturnValue(confirmation.promise);
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, { sessions: [] });
+      bumpAuthEpoch();
+      state.auth.authEpoch = currentAuthEpoch();
+      await flush();
+    });
+    expect(live().activeSessions).toEqual([]);
+
+    await act(async () => {
+      confirmation.resolve({ sessions: [] });
+      await flush();
+    });
+    expect(live().activeSessions).toEqual([]);
+    expect(live().hasAcceptedSuccess).toBe(true);
   });
 
   it.each(['token', 'bootstrap', 'sign-out', 'organization'] as const)(

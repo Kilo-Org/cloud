@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -12,7 +12,7 @@ import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { markGitHubIdentityHintDismissed } from '@/lib/hooks/use-github-identity-hint-dismissed';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { launchConnectGateBrowser } from '@/lib/pr-review/connect-gate-platform';
+import { useConnectGateBrowserLaunch } from '@/lib/pr-review/use-connect-gate-browser-launch';
 import { MUTATE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { knownServerErrorMessage } from '@/lib/server-error-copy';
 import { useTRPC } from '@/lib/trpc';
@@ -158,9 +158,7 @@ export function NewSessionGitHubIdentityHint({
       },
     })
   );
-  const [connecting, setConnecting] = useState(false);
-  const connectAbort = useRef<AbortController | null>(null);
-  useEffect(() => () => connectAbort.current?.abort(), []);
+  const { connecting, launch, abort } = useConnectGateBrowserLaunch();
 
   const visible = shouldShowGitHubIdentityHint({
     selectedRepo,
@@ -178,63 +176,41 @@ export function NewSessionGitHubIdentityHint({
     if (visible) {
       return;
     }
-    if (connectAbort.current === null) {
-      return;
-    }
-    connectAbort.current.abort();
-    connectAbort.current = null;
-    setConnecting(false);
-  }, [visible]);
+    abort();
+  }, [visible, abort]);
 
   if (!visible) {
     return null;
   }
 
-  const abortConnect = () => {
-    connectAbort.current?.abort();
-    connectAbort.current = null;
-    setConnecting(false);
-  };
-
   const handleDismiss = () => {
-    abortConnect();
+    abort();
     markGitHubIdentityHintDismissed();
   };
 
-  const handleConnect = async () => {
-    connectAbort.current?.abort();
-    const controller = new AbortController();
-    connectAbort.current = controller;
-    setConnecting(true);
-    try {
-      const result = await connect.mutateAsync();
-      if (controller.signal.aborted) {
-        return;
-      }
-      await launchConnectGateBrowser(result.authorizationUrl, {
-        signal: controller.signal,
-        onOpenFailure: () => {
-          void announcingToast.error(t('authErrors.couldNotOpenBrowser'));
-        },
-        onReturn: () => {
-          void refetch()
-            .then(() =>
-              queryClient.invalidateQueries({
-                queryKey: trpc.githubApps.getUserAuthorization.queryKey(),
-              })
-            )
-            .catch(() => undefined);
-          return Promise.resolve();
-        },
-      });
-    } catch {
-      // The mutation's onError already surfaced the failure.
-    } finally {
-      if (!controller.signal.aborted) {
-        setConnecting(false);
-      }
-    }
-  };
+  const handleConnect = () =>
+    launch({
+      resolveUrl: async () => {
+        const result = await connect.mutateAsync();
+        return result.authorizationUrl;
+      },
+      onOpenFailure: () => {
+        void announcingToast.error(t('authErrors.couldNotOpenBrowser'));
+      },
+      onReturn: () => {
+        void (async () => {
+          try {
+            await refetch();
+            await queryClient.invalidateQueries({
+              queryKey: trpc.githubApps.getUserAuthorization.queryKey(),
+            });
+          } catch {
+            // Detached on purpose; the authorization query state carries the outcome.
+          }
+        })();
+        return Promise.resolve();
+      },
+    });
 
   return (
     <GitHubIdentityHintCard

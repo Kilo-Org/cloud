@@ -7,18 +7,15 @@ import {
   BENCHMARK_ASSIGNMENT_HEADER,
   BENCHMARK_CASE_ADMIT_PATH,
   BENCHMARK_CASE_CLOCK_SKEW_MS,
-  BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
   BENCHMARK_CASE_MAX_ENCODED_LENGTH,
   BENCHMARK_CASE_TTL_MS,
   BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE,
   BenchmarkCaseAdmitResponseSchema,
   BenchmarkGatewayAssignmentSchema,
   benchmarkGatewayAssignmentParts,
-  isBenchmarkProjectId,
   isVirtualAutoModelId,
   type BenchmarkAdmissionRefusalReason,
   type BenchmarkGatewayAssignment,
-  type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
 import { base64urlToBytes } from '@kilocode/worker-utils/base64url';
 import { verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
@@ -226,32 +223,3 @@ export function signedModelViolation(
     requestedModel.startsWith('~')
   );
 }
-
-export function benchmarkGatewayPathExists(headers: Headers): boolean {
-  // Kept for the route facade tests: the internal route is the only producer of this path.
-  return headers.get('x-kilo-internal-benchmark-route') === BENCHMARK_CASE_INFERENCE_GATEWAY_PATH;
-}
-
-/** The inference API the signed assignment names, independent of the inbound URL. */
-export function assertApiShape(
-  assignment: BenchmarkGatewayAssignment,
-  body: Record<string, unknown>
-): boolean {
-  const stream = body.stream;
-  if (stream !== undefined && typeof stream !== 'boolean') return false;
-  if (assignment.api === 'messages') return Array.isArray(body.messages);
-  if (assignment.api === 'chat/completions') return Array.isArray(body.messages);
-  const input: unknown = body.input;
-  return input === undefined || typeof input === 'string' || Array.isArray(input);
-}
-
-/** The project id a benchmark case request must carry: the signed one, and nothing else. */
-export function projectHeaderMatchesAssignment(
-  assignment: BenchmarkGatewayAssignment,
-  headerValue: string | null
-): boolean {
-  if (headerValue === null) return true;
-  return isBenchmarkProjectId(headerValue) && headerValue === assignment.projectId;
-}
-
-export type { BenchmarkInferenceApi };

@@ -18,6 +18,12 @@ import type {
   WorktreeFileRecord,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { signedInUser } from '../uts/session';
+import {
+  mockTrpcRoute,
+  rpcFailure,
+  rpcSuccess as success,
+  type RpcResult,
+} from './trpc-route-fixture';
 
 const firstId = 'ses_sandbox_status_first';
 const secondId = 'ses_sandbox_status_second';
@@ -52,22 +58,8 @@ type SessionFixture = {
 type StatusRequest = { cloudAgentSessionId: string; organizationId?: string; at: number };
 type WorktreeChangesRequest = { cloudAgentSessionId: string; organizationId?: string };
 type WorktreeFileRequest = WorktreeChangesRequest & { path: string; expectedRevision: number };
-type RpcResult =
-  | { result: { data: unknown } }
-  | { error: { message: string; code: number; data: { code: string; httpStatus: number } } };
-
-function success(data: unknown): RpcResult {
-  return { result: { data } };
-}
-
 function failure(code = 'INTERNAL_SERVER_ERROR'): RpcResult {
-  return {
-    error: {
-      message: privateSentinel,
-      code: -32603,
-      data: { code, httpStatus: code === 'FORBIDDEN' ? 403 : 500 },
-    },
-  };
+  return rpcFailure(privateSentinel, { code, httpStatus: code === 'FORBIDDEN' ? 403 : 500 });
 }
 
 function deferred<T>() {
@@ -243,135 +235,118 @@ async function mountFixtures(
       json: { ticket: 'controlled-browser-ticket', expiresAt: baseTime / 1000 + 3600 },
     })
   );
-  await page.route('**/api/trpc/**', async route => {
-    const request = route.request();
-    const url = new URL(request.url());
-    const paths = url.pathname.split('/api/trpc/')[1].split(',');
-    const batch = url.searchParams.get('batch') === '1';
-    const input =
-      request.method() === 'GET'
-        ? JSON.parse(url.searchParams.get('input') ?? '{}')
-        : request.postDataJSON();
-    const results = await Promise.all(
-      paths.map(async (procedure, index): Promise<RpcResult> => {
-        procedures.push(procedure);
-        const args = (batch ? input?.[index] : input) ?? {};
-        if (procedure.endsWith('.getSandboxStatus')) {
-          throw new Error('Sandbox status must use the websocket subscription');
-        }
-        if (procedure === 'cliSessionsV2.list' || procedure === 'cliSessionsV2.search')
-          return success({ cliSessions: sessions.map(row), total: sessions.length });
-        if (procedure === 'cliSessionsV2.recentRepositories') return success({ repositories: [] });
-        if (procedure === 'kiloPass.getSidebarPromoEligibility')
-          return success({ showPromoBanner: false });
-        if (procedure === 'activeSessions.list')
-          return success({
-            sessions: sessions
-              .filter(s => s.kind === 'remote')
-              .map(s => ({
-                id: s.id,
-                status: 'idle',
-                title: s.title,
-                connectionId: 'controlled-remote',
-              })),
-          });
-        if (procedure === 'activeSessions.createWebTicket')
-          return success({ token: 'controlled-web-ticket' });
-        if (
-          procedure === 'cliSessionsV2.getWithRuntimeState' ||
-          procedure === 'cliSessionsV2.get'
-        ) {
-          const session = sessions.find(s => s.id === args.session_id);
-          if (!session || session.kind === 'unrelated') return failure('NOT_FOUND');
-          if (session.kind === 'unresolved') return new Promise(() => {});
-          if (session.kind === 'read-only' && procedure === 'cliSessionsV2.get')
-            return success({ ...row(session), cloud_agent_session_id: null });
-          return success(row(session));
-        }
-        if (procedure === 'cliSessionsV2.getSessionMessagesPage')
-          return success({
-            kiloSessionId: args.session_id,
-            history: { messages: [], nextCursor: null, omittedItemCount: 0 },
-          });
-        if (procedure === 'cliSessionsV2.getSessionMessages')
-          return success({ info: { id: args.session_id }, messages: [] });
-        if (procedure.endsWith('cloudAgentNext.getSession')) {
-          const session = sessions.find(session => session.cloudId === args.cloudAgentSessionId);
-          if (!session?.cloudId) return failure('NOT_FOUND');
-          const local = row(session);
-          return success({
-            ...local.runtimeState,
-            kiloSessionId: session.id,
-            userId: 'controlled-browser-user',
-            orgId: session.organizationId,
-            title: session.title,
-            gitUrl: local.git_url,
-            upstreamBranch: local.git_branch,
-            createdOnPlatform: local.created_on_platform,
-          });
-        }
-        if (procedure.endsWith('cloudAgentNext.getSessionMessagesPage')) {
-          const session = sessions.find(session => session.cloudId === args.sessionId);
-          if (!session) return failure('NOT_FOUND');
-          return success({
-            kind: 'success',
-            info: { id: session.id, title: session.title },
-            messages: [],
-            nextCursor: null,
-            omittedItemCount: 0,
-            updateCursor: 0,
-          } satisfies CloudSessionMessagesWirePage);
-        }
-        if (procedure.endsWith('cloudAgentNext.listWorkspaceArtifacts'))
-          return success({ revision: 0, entries: [] });
-        if (procedure === 'cloudAgentNext.getPreviewOptions')
-          return success(
-            previewEnabled
-              ? { enabled: true, urlTemplate: 'https://preview-{port}.example.com' }
-              : { enabled: false }
-          );
-        if (procedure === 'cloudAgentNext.listPreviewServices')
-          return success({ status: 'running', services: [] });
-        if (procedure === 'cloudAgentNextFeedback.list') return success([]);
-        if (procedure.endsWith('.getWorktreeChanges')) {
-          const worktreeRequest: WorktreeChangesRequest = {
-            cloudAgentSessionId: args.cloudAgentSessionId,
-            organizationId: args.organizationId,
-          };
-          worktreeRequests.push(worktreeRequest);
-          return worktreeReply(worktreeRequest);
-        }
-        if (procedure.endsWith('.refreshWorktreeChanges')) {
-          const snapshot =
-            savedChanges.get(worktreeKey(args.cloudAgentSessionId, args.organizationId)) ?? null;
-          return success({ status: snapshot ? 'refreshed' : 'offline', snapshot });
-        }
-        if (procedure.endsWith('.getWorktreeFile')) {
-          const worktreeFileRequest: WorktreeFileRequest = {
-            cloudAgentSessionId: args.cloudAgentSessionId,
-            organizationId: args.organizationId,
-            path: args.path,
-            expectedRevision: args.expectedRevision,
-          };
-          worktreeFileRequests.push(worktreeFileRequest);
-          return worktreeFileReply(worktreeFileRequest);
-        }
-        if (procedure.endsWith('.sendMessage'))
-          return success({ messageId: 'msg_controlled', delivery: 'sent' });
-        const upstreamUrl = new URL(`/api/trpc/${procedure}`, url.origin);
-        if (request.method() === 'GET') upstreamUrl.searchParams.set('input', JSON.stringify(args));
-        try {
-          const response = await route.fetch({
-            url: upstreamUrl.toString(),
-            ...(request.method() === 'POST' ? { postData: JSON.stringify(args) } : {}),
-          });
-          return response.json();
-        } catch {
-          throw new Error(`Fixture prerequisite failed: ${procedure}`);
-        }
-      })
-    );
-    await route.fulfill({ json: batch ? results : results[0] });
+  await mockTrpcRoute<{
+    session_id: string;
+    sessionId: string;
+    cloudAgentSessionId: string;
+    organizationId?: string;
+    path: string;
+    expectedRevision: number;
+  }>(page, {
+    defaults: [
+      'cliSessionsV2.recentRepositories',
+      'kiloPass.getSidebarPromoEligibility',
+      'activeSessions.createWebTicket',
+      '*.cloudAgentNext.listWorkspaceArtifacts',
+      'cloudAgentNext.listPreviewServices',
+      'cloudAgentNextFeedback.list',
+    ],
+    handler({ procedure, args }) {
+      procedures.push(procedure);
+      if (procedure.endsWith('.getSandboxStatus')) {
+        throw new Error('Sandbox status must use the websocket subscription');
+      }
+      if (procedure === 'cliSessionsV2.list' || procedure === 'cliSessionsV2.search')
+        return success({ cliSessions: sessions.map(row), total: sessions.length });
+      if (procedure === 'activeSessions.list')
+        return success({
+          sessions: sessions
+            .filter(s => s.kind === 'remote')
+            .map(s => ({
+              id: s.id,
+              status: 'idle',
+              title: s.title,
+              connectionId: 'controlled-remote',
+            })),
+        });
+      if (procedure === 'cliSessionsV2.getWithRuntimeState' || procedure === 'cliSessionsV2.get') {
+        const session = sessions.find(s => s.id === args.session_id);
+        if (!session || session.kind === 'unrelated') return failure('NOT_FOUND');
+        if (session.kind === 'unresolved') return new Promise<RpcResult>(() => {});
+        if (session.kind === 'read-only' && procedure === 'cliSessionsV2.get')
+          return success({ ...row(session), cloud_agent_session_id: null });
+        return success(row(session));
+      }
+      if (procedure === 'cliSessionsV2.getSessionMessagesPage')
+        return success({
+          kiloSessionId: args.session_id,
+          history: { messages: [], nextCursor: null, omittedItemCount: 0 },
+        });
+      if (procedure === 'cliSessionsV2.getSessionMessages')
+        return success({ info: { id: args.session_id }, messages: [] });
+      if (procedure.endsWith('cloudAgentNext.getSession')) {
+        const session = sessions.find(session => session.cloudId === args.cloudAgentSessionId);
+        if (!session?.cloudId) return failure('NOT_FOUND');
+        const local = row(session);
+        return success({
+          ...local.runtimeState,
+          kiloSessionId: session.id,
+          userId: 'controlled-browser-user',
+          orgId: session.organizationId,
+          title: session.title,
+          gitUrl: local.git_url,
+          upstreamBranch: local.git_branch,
+          createdOnPlatform: local.created_on_platform,
+        });
+      }
+      if (procedure.endsWith('cloudAgentNext.getSessionMessagesPage')) {
+        const session = sessions.find(session => session.cloudId === args.sessionId);
+        if (!session) return failure('NOT_FOUND');
+        return success({
+          kind: 'success',
+          info: { id: session.id, title: session.title },
+          messages: [],
+          nextCursor: null,
+          omittedItemCount: 0,
+          updateCursor: 0,
+        } satisfies CloudSessionMessagesWirePage);
+      }
+      if (procedure === 'cloudAgentNext.getPreviewOptions')
+        return success(
+          previewEnabled
+            ? { enabled: true, urlTemplate: 'https://preview-{port}.example.com' }
+            : { enabled: false }
+        );
+      if (procedure.endsWith('.getWorktreeChanges')) {
+        const worktreeRequest: WorktreeChangesRequest = {
+          cloudAgentSessionId: args.cloudAgentSessionId,
+          organizationId: args.organizationId,
+        };
+        worktreeRequests.push(worktreeRequest);
+        return worktreeReply(worktreeRequest);
+      }
+      if (procedure.endsWith('.refreshWorktreeChanges')) {
+        const snapshot =
+          savedChanges.get(worktreeKey(args.cloudAgentSessionId, args.organizationId)) ?? null;
+        return success({ status: snapshot ? 'refreshed' : 'offline', snapshot });
+      }
+      if (procedure.endsWith('.getWorktreeFile')) {
+        const worktreeFileRequest: WorktreeFileRequest = {
+          cloudAgentSessionId: args.cloudAgentSessionId,
+          organizationId: args.organizationId,
+          path: args.path,
+          expectedRevision: args.expectedRevision,
+        };
+        worktreeFileRequests.push(worktreeFileRequest);
+        return worktreeFileReply(worktreeFileRequest);
+      }
+      if (procedure.endsWith('.sendMessage'))
+        return success({ messageId: 'msg_controlled', delivery: 'sent' });
+      return undefined;
+    },
+    onUpstreamError: ({ procedure }) => {
+      throw new Error(`Fixture prerequisite failed: ${procedure}`);
+    },
   });
 
   return {

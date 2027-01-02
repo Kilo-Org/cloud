@@ -1111,18 +1111,15 @@ describe('manifest tab paging', () => {
     });
     await db.insert(cli_sessions_v2).values(legacyRows);
 
-    const dbWithExecute = db as unknown as {
-      execute: (...args: unknown[]) => Promise<{ rows?: unknown[] }>;
-    };
-    const originalExecute = dbWithExecute.execute.bind(db);
+    const originalExecute = db.execute.bind(db);
     const returnedRowCounts: number[] = [];
-    const executeSpy = jest
-      .spyOn(dbWithExecute, 'execute')
-      .mockImplementation(async (...args: unknown[]) => {
-        const result = await originalExecute(...args);
-        returnedRowCounts.push(Array.isArray(result.rows) ? result.rows.length : 0);
-        return result;
-      });
+    const executeSpy = jest.spyOn(db, 'execute').mockImplementation((async (
+      query: Parameters<typeof db.execute>[0]
+    ) => {
+      const result = await originalExecute(query);
+      returnedRowCounts.push(Array.isArray(result.rows) ? result.rows.length : 0);
+      return result;
+    }) as typeof db.execute);
     try {
       const page = await readWorkspaceChatPage(scope, {
         worktreeId: WORKTREE,
@@ -1145,10 +1142,7 @@ describe('manifest tab paging', () => {
       tabState: 'open',
     });
     mockGetSummaries.mockClear();
-    const dbWithExecute = db as unknown as {
-      execute: (...args: unknown[]) => Promise<unknown>;
-    };
-    const executeSpy = jest.spyOn(dbWithExecute, 'execute');
+    const executeSpy = jest.spyOn(db, 'execute');
     try {
       await expect(
         readWorkspaceChatPage(scope, {

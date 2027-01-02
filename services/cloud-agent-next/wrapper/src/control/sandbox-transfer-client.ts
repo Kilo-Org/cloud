@@ -1,4 +1,5 @@
 import { CONTROL_LOG_ARCHIVE_NAME } from '../../../src/shared/control-diagnostics.js';
+import { WORKSPACE_ARTIFACT_SHA256_HEADER } from '../../../src/shared/workspace-artifacts.js';
 
 export const SANDBOX_TRANSFER_DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_ATTEMPTS = 3;
@@ -119,7 +120,7 @@ function requestHeaders(
   const headers: Record<string, string> = { ...input.headers, Authorization: `Bearer ${grant}` };
   if (input.contentType !== undefined) headers['Content-Type'] = input.contentType;
   if (input.contentLength !== undefined) headers['Content-Length'] = String(input.contentLength);
-  if (input.sha256 !== undefined) headers['X-Content-SHA256'] = input.sha256;
+  if (input.sha256 !== undefined) headers[WORKSPACE_ARTIFACT_SHA256_HEADER] = input.sha256;
   return headers;
 }
 

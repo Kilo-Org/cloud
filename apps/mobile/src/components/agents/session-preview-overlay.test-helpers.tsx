@@ -4,6 +4,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { type Mock, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { type AppLockStatus, AppUnlockStatusContext } from '@/lib/app-unlock-status-context';
 import type * as SessionAttentionModule from '@/lib/session-attention';
 
 import { SessionPreviewOverlay } from './session-preview-overlay';
@@ -102,21 +103,38 @@ export const previewState = holder;
 
 // The panel/overlay reads two queries; the key set by the tRPC mock below is
 // what tells them apart, so one controllable hook state serves both.
-vi.mock('@tanstack/react-query', () => ({
-  useQuery: (options: CapturedQueryOptions) => {
-    if (options.queryKey[0] === 'session-row') {
-      holder.rowOptions = options;
-      return holder.row;
-    }
-    holder.transcriptOptions = options;
-    return holder.transcript;
-  },
-  useQueryClient: () => ({
-    getQueryState: () => ({
-      fetchStatus: holder.transcript.isFetching ? 'fetching' : 'idle',
+vi.mock('@tanstack/react-query', async () => {
+  const React = await import('react');
+  return {
+    useQuery: (options: CapturedQueryOptions) => {
+      const isRow = options.queryKey[0] === 'session-row';
+      if (isRow) {
+        holder.rowOptions = options;
+      } else {
+        holder.transcriptOptions = options;
+      }
+      // Mirror TanStack Query's unmount cleanup: once the hook unmounts its
+      // options no longer describe an active subscription.
+      React.useEffect(
+        () => () => {
+          if (isRow && holder.rowOptions === options) {
+            holder.rowOptions = undefined;
+          }
+          if (!isRow && holder.transcriptOptions === options) {
+            holder.transcriptOptions = undefined;
+          }
+        },
+        [isRow, options]
+      );
+      return isRow ? holder.row : holder.transcript;
+    },
+    useQueryClient: () => ({
+      getQueryState: () => ({
+        fetchStatus: holder.transcript.isFetching ? 'fetching' : 'idle',
+      }),
     }),
-  }),
-}));
+  };
+});
 
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -368,10 +386,12 @@ export function pressByLabel(renderer: TestRenderer.ReactTestRenderer, label: st
   });
 }
 
-export function mountOverlay(): TestRenderer.ReactTestRenderer {
+export function mountOverlay(
+  appLockStatus: AppLockStatus = 'unlocked'
+): TestRenderer.ReactTestRenderer {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
-    ref.current = TestRenderer.create(createElement(SessionPreviewOverlay));
+    ref.current = TestRenderer.create(overlayElement(appLockStatus));
   });
   const renderer = ref.current;
   if (!renderer) {
@@ -379,6 +399,23 @@ export function mountOverlay(): TestRenderer.ReactTestRenderer {
   }
   mounted.push(renderer);
   return renderer;
+}
+
+function overlayElement(appLockStatus: AppLockStatus) {
+  return createElement(
+    AppUnlockStatusContext.Provider,
+    { value: appLockStatus },
+    createElement(SessionPreviewOverlay)
+  );
+}
+
+export function setOverlayLockStatus(
+  renderer: TestRenderer.ReactTestRenderer,
+  appLockStatus: AppLockStatus
+): void {
+  act(() => {
+    renderer.update(overlayElement(appLockStatus));
+  });
 }
 
 export function openPreview(target: SessionPreviewTarget): void {

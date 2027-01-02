@@ -1365,13 +1365,12 @@ export async function postDiscordMessage(
   }
 }
 
-/**
- * Add a reaction to a Discord message using the Bot Token.
- */
-export async function addDiscordReaction(
+async function mutateDiscordReaction(
   channelId: string,
   messageId: string,
-  emoji: string
+  emoji: string,
+  method: 'PUT' | 'DELETE',
+  failureMessage: string
 ): Promise<{ ok: boolean; error?: string }> {
   const botToken = await readDiscordBotToken();
   if (!botToken) {
@@ -1399,7 +1398,7 @@ export async function addDiscordReaction(
         '@me',
       ]),
       {
-        method: 'PUT',
+        method,
         headers: { Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}` },
         signal: AbortSignal.timeout(DISCORD_API_TIMEOUT_MS),
       }
@@ -1411,8 +1410,25 @@ export async function addDiscordReaction(
 
     return { ok: true };
   } catch {
-    return { ok: false, error: 'Discord add reaction request failed' };
+    return { ok: false, error: failureMessage };
   }
+}
+
+/**
+ * Add a reaction to a Discord message using the Bot Token.
+ */
+export async function addDiscordReaction(
+  channelId: string,
+  messageId: string,
+  emoji: string
+): Promise<{ ok: boolean; error?: string }> {
+  return await mutateDiscordReaction(
+    channelId,
+    messageId,
+    emoji,
+    'PUT',
+    'Discord add reaction request failed'
+  );
 }
 
 /**
@@ -1423,44 +1439,11 @@ export async function removeDiscordReaction(
   messageId: string,
   emoji: string
 ): Promise<{ ok: boolean; error?: string }> {
-  const botToken = await readDiscordBotToken();
-  if (!botToken) {
-    return { ok: false, error: 'DISCORD_BOT_TOKEN is not configured' };
-  }
-
-  let validatedChannelId: string;
-  let validatedMessageId: string;
-  try {
-    validatedChannelId = parseDiscordSnowflake(channelId, 'channel ID');
-    validatedMessageId = parseDiscordSnowflake(messageId, 'message ID');
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'Invalid Discord ID' };
-  }
-
-  try {
-    const response = await fetch(
-      buildDiscordApiUrl([
-        'channels',
-        validatedChannelId,
-        'messages',
-        validatedMessageId,
-        'reactions',
-        emoji,
-        '@me',
-      ]),
-      {
-        method: 'DELETE',
-        headers: { Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}` },
-        signal: AbortSignal.timeout(DISCORD_API_TIMEOUT_MS),
-      }
-    );
-
-    if (!response.ok) {
-      return { ok: false, error: `Discord API ${response.status}` };
-    }
-
-    return { ok: true };
-  } catch {
-    return { ok: false, error: 'Discord remove reaction request failed' };
-  }
+  return await mutateDiscordReaction(
+    channelId,
+    messageId,
+    emoji,
+    'DELETE',
+    'Discord remove reaction request failed'
+  );
 }

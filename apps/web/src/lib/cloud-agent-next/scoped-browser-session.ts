@@ -152,9 +152,15 @@ export async function mintScopedBrowserToken(
 
 /**
  * The shared scoped tRPC client: only the minted Bearer token reaches the canonical origin, the
- * fetch refuses redirects and caches, and an optional signal bounds the request.
+ * fetch refuses redirects and caches, and an optional signal bounds the request. An optional
+ * `requestTimeoutMs` starts a fresh timeout for each issued request.
  */
-export function createScopedBrowserTrpcClient(origin: string, token: string, signal?: AbortSignal) {
+export function createScopedBrowserTrpcClient(
+  origin: string,
+  token: string,
+  signal?: AbortSignal,
+  requestTimeoutMs?: number
+) {
   return createTRPCUntypedClient({
     links: [
       httpLink({
@@ -162,10 +168,12 @@ export function createScopedBrowserTrpcClient(origin: string, token: string, sig
         headers: { authorization: `Bearer ${token}` },
         fetch: (url, init) => {
           signal?.throwIfAborted();
-          let requestSignal = init?.signal ?? undefined;
-          if (signal) {
-            requestSignal = requestSignal ? AbortSignal.any([requestSignal, signal]) : signal;
-          }
+          const signals: AbortSignal[] = [];
+          if (requestTimeoutMs !== undefined) signals.push(AbortSignal.timeout(requestTimeoutMs));
+          if (signal) signals.push(signal);
+          if (init?.signal) signals.push(init.signal);
+          const requestSignal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+          requestSignal?.throwIfAborted();
           return fetch(url, {
             ...init,
             ...(requestSignal ? { signal: requestSignal } : {}),

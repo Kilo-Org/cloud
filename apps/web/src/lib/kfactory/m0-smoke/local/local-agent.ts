@@ -55,41 +55,24 @@ export type AgentTaskSnapshot = {
 };
 
 export type AgentScopeState = {
-  scope: AgentScope;
-  orgId: string | null;
   quickConfig: AgentConfigRef;
   featureConfig: AgentConfigRef;
   taskIdsBefore: string[];
-  aClarify?: AgentSessionResult;
-  aCreate?: AgentSessionResult;
   aTaskId?: string;
-  bSession?: AgentSessionResult;
   bSession2?: AgentSessionResult;
   bTaskId?: string;
   cConfigPinnedRevisionId?: string;
   cConfigCurrentRevisionId?: string;
-  bDocuments?: {
-    prdDocId: string;
-    contractDocId: string;
-    jsonDocId: string;
-    validationDocId: string;
-  };
-  c1?: AgentSessionResult;
   cQuestionId?: string;
   cReplyId?: string;
   messageIdsBeforeC1?: string[];
   messageIdsBeforeC2?: string[];
-  c2?: AgentSessionResult;
-  cUpdateMessageId?: string;
   snapshot?: AgentTaskSnapshot;
   postRestartSnapshot?: AgentTaskSnapshot;
-  c3?: AgentSessionResult;
-  c3QuestionId?: string;
   sessionIds: string[];
 };
 
 export type LocalAgentState = {
-  skillLoad?: AgentSessionResult;
   scopes: Record<AgentScope, AgentScopeState>;
 };
 
@@ -130,8 +113,6 @@ export async function prepareAgentConfigs(ctx: LocalFlowContext): Promise<LocalA
     const client = clientFor(ctx, scope, 'initial');
     const tasks = await listAllTasks(client);
     scopes[scope] = {
-      scope,
-      orgId: orgIdFor(ctx, scope),
       quickConfig,
       featureConfig,
       taskIdsBefore: tasks.map(item => item.id),
@@ -623,7 +604,6 @@ export async function runLocalAgentInitialFlow(
         prompt:
           'Skill loading check: load the kfactory-planning skill using your skill tool and report its exact skill name and version plus the workspace scope and organization-header rules. Do not call the KFactory API and do not write any files.',
       });
-      state.skillLoad = session;
       assertSessionCompleted(session, 'skill load session');
       assertFreshHome(session, 'skill load session');
       assertSmoke(
@@ -656,7 +636,6 @@ export async function runLocalAgentInitialFlow(
       identityKey: 'a',
       prompt: SCENARIO_A_CLARIFY_PROMPT(scopeState.quickConfig),
     });
-    scopeState.aClarify = clarifySession;
     if (clarifySession.sessionId) scopeState.sessionIds.push(clarifySession.sessionId);
     await runner.runIndependentCase(
       {
@@ -714,7 +693,6 @@ export async function runLocalAgentInitialFlow(
       identityKey: 'a',
       prompt: SCENARIO_A_CONFIRM_PROMPT(scopeState.quickConfig),
     });
-    scopeState.aCreate = createSession;
     if (createSession.sessionId) scopeState.sessionIds.push(createSession.sessionId);
     await runner.runIndependentCase(
       {
@@ -850,7 +828,6 @@ export async function runLocalAgentInitialFlow(
       prompt: SCENARIO_B_PLAN_PROMPT(scopeState.featureConfig),
       timeoutMs: 420_000,
     });
-    scopeState.bSession = bSession;
     if (bSession.sessionId) scopeState.sessionIds.push(bSession.sessionId);
     if (scope === 'personal') {
       await ctx.checkpoint?.('04-structured-feature-planning');
@@ -1063,12 +1040,6 @@ export async function runLocalAgentInitialFlow(
         assertSmoke(contract !== undefined, 'scenario B lacks YAML contract');
         assertSmoke(jsonDoc !== undefined, 'scenario B lacks JSON document');
         assertSmoke(validation !== undefined, 'scenario B lacks validation document');
-        scopeState.bDocuments = {
-          prdDocId: prd?.id ?? '',
-          contractDocId: contract?.id ?? '',
-          jsonDocId: jsonDoc?.id ?? '',
-          validationDocId: validation?.id ?? '',
-        };
         const prdRead = await readDocument(ctx, scope, taskId, prd?.id ?? '');
         const contractRead = await readDocument(ctx, scope, taskId, contract?.id ?? '');
         const jsonRead = await readDocument(ctx, scope, taskId, jsonDoc?.id ?? '');
@@ -1395,7 +1366,6 @@ export async function runLocalAgentInitialFlow(
       identityKey: 'a',
       prompt: SCENARIO_C_RECOVERY_PROMPT(ctx, scope, bTask.id),
     });
-    scopeState.c1 = c1Session;
     if (c1Session.sessionId) scopeState.sessionIds.push(c1Session.sessionId);
     await runner.runIndependentCase(
       {
@@ -1573,7 +1543,6 @@ export async function runLocalAgentInitialFlow(
       identityKey: 'a',
       prompt: SCENARIO_C_REPLY_EDIT_PROMPT(ctx, scope, bTask.id),
     });
-    scopeState.c2 = c2Session;
     if (c2Session.sessionId) scopeState.sessionIds.push(c2Session.sessionId);
     await runner.runIndependentCase(
       {
@@ -1670,7 +1639,6 @@ export async function runLocalAgentInitialFlow(
           ctx.identities.identities.a.id,
           'task-wide update attribution mismatch'
         );
-        scopeState.cUpdateMessageId = updateMessage?.id;
         const journal = await readJournalEntries(ctx, scope, bTask.id);
         assertSmoke(
           journal.filter(entry => entry.action === 'revise_task').length >= 2,
@@ -1784,7 +1752,6 @@ export async function runLocalAgentRestartRecovery(
       identityKey: 'a',
       prompt: SCENARIO_C_RESTART_PROMPT(ctx, scope, taskId),
     });
-    scopeState.c3 = c3Session;
     if (c3Session.sessionId) scopeState.sessionIds.push(c3Session.sessionId);
     await ctx.runner.runIndependentCase(
       {
@@ -1879,7 +1846,6 @@ export async function runLocalAgentRestartRecovery(
           question?.documentRevisionId !== null && question?.documentRevisionId !== undefined,
           'restart recovery question lacks exact document revision link'
         );
-        scopeState.c3QuestionId = question?.id;
         const taskAfter = await getTask(ctx, scope, taskId);
         assertSmokeEqual(
           taskAfter.version,

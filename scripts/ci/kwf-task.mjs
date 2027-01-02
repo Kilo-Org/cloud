@@ -27,9 +27,13 @@ import { fileURLToPath } from 'node:url';
 import { LINT_GROUPS, PACKAGE_TYPECHECK_GROUPS } from '../affected-workspaces.mjs';
 import { isMainModule } from '../validate.mjs';
 import { WIRING_SHARD_COUNT } from '../ci-wiring-suites.mjs';
-import { CAN_TARGETED_TEST_PATTERNS, isValidCloudAgentRows } from './cloud-agent-plan.mjs';
+import {
+  CAN_TARGETED_TEST_PATTERNS,
+  CLOUD_AGENT_WORKERS_SHARD_COUNT,
+  isValidCloudAgentRows,
+} from './cloud-agent-plan.mjs';
 import { DB_SUITES } from './full-inventory.mjs';
-import { FULL_WEB_SHARDS } from './match-path-filters.mjs';
+import { FULL_WEB_SHARDS, MAX_RELATED_WEB_FILES } from './match-path-filters.mjs';
 import {
   MAX_BINS,
   MAX_MEMBERS_PER_BIN,
@@ -85,6 +89,8 @@ const KIND_REASONS = Object.freeze({
 
 const TYPE_CHECK_GROUPS = new Set(['web', 'storybook', 'trpc', ...PACKAGE_TYPECHECK_GROUPS]);
 const LINT_GROUP_SET = new Set(LINT_GROUPS);
+// Base-pinned in-flight plans may still name the legacy unsharded suite.
+const ACCEPTED_DB_SUITES = new Set([...DB_SUITES, 'session-ingest-do']);
 const NO_INSTALL_KINDS = new Set([
   'repo-guards',
   'browser-acl',
@@ -755,7 +761,11 @@ function installPlanFor(kind, input) {
           ignoreScripts: true,
         };
       }
-      if (input.suite === 'session-ingest-do') {
+      if (
+        input.suite === 'session-ingest-do' ||
+        input.suite === 'session-ingest-do-1' ||
+        input.suite === 'session-ingest-do-2'
+      ) {
         return {
           filters: [
             'cloudflare-session-ingest...',
@@ -1201,8 +1211,12 @@ function buildCommands(kind, input, options = {}) {
         };
       }
       if (mode === 'related') {
-        if (!Array.isArray(input.files) || input.files.length === 0 || input.files.length > 128) {
-          fail('related web-test-shard needs 1..128 files');
+        if (
+          !Array.isArray(input.files) ||
+          input.files.length === 0 ||
+          input.files.length > MAX_RELATED_WEB_FILES
+        ) {
+          fail(`related web-test-shard needs 1..${MAX_RELATED_WEB_FILES} files`);
         }
         const files = input.files.map((file, index) => requireSafePath(file, `files[${index}]`));
         const shard = requirePositiveInt(input.shard ?? 1, 'shard');
@@ -1253,7 +1267,7 @@ function buildCommands(kind, input, options = {}) {
     case 'test-scripts-db': {
       validateInputFields(input, ['suite']);
       const suite = requireString(input.suite, 'suite');
-      if (!DB_SUITES.includes(suite)) fail(`unknown test-scripts-db suite ${suite}`);
+      if (!ACCEPTED_DB_SUITES.has(suite)) fail(`unknown test-scripts-db suite ${suite}`);
       const dbEnv = {
         NODE_ENV: 'test',
         POSTGRES_URL: POSTGRES_BASE_URL,
@@ -1279,6 +1293,24 @@ function buildCommands(kind, input, options = {}) {
             step('pnpm', ['--filter', 'cloudflare-session-ingest', 'run', 'test:integration'], {
               env: dbEnv,
             }),
+          ],
+        };
+      }
+      const sessionIngestDoShard = /^session-ingest-do-([12])$/.exec(suite);
+      if (sessionIngestDoShard) {
+        return {
+          steps: [
+            step(
+              'pnpm',
+              [
+                '--filter',
+                'cloudflare-session-ingest',
+                'run',
+                'test:integration',
+                `--shard=${sessionIngestDoShard[1]}/2`,
+              ],
+              { env: dbEnv }
+            ),
           ],
         };
       }
@@ -1358,6 +1390,7 @@ function buildCommands(kind, input, options = {}) {
         RUNNER_TEMP: runnerTemp,
         GITHUB_WORKSPACE: workspaceRoot,
         POSTGRES_URL: POSTGRES_BASE_URL,
+        CLOUD_AGENT_WORKERS_SHARD_COUNT: String(CLOUD_AGENT_WORKERS_SHARD_COUNT),
       };
       if (files.length > 0) env.TARGETED_FILES = JSON.stringify(files);
       if (targetedFromTestOnly) env.TARGETED_FROM_TEST_ONLY = 'true';

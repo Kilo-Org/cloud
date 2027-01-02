@@ -12,6 +12,7 @@ import {
 } from '../../shared/control-plane-timers.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import migrations from './drizzle/migrations.js';
+import { createSqliteStorage } from './sqlite-test-storage.js';
 import { createLaunchState, ensureCompute, runCreate, trackRetainedWorkspace } from './launch.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { dispatchProviderPin } from './provider-pin.js';
@@ -94,65 +95,13 @@ async function sqliteFixture() {
   onTestFinished(() => sqlite.close());
   const kvStore = new Map<string, unknown>();
   const statements: { sql: string; params: SQLInputValue[] }[] = [];
-  const kv = {
-    get<T>(key: string): T | undefined {
-      return kvStore.get(key) as T | undefined;
-    },
-    put(key: string, value: unknown): void {
-      kvStore.set(key, value);
-    },
-    delete(key: string): boolean {
-      return kvStore.delete(key);
-    },
-    list({ prefix }: { prefix?: string } = {}): Iterable<[string, unknown]> {
-      return [...kvStore.entries()].filter(
-        ([key]) => prefix === undefined || key.startsWith(prefix)
-      );
-    },
-  };
-  const storage = {
-    kv,
-    async get(key: string): Promise<unknown> {
-      return kvStore.get(key);
-    },
-    async put(keyOrEntries: string | Record<string, unknown>, value?: unknown): Promise<void> {
-      if (typeof keyOrEntries === 'string') {
-        kvStore.set(keyOrEntries, value);
-        return;
-      }
-      for (const [key, entry] of Object.entries(keyOrEntries)) kvStore.set(key, entry);
-    },
-    async delete(key: string): Promise<boolean> {
-      return kvStore.delete(key);
-    },
-    sql: {
-      exec(query: string, ...params: SQLInputValue[]) {
-        statements.push({ sql: query, params });
-        const statement = sqlite.prepare(query);
-        const columns = statement.columns();
-        const rows = statement.all(...params);
-        return {
-          toArray: () => rows,
-          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
-          [Symbol.iterator]: () => rows[Symbol.iterator](),
-        };
-      },
-    },
-    transactionSync<T>(action: () => T): T {
-      sqlite.exec('BEGIN');
-      try {
-        const result = action();
-        sqlite.exec('COMMIT');
-        return result;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  } as unknown as DurableObjectStorage;
+  const storage = createSqliteStorage(sqlite, {
+    kvStore,
+    onExec: (sql, params) => statements.push({ sql, params }),
+  });
   const db = drizzle(storage);
   await migrate(db, migrations);
-  return { db, sqlite, kvStore, kv, storage, statements };
+  return { db, sqlite, kvStore, kv: storage.kv, storage, statements };
 }
 
 function workspaceSpec(factoryGrantId?: string) {
@@ -1378,6 +1327,162 @@ describe('sandbox serial queue and launch window resilience', () => {
       expect(downloadedStartupMock).toHaveBeenCalledTimes(2);
     } finally {
       downloadedStartupMock.mockImplementation(async () => ({ argv: [] as readonly string[] }));
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts an active launch preflight before a sibling admission refusal starts failure handling', async () => {
+    const f = await sqliteFixture();
+    seedWorkspace(f.db);
+    const enqueue = serialQueue();
+    const pin: StoredProviderPin = {
+      provider: 'cloudflare-containers',
+      allocationName: SANDBOX_ID,
+      configuration: { provider: 'cloudflare-containers' },
+      billing: null,
+      containment: null,
+    };
+    vi.useFakeTimers();
+    const creating: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'creating',
+      allocationId: ALLOCATION_ID,
+      createDeadlineAt: Date.now() + 60_000,
+      createAttempt: 1,
+    };
+    const create = vi.fn(async () => ({ providerRef: 'provider-ref-1' }));
+    const adapter = { create } as unknown as ProviderAdapter;
+    const admissionStarted = deferred<void>();
+    const admissionGate = deferred<{
+      ok: false;
+      reason: 'compute_not_entitled';
+      retryable: false;
+    }>();
+    const preflightStarted = deferred<void>();
+    const startupGate = deferred<{ argv: readonly string[] }>();
+    let preflightSignal: AbortSignal | undefined;
+    downloadedStartupMock.mockImplementationOnce(input => {
+      preflightSignal = input.signal;
+      preflightStarted.resolve(undefined);
+      return startupGate.promise;
+    });
+    let signalAbortedAtFailure: boolean | undefined;
+    let launchBusyAtFailure: boolean | undefined;
+    const launch = createLaunchState();
+    const failCreation = vi.fn(async () => {
+      signalAbortedAtFailure = preflightSignal?.aborted;
+      launchBusyAtFailure = launch.busy();
+    });
+    const dispatch = vi.fn(async () => connectedState());
+    const owners = {
+      allocation: { read: vi.fn(async () => creating) },
+      launch,
+      lease: {
+        readBillingAdmission: vi.fn(() => undefined),
+        recordBillingAdmission: vi.fn(),
+        admit: vi.fn(() => {
+          admissionStarted.resolve(undefined);
+          return admissionGate.promise;
+        }),
+      },
+      provider: {
+        pin: () => pin,
+        adapter: () => adapter,
+        harness: async () => 'kilo2',
+        containment: () => ({}),
+        setHarness: (harness: string) => ({ runtime_harness: harness }),
+        allocationName: () => SANDBOX_ID,
+        stopRef: vi.fn(),
+        kind: () => 'cloudflare-containers',
+        leaseMs: () => 60_000,
+        durable: () => false,
+        build: vi.fn(),
+        bind: vi.fn(),
+      },
+      wrapper: {
+        expected: async () => undefined,
+      },
+      prepare: { authorizes: () => false, dispatching: () => false },
+      teardown: { retained: () => undefined, releaseStarted: () => false },
+      routes: {
+        context: () => ({ db: f.db, now: () => Date.now() }),
+        sendPrepare: vi.fn(),
+        failCreation,
+        failCreationNow: vi.fn(async () => {}),
+      },
+      stop: {
+        inFlight: () => false,
+        factoryGrantDenied: () => false,
+        read: async () => ({}),
+      },
+      pending: {},
+      snapshots: {},
+    } as never;
+    const fixtureEnv: Record<string, unknown> = {
+      WORKER_URL: 'https://worker.example.test',
+      RUNTIME_RELEASE_DESCRIPTOR_KILO2: 'descriptor',
+      RUNTIME_STARTUP_MODE: 'downloaded',
+      NATIVE_RUNTIME_IMAGE: 'runtime-free',
+    };
+    const platformEnv = new Proxy(fixtureEnv, {
+      get(target, prop) {
+        if (prop in target) return target[prop as string];
+        if (typeof prop === 'string' && prop.startsWith('NEXTAUTH')) return 'fixture-value';
+        return undefined;
+      },
+    });
+    const platform = {
+      sandboxId: SANDBOX_ID,
+      env: () => platformEnv,
+      timers: () => CONTROL_PLANE_TIMERS.sandbox,
+      waitUntil: vi.fn(),
+      enqueue,
+      dispatch,
+      reschedule: vi.fn(async () => {}),
+      armBy: vi.fn(async () => {}),
+    } as never;
+    try {
+      const createPromise = runCreate(platform, f.storage, f.db as never, owners, ALLOCATION_ID);
+      await settleWithin(preflightStarted.promise, 1_000);
+      await settleWithin(admissionStarted.promise, 1_000);
+      await flushMicrotasks();
+      expect(preflightSignal).toBeInstanceOf(AbortSignal);
+      expect(preflightSignal?.aborted).toBe(false);
+      expect(launch.busy()).toBe(true);
+      expect(create).not.toHaveBeenCalled();
+
+      admissionGate.resolve({
+        ok: false,
+        reason: 'compute_not_entitled',
+        retryable: false,
+      });
+      await expect(settleWithin(createPromise, 1_000)).resolves.toBeUndefined();
+      await flushMicrotasks();
+
+      expect(signalAbortedAtFailure).toBe(true);
+      expect(launchBusyAtFailure).toBe(true);
+      expect(preflightSignal?.aborted).toBe(true);
+      expect(create).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(failCreation).toHaveBeenCalledTimes(1);
+      expect(failCreation).toHaveBeenCalledWith(ALLOCATION_ID, false, 'billing_blocked');
+      expect(diagnosticsLog).toHaveBeenCalledWith(
+        'sandbox_v1_compute_refused',
+        expect.objectContaining({ reason: 'compute_not_entitled' }),
+        'warn'
+      );
+      expect(launch.busy()).toBe(false);
+    } finally {
+      admissionGate.resolve({
+        ok: false,
+        reason: 'compute_not_entitled',
+        retryable: false,
+      });
+      startupGate.resolve({ argv: [] });
+      await flushMicrotasks();
+      downloadedStartupMock.mockReset();
+      downloadedStartupMock.mockImplementation(async () => ({ argv: [] as readonly string[] }));
+      vi.clearAllTimers();
       vi.useRealTimers();
     }
   });

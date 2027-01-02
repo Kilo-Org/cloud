@@ -149,6 +149,38 @@ describe('private descriptor references', () => {
     expect(f.heads).toEqual([]);
   });
 
+  it('rejects a reported-oversized descriptor without waiting on stream cancellation', async () => {
+    const f = await fixture();
+    let cancels = 0;
+    const reader: RuntimeArtifactReader = {
+      ...f.reader,
+      async get() {
+        return {
+          size: RUNTIME_DESCRIPTOR_MAX_BYTES + 1,
+          body: new ReadableStream<Uint8Array>({
+            cancel() {
+              cancels += 1;
+              return new Promise<void>(() => {});
+            },
+          }),
+        };
+      },
+    };
+    const outcome = await Promise.race([
+      loadRuntimeRelease(f.hash, reader).then(
+        () => 'resolved',
+        error => error
+      ),
+      new Promise<'blocked'>(resolve => {
+        setImmediate(() => resolve('blocked'));
+      }),
+    ]);
+    expect(outcome).toMatchObject({ permanentReason: 'invalid_configuration' });
+    expect(cancels).toBe(1);
+    expect(f.reads).toEqual([]);
+    expect(f.heads).toEqual([]);
+  });
+
   it('accepts an inline descriptor without a release read', async () => {
     const f = await fixture();
     await expect(
@@ -331,6 +363,23 @@ describe('private descriptor references', () => {
       loadRuntimeRelease(f.hash, f.reader, { signal: abort.signal })
     ).rejects.toHaveProperty('name', 'AbortError');
     expect(f.reads).toEqual([runtimeArtifactReleaseKey(f.hash)]);
+  });
+
+  it('rejects an expired preflight deadline before returning a cached descriptor', async () => {
+    const f = await fixture();
+    await expect(loadRuntimeRelease(f.hash, f.reader)).resolves.toEqual(f.packaged.descriptor);
+    const readsAfterWarmup = f.reads.length;
+    const headsAfterWarmup = f.heads.length;
+    const expired = Date.now() - 1;
+    await expect(
+      loadRuntimeRelease(f.hash, f.reader, { deadlineAt: expired })
+    ).rejects.toMatchObject({
+      name: 'RuntimeReleaseStorageError',
+      step: 'runtime_release_read',
+      transient: true,
+    });
+    expect(f.reads).toHaveLength(readsAfterWarmup);
+    expect(f.heads).toHaveLength(headsAfterWarmup);
   });
 
   it('cancels the descriptor reader when a read fails', async () => {
@@ -824,6 +873,90 @@ describe('bounded runtime release preflight resilience', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('bounds a stalled inline descriptor artifact HEAD at the default deadline and recovers', async () => {
+    const f = await fixture();
+    vi.useFakeTimers();
+    try {
+      const inline = new TextDecoder().decode(f.bytes);
+      let stalled = true;
+      let heads = 0;
+      let markHeadStarted!: () => void;
+      const headStarted = new Promise<void>(resolve => {
+        markHeadStarted = resolve;
+      });
+      const reader: RuntimeArtifactReader = {
+        get: f.reader.get,
+        async head(key) {
+          heads += 1;
+          if (heads === 1) markHeadStarted();
+          if (stalled) return new Promise(() => {});
+          return f.reader.head(key);
+        },
+      };
+      const pending = loadRuntimeRelease(inline, reader);
+      const failed = expect(pending).rejects.toMatchObject({
+        name: 'RuntimeReleaseStorageError',
+        step: 'runtime_release_artifact_head',
+        transient: true,
+      });
+      await headStarted;
+      // No explicit deadline: the finite default deadline bounds the inline preflight.
+      expect(heads).toBeGreaterThan(0);
+      await vi.advanceTimersByTimeAsync(RUNTIME_PREFLIGHT_TIMEOUT_MS);
+      await failed;
+
+      stalled = false;
+      await expect(loadRuntimeRelease(inline, reader)).resolves.toEqual(f.packaged.descriptor);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts one waiter without cancelling a shared descriptor load another waiter needs', async () => {
+    const f = await fixture();
+    let cancels = 0;
+    let gets = 0;
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    let markReadStarted!: () => void;
+    const readStarted = new Promise<void>(resolve => {
+      markReadStarted = resolve;
+    });
+    const reader: RuntimeArtifactReader = {
+      async get() {
+        gets += 1;
+        markReadStarted();
+        return {
+          size: f.bytes.byteLength,
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              streamController = controller;
+            },
+            cancel() {
+              cancels += 1;
+            },
+          }),
+        };
+      },
+      head: key => f.reader.head(key),
+    };
+    const abort = new AbortController();
+    const reason = new Error('caller cancelled its preflight');
+    const aborted = loadRuntimeRelease(f.hash, reader, { signal: abort.signal });
+    const remaining = loadRuntimeRelease(f.hash, reader);
+    const abortedFailed = expect(aborted).rejects.toBe(reason);
+    await readStarted;
+    abort.abort(reason);
+    await abortedFailed;
+    expect(gets).toBe(1);
+    expect(cancels).toBe(0);
+
+    streamController.enqueue(f.bytes);
+    streamController.close();
+    await expect(remaining).resolves.toEqual(f.packaged.descriptor);
+    expect(gets).toBe(1);
+    expect(cancels).toBe(0);
   });
 
   it('ignores a late descriptor body and does not cache it after timeout', async () => {

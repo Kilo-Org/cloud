@@ -92,6 +92,16 @@ describe('loadOpenExpiringCreditTransactions', () => {
     expect(lower).toContain('"credit_transactions"."amount_microdollars" > 0');
     expect(lower).toContain('"credit_transactions"."expiry_date" is not null');
     expect(lower).toContain('left join lateral');
-    expect(params).toContain('org-1');
+    expect(lower).toContain('from "credit_transactions" "closures"');
+    expect(lower).toContain('"closures"."original_transaction_id" = "credit_transactions"."id"');
+    expect(lower).toContain('limit');
+    expect(lower).toContain(') "closed_credit_lots" on (');
+    expect(lower).toContain('"closed_credit_lots"."organization_id" =');
+    expect(lower).toContain('"closed_credit_lots"."credit_category" in (');
+    expect(lower).toContain('"closed_credit_lots"."original_transaction_id" is null');
+    expect(params.filter(param => param === 'org-1')).toHaveLength(2);
+    expect(params).toEqual(
+      expect.arrayContaining(['credits_expired', 'orb_credit_expired', 'orb_credit_voided'])
+    );
   });
 });

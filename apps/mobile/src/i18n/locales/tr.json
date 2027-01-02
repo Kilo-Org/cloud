@@ -249,8 +249,6 @@
     "passkeyFailed": "Geçiş anahtarı ile oturum açılamadı. Lütfen tekrar deneyin.",
     "couldNotCompleteSignIn": "Oturum açma tamamlanamadı. Lütfen tekrar dene.",
     "sessionEnded": "Oturumun sona erdi. Lütfen tekrar oturum aç.",
-    "signInCodeExpired": "Oturum açma kodunun süresi doldu. Lütfen tekrar dene.",
-    "accessDenied": "Erişim reddedildi.",
     "codeSent": "Kod gönderildi",
     "signInCodeField": "Oturum açma kodu",
     "pleaseEnterEmail": "Lütfen e-posta adresini gir.",

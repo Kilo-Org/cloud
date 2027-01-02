@@ -249,8 +249,6 @@
     "passkeyFailed": "Tsy afaka niditra tamin'ny fanalahidin'ny fidirana. Andramo indray.",
     "couldNotCompleteSignIn": "Tsy nety vita ny fidirana. Andramo indray azafady.",
     "sessionEnded": "Tapitra ny fotoam-piasanao. Midira indray azafady.",
-    "signInCodeExpired": "Lany daty ny kaody fidiranao. Andramo indray azafady.",
-    "accessDenied": "Nolavina ny fidirana.",
     "codeSent": "Nalefa ny kaody",
     "pleaseEnterEmail": "Ampidiro azafady ny adiresy mailakao.",
     "signInCodeField": "Kaody fidirana",

@@ -248,8 +248,6 @@
     "passkeyFailed": "パスキーでサインインできませんでした。もう一度お試しください。",
     "couldNotCompleteSignIn": "サインインを完了できませんでした。もう一度お試しください。",
     "sessionEnded": "セッションが終了しました。もう一度サインインしてください。",
-    "signInCodeExpired": "サインインコードの有効期限が切れました。もう一度お試しください。",
-    "accessDenied": "アクセスが拒否されました。",
     "codeSent": "コードを送信しました。",
     "signInCodeField": "サインインコード",
     "pleaseEnterEmail": "メールアドレスを入力してください。",

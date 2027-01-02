@@ -251,8 +251,6 @@
     "passkeyFailed": "Tímto přístupovým klíčem se nepodařilo přihlásit. Přihlaste se místo toho přes Apple, Google nebo svým e-mailem.",
     "couldNotCompleteSignIn": "Přihlášení se nepodařilo dokončit. Zkuste to prosím znovu.",
     "sessionEnded": "Vaše relace skončila. Přihlaste se prosím znovu.",
-    "signInCodeExpired": "Platnost vašeho přihlašovacího kódu vypršela. Zkuste to prosím znovu.",
-    "accessDenied": "Přístup byl zamítnut.",
     "codeSent": "Kód odeslán",
     "pleaseEnterEmail": "Zadejte prosím svou e-mailovou adresu.",
     "signInCodeField": "Přihlašovací kód",

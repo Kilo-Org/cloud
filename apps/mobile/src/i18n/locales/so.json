@@ -249,8 +249,6 @@
     "passkeyFailed": "Lama geli karin furaha gelitaanka. Fadlan isku day mar kale.",
     "couldNotCompleteSignIn": "Soo galista lama dhammayn karin. Fadlan mar kale isku day.",
     "sessionEnded": "Kalfadhigaagii wuu dhammaaday. Fadlan mar kale soo gal.",
-    "signInCodeExpired": "Koodhkaaga soo galista wuu dhacay. Fadlan mar kale isku day.",
-    "accessDenied": "Gelitaanka waa la diiday.",
     "codeSent": "Koodhka waa la diray",
     "pleaseEnterEmail": "Fadlan geli cinwaankaaga iimaylka.",
     "signInCodeField": "Koodhka soo galista",

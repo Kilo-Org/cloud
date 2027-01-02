@@ -249,8 +249,6 @@
     "passkeyFailed": "Kunne ikke logge inn med en passnøkkel. Prøv igjen.",
     "couldNotCompleteSignIn": "Kunne ikke fullføre innloggingen. Prøv igjen.",
     "sessionEnded": "Økten din er avsluttet. Logg inn igjen.",
-    "signInCodeExpired": "Innloggingskoden din er utløpt. Prøv igjen.",
-    "accessDenied": "Tilgangen ble nektet.",
     "codeSent": "Kode sendt",
     "pleaseEnterEmail": "Skriv inn e-postadressen din.",
     "signInCodeField": "Innloggingskode",

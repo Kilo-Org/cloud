@@ -249,8 +249,6 @@
     "passkeyFailed": "Kle aksè sa a pa t ka konekte w. Konekte ak Apple, Google oswa imèl ou pito.",
     "couldNotCompleteSignIn": "Nou pa t ka fini pwosesis koneksyon an. Tanpri eseye ankò.",
     "sessionEnded": "Sesyon ou a fini. Tanpri konekte ankò.",
-    "signInCodeExpired": "Kòd koneksyon ou a ekspire. Tanpri eseye ankò.",
-    "accessDenied": "Yo refize aksè a.",
     "codeSent": "Kòd voye",
     "pleaseEnterEmail": "Tanpri antre adrès imèl ou.",
     "signInCodeField": "Kòd koneksyon",

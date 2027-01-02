@@ -250,8 +250,6 @@
     "passkeyFailed": "Neizdevās pierakstīties ar piekļuves atslēgu. Mēģiniet vēlreiz.",
     "couldNotCompleteSignIn": "Neizdevās pabeigt pierakstīšanos. Lūdzu, mēģini vēlreiz.",
     "sessionEnded": "Tava sesija ir beigusies. Lūdzu, pieraksties vēlreiz.",
-    "signInCodeExpired": "Tava pierakstīšanās koda derīguma termiņš ir beidzies. Lūdzu, mēģini vēlreiz.",
-    "accessDenied": "Piekļuve tika liegta.",
     "codeSent": "Kods nosūtīts",
     "pleaseEnterEmail": "Lūdzu, ievadi savu e-pasta adresi.",
     "signInCodeField": "Pierakstīšanās kods",

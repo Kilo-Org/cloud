@@ -251,8 +251,6 @@
     "passkeyFailed": "Nie udało się zalogować kluczem dostępu. Spróbuj ponownie.",
     "couldNotCompleteSignIn": "Nie udało się dokończyć logowania. Spróbuj ponownie.",
     "sessionEnded": "Twoja sesja wygasła. Zaloguj się ponownie.",
-    "signInCodeExpired": "Twój kod logowania wygasł. Spróbuj ponownie.",
-    "accessDenied": "Odmówiono dostępu.",
     "codeSent": "Kod wysłany",
     "signInCodeField": "Kod logowania",
     "pleaseEnterEmail": "Wpisz swój adres e-mail.",

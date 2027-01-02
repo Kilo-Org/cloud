@@ -251,8 +251,6 @@
     "passkeyFailed": "Prijava s ključem za dostop ni uspela. Poskusi znova.",
     "couldNotCompleteSignIn": "Prijave ni bilo mogoče dokončati. Poskusi znova.",
     "sessionEnded": "Tvoja seja se je končala. Prijavi se znova.",
-    "signInCodeExpired": "Tvoja prijavna koda je potekla. Poskusi znova.",
-    "accessDenied": "Dostop je bil zavrnjen.",
     "codeSent": "Koda poslana",
     "pleaseEnterEmail": "Vnesi svoj e-poštni naslov.",
     "signInCodeField": "Prijavna koda",

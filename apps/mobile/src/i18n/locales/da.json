@@ -249,8 +249,6 @@
     "passkeyFailed": "Den adgangsnøgle kunne ikke logge dig ind. Log i stedet ind med Apple, Google eller din e-mail.",
     "couldNotCompleteSignIn": "Kunne ikke fuldføre login. Prøv igen.",
     "sessionEnded": "Din session er afsluttet. Log ind igen.",
-    "signInCodeExpired": "Din loginkode er udløbet. Prøv igen.",
-    "accessDenied": "Adgangen blev afvist.",
     "codeSent": "Kode sendt",
     "pleaseEnterEmail": "Indtast din e-mailadresse.",
     "signInCodeField": "Loginkode",

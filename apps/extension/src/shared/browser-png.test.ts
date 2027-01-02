@@ -349,15 +349,15 @@ describe('png re-deflate', () => {
 
   it('reads FLEVEL from IDAT chunks, ignoring IDAT bytes in other chunk payloads', () => {
     const lookalike = pngChunk('tEXt', Buffer.from([73, 68, 65, 84, 255, 255]));
-    const png = writeRgbPng({ extraChunks: [lookalike], level: 0 });
+    const png = writeRgbPng({ extraChunks: [lookalike], level: 6 });
 
-    expect(pngCompressionLevelOf(png)).toBe(0);
+    expect(pngCompressionLevelOf(png)).toBe(2);
   });
 
   it('reads FLEVEL across split, empty, and one-byte leading IDAT chunks', () => {
-    const png = withLeadingIdatChunks(writeRgbPng({ level: 0 }), [0, 1]);
+    const png = withLeadingIdatChunks(writeRgbPng({ level: 6 }), [0, 1]);
 
-    expect(pngCompressionLevelOf(png)).toBe(0);
+    expect(pngCompressionLevelOf(png)).toBe(2);
   });
 });
 

@@ -35,6 +35,7 @@ import {
   getSafeCacheFilename,
   getShareFailureKind,
   shareLocalFile,
+  ShareRemoteFileError,
 } from '@/lib/share-remote-file';
 import { selectFilePartShareFailureMessage } from '@/lib/share-failure-message';
 import { registerTempFile } from '@/lib/temp-file-registry';
@@ -149,7 +150,7 @@ async function writeDataUrlToCache(
     throw new AuthEpochChangedError();
   }
   if (estimateDataUrlByteLength(url, part.mime) > MAX_INLINE_DATA_URL_BYTES) {
-    throw new Error('data-url-too-large');
+    throw new ShareRemoteFileError('download-too-large');
   }
   const payload = stripDataUrlBase64Prefix(url, part.mime);
   if (payload === undefined) {

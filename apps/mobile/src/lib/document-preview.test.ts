@@ -808,7 +808,7 @@ describe('previewRemoteDocument', () => {
     expect(callsFor(copy.uri, 'preview')).toBe(2);
   });
 
-  it('refuses an oversized data URL preview without writing a cache file', async () => {
+  it('reports file-unavailable for an oversized data URL preview without writing a cache file', async () => {
     const oversized = {
       length: 300 * 1024 * 1024,
       startsWith: (search: string) => 'data:application/pdf;base64,'.startsWith(search),
@@ -824,7 +824,7 @@ describe('previewRemoteDocument', () => {
         mimeType: 'application/pdf',
         filename: 'big.pdf',
       })
-    ).toBe('failed');
+    ).toBe('file-unavailable');
     expect(fileSystem.instances).toHaveLength(0);
     expect(digestStringAsync).not.toHaveBeenCalled();
   });

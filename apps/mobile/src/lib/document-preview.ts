@@ -34,6 +34,7 @@ import {
   getSafeCacheFilename,
   getShareFailureKind,
   type MaterializedRemoteFile,
+  ShareRemoteFileError,
 } from '@/lib/share-remote-file';
 import { registerTempFile } from '@/lib/temp-file-registry';
 import { isAllowedArtifactUrl } from '@/lib/url-authority';
@@ -292,7 +293,7 @@ async function materializePreviewCopy({
   try {
     if (url.startsWith('data:')) {
       if (estimateDataUrlByteLength(url, target.mimeType) > MAX_INLINE_DATA_URL_BYTES) {
-        throw new Error('data-url-too-large');
+        throw new ShareRemoteFileError('download-too-large');
       }
       const payload = stripDataUrlBase64Prefix(url, target.mimeType);
       if (payload === undefined) {

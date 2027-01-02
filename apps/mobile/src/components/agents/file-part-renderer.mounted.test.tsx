@@ -6,6 +6,7 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as ShareRemoteFileModule from '@/lib/share-remote-file';
 import type * as UrlAuthority from '@/lib/url-authority';
 
 import { AccessibleStatus } from '@/components/ui/accessible-status';
@@ -111,6 +112,15 @@ vi.mock('expo-crypto', () => ({
   digestStringAsync: vi.fn((_algorithm: string, value: string) => Promise.resolve(value)),
 }));
 
+// The share module is imported for real so its error type matches production;
+// its native/runtime dependencies stay mocked in the node project.
+vi.mock('expo-sharing', () => ({
+  isAvailableAsync: vi.fn(),
+  shareAsync: vi.fn(),
+}));
+
+vi.mock('expo/fetch', () => ({ fetch: vi.fn() }));
+
 const shareRemoteFileMock = vi.hoisted(() => ({
   downloadRemoteFile: vi.fn(),
   getSafeCacheFilename: vi.fn(),
@@ -119,13 +129,17 @@ const shareRemoteFileMock = vi.hoisted(() => ({
   shareRemoteFile: vi.fn(),
 }));
 
-vi.mock('@/lib/share-remote-file', () => ({
-  downloadRemoteFile: shareRemoteFileMock.downloadRemoteFile,
-  getSafeCacheFilename: shareRemoteFileMock.getSafeCacheFilename,
-  getShareFailureKind: shareRemoteFileMock.getShareFailureKind,
-  shareLocalFile: shareRemoteFileMock.shareLocalFile,
-  shareRemoteFile: shareRemoteFileMock.shareRemoteFile,
-}));
+vi.mock('@/lib/share-remote-file', async importOriginal => {
+  const actual = await importOriginal<typeof ShareRemoteFileModule>();
+  return {
+    ...actual,
+    downloadRemoteFile: shareRemoteFileMock.downloadRemoteFile,
+    getSafeCacheFilename: shareRemoteFileMock.getSafeCacheFilename,
+    getShareFailureKind: shareRemoteFileMock.getShareFailureKind,
+    shareLocalFile: shareRemoteFileMock.shareLocalFile,
+    shareRemoteFile: shareRemoteFileMock.shareRemoteFile,
+  };
+});
 
 vi.mock('@/lib/url-authority', async importOriginal => {
   const actual = await importOriginal<typeof UrlAuthority>();
@@ -427,16 +441,20 @@ async function selectActionSheetOption(label: string): Promise<void> {
 }
 
 describe('writeDataUrlToCache inline data budget', () => {
-  it('refuses an oversized inline data URL before writing', async () => {
+  it('reports an oversized inline data URL as terminal before writing', async () => {
     const oversized = stringLikeDataUrl('data:application/pdf;base64,', 300 * 1024 * 1024);
-
-    await expect(
-      __writeDataUrlToCacheForTests(oversized, {
+    let failure: unknown = undefined;
+    try {
+      await __writeDataUrlToCacheForTests(oversized, {
         id: 'part-oversized',
         mime: 'application/pdf',
         filename: 'big.pdf',
-      })
-    ).rejects.toThrow('data-url-too-large');
+      });
+    } catch (error) {
+      failure = error;
+    }
+
+    expect(failure).toMatchObject({ name: 'ShareRemoteFileError', reason: 'download-too-large' });
     expect(fileInstances).toHaveLength(0);
   });
 });

@@ -98,11 +98,7 @@ export function classifyEnvironmentBuildStage(
   }
 }
 
-/**
- * The canonical known failure reasons. Clients map every one of these codes,
- * plus the runtime and unknown fallbacks, so a new reason cannot silently drift
- * to different copy on one platform.
- */
+/** Steps a builder runner executes while preparing, capturing and cleaning up. */
 export const ENVIRONMENT_BUILD_RUNNER_STEPS = ['clone', 'setup', 'cleanup'] as const;
 export type EnvironmentBuildRunnerStep = (typeof ENVIRONMENT_BUILD_RUNNER_STEPS)[number];
 
@@ -110,6 +106,11 @@ export type EnvironmentBuildRunnerStep = (typeof ENVIRONMENT_BUILD_RUNNER_STEPS)
 export const ENVIRONMENT_BUILD_STEPS = [...ENVIRONMENT_BUILD_RUNNER_STEPS, 'archive'] as const;
 export type EnvironmentBuildStep = (typeof ENVIRONMENT_BUILD_STEPS)[number];
 
+/**
+ * The canonical known failure reasons. Clients map every one of these codes,
+ * plus the runtime and unknown fallbacks, so a new reason cannot silently drift
+ * to different copy on one platform.
+ */
 export const ENVIRONMENT_BUILD_FAILURE_REASONS = [
   'clone_failed',
   'setup_failed',

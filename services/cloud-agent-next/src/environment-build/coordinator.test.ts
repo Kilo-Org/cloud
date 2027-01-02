@@ -1824,6 +1824,42 @@ describe('crash-safe admission alarms', () => {
     expect(alarm!).toBeGreaterThanOrEqual(before + PREPARING_TICK_MS);
     expect(alarm!).toBeLessThanOrEqual(after + PREPARING_TICK_MS);
   });
+
+  it.each([
+    {
+      state: 'preparing' as const,
+      nextCleanupAt: null,
+      expectedAlarm: NOW + PREPARING_TICK_MS,
+    },
+    {
+      state: 'capturing' as const,
+      nextCleanupAt: null,
+      expectedAlarm: NOW + 15_000,
+    },
+    {
+      state: 'stopping' as const,
+      nextCleanupAt: NOW + 5_000,
+      expectedAlarm: NOW + 5_000,
+    },
+  ])(
+    're-arms an existing $state build when the Durable Object cold-starts',
+    async ({ state, nextCleanupAt, expectedAlarm }) => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+      onTestFinished(() => nowSpy.mockRestore());
+      const harness = await createHarness();
+      seedBuild(harness.store, {
+        state,
+        allocation_id: null,
+        deadline_at: NOW + 30 * 60_000,
+        next_cleanup_at: nextCleanupAt,
+      });
+
+      const instance = environmentBuildDo(harness);
+      await (instance as unknown as { initialized: Promise<void> }).initialized;
+
+      expect(harness.getAlarm()).toBe(expectedAlarm);
+    }
+  );
 });
 
 describe('member authorization during admission and publication', () => {

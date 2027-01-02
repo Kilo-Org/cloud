@@ -3,6 +3,11 @@ import { createElement, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH,
+} from '@kilocode/app-shared/agent-profile';
+
+import {
   changeText,
   confirmRequest,
   findAll,
@@ -483,6 +488,43 @@ describe('ProfileSkillsScreen', () => {
       i18n.t('profiles.skillNameTooLong', { max: SKILL_NAME_MAX_LENGTH })
     );
     expect(findOne(renderer.root, 'SheetHeader')).toBeTruthy();
+
+    unmount();
+  });
+
+  it('non-retryable: over-limit content is refused under the content field', async () => {
+    h.query.data = testSkills();
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+    pressEmptyAction(renderer);
+    changeText(renderer.root, 'Skill name', 'my-skill');
+    changeText(renderer.root, 'Skill content', 'a'.repeat(MAX_SKILL_MARKDOWN_LENGTH + 1));
+    pressSheetDone(renderer.root);
+
+    expect(h.mutations.createCustomSkill.mutateAsync).not.toHaveBeenCalled();
+    expect(findField(renderer.root, 'Skill content').props.error).toBe(
+      i18n.t('profiles.tooLong', { max: MAX_SKILL_MARKDOWN_LENGTH })
+    );
+    expect(findOne(renderer.root, 'SheetHeader')).toBeTruthy();
+
+    changeText(
+      renderer.root,
+      'Skill content',
+      [
+        '---',
+        'name: my-skill',
+        `description: ${'d'.repeat(MAX_SKILL_DESCRIPTION_LENGTH + 1)}`,
+        '---',
+        'Body',
+      ].join('\n')
+    );
+    pressSheetDone(renderer.root);
+
+    expect(h.mutations.createCustomSkill.mutateAsync).not.toHaveBeenCalled();
+    expect(findField(renderer.root, 'Skill content').props.error).toBe(
+      i18n.t('profiles.tooLong', { max: MAX_SKILL_DESCRIPTION_LENGTH })
+    );
 
     unmount();
   });

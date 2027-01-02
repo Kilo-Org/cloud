@@ -1308,7 +1308,7 @@ describe('paid request staging liveness', () => {
       get(target, property) {
         if (property === 'prepare')
           return (sql: string) => {
-            if (sql.includes('WITH ranked AS')) evidenceReads.push(sql);
+            if (sql.includes('ranked AS')) evidenceReads.push(sql);
             return target.prepare(sql);
           };
         if (property === 'batch')

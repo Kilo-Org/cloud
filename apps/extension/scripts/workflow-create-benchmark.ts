@@ -34,6 +34,7 @@
  */
 import { chromium, expect } from '@playwright/test';
 import type { BrowserContext, Page, Request } from '@playwright/test';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -1455,7 +1456,7 @@ const startGatewayCapture = (
       postData = null;
     }
     const headers = request.headers();
-    const organizationHeader = headers['x-kilocode-organizationid'];
+    const organizationHeader = headers[ORGANIZATION_ID_HEADER];
     const entry: CapturedGatewayRequest = {
       index: requests.length,
       offsetMs: nowOffset(),

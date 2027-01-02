@@ -1,7 +1,6 @@
 import { SELF, env, reset, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
-import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import type * as RuntimeAuthorizationPersistence from '../../src/session/runtime-authorization-persistence.js';
 import type * as SessionAccessModule from '../../src/session-access.js';
@@ -10,9 +9,13 @@ import { sessionDoName } from '../../src/session-identity.js';
 import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-protocol.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import {
-  clearTestSessionIngestState,
-  writeTestSessionIngestState,
-} from './helpers/session-ingest-double.js';
+  buildFacadePromptPayload,
+  buildFacadeSessionMetadata,
+  clearFacadeRoots,
+  facadeStubFor,
+  installFacadeBackendResponder,
+  seedFacadeRoots,
+} from './helpers/kilo-facade-fixture.js';
 import { waitFor } from './wait-for.js';
 
 // The hoisted factory below reads these, so the payer-scope double is in place
@@ -73,73 +76,7 @@ const sessions = testEnv.SANDBOX_SESSION;
  * settled answer's continuation. The double below holds the payer read and
  * answers the catalogue read; the facade, both Durable Objects and the durable
  * queue all run for real.
- *
- * The hold is a promise this facade object owns, resolved by another
- * `runInDurableObject` call: a promise never crosses the boundary, only the
- * resolver call and the recorded counters.
  */
-type FacadeFetchScope = {
-  fetch: typeof fetch;
-  __answerMovedOnOriginalFetch?: typeof fetch;
-  __answerMovedOnRequests?: string[];
-  __answerMovedOnBalanceArrivals?: number;
-  __answerMovedOnBalanceGate?: { promise: Promise<void>; resolve: () => void };
-};
-
-function facadeStub() {
-  return env.USER_KILO_FACADE.get(env.USER_KILO_FACADE.idFromName(USER_ID));
-}
-
-function inFacade<T>(read: (scope: FacadeFetchScope) => T): Promise<T> {
-  return runInDurableObject(facadeStub(), () => read(globalThis as unknown as FacadeFetchScope));
-}
-
-async function installBackendResponder(): Promise<{
-  balanceArrivals: () => Promise<number>;
-  requests: () => Promise<string[]>;
-  releaseBalance: () => Promise<void>;
-  restore: () => Promise<void>;
-}> {
-  await runInDurableObject(facadeStub(), () => {
-    const scope = globalThis as unknown as FacadeFetchScope;
-    scope.__answerMovedOnOriginalFetch ??= scope.fetch;
-    scope.__answerMovedOnRequests = [];
-    scope.__answerMovedOnBalanceArrivals = 0;
-    scope.__answerMovedOnBalanceGate = Promise.withResolvers<void>();
-    const gate = scope.__answerMovedOnBalanceGate;
-    scope.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = input instanceof Request ? input : new Request(String(input), init);
-      const url = new URL(request.url);
-      scope.__answerMovedOnRequests?.push(url.pathname);
-      if (url.pathname.endsWith('/balance')) {
-        scope.__answerMovedOnBalanceArrivals = (scope.__answerMovedOnBalanceArrivals ?? 0) + 1;
-        await gate.promise;
-        return Response.json({ balance: 20, isDepleted: false });
-      }
-      if (url.pathname.endsWith('/models/validate')) return Response.json({ valid: true });
-      throw new Error(`unexpected outbound fetch ${url.origin}${url.pathname}`);
-    };
-  });
-  return {
-    balanceArrivals: () => inFacade(scope => scope.__answerMovedOnBalanceArrivals ?? 0),
-    requests: () => inFacade(scope => [...(scope.__answerMovedOnRequests ?? [])]),
-    releaseBalance: async () => {
-      await inFacade(scope => scope.__answerMovedOnBalanceGate?.resolve());
-    },
-    restore: async () => {
-      await inFacade(scope => {
-        scope.__answerMovedOnBalanceGate?.resolve();
-        if (scope.__answerMovedOnOriginalFetch !== undefined) {
-          scope.fetch = scope.__answerMovedOnOriginalFetch;
-          delete scope.__answerMovedOnOriginalFetch;
-        }
-        delete scope.__answerMovedOnRequests;
-        delete scope.__answerMovedOnBalanceArrivals;
-        delete scope.__answerMovedOnBalanceGate;
-      });
-    },
-  };
-}
 
 /** A token whose claims carry the runtime authorization registration expects. */
 function runtimeAuthorizedKiloToken(): string {
@@ -151,23 +88,15 @@ function runtimeAuthorizedKiloToken(): string {
 }
 
 function metadata(input: { sandboxId: string }) {
-  return parseSessionMetadata({
-    metadataSchemaVersion: 2,
-    identity: {
-      sessionId: cloudAgentSessionId,
-      userId: USER_ID,
-      orgId: ORG_ID,
-      createdOnPlatform: 'cloud-agent-web',
-    },
-    auth: { kiloSessionId, kilocodeToken: runtimeAuthorizedKiloToken() },
-    agent: { mode: 'code', model: 'test/model' },
-    repository: { type: 'git', url: 'https://github.com/acme/widgets.git', platform: 'github' },
-    workspace: {
-      branchName: 'kilo/answer-moved-on',
-      sandboxId: input.sandboxId,
-      sandboxProvider: 'cloudflare-containers',
-    },
-    lifecycle: { version: 1, timestamp: 1 },
+  return buildFacadeSessionMetadata({
+    sessionId: cloudAgentSessionId,
+    userId: USER_ID,
+    orgId: ORG_ID,
+    createdOnPlatform: 'cloud-agent-web',
+    kiloSessionId,
+    kiloToken: runtimeAuthorizedKiloToken(),
+    branchName: 'kilo/answer-moved-on',
+    sandboxId: input.sandboxId,
   });
 }
 
@@ -196,25 +125,13 @@ function promptPayload(
   prompt: string,
   model = 'test/model'
 ): ControlPlanePromptPayload {
-  return {
-    messageId,
-    turn: { type: 'prompt', prompt },
-    agent: { mode: 'code', model },
-  };
+  return buildFacadePromptPayload(messageId, prompt, model);
 }
 
 function seedFacadeRoot(): Promise<void> {
-  return runInDurableObject(facadeStub(), async (_instance, state) => {
-    await writeTestSessionIngestState(state.storage, {
-      roots: [{ kiloSessionId, cloudAgentSessionId, title: 'answer moved on' }],
-    });
-  });
-}
-
-function clearFacadeRoots(): Promise<void> {
-  return runInDurableObject(facadeStub(), async (_instance, state) => {
-    await clearTestSessionIngestState(state.storage);
-  });
+  return seedFacadeRoots(USER_ID, [
+    { kiloSessionId, cloudAgentSessionId, title: 'answer moved on' },
+  ]);
 }
 
 function postAnswer(): Promise<Response> {
@@ -268,7 +185,7 @@ async function startLiveTurnAndAsk(
 }
 
 afterEach(async () => {
-  await clearFacadeRoots().catch(() => undefined);
+  await clearFacadeRoots(USER_ID).catch(() => undefined);
   await reset();
 });
 
@@ -276,7 +193,9 @@ describe('facade answer for a session that moved on', { timeout: 30_000 }, () =>
   it('refuses with the retryable answer error when the session moves on mid-preflight', async () => {
     const { stub, peer } = await registerColdSession();
     await seedFacadeRoot();
-    const backend = await installBackendResponder();
+    const backend = await installFacadeBackendResponder(facadeStubFor(USER_ID), {
+      holdBalance: true,
+    });
     try {
       const settledMessageId = await settleTurnAndAsk(stub, peer);
       // The second prompt stays queued: this case is a changed last intent, not
@@ -329,7 +248,7 @@ describe('facade answer for a session that moved on', { timeout: 30_000 }, () =>
       const validate = issued.findIndex(path => path.endsWith('/models/validate'));
       expect(validate).toBeGreaterThan(balance);
     } finally {
-      await backend.restore();
+      await backend.release();
     }
   });
 

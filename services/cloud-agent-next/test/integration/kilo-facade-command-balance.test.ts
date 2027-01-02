@@ -1,15 +1,17 @@
-import { SELF, env, reset, runInDurableObject } from 'cloudflare:test';
+import { SELF, env, reset } from 'cloudflare:test';
 import { sealRuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization';
 import jwt from 'jsonwebtoken';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
-import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import {
-  clearTestSessionIngestState,
-  writeTestSessionIngestState,
-} from './helpers/session-ingest-double.js';
+  buildFacadeSessionMetadata,
+  clearFacadeRoots,
+  facadeStubFor,
+  installFacadeBackendResponder,
+  seedFacadeRoots,
+} from './helpers/kilo-facade-fixture.js';
 
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
 
@@ -30,75 +32,16 @@ const cloudAgentSessionId = 'workspace_20000000-0000-4000-8000-000000000001';
  * Durable Objects and the durable queue stay real, and the outbound backend
  * proves the gate stopped before any balance read.
  */
-type FetchScope = {
-  fetch: typeof fetch;
-  __commandBalanceOriginalFetch?: typeof fetch;
-  __commandBalanceRequests?: string[];
-};
-
-function facadeStub() {
-  return env.USER_KILO_FACADE.get(env.USER_KILO_FACADE.idFromName(userId));
-}
-
-async function installBackendResponder(): Promise<{
-  release: () => Promise<void>;
-  requests: () => Promise<string[]>;
-}> {
-  const facade = facadeStub();
-  await runInDurableObject(facade, () => {
-    const scope = globalThis as unknown as FetchScope;
-    scope.__commandBalanceOriginalFetch ??= scope.fetch;
-    scope.__commandBalanceRequests = [];
-    scope.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = input instanceof Request ? input : new Request(String(input), init);
-      const url = new URL(request.url);
-      scope.__commandBalanceRequests?.push(url.pathname);
-      // A balance read answers here so a leaked gate call shows up as a
-      // recorded request, not as an opaque fetch failure.
-      if (url.pathname.endsWith('/balance')) {
-        return Response.json({ balance: 20, isDepleted: false });
-      }
-      if (url.pathname.endsWith('/models/validate')) return Response.json({ valid: true });
-      throw new Error(`unexpected outbound fetch ${url.origin}${url.pathname}`);
-    };
-  });
-  return {
-    release: async () => {
-      await runInDurableObject(facade, () => {
-        const scope = globalThis as unknown as FetchScope;
-        if (scope.__commandBalanceOriginalFetch) {
-          scope.fetch = scope.__commandBalanceOriginalFetch;
-          delete scope.__commandBalanceOriginalFetch;
-        }
-        delete scope.__commandBalanceRequests;
-      });
-    },
-    requests: () =>
-      runInDurableObject(facade, () => {
-        const scope = globalThis as unknown as FetchScope;
-        return [...(scope.__commandBalanceRequests ?? [])];
-      }),
-  };
-}
-
 function metadata(input: { sandboxId: string; kiloToken: string }) {
-  return parseSessionMetadata({
-    metadataSchemaVersion: 2,
-    identity: {
-      sessionId: cloudAgentSessionId,
-      userId: USER_ID,
-      orgId: ORG_ID,
-      createdOnPlatform: 'desktop',
-    },
-    auth: { kiloSessionId, kilocodeToken: input.kiloToken },
-    agent: { mode: 'code', model: 'test/model' },
-    repository: { type: 'git', url: 'https://github.com/acme/widgets.git', platform: 'github' },
-    workspace: {
-      branchName: 'kilo/native-command',
-      sandboxId: input.sandboxId,
-      sandboxProvider: 'cloudflare-containers',
-    },
-    lifecycle: { version: 1, timestamp: 1 },
+  return buildFacadeSessionMetadata({
+    sessionId: cloudAgentSessionId,
+    userId: USER_ID,
+    orgId: ORG_ID,
+    createdOnPlatform: 'desktop',
+    kiloSessionId,
+    kiloToken: input.kiloToken,
+    branchName: 'kilo/native-command',
+    sandboxId: input.sandboxId,
   });
 }
 
@@ -154,17 +97,9 @@ async function registerColdSession(): Promise<DurableObjectStub<SandboxSessionV2
 }
 
 function seedFacadeRoot(): Promise<void> {
-  return runInDurableObject(facadeStub(), async (_instance, state) => {
-    await writeTestSessionIngestState(state.storage, {
-      roots: [{ kiloSessionId, cloudAgentSessionId, title: 'command balance' }],
-    });
-  });
-}
-
-function clearFacadeRoots(): Promise<void> {
-  return runInDurableObject(facadeStub(), async (_instance, state) => {
-    await clearTestSessionIngestState(state.storage);
-  });
+  return seedFacadeRoots(USER_ID, [
+    { kiloSessionId, cloudAgentSessionId, title: 'command balance' },
+  ]);
 }
 
 function facadeSessionUrl(suffix: string): string {
@@ -180,7 +115,7 @@ function postFacadeMutation(suffix: string, body: unknown, headers = {}) {
 }
 
 afterEach(async () => {
-  await clearFacadeRoots().catch(() => undefined);
+  await clearFacadeRoots(USER_ID).catch(() => undefined);
   await reset();
 });
 
@@ -188,7 +123,7 @@ describe('hosted facade command balance gate', { timeout: 30_000 }, () => {
   it('refuses a prompt and a command turn when the payer scope is unavailable', async () => {
     const stub = await registerColdSession();
     await seedFacadeRoot();
-    const backend = await installBackendResponder();
+    const backend = await installFacadeBackendResponder(facadeStubFor(USER_ID));
     try {
       const prompt = await postFacadeMutation('/prompt_async', {
         parts: [{ type: 'text', text: 'hello' }],

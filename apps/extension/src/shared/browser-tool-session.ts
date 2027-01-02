@@ -1959,11 +1959,18 @@ export const createBrowserToolSession = ({
   // Bounded view of the shared cache's current discovery; cleared with the cache entry so an invalidated discovery and its unfiltered descriptors are not retained.
   let boundedDiscovery: WebMcpDiscoveryResult | undefined = undefined;
   let boundedWebMcpTools: readonly WebMcpToolDescriptor[] | undefined = undefined;
+  // Bumped on every invalidation so an in-flight discovery that started before it cannot repopulate the memo after it resolves.
+  let webMcpDiscoveryGeneration = 0;
+
+  const resetWebMcpDiscoveryMemo = (): void => {
+    webMcpDiscoveryGeneration += 1;
+    boundedDiscovery = undefined;
+    boundedWebMcpTools = undefined;
+  };
 
   const clearWebMcpDiscovery = (): void => {
     webMcpCache.invalidateTab(tabId);
-    boundedDiscovery = undefined;
-    boundedWebMcpTools = undefined;
+    resetWebMcpDiscoveryMemo();
   };
 
   // The frame each caller's last successful `browser_type` focused, so its next `browser_press_key` types there. It lives beside the caller's refs because a view is rebuilt per call.
@@ -4422,12 +4429,17 @@ export const createBrowserToolSession = ({
     | { readonly discovery: WebMcpDiscoveryResult; readonly tools: readonly WebMcpToolDescriptor[] }
     | undefined
   > => {
+    const generation = webMcpDiscoveryGeneration;
+
     try {
       const discovery = await webMcpCache.discover(tabId);
 
       if (discovery === undefined) {
-        boundedDiscovery = undefined;
-        boundedWebMcpTools = undefined;
+        if (webMcpDiscoveryGeneration === generation) {
+          boundedDiscovery = undefined;
+          boundedWebMcpTools = undefined;
+        }
+
         return undefined;
       }
 
@@ -4436,8 +4448,11 @@ export const createBrowserToolSession = ({
       }
 
       const tools = discovery.tools.filter(tool => isBoundedWebMcpTool(tool));
-      boundedDiscovery = discovery;
-      boundedWebMcpTools = tools;
+
+      if (webMcpDiscoveryGeneration === generation) {
+        boundedDiscovery = discovery;
+        boundedWebMcpTools = tools;
+      }
 
       return { discovery, tools };
     } catch {
@@ -5076,15 +5091,19 @@ export const createBrowserToolSession = ({
 
         // A cached listing can miss a tool registered since; rediscover once by name.
         if (tool === undefined && !knownRejectedTool) {
-          boundedDiscovery = undefined;
-          boundedWebMcpTools = undefined;
+          resetWebMcpDiscoveryMemo();
+          const generation = webMcpDiscoveryGeneration;
           const refreshed = await webMcpCache.discover(tabId, { refresh: true });
 
           if (refreshed !== undefined && refreshed.documentId !== '') {
             discovery = refreshed;
             tools = refreshed.tools.filter(candidate => isBoundedWebMcpTool(candidate));
-            boundedDiscovery = refreshed;
-            boundedWebMcpTools = tools;
+
+            if (webMcpDiscoveryGeneration === generation) {
+              boundedDiscovery = refreshed;
+              boundedWebMcpTools = tools;
+            }
+
             tool = tools.find(candidate => candidate.name === parsed.data.name);
           }
         }
@@ -5134,8 +5153,7 @@ export const createBrowserToolSession = ({
 
         if (!result.ok) {
           webMcpCache.invalidateOnExecutionFailure(tabId, discovery.documentId, result.error);
-          boundedDiscovery = undefined;
-          boundedWebMcpTools = undefined;
+          resetWebMcpDiscoveryMemo();
         }
 
         return result.ok ? { ok: true, value: result.value } : { error: result.error, ok: false };

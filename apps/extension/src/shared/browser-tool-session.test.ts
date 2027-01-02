@@ -22,6 +22,7 @@ import { frameExecutionContext } from './browser-agent-probes';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import { MAX_BROWSER_TOOL_SNAPSHOT_LINES } from './browser-tool-snapshot';
 import { createWebMcpDiscoveryCache, webMcpDispatchHooks } from './web-mcp-tools';
+import type { WebMcpDiscoveryCache } from './web-mcp-tools';
 import type {
   BrowserScriptingApi,
   BrowserScriptingInjectionResult,
@@ -30,6 +31,8 @@ import type {
   ChromeDebuggerDetachListener,
   ChromeDebuggerEventListener,
   ChromeDebuggerTarget,
+  WebMcpDiscoveryResult,
+  WebMcpToolDescriptor,
 } from './tab-debugger';
 
 const ENABLED_DOMAINS = [
@@ -3981,6 +3984,125 @@ describe('browser tool session scripting backend', () => {
     await hooks.webMcpDiscover?.(7);
     expect(executeScript).toHaveBeenCalledTimes(2);
     await session.dispose();
+  });
+
+  it('does not memoize an in-flight WebMCP discovery invalidated by navigation', async () => {
+    type Updated = (tabId: number, changeInfo: { readonly status?: string }) => void;
+    const listeners: Updated[] = [];
+    const tool = (name: string): WebMcpToolDescriptor => ({
+      description: name,
+      inputSchema: { type: 'object' },
+      name,
+      origin: 'https://example.com',
+      title: name,
+    });
+    const discovery: WebMcpDiscoveryResult = {
+      documentId: 'doc-1',
+      tools: [tool('old_tool')],
+    };
+    const pending = Promise.withResolvers<WebMcpDiscoveryResult>();
+    const cache: WebMcpDiscoveryCache = {
+      discover: vi
+        .fn<WebMcpDiscoveryCache['discover']>()
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValue(discovery),
+      invalidateDocument: vi.fn(),
+      invalidateOnExecutionFailure: vi.fn(),
+      invalidateTab: vi.fn(),
+    };
+    const session = createBrowserToolSession({
+      scriptingApi: { executeScript: vi.fn() },
+      tabId: 7,
+      tabsApi: {
+        ...createTabsApi().api,
+        onUpdated: {
+          addListener: listener => {
+            listeners.push(listener);
+          },
+          removeListener: () => {},
+        },
+      },
+      webMcpDiscoveryCache: cache,
+    });
+
+    const inFlight = session.callTool('kilo_browser_webmcp_list', {});
+    for (const listener of listeners) {
+      listener(7, { status: 'loading' });
+    }
+    pending.resolve(discovery);
+    await inFlight;
+
+    discovery.tools.push(tool('new_tool'));
+    await expect(session.callTool('kilo_browser_webmcp_list', {})).resolves.toStrictEqual({
+      ok: true,
+      value: '- old_tool: old_tool — old_tool\n- new_tool: new_tool — new_tool',
+    });
+  });
+
+  it('does not memoize an invalidated WebMCP refresh', async () => {
+    type Updated = (tabId: number, changeInfo: { readonly status?: string }) => void;
+    const listeners: Updated[] = [];
+    const tool = (name: string, origin: string): WebMcpToolDescriptor => ({
+      description: name,
+      inputSchema: { type: 'object' },
+      name,
+      origin,
+      title: name,
+    });
+    const initial: WebMcpDiscoveryResult = { documentId: 'doc-1', tools: [] };
+    const refreshed: WebMcpDiscoveryResult = {
+      documentId: 'doc-2',
+      tools: [tool('new_tool', '')],
+    };
+    const pending = Promise.withResolvers<WebMcpDiscoveryResult>();
+    const refreshStarted = Promise.withResolvers<void>();
+    let calls = 0;
+    const cache: WebMcpDiscoveryCache = {
+      discover: vi.fn<WebMcpDiscoveryCache['discover']>(async (_tabId, options) => {
+        if (options?.refresh === true) {
+          refreshStarted.resolve();
+          return pending.promise;
+        }
+
+        calls += 1;
+        return calls === 1 ? initial : refreshed;
+      }),
+      invalidateDocument: vi.fn(),
+      invalidateOnExecutionFailure: vi.fn(),
+      invalidateTab: vi.fn(),
+    };
+    const session = createBrowserToolSession({
+      scriptingApi: { executeScript: vi.fn() },
+      tabId: 7,
+      tabsApi: {
+        ...createTabsApi().api,
+        onUpdated: {
+          addListener: listener => {
+            listeners.push(listener);
+          },
+          removeListener: () => {},
+        },
+      },
+      webMcpDiscoveryCache: cache,
+    });
+
+    const refreshCall = session.callTool('kilo_browser_webmcp_call', { name: 'new_tool' });
+    await refreshStarted.promise;
+    for (const listener of listeners) {
+      listener(7, { status: 'loading' });
+    }
+    pending.resolve(refreshed);
+    await expect(refreshCall).resolves.toStrictEqual({
+      error:
+        'WebMCP tool "new_tool" does not name the origin it belongs to, so the call was refused.',
+      ok: false,
+    });
+
+    refreshed.tools.push(tool('later_tool', 'https://example.com'));
+    await expect(session.callTool('kilo_browser_webmcp_list', {})).resolves.toStrictEqual({
+      ok: true,
+      value: '- later_tool: later_tool — later_tool',
+    });
   });
 
   it('invalidates cached discovery after a stale signature without repeating execution', async () => {

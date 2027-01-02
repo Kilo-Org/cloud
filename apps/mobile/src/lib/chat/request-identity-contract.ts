@@ -6,14 +6,6 @@ export const REQUEST_IDENTITY_HASH_ALT = 2654435769;
 export const REQUEST_IDENTITY_HASH_MIX_ADDEND = 2246822507;
 export const REQUEST_IDENTITY_WORD_HEX_WIDTH = 8;
 
-export const REQUEST_IDENTITY_FIELD_ORDER = {
-  request: ['system', 'tools', 'messages'],
-  tool: ['name', 'description', 'parameters'],
-  image: ['media', 'data'],
-  call: ['id', 'name', 'arguments'],
-  message: ['role', 'text', 'images', 'calls', 'callId', 'name'],
-} as const;
-
 export const REQUEST_IDENTITY_VECTORS = [
   {
     name: 'empty',

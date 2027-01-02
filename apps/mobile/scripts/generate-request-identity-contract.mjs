@@ -60,50 +60,78 @@ function validateKeys(value, expectedKeys, label, source) {
   }
 }
 
+function isEscapedCodePoint(code) {
+  return code <= 0x1f || code === 0x7f || code === 0x2028 || code === 0x2029;
+}
+
 function escapeTypeScriptSingleQuoted(value) {
-  return value.replace(/[\\'\u0000-\u001f\u007f\u2028\u2029]/g, char => {
-    switch (char) {
-      case '\\':
-        return '\\\\';
-      case "'":
-        return "\\'";
-      case '\b':
-        return '\\b';
-      case '\f':
-        return '\\f';
-      case '\n':
-        return '\\n';
-      case '\r':
-        return '\\r';
-      case '\t':
-        return '\\t';
-      case '\v':
-        return '\\v';
-      default:
-        return `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`;
+  let escaped = '';
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (char === '\\') {
+      escaped += '\\\\';
+    } else if (char === "'") {
+      escaped += "\\'";
+    } else if (isEscapedCodePoint(code)) {
+      switch (char) {
+        case '\b':
+          escaped += '\\b';
+          break;
+        case '\f':
+          escaped += '\\f';
+          break;
+        case '\n':
+          escaped += '\\n';
+          break;
+        case '\r':
+          escaped += '\\r';
+          break;
+        case '\t':
+          escaped += '\\t';
+          break;
+        case '\v':
+          escaped += '\\v';
+          break;
+        default:
+          escaped += `\\u${code.toString(16).padStart(4, '0')}`;
+      }
+    } else {
+      escaped += char;
     }
-  });
+  }
+  return escaped;
 }
 
 function escapeSwiftDoubleQuoted(value) {
-  return value.replace(/[\\"\u0000-\u001f\u007f\u2028\u2029]/g, char => {
-    switch (char) {
-      case '\\':
-        return '\\\\';
-      case '"':
-        return '\\"';
-      case '\n':
-        return '\\n';
-      case '\r':
-        return '\\r';
-      case '\t':
-        return '\\t';
-      case '\0':
-        return '\\0';
-      default:
-        return `\\u{${char.charCodeAt(0).toString(16)}}`;
+  let escaped = '';
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (char === '\\') {
+      escaped += '\\\\';
+    } else if (char === '"') {
+      escaped += '\\"';
+    } else if (isEscapedCodePoint(code)) {
+      switch (char) {
+        case '\n':
+          escaped += '\\n';
+          break;
+        case '\r':
+          escaped += '\\r';
+          break;
+        case '\t':
+          escaped += '\\t';
+          break;
+        case '\0':
+          escaped += '\\0';
+          break;
+        default:
+          escaped += `\\u{${code.toString(16)}}`;
+      }
+    } else {
+      escaped += char;
     }
-  });
+  }
+  return escaped;
 }
 
 function validateMessage(message, label, source) {
@@ -298,14 +326,6 @@ export function computeRequestIdentity(request, contract) {
   return hex(low) + hex(high);
 }
 
-function generateTypeScriptFieldOrder(contract) {
-  const sections = Object.entries(contract.fieldOrder).map(([section, fields]) => {
-    const entries = fields.map(field => `'${escapeTypeScriptSingleQuoted(field)}'`).join(', ');
-    return `  ${section}: [${entries}],`;
-  });
-  return ['export const REQUEST_IDENTITY_FIELD_ORDER = {', ...sections, '} as const;'];
-}
-
 function generateTypeScriptArray(items, indent, formatItem) {
   if (items.length === 0) {
     return '[]';
@@ -404,8 +424,6 @@ export function generateTypeScriptSource(contract) {
     `export const REQUEST_IDENTITY_HASH_ALT = ${hash.alt};`,
     `export const REQUEST_IDENTITY_HASH_MIX_ADDEND = ${hash.mixAddend};`,
     `export const REQUEST_IDENTITY_WORD_HEX_WIDTH = ${hash.wordHexWidth};`,
-    '',
-    ...generateTypeScriptFieldOrder(contract),
     '',
     'export const REQUEST_IDENTITY_VECTORS = [',
     ...contract.vectors.map(generateTypeScriptVector),

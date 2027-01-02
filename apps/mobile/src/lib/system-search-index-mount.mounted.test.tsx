@@ -391,6 +391,38 @@ describe('the App Intents catalog and the privacy lock', () => {
     mounted.unmount();
   });
 
+  it('holds the catalog publish behind an in-flight clear when the index is disabled', async () => {
+    unlock.enabled = true;
+    const mounted = await mountSync();
+    const { trackDeviceClear } = await import('@/lib/auth/device-clear-gate');
+    const clear = Promise.withResolvers<undefined>();
+    const clearing = trackDeviceClear(clear.promise);
+    nativeBridge.replaceNativeSessionCatalog.mockClear();
+
+    seedSession('Next account');
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+      }
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+    expect(nativeSearch.indexedSystemSearchFingerprints).not.toHaveBeenCalled();
+    expect(nativeBridge.replaceNativeSessionCatalog).not.toHaveBeenCalled();
+
+    await act(async () => {
+      clear.resolve(undefined);
+      await clearing;
+      await vi.waitFor(() => {
+        expect(nativeBridge.replaceNativeSessionCatalog).toHaveBeenCalledWith([
+          { id: 'sess-1', title: 'Next account' },
+        ]);
+      });
+    });
+    mounted.unmount();
+  });
+
   it('skips scanning and republishing on an unchanged foreground resume', async () => {
     seedSession('Fix login bug');
     const mounted = await mountSync();

@@ -151,6 +151,7 @@ export function SystemSearchIndexMount(): null {
       fingerprints: readIndexedFingerprints,
       apply: applyIndexUpdate,
       applySessions: applySessionCatalog,
+      waitForDeviceClears: whenDeviceClearsSettled,
       report: error => {
         reportSystemSearchFailure('sync', error);
       },

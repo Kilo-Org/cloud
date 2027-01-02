@@ -7,7 +7,6 @@ import {
   findingsEmptyCopyKey,
   flattenCouncilFindings,
   gateThresholdLabel,
-  isRejectedGitLabCredentialError,
   reviewFailureCopy,
   selectRetryAction,
   severityLabelKey,
@@ -108,7 +107,6 @@ describe('reviewFailureCopy', () => {
     'GitLab rejected the connected credential while preparing this review of org/repo. Reconnect the GitLab integration, then retry.',
     'Dispatch failed: GitLab rejected the connected credential while preparing this review of org/repo. Reconnect the GitLab integration, then retry.',
   ])('recognizes a rejected GitLab credential message: %s', message => {
-    expect(isRejectedGitLabCredentialError(message)).toBe(true);
     expect(reviewFailureCopy(i18n.t, message, 'upstream_error')).toEqual({
       message: i18n.t('codeReviewer.reviewDetail.gitlabCredentialRejected'),
       namesRecovery: true,
@@ -126,7 +124,10 @@ describe('reviewFailureCopy', () => {
     'GitLab rejected the connected credential while preparing this review of org/repo.',
     'Dispatch failed: some other error',
   ])('does not recognize an unrelated message: %s', message => {
-    expect(isRejectedGitLabCredentialError(message)).toBe(false);
+    expect(reviewFailureCopy(i18n.t, message ?? null, 'upstream_error')).toEqual({
+      message: i18n.t('codeReviewer.reviewDetail.reviewFailed'),
+      namesRecovery: false,
+    });
   });
 
   it('localizes the known service-unreachable dispatch message', () => {

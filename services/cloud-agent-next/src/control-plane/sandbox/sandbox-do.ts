@@ -506,7 +506,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     processes: WorkspaceProcesses;
   };
   private readonly initialized: Promise<void>;
-  private initializedDone = false;
+  /** Set once the cold-start initialization reconcile has finished; consumed by the next alarm. */
+  private coldStartReconcilePending = false;
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
   /** Bumped on every wrapper or Session-DO-driven policy mutation. */
   private wakeupRevision = 0;
@@ -687,11 +688,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
       snapshotIdleMs: () => this.snapshotIdleForWakeup(),
       eligibility: (route: RouteRecord, socket: WebSocket) => this.wakeupEligibility(route, socket),
       apply: (sessionId: string, orgId: string | undefined, wakeup: CloudWakeup) => {
-        this.wakeupRevision += 1;
+        this.bumpWakeupRevision();
         this.wakeupPolicy().apply(sessionId, orgId, wakeup);
       },
       end: (sessionId: string, id: string) => {
-        this.wakeupRevision += 1;
+        this.bumpWakeupRevision();
         this.wakeupPolicy().end(sessionId, id);
       },
     },
@@ -753,16 +754,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
       },
     });
     this.allOwners = allOwners;
-    this.initialized = ctx
-      .blockConcurrencyWhile(() =>
-        this.inLogContext(async () => {
-          await initializeStorage(this.platform, this.ctx.storage, this.db, this.allOwners);
-          await this.reconcileWakeups();
-        })
-      )
-      .then(() => {
-        this.initializedDone = true;
-      });
+    this.initialized = ctx.blockConcurrencyWhile(() =>
+      this.inLogContext(async () => {
+        await initializeStorage(this.platform, this.ctx.storage, this.db, this.allOwners);
+        await this.reconcileWakeups();
+        // `blockConcurrencyWhile` gates external events until initialization resolves, so no
+        // policy mutation can race this reconcile. Credit the first alarm with it regardless of
+        // any revision bumps the reconcile itself caused; later mutations clear the credit.
+        this.coldStartReconcilePending = true;
+      })
+    );
     ctx.waitUntil(
       this.initialized.then(() =>
         this.inLogContext(() =>
@@ -1058,6 +1059,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ));
   }
 
+  private bumpWakeupRevision(): void {
+    this.wakeupRevision += 1;
+    this.coldStartReconcilePending = false;
+  }
+
   private wakeupRouteReconcileEligible(route: RouteRecord): boolean {
     return (
       route.state !== 'failed' &&
@@ -1161,7 +1167,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   async endWakeup(sessionId: string, id: string): Promise<void> {
     await this.initialized;
     await this.enqueue(async () => {
-      this.wakeupRevision += 1;
+      this.bumpWakeupRevision();
       this.wakeupPolicy().end(sessionId, id);
       const state = await this.owners.allocation.read();
       const socket = this.owners.wrapper.bound(state);
@@ -3233,9 +3239,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     return this.inLogContext(async () => {
-      // A cold start already reconciled in `initialized`; only a warm alarm reconciles again.
-      const reconcile = this.initializedDone;
       await this.initialized;
+      // An alarm queued behind `blockConcurrencyWhile` observes the cold-start reconcile that just
+      // ran in `initialized`; consume that credit so only later warm alarms reconcile again.
+      const reconcile = !this.coldStartReconcilePending;
+      this.coldStartReconcilePending = false;
       if (reconcile) await this.reconcileWakeups();
       await runSandboxAlarm(
         this.platform,

@@ -47,6 +47,13 @@ export const MANAGER_AUTH_LOAD_DEADLINE_MS = 1_000;
 /** The most callers coalesced behind one load attempt before later callers fail fast. */
 export const MANAGER_AUTH_MAX_LOAD_WAITERS = 128;
 
+/**
+ * How long a JWKS read may wait for an overlapping first-login key creation, covering its own auth
+ * check too. Strictly below the 1.5 s JWKS caller deadline so a busy key creation answers
+ * `unavailable` instead of letting the caller abort the RPC.
+ */
+export const MANAGER_AUTH_JWKS_LOCK_WAIT_MS = 1_000;
+
 export type ManagerJwksResult =
   | { status: 'ok'; jwks: ManagerJwks }
   | { status: 'refused'; reason: 'unauthorized' }
@@ -145,14 +152,18 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
   }
 
   async jwks(auth?: string): Promise<ManagerJwksResult> {
+    const deadlineAt = Date.now() + MANAGER_AUTH_JWKS_LOCK_WAIT_MS;
     const gate = await this.#checkAuth('jwks', auth);
     if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
     if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
     if (gate.mode === 'unavailable') return { status: 'unavailable' };
-    // An overlapping first login must finish persisting its key before this read answers.
+    // An overlapping first login must finish persisting its key before this read answers, but its
+    // wait stays below the caller's JWKS deadline.
     if (!this.#keyCreation.busy) return this.#jwks();
+    const waitTimeoutMs = deadlineAt - Date.now();
+    if (waitTimeoutMs <= 0) return { status: 'unavailable' };
     try {
-      return await this.#keyCreation.run(async () => this.#jwks());
+      return await this.#keyCreation.run(async () => this.#jwks(), { waitTimeoutMs });
     } catch (error) {
       if (error instanceof KeyLockTimeoutError) return { status: 'unavailable' };
       throw error;

@@ -13,6 +13,10 @@ export type KeyLockOptions = {
   waitTimeoutMs?: number;
 };
 
+type KeyLockRunOptions = {
+  waitTimeoutMs?: number;
+};
+
 type Holder = {
   token: number;
   expiresAt: number;
@@ -43,8 +47,11 @@ export class KeyLock {
     return this.#holder !== null;
   }
 
-  async run<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    const holder = await this.#acquire();
+  async run<T>(
+    work: (signal: AbortSignal) => Promise<T>,
+    options: KeyLockRunOptions = {}
+  ): Promise<T> {
+    const holder = await this.#acquire(options.waitTimeoutMs);
     const signal = holder.controller.signal;
     let workPromise: Promise<T>;
     try {
@@ -72,8 +79,8 @@ export class KeyLock {
     }
   }
 
-  async #acquire(): Promise<Holder> {
-    const waitDeadline = Date.now() + this.#waitTimeoutMs;
+  async #acquire(waitTimeoutMs = this.#waitTimeoutMs): Promise<Holder> {
+    const waitDeadline = Date.now() + waitTimeoutMs;
     while (true) {
       const now = Date.now();
       this.#reapExpired(now);

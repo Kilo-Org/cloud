@@ -1205,7 +1205,6 @@ export class UtsSignerDO extends DurableObject<Env> {
       throw error;
     }
     if (!committed || !this.#isActiveLoad(attempt)) return false;
-    signal?.throwIfAborted();
     this.#alarmAt = at;
     this.#alarmConfirmedAt = Date.now();
     this.#phase = { status: 'ready', ...loaded, oidc };
@@ -1251,7 +1250,6 @@ export class UtsSignerDO extends DurableObject<Env> {
         }
       }
       if (!this.#isActiveLoad(attempt)) return false;
-      signal?.throwIfAborted();
     }
     this.#alarmAt = at;
     if (mode === 'confirm') this.#alarmConfirmedAt = Date.now();
@@ -1284,7 +1282,6 @@ export class UtsSignerDO extends DurableObject<Env> {
         signal
       );
     }
-    signal?.throwIfAborted();
     logEvents(events);
     return result;
   }

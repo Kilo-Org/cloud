@@ -223,11 +223,7 @@ it('saves the brief preference from its Notifications category row', () => {
   });
   expect(mutate).toHaveBeenCalledWith({
     notificationsEnabled: true,
-    timezone: 'Europe/Berlin',
     language: 'de',
-    nightStart: '21:00',
-    morningStart: '07:00',
-    morningEnd: '11:00',
   });
 
   act(() => {

@@ -331,6 +331,198 @@ test('detects conditional and reassigned credential modes', () => {
   );
 });
 
+test('applies cross-function mutations at their runtime execution point', () => {
+  const source = [
+    'const opts = { headers: { Authorization: token }, redirect: "error" };',
+    'function run() {',
+    '  opts.redirect = "follow";',
+    '  fetch(url, opts);',
+    '}',
+    'run();',
+    '(() => { opts.redirect = "follow"; })();',
+    'fetch(url, opts);',
+    'const callbackOpts = { headers: { Authorization: token }, redirect: "error" };',
+    'function forceFollow() { callbackOpts.redirect = "follow"; }',
+    '[1].forEach(forceFollow);',
+    'fetch(url, callbackOpts);',
+    'const memberOpts = { headers: { Authorization: token }, redirect: "error" };',
+    'const runner = { mutate() { memberOpts.redirect = "follow"; } };',
+    'runner.mutate();',
+    'fetch(url, memberOpts);',
+  ].join('\n');
+  assert.deepEqual(
+    violations([['scripts/runtime-order.mjs', source]], []),
+    [4, 8, 12, 16].map(line => `Unwaived ${RULE} scripts/runtime-order.mjs:${line}`)
+  );
+});
+
+test('does not re-enter a function call to apply post-fetch mutations', () => {
+  const source = [
+    'const opts = { headers: { Authorization: token }, redirect: "error" };',
+    'function run() {',
+    '  fetch(url, opts);',
+    '  opts.redirect = "follow";',
+    '}',
+    'run();',
+    'const later = { headers: { Authorization: token }, redirect: "error" };',
+    'function send() { fetch(url, later); }',
+    'later.redirect = "manual";',
+    'send();',
+    'later.redirect = "follow";',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/self-reentry.mjs', source]], []), []);
+});
+
+test('does not treat callback registration arguments as callee parameters', () => {
+  const source = [
+    'function send(url, options) { fetch(url, options); }',
+    'register(send, { headers: { Authorization: token } });',
+    'function spreadSend(options = {}) { fetch(url, { ...options }); }',
+    'register({ headers: { Authorization: token } }, spreadSend);',
+    'const guarded = { headers: { Authorization: token }, redirect: "error" };',
+    'function forceFollow() { guarded.redirect = "follow"; }',
+    '[1].forEach(forceFollow);',
+    'fetch(url, guarded);',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/callbacks.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/callbacks.mjs:8`,
+  ]);
+});
+
+test('orders relocated mutations by call completion order', () => {
+  const source = [
+    'const opts = {};',
+    'function addAuth(o) { o.headers = { Authorization: token }; }',
+    'function send() { return fetch(url, opts); }',
+    'addAuth(opts);',
+    'send();',
+    'const later = { headers: { Authorization: token }, redirect: "error" };',
+    'function mutate() { later.redirect = "follow"; }',
+    'function sendLater() { return fetch(url, later); }',
+    'mutate(fetch(url, later));',
+    'sendLater();',
+  ].join('\n');
+  assert.deepEqual(
+    violations([['scripts/call-order.mjs', source]], []),
+    [3, 8].map(line => `Unwaived ${RULE} scripts/call-order.mjs:${line}`)
+  );
+});
+
+test('propagates alias mutations through destructured and member arguments', () => {
+  const source = [
+    'const opts = { headers: { Authorization: token }, redirect: "error" };',
+    'function force({ options }) { options.redirect = "follow"; }',
+    'force({ options: opts });',
+    'fetch(url, opts);',
+    'const memberOpts = { headers: { Authorization: token }, redirect: "error" };',
+    'const holder = { options: memberOpts };',
+    'function forceMember(o) { o.redirect = "follow"; }',
+    'forceMember(holder.options);',
+    'fetch(url, memberOpts);',
+    'const reassigned = { headers: { Authorization: token } };',
+    'function prep(o) { o = {}; o.redirect = "manual"; }',
+    'prep(reassigned);',
+    'fetch(url, reassigned);',
+  ].join('\n');
+  assert.deepEqual(
+    violations([['scripts/alias-paths.mjs', source]], []),
+    [4, 9, 13].map(line => `Unwaived ${RULE} scripts/alias-paths.mjs:${line}`)
+  );
+});
+
+test('preserves source order for mutations within one call and falls back on failed projection', () => {
+  const source = [
+    'let opts = { headers: { Authorization: token }, redirect: "error" };',
+    'function mutate() {',
+    '  opts.redirect = "manual";',
+    '  opts = { headers: { Authorization: token }, redirect: "follow" };',
+    '}',
+    'mutate();',
+    'fetch(url, opts);',
+    'const { headers: authHeaders } = getAuthHeaders();',
+    'fetch(url, { headers: authHeaders });',
+  ].join('\n');
+  assert.deepEqual(
+    violations([['scripts/source-order.mjs', source]], []),
+    [7, 9].map(line => `Unwaived ${RULE} scripts/source-order.mjs:${line}`)
+  );
+});
+
+test('detects credential headers through nested owners, computed properties, and this', () => {
+  const source = [
+    'const root = { config: { headers: { Authorization: token } } };',
+    'fetch(url, { headers: root.config.headers });',
+    'function getClient() { return { headers: { Authorization: token } }; }',
+    'fetch(url, { headers: getClient().headers });',
+    'const map = {};',
+    'fetch(url, { headers: map[key] });',
+    'class Client {',
+    '  headers = { Authorization: token };',
+    '  send() { fetch(url, { headers: this.headers }); }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(
+    violations([['scripts/owner-shapes.mjs', source]], []),
+    [2, 4, 6, 9].map(line => `Unwaived ${RULE} scripts/owner-shapes.mjs:${line}`)
+  );
+});
+
+test('does not apply outer parameter defaults when a caller supplies the argument', () => {
+  const source = [
+    'function send(url, { headers, redirect } = { headers: { Authorization: token }, redirect: "error" }) {',
+    '  fetch(url, { headers, redirect });',
+    '}',
+    'send(url, { headers: { Authorization: token } });',
+    'function spreadSend(url, options = { headers: { Authorization: token }, redirect: "error" }) {',
+    '  fetch(url, { ...options });',
+    '}',
+    'spreadSend(url, { headers: { Authorization: token } });',
+    'function forward(url, options = { headers: { Authorization: token }, redirect: "error" }) {',
+    '  fetch(url, options);',
+    '}',
+    'const rest = [{ headers: { Authorization: token } }];',
+    'forward(url, ...rest);',
+  ].join('\n');
+  assert.deepEqual(
+    violations([['scripts/parameter-defaults.mjs', source]], []),
+    [2, 6, 10].map(line => `Unwaived ${RULE} scripts/parameter-defaults.mjs:${line}`)
+  );
+});
+
+test('honors short-circuit compound redirect assignments', () => {
+  const source = [
+    'const safe = { headers: { Authorization: token }, redirect: "error" };',
+    'safe.redirect ||= "follow";',
+    'fetch(url, safe);',
+    'const nullishSafe = { headers: { Authorization: token }, redirect: "error" };',
+    'nullishSafe.redirect ??= "follow";',
+    'fetch(url, nullishSafe);',
+    'let rebound = { headers: { Authorization: token }, redirect: "error" };',
+    'rebound ||= { headers: { Authorization: token }, redirect: "follow" };',
+    'fetch(url, rebound);',
+    'const unsafe = { headers: { Authorization: token }, redirect: "follow" };',
+    'unsafe.redirect ||= "error";',
+    'fetch(url, unsafe);',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/short-circuit.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/short-circuit.mjs:12`,
+  ]);
+});
+
+test('treats spreads before option slots as unknown options', () => {
+  const source = [
+    'const args = [url, { headers: { Authorization: token } }];',
+    'fetch(...args);',
+    'const timeoutArgs = [url, { headers: { Authorization: token } }];',
+    'fetchWithTimeout(...timeoutArgs);',
+    'new Request(...args);',
+  ].join('\n');
+  assert.deepEqual(
+    violations([['scripts/leading-spread.mjs', source]], []),
+    [2, 4, 5].map(line => `Unwaived ${RULE} scripts/leading-spread.mjs:${line}`)
+  );
+});
+
 test('a waiver covers one occurrence and stale waivers are reported', () => {
   const duplicate = [
     "fetch(url, { headers: { Authorization: 'Bearer token' } });",

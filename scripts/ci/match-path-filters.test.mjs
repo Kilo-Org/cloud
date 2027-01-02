@@ -22,7 +22,9 @@ import {
 
 import {
   CAN_DISJOINT_PREFIXES,
+  MAX_RELATED_WEB_FILES,
   WEB_DISJOINT_PREFIXES,
+  WEB_JEST_TEST_RE,
   WEB_SOURCE_GUARD_TESTS,
   evaluateFilters,
   loadFilters,
@@ -1831,6 +1833,247 @@ test('related web shard sizing falls back to the high-fanout heuristic when the 
     // Without the ai-gateway root (sparse policy checkout) the graph is unavailable.
     rmSync(join(root, 'apps/ai-gateway'), { recursive: true, force: true });
     assert.equal(select(['apps/web/src/lib/leaf.ts']).web_test_shard_count, '20');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('bounded related web mode keeps 35 low-fanout leaf files related instead of 96 full shards', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-graph-bounded-leaves-'));
+  try {
+    const files = {};
+    const changedFiles = [];
+    for (let index = 0; index < 35; index++) {
+      const directory = index % 2 === 0 ? 'components' : 'lib';
+      const extension = index % 2 === 0 ? 'tsx' : 'ts';
+      const name = `leaf-${index}`;
+      const source = `apps/web/src/${directory}/${name}.${extension}`;
+      const testFile = `apps/web/src/${directory}/${name}.test.${extension}`;
+      changedFiles.push(source);
+      files[source] = `export const leaf${index} = ${index};\n`;
+      files[testFile] =
+        `import { leaf${index} } from './${name}';\n` + `export const test = leaf${index};\n`;
+    }
+    buildRelatedWebRepo(root, files);
+    const out = evaluateFilters({
+      changedFiles,
+      baseValid: true,
+      eventName: 'pull_request',
+      repoDir: root,
+    });
+    // 21 guards + 35 reachable light leaf tests = 56 -> 4 shards, not 96 full.
+    assert.equal(out.web_test_mode, 'related-sharded');
+    assert.equal(out.web_test_shard_count, '4');
+    assert.equal(JSON.parse(out.web_test_shards).length, 4);
+    assert.deepEqual(JSON.parse(out.web_test_files), [...changedFiles, ...WEB_SOURCE_GUARD_TESTS]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('bounded related web mode escalates high-fanout hubs above the weighted test ceiling to full shards', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-graph-bounded-hubs-'));
+  try {
+    const files = {};
+    const changedFiles = [];
+    for (let index = 0; index < 31; index++) {
+      const source = `apps/web/src/routers/hub-${index}.ts`;
+      changedFiles.push(source);
+      files[source] = `export const hub${index} = ${index};\n`;
+      for (let testIndex = 0; testIndex < 3; testIndex++) {
+        files[`apps/web/src/routers/hub-${index}-${testIndex}.test.ts`] =
+          `import { hub${index} } from './hub-${index}';\n` + `export const test = hub${index};\n`;
+      }
+    }
+    buildRelatedWebRepo(root, files);
+    const out = evaluateFilters({
+      changedFiles,
+      baseValid: true,
+      eventName: 'pull_request',
+      repoDir: root,
+    });
+    // 21 guards + 93 router tests weighted 3x = 300 > 240 -> full 96 shards.
+    assert.equal(out.web_test_mode, 'full');
+    assert.equal(out.web_test_shard_count, '96');
+    assert.deepEqual(JSON.parse(out.web_test_files), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('bounded related web mode keeps the 30-file fallback cutoff when the graph is unavailable or fails closed', () => {
+  const changedFiles = Array.from(
+    { length: 31 },
+    (_, index) => `apps/web/src/components/fallback-${index}.tsx`
+  );
+  const files = Object.fromEntries(
+    changedFiles.map((file, index) => [file, `export const fallback${index} = ${index};\n`])
+  );
+  const noRepoDir = evaluateFilters({
+    changedFiles,
+    baseValid: true,
+    eventName: 'pull_request',
+  });
+  assert.equal(noRepoDir.web_test_mode, 'full');
+  assert.equal(noRepoDir.web_test_shard_count, '96');
+  assert.deepEqual(JSON.parse(noRepoDir.web_test_files), []);
+
+  const root = mkdtempSync(join(tmpdir(), 'related-web-graph-bounded-fallback-'));
+  try {
+    const write = buildRelatedWebRepo(root, files);
+    const select = () =>
+      evaluateFilters({
+        changedFiles,
+        baseValid: true,
+        eventName: 'pull_request',
+        repoDir: root,
+      });
+    // With the working graph, 31 low-fanout files stay related: 21 guards -> 2 shards.
+    const related = select();
+    assert.equal(related.web_test_mode, 'related-sharded');
+    assert.equal(related.web_test_shard_count, '2');
+    // A malformed tsconfig makes the graph fail closed -> 30-file cutoff -> full.
+    write('apps/web/tsconfig.json', '{ "compilerOptions": { "paths": { "@/*": [');
+    const broken = select();
+    assert.equal(broken.web_test_mode, 'full');
+    assert.equal(broken.web_test_shard_count, '96');
+    assert.deepEqual(JSON.parse(broken.web_test_files), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('bounded related web mode escalates above 120 changed web files to full shards', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-graph-bounded-ceiling-'));
+  try {
+    const changedFiles = Array.from(
+      { length: 121 },
+      (_, index) => `apps/web/src/components/many-${index}.tsx`
+    );
+    const files = Object.fromEntries(
+      changedFiles.map((file, index) => [file, `export const many${index} = ${index};\n`])
+    );
+    buildRelatedWebRepo(root, files);
+    const atCeiling = evaluateFilters({
+      changedFiles: changedFiles.slice(0, 120),
+      baseValid: true,
+      eventName: 'pull_request',
+      repoDir: root,
+    });
+    assert.equal(atCeiling.web_test_mode, 'related-sharded');
+    assert.equal(atCeiling.web_test_shard_count, '2');
+    assert.equal(JSON.parse(atCeiling.web_test_files).length, MAX_RELATED_WEB_FILES);
+    const overCeiling = evaluateFilters({
+      changedFiles,
+      baseValid: true,
+      eventName: 'pull_request',
+      repoDir: root,
+    });
+    assert.equal(overCeiling.web_test_mode, 'full');
+    assert.equal(overCeiling.web_test_shard_count, '96');
+    assert.deepEqual(JSON.parse(overCeiling.web_test_files), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('WEB_JEST_TEST_RE src/scripts allowlist matches apps/web/jest.config.ts testPathIgnorePatterns', () => {
+  const text = readFileSync(new URL('../../apps/web/jest.config.ts', import.meta.url), 'utf8');
+  const body = jestConfigArrayBody(text, 'testPathIgnorePatterns: [');
+  let jestScriptPattern = null;
+  for (const rawLine of body.split('\n')) {
+    const line = rawLine.trim();
+    const match = /^'<rootDir>\/src\/scripts\/(\(\?!.+\))',?$/.exec(line);
+    if (!match) continue;
+    assert.equal(jestScriptPattern, null, 'expected one src/scripts ignore pattern');
+    jestScriptPattern = match[1];
+  }
+  assert.ok(
+    jestScriptPattern,
+    'apps/web/jest.config.ts testPathIgnorePatterns must ignore src/scripts with an allowlist'
+  );
+  assert.ok(jestScriptPattern.startsWith('(?!') && jestScriptPattern.endsWith(')'));
+  const splitTopLevelAlternatives = pattern => {
+    const parts = [];
+    let depth = 0;
+    let start = 0;
+    for (let index = 0; index < pattern.length; index++) {
+      const char = pattern[index];
+      if (char === '\\') {
+        index++;
+        continue;
+      }
+      if (char === '(') depth++;
+      else if (char === ')') depth--;
+      else if (char === '|' && depth === 0) {
+        parts.push(pattern.slice(start, index));
+        start = index + 1;
+      }
+    }
+    parts.push(pattern.slice(start));
+    return parts;
+  };
+  const expandInlineGroups = alternative => {
+    const match = /\(\?:([^()]+)\)/.exec(alternative);
+    if (!match) return [alternative];
+    const [whole, inner] = match;
+    return inner
+      .split('|')
+      .flatMap(option =>
+        expandInlineGroups(
+          alternative.slice(0, match.index) + option + alternative.slice(match.index + whole.length)
+        )
+      );
+  };
+  const normalize = pattern =>
+    splitTopLevelAlternatives(pattern)
+      .flatMap(expandInlineGroups)
+      .map(entry => entry.replace(/\\\\/g, '\\').replace(/\\\//g, '/'))
+      .sort();
+  const jestAllowlist = normalize(jestScriptPattern.slice(3, -1));
+  const marker = 'scripts\\/(?!';
+  const webSource = WEB_JEST_TEST_RE.source;
+  const start = webSource.indexOf(marker);
+  assert.ok(start >= 0, 'WEB_JEST_TEST_RE must carry the src/scripts allowlist');
+  let depth = 1;
+  let innerEnd = start + marker.length;
+  while (innerEnd < webSource.length) {
+    const char = webSource[innerEnd];
+    if (char === '\\') {
+      innerEnd += 2;
+      continue;
+    }
+    if (char === '(') depth++;
+    else if (char === ')') {
+      depth--;
+      if (depth === 0) break;
+    }
+    innerEnd++;
+  }
+  assert.ok(depth === 0, 'WEB_JEST_TEST_RE src/scripts allowlist must close');
+  const webAllowlist = normalize(webSource.slice(start + marker.length, innerEnd));
+  assert.deepEqual(webAllowlist, jestAllowlist);
+});
+
+test('small hub batch (<=30 files) exceeding 240 weighted tests stays related-sharded at 20 shards instead of escalating to full', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-i007-small-hub-'));
+  try {
+    const files = {
+      'apps/web/src/routers/hub.ts': 'export const hub = 1;\n',
+    };
+    for (let i = 0; i < 90; i++) {
+      files[`apps/web/src/routers/hub-consumer-${i}.test.ts`] =
+        "import { hub } from './hub';\nexport const x = hub;\n";
+    }
+    buildRelatedWebRepo(root, files);
+    const out = evaluateFilters({
+      changedFiles: ['apps/web/src/routers/hub.ts'],
+      baseValid: true,
+      eventName: 'pull_request',
+      repoDir: root,
+    });
+    assert.equal(out.web_test_mode, 'related-sharded');
+    assert.equal(out.web_test_shard_count, '20');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

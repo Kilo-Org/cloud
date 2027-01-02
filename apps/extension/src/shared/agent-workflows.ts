@@ -278,27 +278,25 @@ const canonicalizeRawPath = (value: string): string =>
     .map((part, index) => (index % 2 === 1 ? part.toUpperCase() : encodePathChunk(part)))
     .join('');
 
-const normalizeRawPath = (value: string): string => resolveDotSegments(canonicalizeRawPath(value));
-
 const buildPathRepresentations = (value: string): string[] | undefined => {
-  let current = normalizeRawPath(value);
-  const representations = [current];
+  let source = canonicalizeRawPath(value);
+  const representations = [resolveDotSegments(source)];
   for (let pass = 0; pass < MAX_PATH_DECODE_PASSES; pass++) {
-    if (!current.includes('%')) {
+    if (!source.includes('%')) {
       return representations;
     }
-    const decoded = decodePercentPass(current, pass === 0);
+    const decoded = decodePercentPass(source, pass === 0);
     if (decoded === undefined) {
       return undefined;
     }
-    const normalized = resolveDotSegments(normalizePathSeparators(decoded));
-    if (normalized === current) {
+    const normalizedSource = normalizePathSeparators(decoded);
+    if (normalizedSource === source) {
       return representations;
     }
-    representations.push(normalized);
-    current = normalized;
+    representations.push(resolveDotSegments(normalizedSource));
+    source = normalizedSource;
   }
-  return current.includes('%') ? undefined : representations;
+  return source.includes('%') ? undefined : representations;
 };
 
 const extractRawPathname = (url: string, fallback: string): string => {
@@ -351,35 +349,38 @@ const matchesNormalizedPath = (pathname: string, pathPrefix: string): boolean =>
     return false;
   }
 
+  const matchesRemainingPrefixes = (path: string, startPass: number): boolean => {
+    for (let pass = startPass; pass < MAX_PATH_DECODE_PASSES; pass++) {
+      const prefix =
+        prefixRepresentations[Math.min(pass + 1, prefixRepresentations.length - 1)] ?? rawPrefix;
+      if (!path.startsWith(prefix)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
   let current = rawNormalized;
   for (let pass = 0; pass < MAX_PATH_DECODE_PASSES; pass++) {
     if (!current.includes('%')) {
-      return true;
+      const normalized = resolveDotSegments(normalizePathSeparators(current));
+      return matchesRemainingPrefixes(normalized, pass);
     }
     const decoded = decodePercentPass(current, pass === 0);
     if (decoded === undefined) {
       return false;
     }
-    const normalized = resolveDotSegments(normalizePathSeparators(decoded));
+    const normalizedSource = normalizePathSeparators(decoded);
+    const normalized = resolveDotSegments(normalizedSource);
     const prefixAtPass =
       prefixRepresentations[Math.min(pass + 1, prefixRepresentations.length - 1)] ?? rawPrefix;
     if (!normalized.startsWith(prefixAtPass)) {
       return false;
     }
-    // Convergence is checked on the normalized output, which can reveal new percent escapes.
-    if (normalized === current) {
-      // A stable path must still satisfy every remaining prefix representation.
-      for (let nextPass = pass + 1; nextPass < MAX_PATH_DECODE_PASSES; nextPass++) {
-        const nextPrefix =
-          prefixRepresentations[Math.min(nextPass + 1, prefixRepresentations.length - 1)] ??
-          rawPrefix;
-        if (!normalized.startsWith(nextPrefix)) {
-          return false;
-        }
-      }
-      return true;
+    if (normalizedSource === current) {
+      return matchesRemainingPrefixes(normalized, pass + 1);
     }
-    current = normalized;
+    current = normalizedSource;
   }
   return false;
 };

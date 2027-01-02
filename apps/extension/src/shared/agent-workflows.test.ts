@@ -365,6 +365,19 @@ describe('matchesWorkflowScope function', () => {
     }
   });
 
+  it('rejects parent segments following deferred empty or dot segments', () => {
+    const withPrefix = { ...base, pathPrefix: '/products' };
+    const rejectedUrls = [
+      'https://shop.example.com/products/%2500/../admin',
+      'https://shop.example.com/products/%252520/../admin',
+      'https://shop.example.com/products/%25ef%25b8%258f/../admin',
+      'https://shop.example.com/products/%EF%BC%85%32%65%2f..',
+    ];
+    for (const url of rejectedUrls) {
+      expect(matchesWorkflowScope(withPrefix, url)).toBe(false);
+    }
+  });
+
   it('converges on stable literal percent paths without skipping prefix decoding', () => {
     const literalPercentPrefix = { ...base, pathPrefix: '/discount-50%25' };
     expect(

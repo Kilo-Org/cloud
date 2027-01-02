@@ -38,10 +38,10 @@ const captureUnhandledRejections = (): {
   };
   process.on('unhandledRejection', onUnhandled);
   return {
-    unhandled,
     stop: () => {
       process.off('unhandledRejection', onUnhandled);
     },
+    unhandled,
   };
 };
 
@@ -152,8 +152,8 @@ describe('RemoteMcpSettings persistence failures', () => {
       });
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
-      const saveButton = await screen.findByRole('button', { name: 'Save' });
-      expect((saveButton as HTMLButtonElement).disabled).toBe(false);
+      const saveButton = await screen.findByRole<HTMLButtonElement>('button', { name: 'Save' });
+      expect(saveButton.disabled).toBe(false);
       expect(screen.getByText("Couldn't save the server. Try again.")).toBeDefined();
       await flushUnhandledRejections();
       expect(tracker.unhandled).toStrictEqual([]);
@@ -175,12 +175,14 @@ describe('RemoteMcpSettings persistence failures', () => {
           <RemoteMcpSettings />
         </JotaiProvider>
       );
-      const connectButton = await screen.findByRole('button', { name: 'Connect' });
+      const connectButton = await screen.findByRole<HTMLButtonElement>('button', {
+        name: 'Connect',
+      });
       fireEvent.click(connectButton);
 
       await screen.findByText("Couldn't connect to the server. Try again.");
-      const idleButton = screen.getByRole('button', { name: 'Connect' });
-      expect((idleButton as HTMLButtonElement).disabled).toBe(false);
+      const idleButton = screen.getByRole<HTMLButtonElement>('button', { name: 'Connect' });
+      expect(idleButton.disabled).toBe(false);
       await flushUnhandledRejections();
       expect(tracker.unhandled).toStrictEqual([]);
       expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [lateServer] });

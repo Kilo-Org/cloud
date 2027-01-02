@@ -72,6 +72,8 @@ test('GET /issues/1001 uses the app-relay requester and message reply-to', async
     assert.equal(emailInfo?.from_email, USER_DELETION_KILOCODE_APP_EMAIL);
     assert.deepEqual(emailInfo?.to_emails, [USER_DELETION_KILOCODE_APP_EMAIL]);
     assert.equal(emailInfo?.reply_to_email, emailForIssue(1001));
+    const author = first?.author as { contact?: { email?: string } } | undefined;
+    assert.equal(author?.contact?.email, emailForIssue(1001));
   });
 });
 
@@ -424,6 +426,8 @@ test('unknown numeric tickets map to ok+<number>@local.test', async () => {
     const first = (messages.body as { data?: Array<Record<string, unknown>> }).data?.[0];
     const emailInfo = first?.email_info as { reply_to_email?: string } | undefined;
     assert.equal(emailInfo?.reply_to_email, emailForIssue(9999));
+    const author = first?.author as { contact?: { email?: string } } | undefined;
+    assert.equal(author?.contact?.email, emailForIssue(9999));
   });
 });
 

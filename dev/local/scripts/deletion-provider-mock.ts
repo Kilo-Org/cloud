@@ -275,7 +275,7 @@ function createDeletionProviderMockState(): {
     if (existing) return existing;
     const email = emailForIssue(number);
     ensureSubscriber(email);
-    ensureContact(email);
+    const contact = ensureContact(email);
     const createdAt = nowIso();
     const issue: Issue = {
       id,
@@ -293,7 +293,7 @@ function createDeletionProviderMockState(): {
           is_private: false,
           thread_id: `thread-${number}`,
           author: {
-            contact: { id: contactIdForEmail(APP_RELAY_EMAIL), email: APP_RELAY_EMAIL },
+            contact: { id: contact.id, email: contact.email },
           },
           email_info: {
             from_email: APP_RELAY_EMAIL,

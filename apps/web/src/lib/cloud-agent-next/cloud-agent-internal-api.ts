@@ -16,10 +16,8 @@ import {
   readJsonWithinBudget,
   untilAborted,
 } from '@/lib/bounded-service-fetch';
-import {
-  approvalKeySchema,
-  WIDGET_APPROVAL_KEY_BATCH_LIMIT,
-} from '@kilocode/app-shared/approval-key';
+import { approvalKeySchema } from '@kilocode/app-shared/approval-key';
+import { WIDGET_APPROVAL_KEY_BATCH_LIMIT } from '@cloud-agent-shared/widget-approval-key';
 import { SESSION_LIVE_COMMAND_LIMIT } from '@kilocode/session-ingest-contracts';
 import * as z from 'zod';
 

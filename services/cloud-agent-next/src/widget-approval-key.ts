@@ -1,7 +1,4 @@
-import {
-  deriveApprovalKey,
-  WIDGET_APPROVAL_KEY_BATCH_LIMIT,
-} from '@kilocode/app-shared/approval-key';
+import { deriveApprovalKey } from '@kilocode/app-shared/approval-key';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import type { AccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import * as z from 'zod';
@@ -16,6 +13,7 @@ import { isControlSession } from './session-identity.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { logger } from './logger.js';
 import { canonicalOrganizationId } from './shared/organization-id.js';
+import { WIDGET_APPROVAL_KEY_BATCH_LIMIT } from './shared/widget-approval-key.js';
 import type { Env } from './types.js';
 
 export { WIDGET_APPROVAL_KEY_BATCH_LIMIT };

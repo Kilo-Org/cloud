@@ -110,6 +110,18 @@ describe('normalizeSsoDomain', () => {
     expect(variants).toContain('münchen.ｅｘａｍｐｌｅ.ｔｅｓｔ');
   });
 
+  it('rejects labels that start or end with a hyphen or have empty parts', () => {
+    expect(normalizeSsoDomain('-münchen.de')).toBeNull();
+    expect(normalizeSsoDomain('münchen-.de')).toBeNull();
+    expect(normalizeSsoDomain('－münchen.de')).toBeNull();
+    expect(normalizeSsoDomain('münchen－.de')).toBeNull();
+    expect(normalizeSsoDomain('a－b.de')).toBe('a-b.de');
+    expect(normalizeSsoDomain('example.ü')).toBeNull();
+    expect(normalizeSsoDomain('example..测试')).toBeNull();
+    expect(normalizeSsoDomain('.测试.de')).toBeNull();
+    expect(normalizeSsoDomain('测试.de.')).toBeNull();
+  });
+
   it('rejects URLs, paths, ports and user info', () => {
     expect(normalizeSsoDomain('https://münchen.de')).toBeNull();
     expect(normalizeSsoDomain('https://xn--mnchen-3ya.de')).toBeNull();

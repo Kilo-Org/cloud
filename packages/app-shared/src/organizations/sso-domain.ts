@@ -27,13 +27,47 @@ const ASCII_LABEL_TEXT = /^[a-z0-9-]+$/;
 const NUMERIC_IPV4_LIKE = /^(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){0,3}$/i;
 const DOTTED_IPV4 = /^\d+(?:\.\d+){3}$/;
 
-function hasAllowedDomainCharacters(value: string): boolean {
-  for (const char of value) {
-    if (char === '.' || DOMAIN_LABEL_CHAR.test(char)) continue;
-    const mapped = char.normalize('NFKC').toLowerCase();
-    if (!ASCII_LABEL_TEXT.test(mapped)) return false;
+function allowedLabelMapping(char: string): string | null {
+  if (DOMAIN_LABEL_CHAR.test(char)) return null;
+  const mapped = char.normalize('NFKC').toLowerCase();
+  return ASCII_LABEL_TEXT.test(mapped) ? mapped : null;
+}
+
+function isAllowedDomainLabelCharacter(char: string): boolean {
+  return DOMAIN_LABEL_CHAR.test(char) || allowedLabelMapping(char) !== null;
+}
+
+function isAllowedDomainLabelEdge(char: string, edge: 'start' | 'end'): boolean {
+  if (DOMAIN_LABEL_CHAR.test(char)) return true;
+  const mapped = allowedLabelMapping(char);
+  if (mapped === null) return false;
+  const edgeChar = edge === 'start' ? mapped[0] : mapped[mapped.length - 1];
+  return edgeChar !== undefined && edgeChar !== '-';
+}
+
+function domainLabelLength(label: string): number {
+  let length = 0;
+  for (const char of label) {
+    length += allowedLabelMapping(char)?.length ?? 1;
   }
-  return true;
+  return length;
+}
+
+function hasAllowedDomainCharacters(value: string): boolean {
+  const labels = value.split('.');
+  if (labels.some(label => label.length === 0)) return false;
+  for (const label of labels) {
+    const chars = [...label];
+    const first = chars[0];
+    const last = chars[chars.length - 1];
+    if (first === undefined || last === undefined) return false;
+    if (!isAllowedDomainLabelEdge(first, 'start') || !isAllowedDomainLabelEdge(last, 'end')) {
+      return false;
+    }
+    if (!chars.every(isAllowedDomainLabelCharacter)) return false;
+  }
+  const lastLabel = labels[labels.length - 1];
+  return lastLabel !== undefined && domainLabelLength(lastLabel) >= 2;
 }
 
 /** Whether the string contains any non-ASCII code point. */

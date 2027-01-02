@@ -27,19 +27,28 @@ const mocks = vi.hoisted(() => ({
   useOrgOnboardingChecklist: vi.fn(),
   setOrganizationId: vi.fn(),
   routerPush: vi.fn(),
+  routerDismissTo: vi.fn(),
   replace: vi.fn(),
+  stack: {
+    index: 1,
+    routes: [{ name: 'index' }, { name: 'setup' }] as { name: string }[],
+  },
+  useRouteForegroundRefresh: vi.fn(),
   getCodeReviewerProfilePath: vi.fn((scope: string) => `/(app)/code-reviewer/${scope}`),
 }));
 
-vi.mock('expo-router', async () => {
-  const { useEffect } = await import('react');
-  return {
-    useRouter: () => ({ push: mocks.routerPush, back: () => undefined }),
-    useFocusEffect: (effect: () => (() => void) | undefined) => {
-      useEffect(effect, [effect]);
-    },
-  };
-});
+vi.mock('expo-router', () => ({
+  useRouter: () => ({
+    push: mocks.routerPush,
+    back: () => undefined,
+    dismissTo: mocks.routerDismissTo,
+  }),
+  useNavigation: () => ({ getState: () => mocks.stack }),
+}));
+
+vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
+  useRouteForegroundRefresh: (keys: unknown) => mocks.useRouteForegroundRefresh(keys),
+}));
 
 vi.mock('@/lib/navigation/stack-safe-replace', () => ({
   useStackSafeReplace: () => ({ replace: mocks.replace }),
@@ -171,7 +180,11 @@ beforeEach(() => {
   mocks.useOrgOnboardingChecklist.mockClear();
   mocks.setOrganizationId.mockClear();
   mocks.routerPush.mockClear();
+  mocks.routerDismissTo.mockClear();
   mocks.replace.mockClear();
+  mocks.stack.index = 1;
+  mocks.stack.routes = [{ name: 'index' }, { name: 'setup' }];
+  mocks.useRouteForegroundRefresh.mockClear();
   mocks.getCodeReviewerProfilePath.mockClear();
 });
 
@@ -246,7 +259,25 @@ describe('OrganizationSetupScreen', () => {
     const action = one(renderer, 'StateAction');
     expect(action.props.label).toBe(t('organization.setup.exit'));
     await press(action);
+    expect(mocks.routerDismissTo).toHaveBeenCalledWith(ORGANIZATION_HUB_PATH);
+    expect(mocks.replace).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('replaces with the hub when no hub is beneath the setup screen', async () => {
+    mocks.stack.index = 0;
+    mocks.stack.routes = [{ name: 'setup' }];
+    mocks.query.data = {
+      steps: [],
+      completedCount: 0,
+      totalCount: 3,
+      connectedPlatform: null,
+    };
+    const { renderer, unmount } = await mount();
+
+    await press(one(renderer, 'StateAction'));
     expect(mocks.replace).toHaveBeenCalledWith(ORGANIZATION_HUB_PATH);
+    expect(mocks.routerDismissTo).not.toHaveBeenCalled();
     unmount();
   });
 
@@ -255,7 +286,10 @@ describe('OrganizationSetupScreen', () => {
     const { renderer, unmount } = await mount();
 
     expect(mocks.useOrgOnboardingChecklist).toHaveBeenCalledWith('org-1', true);
-    expect(mocks.query.refetch).toHaveBeenCalledOnce();
+    expect(mocks.query.refetch).not.toHaveBeenCalled();
+    expect(mocks.useRouteForegroundRefresh).toHaveBeenCalledWith([
+      [['organizations', 'getOnboardingChecklist']],
+    ]);
     expect(texts(renderer)).toContain(t('organization.setup.progress', { completed: 1, total: 3 }));
     const rows = nodes(renderer, 'RowFrame');
     expect(rows).toHaveLength(3);
@@ -290,7 +324,8 @@ describe('OrganizationSetupScreen', () => {
     const action = one(renderer, 'StateAction');
     expect(action.props.label).toBe(t('organization.setup.exit'));
     await press(action);
-    expect(mocks.replace).toHaveBeenCalledWith(ORGANIZATION_HUB_PATH);
+    expect(mocks.routerDismissTo).toHaveBeenCalledWith(ORGANIZATION_HUB_PATH);
+    expect(mocks.replace).not.toHaveBeenCalled();
     unmount();
   });
 

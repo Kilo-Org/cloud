@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- the setup checklist states, role gate and step navigation share one screen contract */
-import { type Href, useFocusEffect, useRouter } from 'expo-router';
+import { type Href, useNavigation, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -26,13 +26,21 @@ import {
   useOrgOnboardingChecklist,
 } from '@/lib/hooks/use-org-billing-queries';
 import { isMoneyRole, useOrgBoundary } from '@/lib/hooks/use-organization-queries';
+import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
-import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
+import { ORGANIZATION_HUB_PATH, ORGANIZATION_HUB_ROUTE_NAME } from '@/lib/organization-navigation';
 import { useOrganization } from '@/lib/organization-context';
 import { getCodeReviewerProfilePath } from '@/lib/profile-agent-navigation';
 
+import { staleOrganizationScopeExit } from './organization-scope-model';
+
 type SetupStepKey = OrgOnboardingChecklist['steps'][number]['key'];
+
+/** The navigation object a screen of a Stack sees. */
+type StackNavigation = {
+  getState: () => { index: number; routes: { name: string }[] };
+};
 
 export type OrganizationSetupViewPhase =
   | { readonly kind: 'loading' }
@@ -246,6 +254,7 @@ type OrganizationSetupScreenProps = Readonly<{
 export function OrganizationSetupScreen({ organizationIdOverride }: OrganizationSetupScreenProps) {
   const { t } = useTranslation();
   const router = useRouter();
+  const navigation = useNavigation<StackNavigation>();
   const stackSafeRouter = useStackSafeReplace();
   const { organizationId, role, org, isResolving } = useOrgBoundary(organizationIdOverride);
   const { setOrganizationId } = useOrganization();
@@ -264,20 +273,27 @@ export function OrganizationSetupScreen({ organizationIdOverride }: Organization
 
   const allowed = org != null && isMoneyRole(role);
   const query = useOrgOnboardingChecklist(organizationId, allowed);
-  const { refetch } = query;
 
-  useFocusEffect(
-    useCallback(() => {
-      if (!allowed) {
-        return;
-      }
-      void refetch();
-    }, [allowed, refetch])
-  );
+  useRouteForegroundRefresh([[['organizations', 'getOnboardingChecklist']]]);
 
   const onExit = useCallback(() => {
+    // The route repair (and the create flow when the hub was beneath create)
+    // leaves the organization stack as [hub, setup], so replacing with the hub
+    // would leave two of them and Back would return to the stale copy instead
+    // of leaving the organization flow. Pop over the existing hub when it is
+    // already beneath (`dismissTo` dispatches POP_TO, one commit).
+    const state = navigation.getState();
+    const exit = staleOrganizationScopeExit({
+      routes: state.routes,
+      currentIndex: state.index,
+      hubRouteName: ORGANIZATION_HUB_ROUTE_NAME,
+    });
+    if (exit === 'hub') {
+      router.dismissTo(ORGANIZATION_HUB_PATH);
+      return;
+    }
     stackSafeRouter.replace(ORGANIZATION_HUB_PATH);
-  }, [stackSafeRouter]);
+  }, [navigation, router, stackSafeRouter]);
 
   const onPressStep = useCallback(
     (key: SetupStepKey) => {

@@ -49,7 +49,10 @@ export function useOrgOnboardingChecklist(organizationId: string | null, enabled
   return useQuery(
     trpc.organizations.getOnboardingChecklist.queryOptions(
       { organizationId: organizationId ?? '' },
-      { enabled: enabled && organizationId != null }
+      // A paused first read leaves the checklist skeleton with no exit while
+      // the online manager holds the device offline. It settles instead, and
+      // the reconnect refetch comes with it.
+      { enabled: enabled && organizationId != null, ...SETTLE_WHILE_OFFLINE }
     )
   );
 }

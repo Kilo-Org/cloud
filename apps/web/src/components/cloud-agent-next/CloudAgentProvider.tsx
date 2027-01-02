@@ -24,8 +24,11 @@ import {
   fetchWebSessionSnapshotPage,
 } from './session-page-adapter';
 import type { CloudAgentApi } from '@kilocode/cloud-agent-sdk/transport';
-import { cloudAgentSessionIdSchema, kiloSessionIdSchema } from '@kilocode/cloud-agent-sdk/schemas';
-import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import { kiloSessionIdSchema } from '@kilocode/cloud-agent-sdk/schemas';
+import {
+  cloudAgentWorktreeIdSchema,
+  storedCloudAgentSessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
 import { createWorktreeReviewSend, type WorktreeReviewSendApi } from './worktree-review-send';
 import { MarkdownParseCacheProvider } from './markdown-parse-cache';
 import { createWebSessionTranscriptCache, transcriptCacheScope } from './session-transcript-cache';
@@ -425,7 +428,9 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
             })
           : await trpcClient.cloudAgentNext.prepareSession.mutate(castInput);
         return {
-          cloudAgentSessionId: cloudAgentSessionIdSchema.parse(result.cloudAgentSessionId),
+          cloudAgentSessionId: storedCloudAgentSessionIdSchema.parse(
+            result.cloudAgentSessionId
+          ) as CloudAgentSessionId,
           kiloSessionId: kiloSessionIdSchema.parse(result.kiloSessionId),
         };
       },

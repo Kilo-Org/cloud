@@ -152,4 +152,21 @@ describe('web session resolution', () => {
     f.listActiveSessions.mockRejectedValue(new Error('offline'));
     await expect(f.resolve(kiloSessionId)).resolves.toEqual({ type: 'read-only', kiloSessionId });
   });
+
+  it('accepts a legacy stored cloud agent session id', async () => {
+    const f = fixture();
+    const legacyId = 'agent_00000000-0000-4000-8000-000000000001';
+    f.readCachedCloudSessionId.mockReturnValue(legacyId);
+    await expect(f.resolve(kiloSessionId)).resolves.toEqual({
+      type: 'cloud-agent',
+      kiloSessionId,
+      cloudAgentSessionId: legacyId,
+    });
+  });
+
+  it('rejects a stored cloud agent session id over the 256-character bound', async () => {
+    const f = fixture();
+    f.readCachedCloudSessionId.mockReturnValue('x'.repeat(257));
+    await expect(f.resolve(kiloSessionId)).resolves.toEqual({ type: 'read-only', kiloSessionId });
+  });
 });

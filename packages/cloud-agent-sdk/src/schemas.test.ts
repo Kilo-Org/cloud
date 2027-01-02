@@ -1,3 +1,4 @@
+import * as schemasModule from './schemas';
 import {
   activeSessionSchema,
   autocommitCompletedDataSchema,
@@ -25,6 +26,12 @@ import type {
   FetchedSessionData,
   QueuedMessageSnapshot,
 } from './types';
+
+describe('schemas exports', () => {
+  it('does not re-export the shadowing cloudAgentSessionIdSchema contract', () => {
+    expect(schemasModule).not.toHaveProperty('cloudAgentSessionIdSchema');
+  });
+});
 
 describe('permissionAskedDataSchema', () => {
   const request = { id: 'per_1', permission: 'bash', patterns: ['ls'], metadata: {}, always: [] };

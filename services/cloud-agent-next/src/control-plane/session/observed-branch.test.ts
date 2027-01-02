@@ -131,7 +131,7 @@ describe('nextRegistrationSpecForObservedBranch', () => {
     const next = nextRegistrationSpecForObservedBranch(
       input,
       { branch: 'feature/unpushed', repoFullName: 'acme/launch' },
-      true
+      metadata({})
     );
 
     expect(next.roots).toEqual([
@@ -151,6 +151,41 @@ describe('nextRegistrationSpecForObservedBranch', () => {
     ]);
   });
 
+  it('updates the launch root when the observation omits the repository name', () => {
+    const input = spec({
+      git: { url: 'https://github.com/acme/launch.git', platform: 'github' },
+      branchMode: 'working',
+      roots: [
+        {
+          directory: '/workspace/other',
+          repoFullName: 'acme/other',
+          git: { url: 'https://github.com/acme/other.git', platform: 'github' },
+          branch: 'feature/other',
+        },
+        {
+          directory: '/workspace/launch',
+          repoFullName: 'acme/launch',
+          git: { url: 'https://github.com/acme/launch.git', platform: 'github' },
+          branch: 'main',
+          branchMode: 'working',
+        },
+      ],
+    });
+
+    const next = nextRegistrationSpecForObservedBranch(
+      input,
+      { branch: 'feature/unpushed' },
+      metadata({})
+    );
+
+    expect(next.roots?.[0]).toEqual(input.roots?.[0]);
+    expect(next.roots?.[1]).toEqual({
+      ...input.roots?.[1],
+      branch: 'feature/unpushed',
+      branchMode: 'observed',
+    });
+  });
+
   it('updates the route-level branch for a single-repository route', () => {
     const input = spec({
       branch: 'main',
@@ -158,7 +193,7 @@ describe('nextRegistrationSpecForObservedBranch', () => {
       requestedBranch: 'main',
     });
     expect(
-      nextRegistrationSpecForObservedBranch(input, { branch: 'feature/unpushed' }, true)
+      nextRegistrationSpecForObservedBranch(input, { branch: 'feature/unpushed' }, metadata({}))
     ).toEqual({
       ...input,
       branch: 'feature/unpushed',
@@ -168,9 +203,15 @@ describe('nextRegistrationSpecForObservedBranch', () => {
 
   it('leaves a non-launch route-level observation unchanged', () => {
     const input = spec({ branch: 'main', branchMode: 'working' });
-    expect(nextRegistrationSpecForObservedBranch(input, { branch: 'feature/x' }, false)).toBe(
-      input
-    );
+    expect(
+      nextRegistrationSpecForObservedBranch(
+        input,
+        { branch: 'feature/x', repoFullName: 'acme/other' },
+        metadata({
+          repositories: [{ repoFullName: 'acme/other' }, { repoFullName: 'acme/launch' }],
+        })
+      )
+    ).toBe(input);
   });
 });
 

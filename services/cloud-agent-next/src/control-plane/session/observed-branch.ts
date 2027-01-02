@@ -42,15 +42,28 @@ export function launchRepoFullName(metadata: SessionMetadata): string | undefine
   return undefined;
 }
 
+/**
+ * The repository a completed turn's observation refers to. A turn may omit the
+ * repository name when it cannot report one, in which case the observation
+ * belongs to the launch repository.
+ */
+export function resolvedObservationRepoFullName(
+  metadata: SessionMetadata,
+  observation: ObservedBranch
+): string | undefined {
+  return observation.repoFullName ?? launchRepoFullName(metadata);
+}
+
 /** Whether the observation belongs to the launch repository. */
 export function isLaunchObservation(
   metadata: SessionMetadata,
   observation: ObservedBranch
 ): boolean {
-  if (observation.repoFullName === undefined) return true;
   const launch = launchRepoFullName(metadata);
   if (launch === undefined) return true;
-  return observation.repoFullName.toLowerCase() === launch.toLowerCase();
+  const observed = resolvedObservationRepoFullName(metadata, observation);
+  if (observed === undefined) return true;
+  return observed.toLowerCase() === launch.toLowerCase();
 }
 
 /**
@@ -62,10 +75,10 @@ export function isLaunchObservation(
 export function nextRegistrationSpecForObservedBranch(
   spec: ControlPlaneRouteSpec,
   observation: ObservedBranch,
-  launch: boolean
+  metadata: SessionMetadata
 ): ControlPlaneRouteSpec {
   if (spec.roots !== undefined) {
-    const observed = observation.repoFullName?.toLowerCase();
+    const observed = resolvedObservationRepoFullName(metadata, observation)?.toLowerCase();
     return {
       ...spec,
       roots: spec.roots.map(root =>
@@ -75,7 +88,9 @@ export function nextRegistrationSpecForObservedBranch(
       ),
     };
   }
-  return launch ? { ...spec, branch: observation.branch, branchMode: 'observed' } : spec;
+  return isLaunchObservation(metadata, observation)
+    ? { ...spec, branch: observation.branch, branchMode: 'observed' }
+    : spec;
 }
 
 /**

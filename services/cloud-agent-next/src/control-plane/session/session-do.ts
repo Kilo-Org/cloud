@@ -5663,7 +5663,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (metadata === null || !shouldAdoptObservedBranch(metadata)) return undefined;
     const launch = isLaunchObservation(metadata, observation);
     if (!launch) {
-      await this.updateRegistrationBranch(observation, false, false);
+      await this.updateRegistrationBranch(observation, metadata, false);
       return undefined;
     }
     const configured = metadata.workspace?.branchName ?? metadata.workspace?.generatedBranchName;
@@ -5685,9 +5685,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         .warn('Observed branch produced invalid session metadata');
       return undefined;
     }
-    await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(validated.data));
-    this.metadata = validated.data;
-    await this.updateRegistrationBranch(observation, true, clearing);
+    const nextMetadata = validated.data;
+    const registration = this.registration;
+    let nextRegistration: typeof registration = null;
+    if (registration !== null) {
+      const spec = clearing
+        ? nextRegistrationSpecForConfiguredBranch(registration.spec, nextMetadata)
+        : nextRegistrationSpecForObservedBranch(registration.spec, observation, nextMetadata);
+      if (spec !== registration.spec) nextRegistration = { ...registration, spec };
+    }
+    await this.ctx.storage.put({
+      [SESSION_METADATA_KEY]: serializeSessionMetadata(nextMetadata),
+      ...(nextRegistration === null ? {} : { [REGISTRATION_KEY]: nextRegistration }),
+    });
+    this.metadata = nextMetadata;
+    if (nextRegistration !== null) this.registration = nextRegistration;
     return observation.branch;
   }
 
@@ -5699,17 +5711,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    */
   private async updateRegistrationBranch(
     observation: ObservedBranch,
-    launch: boolean,
+    metadata: SessionMetadata,
     clearing: boolean
   ): Promise<void> {
     const registration = this.registration;
     if (registration === null) return;
-    const metadata = this.metadata;
     const spec = clearing
-      ? metadata === null
-        ? registration.spec
-        : nextRegistrationSpecForConfiguredBranch(registration.spec, metadata)
-      : nextRegistrationSpecForObservedBranch(registration.spec, observation, launch);
+      ? nextRegistrationSpecForConfiguredBranch(registration.spec, metadata)
+      : nextRegistrationSpecForObservedBranch(registration.spec, observation, metadata);
     if (spec === registration.spec) return;
     const updated = { ...registration, spec };
     await this.ctx.storage.put(REGISTRATION_KEY, updated);

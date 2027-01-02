@@ -117,13 +117,13 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/user-sso-authority', () => {
   const actual = jest.requireActual<{
-    findUserWithSsoAuthority: (userId: string, connection?: typeof db) => Promise<unknown>;
+    findUserWithSsoAuthority: (userId: string, connection?: typeof drizzleDb) => Promise<unknown>;
   }>('@kilocode/web-shared/lib/uts-bff/user-sso-authority');
   const { and, eq, sql } = jest.requireActual<typeof DrizzleOrm>('drizzle-orm');
   const { kilocode_users } = jest.requireActual<typeof DbSchema>('@kilocode/db/schema');
   return {
     ...actual,
-    findUserWithSsoAuthority: (userId: string, fromDb?: typeof db) => {
+    findUserWithSsoAuthority: (userId: string, fromDb?: typeof drizzleDb) => {
       if (!mockFailingAccountReads.has(userId) || fromDb === undefined) {
         return actual.findUserWithSsoAuthority(userId, fromDb);
       }
@@ -178,6 +178,7 @@ import {
   type UtsFixtureScopePolicy,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
 import type { db as drizzleDb } from '@kilocode/web-shared/lib/drizzle';
+import type * as WebDb from '@kilocode/web-shared/lib/drizzle';
 import type * as DbSchema from '@kilocode/db/schema';
 import type * as DrizzleOrm from 'drizzle-orm';
 import type * as EventService from '@kilocode/event-service';

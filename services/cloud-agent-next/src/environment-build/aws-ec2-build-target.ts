@@ -65,27 +65,31 @@ const connectionCache = new Map<string, ConnectionCacheEntry>();
 const connectionResolutionTokens = new Map<string, number>();
 let nextConnectionResolutionToken = 0;
 
-const MAX_INVALIDATION_EPOCH_ENTRIES = 64;
+/** Admission cache entries never outlive this TTL, so invalidation versions can be pruned after it. */
+export const AWS_BYOC_CONFIGURATION_CACHE_TTL_MS = 15_000;
 let invalidationSequence = 0;
 let globalInvalidationEpoch = 0;
-const ownerInvalidationEpochs = new Map<string, number>();
+const ownerInvalidationEpochs = new Map<string, { epoch: number; invalidatedAt: number }>();
 
-function bumpOwnerInvalidationEpoch(ownerKey: string) {
-  const epoch = ++invalidationSequence;
-  ownerInvalidationEpochs.delete(ownerKey);
-  ownerInvalidationEpochs.set(ownerKey, epoch);
-  while (ownerInvalidationEpochs.size > MAX_INVALIDATION_EPOCH_ENTRIES) {
-    const oldest = ownerInvalidationEpochs.keys().next().value;
-    if (oldest === undefined) break;
-    ownerInvalidationEpochs.delete(oldest);
-    // Eviction reverts this owner to the default epoch, so advance the global epoch to keep any
-    // token recorded before its invalidation from matching the post-eviction token.
-    globalInvalidationEpoch = ++invalidationSequence;
+function pruneExpiredOwnerInvalidationEpochs(now: number) {
+  for (const [ownerKey, entry] of ownerInvalidationEpochs) {
+    if (now - entry.invalidatedAt >= AWS_BYOC_CONFIGURATION_CACHE_TTL_MS) {
+      ownerInvalidationEpochs.delete(ownerKey);
+    }
   }
 }
 
+function bumpOwnerInvalidationEpoch(ownerKey: string) {
+  const now = Date.now();
+  pruneExpiredOwnerInvalidationEpochs(now);
+  const epoch = ++invalidationSequence;
+  ownerInvalidationEpochs.delete(ownerKey);
+  ownerInvalidationEpochs.set(ownerKey, { epoch, invalidatedAt: now });
+}
+
 function currentInvalidationToken(ownerKey: string) {
-  return `${globalInvalidationEpoch}:${ownerInvalidationEpochs.get(ownerKey) ?? 0}`;
+  pruneExpiredOwnerInvalidationEpochs(Date.now());
+  return `${globalInvalidationEpoch}:${ownerInvalidationEpochs.get(ownerKey)?.epoch ?? 0}`;
 }
 
 /** Bounded, owner-scoped token that changes whenever the shared AWS target caches are invalidated. */

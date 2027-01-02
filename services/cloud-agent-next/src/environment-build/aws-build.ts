@@ -6,6 +6,7 @@ import type { SnapshotCaptureResult } from '../sandbox-control/snapshots.js';
 import type { BuilderLifecycleState } from './builder-state.js';
 import type { BuilderLaunch } from './builder-provider.js';
 import {
+  AWS_BYOC_CONFIGURATION_CACHE_TTL_MS,
   awsBuildOwner,
   awsEc2BuildTargetInvalidationToken,
   invalidateAwsEc2BuildTargetRuntimeCache,
@@ -41,7 +42,7 @@ import type { AwsEc2ByocConfiguration } from '@kilocode/worker-utils/aws-ec2';
 import { awsEgressFailure, awsEgressFailureResponse } from '../egress/aws-egress-error.js';
 
 const BYOC_CONFIGURATION_MAX = 32;
-const BYOC_CONFIGURATION_TTL_MS = 15_000;
+const BYOC_CONFIGURATION_TTL_MS = AWS_BYOC_CONFIGURATION_CACHE_TTL_MS;
 
 /** Bounded, short-lived cache of decrypted BYOC EC2 configuration for build admissions. */
 export function createAwsByocConfigurationCache(input: {
@@ -53,18 +54,10 @@ export function createAwsByocConfigurationCache(input: {
     { value: AwsEc2ByocConfiguration; expiresAt: number; token: string }
   >();
   const inflight = new Map<string, { promise: Promise<AwsEc2ByocConfiguration>; token: string }>();
-  let generation = 0;
   const key = (source: ByocSource) => `${byocOwnerKey(source)}:${source.credentialId}`;
   const currentToken = (source: ByocSource) =>
     awsEc2BuildTargetInvalidationToken(byocOwnerFields(source));
-  function invalidate(source?: ByocSource): void {
-    generation += 1;
-    if (!source) {
-      values.clear();
-      inflight.clear();
-      invalidateAwsEc2BuildTargetRuntimeCache();
-      return;
-    }
+  function invalidate(source: ByocSource): void {
     const sourceKey = key(source);
     values.delete(sourceKey);
     inflight.delete(sourceKey);
@@ -72,6 +65,11 @@ export function createAwsByocConfigurationCache(input: {
       owner: byocOwnerFields(source),
       credentialId: source.credentialId,
     });
+  }
+  function invalidateAll(): void {
+    values.clear();
+    inflight.clear();
+    invalidateAwsEc2BuildTargetRuntimeCache();
   }
   function resolve(source: ByocSource): Promise<AwsEc2ByocConfiguration> {
     const sourceKey = key(source);
@@ -88,7 +86,7 @@ export function createAwsByocConfigurationCache(input: {
     const running = inflight.get(sourceKey);
     if (running && running.token === token) return running.promise;
     if (running) inflight.delete(sourceKey);
-    const startedGeneration = generation;
+    const startedAt = input.now();
     const started = Promise.resolve().then(async () => {
       try {
         let value: AwsEc2ByocConfiguration;
@@ -101,10 +99,15 @@ export function createAwsByocConfigurationCache(input: {
           });
           throw error;
         }
-        if (generation === startedGeneration && currentToken(source) === token) {
+        const finishedAt = input.now();
+        if (
+          finishedAt >= startedAt &&
+          finishedAt - startedAt < BYOC_CONFIGURATION_TTL_MS &&
+          currentToken(source) === token
+        ) {
           values.set(sourceKey, {
             value,
-            expiresAt: input.now() + BYOC_CONFIGURATION_TTL_MS,
+            expiresAt: finishedAt + BYOC_CONFIGURATION_TTL_MS,
             token,
           });
           while (values.size > BYOC_CONFIGURATION_MAX) {
@@ -121,7 +124,7 @@ export function createAwsByocConfigurationCache(input: {
     inflight.set(sourceKey, { promise: started, token });
     return started;
   }
-  return { resolve, invalidate };
+  return { resolve, invalidate, invalidateAll };
 }
 
 /** The build's allowlist, including every repository host it checks out from. */
@@ -266,7 +269,7 @@ export function createAwsEnvironmentBuildServices(
   // An admission that outlived its turn answers no one; its late refusal must not stop the build.
   const refuseBuild = async (buildId: string, reason: BuilderRefusal) => {
     if (scm.admissionExpired()) return;
-    byocConfiguration.invalidate();
+    invalidateByocSource(buildId);
     contexts.invalidate(buildId);
     egressCache.invalidate(buildId);
     await deps.refuse(buildId, reason);
@@ -358,6 +361,11 @@ export function createAwsEnvironmentBuildServices(
     } catch {
       return undefined;
     }
+  }
+  /** A build whose owner or credential is unknown has no scoped configuration to invalidate. */
+  function invalidateByocSource(buildId: string): void {
+    const source = byocSource(buildId);
+    if (source !== undefined) byocConfiguration.invalidate(source);
   }
   const admissions = new Map<string, ReturnType<typeof createAwsBuildEgressAdmission>>();
   function admission(buildId: string) {
@@ -453,7 +461,7 @@ export function createAwsEnvironmentBuildServices(
       try {
         scm.retire(scmTarget(contexts.pinned(buildId)));
       } finally {
-        byocConfiguration.invalidate(byocSource(buildId));
+        invalidateByocSource(buildId);
         contexts.invalidate(buildId);
         egressCache.invalidate(buildId);
       }
@@ -463,7 +471,7 @@ export function createAwsEnvironmentBuildServices(
       if (scm.state(scmTarget(contexts.pinned(buildId))) !== 'retired')
         throw new BuildInactiveError();
     },
-    invalidateByocConfig: (): void => byocConfiguration.invalidate(),
+    invalidateByocConfig: (): void => byocConfiguration.invalidateAll(),
     async audit(buildId: string, proof: AwsEgressProof, value: unknown) {
       try {
         const verified = await verifyAdmissionAuthority(buildId);
@@ -473,8 +481,7 @@ export function createAwsEnvironmentBuildServices(
         if (response.status === 403) {
           try {
             const body = await response.clone().json<{ code?: string }>();
-            if (body.code === 'connection_changed')
-              byocConfiguration.invalidate(byocSource(buildId));
+            if (body.code === 'connection_changed') invalidateByocSource(buildId);
           } catch {
             // A non-JSON denial is still a denial; no cache invalidation is inferred.
           }
@@ -490,8 +497,7 @@ export function createAwsEnvironmentBuildServices(
         if (!verified.ok)
           return { ok: false as const, status: verified.status, code: verified.code };
         const result = await admission(buildId).admitScm(proof, request);
-        if (!result.ok && result.code === 'connection_changed')
-          byocConfiguration.invalidate(byocSource(buildId));
+        if (!result.ok && result.code === 'connection_changed') invalidateByocSource(buildId);
         return result;
       } catch (error) {
         return { ok: false as const, ...awsEgressFailure(error) };

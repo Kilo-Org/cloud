@@ -1,4 +1,4 @@
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -12,6 +12,7 @@ import {
 import { applyAllocationEvent, createAllocation } from './allocation-events.js';
 import { upsertAllocationState } from './allocation-store.js';
 import migrations from './drizzle/migrations.js';
+import { createSqliteStorage } from './sqlite-test-storage.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { readSandboxProcess } from './sandbox-processes.js';
 import { writeWorkspaceSnapshotAllocation } from './workspace-snapshot.js';
@@ -22,6 +23,7 @@ import {
   startWorkspaceStop,
   stopWorkspace,
 } from './workspace-stop.js';
+import { connectedAllocationState, workspaceSpecInput } from './workspace-stop-test-fixtures.js';
 import { adoptWorkspaceSpec, readWorkspaceSpec } from './workspace-spec.js';
 
 const NOW = 1_000_000;
@@ -47,46 +49,11 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function connectedState(overrides: Partial<AllocationState> = {}): AllocationState {
-  return {
-    ...initialAllocationState(),
-    kind: 'connected',
-    allocationId: ALLOCATION_ID,
-    connectionId: CONNECTION_ID,
-    providerRef: PROVIDER_REF,
-    wrapperId: 'wrapper-1',
-    lastFrameAt: NOW - 1_000,
-    lastActivityAt: NOW - 1_000,
-    ...overrides,
-  };
-}
-
 function disconnectedExpiredState(): AllocationState {
-  return connectedState({
+  return connectedAllocationState({
     kind: 'disconnected',
     lastFrameAt: NOW - CONTROL_PLANE_TIMERS.sandbox.reconnectMs - 600_000,
   });
-}
-
-function workspaceSpecInput(factoryGrantId?: string) {
-  return {
-    mode: 'blank' as const,
-    directory: '/workspace',
-    owner: { userId: 'user-1', orgId: null },
-    ...(factoryGrantId === undefined ? {} : { factoryGrantId }),
-    provider: 'kilo-managed' as const,
-    providerBinding: null,
-    allocation: 'cloudflare-containers-standard-3',
-    payer: { type: 'user' as const, id: 'user-1' },
-    placement: {},
-    repositories: [],
-    environment: null,
-    environmentSetupCommandCount: 0,
-    environmentId: null,
-    profileId: null,
-    label: null,
-    idleTimeoutMs: null,
-  };
 }
 
 /** A deterministic transactional KV/SQLite stub that injects one seeded stop-epoch write fault. */
@@ -97,63 +64,23 @@ function createFaultingStorage(
 ) {
   const kvStore = new Map(initialKv);
   let injectedStopEpochFault = false;
-  const kvWrite = (key: string, value: unknown): void => {
-    if (key === WORKSPACE_STOP_KEY && faults.failNextStopEpochWrite) {
-      faults.failNextStopEpochWrite = false;
-      injectedStopEpochFault = true;
-      throw new Error('injected transient storage timeout persisting workspace stop epoch');
-    }
-    kvStore.set(key, value);
-  };
-  const storage = {
-    kv: {
-      get: <T>(key: string) => kvStore.get(key) as T | undefined,
-      put: (key: string, value: unknown) => {
-        kvWrite(key, value);
-      },
-      delete: (key: string) => kvStore.delete(key),
-      list: ({ prefix }: { prefix?: string } = {}) =>
-        [...kvStore.entries()].filter(([key]) => prefix === undefined || key.startsWith(prefix)),
-    },
-    // The async storage API remains compatible with the same SQLite-backed KV namespace.
-    get: async <T>(key: string) => kvStore.get(key) as T | undefined,
-    put: async (key: string, value: unknown) => {
-      kvWrite(key, value);
-    },
-    delete: async (key: string) => {
-      kvStore.delete(key);
-    },
-    sql: {
-      exec(query: string, ...params: SQLInputValue[]) {
-        const statement = sqlite.prepare(query);
-        const columns = statement.columns();
-        const rows = statement.all(...params);
-        return {
-          toArray: () => rows,
-          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
-          [Symbol.iterator]: () => rows[Symbol.iterator](),
-        };
-      },
-    },
-    transactionSync<T>(action: () => T): T {
-      const snapshot = new Map(kvStore);
-      sqlite.exec('BEGIN');
-      try {
-        const result = action();
-        sqlite.exec('COMMIT');
-        return result;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        kvStore.clear();
-        for (const [key, value] of snapshot) kvStore.set(key, value);
-        if (injectedStopEpochFault) {
-          injectedStopEpochFault = false;
-          faults.onStopEpochWriteFaultRolledBack?.();
-        }
-        throw error;
+  const storage = createSqliteStorage(sqlite, {
+    kvStore,
+    onKvWrite: key => {
+      if (key === WORKSPACE_STOP_KEY && faults.failNextStopEpochWrite) {
+        faults.failNextStopEpochWrite = false;
+        injectedStopEpochFault = true;
+        throw new Error('injected transient storage timeout persisting workspace stop epoch');
       }
     },
-  } as unknown as DurableObjectStorage;
+    rollbackKv: true,
+    onTransactionRollback: () => {
+      if (injectedStopEpochFault) {
+        injectedStopEpochFault = false;
+        faults.onStopEpochWriteFaultRolledBack?.();
+      }
+    },
+  });
   return { storage, kvStore };
 }
 
@@ -187,7 +114,7 @@ async function fixture(
   const db = drizzle(storage);
   await migrate(db, migrations);
 
-  const state = options.state ?? connectedState();
+  const state = options.state ?? connectedAllocationState();
   upsertAllocationState(db, state);
   adoptWorkspaceSpec(db, {
     workspaceId: WORKSPACE_ID,

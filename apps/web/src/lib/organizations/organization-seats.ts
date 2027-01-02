@@ -16,7 +16,11 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { isSeatConsumingRoleSql } from '@kilocode/web-shared/lib/organizations/seat-roles';
-import { eq, and, count, gt, isNull, sql } from 'drizzle-orm';
+import {
+  TERMINAL_ORGANIZATION_SEAT_PURCHASE_STATUSES,
+  isTerminalOrganizationSeatPurchaseStatus,
+} from '@kilocode/organization-entitlement';
+import { eq, and, count, gt, isNull, sql, desc, inArray, ne, notInArray, or } from 'drizzle-orm';
 import * as z from 'zod';
 import type Stripe from 'stripe';
 import {
@@ -259,7 +263,8 @@ function getPlanTypeFromSubscription(subscription: Stripe.Subscription): Organiz
 async function handleSubscriptionEventInternal(
   subscription: Stripe.Subscription,
   idempotencyKey?: string,
-  isCreation = false
+  isCreation = false,
+  eventCreated?: number
 ) {
   const meta = SubscriptionMetadataSchema.parse(subscription.metadata);
   logExceptInTest(
@@ -421,8 +426,93 @@ async function handleSubscriptionEventInternal(
   // For 'incomplete' or 'past_due' subscriptions, we record the purchase but don't
   // increase seat_count until payment succeeds (subscription becomes 'active').
   const isSubscriptionActive = subscription.status === 'active';
+  const subscriptionStatus = isSubscriptionEnded ? 'ended' : subscription.status;
+  const isTerminalEvent = isTerminalOrganizationSeatPurchaseStatus(subscriptionStatus);
+  const eventCreatedSeconds =
+    typeof eventCreated === 'number' && Number.isFinite(eventCreated) ? eventCreated : null;
 
-  await db.transaction(async tx => {
+  const didApply = await db.transaction(async tx => {
+    await tx
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(eq(organizations.id, meta.organizationId))
+      .for('no key update');
+
+    if (idempotencyKey) {
+      const [duplicate] = await tx
+        .select({ id: organization_seats_purchases.id })
+        .from(organization_seats_purchases)
+        .where(eq(organization_seats_purchases.idempotency_key, idempotencyKey))
+        .limit(1);
+      if (duplicate) {
+        logExceptInTest(`Skipping update for ${idempotencyKey} - already exists`);
+        return false;
+      }
+    }
+
+    const [latest] = await tx
+      .select({
+        created_at: organization_seats_purchases.created_at,
+        subscription_status: organization_seats_purchases.subscription_status,
+      })
+      .from(organization_seats_purchases)
+      .where(
+        and(
+          eq(organization_seats_purchases.organization_id, meta.organizationId),
+          eq(organization_seats_purchases.subscription_stripe_id, subscription.id)
+        )
+      )
+      .orderBy(desc(organization_seats_purchases.created_at), desc(organization_seats_purchases.id))
+      .limit(1);
+
+    if (!isTerminalEvent) {
+      const [existingTerminal] = await tx
+        .select({ id: organization_seats_purchases.id })
+        .from(organization_seats_purchases)
+        .where(
+          and(
+            eq(organization_seats_purchases.organization_id, meta.organizationId),
+            eq(organization_seats_purchases.subscription_stripe_id, subscription.id),
+            inArray(organization_seats_purchases.subscription_status, [
+              ...TERMINAL_ORGANIZATION_SEAT_PURCHASE_STATUSES,
+            ])
+          )
+        )
+        .limit(1);
+      if (existingTerminal) {
+        logExceptInTest(
+          `Skipping non-terminal event for ${subscription.id} - subscription already reached a terminal state`
+        );
+        return false;
+      }
+    }
+
+    const parsedLatestCreatedMs = latest ? Date.parse(latest.created_at) : Number.NaN;
+    const latestCreatedMs = Number.isFinite(parsedLatestCreatedMs) ? parsedLatestCreatedMs : null;
+
+    if (
+      !isTerminalEvent &&
+      eventCreatedSeconds !== null &&
+      latestCreatedMs !== null &&
+      eventCreatedSeconds < Math.floor(latestCreatedMs / 1000)
+    ) {
+      logExceptInTest(
+        `Skipping stale event for ${subscription.id} - event ${eventCreatedSeconds} is older than latest ${latestCreatedMs}`
+      );
+      return false;
+    }
+
+    const createdAtValue =
+      eventCreatedSeconds !== null
+        ? new Date(
+            latestCreatedMs !== null
+              ? Math.max(eventCreatedSeconds * 1000, latestCreatedMs + 1)
+              : eventCreatedSeconds * 1000
+          ).toISOString()
+        : latest && latestCreatedMs !== null
+          ? sql`GREATEST(NOW(), ${latest.created_at}::timestamptz + INTERVAL '1 millisecond')`
+          : undefined;
+
     const { rowCount } = await tx
       .insert(organization_seats_purchases)
       .values({
@@ -430,18 +520,19 @@ async function handleSubscriptionEventInternal(
         organization_id: meta.organizationId,
         seat_count: isSubscriptionEnded ? 0 : seatCount,
         amount_usd: isSubscriptionEnded ? 0 : amountUsd,
+        ...(createdAtValue !== undefined ? { created_at: createdAtValue } : {}),
         expires_at: endDate.toISOString(),
         starts_at: startDate.toISOString(),
         // set undefined to autogen a key in the database if one is not supplied
         idempotency_key: idempotencyKey || undefined,
-        subscription_status: isSubscriptionEnded ? 'ended' : subscription.status,
+        subscription_status: subscriptionStatus,
         billing_cycle: billingCycleDb,
       })
       .onConflictDoNothing({ target: [organization_seats_purchases.idempotency_key] });
 
     if (rowCount === 0) {
       logExceptInTest(`Skipping update for ${idempotencyKey} - already exists`);
-      return;
+      return false;
     }
 
     // An unpaid subscription must not change the plan; the event that activates it does.
@@ -450,22 +541,55 @@ async function handleSubscriptionEventInternal(
         ? getPlanTypeFromSubscription(subscription)
         : null;
     if (plan !== null) {
-      await bumpOrganizationGroupPolicyRevision(tx, meta.organizationId, meta.kiloUserId);
-      await tx.update(organizations).set({ plan }).where(eq(organizations.id, meta.organizationId));
+      const newerComparisons = [
+        sql`${organization_seats_purchases.starts_at} > ${startDate.toISOString()}::timestamptz`,
+      ];
+      if (eventCreatedSeconds !== null) {
+        newerComparisons.push(
+          sql`${organization_seats_purchases.created_at} > ${new Date(eventCreatedSeconds * 1000).toISOString()}::timestamptz`
+        );
+      }
+      const [newerSubscription] = await tx
+        .select({ id: organization_seats_purchases.id })
+        .from(organization_seats_purchases)
+        .where(
+          and(
+            eq(organization_seats_purchases.organization_id, meta.organizationId),
+            ne(organization_seats_purchases.subscription_stripe_id, subscription.id),
+            notInArray(organization_seats_purchases.subscription_status, [
+              ...TERMINAL_ORGANIZATION_SEAT_PURCHASE_STATUSES,
+            ]),
+            or(...newerComparisons)
+          )
+        )
+        .limit(1);
+      if (!newerSubscription) {
+        await bumpOrganizationGroupPolicyRevision(tx, meta.organizationId, meta.kiloUserId);
+        await tx
+          .update(organizations)
+          .set({ plan })
+          .where(eq(organizations.id, meta.organizationId));
+      } else {
+        logExceptInTest(
+          `Skipping plan update for ${subscription.id} - newer non-terminal subscription exists`
+        );
+      }
     }
 
-    if (isSubscriptionEnded) {
+    if (isTerminalEvent) {
       await syncOrganizationSeatCount(tx, meta.organizationId);
 
-      handleSubscriptionEndedNonEssential(meta);
-      return;
+      if (isSubscriptionEnded) {
+        handleSubscriptionEndedNonEssential(meta);
+      }
+      return true;
     }
 
     if (!isSubscriptionActive) {
       logExceptInTest(
         `Subscription ${subscription.id} is ${subscription.status}, not updating seat_count yet`
       );
-      return;
+      return true;
     }
 
     // Sync from the active seat purchases to handle out-of-order subscription events
@@ -481,7 +605,12 @@ async function handleSubscriptionEventInternal(
     if (!isCreation && latestPeriodPurchaseCount === 1) {
       handleSubscriptionUpdatedNonEssential(meta, derivedSeatCount);
     }
+    return true;
   });
+
+  if (!didApply) {
+    return;
+  }
 
   invalidateOrganizationEntitlementCache(meta.organizationId);
   invalidateActiveKiloPassSeatSubscriptionCache(meta.organizationId);
@@ -494,10 +623,11 @@ async function handleSubscriptionEventInternal(
 export async function handleSubscriptionEvent(
   subscription: Stripe.Subscription,
   idempotencyKey?: string,
-  isCreation = false
+  isCreation = false,
+  eventCreated?: number
 ) {
   try {
-    await handleSubscriptionEventInternal(subscription, idempotencyKey, isCreation);
+    await handleSubscriptionEventInternal(subscription, idempotencyKey, isCreation, eventCreated);
   } catch (error) {
     errorExceptInTest('Error handling subscription event:', error);
     captureException(error, {

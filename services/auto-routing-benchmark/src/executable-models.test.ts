@@ -418,6 +418,37 @@ describe('executable benchmark catalog', () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
+  it('refreshes a cached catalog that does not cover the requested models', async () => {
+    const minted = utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json(minted))
+      .mockResolvedValueOnce(Response.json({ data: [{ id: 'cached/model' }] }))
+      .mockResolvedValueOnce(Response.json({ data: [{ id: 'new/model' }] }));
+    const identity = resolveBenchmarkIdentity(config);
+    await fetchExecutableBenchmarkModelCatalog(env, identity, fetch);
+    const fresh = await fetchExecutableBenchmarkModelCatalog(
+      env,
+      identity,
+      fetch,
+      undefined,
+      undefined,
+      { requiredModelIds: ['new/model'] }
+    );
+    expect(fresh.data.map(model => model.id)).toEqual(['new/model']);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    const cached = await fetchExecutableBenchmarkModelCatalog(
+      env,
+      identity,
+      fetch,
+      undefined,
+      undefined,
+      { requiredModelIds: ['new/model'] }
+    );
+    expect(cached.data.map(model => model.id)).toEqual(['new/model']);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it('isolates cached catalogs by API URL and benchmark identity', async () => {
     const minted = utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
     const productionUrl = 'https://api.kilo.ai';

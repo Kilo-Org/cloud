@@ -1714,7 +1714,8 @@ export async function drainQueue(
     resolveRunIdentity(config),
     fetch,
     undefined,
-    options.ctx
+    options.ctx,
+    { requiredModelIds: [...pending, ...remeasures].map(row => row.model) }
   );
   const checked = pending.map(row => ({
     row,

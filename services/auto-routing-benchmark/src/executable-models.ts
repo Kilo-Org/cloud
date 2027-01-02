@@ -43,6 +43,15 @@ function catalogCacheFor(env: BenchmarkBotTokenEnv, fetchImpl: typeof fetch): Ca
   return cache;
 }
 
+function catalogCoversModels(
+  catalog: z.infer<typeof BenchmarkModelCatalogSchema>,
+  requiredModelIds: readonly string[] | undefined
+): boolean {
+  if (requiredModelIds === undefined) return true;
+  const present = new Set(catalog.data.map(model => model.id));
+  return requiredModelIds.every(modelId => present.has(modelId));
+}
+
 function cacheCatalog(cache: CatalogCacheMap, key: string, entry: CatalogCacheEntry): void {
   cache.delete(key);
   cache.set(key, entry);
@@ -62,7 +71,11 @@ export async function fetchExecutableBenchmarkModelCatalog(
   /** A `kilo-api` token the caller already minted, so one queue message mints it once. */
   mintedApiToken?: string,
   ctx?: SecretsExecutionContext,
-  options: { bypassCache?: boolean } = {}
+  options: {
+    bypassCache?: boolean;
+    /** Models the caller is about to resolve; a cached catalog missing one is refreshed. */
+    requiredModelIds?: readonly string[];
+  } = {}
 ): Promise<z.infer<typeof BenchmarkModelCatalogSchema>> {
   const { benchmarkUserId, benchmarkOrgId } = identity;
   const useCache = mintedApiToken === undefined && !options.bypassCache;
@@ -74,11 +87,14 @@ export async function fetchExecutableBenchmarkModelCatalog(
     const cached = cache.get(cacheKey);
     if (cached !== undefined) {
       if (cached.expiresAt > Date.now()) {
+        if (catalogCoversModels(cached.catalog, options.requiredModelIds)) {
+          cache.delete(cacheKey);
+          cache.set(cacheKey, cached);
+          return cached.catalog;
+        }
+      } else {
         cache.delete(cacheKey);
-        cache.set(cacheKey, cached);
-        return cached.catalog;
       }
-      cache.delete(cacheKey);
     }
   }
   const token =

@@ -17,6 +17,7 @@ import {
 import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES, STANDARD_SCM_HOSTS } from './scm-capability-contract';
 import { isNetworkSecretAlias } from './network-secret-substitution';
 import {
+  AWS_STACK_PROXY_FRESHNESS_MS,
   AWS_STACK_PROXY_LINK_PATH_PREFIX,
   AWS_STACK_PROXY_LINK_PATH_SUFFIX,
   AWS_STACK_PROXY_RELEASE_HEALTH_OIDC_AUDIENCE,
@@ -26,6 +27,7 @@ import {
 } from './aws-stack-proxy-constants.mjs';
 
 export {
+  AWS_STACK_PROXY_FRESHNESS_MS,
   AWS_STACK_PROXY_LINK_PATH_PREFIX,
   AWS_STACK_PROXY_LINK_PATH_SUFFIX,
   AWS_STACK_PROXY_RELEASE_HEALTH_OIDC_AUDIENCE,
@@ -98,8 +100,6 @@ export const awsStackProxyEgressDiagnosticsSchema = z
 export type AwsStackProxyEgressDiagnostics = z.infer<typeof awsStackProxyEgressDiagnosticsSchema>;
 /** The proxy sends a heartbeat at this interval; each reply renews the grants. */
 export const AWS_STACK_PROXY_HEARTBEAT_MS = 10_000;
-/** A proxy without a renewal for this long drops every grant, so a lost link fails closed. */
-export const AWS_STACK_PROXY_FRESHNESS_MS = 30_000;
 /** One sandbox subnet holds at most this many instances. */
 export const AWS_STACK_PROXY_MAX_GRANTS = 256;
 export const AWS_STACK_PROXY_NONCE_HEADER = 'x-kilo-proxy-nonce';

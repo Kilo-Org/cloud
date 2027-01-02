@@ -14,3 +14,5 @@ export const AWS_STACK_PROXY_LINK_PATH_PREFIX = '/aws-stack-proxy/';
 export const AWS_STACK_PROXY_LINK_PATH_SUFFIX = '/link';
 /** OIDC audience the release workflow mints its health-check token for. */
 export const AWS_STACK_PROXY_RELEASE_HEALTH_OIDC_AUDIENCE = 'byoc-proxy-health';
+/** A proxy without a renewal for this long drops every grant, so a lost link fails closed. */
+export const AWS_STACK_PROXY_FRESHNESS_MS = 30_000;

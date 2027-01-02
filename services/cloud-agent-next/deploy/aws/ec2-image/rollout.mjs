@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { AWS_STACK_PROXY_FRESHNESS_MS } from '../../../../../packages/worker-utils/src/aws-stack-proxy-constants.mjs';
 import {
   MAX_RELEASE_BYTES,
   canonicalProxyReleasePayload,
@@ -87,7 +88,7 @@ function fresh(link, now) {
     Number.isSafeInteger(link.connectedAt) &&
     link.connectedAt < link.heartbeat &&
     link.heartbeat <= now &&
-    now - link.heartbeat < 30000
+    now - link.heartbeat < AWS_STACK_PROXY_FRESHNESS_MS
   );
 }
 
@@ -147,7 +148,7 @@ async function sustain(io, entries, after) {
           last &&
           last.connectedAt === link.connectedAt &&
           link.heartbeat > last.heartbeat &&
-          link.heartbeat - last.heartbeat <= 30000
+          link.heartbeat - last.heartbeat <= AWS_STACK_PROXY_FRESHNESS_MS
             ? last.start
             : link.heartbeat;
         samples.set(target, { start, heartbeat: link.heartbeat, connectedAt: link.connectedAt });

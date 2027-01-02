@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { test } from 'node:test';
+import { AWS_STACK_PROXY_FRESHNESS_MS } from '../../../../../packages/worker-utils/src/aws-stack-proxy-constants.mjs';
 import { canonicalProxyReleasePayload } from '../../../../sandbox-egress/src/proxy-release.ts';
 import { signProxyRelease } from './sign-proxy-release.mjs';
 import { digest, release } from './rollout.mjs';
@@ -198,6 +199,69 @@ test('mixed rollout verifies the uploaded artifact even when preflight checked i
   io.upload = sha => put(sha, Buffer.from('corrupt upload'));
   await assert.rejects(release(io, request), /SHA-256 mismatch/);
   assert.deepEqual(writes, []);
+});
+
+test('rejects a baseline heartbeat exactly at the freshness limit', async () => {
+  const { io, request, writes } = fixture();
+  const read = io.health;
+  io.health = async target => {
+    const health = await read(target);
+    if (io.now() === 100000) {
+      health.link.heartbeat = io.now() - AWS_STACK_PROXY_FRESHNESS_MS;
+      health.link.connectedAt = 1;
+    }
+    return health;
+  };
+  await assert.rejects(release(io, request), /baseline or compatibility/);
+  assert.deepEqual(writes, []);
+});
+
+test('accepts a baseline heartbeat just inside the freshness limit', async () => {
+  const { io, request, writes } = fixture();
+  const read = io.health;
+  io.health = async target => {
+    const health = await read(target);
+    if (io.now() === 100000) {
+      health.link.heartbeat = io.now() - (AWS_STACK_PROXY_FRESHNESS_MS - 1);
+      health.link.connectedAt = 1;
+    }
+    return health;
+  };
+  await release(io, request);
+  assert.deepEqual(
+    writes.map(w => [w.i, w.clock]),
+    [
+      [0, 100000],
+      [1, 175000],
+      [2, 175000],
+      [3, 250000],
+    ]
+  );
+});
+
+test('sustain heartbeat gap exceeding the freshness window resets the soak window', async () => {
+  const { io, request, writes } = fixture();
+  const read = io.health;
+  io.health = async target => {
+    const health = await read(target);
+    if (target === request.targets[0] && io.now() === 115000) {
+      health.link.heartbeat = 105000;
+    }
+    if (target === request.targets[0] && io.now() === 130000) {
+      health.link.heartbeat = 114999;
+    }
+    return health;
+  };
+  await release(io, request);
+  assert.deepEqual(
+    writes.map(w => [w.i, w.clock]),
+    [
+      [0, 100000],
+      [1, 205000],
+      [2, 205000],
+      [3, 280000],
+    ]
+  );
 });
 
 test('verified internal soak, two at a time, idempotent release and stale run refusal', async () => {

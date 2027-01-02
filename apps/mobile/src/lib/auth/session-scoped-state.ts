@@ -233,14 +233,17 @@ async function clearRecentPrsBestEffort(): Promise<void> {
  * shortcuts and tile, the per-organization code reviewer analytics platform and
  * period selection, the durable last-opened-session and last-route records, the
  * remembered Code Reviewer scope names, and live SSH sessions, port forwards,
- * SFTP transfers, key unlock state, and SSH session ownership. Every member is
- * best-effort; one member's throw falls through to the members after it, and to
- * the caller's own sign-in/sign-out state reset. Every in-memory member is
- * cleared before the call returns, and the promise resolves once the device-wide
- * clears and the durable deletes settle, so a boundary awaits it before the next
- * grant is stored: a process killed around the switch cannot restore the next
- * session over the previous account's state. A rejection is reported through
- * telemetry, and the signed-out-launch re-clear retries the device-wide and
+ * SFTP transfers, key unlock state, and SSH session ownership. Every clear
+ * starts before the first await, so one member's throw falls through to the
+ * members after it and to the caller's own sign-in/sign-out state reset. Every
+ * member except the OS search-index clear is best-effort; a failed search-index
+ * clear is reported through telemetry and rejects this call after every other
+ * clear has settled, so the account boundary withholds the next grant until the
+ * index is wiped. Every in-memory member is cleared before the call returns,
+ * and the promise settles once the device-wide clears and the durable deletes
+ * settle, so a boundary awaits it before the next grant is stored: a process
+ * killed around the switch cannot restore the next session over the previous
+ * account's state. The signed-out-launch re-clear retries the device-wide and
  * durable members.
  *
  * Both boundaries call this: the sign-out body and the account switch. A clear

@@ -12,12 +12,14 @@ import {
 } from '@/lib/app-actions/session-catalog';
 import { isAppUnlocked } from '@/lib/app-lock-state';
 import { BACKGROUND_LOCK_MS, useAppUnlock } from '@/lib/app-unlock-context';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   hasSearchIndexClearFailed,
   runSearchIndexClear,
   trackDeviceClear,
   whenDeviceClearsSettled,
 } from '@/lib/auth/device-clear-gate';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { queryClient } from '@/lib/query-client';
 import {
   collectSystemSearchDocuments,
@@ -41,16 +43,15 @@ async function collectIndexUpdates(): Promise<SystemSearchCollection> {
  * The mount's ledger dep. The previous account's clear can outlast the boundary
  * that started it, and it wipes the ledger with the index, so the read waits for
  * it. The sync re-reads its account fence after this and before each write.
+ * A retry of a failed clear is fenced to the run's own auth scope: the wait can
+ * cross a sign-out or account switch, and the outgoing run must not wipe the
+ * next account's entries.
  */
 async function readIndexedFingerprints(): Promise<Record<string, string>> {
+  const epoch = currentAuthEpoch();
   await whenDeviceClearsSettled();
-  if (hasSearchIndexClearFailed()) {
-    try {
-      await trackDeviceClear(runSearchIndexClear(clearSystemSearchIndex));
-    } catch (error) {
-      reportSystemSearchFailure('clear', error);
-      throw error;
-    }
+  if (hasSearchIndexClearFailed() && isCurrentAuthEpoch(epoch) && !isSignOutActive()) {
+    await trackDeviceClear(runSearchIndexClear(clearSystemSearchIndex));
   }
   const fingerprints = await indexedSystemSearchFingerprints();
   return fingerprints;

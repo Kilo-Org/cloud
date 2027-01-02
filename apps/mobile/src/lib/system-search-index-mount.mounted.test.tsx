@@ -345,9 +345,11 @@ describe('the App Intents catalog and the privacy lock', () => {
       runSearchIndexClear(() => Promise.reject(new Error('first clear failed')))
     ).rejects.toThrow('first clear failed');
     expect(hasSearchIndexClearFailed()).toBe(true);
+    const retryFailure = new Error('retry failed');
     nativeSearch.clearSystemSearchIndex.mockClear();
-    nativeSearch.clearSystemSearchIndex.mockRejectedValueOnce(new Error('retry failed'));
+    nativeSearch.clearSystemSearchIndex.mockRejectedValueOnce(retryFailure);
     nativeSearch.indexedSystemSearchFingerprints.mockClear();
+    telemetry.captureTelemetry.mockClear();
 
     seedSession('Next account');
     await act(async () => {
@@ -363,6 +365,47 @@ describe('the App Intents catalog and the privacy lock', () => {
     expect(nativeSearch.indexedSystemSearchFingerprints).not.toHaveBeenCalled();
     expect(hasSearchIndexClearFailed()).toBe(true);
     expect(nativeBridge.replaceNativeSessionCatalog).not.toHaveBeenCalled();
+    expect(telemetry.captureTelemetry).toHaveBeenCalledTimes(1);
+    expect(telemetry.captureTelemetry).toHaveBeenCalledWith({
+      error: retryFailure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'system-search', 'error.operation': 'sync' },
+      fingerprint: ['system-search', 'sync'],
+    });
+    mounted.unmount();
+  });
+
+  it('does not retry a failed clear from a run whose account changed during the wait', async () => {
+    const mounted = await mountSync();
+    const { trackDeviceClear, runSearchIndexClear } = await import('@/lib/auth/device-clear-gate');
+    const { bumpAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    await expect(
+      runSearchIndexClear(() => Promise.reject(new Error('first clear failed')))
+    ).rejects.toThrow('first clear failed');
+    nativeSearch.clearSystemSearchIndex.mockClear();
+    const gate = Promise.withResolvers<undefined>();
+    const clearing = trackDeviceClear(gate.promise);
+
+    seedSession('Next account');
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+      }
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    bumpAuthEpoch();
+    await act(async () => {
+      gate.resolve(undefined);
+      await clearing;
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(nativeSearch.clearSystemSearchIndex).not.toHaveBeenCalled();
     mounted.unmount();
   });
 

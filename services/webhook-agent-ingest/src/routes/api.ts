@@ -1,4 +1,7 @@
-import { skipIfRunningUnsupported } from '@kilocode/worker-utils/webhook-trigger-target';
+import {
+  sanitizeTriggerConfigForResponse,
+  skipIfRunningUnsupported,
+} from '@kilocode/worker-utils/webhook-trigger-target';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import type { HonoContext } from '../index';
@@ -12,6 +15,7 @@ import {
   TriggerConfigUpdateInput,
   formatTriggerConfigIssues,
   readTriggerConfig,
+  resolveCanonicalTriggerConfig,
   validateTriggerCreateExecution,
   validateTriggerUpdateCrossFields,
 } from '../util/trigger-config';
@@ -321,13 +325,14 @@ async function handleGetTrigger(c: RouteContext, namespace: string, triggerId: s
   const doKey = buildTriggerDOKey(namespace, triggerId);
 
   try {
-    const config = await getTriggerDOStub(c.env, doKey).getConfigForResponse();
+    const legacyConfig = await readTriggerConfig(getTriggerDOStub(c.env, doKey));
+    const config = await resolveCanonicalTriggerConfig(c.env, namespace, triggerId, legacyConfig);
 
     if (!config) {
       return c.json(resError('Trigger not found'), 404);
     }
 
-    return c.json(resSuccess(config));
+    return c.json(resSuccess(sanitizeTriggerConfigForResponse(config)));
   } catch (error) {
     logger.error('Failed to get trigger', {
       namespace,
@@ -390,7 +395,13 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
   }
 
   try {
-    const existingConfig = await readTriggerConfig(getTriggerDOStub(c.env, doKey));
+    const legacyConfig = await readTriggerConfig(getTriggerDOStub(c.env, doKey));
+    const existingConfig = await resolveCanonicalTriggerConfig(
+      c.env,
+      namespace,
+      triggerId,
+      legacyConfig
+    );
 
     if (!existingConfig) {
       return c.json(resError('Trigger not found'), 404);

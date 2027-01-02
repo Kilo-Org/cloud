@@ -1,7 +1,7 @@
 import type { WebhookDeliveryMessage } from './util/queue';
 import type { TriggerConfig, TriggerDO } from './dos/TriggerDO';
 import { renderPromptTemplate } from './util/prompt-template';
-import { readTriggerDeliveryContext } from './util/trigger-config';
+import { readTriggerDeliveryContext, resolveCanonicalTriggerConfig } from './util/trigger-config';
 import { getTriggerDOStubForTrigger } from './util/trigger-do';
 import { logger } from './util/logger';
 import { CreatorExecutionAuthorizationError } from './services/token-minting-service.js';
@@ -321,7 +321,7 @@ async function processWebhookMessage(
 
     const delivery = await readTriggerDeliveryContext(stub, webhook.requestId);
     const request = delivery?.request ?? null;
-    const triggerConfig = delivery?.config ?? null;
+    const legacyConfig = delivery?.config ?? null;
     requestRead = true;
 
     if (!request) {
@@ -334,6 +334,13 @@ async function processWebhookMessage(
       message.ack();
       return;
     }
+
+    const triggerConfig = await resolveCanonicalTriggerConfig(
+      env,
+      webhook.namespace,
+      webhook.triggerId,
+      legacyConfig
+    );
 
     if (!triggerConfig) {
       logger.error('Trigger config not found - trigger may have been deleted', {

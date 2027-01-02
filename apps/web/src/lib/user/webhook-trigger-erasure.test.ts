@@ -9,7 +9,9 @@ import type * as OutboxModule from '@kilocode/db/external-side-effect-outbox';
 import type * as WebhookAgentClientModule from '@/lib/webhook-agent/webhook-agent-client';
 import type * as DispatcherModule from './webhook-trigger-erasure';
 
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: { select: jest.fn() } }));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: { select: jest.fn(), update: jest.fn() },
+}));
 jest.mock('@kilocode/db/external-side-effect-outbox', () => ({
   ...jest.requireActual<typeof OutboxModule>('@kilocode/db/external-side-effect-outbox'),
   claimDueWebhookTriggerErasures: jest.fn(),
@@ -28,7 +30,9 @@ jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
   updateWorkerTrigger: jest.fn(),
 }));
 
-const mockDb = jest.requireMock<{ db: { select: jest.Mock } }>('@kilocode/web-shared/lib/drizzle');
+const mockDb = jest.requireMock<{ db: { select: jest.Mock; update: jest.Mock } }>(
+  '@kilocode/web-shared/lib/drizzle'
+);
 const {
   claimDueWebhookTriggerErasures,
   deleteWebhookTriggerErasure,
@@ -109,10 +113,21 @@ function mockSelectSequence(...results: unknown[][]) {
   mockDb.db.select.mockImplementation(() => buildQuery(queue.shift() ?? []));
 }
 
+function buildUpdate() {
+  const result = Promise.resolve(1);
+  const builder = {
+    set: () => builder,
+    where: () => builder,
+    then: result.then.bind(result),
+  };
+  return builder;
+}
+
 describe('dispatchQueuedWebhookTriggerErasures', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockSelectSequence();
+    mockDb.db.update.mockImplementation(() => buildUpdate());
     reclaim.mockResolvedValue([]);
     rearm.mockResolvedValue([]);
     claim.mockResolvedValue([]);
@@ -889,6 +904,7 @@ describe('flushWebhookTriggerErasureForUser', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockSelectSequence();
+    mockDb.db.update.mockImplementation(() => buildUpdate());
     deleteMarker.mockResolvedValue(true);
     deleteWorker.mockResolvedValue({ success: true });
     updateWorker.mockResolvedValue({ success: true });

@@ -113,6 +113,39 @@ type DestinationRule = {
   kind: 'Environment' | 'Header';
 };
 
+/**
+ * A stored environment envelope is reused only when the full set of entries is
+ * unchanged. Any added, changed, or removed entry requires re-entering every
+ * secret so the stored value is never carried into a different process
+ * environment without the caller knowing its value.
+ */
+function assertSafeEnvironmentChange(
+  values: Record<string, string>,
+  stored: Record<string, StoredMcpSecretValue> | undefined
+): void {
+  const reusesMaskedSecret = Object.values(values).some(value => value === MASKED_SECRET_VALUE);
+  if (!reusesMaskedSecret) return;
+
+  const storedValues = stored ?? {};
+  for (const [key, value] of Object.entries(values)) {
+    if (value === MASKED_SECRET_VALUE) continue;
+    const action = Object.hasOwn(storedValues, key) ? 'changing' : 'adding';
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: `Re-enter environment secrets before ${action} "${key}"`,
+    });
+  }
+
+  for (const key of Object.keys(storedValues)) {
+    if (!Object.hasOwn(values, key)) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `Re-enter environment secrets before removing "${key}"`,
+      });
+    }
+  }
+}
+
 async function updateValueRecord(
   target: McpLeafTarget,
   values: Record<string, string> | undefined,
@@ -120,6 +153,9 @@ async function updateValueRecord(
   destination: DestinationRule
 ): Promise<Record<string, StoredMcpSecretValue> | undefined> {
   if (!values) return undefined;
+  if (target.section === 'environment') {
+    assertSafeEnvironmentChange(values, stored);
+  }
   // Insertion order is kept; new values are sealed once every masked value is accepted.
   const out: Record<string, StoredMcpSecretValue> = {};
   const fresh: Array<readonly [string, string]> = [];

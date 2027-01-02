@@ -72,15 +72,20 @@ export async function mockTrpcRoute<Args = Record<string, unknown>>(
       procedures.map(async (procedure, index) => {
         const args = ((batch ? input?.[index] : input) ?? {}) as Args;
         const fetchUpstream = async (): Promise<RpcResult> => {
-          const upstream = new URL(`/api/trpc/${procedure}`, url.origin);
-          if (request.method() === 'GET') {
-            upstream.searchParams.set('input', JSON.stringify(args));
+          try {
+            const upstream = new URL(`/api/trpc/${procedure}`, url.origin);
+            if (request.method() === 'GET') {
+              upstream.searchParams.set('input', JSON.stringify(args));
+            }
+            const response = await route.fetch({
+              url: upstream.toString(),
+              ...(request.method() === 'POST' ? { postData: JSON.stringify(args) } : {}),
+            });
+            return (await response.json()) as RpcResult;
+          } catch (error) {
+            if (!options.onUpstreamError) throw error;
+            return options.onUpstreamError(context, error);
           }
-          const response = await route.fetch({
-            url: upstream.toString(),
-            ...(request.method() === 'POST' ? { postData: JSON.stringify(args) } : {}),
-          });
-          return (await response.json()) as RpcResult;
         };
         const context: TrpcRouteContext<Args> = {
           procedure,
@@ -93,12 +98,7 @@ export async function mockTrpcRoute<Args = Record<string, unknown>>(
         if (handled !== undefined) return handled;
         const defaultResult = matchStaticResult(procedure, defaults);
         if (defaultResult) return defaultResult;
-        try {
-          return await fetchUpstream();
-        } catch (error) {
-          if (!options.onUpstreamError) throw error;
-          return options.onUpstreamError(context, error);
-        }
+        return fetchUpstream();
       })
     );
     await route.fulfill({ json: batch ? results : results[0] });

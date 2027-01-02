@@ -7,12 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import { isLiveProcess } from '../../../scripts/ci/process-liveness.mjs';
-import {
-  compareProof,
-  prepareProof,
-  validatePreparedSource,
-  type Preparation,
-} from './baseline';
+import { compareProof, prepareProof, validatePreparedSource, type Preparation } from './baseline';
 import { capture, error, syntheticRepo } from './baseline-test-helpers';
 
 // These condition waits observe real child-process/filesystem state; fake time

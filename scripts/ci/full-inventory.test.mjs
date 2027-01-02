@@ -129,7 +129,7 @@ test('full inventory covers every family with the real base preserved', () => {
   assert.equal(inventory.baseValid, true);
   assert.equal(inventory.families.web.length, 96);
   assert.deepEqual(inventory.families['cloud-agent'], [...CLOUD_AGENT_FULL_PARTS]);
-  assert.equal(inventory.cloudAgentLogical, 69);
+  assert.equal(inventory.cloudAgentLogical, 85);
   assert.equal(inventory.cloudAgentPhysical, CLOUD_AGENT_FULL_ROWS.length);
   assert.deepEqual(inventory.families.db, DB_SUITES);
   assert.deepEqual(inventory.families.scripts, [
@@ -443,7 +443,7 @@ test('format record carries family counts', () => {
     )
   );
   assert.equal(record.counts.web, 96);
-  assert.equal(record.counts['cloud-agent'], 69);
+  assert.equal(record.counts['cloud-agent'], 85);
   assert.equal(record.counts.db, 5);
   assert.equal(record.counts.mobile, 29);
   assert.equal(record.counts.extension, 6);

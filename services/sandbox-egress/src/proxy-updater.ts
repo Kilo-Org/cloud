@@ -85,18 +85,33 @@ export const proxyReleaseManifestSchema = z.unknown().transform((value, ctx) => 
 
 export const releaseKeySetSchema = z.record(keyIdSchema, z.string().min(1));
 
+const activationPhaseSchema = z.enum([
+  'prepared',
+  'activating',
+  'restarting',
+  'ready',
+  'interrupted',
+  'rolling_back',
+]);
+
 const pendingActivationSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('release'),
     version: z.string().min(1),
     sha256: z.string().min(1),
+    sha512: z.string().min(1).optional(),
     target: z.string().min(1),
     rollbackTarget: z.string().min(1).nullable(),
-    phase: z.enum(['prepared', 'activating', 'interrupted', 'rolling_back']).optional(),
+    phase: activationPhaseSchema.optional(),
+    previousGeneration: z.string().optional(),
+    repairing: z.boolean().optional(),
+    previousTarget: z.string().min(1).nullable().optional(),
   }),
   z.object({
     kind: z.literal('baked'),
     rollbackTarget: z.string().min(1).nullable(),
+    phase: activationPhaseSchema.optional(),
+    previousGeneration: z.string().optional(),
   }),
 ]);
 type PendingActivation = z.infer<typeof pendingActivationSchema>;
@@ -176,6 +191,24 @@ async function atomicWriteFile(path: string, contents: string, mode = 0o644) {
     throw error;
   }
   await syncDirectory(directory);
+}
+
+type StructuredReadyMarker = { generation?: string; proxyVersion?: string };
+
+async function readStructuredReadyMarker(path: string): Promise<StructuredReadyMarker | undefined> {
+  const raw = await readOptionalFile(path);
+  if (!raw) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined;
+    const record = parsed as Record<string, unknown>;
+    const generation = typeof record.generation === 'string' ? record.generation : undefined;
+    const proxyVersion = typeof record.proxyVersion === 'string' ? record.proxyVersion : undefined;
+    if (!generation && !proxyVersion) return undefined;
+    return { generation, proxyVersion };
+  } catch {
+    return undefined;
+  }
 }
 
 async function readPendingActivation(path: string): Promise<PendingActivation | undefined> {
@@ -303,9 +336,91 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     }
     return { status: 'rolled_back', version: pending.version, sha256: pending.sha256 };
   };
+  const finalizePendingActivation = async (
+    pending: PendingActivation
+  ): Promise<ProxyUpdateResult> => {
+    await removePendingActivation();
+    await rm(failedFile, { force: true });
+    if (pending.kind === 'baked') {
+      await rm(previousLink, { force: true });
+      return { status: 'reverted_to_baked' };
+    }
+    if (pending.repairing) {
+      const previousOnDisk =
+        pending.previousTarget !== undefined
+          ? pending.previousTarget
+          : await readSymlinkTarget(previousLink);
+      if (previousOnDisk === pending.target) await rm(previousLink, { force: true });
+    } else {
+      const previous =
+        pending.previousTarget !== undefined ? pending.previousTarget : pending.rollbackTarget;
+      if (previous) {
+        await atomicSymlink(previousLink, previous);
+      } else {
+        await rm(previousLink, { force: true });
+      }
+    }
+    await pruneOldReleases(deps.stateDir, [pending.target, pending.rollbackTarget ?? undefined]);
+    return { status: 'updated', version: pending.version, sha256: pending.sha256 };
+  };
+  const markPhaseReady = async (pending: PendingActivation) => {
+    pending.phase = 'ready';
+    await writePendingActivation(pending);
+  };
+  const reconcilePendingActivation = async (pending: PendingActivation): Promise<boolean> => {
+    const failedSha = await readOptionalFile(failedFile);
+    if (pending.kind === 'release') {
+      if (failedSha === pending.sha256) return false;
+      if ((await readSymlinkTarget(currentLink)) !== pending.target) return false;
+      const releaseSha = await readOptionalFile(join(deps.stateDir, pending.target, 'sha256.txt'));
+      if (releaseSha !== pending.sha256) return false;
+      try {
+        verifyProxyReleaseDigests(
+          await readFile(join(deps.stateDir, pending.target, 'stack-proxy.mjs')),
+          { sha256: pending.sha256, sha512: pending.sha512 }
+        );
+      } catch {
+        return false;
+      }
+    } else if ((await readSymlinkTarget(currentLink)) !== undefined) {
+      return false;
+    }
 
-  const restartAndConfirmReady = async () => {
+    if (pending.phase === 'ready') return true;
+    // Activation had not yet removed the ready marker and restarted the proxy, so any
+    // surviving marker belongs to the previous generation. Force rollback.
+    if (pending.phase === 'activating') return false;
+
+    const expectedVersion = pending.kind === 'release' ? pending.version : 'baked';
+    const marker = await readStructuredReadyMarker(deps.readyFile);
+    if (pending.phase === 'restarting') {
+      if (!marker || marker.proxyVersion !== expectedVersion) return false;
+      if (
+        pending.previousGeneration !== undefined &&
+        marker.generation === pending.previousGeneration
+      ) {
+        return false;
+      }
+      return await hasReady(deps.readyFile);
+    }
+    // Legacy journal without a phase: require a structured ready marker for this version.
+    if (pending.phase !== undefined) return false;
+    if (!marker || marker.proxyVersion !== expectedVersion) return false;
+    return await hasReady(deps.readyFile);
+  };
+
+  const restartAndConfirmReady = async (pending: PendingActivation) => {
+    const previousMarker = await readStructuredReadyMarker(deps.readyFile);
+    if (previousMarker?.generation) pending.previousGeneration = previousMarker.generation;
     await rm(deps.readyFile, { force: true });
+    pending.phase = 'restarting';
+    try {
+      // Persist the restarting phase before restarting so a crash after readiness confirmation
+      // can be reconciled against the new ready marker instead of rolling back.
+      await writePendingActivation(pending);
+    } catch {
+      return false;
+    }
     try {
       await invokeRestartProxy();
       return await waitForReady({
@@ -323,18 +438,20 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     }
   };
 
-  const completeReleaseActivation = async (pending: ReleasePendingActivation) => {
-    await removePendingActivation();
-    await rm(failedFile, { force: true });
-    if (pending.rollbackTarget && pending.rollbackTarget !== pending.target) {
-      await atomicSymlink(previousLink, pending.rollbackTarget);
-    } else {
-      await rm(previousLink, { force: true });
+  const confirmReleaseReady = async (pending: ReleasePendingActivation) => {
+    try {
+      return await restartAndConfirmReady(pending);
+    } catch (error) {
+      if (signal?.aborted) {
+        // Record the abort as retryable so the next poll resumes readiness confirmation
+        // instead of treating current as a failed activation and blacklisting it.
+        await writePendingActivation({ ...pending, phase: 'interrupted' });
+      }
+      throw error;
     }
-    await pruneOldReleases(deps.stateDir, [pending.target, pending.rollbackTarget ?? undefined]);
   };
 
-  // Complete any activation that was interrupted before readiness or rollback finished.
+  // Reconcile an activation journal left behind after readiness before deciding to roll back.
   const pending = await readPendingActivation(pendingFile);
   if (pending) {
     if (pending.kind === 'release') {
@@ -345,11 +462,11 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
         // activation: resume readiness confirmation instead of rolling back and blacklisting.
         let ready = await hasReady(deps.readyFile);
         if (!ready) {
-          ready = await restartAndConfirmReady();
+          ready = await confirmReleaseReady(pending);
         }
         if (ready) {
-          await completeReleaseActivation(pending);
-          return { status: 'updated', version: pending.version, sha256: pending.sha256 };
+          await markPhaseReady(pending);
+          return await finalizePendingActivation(pending);
         }
         return await rollbackActivation(pending);
       }
@@ -357,12 +474,19 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
         currentTargetOnRecovery === expectedRollbackTarget &&
         (pending.phase === 'prepared' ||
           (pending.phase === undefined && (await readOptionalFile(failedFile)) !== pending.sha256));
-      if (!preSwapCrash) {
+      if (preSwapCrash) {
+        // The live symlink never reached the new release; drop the stale journal and evaluate
+        // the SSM parameter normally without blacklisting the unactivated release.
+        await removePendingActivation();
+      } else if (await reconcilePendingActivation(pending)) {
+        if (pending.phase !== 'ready') await markPhaseReady(pending);
+        return await finalizePendingActivation(pending);
+      } else {
         return await rollbackActivation(pending);
       }
-      // The live symlink never reached the new release; drop the stale journal and evaluate
-      // the SSM parameter normally without blacklisting the unactivated release.
-      await removePendingActivation();
+    } else if (await reconcilePendingActivation(pending)) {
+      if (pending.phase !== 'ready') await markPhaseReady(pending);
+      return await finalizePendingActivation(pending);
     } else {
       return await rollbackActivation(pending);
     }
@@ -373,19 +497,18 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   if (!raw || raw === 'baked') {
     const existingTarget = await readSymlinkTarget(currentLink);
     if (!existingTarget) return { status: 'baked' };
+    const existingMarker = await readStructuredReadyMarker(deps.readyFile);
     const pendingForBaked: PendingActivation = {
       kind: 'baked',
       rollbackTarget: existingTarget,
+      phase: 'activating',
+      ...(existingMarker?.generation ? { previousGeneration: existingMarker.generation } : {}),
     };
     await writePendingActivation(pendingForBaked);
     await rm(currentLink, { force: true });
-    if (await restartAndConfirmReady()) {
-      // Retire the journal as soon as readiness is confirmed so a crash during
-      // best-effort cleanup cannot roll back a healthy baked proxy.
-      await removePendingActivation();
-      await rm(failedFile, { force: true });
-      await rm(previousLink, { force: true });
-      return { status: 'reverted_to_baked' };
+    if (await restartAndConfirmReady(pendingForBaked)) {
+      await markPhaseReady(pendingForBaked);
+      return await finalizePendingActivation(pendingForBaked);
     }
     return await rollbackActivation(pendingForBaked);
   }
@@ -432,8 +555,12 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     kind: 'release',
     version: manifest.version,
     sha256: manifest.sha256,
+    ...('sha512' in manifest ? { sha512: manifest.sha512 } : {}),
     target: releaseRelative,
     rollbackTarget: rollbackTarget ?? null,
+    repairing,
+    previousTarget: previousTarget ?? null,
+    phase: 'activating',
   };
   await rm(stagingDir, { recursive: true, force: true });
   await mkdir(stagingDir, { recursive: true, mode: 0o755 });
@@ -474,22 +601,10 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   if (!repairing) {
     await atomicSymlink(currentLink, releaseRelative);
   }
-  let becameReady: boolean;
-  try {
-    becameReady = await restartAndConfirmReady();
-  } catch (error) {
-    if (signal?.aborted) {
-      // Record the abort as retryable so the next poll resumes readiness confirmation
-      // instead of treating current as a failed activation and blacklisting it.
-      await writePendingActivation({ ...pendingForRelease, phase: 'interrupted' });
-    }
-    throw error;
-  }
+  const becameReady = await confirmReleaseReady(pendingForRelease);
   if (becameReady) {
-    // Retire the journal as soon as readiness is confirmed so a crash during
-    // best-effort cleanup cannot roll back and blacklist the healthy release.
-    await completeReleaseActivation(pendingForRelease);
-    return { status: 'updated', version: manifest.version, sha256: manifest.sha256 };
+    await markPhaseReady(pendingForRelease);
+    return await finalizePendingActivation(pendingForRelease);
   }
 
   // Automatic rollback to previous release (or baked image if there was no previous override).

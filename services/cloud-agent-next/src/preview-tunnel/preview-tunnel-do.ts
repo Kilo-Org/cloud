@@ -55,7 +55,7 @@ import {
   browserMessageFrame,
   browserStreamId,
   offeredProtocols,
-  readBrowserAttachment,
+  readBrowserAttachmentState,
   readTunnelSeq,
   streamTag,
   writeBrowserAttachment,
@@ -415,11 +415,17 @@ export class PreviewTunnel extends DurableObject<Env> {
     this.clearUtsCheckCache();
     let highest = 0;
     let browsers = 0;
+    const invalidBrowsers: Array<{
+      socket: WebSocket;
+      stream: number | null;
+      tunnelSeq: number | null;
+    }> = [];
     for (const socket of this.ctx.getWebSockets()) {
       const tags = this.ctx.getTags(socket);
       if (tags.includes(TUNNEL_TAG)) {
-        const attachment = readBrowserAttachment(socket);
-        if (attachment === null) continue;
+        const state = readBrowserAttachmentState(socket);
+        if (!state.valid) continue;
+        const attachment = state.attachment;
         highest = Math.max(highest, attachment.tunnelSeq);
         if (socket.readyState !== WebSocket.OPEN) continue;
         if (this.tunnel === null || attachment.tunnelSeq > this.tunnel.seq)
@@ -427,19 +433,32 @@ export class PreviewTunnel extends DurableObject<Env> {
         continue;
       }
       if (!tags.includes(BROWSER_TAG)) continue;
-      const attachment = readBrowserAttachment(socket);
-      if (attachment !== null) highest = Math.max(highest, attachment.tunnelSeq);
+      const state = readBrowserAttachmentState(socket);
+      const tunnelSeq = state.valid ? state.attachment.tunnelSeq : state.tunnelSeq;
+      if (tunnelSeq !== null) highest = Math.max(highest, tunnelSeq);
       if (socket.readyState !== WebSocket.OPEN) {
         // A closing browser socket gave its slot back before the wake.
         this.releasedBrowsers.add(socket);
         continue;
       }
       browsers += 1;
-      const id = browserStreamId(tags);
-      if (id !== null && attachment !== null) this.rememberBrowser(socket, id, attachment);
+      const stream = browserStreamId(tags);
+      if (state.valid && stream !== null) {
+        this.rememberBrowser(socket, stream, state.attachment);
+        continue;
+      }
+      invalidBrowsers.push({ socket, stream, tunnelSeq });
     }
     this.nextTunnelSeq = highest + 1;
     this.webSocketSlots.restore(browsers);
+    for (const { socket, stream, tunnelSeq } of invalidBrowsers) {
+      const tunnel =
+        tunnelSeq !== null && this.tunnel !== null && this.tunnel.seq === tunnelSeq
+          ? this.tunnel
+          : null;
+      if (stream === null) this.closeBrowser(socket, 1008, 'Session expired');
+      else this.finishBrowserStream(socket, stream, tunnel, 1008, 'Session expired');
+    }
   }
 
   private rememberBrowser(

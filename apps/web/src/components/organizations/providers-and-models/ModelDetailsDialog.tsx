@@ -1,4 +1,4 @@
-import { useRef, type ComponentProps, type ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import {
   Dialog,
@@ -27,6 +27,7 @@ import {
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import { InferenceRegionFlags } from '@/components/organizations/providers-and-models/InferenceRegionFlags';
 import { ProviderLogo } from './ProviderLogo';
+import { useDialogFocusRestoration } from '@/hooks/useDialogFocusRestoration';
 import type {
   ModelRow,
   ProviderOffering,
@@ -69,25 +70,14 @@ export function ModelDetailsDialog({
   onCloseAutoFocus?: ComponentProps<typeof DialogContent>['onCloseAutoFocus'];
   footer?: ReactNode;
 }) {
-  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const { onOpenAutoFocus, onCloseAutoFocus: handleCloseAutoFocus } =
+    useDialogFocusRestoration(onCloseAutoFocus);
   return (
     <Dialog open={open} onOpenChange={nextOpen => (nextOpen ? null : onClose())}>
       <DialogContent
         className="flex max-h-[85vh] max-w-3xl flex-col max-lg:p-4"
-        onOpenAutoFocus={() => {
-          const activeElement = document.activeElement;
-          previouslyFocusedRef.current =
-            activeElement instanceof HTMLElement ? activeElement : null;
-        }}
-        onCloseAutoFocus={event => {
-          onCloseAutoFocus?.(event);
-          const previouslyFocused = previouslyFocusedRef.current;
-          previouslyFocusedRef.current = null;
-          if (event.defaultPrevented) return;
-          if (!previouslyFocused?.isConnected) return;
-          event.preventDefault();
-          previouslyFocused.focus();
-        }}
+        onOpenAutoFocus={onOpenAutoFocus}
+        onCloseAutoFocus={handleCloseAutoFocus}
       >
         <DialogHeader className="text-left wrap-anywhere">
           <div className="flex flex-wrap items-center gap-3 pr-9">

@@ -45,6 +45,7 @@ const ALLOWED_NON_DISPLAY: Readonly<Record<string, string>> = {
   'lib/document-preview.ts': 'document MIME and file-extension normalization',
   'lib/agent-profile-forms.ts': 'environment-variable key normalization',
   'lib/chat/remote-mcp-store.ts': 'callable-name slug normalization',
+  'lib/chat/remote-mcp-fetch.ts': 'HTTP method comparison',
   'lib/chat/backend-request.ts': 'HTTP header-name normalization',
   'lib/chat/backend-schema.ts': 'HTTP header-name comparison',
   'lib/chat/backend-url.ts': 'hostname comparison',

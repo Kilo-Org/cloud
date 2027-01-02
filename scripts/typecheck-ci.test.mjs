@@ -2661,9 +2661,9 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     assert.ok(CLOUD_AGENT_FULL_PARTS.includes(part), `${part} is selected`);
   }
   assert.ok(
-    !CLOUD_AGENT_FULL_PARTS.includes('workers-49') &&
-      !CLOUD_AGENT_FULL_PARTS.includes('workers-50'),
-    'only the 48 worker shards are listed'
+    !CLOUD_AGENT_FULL_PARTS.includes('workers-65') &&
+      !CLOUD_AGENT_FULL_PARTS.includes('workers-66'),
+    'only the 64 worker shards are listed'
   );
   assert.ok(
     !CLOUD_AGENT_FULL_PARTS.includes('wrapper-other'),
@@ -2696,7 +2696,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
       `${oldStep} is folded into the shared runner`
     );
   }
-  for (let shard = 1; shard <= 48; shard += 1) {
+  for (let shard = 1; shard <= 64; shard += 1) {
     assert.ok(CLOUD_AGENT_FULL_PARTS.includes(`workers-${shard}`), `workers-${shard} is selected`);
   }
   const runnerScript = readFileSync(
@@ -2705,7 +2705,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   );
   for (const command of [
     '--shard="$SHARD/8"',
-    '--shard="$SHARD/48"',
+    '--shard="$SHARD/64"',
     '--shard="$SHARD/3"',
     "find src -name '*.test.ts' ! -name 'process.test.ts'",
     'awk -v shard="$SHARD" \'(NR - 1) % 8 == shard - 1\'',
@@ -2994,8 +2994,8 @@ test('packed cloud-agent-next rows run every logical part with its original comm
     {
       row: 'workers-2+workers-44',
       expectedCalls: [
-        'workers-2\tpnpm\t--filter cloud-agent-next run test:integration --shard=2/48',
-        'workers-44\tpnpm\t--filter cloud-agent-next run test:integration --shard=44/48',
+        'workers-2\tpnpm\t--filter cloud-agent-next run test:integration --shard=2/64',
+        'workers-44\tpnpm\t--filter cloud-agent-next run test:integration --shard=44/64',
       ],
       logical: ['workers-2', 'workers-44'],
     },
@@ -3091,8 +3091,8 @@ test('a failed first cloud-agent-next part does not stop the second and fails th
       });
       assert.equal(run.result.status, 1, run.result.stderr);
       assert.deepEqual(run.calls, [
-        'workers-2\tpnpm\t--filter cloud-agent-next run test:integration --shard=2/48',
-        'workers-44\tpnpm\t--filter cloud-agent-next run test:integration --shard=44/48',
+        'workers-2\tpnpm\t--filter cloud-agent-next run test:integration --shard=2/64',
+        'workers-44\tpnpm\t--filter cloud-agent-next run test:integration --shard=44/64',
       ]);
       assert.ok(
         run.result.stdout.includes(`Cloud Agent logical part workers-2: ${expectedStatuses[0]}`),
@@ -3387,11 +3387,11 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
     ['unit-1+unit-targeted', /Invalid Cloud Agent row/],
     ['workers-targeted+workers-1', /Invalid Cloud Agent row/],
     ['workers-1+workers-targeted', /Invalid Cloud Agent row/],
-    ['workers-1+workers-2', /Invalid Cloud Agent row/],
-    ['workers-1+workers-3', /Invalid Cloud Agent row/],
+    ['workers-1+workers-2+workers-3', /Invalid Cloud Agent row/],
+    ['workers-1+workers-3+workers-4', /Invalid Cloud Agent row/],
     ['unit-1+workers-2', /Invalid Cloud Agent row/],
     ['other-pg-1+other-pg-2', /Invalid Cloud Agent row/],
-    ['workers-49', /Invalid Cloud Agent row/],
+    ['workers-65', /Invalid Cloud Agent row/],
   ]) {
     const malformedRoot = mkdtempSync(join(tmpdir(), 'cloud-agent-malformed-'));
     try {
@@ -3403,7 +3403,7 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
       rmSync(malformedRoot, { recursive: true, force: true });
     }
   }
-  assert.equal(cloudAgentFullRows.length, 67);
+  assert.equal(cloudAgentFullRows.length, 83);
   assert.ok(cloudAgentFullRows.every(row => !/^other-pg-.*\+/.test(row)));
   assert.equal(cloudAgentFullRows.filter(row => row.startsWith('other-pg-')).length, 3);
 });
@@ -9375,6 +9375,7 @@ test('cloud-agent-next main push selects dependency parts from affected files', 
   });
   assert.ok(gitToken.parts.includes('workers-1'));
   assert.ok(gitToken.parts.includes('workers-48'));
+  assert.ok(gitToken.parts.includes('workers-64'));
   assert.ok(gitToken.parts.includes('wrapper-process'));
   assert.ok(gitToken.parts.includes('other-pg-3'));
 
@@ -9412,6 +9413,7 @@ test('cloud-agent-next main push selects dependency parts from affected files', 
     test_only_files: [envTest],
   });
   assert.ok(full.parts.includes('workers-48'));
+  assert.ok(full.parts.includes('workers-64'));
 });
 
 test('every workflow service container image is pinned to a digest', () => {

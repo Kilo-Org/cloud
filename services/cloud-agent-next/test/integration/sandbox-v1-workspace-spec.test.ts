@@ -1616,7 +1616,7 @@ describe('sandbox v1 workspace spec', () => {
       type: 'sandbox.result',
       requestId: listing.requestId,
       ok: true,
-      result: { entries: [] },
+      result: { entries: [], nextCursor: null },
     });
     await expect(list).resolves.toMatchObject({ ok: true });
 

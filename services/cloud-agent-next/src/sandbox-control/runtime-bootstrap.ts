@@ -3,6 +3,7 @@ import { CONTROL_PLANE_NATIVE_LOGS_ENV } from '../shared/control-diagnostics.js'
 import {
   CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
   CONTROL_WORKLOAD_ENV_VARS,
+  NETWORK_ENV_VARS,
 } from '../shared/runtime-environment.js';
 import { CONTROL_SANDBOX_PROVIDER_ENV } from '../shared/sandbox-provider.js';
 import {
@@ -72,21 +73,7 @@ const inheritedEnv = [
 ];
 
 // Optional trust settings must stay absent when the launch did not supply them.
-const optionalInheritedEnv = [
-  'NODE_EXTRA_CA_CERTS',
-  'HTTPS_PROXY',
-  'HTTP_PROXY',
-  'NO_PROXY',
-  'https_proxy',
-  'http_proxy',
-  'no_proxy',
-  'NODE_USE_ENV_PROXY',
-  'SSL_CERT_FILE',
-  'SSL_CERT_DIR',
-  'GIT_SSL_CAINFO',
-  'CURL_CA_BUNDLE',
-  'REQUESTS_CA_BUNDLE',
-];
+const optionalInheritedEnv = NETWORK_ENV_VARS;
 
 const INSTALLER = String.raw`
 import { createHash, randomUUID } from 'node:crypto';

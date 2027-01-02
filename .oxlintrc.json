@@ -116,6 +116,10 @@
     {
       "name": "test-hygiene",
       "specifier": "./tools/oxlint/test-hygiene/index.ts"
+    },
+    {
+      "name": "own-property-lookup",
+      "specifier": "./tools/oxlint/own-property-lookup/index.ts"
     }
   ],
   "options": {
@@ -515,7 +519,7 @@
       // New-tab links and popups must keep noopener and noreferrer so opened
       // pages cannot reach window.opener. Tests and fixtures exercise invalid
       // shapes and stay outside this rule.
-      "files": ["apps/web/src/components/organizations/**/*.tsx"],
+      "files": ["apps/web/src/components/**/*.tsx"],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",
@@ -769,11 +773,30 @@
       // read through bounded stream helpers so a large or slow upstream body
       // cannot buffer unbounded bytes.
       "files": [
+        "services/auto-routing-benchmark/src/**/*.ts",
         "services/cloud-agent-next/src/**/*.ts",
         "services/git-token-service/src/**/*.ts",
-        "services/uts/src/**/*.ts"
+        "services/uts/src/**/*.ts",
+        "apps/web/src/lib/organizations/guardrails/catalog/**/*.ts",
+        "apps/web/src/lib/active-sessions-list.ts",
+        "apps/web/src/lib/model-eval-ingest-client.ts",
+        "apps/web/src/lib/session-sync/session-sync-client.ts",
+        "apps/web/src/lib/security-agent/services/security-worker-request.ts",
+        "apps/web/src/routers/active-sessions-router.ts"
       ],
       "excludeFiles": [
+        "services/auto-routing-benchmark/src/bench-runner-container.ts",
+        "services/auto-routing-benchmark/src/benchmark-token.ts",
+        "services/auto-routing-benchmark/src/case-inference.ts",
+        "services/auto-routing-benchmark/src/cli-runner.ts",
+        "services/auto-routing-benchmark/src/decider-judge.ts",
+        "services/auto-routing-benchmark/src/executable-models.ts",
+        "services/auto-routing-benchmark/src/paid-benchmark-test-harness.ts",
+        "services/auto-routing-benchmark/src/paid-billing.ts",
+        "services/auto-routing-benchmark/src/platform-models.ts",
+        "services/auto-routing-benchmark/src/system-optimal.ts",
+        "services/auto-routing-benchmark/src/probe/executor.ts",
+        "services/auto-routing-benchmark/src/scoreboard/offline-sweep.ts",
         "**/*.test.ts",
         "**/*.test.tsx",
         "**/__tests__/**/*.ts",
@@ -789,12 +812,15 @@
     },
     {
       // Incoming HTTP request bodies in cloud-agent-next and web route handlers
-      // must be read through bounded stream helpers. Existing production
-      // handlers below are deferred to separate bounded-body review.
+      // and helpers must be read through bounded stream helpers. Existing
+      // production handlers and helpers below are deferred to separate
+      // bounded-body review.
       "files": [
         "services/cloud-agent-next/src/**/*.ts",
         "apps/web/src/app/**/*.ts",
-        "apps/web/src/app/**/*.tsx"
+        "apps/web/src/app/**/*.tsx",
+        "apps/web/src/lib/**/*.ts",
+        "apps/web/src/lib/**/*.tsx"
       ],
       "excludeFiles": [
         "services/cloud-agent-next/src/server.ts",
@@ -832,6 +858,11 @@
         "apps/web/src/app/api/kilo-pass/play/notifications/route.ts",
         "apps/web/src/app/api/mobile/widgets/push-token/route.ts",
         "apps/web/src/app/api/profile/redeem-promocode/route.ts",
+        // Existing web route helpers deferred to separate bounded-body review.
+        "apps/web/src/lib/integrations/oauth/platforms/gitlab-connect.ts",
+        "apps/web/src/lib/operator/operator-route.ts",
+        "apps/web/src/lib/scim/directory-sync-response.ts",
+        "apps/web/src/lib/usage-record-request.ts",
         "**/*.test.ts",
         "**/*.test.tsx",
         "**/__tests__/**/*.ts",
@@ -1118,6 +1149,20 @@
         "@typescript-eslint/no-unsafe-member-access": "off",
         "@typescript-eslint/no-unsafe-return": "off",
         "@typescript-eslint/unbound-method": "off"
+      }
+    },
+    {
+      // Model and alias metadata are plain-object dictionaries keyed by upstream
+      // model ids, so dynamic reads must prove the key is an own property.
+      "files": [
+        "packages/web-shared/src/lib/ai-gateway/byok/index.ts",
+        "packages/web-shared/src/lib/ai-gateway/byok/availability.ts",
+        "packages/web-shared/src/lib/ai-gateway/providers/gateway-model-metadata.ts",
+        "packages/web-shared/src/lib/ai-gateway/providers/model-settings.ts",
+        "packages/web-shared/src/lib/ai-gateway/providers/latest-alias-targets.ts"
+      ],
+      "rules": {
+        "own-property-lookup/require-own-property-guard": "error"
       }
     },
     {

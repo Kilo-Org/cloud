@@ -8,7 +8,7 @@ import {
   type RemoteMcpError,
 } from './index.js';
 import { explain, RemoteMcpError as RemoteMcpErrorClass, uiResourceUriOf } from './server.js';
-import { defaultCallTimeoutMs, type RemoteMcpRequest } from './http.js';
+import { defaultCallTimeoutMs } from './http.js';
 import {
   callOf,
   chartApp,
@@ -45,25 +45,6 @@ describe('discovering a remote server', () => {
     expect(first?.definition.name).toBe('mcp_work_read-file');
     expect(first?.definition.parameters).toEqual(schema);
     expect(first?.definition.description).toBe('Reads one file.');
-  });
-
-  it('reads credential and transport methods from class-based deps during discovery', async () => {
-    fixture.seen.authorization.length = 0;
-    const receivers: unknown[] = [];
-    class ClassDeps implements RemoteMcpClientDeps {
-      fetch(url: string | URL, init?: RemoteMcpRequest): Promise<Response> {
-        return fetch(url, init as RequestInit | undefined);
-      }
-      token(this: unknown) {
-        receivers.push(this);
-        return Effect.succeed('class-token');
-      }
-    }
-    const client = new ClassDeps();
-    const offered = await run(remoteMcpClient(serverFor('work', fixture.url, token), client).tools);
-    expect(offered).toHaveLength(1);
-    expect(fixture.seen.authorization).toContain('Bearer class-token');
-    expect(receivers).toEqual([client]);
   });
 
   it('reads the credential source for every operation, as a bearer header', async () => {

@@ -132,20 +132,24 @@ const remoteMcpClient = (server: RemoteMcpServer, deps: RemoteMcpClientDeps): Re
    * call uses `timeoutMs`, else 60 seconds, longer than a remote tool is
    * waited on inline (`tools.ts`), so a backgrounded call can still answer.
    */
-  tools: withServer(
+  tools: withServer({
     server,
     deps,
-    connection => discovered(connection, server),
-    deps.discoverTimeoutMs ?? deps.timeoutMs ?? defaultTimeoutMs
-  ),
+    use: connection => discovered(connection, server),
+    timeoutMs: deps.discoverTimeoutMs ?? deps.timeoutMs ?? defaultTimeoutMs,
+  }),
   call: (name, args) =>
-    withServer(server, deps, connection => called(connection, server, { name, args })).pipe(
-      Effect.mapError(tellingSurface(deps))
-    ),
+    withServer({
+      server,
+      deps,
+      use: connection => called(connection, server, { name, args }),
+    }).pipe(Effect.mapError(tellingSurface(deps))),
   resource: uri =>
-    withServer(server, deps, connection => resourceOf(connection, server, uri)).pipe(
-      Effect.mapError(tellingSurface(deps))
-    ),
+    withServer({
+      server,
+      deps,
+      use: connection => resourceOf(connection, server, uri),
+    }).pipe(Effect.mapError(tellingSurface(deps))),
 });
 
 export type {

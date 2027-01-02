@@ -52,6 +52,73 @@ it('sends the canonical lowercase feature header while preserving caller headers
   await expect(result.text()).resolves.toBe('ok');
 });
 
+it('forwards request.redirect when defined and omits it when undefined', async () => {
+  const fetchMock = vi.fn().mockResolvedValue({
+    ok: true,
+    status: 200,
+    text: () => Promise.resolve('ok'),
+    body: null,
+  });
+  vi.stubGlobal('fetch', fetchMock);
+
+  await chatFetch('https://gateway.example/v1/chat/completions', {
+    method: 'POST',
+    headers: {},
+    body: '{}',
+    redirect: 'error',
+  });
+  const [, withRedirect] = fetchMock.mock.calls[0] as [string, RequestInit];
+  expect(withRedirect.redirect).toBe('error');
+
+  await chatFetch('https://gateway.example/v1/chat/completions', {
+    method: 'POST',
+    headers: {},
+    body: '{}',
+  });
+  const [, withoutRedirect] = fetchMock.mock.calls[1] as [string, RequestInit];
+  expect('redirect' in withoutRedirect).toBe(false);
+});
+
+it('cancels the body and releases the lock when the consumer stops early', async () => {
+  const cancel = vi.fn().mockResolvedValue(undefined);
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('first'));
+      controller.enqueue(new TextEncoder().encode('second'));
+    },
+    cancel,
+  });
+  const fetchMock = vi.fn().mockResolvedValue({
+    ok: true,
+    status: 200,
+    text: () => Promise.resolve('unused'),
+    body,
+  });
+  vi.stubGlobal('fetch', fetchMock);
+
+  const result = await chatFetch('https://gateway.example/v1/chat/completions', {
+    method: 'POST',
+    headers: {},
+    body: '{}',
+  });
+  const stream = result.stream;
+  if (!stream) {
+    throw new Error('expected chatFetch to return a stream');
+  }
+  const seen: string[] = [];
+  const iterator = stream()[Symbol.asyncIterator]();
+  const first = await iterator.next();
+  expect(first.done).toBe(false);
+  if (!first.done) {
+    seen.push(first.value);
+  }
+  await iterator.return?.();
+
+  expect(seen).toEqual(['first']);
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(body.locked).toBe(false);
+});
+
 it('overrides a caller-supplied lowercase feature header without duplicates', async () => {
   const fetchMock = vi.fn().mockResolvedValue({
     ok: true,

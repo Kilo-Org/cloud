@@ -166,6 +166,8 @@ Rules:
 - Do not mention Review Memory, Kilo, feedback systems, this analysis, or LLMs in proposal.proposedMarkdown.
 - Do not create a catch-all section. Write standalone repository guidance that a maintainer could edit.
 - Use only the provided event ids in proposal.evidenceEventIds, with at most ${REVIEW_MEMORY_PROPOSAL_LIMITS.evidenceEventIds} ids.
+- Keep proposal.title within ${REVIEW_MEMORY_PROPOSAL_LIMITS.titleChars.toLocaleString('en-US')} characters.
+- Keep proposal.rationale within ${REVIEW_MEMORY_PROPOSAL_LIMITS.rationaleChars.toLocaleString('en-US')} characters.
 - Keep proposal.proposedMarkdown focused and under ${REVIEW_MEMORY_PROPOSAL_LIMITS.proposedMarkdownChars.toLocaleString('en-US')} characters.
 
 Platform: ${input.platform}

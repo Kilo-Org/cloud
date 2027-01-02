@@ -319,7 +319,7 @@ describe('benchmark conversation storage', () => {
         type: 'error',
         title: 'Request failed',
         detail: 'server reason',
-        action: { href: 'https://example.com/help', label: 'Help' },
+        action: { href: 'https://example.test/help', label: 'Help' },
         retry: 'turn',
       },
       { id: 'eval-1', type: 'tool-call', name: 'eval', code: 'return 1', tabId: 7 },
@@ -352,7 +352,7 @@ describe('benchmark conversation storage', () => {
         type: 'error',
         title: 'Request failed',
         detail: 'server reason',
-        action: { href: 'https://example.com/help', label: 'Help' },
+        action: { href: 'https://example.test/help', label: 'Help' },
         retry: 'turn',
       },
       {
@@ -564,7 +564,7 @@ describe('benchmark attempt records', () => {
         type: 'error',
         title: 'Request failed',
         detail: 'sensitive detail',
-        action: { href: 'https://example.com/secret', label: 'sensitive action' },
+        action: { href: 'https://example.test/secret', label: 'sensitive action' },
         retry: 'turn',
       },
     ];

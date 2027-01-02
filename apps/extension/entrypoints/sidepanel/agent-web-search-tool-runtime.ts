@@ -7,7 +7,8 @@ import {
   webSearchProxyErrorSchema,
   webSearchProxyResponseSchema,
 } from '@kilocode/app-shared/tool-detail';
-import { withOrganizationHeader, type FetchLike } from '@/src/shared/kilo-api-url';
+import type { FetchLike } from '@/src/shared/kilo-api-url';
+import { withOrganizationHeader } from '@/src/shared/kilo-api-url';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 
 interface WebSearchToolCall {

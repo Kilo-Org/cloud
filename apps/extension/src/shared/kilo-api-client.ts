@@ -5,7 +5,8 @@ import {
   OpenRouterClientCatalogModelSchema,
 } from '@kilocode/app-shared/model-variants';
 import { z } from 'zod';
-import { withOrganizationHeader, type FetchLike } from './kilo-api-url';
+import type { FetchLike } from './kilo-api-url';
+import { withOrganizationHeader } from './kilo-api-url';
 export {
   fetchKiloGatewayChatCompletionStream,
   KiloGatewayHttpError,

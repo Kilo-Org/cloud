@@ -8,7 +8,8 @@ import type {
 } from './kilo-gateway-chat-client';
 import type { KiloBrowserToolName } from './browser-tool-contract';
 import { KILO_BROWSER_TOOL_NAMES } from './browser-tool-contract';
-import { withOrganizationHeader, type FetchLike } from './kilo-api-url';
+import type { FetchLike } from './kilo-api-url';
+import { withOrganizationHeader } from './kilo-api-url';
 
 interface FetchKiloGatewayChatCompletionStreamOptions {
   readonly apiBaseUrl: string;

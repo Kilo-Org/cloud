@@ -3330,10 +3330,12 @@ do not remove ledger rows or run unreviewed down SQL.
 The workflow `UTS production migrations` (`.github/workflows/uts-production-migrations.yml`)
 applies pending migrations on pushes to `main` except under `hold`. Under `enforce`, migrations
 start only after a complete green verdict from the same CI attempt. A failed apply fails CI.
-During a hold, automatic migrations do not run. A main push produces either a successful
-`uts-migrations / migrate` job (the serialized write path) or, when the detector proves no
-migration inputs changed since a verified migrated base, a successful `uts-migrations / noop`
-receipt job. UTS Workers refuse a commit without one of these exact-SHA receipts.
+During a hold, automatic migrations do not run. When this workflow runs for a `main` push (i.e.
+outside `hold`, and after a complete green verdict under `enforce`), a passing run produces either
+a successful `uts-migrations / migrate` job (the serialized write path) or, when the detector
+proves no migration inputs changed since a verified migrated base, a successful
+`uts-migrations / noop` receipt job. UTS Workers refuse a commit without one of these exact-SHA
+receipts.
 
 To leave a hold, pause scheduled production deploys (`DEPLOY_RECONCILER_PAUSED=true`)
 before changing `CI_DEPLOY_GATE`. Also set `DEPLOY_RECONCILER_PAUSED` and `CI_DEPLOY_GATE` in

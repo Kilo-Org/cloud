@@ -49,6 +49,30 @@ function requireAdapter(adapters: SourceAdapter[], name: string): SourceAdapter 
   return adapter;
 }
 
+function concurrencyGate() {
+  let open!: () => void;
+  const opened = new Promise<void>(resolve => {
+    open = resolve;
+  });
+  return { opened, open };
+}
+
+function withDeadline<T>(promise: Promise<T>, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), 1000);
+    promise.then(
+      value => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      error => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
 /** A full `kilocode_users` row, as the primary returns it. */
 const PRIMARY_USER_ROW = {
   id: 'user-1',
@@ -3833,6 +3857,46 @@ describe('api request log export', () => {
     expect(byField.get('enkrypt')).toContain(canary.enkryptMarker);
   });
 
+  it('fetches api request log payload blobs concurrently within a page', async () => {
+    const firstKey = apiRequestLogBlobKey({
+      id: 'first-id',
+      created_at: '2026-08-02T00:00:00.000Z',
+    });
+    const secondKey = apiRequestLogBlobKey({
+      id: 'second-id',
+      created_at: '2026-08-02T00:00:00.000Z',
+    });
+    const secondStarted = concurrencyGate();
+    const readApiRequestLogBlob = async (key: string) => {
+      if (key === firstKey) {
+        await withDeadline(
+          secondStarted.opened,
+          'first payload fetch waited for a second fetch that never started'
+        );
+        return JSON.stringify({ version: 2, request: {}, response: 'first', error: null });
+      }
+      secondStarted.open();
+      return JSON.stringify({ version: 2, request: {}, response: 'second', error: null });
+    };
+    const adapter = requireAdapter(
+      createSourceAdapters({
+        warehouseQuery: async () => [
+          { ...LOG_ROW, id: 'first-id', created_at: '2026-08-02T00:00:00.000Z' },
+          { ...LOG_ROW, id: 'second-id', created_at: '2026-08-02T00:00:00.000Z' },
+        ],
+        readApiRequestLogBlob,
+      }),
+      'api_request_log_2'
+    );
+
+    const page = await adapter.readPage?.(LOG_INPUT);
+
+    expect(secondKey).not.toBe(firstKey);
+    expect(
+      page?.records.filter(record => record.field === 'response').map(record => record.value)
+    ).toEqual(['first', 'second']);
+  });
+
   it('emits null payload fields when the object is missing or unparseable', async () => {
     const keys = [
       apiRequestLogBlobKey({ id: 'missing-id', created_at: '2026-08-02T00:00:00.000Z' }),
@@ -4001,6 +4065,38 @@ describe('v2 sessions and closed turns export', () => {
     );
     expect(userPage?.nextCursor).toEqual({ key: ['ses_alpha', 'owner-user'] });
     expect(orgPage?.nextCursor).toBeNull();
+  });
+
+  it('fetches cli_sessions_v2 transcripts concurrently within a page in row order', async () => {
+    const secondStarted = concurrencyGate();
+    const { adapters } = sessionHarness({
+      rows: [
+        { ...SESSION_ROW, session_id: 'ses_first', title: 'first' },
+        { ...SESSION_ROW, session_id: 'ses_second', title: 'second' },
+      ],
+      transcript: async input => {
+        if (input.sessionId === 'ses_first') {
+          await withDeadline(
+            secondStarted.opened,
+            'first transcript fetch waited for a second fetch that never started'
+          );
+          return 'first transcript';
+        }
+        secondStarted.open();
+        return 'second transcript';
+      },
+    });
+
+    const page = await requireAdapter(adapters, 'cli_sessions_v2').readPage?.(READ_PAGE_INPUT);
+
+    expect(
+      page?.records
+        .filter(record => record.field === 'transcript')
+        .map(record => ({ id: record.id, value: record.value }))
+    ).toEqual([
+      { id: 'ses_first.owner-user', value: 'first transcript' },
+      { id: 'ses_second.owner-user', value: 'second transcript' },
+    ]);
   });
 
   it('keeps cli_sessions_v2 records distinct when owners share a session id', async () => {

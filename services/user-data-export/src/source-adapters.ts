@@ -2408,7 +2408,8 @@ const API_REQUEST_LOG_PAGE_SIZE = 10;
 
 /**
  * v2 session rows each carry a session-ingest transcript read, which can be large and is
- * fetched one row at a time, so the page is kept small for the same reason request logs are.
+ * fetched concurrently per page, so the page is kept small for the same reason request logs
+ * are.
  */
 const CLI_SESSIONS_V2_PAGE_SIZE = 10;
 
@@ -3330,35 +3331,38 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             })),
           }))
         );
-        const records: ExportRecord[] = [];
-        for (const row of rows) {
+        const transcripts = await Promise.all(
+          rows.map(row =>
+            readSessionTranscript
+              ? readSessionTranscript({
+                  sessionId: row.session_id,
+                  kiloUserId: row.kilo_user_id,
+                  ...(input.subject.type === 'organization'
+                    ? { organizationId: input.subject.organizationId }
+                    : {}),
+                })
+              : Promise.resolve(null)
+          )
+        );
+        const records: ExportRecord[] = rows.flatMap((row, index) => {
           // `session_id` is only unique per owner; include the owner so an organization export
           // keeps distinct rows' fields and transcripts apart.
           const id = `${row.session_id}.${row.kilo_user_id}`;
-          for (const field of row.fields) {
-            records.push({
-              source: 'cli_sessions_v2',
+          return [
+            ...row.fields.map(field => ({
+              source: 'cli_sessions_v2' as const,
               id,
               field: field.field,
               value: field.value,
-            });
-          }
-          const transcript = readSessionTranscript
-            ? await readSessionTranscript({
-                sessionId: row.session_id,
-                kiloUserId: row.kilo_user_id,
-                ...(input.subject.type === 'organization'
-                  ? { organizationId: input.subject.organizationId }
-                  : {}),
-              })
-            : null;
-          records.push({
-            source: 'cli_sessions_v2',
-            id,
-            field: 'transcript',
-            value: transcript ?? null,
-          });
-        }
+            })),
+            {
+              source: 'cli_sessions_v2' as const,
+              id,
+              field: 'transcript',
+              value: transcripts[index] ?? null,
+            },
+          ];
+        });
         return {
           records,
           nextCursor: nextKeyCursor(rows, input.limit, row => [row.session_id, row.kilo_user_id]),
@@ -4369,12 +4373,13 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             ...readFields(API_REQUEST_LOG_FIELDS, row),
           }))
         );
-        const payloads: ApiRequestLogPayload[] = [];
-        for (const row of rows) {
-          const key = apiRequestLogBlobKey(row);
-          const text = readApiRequestLogBlob ? await readApiRequestLogBlob(key) : null;
-          payloads.push(parseApiRequestLogPayload(text));
-        }
+        const payloads: ApiRequestLogPayload[] = await Promise.all(
+          rows.map(async row => {
+            const key = apiRequestLogBlobKey(row);
+            const text = readApiRequestLogBlob ? await readApiRequestLogBlob(key) : null;
+            return parseApiRequestLogPayload(text);
+          })
+        );
         return {
           records: rows.flatMap((row, index) => {
             const payload = payloads[index] ?? EMPTY_API_REQUEST_LOG_PAYLOAD;

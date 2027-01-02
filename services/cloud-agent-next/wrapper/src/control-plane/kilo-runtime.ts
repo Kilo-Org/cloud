@@ -1,3 +1,4 @@
+import type { KiloRuntimeConfig } from '../../../src/shared/runtime-environment.js';
 import {
   runtimeHarness,
   prepareKilo2RuntimeEnvironment,
@@ -71,6 +72,7 @@ import {
   kiloClientConfig,
   omitKiloServerAuthEnv,
   prepareKiloServerSpawnEnv,
+  withKiloConfig,
   type KiloServer,
 } from '../kilo-server-auth.js';
 
@@ -256,6 +258,7 @@ export function kiloServerPort(server: KiloServer | undefined): number | undefin
 export type KiloProcessSpawnInput = {
   directory: string;
   env: Record<string, string>;
+  config?: KiloRuntimeConfig;
   /** Env keys whose values are secrets; redacted from startup stderr by value. */
   secretEnvKeys?: readonly string[];
   workload?: ControlWorkload;
@@ -367,13 +370,13 @@ export async function defaultSpawnKiloProcess(
           USER: workloadIdentity.user,
           LOGNAME: workloadIdentity.user,
         };
-  const env =
+  const { env, config } =
     backend.kind === 'kilo2'
       ? await prepareKilo2RuntimeEnvironment(
-          baseEnv,
+          { env: baseEnv, config: input.config ?? {} },
           workloadIdentity === undefined ? undefined : { workload: workloadIdentity }
         )
-      : baseEnv;
+      : { env: baseEnv, config: input.config };
   input.signal?.throwIfAborted();
   const placement = admitControlWorkload(input.workload);
   const processes = (deps.createScope ?? createOwnedProcessScope)(placement);
@@ -394,22 +397,27 @@ export async function defaultSpawnKiloProcess(
   const redact = createSecretRedactor(
     input.env,
     [preparedEnv.env, credential.env],
-    input.secretEnvKeys ?? []
+    input.secretEnvKeys ?? [],
+    config
   );
   // Own process group via the owned-process scope's detached spawn.
   let proc: ReturnType<typeof processes.spawn>;
   try {
-    proc = processes.spawn(backend.cli, ['serve', '--hostname=127.0.0.1', '--port=0'], {
-      cwd: input.directory,
-      ...(workloadIdentity === undefined
-        ? {}
-        : { uid: workloadIdentity.uid, gid: workloadIdentity.gid }),
-      env: {
-        ...preparedEnv.env,
-        ...credential.env,
-      },
-      postGateEnv,
-    });
+    proc = withKiloConfig(config, backend.supportsConfigContentFile, (overlay, configFd) =>
+      processes.spawn(backend.cli, ['serve', '--hostname=127.0.0.1', '--port=0'], {
+        cwd: input.directory,
+        ...(workloadIdentity === undefined
+          ? {}
+          : { uid: workloadIdentity.uid, gid: workloadIdentity.gid }),
+        env: {
+          ...preparedEnv.env,
+          ...credential.env,
+          ...overlay,
+        },
+        configFd,
+        postGateEnv,
+      })
+    );
   } catch (error) {
     preparedEnv.cleanup();
     throw error;
@@ -544,6 +552,7 @@ export async function defaultSpawnKiloProcess(
 export type KiloRuntimeOptions = {
   directory: string;
   env: Record<string, string>;
+  config?: KiloRuntimeConfig;
   /** Env keys whose values are secrets; redacted from startup stderr by value. */
   secretEnvKeys?: readonly string[];
   timers: ControlPlaneTimers;
@@ -613,6 +622,7 @@ export type KiloRuntime = {
   readonly nativeRuntimeId: string;
   readonly directory: string;
   readonly env: Record<string, string>;
+  readonly config?: KiloRuntimeConfig;
   readonly client: Harness;
   ensure(): Promise<Harness>;
   /**
@@ -620,7 +630,8 @@ export type KiloRuntime = {
    */
   installCredentials(
     env: Record<string, string>,
-    cloudAgentMcp?: ControlPlaneSessionCredentialsPayload['cloudAgentMcp']
+    cloudAgentMcp?: ControlPlaneSessionCredentialsPayload['cloudAgentMcp'],
+    config?: KiloRuntimeConfig
   ): Promise<void>;
   /** Restarts with the pending credentials when the runtime is idle. B8 calls this. */
   applyPendingCredentials(canRestart: () => boolean): Promise<boolean>;
@@ -1357,7 +1368,7 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
   async function start(): Promise<Harness> {
     // Spec §7 pre-spawn filesystem: Kilo reads auth.json from disk, and a route
     // with no git and no setup commands never created the worktree directory.
-    const env = options.env;
+    const { env, config } = options;
     await prepareFilesystem(
       env,
       options.directory,
@@ -1377,6 +1388,7 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
       spawned = await spawnKilo({
         directory: options.directory,
         env,
+        config,
         signal: controller.signal,
         ...(options.secretEnvKeys ? { secretEnvKeys: options.secretEnvKeys } : {}),
         ...(options.workload ? { workload: options.workload } : {}),
@@ -1729,19 +1741,22 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
     get env() {
       return omitKiloServerAuthEnv(options.env);
     },
+    get config() {
+      return options.config;
+    },
     get client() {
       if (!client) throw new Error('Kilo runtime has not started');
       return client;
     },
     ensure,
     isRetiredClient: candidate => retiredClients.has(candidate),
-    async installCredentials(env, cloudAgentMcp): Promise<void> {
+    async installCredentials(env, cloudAgentMcp, config): Promise<void> {
       // The live environment is shared by every route on the key. Refuse a
       // frame that would change the policy the siblings run under; credential
       // rotation and the workspace MCP grant keep the policy and still apply.
       if (
-        authorizationConfigurationSignature(options.env) !==
-        authorizationConfigurationSignature(env)
+        authorizationConfigurationSignature(options.env, options.config) !==
+        authorizationConfigurationSignature(env, config)
       ) {
         throw new KiloWorktreePolicyMismatchError();
       }
@@ -1758,6 +1773,7 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
       }
       // Repeated proxy handles can still carry a renewed MCP credential.
       options.env = env;
+      options.config = config;
       if (client && cloudAgentMcp) {
         const previous = mcpRefresh;
         const refresh = (async () => {
@@ -1850,6 +1866,7 @@ export type KiloRuntimes = {
     key: string;
     directory: string;
     env: Record<string, string>;
+    config?: KiloRuntimeConfig;
     secretEnvKeys?: readonly string[];
     workload?: ControlWorkload;
   }): Promise<Harness>;
@@ -1943,30 +1960,17 @@ export function proxyHandleExpiry(token: string | undefined): number | undefined
 
 /**
  * The workspace-profile MCP portion of the runtime configuration. Credential
- * refreshes rotate the Kilo alias inside `KILO_CONFIG_CONTENT`, and the
+ * refreshes rotate the Kilo alias inside the overlay, and the
  * workspace-owned built-in server carries a rotating workspace credential, so
  * comparing the whole config or the raw server set would false-positive; only
  * the workspace-profile servers identify the shared runtime's configuration.
  */
-function mcpConfigurationSignature(env: Record<string, string>): string {
-  const raw = env.KILO_CONFIG_CONTENT;
-  if (raw === undefined) return '';
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return raw;
-    const mcp = (parsed as { mcp?: unknown }).mcp;
-    if (typeof mcp !== 'object' || mcp === null || Array.isArray(mcp)) {
-      return JSON.stringify(mcp ?? {});
-    }
-    const profileServers = Object.fromEntries(
-      Object.entries(mcp as Record<string, unknown>).filter(
-        ([name]) => name !== WORKSPACE_MCP_SERVER_NAME
-      )
-    );
-    return JSON.stringify(profileServers);
-  } catch {
-    return raw;
-  }
+function mcpConfigurationSignature(config?: KiloRuntimeConfig): string {
+  const mcp = config?.mcp;
+  if (!mcp || typeof mcp !== 'object' || Array.isArray(mcp)) return JSON.stringify(mcp ?? {});
+  return JSON.stringify(
+    Object.fromEntries(Object.entries(mcp).filter(([name]) => name !== WORKSPACE_MCP_SERVER_NAME))
+  );
 }
 
 /** Stable JSON with sorted object keys, so equal content compares equal. */
@@ -1989,32 +1993,14 @@ function canonicalJson(value: unknown): string {
  * Credentials, provider endpoints and the workspace MCP grant rotate between
  * routes on one key, so they are deliberately absent.
  */
-function authorizationConfigurationSignature(env: Record<string, string>): string {
-  const raw = env.KILO_CONFIG_CONTENT;
-  let permission: unknown;
-  if (raw === undefined) {
-    permission = null;
-  } else {
-    // A configuration that cannot be read has its own signature, which includes
-    // the raw text, so it matches only an identically written configuration.
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      return canonicalJson({
-        unreadable: raw,
-        reviewTarget: env[GITHUB_REVIEW_TARGET_ENV] ?? null,
-      });
-    }
-    permission =
-      typeof parsed === 'object' &&
-      parsed !== null &&
-      !Array.isArray(parsed) &&
-      'permission' in parsed
-        ? (parsed.permission ?? null)
-        : null;
-  }
-  return canonicalJson({ permission, reviewTarget: env[GITHUB_REVIEW_TARGET_ENV] ?? null });
+function authorizationConfigurationSignature(
+  env: Record<string, string>,
+  config?: KiloRuntimeConfig
+): string {
+  return canonicalJson({
+    permission: config?.permission ?? null,
+    reviewTarget: env[GITHUB_REVIEW_TARGET_ENV] ?? null,
+  });
 }
 
 /**
@@ -2043,7 +2029,11 @@ export function createKiloRuntimes(options: KiloRuntimesOptions): KiloRuntimes {
 
   const anySuspected = (): boolean => [...runtimes.values()].some(runtime => runtime.isSuspected());
 
-  function join(existing: KiloRuntime, env: Record<string, string>): Promise<Harness> {
+  function join(
+    existing: KiloRuntime,
+    env: Record<string, string>,
+    config?: KiloRuntimeConfig
+  ): Promise<Harness> {
     // One runtime holds one credential source: a proxy handle and a legacy
     // alias must never share it. Compare presence only; a proxy handle's
     // grant id or string is deliberately ignored.
@@ -2054,14 +2044,15 @@ export function createKiloRuntimes(options: KiloRuntimesOptions): KiloRuntimes {
     }
     // A runtime is shared by every route on its key: reuse only when the
     // materialized servers are unchanged.
-    if (mcpConfigurationSignature(existing.env) !== mcpConfigurationSignature(env)) {
+    if (mcpConfigurationSignature(existing.config) !== mcpConfigurationSignature(config)) {
       throw new KiloWorktreeMcpMismatchError();
     }
     // The generated authorization policy travels with the runtime process.
     // A route whose prepared policy differs must fail instead of running
     // under the policy of the route that started the runtime.
     if (
-      authorizationConfigurationSignature(existing.env) !== authorizationConfigurationSignature(env)
+      authorizationConfigurationSignature(existing.env, existing.config) !==
+      authorizationConfigurationSignature(env, config)
     ) {
       throw new KiloWorktreePolicyMismatchError();
     }
@@ -2071,7 +2062,7 @@ export function createKiloRuntimes(options: KiloRuntimesOptions): KiloRuntimes {
   return {
     async ensure(input) {
       const existing = runtimes.get(input.key);
-      if (existing && !existing.isUnavailable()) return join(existing, input.env);
+      if (existing && !existing.isUnavailable()) return join(existing, input.env, input.config);
       if (existing) {
         // Retire the old runtime before awaiting its shutdown: a second session
         // on the same key must not see the shutting-down runtime (`stopped`
@@ -2082,12 +2073,13 @@ export function createKiloRuntimes(options: KiloRuntimesOptions): KiloRuntimes {
         // Another session on the key can have started the replacement during
         // the shutdown. Creating a second one would orphan its Kilo server.
         const replacement = runtimes.get(input.key);
-        if (replacement) return join(replacement, input.env);
+        if (replacement) return join(replacement, input.env, input.config);
       }
       const runtime = createRuntime({
         ...options,
         directory: input.directory,
         env: input.env,
+        config: input.config,
         pidfileDirectory,
         ...(input.secretEnvKeys ? { secretEnvKeys: input.secretEnvKeys } : {}),
         ...(input.workload ? { workload: input.workload } : {}),

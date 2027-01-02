@@ -1,3 +1,4 @@
+import { fstatSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
@@ -21,6 +22,7 @@ type SpawnCall = {
     uid?: number;
     gid?: number;
     env?: Record<string, string>;
+    configFd?: number;
     postGateEnv?: Readonly<Record<string, string>>;
   };
 };
@@ -90,6 +92,23 @@ async function waitFor(condition: () => boolean, timeoutMs = 10_000): Promise<vo
 describe('defaultSpawnKiloProcess listener recording', () => {
   const directories: string[] = [];
 
+  it('creates a new file-backed overlay for each capable launch and closes parent descriptors', async () => {
+    const { directory, env } = tempEnvironment();
+    readyLine = 'kilo server listening on https://example.test:43210\n';
+    for (const id of ['first', 'replacement']) {
+      const runtime = await defaultSpawnKiloProcess(
+        { directory, env, config: { id, name: 'x'.repeat(160 * 1024) } },
+        { ...deps, harness: { ...fakeBackend, supportsConfigContentFile: true } }
+      );
+      const launch = spawnCalls.at(-1)!.options;
+      expect(launch.env?.KILO_CONFIG_CONTENT_FILE).toBe('/proc/self/fd/3');
+      expect(launch.env?.KILO_CONFIG_CONTENT).toBeUndefined();
+      expect(launch.env?.OPENCODE_CONFIG_CONTENT).toBeUndefined();
+      expect(launch.configFd).toBeGreaterThan(2);
+      expect(() => fstatSync(launch.configFd!)).toThrow();
+      await runtime.stop(Date.now() + 5000);
+    }
+  });
   function tempEnvironment() {
     const directory = mkdtempSync(path.join(tmpdir(), 'kilo-spawn-work-'));
     const runtimeDirectory = mkdtempSync(path.join(tmpdir(), 'kilo-spawn-runtime-'));

@@ -9,6 +9,10 @@ import { BITBUCKET_REVIEW_TARGET_ENV } from './bitbucket-review-target';
  * environment.
  */
 export const MAX_KILO_CONFIG_BYTES = 120 * 1024;
+export const MAX_KILO_CONFIG_FILE_BYTES = 1024 * 1024;
+
+export type KiloRuntimeConfig = Record<string, unknown>;
+export type KiloRuntimeInput = { env: Record<string, string>; config: KiloRuntimeConfig };
 
 export const PNPM_STORE_DIR = '/var/cache/kilo/pnpm-store';
 export const PNPM_STORE_ENV_VAR = 'pnpm_config_store_dir';

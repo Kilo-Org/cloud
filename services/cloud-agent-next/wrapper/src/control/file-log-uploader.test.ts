@@ -45,7 +45,7 @@ async function fixture() {
   directories.push(root);
   const homeRoot = path.join(root, 'homes');
   const directory = path.join(root, 'workspace');
-  const env = buildWorktreeKiloEnvironment(directory, directoryHome(directory, homeRoot), {
+  const { env } = buildWorktreeKiloEnvironment(directory, directoryHome(directory, homeRoot), {
     scopeId: 'scope_test',
     token: 'synthetic-runtime-token',
     targets: {

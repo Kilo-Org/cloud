@@ -1,3 +1,5 @@
+import type { KiloRuntimeConfig } from '../../../src/shared/runtime-environment.js';
+import { InvalidKiloConfigurationError } from '../kilo-server-auth.js';
 import { spawn } from 'node:child_process';
 import type { HistoryPageRequest } from './history-requests.js';
 import { createWorkspaceHistoryPreloader } from './workspace-history.js';
@@ -229,13 +231,15 @@ export type PrepareRuntimePort = {
     key: string;
     directory: string;
     env: Record<string, string>;
+    config: KiloRuntimeConfig;
     secretEnvKeys?: readonly string[];
     workload?: ControlWorkload;
   }): Promise<Harness>;
   installCredentials(
     key: string,
     env: Record<string, string>,
-    cloudAgentMcp?: ControlPlaneSessionCredentialsPayload['cloudAgentMcp']
+    cloudAgentMcp: ControlPlaneSessionCredentialsPayload['cloudAgentMcp'],
+    config: KiloRuntimeConfig
   ): Promise<void>;
   /** True when the runtime is gone or has spent its restart budget. */
   isUnavailable(key: string): boolean;
@@ -794,6 +798,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       reason:
         reason ??
         (error instanceof RuntimeProfileMismatchError ||
+        error instanceof InvalidKiloConfigurationError ||
         error instanceof KiloWorktreePolicyMismatchError
           ? 'invalid_configuration'
           : 'workspace_setup_failed'),
@@ -1872,6 +1877,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     spec: ControlPlaneRouteSpec,
     directory: string,
     env: Record<string, string>,
+    config: KiloRuntimeConfig,
     client: Harness,
     signal: AbortSignal,
     restoreFiles: boolean,
@@ -1894,6 +1900,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         : {}),
       directory,
       env,
+      config,
       signal,
       restoreFiles,
       ...(spec.freshAllocation ? { freshAllocation: true } : {}),
@@ -1920,6 +1927,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           !isCurrent() ||
           error instanceof KiloWorktreeMcpMismatchError ||
           error instanceof KiloWorktreeCredentialClassMismatchError ||
+          error instanceof InvalidKiloConfigurationError ||
           error instanceof KiloWorktreePolicyMismatchError
         ) {
           throw error;
@@ -2123,22 +2131,20 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       const cloudAgentMcp = spec.freshAllocation
         ? undefined
         : workspaceMcpGrant(key, credentials?.cloudAgentMcp);
-      const builtEnv = withRuntimeProfileEnvironment(
-        buildWorktreeKiloEnvironment(
-          directory,
-          home,
-          kiloAuth,
-          spec.env ?? {},
-          inheritedEnv,
-          spec.mcp,
-          {
-            ...spec,
-            ...(cloudAgentMcp === undefined ? {} : { cloudAgentMcp }),
-            gitSigning: credentials?.git?.signing,
-          }
-        ),
-        spec
+      const { env, config } = buildWorktreeKiloEnvironment(
+        directory,
+        home,
+        kiloAuth,
+        spec.env ?? {},
+        inheritedEnv,
+        spec.mcp,
+        {
+          ...spec,
+          ...(cloudAgentMcp === undefined ? {} : { cloudAgentMcp }),
+          gitSigning: credentials?.git?.signing,
+        }
       );
+      const builtEnv = withRuntimeProfileEnvironment(env, spec);
       const redact = createSecretRedactor(
         inheritedEnv,
         [
@@ -2149,7 +2155,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
             ...(cloudAgentMcp ? { CLOUD_AGENT_MCP_TOKEN: cloudAgentMcp.token } : {}),
           },
         ],
-        spec.secretEnvKeys ?? []
+        spec.secretEnvKeys ?? [],
+        config
       );
       const needsWorkspace =
         spec.workspaceSnapshot !== undefined ||
@@ -2221,6 +2228,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
                 key,
                 directory,
                 env,
+                config,
                 ...(spec.secretEnvKeys === undefined ? {} : { secretEnvKeys: spec.secretEnvKeys }),
               });
             }),
@@ -2250,6 +2258,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
                     spec,
                     directory,
                     builtEnv,
+                    config,
                     client,
                     stepSignal,
                     restoreFiles,
@@ -2521,30 +2530,29 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         preparation.pendingCredentials = credentials;
       return;
     }
-    const nextEnv = withRuntimeProfileEnvironment(
-      buildWorktreeKiloEnvironment(
-        route.directory,
-        route.home,
-        {
-          ...route.kilo,
-          token: credentials.proxy?.handle ?? credentials.kilo.token,
-          targets: credentials.proxy?.targets ?? route.kilo.targets,
-        },
-        route.spec.env ?? {},
-        inheritedEnv,
-        route.spec.mcp,
-        {
-          ...route.spec,
-          ...(cloudAgentMcp === undefined ? {} : { cloudAgentMcp }),
-          gitSigning: credentials.git?.signing,
-        }
-      ),
-      route.spec
+    const { env, config } = buildWorktreeKiloEnvironment(
+      route.directory,
+      route.home,
+      {
+        ...route.kilo,
+        token: credentials.proxy?.handle ?? credentials.kilo.token,
+        targets: credentials.proxy?.targets ?? route.kilo.targets,
+      },
+      route.spec.env ?? {},
+      inheritedEnv,
+      route.spec.mcp,
+      {
+        ...route.spec,
+        ...(cloudAgentMcp === undefined ? {} : { cloudAgentMcp }),
+        gitSigning: credentials.git?.signing,
+      }
     );
+    const nextEnv = withRuntimeProfileEnvironment(env, route.spec);
     await deps.runtimes.installCredentials(
       route.key,
       (await deps.runtimeEnvironment?.(route.spec, nextEnv)) ?? nextEnv,
-      cloudAgentMcp
+      cloudAgentMcp,
+      config
     );
     commitWorkspaceMcpGrant(route.key, cloudAgentMcp);
     if (credentials.git?.token && route.spec.git) {

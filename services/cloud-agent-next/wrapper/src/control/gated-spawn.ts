@@ -20,6 +20,7 @@ export type GatedSpawnOptions = SpawnOptions & {
    * startup hook paths or flags).
    */
   postGateEnv?: Readonly<Record<string, string>>;
+  configFd?: number;
 };
 
 export type GatedSpawnOptionsWithoutStdio = SpawnOptionsWithoutStdio & {
@@ -31,6 +32,7 @@ export type GatedSpawnOptionsWithoutStdio = SpawnOptionsWithoutStdio & {
    * startup hook paths or flags).
    */
   postGateEnv?: Readonly<Record<string, string>>;
+  configFd?: number;
 };
 
 export function sanitizeGatedSpawnEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
@@ -85,7 +87,7 @@ export function spawnGated(
   if (command.length === 0 || command.startsWith('-') || command.includes('\0')) {
     throw new Error(`Invalid gated spawn command: ${command}`);
   }
-  const { postGateEnv, ...spawnOptions } = options;
+  const { postGateEnv, configFd, ...spawnOptions } = options;
   const assignments = formatPostGateEnvAssignments(postGateEnv);
   if (assignments.length > 0 && command.includes('=')) {
     throw new Error(`Invalid gated spawn command with postGateEnv: ${command}`);
@@ -96,6 +98,7 @@ export function spawnGated(
       : [command, ...args];
   return spawn('/bin/sh', ['-c', GATE_SCRIPT, 'kilo-owned', ...execArgs], {
     ...spawnOptions,
+    ...(configFd === undefined ? {} : { stdio: ['pipe', 'pipe', 'pipe', configFd] }),
     shell: false,
     env: sanitizeGatedSpawnEnv(spawnOptions.env),
   });

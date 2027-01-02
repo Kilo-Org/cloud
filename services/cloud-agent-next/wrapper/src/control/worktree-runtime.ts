@@ -23,14 +23,13 @@ import {
 import { applyGitHubReviewPublishConfig } from '../github-review-publish-config.js';
 
 import {
-  type ControlErrorCode,
   type SessionAttachPayload,
   type SessionRequestIdentity,
 } from '../../../src/shared/sandbox-control-protocol.js';
 import {
   CLOUD_WEB_SEARCH_DISABLED_ENV,
   CLOUD_WEB_SEARCH_PROVIDER_ENV,
-  MAX_KILO_CONFIG_BYTES,
+  type KiloRuntimeInput,
   buildSystemGitConfigEnv,
   isReservedProfileEnvVar,
   isStrippedGitConfigEnvVar,
@@ -80,17 +79,6 @@ export const INHERITED_GIT_CREDENTIALS = new Set([
   'BITBUCKET_APP_PASSWORD',
 ]);
 
-export class WorktreeKiloRuntimeError extends Error {
-  constructor(
-    readonly code: ControlErrorCode,
-    message: string,
-    readonly retryable: boolean
-  ) {
-    super(message);
-    this.name = 'WorktreeKiloRuntimeError';
-  }
-}
-
 /**
  * Personal per-model context caps become `provider.kilo.models.<id>.limit.context`
  * entries, so Kilo compacts the conversation against the lowered window. The
@@ -128,7 +116,7 @@ export function buildWorktreeKiloEnvironment(
     /** Present only when the Worker authorized personal commit signing for this workspace. */
     gitSigning?: GitSigningEnvironment;
   }
-): Record<string, string> {
+): KiloRuntimeInput {
   const env: Record<string, string> = {};
 
   for (const [name, value] of Object.entries(inherited)) {
@@ -200,47 +188,46 @@ export function buildWorktreeKiloEnvironment(
   if (runtimeConfig?.githubReviewTarget) {
     config = applyGitHubReviewPublishConfig(config, GITHUB_REVIEW_MCP_BINARY);
   }
-  const configContent = JSON.stringify(config);
-  if (Buffer.byteLength(configContent, 'utf8') > MAX_KILO_CONFIG_BYTES) {
-    throw new WorktreeKiloRuntimeError('protocol_error', 'Kilo configuration is too large', false);
-  }
-
   return {
-    ...env,
-    ...fixedHomeEnvironment(directory, home),
-    ...(runtimeConfig?.webSearchDisabled ? { [CLOUD_WEB_SEARCH_DISABLED_ENV]: '1' } : {}),
-    ...(runtimeConfig?.webSearchProvider
-      ? { [CLOUD_WEB_SEARCH_PROVIDER_ENV]: runtimeConfig.webSearchProvider }
-      : {}),
-    ...(runtimeConfig?.githubReviewTarget
-      ? {
-          [GITHUB_REVIEW_TARGET_ENV]: serializeGitHubReviewTarget(runtimeConfig.githubReviewTarget),
-        }
-      : {}),
-    KILO_DISABLE_AUTOUPDATE: 'true',
-    // Backstop for a layout change or a non-symlinked gh-stack install: the
-    // agent's terminals are real TTYs, so `gh` and gh-stack would otherwise run
-    // their update checks and call the GitHub API with the session token.
-    GH_NO_EXTENSION_UPDATE_NOTIFIER: '1',
-    GH_STACK_NO_UPDATE_NOTIFIER: '1',
-    KILO_DISABLE_CODEBASE_INDEXING: 'vscode-no-workspace',
-    KILO_EXPERIMENTAL_BACKGROUND_SUBAGENTS: 'false',
-    KILO_DEBUG_SESSION_INGEST: '1',
-    ...kiloServerEnvForOrigin(runtimeConfig?.createdOnPlatform),
-    KILOCODE_TOKEN: kilo.token,
-    ...(kilo.organizationId ? { KILOCODE_ORGANIZATION_ID: kilo.organizationId } : {}),
-    KILO_AUTH_CONTENT: JSON.stringify({ kilo: { type: 'api', key: kilo.token } }),
-    KILOCODE_BACKEND_BASE_URL: kilo.targets.backendBaseUrl,
-    KILO_API_URL: kilo.targets.backendBaseUrl,
-    KILO_OPENROUTER_BASE: kilo.targets.providerBaseUrl,
-    KILO_SESSION_INGEST_URL: kilo.targets.sessionIngestBaseUrl,
-    KILO_CONFIG_CONTENT: configContent,
-    OPENCODE_CONFIG_CONTENT: configContent,
-    // Every process in the sandbox authenticates git through the platform's
-    // read-only helper: the wrapper's own clone/fetch, the Kilo CLI and the
-    // workspace terminal. The credential itself lives in the per-session record,
-    // never in `origin`. Pinned last so profile values cannot displace it.
-    ...buildSystemGitConfigEnv(runtimeConfig?.gitSigning),
-    GIT_TERMINAL_PROMPT: '0',
+    config,
+    env: {
+      ...env,
+      ...fixedHomeEnvironment(directory, home),
+      ...(runtimeConfig?.webSearchDisabled ? { [CLOUD_WEB_SEARCH_DISABLED_ENV]: '1' } : {}),
+      ...(runtimeConfig?.webSearchProvider
+        ? { [CLOUD_WEB_SEARCH_PROVIDER_ENV]: runtimeConfig.webSearchProvider }
+        : {}),
+      ...(runtimeConfig?.githubReviewTarget
+        ? {
+            [GITHUB_REVIEW_TARGET_ENV]: serializeGitHubReviewTarget(
+              runtimeConfig.githubReviewTarget
+            ),
+          }
+        : {}),
+      KILO_DISABLE_AUTOUPDATE: 'true',
+      // Backstop for a layout change or a non-symlinked gh-stack install: the
+      // agent's terminals are real TTYs, so `gh` and gh-stack would otherwise run
+      // their update checks and call the GitHub API with the session token.
+      GH_NO_EXTENSION_UPDATE_NOTIFIER: '1',
+      GH_STACK_NO_UPDATE_NOTIFIER: '1',
+      KILO_DISABLE_CODEBASE_INDEXING: 'vscode-no-workspace',
+      KILO_EXPERIMENTAL_BACKGROUND_SUBAGENTS: 'false',
+      KILO_DEBUG_SESSION_INGEST: '1',
+      ...kiloServerEnvForOrigin(runtimeConfig?.createdOnPlatform),
+      KILOCODE_TOKEN: kilo.token,
+      ...(kilo.organizationId ? { KILOCODE_ORGANIZATION_ID: kilo.organizationId } : {}),
+      KILO_AUTH_CONTENT: JSON.stringify({ kilo: { type: 'api', key: kilo.token } }),
+      KILOCODE_BACKEND_BASE_URL: kilo.targets.backendBaseUrl,
+      KILO_API_URL: kilo.targets.backendBaseUrl,
+      KILO_OPENROUTER_BASE: kilo.targets.providerBaseUrl,
+      KILO_SESSION_INGEST_URL: kilo.targets.sessionIngestBaseUrl,
+
+      // Every process in the sandbox authenticates git through the platform's
+      // read-only helper: the wrapper's own clone/fetch, the Kilo CLI and the
+      // workspace terminal. The credential itself lives in the per-session record,
+      // never in `origin`. Pinned last so profile values cannot displace it.
+      ...buildSystemGitConfigEnv(runtimeConfig?.gitSigning),
+      GIT_TERMINAL_PROMPT: '0',
+    },
   };
 }

@@ -1782,7 +1782,7 @@ export function createOwnedProcessScope(
 
       const spawnChild = (gatedChild: boolean): OwnedChild => {
         if (!gatedChild && placement) placement.writerContainmentLost = true;
-        const { postGateEnv, ...plainOptions } = options;
+        const { postGateEnv, configFd, ...plainOptions } = options;
         const child = gatedChild
           ? spawnGated(command, args, { ...options, detached: true, stdio: 'pipe' })
           : spawn(command, args, {
@@ -1791,9 +1791,15 @@ export function createOwnedProcessScope(
                 ? {}
                 : { env: { ...(plainOptions.env ?? process.env), ...postGateEnv } }),
               detached: true,
-              stdio: 'pipe',
+              stdio: configFd === undefined ? 'pipe' : ['pipe', 'pipe', 'pipe', configFd],
             });
-        const record: OwnedChild = { process: child, exited: false };
+        // Node types cannot infer the three pipes when stdio includes a fourth descriptor.
+        if (!child.stdin || !child.stdout || !child.stderr)
+          throw new Error('Missing owned process pipes');
+        const record: OwnedChild = {
+          process: child as ChildProcessWithoutNullStreams,
+          exited: false,
+        };
         children.add(record);
         child.once('exit', () => {
           record.exited = true;

@@ -1,3 +1,5 @@
+import { withKiloConfig } from './kilo-server-auth.js';
+import { runtimeHarness } from './control-plane/runtime-harness.js';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
@@ -554,6 +556,7 @@ export type RestoreSessionOptions = {
   /** Unprivileged workload identity to drop to for import and workspace git commands. */
   workload?: WorkloadIdentity;
   env?: NodeJS.ProcessEnv;
+  config?: Record<string, unknown>;
   importTimeoutMs?: number;
   importTerminationGraceMs?: number;
   downloadTimeoutMs?: number;
@@ -2910,27 +2913,35 @@ export async function restoreSession(
     const completedImport = new AbortController();
     let completionTimer: ReturnType<typeof setTimeout> | undefined;
     let pendingOutput = '';
-    const importResult = await runProcess(selectedRuntimeCli(process.env), ['import', tmpPath], {
-      cwd: workspacePath,
-      env: importEnv,
-      inheritEnv: false,
-      ...(workload === undefined ? {} : { spawn: createWorkloadSpawn(workload) }),
-      timeoutMs: importTimeoutMs,
-      signal: options.signal
-        ? AbortSignal.any([options.signal, completedImport.signal])
-        : completedImport.signal,
-      terminationGraceMs: options.importTerminationGraceMs,
-      onOutput: (stream, output) => {
-        if (stream !== 'stdout' || completionTimer !== undefined) return;
-        pendingOutput += output;
-        const lines = pendingOutput.split('\n');
-        pendingOutput = (lines.pop() ?? '').slice(-512);
-        if (!lines.some(line => line.replace(/\r$/, '') === `Imported session: ${kiloSessionId}`))
-          return;
-        // Kilo prints this after committing import; its instance disposal can leave the CLI alive.
-        completionTimer = setTimeout(() => completedImport.abort(), 1_000);
-      },
-    }).finally(() => {
+    const importResult = await withKiloConfig(
+      options.config,
+      runtimeHarness().supportsConfigContentFile,
+      (overlay, configFd) =>
+        runProcess(selectedRuntimeCli(process.env), ['import', tmpPath], {
+          cwd: workspacePath,
+          env: { ...importEnv, ...overlay },
+          configFd,
+          inheritEnv: false,
+          ...(workload === undefined ? {} : { spawn: createWorkloadSpawn(workload) }),
+          timeoutMs: importTimeoutMs,
+          signal: options.signal
+            ? AbortSignal.any([options.signal, completedImport.signal])
+            : completedImport.signal,
+          terminationGraceMs: options.importTerminationGraceMs,
+          onOutput: (stream, output) => {
+            if (stream !== 'stdout' || completionTimer !== undefined) return;
+            pendingOutput += output;
+            const lines = pendingOutput.split('\n');
+            pendingOutput = (lines.pop() ?? '').slice(-512);
+            if (
+              !lines.some(line => line.replace(/\r$/, '') === `Imported session: ${kiloSessionId}`)
+            )
+              return;
+            // Kilo prints this after committing import; its instance disposal can leave the CLI alive.
+            completionTimer = setTimeout(() => completedImport.abort(), 1_000);
+          },
+        })
+    ).finally(() => {
       if (completionTimer !== undefined) clearTimeout(completionTimer);
     });
     const importedBeforeCleanup =

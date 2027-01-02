@@ -348,7 +348,7 @@ describe('bb', () => {
 
   it('accepts the worktree runtime environment with opaque Bitbucket and Kilo credentials', async () => {
     const requests: RecordedRequest[] = [];
-    const env = buildWorktreeKiloEnvironment(
+    const { env } = buildWorktreeKiloEnvironment(
       '/workspace/a',
       '/home/worktree-a',
       {

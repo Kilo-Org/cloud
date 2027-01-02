@@ -1051,8 +1051,154 @@ class SourceAnalyzer {
 
   bindingFunctionNodeActive(binding, effective) {
     if (!binding.functionNode) return false;
-    if (!effective.candidates.some(candidate => candidate.init)) return true;
-    return binding.kind === 'function' && effective.candidates.some(candidate => !candidate.init);
+    if (effective.candidates.length === 0) return true;
+    const seen = new Set([binding]);
+    for (const candidate of effective.candidates) {
+      if (!candidate.init) return true;
+      if (!this.candidateResolvesToReplacementFunction(candidate, binding, seen)) return true;
+    }
+    return false;
+  }
+
+  candidateResolvesToReplacementFunction(candidate, binding, seen) {
+    const projected = this.projectCandidateInit(candidate, new Set(seen));
+    if (!projected) return false;
+    return this.expressionResolvesToReplacementFunction(
+      projected.node,
+      projected.scope,
+      projected.pos,
+      binding,
+      new Set(seen)
+    );
+  }
+
+  expressionResolvesToReplacementFunction(node, scope, position, originalBinding, seen) {
+    const value = unwrap(node);
+    if (!value) return false;
+    if (isFunctionNode(value)) return true;
+    switch (value.type) {
+      case 'ConditionalExpression':
+        return (
+          this.expressionResolvesToReplacementFunction(
+            value.consequent,
+            scope,
+            position,
+            originalBinding,
+            seen
+          ) &&
+          this.expressionResolvesToReplacementFunction(
+            value.alternate,
+            scope,
+            position,
+            originalBinding,
+            seen
+          )
+        );
+      case 'LogicalExpression':
+        return (
+          this.expressionResolvesToReplacementFunction(
+            value.left,
+            scope,
+            position,
+            originalBinding,
+            seen
+          ) &&
+          this.expressionResolvesToReplacementFunction(
+            value.right,
+            scope,
+            position,
+            originalBinding,
+            seen
+          )
+        );
+      case 'Identifier': {
+        const binding = this.resolveBinding(value.name, scope);
+        if (!binding || binding === originalBinding || seen.has(binding)) return false;
+        const nextSeen = new Set(seen);
+        nextSeen.add(binding);
+        const effective = this.resolveEffectiveBinding(binding, position);
+        if (effective.candidates.length === 0) return false;
+        for (const candidate of effective.candidates) {
+          if (!candidate.init) {
+            if (!binding.functionNode) return false;
+            continue;
+          }
+          if (!this.candidateResolvesToReplacementFunction(candidate, originalBinding, nextSeen)) {
+            return false;
+          }
+        }
+        return true;
+      }
+      case 'MemberExpression': {
+        const propertyName = this.memberPropertyName(value, scope, position);
+        if (propertyName === null) return false;
+        const objectNode = unwrap(value.object);
+        if (objectNode?.type === 'ThisExpression') {
+          let found = false;
+          for (const assignment of this.thisMemberAssignments) {
+            if (assignment.property === propertyName) {
+              found = true;
+              if (
+                !this.expressionResolvesToReplacementFunction(
+                  assignment.right,
+                  assignment.scope,
+                  assignment.start,
+                  originalBinding,
+                  new Set(seen)
+                )
+              ) {
+                return false;
+              }
+            } else if (assignment.property === null) {
+              return false;
+            }
+          }
+          return found;
+        }
+        const resolveSeen = new Set(seen);
+        resolveSeen.add(originalBinding);
+        const resolved = unwrap(this.resolveValue(value.object, scope, position, resolveSeen));
+        if (resolved?.type === 'ObjectExpression') {
+          let found = false;
+          for (const property of resolved.properties) {
+            if (property.type === 'SpreadElement') return false;
+            if (property.type !== 'Property') continue;
+            const name = this.staticPropertyName(property, scope, position);
+            if (name === propertyName) {
+              found = true;
+              if (
+                !this.expressionResolvesToReplacementFunction(
+                  property.value,
+                  scope,
+                  position,
+                  originalBinding,
+                  new Set(seen)
+                )
+              ) {
+                return false;
+              }
+            } else if (name === null) {
+              return false;
+            }
+          }
+          return found;
+        }
+        if (resolved?.type === 'ArrayExpression' && /^\d+$/.test(propertyName)) {
+          const element = resolved.elements[Number(propertyName)];
+          if (!element || element.type === 'SpreadElement') return false;
+          return this.expressionResolvesToReplacementFunction(
+            element,
+            scope,
+            position,
+            originalBinding,
+            new Set(seen)
+          );
+        }
+        return false;
+      }
+      default:
+        return false;
+    }
   }
 
   resolveFunctionValues(node, scope, position, seen = new Set()) {
@@ -2504,11 +2650,12 @@ class SourceAnalyzer {
     return credentialed ? 'valid' : 'none';
   }
 
-  callMissingRedirect(node, optionNodes, scope) {
+  callMissingRedirect(optionNodes, scope) {
     for (const option of optionNodes) {
       if (!option) continue;
       if (option.type === 'SpreadElement') return true;
-      if (this.analyzeOptions(option, scope, node.end, new Set()) === 'missing') return true;
+      const position = option.end ?? option.start ?? 0;
+      if (this.analyzeOptions(option, scope, position, new Set()) === 'missing') return true;
     }
     return false;
   }
@@ -2530,7 +2677,7 @@ class SourceAnalyzer {
         if (this.isFetchLikeExpression(node.callee, scope, position)) {
           if (
             this.hasSpreadArgument(node, 1) ||
-            this.callMissingRedirect(node, [node.arguments[1]], scope)
+            this.callMissingRedirect([node.arguments[1]], scope)
           ) {
             calls.push(node);
           }
@@ -2539,7 +2686,7 @@ class SourceAnalyzer {
         if (this.isFetchWithTimeoutExpression(node.callee, scope, position)) {
           if (
             this.hasSpreadArgument(node, 2) ||
-            this.callMissingRedirect(node, [node.arguments[1], node.arguments[2]], scope)
+            this.callMissingRedirect([node.arguments[1], node.arguments[2]], scope)
           ) {
             calls.push(node);
           }
@@ -2549,7 +2696,7 @@ class SourceAnalyzer {
         if (this.isRequestExpression(node.callee, scope, position)) {
           if (
             this.hasSpreadArgument(node, 1) ||
-            this.callMissingRedirect(node, [node.arguments[1]], scope)
+            this.callMissingRedirect([node.arguments[1]], scope)
           ) {
             calls.push(node);
           }

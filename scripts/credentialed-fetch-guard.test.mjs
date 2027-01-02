@@ -568,6 +568,50 @@ test('resolves reassigned function bindings to their effective values', () => {
   ]);
 });
 
+test('evaluates fetch options at the option argument rather than the call end', () => {
+  const source = [
+    'const opts = { headers: { Authorization: token }, redirect: "error" };',
+    'const load = () => (opts.redirect = "follow", fetch(url, opts));',
+    'load();',
+    'let later = { headers: { Authorization: token }, redirect: "follow" };',
+    'fetch(url, later, (later = { headers: { Authorization: token }, redirect: "error" }));',
+    'const nested = { headers: { Authorization: token }, redirect: "follow" };',
+    'function send(callback) { fetch(url, nested, callback); }',
+    'send(() => { nested = { headers: { Authorization: token }, redirect: "error" }; });',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/option-order.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/option-order.mjs:2`,
+    `Unwaived ${RULE} scripts/option-order.mjs:5`,
+    `Unwaived ${RULE} scripts/option-order.mjs:7`,
+  ]);
+});
+
+test('keeps original function active when reassignments do not resolve to replacements', () => {
+  const source = [
+    'const bound = { headers: { Authorization: token }, redirect: "error" };',
+    'function bindTarget() { bound.redirect = "follow"; }',
+    'bindTarget = bindTarget.bind(null);',
+    'bindTarget();',
+    'fetch(url, bound);',
+    'const selfRef = { headers: { Authorization: token }, redirect: "error" };',
+    'function selfTarget(flag, fallback) { selfRef.redirect = "follow"; }',
+    'selfTarget = flag ? selfTarget : fallback;',
+    'selfTarget(true, () => {});',
+    'fetch(url, selfRef);',
+    'const indirect = { headers: { Authorization: token }, redirect: "error" };',
+    'function indirectTarget() { indirect.redirect = "follow"; }',
+    'const indirectAlias = indirectTarget;',
+    'indirectTarget = indirectAlias;',
+    'indirectTarget();',
+    'fetch(url, indirect);',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/unresolved-reassignment.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/unresolved-reassignment.mjs:5`,
+    `Unwaived ${RULE} scripts/unresolved-reassignment.mjs:10`,
+    `Unwaived ${RULE} scripts/unresolved-reassignment.mjs:16`,
+  ]);
+});
+
 test('marks alias mutations after conditional parameter reassignments as conditional', () => {
   const source = [
     'const opts = { headers: { Authorization: token } };',

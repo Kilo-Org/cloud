@@ -1,7 +1,7 @@
 /* eslint-disable id-length, jest/no-untyped-mock-factory, max-lines, sort-keys, vitest/prefer-import-in-mock -- test fixture mocks mirror the sidepanel provider boundary */
 // @vitest-environment jsdom
 
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { InfiniteQueryObserver, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement as h } from 'react';
 import { describe, expect, it, vi } from 'vitest';
@@ -30,6 +30,9 @@ vi.mock('@tanstack/react-virtual', () => ({
 
 let repositories: Repository[] = [];
 const prepareSessionMutate = vi.fn<(input: unknown) => Promise<{ kiloSessionId: string }>>();
+const listHistorySessions = vi.fn<
+  (cursor: string | undefined) => Promise<{ cliSessions: unknown[]; nextCursor: string | null }>
+>(() => Promise.resolve({ cliSessions: [], nextCursor: null }));
 
 function resolved<Value>(value: Value): Promise<Value> {
   return Promise.resolve(value);
@@ -98,7 +101,7 @@ vi.mock('./agents-provider', () => ({
         listInstances: { query: () => resolved({ instances: [] }) },
       },
       cliSessionsV2: {
-        list: { query: () => resolved({ cliSessions: [] }) },
+        list: { query: (input: { cursor?: string }) => listHistorySessions(input?.cursor) },
       },
       cloudAgentNext: {
         listGitHubRepositories: {
@@ -170,16 +173,23 @@ const setVirtualWindowStart = (windowStart: number): void => {
 };
 
 describe('new session form', () => {
-  it('invalidates active sessions and marks cached history stale without refetching after cloud creation', async () => {
+  it('invalidates only active sessions and keeps cached history fresh after cloud creation', async () => {
     setupVirtualizerMock();
     prepareSessionMutate.mockReset();
     prepareSessionMutate.mockResolvedValue({ kiloSessionId: 'session-1' });
+    listHistorySessions.mockClear();
     repositories = [{ fullName: 'org/repo', id: 1, name: 'repo', private: false }];
     const queryClient = makeQueryClient();
     const historyKey = sessionHistoryQueryKey({ organizationId: null, token: 'token-a' });
     queryClient.setQueryData(historyKey, {
-      pageParams: [undefined],
-      pages: [{ cliSessions: [], nextCursor: null }],
+      pageParams: [undefined, 'cursor-2', 'cursor-3', 'cursor-4', 'cursor-5'],
+      pages: [
+        { cliSessions: [{ id: 'session-old-1' }], nextCursor: 'cursor-2' },
+        { cliSessions: [{ id: 'session-old-2' }], nextCursor: 'cursor-3' },
+        { cliSessions: [{ id: 'session-old-3' }], nextCursor: 'cursor-4' },
+        { cliSessions: [{ id: 'session-old-4' }], nextCursor: 'cursor-5' },
+        { cliSessions: [{ id: 'session-old-5' }], nextCursor: null },
+      ],
     });
     const onCreated = vi.fn();
     const { container } = renderNewSession(queryClient, onCreated);
@@ -205,13 +215,21 @@ describe('new session form', () => {
     const invalidatedKeys = invalidateSpy.mock.calls.map(([filters]) => filters?.queryKey);
     expect(invalidatedKeys).toStrictEqual([
       activeSessionsQueryKey({ organizationId: null, token: 'token-a' }),
-      historyKey,
     ]);
-    expect(invalidateSpy).toHaveBeenCalledWith({
+    expect(queryClient.getQueryState(historyKey)?.isInvalidated).toBe(false);
+
+    const observer = new InfiniteQueryObserver(queryClient, {
+      getNextPageParam: (lastPage: { nextCursor: string | null }) =>
+        lastPage.nextCursor ?? undefined,
+      initialPageParam: undefined as string | undefined,
+      queryFn: ({ pageParam }) => listHistorySessions(pageParam),
       queryKey: historyKey,
-      refetchType: 'none',
+      staleTime: 60_000,
     });
-    expect(queryClient.getQueryState(historyKey)?.isInvalidated).toBe(true);
+    const unsubscribe = observer.subscribe(() => {});
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(listHistorySessions).not.toHaveBeenCalled();
+    unsubscribe();
   });
 
   it('renders a bounded window of repository options and keeps filtering and selection working', async () => {

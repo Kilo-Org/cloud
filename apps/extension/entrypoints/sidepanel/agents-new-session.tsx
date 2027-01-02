@@ -39,7 +39,6 @@ import {
   activeSessionsQueryKey,
   cliInstancesQueryKey,
   MODEL_PREFERENCES_QUERY_ROOT,
-  sessionHistoryQueryKey,
   sessionRepositoriesQueryKey,
 } from '@/src/shared/side-panel-query-options';
 import { thinkingEffortLabel } from '@/src/shared/kilo-api-client';
@@ -863,16 +862,8 @@ export const AgentsNewSession = ({
         return;
       }
 
-      /* Active sessions are excluded from History, so invalidate the active list
-         immediately but only mark cached history stale. A later History mount
-         then picks up the new session without serially refetching loaded pages
-         while the session is still active. */
       void queryClient.invalidateQueries({
         queryKey: activeSessionsQueryKey({ organizationId, token }),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: sessionHistoryQueryKey({ organizationId, token }),
-        refetchType: 'none',
       });
 
       captureEvent(CONVERSATION_CREATED_EVENT, { mode: 'agents' });

@@ -13,6 +13,7 @@ import {
   setExtensionStorage,
   startFixtureServer,
 } from './extension-context-fixture';
+import { findStoredMemoryByText, memoryListPreview } from './memory-e2e-helpers';
 
 const PENDING_DRAFT_KEY = 'kiloPendingAgentMemoryDraft';
 const AGENT_MEMORIES_KEY = 'kiloAgentMemories';
@@ -36,18 +37,6 @@ const userMessageSchema = z.object({
 const chatBodySchema = z.object({
   messages: z.array(z.unknown()).optional(),
 });
-
-const storedMemorySchema = z
-  .object({
-    createdAt: z.number(),
-    id: z.string(),
-    note: z.string().optional(),
-    pageTitle: z.string(),
-    pageUrl: z.string(),
-    text: z.string(),
-    truncated: z.boolean().optional(),
-  })
-  .strip();
 
 const contentOnlyCompletion = (text: string): unknown[] => [
   { choices: [{ delta: { content: text } }] },
@@ -97,10 +86,6 @@ const openAuthenticatedSidePanel = async (
   await expect(sidePanel.getByLabel('Settings')).toBeVisible({ timeout: 15_000 });
   return sidePanel;
 };
-
-/** List/delete labels use the first 40 chars of note-or-text. */
-const memoryListPreview = (text: string): string =>
-  text.trim().replaceAll(/\s+/g, ' ').slice(0, 40);
 
 const readExtensionStorage = (
   page: Page,
@@ -245,20 +230,6 @@ const lastUserMessageContent = (body: unknown): string => {
   }
 
   return '';
-};
-
-const findStoredMemoryByText = (
-  value: unknown,
-  text: string
-): z.infer<typeof storedMemorySchema> | undefined => {
-  const memories = z.array(z.unknown()).safeParse(value);
-  if (!memories.success) {
-    return undefined;
-  }
-
-  return memories.data
-    .map(entry => storedMemorySchema.safeParse(entry))
-    .find(entry => entry.success && entry.data.text === text)?.data;
 };
 
 const expandToolExchange = async (sidePanel: Page, toolName: string, index = 0): Promise<void> => {

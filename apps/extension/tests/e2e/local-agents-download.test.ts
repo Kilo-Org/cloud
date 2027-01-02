@@ -27,10 +27,11 @@ import type { FixtureCleanup } from './fixture-cleanup';
 import { mockKiloApi } from './kilo-api-fixture';
 import { startFakeHub } from './local-agents-hub-fixture';
 import type { FakeHub } from './local-agents-hub-fixture';
-import { activateTab, openPairedAgentSession, sendAgentRpc } from './local-agents-fixture';
+import { activateTab, grant, openPairedAgentSession, sendAgentRpc } from './local-agents-fixture';
 import type { LocalAgentSession, LocalAgentToolResponse } from './local-agents-fixture';
 import {
   downloadFiles,
+  expectNothingSaved,
   launchRealDownloadBrowser,
   readDownloadedFile,
   tempDownloadFiles,
@@ -56,12 +57,6 @@ import {
  * it is not a finished file — but a refusal leaves none behind, so the refusal
  * specs assert the temp files are gone too.
  */
-
-const grant = (origin: string) => [
-  { class: 'act', origin },
-  { class: 'navigate', origin },
-  { class: 'read', origin },
-];
 
 /**
  * Every open tab's id, read from the extension page. `browser_tabs list` is not
@@ -110,12 +105,6 @@ const expectOnlyFinishedFile = async (downloadsPath: string, filename: string): 
   await expect
     .poll(() => downloadFiles(downloadsPath), { timeout: 20_000 })
     .toStrictEqual([filename]);
-  await expect.poll(() => tempDownloadFiles(downloadsPath), { timeout: 20_000 }).toStrictEqual([]);
-};
-
-/** A refusal leaves the folder as it was: no finished file, and no temp file still growing. */
-const expectNothingSaved = async (downloadsPath: string): Promise<void> => {
-  await expect.poll(() => downloadFiles(downloadsPath), { timeout: 20_000 }).toStrictEqual([]);
   await expect.poll(() => tempDownloadFiles(downloadsPath), { timeout: 20_000 }).toStrictEqual([]);
 };
 

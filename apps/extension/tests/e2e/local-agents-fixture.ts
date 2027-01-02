@@ -16,6 +16,12 @@ import type { FakeHub } from './local-agents-hub-fixture';
 export const LOCAL_AGENT_PAIRING_KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
 export const LOCAL_AGENT_PAIRING_TOKEN = 'ICEiIyQlJicoKSorLC0uLw';
 
+export const grant = (origin: string) => [
+  { class: 'act', origin },
+  { class: 'navigate', origin },
+  { class: 'read', origin },
+];
+
 export const agentRpcMessageSchema = z.object({
   // `needs_permission` items, `origin_changed` origins and step tokens arrive in `data`; zod strips unlisted keys.
   error: z

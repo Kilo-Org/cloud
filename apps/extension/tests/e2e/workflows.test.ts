@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
-import type { BrowserContext, Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { z } from 'zod';
 import {
   agentWorkflowMetadataSchema,
@@ -21,10 +21,10 @@ import {
   openSettings,
   launchExtensionContext,
   readExtensionLocalStorage,
-  seedExtensionAuth,
   setExtensionStorage,
   startFixtureServer,
 } from './extension-context-fixture';
+import { openAuthedSidePanel, switchToDangerMode } from './side-panel-e2e-helpers';
 
 const AGENT_WORKFLOWS_KEY = 'kiloAgentWorkflows';
 const AGENT_MEMORIES_KEY = 'kiloAgentMemories';
@@ -103,23 +103,6 @@ const storedToolResultValueSchema = z.object({
   saved: z.boolean().optional(),
   workflowId: z.string().optional(),
 });
-
-const openAuthenticatedSidePanel = async (
-  context: BrowserContext,
-  extensionId: string
-): Promise<Page> => {
-  const sidePanel = await context.newPage();
-  await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
-  await seedExtensionAuth(sidePanel);
-  await sidePanel.reload();
-  await expect(sidePanel.getByLabel('New conversation')).toBeEnabled({ timeout: 15_000 });
-  return sidePanel;
-};
-
-const switchToDangerousMode = async (sidePanel: Page): Promise<void> => {
-  await sidePanel.getByRole('button', { name: /Safe mode/u }).click();
-  await sidePanel.getByRole('button', { name: 'Dangerous' }).click();
-};
 
 const closeSettings = async (sidePanel: Page): Promise<void> => {
   await sidePanel.getByLabel('Close settings').click();
@@ -362,7 +345,7 @@ test('create workflow, approve card, and dry-run', async () => {
         },
       ];
 
-      // Register mock BEFORE openAuthenticatedSidePanel so the /api/user route is available for auth validation.
+      // Register mock BEFORE openAuthedSidePanel so the /api/user route is available for auth validation.
       await mockKiloApi(context, {
         // Turn 1: save_workflow without workflowId — a true create.
         firstCompletionEvents: [
@@ -399,7 +382,7 @@ test('create workflow, approve card, and dry-run', async () => {
         toolNames: dangerousToolNames,
       });
 
-      const sidePanel = await openAuthenticatedSidePanel(context, extensionId);
+      const sidePanel = await openAuthedSidePanel(context, extensionId);
 
       // No seed: the storage starts empty. This proves a true create.
 
@@ -408,7 +391,7 @@ test('create workflow, approve card, and dry-run', async () => {
 
       await expect(sidePanel.getByLabel('Target tab')).toContainText('Interactive fixture');
 
-      await switchToDangerousMode(sidePanel);
+      await switchToDangerMode(sidePanel);
 
       // Turn 1: save + approve.
       await sidePanel.getByLabel('Message agent').fill('Save a workflow for the interactive page');
@@ -509,7 +492,7 @@ test('run multi-page workflow from list with safe-mode toggle', async () => {
       const pageA = await context.newPage();
       await pageA.goto(multiFixture.url);
 
-      const sidePanel = await openAuthenticatedSidePanel(context, extensionId);
+      const sidePanel = await openAuthedSidePanel(context, extensionId);
 
       await seedApprovedWorkflow(sidePanel, {
         description: 'Navigate both pages.',
@@ -563,7 +546,7 @@ test('workflow failure shows error without fabricated result', async () => {
     const page = await context.newPage();
     await page.goto(fixture.url);
 
-    const sidePanel = await openAuthenticatedSidePanel(context, extensionId);
+    const sidePanel = await openAuthedSidePanel(context, extensionId);
 
     await seedApprovedWorkflow(sidePanel, {
       description: 'This will fail.',
@@ -572,7 +555,7 @@ test('workflow failure shows error without fabricated result', async () => {
       script: SELECTOR_MISSING_SCRIPT,
     });
 
-    await switchToDangerousMode(sidePanel);
+    await switchToDangerMode(sidePanel);
 
     await expect(sidePanel.getByLabel('Target tab')).toContainText('Kilo extension fixture');
 
@@ -604,7 +587,7 @@ test('workflow refused when tab origin does not match scope', async () => {
       const otherPage = await context.newPage();
       await otherPage.goto(otherServer.url);
 
-      const sidePanel = await openAuthenticatedSidePanel(context, extensionId);
+      const sidePanel = await openAuthedSidePanel(context, extensionId);
 
       await seedApprovedWorkflow(sidePanel, {
         description: 'Only for fixture origin.',
@@ -612,7 +595,7 @@ test('workflow refused when tab origin does not match scope', async () => {
         scopeOrigin: new URL(fixture.url).origin,
       });
 
-      await switchToDangerousMode(sidePanel);
+      await switchToDangerMode(sidePanel);
 
       // Select the other-origin tab.
       await expect(sidePanel.getByLabel('Target tab')).toContainText('Other origin');
@@ -697,9 +680,9 @@ test('workflow uses fewer requests and fewer body bytes than eval rounds', async
     const page = await context.newPage();
     await page.goto(fixture.url);
 
-    const sidePanel = await openAuthenticatedSidePanel(context, extensionId);
+    const sidePanel = await openAuthedSidePanel(context, extensionId);
 
-    await switchToDangerousMode(sidePanel);
+    await switchToDangerMode(sidePanel);
 
     await expect(sidePanel.getByLabel('Target tab')).toContainText('Kilo extension fixture');
 
@@ -721,15 +704,15 @@ test('workflow uses fewer requests and fewer body bytes than eval rounds', async
     const launched2 = await launchExtensionContext();
     try {
       // Seed the same workflow in a fresh context.
-      // Route the same fixture URL in the new context BEFORE openAuthenticatedSidePanel
-      // So that the page reload inside openAuthenticatedSidePanel has mocked auth routes.
+      // Route the same fixture URL in the new context BEFORE openAuthedSidePanel
+      // So that the page reload inside openAuthedSidePanel has mocked auth routes.
       await mockKiloApi(launched2.context, {
         firstCompletionEvents: contentOnlyCompletion('Summary after workflow run.'),
         seenChatBodies: workflowBodies,
         toolNames: dangerousToolNames,
       });
 
-      const sidePanel2 = await openAuthenticatedSidePanel(launched2.context, launched2.extensionId);
+      const sidePanel2 = await openAuthedSidePanel(launched2.context, launched2.extensionId);
 
       await seedApprovedWorkflow(sidePanel2, {
         description: 'Read h1 and p in one script.',
@@ -747,7 +730,7 @@ test('workflow uses fewer requests and fewer body bytes than eval rounds', async
 
       await expect(sidePanel2.getByLabel('Target tab')).toContainText('Kilo extension fixture');
 
-      await switchToDangerousMode(sidePanel2);
+      await switchToDangerMode(sidePanel2);
 
       // Run from the list. Auto-turn fires after result.
       await openSettings(sidePanel2);
@@ -839,7 +822,7 @@ test('memory and workflow can be used together', async () => {
         toolNames: dangerousToolNames,
       });
 
-      const sidePanel = await openAuthenticatedSidePanel(context, extensionId);
+      const sidePanel = await openAuthedSidePanel(context, extensionId);
 
       const page = await context.newPage();
       await page.goto(priceFixture.url);
@@ -864,7 +847,7 @@ test('memory and workflow can be used together', async () => {
         script: priceScript,
       });
 
-      await switchToDangerousMode(sidePanel);
+      await switchToDangerMode(sidePanel);
 
       // Run the workflow.
       await openSettings(sidePanel);
@@ -967,7 +950,7 @@ document.getElementById('search').addEventListener('click', function () {
       toolNames: [...safeToolNames, 'run_workflow'],
     });
 
-    const sidePanel = await openAuthenticatedSidePanel(context, extensionId);
+    const sidePanel = await openAuthedSidePanel(context, extensionId);
 
     const page = await context.newPage();
     await page.goto(paramsFixture.url);
@@ -1049,7 +1032,7 @@ test('workflow settings toggles start off and persist clicks', async () => {
     // Auth validation hits /api/user, so the mock must be installed first.
     await mockKiloApi(context, {});
 
-    const sidePanel = await openAuthenticatedSidePanel(context, extensionId);
+    const sidePanel = await openAuthedSidePanel(context, extensionId);
     await openSettings(sidePanel);
 
     const changesToggle = sidePanel.getByRole('switch', {
@@ -1147,8 +1130,8 @@ test('auto-approved workflow save stores a result with autoApproved: true', asyn
       toolNames: dangerousToolNames,
     });
 
-    const sidePanel = await openAuthenticatedSidePanel(context, extensionId);
-    await switchToDangerousMode(sidePanel);
+    const sidePanel = await openAuthedSidePanel(context, extensionId);
+    await switchToDangerMode(sidePanel);
 
     await seedWorkflowSettings(sidePanel, { autoApproveWorkflowChanges: true });
 
@@ -1222,7 +1205,7 @@ test('workflow update with changes toggle off shows a unified diff', async () =>
       toolNames: safeToolNames,
     });
 
-    const sidePanel = await openAuthenticatedSidePanel(context, extensionId);
+    const sidePanel = await openAuthedSidePanel(context, extensionId);
 
     // The changes toggle is explicitly off, so the update must show the card.
     await seedWorkflowSettings(sidePanel);
@@ -1268,7 +1251,7 @@ test('workflow delete with changes toggle on removes the row on first click', as
   await withTestContext(async ({ context: { context, extensionId } }) => {
     await mockKiloApi(context, {});
 
-    const sidePanel = await openAuthenticatedSidePanel(context, extensionId);
+    const sidePanel = await openAuthedSidePanel(context, extensionId);
 
     await seedWorkflowSettings(sidePanel, { autoApproveWorkflowChanges: true });
 

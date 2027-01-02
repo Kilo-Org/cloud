@@ -5,7 +5,7 @@ import { startDownloadFixture } from './download-fixture';
 import { launchExtensionContext } from './extension-context-fixture';
 import { mockKiloApi } from './kilo-api-fixture';
 import { startFakeHub } from './local-agents-hub-fixture';
-import { activateTab, openPairedAgentSession } from './local-agents-fixture';
+import { activateTab, grant, openPairedAgentSession } from './local-agents-fixture';
 import type { LocalAgentToolResponse } from './local-agents-fixture';
 
 /*
@@ -29,12 +29,6 @@ const median = (values: readonly number[]): number => {
 
   return sorted[Math.floor(sorted.length / 2)] ?? 0;
 };
-
-const grant = (origin: string) => [
-  { class: 'act', origin },
-  { class: 'navigate', origin },
-  { class: 'read', origin },
-];
 
 /** The text a call answered with, or the error it reported: one shape for the probe's own logging. */
 const textOf = (answer: LocalAgentToolResponse): string =>

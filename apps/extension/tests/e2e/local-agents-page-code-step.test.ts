@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { launchExtensionContext, startFixtureServer } from './extension-context-fixture';
 import { mockKiloApi } from './kilo-api-fixture';
 import { startFakeHub } from './local-agents-hub-fixture';
-import { activateTab, openPairedAgentSession } from './local-agents-fixture';
+import { activateTab, grant, openPairedAgentSession } from './local-agents-fixture';
 import type { LocalAgentToolResponse } from './local-agents-fixture';
 
 /*
@@ -107,12 +107,6 @@ const callSummary = (response: LocalAgentToolResponse): string =>
   response.kind === 'result'
     ? `result isError=${String(response.isError)} text=${response.text}`
     : `error code=${String(response.code)} message=${response.message}`;
-
-const grant = (origin: string) => [
-  { class: 'act', origin },
-  { class: 'navigate', origin },
-  { class: 'read', origin },
-];
 
 test('a page tool call on a page holding a protected field asks for its own approval', async () => {
   test.setTimeout(180_000);

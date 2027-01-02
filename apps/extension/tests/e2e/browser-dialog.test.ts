@@ -5,7 +5,7 @@ import { launchExtensionContext, startFixtureServer } from './extension-context-
 import { withFixtureCleanups } from './fixture-cleanup';
 import { mockKiloApi } from './kilo-api-fixture';
 import { startFakeHub } from './local-agents-hub-fixture';
-import { activateTab, openPairedAgentSession } from './local-agents-fixture';
+import { activateTab, grant, openPairedAgentSession } from './local-agents-fixture';
 import type { LocalAgentToolResponse } from './local-agents-fixture';
 
 /*
@@ -27,12 +27,6 @@ const DIALOG_PAGE_HTML = `<!doctype html>
 
 /** A call answers well inside this when it does not wait on the dialog; the old wedge took the CLI's whole timeout. */
 const PROMPT_ANSWER_MS = 10_000;
-
-const grant = (origin: string) => [
-  { class: 'act', origin },
-  { class: 'navigate', origin },
-  { class: 'read', origin },
-];
 
 const textOf = (answer: LocalAgentToolResponse): string =>
   answer.kind === 'result' ? answer.text : `error ${String(answer.code)} ${answer.message}`;

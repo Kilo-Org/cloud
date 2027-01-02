@@ -14,6 +14,7 @@ import {
   LOCAL_AGENT_PAIRING_KEY,
   activateTab,
   enableLocalAgents,
+  grant,
   openPairedAgentSession,
   openUnownedTab,
   pairAndHandshake,
@@ -32,12 +33,6 @@ import {
  */
 
 const helloFrameSchema = z.object({ contractSha: z.string(), protocol: z.array(z.number()) });
-
-const grant = (origin: string) => [
-  { class: 'act', origin },
-  { class: 'navigate', origin },
-  { class: 'read', origin },
-];
 
 /** One line of the list Playwright MCP prints: `- 0: (current) [Title](url)`. */
 const tabLinePattern = /^- (\d+): (?:\(current\) )?\[(?<title>.*)\]\((?<url>.*)\)$/u;

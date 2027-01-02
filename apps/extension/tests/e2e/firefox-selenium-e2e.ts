@@ -20,6 +20,7 @@ import {
   safeToolNames,
   userMessageSchema,
 } from './gateway-e2e-helpers';
+import { findStoredMemoryByText, memoryListPreview } from './memory-e2e-helpers';
 
 const extensionRoot = resolvePath(dirname(fileURLToPath(import.meta.url)), '../..');
 const packageManifest = z
@@ -1321,18 +1322,6 @@ const chatBodySchema = z.object({
   messages: z.array(z.unknown()).optional(),
 });
 
-const storedMemorySchema = z
-  .object({
-    createdAt: z.number(),
-    id: z.string(),
-    note: z.string().optional(),
-    pageTitle: z.string(),
-    pageUrl: z.string(),
-    text: z.string(),
-    truncated: z.boolean().optional(),
-  })
-  .strip();
-
 const lastUserMessageContent = (body: unknown): string => {
   const parsedBody = chatBodySchema.safeParse(body);
   if (!parsedBody.success || parsedBody.data.messages === undefined) {
@@ -1348,20 +1337,6 @@ const lastUserMessageContent = (body: unknown): string => {
   }
 
   return '';
-};
-
-const findStoredMemoryByText = (
-  value: unknown,
-  text: string
-): z.infer<typeof storedMemorySchema> | undefined => {
-  const memories = z.array(z.unknown()).safeParse(value);
-  if (!memories.success) {
-    return undefined;
-  }
-
-  return memories.data
-    .map(entry => storedMemorySchema.safeParse(entry))
-    .find(entry => entry.success && entry.data.text === text)?.data;
 };
 
 const makeFirefoxMemory = ({
@@ -1386,10 +1361,6 @@ const makeFirefoxMemory = ({
   text,
   ...(note === undefined ? {} : { note }),
 });
-
-/** List/delete labels use the first 40 chars of note-or-text. */
-const memoryListPreview = (text: string): string =>
-  text.trim().replaceAll(/\s+/g, ' ').slice(0, 40);
 
 const contentOnlyCompletion = (text: string): unknown[] => [
   { choices: [{ delta: { content: text } }] },

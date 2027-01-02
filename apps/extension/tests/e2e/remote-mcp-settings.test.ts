@@ -2,7 +2,7 @@
 import { expect, test } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 import { rm } from 'node:fs/promises';
-import { mockKiloApi, safeToolNames } from './kilo-api-fixture';
+import { mockKiloApi } from './kilo-api-fixture';
 import {
   openSettings,
   launchExtensionContext,
@@ -10,41 +10,12 @@ import {
   startFixtureServer,
 } from './extension-context-fixture';
 import { withFixtureCleanups } from './fixture-cleanup';
-import { readStoredServersJson, startMcpFixtureServer } from './remote-mcp-e2e-helpers';
-
-// Display name "Fixture MCP" -> slug "fixture-mcp" -> gateway tool name below.
-const MAPPED_TOOL_NAME = 'mcp_fixture-mcp_get_weather';
-
-// A two-turn Kilo API script: call the mapped MCP tool, then answer.
-const turnMockConfig = {
-  firstCompletionEvents: [
-    {
-      choices: [
-        {
-          delta: {
-            tool_calls: [
-              {
-                function: {
-                  arguments: JSON.stringify({ city: 'Skopje' }),
-                  name: MAPPED_TOOL_NAME,
-                },
-                id: 'call_mcp_1',
-                index: 0,
-                type: 'function',
-              },
-            ],
-          },
-        },
-      ],
-    },
-  ],
-  secondCompletionEvents: [{ choices: [{ delta: { content: 'The weather in Skopje is 21C.' } }] }],
-  // Both turns offer the safe tools plus the mapped MCP tool.
-  toolNamesByCall: [
-    [...safeToolNames, MAPPED_TOOL_NAME],
-    [...safeToolNames, MAPPED_TOOL_NAME],
-  ],
-};
+import {
+  MAPPED_TOOL_NAME,
+  readStoredServersJson,
+  startMcpFixtureServer,
+  turnMockConfig,
+} from './remote-mcp-e2e-helpers';
 
 /*
  * Add the "Fixture MCP" server (optionally configuring auth), enable it in safe

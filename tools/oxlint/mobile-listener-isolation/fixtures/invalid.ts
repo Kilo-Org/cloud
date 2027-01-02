@@ -128,3 +128,29 @@ subscribers.forEach(subscriber => subscriber()); // reported
 snapshot.forEach(listener => {
   listener(); // reported
 });
+
+for (const fn of listeners) {
+  fn(); // reported
+}
+
+listeners.forEach(fn => fn()); // reported
+
+listeners.forEach(((fn: Listener) => {
+  fn(); // reported
+}) as (fn: Listener) => void);
+
+for (const listener of listeners) {
+  listener.call(null); // reported
+  listener.apply(null, []); // reported
+  (listener as { bind: (thisArg: null) => Listener }).bind(null)(); // reported
+}
+
+class PrivateStoreHolder {
+  #listeners: Set<Listener> = new Set();
+
+  notify() {
+    for (const fn of this.#listeners) {
+      fn(); // reported
+    }
+  }
+}

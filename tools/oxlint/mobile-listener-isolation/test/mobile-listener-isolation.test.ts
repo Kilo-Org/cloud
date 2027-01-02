@@ -67,7 +67,7 @@ test('reports un-isolated listener invocations in loops and forEach callbacks', 
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 24);
+  assert.equal(expected.length, 31);
   assert.equal(exitCode, 1);
 });
 

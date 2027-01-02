@@ -46,7 +46,9 @@ function unwrapExpression(expression: Expression): Expression {
 
 function memberPropertyName(member: ESTree.MemberExpression): string | null {
   if (!member.computed) {
-    return member.property.type === 'Identifier' ? member.property.name : null;
+    return member.property.type === 'Identifier' || member.property.type === 'PrivateIdentifier'
+      ? member.property.name
+      : null;
   }
   return member.property.type === 'Literal' && typeof member.property.value === 'string'
     ? member.property.value
@@ -87,13 +89,13 @@ function expressionMatchesListenerCollection(expression: Expression): boolean {
   }
   if (target.type === 'ConditionalExpression') {
     return (
-      expressionMatchesListenerCollection(target.test) ||
       expressionMatchesListenerCollection(target.consequent) ||
       expressionMatchesListenerCollection(target.alternate)
     );
   }
   if (target.type === 'SequenceExpression') {
-    return target.expressions.some(expression => expressionMatchesListenerCollection(expression));
+    const last = target.expressions[target.expressions.length - 1];
+    return last !== undefined && expressionMatchesListenerCollection(last);
   }
   if (target.type === 'AwaitExpression') {
     return expressionMatchesListenerCollection(target.argument);
@@ -170,28 +172,47 @@ function resolveVariable(sourceCode: SourceCode, identifier: ESTree.Identifier):
   return null;
 }
 
-function directCallForReference(
-  reference: Variable['references'][number]
-): ESTree.CallExpression | null {
-  if (reference.init) return null;
-  let current = reference.identifier as unknown as Node;
+function ascendThroughWrappers(node: Node): Node {
+  let current = node;
   for (;;) {
     const parent = current.parent as Node | null | undefined;
-    if (parent === null || parent === undefined) break;
     if (
+      parent !== null &&
+      parent !== undefined &&
       EXPRESSION_WRAPPERS.has(parent.type) &&
       (parent as { readonly expression?: unknown }).expression === current
     ) {
       current = parent;
       continue;
     }
-    break;
+    return current;
   }
-  const parent = current.parent as Node | null | undefined;
-  if (parent?.type === 'CallExpression' && parent.callee === current) {
-    return parent;
+}
+
+function directCallForReference(
+  reference: Variable['references'][number]
+): ESTree.CallExpression | null {
+  if (reference.init) return null;
+  const expression = ascendThroughWrappers(reference.identifier as unknown as Node);
+  const directParent = expression.parent as Node | null | undefined;
+  if (directParent?.type === 'CallExpression' && directParent.callee === expression) {
+    return directParent;
   }
-  return null;
+  if (directParent?.type !== 'MemberExpression' || directParent.object !== expression) {
+    return null;
+  }
+  const name = memberPropertyName(directParent);
+  if (name !== 'call' && name !== 'apply' && name !== 'bind') return null;
+  const memberExpression = ascendThroughWrappers(directParent);
+  const memberParent = memberExpression.parent as Node | null | undefined;
+  if (memberParent?.type !== 'CallExpression' || memberParent.callee !== memberExpression) {
+    return null;
+  }
+  if (name !== 'bind') return memberParent;
+  const bound = ascendThroughWrappers(memberParent);
+  const invocation = bound.parent as Node | null | undefined;
+  if (invocation?.type !== 'CallExpression' || invocation.callee !== bound) return null;
+  return invocation;
 }
 
 type CallDisposition = 'deferred' | 'isolated' | 'unisolated';
@@ -279,15 +300,17 @@ export const requireListenerTryCatchRule = defineRule({
         const callee = unwrapExpression(node.callee as Expression);
         if (callee.type !== 'MemberExpression') return;
         if (memberPropertyName(callee) !== 'forEach') return;
-        const callback = node.arguments[0];
+        const callbackArgument = node.arguments[0];
         if (
-          callback === undefined ||
-          callback === null ||
-          !isNode(callback) ||
-          !isFunctionNode(callback)
+          callbackArgument === undefined ||
+          callbackArgument === null ||
+          !isNode(callbackArgument) ||
+          callbackArgument.type === 'SpreadElement'
         ) {
           return;
         }
+        const callback = unwrapExpression(callbackArgument as Expression);
+        if (!isFunctionNode(callback)) return;
         const bindings = collectCallbackBindings(callback.params as readonly Node[]);
         if (bindings.length === 0) return;
         const collectionMatches = expressionMatchesListenerCollection(callee.object as Expression);

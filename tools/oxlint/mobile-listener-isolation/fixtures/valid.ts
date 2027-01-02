@@ -5,6 +5,9 @@ declare const subscribers: Set<Listener>;
 declare const store: { listeners: Set<Listener> };
 declare const listenersById: Map<string, Set<Listener>>;
 declare const handlers: Set<() => void>;
+declare const primaryHandlers: Set<Listener>;
+declare const fallbackHandlers: Set<Listener>;
+declare const id: string;
 declare const items: Array<{ run: () => void }>;
 declare function queueMicrotask(callback: () => void): void;
 declare function cleanup(): void;
@@ -104,9 +107,16 @@ handlers.forEach(handler => {
 });
 
 for (const listener of listeners) {
-  listener.call(null);
-  listener.apply(null, []);
-  (listener as { bind: (thisArg: null) => Listener }).bind(null)();
+  const bound = listener.bind(null);
+  register(bound);
+}
+
+for (const handler of listeners.has(id) ? primaryHandlers : fallbackHandlers) {
+  handler();
+}
+
+for (const handler of (listeners.clear(), handlers)) {
+  handler();
 }
 
 for (const [key, value] of listenersById) {

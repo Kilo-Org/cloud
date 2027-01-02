@@ -4,7 +4,7 @@ import {
   MAX_RECORDED_SKIPPED_DIFFS,
   RESTORE_SKIP_REASON_WORDS,
   RESTORE_SKIP_REASONS,
-} from './restore-outcome';
+} from '../../src/shared/restore-outcome';
 
 describe('buildRestoreIncompleteReport', () => {
   it('returns undefined for a complete restore', () => {

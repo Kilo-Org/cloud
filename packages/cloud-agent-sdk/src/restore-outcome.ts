@@ -117,3 +117,64 @@ export function buildRestoreIncompleteReport(
     message,
   };
 }
+
+/** A parsed reason, keeping unknown phrases so clients can fall back generically. */
+export type ParsedRestoreSkipReason =
+  | { kind: 'known'; reason: RestoreSkipReason }
+  | { kind: 'unknown'; phrase: string };
+
+/** Structured form of a restore-incomplete message, independent of locale. */
+export type ParsedRestoreIncompleteReport = {
+  skipped: number;
+  total: number;
+  reasons: ParsedRestoreSkipReason[];
+  /** Listed paths text, before any `and N more` summary. */
+  listedPaths: string;
+  /** Paths counted in the `and N more` summary, zero when none. */
+  omittedPaths: number;
+};
+
+const RESTORE_REPORT_PATTERN =
+  /^Session restore incomplete: (\d+) of (\d+) files were not restored \(([^)]*)\)\.?(?: Missing: (.*))?$/u;
+const RESTORE_MORE_PATTERN = /^(.*) and (\d+) more$/u;
+
+const REASON_BY_WORD = new Map<string, RestoreSkipReason>(
+  (Object.entries(RESTORE_SKIP_REASON_WORDS) as [RestoreSkipReason, string][]).map(
+    ([reason, wording]) => [wording, reason]
+  )
+);
+
+/**
+ * Parse the named incomplete-restore message into structured counts, reason
+ * codes and path text. Unknown reason phrases are preserved for a generic
+ * client fallback; returns `undefined` for any other message.
+ */
+export function parseRestoreIncompleteMessage(
+  message: string
+): ParsedRestoreIncompleteReport | undefined {
+  const match = RESTORE_REPORT_PATTERN.exec(message);
+  if (!match) return undefined;
+  const reasons: ParsedRestoreSkipReason[] = (match[3] ?? '').split(', ').map(phrase => {
+    const reason = REASON_BY_WORD.get(phrase);
+    return reason === undefined ? { kind: 'unknown', phrase } : { kind: 'known', reason };
+  });
+  const missing = match[4];
+  let listedPaths = '';
+  let omittedPaths = 0;
+  if (missing !== undefined && missing.length > 0) {
+    const more = RESTORE_MORE_PATTERN.exec(missing);
+    if (more === null) {
+      listedPaths = missing;
+    } else {
+      listedPaths = more[1] ?? '';
+      omittedPaths = Number(more[2] ?? '0');
+    }
+  }
+  return {
+    skipped: Number(match[1] ?? '0'),
+    total: Number(match[2] ?? '0'),
+    reasons,
+    listedPaths,
+    omittedPaths,
+  };
+}

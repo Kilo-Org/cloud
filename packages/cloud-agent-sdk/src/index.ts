@@ -48,6 +48,23 @@ export type {
   NativePendingQuestion,
 } from './native-conversation-source';
 
+export {
+  buildRestoreIncompleteReport,
+  MAX_RECORDED_SKIPPED_DIFFS,
+  parseRestoreIncompleteMessage,
+  RESTORE_SKIP_REASON_WORDS,
+  RESTORE_SKIP_REASONS,
+} from './restore-outcome';
+export type {
+  ParsedRestoreIncompleteReport,
+  ParsedRestoreSkipReason,
+  RestoreDiffs,
+  RestoreDiffSkip,
+  RestoreIncompleteReport,
+  RestoreSkipReason,
+  RestoreSkipRecord,
+} from './restore-outcome';
+
 export { parseRuntimeContinuation, RUNTIME_CONTINUATION_PROMPTS } from './runtime-continuation';
 export type { RuntimeContinuation, RuntimeContinuationReason } from './runtime-continuation';
 

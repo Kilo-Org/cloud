@@ -4,7 +4,10 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { WorktreeRecovery } from '../../../src/shared/worktree-changes-wire.js';
-import { MAX_RECORDED_SKIPPED_DIFFS, type RestoreDiffSkip } from '../restore-outcome.js';
+import {
+  MAX_RECORDED_SKIPPED_DIFFS,
+  type RestoreDiffSkip,
+} from '../../../src/shared/restore-outcome.js';
 
 const exec = promisify(execFile);
 

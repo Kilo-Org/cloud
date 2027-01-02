@@ -5,7 +5,7 @@ import {
   MAX_RECORDED_SKIPPED_DIFFS,
   type RestoreDiffs,
   type RestoreDiffSkip,
-} from '../restore-outcome.js';
+} from '../../../src/shared/restore-outcome.js';
 import { rootForPath } from '../restore-roots.js';
 import type { restoreWorktreeRecovery } from './worktree-recovery.js';
 import type { RouteRoot } from './workspace-roots.js';

@@ -9,7 +9,7 @@ import {
   buildRestoreIncompleteReport,
   type RestoreDiffs,
   type RestoreIncompleteReport,
-} from './restore-outcome.js';
+} from '../../src/shared/restore-outcome.js';
 
 export type { RestoreDiffs };
 

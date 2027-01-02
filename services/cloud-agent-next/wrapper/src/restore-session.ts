@@ -32,7 +32,7 @@ import {
   MAX_RECORDED_SKIPPED_DIFFS,
   type RestoreDiffSkip,
   type RestoreSkipReason,
-} from './restore-outcome.js';
+} from '../../src/shared/restore-outcome.js';
 import { isWithinWorkspaceRoot, routeRestoreDiffs, type RestoreRoots } from './restore-roots.js';
 import {
   createSafeProcessDiagnostic,

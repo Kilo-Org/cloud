@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { restoreSession, extractDiffs, seedSessionIngestRegistration } from './restore-session';
-import { buildRestoreIncompleteReport } from './restore-outcome';
+import { buildRestoreIncompleteReport } from '../../src/shared/restore-outcome';
 import { loadLibc, resetLibcForTest } from './control-plane/sandbox-files';
 import { buildWorktreeKiloEnvironment } from './control/worktree-runtime';
 import * as workloadIdentity from './control-plane/workload-identity';

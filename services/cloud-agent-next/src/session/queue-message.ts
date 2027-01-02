@@ -175,7 +175,7 @@ const V1_FAILURE_STATUS_TO_TRPC: Record<number, TRPCCodeName> = {
 };
 
 function withCallerReplayBudget(ctx: QueueMessageContext): QueueMessageContext {
-  if (ctx.replayBudget !== undefined || ctx.signal === undefined) return ctx;
+  if (ctx.replayBudget !== undefined) return ctx;
   return { ...ctx, replayBudget: createDOReplayBudget(ctx.signal) };
 }
 
@@ -624,9 +624,8 @@ async function queueControlPlaneMessage(
     }
     throw error;
   }
-  // Callback, workspace and v1 callers pass no budget: this fallback is
-  // intentionally free of a caller deadline. Its added wait is bounded by the
-  // budget itself, and the replay repeats an idempotent payload.
+  // Callers that bypass prompt or continuation preflight still get a budget
+  // here, so the send keeps its default call deadline and idempotent replay.
   const result = await sendSessionDO(
     ctx.env,
     ctx.userId,

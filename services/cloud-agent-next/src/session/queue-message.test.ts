@@ -195,6 +195,7 @@ describe('preflightAndQueuePromptMessage', () => {
       userId: 'user_abc',
       cloudAgentSessionId: 'workspace_existing',
       procedure: 'send',
+      replayBudget: expect.any(Object),
     });
     expect(preflightExistingPromptModel).toHaveBeenCalledWith({
       env,
@@ -202,6 +203,7 @@ describe('preflightAndQueuePromptMessage', () => {
       cloudAgentSessionId: 'workspace_existing',
       requestedModel: 'kilo/anthropic/claude-sonnet-4',
       procedure: 'send',
+      replayBudget: expect.any(Object),
     });
     expect(vi.mocked(preflightExistingPromptModel).mock.invocationCallOrder[0]).toBeLessThan(
       send.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
@@ -518,10 +520,13 @@ describe('caller signal fallback when replayBudget is omitted', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('aborts a stalled metadata fallback read via ctx.signal', async () => {
+  it('aborts a stalled metadata read through preflight via ctx.signal', async () => {
     const actualMetadata = await vi.importActual<typeof MetadataModule>('./metadata.js');
+    const actualPreflight =
+      await vi.importActual<typeof ModelPreflightModule>('./model-preflight.js');
     vi.useFakeTimers();
     vi.mocked(fetchSessionMetadata).mockImplementation(actualMetadata.fetchSessionMetadata);
+    vi.mocked(preflightSessionRuntime).mockImplementation(actualPreflight.preflightSessionRuntime);
     const controller = new AbortController();
     const started = Promise.withResolvers<void>();
     const getMetadata = vi.fn(() => {
@@ -542,6 +547,44 @@ describe('caller signal fallback when replayBudget is omitted', () => {
       code: 'SERVICE_UNAVAILABLE',
       message: SESSION_READ_UNAVAILABLE_MESSAGES.getMetadata,
     });
+    expect(vi.mocked(preflightSessionRuntime).mock.calls[0]?.[0].replayBudget?.signal).toBe(
+      controller.signal
+    );
+    expect(getMetadata).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds a stalled metadata read at the default deadline without a caller signal', async () => {
+    const actualMetadata = await vi.importActual<typeof MetadataModule>('./metadata.js');
+    const actualPreflight =
+      await vi.importActual<typeof ModelPreflightModule>('./model-preflight.js');
+    vi.useFakeTimers();
+    vi.mocked(fetchSessionMetadata).mockImplementation(actualMetadata.fetchSessionMetadata);
+    vi.mocked(preflightSessionRuntime).mockImplementation(actualPreflight.preflightSessionRuntime);
+    const started = Promise.withResolvers<void>();
+    const getMetadata = vi.fn(() => {
+      started.resolve();
+      return new Promise(() => {});
+    });
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ getMetadata, send }) as Env;
+
+    const pending = preflightAndQueuePromptMessage(
+      promptInput,
+      { env, userId: 'user_abc' },
+      'send'
+    );
+    await started.promise;
+    const assertion = expect(pending).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: SESSION_READ_UNAVAILABLE_MESSAGES.getMetadata,
+    });
+    expect(vi.mocked(preflightSessionRuntime).mock.calls[0]?.[0].replayBudget).toMatchObject({
+      callerDeadlineAt: Infinity,
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await assertion;
     expect(getMetadata).toHaveBeenCalledOnce();
     expect(send).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
@@ -563,17 +606,26 @@ describe('caller signal fallback when replayBudget is omitted', () => {
       'send'
     );
     await started.promise;
+    const budget = vi.mocked(preflightSessionRuntime).mock.calls[0]?.[0].replayBudget;
+    expect(budget?.signal).toBe(controller.signal);
+    const replay = vi.spyOn(budget!, 'replay');
     controller.abort();
     await expect(pending).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
       message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
     });
     expect(send).toHaveBeenCalledOnce();
+    expect(replay).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
 
   it('skips DO RPCs when ctx.signal is already aborted', async () => {
+    const actualMetadata = await vi.importActual<typeof MetadataModule>('./metadata.js');
+    const actualPreflight =
+      await vi.importActual<typeof ModelPreflightModule>('./model-preflight.js');
     vi.useFakeTimers();
+    vi.mocked(fetchSessionMetadata).mockImplementation(actualMetadata.fetchSessionMetadata);
+    vi.mocked(preflightSessionRuntime).mockImplementation(actualPreflight.preflightSessionRuntime);
     const controller = new AbortController();
     controller.abort();
     const getRuntimeAuthorizationStatus = vi.fn();

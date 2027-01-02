@@ -561,7 +561,11 @@ test('task eligibility fails closed for profiles, lanes, and dependencies', () =
     false,
     'cloud-agent-row fast profile emits no cacheKey'
   );
-  assert.equal(cloudAgentFast.cacheKey, undefined, 'cloud-agent-row fast profile returns undefined');
+  assert.equal(
+    cloudAgentFast.cacheKey,
+    undefined,
+    'cloud-agent-row fast profile returns undefined'
+  );
   for (const lane of ['postgres', 'isolated', 'hosted', 'unknown', undefined]) {
     const task = makeTask();
     attachTreeCacheHints(

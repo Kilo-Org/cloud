@@ -384,6 +384,20 @@ describe('getProfileAgents', () => {
     expect(where.params).toEqual(expect.arrayContaining([ORG_OWNER.id]));
   });
 
+  test('organization-scoped access ignores an empty personal user id', async () => {
+    const { db, queries } = createGetAgentsDb([storedAgentRow('reviewer')]);
+
+    await getProfileAgents(db, undefined, ORG_OWNER, { personalUserId: '' });
+
+    expect(queries).toHaveLength(1);
+    const where = renderSql(queries[0].where);
+    expect(where.sql.toLowerCase()).toContain('"owned_by_organization_id" =');
+    expect(where.sql.toLowerCase()).toContain('"owned_by_user_id" is null');
+    expect(where.sql.toLowerCase()).not.toContain('case when');
+    expect(where.params).toEqual(expect.arrayContaining([ORG_OWNER.id]));
+    expect(where.params).not.toContain('');
+  });
+
   test('organization-scoped access excludes the personal default when includePersonalDefault is false', async () => {
     const { db, queries } = createGetAgentsDb([storedAgentRow('reviewer')]);
 

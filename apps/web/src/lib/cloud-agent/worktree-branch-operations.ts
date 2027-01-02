@@ -9,6 +9,7 @@ import {
   github_branch_pull_requests,
 } from '@kilocode/db/schema';
 import { normalizeGitUrl } from '@kilocode/worker-utils/normalize-git-url';
+import { buildOwnerCondition } from '@kilocode/cloud-agent-profile';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { WorktreeBranchOperationResult } from '@kilocode/worker-utils/cloud-agent-worktree-operations';
 
@@ -87,12 +88,10 @@ function organizationConditionForWorktree(organizationId: string | undefined): S
 }
 
 function repositoryCondition(organizationId: string | undefined, userId: string): SQL | undefined {
-  return organizationId
-    ? eq(github_branch_pull_requests.owned_by_organization_id, organizationId)
-    : and(
-        isNull(github_branch_pull_requests.owned_by_organization_id),
-        eq(github_branch_pull_requests.owned_by_user_id, userId)
-      );
+  return buildOwnerCondition(
+    github_branch_pull_requests,
+    organizationId ? { type: 'organization', id: organizationId } : { type: 'user', id: userId }
+  );
 }
 
 function refused(

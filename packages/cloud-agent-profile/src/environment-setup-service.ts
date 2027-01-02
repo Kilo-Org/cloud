@@ -72,7 +72,7 @@ import {
   type NetworkSecretWrites,
 } from './network-secret-storage';
 import { presealSecrets, sealsWithKms, type SecretEncryption } from './secret-sealing';
-import { buildOwnerColumns } from './profile-utils';
+import { buildOwnerColumns, rowBelongsToOwner } from './profile-utils';
 
 export type EnvironmentSetupStatusReason = (typeof ENVIRONMENT_SETUP_STATUS_REASONS)[number];
 
@@ -2007,8 +2007,7 @@ function runOwner(run: CloudAgentEnvironmentSetupRun): EnvironmentOwner | null {
 }
 
 function environmentOwnedBy(environment: CloudAgentEnvironment, owner: EnvironmentOwner): boolean {
-  if (owner.type === 'organization') return environment.owned_by_organization_id === owner.id;
-  return environment.owned_by_organization_id === null && environment.owned_by_user_id === owner.id;
+  return rowBelongsToOwner(environment, owner);
 }
 
 async function deleteStaleDraftBatch(

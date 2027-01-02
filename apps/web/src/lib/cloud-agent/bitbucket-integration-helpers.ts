@@ -1,6 +1,7 @@
 import 'server-only';
 
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
+import { buildOwnerCondition } from '@kilocode/cloud-agent-profile';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { PLATFORM } from '@/lib/integrations/core/constants';
@@ -22,8 +23,10 @@ async function findBitbucketIntegrationType(organizationId: string) {
     .from(platform_integrations)
     .where(
       and(
-        eq(platform_integrations.owned_by_organization_id, organizationId),
-        isNull(platform_integrations.owned_by_user_id),
+        buildOwnerCondition(platform_integrations, {
+          type: 'organization',
+          id: organizationId,
+        }),
         eq(platform_integrations.platform, PLATFORM.BITBUCKET)
       )
     )

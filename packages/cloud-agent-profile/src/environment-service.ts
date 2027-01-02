@@ -79,7 +79,7 @@ import {
   effectiveEgressAllowlist,
   OPEN_SETUP_RUN_STATUSES,
 } from './environment-setup-contracts';
-import { buildOwnerColumns } from './profile-utils';
+import { buildOwnerColumns, rowBelongsToOwner } from './profile-utils';
 
 /** A transaction executor, derived from the worker database connection. */
 export type EnvironmentTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
@@ -1934,10 +1934,13 @@ export async function loadHostedEnvironmentForSession(
     .where(eq(cloud_agent_environments.id, input.environmentId))
     .limit(1);
   if (!existing) return { status: 'revoked' };
-  const sameOwner =
-    input.owner.type === 'user'
-      ? existing.ownedByUserId === input.owner.id
-      : existing.ownedByOrganizationId === input.owner.id;
+  const sameOwner = rowBelongsToOwner(
+    {
+      owned_by_organization_id: existing.ownedByOrganizationId,
+      owned_by_user_id: existing.ownedByUserId,
+    },
+    input.owner
+  );
   return { status: sameOwner ? 'revoked' : 'foreign' };
 }
 

@@ -6,13 +6,13 @@ import {
 } from '@kilocode/db/schema';
 import { StoredAgentConfigSchema, type AgentConfig } from '@kilocode/db/schema-types';
 import { isReservedAgentSlug } from '@kilocode/app-shared/agent-profile';
-import { and, eq, count, or, sql } from 'drizzle-orm';
+import { and, eq, count, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileAgentResponse } from './types';
 import {
   buildEffectiveDefaultLookup,
-  buildOwnershipCondition,
   buildProfileCollectionCondition,
+  buildViewerOwnershipCondition,
   lockProfileOwnership,
   verifyProfileOwnership,
 } from './profile-utils';
@@ -148,17 +148,11 @@ export async function getProfileAgents(
 ): Promise<ProfileAgentResponse[]> {
   const personalUserId =
     owner.type === 'organization' &&
-    options.personalUserId !== undefined &&
+    options.personalUserId &&
     options.includePersonalDefault !== false
       ? options.personalUserId
       : undefined;
-  const ownership =
-    personalUserId !== undefined
-      ? or(
-          buildOwnershipCondition(owner),
-          buildOwnershipCondition({ type: 'user', id: personalUserId })
-        )
-      : buildOwnershipCondition(owner);
+  const ownership = buildViewerOwnershipCondition(owner, personalUserId);
 
   if (profileId === undefined) {
     const lookup = buildEffectiveDefaultLookup({

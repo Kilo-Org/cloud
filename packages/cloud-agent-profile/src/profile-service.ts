@@ -13,7 +13,7 @@ import {
   cli_sessions_v2,
   type AgentEnvironmentProfile,
 } from '@kilocode/db/schema';
-import { eq, and, or, sql, type SQL } from 'drizzle-orm';
+import { eq, and, sql, type SQL } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { TRPCError } from '@trpc/server';
 import type {
@@ -35,6 +35,7 @@ import {
   buildOwnerCondition,
   buildOwnershipCondition,
   buildProfileCollectionCondition,
+  buildViewerOwnershipCondition,
   lockProfileCreation,
   lockProfileOwnership,
   verifyProfileOwnership,
@@ -784,10 +785,10 @@ export async function resolveSessionProfileSelection(
 
   if (profileId) {
     // In org context, a user may also select their personal profile.
-    const ownership =
-      owner.type === 'organization' && userId
-        ? or(buildOwnershipCondition(owner), buildOwnershipCondition({ type: 'user', id: userId }))
-        : buildOwnershipCondition(owner);
+    const ownership = buildViewerOwnershipCondition(
+      owner,
+      owner.type === 'organization' && userId ? userId : undefined
+    );
     selections.push(sql`(
       select ${agent_environment_profiles.id}
       from ${agent_environment_profiles}

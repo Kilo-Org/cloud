@@ -1640,6 +1640,30 @@ describe('hosted environment catalog and selection', () => {
         environmentId: ENV_ID,
       })
     ).resolves.toEqual({ status: 'revoked' });
+
+    const dualOwnerForUser = createFakeDatabase({
+      select: ({ selectCount }) =>
+        selectCount === 1 ? [] : [{ ownedByUserId: USER_OWNER.id, ownedByOrganizationId: ORG_ID }],
+    });
+    await expect(
+      loadHostedEnvironmentForSession(dualOwnerForUser.db, {
+        owner: USER_OWNER,
+        repository: { platform: 'github', repoFullName: 'acme/widgets' },
+        environmentId: ENV_ID,
+      })
+    ).resolves.toEqual({ status: 'foreign' });
+
+    const dualOwnerForOrganization = createFakeDatabase({
+      select: ({ selectCount }) =>
+        selectCount === 1 ? [] : [{ ownedByUserId: USER_OWNER.id, ownedByOrganizationId: ORG_ID }],
+    });
+    await expect(
+      loadHostedEnvironmentForSession(dualOwnerForOrganization.db, {
+        owner: ORG_OWNER,
+        repository: { platform: 'github', repoFullName: 'acme/widgets' },
+        environmentId: ENV_ID,
+      })
+    ).resolves.toEqual({ status: 'foreign' });
   });
 });
 

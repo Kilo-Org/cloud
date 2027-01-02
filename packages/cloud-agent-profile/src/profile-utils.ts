@@ -38,6 +38,34 @@ export function buildOwnershipCondition(owner: ProfileOwner) {
   return buildOwnerCondition(agent_environment_profiles, owner);
 }
 
+/**
+ * Build the ownership predicate for a viewer who may also access their own
+ * personal profile in an organization context. An empty personal user id is
+ * treated as absent so it never becomes an invalid UUID predicate.
+ */
+export function buildViewerOwnershipCondition(owner: ProfileOwner, personalUserId?: string): SQL {
+  if (owner.type !== 'organization' || !personalUserId) {
+    return buildOwnershipCondition(owner);
+  }
+  const ownerCondition = buildOwnershipCondition(owner);
+  return (
+    or(ownerCondition, buildOwnershipCondition({ type: 'user', id: personalUserId })) ??
+    ownerCondition
+  );
+}
+
+/**
+ * Test whether an owner-scoped row belongs exclusively to the given owner.
+ */
+export function rowBelongsToOwner(
+  row: { owned_by_organization_id: string | null; owned_by_user_id: string | null },
+  owner: ProfileOwner
+): boolean {
+  return owner.type === 'organization'
+    ? row.owned_by_organization_id === owner.id && row.owned_by_user_id === null
+    : row.owned_by_user_id === owner.id && row.owned_by_organization_id === null;
+}
+
 export type EffectiveDefaultLookupOptions = {
   owner: ProfileOwner;
   personalUserId?: string;
@@ -64,7 +92,7 @@ export function buildEffectiveDefaultLookup(
   const { owner } = options;
   const personalUserId =
     owner.type === 'organization' &&
-    options.personalUserId !== undefined &&
+    options.personalUserId &&
     options.includePersonalDefault !== false
       ? options.personalUserId
       : undefined;

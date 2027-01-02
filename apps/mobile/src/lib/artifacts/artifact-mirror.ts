@@ -67,7 +67,7 @@ const mirrorVerifications = new Map<string, MirrorVerification>();
 /**
  * Mirror roots whose deletion failed, plus a flag for when the root URI could
  * not even be read, so readers stay fenced until a complete snapshot replaces
- * the tree.
+ * the tree or a subsequent clear succeeds for a resolved root.
  */
 const fencedMirrorRoots = new Set<string>();
 let unknownMirrorRootFenced = false;
@@ -89,10 +89,9 @@ function setMirrorFence(rootUri: string | null): void {
 function clearMirrorFence(rootUri: string | null): void {
   if (rootUri !== null) {
     fencedMirrorRoots.delete(rootUri);
-  } else {
-    unknownMirrorRootFenced = false;
   }
-  if (unknownMirrorRootFenced || fencedMirrorRoots.size > 0) {
+  unknownMirrorRootFenced = false;
+  if (fencedMirrorRoots.size > 0) {
     return;
   }
   try {

@@ -772,6 +772,34 @@ describe('createSessionManager', () => {
       mgr.destroy();
     });
 
+    it('keeps transcript ordering isolated per active session across switches', async () => {
+      const config = createMockConfig({
+        fetchSession: async id => ({ ...defaultFetchedSession, kiloSessionId: id }),
+      });
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+      const firstStorage = latestStorage;
+      if (!firstStorage) throw new Error('expected session storage');
+      firstStorage.upsertMessage(createStoredMessage('msg-a', 'ses-1', 'user', 2).info);
+      firstStorage.upsertMessage(createStoredMessage('msg-b', 'ses-1', 'user', 1).info);
+      expect(config.store.get(mgr.atoms.messagesList).map(row => row.info.id)).toEqual([
+        'msg-b',
+        'msg-a',
+      ]);
+
+      await mgr.switchSession(kiloId('ses-2'));
+      const secondStorage = latestStorage;
+      if (!secondStorage) throw new Error('expected session storage');
+      expect(secondStorage).not.toBe(firstStorage);
+      secondStorage.upsertMessage(createStoredMessage('msg-a', 'ses-2', 'user', 1).info);
+      secondStorage.upsertMessage(createStoredMessage('msg-b', 'ses-2', 'user', 2).info);
+      expect(config.store.get(mgr.atoms.messagesList).map(row => row.info.id)).toEqual([
+        'msg-a',
+        'msg-b',
+      ]);
+      mgr.destroy();
+    });
+
     it('saves the loaded transcript when the session is left without a switch', async () => {
       const cached = new Map<string, SessionSnapshotPage>();
       const config = createMockConfig({
@@ -6517,6 +6545,72 @@ describe('createSessionManager', () => {
       ]);
       expect(config.store.get(mgr.atoms.dynamicMessages).map(row => row.info.id)).toEqual([
         'a-reply',
+      ]);
+      mgr.destroy();
+    });
+
+    it('does not rerun ordering work for metadata-only row updates', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-root'));
+      if (!latestStorage) throw new Error('expected session storage');
+      const storage = latestStorage;
+
+      let orderingReads = 0;
+      const tracked = createStoredMessage('msg-tracked', 'ses-root', 'user', 3);
+      Object.defineProperty(tracked.info, 'time', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          orderingReads += 1;
+          return { created: 3 };
+        },
+      });
+      const first = createStoredMessage('msg-a', 'ses-root', 'user', 1);
+      const metadataRow = createStoredAssistantMessage('msg-b', 'ses-root', {
+        time: { created: 2 },
+      });
+      storage.upsertMessage(first.info);
+      storage.upsertMessage(metadataRow.info);
+      storage.upsertMessage(tracked.info);
+      expect(config.store.get(mgr.atoms.messagesList).map(row => row.info.id)).toEqual([
+        'msg-a',
+        'msg-b',
+        'msg-tracked',
+      ]);
+
+      orderingReads = 0;
+      storage.upsertMessage({
+        ...metadataRow.info,
+        cost: 99,
+        time: { created: 2, completed: 9 },
+      } as unknown as typeof metadataRow.info);
+      const after = config.store.get(mgr.atoms.messagesList);
+      expect(orderingReads).toBe(0);
+      expect(after.map(row => row.info.id)).toEqual(['msg-a', 'msg-b', 'msg-tracked']);
+      expect(after[1]?.info).toMatchObject({ cost: 99, time: { created: 2, completed: 9 } });
+      mgr.destroy();
+    });
+
+    it('reruns ordering when an existing row changes an ordering field', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-root'));
+      if (!latestStorage) throw new Error('expected session storage');
+      const storage = latestStorage;
+      const first = createStoredMessage('msg-a', 'ses-root', 'user', 2);
+      const second = createStoredMessage('msg-b', 'ses-root', 'user', 1);
+      storage.upsertMessage(first.info);
+      storage.upsertMessage(second.info);
+      expect(config.store.get(mgr.atoms.messagesList).map(row => row.info.id)).toEqual([
+        'msg-b',
+        'msg-a',
+      ]);
+
+      storage.upsertMessage({ ...first.info, time: { created: 0 } });
+      expect(config.store.get(mgr.atoms.messagesList).map(row => row.info.id)).toEqual([
+        'msg-a',
+        'msg-b',
       ]);
       mgr.destroy();
     });

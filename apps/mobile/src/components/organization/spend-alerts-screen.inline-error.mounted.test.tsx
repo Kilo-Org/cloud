@@ -12,7 +12,7 @@ import { i18n } from '@/i18n';
 import { SpendAlertsScreen } from '@/components/organization/spend-alerts-screen';
 import { thresholdError } from '@/components/organization/spend-alert-validators';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
-import { byType, settingsFixture, texts } from './spend-alerts-screen.test-helpers';
+import { byType, settingsFixture, texts } from './spend-alerts-screen.mounted.test-helpers';
 
 const getQueryFn = vi.hoisted(() => vi.fn());
 const saveMutationFn = vi.hoisted(() => vi.fn());
@@ -112,7 +112,7 @@ vi.mock('@/lib/persist/use-form-draft', () => ({
   useFormDraft: () => ({ kind: 'ready', value: null, save: vi.fn(), clear: vi.fn() }),
 }));
 vi.mock('@/lib/format', async () => {
-  const { createFormatMock } = await import('./spend-alerts-screen.test-helpers');
+  const { createFormatMock } = await import('./spend-alerts-screen.mounted.test-helpers');
   return createFormatMock({ localeAwareUsd: true, includeCurrency: true });
 });
 

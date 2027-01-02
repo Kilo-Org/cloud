@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-export type FindElementArgs = {
+type FindElementArgs = {
   node: unknown;
   type: string;
   prop: string;

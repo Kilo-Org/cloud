@@ -34,7 +34,7 @@ import {
   settingsFixture,
   texts,
   thresholdRule,
-} from './spend-alerts-screen.test-helpers';
+} from './spend-alerts-screen.mounted.test-helpers';
 
 const getQueryFn = vi.hoisted(() => vi.fn());
 const saveMutationFn = vi.hoisted(() => vi.fn());
@@ -158,7 +158,7 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 // Everything the validators need from the formatter, in the en-US shape the
 // tests write values in.
 vi.mock('@/lib/format', async () => {
-  const { createFormatMock } = await import('./spend-alerts-screen.test-helpers');
+  const { createFormatMock } = await import('./spend-alerts-screen.mounted.test-helpers');
   return createFormatMock();
 });
 

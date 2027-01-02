@@ -1,6 +1,6 @@
 import { type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 
-export type RuleFixture = {
+type RuleFixture = {
   kind: 'threshold' | 'anomaly';
   enabled: boolean;
   threshold: number | null;
@@ -57,7 +57,7 @@ export function settingsFixture(overrides: Record<string, unknown> = {}): Record
   };
 }
 
-export function collectText(node: unknown): string[] {
+function collectText(node: unknown): string[] {
   if (node == null || typeof node === 'boolean') {
     return [];
   }

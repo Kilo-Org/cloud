@@ -3,7 +3,6 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
-import { ExternalLink } from 'lucide-react';
 
 import type { RootRouter } from '@/routers/root-router';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -23,8 +22,7 @@ import {
   formatStatus,
   formatTimestamp,
   renderLinkedAccount,
-  stripeCustomerUrl,
-  stripePaymentUrl,
+  StripeIdentifiers,
 } from '../components/stripe-case-display';
 
 const PAGE_SIZE = 25;
@@ -154,7 +152,12 @@ export function EarlyFraudWarningsTable({
                 </TableCell>
                 <TableCell className="min-w-48 text-sm">{renderLinkedAccount(row)}</TableCell>
                 <TableCell className="min-w-64 text-xs">
-                  <StripeIdentifiers row={row} />
+                  <StripeIdentifiers
+                    primaryId={row.stripeEarlyFraudWarningId}
+                    stripeChargeId={row.stripeChargeId}
+                    stripePaymentIntentId={row.stripePaymentIntentId}
+                    stripeCustomerId={row.stripeCustomerId}
+                  />
                 </TableCell>
                 <TableCell className="text-muted-foreground min-w-64 text-sm">
                   {row.reason ?? 'Manual review required'}
@@ -167,37 +170,6 @@ export function EarlyFraudWarningsTable({
           )}
         </TableBody>
       </Table>
-    </div>
-  );
-}
-
-function StripeIdentifiers({ row }: { row: EarlyFraudWarningRow }) {
-  return (
-    <div className="flex flex-col gap-1 font-mono">
-      <span>{row.stripeEarlyFraudWarningId}</span>
-      {row.stripeChargeId ? (
-        <a
-          href={stripePaymentUrl(row.stripeChargeId)}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-blue-400 hover:text-blue-300 inline-flex items-center gap-1"
-        >
-          {row.stripeChargeId}
-          <ExternalLink className="size-3 shrink-0" />
-        </a>
-      ) : null}
-      {row.stripePaymentIntentId ? <span>{row.stripePaymentIntentId}</span> : null}
-      {row.stripeCustomerId ? (
-        <a
-          href={stripeCustomerUrl(row.stripeCustomerId)}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-blue-400 hover:text-blue-300 inline-flex items-center gap-1"
-        >
-          {row.stripeCustomerId}
-          <ExternalLink className="size-3 shrink-0" />
-        </a>
-      ) : null}
     </div>
   );
 }

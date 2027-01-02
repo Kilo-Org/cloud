@@ -33,6 +33,13 @@ const readUsage = (usage: ChatCounts): Partial<ModelUsage> => ({
   ...costOf(usage),
 });
 
+const reasoningPart = (
+  fields: { reasoning?: string | null; reasoning_content?: string | null } | undefined
+): WirePart | undefined => {
+  const text = fields?.reasoning ?? fields?.reasoning_content ?? undefined;
+  return text === undefined ? undefined : { kind: 'reasoning', text };
+};
+
 /**
  * The empty-choices frame is filtered here rather than in the type. A tuple
  * with a rest element expresses it, but typia then copies the rest on every
@@ -42,29 +49,16 @@ const readUsage = (usage: ChatCounts): Partial<ModelUsage> => ({
  * carries the thinking, not a word, so only a non-empty one is a text delta.
  * Reading the empty string as an answer would shadow the thinking beside it.
  */
-const deltaPart = (
-  content: string | null | undefined,
-  thought: () => { reasoning?: string | null; reasoning_content?: string | null } | undefined,
-  fallback: () => WirePart | undefined
-): WirePart | undefined => {
-  const said = content ?? undefined;
+const toDelta = (event: unknown): WirePart | undefined => {
+  const said = (isChatDelta(event) ? event.choices[0]?.delta.content : undefined) ?? undefined;
   if (said !== undefined && said.length > 0) {
     return { kind: 'delta', text: said };
   }
-  const fields = thought();
-  const text = fields?.reasoning ?? fields?.reasoning_content ?? undefined;
-  if (text !== undefined) {
-    return { kind: 'reasoning', text };
+  if (!isChatReasoning(event)) {
+    return toCall(event);
   }
-  return fallback();
+  return reasoningPart(event.choices[0]?.delta) ?? toCall(event);
 };
-
-const toDelta = (event: unknown): WirePart | undefined =>
-  deltaPart(
-    isChatDelta(event) ? event.choices[0]?.delta.content : undefined,
-    () => (isChatReasoning(event) ? event.choices[0]?.delta : undefined),
-    () => toCall(event)
-  );
 
 const callPart = (call: ChatToolCallFragment | undefined): WirePart | undefined => {
   if (call === undefined) {
@@ -111,12 +105,17 @@ const chatCall = (
 const framePart = (
   choices: ChatFrame['choices'],
   delta: ChatFrame['choices'][number]['delta'] | undefined
-): WirePart | undefined =>
-  deltaPart(
-    delta?.content,
-    () => delta,
-    () => (delta === undefined ? undefined : chatCall(choices, delta))
-  );
+): WirePart | undefined => {
+  const said = delta?.content ?? undefined;
+  if (said !== undefined && said.length > 0) {
+    return { kind: 'delta', text: said };
+  }
+  const thought = reasoningPart(delta);
+  if (thought !== undefined) {
+    return thought;
+  }
+  return delta === undefined ? undefined : chatCall(choices, delta);
+};
 
 const frameStop = (
   choices: ChatFrame['choices'],

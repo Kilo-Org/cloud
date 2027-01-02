@@ -1044,7 +1044,11 @@
       // Awaited stream and response body cancellations can reject when the
       // stream is already closed, cancelled or errored, so they must handle
       // rejection without masking the caller's domain error.
-      "files": ["packages/worker-utils/src/**/*.ts", "packages/web-shared/src/**/*.ts"],
+      "files": [
+        "packages/worker-utils/src/**/*.ts",
+        "packages/web-shared/src/**/*.ts",
+        "services/audit-relay/src/**/*.ts"
+      ],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",

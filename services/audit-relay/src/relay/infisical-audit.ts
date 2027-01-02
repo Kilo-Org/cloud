@@ -440,7 +440,7 @@ export async function fetchInfisicalAuditPage(
       'Infisical audit export',
       async response => {
         if (!response.ok) {
-          await response.body?.cancel();
+          await response.body?.cancel().catch(() => undefined);
           throw new InfisicalAuditFetchError('status');
         }
         const body = await readBoundedBody(response, INFISICAL_AUDIT_MAX_RESPONSE_BYTES);

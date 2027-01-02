@@ -1,6 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { readdirSync } from 'node:fs';
+import Module from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+import { describe, expect, it, vi } from 'vitest';
 
 import { resolvePushLocale, translatePush } from './i18n';
+
+const NON_ENGLISH_LOCALE_TAGS = readdirSync(fileURLToPath(new URL('./locales/', import.meta.url)))
+  .filter(file => file.endsWith('.json'))
+  .map(file => file.slice(0, -'.json'.length))
+  .filter(tag => tag !== 'en');
+
+type LoadFn = (request: string, parent: unknown, isMain: boolean) => unknown;
+const moduleLoader = Module as unknown as { _load: LoadFn };
 
 describe('translatePush', () => {
   it('translates a key into Spanish for the es locale', () => {
@@ -175,5 +187,66 @@ describe('resolvePushLocale', () => {
     expect(resolvePushLocale('fr')).toBe('fr');
     expect(resolvePushLocale('de')).toBe('de');
     expect(resolvePushLocale('zh-Hans')).toBe('zh-Hans');
+  });
+});
+
+describe('lazy catalog loading', () => {
+  it('evaluates no non-English catalog when the module loads and only the resolved locale on translation', async () => {
+    const staticallyEvaluated = new Set<string>();
+    const required = new Set<string>();
+    const originalModuleLoad = moduleLoader._load;
+
+    for (const tag of NON_ENGLISH_LOCALE_TAGS) {
+      vi.doMock(`./locales/${tag}.json`, () => {
+        staticallyEvaluated.add(tag);
+        return { default: {} };
+      });
+    }
+    moduleLoader._load = function loadCatalog(request, parent, isMain) {
+      const match = /^\.\/locales\/(.+)\.json$/.exec(request);
+      if (match) required.add(match[1]);
+      return originalModuleLoad.call(this, request, parent, isMain);
+    };
+
+    try {
+      vi.resetModules();
+      const lazy = await import('./i18n');
+
+      expect([...staticallyEvaluated]).toEqual([]);
+      expect([...required]).toEqual([]);
+
+      expect(lazy.translatePush(null, 'generic.body.lowBalance', undefined, 'fallback')).toBe(
+        'Your balance needs attention'
+      );
+      expect([...required]).toEqual([]);
+
+      expect(
+        lazy.translatePush(
+          'es',
+          'generic.body.lowBalance',
+          undefined,
+          'Your balance needs attention'
+        )
+      ).toBe('Tu saldo necesita atención');
+      expect([...staticallyEvaluated]).toEqual([]);
+      expect([...required]).toEqual(['es']);
+
+      expect(
+        lazy.translatePush(
+          'fr',
+          'generic.body.lowBalance',
+          undefined,
+          'Your balance needs attention'
+        )
+      ).not.toBe('Your balance needs attention');
+      expect([...staticallyEvaluated]).toEqual([]);
+      expect([...required].sort()).toEqual(['es', 'fr']);
+    } finally {
+      moduleLoader._load = originalModuleLoad;
+      for (const tag of NON_ENGLISH_LOCALE_TAGS) {
+        vi.doUnmock(`./locales/${tag}.json`);
+      }
+      vi.resetModules();
+    }
   });
 });

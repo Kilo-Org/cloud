@@ -2259,14 +2259,60 @@ function addsFamilyPlaceholderOnly(english, key, actualTokens, expectedTokens) {
 }
 
 /**
+ * The tag a lazy catalog loader requires when its body is a literal
+ * `require('./locales/<tag>.json')`, or null when the expression is not a
+ * loader. A concise arrow and a block body with one return both count, read
+ * through TypeScript assertions.
+ */
+function loaderCatalogTag(node, importPrefix) {
+  const loader = unwrap(node);
+  if (
+    (loader.type !== 'ArrowFunctionExpression' && loader.type !== 'FunctionExpression') ||
+    loader.params.length !== 0
+  ) {
+    return null;
+  }
+  let body = loader.body;
+  if (body.type === 'BlockStatement') {
+    if (body.body.length !== 1 || body.body[0].type !== 'ReturnStatement') {
+      return null;
+    }
+    body = body.body[0].argument;
+    if (body === null) {
+      return null;
+    }
+  }
+  const call = unwrap(body);
+  if (call.type !== 'CallExpression' || call.arguments.length !== 1) {
+    return null;
+  }
+  const callee = unwrap(call.callee);
+  if (callee.type !== 'Identifier' || callee.name !== 'require') {
+    return null;
+  }
+  const argument = call.arguments[0];
+  if (argument.type === 'SpreadElement') {
+    return null;
+  }
+  const source = stringLiteralValue(argument);
+  if (source === null || !source.startsWith(importPrefix) || !source.endsWith('.json')) {
+    return null;
+  }
+  return source.slice(importPrefix.length, -'.json'.length);
+}
+
+/**
  * The push runtime resolves a token locale and reads translations from one
- * registry. Its imports and that registry are hand-written, so this check holds
- * them together with the catalog folder: every catalog file of a supported
- * language is imported, every import is in the registry, and the registry names
- * nothing else. A tag outside the supported-language list is the membership
- * rule's finding, so it is owed neither an import nor a registry entry. A
- * catalog that only sat in the folder used to render in English with no gate
- * saying so; a registry entry with no import would translate nothing.
+ * registry. Its imports, lazy catalog loaders and that registry are
+ * hand-written, so this check holds them together with the catalog folder:
+ * every catalog file of a supported language is imported or loaded by a lazy
+ * loader, every import or loader is in the registry, and the registry names
+ * nothing else. English may stay a static import for the fallback while other
+ * catalogs load on demand through literal `require` calls. A tag outside the
+ * supported-language list is the membership rule's finding, so it is owed
+ * neither an import nor a registry entry. A catalog that only sat in the folder
+ * used to render in English with no gate saying so; a registry entry with no
+ * import or loader would translate nothing.
  */
 function checkPushLocaleRegistry({ root, catalog, present, supported }) {
   const problems = [];
@@ -2293,7 +2339,9 @@ function checkPushLocaleRegistry({ root, catalog, present, supported }) {
   }
 
   const imported = new Map();
+  const loaded = new Set();
   const registered = new Map();
+  const registeredLoaders = new Map();
   let registryFound = false;
   walk(entry.program, node => {
     if (node.type === 'ImportDeclaration') {
@@ -2308,6 +2356,21 @@ function checkPushLocaleRegistry({ root, catalog, present, supported }) {
           specifier => specifier.type === 'ImportDefaultSpecifier'
         );
         imported.set(tag, binding ? binding.local.name : null);
+      }
+      return;
+    }
+    if (node.type === 'CallExpression') {
+      const callee = unwrap(node.callee);
+      if (
+        callee.type === 'Identifier' &&
+        callee.name === 'require' &&
+        node.arguments.length === 1 &&
+        node.arguments[0].type !== 'SpreadElement'
+      ) {
+        const source = stringLiteralValue(node.arguments[0]);
+        if (source !== null && source.startsWith(importPrefix) && source.endsWith('.json')) {
+          loaded.add(source.slice(importPrefix.length, -'.json'.length));
+        }
       }
       return;
     }
@@ -2346,13 +2409,18 @@ function checkPushLocaleRegistry({ root, catalog, present, supported }) {
         continue;
       }
       const value = unwrap(property.value);
-      if (value.type !== 'Identifier') {
+      if (value.type === 'Identifier') {
+        registered.set(tag, value.name);
+        continue;
+      }
+      const loadedTag = loaderCatalogTag(value, importPrefix);
+      if (loadedTag === null) {
         problems.push(
-          `${relativeModule}: the push locale registry entry "${tag}" is not a catalog import`
+          `${relativeModule}: the push locale registry entry "${tag}" is not a catalog import or lazy loader`
         );
         continue;
       }
-      registered.set(tag, value.name);
+      registeredLoaders.set(tag, loadedTag);
     }
   });
   if (!registryFound) {
@@ -2364,10 +2432,12 @@ function checkPushLocaleRegistry({ root, catalog, present, supported }) {
     if (supported !== null && !supported.has(tag)) {
       continue;
     }
-    if (!imported.has(tag)) {
-      problems.push(`${catalog.name}: catalog "${tag}.json" has no import in ${relativeModule}`);
+    if (!imported.has(tag) && !loaded.has(tag)) {
+      problems.push(
+        `${catalog.name}: catalog "${tag}.json" has no import in ${relativeModule} and no lazy loader`
+      );
     }
-    if (!registered.has(tag)) {
+    if (!registered.has(tag) && !registeredLoaders.has(tag)) {
       problems.push(`${catalog.name}: catalog "${tag}.json" has no push locale registry entry`);
     }
   }
@@ -2375,6 +2445,13 @@ function checkPushLocaleRegistry({ root, catalog, present, supported }) {
     if (!present.has(tag)) {
       problems.push(
         `${catalog.name}: ${relativeModule} imports "${importPrefix}${tag}.json" with no catalog file`
+      );
+    }
+  }
+  for (const tag of [...loaded].sort()) {
+    if (!present.has(tag) && !imported.has(tag)) {
+      problems.push(
+        `${catalog.name}: ${relativeModule} loads "${importPrefix}${tag}.json" with no catalog file`
       );
     }
   }
@@ -2390,6 +2467,15 @@ function checkPushLocaleRegistry({ root, catalog, present, supported }) {
     if (binding !== imported.get(tag)) {
       problems.push(
         `${catalog.name}: the push locale registry binds "${tag}" to "${binding}" instead of the "${tag}" catalog import`
+      );
+    }
+  }
+  for (const [tag, loadedTag] of [...registeredLoaders].sort((left, right) =>
+    left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0
+  )) {
+    if (loadedTag !== tag) {
+      problems.push(
+        `${catalog.name}: the push locale registry binds "${tag}" to the "${loadedTag}" catalog loader instead of the "${tag}" catalog loader`
       );
     }
   }

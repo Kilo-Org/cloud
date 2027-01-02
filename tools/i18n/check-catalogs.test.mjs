@@ -2235,6 +2235,60 @@ test('rejects a push locale registry with no initializer', () => {
   );
 });
 
+test('accepts a push locale registry with lazy catalog loaders', () => {
+  const found = run({
+    extraFiles: {
+      'packages/notifications/src/i18n.ts': [
+        `import en from './locales/en.json';`,
+        `const pushCatalogs = {`,
+        `  en,`,
+        `  ru: () => require('./locales/ru.json'),`,
+        `};`,
+      ].join('\n'),
+    },
+  });
+  assert.deepEqual(found, []);
+});
+
+test('rejects a push locale registry lazy loader bound to another catalog', () => {
+  const found = run({
+    extraFiles: {
+      'packages/notifications/src/i18n.ts': [
+        `import en from './locales/en.json';`,
+        `const pushCatalogs = {`,
+        `  en,`,
+        `  ru: () => require('./locales/en.json'),`,
+        `};`,
+      ].join('\n'),
+    },
+  });
+  assert.ok(found.length > 0, 'expected a problem');
+  assert.match(
+    found.join('\n'),
+    /notifications: the push locale registry binds "ru" to the "en" catalog loader instead of the "ru" catalog loader/
+  );
+});
+
+test('rejects a push locale registry lazy loader for a missing catalog file', () => {
+  const found = run({
+    extraFiles: {
+      'packages/notifications/src/i18n.ts': [
+        `import en from './locales/en.json';`,
+        `const pushCatalogs = {`,
+        `  en,`,
+        `  ru: () => require('./locales/ru.json'),`,
+        `  fr: () => require('./locales/fr.json'),`,
+        `};`,
+      ].join('\n'),
+    },
+  });
+  assert.ok(found.length > 0, 'expected a problem');
+  assert.match(
+    found.join('\n'),
+    /notifications: packages\/notifications\/src\/i18n\.ts loads "\.\/locales\/fr\.json" with no catalog file/
+  );
+});
+
 // The push catalog binds its keys two ways: a literal handed to
 // `translatePush`, and a payload `i18nKey` base that the worker and the app
 // expand to `.title`/`.body`. `translatePush` returns its fallback for a key the

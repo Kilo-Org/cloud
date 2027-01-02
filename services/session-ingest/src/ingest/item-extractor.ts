@@ -67,6 +67,7 @@ type LexContainer = {
 type LexItemType = 'object' | 'array' | 'string' | 'scalar';
 
 const QUOTATION_MARK = 0x22;
+const CLOSING_QUOTE_BYTES = new Uint8Array([QUOTATION_MARK]);
 const REVERSE_SOLIDUS = 0x5c;
 const LEFT_BRACE = 0x7b;
 const RIGHT_BRACE = 0x7d;
@@ -167,6 +168,10 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   let lexerRootArrayHead = 0;
   let currentDataArrayTracked = false;
   let lexerItemMissingComma = false;
+  // Non-data string tokens longer than the forwarding cap have their interior
+  // bytes validated here but withheld from @streamparser/json's tokenizer so it
+  // cannot buffer arbitrarily large decoded strings.
+  let lexerSkippingNonDataString = false;
   // Streaming RFC 3629 UTF-8 state shared by the primary lexer pass and the
   // oversized-item byte-skip pass. Every payload byte is validated once.
   let utf8Rem = 0;
@@ -1237,9 +1242,32 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
           setParseError('Invalid UTF-8 byte sequence in JSON stream');
           return;
         }
-        stepLexerByte(byte, Boolean(options.validateStructure));
+        const wasSkippingNonDataString = lexerSkippingNonDataString;
+        stepLexerByte(byte, wasSkippingNonDataString || Boolean(options.validateStructure));
         if (parseError) return;
         i += 1;
+        if (wasSkippingNonDataString) {
+          if (!lexerInString) {
+            lexerSkippingNonDataString = false;
+            writeSliceToTokenizer(CLOSING_QUOTE_BYTES);
+            if (parseError) return;
+            cursor = i;
+          }
+        } else if (
+          !lexerItemActive &&
+          lexerInString &&
+          !lexerEscape &&
+          lexerUnicode === 0 &&
+          utf8Rem === 0 &&
+          lexerTokenBytes >= ROOT_KEY_RAW_CAP
+        ) {
+          if (i > cursor) {
+            writeSliceToTokenizer(chunk.subarray(cursor, i));
+            if (parseError) return;
+            cursor = i;
+          }
+          lexerSkippingNonDataString = true;
+        }
         // Flush before the per-chunk root-array FIFO grows large on crafted
         // `[[],...]` payloads, bounding memory to O(1) without quadratic copying.
         if (lexerRootArrays.length >= 4096) break;
@@ -1265,8 +1293,10 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       }
 
       if (i > cursor) {
-        writeSliceToTokenizer(chunk.subarray(cursor, i));
-        if (parseError) return;
+        if (!lexerSkippingNonDataString) {
+          writeSliceToTokenizer(chunk.subarray(cursor, i));
+          if (parseError) return;
+        }
         cursor = i;
       }
     }
@@ -1311,6 +1341,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       !lexerItemActive &&
       !lexerByteSkipping &&
       lexerStack.length === 0 &&
-      !lexerInString,
+      !lexerInString &&
+      !lexerSkippingNonDataString,
   };
 }

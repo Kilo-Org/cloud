@@ -316,6 +316,10 @@ describe('artifacts DocumentsProvider contract', () => {
     const setFencedBody = functionBody(lockStoreSource, 'setClearFenced');
     expect(setFencedBody).toContain('clearFenced = fenced');
     expect(setFencedBody).toContain('persistLocked(context)');
+    // A retry of the same fence value still persists when the previous fence
+    // write failed, while a no-op transition still skips disk work.
+    expect(setFencedBody).toContain('if (!changed && !clearFencePersistenceFailed) {');
+    expect(setFencedBody).toContain('return changed');
     const isFencedBody = functionBody(lockStoreSource, 'isClearFenced');
     expect(isFencedBody).toContain('return clearFenced || clearFencePersistenceFailed');
   });

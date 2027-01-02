@@ -89,8 +89,12 @@ function setMirrorFence(rootUri: string | null): void {
 function clearMirrorFence(rootUri: string | null): void {
   if (rootUri !== null) {
     fencedMirrorRoots.delete(rootUri);
+  } else {
+    unknownMirrorRootFenced = false;
   }
-  unknownMirrorRootFenced = false;
+  if (unknownMirrorRootFenced || fencedMirrorRoots.size > 0) {
+    return;
+  }
   try {
     setArtifactsProviderFenced(false);
   } catch {

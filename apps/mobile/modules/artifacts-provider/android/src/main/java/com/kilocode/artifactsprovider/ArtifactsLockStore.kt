@@ -216,12 +216,13 @@ object ArtifactsLockStore {
   fun setClearFenced(context: Context, fenced: Boolean): Boolean {
     synchronized(stateLock) {
       ensureLoadedLocked(context)
-      if (clearFenced == fenced) {
+      val changed = clearFenced != fenced
+      if (!changed && !clearFencePersistenceFailed) {
         return false
       }
       clearFenced = fenced
       persistLocked(context)
-      return true
+      return changed
     }
   }
 

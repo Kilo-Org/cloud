@@ -395,16 +395,24 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   // in-flight categories explicitly and scope each row's busy state to its own
   // key. Each mutation callback resolves its own category from `variables`
   // (the single `{ [category]: next }` payload) rather than a shared ref, so a
-  // later flip can never clear an earlier flip's pending/optimistic state.
-  const [pendingCategories, setPendingCategories] = useState<ReadonlySet<NotificationCategoryKey>>(
-    () => new Set()
-  );
+  // later flip can never clear an earlier flip's pending/optimistic state. The
+  // stored epoch lets a stale settlement clear only the entry its own call
+  // created, never a newer account's pending row.
+  const [pendingCategories, setPendingCategories] = useState<
+    ReadonlyMap<NotificationCategoryKey, number>
+  >(() => new Map());
 
   // The preview row is a single string-enum control (not a boolean category),
   // so its in-flight, error, and last-intent state is tracked separately from
   // `pendingCategories`. `previewIntent` remembers the value the user last
   // tried to set so the inline retry can re-attempt it.
-  const [isPreviewPending, setIsPreviewPending] = useState(false);
+  const [pendingPreviewEpoch, setPendingPreviewEpoch] = useState<number | undefined>(undefined);
+  const isPreviewPending =
+    pendingPreviewEpoch !== undefined && isCurrentMutationEpoch(pendingPreviewEpoch);
+  const isCategoryPending = (category: NotificationCategoryKey) => {
+    const epoch = pendingCategories.get(category);
+    return epoch !== undefined && isCurrentMutationEpoch(epoch);
+  };
   const [previewErrorCode, setPreviewErrorCode] = useState<string | undefined>(undefined);
   const [previewIntent, setPreviewIntent] = useState<NotificationPreviews>(
     NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews
@@ -596,22 +604,20 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
     },
     // eslint-disable-next-line max-params
     onSettled: (_data, _error, variables, context) => {
-      if (!isCurrentMutationEpoch(context?.epoch ?? getMutationEpoch(variables))) {
-        return;
-      }
+      const epoch = context?.epoch ?? getMutationEpoch(variables);
       const category = categoryFromVariables(variables);
       if (category != null) {
         setPendingCategories(prev => {
-          if (!prev.has(category)) {
+          if (prev.get(category) !== epoch) {
             return prev;
           }
-          const next = new Set(prev);
+          const next = new Map(prev);
           next.delete(category);
           return next;
         });
       }
       if (variables.notificationPreviews !== undefined) {
-        setIsPreviewPending(false);
+        setPendingPreviewEpoch(prev => (prev === epoch ? undefined : prev));
       }
     },
     // One fixed cache entry, so a single static scope id serializes the
@@ -633,7 +639,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
       if (!isCurrentMutationEpoch(epoch)) {
         return;
       }
-      setPendingCategories(prev => new Set([...prev, category]));
+      setPendingCategories(prev => new Map(prev).set(category, epoch));
       setPreference.mutate(recordMutationEpoch({ [category]: next }, epoch));
     },
     [setPreference]
@@ -647,7 +653,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
       }
       setPreviewErrorCode(undefined);
       setPreviewIntent(next);
-      setIsPreviewPending(true);
+      setPendingPreviewEpoch(epoch);
       setPreference.mutate(recordMutationEpoch({ notificationPreviews: next }, epoch));
     },
     [setPreference]
@@ -945,7 +951,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
                         }
                       }
                       disabled={!notificationsEnabled}
-                      isPending={pendingCategories.has(meta.key)}
+                      isPending={isCategoryPending(meta.key)}
                       onChange={next => {
                         handleCategoryChange(meta.key, next);
                       }}

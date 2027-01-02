@@ -629,7 +629,7 @@ describe('NotificationsScreen mutation serialization (scope.id + generation guar
     await waitFor(() => setPreferenceMutationFn.mock.calls.length === 1);
 
     act(() => {
-      switchOnValueChange(renderer.root, 'Agent attention')?.(false);
+      switchOnValueChange(renderer.root, 'Agent needs you')?.(false);
     });
 
     bumpAuthEpoch();
@@ -650,6 +650,8 @@ describe('NotificationsScreen mutation serialization (scope.id + generation guar
     expect(setPreferenceMutationFn).toHaveBeenCalledTimes(1);
     expect(queryClient.getQueryData(['getNotificationPreferences'])).toEqual(nextAccount);
     expect(toastError).not.toHaveBeenCalled();
+    expect(switchesByLabel(renderer.root, 'Agent updates')[0]?.props.disabled).toBe(false);
+    expect(switchesByLabel(renderer.root, 'Agent needs you')[0]?.props.disabled).toBe(false);
   });
 
   it('does not dispatch a queued preview change after an account switch', async () => {
@@ -695,6 +697,8 @@ describe('NotificationsScreen mutation serialization (scope.id + generation guar
     expect(setPreferenceMutationFn).toHaveBeenCalledTimes(1);
     expect(queryClient.getQueryData(['getNotificationPreferences'])).toEqual(nextAccount);
     expect(toastError).not.toHaveBeenCalled();
+    expect(activityIndicators(renderer.root).length).toBe(0);
+    expect(switchesByLabel(renderer.root, 'Show full previews')[0]?.props.disabled).toBe(false);
   });
 
   it('a stale category success does not overwrite a newer optimistic toggle', async () => {

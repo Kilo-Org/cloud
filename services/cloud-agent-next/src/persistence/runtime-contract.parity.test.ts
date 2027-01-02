@@ -93,6 +93,8 @@ describe('runtime contract mirror parity', () => {
       agent({ config: { variant: 'high' } }),
       agent({ config: { variant: 'high', model: 'anthropic/claude-sonnet-4' } }),
       agent({ config: { variant: 'high', model: '' } }),
+      agent({ config: { variant: 'v'.repeat(50), model: 'anthropic/claude-sonnet-4' } }),
+      agent({ config: { variant: 'v'.repeat(51), model: 'anthropic/claude-sonnet-4' } }),
       agent({ config: { mode: 'primary' } }),
       agent({ config: { mode: 'unknown' } }),
       agent({ config: { steps: 1 } }),

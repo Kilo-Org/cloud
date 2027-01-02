@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { immutableGit } from './commit-objects.js';
@@ -128,6 +129,164 @@ describe('githubTokenFromCredentialRecords', () => {
       'password=host-alias',
     ]);
     expect(githubTokenFromCredentialRecords(content, repository)).toBeUndefined();
+  });
+
+  const helper = join(import.meta.dir, '../../scripts/kilo-git-credential');
+
+  async function queryHelper(
+    content: string,
+    queryPath: string | undefined
+  ): Promise<string | undefined> {
+    const home = await mkdtemp(join(tmpdir(), 'signed-commit-credential-'));
+    directories.push(home);
+    const recordDirectory = join(home, '.local/share/kilo/cloud-agent');
+    await mkdir(recordDirectory, { recursive: true });
+    await writeFile(join(recordDirectory, 'git-credentials'), content, { mode: 0o600 });
+    const query = [
+      'protocol=https',
+      'host=github.com',
+      ...(queryPath === undefined ? [] : [`path=${queryPath}`]),
+      '',
+      '',
+    ].join('\n');
+    const output = execFileSync('sh', [helper, 'get'], {
+      input: query,
+      env: { PATH: process.env.PATH, SESSION_HOME: home },
+      encoding: 'utf8',
+    });
+    return /^password=(.*)$/m.exec(output)?.[1];
+  }
+
+  it.each([
+    {
+      name: 'a matching path-qualified record with a trailing .git suffix',
+      content: record([
+        'protocol=https',
+        'host=github.com',
+        'path=Kilo-Org/cloud.git',
+        'username=x-access-token',
+        'password=cloud-alias',
+      ]),
+      queryPath: 'Kilo-Org/cloud',
+      expected: 'cloud-alias',
+    },
+    {
+      name: 'a case-mismatched path',
+      content: record([
+        'protocol=https',
+        'host=github.com',
+        'path=kilo-org/cloud',
+        'username=x-access-token',
+        'password=cloud-alias',
+      ]),
+      queryPath: 'Kilo-Org/cloud',
+      expected: undefined,
+    },
+    {
+      name: 'a slash-padded path',
+      content: record([
+        'protocol=https',
+        'host=github.com',
+        'path=/Kilo-Org/cloud/',
+        'username=x-access-token',
+        'password=cloud-alias',
+      ]),
+      queryPath: 'Kilo-Org/cloud',
+      expected: undefined,
+    },
+    {
+      name: 'an empty username',
+      content: record([
+        'protocol=https',
+        'host=github.com',
+        'path=Kilo-Org/cloud',
+        'username=',
+        'password=cloud-alias',
+      ]),
+      queryPath: 'Kilo-Org/cloud',
+      expected: undefined,
+    },
+    {
+      name: 'a missing username',
+      content: record([
+        'protocol=https',
+        'host=github.com',
+        'path=Kilo-Org/cloud',
+        'password=cloud-alias',
+      ]),
+      queryPath: 'Kilo-Org/cloud',
+      expected: undefined,
+    },
+    {
+      name: 'a malformed record',
+      content: record([
+        'protocol=https',
+        'host=github.com',
+        'path=Kilo-Org/cloud',
+        'username=x-access-token',
+        'password=cloud-alias',
+        'unexpected=value',
+      ]),
+      queryPath: 'Kilo-Org/cloud',
+      expected: undefined,
+    },
+    {
+      name: 'a host record set without this repository',
+      content: [
+        record([
+          'protocol=https',
+          'host=github.com',
+          'path=acme/other',
+          'username=x-access-token',
+          'password=other-alias',
+        ]),
+        record([
+          'protocol=https',
+          'host=github.com',
+          'path=acme/third',
+          'username=x-access-token',
+          'password=third-alias',
+        ]),
+      ].join('\n'),
+      queryPath: 'Kilo-Org/cloud',
+      expected: undefined,
+    },
+    {
+      name: 'ambiguous path-qualified matches',
+      content: [
+        record([
+          'protocol=https',
+          'host=github.com',
+          'path=Kilo-Org/cloud',
+          'username=x-access-token',
+          'password=one-alias',
+        ]),
+        record([
+          'protocol=https',
+          'host=github.com',
+          'path=Kilo-Org/cloud.git',
+          'username=x-access-token',
+          'password=two-alias',
+        ]),
+      ].join('\n'),
+      queryPath: 'Kilo-Org/cloud',
+      expected: undefined,
+    },
+    {
+      name: 'a legacy host record',
+      content: record([
+        'protocol=https',
+        'host=github.com',
+        'username=x-access-token',
+        'password=host-alias',
+      ]),
+      queryPath: undefined,
+      expected: 'host-alias',
+    },
+  ])('matches the credential helper for $name', async ({ content, queryPath, expected }) => {
+    const fromHelper = await queryHelper(content, queryPath);
+    expect(githubTokenFromCredentialRecords(content, repository)).toBe(fromHelper);
+    expect(fromHelper).toBe(expected);
   });
 });
 

@@ -123,6 +123,17 @@ describe('webhook token minting', () => {
     expect(claims).not.toMatchObject({
       organizationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
     });
+    expect(organizationExists).not.toHaveBeenCalled();
+  });
+
+  it('does not run a separate organization existence query before ensuring the bot user', async () => {
+    ensureBotUserForOrg.mockRejectedValueOnce(new Error('Organization not found: org-missing'));
+
+    await expect(
+      service().mintToken({ orgId: 'org-missing', triggerId: 'trigger-1' })
+    ).rejects.toThrow('Organization not found: org-missing');
+    expect(ensureBotUserForOrg).toHaveBeenCalledWith(expect.anything(), 'org-missing');
+    expect(organizationExists).not.toHaveBeenCalled();
   });
 
   it('mints creator assertions with org billing and no bot', async () => {

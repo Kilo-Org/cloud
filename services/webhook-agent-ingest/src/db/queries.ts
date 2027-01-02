@@ -12,8 +12,9 @@ import {
   productBotUserEmail,
   productBotUserId,
 } from '@kilocode/uts-contracts';
-import { provisionBotUserForOrg } from '@kilocode/worker-utils/account-access';
+import { isBlockedAccount, provisionBotUserForOrg } from '@kilocode/worker-utils/account-access';
 import {
+  activeMembershipAccountCondition,
   hasOrganizationAccess,
   liveOrganizationCondition,
   organizationMembershipJoinCondition,
@@ -153,9 +154,96 @@ export function isDirectOrgMember(db: WorkerDb, orgId: string, userId: string): 
   return hasOrganizationAccess(db, { organizationId: orgId, kiloUserId: userId });
 }
 
+const botUserIsBotCondition = eq(kilocode_users.is_bot, true);
+const membershipOrganizationJoinCondition = eq(
+  organization_memberships.organization_id,
+  organizations.id
+);
+const botMembershipAccountCondition = activeMembershipAccountCondition(organization_memberships);
+const liveOrganizationsCondition = liveOrganizationCondition(organizations);
+
+export type BotUserForOrgState = {
+  user: {
+    id: string;
+    api_token_pepper: string | null;
+    blocked_at: string | null;
+    blocked_reason: string | null;
+  } | null;
+  isMember: boolean;
+};
+
+/**
+ * Resolve organization existence, the webhook bot user's state, and its direct organization
+ * membership in a single query so steady-state token minting performs one Postgres round trip.
+ * Returns null when the active organization does not exist.
+ */
+export async function findBotUserForOrgState(
+  db: WorkerDb,
+  orgId: string
+): Promise<BotUserForOrgState | null> {
+  const botId = generateBotUserId(orgId);
+  const rows = await db
+    .select({
+      userId: kilocode_users.id,
+      api_token_pepper: kilocode_users.api_token_pepper,
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+      membershipId: organization_memberships.id,
+    })
+    .from(organizations)
+    .leftJoin(kilocode_users, and(eq(kilocode_users.id, botId), botUserIsBotCondition))
+    .leftJoin(
+      organization_memberships,
+      and(
+        membershipOrganizationJoinCondition,
+        eq(organization_memberships.kilo_user_id, botId),
+        botMembershipAccountCondition
+      )
+    )
+    .where(and(eq(organizations.id, orgId), liveOrganizationsCondition))
+    .limit(1);
+
+  const row = rows[0];
+  if (!row) return null;
+
+  return {
+    user:
+      row.userId != null
+        ? {
+            id: row.userId,
+            api_token_pepper: row.api_token_pepper,
+            blocked_at: row.blocked_at,
+            blocked_reason: row.blocked_reason,
+          }
+        : null,
+    isMember: row.membershipId != null,
+  };
+}
+
 export async function ensureBotUserForOrg(db: WorkerDb, orgId: string): Promise<BotUserForToken> {
   const botId = generateBotUserId(orgId);
   const botEmail = generateBotUserEmail(orgId);
+
+  const state = await findBotUserForOrgState(db, orgId);
+  if (!state) {
+    throw new Error(`Organization not found: ${orgId}`);
+  }
+  if (state.user && isBlockedAccount(state.user)) {
+    throw new Error('Webhook bot user is blocked');
+  }
+  if (
+    state.user &&
+    state.isMember &&
+    state.user.api_token_pepper != null &&
+    state.user.api_token_pepper.trim().length > 0
+  ) {
+    return {
+      id: state.user.id,
+      api_token_pepper: state.user.api_token_pepper,
+      blocked_at: state.user.blocked_at,
+      blocked_reason: state.user.blocked_reason,
+    };
+  }
 
   const { user } = await provisionBotUserForOrg(db, {
     organizationId: orgId,

@@ -7,7 +7,6 @@ import {
   getWorkerDb,
   findUserForToken,
   findCreatorExecutionAuthorization,
-  organizationExists,
   ensureBotUserForOrg,
   type WorkerDb,
 } from '../db/queries.js';
@@ -139,12 +138,6 @@ export class TokenMintingService {
         isBot: false,
       };
     } else if (params.orgId) {
-      logger.info('Token minting: checking org exists', { orgId: params.orgId });
-      const orgExists = await organizationExists(db, params.orgId);
-      if (!orgExists) {
-        throw new Error(`Organization not found: ${params.orgId}`);
-      }
-
       logger.info('Token minting: ensuring bot user', { orgId: params.orgId });
       const botUser = await ensureBotUserForOrg(db, params.orgId);
       if (isBlockedAccount(botUser)) {

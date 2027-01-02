@@ -1,4 +1,4 @@
-import { kilocode_users, organization_memberships } from '@kilocode/db/schema';
+import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
@@ -8,6 +8,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import {
   ensureBotUserForOrg,
+  findBotUserForOrgState,
   findCreatorExecutionAuthorization,
   generateBotUserEmail,
   generateBotUserId,
@@ -167,6 +168,9 @@ function fakeProvisioningDb(handlers: {
           builder.table = table;
           return builder;
         },
+        leftJoin() {
+          return builder;
+        },
         where() {
           return builder;
         },
@@ -221,6 +225,25 @@ function fakeProvisioningDb(handlers: {
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001';
 
+type JoinedBotStateRow = {
+  userId: string | null;
+  api_token_pepper: string | null;
+  blocked_at: string | null;
+  blocked_reason: string | null;
+  membershipId: string | null;
+};
+
+function joinedBotState(overrides: Partial<JoinedBotStateRow> = {}): JoinedBotStateRow {
+  return {
+    userId: null,
+    api_token_pepper: null,
+    blocked_at: null,
+    blocked_reason: null,
+    membershipId: null,
+    ...overrides,
+  };
+}
+
 function persistedBot(values: Record<string, unknown>, overrides: Record<string, unknown> = {}) {
   return {
     id: values.id,
@@ -243,12 +266,118 @@ function persistedBot(values: Record<string, unknown>, overrides: Record<string,
   };
 }
 
+describe('findBotUserForOrgState', () => {
+  it('resolves organization, bot user, and membership in a single query', async () => {
+    const botId = generateBotUserId(ORG_ID);
+    const { db, chain } = fakeDb([
+      {
+        userId: botId,
+        api_token_pepper: 'pepper-1',
+        blocked_at: null,
+        blocked_reason: null,
+        membershipId: 'membership-1',
+      },
+    ]);
+
+    await expect(findBotUserForOrgState(db, ORG_ID)).resolves.toEqual({
+      user: {
+        id: botId,
+        api_token_pepper: 'pepper-1',
+        blocked_at: null,
+        blocked_reason: null,
+      },
+      isMember: true,
+    });
+    expect(chain.select).toHaveBeenCalledTimes(1);
+    expect(chain.leftJoin).toHaveBeenCalledTimes(2);
+    expect(chain.where).toHaveBeenCalledTimes(1);
+    expect(chain.limit).toHaveBeenCalledTimes(1);
+  });
+
+  it('filters the bot user join on id and is_bot and the live organization', async () => {
+    const botId = generateBotUserId(ORG_ID);
+    const { db, chain } = fakeDb([]);
+
+    await findBotUserForOrgState(db, ORG_ID);
+
+    const userJoin = new PgDialect().sqlToQuery(chain.leftJoin.mock.calls[0]?.[1] as SQL);
+    expect(userJoin.sql).toContain('"kilocode_users"."id" =');
+    expect(userJoin.sql).toContain('"kilocode_users"."is_bot" =');
+    expect(userJoin.params).toContain(botId);
+    expect(userJoin.params).toContain(true);
+
+    const membershipJoin = new PgDialect().sqlToQuery(chain.leftJoin.mock.calls[1]?.[1] as SQL);
+    expect(membershipJoin.sql).toContain(
+      '"organization_memberships"."organization_id" = "organizations"."id"'
+    );
+    expect(membershipJoin.sql).toContain('"organization_memberships"."kilo_user_id" =');
+    expect(membershipJoin.params).toContain(botId);
+
+    expect(renderSql(chain.where.mock.calls[0]?.[0])).toContain(LIVE_ORGANIZATION_SQL);
+  });
+
+  it('returns null when the active organization is absent', async () => {
+    const { db } = fakeDb([]);
+
+    await expect(findBotUserForOrgState(db, ORG_ID)).resolves.toBeNull();
+  });
+
+  it('reports a missing bot user and non-membership from the organization row', async () => {
+    const { db } = fakeDb([joinedBotState()]);
+
+    await expect(findBotUserForOrgState(db, ORG_ID)).resolves.toEqual({
+      user: null,
+      isMember: false,
+    });
+  });
+});
+
 describe('ensureBotUserForOrg', () => {
+  it('returns the existing bot and membership from a single query without writes', async () => {
+    const botId = generateBotUserId(ORG_ID);
+    const pepper = 'a'.repeat(64);
+    const { db, calls } = fakeProvisioningDb({
+      select: call =>
+        call.table === organizations
+          ? [
+              joinedBotState({
+                userId: botId,
+                api_token_pepper: pepper,
+                membershipId: 'membership-1',
+              }),
+            ]
+          : [],
+    });
+
+    await expect(ensureBotUserForOrg(db, ORG_ID)).resolves.toEqual({
+      id: botId,
+      api_token_pepper: pepper,
+      blocked_at: null,
+      blocked_reason: null,
+    });
+    expect(calls.select).toHaveLength(1);
+    expect(calls.insert).toHaveLength(0);
+    expect(calls.update).toHaveLength(0);
+  });
+
+  it('rejects a missing or soft-deleted organization in one query with zero writes', async () => {
+    const { db, calls } = fakeProvisioningDb({
+      select: () => [],
+    });
+
+    await expect(ensureBotUserForOrg(db, ORG_ID)).rejects.toThrow(
+      `Organization not found: ${ORG_ID}`
+    );
+    expect(calls.select).toHaveLength(1);
+    expect(calls.insert).toHaveLength(0);
+    expect(calls.update).toHaveLength(0);
+  });
+
   it('persists the shared bot defaults and returns the inserted row', async () => {
     const botId = generateBotUserId(ORG_ID);
     const persistedPepper = 'c'.repeat(64);
     const { db, calls } = fakeProvisioningDb({
-      select: () => [],
+      select: call => (call.table === organizations ? [joinedBotState()] : []),
       insert: call => {
         if (call.table === kilocode_users) {
           return [persistedBot(call.values, { api_token_pepper: persistedPepper })];
@@ -294,19 +423,51 @@ describe('ensureBotUserForOrg', () => {
     ]);
   });
 
-  it('rejects a blocked bot before adding membership or rotating its pepper', async () => {
+  it('rejects a blocked bot immediately after the joined lookup with zero writes', async () => {
     const botId = generateBotUserId(ORG_ID);
-    const blocked = persistedBot(
-      { id: botId, api_token_pepper: null },
-      { blocked_at: '2026-10-01T00:00:00.000Z' }
-    );
     const { db, calls } = fakeProvisioningDb({
-      select: () => [blocked],
+      select: call =>
+        call.table === organizations
+          ? [
+              joinedBotState({
+                userId: botId,
+                api_token_pepper: null,
+                blocked_at: '2026-10-01T00:00:00.000Z',
+              }),
+            ]
+          : [],
     });
 
     await expect(ensureBotUserForOrg(db, ORG_ID)).rejects.toThrow('Webhook bot user is blocked');
+    expect(calls.select).toHaveLength(1);
     expect(calls.insert).toHaveLength(0);
     expect(calls.update).toHaveLength(0);
+  });
+
+  it('delegates to provisioning when the bot membership is missing', async () => {
+    const botId = generateBotUserId(ORG_ID);
+    const pepper = 'a'.repeat(64);
+    const existing = persistedBot({ id: botId, api_token_pepper: pepper });
+    const { db, calls } = fakeProvisioningDb({
+      select: call => {
+        if (call.table === organizations) {
+          return [joinedBotState({ userId: botId, api_token_pepper: pepper })];
+        }
+        if (call.table === kilocode_users) return [existing];
+        return [];
+      },
+      insert: () => [{ id: 'membership-1' }],
+    });
+
+    await expect(ensureBotUserForOrg(db, ORG_ID)).resolves.toEqual({
+      id: botId,
+      api_token_pepper: pepper,
+      blocked_at: null,
+      blocked_reason: null,
+    });
+    expect(calls.insert.filter(call => call.table === kilocode_users)).toHaveLength(0);
+    expect(calls.insert.filter(call => call.table === organization_memberships)).toHaveLength(1);
+    expect(calls.select.length).toBeGreaterThan(1);
   });
 
   it('recovers from a concurrent bot insert and reuses its row', async () => {
@@ -315,6 +476,7 @@ describe('ensureBotUserForOrg', () => {
     let userSelects = 0;
     const { db, calls } = fakeProvisioningDb({
       select: call => {
+        if (call.table === organizations) return [joinedBotState()];
         if (call.table !== kilocode_users) return [];
         userSelects++;
         return userSelects === 1 ? [] : [existing];
@@ -346,6 +508,15 @@ describe('ensureBotUserForOrg', () => {
     let backfilledPepper: string | undefined;
     const { db, calls } = fakeProvisioningDb({
       select: call => {
+        if (call.table === organizations) {
+          return [
+            joinedBotState({
+              userId: botId,
+              api_token_pepper: null,
+              membershipId: 'membership-1',
+            }),
+          ];
+        }
         if (call.table === kilocode_users) return [legacy];
         return [];
       },
@@ -371,6 +542,15 @@ describe('ensureBotUserForOrg', () => {
     let userSelects = 0;
     const { db, calls } = fakeProvisioningDb({
       select: call => {
+        if (call.table === organizations) {
+          return [
+            joinedBotState({
+              userId: botId,
+              api_token_pepper: null,
+              membershipId: 'membership-1',
+            }),
+          ];
+        }
         if (call.table !== kilocode_users) return [];
         userSelects++;
         return userSelects === 1 ? [legacy] : [winner];
@@ -392,7 +572,18 @@ describe('ensureBotUserForOrg', () => {
       const botId = generateBotUserId(ORG_ID);
       const legacy = persistedBot({ id: botId, api_token_pepper: blankPepper });
       const { db, calls } = fakeProvisioningDb({
-        select: call => (call.table === kilocode_users ? [legacy] : []),
+        select: call => {
+          if (call.table === organizations) {
+            return [
+              joinedBotState({
+                userId: botId,
+                api_token_pepper: blankPepper,
+                membershipId: 'membership-1',
+              }),
+            ];
+          }
+          return call.table === kilocode_users ? [legacy] : [];
+        },
         insert: () => [{ id: 'membership-1' }],
         update: () => [],
       });

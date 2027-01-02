@@ -189,6 +189,22 @@ function capturingDb(captured: string[]): D1Database {
   return proxy as D1Database;
 }
 
+/** A D1 binding that counts every round trip and records every statement it prepares. */
+function countingDb(onRoundTrip: () => void, captured: string[] = []): D1Database {
+  const base = sqliteD1(sqlite, onRoundTrip);
+  const proxy = new Proxy(base, {
+    get(target, property) {
+      if (property === 'prepare')
+        return (sql: string) => {
+          captured.push(sql);
+          return target.prepare(sql);
+        };
+      return Reflect.get(target, property);
+    },
+  });
+  return proxy as D1Database;
+}
+
 /** The `EXPLAIN QUERY PLAN` details of one statement, newline-joined. */
 function queryPlan(sql: string): string {
   return (sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[])
@@ -475,6 +491,63 @@ describe('paid billing outbox', () => {
     expect(detail).toContain('IX_paid_benchmark_billing_outbox_request_pending');
   });
 
+  it('prefetches every claimed request in one json_each query and skips the read when idle', async () => {
+    const OTHER_REQUEST_ID = '44444444-4444-4444-8444-444444444444';
+    seedRequest('completed');
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+        VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 0, NULL, ?)`
+      )
+      .run(REQUEST_ID, AT);
+    seedExtraCompletedRequest(OTHER_REQUEST_ID);
+    seedReadyProfile('vendor/alpha', 'run-ready');
+    seedOutbox(`pins:${REQUEST_ID}`, REQUEST_ID);
+    seedOutbox(`pins:${OTHER_REQUEST_ID}`, OTHER_REQUEST_ID);
+
+    const pinFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const parsed = CustomRouterPoolPinsRequestSchema.parse(
+        typeof init?.body === 'string' ? JSON.parse(init.body) : null
+      );
+      return json({
+        routerId: parsed.routerId,
+        poolUnchanged: true,
+        applied: parsed.aliases.map(alias => ({
+          model: alias.model,
+          target: alias.target,
+          pinnedAt: AT,
+        })),
+        skipped: [],
+      });
+    }) as typeof fetch;
+
+    const captured: string[] = [];
+    const summary = await drainPaidBillingOutbox(env(countingDb(() => {}, captured)), {
+      limit: 10,
+      fetchImpl: pinFetch,
+      now: 0,
+    });
+    expect(summary).toEqual({ delivered: 2, retried: 0, abandoned: 0, pinned: 2 });
+    const requestReads = captured.filter(
+      sql => sql.includes('FROM paid_benchmark_requests') && sql.includes('json_each')
+    );
+    expect(requestReads).toHaveLength(1);
+    expect(captured.some(sql => sql.includes('FROM paid_benchmark_requests WHERE id = ?'))).toBe(
+      false
+    );
+
+    const idleCaptured: string[] = [];
+    expect(
+      await drainPaidBillingOutbox(env(countingDb(() => {}, idleCaptured)), {
+        limit: 10,
+        now: 0,
+      })
+    ).toEqual({ delivered: 0, retried: 0, abandoned: 0, pinned: 0 });
+    expect(idleCaptured.some(sql => sql.includes('FROM paid_benchmark_requests'))).toBe(false);
+  });
+
   it('delivers a pin intent and leaves no monetary intent to send', async () => {
     seedRequest('completed');
     sqlite
@@ -732,11 +805,25 @@ describe('paid billing outbox', () => {
       .run(REQUEST_ID, AT);
     for (const requestId of requestIds.slice(1)) seedExtraCompletedRequest(requestId);
     seedReadyProfile('vendor/alpha', 'run-ready');
-    // The first claimed row fails on its D1 read; the next four occupy every other worker.
+    // The first claimed request's quote read fails; the next four occupy every other worker.
     const failingRequestId = requestIds[0]!;
+    const failingQuoteId = '55555555-5555-4555-8555-555555555555';
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_quotes
+          (id, owner_type, owner_id, router, router_id, pool_version, engine_identity, context,
+            plan, estimate_microdollars, maximum_microdollars, plan_cases, expires_at,
+            created_at, updated_at)
+        VALUES (?, 'user', 'user-1', 'efficient', ?, 'pool-v1', 'engine-test', '{}', ?, 20000,
+          20000, 3, '2026-01-02T00:00:00.000Z', ?, ?)`
+      )
+      .run(failingQuoteId, ROUTER_ID, JSON.stringify(PLAN), AT, AT);
+    sqlite
+      .prepare('UPDATE paid_benchmark_requests SET quote_id = ? WHERE id = ?')
+      .run(failingQuoteId, failingRequestId);
     for (const requestId of requestIds) seedOutbox(`pins:${requestId}`, requestId);
 
-    const readSql = 'SELECT * FROM paid_benchmark_requests WHERE id = ?';
+    const readSql = 'SELECT * FROM paid_benchmark_quotes WHERE id = ?';
     let notifyError!: () => void;
     const errorObserved = new Promise<void>(resolve => {
       notifyError = resolve;
@@ -753,7 +840,7 @@ describe('paid billing outbox', () => {
               if (stmtProperty !== 'bind') return Reflect.get(stmt, stmtProperty, stmt);
               return (...values: unknown[]) => {
                 const bound = stmt.bind(...(values as never[]));
-                if (values[0] !== failingRequestId) return bound;
+                if (values[0] !== failingQuoteId) return bound;
                 return new Proxy(bound, {
                   get(boundStmt, boundProperty) {
                     if (boundProperty !== 'first')
@@ -1271,6 +1358,39 @@ describe('paid billing outbox', () => {
 });
 
 describe('paid pool pins', () => {
+  it('batches usable-target and profile reads and evaluates run liveness inline in two round trips', async () => {
+    seedRequest('completed');
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+        VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 20000, NULL, ?)`
+      )
+      .run(REQUEST_ID, AT);
+    seedRun('run-live', 'running');
+    seedRunningProfile('vendor/alpha', 'run-live');
+    const request = await readPaidBenchmarkRequest(db, REQUEST_ID);
+    if (!request) throw new Error('request missing');
+    let roundTrips = 0;
+    const captured: string[] = [];
+    const counted = countingDb(() => {
+      roundTrips += 1;
+    }, captured);
+    expect(await publishPaidPoolPins(env(counted), request)).toEqual({
+      outcome: 'pending',
+      reason: 'serving_evidence_pending',
+      applied: 0,
+      pinOnly: false,
+    });
+    expect(roundTrips).toBe(2);
+    expect(captured.some(sql => sql.includes('FROM paid_benchmark_request_cases'))).toBe(true);
+    const profileSql = captured.find(sql => sql.includes('FROM benchmark_profiles'));
+    expect(profileSql).toBeDefined();
+    expect(profileSql).toContain('FROM benchmark_runs AS run');
+    expect(captured.some(sql => /^\s*SELECT run\.id FROM benchmark_runs\b/.test(sql))).toBe(false);
+  });
+
   it('probes only deduplicated alias targets through the covering pair index', async () => {
     seedRequest('completed');
     sqlite

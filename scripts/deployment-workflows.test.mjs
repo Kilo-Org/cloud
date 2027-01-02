@@ -89,6 +89,87 @@ test('UTS migration calls queue without replacing pending CI receipts', () => {
   });
 });
 
+// Main pushes must not spend runner minutes warming caches every consumer
+// already builds on a miss, and manual or scheduled main runs must never
+// cancel or displace one another.
+test('push cache warming is manual only and non-PR runs never cancel each other', () => {
+  const warm = workflow('warm-main-caches');
+  assert.deepEqual(Object.keys(warm.on), ['workflow_dispatch']);
+  assert.equal(warm.on.push, undefined, 'no push trigger warms caches on main');
+  assert.equal(warm.concurrency, undefined, 'manual cache warming takes no shared slot');
+
+  const seed = workflow('publish-ci-pnpm-seed');
+  assert.deepEqual(Object.keys(seed.on).sort(), ['push', 'schedule', 'workflow_dispatch']);
+  assert.equal(seed.concurrency['cancel-in-progress'], false);
+  assert.equal(
+    seed.concurrency.queue,
+    'max',
+    'pending seed publishes queue instead of being replaced by a newer run'
+  );
+
+  const evaluate = (template, context) => {
+    const match = /^\$\{\{([\s\S]*)\}\}$/.exec(String(template).trim());
+    assert.ok(match, `expected an expression: ${template}`);
+    return evaluateExpression(match[1].trim(), context);
+  };
+  const render = (template, context) =>
+    String(template).replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expression) =>
+      String(evaluateExpression(expression.trim(), context))
+    );
+
+  const codeql = workflow('codeql');
+  assert.deepEqual(Object.keys(codeql.on), ['workflow_dispatch']);
+  const codeqlRun = runId => ({
+    github: {
+      workflow: 'CodeQL',
+      event_name: 'workflow_dispatch',
+      run_id: runId,
+      ref: 'refs/heads/main',
+    },
+  });
+  assert.equal(codeql.concurrency['cancel-in-progress'], false);
+  assert.notEqual(
+    render(codeql.concurrency.group, codeqlRun(100)),
+    render(codeql.concurrency.group, codeqlRun(101)),
+    'each manual CodeQL dispatch takes a unique run group'
+  );
+
+  const setupSmoke = workflow('setup-smoke');
+  assert.deepEqual(Object.keys(setupSmoke.on).sort(), [
+    'pull_request',
+    'schedule',
+    'workflow_dispatch',
+  ]);
+  const setupRun = (event_name, runId, ref = 'refs/heads/main') => ({
+    github: { workflow: 'Setup Smoke', event_name, run_id: runId, ref },
+  });
+  for (const event_name of ['schedule', 'workflow_dispatch']) {
+    const first = setupRun(event_name, 200);
+    const second = setupRun(event_name, 201);
+    assert.notEqual(
+      render(setupSmoke.concurrency.group, first),
+      render(setupSmoke.concurrency.group, second),
+      `${event_name} runs take unique run groups`
+    );
+    assert.equal(
+      evaluate(setupSmoke.concurrency['cancel-in-progress'], first),
+      false,
+      `${event_name} never cancels an in-progress run`
+    );
+  }
+  const pullRequest = setupRun('pull_request', 202, 'refs/pull/7/merge');
+  assert.equal(
+    evaluate(setupSmoke.concurrency['cancel-in-progress'], pullRequest),
+    true,
+    'a new PR commit still supersedes its in-progress smoke run'
+  );
+  assert.equal(
+    render(setupSmoke.concurrency.group, pullRequest),
+    render(setupSmoke.concurrency.group, setupRun('pull_request', 203, 'refs/pull/7/merge')),
+    'pull request runs share one slot per PR ref'
+  );
+});
+
 test('either manual Worker deploy refuses UTS without the exact SHA migration result', () => {
   const cwd = fileURLToPath(new URL('../', import.meta.url));
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();

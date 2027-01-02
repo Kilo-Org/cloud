@@ -86,6 +86,14 @@ export const derivePendingWorkflowSettingsView = (
     kind: 'list',
   };
 
+const isWorkflowApprovedOrFalse = async (workflow: AgentWorkflow): Promise<boolean> => {
+  try {
+    return await isWorkflowApproved(workflow);
+  } catch {
+    return false;
+  }
+};
+
 export const deriveWorkflowSettingsView = async (
   input: WorkflowSettingsViewInput
 ): Promise<WorkflowSettingsView> => {
@@ -93,14 +101,12 @@ export const deriveWorkflowSettingsView = async (
   if (nonListView !== undefined) {
     return nonListView;
   }
-  const sorted = sortByUpdatedAtDesc(input.workflows);
-  const approvals = await Promise.all(sorted.map(workflow => isWorkflowApproved(workflow)));
-  return {
-    items: sorted.map((entry, index) =>
-      toWorkflowSettingsListItem(entry, approvals[index] ?? false)
-    ),
-    kind: 'list',
-  };
+  const items = await Promise.all(
+    sortByUpdatedAtDesc(input.workflows).map(async entry =>
+      toWorkflowSettingsListItem(entry, await isWorkflowApprovedOrFalse(entry))
+    )
+  );
+  return { items, kind: 'list' };
 };
 
 export const deriveWorkflowRunDisabledReason = ({

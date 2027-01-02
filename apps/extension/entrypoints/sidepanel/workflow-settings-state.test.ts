@@ -1,5 +1,5 @@
 /* eslint-disable sort-keys */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { hashWorkflowScript } from '@/src/shared/agent-workflows';
 import type { AgentWorkflow } from '@/src/shared/agent-workflows';
 import {
@@ -113,6 +113,24 @@ describe('workflow settings view selection', () => {
         ],
       })
     ).resolves.toMatchObject({ items: [{ isApproved: false }], kind: 'list' });
+  });
+
+  it('falls back to unapproved when approval hashing fails', async () => {
+    const approvedScriptHash = await hashWorkflowScript('return 1;');
+    const digestSpy = vi
+      .spyOn(globalThis.crypto.subtle, 'digest')
+      .mockRejectedValueOnce(new Error('hashing unavailable'));
+    try {
+      await expect(
+        deriveWorkflowSettingsView({
+          isLoaded: true,
+          loadError: false,
+          workflows: [workflow({ approvedScriptHash })],
+        })
+      ).resolves.toMatchObject({ items: [{ isApproved: false }], kind: 'list' });
+    } finally {
+      digestSpy.mockRestore();
+    }
   });
 
   it('approves workflows whose stored hash matches the script', async () => {

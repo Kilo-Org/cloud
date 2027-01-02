@@ -1,6 +1,6 @@
 import { useAtomValue, useSetAtom } from 'jotai';
 import type { JSX } from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { runningConversationIdsAtom } from './agent-chat-atoms';
 import { DEFAULT_WORKFLOW_SETTINGS } from '@/src/shared/agent-workflows';
 import type { AgentWorkflowSettings } from '@/src/shared/agent-workflows';
@@ -107,6 +107,8 @@ export const WorkflowSettings = (): JSX.Element => {
   const { isLoaded, loadError, reload, workflows } = useAgentWorkflows();
   const pendingView = derivePendingWorkflowSettingsView({ isLoaded, loadError, workflows });
   const workflowSnapshot = JSON.stringify(workflows);
+  const workflowsRef = useRef(workflows);
+  workflowsRef.current = workflows;
   const [resolvedView, setResolvedView] = useState<{
     snapshot: string;
     view: WorkflowSettingsView;
@@ -119,9 +121,20 @@ export const WorkflowSettings = (): JSX.Element => {
     }
     let cancelled = false;
     void (async () => {
-      let nextView = derivePendingWorkflowSettingsView({ isLoaded, loadError, workflows });
+      // Equal-content array recreations keep this effect running.
+      // The latest array is read from the ref without restarting hashing.
+      const currentWorkflows = workflowsRef.current;
+      let nextView = derivePendingWorkflowSettingsView({
+        isLoaded,
+        loadError,
+        workflows: currentWorkflows,
+      });
       try {
-        nextView = await deriveWorkflowSettingsView({ isLoaded, loadError, workflows });
+        nextView = await deriveWorkflowSettingsView({
+          isLoaded,
+          loadError,
+          workflows: currentWorkflows,
+        });
       } catch {
         // Keep the conservative unapproved list when hashing fails.
       }
@@ -132,7 +145,7 @@ export const WorkflowSettings = (): JSX.Element => {
     return () => {
       cancelled = true;
     };
-  }, [isLoaded, loadError, pendingView.kind, resolvedSnapshot, workflowSnapshot, workflows]);
+  }, [isLoaded, loadError, pendingView.kind, resolvedSnapshot, workflowSnapshot]);
 
   let view: WorkflowSettingsView = pendingView;
   if (pendingView.kind === 'list') {

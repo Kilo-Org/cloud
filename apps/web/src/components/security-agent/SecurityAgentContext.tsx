@@ -19,6 +19,8 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 import type { SecurityRemediationAdmissionRejectionReason } from '@kilocode/worker-utils/security-remediation-policy';
 import {
   getSecurityCommandFailureMessage,
+  isActiveSecurityCommand,
+  SECURITY_COMMAND_FAILURE_RESULT_CODE,
   SECURITY_COMMAND_STATUS_BATCH_LIMIT,
   type SecurityCommandType,
 } from '@kilocode/app-shared/security-agent';
@@ -261,7 +263,7 @@ export type SecurityAgentCommand = {
 };
 
 export function isActiveSecurityAgentCommand(command: SecurityAgentCommand): boolean {
-  return command.status === 'accepted' || command.status === 'running';
+  return isActiveSecurityCommand(command);
 }
 
 function areSecurityAgentCommandsEqual(
@@ -531,8 +533,8 @@ export function getSecurityAgentCommandGitHubError(
   command: SecurityAgentCommand
 ): string | undefined {
   if (
-    command.resultCode !== 'GITHUB_AUTH_INVALID' &&
-    command.resultCode !== 'GITHUB_TOKEN_UNAVAILABLE'
+    command.resultCode !== SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_AUTH_INVALID &&
+    command.resultCode !== SECURITY_COMMAND_FAILURE_RESULT_CODE.GITHUB_TOKEN_UNAVAILABLE
   ) {
     return undefined;
   }

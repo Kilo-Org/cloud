@@ -2,6 +2,7 @@ import {
   createSecurityAgentCommand,
   markSecurityAgentCommandQueueAdmissionFailed,
 } from '@kilocode/db';
+import type * as DbModule from '@kilocode/db';
 import { getWorkerDb } from '@kilocode/db/client';
 import { STS_ISSUERS, STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
@@ -23,10 +24,14 @@ import { dispatchDueOwners } from './dispatcher.js';
 import worker from './index.js';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token.test-fixture';
 
-vi.mock('@kilocode/db', () => ({
-  createSecurityAgentCommand: vi.fn(),
-  markSecurityAgentCommandQueueAdmissionFailed: vi.fn(),
-}));
+vi.mock('@kilocode/db', async importOriginal => {
+  const { SECURITY_COMMAND_FAILURE_RESULT_CODE } = await importOriginal<typeof DbModule>();
+  return {
+    createSecurityAgentCommand: vi.fn(),
+    markSecurityAgentCommandQueueAdmissionFailed: vi.fn(),
+    SECURITY_COMMAND_FAILURE_RESULT_CODE,
+  };
+});
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
 vi.mock('./dispatcher.js', () => ({ dispatchDueOwners: vi.fn() }));
 vi.mock('./remediation.js', async importOriginal => ({

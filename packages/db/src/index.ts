@@ -49,6 +49,23 @@ export {
   type PostgresConnectionTarget,
 } from './database-url';
 export {
+  isActiveSecurityCommandStatus,
+  isTerminalSecurityCommandStatus,
+  SECURITY_COMMAND_ACTIVE_STATUS_SQL,
+  SECURITY_COMMAND_ACTIVE_STATUSES,
+  SECURITY_COMMAND_FAILURE_RESULT_CODE,
+  SECURITY_COMMAND_FAILURE_RESULT_CODES,
+  SECURITY_COMMAND_STATUS_SQL,
+  SECURITY_COMMAND_STATUSES,
+  SECURITY_COMMAND_TERMINAL_STATUS_SQL,
+  SECURITY_COMMAND_TERMINAL_STATUSES,
+  type SecurityCommandActiveStatus,
+  type SecurityCommandFailureCategory,
+  type SecurityCommandFailureResultCode,
+  type SecurityCommandStatus,
+  type SecurityCommandTerminalStatus,
+} from '@kilocode/app-shared/security-agent';
+export {
   createOrFindSecurityAgentCommandByOperationKey,
   createSecurityAgentCommand,
   deleteRetainedSecurityAgentCommands,

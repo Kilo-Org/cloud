@@ -6,6 +6,59 @@ export const SECURITY_COMMAND_TYPES = [
 ] as const;
 export type SecurityCommandType = (typeof SECURITY_COMMAND_TYPES)[number];
 
+// Canonical security agent command lifecycle statuses, shared by the database
+// schema, repository SQL, workers, and web/mobile clients.
+export const SECURITY_COMMAND_STATUSES = [
+  'accepted',
+  'running',
+  'succeeded',
+  'failed',
+  'no_op',
+] as const;
+export type SecurityCommandStatus = (typeof SECURITY_COMMAND_STATUSES)[number];
+
+export const SECURITY_COMMAND_ACTIVE_STATUSES = [
+  'accepted',
+  'running',
+] as const satisfies readonly SecurityCommandStatus[];
+export type SecurityCommandActiveStatus = (typeof SECURITY_COMMAND_ACTIVE_STATUSES)[number];
+
+export const SECURITY_COMMAND_TERMINAL_STATUSES = [
+  'succeeded',
+  'failed',
+  'no_op',
+] as const satisfies readonly SecurityCommandStatus[];
+export type SecurityCommandTerminalStatus = (typeof SECURITY_COMMAND_TERMINAL_STATUSES)[number];
+
+export function isActiveSecurityCommandStatus(
+  status: string
+): status is SecurityCommandActiveStatus {
+  return SECURITY_COMMAND_ACTIVE_STATUSES.some(active => active === status);
+}
+
+export function isTerminalSecurityCommandStatus(
+  status: string
+): status is SecurityCommandTerminalStatus {
+  return SECURITY_COMMAND_TERMINAL_STATUSES.some(terminal => terminal === status);
+}
+
+function securityCommandStatusSqlList(statuses: readonly SecurityCommandStatus[]): string {
+  return statuses.map(status => `'${status}'`).join(', ');
+}
+
+/** SQL list literal derived from the ordered canonical status list. */
+export const SECURITY_COMMAND_STATUS_SQL = securityCommandStatusSqlList(SECURITY_COMMAND_STATUSES);
+
+/** SQL list literal derived from the active status subset for partial indexes and queries. */
+export const SECURITY_COMMAND_ACTIVE_STATUS_SQL = securityCommandStatusSqlList(
+  SECURITY_COMMAND_ACTIVE_STATUSES
+);
+
+/** SQL list literal derived from the terminal status subset for retention queries. */
+export const SECURITY_COMMAND_TERMINAL_STATUS_SQL = securityCommandStatusSqlList(
+  SECURITY_COMMAND_TERMINAL_STATUSES
+);
+
 // Maximum number of command ids accepted by securityAgent.getCommandStatuses
 // in a single request (server Zod validation and client batch sizes).
 export const SECURITY_COMMAND_STATUS_BATCH_LIMIT = 100;
@@ -81,7 +134,7 @@ export type SecurityCommand = {
 };
 
 export function isActiveSecurityCommand(command: SecurityCommand): boolean {
-  return command.status === 'accepted' || command.status === 'running';
+  return isActiveSecurityCommandStatus(command.status);
 }
 
 export function mergeTrackedCommandIds(
@@ -195,6 +248,11 @@ const failureDescriptorByResultCode: Readonly<Record<string, SecurityCommandFail
 export const SECURITY_COMMAND_FAILURE_RESULT_CODES = Object.keys(
   FAILURE_DESCRIPTOR_BY_RESULT_CODE
 ) as readonly SecurityCommandFailureResultCode[];
+
+/** Typed lookup map so writers reference curated failure codes without raw literals. */
+export const SECURITY_COMMAND_FAILURE_RESULT_CODE = Object.fromEntries(
+  SECURITY_COMMAND_FAILURE_RESULT_CODES.map(code => [code, code])
+) as { readonly [K in SecurityCommandFailureResultCode]: K };
 
 function lookupFailureDescriptor(
   resultCode: string | null | undefined

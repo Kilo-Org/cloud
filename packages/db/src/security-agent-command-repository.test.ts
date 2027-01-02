@@ -18,7 +18,16 @@ import {
   DEFAULT_RETAINED_SECURITY_AGENT_COMMAND_DELETE_LIMIT,
   deleteRetainedSecurityAgentCommands,
   listActiveSecurityAgentCommandsForOwner,
+  markSecurityAgentCommandQueueAdmissionFailed,
+  markSecurityAgentCommandRetriesExhausted,
+  reconcileStaleSecurityAgentCommands,
 } from './security-agent-command-repository';
+import {
+  SECURITY_COMMAND_ACTIVE_STATUS_SQL,
+  SECURITY_COMMAND_FAILURE_RESULT_CODE,
+  SECURITY_COMMAND_STATUS_SQL,
+  SECURITY_COMMAND_TERMINAL_STATUS_SQL,
+} from './index';
 
 const MIGRATION_TAG = '0503_security_agent_commands_active_indexes';
 const ORG_INDEX_NAME = 'idx_security_agent_commands_org_active_created';
@@ -98,6 +107,21 @@ describe('security_agent_commands active partial indexes', () => {
 
   it('keeps the pre-existing indexes and check constraints unchanged', () => {
     const config = getTableConfig(schema.security_agent_commands);
+    const statusCheck = config.checks.find(
+      check => check.name === 'security_agent_commands_status_check'
+    );
+    expect(statusCheck).toBeDefined();
+    if (!statusCheck) throw new Error('expected security_agent_commands_status_check');
+    const statusCheckQuery = new PgDialect().sqlToQuery(statusCheck.value);
+    expect(statusCheckQuery).toEqual({
+      sql: `"security_agent_commands"."status" IN (${SECURITY_COMMAND_STATUS_SQL})`,
+      params: [],
+    });
+    expect(SECURITY_COMMAND_STATUS_SQL).toBe(
+      "'accepted', 'running', 'succeeded', 'failed', 'no_op'"
+    );
+    expect(SECURITY_COMMAND_ACTIVE_STATUS_SQL).toBe("'accepted', 'running'");
+    expect(SECURITY_COMMAND_TERMINAL_STATUS_SQL).toBe("'succeeded', 'failed', 'no_op'");
     expect(config.indexes.map(index => index.config.name)).toEqual([
       'idx_security_agent_commands_org_created',
       'idx_security_agent_commands_user_created',
@@ -183,6 +207,58 @@ describe('listActiveSecurityAgentCommandsForOwner', () => {
     if (!query) throw new Error('expected a select query');
     expect(query.sql).toContain(`"security_agent_commands"."status" IN ('accepted', 'running')`);
     expect(query.params).toEqual(['owner-1']);
+  });
+});
+
+function recordingUpdateDb() {
+  const updates: Record<string, unknown>[] = [];
+
+  const db = {
+    update: () => ({
+      set: (values: Record<string, unknown>) => {
+        updates.push(values);
+        return {
+          where: () => ({
+            returning: () => Promise.resolve([]),
+          }),
+        };
+      },
+    }),
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: () => Promise.resolve([]),
+        }),
+      }),
+    }),
+  } as unknown as Pick<WorkerDb, 'delete' | 'insert' | 'select' | 'update'>;
+
+  return { db, updates };
+}
+
+describe('security agent command failure result codes', () => {
+  it('records canonical curated failure result codes on transitions', async () => {
+    const recorder = recordingUpdateDb();
+
+    await markSecurityAgentCommandQueueAdmissionFailed(recorder.db, 'command-1');
+    await markSecurityAgentCommandRetriesExhausted(recorder.db, 'command-2');
+    await reconcileStaleSecurityAgentCommands(recorder.db, {
+      acceptedBefore: new Date('2026-04-01T11:00:00.000Z'),
+      runningBefore: new Date('2026-04-01T11:30:00.000Z'),
+    });
+
+    expect(recorder.updates.map(update => update.result_code)).toEqual([
+      SECURITY_COMMAND_FAILURE_RESULT_CODE.QUEUE_ADMISSION_FAILED,
+      SECURITY_COMMAND_FAILURE_RESULT_CODE.QUEUE_RETRIES_EXHAUSTED,
+      SECURITY_COMMAND_FAILURE_RESULT_CODE.COMMAND_STALLED,
+      SECURITY_COMMAND_FAILURE_RESULT_CODE.COMMAND_STALLED,
+    ]);
+    expect(recorder.updates.map(update => update.result_code)).toEqual([
+      'QUEUE_ADMISSION_FAILED',
+      'QUEUE_RETRIES_EXHAUSTED',
+      'COMMAND_STALLED',
+      'COMMAND_STALLED',
+    ]);
   });
 });
 

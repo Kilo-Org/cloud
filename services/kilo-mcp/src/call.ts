@@ -35,6 +35,7 @@ import {
   type SearchResult,
 } from './types';
 import { traceHeaders, type TraceContext } from './trace';
+import { diagnosticErrorCode, diagnosticErrorName } from './diagnostic-error';
 import { exceedsDeclaredContentLength, readBoundedReaderBytes } from './bounded-body';
 import { createToolSchemaCache } from './tool-schema-cache';
 import {
@@ -810,29 +811,6 @@ function ambiguousMutationFailure(path: string, options?: ErrorOptions): JsonRpc
     { path, ambiguous: true },
     options
   );
-}
-
-const SAFE_ERROR_CODE = /^[A-Z][A-Z0-9_]{0,40}$/;
-const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
-
-/**
- * Extract only a bounded machine error code (for example `ECONNREFUSED` from
- * a fetch `cause.code`) for structured diagnostics. Never returns messages or
- * arbitrary thrown values, which may contain URLs, tokens, or payload text.
- */
-function diagnosticErrorCode(error: unknown): string | undefined {
-  const candidates = [error, (error as { cause?: unknown } | null)?.cause];
-  for (const candidate of candidates) {
-    if (typeof candidate !== 'object' || candidate === null) continue;
-    const code = (candidate as { code?: unknown }).code;
-    if (typeof code === 'string' && SAFE_ERROR_CODE.test(code)) return code;
-  }
-  return undefined;
-}
-
-function diagnosticErrorName(error: unknown): string {
-  if (error instanceof Error && SAFE_ERROR_NAME.test(error.name)) return error.name;
-  return 'NonError';
 }
 
 /**

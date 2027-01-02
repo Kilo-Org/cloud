@@ -3,7 +3,7 @@ import {
   type AutoRouter,
   type BenchmarkPair,
 } from '@kilocode/auto-routing-contracts';
-import { getTableColumns, sql, type SQL } from 'drizzle-orm';
+import { getTableColumns } from 'drizzle-orm';
 import type { DrizzleD1Database } from 'drizzle-orm/d1';
 import { caseResults, profileAttemptHistory } from './db-schema';
 import {
@@ -251,65 +251,6 @@ export type ProfileFailurePair = {
   variant: string;
   engineIdentity: string;
 };
-
-/**
- * Failed attempts in the current streak, counted across repetition counts, ending with
- * the attempt just recorded. The streak starts after the newest `progress`/`reset` marker
- * for the pair at this engine — progress being any run that completed a new valid case,
- * reset being an explicit re-admission. Nothing row-local bounds the streak: a row's
- * `first_failed_at` belongs to one repetition count, and counting from it would drop
- * failures recorded on a sibling repetition row.
- */
-export function profileFailureStreakExpression(pair: ProfileFailurePair): SQL<number> {
-  const latestMarker = (outcome: 'progress' | 'reset', column: 'attempted_at' | 'run_id') => sql`
-    (SELECT marker.${sql.raw(column)}
-     FROM ${profileAttemptHistory} AS marker
-     WHERE marker.router = attempt.router
-       AND marker.model = attempt.model
-       AND marker.variant = attempt.variant
-       AND marker.engine_identity = attempt.engine_identity
-       AND marker.outcome = '${sql.raw(outcome)}'
-     ORDER BY marker.attempted_at DESC, marker.run_id DESC
-     LIMIT 1)`;
-  // Each marker outcome is a separate DESC LIMIT 1 seek so the covering index
-  // (pair, outcome, attempted_at, run_id) supplies the newest marker for both
-  // without a temp sort, and the row-value predicate keeps the failed-attempt scan
-  // on the same index as a (attempted_at, run_id) range seek.
-  return sql<number>`(
-    SELECT COUNT(*) FROM ${profileAttemptHistory} AS attempt
-    WHERE attempt.router = ${pair.router}
-      AND attempt.model = ${pair.model}
-      AND attempt.variant = ${pair.variant}
-      AND attempt.engine_identity = ${pair.engineIdentity}
-      AND attempt.outcome = 'failed'
-      AND (attempt.attempted_at, attempt.run_id) > (
-        SELECT
-          CASE
-            WHEN p.progress_at IS NULL AND p.reset_at IS NULL THEN ''
-            WHEN p.reset_at IS NULL THEN p.progress_at
-            WHEN p.progress_at IS NULL THEN p.reset_at
-            WHEN (p.progress_at, p.progress_run_id) >= (p.reset_at, p.reset_run_id)
-              THEN p.progress_at
-            ELSE p.reset_at
-          END,
-          CASE
-            WHEN p.progress_at IS NULL AND p.reset_at IS NULL THEN ''
-            WHEN p.reset_at IS NULL THEN p.progress_run_id
-            WHEN p.progress_at IS NULL THEN p.reset_run_id
-            WHEN (p.progress_at, p.progress_run_id) >= (p.reset_at, p.reset_run_id)
-              THEN p.progress_run_id
-            ELSE p.reset_run_id
-          END
-        FROM (
-          SELECT
-            ${latestMarker('progress', 'attempted_at')} AS progress_at,
-            ${latestMarker('progress', 'run_id')} AS progress_run_id,
-            ${latestMarker('reset', 'attempted_at')} AS reset_at,
-            ${latestMarker('reset', 'run_id')} AS reset_run_id
-        ) AS p
-      )
-  )`;
-}
 
 export type ProfileAttemptRowInput = {
   pair: ProfileFailurePair;

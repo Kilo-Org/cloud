@@ -408,8 +408,10 @@ function serverRuntimeDirectory(env: Readonly<Record<string, string>>): string {
 function wrapperServerRuntimeDirectory(override: string | undefined): string {
   const candidate =
     usableRuntimeRoot(override) ??
-    (process.platform === 'linux' && process.getuid?.() === 0 && existsSync('/run')
-      ? '/run/kilo-wrapper-env'
+    (process.platform === 'linux'
+      ? process.getuid?.() === 0 && existsSync('/run')
+        ? '/run/kilo-wrapper-env'
+        : '/tmp/kilo-wrapper-env'
       : join(usableRuntimeRoot(tmpdir()) ?? '/tmp', 'kilo-wrapper-env'));
   mkdirSync(candidate, { recursive: true, mode: 0o755 });
   const fd = openSync(candidate, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -431,9 +433,7 @@ function wrapperServerRuntimeDirectory(override: string | undefined): string {
 export class InvalidKiloConfigurationError extends Error {}
 
 function writeKiloConfigContentFile(content: string, wrapperRuntimeRoot?: string): number {
-  const root = wrapperServerRuntimeDirectory(
-    wrapperRuntimeRoot ?? (process.platform === 'linux' ? '/run/kilo-wrapper-env' : undefined)
-  );
+  const root = wrapperServerRuntimeDirectory(wrapperRuntimeRoot);
   const file = join(root, `config-${randomBytes(16).toString('hex')}`);
   const writer = openSync(file, 'wx', 0o600);
   let reader: number | undefined;

@@ -1,4 +1,6 @@
 import { InvalidKiloConfigurationError } from '../kilo-server-auth.js';
+import { MAX_KILO_CONFIG_BYTES } from '../../../src/shared/runtime-environment.js';
+import { buildWorktreeKiloEnvironment } from '../control/worktree-runtime.js';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -1562,6 +1564,47 @@ describe('createPreparationManager', () => {
         },
       },
     });
+    await harness.manager.prepare(spec);
+    expect(harness.frames.at(-1)).toMatchObject({
+      type: 'session.failed',
+      reason: 'invalid_configuration',
+    });
+    expect(harness.gitCalls).toEqual([]);
+    expect(harness.setupCalls).toEqual([]);
+    expect(harness.ensureCalls()).toBe(0);
+  });
+
+  it('rejects an overlay that fits until v2 adds its runtime settings before git or setup', async () => {
+    const spec = routeSpec({
+      git: { url: 'https://github.com/example/repo.git', platform: 'github' },
+      setupCommands: ['npm install'],
+    });
+    if (!spec.kilo) throw new Error('Missing Kilo config');
+    const headers = { Authorization: 'x' };
+    spec.mcp = { docs: { type: 'remote', url: 'https://example.test', headers } };
+    const size = () => {
+      const { config } = buildWorktreeKiloEnvironment(
+        spec.directory,
+        '/home/test',
+        spec.kilo!,
+        {},
+        {},
+        spec.mcp,
+        spec
+      );
+      return Buffer.byteLength(JSON.stringify(config));
+    };
+    headers.Authorization += 'x'.repeat(MAX_KILO_CONFIG_BYTES - size());
+    expect(size()).toBe(MAX_KILO_CONFIG_BYTES);
+    const previous = process.env.KILO_RUNTIME_HARNESS;
+    let harness: Harness;
+    try {
+      process.env.KILO_RUNTIME_HARNESS = 'kilo2';
+      harness = createHarness();
+    } finally {
+      if (previous === undefined) delete process.env.KILO_RUNTIME_HARNESS;
+      else process.env.KILO_RUNTIME_HARNESS = previous;
+    }
     await harness.manager.prepare(spec);
     expect(harness.frames.at(-1)).toMatchObject({
       type: 'session.failed',

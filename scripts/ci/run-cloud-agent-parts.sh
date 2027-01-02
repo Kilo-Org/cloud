@@ -431,7 +431,7 @@ build_wrapper_bundles() {
   cd "$build_dir/services/cloud-agent-next/wrapper"
   bun install --production
   ln -sfn "$build_dir/services/cloud-agent-next/wrapper/node_modules" "$build_dir/node_modules"
-  ln -s "$GITHUB_WORKSPACE/services/cloud-agent-next/node_modules/@sentry/cli" node_modules/@sentry/cli
+  ln -s "$repo_root/services/cloud-agent-next/node_modules/@sentry/cli" node_modules/@sentry/cli
   bun run build.ts --install-dir "$build_dir/bin"
 }
 
@@ -493,7 +493,8 @@ run_other_part() {
   local -a check_ends=()
 
   local build_script
-  build_script="$(declare -f build_wrapper_bundles)
+  build_script="repo_root=$(printf '%q' "$repo_root")
+$(declare -f build_wrapper_bundles)
 build_wrapper_bundles"
 
   start_other_check() {

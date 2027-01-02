@@ -50,6 +50,11 @@ const SYSTEM_SEARCH_SYNC_MAX_WAIT_MS = 5000;
  */
 const SYSTEM_SEARCH_SESSION_CATALOG_TTL_MS = 5 * 60 * 1000;
 
+type KnownCatalogOrganizations = {
+  epoch: number;
+  organizations: Set<string>;
+};
+
 /** The index delta one sync applies, in the shape the native bridge takes. */
 export type SystemSearchIndexUpdate = {
   add: SystemSearchDocument[];
@@ -92,6 +97,18 @@ export type SystemSearchSyncDeps = {
    * the native catalog store enforces the lock itself.
    */
   isIndexEnabled?: () => boolean;
+  /**
+   * Loads the organization ids observed earlier whose titles may still be in
+   * the device catalog, so a relaunch keeps the evidence after the cached
+   * session and finding queries are gone. Optional: absent starts from no
+   * stored evidence.
+   */
+  loadKnownCatalogOrganizations?: () => Promise<readonly string[]>;
+  /**
+   * Persists the organization ids whose titles may still be in the device
+   * catalog. Optional: absent keeps the evidence in memory for this process.
+   */
+  saveKnownCatalogOrganizations?: (organizationIds: readonly string[]) => Promise<void>;
 };
 
 export type SystemSearchSyncResult = 'applied' | 'skipped' | 'failed';
@@ -199,7 +216,19 @@ export class SystemSearchIndexSync {
    * in the device catalog. Kept across detach so re-attaching to an account
    * that lost an organization still has evidence to clear the catalog.
    */
-  private knownCatalogOrganizations: { epoch: number; organizations: Set<string> } | null = null;
+  private knownCatalogOrganizations: KnownCatalogOrganizations | null = null;
+  /**
+   * The auth epoch whose durable organization evidence was loaded
+   * successfully. A failed load leaves this unset so a later run retries the
+   * load instead of overwriting stored evidence with a partial set.
+   */
+  private knownCatalogOrganizationsHydratedEpoch: number | null = null;
+  /**
+   * The organization ids last loaded from or written to durable evidence for
+   * the current auth epoch. Repeated syncs with the same set skip the
+   * encrypted storage write.
+   */
+  private knownCatalogOrganizationsStored: KnownCatalogOrganizations | null = null;
 
   constructor(deps: SystemSearchSyncDeps) {
     // Copy the inputs so a caller cannot retarget this owner by changing them.
@@ -426,6 +455,80 @@ export class SystemSearchIndexSync {
     return published ? 'published' : 'unchanged';
   }
 
+  private async hydrateKnownCatalogOrganizations(epoch: number): Promise<void> {
+    if (
+      this.knownCatalogOrganizations?.epoch === epoch &&
+      this.knownCatalogOrganizationsHydratedEpoch === epoch
+    ) {
+      return;
+    }
+    const load = this.deps.loadKnownCatalogOrganizations;
+    if (load === undefined) {
+      this.knownCatalogOrganizationsHydratedEpoch = epoch;
+      return;
+    }
+    let stored: readonly string[] = [];
+    try {
+      stored = await load();
+    } catch {
+      return;
+    }
+    if (!isCurrentAuthEpoch(epoch)) {
+      return;
+    }
+    const storedOrganizations = new Set(stored);
+    const organizations =
+      this.knownCatalogOrganizations?.epoch === epoch
+        ? new Set(this.knownCatalogOrganizations.organizations)
+        : new Set<string>();
+    for (const organizationId of storedOrganizations) {
+      organizations.add(organizationId);
+    }
+    this.knownCatalogOrganizations = { epoch, organizations };
+    this.knownCatalogOrganizationsHydratedEpoch = epoch;
+    this.knownCatalogOrganizationsStored = { epoch, organizations: storedOrganizations };
+  }
+
+  private async rememberKnownCatalogOrganizations(
+    epoch: number,
+    known: KnownCatalogOrganizations | null
+  ): Promise<void> {
+    if (known === null || known.epoch !== epoch || !isCurrentAuthEpoch(epoch)) {
+      return;
+    }
+    this.knownCatalogOrganizations = known;
+    const save = this.deps.saveKnownCatalogOrganizations;
+    if (save === undefined) {
+      return;
+    }
+    if (
+      this.deps.loadKnownCatalogOrganizations !== undefined &&
+      this.knownCatalogOrganizationsHydratedEpoch !== epoch
+    ) {
+      // Loading the stored evidence failed, so saving this run's partial set
+      // would overwrite evidence a later run could still merge.
+      return;
+    }
+    const stored = this.knownCatalogOrganizationsStored;
+    if (
+      stored?.epoch === epoch &&
+      stored.organizations.size === known.organizations.size &&
+      [...known.organizations].every(organizationId => stored.organizations.has(organizationId))
+    ) {
+      return;
+    }
+    try {
+      await save([...known.organizations]);
+      this.knownCatalogOrganizationsStored = {
+        epoch,
+        organizations: new Set(known.organizations),
+      };
+    } catch {
+      // The in-memory evidence stays authoritative when the mirror cannot be
+      // written; the next run retries the catalog work either way.
+    }
+  }
+
   private async performSync(
     scheduled: boolean
   ): Promise<{ result: SystemSearchSyncResult; synced: boolean }> {
@@ -452,6 +555,18 @@ export class SystemSearchIndexSync {
       ) {
         this.knownCatalogOrganizations = null;
       }
+      if (
+        this.knownCatalogOrganizationsHydratedEpoch !== null &&
+        this.knownCatalogOrganizationsHydratedEpoch !== epoch
+      ) {
+        this.knownCatalogOrganizationsHydratedEpoch = null;
+      }
+      if (
+        this.knownCatalogOrganizationsStored !== null &&
+        this.knownCatalogOrganizationsStored.epoch !== epoch
+      ) {
+        this.knownCatalogOrganizationsStored = null;
+      }
       if (!this.deps.isEnabled()) {
         return { result: 'skipped', synced: false };
       }
@@ -461,31 +576,38 @@ export class SystemSearchIndexSync {
       if (!indexEnabledAtStart && applySessions === undefined) {
         return { result: 'skipped', synced: false };
       }
+      const knownOrganizationsHydration = this.hydrateKnownCatalogOrganizations(epoch);
       const { documents, plan, indexed } = await (async (): Promise<{
         documents: Awaited<ReturnType<SystemSearchSyncDeps['collect']>>;
         plan: ReturnType<typeof planSystemSearchUpdate> | null;
         indexed: SystemSearchDocument[];
       }> => {
-        if (!indexEnabledAtStart) {
-          return { documents: await this.deps.collect(), plan: null, indexed: [] };
-        }
-        // Document collection and the native ledger read are independent, so
-        // start both before awaiting either to avoid stacking their latencies.
-        const [collectedDocuments, fingerprints] = await Promise.all([
-          this.deps.collect(),
-          this.deps.fingerprints(),
-        ]);
-        const indexedDocumentsSnapshot = indexedDocuments(fingerprints);
-        return {
-          documents: collectedDocuments,
-          indexed: indexedDocumentsSnapshot,
-          plan: planSystemSearchUpdate({
+        try {
+          if (!indexEnabledAtStart) {
+            return { documents: await this.deps.collect(), plan: null, indexed: [] };
+          }
+          // Document collection and the native ledger read are independent, so
+          // start both before awaiting either to avoid stacking their latencies.
+          const [collectedDocuments, fingerprints] = await Promise.all([
+            this.deps.collect(),
+            this.deps.fingerprints(),
+          ]);
+          const indexedDocumentsSnapshot = indexedDocuments(fingerprints);
+          return {
+            documents: collectedDocuments,
             indexed: indexedDocumentsSnapshot,
-            documents: collectedDocuments.documents,
-            observedSources: collectedDocuments.observedSources,
-            accessibleOrganizations: collectedDocuments.accessibleOrganizations,
-          }),
-        };
+            plan: planSystemSearchUpdate({
+              indexed: indexedDocumentsSnapshot,
+              documents: collectedDocuments.documents,
+              observedSources: collectedDocuments.observedSources,
+              accessibleOrganizations: collectedDocuments.accessibleOrganizations,
+            }),
+          };
+        } finally {
+          // A failed collect must not leave a slow load running after this run
+          // returns, where it could merge stale evidence into a later run's state.
+          await knownOrganizationsHydration;
+        }
       })();
       const planIsEmpty = plan === null || (plan.add.length === 0 && plan.remove.length === 0);
       // Both fences are read again after the awaits and immediately before the
@@ -548,6 +670,15 @@ export class SystemSearchIndexSync {
           documents: documents.documents,
           accessibleOrganizations,
         });
+      const observedOrganizationIds = new Set<string>();
+      if (accessibleOrganizations !== null) {
+        for (const organizationId of accessibleOrganizations) {
+          observedOrganizationIds.add(organizationId);
+        }
+      }
+      for (const organizationId of organizationIdsOfDocuments(documents.documents)) {
+        observedOrganizationIds.add(organizationId);
+      }
       const catalog =
         documents.sessions ??
         (closedOrganizationRemoved ||
@@ -564,29 +695,45 @@ export class SystemSearchIndexSync {
       if (catalog?.length === 0) {
         this.pendingEmptyCatalogClearEpoch = epoch;
       }
-      let nextKnownCatalogOrganizations: { epoch: number; organizations: Set<string> } | null =
-        null;
-      if (accessibleOrganizations !== null) {
-        nextKnownCatalogOrganizations = {
-          epoch,
-          organizations: new Set(accessibleOrganizations),
-        };
-      } else if (documents.sessions !== null) {
-        const merged =
-          knownOrganizations === undefined ? new Set<string>() : new Set(knownOrganizations);
-        for (const organizationId of organizationIdsOfDocuments(documents.documents)) {
-          merged.add(organizationId);
+      const mergeObservedKnown = (): KnownCatalogOrganizations => {
+        const organizations =
+          this.knownCatalogOrganizations?.epoch === epoch
+            ? new Set(this.knownCatalogOrganizations.organizations)
+            : new Set<string>();
+        for (const organizationId of observedOrganizationIds) {
+          organizations.add(organizationId);
         }
-        nextKnownCatalogOrganizations = { epoch, organizations: merged };
-      }
+        return { epoch, organizations };
+      };
+      // Without a settled membership list there is no authoritative set to
+      // drop from, so keep earlier evidence and merge this run's observed
+      // organizations even when the stored evidence could not be loaded.
+      const nextKnownCatalogOrganizations =
+        accessibleOrganizations !== null
+          ? { epoch, organizations: new Set(accessibleOrganizations) }
+          : mergeObservedKnown();
       if (applySessions !== undefined && catalog !== null) {
-        const catalogOutcome = await this.publishSessionCatalog({
-          applySessions,
-          catalog,
-          epoch,
-          scheduled,
-        });
+        let catalogOutcome: 'published' | 'unchanged' | 'refused' | 'stale' = 'stale';
+        try {
+          catalogOutcome = await this.publishSessionCatalog({
+            applySessions,
+            catalog,
+            epoch,
+            scheduled,
+          });
+        } catch (error) {
+          // A failed publish may have left titles from the organizations first
+          // seen in this run on the device, so keep them as evidence before
+          // the outer handler reports the failure.
+          await this.rememberKnownCatalogOrganizations(epoch, mergeObservedKnown());
+          throw error;
+        }
         if (catalogOutcome === 'stale' || catalogOutcome === 'refused') {
+          // Any non-success outcome may have left titles from organizations
+          // first observed in this run on the device, so keep those
+          // organizations as evidence for the next retry. The auth-epoch guard
+          // inside drops evidence from an account that changed mid-run.
+          await this.rememberKnownCatalogOrganizations(epoch, mergeObservedKnown());
           return { result: changed ? 'applied' : 'skipped', synced: false };
         }
         changed = catalogOutcome === 'published' || changed;
@@ -595,11 +742,8 @@ export class SystemSearchIndexSync {
       // replacement catalog (or no replacement was needed). A failed, refused
       // or stale publish leaves the old titles on the device, so the previous
       // memberships stay as evidence that a later run still has to clear them.
-      if (
-        nextKnownCatalogOrganizations !== null &&
-        (catalog === null || applySessions !== undefined)
-      ) {
-        this.knownCatalogOrganizations = nextKnownCatalogOrganizations;
+      if (catalog === null || applySessions !== undefined) {
+        await this.rememberKnownCatalogOrganizations(epoch, nextKnownCatalogOrganizations);
       }
       return { result: changed ? 'applied' : 'skipped', synced: !indexWithheld };
     } catch (error) {

@@ -9,7 +9,10 @@ import {
   sandboxDescriptorForDestination,
   type SelectableSandboxAllocation,
 } from '@kilocode/app-shared/cloud-agent';
+import { findReviewComputeOption } from '@kilocode/app-shared/code-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+
+export { findReviewComputeOption };
 
 type ReviewComputeAllocation = Extract<SelectableSandboxAllocation, `aws-ec2-${string}`>;
 
@@ -78,15 +81,6 @@ export function reviewComputeOptionLabel(option: ReviewComputeOption): string {
     return reviewComputeAllocationLabel(allocation);
   }
   return `${formatSandboxProviderName(option.allocation.provider)} · ${option.allocation.instanceType}`;
-}
-
-export function findReviewComputeOption(
-  capabilities: ReviewComputeCapabilities,
-  allocation: string
-): ReviewComputeOption | undefined {
-  return capabilities.options.find(
-    candidate => getSandboxAllocation(candidate.allocation) === allocation
-  );
 }
 
 /**

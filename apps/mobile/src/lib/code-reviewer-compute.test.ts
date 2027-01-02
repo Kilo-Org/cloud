@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  findReviewComputeOption,
   isReviewComputeAllocation,
   type ReviewComputeCapabilities,
   reviewComputeChoices,
@@ -115,6 +116,15 @@ describe('isReviewComputeAllocation', () => {
     expect(isReviewComputeAllocation('cloudflare-containers-standard-3')).toBe(false);
     expect(isReviewComputeAllocation('vercel-small')).toBe(false);
     expect(isReviewComputeAllocation(undefined)).toBe(false);
+  });
+});
+
+describe('findReviewComputeOption', () => {
+  it('matches an offered allocation request by its normalized allocation id', () => {
+    const offers = capabilities([option('aws-ec2-8g')]);
+
+    expect(findReviewComputeOption(offers, 'aws-ec2-8g')).toEqual(option('aws-ec2-8g'));
+    expect(findReviewComputeOption(offers, 'aws-ec2-16g')).toBeUndefined();
   });
 });
 

@@ -7,9 +7,14 @@ import { z } from 'zod';
 const nonEmptyStringSchema = z.string().min(1);
 
 const omitUndefined = <Value extends object>(value: Value): Value => {
-  const result: Value = { ...value };
-  for (const [key, entry] of Object.entries(result)) {
+  let result: Value = value;
+  let copied = false;
+  for (const [key, entry] of Object.entries(value)) {
     if (entry === undefined) {
+      if (!copied) {
+        result = { ...value };
+        copied = true;
+      }
       Reflect.deleteProperty(result, key);
     }
   }
@@ -44,36 +49,54 @@ export const oauthStateSchema = z
   })
   .strip()
   .transform(value => omitUndefined(value));
+const noneAuthSchema = z.object({ type: z.literal('none') }).strip();
+const bearerAuthSchema = z
+  .object({ token: nonEmptyStringSchema.optional(), type: z.literal('bearer') })
+  .strip();
+const headerAuthSchema = z
+  .object({
+    headerName: nonEmptyStringSchema,
+    headerValue: nonEmptyStringSchema.optional(),
+    type: z.literal('header'),
+  })
+  .strip();
+const oauthAuthSchema = z
+  .object({
+    oauth: z.unknown().optional(),
+    type: z.literal('oauth'),
+  })
+  .strip();
+type NormalizedAuth =
+  | Readonly<z.infer<typeof noneAuthSchema>>
+  | Readonly<z.infer<typeof bearerAuthSchema>>
+  | Readonly<z.infer<typeof headerAuthSchema>>
+  | Readonly<{ oauth?: RemoteMcpOAuthState | undefined; type: 'oauth' }>;
 export const authSchema = z
-  .discriminatedUnion('type', [
-    z.object({ type: z.literal('none') }).strip(),
-    z.object({ token: nonEmptyStringSchema.optional(), type: z.literal('bearer') }).strip(),
-    z
-      .object({
-        headerName: nonEmptyStringSchema,
-        headerValue: nonEmptyStringSchema.optional(),
-        type: z.literal('header'),
-      })
-      .strip(),
-    z
-      .object({
-        oauth: z.unknown().optional(),
-        type: z.literal('oauth'),
-      })
-      .strip(),
-  ])
-  .transform(value => {
-    if (value.type === 'oauth') {
-      /*
-       * Malformed persisted OAuth state degrades to "no oauth state" rather than
-       * dropping the whole server, matching the normalize-drops-bad-entries behavior.
-       */
-      const parsedOauth = oauthStateSchema.safeParse(value.oauth);
-      return parsedOauth.success
-        ? { oauth: parsedOauth.data, type: value.type }
-        : { type: value.type };
+  .discriminatedUnion('type', [noneAuthSchema, bearerAuthSchema, headerAuthSchema, oauthAuthSchema])
+  .transform((value): NormalizedAuth => {
+    switch (value.type) {
+      case 'none': {
+        return { type: 'none' };
+      }
+      case 'bearer': {
+        return value.token === undefined
+          ? { type: 'bearer' }
+          : { token: value.token, type: 'bearer' };
+      }
+      case 'header': {
+        return value.headerValue === undefined
+          ? { headerName: value.headerName, type: 'header' }
+          : { headerName: value.headerName, headerValue: value.headerValue, type: 'header' };
+      }
+      case 'oauth': {
+        /*
+         * Malformed persisted OAuth state degrades to "no oauth state" rather than
+         * dropping the whole server, matching the normalize-drops-bad-entries behavior.
+         */
+        const parsedOauth = oauthStateSchema.safeParse(value.oauth);
+        return parsedOauth.success ? { oauth: parsedOauth.data, type: 'oauth' } : { type: 'oauth' };
+      }
     }
-    return omitUndefined(value);
   });
 export const cachedToolSchema = z
   .object({
@@ -119,7 +142,7 @@ export type RemoteMcpStatus = z.infer<typeof statusSchema>;
 
 export type RemoteMcpOAuthState = Readonly<z.infer<typeof oauthStateSchema>>;
 
-export type RemoteMcpAuth = Readonly<z.infer<typeof authSchema>>;
+export type RemoteMcpAuth = NormalizedAuth;
 
 export type RemoteMcpCachedTool = Readonly<z.infer<typeof cachedToolSchema>>;
 

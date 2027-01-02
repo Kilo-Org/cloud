@@ -3,13 +3,18 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { logger } from '../../logger.js';
-import type { ProviderAdapter } from '../../sandbox-control/provider.js';
+import type { ProviderAdapter, ProviderBillingProjection } from '../../sandbox-control/provider.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import migrations from './drizzle/migrations.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
-import { createProviderRuntime, runProviderStop } from './provider-runtime.js';
+import {
+  BILLING_PROJECTION_CACHE_TTL_MS,
+  BILLING_PROJECTION_TIMEOUT_MS,
+  createProviderRuntime,
+  runProviderStop,
+} from './provider-runtime.js';
 import { createSqliteStorage } from './sqlite-test-storage.js';
 import { adoptWorkspaceSpec } from './workspace-spec.js';
 
@@ -91,6 +96,55 @@ function pin(provider: StoredProviderPin['provider'] = 'cloudflare-containers'):
 
 function adapter(id: string): ProviderAdapter {
   return { id } as unknown as ProviderAdapter;
+}
+
+function billingPin(
+  subjectId: string,
+  provider: StoredProviderPin['provider'] = 'cloudflare-containers'
+): StoredProviderPin {
+  return {
+    ...pin(provider),
+    billing: {
+      sandboxId: SANDBOX_ID,
+      subject: { type: 'user', id: subjectId },
+      actor: { type: 'user', id: subjectId },
+      workspaceId: 'worktree_00000000-0000-4000-8000-000000000001',
+      metadata: { origin: 'sandbox-v1' },
+    },
+  };
+}
+
+function providerProjection(subjectId: string, blocked = false): ProviderBillingProjection {
+  return {
+    sandboxClassName: 'SandboxContainersStandard4',
+    blocked,
+    context: {
+      service: 'cloud-agent',
+      instanceId: 'instance',
+      sku: 'cloud-agent-containers-standard-4-2026-09',
+      subject: { type: 'user', id: subjectId },
+      actor: { type: 'user', id: subjectId },
+      startEpochMs: 17,
+      generation: '00000000-0000-4000-8000-000000000001',
+      measurementStarted: false,
+      nextSeq: 1,
+      usageMeasuredAtMs: 17,
+    },
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let index = 0; index < 20; index += 1) await Promise.resolve();
 }
 
 async function fixture() {
@@ -343,6 +397,330 @@ describe('provider runtime state', () => {
     const provider = f.runtime(next => adapter(next.provider));
 
     await expect(provider.harness()).resolves.toBe('kilo');
+  });
+});
+
+describe('passive billing projection cache', () => {
+  it('coalesces concurrent reads and reuses a successful projection until its TTL expires', async () => {
+    const f = await fixture();
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    const pending = deferred<ProviderBillingProjection>();
+    const getBillingProjection = vi.fn(() => pending.promise);
+    const built = { ...adapter('containers'), getBillingProjection } as unknown as ProviderAdapter;
+    const provider = f.runtime(() => built);
+    await provider.bind(billingPin('user-1'), built);
+
+    const first = provider.billingProjection();
+    const second = provider.billingProjection();
+    await flushMicrotasks();
+    expect(getBillingProjection).toHaveBeenCalledTimes(1);
+
+    pending.resolve(providerProjection('user-1', true));
+    await expect(first).resolves.toMatchObject({
+      payer: { type: 'user', id: 'user-1' },
+      sku: 'cloud-agent-containers-standard-4-2026-09',
+      blocked: true,
+    });
+    await expect(second).resolves.toMatchObject({
+      payer: { type: 'user', id: 'user-1' },
+      blocked: true,
+    });
+
+    await vi.advanceTimersByTimeAsync(BILLING_PROJECTION_CACHE_TTL_MS - 1);
+    await expect(provider.billingProjection()).resolves.toMatchObject({
+      blocked: true,
+    });
+    expect(getBillingProjection).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    getBillingProjection.mockResolvedValueOnce(providerProjection('user-2', false));
+    await expect(provider.billingProjection()).resolves.toMatchObject({
+      payer: { type: 'user', id: 'user-2' },
+      blocked: false,
+    });
+    expect(getBillingProjection).toHaveBeenCalledTimes(2);
+  });
+
+  it('measures the TTL from the start of the provider read, not its completion', async () => {
+    const f = await fixture();
+    vi.useFakeTimers();
+    vi.setSystemTime(20_000);
+    const pending = deferred<ProviderBillingProjection>();
+    const getBillingProjection = vi
+      .fn()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(providerProjection('user-1', false));
+    const built = { ...adapter('containers'), getBillingProjection } as unknown as ProviderAdapter;
+    const provider = f.runtime(() => built);
+    await provider.bind(billingPin('user-1'), built);
+
+    const inFlight = provider.billingProjection();
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(1_500);
+    pending.resolve(providerProjection('user-1', false));
+    await expect(inFlight).resolves.toMatchObject({ payer: { type: 'user', id: 'user-1' } });
+
+    await vi.advanceTimersByTimeAsync(499);
+    await provider.billingProjection();
+    expect(getBillingProjection).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await provider.billingProjection();
+    expect(getBillingProjection).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache failed or timed-out reads and retries them', async () => {
+    const f = await fixture();
+    vi.useFakeTimers();
+    vi.setSystemTime(30_000);
+    const stalled = deferred<ProviderBillingProjection>();
+    const getBillingProjection = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('provider unavailable'))
+      .mockReturnValueOnce(stalled.promise)
+      .mockResolvedValueOnce(providerProjection('user-1', true));
+    const built = { ...adapter('containers'), getBillingProjection } as unknown as ProviderAdapter;
+    const provider = f.runtime(() => built);
+    await provider.bind(billingPin('user-1'), built);
+
+    await expect(provider.billingProjection()).resolves.toMatchObject({
+      payer: { type: 'user', id: 'user-1' },
+      sku: null,
+      blocked: null,
+      enforcementRequested: true,
+    });
+    expect(getBillingProjection).toHaveBeenCalledTimes(1);
+
+    const timedOut = provider.billingProjection();
+    await flushMicrotasks();
+    expect(getBillingProjection).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(BILLING_PROJECTION_TIMEOUT_MS);
+    await expect(timedOut).resolves.toMatchObject({
+      payer: { type: 'user', id: 'user-1' },
+      sku: null,
+      blocked: null,
+    });
+
+    await expect(provider.billingProjection()).resolves.toMatchObject({
+      sku: 'cloud-agent-containers-standard-4-2026-09',
+      blocked: true,
+    });
+    expect(getBillingProjection).toHaveBeenCalledTimes(3);
+    await provider.billingProjection();
+    expect(getBillingProjection).toHaveBeenCalledTimes(3);
+  });
+
+  it('coalesces an absent provider projection but does not cache it', async () => {
+    const f = await fixture();
+    const pending = deferred<undefined>();
+    const getBillingProjection = vi
+      .fn()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(undefined);
+    const built = { ...adapter('containers'), getBillingProjection } as unknown as ProviderAdapter;
+    const provider = f.runtime(() => built);
+    await provider.bind(billingPin('user-1'), built);
+
+    const first = provider.billingProjection();
+    const second = provider.billingProjection();
+    await flushMicrotasks();
+    expect(getBillingProjection).toHaveBeenCalledTimes(1);
+    pending.resolve(undefined);
+    await expect(first).resolves.toMatchObject({ sku: null, blocked: null });
+    await expect(second).resolves.toMatchObject({ sku: null, blocked: null });
+
+    await expect(provider.billingProjection()).resolves.toMatchObject({ sku: null });
+    expect(getBillingProjection).toHaveBeenCalledTimes(2);
+    await provider.billingProjection();
+    expect(getBillingProjection).toHaveBeenCalledTimes(3);
+  });
+
+  it('invalidates on successful pin or adapter changes but leaves state intact when binding fails', async () => {
+    const f = await fixture();
+    vi.useFakeTimers();
+    vi.setSystemTime(40_000);
+    const reads: Record<string, ReturnType<typeof vi.fn>> = {};
+    const builtFor = (id: string) => {
+      reads[id] = vi.fn(async () => providerProjection(id, id === 'user-a'));
+      return { ...adapter(id), getBillingProjection: reads[id] } as unknown as ProviderAdapter;
+    };
+    const adapterA = builtFor('user-a');
+    const adapterB = builtFor('user-b');
+    const adapterC = builtFor('user-c');
+    const available: Record<string, ProviderAdapter> = {
+      'cloudflare-containers': adapterA,
+      'aws-ec2': adapterB,
+      cloudflare: adapterC,
+    };
+    const provider = f.runtime(next => available[next.provider] ?? adapter(next.provider));
+    const pinA = billingPin('user-a');
+    await provider.bind(pinA, adapterA);
+
+    await provider.billingProjection();
+    await provider.billingProjection();
+    expect(reads['user-a']).toHaveBeenCalledTimes(1);
+
+    // A failed build leaves the pin, adapter, cache, and attribution untouched.
+    const failingProvider = f.runtime(next => {
+      if (next.provider === 'aws-ec2') throw new Error('build failed');
+      return adapter(next.provider);
+    });
+    await failingProvider.bind(pinA, adapterA);
+    await failingProvider.billingProjection();
+    await expect(failingProvider.bind(billingPin('user-b', 'aws-ec2'))).rejects.toThrow(
+      'build failed'
+    );
+    await expect(failingProvider.billingProjection()).resolves.toMatchObject({
+      payer: { id: 'user-a' },
+    });
+    expect(reads['user-b']).not.toHaveBeenCalled();
+
+    const pinB = billingPin('user-b', 'aws-ec2');
+    await provider.bind(pinB, adapterB);
+    await expect(provider.billingProjection()).resolves.toMatchObject({
+      payer: { id: 'user-b' },
+      blocked: false,
+    });
+    expect(reads['user-b']).toHaveBeenCalledTimes(1);
+
+    provider.use(pinB, adapterC);
+    await expect(provider.billingProjection()).resolves.toMatchObject({
+      payer: { id: 'user-c' },
+    });
+    expect(reads['user-c']).toHaveBeenCalledTimes(1);
+
+    const pinC = billingPin('user-c', 'cloudflare');
+    f.sqlite
+      .prepare("UPDATE allocation SET provider_pin = ? WHERE id = 'current'")
+      .run(JSON.stringify(pinC));
+    const restoredReads = vi.fn(async () => providerProjection('user-c', true));
+    const restoredAdapter = {
+      ...adapter('restored'),
+      getBillingProjection: restoredReads,
+    } as unknown as ProviderAdapter;
+    const restored = f.runtime(() => restoredAdapter);
+    await restored.bind(pinC, restoredAdapter);
+    await restored.billingProjection();
+    const nextPin = billingPin('user-a', 'cloudflare-containers');
+    f.sqlite
+      .prepare("UPDATE allocation SET provider_pin = ? WHERE id = 'current'")
+      .run(JSON.stringify(nextPin));
+    await restored.restore();
+    await restored.billingProjection();
+    expect(restoredReads).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates on allocation identity or lifecycle-kind changes, not activity updates', async () => {
+    const f = await fixture();
+    const getBillingProjection = vi.fn(async () => providerProjection('user-1'));
+    const built = { ...adapter('containers'), getBillingProjection } as unknown as ProviderAdapter;
+    const provider = f.runtime(() => built);
+    await provider.bind(billingPin('user-1'), built);
+
+    await provider.billingProjection();
+    await provider.billingProjection();
+    expect(getBillingProjection).toHaveBeenCalledTimes(1);
+
+    f.sqlite.prepare("UPDATE allocation SET last_activity_at = ? WHERE id = 'current'").run(123);
+    await provider.billingProjection();
+    expect(getBillingProjection).toHaveBeenCalledTimes(1);
+
+    f.sqlite.prepare("UPDATE allocation SET state = 'connected' WHERE id = 'current'").run();
+    await provider.billingProjection();
+    expect(getBillingProjection).toHaveBeenCalledTimes(2);
+
+    f.sqlite.prepare("UPDATE allocation SET allocation_id = 'alloc-2' WHERE id = 'current'").run();
+    await provider.billingProjection();
+    expect(getBillingProjection).toHaveBeenCalledTimes(3);
+  });
+
+  it('drops and fences an in-flight projection when the pin is replaced', async () => {
+    const f = await fixture();
+    const oldRead = deferred<ProviderBillingProjection>();
+    const oldAdapter = {
+      ...adapter('old'),
+      getBillingProjection: vi.fn(() => oldRead.promise),
+    } as unknown as ProviderAdapter;
+    const newRead = vi.fn(async () => providerProjection('user-b', true));
+    const newAdapter = {
+      ...adapter('new'),
+      getBillingProjection: newRead,
+    } as unknown as ProviderAdapter;
+    const provider = f.runtime(next => (next.provider === 'aws-ec2' ? newAdapter : oldAdapter));
+    await provider.bind(billingPin('user-a'), oldAdapter);
+
+    const stale = provider.billingProjection();
+    await flushMicrotasks();
+    expect(oldAdapter.getBillingProjection).toHaveBeenCalledTimes(1);
+
+    await provider.bind(billingPin('user-b', 'aws-ec2'), newAdapter);
+    const fresh = provider.billingProjection();
+    await flushMicrotasks();
+    expect(newRead).toHaveBeenCalledTimes(1);
+
+    oldRead.resolve(providerProjection('user-a', false));
+    await expect(stale).resolves.toBeNull();
+    await expect(fresh).resolves.toMatchObject({
+      payer: { id: 'user-b' },
+      blocked: true,
+    });
+
+    await expect(provider.billingProjection()).resolves.toMatchObject({
+      payer: { id: 'user-b' },
+    });
+    expect(newRead).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a newer in-flight read when an invalidated read times out and rejects late', async () => {
+    const f = await fixture();
+    vi.useFakeTimers();
+    vi.setSystemTime(50_000);
+    const oldRead = deferred<ProviderBillingProjection>();
+    const oldProviderRead = vi.fn(() => oldRead.promise);
+    const oldAdapter = {
+      ...adapter('old'),
+      getBillingProjection: oldProviderRead,
+    } as unknown as ProviderAdapter;
+    const newRead = deferred<ProviderBillingProjection>();
+    const newProviderRead = vi.fn(() => newRead.promise);
+    const newAdapter = {
+      ...adapter('new'),
+      getBillingProjection: newProviderRead,
+    } as unknown as ProviderAdapter;
+    const provider = f.runtime(next => (next.provider === 'aws-ec2' ? newAdapter : oldAdapter));
+    await provider.bind(billingPin('user-a'), oldAdapter);
+
+    const stale = provider.billingProjection();
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(1_500);
+    await provider.bind(billingPin('user-b', 'aws-ec2'), newAdapter);
+    const fresh = provider.billingProjection();
+    await flushMicrotasks();
+    expect(newProviderRead).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(BILLING_PROJECTION_TIMEOUT_MS - 1_500);
+    await expect(stale).resolves.toBeNull();
+    oldRead.reject(new Error('late rejection'));
+    await flushMicrotasks();
+
+    const joined = provider.billingProjection();
+    await flushMicrotasks();
+    expect(newProviderRead).toHaveBeenCalledTimes(1);
+
+    newRead.resolve(providerProjection('user-b', true));
+    await expect(fresh).resolves.toMatchObject({
+      payer: { id: 'user-b' },
+      blocked: true,
+    });
+    await expect(joined).resolves.toMatchObject({
+      payer: { id: 'user-b' },
+      blocked: true,
+    });
+    await expect(provider.billingProjection()).resolves.toMatchObject({
+      payer: { id: 'user-b' },
+    });
+    expect(newProviderRead).toHaveBeenCalledTimes(1);
   });
 });
 

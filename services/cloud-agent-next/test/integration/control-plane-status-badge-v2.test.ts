@@ -568,6 +568,85 @@ describe('sandbox status badge projection (B10)', () => {
     expect(provider.launchEnvs).toHaveLength(launches);
   });
 
+  it('coalesces billing projection polls and invalidates them on allocation changes', async () => {
+    const provider = createFakeProvider();
+    let projectionCalls = 0;
+    const projection = {
+      sandboxClassName: 'SandboxContainersStandard3' as const,
+      blocked: false,
+      context: {
+        service: 'cloud-agent',
+        instanceId: 'instance',
+        sku: 'cloud-agent-containers-standard-3-2026-09',
+        subject: { type: 'user' as const, id: USER_ID },
+        actor: { type: 'user' as const, id: USER_ID },
+        startEpochMs: 17,
+      },
+    };
+    provider.adapter.getBillingProjection = async () => {
+      projectionCalls += 1;
+      return projection;
+    };
+    const { sandbox } = await startOwnedSandbox(provider);
+
+    const [first, second] = await Promise.all([
+      sandbox.getWorkspaceBillingProjection(),
+      sandbox.getWorkspaceBillingProjection(),
+    ]);
+    expect(first).toEqual(second);
+    expect(projectionCalls).toBe(1);
+    await sandbox.getWorkspaceBillingProjection();
+    expect(projectionCalls).toBe(1);
+
+    const current = await sandbox.getAllocationState();
+    const nextKind = current.kind === 'connected' ? 'disconnected' : 'connected';
+    await patchAllocation(sandbox, { state: nextKind });
+    await sandbox.getWorkspaceBillingProjection();
+    expect(projectionCalls).toBe(2);
+
+    await patchAllocation(sandbox, { last_activity_at: Date.now() + 1 });
+    await sandbox.getWorkspaceBillingProjection();
+    expect(projectionCalls).toBe(2);
+  });
+
+  it('keeps queued sandbox operations moving while a billing projection is stalled', async () => {
+    const provider = createFakeProvider();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    provider.adapter.getBillingProjection = async () => {
+      entered.resolve();
+      await release.promise;
+      return {
+        sandboxClassName: 'SandboxContainersStandard3' as const,
+        blocked: false,
+        context: {
+          service: 'cloud-agent',
+          instanceId: 'instance',
+          sku: 'cloud-agent-containers-standard-3-2026-09',
+          subject: { type: 'user' as const, id: USER_ID },
+          actor: { type: 'user' as const, id: USER_ID },
+          startEpochMs: 17,
+        },
+      };
+    };
+    const { sandbox } = await startOwnedSandbox(provider);
+
+    await runInDurableObject(sandbox, async instance => {
+      const billing = instance.getWorkspaceBillingProjection();
+      await entered.promise;
+      try {
+        const listed = await instance.listWorkspaceArtifacts();
+        expect(Array.isArray(listed.entries)).toBe(true);
+      } finally {
+        release.resolve();
+      }
+      await expect(billing).resolves.toMatchObject({
+        payer: { type: 'user', id: USER_ID },
+        sku: 'cloud-agent-containers-standard-3-2026-09',
+      });
+    });
+  });
+
   it('returns the Sandbox DO snapshot through the Session DO RPC', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(newSessionId());

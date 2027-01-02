@@ -19,7 +19,7 @@ import {
 import type { WorkspaceBillingProjection } from '../../shared/workspace-runtime-status.js';
 import type { AgentSandboxProvider } from '../../types.js';
 import type { AllocationState, SandboxTimers } from './allocation.js';
-import { writeProviderPin } from './allocation-store.js';
+import { readAllocationState, writeProviderPin } from './allocation-store.js';
 import { factoryProviderCallUnsettled } from './factory-allocation-evidence.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
@@ -34,13 +34,45 @@ import type { WorkspaceStopState } from './workspace-stop.js';
 
 const RUNTIME_HARNESS_KEY = 'runtime_harness';
 export const BILLING_PROJECTION_TIMEOUT_MS = 3_000;
+export const BILLING_PROJECTION_CACHE_TTL_MS = 2_000;
 
 function absorbLateRejection<T>(promise: Promise<T>): Promise<T> {
   void promise.catch(() => {});
   return promise;
 }
 
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((value, index) => sameValue(value, b[index]));
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const leftKeys = Object.keys(left).filter(key => left[key] !== undefined);
+  const rightKeys = Object.keys(right).filter(key => right[key] !== undefined);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every(
+    key => Object.prototype.hasOwnProperty.call(right, key) && sameValue(left[key], right[key])
+  );
+}
+
 type ProviderRuntimeDatabase = ReturnType<typeof drizzle>;
+type ProviderBillingResult = Awaited<
+  ReturnType<NonNullable<ProviderAdapter['getBillingProjection']>>
+>;
+
+type BillingCacheEntry = {
+  generation: number;
+  expiresAt: number;
+  value: WorkspaceBillingProjection;
+};
+
+type BillingInFlight = {
+  generation: number;
+  promise: Promise<ProviderBillingResult>;
+};
 
 /**
  * Which provider adapter serves this sandbox and the pin it was built from, held in memory and in
@@ -66,6 +98,48 @@ export function createProviderRuntime(
     | { kind: 'pinned'; pin: StoredProviderPin; adapter: ProviderAdapter } = {
     kind: 'unpinned',
   };
+  let billingGeneration = 0;
+  let billingCache: BillingCacheEntry | null = null;
+  let billingInFlight: BillingInFlight | null = null;
+  let observedAllocationKey: string | null = null;
+
+  const invalidateBilling = (): void => {
+    billingGeneration += 1;
+    billingCache = null;
+    billingInFlight = null;
+  };
+
+  const observeAllocation = async (): Promise<void> => {
+    let allocation: AllocationState;
+    try {
+      allocation = await readAllocationState(db);
+    } catch {
+      return;
+    }
+    const key = `${allocation.kind}:${allocation.allocationId ?? ''}`;
+    if (observedAllocationKey === null) {
+      observedAllocationKey = key;
+      return;
+    }
+    if (observedAllocationKey !== key) {
+      observedAllocationKey = key;
+      invalidateBilling();
+    }
+  };
+
+  const samePin = (a: StoredProviderPin, b: StoredProviderPin): boolean =>
+    a === b || sameValue(a, b);
+
+  const sameServedState = (before: typeof state, after: typeof state): boolean => {
+    if (before.kind === 'unpinned' && after.kind === 'unpinned') {
+      return before.defaultAdapter === after.defaultAdapter;
+    }
+    if (before.kind === 'pinned' && after.kind === 'pinned') {
+      return before.adapter === after.adapter && samePin(before.pin, after.pin);
+    }
+    return false;
+  };
+
   const served = (): ProviderAdapter => {
     if (state.kind === 'pinned') return state.adapter;
     state.defaultAdapter ??= deps.build(defaultPin(sandboxId, 'cloudflare-containers'));
@@ -74,7 +148,10 @@ export function createProviderRuntime(
   /** Serves the sandbox from `next` and its adapter, built from the pin when none is given. */
   const use = (next: StoredProviderPin, built?: ProviderAdapter): void => {
     const nextAdapter = built ?? deps.build(next);
-    state = { kind: 'pinned', pin: next, adapter: nextAdapter };
+    const nextState: typeof state = { kind: 'pinned', pin: next, adapter: nextAdapter };
+    const changed = !sameServedState(state, nextState);
+    state = nextState;
+    if (changed) invalidateBilling();
   };
   const pin = () => (state.kind === 'pinned' ? state.pin : null);
   const allocationName = () => pin()?.allocationName ?? sandboxId;
@@ -115,7 +192,10 @@ export function createProviderRuntime(
     async bind(next: StoredProviderPin, built?: ProviderAdapter): Promise<void> {
       const nextAdapter = built ?? deps.build(next);
       await writeProviderPin(db, next);
-      state = { kind: 'pinned', pin: next, adapter: nextAdapter };
+      const nextState: typeof state = { kind: 'pinned', pin: next, adapter: nextAdapter };
+      const changed = !sameServedState(state, nextState);
+      state = nextState;
+      if (changed) invalidateBilling();
     },
     /**
      * Serves the stored pin. A row without one is served as the retired cloudflare provider, which
@@ -196,37 +276,92 @@ export function createProviderRuntime(
     },
     /** Who pays for the workspace and whether billing blocks it, from the pin and the provider. */
     async billingProjection(): Promise<WorkspaceBillingProjection | null> {
+      await observeAllocation();
       const current = pin();
       if (current === null) return null;
-      let projection: Awaited<ReturnType<NonNullable<ProviderAdapter['getBillingProjection']>>>;
-      try {
-        const call = served().getBillingProjection?.();
-        projection =
-          call === undefined
-            ? undefined
-            : await withTimeout(
-                absorbLateRejection(call),
-                BILLING_PROJECTION_TIMEOUT_MS,
-                'Billing projection timed out'
-              );
-      } catch {
-        projection = undefined;
+      const adapter = served();
+      const snapshotGeneration = billingGeneration;
+      const now = Date.now();
+      if (
+        billingCache !== null &&
+        billingCache.generation === snapshotGeneration &&
+        billingCache.expiresAt > now
+      ) {
+        return billingCache.value;
       }
-      const context = projection?.context;
-      const subject = context?.subject ?? current.billing?.subject;
-      const actor = context?.actor ?? current.billing?.actor;
-      const onBehalfOf = context?.onBehalfOf ?? current.billing?.onBehalfOf;
-      const enforcementRequested = current.billing !== null;
-      return {
-        payer: subject ? { type: subject.type, id: subject.id } : null,
-        actor: actor ? { type: actor.type, id: actor.id } : null,
-        onBehalfOf: onBehalfOf ? { type: onBehalfOf.type, id: onBehalfOf.id } : null,
-        sku: projection === undefined ? null : SANDBOX_USAGE_SKUS[projection.sandboxClassName],
-        blocked: projection?.blocked ?? (enforcementRequested ? null : false),
-        enforcementRequested,
-        intervalStartedAt: context?.startEpochMs ?? null,
-        meterInstanceId: current.billing?.sandboxId ?? null,
+
+      const project = (projection: ProviderBillingResult): WorkspaceBillingProjection => {
+        const context = projection?.context;
+        const subject = context?.subject ?? current.billing?.subject;
+        const actor = context?.actor ?? current.billing?.actor;
+        const onBehalfOf = context?.onBehalfOf ?? current.billing?.onBehalfOf;
+        const enforcementRequested = current.billing !== null;
+        return {
+          payer: subject ? { type: subject.type, id: subject.id } : null,
+          actor: actor ? { type: actor.type, id: actor.id } : null,
+          onBehalfOf: onBehalfOf ? { type: onBehalfOf.type, id: onBehalfOf.id } : null,
+          sku: projection === undefined ? null : SANDBOX_USAGE_SKUS[projection.sandboxClassName],
+          blocked: projection?.blocked ?? (enforcementRequested ? null : false),
+          enforcementRequested,
+          intervalStartedAt: context?.startEpochMs ?? null,
+          meterInstanceId: current.billing?.sandboxId ?? null,
+        };
       };
+
+      if (billingInFlight !== null && billingInFlight.generation === snapshotGeneration) {
+        const projection = await billingInFlight.promise;
+        if (billingGeneration !== snapshotGeneration) return null;
+        return project(projection);
+      }
+
+      const startedAt = Date.now();
+      let call: ReturnType<NonNullable<ProviderAdapter['getBillingProjection']>> | undefined;
+      try {
+        call = adapter.getBillingProjection?.();
+      } catch {
+        call = undefined;
+      }
+      if (call === undefined) {
+        return project(undefined);
+      }
+      const callPromise = call;
+      const expiresAt = startedAt + BILLING_PROJECTION_CACHE_TTL_MS;
+      const entry: BillingInFlight = {
+        generation: snapshotGeneration,
+        promise: Promise.resolve(undefined),
+      };
+      billingInFlight = entry;
+      entry.promise = (async (): Promise<ProviderBillingResult> => {
+        let projection: ProviderBillingResult;
+        try {
+          projection = await withTimeout(
+            absorbLateRejection(callPromise),
+            BILLING_PROJECTION_TIMEOUT_MS,
+            'Billing projection timed out'
+          );
+        } catch {
+          projection = undefined;
+        }
+        await observeAllocation();
+        if (billingInFlight === entry) {
+          billingInFlight = null;
+        }
+        if (
+          projection !== undefined &&
+          billingGeneration === snapshotGeneration &&
+          entry.generation === snapshotGeneration
+        ) {
+          billingCache = {
+            generation: snapshotGeneration,
+            expiresAt,
+            value: project(projection),
+          };
+        }
+        return projection;
+      })();
+      const projection = await entry.promise;
+      if (billingGeneration !== snapshotGeneration) return null;
+      return project(projection);
     },
   };
 }

@@ -2073,6 +2073,29 @@ describe('runAutoCommit', () => {
     expect(configValues).not.toContain('http.proxy=');
   });
 
+  it('clears inherited git config overrides for hook-enabled workload commits', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/topic');
+    setupHappyPathGit('feature/topic');
+    const uid = (process.getuid?.() ?? 0) + 1;
+    const workload = { uid, gid: uid, user: 'kilo-workload', home: '/home/kilo-workload' };
+    const { opts } = createOpts({
+      workload,
+      env: {
+        HOME: '/home/session',
+        GIT_CONFIG: '/tmp/untrusted-config',
+        GIT_CONFIG_PARAMETERS: "'http.sslVerify=false'",
+      },
+    });
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+    const commitCall = mockGit.mock.calls.find(([args]) => args[0] === 'commit');
+    expect(commitCall).toBeDefined();
+    const commitOptions = commitCall?.[1];
+    expect(commitOptions?.env?.GIT_CONFIG).toBeUndefined();
+    expect(commitOptions?.env?.GIT_CONFIG_PARAMETERS).toBeUndefined();
+    expect(commitOptions?.configArgs).not.toContain('core.hooksPath=/dev/null');
+  });
+
   it('resets http.proxy on push only when no proxy is configured', async () => {
     mockGetCurrentBranch.mockResolvedValue('feature/topic');
     setupHappyPathGit('feature/topic');

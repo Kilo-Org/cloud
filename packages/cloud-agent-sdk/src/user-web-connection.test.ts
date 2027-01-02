@@ -357,6 +357,22 @@ describe('createUserWebConnection', () => {
     client.destroy();
   });
 
+  it('treats an explicit unauthorized rejection reason as an auth failure', async () => {
+    const getAuthToken = jest.fn().mockReturnValueOnce('old-token').mockResolvedValue('new-token');
+    const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken });
+    const release = client.subscribeToCliSession('ses-1');
+    open();
+
+    sockets[0].onclose?.({ code: 1006, reason: '401 Unauthorized' } as CloseEvent);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(getAuthToken).toHaveBeenCalledTimes(2);
+    expect(sockets).toHaveLength(2);
+    release();
+    client.destroy();
+  });
+
   it('promptly rejects an in-flight command when ping timeout replaces its retained socket', async () => {
     jest.useFakeTimers();
     try {

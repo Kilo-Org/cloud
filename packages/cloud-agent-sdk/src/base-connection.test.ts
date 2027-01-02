@@ -819,6 +819,47 @@ describe('createBaseConnection – stale WebSocket recovery', () => {
       connection.destroy();
     });
 
+    it.each([
+      { label: 'an auth failure close code', code: 1008, reason: '' },
+      { label: 'a session auth rejection close code', code: 4001, reason: '' },
+      {
+        label: 'an explicit unauthorized rejection reason',
+        code: 1006,
+        reason: '401 Unauthorized',
+      },
+    ])('detects $label as an auth failure by default', async ({ code, reason }) => {
+      const refreshAuth = jest.fn(() => Promise.resolve());
+      const { connection } = createTestConnection({ refreshAuth });
+      connection.connect();
+      connectSocket(0);
+
+      sockets[0].onclose?.({ code, reason } as CloseEvent);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(refreshAuth).toHaveBeenCalledTimes(1);
+      expect(sockets).toHaveLength(2);
+      connection.destroy();
+    });
+
+    it('lets a custom isAuthFailure predicate override the default auth-close detection', () => {
+      const refreshAuth = jest.fn(() => Promise.resolve());
+      const isAuthFailure = jest.fn(() => false);
+      const { connection, onUnexpectedDisconnect } = createTestConnection({
+        refreshAuth,
+        isAuthFailure,
+      });
+      connection.connect();
+      connectSocket(0);
+
+      closeSocket(0, 1008);
+
+      expect(isAuthFailure).toHaveBeenCalledTimes(1);
+      expect(refreshAuth).not.toHaveBeenCalled();
+      expect(onUnexpectedDisconnect).toHaveBeenCalledTimes(1);
+      connection.destroy();
+    });
+
     it('notifies replacement before refreshing after an authenticated socket closes for auth failure', async () => {
       const refreshAuth = jest.fn(() => Promise.resolve());
       const onReplacingConnection = jest.fn();

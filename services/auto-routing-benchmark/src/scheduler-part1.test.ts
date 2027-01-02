@@ -28,6 +28,7 @@ import {
   storedChunk,
   claimMany,
   paidCase,
+  recordingD1,
   independentEntries,
   useSchedulerSqliteLifecycle,
 } from './scheduler.helpers';
@@ -122,7 +123,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
         claim.chunk === 0
     );
     if (!unavailable) throw new Error('Missing unavailable claim');
-    expect(await startChunk(db, unavailable.id, unavailable.token, NOW)).toBe(true);
+    expect(await startChunk(db, unavailable.id, unavailable.token, NOW)).not.toBeNull();
     const inFlight = claims.find(
       claim =>
         claim.run_id === 'run' &&
@@ -202,7 +203,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
       },
     ]);
     expect(await getPaidCaseStartedAt(db, paidCase(unavailable, 'case-a'))).toBe(NOW);
-    expect(await startChunk(db, unavailable.id, unavailable.token, NOW)).toBe(false);
+    expect(await startChunk(db, unavailable.id, unavailable.token, NOW)).toBeNull();
     expect(await beginPaidCase(db, paidCase(unavailable, 'case-b'), NOW)).toBe(false);
   });
 
@@ -483,13 +484,13 @@ describe('scheduler (production migrations and real SQLite)', () => {
     });
     const [claim] = await claimMany(db, schedulerConfig(), 1, 'delivery');
     if (!claim) throw new Error('Expected a queued claim');
-    expect(await startChunk(db, claim.id, 'wrong-token', NOW)).toBe(false);
+    expect(await startChunk(db, claim.id, 'wrong-token', NOW)).toBeNull();
     expect(storedChunk(sqlite, claim.id).status).toBe('queued');
-    expect(await startChunk(db, claim.id, claim.token, NOW)).toBe(true);
+    expect(await startChunk(db, claim.id, claim.token, NOW)).not.toBeNull();
     const resumes = await Promise.all(
       Array.from({ length: 16 }, () => startChunk(db, claim.id, claim.token, NOW + 60_000))
     );
-    expect(resumes.every(Boolean)).toBe(true);
+    expect(resumes.every(claim => claim !== null)).toBe(true);
     expect(storedChunk(sqlite, claim.id)).toMatchObject({
       status: 'active',
       token: claim.token,
@@ -502,9 +503,104 @@ describe('scheduler (production migrations and real SQLite)', () => {
     );
     expect(admissions.filter(Boolean)).toHaveLength(1);
     expect(await claimMany(db, schedulerConfig(), 3, 'duplicate')).toEqual([]);
-    expect(await startChunk(db, claim.id, claim.token, NOW + SCHEDULER_ACTIVE_LEASE_MS)).toBe(
-      false
-    );
+    expect(await startChunk(db, claim.id, claim.token, NOW + SCHEDULER_ACTIVE_LEASE_MS)).toBeNull();
+  });
+
+  it('returns the stored claim from one start statement and honors lease and ownership checks', async () => {
+    insertRun(sqlite, 'single-start');
+    await scheduleRunChunks(db, {
+      runId: 'single-start',
+      entries: [{ model: 'start/model', variant: 'high' }],
+      repetitions: 2,
+      caseIds: ['case-a'],
+      chunkSize: 1,
+    });
+    const [claim] = await claimMany(db, schedulerConfig(), 1, 'single');
+    if (!claim) throw new Error('Expected a queued claim');
+    const statements: string[] = [];
+    const recorded = recordingD1(db, statements);
+
+    const started = await startChunk(recorded, claim.id, claim.token, NOW);
+    expect(statements).toHaveLength(1);
+    expect(statements[0] ?? '').toMatch(/^\s*UPDATE scheduler_chunks/);
+    expect(started).toMatchObject({
+      id: claim.id,
+      token: claim.token,
+      run_id: 'single-start',
+      model: 'start/model',
+      variant: 'high',
+      rep: claim.rep,
+      chunk: 0,
+      case_ids: JSON.stringify(['case-a']),
+      slot: claim.slot,
+      attempts: 1,
+    });
+    expect(storedChunk(sqlite, claim.id)).toMatchObject({
+      status: 'active',
+      token: claim.token,
+      lease_until: NOW + SCHEDULER_ACTIVE_LEASE_MS,
+    });
+
+    const redelivered = await startChunk(recorded, claim.id, claim.token, NOW + 60_000);
+    expect(statements).toHaveLength(2);
+    expect(redelivered).toMatchObject({ id: claim.id, token: claim.token });
+    expect(storedChunk(sqlite, claim.id).lease_until).toBe(NOW + SCHEDULER_ACTIVE_LEASE_MS);
+
+    expect(await startChunk(recorded, claim.id, 'stale-token', NOW + 60_000)).toBeNull();
+    expect(statements).toHaveLength(3);
+    expect(await startChunk(recorded, 'missing-chunk', claim.token, NOW + 60_000)).toBeNull();
+    expect(statements).toHaveLength(4);
+    expect(
+      await startChunk(recorded, claim.id, claim.token, NOW + SCHEDULER_ACTIVE_LEASE_MS)
+    ).toBeNull();
+    expect(statements).toHaveLength(5);
+    expect(storedChunk(sqlite, claim.id)).toMatchObject({
+      status: 'active',
+      token: claim.token,
+    });
+  });
+
+  it('refuses expired queued claims and queued claims of terminal runs', async () => {
+    insertRun(sqlite, 'terminal-start');
+    await scheduleRunChunks(db, {
+      runId: 'terminal-start',
+      entries: independentEntries(1),
+      repetitions: 1,
+      caseIds: ['case'],
+      chunkSize: 1,
+    });
+    const [terminalClaim] = await claimMany(db, schedulerConfig(), 1, 'terminal-start');
+    if (!terminalClaim) throw new Error('Expected a queued terminal-run claim');
+    sqlite
+      .prepare('UPDATE benchmark_runs SET status = ? WHERE id = ?')
+      .run('completed', 'terminal-start');
+
+    const statements: string[] = [];
+    const recorded = recordingD1(db, statements);
+    expect(await startChunk(recorded, terminalClaim.id, terminalClaim.token, NOW)).toBeNull();
+    expect(statements).toHaveLength(1);
+    expect(storedChunk(sqlite, terminalClaim.id).status).toBe('queued');
+
+    insertRun(sqlite, 'expired-queued');
+    await scheduleRunChunks(db, {
+      runId: 'expired-queued',
+      entries: independentEntries(1),
+      repetitions: 1,
+      caseIds: ['case'],
+      chunkSize: 1,
+    });
+    const [expiredClaim] = await claimMany(db, schedulerConfig(), 1, 'expired-queued');
+    if (!expiredClaim) throw new Error('Expected an expiring queued claim');
+    expect(
+      await startChunk(
+        recorded,
+        expiredClaim.id,
+        expiredClaim.token,
+        NOW + SCHEDULER_QUEUE_LEASE_MS
+      )
+    ).toBeNull();
+    expect(statements).toHaveLength(2);
+    expect(storedChunk(sqlite, expiredClaim.id).status).toBe('queued');
   });
 
   it('allocates weighted 2:2:1 shares across backlogged production lanes', async () => {
@@ -553,7 +649,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
     });
     const released = borrowed[0];
     if (!released) throw new Error('Expected a borrowed slot');
-    expect(await startChunk(db, released.id, released.token, NOW)).toBe(true);
+    expect(await startChunk(db, released.id, released.token, NOW)).not.toBeNull();
     await finishChunk(db, released.id, released.token);
     const replacements = await claimMany(db, config, 8, 'arrival');
     expect(replacements).toHaveLength(1);
@@ -684,7 +780,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
       const [old] = await claimMany(db, config, 1, 'old');
       if (!old) throw new Error('Expected the initial claim');
       const lease = status === 'active' ? SCHEDULER_ACTIVE_LEASE_MS : SCHEDULER_QUEUE_LEASE_MS;
-      if (status === 'active') expect(await startChunk(db, old.id, old.token, NOW)).toBe(true);
+      if (status === 'active') expect(await startChunk(db, old.id, old.token, NOW)).not.toBeNull();
       expect(await recoverChunks(db, NOW + lease - 1)).toEqual([]);
       expect(storedChunk(sqlite, old.id).status).toBe(status);
       expect(await recoverChunks(db, NOW + lease)).toEqual([]);
@@ -699,11 +795,11 @@ describe('scheduler (production migrations and real SQLite)', () => {
       if (!replacement) throw new Error('Expected a recovered claim');
       expect(replacement).toMatchObject({ id: old.id, slot: old.slot, attempts: 2 });
       const before = storedChunk(sqlite, old.id);
-      expect(await startChunk(db, old.id, old.token, NOW + lease)).toBe(false);
+      expect(await startChunk(db, old.id, old.token, NOW + lease)).toBeNull();
       await finishChunk(db, old.id, old.token);
       await deferChunk(db, old.id, old.token, NOW + lease + 100_000);
       expect(storedChunk(sqlite, old.id)).toEqual(before);
-      expect(await startChunk(db, replacement.id, replacement.token, NOW + lease)).toBe(true);
+      expect(await startChunk(db, replacement.id, replacement.token, NOW + lease)).not.toBeNull();
       await finishChunk(db, old.id, old.token);
       await deferChunk(db, old.id, old.token, NOW + lease + 100_000);
       expect(storedChunk(sqlite, old.id).status).toBe('active');
@@ -733,6 +829,6 @@ describe('scheduler (production migrations and real SQLite)', () => {
     const [next] = await claimMany(db, config, 1, 'next');
     expect(next).toMatchObject({ run_id: 'lane-head', chunk: 1, slot: head.slot });
     expect(await claimMany(db, config, 1, 'while-deferred', NOW + 59_000)).toEqual([]);
-    expect(await startChunk(db, head.id, head.token, NOW + 60_000)).toBe(false);
+    expect(await startChunk(db, head.id, head.token, NOW + 60_000)).toBeNull();
   });
 });

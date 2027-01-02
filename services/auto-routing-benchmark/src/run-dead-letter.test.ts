@@ -39,7 +39,6 @@ vi.mock('./scheduler', async importOriginal => {
     claimScheduledChunks: vi.fn(),
     deferChunk: vi.fn(),
     deferNoModelCallChunk: vi.fn(),
-    getChunk: vi.fn(),
     recoverChunks: vi.fn(),
     scheduleRunChunks: vi.fn(),
   };
@@ -59,7 +58,6 @@ import {
   claimScheduledChunks,
   deferChunk,
   deferNoModelCallChunk,
-  getChunk,
   recoverChunks,
   scheduleRunChunks,
   type SchedulerClaim,
@@ -122,7 +120,6 @@ beforeEach(() => {
   schedulerAll.mockResolvedValue({ results: [] });
   schedulerRun.mockResolvedValue({ meta: { changes: 0 } });
   queueSend.mockResolvedValue(undefined);
-  vi.mocked(getChunk).mockResolvedValue(claim);
   vi.mocked(deferChunk).mockResolvedValue('deferred');
   vi.mocked(deferNoModelCallChunk).mockResolvedValue('deferred');
   vi.mocked(claimScheduledChunks).mockResolvedValue([]);
@@ -142,7 +139,6 @@ function expectNoDirectLaneDeath() {
 describe('processDeadLetter — scheduler claims', () => {
   it('defers only queued matching ownership without revoking a live execution', async () => {
     await processDeadLetter(env, deadLetterMessage());
-    expect(getChunk).not.toHaveBeenCalled();
     // A dead-lettered message never reached the model, so the release refunds the attempt
     // instead of spending the block's last one.
     expect(deferNoModelCallChunk).toHaveBeenCalledWith(
@@ -160,9 +156,7 @@ describe('processDeadLetter — scheduler claims', () => {
   });
 
   it('ignores stale ownership while still dispatching other work', async () => {
-    vi.mocked(getChunk).mockResolvedValue(null);
     await processDeadLetter(env, { ...deadLetterMessage(), claimToken: 'stale-token' });
-    expect(getChunk).not.toHaveBeenCalled();
     expect(deferNoModelCallChunk).toHaveBeenCalledWith(
       env.BENCH_DB,
       claim.id,
@@ -204,7 +198,6 @@ describe('processDeadLetter — scheduler claims', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       await processDeadLetter(env, { nope: true });
-      expect(getChunk).not.toHaveBeenCalled();
       expect(deferChunk).not.toHaveBeenCalled();
       expect(claimScheduledChunks).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledWith(

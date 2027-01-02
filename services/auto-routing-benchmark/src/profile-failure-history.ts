@@ -439,6 +439,18 @@ export type SettleProfileAttempt = {
   fenced?: boolean;
 };
 
+export type SettleProfileRunAttemptsRow = Pick<
+  CaseResultRow,
+  | 'model'
+  | 'variant'
+  | 'case_id'
+  | 'rep'
+  | 'error'
+  | 'timed_out'
+  | 'exit_code'
+  | 'copied_from_prior'
+>;
+
 export type SettleProfileRunAttemptsInput = {
   runId: string;
   router: AutoRouter;
@@ -446,7 +458,7 @@ export type SettleProfileRunAttemptsInput = {
   repetitions: number;
   nowIso?: string;
   /** This run's case results (`getCaseResults`). */
-  rows: readonly CaseResultRow[];
+  rows: readonly SettleProfileRunAttemptsRow[];
   /**
    * Valid slots copied from earlier runs, read from the same D1 snapshot as `rows`
    * (`getCaseResultsWithCopiedSlots`). When supplied, settling issues no extra read.
@@ -666,7 +678,7 @@ export async function settleProfileRunAttempts(
   input: SettleProfileRunAttemptsInput
 ): Promise<SettledProfileAttempt[]> {
   const nowIso = input.nowIso ?? new Date().toISOString();
-  const rowsByEntry = new Map<string, CaseResultRow[]>();
+  const rowsByEntry = new Map<string, SettleProfileRunAttemptsRow[]>();
   for (const row of input.rows) {
     const key = JSON.stringify([row.model, row.variant]);
     const list = rowsByEntry.get(key);

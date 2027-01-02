@@ -109,6 +109,7 @@ import {
   syncPlatformRegistryRows,
   upsertCaseResult,
   type BenchmarkRunPurpose,
+  type CaseResultFinalizationRow,
   type CaseResultRow,
   type LaneCaseCount,
   type PaidCancellationIntent,
@@ -5625,7 +5626,7 @@ function settledEntryFailures(
   entries: readonly { model: string; variant: string }[],
   deadLanes: readonly Lane[],
   laneFailures: readonly RunLaneFailureRow[],
-  rows: readonly CaseResultRow[]
+  rows: readonly CaseResultFinalizationRow[]
 ): Array<{
   entry: { model: string; variant: string };
   failure: ProfileFailure;
@@ -5648,7 +5649,7 @@ function settledEntryFailures(
     if (classes) classes.push(failureClass);
     else laneClasses.set(key, [failureClass]);
   }
-  const rowsByEntry = new Map<string, CaseResultRow[]>();
+  const rowsByEntry = new Map<string, CaseResultFinalizationRow[]>();
   for (const row of rows) {
     const key = entryKey(row.model, row.variant);
     const entryRows = rowsByEntry.get(key);
@@ -5686,7 +5687,7 @@ function settledEntryFailures(
  */
 function eligibleAttemptHasValidRow(
   attempt: SettleProfileAttempt,
-  rows: readonly CaseResultRow[]
+  rows: readonly CaseResultFinalizationRow[]
 ): boolean {
   if (
     attempt.enqueued === false ||
@@ -6021,7 +6022,7 @@ export async function finalizeRunIfComplete(
   // read fails, fall back to the plain results with no copy history: the settle sites below
   // then record only the attempts that cannot own a copy, and the run must still publish,
   // release and complete.
-  let rows: CaseResultRow[];
+  let rows: CaseResultFinalizationRow[];
   let copiedSlots: ReadonlySet<string> | null = null;
   if (kind === 'decider') {
     try {
@@ -6391,10 +6392,13 @@ export async function finalizeRunIfComplete(
   );
 }
 
-export function summarize(rows: CaseResultRow[], kind: BenchmarkKind): BenchmarkModelSummary[] {
+export function summarize(
+  rows: CaseResultFinalizationRow[],
+  kind: BenchmarkKind
+): BenchmarkModelSummary[] {
   // Group by (model, variant, routeKey). Classifier rows use '*' because
   // classification has no decider taxonomy route. variant '' → null on emit.
-  const groups = new Map<string, { stats: SummaryGroup; rows: CaseResultRow[] }>();
+  const groups = new Map<string, { stats: SummaryGroup; rows: CaseResultFinalizationRow[] }>();
   for (const row of rows) {
     const routeKey = kind === 'classifier' ? '*' : (row.route_key ?? '*');
     const key = `${row.model}\0${row.variant ?? ''}\0${routeKey}`;

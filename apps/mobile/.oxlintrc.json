@@ -809,6 +809,14 @@
       }
     },
     {
+      // Voice input actions guard every async toggle continuation against
+      // unmount, abort, disablement, account switches, and newer taps.
+      "files": ["src/lib/voice-input/use-voice-input-actions.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The context card keeps its optimistic preferences mutation and
       // generation-guarded rollback beside the estimate and enable flows it
       // reconciles with.

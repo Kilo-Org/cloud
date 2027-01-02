@@ -426,6 +426,155 @@ describe('useVoiceInput integration', () => {
         expect(mockController.start).not.toHaveBeenCalled();
       });
 
+      it('does not refresh availability or start when the surface is already unmounted', async () => {
+        const { actions, setOwnerAlive } = buildActions({ userId: 'user-1' });
+        mockController.setSnapshot(idleSnapshot());
+        setOwnerAlive(false);
+
+        await actions.toggle();
+
+        expect(mockController.refreshAvailability).not.toHaveBeenCalled();
+        expect(mockController.start).not.toHaveBeenCalled();
+        expect(alertMock.alert).not.toHaveBeenCalled();
+      });
+
+      it('does not start or read consent after the surface unmounts during a pending language lookup', async () => {
+        const locales = Promise.withResolvers<{ locales: string[]; installedLocales: string[] }>();
+        getSupportedLocalesMock.mockReturnValueOnce(locales.promise);
+        const { actions, draft, setOwnerAlive } = buildActions({
+          languageTag: null,
+          userId: 'user-1',
+        });
+        mockController.setSnapshot(idleSnapshot());
+
+        const pendingToggle = actions.toggle();
+        expect(getSupportedLocalesMock).toHaveBeenCalledTimes(1);
+        setOwnerAlive(false);
+        locales.resolve({ locales: ['en-US'], installedLocales: ['en-US'] });
+        await pendingToggle;
+
+        expect(draft).not.toHaveBeenCalled();
+        expect(voiceNetworkConsentMock.readVoiceNetworkConsent).not.toHaveBeenCalled();
+        expect(mockController.start).not.toHaveBeenCalled();
+        expect(alertMock.alert).not.toHaveBeenCalled();
+      });
+
+      it('does not start after abort during a pending language lookup', async () => {
+        const locales = Promise.withResolvers<{ locales: string[]; installedLocales: string[] }>();
+        getSupportedLocalesMock.mockReturnValueOnce(locales.promise);
+        const { actions } = buildActions({ languageTag: null });
+        mockController.setSnapshot(idleSnapshot());
+
+        const pendingToggle = actions.toggle();
+        await actions.abort();
+        locales.resolve({ locales: ['en-US'], installedLocales: ['en-US'] });
+        await pendingToggle;
+
+        expect(mockController.start).not.toHaveBeenCalled();
+        expect(alertMock.alert).not.toHaveBeenCalled();
+      });
+
+      it('does not start after settleBeforeSubmit during a pending language lookup', async () => {
+        const locales = Promise.withResolvers<{ locales: string[]; installedLocales: string[] }>();
+        getSupportedLocalesMock.mockReturnValueOnce(locales.promise);
+        const { actions } = buildActions({ languageTag: null });
+        mockController.setSnapshot(idleSnapshot());
+
+        const pendingToggle = actions.toggle();
+        await actions.settleBeforeSubmit();
+        locales.resolve({ locales: ['en-US'], installedLocales: ['en-US'] });
+        await pendingToggle;
+
+        expect(mockController.start).not.toHaveBeenCalled();
+        expect(alertMock.alert).not.toHaveBeenCalled();
+      });
+
+      it('lets only the newer toggle start when another toggle supersedes a pending lookup', async () => {
+        const locales = Promise.withResolvers<{ locales: string[]; installedLocales: string[] }>();
+        getSupportedLocalesMock.mockReturnValueOnce(locales.promise);
+        const { actions } = buildActions({ languageTag: null });
+        mockController.setSnapshot(idleSnapshot());
+
+        const staleToggle = actions.toggle();
+        const freshToggle = actions.toggle();
+        locales.resolve({ locales: ['en-US'], installedLocales: ['en-US'] });
+        await Promise.all([staleToggle, freshToggle]);
+
+        expect(mockController.start).toHaveBeenCalledTimes(1);
+      });
+
+      it('does not start when disabled while a language lookup is pending', async () => {
+        const locales = Promise.withResolvers<{ locales: string[]; installedLocales: string[] }>();
+        getSupportedLocalesMock.mockReturnValueOnce(locales.promise);
+        const { actions, disabled } = buildActions({ languageTag: null });
+        mockController.setSnapshot(idleSnapshot());
+
+        const pendingToggle = actions.toggle();
+        disabled.mockReturnValue(true);
+        locales.resolve({ locales: ['en-US'], installedLocales: ['en-US'] });
+        await pendingToggle;
+
+        expect(mockController.start).not.toHaveBeenCalled();
+        expect(alertMock.alert).not.toHaveBeenCalled();
+      });
+
+      it('does not read consent or start when the account changes during a pending language lookup', async () => {
+        const locales = Promise.withResolvers<{ locales: string[]; installedLocales: string[] }>();
+        getSupportedLocalesMock.mockReturnValueOnce(locales.promise);
+        const { actions, setUserId } = buildActions({ languageTag: null, userId: 'user-1' });
+        mockController.setSnapshot(idleSnapshot());
+
+        const pendingToggle = actions.toggle();
+        setUserId('user-2');
+        locales.resolve({ locales: ['en-US'], installedLocales: ['en-US'] });
+        await pendingToggle;
+
+        expect(voiceNetworkConsentMock.readVoiceNetworkConsent).not.toHaveBeenCalled();
+        expect(mockController.start).not.toHaveBeenCalled();
+        expect(alertMock.alert).not.toHaveBeenCalled();
+      });
+
+      it('does not start or alert when the surface unmounts while consent is pending', async () => {
+        const consent = Promise.withResolvers<'granted' | 'declined' | 'unset'>();
+        voiceNetworkConsentMock.readVoiceNetworkConsent.mockReturnValueOnce(consent.promise);
+        const { actions, setOwnerAlive } = buildActions({ userId: 'user-1' });
+        mockController.setSnapshot(idleSnapshot());
+        mockController.supportsOnDevice.mockReturnValue(false);
+
+        const pendingToggle = actions.toggle();
+        await flushPendingTasks();
+        expect(voiceNetworkConsentMock.readVoiceNetworkConsent).toHaveBeenCalledWith('user-1');
+        setOwnerAlive(false);
+        consent.resolve('unset');
+        await pendingToggle;
+
+        expect(mockController.start).not.toHaveBeenCalled();
+        expect(alertMock.alert).not.toHaveBeenCalled();
+      });
+
+      it('does not start or alert when the surface unmounts while the installed-language check is pending', async () => {
+        getSupportedLocalesMock.mockRejectedValueOnce(new Error('not supported'));
+        const installed = Promise.withResolvers<{
+          locales: string[];
+          installedLocales: string[];
+        }>();
+        getSupportedLocalesMock.mockReturnValueOnce(installed.promise);
+        voiceNetworkConsentMock.readVoiceNetworkConsent.mockResolvedValue('declined');
+        const { actions, setOwnerAlive } = buildActions({ languageTag: null, userId: 'user-1' });
+        mockController.setSnapshot(idleSnapshot());
+        mockController.supportsOnDevice.mockReturnValue(true);
+
+        const pendingToggle = actions.toggle();
+        await flushPendingTasks();
+        expect(getSupportedLocalesMock).toHaveBeenCalledTimes(2);
+        setOwnerAlive(false);
+        installed.resolve({ locales: ['en-US'], installedLocales: ['en-US'] });
+        await pendingToggle;
+
+        expect(mockController.start).not.toHaveBeenCalled();
+        expect(alertMock.alert).not.toHaveBeenCalled();
+      });
+
       it('gateway mode: starts without the consent disclosure and ignores any stored model', async () => {
         const { actions } = buildActions({ userId: 'user-1' });
         mockController.setSnapshot(idleSnapshot());

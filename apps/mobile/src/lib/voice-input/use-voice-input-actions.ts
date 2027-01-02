@@ -202,16 +202,26 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
   // action button and the engine's own feedback reach the same root.
   const feedbackNavigation: VoiceInputFeedbackNavigation = { openTranscriptionModelPicker };
 
-  const abort = (): Promise<boolean> => controller.abort(getOwner());
+  // Invalidates any in-flight async toggle whenever the session is aborted,
+  // settled, or superseded by a newer tap.
+  let pendingToggleGeneration = 0;
+
+  const abort = (): Promise<boolean> => {
+    pendingToggleGeneration += 1;
+    return controller.abort(getOwner());
+  };
 
   const settleBeforeSubmit = async (): Promise<boolean> => {
+    pendingToggleGeneration += 1;
     const owner = getOwner();
     const result = await controller.stop(owner);
     return result;
   };
 
   const toggle = async (): Promise<void> => {
-    if (getDisabled()) {
+    pendingToggleGeneration += 1;
+    const generation = pendingToggleGeneration;
+    if (!isOwnerAlive() || getDisabled()) {
       return;
     }
     // The recognizer's availability is a live OS answer, not a constant: on iOS
@@ -223,6 +233,7 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
     const engine = resolveVoiceInputEngineName(isGatewayTranscriptionEnabled());
     controller.refreshAvailability(engine);
     const owner = getOwner();
+    const userId = getUserId();
     const snapshot = controller.getSnapshot();
     const view = resolveOwnerVoiceInputView(snapshot, owner);
 
@@ -253,8 +264,16 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
     // A persisted tag is reconciled against the active engine's list before it
     // starts: a tag saved for the other engine (gateway `zh-Hans` in OS mode)
     // matches no option and would fail with `language-not-supported`.
+    const isToggleStillValid = () =>
+      generation === pendingToggleGeneration &&
+      isOwnerAlive() &&
+      !getDisabled() &&
+      getUserId() === userId;
     const storedTag = getLanguageTag?.() ?? null;
     const languageTag = await resolveVoiceInputSessionLanguageTag(storedTag, engine, i18n.language);
+    if (!isToggleStillValid()) {
+      return;
+    }
 
     const startWith = async (requiresOnDeviceRecognition: boolean): Promise<void> => {
       // Capture the draft and prepare the surface's insertion cuts at session start.
@@ -287,8 +306,10 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
     // Device mode: the OS recogniser runs, so the consent flow below decides
     // the recognition mode.
     const supportsOnDeviceByService = controller.supportsOnDevice(engine);
-    const userId = getUserId();
     const consent = userId ? await readVoiceNetworkConsent(userId) : 'unset';
+    if (!isToggleStillValid()) {
+      return;
+    }
     // One disclosure serves both unanswered and previously declined consent:
     // the microphone is where the answer can change, so a declined record
     // must not turn the button into a dead end. Allow stores the grant and
@@ -346,6 +367,9 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
     const languageInstalledOnDevice = supportsOnDeviceByService
       ? await isVoiceInputLanguageInstalledOnDevice(languageTag)
       : false;
+    if (!isToggleStillValid()) {
+      return;
+    }
     const routing = resolveVoiceInputRouting({
       engine,
       serviceSupportsOnDevice: supportsOnDeviceByService,

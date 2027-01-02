@@ -36,6 +36,9 @@ import {
   UTS_REVIEW_SESSION_START_SCOPE,
   UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
   UTS_SECURITY_ANALYSIS_INFERENCE_SCOPE,
+  UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE,
+  UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE,
+  UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE,
   UtsInstallationTargetSchema,
   WebWorkGrantRevokeSchema,
   WorkGrantDeriveSchema,
@@ -209,9 +212,9 @@ describe('utsWorkGrantScopesForPurpose', () => {
     }
     const webhookScopes = utsWorkGrantScopesForPurpose('webhook-trigger');
     expect(webhookScopes).toEqual([
-      'cloud-agent-next:webhook.creator.execute',
-      'cloud-agent-next:webhook.personal.execute',
-      'cloud-agent-next:webhook.org-bot.execute',
+      UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE,
+      UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE,
+      UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE,
     ]);
     expect(new Set(webhookScopes).size).toBe(webhookScopes.length);
   });
@@ -292,12 +295,12 @@ describe('runtime delegation and automation scope contracts', () => {
 
   it('derives each automation actor from its exchange policy rule', () => {
     const expected = {
-      'cloud-agent-next:security-analysis.control': 'security-auto-analysis',
-      'cloud-agent-next:review-session.start': 'kilo-code-review-worker',
-      'cloud-agent-next:review-session.resume': 'kilo-code-review-worker',
-      'cloud-agent-next:webhook.personal.execute': 'cloudflare-webhook-agent-ingest',
-      'cloud-agent-next:webhook.creator.execute': 'cloudflare-webhook-agent-ingest',
-      'cloud-agent-next:webhook.org-bot.execute': 'cloudflare-webhook-agent-ingest',
+      [UTS_SECURITY_ANALYSIS_CONTROL_SCOPE]: 'security-auto-analysis',
+      [UTS_REVIEW_SESSION_START_SCOPE]: 'kilo-code-review-worker',
+      [UTS_REVIEW_SESSION_RESUME_SCOPE]: 'kilo-code-review-worker',
+      [UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE]: 'cloudflare-webhook-agent-ingest',
+      [UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE]: 'cloudflare-webhook-agent-ingest',
+      [UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE]: 'cloudflare-webhook-agent-ingest',
     } as const;
     for (const [scope, actor] of Object.entries(expected)) {
       expect(utsWorkGrantActorForScope(scope)).toBe(actor);

@@ -1154,4 +1154,130 @@ describe('reuse statements on production migrations', () => {
       sqlite.prepare("SELECT score FROM case_results WHERE run_id = 'dest-tie'").get()
     ).toEqual({ score: 0.7 });
   });
+
+  it('breaks settled/running ties by run id and picks the newest running run', async () => {
+    const db = sqliteD1(sqlite);
+    const adopt = (runId: string, caseId: string) =>
+      adoptReusableCaseResult(db, {
+        runId,
+        router: 'efficient',
+        engineIdentity: 'dataset:engine',
+        model: 'm',
+        variant: '',
+        rep: 0,
+        caseId,
+        minimumRevision: 1,
+      });
+
+    // Equal started_at: the larger run id wins regardless of settled/running branch.
+    insertProductionRun('dest-tie-running-wins', 'running', '2026-10-05T00:00:00.000Z');
+    insertProductionRun('cross-tie-a-settled', 'completed', '2026-10-02T00:00:00.000Z');
+    insertProductionRun('cross-tie-z-running', 'running', '2026-10-02T00:00:00.000Z');
+    insertProductionCase('cross-tie-a-settled', 'm', 'tie-running-wins', 0.4);
+    insertProductionCase('cross-tie-z-running', 'm', 'tie-running-wins', 0.9);
+    insertPending(
+      sqlite,
+      'cross-tie-a-settled',
+      'pending-tie-running-wins',
+      JSON.stringify(pendingPayload('a')),
+      { model: 'm', variant: '' }
+    );
+    insertPending(
+      sqlite,
+      'cross-tie-z-running',
+      'pending-tie-running-wins',
+      JSON.stringify(pendingPayload('z')),
+      { model: 'm', variant: '' }
+    );
+    await expect(adopt('dest-tie-running-wins', 'tie-running-wins')).resolves.toBe('graded');
+    await expect(adopt('dest-tie-running-wins', 'pending-tie-running-wins')).resolves.toBe(
+      'pending'
+    );
+    expect(
+      sqlite
+        .prepare(
+          "SELECT score FROM case_results WHERE run_id = 'dest-tie-running-wins' AND case_id = 'tie-running-wins'"
+        )
+        .get()
+    ).toEqual({ score: 0.9 });
+    expect(
+      await getPendingDeciderOutput(db, {
+        run_id: 'dest-tie-running-wins',
+        model: 'm',
+        variant: '',
+        case_id: 'pending-tie-running-wins',
+        rep: 0,
+      })
+    ).toEqual({ ...pendingPayload('z'), promptRevision: 1 });
+
+    insertProductionRun('dest-tie-settled-wins', 'running', '2026-10-05T00:00:00.000Z');
+    insertProductionRun('cross-tie-a-running', 'running', '2026-10-02T00:00:00.000Z');
+    insertProductionRun('cross-tie-z-settled', 'completed', '2026-10-02T00:00:00.000Z');
+    insertProductionCase('cross-tie-a-running', 'm', 'tie-settled-wins', 0.2);
+    insertProductionCase('cross-tie-z-settled', 'm', 'tie-settled-wins', 0.8);
+    insertPending(
+      sqlite,
+      'cross-tie-a-running',
+      'pending-tie-settled-wins',
+      JSON.stringify(pendingPayload('running')),
+      { model: 'm', variant: '' }
+    );
+    insertPending(
+      sqlite,
+      'cross-tie-z-settled',
+      'pending-tie-settled-wins',
+      JSON.stringify(pendingPayload('settled')),
+      { model: 'm', variant: '' }
+    );
+    await expect(adopt('dest-tie-settled-wins', 'tie-settled-wins')).resolves.toBe('graded');
+    await expect(adopt('dest-tie-settled-wins', 'pending-tie-settled-wins')).resolves.toBe(
+      'pending'
+    );
+    expect(
+      sqlite
+        .prepare(
+          "SELECT score FROM case_results WHERE run_id = 'dest-tie-settled-wins' AND case_id = 'tie-settled-wins'"
+        )
+        .get()
+    ).toEqual({ score: 0.8 });
+    expect(
+      await getPendingDeciderOutput(db, {
+        run_id: 'dest-tie-settled-wins',
+        model: 'm',
+        variant: '',
+        case_id: 'pending-tie-settled-wins',
+        rep: 0,
+      })
+    ).toEqual({ ...pendingPayload('settled'), promptRevision: 1 });
+
+    // Among running runs, newer started_at wins even when its id sorts lower.
+    insertProductionRun('dest-running-newer', 'running', '2026-10-05T00:00:00.000Z');
+    insertProductionRun('running-a-new', 'running', '2026-10-04T00:00:00.000Z');
+    insertProductionRun('running-z-old', 'running', '2026-10-03T00:00:00.000Z');
+    insertProductionCase('running-a-new', 'm', 'running-started-at', 0.6);
+    insertProductionCase('running-z-old', 'm', 'running-started-at', 0.3);
+    await expect(adopt('dest-running-newer', 'running-started-at')).resolves.toBe('graded');
+    expect(
+      sqlite
+        .prepare(
+          "SELECT score FROM case_results WHERE run_id = 'dest-running-newer' AND case_id = 'running-started-at'"
+        )
+        .get()
+    ).toEqual({ score: 0.6 });
+
+    // Among running runs with equal started_at, the larger id wins.
+    insertProductionRun('dest-running-tie', 'running', '2026-10-05T00:00:00.000Z');
+    insertProductionRun('running-tie-a', 'running', '2026-10-02T00:00:00.000Z');
+    insertProductionRun('running-tie-z', 'running', '2026-10-02T00:00:00.000Z');
+    insertProductionCase('running-tie-a', 'm', 'running-tie', 0.35);
+    insertProductionCase('running-tie-z', 'm', 'running-tie', 0.85);
+    await expect(adopt('dest-running-tie', 'running-tie')).resolves.toBe('graded');
+    expect(
+      sqlite
+        .prepare(
+          "SELECT score FROM case_results WHERE run_id = 'dest-running-tie' AND case_id = 'running-tie'"
+        )
+        .get()
+    ).toEqual({ score: 0.85 });
+  });
 });

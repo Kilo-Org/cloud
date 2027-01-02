@@ -272,8 +272,9 @@ describe('scheduler initialization across dispatch ticks (production migrations 
   );
 
   it('schedules no entry of a run until every entry has reused its prior results', async () => {
+    // More than one reuse batch so the first batch commits before the second fails.
     const models = Array.from(
-      { length: 11 },
+      { length: 31 },
       (_, index) => `shared/model-${String(index).padStart(2, '0')}`
     );
     const reusedCaseIds = DECIDER_CASES.slice(0, 3).map(benchCase => benchCase.id);
@@ -303,17 +304,17 @@ describe('scheduler initialization across dispatch ticks (production migrations 
       Number(
         sqlite.prepare("SELECT COUNT(*) AS n FROM case_results WHERE run_id = 'fresh'").get()?.n
       );
-    // Reuse commits ten entries per batch; the second batch fails the way D1 overload did.
+    // Reuse commits thirty entries per batch; the second batch fails the way D1 overload did.
     sqlite.exec(`
       CREATE TEMP TRIGGER reuse_overload BEFORE INSERT ON case_results
-      WHEN NEW.run_id = 'fresh' AND NEW.model = 'shared/model-10'
+      WHEN NEW.run_id = 'fresh' AND NEW.model = 'shared/model-30'
       BEGIN SELECT RAISE(ABORT, 'D1 DB is overloaded'); END
     `);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     const failedPass = await tick();
 
-    expect(reusedCount()).toBe(10 * reusedCaseIds.length);
+    expect(reusedCount()).toBe(30 * reusedCaseIds.length);
     expect(chunkCount('fresh')).toBe(0);
     expect(failedPass.claims.filter(claim => claim.runId === 'fresh')).toEqual([]);
     expect(sqlite.prepare("SELECT status FROM benchmark_runs WHERE id = 'fresh'").get()).toEqual({

@@ -151,7 +151,10 @@ async function signToken(
   ).token;
 }
 
-async function signWithAudience(aud: unknown): Promise<string> {
+async function signWithAudience(
+  aud: unknown,
+  claims: Record<string, unknown> = {}
+): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const encode = (bytes: Uint8Array) =>
     btoa(String.fromCharCode(...bytes))
@@ -167,6 +170,7 @@ async function signWithAudience(aud: unknown): Promise<string> {
     aud,
     iat: now,
     exp: now + 3600,
+    ...claims,
   })}`;
   const key = await crypto.subtle.importKey(
     'raw',
@@ -209,28 +213,118 @@ describe('authMiddleware', () => {
   it.each([
     ['a matching string audience', () => signToken({ audience: NOTIFICATIONS_AUDIENCE })],
     [
-      'a legacy token from another source',
-      () => signToken({ extra: { tokenSource: 'cloud-agent' } }),
-    ],
-    [
       'a matching array audience',
       () => signWithAudience([NOTIFICATIONS_AUDIENCE, 'other-service']),
     ],
     [
-      'a one-hour legacy kilo-chat token with bot and device-session claims',
+      'a legacy kilo-chat JWT with a device session',
       () =>
-        signToken({
-          extra: {
-            tokenSource: 'kilo-chat',
-            botId: 'bot-123',
-            deviceSessionId: '11111111-1111-4111-8111-111111111111',
-          },
+        signWithAudience(NOTIFICATIONS_AUDIENCE, {
+          tokenSource: 'kilo-chat',
+          deviceSessionId: '11111111-1111-4111-8111-111111111111',
+        }),
+    ],
+    [
+      'a legacy JWT with organization memberships',
+      () =>
+        signWithAudience(NOTIFICATIONS_AUDIENCE, {
+          tokenSource: 'kilo-chat',
+          orgMemberships: [{ orgId: 'org-123', role: 'member' }],
+        }),
+    ],
+    [
+      'a legacy JWT with the human API purpose',
+      () =>
+        signWithAudience(NOTIFICATIONS_AUDIENCE, {
+          tokenSource: 'kilo-chat',
+          tokenPurpose: 'human-api',
+        }),
+    ],
+    [
+      'a legacy JWT with the device access purpose',
+      () =>
+        signWithAudience(NOTIFICATIONS_AUDIENCE, {
+          tokenSource: 'kilo-chat',
+          tokenPurpose: 'device-access',
         }),
     ],
   ])('authenticates %s', async (_name, createToken) => {
     const { response } = await request(await createToken());
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ callerId: 'user-xyz-789', callerKind: 'user' });
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['an organization-scoped JWT', { organizationId: 'org-123' }],
+    ['a JWT with an organization role', { organizationRole: 'member' }],
+    ['an SSO organization-scoped JWT', { ssoOrganizationId: 'org-sso-123' }],
+    ['a bot JWT', { botId: 'bot-123' }],
+    [
+      'a JWT with cloud agent authority',
+      {
+        cloudAgentAuthority: {
+          version: 1,
+          ownerId: 'user-xyz-789',
+          parentSessionId: 'agent-session-1',
+          organizationId: null,
+          authorizationId: '00000000-0000-4000-8000-000000000001',
+          expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        },
+      },
+    ],
+    [
+      'a JWT with runtime authorization',
+      {
+        runtimeAuthorization: {
+          id: '00000000-0000-4000-8000-000000000001',
+          resourceKind: 'cloud-agent-next',
+          resourceId: 'runtime-1',
+        },
+      },
+    ],
+    [
+      'a JWT with user runtime admission',
+      {
+        runtimeAdmission: {
+          source: 'user',
+          authorizationUserId: 'user-xyz-789',
+          authorizationPepper: 'pepper-current',
+        },
+      },
+    ],
+    [
+      'a JWT with automation runtime admission',
+      {
+        runtimeAdmission: {
+          source: 'automation',
+          authorizationUserId: 'user-xyz-789',
+          authorizationPepper: 'pepper-current',
+        },
+      },
+    ],
+    ['a JWT marked for internal API use', { internalApiUse: true }],
+    [
+      'a relay grant JWT',
+      { relayGrant: { sid: '00000000-0000-4000-8000-000000000001', issuedAt: 1, expiresAt: 2 } },
+    ],
+    ['a JWT with a relay grant identifier', { relayGrantKid: 'kid-1' }],
+    ['a JWT with relay grant SSO authentication', { relayGrantSsoAuthenticated: true }],
+    ['a JWT with a relay grant SSO organization', { relayGrantSsoOrganizationId: 'org-sso-1' }],
+    ['a JWT from a non-interactive source', { tokenSource: 'cloud-agent' }],
+    ['a JWT with a delegated workload purpose', { tokenPurpose: 'delegated-workload' }],
+    ['a JWT with an internal service purpose', { tokenPurpose: 'internal-service' }],
+    ['a JWT with a raw org claim', { org: 'org-raw' }],
+    ['a JWT with a raw act claim', { act: { sub: 'user-other' } }],
+  ])('returns 401 for %s before database or downstream access', async (_name, claims) => {
+    const { response, downstreamCalls } = await request(
+      await signWithAudience(NOTIFICATIONS_AUDIENCE, claims)
+    );
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'Unauthorized' });
+    expect(getWorkerDb).not.toHaveBeenCalled();
+    expect(dbState.lookupCount).toBe(0);
+    expect(downstreamCalls()).toBe(0);
   });
 
   it.each([

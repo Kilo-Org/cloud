@@ -666,7 +666,7 @@ describe('executable benchmark catalog', () => {
     expect(catalogFetch).toHaveBeenCalledTimes(EXECUTABLE_CATALOG_CACHE_MAX_ENTRIES + 2);
   });
 
-  it('partitions the catalog cache by destination, identity, credential context and fetch', async () => {
+  it('partitions the catalog cache by destination, identity, credential inputs and fetch', async () => {
     const identity = resolveBenchmarkIdentity(config);
     const catalogFetch = vi.fn<typeof fetch>(async () =>
       Response.json({ data: [{ id: 'candidate/model' }] })
@@ -698,12 +698,28 @@ describe('executable benchmark catalog', () => {
     await read({}, { ...identity, benchmarkOrgId: 'other-org' });
     expect(catalogFetch).toHaveBeenCalledTimes(3);
     await read({}, identity, catalogFetch, ctx);
-    expect(catalogFetch).toHaveBeenCalledTimes(4);
+    expect(catalogFetch).toHaveBeenCalledTimes(3);
     await read({ STS: stsBinding({}) });
-    expect(catalogFetch).toHaveBeenCalledTimes(5);
+    expect(catalogFetch).toHaveBeenCalledTimes(4);
     await read({}, identity, otherFetch);
-    expect(catalogFetch).toHaveBeenCalledTimes(5);
+    expect(catalogFetch).toHaveBeenCalledTimes(4);
     expect(otherFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses the cached catalog across per-invocation execution contexts', async () => {
+    const identity = resolveBenchmarkIdentity(config);
+    const catalogFetch = vi.fn<typeof fetch>(async () =>
+      Response.json({ data: [{ id: 'candidate/model' }] })
+    );
+    const first = { waitUntil: (_promise: Promise<unknown>) => {} };
+    const second = { waitUntil: (_promise: Promise<unknown>) => {} };
+    await fetchExecutableBenchmarkModelCatalog(env, identity, catalogFetch, 'minted', first, {
+      cache: true,
+    });
+    await fetchExecutableBenchmarkModelCatalog(env, identity, catalogFetch, 'minted', second, {
+      cache: true,
+    });
+    expect(catalogFetch).toHaveBeenCalledTimes(1);
   });
 
   it('does not cache failed or malformed catalog loads', async () => {

@@ -112,15 +112,13 @@ function isLatestExecutableCatalogFill(
 function executableCatalogCacheKey(
   env: BenchmarkBotTokenEnv,
   identity: BenchmarkIdentity,
-  mintedApiToken: string | undefined,
-  ctx: SecretsExecutionContext | undefined
+  mintedApiToken: string | undefined
 ): string {
   return JSON.stringify([
     env.KILO_CLI_API_URL,
     identity.benchmarkUserId,
     identity.benchmarkOrgId,
     credentialContextId(env.STS),
-    credentialContextId(ctx),
     env.STS_ENVIRONMENT ?? '',
     credentialFingerprint(env.STS_BROKER_CALLER_HMAC_KEY),
     credentialFingerprint(mintedApiToken),
@@ -187,7 +185,7 @@ export async function fetchExecutableBenchmarkModelCatalog(
     options.bypassCache !== true &&
     (options.cache === true || (options.cache === undefined && mintedApiToken === undefined));
   const bucket = useCache ? executableCatalogCacheBucket(fetchImpl) : null;
-  const cacheKey = bucket ? executableCatalogCacheKey(env, identity, mintedApiToken, ctx) : '';
+  const cacheKey = bucket ? executableCatalogCacheKey(env, identity, mintedApiToken) : '';
   if (bucket && !options.refresh) {
     const cached = bucket.get(cacheKey);
     if (cached) {

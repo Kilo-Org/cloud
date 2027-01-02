@@ -21,7 +21,7 @@ export type ModelDataDisclosure = {
   hasUserByokAvailable?: boolean;
 };
 
-type ModelFreeByokFacts = {
+export type ModelFreeByokFacts = {
   id?: string;
   isFree?: boolean | undefined;
   hasUserByokAvailable?: boolean | undefined;
@@ -37,6 +37,11 @@ export function mayTrainOnYourPrompts(model: ModelDataDisclosure | undefined) {
 
 export function hasUserByokAvailable(model: ModelFreeByokFacts | undefined) {
   return model?.hasUserByokAvailable === true;
+}
+
+/** Whether a model is free or available through the user's BYOK keys. */
+export function isFreeOrByokModel(model: ModelFreeByokFacts | undefined): boolean {
+  return isFreeModelOption(model) || hasUserByokAvailable(model);
 }
 
 export type ModelDataDisclosureBadges = {

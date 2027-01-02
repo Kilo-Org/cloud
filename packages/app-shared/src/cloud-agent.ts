@@ -6,7 +6,7 @@ import {
   type AgentVisibilityMode,
 } from '@kilocode/session-ingest-contracts';
 import * as z from 'zod';
-import { hasUserByokAvailable, isFreeModelOption } from './model-data-disclosure';
+export { isFreeOrByokModel } from './model-data-disclosure';
 
 export {
   AGENT_PERMISSION_ACTIONS,
@@ -203,14 +203,6 @@ export const CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE = `Insufficient credits: $
 /** Whether a dollar-denominated balance meets the canonical minimum floor. */
 export function meetsCloudAgentMinimumBalance(balanceDollars: number): boolean {
   return balanceDollars >= CLOUD_AGENT_MIN_BALANCE_DOLLARS;
-}
-
-/** Whether a model is free or available through the user's BYOK keys. */
-export function isFreeOrByokModel(model: {
-  isFree?: boolean | undefined;
-  hasUserByokAvailable?: boolean | undefined;
-}): boolean {
-  return isFreeModelOption(model) || hasUserByokAvailable(model);
 }
 
 /** Maximum date range for compute charges, shared by the web client clamp and server validation. */

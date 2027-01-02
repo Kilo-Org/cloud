@@ -42,6 +42,7 @@ function harness(
       | 'refreshRemotes'
       | 'roots'
       | 'workload'
+      | 'allowUnseparatedIdentityForTest'
     >
   > = {}
 ) {
@@ -49,6 +50,7 @@ function harness(
   const adapter = createControlPlaneWorktreeChanges({
     emit: frame => frames.push(frame),
     isPrepared: () => true,
+    allowUnseparatedIdentityForTest: true,
     ...overrides,
   });
   return { adapter, frames };

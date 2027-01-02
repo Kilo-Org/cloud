@@ -50,6 +50,8 @@ export type ControlPlaneWorktreeChangesDeps = {
   gitContext?: (sessionId: string) => PreparedGitContext | null;
   /** Unprivileged workload identity to drop privileges to when invoking git. */
   workload?: WorkloadIdentity;
+  /** Test-only escape hatch for unisolated fixtures; production callers never set it. */
+  allowUnseparatedIdentityForTest?: boolean;
   refreshRemotes?: typeof refreshChangesRemotes;
   log?: (message: string) => void;
   captureSnapshot?: (
@@ -126,6 +128,9 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
             directory: context.directory,
             env: context.env,
             ...(deps.workload === undefined ? {} : { workload: deps.workload }),
+            ...(deps.allowUnseparatedIdentityForTest
+              ? { allowUnseparatedIdentityForTest: true }
+              : {}),
             ...(context.spec === undefined
               ? {}
               : { configArgs: managedGitHubPreparationGitArgs(context.spec, 'fetch') }),

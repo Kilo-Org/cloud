@@ -33,6 +33,84 @@ const PENDING_RESTACK_VERSION = 1;
 const MAX_PENDING_RESTACK_BYTES = 16 * 1024;
 const DEFAULT_GIT_TIMEOUT_MS = 60_000;
 const NETWORK_GIT_TIMEOUT_MS = 120_000;
+const DEFAULT_GIT_PATH = '/usr/local/bin:/usr/bin:/bin';
+
+const STRIPPED_GIT_ENV_VARS = [
+  'GIT_CONFIG',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_SYSTEM',
+  'GIT_SSH',
+  'GIT_SSH_COMMAND',
+  'GIT_EXTERNAL_DIFF',
+  'GIT_PAGER',
+  'GIT_EDITOR',
+  'GIT_SEQUENCE_EDITOR',
+  'GIT_ASKPASS',
+  'SSH_ASKPASS',
+  'SSH_ASKPASS_REQUIRE',
+  'GIT_PROXY_COMMAND',
+  'GIT_ATTR_GLOBAL',
+  'GIT_ATTR_SOURCE',
+  'GIT_ATTR_SYSTEM',
+  'GIT_REPLACE_REF_BASE',
+] as const;
+
+const WORKTREE_HARDENED_GIT_CONFIG_ARGS = [
+  '-c',
+  'core.attributesFile=/dev/null',
+  '-c',
+  'core.editor=false',
+  '-c',
+  'core.pager=cat',
+  '-c',
+  'core.askPass=',
+  '-c',
+  'core.gitProxy=',
+  '-c',
+  'sequence.editor=false',
+  '-c',
+  'diff.external=',
+  '-c',
+  'filter.lfs.smudge=',
+  '-c',
+  'filter.lfs.clean=',
+  '-c',
+  'filter.lfs.process=',
+  '-c',
+  'filter.lfs.required=false',
+  '-c',
+  'commit.gpgSign=false',
+  '-c',
+  'tag.gpgSign=false',
+  '-c',
+  'push.gpgSign=false',
+  '-c',
+  'gpg.program=',
+  '-c',
+  'gpg.openpgp.program=',
+  '-c',
+  'gpg.ssh.program=',
+  '-c',
+  'gpg.x509.program=',
+  '-c',
+  'gpg.ssh.defaultKeyCommand=',
+  '-c',
+  'remote.origin.uploadpack=git upload-pack',
+  '-c',
+  'remote.origin.receivepack=git receive-pack',
+  '-c',
+  'remote.origin.proxy=',
+  '-c',
+  'submodule.recurse=false',
+  '-c',
+  'fetch.recurseSubmodules=false',
+  '-c',
+  'push.recurseSubmodules=no',
+  '-c',
+  'gc.auto=0',
+  '-c',
+  'maintenance.auto=false',
+] as const;
 
 export const CHANGES_REMOTE_REFRESH_TTL_MS = 15_000;
 export const CHANGES_REMOTE_REFRESH_CACHE_MAX_ENTRIES = 64;
@@ -66,12 +144,56 @@ function canonicalDirectory(directory: string): string {
   return path.resolve(directory);
 }
 
-function stripRepositorySelectionGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+function sanitizeGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const sanitized: NodeJS.ProcessEnv = { ...env };
   for (const name of Object.keys(sanitized)) {
-    if (isStrippedRepositorySelectionGitEnvVar(name)) delete sanitized[name];
+    if (
+      isStrippedRepositorySelectionGitEnvVar(name) ||
+      (STRIPPED_GIT_ENV_VARS as readonly string[]).includes(name)
+    ) {
+      delete sanitized[name];
+    }
   }
   return sanitized;
+}
+
+function trustedCredentialHelpers(env: NodeJS.ProcessEnv | undefined): string[] {
+  if (env === undefined) return [];
+  const rawCount = env.GIT_CONFIG_COUNT;
+  const parsedCount = rawCount !== undefined && /^\d+$/.test(rawCount) ? Number(rawCount) : 0;
+  const count = Number.isSafeInteger(parsedCount) ? parsedCount : 0;
+  const helpers: string[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const key = env[`GIT_CONFIG_KEY_${index}`];
+    if (key === undefined || key.toLowerCase() !== 'credential.helper') continue;
+    helpers.push(env[`GIT_CONFIG_VALUE_${index}`] ?? '');
+  }
+  return helpers;
+}
+
+function hardenedGitEnv(
+  baseEnv: NodeJS.ProcessEnv | undefined,
+  workload: WorkloadIdentity | undefined
+): NodeJS.ProcessEnv {
+  const source =
+    baseEnv === undefined
+      ? {
+          PATH: process.env.PATH ?? DEFAULT_GIT_PATH,
+          ...(workload === undefined ? {} : { HOME: workload.home }),
+        }
+      : {
+          ...sanitizeGitEnv(baseEnv),
+          ...(baseEnv.HOME === undefined && workload !== undefined ? { HOME: workload.home } : {}),
+        };
+  return {
+    ...source,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_ATTR_NOSYSTEM: '1',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_LFS_SKIP_SMUDGE: '1',
+  };
 }
 
 function isStrictlyInsideDirectory(directory: string, candidate: string): boolean {
@@ -236,6 +358,8 @@ export type WorktreeGitOptions = {
   signal?: AbortSignal;
   /** Clock used for bounded cache expiry; defaults to the current time. */
   now?: () => number;
+  /** Test-only escape hatch for unisolated fixtures; production callers never set it. */
+  allowUnseparatedIdentityForTest?: boolean;
 };
 
 export type WorktreeGitExecutor = ReturnType<typeof createWorktreeGitExecutor>;
@@ -312,48 +436,43 @@ export function lastKnownRemoteRef(branch: string): string {
 }
 
 export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
+  if (!options.allowUnseparatedIdentityForTest) {
+    if (options.workload !== undefined) {
+      if (!separatesFromWrapper(options.workload) || options.workload.gid === 0) {
+        throw new WorktreeGitError(
+          'Workload isolation is unavailable in this sandbox image',
+          'git_failed',
+          false
+        );
+      }
+    } else if (process.getuid?.() === 0) {
+      throw new WorktreeGitError(
+        'Workload isolation is unavailable in this sandbox image',
+        'git_failed',
+        false
+      );
+    }
+  }
   const runGit = options.runGit ?? git;
   const workload =
     options.workload !== undefined && separatesFromWrapper(options.workload)
       ? options.workload
       : undefined;
   const workloadSpawn = workload === undefined ? undefined : createWorkloadSpawn(workload);
+  const credentialHelpers = trustedCredentialHelpers(options.env);
   const prefix = [
     '--no-pager',
     '-c',
     'color.ui=false',
+    ...WORKTREE_HARDENED_GIT_CONFIG_ARGS,
+    '-c',
+    'credential.helper=',
+    ...credentialHelpers.flatMap(helper => ['-c', `credential.helper=${helper}`]),
     ...WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
     ...(workload === undefined ? [] : ['-c', 'safe.directory=*']),
     ...(options.configArgs ?? []),
   ];
-  const baseEnv = options.env;
-  const hardenedEnv: NodeJS.ProcessEnv =
-    baseEnv !== undefined
-      ? {
-          ...stripRepositorySelectionGitEnv(baseEnv),
-          ...(baseEnv.HOME === undefined && workload !== undefined ? { HOME: workload.home } : {}),
-          GIT_CONFIG_NOSYSTEM: '1',
-          GIT_CONFIG_GLOBAL: '/dev/null',
-          GIT_TERMINAL_PROMPT: '0',
-          GIT_SSH: undefined,
-          GIT_SSH_COMMAND: undefined,
-        }
-      : workload !== undefined
-        ? {
-            PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
-            HOME: workload.home,
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_CONFIG_GLOBAL: '/dev/null',
-            GIT_TERMINAL_PROMPT: '0',
-          }
-        : {
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_CONFIG_GLOBAL: '/dev/null',
-            GIT_TERMINAL_PROMPT: '0',
-            GIT_SSH: undefined,
-            GIT_SSH_COMMAND: undefined,
-          };
-  const inheritEnv = baseEnv === undefined && workload === undefined;
+  const hardenedEnv = hardenedGitEnv(options.env, workload);
   const directory = canonicalDirectory(options.directory);
   const now = options.now ?? (() => Date.now());
   let cachedRealDirectory: string | null | undefined;
@@ -470,7 +589,7 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
       cwd: options.directory,
       ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
       env: hardenedEnv,
-      ...(inheritEnv ? {} : { inheritEnv: false }),
+      inheritEnv: false,
       timeoutMs: limitMs,
       signal: options.signal,
     });
@@ -795,7 +914,10 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
 
   async function fetchBranch(branch: string): Promise<RemoteFetch> {
     assertBranch(branch);
-    const result = await exec(['fetch', '--no-tags', 'origin', branch], NETWORK_GIT_TIMEOUT_MS);
+    const result = await exec(
+      ['fetch', '--no-tags', '--upload-pack=git upload-pack', 'origin', branch],
+      NETWORK_GIT_TIMEOUT_MS
+    );
     if (result.exitCode === 0 && result.terminationReason === undefined) return { kind: 'ok' };
     if (isMissingRemoteRef(result)) return { kind: 'missing' };
     return { kind: 'failed', message: result.stderr.trim() || result.stdout.trim() };
@@ -809,7 +931,10 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
       const branch = unique[0];
       return new Map([[branch, await fetchBranch(branch)]]);
     }
-    const result = await exec(['fetch', '--no-tags', 'origin', ...unique], NETWORK_GIT_TIMEOUT_MS);
+    const result = await exec(
+      ['fetch', '--no-tags', '--upload-pack=git upload-pack', 'origin', ...unique],
+      NETWORK_GIT_TIMEOUT_MS
+    );
     if (result.exitCode === 0 && result.terminationReason === undefined) {
       return new Map(unique.map((branch): [string, RemoteFetch] => [branch, { kind: 'ok' }]));
     }
@@ -826,7 +951,10 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
   }
 
   async function fetchAll(): Promise<void> {
-    const result = await exec(['fetch', '--no-tags', 'origin'], NETWORK_GIT_TIMEOUT_MS);
+    const result = await exec(
+      ['fetch', '--no-tags', '--upload-pack=git upload-pack', 'origin'],
+      NETWORK_GIT_TIMEOUT_MS
+    );
     if (result.exitCode !== 0 || result.terminationReason !== undefined) {
       throw new WorktreeGitError(
         `git fetch origin failed: ${result.stderr.trim() || result.stdout.trim()}`,
@@ -1088,7 +1216,13 @@ async function inspectRemoteBranch(
 ): Promise<RemoteBranchInspection> {
   assertBranch(branch);
   const result = await executor.exec(
-    ['fetch', '--no-tags', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`],
+    [
+      'fetch',
+      '--no-tags',
+      '--upload-pack=git upload-pack',
+      'origin',
+      `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
+    ],
     NETWORK_GIT_TIMEOUT_MS
   );
   if (result.exitCode === 0 && result.terminationReason === undefined) {
@@ -1662,7 +1796,13 @@ async function runWorktreeRestackBody(
   // above that origin/<branch> had no commits this worktree had not seen.
   const destination = `refs/heads/${branch}`;
   const push = await executor.exec(
-    ['push', `--force-with-lease=${destination}:${remoteSha}`, 'origin', `HEAD:${destination}`],
+    [
+      'push',
+      '--receive-pack=git receive-pack',
+      `--force-with-lease=${destination}:${remoteSha}`,
+      'origin',
+      `HEAD:${destination}`,
+    ],
     NETWORK_GIT_TIMEOUT_MS
   );
   if (push.exitCode !== 0 || push.terminationReason !== undefined) {

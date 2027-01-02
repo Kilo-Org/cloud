@@ -59,6 +59,7 @@ describe('control-plane worktree.git adapter', () => {
     let resumed = 0;
     const adapter = createControlPlaneWorktreeGit({
       emit: emitted => frames.push(emitted),
+      allowUnseparatedIdentityForTest: true,
       isPrepared: () => true,
       gitContext: () => ({ directory: dir, env: { PATH: process.env.PATH } }),
       hasActiveTurnInDirectory: () => true,
@@ -96,6 +97,7 @@ describe('control-plane worktree.git adapter', () => {
     let resumed = 0;
     const adapter = createControlPlaneWorktreeGit({
       emit: emitted => frames.push(emitted),
+      allowUnseparatedIdentityForTest: true,
       isPrepared: () => true,
       gitContext: () => ({ directory: dir, env: { PATH: process.env.PATH } }),
       hasActiveTurnInDirectory: () => false,
@@ -134,6 +136,7 @@ describe('control-plane worktree.git adapter', () => {
     let syncs = 0;
     const adapter = createControlPlaneWorktreeGit({
       emit: emitted => frames.push(emitted),
+      allowUnseparatedIdentityForTest: true,
       isPrepared: () => true,
       gitContext: () => ({ directory: dir, env: { PATH: process.env.PATH } }),
       hasActiveTurnInDirectory: () => false,
@@ -166,6 +169,7 @@ describe('control-plane worktree.git adapter', () => {
     let resumed = 0;
     const adapter = createControlPlaneWorktreeGit({
       emit: emitted => frames.push(emitted),
+      allowUnseparatedIdentityForTest: true,
       isPrepared: () => true,
       gitContext: () => ({ directory: dir, env: { PATH: process.env.PATH } }),
       hasActiveTurnInDirectory: () => false,
@@ -195,6 +199,7 @@ describe('control-plane worktree.git adapter', () => {
     let syncs = 0;
     const adapter = createControlPlaneWorktreeGit({
       emit: emitted => frames.push(emitted),
+      allowUnseparatedIdentityForTest: true,
       isPrepared: () => false,
       gitContext: () => null,
       hasActiveTurnInDirectory: () => false,

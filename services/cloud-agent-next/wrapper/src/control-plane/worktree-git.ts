@@ -39,6 +39,8 @@ export type ControlPlaneWorktreeGitDeps = {
   resumeDirectory?: (directory: string) => void;
   /** Unprivileged workload identity to drop privileges to when invoking git. */
   workload?: WorkloadIdentity;
+  /** Test-only escape hatch for unisolated fixtures; production callers never set it. */
+  allowUnseparatedIdentityForTest?: boolean;
   log?: (message: string) => void;
   runSync?: typeof runWorktreeSync;
   runRestack?: typeof runWorktreeRestack;
@@ -97,6 +99,7 @@ export function createControlPlaneWorktreeGit(deps: ControlPlaneWorktreeGitDeps)
       env: context.env,
       configArgs,
       ...(deps.workload === undefined ? {} : { workload: deps.workload }),
+      ...(deps.allowUnseparatedIdentityForTest ? { allowUnseparatedIdentityForTest: true } : {}),
     });
     if (deps.hasActiveTurnInDirectory(context.directory)) {
       const branch = await executor.currentBranch();

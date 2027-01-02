@@ -18,7 +18,7 @@ import path from 'node:path';
 import {
   CHANGES_REMOTE_REFRESH_CACHE_MAX_ENTRIES,
   CHANGES_REMOTE_REFRESH_TTL_MS,
-  createWorktreeGitExecutor,
+  createWorktreeGitExecutor as createWorktreeGitExecutorRaw,
   invalidateChangesRemoteRefreshCache,
   lastKnownRemoteRef,
   refreshChangesRemotes,
@@ -29,6 +29,10 @@ import {
 import { git, type ExecResult } from '../utils.js';
 
 const roots: string[] = [];
+
+function createWorktreeGitExecutor(options: Parameters<typeof createWorktreeGitExecutorRaw>[0]) {
+  return createWorktreeGitExecutorRaw({ allowUnseparatedIdentityForTest: true, ...options });
+}
 
 beforeEach(() => {
   invalidateChangesRemoteRefreshCache();
@@ -369,7 +373,10 @@ describe('worktree Sync', () => {
     );
     run(teammate, ['push', 'origin', branch], fixture.env);
 
-    const executor = createWorktreeGitExecutor({ directory: fixture.work, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: fixture.work,
+      env: fixture.env,
+    });
     const result = await runWorktreeSync(executor, {});
 
     expect(result.status).toBe('changed');
@@ -387,7 +394,10 @@ describe('worktree Sync', () => {
     run(fixture.work, ['update-ref', lastKnownRemoteRef(branch), pushed], fixture.env);
     run(fixture.work, ['reset', '--hard', 'HEAD~1'], fixture.env);
 
-    const executor = createWorktreeGitExecutor({ directory: fixture.work, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: fixture.work,
+      env: fixture.env,
+    });
     const result = await runWorktreeSync(executor, {});
 
     expect(result.status).toBe('changed');
@@ -404,7 +414,10 @@ describe('worktree Sync', () => {
     run(teammate, ['push', 'origin', branch], fixture.env);
     await writeFile(path.join(fixture.work, '.git', 'index.lock'), '');
 
-    const executor = createWorktreeGitExecutor({ directory: fixture.work, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: fixture.work,
+      env: fixture.env,
+    });
     const error = await runWorktreeSync(executor, {}).catch((error: unknown) => error);
     expect(error).toBeInstanceOf(WorktreeGitError);
 
@@ -417,7 +430,10 @@ describe('worktree Sync', () => {
     const { branch, first } = pushFeature(fixture);
     await commitFile(fixture.work, 'local.txt', 'local\n', 'unpushed', fixture.env);
 
-    const executor = createWorktreeGitExecutor({ directory: fixture.work, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: fixture.work,
+      env: fixture.env,
+    });
     const result = await runWorktreeSync(executor, {});
 
     expect(result.status).toBe('unchanged');
@@ -440,7 +456,10 @@ describe('worktree Sync', () => {
     );
     run(teammate, ['push', 'origin', branch], fixture.env);
 
-    const executor = createWorktreeGitExecutor({ directory: fixture.work, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: fixture.work,
+      env: fixture.env,
+    });
     const result = await runWorktreeSync(executor, {});
 
     expect(result.status).toBe('changed');
@@ -468,7 +487,10 @@ describe('worktree Restack', () => {
     run(fixture.seed, ['push', 'origin', 'main'], fixture.env);
     const squash = head(fixture.seed, fixture.env);
 
-    const executor = createWorktreeGitExecutor({ directory: child, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: child,
+      env: fixture.env,
+    });
     const result = await runWorktreeRestack(executor, {
       baseBranch: 'main',
       upstreamSha: parent,
@@ -533,7 +555,10 @@ describe('worktree Restack', () => {
     await commitFile(fixture.seed, 'conflict.txt', 'main\n', 'main edit', fixture.env);
     run(fixture.seed, ['push', 'origin', 'main'], fixture.env);
 
-    const executor = createWorktreeGitExecutor({ directory: child, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: child,
+      env: fixture.env,
+    });
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const result = await runWorktreeRestack(executor, {
         baseBranch: 'main',
@@ -564,7 +589,10 @@ describe('worktree Restack', () => {
     run(child, ['checkout', '-b', 'child', 'origin/parent'], fixture.env);
     run(child, ['push', '-u', 'origin', 'child'], fixture.env);
 
-    const executor = createWorktreeGitExecutor({ directory: child, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: child,
+      env: fixture.env,
+    });
     const result = await runWorktreeRestack(executor, {
       baseBranch: 'parent',
       upstreamSha: parent,
@@ -596,7 +624,10 @@ describe('worktree Restack', () => {
     await writeFile(hook, '#!/bin/sh\nexit 1\n');
     await chmod(hook, 0o755);
 
-    const executor = createWorktreeGitExecutor({ directory: child, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: child,
+      env: fixture.env,
+    });
     let failure: unknown;
     try {
       await runWorktreeRestack(executor, { baseBranch: 'main', upstreamSha: parent });
@@ -1259,7 +1290,10 @@ describe('Changes refresh remotes', () => {
     await commitFile(teammate, 'remote.txt', 'remote\n', 'remote', fixture.env);
     run(teammate, ['push', 'origin', branch], fixture.env);
 
-    const executor = createWorktreeGitExecutor({ directory: fixture.work, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: fixture.work,
+      env: fixture.env,
+    });
     const refreshed = await refreshChangesRemotes(executor, {
       baseRef: 'refs/remotes/origin/main',
     });
@@ -1274,7 +1308,10 @@ describe('Changes refresh remotes', () => {
     const missingRemote = path.join(fixture.root, 'missing.git');
     run(fixture.work, ['remote', 'set-url', 'origin', missingRemote], fixture.env);
 
-    const executor = createWorktreeGitExecutor({ directory: fixture.work, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: fixture.work,
+      env: fixture.env,
+    });
     expect(await refreshChangesRemotes(executor, {})).toEqual({ request: {} });
   });
 
@@ -1287,7 +1324,10 @@ describe('Changes refresh remotes', () => {
       fixture.env
     );
 
-    const executor = createWorktreeGitExecutor({ directory: fixture.work, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: fixture.work,
+      env: fixture.env,
+    });
     const refreshed = await refreshChangesRemotes(executor, {
       baseRef: 'refs/remotes/origin/deleted-base',
     });
@@ -1305,7 +1345,10 @@ describe('Changes refresh remotes', () => {
     const missingRemote = path.join(fixture.root, 'missing.git');
     run(fixture.work, ['remote', 'set-url', 'origin', missingRemote], fixture.env);
 
-    const executor = createWorktreeGitExecutor({ directory: fixture.work, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: fixture.work,
+      env: fixture.env,
+    });
     let failure: unknown;
     try {
       await refreshChangesRemotes(executor, { baseRef: 'refs/remotes/origin/main' });
@@ -1494,8 +1537,14 @@ describe('Changes refresh remote cache', () => {
       await release.promise;
       return ok;
     };
-    const first = createWorktreeGitExecutor({ directory, runGit });
-    const second = createWorktreeGitExecutor({ directory, runGit });
+    const first = createWorktreeGitExecutor({
+      directory,
+      runGit,
+    });
+    const second = createWorktreeGitExecutor({
+      directory,
+      runGit,
+    });
 
     const firstCall = refreshChangesRemotes(first, { baseRef: 'origin/main' });
     await started.promise;
@@ -1915,8 +1964,15 @@ describe('Changes refresh remote cache', () => {
       return ok;
     };
     const controller = new AbortController();
-    const first = createWorktreeGitExecutor({ directory, runGit });
-    const second = createWorktreeGitExecutor({ directory, runGit, signal: controller.signal });
+    const first = createWorktreeGitExecutor({
+      directory,
+      runGit,
+    });
+    const second = createWorktreeGitExecutor({
+      directory,
+      runGit,
+      signal: controller.signal,
+    });
 
     const firstCall = refreshChangesRemotes(first, { baseRef: 'origin/main' });
     await started.promise;
@@ -1943,8 +1999,14 @@ describe('Changes refresh remote cache', () => {
       await release.promise;
       return ok;
     };
-    const first = createWorktreeGitExecutor({ directory: directoryA, runGit });
-    const second = createWorktreeGitExecutor({ directory: directoryB, runGit });
+    const first = createWorktreeGitExecutor({
+      directory: directoryA,
+      runGit,
+    });
+    const second = createWorktreeGitExecutor({
+      directory: directoryB,
+      runGit,
+    });
 
     const firstCall = refreshChangesRemotes(first, { baseRef: 'origin/main' });
     const secondCall = refreshChangesRemotes(second, { baseRef: 'origin/main' });
@@ -2013,8 +2075,14 @@ describe('Changes refresh remote cache', () => {
       if (args.includes('rev-parse')) return { stdout: `${sha}\n`, stderr: '', exitCode: 0 };
       return ok;
     };
-    const parent = createWorktreeGitExecutor({ directory: pushingDirectory, runGit });
-    const child = createWorktreeGitExecutor({ directory: childDirectory, runGit });
+    const parent = createWorktreeGitExecutor({
+      directory: pushingDirectory,
+      runGit,
+    });
+    const child = createWorktreeGitExecutor({
+      directory: childDirectory,
+      runGit,
+    });
 
     await refreshChangesRemotes(child, { baseRef: 'origin/main' });
     expect(fetchCalls).toBe(1);
@@ -2080,7 +2148,10 @@ describe('Changes refresh remote cache', () => {
     await refreshChangesRemotes(refreshExecutor, { baseRef: `origin/${branch}` });
     expect(refreshFetchCalls).toBe(1);
 
-    const executor = createWorktreeGitExecutor({ directory: fixture.work, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: fixture.work,
+      env: fixture.env,
+    });
     const restacked = await runWorktreeRestack(executor, {
       baseBranch: 'main',
       upstreamSha: first,
@@ -2283,6 +2354,263 @@ describe('prepared credential environment wiring', () => {
   });
 });
 
+async function withProcessUid(uid: number, run: () => Promise<void> | void): Promise<void> {
+  const original = process.getuid;
+  Object.defineProperty(process, 'getuid', {
+    configurable: true,
+    writable: true,
+    value: () => uid,
+  });
+  try {
+    await run();
+  } finally {
+    if (original === undefined) {
+      delete (process as { getuid?: () => number }).getuid;
+    } else {
+      Object.defineProperty(process, 'getuid', {
+        configurable: true,
+        writable: true,
+        value: original,
+      });
+    }
+  }
+}
+
+describe('worktree git executor isolation', () => {
+  it('refuses explicitly supplied workloads that cannot separate from the wrapper', () => {
+    const currentUid = process.getuid?.() ?? 0;
+    const workloads = [
+      { uid: 0, gid: 10001, user: 'kilo-workload', home: '/home/kilo-workload' },
+      { uid: currentUid, gid: 10001, user: 'kilo-workload', home: '/home/kilo-workload' },
+      {
+        uid: currentUid === 10001 ? 10002 : 10001,
+        gid: 0,
+        user: 'kilo-workload',
+        home: '/home/kilo-workload',
+      },
+    ];
+    for (const workload of workloads) {
+      let caught: unknown;
+      try {
+        createWorktreeGitExecutorRaw({
+          directory: '/tmp/kilo-worktree',
+          workload,
+          runGit: async () => ({ exitCode: 0, stdout: 'main\n', stderr: '' }),
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(WorktreeGitError);
+      expect(caught).toMatchObject({ code: 'git_failed', retryable: false });
+    }
+  });
+
+  it('refuses an omitted workload when the wrapper runs as root', async () => {
+    await withProcessUid(0, async () => {
+      let caught: unknown;
+      try {
+        createWorktreeGitExecutorRaw({
+          directory: '/tmp/kilo-worktree',
+          runGit: async () => ({ exitCode: 0, stdout: 'main\n', stderr: '' }),
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(WorktreeGitError);
+      expect(caught).toMatchObject({ code: 'git_failed', retryable: false });
+    });
+  });
+
+  it('never inherits the wrapper environment when env and workload are omitted', async () => {
+    await withProcessUid(1000, async () => {
+      const previousSecret = process.env.KILO_WRAPPER_SECRET_FOR_TEST;
+      process.env.KILO_WRAPPER_SECRET_FOR_TEST = 'wrapper-secret';
+      const seen: Array<{ inheritEnv?: boolean; env?: NodeJS.ProcessEnv } | undefined> = [];
+      try {
+        const executor = createWorktreeGitExecutorRaw({
+          directory: '/tmp/kilo-worktree',
+          runGit: async (_args, options) => {
+            seen.push(options);
+            return { exitCode: 0, stdout: 'main\n', stderr: '' };
+          },
+        });
+        await executor.currentBranch();
+      } finally {
+        if (previousSecret === undefined) delete process.env.KILO_WRAPPER_SECRET_FOR_TEST;
+        else process.env.KILO_WRAPPER_SECRET_FOR_TEST = previousSecret;
+      }
+      expect(seen[0]?.inheritEnv).toBe(false);
+      expect(seen[0]?.env?.PATH).toBe(process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin');
+      expect(seen[0]?.env).not.toHaveProperty('KILO_WRAPPER_SECRET_FOR_TEST');
+      expect(seen[0]?.env).toMatchObject({
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_ATTR_NOSYSTEM: '1',
+        GIT_TERMINAL_PROMPT: '0',
+        GIT_NO_REPLACE_OBJECTS: '1',
+        GIT_LFS_SKIP_SMUDGE: '1',
+      });
+    });
+  });
+
+  it('strips dangerous git env vars while preserving trusted credential helper wiring', async () => {
+    const dangerous: Record<string, string> = {
+      GIT_CONFIG: '/tmp/evil-git-config',
+      GIT_CONFIG_PARAMETERS: "'core.editor=evil'",
+      GIT_CONFIG_SYSTEM: '/tmp/evil-system-config',
+      GIT_SSH: '/tmp/evil-ssh',
+      GIT_SSH_COMMAND: '/tmp/evil-ssh-command',
+      GIT_EXTERNAL_DIFF: '/tmp/evil-diff',
+      GIT_PAGER: '/tmp/evil-pager',
+      GIT_EDITOR: '/tmp/evil-editor',
+      GIT_SEQUENCE_EDITOR: '/tmp/evil-sequence-editor',
+      GIT_ASKPASS: '/tmp/evil-askpass',
+      SSH_ASKPASS: '/tmp/evil-ssh-askpass',
+      SSH_ASKPASS_REQUIRE: 'force',
+      GIT_PROXY_COMMAND: '/tmp/evil-proxy-command',
+      GIT_ATTR_GLOBAL: '/tmp/evil-global-attributes',
+      GIT_ATTR_SOURCE: '/tmp/evil-source-attributes',
+      GIT_ATTR_SYSTEM: '/tmp/evil-system-attributes',
+      GIT_REPLACE_REF_BASE: 'refs/evil/',
+    };
+    const calls: Array<{ args: string[]; options: Parameters<typeof git>[1] }> = [];
+    const executor = createWorktreeGitExecutor({
+      directory: '/tmp/kilo-worktree',
+      env: {
+        PATH: process.env.PATH,
+        HOME: '/tmp/kilo-worktree-home',
+        SAFE_VAR: 'kept',
+        GIT_CONFIG_COUNT: '2',
+        GIT_CONFIG_KEY_0: 'credential.helper',
+        GIT_CONFIG_VALUE_0: '!kilo-credential-helper',
+        GIT_CONFIG_KEY_1: 'credential.useHttpPath',
+        GIT_CONFIG_VALUE_1: 'true',
+        ...dangerous,
+      },
+      runGit: async (args, options) => {
+        calls.push({ args, options });
+        return { exitCode: 0, stdout: 'main\n', stderr: '' };
+      },
+    });
+
+    await executor.currentBranch();
+
+    expect(calls).toHaveLength(1);
+    const { args, options } = calls[0]!;
+    const env = options?.env;
+    expect(options?.inheritEnv).toBe(false);
+    expect(env?.SAFE_VAR).toBe('kept');
+    expect(env?.GIT_CONFIG_COUNT).toBe('2');
+    expect(env?.GIT_CONFIG_KEY_0).toBe('credential.helper');
+    expect(env?.GIT_CONFIG_VALUE_0).toBe('!kilo-credential-helper');
+    expect(env?.GIT_CONFIG_KEY_1).toBe('credential.useHttpPath');
+    expect(env?.GIT_CONFIG_VALUE_1).toBe('true');
+    for (const name of Object.keys(dangerous)) {
+      expect(env).not.toHaveProperty(name);
+    }
+    for (const setting of [
+      'core.attributesFile=/dev/null',
+      'core.editor=false',
+      'core.pager=cat',
+      'core.askPass=',
+      'core.gitProxy=',
+      'sequence.editor=false',
+      'diff.external=',
+      'filter.lfs.smudge=',
+      'filter.lfs.clean=',
+      'filter.lfs.process=',
+      'filter.lfs.required=false',
+      'commit.gpgSign=false',
+      'tag.gpgSign=false',
+      'push.gpgSign=false',
+      'gpg.program=',
+      'gpg.openpgp.program=',
+      'gpg.ssh.program=',
+      'gpg.x509.program=',
+      'gpg.ssh.defaultKeyCommand=',
+      'remote.origin.uploadpack=git upload-pack',
+      'remote.origin.receivepack=git receive-pack',
+      'remote.origin.proxy=',
+      'submodule.recurse=false',
+      'fetch.recurseSubmodules=false',
+      'push.recurseSubmodules=no',
+      'gc.auto=0',
+      'maintenance.auto=false',
+    ]) {
+      expect(args).toContain(setting);
+    }
+    const helperReset = args.indexOf('credential.helper=');
+    const trustedHelper = args.indexOf('credential.helper=!kilo-credential-helper');
+    expect(helperReset).toBeGreaterThanOrEqual(0);
+    expect(trustedHelper).toBeGreaterThan(helperReset);
+  });
+
+  it('neutralizes executable repository config in a real worktree', async () => {
+    await withProcessUid(1000, async () => {
+      const fixture = await makeFixture();
+      const markerBase = path.join(fixture.root, 'malicious-config-ran');
+      await appendFile(
+        path.join(fixture.work, '.git', 'config'),
+        [
+          '[credential]',
+          `\thelper = !sh -c "touch '${markerBase}-credential'"`,
+          '[gpg]',
+          `\tprogram = sh -c "touch '${markerBase}-gpg'"`,
+          '[commit]',
+          '\tgpgSign = true',
+          '[tag]',
+          '\tgpgSign = true',
+          '[remote "origin"]',
+          `\tuploadpack = sh -c "touch '${markerBase}-uploadpack'"`,
+          `\treceivepack = sh -c "touch '${markerBase}-receivepack'"`,
+          '[filter "lfs"]',
+          `\tclean = sh -c "touch '${markerBase}-clean'"`,
+          `\tsmudge = sh -c "touch '${markerBase}-smudge'"`,
+          `\tprocess = sh -c "touch '${markerBase}-process'"`,
+          '\trequired = true',
+          '',
+        ].join('\n')
+      );
+      await writeFile(path.join(fixture.work, '.gitattributes'), '*.bin filter=lfs\n');
+      await writeFile(path.join(fixture.work, 'data.bin'), 'bytes\n');
+      const executor = createWorktreeGitExecutorRaw({
+        directory: fixture.work,
+        env: fixture.env,
+        runGit: (args, options) =>
+          git(args, {
+            ...options,
+            ...(args.includes('credential') && args.includes('fill')
+              ? { stdin: 'protocol=https\nhost=example.com\nusername=u\n\n' }
+              : {}),
+          }),
+      });
+
+      const added = await executor.exec(['add', '.gitattributes', 'data.bin']);
+      expect(added.exitCode).toBe(0);
+      const committed = await executor.exec(['commit', '-m', 'safe commit']);
+      expect(committed.exitCode).toBe(0);
+      await executor.fetchAll();
+      await executor.exec(['push', 'origin', 'HEAD:refs/heads/pushed']);
+      await rm(path.join(fixture.work, 'data.bin'));
+      const restored = await executor.exec(['checkout', '--', 'data.bin']);
+      expect(restored.exitCode).toBe(0);
+      await executor.exec(['credential', 'fill']);
+
+      for (const suffix of [
+        'credential',
+        'gpg',
+        'uploadpack',
+        'receivepack',
+        'clean',
+        'smudge',
+        'process',
+      ]) {
+        expect(existsSync(`${markerBase}-${suffix}`)).toBe(false);
+      }
+    });
+  });
+});
+
 describe('Sync effective base preservation', () => {
   async function stackedFixture(): Promise<{
     fixture: Fixture;
@@ -2313,7 +2641,10 @@ describe('Sync effective base preservation', () => {
     const squash = head(fixture.seed, fixture.env);
     run(fixture.seed, ['push', 'origin', '--delete', 'parent'], fixture.env);
 
-    const executor = createWorktreeGitExecutor({ directory: child, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: child,
+      env: fixture.env,
+    });
     const synced = await runWorktreeSync(executor, {
       baseBranch: 'main',
       upstreamSha: parentTip,
@@ -2358,7 +2689,10 @@ describe('Sync effective base preservation', () => {
     run(rewriter, ['push', '--force', 'origin', 'HEAD:child'], fixture.env);
     const rewrittenTip = head(rewriter, fixture.env);
 
-    const executor = createWorktreeGitExecutor({ directory: child, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: child,
+      env: fixture.env,
+    });
     const synced = await runWorktreeSync(executor, {
       baseBranch: 'main',
       upstreamSha: parentTip,
@@ -2379,7 +2713,10 @@ describe('Sync effective base preservation', () => {
     run(teammate, ['push', 'origin', 'child'], fixture.env);
     const advanced = remoteTip(fixture, 'child');
 
-    const executor = createWorktreeGitExecutor({ directory: child, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: child,
+      env: fixture.env,
+    });
     const synced = await runWorktreeSync(executor, {
       baseBranch: 'main',
       upstreamSha: parentTip,
@@ -2393,7 +2730,10 @@ describe('Sync effective base preservation', () => {
 
   it('advances an ordinary same-base Sync', async () => {
     const { fixture, parentTip, child } = await stackedFixture();
-    const executor = createWorktreeGitExecutor({ directory: child, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: child,
+      env: fixture.env,
+    });
     const synced = await runWorktreeSync(executor, {
       baseBranch: 'parent',
       upstreamSha: parentTip,
@@ -2773,7 +3113,10 @@ describe('worktree git branch validation', () => {
       run(fixture.seed, ['checkout', 'main'], fixture.env);
     }
 
-    const executor = createWorktreeGitExecutor({ directory: fixture.work, env: fixture.env });
+    const executor = createWorktreeGitExecutor({
+      directory: fixture.work,
+      env: fixture.env,
+    });
     for (const branch of validBranchNames) {
       expect(await executor.fetchBranch(branch)).toEqual({ kind: 'ok' });
       expect(await executor.fetchBranches([branch]).then(result => result.get(branch))).toEqual({
@@ -2992,7 +3335,9 @@ describe('worktree git state path validation', () => {
     const directory = await makeStateDirectory();
     const gitDirectory = path.join(directory, '.git');
     const pendingPath = path.join(gitDirectory, 'kilo-pending-restack.json');
-    const executor = createWorktreeGitExecutor({ directory });
+    const executor = createWorktreeGitExecutor({
+      directory,
+    });
     const pending = pendingRecord();
 
     await writeFile(pendingPath, `${JSON.stringify(pending)}\n`, 'utf8');
@@ -3017,7 +3362,9 @@ describe('worktree git state path validation', () => {
   it('writes and clears a valid pending restack record', async () => {
     const directory = await makeStateDirectory();
     const pendingPath = path.join(directory, '.git', 'kilo-pending-restack.json');
-    const executor = createWorktreeGitExecutor({ directory });
+    const executor = createWorktreeGitExecutor({
+      directory,
+    });
     const pending = pendingRecord();
 
     await executor.writePendingRestack(pendingPath, pending);
@@ -3035,7 +3382,9 @@ describe('worktree git state path validation', () => {
     await rm(path.join(directory, '.git'), { recursive: true, force: true });
     await symlink(outside, path.join(directory, '.git'));
     const pendingPath = path.join(directory, '.git', 'kilo-pending-restack.json');
-    const executor = createWorktreeGitExecutor({ directory });
+    const executor = createWorktreeGitExecutor({
+      directory,
+    });
 
     const error = await executor
       .writePendingRestack(pendingPath, pendingRecord())
@@ -3052,7 +3401,9 @@ describe('worktree git state path validation', () => {
     const outsideFile = path.join(outside, 'target.json');
     await writeFile(outsideFile, 'outside\n', 'utf8');
     await symlink(outsideFile, pendingPath);
-    const executor = createWorktreeGitExecutor({ directory });
+    const executor = createWorktreeGitExecutor({
+      directory,
+    });
 
     const writeError = await executor
       .writePendingRestack(pendingPath, pendingRecord())
@@ -3077,7 +3428,9 @@ describe('worktree git state path validation', () => {
     await rm(path.join(directory, '.git'), { recursive: true, force: true });
     await symlink(outside, path.join(directory, '.git'));
     const pendingPath = path.join(directory, '.git', 'kilo-pending-restack.json');
-    const executor = createWorktreeGitExecutor({ directory });
+    const executor = createWorktreeGitExecutor({
+      directory,
+    });
 
     const error = await executor
       .clearPendingRestack(pendingPath)

@@ -1386,8 +1386,8 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
     fullPage: fullPage === true,
     ...(geometry === undefined ? {} : { geometry }),
     // Only a capture cut at the CSS viewport is one CSS pixel per image pixel. Without that proven viewport,
-    // device-scale captures are the tab's own pixels and the masker scales boxes by the device ratio, while a
-    // css-scale viewport capture fails closed instead of masking at a guess.
+    // Device-scale captures are the tab's own pixels and the masker scales boxes by the device ratio, while a
+    // CSS-scale viewport capture fails closed instead of masking at a guess.
     ...(requestedScale === 'css' && fullPage !== true && geometry?.viewport !== undefined
       ? { imageScale: 1 }
       : {}),

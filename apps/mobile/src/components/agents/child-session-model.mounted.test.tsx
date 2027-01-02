@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { describe, expect, it } from 'vitest';
 
+import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
 import {
@@ -37,6 +38,26 @@ function catalogWithReads(reads: { count: number }): SessionModelOption[] {
   return [option];
 }
 
+function modelMessage(): StoredMessage {
+  return {
+    info: {
+      id: 'msg-1',
+      sessionID: 'ses-1',
+      role: 'assistant',
+      time: { created: 1 },
+      parentID: 'msg-0',
+      providerID: 'kilo',
+      modelID: 'model',
+      mode: 'code',
+      agent: 'test',
+      path: { cwd: '/', root: '/' },
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    },
+    parts: [],
+  };
+}
+
 describe('useChildSessionModelResolver', () => {
   it('invalidates cached state when the session key changes and clears on unmount', () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -52,24 +73,24 @@ describe('useChildSessionModelResolver', () => {
     }
     const reads = { count: 0 };
     const options = catalogWithReads(reads);
-    const model = { providerID: 'kilo', modelID: 'model' };
+    const messages = [modelMessage()];
 
-    expect(resolver.resolveModelLabel(model, options)).toBe('Catalog Model');
+    expect(resolver.resolveLabel(messages, options)).toBe('Catalog Model');
     expect(reads.count).toBe(1);
-    expect(resolver.resolveModelLabel(model, options)).toBe('Catalog Model');
+    expect(resolver.resolveLabel(messages, options)).toBe('Catalog Model');
     expect(reads.count).toBe(1);
 
     act(() => {
       renderer?.update(createElement(Probe, { sessionKey: 'ses-2', slot }));
     });
     expect(slot.current).toBe(resolver);
-    expect(resolver.resolveModelLabel(model, options)).toBe('Catalog Model');
+    expect(resolver.resolveLabel(messages, options)).toBe('Catalog Model');
     expect(reads.count).toBe(2);
 
     act(() => {
       renderer?.unmount();
     });
-    expect(resolver.resolveModelLabel(model, options)).toBe('Catalog Model');
+    expect(resolver.resolveLabel(messages, options)).toBe('Catalog Model');
     expect(reads.count).toBe(3);
   });
 });

@@ -3,10 +3,7 @@ import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
-import {
-  type ChildSessionModelResolver,
-  createChildSessionModelResolver,
-} from './child-session-model';
+import { type ChildSessionModelResolver } from './child-session-model';
 import { type ResolvedModel } from './message-model-label';
 import { partRendersContent } from './message-visibility';
 
@@ -29,24 +26,6 @@ export type ChildSessionSheetMessageSnapshot = {
   modelOptions: SessionModelOption[] | undefined;
   modelLabel: string | null;
 };
-
-const fallbackResolvers = new WeakMap<
-  ChildSessionSheetMessageSnapshot,
-  ChildSessionModelResolver
->();
-
-function getFallbackResolver(
-  previous: ChildSessionSheetMessageSnapshot | null,
-  sessionId: string
-): ChildSessionModelResolver {
-  if (previous?.sessionId === sessionId) {
-    const cached = fallbackResolvers.get(previous);
-    if (cached !== undefined) {
-      return cached;
-    }
-  }
-  return createChildSessionModelResolver();
-}
 
 type MessageSegment = { prevStart: number; nextStart: number; length: number };
 type MessageGap = { start: number; end: number };
@@ -302,16 +281,15 @@ function createUpdatedSnapshot({
 export function deriveChildSessionSheetMessageSnapshot(
   previous: ChildSessionSheetMessageSnapshot | null,
   input: ChildSessionSheetMessageInput,
-  resolver?: ChildSessionModelResolver
+  resolver: ChildSessionModelResolver
 ): ChildSessionSheetMessageSnapshot {
   const { sessionId, messages, modelOptions } = input;
   const optionList = modelOptions ?? EMPTY_MODEL_OPTIONS;
-  const activeResolver = resolver ?? getFallbackResolver(previous, sessionId);
   if (!previous || previous.sessionId !== sessionId) {
     const visible = messages.map(message => messageRenders(message));
     const rowMessages = messages.filter((_, index) => visible[index]);
-    const model = activeResolver.resolveTranscript(messages, optionList);
-    const snapshot: ChildSessionSheetMessageSnapshot = {
+    const model = resolver.resolveTranscript(messages, optionList);
+    return {
       sessionId,
       messages,
       visible,
@@ -322,21 +300,13 @@ export function deriveChildSessionSheetMessageSnapshot(
       modelOptions,
       modelLabel: model.label,
     };
-    if (resolver === undefined) {
-      fallbackResolvers.set(snapshot, activeResolver);
-    }
-    return snapshot;
   }
-  const snapshot = createUpdatedSnapshot({
+  return createUpdatedSnapshot({
     previous,
     sessionId,
     messages,
     modelOptions,
     optionList,
-    resolver: activeResolver,
+    resolver,
   });
-  if (resolver === undefined) {
-    fallbackResolvers.set(snapshot, activeResolver);
-  }
-  return snapshot;
 }

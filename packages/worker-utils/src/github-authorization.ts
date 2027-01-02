@@ -1,3 +1,8 @@
+import {
+  GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE,
+  GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
+  GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS,
+} from '@kilocode/app-shared/cloud-agent-error';
 import { z } from 'zod';
 import type {
   GitHubTaskGrant,
@@ -15,16 +20,17 @@ export const githubBrokerRejectionProvenanceSchema = z.enum([
 ]);
 export type GitHubBrokerRejectionProvenance = z.infer<typeof githubBrokerRejectionProvenanceSchema>;
 
-export const GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE = 'installation_login_repair_incomplete';
+export {
+  GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE,
+  GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
+};
+
 export const GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS = 15 * 60;
-export const GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE = `GitHub repository authorization failed (${GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE})`;
 
 export const githubRepositoryAuthorizationFailureReasonSchema = z.enum([
   'database_not_configured',
   'invalid_repo_format',
-  'no_installation_found',
-  'repository_not_installed',
-  'integration_mismatch',
+  ...GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS,
   'invalid_org_id',
 ]);
 

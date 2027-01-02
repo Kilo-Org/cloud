@@ -512,3 +512,46 @@ export function workspaceStopRetryMessage(error: unknown): string | undefined {
   }
   return undefined;
 }
+
+/**
+ * The GitHub installation-lookup denials that mean the requested repository is
+ * not accessible to the account's GitHub App installation. One account action
+ * fixes all three: install the app on the repository or update its repository
+ * access.
+ */
+export const GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS = [
+  'no_installation_found',
+  'repository_not_installed',
+  'integration_mismatch',
+] as const;
+
+export type GitHubRepositoryAccessDenialReason =
+  (typeof GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS)[number];
+
+export function isGitHubRepositoryAccessDenialReason(
+  reason: string
+): reason is GitHubRepositoryAccessDenialReason {
+  return (GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS as readonly string[]).includes(reason);
+}
+
+const GITHUB_REPOSITORY_AUTHORIZATION_ERROR_PREFIX = 'GitHub repository authorization failed';
+
+export function formatGitHubRepositoryAuthorizationError(reason: string): string {
+  return `${GITHUB_REPOSITORY_AUTHORIZATION_ERROR_PREFIX} (${reason})`;
+}
+
+export const GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE = 'installation_login_repair_incomplete';
+export const GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE =
+  formatGitHubRepositoryAuthorizationError(GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE);
+
+const GITHUB_REPOSITORY_ACCESS_DENIAL_MESSAGES: ReadonlySet<string> = new Set(
+  GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS.map(formatGitHubRepositoryAuthorizationError)
+);
+
+/**
+ * Whether `message` is exactly one of the formatted repository-access denial
+ * messages, with no prefix or suffix beyond what the runtime emits.
+ */
+export function isGitHubRepositoryAccessDenialMessage(message: string): boolean {
+  return GITHUB_REPOSITORY_ACCESS_DENIAL_MESSAGES.has(message);
+}

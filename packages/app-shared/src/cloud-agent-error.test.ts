@@ -8,12 +8,64 @@ import {
   CLOUD_AGENT_SAFE_FAILURE_MESSAGES,
   CLOUD_AGENT_USER_FAILURE_MESSAGES,
   CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES,
+  formatGitHubRepositoryAuthorizationError,
+  GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE,
+  GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
+  GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS,
   isCloudAgentModelCatalogUnavailableMessage,
   isCloudAgentRefusalStatus,
+  isGitHubRepositoryAccessDenialMessage,
+  isGitHubRepositoryAccessDenialReason,
   isTerminalCloudAgentAccessError,
   readCloudAgentErrorFields,
   sessionReadUnavailableMessage,
 } from './cloud-agent-error';
+
+describe('GitHub repository authorization denial contract', () => {
+  it('keeps the canonical denial reasons in order', () => {
+    expect(GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS).toEqual([
+      'no_installation_found',
+      'repository_not_installed',
+      'integration_mismatch',
+    ]);
+  });
+
+  it('formats and matches every denial reason exactly', () => {
+    for (const reason of GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS) {
+      const message = formatGitHubRepositoryAuthorizationError(reason);
+      expect(message).toBe(`GitHub repository authorization failed (${reason})`);
+      expect(isGitHubRepositoryAccessDenialMessage(message)).toBe(true);
+      expect(isGitHubRepositoryAccessDenialReason(reason)).toBe(true);
+    }
+  });
+
+  it('keeps the repair error message on the same format', () => {
+    expect(GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE).toBe(
+      formatGitHubRepositoryAuthorizationError(GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE)
+    );
+    expect(
+      isGitHubRepositoryAccessDenialMessage(GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE)
+    ).toBe(false);
+  });
+
+  it.each([
+    'GitHub repository authorization failed (rpc_error)',
+    'GitHub repository authorization failed (service_not_configured)',
+    'Prefix: GitHub repository authorization failed (no_installation_found)',
+    'GitHub repository authorization failed (no_installation_found) suffix',
+    'no_installation_found',
+    'GitHub repository authorization failed (integration_mismatch',
+  ])('rejects non-denial message %j', message => {
+    expect(isGitHubRepositoryAccessDenialMessage(message)).toBe(false);
+  });
+
+  it('rejects unknown denial reasons', () => {
+    expect(isGitHubRepositoryAccessDenialReason('rpc_error')).toBe(false);
+    expect(isGitHubRepositoryAccessDenialReason('installation_login_repair_incomplete')).toBe(
+      false
+    );
+  });
+});
 
 describe('CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE', () => {
   it.each([

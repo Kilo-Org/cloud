@@ -92,6 +92,25 @@ describe('the personal session diff read', () => {
     );
   });
 
+  it.each([
+    ['missing', { success: true, diff: { kind: 'too_large', maximumBytes: 1024 } }],
+    [
+      'mismatched',
+      {
+        success: true,
+        kiloSessionId: 'ses_other',
+        diff: { kind: 'too_large', maximumBytes: 1024 },
+      },
+    ],
+  ])('fails a response whose session id is %s', async (_label, body) => {
+    deps.credential.mockResolvedValue({ origin: ORIGIN, token: 'diff-token' });
+    deps.fetch.mockResolvedValue(answer(200, body));
+
+    await expect(fetchPersonalSessionDiff(SESSION_ID)).rejects.toThrow(
+      'Session diff read returned an unexpected response'
+    );
+  });
+
   it('fails a pending diff publication as a retryable read', async () => {
     deps.credential.mockResolvedValue({ origin: ORIGIN, token: 'diff-token' });
     deps.fetch.mockResolvedValue(

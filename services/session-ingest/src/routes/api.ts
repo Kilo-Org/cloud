@@ -40,6 +40,7 @@ import {
   type KiloSdkMessageHistory,
   type ProducedConnectedInstancesResponse,
   type ScopedRosterResponse,
+  type SessionDiffResponse,
   type WebTicketResponse,
 } from '@kilocode/session-ingest-contracts';
 
@@ -1780,7 +1781,14 @@ api.get('/session/:sessionId/diff', async c => {
     fileCount: diff.kind === 'value' ? diff.files.length : 0,
   });
 
-  return c.json({ success: true, kiloSessionId: parsed.data, diff }, 200);
+  return c.json(
+    {
+      success: true,
+      kiloSessionId: parsed.data,
+      diff,
+    } satisfies SessionDiffResponse,
+    200
+  );
 });
 
 /**

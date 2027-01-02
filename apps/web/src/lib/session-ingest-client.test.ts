@@ -1330,6 +1330,29 @@ describe('fetchSessionDiff', () => {
     await expect(fetchSessionDiff('ses_abc123', { token: 'uts-token' })).resolves.toBeNull();
   });
 
+  it('accepts diff responses with or without the echoed session id', async () => {
+    mockFetch.mockReset();
+    mockCaptureException.mockReset();
+    const diff = {
+      kind: 'value' as const,
+      files: [
+        {
+          file: 'src/a.ts',
+          additions: 2,
+          deletions: 1,
+          status: 'modified' as const,
+          patch: '@@',
+        },
+      ],
+    };
+    mockFetch
+      .mockResolvedValueOnce(Response.json({ success: true, kiloSessionId: 'ses_abc123', diff }))
+      .mockResolvedValueOnce(Response.json({ success: true, diff }));
+
+    await expect(fetchSessionDiff('ses_abc123', { token: 'uts-token' })).resolves.toEqual(diff);
+    await expect(fetchSessionDiff('ses_abc123', { token: 'uts-token' })).resolves.toEqual(diff);
+  });
+
   it('propagates ServiceFetchTimeoutError when reading a 404 body stalls', async () => {
     jest.useFakeTimers();
     try {

@@ -523,6 +523,7 @@ export async function preflightAndAdmitContinuation<T>(
         requestedModel: input.agent?.model,
         procedure,
         replayBudget: effectiveCtx.replayBudget,
+        ...(effectiveCtx.signal === undefined ? {} : { signal: effectiveCtx.signal }),
         ...(metadata === undefined ? {} : { metadata }),
       });
   const [renewalResult, modelResult] = await Promise.allSettled([renewal, modelPreflight]);
@@ -557,6 +558,7 @@ export async function preflightAndAdmitPromptMessage<T>(
       cloudAgentSessionId: input.cloudAgentSessionId,
       procedure,
       replayBudget: effectiveCtx.replayBudget,
+      ...(effectiveCtx.signal === undefined ? {} : { signal: effectiveCtx.signal }),
       ...(prefetched === undefined ? {} : { metadata: prefetched }),
     }),
     inspectRuntimeAuthorizationStatus(input.cloudAgentSessionId, effectiveCtx),

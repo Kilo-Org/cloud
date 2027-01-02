@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { getSandboxSessionStub, type SessionStub } from '../sandbox-session/session-stub.js';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchSessionMetadata } from './metadata.js';
 import { assertKiloModelAvailable } from '../model-validation.js';
 import type { PersistenceEnv, CloudAgentSessionState } from '../persistence/types.js';
@@ -14,6 +14,7 @@ import type { RuntimeTokenPreflightOutcome } from '../control-plane/session/sess
 import type { RuntimeTokenDestination } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { RuntimeAuthorizationExpiredError } from '@kilocode/worker-utils/runtime-authorization';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
+import { createDOReplayBudget, type DOReplayBudget } from '../utils/do-replay-budget.js';
 
 vi.mock('../sandbox-session/session-stub.js', () => ({
   getSandboxSessionStub: vi.fn(),
@@ -199,6 +200,47 @@ describe('model preflight for stored sessions', () => {
     expect(assertKiloModelAvailable).not.toHaveBeenCalled();
   });
 
+  it('cancels an in-flight metadata read when the caller signal aborts', async () => {
+    const controller = new AbortController();
+    vi.mocked(fetchSessionMetadata).mockReturnValue(new Promise(() => {}));
+
+    const pending = preflightSessionRuntime({
+      env,
+      userId: 'user-1',
+      cloudAgentSessionId: metadata.identity.sessionId,
+      procedure: 'send',
+      signal: controller.signal,
+    });
+    const rejection = expect(pending).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Could not check model availability for this session',
+    });
+    controller.abort();
+    await rejection;
+    expect(fetchSessionMetadata).toHaveBeenCalledTimes(1);
+    expect(assertKiloModelAvailable).not.toHaveBeenCalled();
+  });
+
+  it('does not start the metadata read when the signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    vi.mocked(fetchSessionMetadata).mockReturnValue(new Promise(() => {}));
+
+    await expect(
+      preflightSessionRuntime({
+        env,
+        userId: 'user-1',
+        cloudAgentSessionId: metadata.identity.sessionId,
+        procedure: 'send',
+        signal: controller.signal,
+      })
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Could not check model availability for this session',
+    });
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+  });
+
   it('validates prepared prompt initiation using its stored default', async () => {
     await preflightPreparedInitialPromptModel({
       env,
@@ -342,7 +384,7 @@ describe('modern preflight token renewal', () => {
   });
 
   it('does not add backoff or another attempt on a deployment reset', async () => {
-    using backoff = vi.spyOn(globalThis, 'setTimeout');
+    using timers = vi.spyOn(globalThis, 'setTimeout');
     getRuntimeToken.mockRejectedValue(
       new Error('Durable Object reset because its code was updated.')
     );
@@ -355,7 +397,8 @@ describe('modern preflight token renewal', () => {
         procedure: 'initiateFromKilocodeSessionV2',
       })
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
-    expect(backoff).not.toHaveBeenCalled();
+    // Only the single deadline timer is scheduled; no retry or backoff attempt follows.
+    expect(timers).toHaveBeenCalledTimes(1);
     expect(getRuntimeToken).toHaveBeenCalledTimes(1);
     expect(assertKiloModelAvailable).not.toHaveBeenCalled();
   });
@@ -454,6 +497,181 @@ describe('modern preflight token renewal', () => {
       ).resolves.toBeUndefined();
 
       expect(getSandboxSessionStub).not.toHaveBeenCalled();
+      expect(assertKiloModelAvailable).not.toHaveBeenCalled();
+    }
+  );
+});
+
+describe('bounded runtime token preflight', () => {
+  const getRuntimeToken =
+    vi.fn<
+      (
+        destination: RuntimeTokenDestination,
+        revocation: 'return-revoked'
+      ) => Promise<RuntimeTokenPreflightOutcome>
+    >();
+  const renewalMetadata: CloudAgentSessionState = {
+    ...metadata,
+    auth: { kilocodeToken: 'stored-token', factoryGrantId: 'grant-1' },
+  };
+  const preflight = (options: { signal?: AbortSignal; replayBudget?: DOReplayBudget } = {}) =>
+    preflightExistingPromptModel({
+      env,
+      userId: 'user-1',
+      cloudAgentSessionId: metadata.identity.sessionId,
+      procedure: 'send',
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+      ...(options.replayBudget === undefined ? {} : { replayBudget: options.replayBudget }),
+    });
+
+  function trackPreflight(options: { signal?: AbortSignal; replayBudget?: DOReplayBudget } = {}) {
+    let settled = false;
+    let failure: unknown;
+    const pending = preflight(options).catch(error => {
+      settled = true;
+      failure = error;
+      return undefined;
+    });
+    return {
+      pending,
+      isSettled: () => settled,
+      failure: () => failure,
+    };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    vi.mocked(fetchSessionMetadata).mockResolvedValue(renewalMetadata);
+    vi.mocked(assertKiloModelAvailable).mockResolvedValue(undefined);
+    vi.mocked(getSandboxSessionStub).mockReturnValue({ getRuntimeToken } as unknown as SessionStub);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('reuses one signal when the caller and replay-budget signals are identical', async () => {
+    const controller = new AbortController();
+    getRuntimeToken.mockResolvedValue('renewed-token');
+    const anySpy = vi.spyOn(AbortSignal, 'any');
+    try {
+      await preflight({
+        signal: controller.signal,
+        replayBudget: createDOReplayBudget(controller.signal),
+      });
+      expect(anySpy).not.toHaveBeenCalled();
+    } finally {
+      anySpy.mockRestore();
+    }
+  });
+
+  it('rejects a stalled runtime-token RPC at the 5s default deadline', async () => {
+    getRuntimeToken.mockReturnValue(new Promise(() => {}));
+    const tracked = trackPreflight();
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(tracked.isSettled()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(tracked.isSettled()).toBe(true);
+    expect(tracked.failure()).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Could not check model availability for this session',
+    });
+    await tracked.pending;
+    expect(getRuntimeToken).toHaveBeenCalledTimes(1);
+    expect(assertKiloModelAvailable).not.toHaveBeenCalled();
+  });
+
+  it('bounds the runtime-token RPC by an earlier caller replay-budget deadline', async () => {
+    const controller = new AbortController();
+    const replayBudget = createDOReplayBudget(controller.signal, Date.now() + 120);
+    getRuntimeToken.mockReturnValue(new Promise(() => {}));
+    const tracked = trackPreflight({ replayBudget });
+
+    await vi.advanceTimersByTimeAsync(119);
+    expect(tracked.isSettled()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(tracked.isSettled()).toBe(true);
+    expect(tracked.failure()).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Could not check model availability for this session',
+    });
+    await tracked.pending;
+    expect(getRuntimeToken).toHaveBeenCalledTimes(1);
+    expect(assertKiloModelAvailable).not.toHaveBeenCalled();
+  });
+
+  it('rejects promptly when the replay-budget signal aborts mid-call', async () => {
+    const controller = new AbortController();
+    const replayBudget = createDOReplayBudget(controller.signal);
+    getRuntimeToken.mockReturnValue(new Promise(() => {}));
+    const tracked = trackPreflight({ replayBudget });
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(tracked.isSettled()).toBe(false);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tracked.isSettled()).toBe(true);
+    expect(tracked.failure()).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Could not check model availability for this session',
+    });
+    await tracked.pending;
+    expect(getRuntimeToken).toHaveBeenCalledTimes(1);
+    expect(assertKiloModelAvailable).not.toHaveBeenCalled();
+  });
+
+  it('rejects promptly when the caller abort signal aborts mid-call', async () => {
+    const controller = new AbortController();
+    getRuntimeToken.mockReturnValue(new Promise(() => {}));
+    const tracked = trackPreflight({ signal: controller.signal });
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(tracked.isSettled()).toBe(false);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tracked.isSettled()).toBe(true);
+    expect(tracked.failure()).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Could not check model availability for this session',
+    });
+    await tracked.pending;
+    expect(getRuntimeToken).toHaveBeenCalledTimes(1);
+    expect(assertKiloModelAvailable).not.toHaveBeenCalled();
+  });
+
+  it('does not start the runtime-token RPC when the signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const tracked = trackPreflight({ signal: controller.signal });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tracked.isSettled()).toBe(true);
+    expect(tracked.failure()).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Could not check model availability for this session',
+    });
+    await tracked.pending;
+    expect(getRuntimeToken).not.toHaveBeenCalled();
+    expect(assertKiloModelAvailable).not.toHaveBeenCalled();
+  });
+
+  it.each(['resolve', 'reject'] as const)(
+    'ignores a late RPC %s after the deadline and does not validate the catalog',
+    async outcome => {
+      const deferred = Promise.withResolvers<RuntimeTokenPreflightOutcome>();
+      getRuntimeToken.mockReturnValue(deferred.promise);
+      const tracked = trackPreflight();
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(tracked.isSettled()).toBe(true);
+      await tracked.pending;
+
+      if (outcome === 'resolve') deferred.resolve('late-token');
+      else deferred.reject(new Error('late failure'));
+      await vi.advanceTimersByTimeAsync(0);
+
       expect(assertKiloModelAvailable).not.toHaveBeenCalled();
     }
   );

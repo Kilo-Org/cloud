@@ -12,6 +12,18 @@ afterEach(() => {
 });
 
 describe('DOReplayBudget', () => {
+  it('exposes a finite caller deadline and abort signal for bounded first attempts', () => {
+    const controller = new AbortController();
+    const deadlineAt = Date.now() + 250;
+    const budget = createDOReplayBudget(controller.signal, deadlineAt);
+    const unbounded = createDOReplayBudget();
+
+    expect(budget.callerDeadlineAt).toBe(deadlineAt);
+    expect(budget.signal).toBe(controller.signal);
+    expect(unbounded.callerDeadlineAt).toBe(Infinity);
+    expect(unbounded.signal).toBeUndefined();
+  });
+
   it('charges concurrent replays for one shared wall-clock wait', async () => {
     const budget = createDOReplayBudget();
     const rejectedAt = Date.now();

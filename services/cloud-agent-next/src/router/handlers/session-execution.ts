@@ -225,6 +225,7 @@ export function createSessionExecutionV2Handlers() {
                 cloudAgentSessionId: input.cloudAgentSessionId,
                 procedure: 'initiateFromKilocodeSessionV2',
                 replayBudget: admissionContext.replayBudget,
+                ...(signal === undefined ? {} : { signal }),
                 metadata: prefetchedMetadata,
               });
           const [renewalResult, modelResult] = await Promise.allSettled([renewal, modelPreflight]);

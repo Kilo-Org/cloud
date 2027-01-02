@@ -61,7 +61,7 @@ async function fetchPublicCatalog(): Promise<unknown> {
       if (done) break;
       size += value.byteLength;
       if (size > MAX_JSON_BYTES) {
-        await reader.cancel();
+        await reader.cancel().catch(() => undefined);
         throw new Error('catalog_size');
       }
       chunks.push(value);

@@ -122,6 +122,65 @@ test('applies the rule to audit-relay service sources', async () => {
   }
 });
 
+test('applies the rule to routing contract and web script sources', async () => {
+  const runRootOxlint = async (files: readonly string[]) => {
+    const { promise, resolve } = Promise.withResolvers<{
+      exitCode: number | undefined;
+      stdout: string;
+    }>();
+    execFile(
+      oxlintBinary,
+      ['--config', '.oxlintrc.json', '--format', 'json', ...files],
+      { cwd: repositoryRoot },
+      (error, stdout) => {
+        resolve({
+          exitCode: error === null ? 0 : typeof error.code === 'number' ? error.code : undefined,
+          stdout,
+        });
+      }
+    );
+    const { exitCode, stdout } = await promise;
+    return { exitCode, report: JSON.parse(stdout) as OxlintOutput };
+  };
+
+  const clean = await runRootOxlint([
+    'packages/auto-routing-contracts/src/classifier/system-one-classifier.ts',
+    'apps/web/src/scripts/enkrypt-coverage.ts',
+  ]);
+  assert.deepEqual(
+    clean.report.diagnostics.filter(diagnostic =>
+      diagnostic.code.startsWith('guarded-stream-cancel(')
+    ),
+    []
+  );
+  assert.equal(clean.exitCode, 0);
+
+  const sourceDirectories = [
+    path.join(repositoryRoot, 'packages', 'auto-routing-contracts', 'src', 'classifier'),
+    path.join(repositoryRoot, 'apps', 'web', 'src', 'scripts'),
+  ];
+  for (const sourceDirectory of sourceDirectories) {
+    const temporaryDirectory = mkdtempSync(path.join(sourceDirectory, '.cancel-fixture-'));
+    try {
+      const invalidSource = path.join(temporaryDirectory, 'invalid-cancel.ts');
+      writeFileSync(
+        invalidSource,
+        'export async function f(response: Response) {\n  await response.body?.cancel();\n}\n'
+      );
+      const invalid = await runRootOxlint([path.relative(repositoryRoot, invalidSource)]);
+      assert.deepEqual(
+        invalid.report.diagnostics
+          .filter(diagnostic => diagnostic.code.startsWith('guarded-stream-cancel('))
+          .map(diagnostic => diagnostic.code),
+        ['guarded-stream-cancel(require-rejection-handling)']
+      );
+      assert.equal(invalid.exitCode, 1);
+    } finally {
+      rmSync(temporaryDirectory, { recursive: true, force: true });
+    }
+  }
+});
+
 test('accepts guarded cancel calls, unawaited cancel calls and non-stream receivers', async () => {
   const { exitCode, stdout } = await runOxlint('valid.ts');
   const report = JSON.parse(stdout) as OxlintOutput;

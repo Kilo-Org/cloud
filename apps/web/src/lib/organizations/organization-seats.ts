@@ -20,7 +20,21 @@ import {
   TERMINAL_ORGANIZATION_SEAT_PURCHASE_STATUSES,
   isTerminalOrganizationSeatPurchaseStatus,
 } from '@kilocode/organization-entitlement';
-import { eq, and, count, gt, isNull, sql, desc, inArray, ne, notInArray, or } from 'drizzle-orm';
+import {
+  eq,
+  and,
+  count,
+  gt,
+  gte,
+  lt,
+  isNull,
+  sql,
+  desc,
+  inArray,
+  ne,
+  notInArray,
+  or,
+} from 'drizzle-orm';
 import * as z from 'zod';
 import type Stripe from 'stripe';
 import {
@@ -52,7 +66,10 @@ import type {
 import { OrganizationPlanSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
-import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
+import {
+  bumpOrganizationGroupPolicyRevision,
+  lockOrganizationGroupPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { syncOrganizationSeatCount } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
 import { invalidateActiveKiloPassSeatSubscriptionCache } from '@/lib/kilo-pass-org/seat-subscription';
@@ -432,6 +449,9 @@ async function handleSubscriptionEventInternal(
     typeof eventCreated === 'number' && Number.isFinite(eventCreated) ? eventCreated : null;
 
   const didApply = await db.transaction(async tx => {
+    // Take the group-policy advisory lock before the organization row lock so
+    // subscription writes follow the same lock order as settings and plan updates.
+    await lockOrganizationGroupPolicy(tx, meta.organizationId);
     await tx
       .select({ id: organizations.id })
       .from(organizations)
@@ -502,15 +522,66 @@ async function handleSubscriptionEventInternal(
       return false;
     }
 
+    let newestExistingCreatedAt: string | undefined;
+    let orgLatestInEventSecondMs: number | null = null;
+    if (eventCreatedSeconds !== null) {
+      const eventSecondStart = new Date(eventCreatedSeconds * 1000).toISOString();
+      const eventSecondEnd = new Date((eventCreatedSeconds + 1) * 1000).toISOString();
+      const [orgLatestInSecond] = await tx
+        .select({ created_at: organization_seats_purchases.created_at })
+        .from(organization_seats_purchases)
+        .where(
+          and(
+            eq(organization_seats_purchases.organization_id, meta.organizationId),
+            gte(organization_seats_purchases.created_at, sql`${eventSecondStart}::timestamptz`),
+            lt(organization_seats_purchases.created_at, sql`${eventSecondEnd}::timestamptz`)
+          )
+        )
+        .orderBy(
+          desc(organization_seats_purchases.created_at),
+          desc(organization_seats_purchases.id)
+        )
+        .limit(1);
+      const parsedOrgLatestInSecondMs = orgLatestInSecond
+        ? Date.parse(orgLatestInSecond.created_at)
+        : Number.NaN;
+      orgLatestInEventSecondMs = Number.isFinite(parsedOrgLatestInSecondMs)
+        ? parsedOrgLatestInSecondMs
+        : null;
+    } else {
+      const [orgLatest] = await tx
+        .select({ created_at: organization_seats_purchases.created_at })
+        .from(organization_seats_purchases)
+        .where(eq(organization_seats_purchases.organization_id, meta.organizationId))
+        .orderBy(
+          desc(organization_seats_purchases.created_at),
+          desc(organization_seats_purchases.id)
+        )
+        .limit(1);
+      const parsedOrgLatestCreatedMs = orgLatest ? Date.parse(orgLatest.created_at) : Number.NaN;
+      const orgLatestCreatedMs = Number.isFinite(parsedOrgLatestCreatedMs)
+        ? parsedOrgLatestCreatedMs
+        : null;
+      newestExistingCreatedAt =
+        orgLatestCreatedMs !== null &&
+        (latestCreatedMs === null || orgLatestCreatedMs >= latestCreatedMs)
+          ? orgLatest?.created_at
+          : latest?.created_at;
+    }
+
     const createdAtValue =
       eventCreatedSeconds !== null
         ? new Date(
-            latestCreatedMs !== null
-              ? Math.max(eventCreatedSeconds * 1000, latestCreatedMs + 1)
-              : eventCreatedSeconds * 1000
+            Math.max(
+              eventCreatedSeconds * 1000,
+              latestCreatedMs !== null ? latestCreatedMs + 1 : eventCreatedSeconds * 1000,
+              orgLatestInEventSecondMs !== null
+                ? orgLatestInEventSecondMs + 1
+                : eventCreatedSeconds * 1000
+            )
           ).toISOString()
-        : latest && latestCreatedMs !== null
-          ? sql`GREATEST(NOW(), ${latest.created_at}::timestamptz + INTERVAL '1 millisecond')`
+        : newestExistingCreatedAt !== undefined
+          ? sql`GREATEST(NOW(), ${newestExistingCreatedAt}::timestamptz + INTERVAL '1 millisecond')`
           : undefined;
 
     const { rowCount } = await tx
@@ -541,6 +612,34 @@ async function handleSubscriptionEventInternal(
         ? getPlanTypeFromSubscription(subscription)
         : null;
     if (plan !== null) {
+      const terminalSubscriptions = await tx
+        .selectDistinct({
+          subscriptionStripeId: organization_seats_purchases.subscription_stripe_id,
+        })
+        .from(organization_seats_purchases)
+        .where(
+          and(
+            eq(organization_seats_purchases.organization_id, meta.organizationId),
+            inArray(organization_seats_purchases.subscription_status, [
+              ...TERMINAL_ORGANIZATION_SEAT_PURCHASE_STATUSES,
+            ])
+          )
+        );
+      const newerConditions = [
+        eq(organization_seats_purchases.organization_id, meta.organizationId),
+        ne(organization_seats_purchases.subscription_stripe_id, subscription.id),
+        notInArray(organization_seats_purchases.subscription_status, [
+          ...TERMINAL_ORGANIZATION_SEAT_PURCHASE_STATUSES,
+        ]),
+      ];
+      if (terminalSubscriptions.length > 0) {
+        newerConditions.push(
+          notInArray(
+            organization_seats_purchases.subscription_stripe_id,
+            terminalSubscriptions.map(row => row.subscriptionStripeId)
+          )
+        );
+      }
       const newerComparisons = [
         sql`${organization_seats_purchases.starts_at} > ${startDate.toISOString()}::timestamptz`,
       ];
@@ -552,16 +651,7 @@ async function handleSubscriptionEventInternal(
       const [newerSubscription] = await tx
         .select({ id: organization_seats_purchases.id })
         .from(organization_seats_purchases)
-        .where(
-          and(
-            eq(organization_seats_purchases.organization_id, meta.organizationId),
-            ne(organization_seats_purchases.subscription_stripe_id, subscription.id),
-            notInArray(organization_seats_purchases.subscription_status, [
-              ...TERMINAL_ORGANIZATION_SEAT_PURCHASE_STATUSES,
-            ]),
-            or(...newerComparisons)
-          )
-        )
+        .where(and(...newerConditions, or(...newerComparisons)))
         .limit(1);
       if (!newerSubscription) {
         await bumpOrganizationGroupPolicyRevision(tx, meta.organizationId, meta.kiloUserId);

@@ -2640,4 +2640,144 @@ describe('Out-of-order subscription events', () => {
     expect(organization.plan).toBe('enterprise');
     expect(organization.seat_count).toBe(10);
   });
+
+  test('orders purchases from different subscriptions processed in the same second', async () => {
+    const eventTime = Math.floor(Date.now() / 1000) + 60;
+
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: 'sub_same_second_terminal',
+        quantity: 10,
+        periodStart: eventTime,
+        status: 'canceled',
+        endedAt: eventTime,
+      }),
+      'same-second-terminal',
+      false,
+      eventTime
+    );
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: 'sub_same_second_active',
+        quantity: 20,
+        periodStart: eventTime,
+      }),
+      'same-second-active',
+      false,
+      eventTime
+    );
+
+    const purchases = await db
+      .select()
+      .from(organization_seats_purchases)
+      .where(eq(organization_seats_purchases.organization_id, testOrganization.id));
+    const terminalRow = purchases.find(
+      row => row.subscription_stripe_id === 'sub_same_second_terminal'
+    );
+    const activeRow = purchases.find(
+      row => row.subscription_stripe_id === 'sub_same_second_active'
+    );
+    if (!terminalRow || !activeRow) {
+      throw new Error('expected both seat purchase rows');
+    }
+    expect(Date.parse(activeRow.created_at)).toBeGreaterThan(Date.parse(terminalRow.created_at));
+
+    const purchase = await getMostRecentSeatPurchase(testOrganization.id);
+    expect(purchase?.subscription_stripe_id).toBe('sub_same_second_active');
+  });
+
+  test('separates same-second purchases even when a later-second row already exists', async () => {
+    const eventTime = Math.floor(Date.now() / 1000) + 60;
+
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: 'sub_later_second',
+        quantity: 30,
+        periodStart: eventTime + 5,
+      }),
+      'later-second-row',
+      false,
+      eventTime + 5
+    );
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: 'sub_same_second_first',
+        quantity: 10,
+        periodStart: eventTime,
+      }),
+      'same-second-first',
+      false,
+      eventTime
+    );
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: 'sub_same_second_second',
+        quantity: 20,
+        periodStart: eventTime,
+      }),
+      'same-second-second',
+      false,
+      eventTime
+    );
+
+    const purchases = await db
+      .select()
+      .from(organization_seats_purchases)
+      .where(eq(organization_seats_purchases.organization_id, testOrganization.id));
+    const firstRow = purchases.find(row => row.subscription_stripe_id === 'sub_same_second_first');
+    const secondRow = purchases.find(
+      row => row.subscription_stripe_id === 'sub_same_second_second'
+    );
+    if (!firstRow || !secondRow) {
+      throw new Error('expected both same-second seat purchase rows');
+    }
+    expect(Date.parse(secondRow.created_at)).toBeGreaterThan(Date.parse(firstRow.created_at));
+  });
+
+  test('updates the plan for a replacement after a newer subscription terminates', async () => {
+    const eventTime = Math.floor(Date.now() / 1000) + 60;
+
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: 'sub_terminated_newer',
+        quantity: 10,
+        periodStart: eventTime + 1000,
+        planType: 'enterprise',
+      }),
+      'terminated-newer-active',
+      false,
+      eventTime + 1000
+    );
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: 'sub_terminated_newer',
+        quantity: 10,
+        periodStart: eventTime + 1000,
+        planType: 'enterprise',
+        status: 'canceled',
+        endedAt: eventTime + 1010,
+      }),
+      'terminated-newer-canceled',
+      false,
+      eventTime + 1010
+    );
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: 'sub_replacement_older',
+        quantity: 5,
+        periodStart: eventTime,
+        planType: 'teams',
+      }),
+      'replacement-older-plan',
+      false,
+      eventTime
+    );
+
+    const [organization] = await db
+      .select({ plan: organizations.plan, seat_count: organizations.seat_count })
+      .from(organizations)
+      .where(eq(organizations.id, testOrganization.id));
+    expect(organization.plan).toBe('teams');
+    expect(organization.seat_count).toBe(5);
+  });
 });

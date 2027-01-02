@@ -16,7 +16,7 @@ export async function getMostRecentSeatPurchase(
     .select()
     .from(organization_seats_purchases)
     .where(eq(organization_seats_purchases.organization_id, organizationId))
-    .orderBy(desc(organization_seats_purchases.created_at))
+    .orderBy(desc(organization_seats_purchases.created_at), desc(organization_seats_purchases.id))
     .limit(1);
 
   return purchase || null;

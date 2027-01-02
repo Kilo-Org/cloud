@@ -52,7 +52,7 @@ export function latestBillingOrganizationSeatPurchaseStatus() {
     select ${organization_seats_purchases.subscription_status}
     from ${organization_seats_purchases}
     where ${organization_seats_purchases.organization_id} = ${billingOrganization.id}
-    order by ${organization_seats_purchases.created_at} desc
+    order by ${organization_seats_purchases.created_at} desc, ${organization_seats_purchases.id} desc
     limit 1
   )`;
 }

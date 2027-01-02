@@ -50,6 +50,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { useAuth } from '@/lib/auth/auth-context';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   awaitLogoutReconciliationSettled,
   hasPendingPushUnregister,
@@ -72,6 +73,14 @@ import {
   useNotificationMasterGate,
 } from '@/lib/hooks/use-notification-master-gate';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
+import {
+  assertCurrentMutationEpoch,
+  ensureMutationEpoch,
+  getMutationEpoch,
+  isCurrentMutationEpoch,
+  recordMutationEpoch,
+  withMutationAuthFence,
+} from '@/lib/hooks/mutation-auth-fence';
 import {
   isLatestMutationGeneration,
   nextMutationGeneration,
@@ -386,16 +395,24 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   // in-flight categories explicitly and scope each row's busy state to its own
   // key. Each mutation callback resolves its own category from `variables`
   // (the single `{ [category]: next }` payload) rather than a shared ref, so a
-  // later flip can never clear an earlier flip's pending/optimistic state.
-  const [pendingCategories, setPendingCategories] = useState<ReadonlySet<NotificationCategoryKey>>(
-    () => new Set()
-  );
+  // later flip can never clear an earlier flip's pending/optimistic state. The
+  // stored epoch lets a stale settlement clear only the entry its own call
+  // created, never a newer account's pending row.
+  const [pendingCategories, setPendingCategories] = useState<
+    ReadonlyMap<NotificationCategoryKey, number>
+  >(() => new Map());
 
   // The preview row is a single string-enum control (not a boolean category),
   // so its in-flight, error, and last-intent state is tracked separately from
   // `pendingCategories`. `previewIntent` remembers the value the user last
   // tried to set so the inline retry can re-attempt it.
-  const [isPreviewPending, setIsPreviewPending] = useState(false);
+  const [pendingPreviewEpoch, setPendingPreviewEpoch] = useState<number | undefined>(undefined);
+  const isPreviewPending =
+    pendingPreviewEpoch !== undefined && isCurrentMutationEpoch(pendingPreviewEpoch);
+  const isCategoryPending = (category: NotificationCategoryKey) => {
+    const epoch = pendingCategories.get(category);
+    return epoch !== undefined && isCurrentMutationEpoch(epoch);
+  };
   const [previewErrorCode, setPreviewErrorCode] = useState<string | undefined>(undefined);
   const [previewIntent, setPreviewIntent] = useState<NotificationPreviews>(
     NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews
@@ -508,112 +525,136 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   // onError policy: reconcile only the category this call flipped (so a
   // concurrent mutation's category or field survives), leaving the cache
   // untouched after an account switch or sign-out, and toast error.message.
-  const setPreference = useMutation(
-    trpc.user.setNotificationPreferences.mutationOptions({
-      // async so the optimistic write commits before the mutation body runs.
-      onMutate: async variables => {
-        const category = categoryFromVariables(variables);
-        if (category == null) {
-          return undefined;
-        }
-        const next = variables[category];
-        if (next === undefined) {
-          return undefined;
-        }
-        // The helper stamps its own generation after its `cancelQueries`
-        // await, so the stamp cannot drift from the cache write it guards.
-        const context = await applyAgentPushOptimistic({
+  const setPreferenceOptions = trpc.user.setNotificationPreferences.mutationOptions({
+    // async so the optimistic write commits before the mutation body runs.
+    onMutate: async variables => {
+      const epoch = ensureMutationEpoch(variables);
+      assertCurrentMutationEpoch(epoch);
+      const category = categoryFromVariables(variables);
+      if (category == null) {
+        return undefined;
+      }
+      const next = variables[category];
+      if (next === undefined) {
+        return undefined;
+      }
+      // The helper stamps its own generation after its `cancelQueries`
+      // await, so the stamp cannot drift from the cache write it guards.
+      const context = await applyAgentPushOptimistic({
+        queryClient,
+        queryKey: preferencesQueryKey,
+        next,
+        category,
+        epoch,
+      });
+      return context;
+    },
+    onError: (error, variables, context) => {
+      if (context) {
+        rollbackAgentPushOptimistic({
           queryClient,
           queryKey: preferencesQueryKey,
-          next,
-          category,
+          context,
         });
-        return context;
-      },
-      onError: (error, variables, context) => {
-        if (context) {
-          rollbackAgentPushOptimistic({
-            queryClient,
-            queryKey: preferencesQueryKey,
-            context,
-          });
+      }
+      if (!isCurrentMutationEpoch(context?.epoch ?? getMutationEpoch(variables))) {
+        return;
+      }
+      toast.error(error.message);
+      if (variables.notificationPreviews !== undefined) {
+        setPreviewErrorCode(readTrpcErrorField(error, 'code'));
+      }
+    },
+    onSuccess: (data, variables, context) => {
+      if (!isCurrentMutationEpoch(context?.epoch ?? getMutationEpoch(variables))) {
+        return;
+      }
+      const cached = queryClient.getQueryData<NotificationPreferencesResponse>(preferencesQueryKey);
+      if (cached === undefined) {
+        void queryClient.invalidateQueries({ queryKey: preferencesQueryKey });
+        return;
+      }
+      if (variables.notificationPreviews !== undefined) {
+        queryClient.setQueryData(preferencesQueryKey, {
+          ...cached,
+          notificationPreviews: data.notificationPreviews,
+        });
+        return;
+      }
+      const category = categoryFromVariables(variables);
+      if (category != null) {
+        if (
+          !context ||
+          !isLatestMutationGeneration(hashKey(preferencesQueryKey), context.generation)
+        ) {
+          return;
         }
-        toast.error(error.message);
-        if (variables.notificationPreviews !== undefined) {
-          setPreviewErrorCode(readTrpcErrorField(error, 'code'));
-        }
-      },
-      onSuccess: (data, variables, context) => {
-        const cached =
-          queryClient.getQueryData<NotificationPreferencesResponse>(preferencesQueryKey);
-        if (cached === undefined) {
+        // The optimistic write seeded a missing cache entry; refetch so the
+        // server-provided capabilities are loaded.
+        if (context.previous === undefined) {
           void queryClient.invalidateQueries({ queryKey: preferencesQueryKey });
           return;
         }
-        if (variables.notificationPreviews !== undefined) {
-          queryClient.setQueryData(preferencesQueryKey, {
-            ...cached,
-            notificationPreviews: data.notificationPreviews,
-          });
-          return;
-        }
-        const category = categoryFromVariables(variables);
-        if (category != null) {
-          if (
-            !context ||
-            !isLatestMutationGeneration(hashKey(preferencesQueryKey), context.generation)
-          ) {
-            return;
+      }
+      queryClient.setQueryData(preferencesQueryKey, {
+        ...cached,
+        ...data,
+        capabilities: cached.capabilities,
+      });
+    },
+    // eslint-disable-next-line max-params
+    onSettled: (_data, _error, variables, context) => {
+      const epoch = context?.epoch ?? getMutationEpoch(variables);
+      const category = categoryFromVariables(variables);
+      if (category != null) {
+        setPendingCategories(prev => {
+          if (prev.get(category) !== epoch) {
+            return prev;
           }
-          // The optimistic write seeded a missing cache entry; refetch so the
-          // server-provided capabilities are loaded.
-          if (context.previous === undefined) {
-            void queryClient.invalidateQueries({ queryKey: preferencesQueryKey });
-            return;
-          }
-        }
-        queryClient.setQueryData(preferencesQueryKey, {
-          ...cached,
-          ...data,
-          capabilities: cached.capabilities,
+          const next = new Map(prev);
+          next.delete(category);
+          return next;
         });
-      },
-      onSettled: (_data, _error, variables) => {
-        const category = categoryFromVariables(variables);
-        if (category != null) {
-          setPendingCategories(prev => {
-            if (!prev.has(category)) {
-              return prev;
-            }
-            const next = new Set(prev);
-            next.delete(category);
-            return next;
-          });
-        }
-        if (variables.notificationPreviews !== undefined) {
-          setIsPreviewPending(false);
-        }
-      },
-      // One fixed cache entry, so a single static scope id serializes the
-      // network call (rule 2).
-      scope: { id: 'notification-preferences' },
-    })
-  );
+      }
+      if (variables.notificationPreviews !== undefined) {
+        setPendingPreviewEpoch(prev => (prev === epoch ? undefined : prev));
+      }
+    },
+    // One fixed cache entry, so a single static scope id serializes the
+    // network call (rule 2).
+    scope: { id: 'notification-preferences' },
+  });
+
+  const setPreference = useMutation({
+    ...setPreferenceOptions,
+    mutationFn: (variables, context) =>
+      withMutationAuthFence(variables, context, {
+        mutationFn: setPreferenceOptions.mutationFn,
+      }),
+  });
 
   const handleCategoryChange = useCallback(
     (category: NotificationCategoryKey, next: boolean) => {
-      setPendingCategories(prev => new Set([...prev, category]));
-      setPreference.mutate({ [category]: next });
+      const epoch = currentAuthEpoch();
+      if (!isCurrentMutationEpoch(epoch)) {
+        return;
+      }
+      setPendingCategories(prev => new Map(prev).set(category, epoch));
+      setPreference.mutate(recordMutationEpoch({ [category]: next }, epoch));
     },
     [setPreference]
   );
 
   const handlePreviewChange = useCallback(
     (next: NotificationPreviews) => {
+      const epoch = currentAuthEpoch();
+      if (!isCurrentMutationEpoch(epoch)) {
+        return;
+      }
       setPreviewErrorCode(undefined);
       setPreviewIntent(next);
-      setIsPreviewPending(true);
-      setPreference.mutate({ notificationPreviews: next });
+      setPendingPreviewEpoch(epoch);
+      setPreference.mutate(recordMutationEpoch({ notificationPreviews: next }, epoch));
     },
     [setPreference]
   );
@@ -910,7 +951,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
                         }
                       }
                       disabled={!notificationsEnabled}
-                      isPending={pendingCategories.has(meta.key)}
+                      isPending={isCategoryPending(meta.key)}
                       onChange={next => {
                         handleCategoryChange(meta.key, next);
                       }}

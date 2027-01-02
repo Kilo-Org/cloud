@@ -1,7 +1,7 @@
 import { QueryClient } from '@tanstack/react-query';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 
 import {
@@ -82,6 +82,71 @@ describe('agent push optimistic rollback session fence', () => {
     });
 
     rollbackAgentPushOptimistic({ queryClient: qc, queryKey: key, context });
+    expect(qc.getQueryData(key)).toEqual(fullRow({ agentAttention: true }));
+  });
+
+  it('rejects a write whose account switches while cancelQueries is pending', async () => {
+    const qc = new QueryClient();
+    qc.setQueryData(key, fullRow({ agentAttention: true }));
+    let release = (): void => {
+      throw new Error('pending cancel was not released');
+    };
+    const pendingCancel = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const cancelSpy = vi.spyOn(qc, 'cancelQueries').mockImplementation(() => pendingCancel);
+
+    const pending = applyAgentPushOptimistic({
+      queryClient: qc,
+      queryKey: key,
+      next: false,
+      category: 'agentAttention',
+    });
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    bumpAuthEpoch();
+    const nextAccount = fullRow({ agentAttention: true, agentUpdates: false });
+    qc.setQueryData(key, nextAccount);
+    release();
+
+    await expect(pending).rejects.toThrow('Mutation belongs to an inactive account');
+    expect(qc.getQueryData(key)).toEqual(nextAccount);
+  });
+
+  it('rejects a stale explicit epoch without canceling queries', async () => {
+    const qc = new QueryClient();
+    qc.setQueryData(key, fullRow({ agentAttention: true }));
+    const cancelSpy = vi.spyOn(qc, 'cancelQueries');
+    const staleEpoch = currentAuthEpoch();
+    bumpAuthEpoch();
+
+    await expect(
+      applyAgentPushOptimistic({
+        queryClient: qc,
+        queryKey: key,
+        next: false,
+        category: 'agentAttention',
+        epoch: staleEpoch,
+      })
+    ).rejects.toThrow('Mutation belongs to an inactive account');
+    expect(cancelSpy).not.toHaveBeenCalled();
+    expect(qc.getQueryData(key)).toEqual(fullRow({ agentAttention: true }));
+  });
+
+  it('rejects while sign-out is active without canceling queries', async () => {
+    const qc = new QueryClient();
+    qc.setQueryData(key, fullRow({ agentAttention: true }));
+    const cancelSpy = vi.spyOn(qc, 'cancelQueries');
+    setSignOutActive(true);
+
+    await expect(
+      applyAgentPushOptimistic({
+        queryClient: qc,
+        queryKey: key,
+        next: false,
+        category: 'agentAttention',
+      })
+    ).rejects.toThrow('Mutation belongs to an inactive account');
+    expect(cancelSpy).not.toHaveBeenCalled();
     expect(qc.getQueryData(key)).toEqual(fullRow({ agentAttention: true }));
   });
 });

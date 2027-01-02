@@ -18,6 +18,7 @@ import ar from '@/i18n/locales/ar.json';
 import en from '@/i18n/locales/en.json';
 import ur from '@/i18n/locales/ur.json';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { recordMutationEpoch } from '@/lib/hooks/mutation-auth-fence';
 import {
   NOTIFICATION_CATEGORY_SETTINGS,
   NOTIFICATION_DEVICE_SETTING,
@@ -605,7 +606,99 @@ describe('NotificationsScreen mutation serialization (scope.id + generation guar
 
     opts.onError(new Error('boom'), { agentUpdates: false }, context);
     expect(queryClient.getQueryData(['getNotificationPreferences'])).toEqual(nextAccount);
-    expect(toastError).toHaveBeenCalledWith('boom');
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('does not dispatch a queued category toggle after an account switch', async () => {
+    prefsQueryFn.mockResolvedValue(fullPrefs({ agentUpdates: true, agentAttention: true }));
+    let resolveFirst: (value: unknown) => void = () => {
+      throw new Error('first mutation was not resolved');
+    };
+    setPreferenceMutationFn.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveFirst = resolve;
+        })
+    );
+    const { renderer, queryClient } = await renderScreen();
+    await waitForEnabledSwitch(renderer, 'Agent updates');
+
+    act(() => {
+      switchOnValueChange(renderer.root, 'Agent updates')?.(false);
+    });
+    await waitFor(() => setPreferenceMutationFn.mock.calls.length === 1);
+
+    act(() => {
+      switchOnValueChange(renderer.root, 'Agent needs you')?.(false);
+    });
+
+    bumpAuthEpoch();
+    const nextAccount = fullPrefs({
+      agentUpdates: true,
+      agentAttention: true,
+      sessionStatus: false,
+    });
+    queryClient.setQueryData(['getNotificationPreferences'], nextAccount);
+
+    await act(async () => {
+      resolveFirst(prefPayload({ agentUpdates: false }));
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 10);
+      });
+    });
+
+    expect(setPreferenceMutationFn).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData(['getNotificationPreferences'])).toEqual(nextAccount);
+    expect(toastError).not.toHaveBeenCalled();
+    expect(switchesByLabel(renderer.root, 'Agent updates')[0]?.props.disabled).toBe(false);
+    expect(switchesByLabel(renderer.root, 'Agent needs you')[0]?.props.disabled).toBe(false);
+  });
+
+  it('does not dispatch a queued preview change after an account switch', async () => {
+    prefsQueryFn.mockResolvedValue(
+      fullPrefs({ agentUpdates: true, notificationPreviews: 'generic' })
+    );
+    let resolveFirst: (value: unknown) => void = () => {
+      throw new Error('first mutation was not resolved');
+    };
+    setPreferenceMutationFn.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveFirst = resolve;
+        })
+    );
+    const { renderer, queryClient } = await renderScreen();
+    await waitForEnabledSwitch(renderer, 'Agent updates');
+
+    act(() => {
+      switchOnValueChange(renderer.root, 'Agent updates')?.(false);
+    });
+    await waitFor(() => setPreferenceMutationFn.mock.calls.length === 1);
+
+    act(() => {
+      switchOnValueChange(renderer.root, 'Show full previews')?.(true);
+    });
+
+    bumpAuthEpoch();
+    const nextAccount = fullPrefs({
+      agentUpdates: true,
+      notificationPreviews: 'generic',
+      balanceAlerts: false,
+    });
+    queryClient.setQueryData(['getNotificationPreferences'], nextAccount);
+
+    await act(async () => {
+      resolveFirst(prefPayload({ agentUpdates: false }));
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 10);
+      });
+    });
+
+    expect(setPreferenceMutationFn).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData(['getNotificationPreferences'])).toEqual(nextAccount);
+    expect(toastError).not.toHaveBeenCalled();
+    expect(activityIndicators(renderer.root).length).toBe(0);
+    expect(switchesByLabel(renderer.root, 'Show full previews')[0]?.props.disabled).toBe(false);
   });
 
   it('a stale category success does not overwrite a newer optimistic toggle', async () => {
@@ -632,7 +725,7 @@ describe('NotificationsScreen mutation serialization (scope.id + generation guar
 
     opts.onSuccess(
       prefPayload({ agentUpdates: false, agentAttention: true }),
-      { agentUpdates: false },
+      recordMutationEpoch({ agentUpdates: false }),
       older
     );
     const cached = queryClient.getQueryData<Record<string, unknown>>([
@@ -663,7 +756,7 @@ describe('NotificationsScreen mutation serialization (scope.id + generation guar
     await opts.onMutate({ agentUpdates: false });
     opts.onSuccess(
       prefPayload({ agentUpdates: true, notificationPreviews: 'full' }),
-      { notificationPreviews: 'full' },
+      recordMutationEpoch({ notificationPreviews: 'full' }),
       undefined
     );
     const cached = queryClient.getQueryData<Record<string, unknown>>([
@@ -698,7 +791,7 @@ describe('NotificationsScreen mutation serialization (scope.id + generation guar
     const categoryContext = await opts.onMutate({ agentUpdates: false });
     opts.onSuccess(
       prefPayload({ agentUpdates: false, notificationPreviews: 'full' }),
-      { notificationPreviews: 'full' },
+      recordMutationEpoch({ notificationPreviews: 'full' }),
       undefined
     );
     opts.onError(new Error('boom'), { agentUpdates: false }, categoryContext);
@@ -724,7 +817,10 @@ describe('NotificationsScreen mutation serialization (scope.id + generation guar
 
     queryClient.removeQueries({ queryKey: ['getNotificationPreferences'] });
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
-    opts.onSuccess(prefPayload({ agentUpdates: false }), { agentUpdates: false });
+    opts.onSuccess(
+      prefPayload({ agentUpdates: false }),
+      recordMutationEpoch({ agentUpdates: false })
+    );
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['getNotificationPreferences'] });
     expect(queryClient.getQueryData(['getNotificationPreferences'])).toBeUndefined();
     invalidateSpy.mockRestore();

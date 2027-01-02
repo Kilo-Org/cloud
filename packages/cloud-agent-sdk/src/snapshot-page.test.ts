@@ -1,5 +1,6 @@
 import type { ChatEvent } from './normalizer';
 import {
+  isSessionSnapshotFailure,
   replaySnapshotPage,
   replayStoredMessages,
   SESSION_HISTORY_UNAVAILABLE_MESSAGE,
@@ -7,13 +8,14 @@ import {
   sessionSnapshotPageOutcomeFromMessagesPage,
   type SessionMessagesPageResult,
 } from './snapshot-page';
-import type {
-  KiloSessionId,
-  MessageInfo,
-  Part,
-  SessionSnapshot,
-  SessionSnapshotPage,
-  ToolPart,
+import {
+  SESSION_SNAPSHOT_FAILURE_KINDS,
+  type KiloSessionId,
+  type MessageInfo,
+  type Part,
+  type SessionSnapshot,
+  type SessionSnapshotPage,
+  type ToolPart,
 } from './types';
 
 function storedMessage(id: string): SessionSnapshot['messages'][number] {
@@ -270,18 +272,26 @@ describe('sessionSnapshotPageOutcomeFromMessagesPage', () => {
 });
 
 describe('sessionSnapshotFailureMessage', () => {
-  it('returns kind and message for every typed page failure', () => {
-    expect(sessionSnapshotFailureMessage('retryable_failure')).toEqual({
-      kind: 'retryable_failure',
-      message: SESSION_HISTORY_UNAVAILABLE_MESSAGE,
-    });
-    expect(sessionSnapshotFailureMessage('too_large')).toEqual({
-      kind: 'too_large',
-      message: 'Session history too large to load',
-    });
-    expect(sessionSnapshotFailureMessage('invalid_data')).toEqual({
-      kind: 'invalid_data',
-      message: 'Session history is unavailable',
-    });
+  const expectedMessages: Record<(typeof SESSION_SNAPSHOT_FAILURE_KINDS)[number], string> = {
+    retryable_failure: SESSION_HISTORY_UNAVAILABLE_MESSAGE,
+    too_large: 'Session history too large to load',
+    invalid_data: 'Session history is unavailable',
+  };
+
+  it('returns kind and message for every canonical page failure', () => {
+    for (const kind of SESSION_SNAPSHOT_FAILURE_KINDS) {
+      expect(sessionSnapshotFailureMessage(kind)).toEqual({
+        kind,
+        message: expectedMessages[kind],
+      });
+    }
+  });
+
+  it('accepts every canonical failure kind with a message and rejects unknown kinds', () => {
+    for (const kind of SESSION_SNAPSHOT_FAILURE_KINDS) {
+      expect(isSessionSnapshotFailure({ kind, message: expectedMessages[kind] })).toBe(true);
+      expect(isSessionSnapshotFailure({ kind, message: 1 })).toBe(false);
+    }
+    expect(isSessionSnapshotFailure({ kind: 'new_failure_kind', message: 'new' })).toBe(false);
   });
 });

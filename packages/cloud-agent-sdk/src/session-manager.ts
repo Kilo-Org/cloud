@@ -113,7 +113,7 @@ import { readCloudSnapshotPage, type SnapshotRead } from './cloud-agent-transpor
  * the English error message.
  */
 export type SnapshotHistoryFailure = {
-  kind: 'retryable_failure' | 'too_large' | 'invalid_data';
+  kind: SessionSnapshotFailureKind;
 };
 
 type StoredMessage = { info: MessageInfo; parts: Part[] };

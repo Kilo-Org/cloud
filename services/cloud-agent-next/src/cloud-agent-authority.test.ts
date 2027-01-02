@@ -601,6 +601,128 @@ describe('scoped worker preparation', () => {
     expect(() => validateScopedWorkerPreparation(scope, { ...launch, ...metadata })).toThrow();
   });
 
+  it('validates stacked repository sources while preserving the scoped preparation result', () => {
+    const parentWorktreeId = 'worktree_12345678-1234-4234-8234-123456789abc';
+    const operationKey = '33333333-3333-4333-8333-333333333333';
+    const stackMetadata = {
+      baseBranch: 'feature/parent',
+      baseSha: 'a'.repeat(40),
+      parentWorktreeId,
+    };
+    const stackedResult = {
+      model: launch.model,
+      mode: launch.mode,
+      prompt: launch.prompt,
+      autoInitiate: true,
+      stackOnWorktreeId: parentWorktreeId,
+      operationKey,
+    };
+    const launchWithoutRepo = {
+      prompt: launch.prompt,
+      mode: launch.mode,
+      model: launch.model,
+      autoInitiate: true,
+      operationKey,
+    };
+
+    expect(
+      validateScopedWorkerPreparation(scope, {
+        ...launch,
+        platform: 'github',
+        ...stackMetadata,
+      })
+    ).toEqual(stackedResult);
+
+    expect(
+      validateScopedWorkerPreparation(scope, {
+        ...launchWithoutRepo,
+        platform: 'gitlab',
+        gitUrl: 'https://gitlab.com/group/subgroup/project.git',
+        ...stackMetadata,
+      })
+    ).toEqual(stackedResult);
+
+    const organizationId = '22345678-1234-4234-8234-123456789abc';
+    const organizationScope: CloudAgentAuthority = { ...scope, organizationId };
+    expect(
+      validateScopedWorkerPreparation(organizationScope, {
+        ...launchWithoutRepo,
+        platform: 'bitbucket',
+        gitUrl: 'https://bitbucket.org/workspace/repo.git',
+        bitbucketWorkspaceUuid: '44444444-4444-4444-8444-444444444444',
+        bitbucketRepositoryUuid: '55555555-5555-4555-8555-555555555555',
+        kilocodeOrganizationId: organizationId,
+        ...stackMetadata,
+      })
+    ).toEqual({ ...stackedResult, organizationId });
+  });
+
+  it('rejects malformed or conflicting repository sources on stacked preparation', () => {
+    const parentWorktreeId = 'worktree_12345678-1234-4234-8234-123456789abc';
+    const stackMetadata = {
+      baseBranch: 'feature/parent',
+      baseSha: 'a'.repeat(40),
+      parentWorktreeId,
+    };
+    const launchWithoutRepo = {
+      prompt: launch.prompt,
+      mode: launch.mode,
+      model: launch.model,
+      autoInitiate: true,
+      operationKey: launch.operationKey,
+    };
+    const bitbucketUuids = {
+      bitbucketWorkspaceUuid: '44444444-4444-4444-8444-444444444444',
+      bitbucketRepositoryUuid: '55555555-5555-4555-8555-555555555555',
+    };
+    const rejected = [
+      {
+        ...launch,
+        platform: 'github',
+        githubRepo: 'https://github.com/acme/widgets',
+        ...stackMetadata,
+      },
+      {
+        ...launchWithoutRepo,
+        githubRepo: 'acme/widgets',
+        gitUrl: 'https://gitlab.com/group/project.git',
+        ...stackMetadata,
+      },
+      {
+        ...launchWithoutRepo,
+        platform: 'gitlab',
+        githubRepo: 'acme/widgets',
+        ...stackMetadata,
+      },
+      {
+        ...launchWithoutRepo,
+        platform: 'github',
+        gitUrl: 'https://github.com/acme/widgets.git',
+        ...stackMetadata,
+      },
+    ];
+    for (const input of rejected) {
+      expect(() => validateScopedWorkerPreparation(scope, input)).toThrow();
+    }
+    expect(() =>
+      validateScopedWorkerPreparation(scope, {
+        ...launchWithoutRepo,
+        platform: 'bitbucket',
+        gitUrl: 'https://bitbucket.org/workspace/repo.git',
+        ...bitbucketUuids,
+        ...stackMetadata,
+      })
+    ).toThrow();
+    expect(() =>
+      validateScopedWorkerPreparation(scope, {
+        ...launchWithoutRepo,
+        platform: 'gitlab',
+        gitUrl: 'https://gitlab.com/project.git',
+        ...stackMetadata,
+      })
+    ).toThrow();
+  });
+
   it('binds organization worker preparation to exactly one organization', () => {
     const organizationId = '22345678-1234-4234-8234-123456789abc';
     const organizationScope: CloudAgentAuthority = { ...scope, organizationId };

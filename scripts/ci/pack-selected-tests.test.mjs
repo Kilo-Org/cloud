@@ -84,7 +84,7 @@ function broad() {
   for (let i = 1; i <= 4; i++)
     rows.push(row('notifications', 'services/notifications', `workers-${i}`));
   rows.push(row('notifications', 'services/notifications', 'node'));
-  rows.push(row('cloudflare-latency-ingest', 'services/latency-ingest', null, DEF, { fast: true }));
+  rows.push(row('cloudflare-latency-ingest', 'services/latency-ingest', null, DEF));
   for (let i = 1; i <= 2; i++) rows.push(row('kilo-extension', 'apps/extension', `shard-${i}`));
   return rows;
 }
@@ -232,6 +232,49 @@ test('repository-only STS and UTS selections never widen', () => {
   assert.deepEqual(ids(flat(matrix)), ids(rows));
 });
 
+test('cloudflare-latency-ingest is isolated by name without fast metadata', () => {
+  const latency = row('cloudflare-latency-ingest', 'services/latency-ingest', null, DEF);
+  assert.equal(isPackable(latency, { runnerMedium: MED, runnerDefault: DEF }), false);
+  const packable = [
+    'kiloclaw',
+    '@kilocode/db',
+    '@kilocode/cloud-agent-profile',
+    'event-service',
+    'cloudflare-ai-attribution',
+    '@kilocode/worker-utils',
+    'cloudflare-audit-relay',
+    'kilo-code-review-worker',
+    'container-usage-meter',
+    'auto-routing',
+    'cloudflare-gmail-push',
+    'cloudflare-git-token-service',
+  ];
+  const rows = [
+    ...packable.map(name => row(name, 'services/' + name.replace(/^@/, ''), null, DEF)),
+    latency,
+  ];
+  const { matrix } = packMatrix(rows, {
+    enabled: true,
+    runnerMedium: MED,
+    runnerDefault: DEF,
+  });
+  const packed = matrix.filter(r => r.bin);
+  assert.ok(packed.length > 0, 'the eligible rows actually pack into bins');
+  assert.ok(
+    packed.some(r => r.bin && r.members.length > 0),
+    'packed bins have members'
+  );
+  assert.ok(
+    matrix.some(r => !r.bin && r.name === 'cloudflare-latency-ingest'),
+    'the latency-ingest row stays a standalone job'
+  );
+  assert.equal(
+    flat(matrix.filter(r => r.bin)).some(m => m.name === 'cloudflare-latency-ingest'),
+    false,
+    'the latency-ingest row never joins a packed bin'
+  );
+});
+
 test('isolated profiles retain their original runner and suite', () => {
   const { matrix } = packMatrix(broad(), { enabled: true, runnerMedium: MED, runnerDefault: DEF });
   const iso = matrix.filter(r => !r.bin);
@@ -241,7 +284,10 @@ test('isolated profiles retain their original runner and suite', () => {
     'kilo-extension#shard-1',
     'kilo-extension#shard-2',
   ]);
-  assert.equal(iso.find(r => r.name === 'cloudflare-latency-ingest').fast, true);
+  assert.ok(
+    iso.some(r => r.name === 'cloudflare-latency-ingest'),
+    'latency-ingest stays isolated without fast metadata'
+  );
   // Python must never land in an ordinary bin.
   assert.ok(!flat(matrix.filter(r => r.bin)).some(m => m.suite === 'python'));
   for (const extra of [

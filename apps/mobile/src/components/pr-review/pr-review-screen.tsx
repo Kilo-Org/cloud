@@ -123,17 +123,25 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
   // ref's own route (s6), which reads `getMergeState` for the restrictions.
   const openMerge = useCallback(() => {
     const data = pr.data;
-    if (!data) {
+    if (!data?.headSha) {
       return;
     }
     const method = defaultMergeMethodFor(data.repo);
+    const expectedHeadSha = data.headSha;
     const href: Href =
       queries.ref.platform === 'github'
         ? {
             pathname: MERGE_PATH,
-            params: { owner, repo, number: String(data.number), mode: 'merge', method },
+            params: {
+              owner,
+              repo,
+              number: String(data.number),
+              mode: 'merge',
+              method,
+              expectedHeadSha,
+            },
           }
-        : providerPrSheetHref(queries.ref, 'merge', { mode: 'merge', method });
+        : providerPrSheetHref(queries.ref, 'merge', { mode: 'merge', method, expectedHeadSha });
     router.push(href);
   }, [router, owner, repo, queries.ref, pr.data]);
 
@@ -244,6 +252,16 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
   const failure = pr.isError ? resolvePrReviewQueryFailure(pr.error, pr.data !== undefined) : null;
   const loadFailed = failure?.loadFailed ?? false;
   const requestLoaded = !loadFailed && pr.data !== undefined;
+  // A terminal overview read leaves Files and Discussion with nothing to show,
+  // so show Overview immediately even before the reset effect below commits
+  // the stored tab state.
+  const activeTab: PrReviewTabId = loadFailed ? 'overview' : tab;
+  useEffect(() => {
+    if (!loadFailed) {
+      return;
+    }
+    setTab(current => (current === 'overview' ? current : 'overview'));
+  }, [loadFailed]);
   // Files and Discussion read from the request, so a failed load leaves them
   // with nothing to show. Overview owns that failure: it renders the
   // unavailable state and its recovery, and it stays selectable, so a reader
@@ -268,6 +286,7 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
     queries.isReady &&
     !loadFailed &&
     pr.data !== undefined &&
+    Boolean(pr.data.headSha) &&
     (queries.ref.platform === 'github'
       ? getMergeabilityStatus(pr.data) === 'mergeable'
       : pr.data.state === 'open');
@@ -279,10 +298,12 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
     // recovery states: it opens the context picker when memberships exist
     // and sends accounts with no organization to the web organizations page.
     body = <OrganizationBoundary icon={GitPullRequest} />;
-  } else if (tab === 'overview') {
+  } else if (activeTab === 'overview') {
     body = (
       <>
-        {partialMergeReason ? <PrMergePartialSuccessBanner reason={partialMergeReason} /> : null}
+        {partialMergeReason && !loadFailed ? (
+          <PrMergePartialSuccessBanner reason={partialMergeReason} />
+        ) : null}
         <PrReviewOverview
           owner={owner}
           repo={repo}
@@ -292,7 +313,7 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
         />
       </>
     );
-  } else if (tab === 'files') {
+  } else if (activeTab === 'files') {
     body = (
       <PrReviewFilesTab
         owner={owner}
@@ -372,9 +393,9 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
         <View style={sideInsetStyle}>
           <View className="px-4 pb-2 pt-3">
             <PrReviewTabSelector
-              activeTab={tab}
+              activeTab={activeTab}
               onChange={setTab}
-              discussionCount={pr.data?.commentCount}
+              discussionCount={requestLoaded ? pr.data.commentCount : undefined}
               disabledTabs={tabSelectorDisabledTabs}
             />
           </View>

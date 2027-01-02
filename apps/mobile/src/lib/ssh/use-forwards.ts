@@ -5,6 +5,7 @@ import { toast } from 'sonner-native';
 import {
   createForward,
   deleteForward,
+  getForward,
   listForwardsForHost,
   type SshForward,
   SshForwardConflictError,
@@ -46,15 +47,34 @@ export function useSshForwards(hostId: string | null): SshForwardsQuery {
 
 type SaveForwardInput = Readonly<{ id: string | null; forward: SshForwardInput }>;
 
+function listenerChanged(previous: SshForward, updated: SshForward): boolean {
+  return (
+    previous.hostId !== updated.hostId ||
+    previous.direction !== updated.direction ||
+    previous.bindHost !== updated.bindHost ||
+    previous.bindPort !== updated.bindPort ||
+    previous.destinationHost !== updated.destinationHost ||
+    previous.destinationPort !== updated.destinationPort
+  );
+}
+
 export function useSshForwardMutations() {
   const invalidate = useSshInvalidation('forwards', 'backup');
   const { accountId } = useSshAccountScope();
   const save = useMutation({
     mutationFn: async (input: SaveForwardInput): Promise<SshForward> => {
       const db = await sshDatabase(accountId);
-      return input.id === null
-        ? createForward(db, input.forward)
-        : updateForward(db, input.id, input.forward);
+      if (input.id === null) {
+        return createForward(db, input.forward);
+      }
+      const previous = getForward(db, input.id);
+      const updated = updateForward(db, input.id, input.forward);
+      if (previous === null || listenerChanged(previous, updated)) {
+        // Status is published synchronously and native teardown stays tracked
+        // for account teardown, so saving must not wait on the old listener.
+        void stopForwardEverywhere(updated.id);
+      }
+      return updated;
     },
     onSuccess: () => void invalidate(),
     // A duplicate bind address is answered on the field that holds it, so the

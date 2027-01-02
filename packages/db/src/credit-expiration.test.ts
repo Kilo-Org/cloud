@@ -634,6 +634,7 @@ describe('credit expiration reconciliation scans', () => {
       lotScans: 0,
       inserts: [] as Record<string, unknown>[],
       lotWheres: [] as SQL[],
+      closureJoins: [] as SQL[],
       baselineUpdates: 0,
     };
     const select = () => {
@@ -647,13 +648,14 @@ describe('credit expiration reconciliation scans', () => {
         return query;
       };
       query.limit = () => query;
-      query.as = () => query;
+      query.as = () => alias(credit_transactions, 'closures');
       query.for = () => {
         isOwnerQuery = true;
         return query;
       };
-      query.leftJoinLateral = () => {
+      query.leftJoinLateral = (_joined?: unknown, condition?: unknown) => {
         state.lotScans += 1;
+        state.closureJoins.push(condition as SQL);
         return query;
       };
       query.then = (
@@ -737,6 +739,14 @@ describe('credit expiration reconciliation scans', () => {
         expect(lotQuery.params).toContain('user-1');
       }
     }
+    expect(state.closureJoins).toHaveLength(2);
+    for (const closureJoin of state.closureJoins) {
+      const joinQuery = new PgDialect().sqlToQuery(closureJoin);
+      expect(joinQuery.sql).toContain('"closures"."credit_category" in');
+      expect(joinQuery.sql).not.toContain('"closures"."kilo_user_id"');
+      expect(joinQuery.sql).not.toContain('"closures"."organization_id"');
+      expect(joinQuery.params).toEqual([...CREDIT_EXPIRATION_CLOSURE_CATEGORIES]);
+    }
     expect(state.selects).toBe(3);
     expect(state.lotScans).toBe(2);
     expect(state.inserts).toHaveLength(1);
@@ -750,6 +760,34 @@ describe('credit expiration reconciliation scans', () => {
     });
     expect(state.baselineUpdates).toBe(1);
     expect(result.next_credit_expiration_at).toBeNull();
+  });
+
+  it('keeps existing closure rows authoritative across owner-column mismatches', async () => {
+    const entity = {
+      id: 'org-1',
+      microdollars_used: 0,
+      total_microdollars_acquired: 10,
+      next_credit_expiration_at: null,
+    };
+    const lots = [
+      makeLot({
+        id: 'closed-legacy',
+        amount_microdollars: 100,
+        expiry_date: '2026-01-01T00:00:00.000Z',
+      }),
+    ];
+    const { tx, state } = makeFakeTransaction(entity, lots);
+
+    await reconcileCreditExpirationsInTransaction({ type: 'organization', id: 'org-1' }, tx, NOW);
+
+    // The closure join must match by unique link only, so a legacy closure row with a null or
+    // different owner column still prevents a duplicate closing insert.
+    expect(state.closureJoins).toHaveLength(2);
+    for (const closureJoin of state.closureJoins) {
+      const joinQuery = new PgDialect().sqlToQuery(closureJoin);
+      expect(joinQuery.sql).not.toContain('"closures"."organization_id"');
+      expect(joinQuery.params).toEqual([...CREDIT_EXPIRATION_CLOSURE_CATEGORIES]);
+    }
   });
 
   it('skips the lot scan when onlyIfDue finds no due expiration', async () => {

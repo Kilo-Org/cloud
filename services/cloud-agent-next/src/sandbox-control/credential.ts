@@ -6,53 +6,60 @@ import { z } from 'zod';
 const CREDENTIAL_BYTES = 32;
 const PRESENTED_CREDENTIAL_MAX_CHARS = 256;
 const encoder = new TextEncoder();
-const LAUNCH_CREDENTIAL_MAX_CHARS = 2048;
 const LAUNCH_AUDIENCE = 'cloud-agent-control-wrapper-launch';
+export const CREDENTIAL_HEX_SCHEMA = z.string().regex(/^[a-f0-9]{64}$/);
+
+type SignedCredential = { type: string; aud: string };
+
+export function createSignedCredentialCodec<TCredential extends SignedCredential>(
+  schema: z.ZodType<TCredential>,
+  type: TCredential['type'],
+  audience: TCredential['aud'],
+  maxChars = 2048
+) {
+  const mint = (claims: Omit<TCredential, 'type' | 'aud'>, signingInput: string): string =>
+    jwt.sign(schema.parse({ ...claims, type, aud: audience }), signingInput, {
+      algorithm: 'HS384',
+      noTimestamp: true,
+    });
+  const parseBearer = (authorization: string | null): string | null => {
+    if (!authorization || authorization.length > maxChars + 7) return null;
+    const match = /^Bearer (\S+)$/.exec(authorization);
+    return match?.[1] && match[1].length <= maxChars ? match[1] : null;
+  };
+  const verify = (encoded: string, signingInput: string): TCredential | null => {
+    if (encoded.length === 0 || encoded.length > maxChars) return null;
+    try {
+      const parsed = schema.safeParse(
+        jwt.verify(encoded, signingInput, { algorithms: ['HS384', 'HS256'], audience })
+      );
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
+  };
+  return { mint, parseBearer, verify };
+}
+
 const launchCredentialSchema = z
   .object({
     type: z.literal('control_wrapper_launch'),
     aud: z.literal(LAUNCH_AUDIENCE),
     sandboxId: cloudAgentSandboxIdSchema,
     allocationId: z.uuid(),
-    credential: z.string().regex(/^[a-f0-9]{64}$/),
+    credential: CREDENTIAL_HEX_SCHEMA,
   })
   .strict();
 
-export function mintSandboxLaunchCredential(
-  input: { sandboxId: string; allocationId: string; credential: string },
-  secret: string
-): string {
-  return jwt.sign(
-    launchCredentialSchema.parse({
-      ...input,
-      type: 'control_wrapper_launch',
-      aud: LAUNCH_AUDIENCE,
-    }),
-    secret,
-    { algorithm: 'HS384', noTimestamp: true }
-  );
-}
+const launchCredentialCodec = createSignedCredentialCodec(
+  launchCredentialSchema,
+  'control_wrapper_launch',
+  LAUNCH_AUDIENCE
+);
 
-export function parseSandboxLaunchBearer(authorization: string | null): string | null {
-  if (!authorization || authorization.length > LAUNCH_CREDENTIAL_MAX_CHARS + 7) return null;
-  const match = /^Bearer (\S+)$/.exec(authorization);
-  return match?.[1] && match[1].length <= LAUNCH_CREDENTIAL_MAX_CHARS ? match[1] : null;
-}
-
-export function verifySandboxLaunchCredential(token: string, secret: string) {
-  if (token.length === 0 || token.length > LAUNCH_CREDENTIAL_MAX_CHARS) return null;
-  try {
-    const parsed = launchCredentialSchema.safeParse(
-      jwt.verify(token, secret, {
-        algorithms: ['HS384', 'HS256'],
-        audience: LAUNCH_AUDIENCE,
-      })
-    );
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
-}
+export const mintSandboxLaunchCredential = launchCredentialCodec.mint;
+export const parseSandboxLaunchBearer = launchCredentialCodec.parseBearer;
+export const verifySandboxLaunchCredential = launchCredentialCodec.verify;
 
 export function generateSandboxCredential(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(CREDENTIAL_BYTES));

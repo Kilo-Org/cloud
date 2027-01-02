@@ -277,4 +277,40 @@ describe('parsePatch', () => {
     // it can render "Open on GitHub" as a fallback.
     expect(result.hunks).toEqual([]);
   });
+
+  it('rejects out-of-range hunk headers and flushes preceding valid hunks', () => {
+    const validHunk = ['@@ -1,1 +1,1 @@', '-old', '+new'];
+    const invalidHeaders = [
+      '@@ -9007199254740992,1 +1,1 @@',
+      '@@ -9007199254740991,2 +1,1 @@',
+      '@@ -1 +1,9007199254740991 @@',
+      `@@ -${'9'.repeat(400)},1 +1,1 @@`,
+      '@@ -1,1 +9007199254740992,1 @@',
+    ];
+
+    for (const header of invalidHeaders) {
+      const patch = ['diff --git a/x.ts b/x.ts', ...validHunk, header, '-bad', '+bad'].join('\n');
+
+      const result = parsePatch(patch);
+      expect(result.hunks).toHaveLength(1);
+      expect(firstHunk(result.hunks).oldStart).toBe(1);
+      expect(firstHunk(result.hunks).lines).toHaveLength(2);
+    }
+  });
+
+  it('stops parsing when a hunk body line counter exceeds Number.MAX_SAFE_INTEGER', () => {
+    const multiLine = [
+      'diff --git a/x.ts b/x.ts',
+      '@@ -9007199254740991,0 +1,1 @@',
+      ' one',
+      ' two',
+      ' three',
+    ].join('\n');
+    expect(parsePatch(multiLine).hunks).toEqual([]);
+
+    const singleLine = ['diff --git a/x.ts b/x.ts', '@@ -9007199254740991,0 +1,1 @@', ' one'].join(
+      '\n'
+    );
+    expect(parsePatch(singleLine).hunks).toEqual([]);
+  });
 });

@@ -60,6 +60,7 @@ function range(prefix, count) {
 const ALWAYS_ISOLATED = new Set([
   '@kilocode/harness-sdk',
   '@kilocode/github-egress',
+  'cloudflare-latency-ingest',
   'kilo-mcp',
   'kilo-extension',
 ]);

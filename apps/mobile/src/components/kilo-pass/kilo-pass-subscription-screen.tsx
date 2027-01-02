@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { useQuery } from '@tanstack/react-query';
 
-import { CenteredState } from '@/components/centered-state';
 import { DetailScreenScrollView } from '@/components/detail-screen';
 import { EmptyState } from '@/components/empty-state';
 import {
@@ -15,8 +14,10 @@ import {
   KiloPassManagementSections,
   type KiloPassScheduledChange,
 } from '@/components/kilo-pass/kilo-pass-management';
-import { SheetHeader } from '@/components/sheet-header';
-import { Button } from '@/components/ui/button';
+import {
+  KiloPassErrorState,
+  KiloPassModalFrame,
+} from '@/components/kilo-pass/kilo-pass-sheet-shell';
 import { Card } from '@/components/ui/card';
 import { ConfigureRow } from '@/components/ui/configure-row';
 import { Crown, Share2, UserPlus } from '@/components/ui/icons';
@@ -27,7 +28,6 @@ import { SectionHeaderSkeleton } from '@/components/ui/section-header-skeleton';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { openAppShellHandoff } from '@/lib/app-shell-handoff';
-import { modalSheetSurfaceClass } from '@/lib/form-sheet';
 import {
   type KiloPassBillingHistory,
   type KiloPassCreditHistory,
@@ -49,22 +49,7 @@ import { cn } from '@/lib/utils';
  */
 function KiloPassFrame({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
-  const router = useRouter();
-  const surfaceClass = modalSheetSurfaceClass();
-  return (
-    <View className={cn('flex-1', surfaceClass)}>
-      <SheetHeader
-        title={t('kiloPass.title')}
-        variant="close"
-        topInset="android-window-top"
-        surfaceClassName={surfaceClass}
-        onDone={() => {
-          router.back();
-        }}
-      />
-      {children}
-    </View>
-  );
+  return <KiloPassModalFrame title={t('kiloPass.title')}>{children}</KiloPassModalFrame>;
 }
 
 function KiloPassLoadingScreen() {
@@ -112,23 +97,12 @@ function KiloPassErrorScreen({ onRetry }: { onRetry: () => void }) {
   const { t } = useTranslation();
   return (
     <KiloPassFrame>
-      <CenteredState>
-        <View className="items-center gap-3 px-4">
-          <Text className="text-center font-semibold text-foreground">
-            {t('kiloPass.unavailable')}
-          </Text>
-          <Text variant="muted" className="text-center text-sm">
-            {t('kiloPass.couldNotLoad')}
-          </Text>
-          <Button
-            accessibilityLabel={t('kiloPass.retryLoading')}
-            onPress={onRetry}
-            variant="outline"
-          >
-            <Text>{t('common.retry')}</Text>
-          </Button>
-        </View>
-      </CenteredState>
+      <KiloPassErrorState
+        title={t('kiloPass.unavailable')}
+        description={t('kiloPass.couldNotLoad')}
+        retryAccessibilityLabel={t('kiloPass.retryLoading')}
+        onRetry={onRetry}
+      />
     </KiloPassFrame>
   );
 }

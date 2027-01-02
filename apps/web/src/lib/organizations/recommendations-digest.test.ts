@@ -199,6 +199,99 @@ describe('recommendations digest dispatch', () => {
     );
   });
 
+  it('excludes blocked owners in every block state while keeping unblocked owners', async () => {
+    const { organization, firstOwner, secondOwner } =
+      await createEnabledOrganizationWithTwoOwners();
+    const blockedAtOwner = await insertTestUser();
+    const blockedReasonOwner = await insertTestUser();
+    const blockedBothOwner = await insertTestUser();
+    userIds.push(blockedAtOwner.id, blockedReasonOwner.id, blockedBothOwner.id);
+
+    await db.insert(organization_memberships).values([
+      { organization_id: organization.id, kilo_user_id: blockedAtOwner.id, role: 'owner' },
+      { organization_id: organization.id, kilo_user_id: blockedReasonOwner.id, role: 'owner' },
+      { organization_id: organization.id, kilo_user_id: blockedBothOwner.id, role: 'owner' },
+    ]);
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: new Date().toISOString() })
+      .where(eq(kilocode_users.id, blockedAtOwner.id));
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: 'abuse' })
+      .where(eq(kilocode_users.id, blockedReasonOwner.id));
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: new Date().toISOString(), blocked_reason: 'abuse' })
+      .where(eq(kilocode_users.id, blockedBothOwner.id));
+
+    const recipients = await getOrganizationOwnerRecipients(organization.id);
+
+    expect(recipients).toEqual(
+      expect.arrayContaining([
+        { userId: firstOwner.id, email: firstOwner.google_user_email },
+        { userId: secondOwner.id, email: secondOwner.google_user_email },
+      ])
+    );
+    expect(recipients).toHaveLength(2);
+  });
+
+  it('skips blocked owners during dispatch without sending or claiming a log row', async () => {
+    const { organization, firstOwner, secondOwner } =
+      await createEnabledOrganizationWithTwoOwners();
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: new Date().toISOString(), blocked_reason: 'abuse' })
+      .where(eq(kilocode_users.id, secondOwner.id));
+    mockResolved('enterprise', [check(false)], [recommendation('open', 0)]);
+    mockedSendRecommendationsDigestEmail.mockResolvedValue({ sent: true });
+
+    const summary = await dispatchEnterpriseRecommendationsDigests();
+
+    expect(summary.emailsSent).toBe(1);
+    expect(summary.orgsSkippedNoOwners).toBe(0);
+    expect(mockedSendRecommendationsDigestEmail).toHaveBeenCalledTimes(1);
+    expect(mockedSendRecommendationsDigestEmail).toHaveBeenCalledWith(
+      firstOwner.google_user_email,
+      expect.anything()
+    );
+    const markers = await db
+      .select({ idempotencyKey: transactional_email_log.idempotency_key })
+      .from(transactional_email_log)
+      .where(
+        and(
+          eq(transactional_email_log.organization_id, organization.id),
+          eq(transactional_email_log.email_type, 'recommendations_digest')
+        )
+      );
+    expect(markers).toEqual([
+      {
+        idempotencyKey: `${organization.id}:${firstOwner.id}:${currentDigestPeriodKey(new Date())}`,
+      },
+    ]);
+  });
+
+  it('skips delivery and counts orgsSkippedNoOwners when all owners are blocked', async () => {
+    const { organization, firstOwner, secondOwner } =
+      await createEnabledOrganizationWithTwoOwners();
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: 'abuse' })
+      .where(inArray(kilocode_users.id, [firstOwner.id, secondOwner.id]));
+    mockResolved('enterprise', [check(false)], [recommendation('open', 0)]);
+
+    const summary = await dispatchEnterpriseRecommendationsDigests();
+
+    expect(summary.orgsSkippedNoOwners).toBe(1);
+    expect(summary.emailsSent).toBe(0);
+    expect(mockedSendRecommendationsDigestEmail).not.toHaveBeenCalled();
+    const markers = await db
+      .select({ id: transactional_email_log.id })
+      .from(transactional_email_log)
+      .where(eq(transactional_email_log.organization_id, organization.id));
+    expect(markers).toHaveLength(0);
+  });
+
   it('releases a failed claim and continues sending to remaining owners', async () => {
     const { organization, firstOwner, secondOwner } =
       await createEnabledOrganizationWithTwoOwners();

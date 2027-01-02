@@ -1,5 +1,6 @@
 import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { EFFORTS } from '../../core/model.js';
+import { TURN_PART_KINDS, TURN_ROLES } from '../../core/turn.js';
 
 /**
  * What a store holds. Two tables, no nesting and no join on the read path.
@@ -65,7 +66,7 @@ const turns = sqliteTable(
     sessionId: text('session_id')
       .notNull()
       .references(() => sessions.id),
-    role: text('role', { enum: ['user', 'assistant'] }).notNull(),
+    role: text('role', { enum: TURN_ROLES }).notNull(),
   },
   table => [index('turns_session_id_id').on(table.sessionId, table.id)]
 );
@@ -99,9 +100,7 @@ const parts = sqliteTable(
     sessionId: text('session_id')
       .notNull()
       .references(() => sessions.id),
-    kind: text('kind', {
-      enum: ['text', 'summary', 'reasoning', 'redacted', 'image', 'toolCall', 'toolResult'],
-    }).notNull(),
+    kind: text('kind', { enum: TURN_PART_KINDS }).notNull(),
     body: text('body').notNull(),
     media: text('media'),
     signature: text('signature'),

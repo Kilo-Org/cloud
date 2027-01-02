@@ -1,4 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 
 const mockCaptureMessage = jest.fn();
 jest.mock('@sentry/nextjs', () => ({
@@ -4205,7 +4208,7 @@ describe('settleCancelledReviews batched ledger settlement', () => {
       { id: manualId, triggerSource: 'manual' },
       { id: webhookId, triggerSource: 'webhook' },
       { id: legacyId, triggerSource: null },
-    ] as unknown as Parameters<typeof settleCancelledReviews>[0];
+    ];
 
     const { result, queryCount } = await measureQueryCount(() =>
       settleCancelledReviews(rows, 'superseded')
@@ -4241,9 +4244,7 @@ describe('settleCancelledReviews batched ledger settlement', () => {
     expect(empty.queryCount).toBe(0);
 
     const reviewId = await createReview('webhook');
-    const rows = [{ id: reviewId, triggerSource: 'webhook' }] as unknown as Parameters<
-      typeof settleCancelledReviews
-    >[0];
+    const rows = [{ id: reviewId, triggerSource: 'webhook' }];
     const { queryCount } = await measureQueryCount(() =>
       settleCancelledReviews(rows, 'user_cancelled')
     );
@@ -4259,13 +4260,45 @@ describe('settleCancelledReviews batched ledger settlement', () => {
     ]);
   });
 
+  it('accepts minimal settled-review rows at the type level', () => {
+    const dir = mkdtempSync(join(__dirname, '.settle-cancelled-typecheck-'));
+    try {
+      writeFileSync(
+        join(dir, 'fixture.ts'),
+        [
+          "import { settleCancelledReviews } from '../code-reviews';",
+          "settleCancelledReviews([{ id: 'review-id', triggerSource: null }], 'superseded');",
+          "settleCancelledReviews([{ id: 'review-id', triggerSource: 'manual' }], 'user_cancelled');",
+          '// @ts-expect-error rows must provide id and triggerSource',
+          "settleCancelledReviews([{ id: 'review-id' }], 'superseded');",
+          '',
+        ].join('\n')
+      );
+      writeFileSync(
+        join(dir, 'tsconfig.json'),
+        JSON.stringify({
+          extends: resolve(__dirname, '../../../../tsconfig.json'),
+          compilerOptions: { incremental: false, noEmit: true },
+          include: ['./fixture.ts'],
+          exclude: ['node_modules', '.next'],
+        })
+      );
+      execFileSync(resolve(__dirname, '../../../../node_modules/.bin/tsc'), [
+        '-p',
+        join(dir, 'tsconfig.json'),
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it('skips missing admit rows while settling the present reviews', async () => {
     const presentId = await createReview('manual');
     const missingId = crypto.randomUUID();
     const rows = [
       { id: presentId, triggerSource: 'manual' },
       { id: missingId, triggerSource: 'manual' },
-    ] as unknown as Parameters<typeof settleCancelledReviews>[0];
+    ];
 
     await expect(settleCancelledReviews(rows, 'superseded')).resolves.toBeUndefined();
 

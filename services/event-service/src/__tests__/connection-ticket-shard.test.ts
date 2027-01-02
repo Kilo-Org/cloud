@@ -1,5 +1,8 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it, vi } from 'vitest';
+import { connectionTicketExpiry } from '../do/connection-ticket-expiry/sqlite-schema';
 import type { ConnectionTicketDO, TicketMintRequest } from '../do/connection-ticket-do';
 import {
   CONNECTION_TICKET_SHARD_COUNT,
@@ -592,6 +595,121 @@ describe('event-service shard connection ticket Durable Object', () => {
     expect(snapshot.keys).toEqual(['_shard']);
   });
 
+  it('creates the expiry index schema and uses it for the sweep queries', async () => {
+    const stub = freshShard();
+    const input: TicketMintRequest = {
+      userId: 'shard-expiry-schema',
+      secret: crypto.randomUUID(),
+      expiresAt: Date.now() + 60_000,
+    };
+    await stub.mint(input, { sharded: true });
+    const key = await ticketStorageKey(input.secret);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const tables = [
+        ...state.storage.sql.exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'connection_ticket_expiry%' ORDER BY name"
+        ),
+      ].map(row => row.name);
+      expect(tables).toEqual(['connection_ticket_expiry', 'connection_ticket_expiry_meta']);
+
+      const indexes = [
+        ...state.storage.sql.exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'connection_ticket_expiry'"
+        ),
+      ].map(row => row.name);
+      expect(indexes).toContain('connection_ticket_expiry_expires_at_idx');
+
+      const expiredPlan = [
+        ...state.storage.sql.exec<{ detail: string }>(
+          'EXPLAIN QUERY PLAN SELECT key FROM connection_ticket_expiry WHERE expires_at <= ? ORDER BY expires_at LIMIT ?',
+          Date.now(),
+          128
+        ),
+      ]
+        .map(row => row.detail)
+        .join('\n');
+      expect(expiredPlan).toContain('connection_ticket_expiry_expires_at_idx');
+
+      const nextPlan = [
+        ...state.storage.sql.exec<{ detail: string }>(
+          'EXPLAIN QUERY PLAN SELECT expires_at FROM connection_ticket_expiry ORDER BY expires_at LIMIT 1'
+        ),
+      ]
+        .map(row => row.detail)
+        .join('\n');
+      expect(nextPlan).toContain('connection_ticket_expiry_expires_at_idx');
+
+      const rows = [
+        ...state.storage.sql.exec<{ key: string; expires_at: number }>(
+          'SELECT key, expires_at FROM connection_ticket_expiry'
+        ),
+      ];
+      expect(rows).toEqual([{ key, expires_at: input.expiresAt }]);
+      expect([...(await state.storage.list()).keys()].sort()).toEqual(['_shard', key].sort());
+    });
+  });
+
+  it('sweeps subsequent alarms through the SQLite index with zero KV list calls', async () => {
+    const stub = freshShard();
+    const now = Date.now();
+    const expiring: TicketMintRequest = {
+      userId: 'shard-index-sweep-expired',
+      secret: crypto.randomUUID(),
+      expiresAt: now + 60_000,
+    };
+    const live: TicketMintRequest = {
+      userId: 'shard-index-sweep-live',
+      secret: crypto.randomUUID(),
+      expiresAt: now + 120_000,
+    };
+    await stub.mint(expiring, { sharded: true });
+    await stub.mint(live, { sharded: true });
+    const expiringKey = await ticketStorageKey(expiring.secret);
+    const liveKey = await ticketStorageKey(live.secret);
+
+    await expect(runDurableObjectAlarm(stub)).resolves.toBe(true);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put(expiringKey, { ...expiring, expiresAt: now - 1_000 });
+      const db = drizzle(state.storage, { logger: false });
+      db.update(connectionTicketExpiry)
+        .set({ expires_at: now - 1_000 })
+        .where(eq(connectionTicketExpiry.key, expiringKey))
+        .run();
+    });
+
+    const listCalls = await runInDurableObject(stub, async (instance, state) => {
+      // A fired alarm is cleared before the handler runs; mirror that for the direct call.
+      await state.storage.deleteAlarm();
+      const listSpy = vi.spyOn(state.storage, 'list');
+      try {
+        await instance.alarm();
+        return listSpy.mock.calls.length;
+      } finally {
+        listSpy.mockRestore();
+      }
+    });
+    expect(listCalls).toBe(0);
+
+    const snapshot = await storageSnapshot(stub);
+    expect(snapshot.marker).toBe(true);
+    expect(snapshot.legacy).toBeUndefined();
+    expect(snapshot.keys).toEqual(['_shard', liveKey].sort());
+    assertSweepAlarm(await sweepAlarm(stub), live.expiresAt);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const rows = [
+        ...state.storage.sql.exec<{ key: string; expires_at: number }>(
+          'SELECT key, expires_at FROM connection_ticket_expiry'
+        ),
+      ];
+      expect(rows).toEqual([{ key: liveKey, expires_at: live.expiresAt }]);
+    });
+    await expect(stub.consume(live.secret)).resolves.toEqual({
+      userId: 'shard-index-sweep-live',
+    });
+  });
+
   it('recovers stale alarms and keeps the earliest sweep bucket', async () => {
     const stub = freshShard();
     const base = Date.now();
@@ -931,6 +1049,24 @@ describe('event-service shard connection ticket Durable Object', () => {
 });
 
 describe('event-service legacy single-ticket Durable Object', () => {
+  it('never initializes the shard expiry SQLite schema', async () => {
+    const stub = freshUniqueTicket();
+    const input: TicketMintRequest = {
+      userId: 'legacy-no-sqlite',
+      secret: crypto.randomUUID(),
+      expiresAt: Date.now() + 30_000,
+    };
+    await stub.mint(input);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const tables = [
+        ...state.storage.sql.exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'connection_ticket_expiry%'"
+        ),
+      ];
+      expect(tables).toEqual([]);
+    });
+  });
+
   it('dual-writes the legacy slot for rollback and burns it cleanly on a wrong secret', async () => {
     const stub = freshUniqueTicket();
     const expiresAt = Date.now() + 30_000;

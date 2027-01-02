@@ -1,4 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
+import { asc, eq, inArray, lte } from 'drizzle-orm';
+import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
+import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import {
   CONNECTION_TICKET_KEY_PREFIX,
   CONNECTION_TICKET_SHARD_MARKER_KEY,
@@ -10,6 +13,11 @@ import {
 } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { utsSessionSchema, type UtsSession } from '../uts-session';
+import migrations from './connection-ticket-expiry/drizzle/migrations';
+import {
+  connectionTicketExpiry,
+  connectionTicketExpiryMeta,
+} from './connection-ticket-expiry/sqlite-schema';
 
 const ticketStateSchema = z.object({
   userId: z.string().min(1),
@@ -38,6 +46,8 @@ const legacyTicketKey = 'ticket';
 const ticketKeyPrefix = CONNECTION_TICKET_KEY_PREFIX;
 const shardMarkerKey = CONNECTION_TICKET_SHARD_MARKER_KEY;
 const STORAGE_LIST_PAGE_SIZE = 128;
+const EXPIRY_SWEEP_BATCH_SIZE = 128;
+const EXPIRY_DELETE_BATCH_SIZE = 50;
 const SWEEP_ALARM_CACHE_TTL_MS = 10_000;
 
 interface ConfirmedSweepAlarm {
@@ -80,6 +90,8 @@ export class ConnectionTicketDO extends DurableObject<Env> {
   private confirmedSweepAlarm: ConfirmedSweepAlarm | null = null;
   private inFlightSweepAlarm: InFlightSweepAlarm | null = null;
   private alarmEpoch = 0;
+  private expiryDb: DrizzleSqliteDODatabase | null = null;
+  private expiryInitialization: Promise<DrizzleSqliteDODatabase> | null = null;
 
   private invalidateAlarmCoverage(): void {
     this.alarmEpoch += 1;
@@ -101,6 +113,39 @@ export class ConnectionTicketDO extends DurableObject<Env> {
       return true;
     }
     return false;
+  }
+
+  private ensureExpiryIndexInitialized(): Promise<DrizzleSqliteDODatabase> {
+    if (this.expiryInitialization === null) {
+      const db = drizzle(this.ctx.storage, { logger: false });
+      this.expiryInitialization = migrate(db, migrations)
+        .then(() => {
+          this.expiryDb = db;
+          return db;
+        })
+        .catch(error => {
+          this.expiryInitialization = null;
+          throw error;
+        });
+    }
+    return this.expiryInitialization;
+  }
+
+  private upsertExpiryRow(db: DrizzleSqliteDODatabase, key: string, expiresAt: number): void {
+    db.insert(connectionTicketExpiry)
+      .values({ key, expires_at: expiresAt })
+      .onConflictDoUpdate({
+        target: connectionTicketExpiry.key,
+        set: { expires_at: expiresAt },
+      })
+      .run();
+  }
+
+  private deleteExpiryRows(db: DrizzleSqliteDODatabase, keys: string[]): void {
+    for (let index = 0; index < keys.length; index += EXPIRY_DELETE_BATCH_SIZE) {
+      const batch = keys.slice(index, index + EXPIRY_DELETE_BATCH_SIZE);
+      db.delete(connectionTicketExpiry).where(inArray(connectionTicketExpiry.key, batch)).run();
+    }
   }
 
   private armAlarm(targetMs: number): Promise<void> {
@@ -196,6 +241,8 @@ export class ConnectionTicketDO extends DurableObject<Env> {
         firstWrite ? { [shardMarkerKey]: true, [key]: input } : { [key]: input }
       );
       this.isShardCached = true;
+      const expiryDb = await this.ensureExpiryIndexInitialized();
+      this.upsertExpiryRow(expiryDb, key, input.expiresAt);
       this.mintGeneration += 1;
       await this.ensureSweepAlarm(connectionTicketSweepTarget(input.expiresAt));
       return;
@@ -248,6 +295,12 @@ export class ConnectionTicketDO extends DurableObject<Env> {
 
     if (result.isShard) {
       this.isShardCached = true;
+      if (this.expiryDb !== null) {
+        this.expiryDb
+          .delete(connectionTicketExpiry)
+          .where(eq(connectionTicketExpiry.key, key))
+          .run();
+      }
       return result.value;
     }
     // `deleteAll()` also clears the SQLite metadata Cloudflare keeps for the object,
@@ -291,12 +344,16 @@ export class ConnectionTicketDO extends DurableObject<Env> {
     await this.ctx.storage.deleteAll();
   }
 
-  private async sweepShard(): Promise<void> {
-    const now = Date.now();
-    const genBefore = this.mintGeneration;
-    let nextExpiry: number | null = null;
-    let startAfter: string | undefined;
+  private async backfillExpiryIndexIfNeeded(db: DrizzleSqliteDODatabase): Promise<void> {
+    const meta = db
+      .select({ backfilled: connectionTicketExpiryMeta.backfilled })
+      .from(connectionTicketExpiryMeta)
+      .where(eq(connectionTicketExpiryMeta.id, 1))
+      .get();
+    if (meta?.backfilled === 1) return;
 
+    const now = Date.now();
+    let startAfter: string | undefined;
     while (true) {
       const page = await this.ctx.storage.list<TicketState>({
         prefix: ticketKeyPrefix,
@@ -309,23 +366,60 @@ export class ConnectionTicketDO extends DurableObject<Env> {
         lastKey = key;
         const parsed = ticketStateSchema.safeParse(value);
         if (parsed.success && parsed.data.expiresAt > now) {
-          nextExpiry =
-            nextExpiry === null
-              ? parsed.data.expiresAt
-              : Math.min(nextExpiry, parsed.data.expiresAt);
+          this.upsertExpiryRow(db, key, parsed.data.expiresAt);
         } else {
           pageExpired.push(key);
         }
       }
       if (pageExpired.length > 0) {
         await deleteConnectionTicketStorageKeysInBatches(this.ctx.storage, pageExpired);
+        this.deleteExpiryRows(db, pageExpired);
       }
       if (page.size < STORAGE_LIST_PAGE_SIZE) break;
       startAfter = lastKey;
     }
 
-    if (nextExpiry !== null) {
-      await this.armAlarm(connectionTicketSweepTarget(nextExpiry));
+    db.insert(connectionTicketExpiryMeta)
+      .values({ id: 1, backfilled: 1 })
+      .onConflictDoUpdate({
+        target: connectionTicketExpiryMeta.id,
+        set: { backfilled: 1 },
+      })
+      .run();
+  }
+
+  private async deleteExpiredIndexRows(db: DrizzleSqliteDODatabase, now: number): Promise<void> {
+    while (true) {
+      const expired = db
+        .select({ key: connectionTicketExpiry.key })
+        .from(connectionTicketExpiry)
+        .where(lte(connectionTicketExpiry.expires_at, now))
+        .orderBy(asc(connectionTicketExpiry.expires_at))
+        .limit(EXPIRY_SWEEP_BATCH_SIZE)
+        .all();
+      if (expired.length === 0) return;
+      const keys = expired.map(row => row.key);
+      await deleteConnectionTicketStorageKeysInBatches(this.ctx.storage, keys);
+      this.deleteExpiryRows(db, keys);
+      if (expired.length < EXPIRY_SWEEP_BATCH_SIZE) return;
+    }
+  }
+
+  private async sweepShard(): Promise<void> {
+    const now = Date.now();
+    const genBefore = this.mintGeneration;
+    const db = await this.ensureExpiryIndexInitialized();
+    await this.backfillExpiryIndexIfNeeded(db);
+    await this.deleteExpiredIndexRows(db, now);
+
+    const next = db
+      .select({ expires_at: connectionTicketExpiry.expires_at })
+      .from(connectionTicketExpiry)
+      .orderBy(asc(connectionTicketExpiry.expires_at))
+      .limit(1)
+      .get();
+    if (next !== undefined) {
+      await this.armAlarm(connectionTicketSweepTarget(next.expires_at));
     } else {
       // Keep the shard and its marker warm; never `deleteAll()` a named shard.
       await this.clearAlarmIfIdle(genBefore);

@@ -1,13 +1,21 @@
 import { describe, expect, it } from 'vitest';
+import { BROWSER_TOOL_CONTRACT, toKiloBrowserToolName } from './browser-tool-contract';
 import {
   getViewportScreenshotDataUrl,
   isPersistedScreenshotStub,
   isViewportScreenshotValue,
   persistedScreenshotStubSchema,
+  SCREENSHOT_TOOL_NAME,
   viewportScreenshotResultSchema,
 } from './agent-tool-output';
 
 describe('agent tool output helpers', () => {
+  it('derives the screenshot tool name from the generated browser tool contract', () => {
+    expect(BROWSER_TOOL_CONTRACT.some(entry => entry.name === 'browser_take_screenshot')).toBe(
+      true
+    );
+    expect(SCREENSHOT_TOOL_NAME).toBe(toKiloBrowserToolName('browser_take_screenshot'));
+  });
   it('returns the captured screenshot image for every browser_take_screenshot image type', () => {
     const png = 'data:image/png;base64,iVBORw0KGgo=';
     const jpeg = 'data:image/jpeg;base64,/9j/';

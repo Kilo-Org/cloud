@@ -47,6 +47,7 @@ import {
   setExtensionStorage,
 } from '../tests/e2e/extension-context-fixture';
 import { conversationItemStoreKey } from '../src/shared/account-scope';
+import { SCREENSHOT_TOOL_NAME } from '../src/shared/agent-tool-output';
 import {
   correlateToolExchanges,
   computeBatchSummary,
@@ -1820,7 +1821,7 @@ const computeMetrics = (
 const pageContentTools = new Set([
   'kilo_browser_snapshot',
   'kilo_browser_find',
-  'kilo_browser_take_screenshot',
+  SCREENSHOT_TOOL_NAME,
   'kilo_browser_evaluate',
   'web_search',
 ]);

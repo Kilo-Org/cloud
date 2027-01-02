@@ -75,14 +75,33 @@ function sleep(ms: number): Promise<void> {
  */
 export type ExpoAdmission = (messages: ExpoPushMessage[]) => Promise<ExpoPushMessage[]>;
 
+/** The final per-message result of a submission, opt-in beside the aggregate result. */
+export type ExpoMessageOutcome =
+  | { status: 'accepted'; ticketId: string }
+  | { status: 'stale' }
+  | { status: 'rejected'; errorCode: string | undefined; message: string; retryable: boolean }
+  | { status: 'failed'; error: unknown };
+
+export type SendPushOptions = {
+  /** Reports the final ticket or transport result for each message actually submitted. */
+  onMessageOutcome?: (message: ExpoPushMessage, outcome: ExpoMessageOutcome) => void;
+  /** Continue independent chunks after one chunk's retries are exhausted. */
+  continueOnChunkError?: boolean;
+};
+
 /** The tickets of one submission, index-aligned with the exact messages it submitted. */
-type Submission = { tickets: ExpoPushTicket[]; submitted: ExpoPushMessage[] };
+type Submission = {
+  tickets: ExpoPushTicket[];
+  submitted: ExpoPushMessage[];
+  failure?: { error: unknown };
+};
 
 async function sendChunkWithTransientRetry(
   expo: ExpoClient,
   chunk: ExpoPushMessage[],
   isCurrent: (() => Promise<boolean>) | undefined,
-  admit: ExpoAdmission | undefined
+  admit: ExpoAdmission | undefined,
+  continueOnChunkError: boolean
 ): Promise<Submission> {
   for (let attempt = 0; ; attempt++) {
     // A newer refresh can supersede this chunk during a retry delay.
@@ -96,7 +115,10 @@ async function sendChunkWithTransientRetry(
       };
     } catch (err) {
       const delayMs = TRANSIENT_SEND_RETRY_DELAYS_MS[attempt];
-      if (delayMs === undefined) throw err;
+      if (delayMs === undefined) {
+        if (continueOnChunkError) return { tickets: [], submitted, failure: { error: err } };
+        throw err;
+      }
       await sleep(delayMs);
     }
   }
@@ -113,7 +135,8 @@ export async function sendPushNotifications(
   messages: ExpoPushMessage[],
   accessToken: string,
   isCurrent?: () => Promise<boolean>,
-  admit?: ExpoAdmission
+  admit?: ExpoAdmission,
+  options: SendPushOptions = {}
 ): Promise<SendResult> {
   if (messages.length === 0) return { ticketTokenPairs: [], staleTokens: [], ticketErrors: [] };
 
@@ -123,6 +146,7 @@ export async function sendPushNotifications(
   const ticketTokenPairs: TicketTokenPair[] = [];
   const staleTokens: string[] = [];
   const ticketErrors: PushTicketError[] = [];
+  const continueOnChunkError = options.continueOnChunkError === true;
 
   for (const chunk of chunks) {
     let pendingChunk: ExpoPushMessage[] = chunk;
@@ -130,12 +154,19 @@ export async function sendPushNotifications(
     for (let attempt = 0; ; attempt++) {
       // Tickets are matched to the messages this submission actually sent, which its admission
       // may have narrowed.
-      const { tickets, submitted } = await sendChunkWithTransientRetry(
+      const { tickets, submitted, failure } = await sendChunkWithTransientRetry(
         expo,
         pendingChunk,
         isCurrent,
-        admit
+        admit,
+        continueOnChunkError
       );
+      if (failure !== undefined) {
+        for (const message of submitted) {
+          options.onMessageOutcome?.(message, { status: 'failed', error: failure.error });
+        }
+        break;
+      }
       const retryChunk: ExpoPushMessage[] = [];
 
       for (let i = 0; i < tickets.length; i++) {
@@ -145,8 +176,10 @@ export async function sendPushNotifications(
         const token = typeof to === 'string' ? to : to[0];
         if (ticket.status === 'ok') {
           ticketTokenPairs.push({ ticketId: ticket.id, token });
+          options.onMessageOutcome?.(message, { status: 'accepted', ticketId: ticket.id });
         } else if (ticket.details?.error === 'DeviceNotRegistered') {
           staleTokens.push(token);
+          options.onMessageOutcome?.(message, { status: 'stale' });
         } else {
           const errorCode = ticket.details?.error;
           const retryable = isRetryableTicketError(errorCode);
@@ -155,6 +188,12 @@ export async function sendPushNotifications(
             retryChunk.push(message);
           } else {
             ticketErrors.push({
+              errorCode,
+              message: ticket.message,
+              retryable,
+            });
+            options.onMessageOutcome?.(message, {
+              status: 'rejected',
               errorCode,
               message: ticket.message,
               retryable,

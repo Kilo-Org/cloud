@@ -185,8 +185,10 @@ type SessionCardDeps = Pick<
   SessionCardDeliveryDeps,
   | 'listIosSessionActivityTokens'
   | 'sendIosSessionLiveActivity'
+  | 'sendIosSessionLiveActivities'
   | 'listAndroidSessionTokens'
   | 'sendAndroidSessionLiveUpdate'
+  | 'sendAndroidSessionLiveUpdates'
   | 'sessionCardMemory'
 >;
 
@@ -194,8 +196,11 @@ type SessionCardDeps = Pick<
 export function hasSessionCardIo(deps: SessionCardDeps): boolean {
   return (
     (deps.listIosSessionActivityTokens !== undefined &&
-      deps.sendIosSessionLiveActivity !== undefined) ||
-    (deps.listAndroidSessionTokens !== undefined && deps.sendAndroidSessionLiveUpdate !== undefined)
+      (deps.sendIosSessionLiveActivity !== undefined ||
+        deps.sendIosSessionLiveActivities !== undefined)) ||
+    (deps.listAndroidSessionTokens !== undefined &&
+      (deps.sendAndroidSessionLiveUpdate !== undefined ||
+        deps.sendAndroidSessionLiveUpdates !== undefined))
   );
 }
 
@@ -318,8 +323,10 @@ export async function deliverGlanceableSnapshot(
         {
           listIosSessionActivityTokens: deps.listIosSessionActivityTokens,
           sendIosSessionLiveActivity: deps.sendIosSessionLiveActivity,
+          sendIosSessionLiveActivities: deps.sendIosSessionLiveActivities,
           listAndroidSessionTokens: deps.listAndroidSessionTokens,
           sendAndroidSessionLiveUpdate: deps.sendAndroidSessionLiveUpdate,
+          sendAndroidSessionLiveUpdates: deps.sendAndroidSessionLiveUpdates,
           sessionCardMemory: deps.sessionCardMemory,
           isCurrent: deps.isCurrent,
         }

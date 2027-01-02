@@ -5,6 +5,7 @@ import { pushDataSchema, SESSION_LIVE_ACTIVITY_MAX_AGE_MS } from '@kilocode/noti
 import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
 import { STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
+import { UTS_GRANTS_LIVE_MAX_PAIRS } from '@kilocode/uts-contracts';
 import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { webStsCredential } from '@kilocode/worker-utils/web-internal-credential';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
@@ -17,10 +18,21 @@ import { withDiagnosticStage } from './diagnostic-error';
 import { canonicalizeApnsDeviceToken } from './apns-device-token';
 import { sendLiveActivityApns, type ApnsCredentials } from './apns-live-activity';
 import { sendWidgetApns } from './apns-widget';
-import { deliverableRows, utsGrantLiveness, type DeliveryGrantRow } from './delivery-grants';
-import { sendPushNotifications, type ExpoPushMessage } from './expo-push';
+import {
+  deliverableRows,
+  pairKey,
+  utsGrantLiveness,
+  type DeliveryGrantRow,
+  type GrantLiveness,
+} from './delivery-grants';
+import { sendPushNotifications, type ExpoAdmission, type ExpoPushMessage } from './expo-push';
 import type { GlanceableDeliveryDeps, IosActivityToken } from './glanceable-delivery';
-import { sessionCardSourceSchema, sessionLiveUpdateExpoMessage } from './session-card-delivery';
+import {
+  sessionCardSourceSchema,
+  sessionLiveUpdateExpoMessage,
+  type SessionCardSend,
+  type SessionCardSendOutcome,
+} from './session-card-delivery';
 
 const deliveryExtrasSchema = z.object({
   liveActivitySnapshot: z.record(z.string(), z.unknown()).optional(),
@@ -105,6 +117,81 @@ export function selectWidgetTargets<
     }
   }
   return [...newest.values()];
+}
+
+const grantSidSchema = z.uuid();
+
+type GrantBatchEntry<Item> = { index: number; item: Item; grant: DeliveryGrantRow };
+
+type GrantBatchPartition<Item> = {
+  legacy: GrantBatchEntry<Item>[];
+  groups: GrantBatchEntry<Item>[][];
+};
+
+/**
+ * Split entries into a legacy batch and bounded batches of at most
+ * `UTS_GRANTS_LIVE_MAX_PAIRS` distinct exact `(userId, sid)` pairs. Unlisted
+ * entries never reach this helper, and malformed stamped sids are dropped.
+ */
+function partitionGrantEntries<Item>(
+  entries: readonly GrantBatchEntry<Item>[]
+): GrantBatchPartition<Item> {
+  const legacy: GrantBatchEntry<Item>[] = [];
+  const byPair = new Map<string, GrantBatchEntry<Item>[]>();
+  for (const entry of entries) {
+    const sid = entry.grant.utsSid;
+    if (sid === null) {
+      legacy.push(entry);
+      continue;
+    }
+    if (!grantSidSchema.safeParse(sid).success) continue;
+    const key = pairKey(entry.grant.userId, sid);
+    const bucket = byPair.get(key);
+    if (bucket === undefined) byPair.set(key, [entry]);
+    else bucket.push(entry);
+  }
+  const groups: GrantBatchEntry<Item>[][] = [];
+  let group: GrantBatchEntry<Item>[] = [];
+  let pairs = 0;
+  for (const bucket of byPair.values()) {
+    if (pairs === UTS_GRANTS_LIVE_MAX_PAIRS) {
+      groups.push(group);
+      group = [];
+      pairs = 0;
+    }
+    group.push(...bucket);
+    pairs++;
+  }
+  if (group.length > 0) groups.push(group);
+  return { legacy, groups };
+}
+
+async function deliverableGrantEntries<Item>(
+  entries: readonly GrantBatchEntry<Item>[],
+  liveness: GrantLiveness
+): Promise<GrantBatchEntry<Item>[]> {
+  if (entries.length === 0) return [];
+  const checked = await deliverableRows(
+    entries.map(entry => ({ ...entry.grant, entry })),
+    liveness
+  );
+  return checked.rows.map(row => row.entry);
+}
+
+async function deliverableGrantItems<Item>(
+  entries: readonly GrantBatchEntry<Item>[],
+  liveness: GrantLiveness
+): Promise<Item[]> {
+  const { legacy, groups } = partitionGrantEntries(entries);
+  const allowed: GrantBatchEntry<Item>[] = [];
+  if (legacy.length > 0) {
+    allowed.push(...(await deliverableGrantEntries(legacy, liveness)));
+  }
+  for (const group of groups) {
+    allowed.push(...(await deliverableGrantEntries(group, liveness)));
+  }
+  allowed.sort((left, right) => left.index - right.index);
+  return allowed.map(entry => entry.item);
 }
 
 /**
@@ -476,6 +563,57 @@ export function glanceableDeliveryDeps(
       });
       return result.ok === 1;
     },
+    sendIosSessionLiveActivities: async (sends, timestampSeconds, isCurrent) => {
+      const outcomes: SessionCardSendOutcome[] = sends.map(() => ({ status: 'skipped' }));
+      if (sends.length === 0) return outcomes;
+      const credentials = await readApnsCredentials(env, ctx);
+      if (credentials === null || (isCurrent && !(await isCurrent()))) return outcomes;
+      const entries: GrantBatchEntry<SessionCardSend>[] = [];
+      sends.forEach((item, index) => {
+        const grant = grants.get(grantKey(item.token));
+        if (grant !== undefined) entries.push({ index, item, grant });
+      });
+      const sendBatch = async (batch: readonly GrantBatchEntry<SessionCardSend>[]) => {
+        let allowed: GrantBatchEntry<SessionCardSend>[];
+        try {
+          allowed = await deliverableGrantEntries(batch, liveness);
+        } catch (error) {
+          for (const entry of batch) outcomes[entry.index] = { status: 'failed', error };
+          return;
+        }
+        await Promise.all(
+          allowed.map(async entry => {
+            const send = entry.item;
+            try {
+              const nowSeconds = Math.floor(Date.now() / 1000);
+              const result = await sendLiveActivityApns({
+                credentials,
+                tokens: [{ token: send.token, event: send.event }],
+                contentState: send.content,
+                nowSeconds,
+                timestampSeconds,
+                staleDateSeconds: send.staleAtSeconds ?? nowSeconds + GLANCEABLE_STALE_MS / 1000,
+                priority: send.priority,
+                relevanceScore: send.relevanceScore,
+                dismissalDateSeconds: send.dismissalDateSeconds,
+                isCurrent,
+                onEnded: retireIosTarget,
+              });
+              if (result.ok === 1) outcomes[entry.index] = { status: 'accepted' };
+            } catch (error) {
+              outcomes[entry.index] = { status: 'failed', error };
+            }
+          })
+        );
+      };
+      // Each bounded pair group is checked immediately before its own APNs sends.
+      const { legacy, groups } = partitionGrantEntries(entries);
+      await sendBatch(legacy);
+      for (const group of groups) {
+        await sendBatch(group);
+      }
+      return outcomes;
+    },
     listAndroidSessionTokens: async (userId, organizationId) => {
       const rows = (await loadScopedActivityTokens(userId, organizationId)).filter(
         row =>
@@ -526,6 +664,86 @@ export function glanceableDeliveryDeps(
         }
       }
       return accepted;
+    },
+    sendAndroidSessionLiveUpdates: async (sends, isCurrent) => {
+      const outcomes: SessionCardSendOutcome[] = sends.map(() => ({ status: 'skipped' }));
+      if (sends.length === 0) return outcomes;
+      const accessToken = await readNotificationsSecret(
+        env,
+        'NOTIFICATIONS_EXPO_ACCESS_TOKEN',
+        ctx
+      );
+      if (isCurrent && !(await isCurrent())) return outcomes;
+      const messages = sends.map(send => sessionLiveUpdateExpoMessage(send));
+      const messageIndex = new Map<ExpoPushMessage, number>();
+      messages.forEach((message, index) => messageIndex.set(message, index));
+      const retireIndices = new Set<number>();
+      const recorded = new Set<number>();
+      const admit: ExpoAdmission = async candidates => {
+        const entries: GrantBatchEntry<ExpoPushMessage>[] = [];
+        for (const candidate of candidates) {
+          const index = messageIndex.get(candidate);
+          if (index === undefined) continue;
+          const send = sends[index];
+          if (send === undefined) continue;
+          const grant = grants.get(grantKey(send.token, send.sessionId));
+          if (grant === undefined) continue;
+          entries.push({ index, item: candidate, grant });
+        }
+        return deliverableGrantItems(entries, liveness);
+      };
+      try {
+        await sendPushNotifications(messages, accessToken, isCurrent, admit, {
+          continueOnChunkError: true,
+          onMessageOutcome: (message, outcome) => {
+            const index = messageIndex.get(message);
+            if (index === undefined) return;
+            recorded.add(index);
+            if (outcome.status === 'accepted') {
+              outcomes[index] = { status: 'accepted' };
+              if (sends[index]?.event === 'end') retireIndices.add(index);
+            } else if (outcome.status === 'stale') {
+              retireIndices.add(index);
+              outcomes[index] = { status: 'skipped' };
+            } else if (outcome.status === 'failed') {
+              outcomes[index] = { status: 'failed', error: outcome.error };
+            } else {
+              outcomes[index] = { status: 'skipped' };
+            }
+          },
+        });
+      } catch (error) {
+        for (let index = 0; index < sends.length; index++) {
+          if (!recorded.has(index)) outcomes[index] = { status: 'failed', error };
+        }
+      }
+      // An accepted end and an unregistered device retire only that token/session row.
+      await Promise.all(
+        [...retireIndices].map(async index => {
+          const send = sends[index];
+          if (send === undefined) return;
+          try {
+            await withDiagnosticStage('activity_token_cleanup', () =>
+              getDbForCall()
+                .delete(user_activity_tokens)
+                .where(
+                  and(
+                    eq(user_activity_tokens.token, send.token),
+                    eq(user_activity_tokens.kind, 'android_session_ongoing'),
+                    eq(user_activity_tokens.session_id, send.sessionId)
+                  )
+                )
+            );
+            const scope = activityScopes.get(grantKey(send.token, send.sessionId));
+            if (scope !== undefined) {
+              invalidateScopedActivity(scope.userId, scope.organizationId);
+            }
+          } catch (error) {
+            outcomes[index] = { status: 'failed', error };
+          }
+        })
+      );
+      return outcomes;
     },
     listIosActivityTokens: async (userId, organizationId) => {
       const rows = normalizeStoredActivityRows(

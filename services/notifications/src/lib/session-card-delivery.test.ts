@@ -391,6 +391,201 @@ describe('deliverSessionCards', () => {
     expect(sends).toHaveLength(0);
   });
 
+  it('sends one batch per platform and applies each card outcome to memory', async () => {
+    const memory = new Map<string, SessionLiveActivityContentState>();
+    const iosBatch = vi.fn(
+      async (
+        _sends: readonly SessionCardSend[],
+        _timestampSeconds: number,
+        _isCurrent?: () => Promise<boolean>
+      ) => [
+        { status: 'accepted' as const },
+        { status: 'skipped' as const },
+        {
+          status: 'failed' as const,
+          error: Object.assign(new Error('ios reject'), { statusCode: 502 }),
+        },
+      ]
+    );
+    const androidBatch = vi.fn(
+      async (_sends: readonly AndroidSessionSend[], _isCurrent?: () => Promise<boolean>) => [
+        { status: 'accepted' as const },
+      ]
+    );
+    const deps: SessionCardDeliveryDeps = {
+      listIosSessionActivityTokens: vi.fn(async () => [
+        { token: 'ios-a', sessionId: 'ses_1' },
+        { token: 'ios-b', sessionId: 'ses_1' },
+        { token: 'ios-c', sessionId: 'ses_1' },
+      ]),
+      sendIosSessionLiveActivities: iosBatch,
+      listAndroidSessionTokens: vi.fn(async () => [
+        { token: 'ExponentPushToken[android]', sessionId: 'ses_1' },
+      ]),
+      sendAndroidSessionLiveUpdates: androidBatch,
+      sessionCardMemory: {
+        list: async () => new Map(memory),
+        put: async (key, content) => {
+          memory.set(key, content);
+        },
+        delete: async keys => {
+          for (const key of keys) memory.delete(key);
+        },
+      },
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await deliver(deps, [source({ status: 'busy' })]);
+
+      expect(iosBatch).toHaveBeenCalledTimes(1);
+      expect(iosBatch.mock.calls[0]?.[0].map(send => send.token)).toEqual([
+        'ios-a',
+        'ios-b',
+        'ios-c',
+      ]);
+      expect(iosBatch.mock.calls[0]?.[1]).toBe(7);
+      expect(androidBatch).toHaveBeenCalledTimes(1);
+      expect(androidBatch.mock.calls[0]?.[0].map(send => [send.token, send.sessionId])).toEqual([
+        ['ExponentPushToken[android]', 'ses_1'],
+      ]);
+      expect([...memory.keys()].sort()).toEqual(
+        ['ios-a', androidSessionMemoryKey('ExponentPushToken[android]', 'ses_1')].sort()
+      );
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]?.[1]).toMatchObject({
+        attempted: 4,
+        failed: 1,
+        failures: { 'notifications_session_card_delivery_failed (Error); status=502': 1 },
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('passes end-all sends to both batch adapters and forgets only accepted ends', async () => {
+    const memory = new Map<string, SessionLiveActivityContentState>([
+      ['ios-a', shown(source({}))],
+      ['ios-b', shown(source({}))],
+      [androidSessionMemoryKey('ExponentPushToken[android]', 'ses_1'), shown(source({}))],
+    ]);
+    const iosBatch = vi.fn(async (sends: readonly SessionCardSend[]) =>
+      sends.map((_, index) =>
+        index === 0 ? { status: 'accepted' as const } : { status: 'skipped' as const }
+      )
+    );
+    const androidBatch = vi.fn(
+      async (_sends: readonly AndroidSessionSend[], _isCurrent?: () => Promise<boolean>) => [
+        { status: 'accepted' as const },
+      ]
+    );
+    const deps: SessionCardDeliveryDeps = {
+      listIosSessionActivityTokens: async () => [
+        { token: 'ios-a', sessionId: 'ses_1' },
+        { token: 'ios-b', sessionId: 'ses_1' },
+      ],
+      sendIosSessionLiveActivities: iosBatch,
+      listAndroidSessionTokens: async () => [
+        { token: 'ExponentPushToken[android]', sessionId: 'ses_1' },
+      ],
+      sendAndroidSessionLiveUpdates: androidBatch,
+      sessionCardMemory: {
+        list: async () => new Map(memory),
+        put: async (key, content) => {
+          memory.set(key, content);
+        },
+        delete: async keys => {
+          for (const key of keys) memory.delete(key);
+        },
+      },
+    };
+
+    await deliver(deps, 'end_all');
+
+    expect(iosBatch.mock.calls[0]?.[0].map(send => send.event)).toEqual(['end', 'end']);
+    expect(androidBatch.mock.calls[0]?.[0].map(send => [send.event, send.dismissAfterMs])).toEqual([
+      ['end', 0],
+    ]);
+    expect([...memory.keys()]).toEqual(['ios-b']);
+  });
+
+  it('keeps the other platform progressing when one batch adapter rejects', async () => {
+    const memory = new Map<string, SessionLiveActivityContentState>();
+    const iosBatch = vi.fn(
+      async (
+        _sends: readonly SessionCardSend[],
+        _timestampSeconds: number,
+        _isCurrent?: () => Promise<boolean>
+      ) => {
+        throw new Error('apns batch down');
+      }
+    );
+    const androidBatch = vi.fn(
+      async (_sends: readonly AndroidSessionSend[], _isCurrent?: () => Promise<boolean>) => [
+        { status: 'accepted' as const },
+      ]
+    );
+    const deps: SessionCardDeliveryDeps = {
+      listIosSessionActivityTokens: async () => [
+        { token: 'ios-a', sessionId: 'ses_1' },
+        { token: 'ios-b', sessionId: 'ses_1' },
+      ],
+      sendIosSessionLiveActivities: iosBatch,
+      listAndroidSessionTokens: async () => [
+        { token: 'ExponentPushToken[android]', sessionId: 'ses_1' },
+      ],
+      sendAndroidSessionLiveUpdates: androidBatch,
+      sessionCardMemory: {
+        list: async () => new Map(memory),
+        put: async (key, content) => {
+          memory.set(key, content);
+        },
+        delete: async keys => {
+          for (const key of keys) memory.delete(key);
+        },
+      },
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await deliver(deps, [source({ status: 'busy' })]);
+
+      expect([...memory.keys()]).toEqual([
+        androidSessionMemoryKey('ExponentPushToken[android]', 'ses_1'),
+      ]);
+      expect(warn.mock.calls[0]?.[1]).toMatchObject({
+        attempted: 3,
+        failed: 2,
+        failures: { 'notifications_session_card_delivery_failed (Error)': 2 },
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not call batch adapters when no card changed or any input was empty', async () => {
+    const iosBatch = vi.fn(
+      async (
+        _sends: readonly SessionCardSend[],
+        _timestampSeconds: number,
+        _isCurrent?: () => Promise<boolean>
+      ) => []
+    );
+    const androidBatch = vi.fn(
+      async (_sends: readonly AndroidSessionSend[], _isCurrent?: () => Promise<boolean>) => []
+    );
+    const deps: SessionCardDeliveryDeps = {
+      listIosSessionActivityTokens: async () => [],
+      sendIosSessionLiveActivities: iosBatch,
+      listAndroidSessionTokens: async () => [],
+      sendAndroidSessionLiveUpdates: androidBatch,
+    };
+
+    await deliver(deps, []);
+    await deliver(deps, 'end_all');
+
+    expect(iosBatch).not.toHaveBeenCalled();
+    expect(androidBatch).not.toHaveBeenCalled();
+  });
+
   function androidHarness(tokens: { token: string; sessionId: string }[]) {
     const memory = new Map<string, SessionLiveActivityContentState>();
     const sends: AndroidSessionSend[] = [];

@@ -316,6 +316,136 @@ describe('sendPushNotifications', () => {
       ],
     });
   });
+
+  it('reports opt-in per-message outcomes for repeated device tokens with mixed tickets', async () => {
+    const first: ExpoPushMessage = {
+      to: 'ExponentPushToken[shared]',
+      data: { sessionId: 'ses_first' },
+    };
+    const second: ExpoPushMessage = {
+      to: 'ExponentPushToken[shared]',
+      data: { sessionId: 'ses_second' },
+    };
+    sendPushNotificationsAsync.mockResolvedValueOnce([
+      { status: 'ok', id: 'ticket-first' },
+      {
+        status: 'error',
+        message: 'Device not registered',
+        details: { error: 'DeviceNotRegistered' },
+      },
+    ]);
+    const outcomes: Array<[ExpoPushMessage, string]> = [];
+
+    const result = await sendPushNotifications(
+      [first, second],
+      'access-token',
+      undefined,
+      undefined,
+      {
+        onMessageOutcome: (message, outcome) => outcomes.push([message, outcome.status]),
+      }
+    );
+
+    expect(outcomes).toEqual([
+      [first, 'accepted'],
+      [second, 'stale'],
+    ]);
+    expect(result).toEqual({
+      ticketTokenPairs: [{ ticketId: 'ticket-first', token: 'ExponentPushToken[shared]' }],
+      staleTokens: ['ExponentPushToken[shared]'],
+      ticketErrors: [],
+    });
+  });
+
+  it('correlates a retried ticket only to the message its narrowed admission submitted', async () => {
+    const revoked: ExpoPushMessage = { to: 'ExponentPushToken[revoked]', data: { id: 'revoked' } };
+    const kept: ExpoPushMessage = { to: 'ExponentPushToken[kept]', data: { id: 'kept' } };
+    const rateLimited = {
+      status: 'error' as const,
+      message: 'Rate exceeded',
+      details: { error: 'MessageRateExceeded' },
+    };
+    sendPushNotificationsAsync
+      .mockResolvedValueOnce([rateLimited, rateLimited])
+      .mockResolvedValueOnce([{ status: 'ok', id: 'ticket-kept' }]);
+    const admit = vi
+      .fn(async (messages: ExpoPushMessage[]) => messages)
+      .mockImplementationOnce(async submitted => submitted)
+      .mockImplementationOnce(async submitted => submitted.filter(item => item !== revoked));
+    const outcomes: Array<[ExpoPushMessage, string]> = [];
+
+    const result = await sendPushNotifications([revoked, kept], 'access-token', undefined, admit, {
+      onMessageOutcome: (message, outcome) => outcomes.push([message, outcome.status]),
+    });
+
+    expect(admit).toHaveBeenCalledTimes(2);
+    expect(outcomes).toEqual([[kept, 'accepted']]);
+    expect(result).toEqual({
+      ticketTokenPairs: [{ ticketId: 'ticket-kept', token: 'ExponentPushToken[kept]' }],
+      staleTokens: [],
+      ticketErrors: [],
+    });
+  });
+
+  it('continues independent chunks and reports per-message failures when opted in', async () => {
+    const first: ExpoPushMessage = { to: 'ExponentPushToken[first]', data: { id: 'first' } };
+    const second: ExpoPushMessage = { to: 'ExponentPushToken[second]', data: { id: 'second' } };
+    const third: ExpoPushMessage = { to: 'ExponentPushToken[third]', data: { id: 'third' } };
+    chunkPushNotifications.mockReturnValue([[first], [second], [third]]);
+    sendPushNotificationsAsync.mockImplementation(async chunk => {
+      if (chunk[0] === second) throw new Error('chunk two unavailable');
+      return chunk.map(item => ({
+        status: 'ok' as const,
+        id: `ticket-${String(item.to)}`,
+      }));
+    });
+    const outcomes = new Map<ExpoPushMessage, string>();
+
+    const result = await sendPushNotifications(
+      [first, second, third],
+      'access-token',
+      undefined,
+      undefined,
+      {
+        continueOnChunkError: true,
+        onMessageOutcome: (message, outcome) => outcomes.set(message, outcome.status),
+      }
+    );
+
+    expect(sendPushNotificationsAsync).toHaveBeenCalledTimes(5);
+    expect(outcomes.get(first)).toBe('accepted');
+    expect(outcomes.get(second)).toBe('failed');
+    expect(outcomes.get(third)).toBe('accepted');
+    expect(result.ticketTokenPairs).toEqual([
+      { ticketId: 'ticket-ExponentPushToken[first]', token: 'ExponentPushToken[first]' },
+      { ticketId: 'ticket-ExponentPushToken[third]', token: 'ExponentPushToken[third]' },
+    ]);
+    expect(result.staleTokens).toEqual([]);
+    expect(result.ticketErrors).toEqual([]);
+  });
+
+  it('reports no outcome for a superseded retry', async () => {
+    let current = true;
+    sendPushNotificationsAsync.mockImplementationOnce(async () => {
+      current = false;
+      throw new Error('network timeout');
+    });
+    const outcomes: string[] = [];
+
+    const result = await sendPushNotifications(
+      [message],
+      'access-token',
+      async () => current,
+      undefined,
+      {
+        continueOnChunkError: true,
+        onMessageOutcome: (_message, outcome) => outcomes.push(outcome.status),
+      }
+    );
+
+    expect(outcomes).toEqual([]);
+    expect(result).toEqual({ ticketTokenPairs: [], staleTokens: [], ticketErrors: [] });
+  });
 });
 
 describe('checkPushReceipts', () => {

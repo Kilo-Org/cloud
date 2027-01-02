@@ -24,7 +24,7 @@ export const resolveSessionContextWindow = (
   resolveContextWindow(
     contextUsage,
     buildContextLengthByModelId(
-      modelOptions.map(option => ({ id: option.id, context_length: option.contextLength ?? null }))
+      modelOptions.map(option => ({ context_length: option.contextLength ?? null, id: option.id }))
     )
   );
 

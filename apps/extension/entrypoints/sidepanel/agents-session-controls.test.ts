@@ -52,8 +52,10 @@ describe('resolveSessionContextWindow()', () => {
     expect(resolveSessionContextWindow(usage('a/b'), [model('a/b')])).toBeUndefined();
   });
 
-  it('ignores a non-positive window', () => {
-    expect(resolveSessionContextWindow(usage('a/b'), [model('a/b', 0)])).toBeUndefined();
+  it('ignores non-positive or non-finite windows', () => {
+    for (const length of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(resolveSessionContextWindow(usage('a/b'), [model('a/b', length)])).toBeUndefined();
+    }
   });
 
   it('treats a conflicting duplicate id as unknown', () => {

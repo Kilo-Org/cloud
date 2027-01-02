@@ -39,7 +39,7 @@ import { SpinningIcon } from '@/components/ui/spinning-icon';
 import { Text } from '@/components/ui/text';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { i18n } from '@/i18n';
-import { INLINE_LINK_BOX_CLASS, ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
+import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { formatNumber, formatPercent, UNMEASURED_VALUE } from '@/lib/format';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import {
@@ -310,11 +310,12 @@ function DashboardHeader({
 }
 // One placeholder tile per metric card the loaded grid shows, on the cards' own
 // class and line boxes, so the grid that replaces them keeps every frame it
-// painted. `nothingRecorded` decides whether a tile carries a detail line; a
-// caller that has not read both the sync status and the scope's finding rows
-// yet lays out the measured shape, which is the one three of the four tiles
-// carry in a scope that has synced.
-function DashboardMetricTiles({ nothingRecorded }: Readonly<{ nothingRecorded: boolean }>) {
+// painted. The pending reads have not proved the scope recorded nothing yet —
+// `nothingRecorded` needs the finding rows from stats and the null sync time
+// from a settled sync-status read — so the placeholder lays out the measured
+// shape, which is the one three of the four tiles carry in a scope that has
+// synced.
+function DashboardMetricTiles() {
   return (
     <View className="flex-row flex-wrap gap-3">
       {STAT_TILE_PLACEHOLDERS.map(placeholder => (
@@ -322,7 +323,7 @@ function DashboardMetricTiles({ nothingRecorded }: Readonly<{ nothingRecorded: b
           {/* The loaded card's own line boxes: label, value, detail. */}
           <Skeleton className={cn('w-2/3', STAT_LABEL_LINE_CLASS)} />
           <Skeleton className={cn('w-1/2', STAT_VALUE_LINE_CLASS)} />
-          {nothingRecorded ? null : <Skeleton className={cn('w-full', STAT_DETAIL_LINE_CLASS)} />}
+          <Skeleton className={cn('w-full', STAT_DETAIL_LINE_CLASS)} />
         </Card>
       ))}
     </View>
@@ -500,14 +501,6 @@ export function DashboardScreen({ scope }: Readonly<{ scope: string }>) {
     ? data.status.open + data.status.fixed + data.status.ignored > 0
     : false;
   const nothingRecorded = lastSync.data?.lastSyncTime === null && !hasRecordedFindings;
-  // The loading branch can only paint the unrecorded shape once the stats read
-  // has answered it: until then the scope's finding rows are unknown, and the
-  // guess above reads as unrecorded for want of data. Painting that shape early
-  // shrinks the page — a detail line per tile plus the Manage repositories link
-  // — and everything below moves down when the answer lands. The measured shape
-  // is the one three of the four tiles carry, so it is what the placeholder
-  // keeps until the data proves otherwise.
-  const placeholderNothingRecorded = data === undefined ? false : nothingRecorded;
   const metrics = data ? buildLocalizedMetrics(data, slaEnabled, nothingRecorded) : [];
 
   const lastSyncTime = lastSync.data?.lastSyncTime;
@@ -1007,39 +1000,16 @@ export function DashboardScreen({ scope }: Readonly<{ scope: string }>) {
             for the same reason — they render below the tiles only once both
             reads settle — so their placeholders keep the page's height until
             then instead of letting the cards push it down. Once both reads have
-            answered, the placeholder takes the shape they name: a scope that
+            answered, the loaded cards take the shape they name: a scope that
             has recorded nothing replaces these tiles with two-line ones and its
-            Act-first card with a single line. Until the stats read answers,
-            though, the scope's own finding rows are unknown, so the placeholder
-            keeps the measured shape — the one three of the four tiles carry —
-            rather than shrinking to a guess the answer may undo. */}
+            Act-first card with a single line. While either read is pending the
+            scope's own finding rows or sync state are unknown, so the
+            placeholder keeps the measured shape — the one three of the four
+            tiles carry — rather than shrinking to a guess the answer may undo. */}
         {dashboardStats.isPending || lastSync.isPending ? (
           <View className="gap-4">
-            <DashboardMetricTiles nothingRecorded={placeholderNothingRecorded} />
-            {placeholderNothingRecorded &&
-            slaEnabled &&
-            !repositoryPolicyReadOnly &&
-            !repositoryScopeEmpty ? (
-              // The Manage repositories link renders whenever SLA tracking is
-              // on, nothing carries a deadline, and the reader may change the
-              // repository policy. A scope that has recorded nothing has no
-              // deadline at all, so that is certain, and the placeholder holds
-              // the link's own inline box so the sections below keep their
-              // place when the link arrives. Only a read that has answered can
-              // say so: until the stats read lands this box stays out, because
-              // a measured scope keeps it out of the loaded screen and drawing
-              // it over the answer would add a row to everything below. A
-              // settled empty grant keeps it out too: the repository card below
-              // holds that state's step, and the placeholder already knows that
-              // shape.
-              <View className="flex-row items-center gap-4">
-                <Skeleton className={cn('w-32', INLINE_LINK_BOX_CLASS)} />
-              </View>
-            ) : null}
-            <DashboardSectionsSkeleton
-              slaEnabled={slaEnabled}
-              nothingRecorded={placeholderNothingRecorded}
-            />
+            <DashboardMetricTiles />
+            <DashboardSectionsSkeleton slaEnabled={slaEnabled} nothingRecorded={false} />
           </View>
         ) : (
           <View className="flex-row flex-wrap gap-3">
@@ -1166,7 +1136,7 @@ export function DashboardLoadingView({ scope }: Readonly<{ scope: string }>) {
             />
           </IconButton>
         </View>
-        <DashboardMetricTiles nothingRecorded={false} />
+        <DashboardMetricTiles />
         {/* The tiles are only the top of the page: the loaded dashboard keeps
             reading below them, and the sections' cards land there. Without
             their placeholders this frame ended at the tiles and the empty

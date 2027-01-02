@@ -2370,28 +2370,6 @@ describe('DashboardScreen pending stats', () => {
     expect(sectionsSkeletonProps.props).toHaveLength(1);
   });
 
-  it('keeps the link out of the placeholder while SLA tracking is off', () => {
-    // The link is the empty state's way to the repositories, and a scope
-    // without SLA tracking has no deadline column to explain: the loaded
-    // screen does not draw it either. The placeholder holds the measured shape
-    // before the stats answer, so it draws no link box to drop here either.
-    config.data = { slaEnabled: false };
-    dashboardStats.isPending = true;
-    dashboardStats.data = undefined;
-    lastSync.isPending = false;
-    lastSync.data = { lastSyncTime: null };
-    sharedMetrics.build.mockReturnValue([dashboardMetric('openFindings')]);
-
-    const root = renderScreen();
-    const bars = skeletonBars(root.root);
-
-    expect(bars).toHaveLength(12);
-    expect(bars.some(bar => String(bar.props.className).includes('min-h-[28px]'))).toBe(false);
-    expect(renderedTexts(root.root)).not.toContain(
-      i18n.t('securityAgent.dashboard.manageRepositories')
-    );
-  });
-
   it('loads an unrecorded scope without a detail line on its tiles', () => {
     dashboardStats.isPending = false;
     dashboardStats.data = unrecordedData;

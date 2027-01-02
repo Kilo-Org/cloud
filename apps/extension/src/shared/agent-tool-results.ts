@@ -48,7 +48,10 @@ export const runToolCalls = <ToolCall extends ToolCallEvent>(
      */
     const result: EvalTabResult | undefined = await executeToolCall(toolCall).catch(
       (error: unknown) => {
-        if (error instanceof Error && error.name === 'AbortError') {
+        if (
+          (error instanceof Error || error instanceof DOMException) &&
+          error.name === 'AbortError'
+        ) {
           stopped = true;
           // oxlint-disable-next-line unicorn/no-useless-undefined -- the interrupted call has no result; the caller answers it as unanswered.
           return undefined;

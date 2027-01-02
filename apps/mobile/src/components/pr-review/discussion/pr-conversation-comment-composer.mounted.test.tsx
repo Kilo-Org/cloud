@@ -17,8 +17,9 @@ import {
 } from './pr-conversation-comment-composer.test-helpers';
 import { i18n } from '@/i18n';
 import { PR_OPERATION_PERSISTENCE_FAILED_MESSAGE } from '@/lib/pr-review/merge/pr-operation-ledger';
-import { providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
+import { providerPrRefKey, ProviderPrScopeProvider } from '@/lib/pr-review/provider-pr-ref';
 import { clearDraft, saveDraft } from '@/lib/persist/drafts';
+import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
 
 type ConfirmRequest = {
   title: string;
@@ -28,11 +29,12 @@ type ConfirmRequest = {
   onConfirm: () => void;
 };
 
-const { addComment, gate, connectivity, confirmRequests } = vi.hoisted(() => ({
+const { addComment, gate, connectivity, confirmRequests, draftLoad } = vi.hoisted(() => ({
   addComment: { mutateAsync: vi.fn<(input: unknown) => Promise<unknown>>() },
   gate: { ensureTermsAcceptedOutcome: vi.fn<() => Promise<{ kind: string }>>() },
   connectivity: { value: 'online' },
   confirmRequests: [] as ConfirmRequest[],
+  draftLoad: { entityKey: null as string | null },
 }));
 
 // The Expo modules in this graph read the build-time `__DEV__` global when they
@@ -101,7 +103,10 @@ vi.mock('@/lib/persist/drafts', () => ({
   prConversationCommentDraftKey: () => 'pr-conversation:key',
 }));
 vi.mock('@/lib/persist/use-draft-load', () => ({
-  useFencedDraftLoad: () => ({ settled: true, value: null }),
+  useFencedDraftLoad: (args: { entityKey: string }) => {
+    draftLoad.entityKey = args.entityKey;
+    return { settled: true, value: null };
+  },
 }));
 vi.mock('@/lib/persist/use-draft-flush', () => ({ useDraftFlushOnBackground: vi.fn() }));
 
@@ -147,7 +152,7 @@ afterEach(() => {
 describe('PrConversationCommentComposer', () => {
   it('keys the durable draft per provider ref so a same-named GitHub PR and GitLab MR never share one', async () => {
     const gitlabRef = { platform: 'gitlab' as const, projectPath: 'group/sub/repo', mrIid: 12 };
-    const refKey = `pr-conversation:key@${providerPrRefKey(gitlabRef)}`;
+    const refKey = `pr-conversation:key@${providerPrRefKey(gitlabRef)}@org:null`;
 
     const renderer = await mount(
       createElement(PrConversationCommentComposer, { ...baseProps, prRef: gitlabRef })
@@ -160,6 +165,41 @@ describe('PrConversationCommentComposer', () => {
     expect(clearDraft).toHaveBeenCalledWith('u1', refKey);
     expect(baseProps.onDismiss).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    { label: 'personal', organizationId: null },
+    { label: 'first organization', organizationId: 'org-a' },
+    { label: 'second organization', organizationId: 'org-b' },
+  ])(
+    'isolates unhinted GitLab conversation drafts for the $label scope',
+    async ({ organizationId }) => {
+      const gitlabRef = { platform: 'gitlab' as const, projectPath: 'group/sub/repo', mrIid: 12 };
+      const scopedKey = `pr-conversation:key@${providerPrRefKey(gitlabRef)}`;
+      const expectedKey = `${scopedKey}@org:${JSON.stringify(organizationId)}`;
+      addComment.mutateAsync.mockResolvedValueOnce({});
+      const composer = createElement(PrConversationCommentComposer, {
+        ...baseProps,
+        prRef: gitlabRef,
+      });
+      const element =
+        organizationId === null ? (
+          composer
+        ) : (
+          <ProviderPrScopeProvider value={{ ref: gitlabRef, organizationId }}>
+            {composer}
+          </ProviderPrScopeProvider>
+        );
+      const renderer = await mount(element);
+
+      expect(draftLoad.entityKey).toBe(expectedKey);
+      expect(useDraftFlushOnBackground).toHaveBeenCalledWith('u1', expectedKey, true);
+      typeBody(renderer, `draft for ${organizationId ?? 'personal'}`);
+      expect(saveDraft).toHaveBeenCalledWith('u1', expectedKey, expect.any(String));
+
+      await pressCommentAndSettle(renderer);
+      expect(clearDraft).toHaveBeenCalledWith('u1', expectedKey);
+    }
+  );
 
   it('fails a submit while confirmed offline at once and posts when the banner clears', async () => {
     connectivity.value = 'offline';

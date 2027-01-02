@@ -1725,6 +1725,14 @@ describe('serializeWithCap', () => {
     expect(serializeWithCap({ a: 1 })).toEqual({ text: '{"a":1}', truncated: false });
   });
 
+  it('returns the full payload for a non-finite infinite cap without allocating from it', () => {
+    const data = { status: 'running', items: Array.from({ length: 100 }, (_, i) => ({ i })) };
+    expect(serializeWithCap(data, Number.POSITIVE_INFINITY)).toEqual({
+      text: JSON.stringify(data),
+      truncated: false,
+    });
+  });
+
   it('uses a summary only on overflow and before reserializing arrays', () => {
     const toJSON = vi.fn(() => 'é'.repeat(100));
     const data = { items: [{ toJSON }] };

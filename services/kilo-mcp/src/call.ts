@@ -700,6 +700,13 @@ export function serializeWithCap(
   text: string;
   truncated: boolean;
 } {
+  // Callers such as the environment draft readout pass an infinite cap to
+  // mean "never truncate". Serialize the full payload without sizing a typed
+  // array from the cap; NaN and negative infinity fall through as a zero cap.
+  if (!Number.isFinite(maxBytes)) {
+    if (maxBytes > 0) return { text: JSON.stringify(data) ?? 'null', truncated: false };
+    maxBytes = 0;
+  }
   const scratch = new Uint8Array(Math.max(4, maxBytes + 4));
   if (Array.isArray(data) && !hasCustomToJSON(data)) {
     const serialized = createSerializedArray(data);

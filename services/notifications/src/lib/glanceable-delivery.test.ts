@@ -2034,9 +2034,11 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
     ]);
   });
 
+  // Credentials are memoized once per refresh: Android's session card and Expo
+  // push now share the first read instead of issuing a second one.
   it.each([
     ['ios', 1],
-    ['android', 2],
+    ['android', 1],
   ] as const)(
     'fences superseded %s delivery after delayed Expo credentials',
     async (platform, delayedRead) => {
@@ -2062,6 +2064,8 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
       release.resolve();
       await busy;
 
+      // One read per refresh: the busy refresh and the superseding refresh.
+      expect(reads).toBe(2);
       expect(
         messages
           .filter(message => message.to === `ExponentPushToken[${platform}]`)

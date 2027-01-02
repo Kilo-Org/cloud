@@ -5,7 +5,7 @@ import { type ViewStyle } from 'react-native';
 export const USAGE_ROW_MIN_HEIGHT = 48;
 export const USAGE_ROW_VERTICAL_PADDING = 21;
 export const USAGE_ROW_TITLE_LINE_HEIGHT = 17.5;
-export const USAGE_ROW_SEPARATOR_HEIGHT = 0.5;
+const USAGE_ROW_SEPARATOR_HEIGHT = 0.5;
 export const normalizeFontScale = (fontScale: number): number =>
   Number.isFinite(fontScale) && fontScale > 0 ? fontScale : 1;
 export const estimateStackedListHeight = (count: number, rowHeight: number): number =>

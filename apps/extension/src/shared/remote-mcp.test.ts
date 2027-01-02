@@ -2,6 +2,8 @@
 import { describe, expect, it } from 'vitest';
 import { authSchema, oauthStateSchema, serverRecordSchema } from './remote-mcp';
 
+const sampleValue = 'sample-value';
+
 describe('remote MCP schema normalization', () => {
   it('omits an undefined optional auth field without mutating the parsed input', () => {
     const input = { extra: true, token: undefined, type: 'bearer' as const };
@@ -13,30 +15,30 @@ describe('remote MCP schema normalization', () => {
     expect(input).toHaveProperty('token', undefined);
   });
 
-  it('omits an undefined header value without mutating the parsed input', () => {
-    const input = { headerName: 'X-Token', headerValue: undefined, type: 'header' as const };
+  it('omits an undefined optional header field without mutating the parsed input', () => {
+    const input = { headerName: 'X-Custom', headerValue: undefined, type: 'header' as const };
 
     const parsed = authSchema.parse(input);
 
-    expect(parsed).toStrictEqual({ headerName: 'X-Token', type: 'header' });
+    expect(parsed).toStrictEqual({ headerName: 'X-Custom', type: 'header' });
     expect(parsed).not.toHaveProperty('headerValue');
     expect(input).toHaveProperty('headerValue', undefined);
   });
 
-  it('keeps present credentials and normalizes the remaining auth variants', () => {
-    expect(authSchema.parse({ token: 'token-1', type: 'bearer' })).toStrictEqual({
-      token: 'token-1',
+  it('keeps present auth fields and normalizes the remaining variants', () => {
+    expect(authSchema.parse({ token: sampleValue, type: 'bearer' })).toStrictEqual({
+      token: sampleValue,
       type: 'bearer',
     });
     expect(
       authSchema.parse({
-        headerName: 'X-Token',
-        headerValue: 'header-value-1',
+        headerName: 'X-Custom',
+        headerValue: sampleValue,
         type: 'header',
       })
     ).toStrictEqual({
-      headerName: 'X-Token',
-      headerValue: 'header-value-1',
+      headerName: 'X-Custom',
+      headerValue: sampleValue,
       type: 'header',
     });
     expect(authSchema.parse({ type: 'none' })).toStrictEqual({ type: 'none' });
@@ -44,9 +46,9 @@ describe('remote MCP schema normalization', () => {
 
   it('normalizes oauth state and degrades malformed oauth payloads', () => {
     const validOauth = {
-      clientInformation: { client_id: 'client-abc' },
-      codeVerifier: 'verifier-xyz',
-      tokens: { access_token: 'access-123', token_type: 'Bearer' },
+      clientInformation: { client_id: sampleValue },
+      codeVerifier: sampleValue,
+      tokens: { access_token: sampleValue, token_type: 'bearer' },
     };
 
     expect(authSchema.parse({ oauth: validOauth, type: 'oauth' })).toStrictEqual({
@@ -54,7 +56,7 @@ describe('remote MCP schema normalization', () => {
       type: 'oauth',
     });
     expect(
-      authSchema.parse({ oauth: { tokens: { token_type: 'Bearer' } }, type: 'oauth' })
+      authSchema.parse({ oauth: { tokens: { token_type: 'bearer' } }, type: 'oauth' })
     ).toStrictEqual({ type: 'oauth' });
     expect(authSchema.parse({ oauth: undefined, type: 'oauth' })).toStrictEqual({ type: 'oauth' });
   });
@@ -62,13 +64,13 @@ describe('remote MCP schema normalization', () => {
   it('omits undefined oauth state fields without mutating the parsed input', () => {
     const input = {
       clientInformation: undefined,
-      codeVerifier: 'verifier-xyz',
+      codeVerifier: sampleValue,
       tokens: undefined,
     };
 
     const parsed = oauthStateSchema.parse(input);
 
-    expect(parsed).toStrictEqual({ codeVerifier: 'verifier-xyz' });
+    expect(parsed).toStrictEqual({ codeVerifier: sampleValue });
     expect(parsed).not.toHaveProperty('clientInformation');
     expect(parsed).not.toHaveProperty('tokens');
     expect(input).toHaveProperty('clientInformation', undefined);

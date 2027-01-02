@@ -109,7 +109,11 @@ describe('PostHog STS workload authentication', () => {
     ).post(PATHS.posthogFlagsStatus, { flagId: 1 }, null);
     expect(missing.status).toBe(401);
     expect(verifier.verify).not.toHaveBeenCalled();
-    for (const overrides of [{ credential: 'pat' }, { issuerKind: 'uts' }, { jti: 'not-a-uuid' }]) {
+    for (const overrides of [
+      { credential: 'pat' as const },
+      { issuerKind: 'uts' as const },
+      { jti: 'not-a-uuid' },
+    ]) {
       const proxy = await createWorkloadProxy({
         fetch: fetchUpstream,
         verifier: createStsVerifier({ workload: POSTHOG_WORKLOADS[0], ...overrides }),
@@ -122,7 +126,7 @@ describe('PostHog STS workload authentication', () => {
   });
 
   it('maps verifier failures to 401/503 without calling upstream', async () => {
-    for (const status of [401, 503]) {
+    for (const status of [401, 503] as const) {
       const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json(DEPENDENTS_UPSTREAM));
       const verifier = createFailingVerifier(status);
       const refused = await (

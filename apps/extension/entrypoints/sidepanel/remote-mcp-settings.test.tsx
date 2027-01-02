@@ -86,7 +86,7 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Add server' }));
     const select = screen.getByLabelText<HTMLSelectElement>('Auth');
-    const options = [...select.options].map(option => [option.value, option.textContent]);
+    const options = Array.from(select.options, option => [option.value, option.textContent]);
     expect(options.map(([value]) => value)).toStrictEqual(['none', 'bearer', 'header', 'oauth']);
     const bearerLabel = ['Bearer', 'token'].join(' ');
     expect(options.map(([, label]) => label)).toStrictEqual([
@@ -123,7 +123,7 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Edit Late server' }));
     const select = screen.getByLabelText<HTMLSelectElement>('Auth');
     expect(select.value).toBe('none');
-    expect([...select.options].map(option => option.value)).toStrictEqual([
+    expect(Array.from(select.options, option => option.value)).toStrictEqual([
       'none',
       'bearer',
       'header',

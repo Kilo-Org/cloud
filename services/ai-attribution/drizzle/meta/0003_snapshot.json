@@ -155,11 +155,6 @@
         }
       },
       "indexes": {
-        "idx_attribution_added": {
-          "name": "idx_attribution_added",
-          "columns": ["attributions_metadata_id"],
-          "isUnique": false
-        },
         "idx_hash_added": {
           "name": "idx_hash_added",
           "columns": ["line_hash"],

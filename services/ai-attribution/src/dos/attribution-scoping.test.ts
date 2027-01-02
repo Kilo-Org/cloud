@@ -747,12 +747,9 @@ describe('attribution write batching and indexes', () => {
     ).map(row => row.name);
 
     expect(lineIndexNames).toEqual(
-      expect.arrayContaining([
-        'idx_attribution_added',
-        'idx_hash_added',
-        'idx_attribution_added_line_number',
-      ])
+      expect.arrayContaining(['idx_hash_added', 'idx_attribution_added_line_number'])
     );
+    expect(lineIndexNames).not.toContain('idx_attribution_added');
 
     const eventsPlan = (
       database

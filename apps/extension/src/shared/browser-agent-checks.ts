@@ -320,6 +320,47 @@ export const toBrowserOrigin = (url: string | undefined): string | undefined => 
   return `${parsed.protocol}//${parsed.hostname}${port}`;
 };
 
+export interface BrowserAgentFrame {
+  readonly id: string;
+  /** Absent on the tab's main frame. */
+  readonly parentId?: string;
+  /** `scheme://host[:port]`, `file://`, or the raw origin for a non-web frame. */
+  readonly origin: string;
+  readonly url: string;
+}
+
+/** How a sandboxed, `about:` or `data:` document's opaque origin is reported; no grant can match it. */
+export const OPAQUE_ORIGIN = 'opaque:null';
+
+/** How the protocol spells the origin of a sandboxed, `about:` or `data:` document. */
+const OPAQUE_SECURITY_ORIGINS: ReadonlySet<string | undefined> = new Set(['', '://', 'null']);
+
+/** The frame fields needed to classify a frame's origin: its declared origin and URL. */
+export interface BrowserAgentFrameOrigin {
+  readonly securityOrigin?: string | undefined;
+  readonly url?: string | undefined;
+  readonly urlFragment?: string | undefined;
+}
+
+/** One frame's grantable origin: an opaque child stays opaque whatever its URL says; the tab's own document uses its web/file URL origin. */
+export const frameOriginOf = (frame: BrowserAgentFrameOrigin, childFrame: boolean): string => {
+  // A sandboxed child frame has an opaque origin whatever its url says; the tab's own document is granted by url.
+  if (childFrame && OPAQUE_SECURITY_ORIGINS.has(frame.securityOrigin)) {
+    return OPAQUE_ORIGIN;
+  }
+
+  const url = frame.url === '' ? frame.urlFragment : frame.url;
+  const fromUrl = toBrowserOrigin(url);
+
+  if (fromUrl !== undefined) {
+    return fromUrl;
+  }
+
+  const declared = frame.securityOrigin ?? '';
+
+  return OPAQUE_SECURITY_ORIGINS.has(declared) ? OPAQUE_ORIGIN : declared;
+};
+
 /**
  * One glob segment (`*`) match, used for both origin wildcards and path
  * prefixes. The CLI writes concrete origins; wildcards exist for the

@@ -1218,6 +1218,32 @@ describe('isolated frame list', () => {
     });
   });
 
+  it('keeps a child frame with a malformed opaque origin opaque whatever its url says', async () => {
+    const probe = fakeProbe({
+      0: {
+        frame: {
+          origin: 'https://shop.example.com',
+          parentFrameId: null,
+          url: 'https://shop.example.com/',
+        },
+      },
+      12: {
+        frame: {
+          origin: '://',
+          parentFrameId: 0,
+          url: 'https://pay.example.com/form',
+        },
+      },
+    });
+
+    await expect(readIsolatedFrames(probe)).resolves.toMatchObject({
+      frames: [
+        { id: '0', origin: 'https://shop.example.com' },
+        { id: '12', origin: 'opaque:null' },
+      ],
+    });
+  });
+
   it('answers a frame element’s classification and hosted frame, and only classification elsewhere', () => {
     const page =
       '<iframe id="pay" src="https://pay.example.com/"></iframe><button id="go">Go</button>';

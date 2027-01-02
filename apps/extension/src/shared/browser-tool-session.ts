@@ -12,7 +12,9 @@ import {
   createSensitiveValueMasker,
   dropPathsSchema,
   dropTargetSchema,
+  frameOriginOf,
   maskSnapshotLineName,
+  OPAQUE_ORIGIN,
   originPatternMatches,
   parseBrowserRef,
   STALE_REF_ERROR,
@@ -848,9 +850,13 @@ const frameNavigatedParamsSchema = z.object({
  * messages survive only same-origin top-level navigations.
  */
 const sameDocumentOrigin = (previous: string | undefined, next: string | undefined): boolean =>
-  previous !== undefined && next !== undefined && previous !== 'null' && previous === next;
+  previous !== undefined &&
+  next !== undefined &&
+  previous !== OPAQUE_ORIGIN &&
+  next !== OPAQUE_ORIGIN &&
+  previous === next;
 const normalizeDocumentOrigin = (origin: string | undefined): string | undefined =>
-  origin === undefined ? undefined : (toBrowserOrigin(origin) ?? origin);
+  origin === undefined ? undefined : frameOriginOf({ securityOrigin: origin, url: origin }, false);
 /** CDP reports an empty loader id for a worker-fetched request, so treat it as absent. */
 const normalizeLoaderId = (loaderId: string | undefined): string | undefined =>
   loaderId === undefined || loaderId === '' ? undefined : loaderId;
@@ -2510,8 +2516,10 @@ export const createBrowserToolSession = ({
 
   /** One frame of a `Page.getFrameTree` answer: its id, its origin, and the frames it holds. */
   const recordFrameTree = (tree: z.infer<typeof frameTreeLevelSchema>): void => {
-    if (tree.frame.securityOrigin !== undefined) {
-      frameOrigins.set(tree.frame.id, tree.frame.securityOrigin);
+    const origin = normalizeDocumentOrigin(tree.frame.securityOrigin);
+
+    if (origin !== undefined) {
+      frameOrigins.set(tree.frame.id, origin);
     }
 
     for (const child of tree.childFrames ?? []) {
@@ -2611,12 +2619,14 @@ export const createBrowserToolSession = ({
     }
 
     if (frame.id !== undefined) {
-      if (frame.securityOrigin === undefined) {
+      const origin = normalizeDocumentOrigin(frame.securityOrigin);
+
+      if (origin === undefined) {
         // The origin of the document that left says nothing about this one, and a url does not prove one: the next change counts as cross-origin.
         frameOrigins.delete(frame.id);
       } else {
         // The browser computes a frame's origin — an `about:blank` child of a cross-origin frame inherits that frame's — and reports it here.
-        frameOrigins.set(frame.id, frame.securityOrigin);
+        frameOrigins.set(frame.id, origin);
       }
     }
 
@@ -2860,8 +2870,12 @@ export const createBrowserToolSession = ({
     // A new top-level document replaces every frame the old one held: only its own origin is still known.
     frameOrigins.clear();
 
-    if (frame.id !== undefined && frame.securityOrigin !== undefined) {
-      frameOrigins.set(frame.id, frame.securityOrigin);
+    if (frame.id !== undefined) {
+      const origin = normalizeDocumentOrigin(frame.securityOrigin);
+
+      if (origin !== undefined) {
+        frameOrigins.set(frame.id, origin);
+      }
     }
 
     // Keep prior documents' console messages for `all: true` only across same-origin navigations; a cross-origin or unknown transition clears them.
@@ -4138,14 +4152,10 @@ export const createBrowserToolSession = ({
 
         // Normalize the executed document's origin as readIsolatedFrames does, so a child frame that navigated after the frame tree was probed cannot advance refs for content the caller cannot read.
         // A sandboxed document keeps its url but runs under an opaque origin, so the declared one decides first.
-        const executedOrigin =
-          part.origin === '' || part.origin === 'null'
-            ? 'opaque:null'
-            : (toBrowserOrigin(part.url) ?? part.origin);
+        const executedOrigin = frameOriginOf({ securityOrigin: part.origin, url: part.url }, true);
 
         if (
-          executedOrigin === undefined ||
-          executedOrigin === '' ||
+          executedOrigin === OPAQUE_ORIGIN ||
           !scope.readableOrigins.some(pattern => originPatternMatches(pattern, executedOrigin))
         ) {
           return;

@@ -10,6 +10,7 @@ import { clearLegacyAwsAccessPortalStorage } from '@/lib/byoc/aws-access-portal'
 import { stepUpRequirementFromError } from '@/components/admin/step-up/step-up-error';
 import { AdminStepUpRoot } from '@/components/admin/step-up/AdminStepUpRoot';
 import { UtsSessionProvider } from '@/components/auth/UtsSessionProvider';
+import { SessionBoundary } from '@/components/auth/SessionBoundary';
 
 export function Providers({
   children,
@@ -36,18 +37,17 @@ export function Providers({
   }, []);
 
   return (
-    <>
-      <QueryClientProvider client={queryClient}>
-        <TRPCContext>
-          <UtsSessionProvider>
+    <QueryClientProvider client={queryClient}>
+      <TRPCContext>
+        <UtsSessionProvider>
+          <SessionBoundary>
             <AdminStepUpRoot enabled={stepUpEnabled}>
               <ConfirmProvider>{children}</ConfirmProvider>
             </AdminStepUpRoot>
-          </UtsSessionProvider>
-        </TRPCContext>
-      </QueryClientProvider>
-
-      <Toaster />
-    </>
+            <Toaster />
+          </SessionBoundary>
+        </UtsSessionProvider>
+      </TRPCContext>
+    </QueryClientProvider>
   );
 }

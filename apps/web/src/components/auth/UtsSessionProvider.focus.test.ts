@@ -31,7 +31,9 @@ import {
 import type { Root } from 'react-dom/client';
 import { useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
 import { useUser } from '@/hooks/useUser';
+import { toast } from 'sonner';
 import { UtsSessionProvider, useBrowserViewer, useUtsBrowserStatus } from './UtsSessionProvider';
+import { SessionBoundary } from './SessionBoundary';
 import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 const START = new Date('2026-11-28T12:00:00.000Z');
@@ -164,6 +166,20 @@ function ProfileDataProbe() {
   );
 }
 
+function LateUserSeed({
+  user,
+}: {
+  user: { id: string; google_user_name: string; google_user_email: string };
+}) {
+  const queryClient = useQueryClient();
+  const seeded = React.useRef(false);
+  if (!seeded.current) {
+    seeded.current = true;
+    queryClient.setQueryData(['user'], user);
+  }
+  return null;
+}
+
 function UserProbe() {
   const { data, isLoading } = useUser();
   return createElement(
@@ -221,6 +237,7 @@ describe('UtsSessionProvider revalidation', () => {
   let mockFetch: jest.SpiedFunction<typeof fetch> | undefined;
   let requested: string[] = [];
   let readViewer: () => Response | Promise<Response>;
+  let toastDismiss: jest.SpiedFunction<typeof toast.dismiss> | undefined;
   const isServerAtImport = environmentManager.isServer();
 
   afterEach(async () => {
@@ -236,6 +253,8 @@ describe('UtsSessionProvider revalidation', () => {
     environmentManager.setIsServer(() => isServerAtImport);
     mockFetch?.mockRestore();
     mockFetch = undefined;
+    toastDismiss?.mockRestore();
+    toastDismiss = undefined;
     jest.useRealTimers();
     dom?.restore();
     dom = undefined;
@@ -321,6 +340,29 @@ describe('UtsSessionProvider revalidation', () => {
       ? createElement(React.Fragment, null, createElement(SessionProbe), extra)
       : createElement(SessionProbe);
     const child = createElement(UtsSessionProvider, null, content);
+    await act(async () => {
+      root?.render(createElement(QueryClientProvider, { client: queryClient }, child));
+    });
+  }
+
+  async function renderBoundary(
+    extra?: React.ReactNode,
+    seed?: { id: string; google_user_name: string; google_user_email: string }
+  ) {
+    if (!dom) throw new Error('Install the DOM before mounting');
+    const { createRoot } = await import('react-dom/client');
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { staleTime: 60 * 1000 } },
+    });
+    if (seed !== undefined) queryClient.setQueryData(['user'], seed);
+    client = queryClient;
+    root = createRoot(dom.container);
+    const inside = createElement(React.Fragment, null, createElement(SessionProbe), extra ?? null);
+    const child = createElement(
+      UtsSessionProvider,
+      null,
+      createElement(SessionBoundary, null, inside)
+    );
     await act(async () => {
       root?.render(createElement(QueryClientProvider, { client: queryClient }, child));
     });
@@ -1136,7 +1178,7 @@ describe('UtsSessionProvider revalidation', () => {
 
     expect(client?.getQueryData(legacyKey)).toBeUndefined();
     expect(client?.getQueryData(viewerKey)).toBeUndefined();
-    expect(client?.getQueryData(otherKey)).toEqual({ organizationId: null });
+    expect(client?.getQueryData(otherKey)).toBeUndefined();
 
     await act(async () => {
       peerCheck.resolve(endedAnswer());
@@ -1177,7 +1219,7 @@ describe('UtsSessionProvider revalidation', () => {
     });
 
     expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toBeUndefined();
-    expect(client?.getQueryData(ORGANIZATION_KILO_PASS_KEY)).toEqual({ usage: 1 });
+    expect(client?.getQueryData(ORGANIZATION_KILO_PASS_KEY)).toBeUndefined();
     late.resolve({ entries: ['previous-account'] });
     await act(async () => {
       await inFlight;
@@ -1362,6 +1404,460 @@ describe('UtsSessionProvider revalidation', () => {
     });
     await settle(() => probe().status === 'unauthenticated', 'the session recheck answer');
     expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
+  });
+
+  test('a peer sign-out clears non-session cached queries while keeping the session and sidebar entries', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const peerCheck = Promise.withResolvers<Response>();
+    answerInOrder(signedInAnswer, () => peerCheck.promise);
+    await mount();
+    const staleKeys = [
+      ['user', 'getAuthProviders'],
+      ['user', 'getPasskeys'],
+      ['requestLogs', 'list'],
+      ['organizations', 'requestLogs', 'list'],
+      ['organizations', 'paymentDetails'],
+      ['admin', 'userDataExports', 'list'],
+    ] as const;
+    for (const key of staleKeys) client?.setQueryData(key, { cached: 'private' });
+    const sidebarKeys = [
+      ['userExports', 'uiAccess', 'u1', 'person@example.com'],
+      ['kfactory', 'uiAccess', 'u1', 'person@example.com'],
+    ] as const;
+    for (const key of sidebarKeys) {
+      client?.setQueryData(key, { enabled: true, email: 'person@example.com' });
+    }
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+    for (const key of staleKeys) {
+      expect(client?.getQueryData(key)).toBeUndefined();
+    }
+    expect(client?.getQueryState(['browser-session'])).toBeDefined();
+    for (const key of sidebarKeys) {
+      expect(client?.getQueryState(key)?.isInvalidated).toBe(true);
+      expect(client?.getQueryData(key)).toEqual({ enabled: true, email: 'person@example.com' });
+    }
+
+    await act(async () => {
+      peerCheck.resolve(endedAnswer());
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(() => probe().status === 'unauthenticated', 'the signed-out answer');
+    for (const key of staleKeys) {
+      expect(client?.getQueryData(key)).toBeUndefined();
+    }
+  });
+
+  test('SessionBoundary unmounts the page on peer sign-out while the check is pending or 503', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const peerCheck = Promise.withResolvers<Response>();
+    answerInOrder(signedInAnswer, () => peerCheck.promise);
+    await renderBoundary(createElement('p', { 'data-testid': 'ssr-prop' }, 'customer@example.com'));
+    await settle(() => probe().status === 'authenticated', 'the first session answer');
+    await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
+    expect(dom.container.textContent).toContain('customer@example.com');
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+    expect(dom.container.querySelector('[data-testid="probe"]')).toBeNull();
+    expect(dom.container.querySelector('[data-testid="ssr-prop"]')).toBeNull();
+    const link = dom.container.querySelector('a');
+    expect(link?.textContent).toBe('Sign in again');
+    expect(link?.getAttribute('href')).toBe('/users/sign_in');
+
+    await act(async () => {
+      peerCheck.resolve(unavailableAnswer());
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await flush();
+    expect(dom.container.querySelector('[data-testid="probe"]')).toBeNull();
+    expect(dom.container.querySelector('[data-testid="ssr-prop"]')).toBeNull();
+    expect(dom.container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  test('SessionBoundary unmounts on a signed_out transition without a storage event', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    environmentManager.setIsServer(() => false);
+    answerInOrder(signedInAnswer, endedAnswer);
+    await renderBoundary(createElement('p', { 'data-testid': 'ssr-prop' }, 'private data'));
+    await settle(() => probe().status === 'authenticated', 'the first session answer');
+    await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
+    client?.setQueryData(['requestLogs', 'list'], { items: ['private'] });
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(
+      () => dom?.container.querySelector('[data-testid="probe"]') === null,
+      'the session boundary to replace the page'
+    );
+    expect(dom.container.querySelector('[data-testid="ssr-prop"]')).toBeNull();
+    expect(client?.getQueryData(['requestLogs', 'list'])).toBeUndefined();
+  });
+
+  test('SessionBoundary unmounts when the resolved viewer id changes to another account', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    environmentManager.setIsServer(() => false);
+    let viewerReads = 0;
+    answerInOrder(signedInAnswer, signedInAnswer);
+    readViewer = () => {
+      viewerReads += 1;
+      return viewerReads === 1 ? viewerAnswer() : viewerAnswer('other@example.com', 'u2');
+    };
+    await renderBoundary(createElement('p', { 'data-testid': 'ssr-prop' }, 'private data'));
+    await settle(() => probe().status === 'authenticated', 'the first session answer');
+    await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
+    client?.setQueryData(['user', 'getPasskeys'], { items: ['passkey'] });
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(
+      () => dom?.container.querySelector('[data-testid="probe"]') === null,
+      'the account-change boundary'
+    );
+    expect(dom.container.querySelector('[data-testid="ssr-prop"]')).toBeNull();
+    expect(client?.getQueryData(['user', 'getPasskeys'])).toBeUndefined();
+  });
+
+  test('SessionBoundary keeps the page on an initial signed_out load', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(endedAnswer);
+    await renderBoundary(createElement('p', { 'data-testid': 'public' }, 'public page'));
+    await settle(() => probe().status === 'unauthenticated', 'the signed-out answer');
+
+    expect(dom.container.querySelector('[data-testid="probe"]')).not.toBeNull();
+    expect(dom.container.querySelector('[data-testid="public"]')).not.toBeNull();
+    expect(dom.container.querySelector('a')).toBeNull();
+  });
+
+  test('SessionBoundary unmounts a seeded private page whose first check is signed out', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(endedAnswer);
+    await renderBoundary(createElement('p', { 'data-testid': 'ssr-prop' }, 'private data'), {
+      id: 'seed-id',
+      google_user_name: 'Seed',
+      google_user_email: 'seed@example.com',
+    });
+    await settle(
+      () => dom?.container.querySelector('[data-testid="ssr-prop"]') === null,
+      'the seeded session boundary'
+    );
+    expect(dom.container.querySelector('[data-testid="probe"]')).toBeNull();
+    expect(dom.container.querySelector('a')?.getAttribute('href')).toBe('/users/sign_in');
+  });
+
+  test('SessionBoundary unmounts a private page seeded after the provider mounted whose first check is signed out', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(endedAnswer);
+    await renderBoundary(
+      createElement(
+        React.Fragment,
+        null,
+        createElement(LateUserSeed, {
+          user: { id: 'seed-id', google_user_name: 'Seed', google_user_email: 'seed@example.com' },
+        }),
+        createElement('p', { 'data-testid': 'ssr-prop' }, 'private data')
+      )
+    );
+    await settle(
+      () => dom?.container.querySelector('[data-testid="ssr-prop"]') === null,
+      'the late-seeded session boundary'
+    );
+    expect(dom.container.querySelector('[data-testid="probe"]')).toBeNull();
+    expect(dom.container.querySelector('a')?.getAttribute('href')).toBe('/users/sign_in');
+  });
+
+  test('SessionBoundary keeps the page for a peer sign-out before an anonymous check settles', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const mountCheck = Promise.withResolvers<Response>();
+    answerInOrder(() => mountCheck.promise, endedAnswer);
+    await renderBoundary(createElement('p', { 'data-testid': 'public' }, 'public page'));
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+    expect(dom.container.querySelector('[data-testid="public"]')).not.toBeNull();
+    expect(dom.container.querySelector('a')).toBeNull();
+
+    await act(async () => {
+      mountCheck.resolve(endedAnswer());
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(() => probe().status === 'unauthenticated', 'the peer sign-out answer');
+    expect(dom.container.querySelector('[data-testid="public"]')).not.toBeNull();
+    expect(dom.container.querySelector('a')).toBeNull();
+  });
+
+  test('SessionBoundary keeps the page on a peer sign-out when already settled signed out', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const peerCheck = Promise.withResolvers<Response>();
+    answerInOrder(endedAnswer, () => peerCheck.promise);
+    await renderBoundary(createElement('p', { 'data-testid': 'public' }, 'public page'));
+    await settle(() => probe().status === 'unauthenticated', 'the signed-out answer');
+    const previousAttempt = (
+      client?.getQueryData(['browser-session']) as { attempt?: string } | undefined
+    )?.attempt;
+    client?.setQueryData(['requestLogs', 'list'], { items: ['public'] });
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+    await settle(() => requested.length === 2, 'the peer check');
+    expect(dom.container.querySelector('[data-testid="probe"]')).not.toBeNull();
+    expect(dom.container.querySelector('[data-testid="public"]')).not.toBeNull();
+
+    await act(async () => {
+      peerCheck.resolve(endedAnswer());
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(
+      () =>
+        (client?.getQueryData(['browser-session']) as { attempt?: string } | undefined)?.attempt !==
+        previousAttempt,
+      'the settled peer check'
+    );
+    await flush();
+    expect(dom.container.querySelector('[data-testid="probe"]')).not.toBeNull();
+    expect(dom.container.querySelector('[data-testid="public"]')).not.toBeNull();
+    expect(client?.getQueryData(['requestLogs', 'list'])).toEqual({ items: ['public'] });
+  });
+
+  test('SessionBoundary unmounts a seeded private page whose first session resolves to another account', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const firstCheck = Promise.withResolvers<Response>();
+    answerInOrder(() => firstCheck.promise);
+    await renderBoundary(createElement('p', { 'data-testid': 'ssr-prop' }, 'private data'), {
+      id: 'seed-id',
+      google_user_name: 'Seed',
+      google_user_email: 'seed@example.com',
+    });
+    client?.setQueryData(['user', 'getPasskeys'], { items: ['seed-passkey'] });
+
+    await act(async () => {
+      firstCheck.resolve(
+        signedInWithViewerAnswer('other@example.com', '2026-12-27T00:00:00.000Z', 'other-id')
+      );
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(
+      () => dom?.container.querySelector('[data-testid="probe"]') === null,
+      'the seeded account-change boundary'
+    );
+    expect(dom.container.querySelector('[data-testid="ssr-prop"]')).toBeNull();
+    expect(client?.getQueryData(['user', 'getPasskeys'])).toBeUndefined();
+  });
+
+  test('SessionBoundary unmounts a page seeded after mount whose first session resolves to another account', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const firstCheck = Promise.withResolvers<Response>();
+    answerInOrder(() => firstCheck.promise);
+    await renderBoundary(
+      createElement(
+        React.Fragment,
+        null,
+        createElement(LateUserSeed, {
+          user: { id: 'seed-id', google_user_name: 'Seed', google_user_email: 'seed@example.com' },
+        }),
+        createElement('p', { 'data-testid': 'ssr-prop' }, 'private data')
+      )
+    );
+
+    await act(async () => {
+      firstCheck.resolve(
+        signedInWithViewerAnswer('other@example.com', '2026-12-27T00:00:00.000Z', 'other-id')
+      );
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(
+      () => dom?.container.querySelector('[data-testid="probe"]') === null,
+      'the late-seeded account-change boundary'
+    );
+    expect(dom.container.querySelector('[data-testid="ssr-prop"]')).toBeNull();
+  });
+
+  test('SessionBoundary dismisses active toasts when the session ends', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(signedInAnswer, endedAnswer);
+    toastDismiss = jest.spyOn(toast, 'dismiss').mockImplementation(() => '');
+    await renderBoundary(createElement('p', { 'data-testid': 'ssr-prop' }, 'private data'));
+    await settle(() => probe().status === 'authenticated', 'the first session answer');
+    await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+    await settle(
+      () => dom?.container.querySelector('[data-testid="probe"]') === null,
+      'the session boundary'
+    );
+    expect(toastDismiss).toHaveBeenCalled();
+  });
+
+  test('clears the loaded analytics identity when a peer signs out', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const reset = jest.fn();
+    Object.assign(dom.window, { posthog: { __loaded: true, reset } });
+    answerInOrder(signedInAnswer, endedAnswer);
+    await renderBoundary(createElement('p', { 'data-testid': 'ssr-prop' }, 'private data'));
+    await settle(() => probe().status === 'authenticated', 'the first session answer');
+    await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+    await settle(
+      () => dom?.container.querySelector('[data-testid="probe"]') === null,
+      'the session boundary'
+    );
+    expect(reset).toHaveBeenCalled();
+  });
+
+  test('does not reset analytics when PostHog has not loaded', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const reset = jest.fn();
+    Object.assign(dom.window, { posthog: { __loaded: false, reset } });
+    answerInOrder(signedInAnswer, endedAnswer);
+    await renderBoundary(createElement('p', { 'data-testid': 'ssr-prop' }, 'private data'));
+    await settle(() => probe().status === 'authenticated', 'the first session answer');
+    await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+    await settle(
+      () => dom?.container.querySelector('[data-testid="probe"]') === null,
+      'the session boundary'
+    );
+    expect(reset).not.toHaveBeenCalled();
+  });
+
+  test('SessionBoundary unmounts when a replacement session cannot resolve its viewer', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    environmentManager.setIsServer(() => false);
+    let viewerReads = 0;
+    answerInOrder(
+      () => signedInAnswer('2026-12-27T00:00:00.000Z'),
+      () => signedInAnswer('2026-12-28T00:00:00.000Z')
+    );
+    readViewer = () => {
+      viewerReads += 1;
+      return viewerReads === 1 ? viewerAnswer() : new Response('{}', { status: 401 });
+    };
+    await renderBoundary(createElement('p', { 'data-testid': 'ssr-prop' }, 'private data'));
+    await settle(() => probe().status === 'authenticated', 'the first session answer');
+    await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(
+      () => dom?.container.querySelector('[data-testid="probe"]') === null,
+      'the unresolved replacement boundary'
+    );
+    expect(dom.container.querySelector('[data-testid="ssr-prop"]')).toBeNull();
+  });
+
+  test('SessionBoundary keeps the page on a transient 503 without a peer sign-out', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    environmentManager.setIsServer(() => false);
+    answerInOrder(signedInAnswer, unavailableAnswer);
+    await renderBoundary(createElement('p', { 'data-testid': 'ssr-prop' }, 'visible data'));
+    await settle(() => probe().status === 'authenticated', 'the first session answer');
+    await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(
+      () =>
+        (client?.getQueryData(['browser-session']) as { check?: { kind?: string } } | undefined)
+          ?.check?.kind === 'unavailable',
+      'the unavailable session answer'
+    );
+    await flush();
+    expect(probe()).toEqual({ status: 'authenticated', text: 'no identity' });
+    expect(dom.container.querySelector('[data-testid="ssr-prop"]')).not.toBeNull();
+    expect(dom.container.querySelector('a')).toBeNull();
+  });
+
+  test('SessionBoundary keeps the page when a session expiry renews for the same viewer id', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    environmentManager.setIsServer(() => false);
+    answerInOrder(
+      () => signedInAnswer('2026-12-27T00:00:00.000Z'),
+      () => signedInAnswer('2026-12-28T00:00:00.000Z')
+    );
+    await renderBoundary(createElement('p', { 'data-testid': 'ssr-prop' }, 'visible data'));
+    await settle(() => probe().status === 'authenticated', 'the first session answer');
+    await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(
+      () =>
+        (
+          client?.getQueryData(['browser-session']) as
+            | { check?: { signedIn?: { expires?: string } } }
+            | undefined
+        )?.check?.signedIn?.expires === '2026-12-28T00:00:00.000Z',
+      'the renewed session answer'
+    );
+    await settle(() => probe().text === 'person@example.com', 'the renewed viewer answer');
+    expect(dom.container.querySelector('[data-testid="probe"]')).not.toBeNull();
+    expect(dom.container.querySelector('[data-testid="ssr-prop"]')).not.toBeNull();
+    expect(dom.container.querySelector('a')).toBeNull();
   });
 
   test('other storage writes check nothing, and an unmounted provider stops listening', async () => {

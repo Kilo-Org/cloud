@@ -747,7 +747,6 @@ export const fetchKiloGatewayChatCompletionStream = async ({
   }
   signal?.addEventListener('abort', onCallerAbort, { once: true });
 
-  let sourceReader: ReadableStreamDefaultReader<Uint8Array> | undefined = undefined;
   try {
     if (signal?.aborted === true) {
       throw createAbortError();
@@ -777,10 +776,14 @@ export const fetchKiloGatewayChatCompletionStream = async ({
     if (response.body === null) {
       throw new Error('Gateway chat completion stream did not include a body.');
     }
-    sourceReader = response.body.getReader();
-    const reader = sourceReader;
+    const reader = response.body.getReader();
+    let cancelRequested = false;
     stall.cancelReader = () => {
-      // eslint-disable-next-line promise/prefer-await-to-then -- Fire-and-forget socket cleanup must not block the stall path.
+      if (cancelRequested) {
+        return;
+      }
+      cancelRequested = true;
+      // eslint-disable-next-line promise/prefer-await-to-then -- Fire-and-forget socket cleanup must not block the stall or return path.
       void reader.cancel().catch(() => {});
     };
     return await consumeKiloGatewayChatCompletionStream(
@@ -801,12 +804,6 @@ export const fetchKiloGatewayChatCompletionStream = async ({
     clearTimeout(stall.totalTimer);
     signal?.removeEventListener('abort', onCallerAbort);
 
-    if (sourceReader !== undefined) {
-      try {
-        await sourceReader.cancel();
-      } catch {
-        // Cancellation must not mask the stream result or its original error.
-      }
-    }
+    stall.cancelReader?.();
   }
 };

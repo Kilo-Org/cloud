@@ -1211,6 +1211,40 @@ describe('stream consumption invariants', () => {
     expect(cancels).toBe(1);
   });
 
+  it('does not block completion when stream cancellation never settles', async () => {
+    const encoder = new TextEncoder();
+    let cancels = 0;
+    const fetch: FetchLike = () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            cancel() {
+              cancels += 1;
+
+              return Promise.withResolvers<void>().promise;
+            },
+            start(controller) {
+              controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+        )
+      );
+
+    await expect(
+      fetchKiloGatewayChatCompletionStream({
+        apiBaseUrl: 'https://gateway.test',
+        fetch,
+        messages: [],
+        model: 'test-model',
+        onContentDelta: () => {},
+        token: 'token',
+        tools: [],
+      })
+    ).resolves.toStrictEqual({ toolCalls: [] });
+    expect(cancels).toBe(1);
+  });
+
   it('cancels the reader on a parse error and preserves that error when cancellation fails', async () => {
     const encoder = new TextEncoder();
     let cancels = 0;

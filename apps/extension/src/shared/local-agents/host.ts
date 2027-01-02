@@ -875,7 +875,7 @@ export const startLocalAgentsHost = (
     state: LocalAgentConnectionState
   ): void => {
     if (state.kind === 'backoff' && pairingKeysByConnection.has(connection)) {
-      void savePairingNotice(storage, 'unreachable');
+      runTask(() => savePairingNotice(storage, 'unreachable'));
     }
   };
 
@@ -894,7 +894,7 @@ export const startLocalAgentsHost = (
 
     consumedPairings.add(key);
     pairingKeysByConnection.delete(connection);
-    void savePairingNotice(storage, null);
+    runTask(() => savePairingNotice(storage, null));
   };
 
   const isNormalPairingWindow = async (
@@ -1098,7 +1098,7 @@ export const startLocalAgentsHost = (
 
   alarms?.onAlarm.addListener(alarm => {
     if (alarm.name === LOCAL_AGENTS_WATCHDOG_ALARM && enabled) {
-      void reconcile();
+      runTask(reconcile);
     }
   });
 
@@ -1301,7 +1301,7 @@ export const startLocalAgentsHost = (
 
   commands?.onCommand.addListener(command => {
     if (command === STOP_ALL_LOCAL_AGENTS_COMMAND) {
-      void stopAll();
+      runTask(stopAll);
     }
   });
 

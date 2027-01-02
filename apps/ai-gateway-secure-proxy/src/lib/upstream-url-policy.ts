@@ -351,15 +351,39 @@ export function createPinnedLookup(
   };
 }
 
+const HOP_BY_HOP_HEADERS = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+]);
+
 function serializeRequestHeaders(
   headers: Headers,
   bodyByteLength: number,
   url: URL
 ): Record<string, string> {
+  const connectionTokens = new Set(
+    (headers.get('connection') ?? '')
+      .split(',')
+      .map(token => token.trim().toLowerCase())
+      .filter(token => token.length > 0)
+  );
   const serialized: Record<string, string> = {};
   headers.forEach((value, key) => {
     const lower = key.toLowerCase();
-    if (lower === 'host' || lower === 'content-length' || lower === 'transfer-encoding') return;
+    if (
+      lower === 'host' ||
+      lower === 'content-length' ||
+      HOP_BY_HOP_HEADERS.has(lower) ||
+      connectionTokens.has(lower)
+    )
+      return;
     serialized[key] = value;
   });
   serialized.host = url.host;

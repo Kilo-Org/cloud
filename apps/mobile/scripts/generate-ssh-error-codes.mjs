@@ -3,6 +3,12 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { runIfMain } from '../../../tools/lib/entry-point.mjs';
+import {
+  escapeSwiftIdentifier,
+  toLowerCamel,
+  toScreamingSnake,
+  validateIdentifierCatalog,
+} from './generator-helpers.mjs';
 
 const mobileDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const moduleDir = join(mobileDir, 'modules', 'kilo-ssh');
@@ -33,76 +39,6 @@ export const KOTLIN_ERROR_PATH = join(androidDir, 'SshErrors.kt');
 export const TYPESCRIPT_TYPES_PATH = join(typescriptDir, 'ReactNativeSsh.types.ts');
 
 const CATEGORY_PATTERN = /^[A-Z][A-Za-z0-9]*$/;
-const SWIFT_KEYWORDS = new Set([
-  'Any',
-  'Self',
-  'actor',
-  'any',
-  'as',
-  'associatedtype',
-  'async',
-  'await',
-  'borrowing',
-  'break',
-  'case',
-  'catch',
-  'class',
-  'consuming',
-  'continue',
-  'default',
-  'defer',
-  'deinit',
-  'distributed',
-  'do',
-  'each',
-  'else',
-  'enum',
-  'extension',
-  'fallthrough',
-  'false',
-  'fileprivate',
-  'for',
-  'func',
-  'guard',
-  'if',
-  'import',
-  'in',
-  'init',
-  'inout',
-  'internal',
-  'is',
-  'isolated',
-  'let',
-  'macro',
-  'nil',
-  'nonisolated',
-  'open',
-  'operator',
-  'package',
-  'precedencegroup',
-  'private',
-  'protocol',
-  'public',
-  'repeat',
-  'rethrows',
-  'return',
-  'self',
-  'sending',
-  'some',
-  'static',
-  'struct',
-  'subscript',
-  'super',
-  'switch',
-  'throw',
-  'throws',
-  'true',
-  'try',
-  'typealias',
-  'var',
-  'where',
-  'while',
-]);
 const TYPESCRIPT_IMPORT_PATTERN =
   /import\s*\{[^}]*\bSSH_ERROR_CODES\b[^}]*\}\s*from\s*['"]\.\/ssh-error-codes['"]/;
 
@@ -110,66 +46,19 @@ function displayPath(path) {
   return relative(mobileDir, path);
 }
 
-function toScreamingSnake(name) {
-  return name
-    .replaceAll(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .replaceAll(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
-    .toUpperCase();
-}
-
-function toLowerCamel(name) {
-  return name.charAt(0).toLowerCase() + name.slice(1);
-}
-
-function escapeSwiftIdentifier(name) {
-  return SWIFT_KEYWORDS.has(name) ? `\`${name}\`` : name;
-}
-
 /** Rejects missing, duplicate, malformed, or identifier-colliding category names before anything reads them. */
 export function validateSshErrorCodes(catalog, source = displayPath(CATALOG_JSON_PATH)) {
-  if (!Array.isArray(catalog)) {
-    throw new Error(`${source}: expected an array of category names`);
-  }
-  if (catalog.length === 0) {
-    throw new Error(`${source}: expected at least one category name`);
-  }
-  const seen = new Set();
-  const derivedIdentifiers = {
-    Rust: {
-      derive: toScreamingSnake,
-      names: new Map(),
+  return validateIdentifierCatalog(catalog, {
+    source,
+    noun: 'category',
+    pattern: CATEGORY_PATTERN,
+    patternDescription: 'PascalCase category name',
+    derivedIdentifiers: {
+      Rust: toScreamingSnake,
+      Kotlin: toScreamingSnake,
+      Swift: toLowerCamel,
     },
-    Kotlin: {
-      derive: toScreamingSnake,
-      names: new Map(),
-    },
-    Swift: {
-      derive: toLowerCamel,
-      names: new Map(),
-    },
-  };
-  for (const [index, name] of catalog.entries()) {
-    if (typeof name !== 'string' || !CATEGORY_PATTERN.test(name)) {
-      throw new Error(
-        `${source}: entry ${index} must be a PascalCase category name, received ${JSON.stringify(name)}`
-      );
-    }
-    if (seen.has(name)) {
-      throw new Error(`${source}: duplicate category name ${JSON.stringify(name)}`);
-    }
-    seen.add(name);
-    for (const [target, { derive, names }] of Object.entries(derivedIdentifiers)) {
-      const identifier = derive(name);
-      const existing = names.get(identifier);
-      if (existing !== undefined) {
-        throw new Error(
-          `${source}: category names ${JSON.stringify(existing)} and ${JSON.stringify(name)} both derive the ${target} identifier ${JSON.stringify(identifier)}`
-        );
-      }
-      names.set(identifier, name);
-    }
-  }
-  return catalog;
+  });
 }
 
 export function readSshErrorCodes() {

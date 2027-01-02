@@ -3,6 +3,7 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { runIfMain } from '../../../tools/lib/entry-point.mjs';
+import { toLowerCamel, toScreamingSnake, validateIdentifierCatalog } from './generator-helpers.mjs';
 
 const mobileDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const moduleDir = join(mobileDir, 'modules', 'kilo-ssh');
@@ -82,62 +83,22 @@ function stripOn(name) {
   return name.slice(2);
 }
 
-function toScreamingSnake(name) {
-  return name
-    .replaceAll(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .replaceAll(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
-    .toUpperCase();
-}
-
-function toLowerCamel(name) {
-  return name.charAt(0).toLowerCase() + name.slice(1);
-}
-
 export function toKotlinConstant(name) {
   return `EVENT_${toScreamingSnake(stripOn(name))}`;
 }
 
 /** Rejects missing, duplicate, malformed, or identifier-colliding event names before anything reads them. */
 export function validateSshEvents(catalog, source = displayPath(CATALOG_JSON_PATH)) {
-  if (!Array.isArray(catalog)) {
-    throw new Error(`${source}: expected an array of event names`);
-  }
-  if (catalog.length === 0) {
-    throw new Error(`${source}: expected at least one event name`);
-  }
-  const seen = new Set();
-  const derivedIdentifiers = {
-    Kotlin: {
-      derive: toKotlinConstant,
-      names: new Map(),
+  return validateIdentifierCatalog(catalog, {
+    source,
+    noun: 'event',
+    pattern: EVENT_PATTERN,
+    patternDescription: 'lowercase-camel event name starting with "on"',
+    derivedIdentifiers: {
+      Kotlin: toKotlinConstant,
+      Swift: toLowerCamel,
     },
-    Swift: {
-      derive: toLowerCamel,
-      names: new Map(),
-    },
-  };
-  for (const [index, name] of catalog.entries()) {
-    if (typeof name !== 'string' || !EVENT_PATTERN.test(name)) {
-      throw new Error(
-        `${source}: entry ${index} must be a lowercase-camel event name starting with "on", received ${JSON.stringify(name)}`
-      );
-    }
-    if (seen.has(name)) {
-      throw new Error(`${source}: duplicate event name ${JSON.stringify(name)}`);
-    }
-    seen.add(name);
-    for (const [target, { derive, names }] of Object.entries(derivedIdentifiers)) {
-      const identifier = derive(name);
-      const existing = names.get(identifier);
-      if (existing !== undefined) {
-        throw new Error(
-          `${source}: event names ${JSON.stringify(existing)} and ${JSON.stringify(name)} both derive the ${target} identifier ${JSON.stringify(identifier)}`
-        );
-      }
-      names.set(identifier, name);
-    }
-  }
-  return catalog;
+  });
 }
 
 export function readSshEvents() {

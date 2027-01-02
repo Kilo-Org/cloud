@@ -1311,9 +1311,40 @@ describe('client eval (real SQLite)', () => {
 
   it('overlaps the profile/case lookup with entry resolution', async () => {
     const entries = [{ ...localModel, measuredAs: 'vendor/platform' }];
-    const resolutionStarted = Promise.withResolvers<void>();
     const releaseResolution = Promise.withResolvers<void>();
-    let lookupStarted = false;
+    const lookupStarted = Promise.withResolvers<void>();
+    const releaseLookup = Promise.withResolvers<void>();
+    let resolutionExecuting = false;
+
+    const gateExecution = (
+      stmt: D1PreparedStatement,
+      onStart: () => void,
+      release: Promise<void>
+    ): D1PreparedStatement =>
+      new Proxy(stmt, {
+        get(stmtTarget, stmtProperty) {
+          if (stmtProperty === 'bind') {
+            return (...values: unknown[]) =>
+              gateExecution(stmtTarget.bind(...(values as never[])), onStart, release);
+          }
+          if (stmtProperty === 'all') {
+            return async () => {
+              onStart();
+              await release;
+              return stmtTarget.all();
+            };
+          }
+          if (stmtProperty === 'raw') {
+            return async (...args: unknown[]) => {
+              onStart();
+              await release;
+              return (stmtTarget.raw as (...a: unknown[]) => Promise<unknown>)(...args);
+            };
+          }
+          const value = Reflect.get(stmtTarget, stmtProperty);
+          return typeof value === 'function' ? value.bind(stmtTarget) : value;
+        },
+      });
 
     const overlapping = new Proxy(db, {
       get(target, property) {
@@ -1321,36 +1352,16 @@ describe('client eval (real SQLite)', () => {
           return (query: string) => {
             const statement = target.prepare(query);
             if (/left join "client_case_results"/i.test(query)) {
-              lookupStarted = true;
-              return statement;
+              return gateExecution(statement, () => lookupStarted.resolve(), releaseLookup.promise);
             }
             if (/from "benchmark_profiles"/i.test(query)) {
-              const wrap = (stmt: D1PreparedStatement): D1PreparedStatement =>
-                new Proxy(stmt, {
-                  get(stmtTarget, stmtProperty) {
-                    if (stmtProperty === 'bind') {
-                      return (...values: unknown[]) =>
-                        wrap(stmtTarget.bind(...(values as never[])));
-                    }
-                    if (stmtProperty === 'all') {
-                      return async () => {
-                        resolutionStarted.resolve();
-                        await releaseResolution.promise;
-                        return stmtTarget.all();
-                      };
-                    }
-                    if (stmtProperty === 'raw') {
-                      return async (...args: unknown[]) => {
-                        resolutionStarted.resolve();
-                        await releaseResolution.promise;
-                        return (stmtTarget.raw as (...a: unknown[]) => Promise<unknown>)(...args);
-                      };
-                    }
-                    const value = Reflect.get(stmtTarget, stmtProperty);
-                    return typeof value === 'function' ? value.bind(stmtTarget) : value;
-                  },
-                });
-              return wrap(statement);
+              return gateExecution(
+                statement,
+                () => {
+                  resolutionExecuting = true;
+                },
+                releaseResolution.promise
+              );
             }
             return statement;
           };
@@ -1366,10 +1377,16 @@ describe('client eval (real SQLite)', () => {
       upload({ entries, variant: 'high' }),
       deps
     );
-    await resolutionStarted.promise;
-    await new Promise<void>(resolve => setImmediate(resolve));
-    expect(lookupStarted).toBe(true);
-    releaseResolution.resolve();
+    try {
+      // The lookup is still blocked, so resolution can only have started here if it
+      // overlaps the lookup rather than awaiting it first.
+      await lookupStarted.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(resolutionExecuting).toBe(true);
+    } finally {
+      releaseLookup.resolve();
+      releaseResolution.resolve();
+    }
     await expect(pending).resolves.toEqual({ score: 1 });
   });
 

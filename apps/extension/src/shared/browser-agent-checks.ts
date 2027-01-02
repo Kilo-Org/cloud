@@ -320,6 +320,37 @@ export const toBrowserOrigin = (url: string | undefined): string | undefined => 
   return `${parsed.protocol}//${parsed.hostname}${port}`;
 };
 
+/** How the protocol spells the origin of a sandboxed, `about:` or `data:` document. */
+export const OPAQUE_ORIGIN = 'opaque:null';
+
+const isOpaqueDeclaredOrigin = (declared: string | undefined): boolean =>
+  declared === '' || declared === '://' || declared === 'null';
+
+/**
+ * Normalizes a frame's declared origin and URL into the origin grants match.
+ * A child frame with an opaque declared origin is opaque whatever its URL says;
+ * the main frame still falls back to its URL-derived origin. A web or file URL
+ * yields its normalized origin, and an unparseable or absent origin resolves to
+ * `OPAQUE_ORIGIN`, which no grant can match.
+ */
+export const normalizeFrameOrigin = (
+  declared: string | undefined,
+  url: string | undefined,
+  childFrame: boolean
+): string => {
+  const fromUrl = toBrowserOrigin(url);
+
+  if (childFrame && isOpaqueDeclaredOrigin(declared)) {
+    return OPAQUE_ORIGIN;
+  }
+
+  if (fromUrl !== undefined) {
+    return fromUrl;
+  }
+
+  return declared === undefined || isOpaqueDeclaredOrigin(declared) ? OPAQUE_ORIGIN : declared;
+};
+
 /**
  * One glob segment (`*`) match, used for both origin wildcards and path
  * prefixes. The CLI writes concrete origins; wildcards exist for the

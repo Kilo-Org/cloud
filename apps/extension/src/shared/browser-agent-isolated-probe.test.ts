@@ -1100,6 +1100,32 @@ describe('isolated frame list', () => {
     });
   });
 
+  it.each(['://'])('normalizes the %s opaque-origin spelling for a child frame', async origin => {
+    const probe = fakeProbe({
+      0: {
+        frame: {
+          origin: 'https://shop.example.com',
+          parentFrameId: null,
+          url: 'https://shop.example.com/',
+        },
+      },
+      4: {
+        frame: {
+          origin,
+          parentFrameId: 0,
+          url: 'https://shop.example.com/ad',
+        },
+      },
+    });
+
+    await expect(readIsolatedFrames(probe)).resolves.toMatchObject({
+      frames: [
+        { id: '0', origin: 'https://shop.example.com' },
+        { id: '4', origin: 'opaque:null', parentId: '0' },
+      ],
+    });
+  });
+
   it('answers a frame element’s classification and hosted frame, and only classification elsewhere', () => {
     const page =
       '<iframe id="pay" src="https://pay.example.com/"></iframe><button id="go">Go</button>';

@@ -193,6 +193,7 @@ afterAll(async () => {
     await posthogPromise;
     return;
   }
+  let hasReleaseError = false;
   let releaseError: unknown;
   try {
     await releaseWorkerDatabase({
@@ -213,8 +214,12 @@ afterAll(async () => {
         dbSetup.drizzle.cleanupDbForTestWithFreshConnection(context.cleanupConnectionString),
     });
   } catch (error) {
+    hasReleaseError = true;
     releaseError = error;
   }
+  if (hasReleaseError) {
+    await posthogPromise.catch(() => undefined);
+    throw releaseError;
+  }
   await posthogPromise;
-  if (releaseError !== undefined) throw releaseError;
 }, 10000);

@@ -156,24 +156,28 @@ describe('worker database handoff', () => {
   });
 
   it('closes active connections before cleanup and restores readiness last', async () => {
+    const flagPath = workerDbReadyFlagPath(flagDir, workerId);
     const events: string[] = [];
     await prepareWorkerDatabase(handoffOptions());
     await releaseWorkerDatabase(
       releaseOptions({
         wasTouched: () => true,
         resetTouched: jest.fn(() => {
+          expect(existsSync(flagPath)).toBe(false);
           events.push('reset');
         }),
         closeConnections: async () => {
+          expect(existsSync(flagPath)).toBe(false);
           events.push('close');
         },
         cleanup: async () => {
+          expect(existsSync(flagPath)).toBe(false);
           events.push('cleanup');
         },
       })
     );
     expect(events).toEqual(['close', 'cleanup', 'reset']);
-    expect(existsSync(workerDbReadyFlagPath(flagDir, workerId))).toBe(true);
+    expect(existsSync(flagPath)).toBe(true);
   });
 
   it('leaves the handoff dirty when closing connections fails', async () => {

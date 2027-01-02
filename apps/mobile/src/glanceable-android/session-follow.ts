@@ -9,6 +9,7 @@ import {
   type SessionLiveActivityRow,
 } from '@kilocode/notifications/schemas';
 
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { runGlanceableApprove } from '@/lib/glanceable/approve-ask';
 import {
   type FollowedSessionCounts,
@@ -61,6 +62,8 @@ export type FollowResult = 'started' | 'followed' | 'refused';
 type Followed = {
   content: SessionLiveActivityContentState | null;
   ctx: SessionFollowContext;
+  /** Monotonic identity of this follow instance; never reused or reset. */
+  followId: number;
   /**
    * Approval keys of a restored follow this JS runtime already answered. The
    * native clear is queued on the module queue, so a tray sync can still read
@@ -74,6 +77,16 @@ type Followed = {
 const followed = new Map<string, Followed>();
 const listeners = new Set<() => void>();
 let revision = 0;
+let followIdCounter = 0;
+
+function nextFollowId(): number {
+  followIdCounter += 1;
+  return followIdCounter;
+}
+
+function sameScope(a: SessionFollowContext, b: SessionFollowContext): boolean {
+  return a.userId === b.userId && a.organizationId === b.organizationId;
+}
 
 function emit(): void {
   revision += 1;
@@ -147,6 +160,7 @@ function render(content: SessionLiveActivityContentState, ctx: SessionFollowCont
   followed.set(content.sessionId, {
     content,
     ctx,
+    followId: stored?.followId ?? nextFollowId(),
     ...(stored?.clearedApprovalKeys === undefined
       ? {}
       : { clearedApprovalKeys: stored.clearedApprovalKeys }),
@@ -209,8 +223,15 @@ export function restoreFollowedSessionCards(
   }
   pruneSessionCards([...kept, ...finished]);
   let changed = false;
-  for (const sessionId of followed.keys()) {
+  for (const [sessionId, entry] of followed) {
     if (!kept.has(sessionId)) {
+      followed.delete(sessionId);
+      void releaseAndroidSessionToken(sessionId);
+      changed = true;
+    } else if (ctx === null || !sameScope(entry.ctx, ctx)) {
+      // A same-id card restored under another account or scope must not keep
+      // the previous scope's content or follow identity. Release its token
+      // claim so the batch below registers it again under the restored scope.
       followed.delete(sessionId);
       void releaseAndroidSessionToken(sessionId);
       changed = true;
@@ -219,7 +240,7 @@ export function restoreFollowedSessionCards(
   if (ctx !== null) {
     for (const sessionId of kept) {
       if (!followed.has(sessionId)) {
-        followed.set(sessionId, { content: null, ctx });
+        followed.set(sessionId, { content: null, ctx, followId: nextFollowId() });
         changed = true;
       }
     }
@@ -383,6 +404,7 @@ export function syncFollowedSessionCards(
                 ? content
                 : { ...content, updatedAt: current.updatedAt },
             ctx: stored.ctx,
+            followId: stored.followId,
             ...(stored.clearedApprovalKeys === undefined
               ? {}
               : { clearedApprovalKeys: stored.clearedApprovalKeys }),
@@ -449,24 +471,46 @@ export async function approveFollowedSession(
   if (stored === undefined) {
     return false;
   }
+  const authEpoch = currentAuthEpoch();
+  const followId = stored.followId;
+  const scope = stored.ctx;
   const result = await runGlanceableApprove({
-    target: { kiloSessionId: sessionId, organizationId: stored.ctx.organizationId, approvalKey },
+    target: { kiloSessionId: sessionId, organizationId: scope.organizationId, approvalKey },
     now: () => Date.now(),
   });
   if (result.kind === 'approved' || result.kind === 'gone') {
-    const content =
-      stored.content === null
-        ? null
-        : { ...stored.content, awaitingPermission: false, approvalKey: null };
+    const current = followed.get(sessionId);
+    if (
+      !isCurrentAuthEpoch(authEpoch) ||
+      current === undefined ||
+      current.followId !== followId ||
+      !sameScope(current.ctx, scope)
+    ) {
+      return false;
+    }
+    let content = current.content;
+    if (content !== null) {
+      const holdsAnsweredKey =
+        content.approvalKey === approvalKey ||
+        (content.approvalKey === null && content.awaitingPermission);
+      if (holdsAnsweredKey) {
+        content = { ...content, awaitingPermission: false, approvalKey: null };
+      }
+    }
     const clearedApprovalKeys = new Set<string>([
-      ...(stored.clearedApprovalKeys ?? []),
+      ...(current.clearedApprovalKeys ?? []),
       approvalKey,
     ]);
-    followed.set(sessionId, { content, ctx: stored.ctx, clearedApprovalKeys });
+    followed.set(sessionId, {
+      content,
+      ctx: current.ctx,
+      followId: current.followId,
+      clearedApprovalKeys,
+    });
     emit();
     if (content === null) {
       clearSessionApproval(sessionId, approvalKey);
-    } else {
+    } else if (content !== current.content) {
       repost(sessionId);
     }
     return true;

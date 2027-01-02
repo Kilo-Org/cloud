@@ -26,7 +26,7 @@ import {
   requeueManualCredentialRevocation,
   replaceManualCredentialRevocation,
 } from '@/lib/coding-plans/revocation';
-import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import {
   TEST_BYOK_DATA_KEY,
@@ -36,6 +36,8 @@ import {
 } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  captureQueries,
+  explainQueryNodes,
   gateConcurrentKms,
   gateDecryptForDataKeyRefusal,
   sealedInventoryColumns,
@@ -113,69 +115,6 @@ async function createUserWithBalance(microdollars: number) {
 }
 
 const kms = useFakeByokKms();
-
-type CapturedQuery = { text: string; values: unknown[] };
-
-type PlanNode = {
-  'Node Type': string;
-  'Relation Name'?: string;
-  'Index Name'?: string;
-  'Actual Rows'?: number;
-  Plans?: PlanNode[];
-};
-
-function captureQueries() {
-  const queries: CapturedQuery[] = [];
-  const original = Client.prototype.query as unknown as (
-    this: InstanceType<typeof Client>,
-    ...args: unknown[]
-  ) => unknown;
-  const recordingQuery = function (this: InstanceType<typeof Client>, ...args: unknown[]): unknown {
-    const [config, values] = args;
-    if (typeof config === 'string') {
-      queries.push({ text: config, values: Array.isArray(values) ? values : [] });
-    } else if (config && typeof config === 'object') {
-      const queryConfig = config as { text?: string; values?: unknown[] };
-      if (typeof queryConfig.text === 'string') {
-        queries.push({
-          text: queryConfig.text,
-          values: Array.isArray(values) ? values : (queryConfig.values ?? []),
-        });
-      }
-    }
-    return original.apply(this, args);
-  };
-  const spy = jest
-    .spyOn(Client.prototype, 'query')
-    .mockImplementation(recordingQuery as unknown as typeof Client.prototype.query);
-  return { queries, restore: () => spy.mockRestore() };
-}
-
-async function explainAnalyzeNodes(query: CapturedQuery) {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    await client.query('SET LOCAL enable_seqscan = off');
-    await client.query('SET LOCAL enable_bitmapscan = off');
-    const result = await client.query({
-      text: `EXPLAIN (ANALYZE, FORMAT JSON) ${query.text}`,
-      values: query.values,
-    });
-    const raw = (result.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
-    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    const root = (parsed as [{ Plan: PlanNode }])[0].Plan;
-    const nodes: PlanNode[] = [];
-    const visit = (node: PlanNode) => {
-      nodes.push(node);
-      node.Plans?.forEach(visit);
-    };
-    visit(root);
-    return nodes;
-  } finally {
-    await client.query('ROLLBACK');
-    client.release();
-  }
-}
 
 function inventoryValues(overrides: Partial<typeof coding_plan_key_inventory.$inferInsert> = {}) {
   return {
@@ -317,10 +256,10 @@ describe('coding plans', () => {
     const query = capture.queries[0]!;
     expect(query.text).toMatch(/CROSS JOIN LATERAL/i);
 
-    const nodes = await explainAnalyzeNodes(query);
+    const nodes = await explainQueryNodes(query, { analyze: true });
     const inventoryScans = nodes.filter(
       node =>
-        node['Relation Name'] === 'coding_plan_key_inventory' && node['Node Type'].includes('Scan')
+        node['Relation Name'] === 'coding_plan_key_inventory' && node['Node Type']?.includes('Scan')
     );
     expect(inventoryScans.length).toBeGreaterThan(0);
     expect(

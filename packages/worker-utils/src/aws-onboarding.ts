@@ -31,7 +31,7 @@ const template = z
   .strict()
   .refine(value => value.key.includes(value.sha256) && value.key.endsWith('.json'));
 const awsSetupOwnerVariants = {
-  organization: { organizationId: z.uuid(), userId: z.never().optional() },
+  organization: { organizationId: z.uuid().toLowerCase(), userId: z.never().optional() },
   user: { organizationId: z.never().optional(), userId: z.string().min(1) },
 };
 export const awsSetupOwnerSchema = z.union([

@@ -20,6 +20,7 @@ export async function uploadGzipStream(input: {
   const reader = input.stream.getReader();
   const uploaded: UploadedGzipPart[] = [];
   const inFlight = new Set<Promise<void>>();
+  const freeBuffers: Uint8Array[] = [];
   let partNumber = 1;
   let buffer: Uint8Array | null = null;
   let used = 0;
@@ -42,13 +43,19 @@ export async function uploadGzipStream(input: {
     }
   };
 
-  const startUpload = (number: number, value: Uint8Array, sizeBytes: number) => {
+  const startUpload = (
+    number: number,
+    value: Uint8Array,
+    sizeBytes: number,
+    backingBuffer: Uint8Array
+  ) => {
     let resolveTracked!: () => void;
     const tracked = new Promise<void>(resolve => {
       resolveTracked = resolve;
     });
     inFlight.add(tracked);
     const settle = () => {
+      if (!hasError && freeBuffers.length < maxConcurrency) freeBuffers.push(backingBuffer);
       inFlight.delete(tracked);
       resolveTracked();
     };
@@ -88,7 +95,7 @@ export async function uploadGzipStream(input: {
           if (buffer === null) {
             if (inFlight.size >= maxConcurrency) await waitForSlot();
             if (hasError) break;
-            buffer = new Uint8Array(partBytes);
+            buffer = freeBuffers.pop() ?? new Uint8Array(partBytes);
           }
           const length = Math.min(partBytes - used, chunk.byteLength - offset);
           buffer.set(chunk.subarray(offset, offset + length), used);
@@ -98,7 +105,7 @@ export async function uploadGzipStream(input: {
             const value = buffer;
             buffer = null;
             used = 0;
-            startUpload(partNumber, value, partBytes);
+            startUpload(partNumber, value, partBytes, value);
             partNumber += 1;
           }
         }
@@ -106,10 +113,11 @@ export async function uploadGzipStream(input: {
 
       if (!hasError && used > 0 && buffer !== null) {
         const sizeBytes = used;
-        const value = buffer.slice(0, sizeBytes);
+        const backingBuffer = buffer;
+        const value = backingBuffer.subarray(0, sizeBytes);
         buffer = null;
         used = 0;
-        startUpload(partNumber, value, sizeBytes);
+        startUpload(partNumber, value, sizeBytes, backingBuffer);
         partNumber += 1;
       }
     } catch (error) {
@@ -119,6 +127,8 @@ export async function uploadGzipStream(input: {
       }
     }
 
+    buffer = null;
+    freeBuffers.length = 0;
     while (inFlight.size > 0) {
       await Promise.all(inFlight);
     }

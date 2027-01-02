@@ -175,6 +175,14 @@ describe('the chat feed cursor', () => {
     expect(decodeChatCursor(btoa('{"c":-1,"e":"x"}').replace(/=+$/, ''))).toBeNull();
     expect(decodeChatCursor(btoa('{"c":1}').replace(/=+$/, ''))).toBeNull();
   });
+
+  it('refuses a cursor that is not valid UTF-8', () => {
+    const invalidUtf8 = btoa('{"c":1,"p":0,"e":"\xff"}')
+      .replaceAll('+', '-')
+      .replaceAll('/', '_')
+      .replace(/=+$/, '');
+    expect(decodeChatCursor(invalidUtf8)).toBeNull();
+  });
 });
 
 describe('the chat feed response schema', () => {

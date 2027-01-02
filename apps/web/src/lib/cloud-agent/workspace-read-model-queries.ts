@@ -1319,14 +1319,12 @@ function manifestPrOf(pr: WorkspacePullRequest | null) {
   };
 }
 
-function registryGitUrlMatches(
+export function registryGitUrlMatches(
   row: Pick<WorkspaceRegistryRow, 'gitUrl'>,
-  options: WorkspaceDirectoryFilters
+  gitUrl: string | string[] | undefined
 ): boolean {
-  if (options.gitUrl === undefined) return true;
-  const urls = (Array.isArray(options.gitUrl) ? options.gitUrl : [options.gitUrl]).map(
-    normalizeGitUrl
-  );
+  if (gitUrl === undefined) return true;
+  const urls = (Array.isArray(gitUrl) ? gitUrl : [gitUrl]).map(normalizeGitUrl);
   return row.gitUrl !== null && urls.includes(normalizeGitUrl(row.gitUrl));
 }
 
@@ -1334,7 +1332,7 @@ function manifestGitUrlMatches(
   workspace: ManifestWorkspace,
   options: WorkspaceDirectoryFilters
 ): boolean {
-  return registryGitUrlMatches(workspace.row, options);
+  return registryGitUrlMatches(workspace.row, options.gitUrl);
 }
 
 function manifestRegistryFamily(
@@ -1450,7 +1448,7 @@ async function manifestDirectory(
       row.manifest.length > 0 &&
       (selected === null || selected.has(row.worktreeId)) &&
       (windowed === null || windowed.has(row.worktreeId)) &&
-      registryGitUrlMatches(row, options)
+      registryGitUrlMatches(row, options.gitUrl)
   );
   if (manifestRows.length === 0) return [];
   const visibleWorktreeIds = new Set(registry.map(row => row.worktreeId));

@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Env } from '../src/env';
 import {
+  AXIOM_EVENTS_PER_POST,
+  AXIOM_INGEST_CONCURRENCY,
   INFISICAL_AUDIT_EXPORT_PREFIXES,
+  postAxiom,
   runInfisicalAuditExport,
 } from '../src/infisical-audit-export';
 import { getRegistryDOStub, type InfisicalAuditCursor } from '../src/dos/RegistryDO';
@@ -20,6 +23,7 @@ import {
   parseInfisicalJsonl,
   sanitizeInfisicalAuditLog,
   sha256Hex,
+  type SanitizedInfisicalAuditLog,
 } from '../src/relay/infisical-audit';
 import { env, listObjectKeys } from './helpers';
 
@@ -147,6 +151,65 @@ async function resetCursor(): Promise<void> {
 }
 
 const TOKEN = { [INFISICAL_AUDIT_TOKEN_SECRET]: 'read-only-token' };
+
+function emptyCursor(): InfisicalAuditCursor {
+  return {
+    hourlyThrough: null,
+    hourlyScannedThrough: null,
+    hourlyAnchor: null,
+    dailyThrough: null,
+    dailyScannedThrough: null,
+    dailyAnchor: null,
+    axiomDigests: {},
+    dailyProgress: null,
+    hourlyDeferredAttempts: 0,
+    pendingHourly: null,
+    hourlyGaps: [],
+    dailyGaps: [],
+    dailyGappedHours: [],
+    hourlyProgress: null,
+    hourlySliceGaps: [],
+  };
+}
+
+async function waitFor(predicate: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (predicate()) return;
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+  }
+  throw new Error('condition not reached');
+}
+
+async function settleTasks(): Promise<void> {
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+}
+
+/** Sanitized logs whose CloudEvent mapping is observable through a lazy `eventType` getter. */
+function trackedLogs(count: number): { logs: SanitizedInfisicalAuditLog[]; mapped: Set<string> } {
+  const mapped = new Set<string>();
+  const logs = Array.from({ length: count }, (_, index) => {
+    const id = `cccccccc-cccc-4ccc-8ccc-${String(index).padStart(12, '0')}`;
+    const sanitized = sanitizeInfisicalAuditLog(rawLog(id, '2026-12-08T09:10:00.000Z'));
+    if (!sanitized.ok) throw new Error('expected a sanitized log');
+    const log = sanitized.log;
+    const eventType = log.eventType;
+    let tracked = false;
+    Object.defineProperty(log, 'eventType', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (!tracked) {
+          tracked = true;
+          mapped.add(id);
+        }
+        return eventType;
+      },
+    });
+    return log;
+  });
+  return { logs, mapped };
+}
 
 describe('sanitizeInfisicalAuditLog', () => {
   it('keeps operational identifiers and drops raw PII and arbitrary metadata', () => {
@@ -441,6 +504,69 @@ describe('runInfisicalAuditExport', () => {
     );
     expect(again).toMatchObject({ status: 'ok', hours: 0, days: 2 });
     expect(await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly)).toHaveLength(1);
+  });
+
+  it('encodes each archived JSONL body and manifest once per write', async () => {
+    const original = TextEncoder.prototype.encode;
+    const encoded: string[] = [];
+    const spy = vi.spyOn(TextEncoder.prototype, 'encode').mockImplementation(function (
+      this: TextEncoder,
+      input = ''
+    ) {
+      encoded.push(input);
+      return original.call(this, input);
+    });
+    try {
+      await resetCursor();
+      const result = await runInfisicalAuditExport(
+        testEnv(TOKEN),
+        new Date('2026-12-08T10:10:00.000Z'),
+        rangeStub([
+          rawLog(LOG_A, '2026-12-08T09:10:00.000Z'),
+          rawLog(LOG_A, '2026-12-07T09:10:00.000Z'),
+        ])
+      );
+      expect(result).toMatchObject({ status: 'ok', hours: 1, days: 2 });
+      // The hourly archive and the daily part with the same event each encode their JSONL once.
+      expect(encoded.filter(text => text.includes(LOG_A))).toHaveLength(2);
+      const dayManifests = encoded.filter(text => text.startsWith('{"day":'));
+      expect(dayManifests).toHaveLength(2);
+      expect(new Set(dayManifests).size).toBe(2);
+
+      await resetCursor();
+      const registry = getRegistryDOStub(env);
+      const cursor = await registry.readInfisicalAuditCursor();
+      const hour = '2026-12-08T09:00:00.000Z';
+      cursor.hourlyAnchor = hour;
+      cursor.hourlyProgress = {
+        hourStart: hour,
+        slices: Object.fromEntries(
+          Array.from({ length: 12 }, (_, index) => {
+            const label = String(index * 5).padStart(2, '0');
+            return [
+              label,
+              { key: `fixture-slice-${label}`, digest: 'a'.repeat(64), events: 0, posted: true },
+            ];
+          })
+        ),
+        gaps: [],
+      };
+      await registry.writeInfisicalAuditCursor(cursor);
+      encoded.length = 0;
+      const sliced = await runInfisicalAuditExport(
+        testEnv(TOKEN),
+        new Date('2026-12-08T10:10:00.000Z'),
+        rangeStub([])
+      );
+      expect(sliced).toMatchObject({ status: 'ok', hours: 1 });
+      const hourManifests = encoded.filter(
+        text => text.startsWith('{"hour":') && text.includes('"slices"')
+      );
+      expect(hourManifests).toHaveLength(1);
+      expect(new Set(hourManifests).size).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('replays an hourly archive after repeated partial Axiom receipts without writing new R2 objects', async () => {
@@ -1132,11 +1258,13 @@ describe('runInfisicalAuditExport', () => {
       await registry.writeInfisicalAuditCursor(cursor);
 
       const http = vi.fn(rangeStub(scenario === 'new gap' ? [rawLog(LOG_A, hour)] : []));
-      const gzip = archive.gzipText;
+      const gzip = archive.gzipBytes;
       const compress = vi
-        .spyOn(archive, 'gzipText')
-        .mockImplementation(async text =>
-          text.includes(LOG_A) ? new Uint8Array(8 * 1024 * 1024 + 1) : gzip(text)
+        .spyOn(archive, 'gzipBytes')
+        .mockImplementation(async bytes =>
+          new TextDecoder().decode(bytes).includes(LOG_A)
+            ? new Uint8Array(8 * 1024 * 1024 + 1)
+            : gzip(bytes)
         );
       try {
         const result = await runInfisicalAuditExport(
@@ -1217,11 +1345,13 @@ describe('runInfisicalAuditExport', () => {
           new Date(at).toISOString()
         )
       );
-      const gzip = archive.gzipText;
+      const gzip = archive.gzipBytes;
       const compress = vi
-        .spyOn(archive, 'gzipText')
-        .mockImplementation(async text =>
-          text.includes(LOG_A) ? new Uint8Array(8 * 1024 * 1024 + 1) : gzip(text)
+        .spyOn(archive, 'gzipBytes')
+        .mockImplementation(async bytes =>
+          new TextDecoder().decode(bytes).includes(LOG_A)
+            ? new Uint8Array(8 * 1024 * 1024 + 1)
+            : gzip(bytes)
         );
       let beforeLaterSlice: InfisicalAuditCursor | undefined;
       try {
@@ -1340,11 +1470,13 @@ describe('runInfisicalAuditExport', () => {
         rawLog(LOG_B, `${day}T00:06:00.000Z`),
       ]);
       const forwarded: string[] = [];
-      const compress = archive.gzipText;
+      const compress = archive.gzipBytes;
       const fake = vi
-        .spyOn(archive, 'gzipText')
-        .mockImplementation(async text =>
-          text.includes(LOG_A) ? new Uint8Array(8 * 1024 * 1024 + 1) : compress(text)
+        .spyOn(archive, 'gzipBytes')
+        .mockImplementation(async bytes =>
+          new TextDecoder().decode(bytes).includes(LOG_A)
+            ? new Uint8Array(8 * 1024 * 1024 + 1)
+            : compress(bytes)
         );
       try {
         const result = await runInfisicalAuditExport(
@@ -1855,6 +1987,140 @@ describe('runInfisicalAuditExport', () => {
     for (let index = 1; index < checkpoints.length; index++) {
       expect(checkpoints[index]).not.toBe(checkpoints[index - 1]);
     }
+  });
+});
+
+describe('postAxiom', () => {
+  it('maps chunks lazily through a bounded pool and records the digest only after all succeed', async () => {
+    const { logs, mapped } = trackedLogs(AXIOM_EVENTS_PER_POST * 5);
+    const cursor = emptyCursor();
+    const chunks: string[][] = [];
+    const releases: (() => void)[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let firstRequestMapped = 0;
+    const http: typeof fetch = async (_input, init) => {
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '[]') as {
+        id: string;
+      }[];
+      if (chunks.length === 0) firstRequestMapped = mapped.size;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      chunks.push(body.map(event => event.id));
+      await new Promise<void>(resolve => releases.push(resolve));
+      inFlight -= 1;
+      return Response.json({ ingested: body.length, failed: 0 });
+    };
+
+    const pending = postAxiom(
+      testEnv(TOKEN),
+      'infisical-audit/hourly/key.jsonl.gz',
+      'digest-1',
+      logs,
+      cursor,
+      http,
+      createFetchBudget(100)
+    );
+    await waitFor(() => chunks.length === AXIOM_INGEST_CONCURRENCY);
+    expect(inFlight).toBe(AXIOM_INGEST_CONCURRENCY);
+    expect(firstRequestMapped).toBe(AXIOM_EVENTS_PER_POST);
+    expect(mapped.size).toBe(AXIOM_INGEST_CONCURRENCY * AXIOM_EVENTS_PER_POST);
+
+    releases.shift()?.();
+    await waitFor(() => chunks.length === 5);
+    while (releases.length > 0) releases.shift()?.();
+
+    await expect(pending).resolves.toBe('ok');
+    expect(maxInFlight).toBe(AXIOM_INGEST_CONCURRENCY);
+    expect(chunks.every(chunk => chunk.length === AXIOM_EVENTS_PER_POST)).toBe(true);
+    expect(new Set(chunks.flat()).size).toBe(AXIOM_EVENTS_PER_POST * 5);
+    expect(mapped.size).toBe(AXIOM_EVENTS_PER_POST * 5);
+    expect(cursor.axiomDigests['infisical-audit/hourly/key.jsonl.gz']).toBe('digest-1');
+  });
+
+  it('stops starting chunks after the first failure and waits for in-flight chunks to settle', async () => {
+    const { logs } = trackedLogs(AXIOM_EVENTS_PER_POST * 5);
+    const cursor = emptyCursor();
+    const releases: (() => void)[] = [];
+    let requests = 0;
+    let inFlight = 0;
+    let settled = 0;
+    const http: typeof fetch = async () => {
+      const index = requests;
+      requests += 1;
+      inFlight += 1;
+      await new Promise<void>(resolve => releases.push(resolve));
+      inFlight -= 1;
+      settled += 1;
+      if (index === 1) return new Response('down', { status: 503 });
+      return Response.json({ ingested: AXIOM_EVENTS_PER_POST, failed: 0 });
+    };
+    let outcome: unknown = 'pending';
+    const pending = postAxiom(
+      testEnv(TOKEN),
+      'infisical-audit/hourly/failing.jsonl.gz',
+      'digest-fail',
+      logs,
+      cursor,
+      http,
+      createFetchBudget(100)
+    );
+    void pending.then(
+      value => {
+        outcome = value;
+      },
+      error => {
+        outcome = error;
+      }
+    );
+
+    await waitFor(() => requests === AXIOM_INGEST_CONCURRENCY);
+    releases[1]?.();
+    await settleTasks();
+    expect(outcome).toBe('pending');
+    expect(inFlight).toBe(AXIOM_INGEST_CONCURRENCY - 1);
+    expect(requests).toBe(AXIOM_INGEST_CONCURRENCY);
+
+    for (let index = 0; index < releases.length; index++) {
+      if (index !== 1) releases[index]?.();
+    }
+    await expect(pending).rejects.toThrow('axiom_unavailable:http_503');
+    expect(requests).toBe(AXIOM_INGEST_CONCURRENCY);
+    expect(settled).toBe(AXIOM_INGEST_CONCURRENCY);
+    expect(cursor.axiomDigests).toEqual({});
+  });
+
+  it('skips empty and already-delivered logs and checks the deadline before mapping a chunk', async () => {
+    const { logs, mapped } = trackedLogs(AXIOM_EVENTS_PER_POST * 2);
+    const cursor = emptyCursor();
+    let calls = 0;
+    const http: typeof fetch = async () => {
+      calls += 1;
+      return Response.json({ ingested: 0, failed: 0 });
+    };
+    await expect(
+      postAxiom(testEnv(TOKEN), 'empty', 'digest-empty', [], cursor, http, createFetchBudget(100))
+    ).resolves.toBe('skipped');
+    cursor.axiomDigests.delivered = 'digest-delivered';
+    await expect(
+      postAxiom(
+        testEnv(TOKEN),
+        'delivered',
+        'digest-delivered',
+        logs,
+        cursor,
+        http,
+        createFetchBudget(100)
+      )
+    ).resolves.toBe('skipped');
+    await expect(
+      postAxiom(testEnv(TOKEN), 'expired', 'digest-expired', logs, cursor, http, {
+        requests: 100,
+        deadline: Date.now() - 1,
+      })
+    ).rejects.toMatchObject({ name: 'InfisicalAuditFetchError', stage: 'budget' });
+    expect(calls).toBe(0);
+    expect(mapped.size).toBe(0);
   });
 });
 

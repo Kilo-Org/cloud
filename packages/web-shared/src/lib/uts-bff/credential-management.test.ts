@@ -1038,7 +1038,8 @@ it('keeps an organization bot key on inference whatever the body names', async (
 
 describe('manageOrgOidcPolicies', () => {
   it('admits owners and admins and denies other organization roles', async () => {
-    mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(BOT_SCOPE, ORG) });
+    const bearer = await accountBearer(BOT_SCOPE, ORG);
+    mockMint.mockResolvedValue({ kind: 'ok', value: bearer });
     jest.mocked(fetch).mockImplementation(async () => Response.json({ policies: [] }));
     for (const role of ['owner', 'admin'] as const) {
       mockMembershipRole.mockReturnValue(role);
@@ -1050,6 +1051,16 @@ describe('manageOrgOidcPolicies', () => {
     }
     expect(mockMint).toHaveBeenCalledTimes(2);
     expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenLastCalledWith(
+      `${UTS}/account/orgs/${ORG}/oidc-policies`,
+      expect.objectContaining({
+        method: 'GET',
+        headers: { authorization: `Bearer ${bearer}`, accept: 'application/json' },
+        cache: 'no-store',
+        redirect: 'error',
+        signal: expect.any(AbortSignal),
+      })
+    );
   });
 
   it('cancels an unused OIDC issuer error body and decodes shared and endpoint-specific failures', async () => {

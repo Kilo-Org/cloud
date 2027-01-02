@@ -39,7 +39,12 @@ export const USER_ID = 'user_123';
 export const OTHER_USER_ID = 'user_other';
 export const ORG_ID = '11111111-1111-4111-8111-111111111111';
 export const WORKER_URL = 'https://control.test';
-export const SECRET = (env as unknown as { NEXTAUTH_SECRET: string }).NEXTAUTH_SECRET;
+export const SECRET = (() => {
+  if (typeof env.NEXTAUTH_SECRET !== 'string') {
+    throw new Error('Expected string NEXTAUTH_SECRET test binding');
+  }
+  return env.NEXTAUTH_SECRET;
+})();
 
 export let sequence = 0;
 export function newSessionId(): string {

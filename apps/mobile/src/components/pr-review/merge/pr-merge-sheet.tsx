@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 
 import {
   type ProviderPrMergeState,
+  providerPrScopedKey,
   type ProviderReviewCapability,
 } from '@kilocode/app-shared/provider-review';
 
@@ -35,6 +36,7 @@ import { usePrMergeDraft } from '@/components/pr-review/merge/use-pr-merge-draft
 import { usePrMergeSubmit } from '@/components/pr-review/merge/use-pr-merge-submit';
 import { providerPrNounKey } from '@/components/pr-review/pr-review-provider-noun';
 import { defaultCommitTitle } from '@/lib/pr-review/merge/merge-commit-defaults';
+import { normalizeHeadSha } from '@/lib/pr-review/merge/head-sha';
 import { providerPrMergeRepoSettings, type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 
 // flexGrow makes the ScrollView's content container at least the viewport
@@ -72,6 +74,8 @@ type PrMergeSheetProps = Readonly<{
   repoName: string;
   number: number;
   headSha: string;
+  /** The head SHA the user actually reviewed, forwarded through the merge route. */
+  reviewedHeadSha?: string;
   isCrossRepo: boolean;
   prNodeId: string;
   title: string;
@@ -105,6 +109,7 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
     repoName,
     number,
     headSha,
+    reviewedHeadSha,
     isCrossRepo,
     prNodeId,
     title,
@@ -136,6 +141,22 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
   const messageInputRef = useRef<TextInput>(null);
   const scrollRef = useRef<ScrollViewInstance | null>(null);
   const { height: windowHeight } = useWindowDimensions();
+  // Pin the reviewed head per PR identity: an overview refetch that brings a
+  // new head must not silently replace the fence the reviewed sheet submits.
+  const liveHeadSha = normalizeHeadSha(headSha);
+  const reviewedHead = normalizeHeadSha(reviewedHeadSha ?? headSha);
+  const headIdentityKey = providerPrScopedKey(prRef, `${owner}/${repoName}#${number}`);
+  const [pinnedHead, setPinnedHead] = useState(() => ({
+    identityKey: headIdentityKey,
+    sha: reviewedHead,
+  }));
+  useEffect(() => {
+    if (pinnedHead.identityKey === headIdentityKey) {
+      return;
+    }
+    setPinnedHead({ identityKey: headIdentityKey, sha: reviewedHead });
+  }, [pinnedHead.identityKey, headIdentityKey, reviewedHead]);
+  const pinnedHeadSha = pinnedHead.identityKey === headIdentityKey ? pinnedHead.sha : reviewedHead;
   const {
     settled,
     titleRef,
@@ -186,12 +207,14 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
     inlineErrorKind,
     clearReconnectError,
     handleConfirmPress,
+    headChanged,
     dialog,
   } = usePrMergeSubmit({
     owner,
     repoName,
     number,
-    headSha,
+    headSha: pinnedHeadSha,
+    liveHeadSha,
     prNodeId,
     mode,
     prRef,
@@ -204,6 +227,9 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
     clearMergeDraft,
     onDismiss,
   });
+  const headChangedNotice = headChanged
+    ? `${t('prReview.mutationError.conflict')} (${pinnedHeadSha.slice(0, 7)} → ${liveHeadSha.slice(0, 7)})`
+    : null;
 
   useEffect(() => {
     const sub = Keyboard.addListener('keyboardDidShow', () => {
@@ -243,6 +269,7 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
             gate={gate}
             term={prRef ? t(providerPrNounKey(prRef.platform)) : ''}
             isMutating={isMutating}
+            headChangedNotice={headChangedNotice}
             onConfirm={handleConfirmPress}
             onCancel={handleCancel}
             mergeStateRetry={mergeStateRetry}
@@ -265,6 +292,7 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
               onDeleteBranchChange={setDeleteBranch}
               inlineError={inlineError}
               inlineErrorKind={inlineErrorKind}
+              headChangedNotice={headChangedNotice}
               onConnectionRestored={clearReconnectError}
               submitLabel={
                 mode === 'merge' ? t('prReview.merge.merge') : t('prReview.merge.enableAutoMerge')

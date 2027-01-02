@@ -5,12 +5,10 @@ import {
   markServiceFeeAssessmentCharged,
   observeServiceFeeAssessmentRefunds,
   prepareServiceFeeAssessmentDecision,
-  sanitizeServiceFeeAssessmentMetadata,
-  ServiceFeeAssessmentWriteConflictError,
   settleServiceFeeAssessment,
   upsertServiceFeeAssessment,
-  type ServiceFeeAssessmentRecord,
 } from '@kilocode/web-shared/lib/service-fees/assessments';
+import { createMemoryServiceFeeAssessmentStore } from '@kilocode/web-shared/tests/helpers/service-fee-assessment-store.helper';
 import { settleTrustedAutoTopUpInvoice } from '@kilocode/web-shared/lib/service-fees/checkout';
 import {
   SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
@@ -44,83 +42,6 @@ const PAYMENT_INTENT_ID = 'pi_test_1';
 const INVOICE_ID = 'in_test_1';
 const PRODUCT_LINE_ID = 'il_product_1';
 const FEE_LINE_ID = 'il_fee_1';
-
-function cloneRecord(record: ServiceFeeAssessmentRecord): ServiceFeeAssessmentRecord {
-  return { ...record, metadata: { ...record.metadata } };
-}
-
-function createMemoryRefundStore(): ServiceFeeRefundAssessmentStore {
-  const rows = new Map<string, ServiceFeeAssessmentRecord>();
-  const store: ServiceFeeRefundAssessmentStore = {
-    async transact(fn) {
-      return fn(store);
-    },
-    async findByAssessmentKey(assessmentKey) {
-      const row = rows.get(assessmentKey);
-      return row ? cloneRecord(row) : null;
-    },
-    async findByStripeChargeId(stripeChargeId) {
-      const row = [...rows.values()].find(candidate => candidate.stripeChargeId === stripeChargeId);
-      return row ? cloneRecord(row) : null;
-    },
-    async findByStripePaymentIntentId(stripePaymentIntentId) {
-      const row = [...rows.values()].find(
-        candidate => candidate.stripePaymentIntentId === stripePaymentIntentId
-      );
-      return row ? cloneRecord(row) : null;
-    },
-    async findByStripeInvoiceId(stripeInvoiceId) {
-      const row = [...rows.values()].find(
-        candidate => candidate.stripeInvoiceId === stripeInvoiceId
-      );
-      return row ? cloneRecord(row) : null;
-    },
-    async insert(record) {
-      if (rows.has(record.assessmentKey)) {
-        throw new Error(`duplicate assessment_key ${record.assessmentKey}`);
-      }
-      const copy = cloneRecord(record);
-      rows.set(record.assessmentKey, copy);
-      return cloneRecord(copy);
-    },
-    async update(assessmentKey, patch, options) {
-      const existing = rows.get(assessmentKey);
-      if (!existing) throw new Error(`missing ${assessmentKey}`);
-      if (
-        options?.expectedMetadata !== undefined &&
-        JSON.stringify(sanitizeServiceFeeAssessmentMetadata(existing.metadata)) !==
-          JSON.stringify(sanitizeServiceFeeAssessmentMetadata(options.expectedMetadata))
-      ) {
-        throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
-      }
-      if (
-        options?.expectedRefunds !== undefined &&
-        (existing.refundedProductMinor !== options.expectedRefunds.refundedProductMinor ||
-          existing.refundedFeeMinor !== options.expectedRefunds.refundedFeeMinor ||
-          existing.refundedGrossMinor !== options.expectedRefunds.refundedGrossMinor)
-      ) {
-        throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
-      }
-      if (
-        options?.expectedSettledAt !== undefined &&
-        existing.settledAt !== options.expectedSettledAt
-      ) {
-        throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
-      }
-      const next = {
-        ...existing,
-        ...patch,
-        metadata:
-          patch.metadata !== undefined
-            ? sanitizeServiceFeeAssessmentMetadata(patch.metadata)
-            : { ...existing.metadata },
-      };
-      rows.set(assessmentKey, next);
-      return cloneRecord(next);
-    },
-  };
-  return store;
-}
 
 async function persistChargedAssessment(
   store: ServiceFeeRefundAssessmentStore,
@@ -388,7 +309,7 @@ function createStripeMock(
 
 describe('observeServiceFeeChargeRefunded', () => {
   test('maps a no-amount full remaining refund to full product and fee', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistSettledAssessment(store);
     const stripe = createStripeMock();
     const sendAlert = jest.fn(
@@ -422,7 +343,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('records unresolved metadata when credit-note lookup throws and never auto-refunds', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistSettledAssessment(store);
     const stripe = createStripeMock({
       listCreditNotes: async () => {
@@ -460,7 +381,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('records unresolved metadata and never auto-refunds an ambiguous partial charge refund', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistSettledAssessment(store);
     const stripe = createStripeMock();
     const sendAlert = jest.fn(
@@ -499,7 +420,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('applies a supplied trusted Kilo allocation on a partial refund', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistSettledAssessment(store);
     const stripe = createStripeMock();
 
@@ -527,7 +448,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('paginates an incomplete refund list before trusting Kilo refund metadata', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistSettledAssessment(store);
     const first = refund({
       id: 're_page_1',
@@ -579,7 +500,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('resolves the assessment by payment intent or invoice when charge id is not yet linked', async () => {
-    const byPaymentIntent = createMemoryRefundStore();
+    const byPaymentIntent = createMemoryServiceFeeAssessmentStore();
     await persistSettledAssessment(byPaymentIntent, {
       stripeChargeId: null,
       stripePaymentIntentId: PAYMENT_INTENT_ID,
@@ -597,7 +518,7 @@ describe('observeServiceFeeChargeRefunded', () => {
     expect(piResult.status).toBe('full');
     expect(piResult.assessment?.assessmentKey).toBe(ASSESSMENT_KEY);
 
-    const byInvoice = createMemoryRefundStore();
+    const byInvoice = createMemoryServiceFeeAssessmentStore();
     await persistSettledAssessment(byInvoice, {
       stripeChargeId: null,
       stripePaymentIntentId: null,
@@ -618,7 +539,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('uses credit-note line allocation to resolve a previously unresolved partial refund', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistSettledAssessment(store, {
       stripeChargeId: CHARGE_ID,
       stripePaymentIntentId: PAYMENT_INTENT_ID,
@@ -683,7 +604,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('preserves Stripe resource receivers across paginated refund and credit-note observations', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistSettledAssessment(store, {
       stripeChargeId: CHARGE_ID,
       stripePaymentIntentId: PAYMENT_INTENT_ID,
@@ -824,7 +745,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('classifies a fee line by its backing InvoiceItem when line metadata is absent', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistSettledAssessment(store, {
       stripeChargeId: CHARGE_ID,
       stripePaymentIntentId: PAYMENT_INTENT_ID,
@@ -857,7 +778,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('ignores refunds with no matching assessment', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const result = await observeServiceFeeChargeRefunded({
       store,
       charge: charge({
@@ -876,7 +797,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('out-of-order full refund before paid persists gross and converges after settlement', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistChargedAssessment(store);
     const fullCharge = charge({
       amount_refunded: 10_500,
@@ -945,7 +866,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('throws for a credit note that arrives before settlement so Stripe retries', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistChargedAssessment(store);
     const note = creditNote({
       id: 'cn_before_paid',
@@ -981,7 +902,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('pre-settlement full product credit note withholds auto-top-up credits on settlement', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistChargedAssessment(store);
     const note = creditNote({
       id: 'cn_before_paid_full_product',
@@ -1032,7 +953,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('accumulates distinct pre-settlement credit notes without Stripe access', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistChargedAssessment(store);
     const first = creditNote({
       id: 'cn_before_paid_partial_1',
@@ -1080,7 +1001,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('pre-settlement credit note pagination sums lines when amount is absent', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistChargedAssessment(store);
     const firstPageLine = creditNoteLine('cnli_paged_1', PRODUCT_LINE_ID, 1_000);
     const secondPageLine = creditNoteLine('cnli_paged_2', PRODUCT_LINE_ID, 500);
@@ -1122,7 +1043,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('voided pre-settlement credit note releases the settlement gate', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistChargedAssessment(store);
     const note = creditNote({
       id: 'cn_before_paid_voided',
@@ -1179,7 +1100,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('captures pre-settlement credit-note listing failures and keeps the current note gross', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistChargedAssessment(store);
     const note: ServiceFeeCreditNoteObservation = {
       ...creditNote({
@@ -1233,7 +1154,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('voided pre-settlement credit note does not resurrect after post-settlement resolution', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistChargedAssessment(store);
     await store.update(ASSESSMENT_KEY, {
       refundedGrossMinor: 10_500,
@@ -1274,7 +1195,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('post-settlement voided credit note does not carry its ledger gross into refunded gross', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistSettledAssessment(store);
     const voidNote = creditNote({ id: 'cn_post_void_only', status: 'void', lines: [] });
     await store.update(ASSESSMENT_KEY, {
@@ -1306,7 +1227,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('post-settlement voided credit note keeps remaining active ledger gross only', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistSettledAssessment(store);
     const activeNote = creditNote({
       id: 'cn_post_active',
@@ -1348,7 +1269,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('captures non-integer pre-settlement credit-note amounts without dropping the ledger entry', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistChargedAssessment(store);
     const line = {
       ...creditNoteLine('cnli_invalid_amount', PRODUCT_LINE_ID, 1_000),
@@ -1392,7 +1313,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('listCreditNoteLines failures preserve already-persisted pre-settlement amounts', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistChargedAssessment(store);
     const first = creditNote({
       id: 'cn_before_paid_preserved',
@@ -1443,7 +1364,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('merges concurrent pre-settlement credit notes from latest assessment metadata', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistChargedAssessment(store);
     const allEntered = deferred<void>();
     let lineReads = 0;
@@ -1504,7 +1425,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('does not regress pre-settlement charge refund gross from stale credit-note observations', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistChargedAssessment(store);
     await expect(
       observeServiceFeeChargeRefunded({
@@ -1570,7 +1491,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('authoritative voided credit note overrides a delayed active event', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistChargedAssessment(store);
     const activeEvent = creditNote({
       id: 'cn_delayed_active',
@@ -1590,7 +1511,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('captures the failing sibling credit-note id when line listing fails', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistChargedAssessment(store);
     const failing = creditNote({
       id: 'cn_failing_sibling',
@@ -1634,7 +1555,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('accumulates known credit-note line allocations across notes without drift', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistSettledAssessment(store);
     const first = creditNote({
       id: 'cn_a',
@@ -1678,7 +1599,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('short-circuits invoice line lookups when no non-void credit notes exist', async () => {
-    const withoutNotesStore = createMemoryRefundStore();
+    const withoutNotesStore = createMemoryServiceFeeAssessmentStore();
     await persistSettledAssessment(withoutNotesStore);
     const withoutNotesStripe = createStripeMock({ creditNotes: [] });
     const withoutNotesSendAlert = jest.fn(
@@ -1700,7 +1621,7 @@ describe('observeServiceFeeChargeRefunded', () => {
     expect(withoutNotesStripe.invoices.listLineItems).not.toHaveBeenCalled();
     expect(withoutNotesStripe.creditNotes.listLineItems).not.toHaveBeenCalled();
 
-    const voidNoteStore = createMemoryRefundStore();
+    const voidNoteStore = createMemoryServiceFeeAssessmentStore();
     await persistSettledAssessment(voidNoteStore);
     const voidNote = creditNote({ id: 'cn_void_only', status: 'void', lines: [] });
     const voidNoteStripe = createStripeMock({ creditNotes: [voidNote] });
@@ -1724,7 +1645,7 @@ describe('observeServiceFeeChargeRefunded', () => {
   });
 
   test('runs independent credit-note and invoice line Stripe lookups concurrently', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistSettledAssessment(store);
     const firstNote = creditNote({ id: 'cn_parallel_a', lines: [], hasMore: true });
     const secondNote = creditNote({ id: 'cn_parallel_b', lines: [], hasMore: true });
@@ -1921,7 +1842,7 @@ describe('isServiceFeeOnlyRefundedCharge', () => {
   });
 
   test('does not throw ServiceFeeObservationNotReadyError for an unsettled pre_activation assessment', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await store.insert({
       assessmentKey: 'invoice:in_pre_act_unsettled',
       version: '2026-11-01-v1',
@@ -1973,7 +1894,7 @@ describe('isServiceFeeOnlyRefundedCharge', () => {
   });
 
   test('settled charge refund retries keep the larger persisted gross', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistSettledAssessment(store);
     await store.update(ASSESSMENT_KEY, { refundedGrossMinor: 3_000 });
 
@@ -1991,7 +1912,7 @@ describe('isServiceFeeOnlyRefundedCharge', () => {
   });
 
   test('pre-settlement credit-note overlap survives delayed complete updates and missing refund amounts', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistChargedAssessment(store);
     await expect(
       observeServiceFeeChargeRefunded({
@@ -2062,7 +1983,7 @@ describe('isServiceFeeOnlyRefundedCharge', () => {
   });
 
   test('authoritative credit-note list preserves ledger entries committed after its snapshot', async () => {
-    const store = createMemoryRefundStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     await persistChargedAssessment(store);
     const first = creditNote({
       id: 'cn_committed_first',

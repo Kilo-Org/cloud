@@ -1,5 +1,4 @@
 import { TRPCError } from '@trpc/server';
-import type { Organization } from '@kilocode/db/schema';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import {
@@ -28,18 +27,6 @@ export async function readCachedOrganizationEntitlementClassification(
   fromDb?: DrizzleConnection
 ): Promise<EffectiveOrganizationEntitlement | null> {
   return readCachedOrganizationEntitlement(organizationId, fromDb);
-}
-
-export async function classifyOrganizationWithBillingParent(
-  organization: Organization
-): Promise<EffectiveOrganizationEntitlement> {
-  return (
-    (await readOrganizationEntitlementClassification(organization.id)) ?? {
-      billingOrganization: null,
-      hasEntitlement: false,
-      isTrialExpiredForEnforcement: true,
-    }
-  );
 }
 
 async function getOrganizationEntitlementClassification(organizationId: string) {

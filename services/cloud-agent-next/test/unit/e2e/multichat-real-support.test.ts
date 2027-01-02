@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { test } from 'vitest';
 import jwt from 'jsonwebtoken';
+import { WebSocketServer } from 'ws';
 import {
   CheckError,
   mintBootstrapToken,
@@ -10,6 +11,8 @@ import {
   assertNativeHoldOverlap,
   assertNoNativeCompletion,
   hasNativeCancellation,
+  observe,
+  type Runtime,
   type NativeHold,
   type NativeTurn,
   type Part,
@@ -321,3 +324,55 @@ for (const finish of ['stop', 'end_turn', 'length', 'unknown']) {
     assert.throws(() => assertNoNativeCompletion(turn, hold), CheckError);
   });
 }
+
+void test('stream validation failure is not overwritten by the generic close handler', async () => {
+  const authority = new AbortController();
+  const server = new WebSocketServer({ port: 0 });
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const address = server.address();
+  assert(typeof address === 'object' && address !== null);
+  let closed!: () => void;
+  const serverClosed = new Promise<void>(resolve => {
+    closed = resolve;
+  });
+  server.on('connection', socket => {
+    socket.on('close', closed);
+    socket.send('not json');
+  });
+  const runtime = {
+    auth: { userId },
+    devVars: { NEXTAUTH_SECRET: secret },
+    base: { worker: `http://127.0.0.1:${address.port}` },
+    signal: authority.signal,
+    record() {},
+  } as unknown as Runtime;
+  const chat = {
+    label: 'unit',
+    cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+    kiloSessionId: 'ses_00000000000000000000000001',
+  };
+  try {
+    const observing = observe(runtime, chat).then(
+      observer => {
+        try {
+          observer.healthy();
+          return undefined;
+        } catch (error) {
+          return error;
+        } finally {
+          observer.close();
+        }
+      },
+      (error: unknown) => error
+    );
+    await serverClosed;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const error = await observing;
+    assert(error instanceof CheckError);
+    assert.match(error.message, /invalid stream frame or evidence write failure/);
+  } finally {
+    authority.abort();
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});

@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
+import type { DrizzleClient } from '@kilocode/db/client';
 import { device_sessions, kilocode_users } from '@kilocode/db/schema';
 import { signModernKiloToken } from '../../src/kilo-token-policy';
 import {
@@ -8,6 +8,7 @@ import {
   renewRuntimeAuthorization,
   RuntimeAuthorizationRevokedError,
 } from '../../src/runtime-authorization';
+import { closeLocalPostgresClient, createLocalPostgresClient } from './local-postgres';
 
 const secret = 'runtime-authorization-postgres-test-secret';
 
@@ -15,20 +16,15 @@ let client: DrizzleClient;
 const createdUserIds: string[] = [];
 
 beforeAll(async () => {
-  const connectionString = process.env.POSTGRES_URL;
-  if (!connectionString) throw new Error('Set POSTGRES_URL to a local test database');
-  if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(connectionString).hostname)) {
-    throw new Error('The runtime authorization tests require a local PostgreSQL database');
-  }
-  client = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
+  client = createLocalPostgresClient('runtime authorization tests');
 });
 
 afterAll(async () => {
-  if (!client) return;
-  if (createdUserIds.length > 0) {
-    await client.db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
-  }
-  await client.pool.end();
+  await closeLocalPostgresClient(client, async () => {
+    if (createdUserIds.length > 0) {
+      await client.db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
+    }
+  });
 });
 
 async function insertUser(pepper: string): Promise<string> {

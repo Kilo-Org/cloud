@@ -68,7 +68,10 @@ let mockPreviewMutateAsync: (input: unknown) => Promise<unknown> = async () => (
   accepted: [],
   rejected: [],
 });
-let mockSubmitMutateAsync: (input: unknown) => Promise<unknown> = async () => undefined;
+let mockSubmitMutateAsync: (input: unknown) => Promise<unknown> = async () => [
+  { status: 'enqueued', requestId: 'request-1' },
+];
+const mockSubmitInputs: unknown[] = [];
 let mockSubmitPending = false;
 let mockToastSuccess: jest.MockedFunction<typeof sonnerToast.success>;
 let mockToastError: jest.MockedFunction<typeof sonnerToast.error>;
@@ -175,7 +178,10 @@ jest.mock('@tanstack/react-query', () => ({
     if (name === 'submit') {
       return {
         mutate: jest.fn(),
-        mutateAsync: (input: unknown) => mockSubmitMutateAsync(input),
+        mutateAsync: (input: unknown) => {
+          mockSubmitInputs.push(input);
+          return mockSubmitMutateAsync(input);
+        },
         isPending: mockSubmitPending,
         reset: jest.fn(),
         error: null,
@@ -587,7 +593,8 @@ describe('DeletionQueueContent email filter', () => {
     mockAttentionGroups = [];
     mockParseDeletionEntries = () => [];
     mockPreviewMutateAsync = async () => ({ accepted: [], rejected: [] });
-    mockSubmitMutateAsync = async () => undefined;
+    mockSubmitMutateAsync = async () => [{ status: 'enqueued', requestId: 'request-1' }];
+    mockSubmitInputs.length = 0;
     mockSubmitPending = false;
     const { toast } = await import('sonner');
     mockToastSuccess = jest.mocked(toast.success);
@@ -867,14 +874,21 @@ describe('DeletionQueueContent email filter', () => {
     expect(dom.container.textContent).not.toContain('safe to retry now');
   });
 
-  async function openPreviewedAddDialog(deferred: { promise: Promise<void> }): Promise<void> {
+  async function openPreviewedAddDialog(deferred: { promise: Promise<unknown> }): Promise<void> {
     await renderWithSearchParams();
     await clickButton('Add requests');
     mockParseDeletionEntries = text =>
       text.trim() ? [{ email: text.trim(), pylonTicket: '1234' }] : [];
     await typeInto(getTextarea('deletion-entries'), 'customer@example.com');
     mockPreviewMutateAsync = async () => ({
-      accepted: [{ email: 'customer@example.com', pylonTicket: '1234', warnings: [] }],
+      accepted: [
+        {
+          email: 'customer@example.com',
+          pylonTicket: '1234',
+          warnings: [],
+          userId: 'previewed-user-id',
+        },
+      ],
       rejected: [],
     });
     await clickButton('Preview');
@@ -891,12 +905,221 @@ describe('DeletionQueueContent email filter', () => {
     await typeInto(getTextarea('deletion-entries'), 'customer@example.com\nother@example.com');
   }
 
+  it('forwards previewed user IDs for email entries and omits them for ticket-only entries', async () => {
+    await renderWithSearchParams();
+    await clickButton('Add requests');
+    mockParseDeletionEntries = text =>
+      text.trim()
+        ? [
+            { email: 'customer@example.com', pylonTicket: '1234' },
+            { email: 'absent@example.com', pylonTicket: '9999' },
+            { email: '', pylonTicket: '5678' },
+          ]
+        : [];
+    await typeInto(
+      getTextarea('deletion-entries'),
+      'customer@example.com\nabsent@example.com\n#5678'
+    );
+    mockPreviewMutateAsync = async () => ({
+      accepted: [
+        {
+          email: 'customer@example.com',
+          pylonTicket: '1234',
+          warnings: [],
+          userId: 'previewed-user-id',
+        },
+        {
+          email: 'absent@example.com',
+          pylonTicket: '9999',
+          warnings: [],
+          userId: null,
+        },
+        { email: '', pylonTicket: '5678', warnings: [], userId: null },
+      ],
+      rejected: [],
+    });
+    await clickButton('Preview');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await clickButton('Confirm submit');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockSubmitInputs).toEqual([
+      {
+        entries: [
+          {
+            email: 'customer@example.com',
+            pylonTicket: '1234',
+            trustedUserId: 'previewed-user-id',
+          },
+          {
+            email: 'absent@example.com',
+            pylonTicket: '9999',
+            trustedUserId: null,
+          },
+          { email: '', pylonTicket: '5678' },
+        ],
+      },
+    ]);
+  });
+
+  it('does not restore a stale preview response after a failed submit clears it', async () => {
+    await renderWithSearchParams();
+    await clickButton('Add requests');
+    mockParseDeletionEntries = text =>
+      text.trim() ? [{ email: text.trim(), pylonTicket: '1234' }] : [];
+    await typeInto(getTextarea('deletion-entries'), 'customer@example.com');
+    mockPreviewMutateAsync = async () => ({
+      accepted: [
+        {
+          email: 'customer@example.com',
+          pylonTicket: '1234',
+          warnings: [],
+          userId: 'previewed-user-id',
+        },
+      ],
+      rejected: [],
+    });
+    await clickButton('Preview');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(dom.container.textContent).toContain('Accepted (1)');
+
+    const stalePreview = createDeferred<unknown>();
+    mockPreviewMutateAsync = () => stalePreview.promise;
+    await clickButton('Preview');
+    mockSubmitMutateAsync = async () => [{ status: 'invalid', code: 'user_hint_mismatch' }];
+    await clickButton('Confirm submit');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(dom.container.textContent).not.toContain('Accepted (1)');
+
+    await act(async () => {
+      stalePreview.resolve({
+        accepted: [
+          {
+            email: 'customer@example.com',
+            pylonTicket: '1234',
+            warnings: [],
+            userId: 'previewed-user-id',
+          },
+        ],
+        rejected: [],
+      });
+      await stalePreview.promise;
+      await Promise.resolve();
+    });
+
+    expect(dom.container.textContent).not.toContain('Accepted (1)');
+  });
+
+  it('surfaces invalid submit results, clears the stale preview, and keeps the dialog open', async () => {
+    await renderWithSearchParams();
+    await clickButton('Add requests');
+    mockParseDeletionEntries = text =>
+      text.trim() ? [{ email: text.trim(), pylonTicket: '1234' }] : [];
+    await typeInto(getTextarea('deletion-entries'), 'customer@example.com');
+    mockPreviewMutateAsync = async () => ({
+      accepted: [
+        {
+          email: 'customer@example.com',
+          pylonTicket: '1234',
+          warnings: [],
+          userId: 'previewed-user-id',
+        },
+      ],
+      rejected: [],
+    });
+    await clickButton('Preview');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    mockSubmitMutateAsync = async () => [{ status: 'invalid', code: 'user_hint_mismatch' }];
+
+    await clickButton('Confirm submit');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockToastError).toHaveBeenCalledWith(
+      'Some requests could not be submitted: user_hint_mismatch'
+    );
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    expect(mockQueryClient.invalidateQueries).not.toHaveBeenCalled();
+    expect(dom.container.querySelector('#deletion-entries')).not.toBeNull();
+    expect(dom.container.textContent).not.toContain('Accepted (1)');
+  });
+
+  it('refreshes the list on partial submit success without showing the success toast', async () => {
+    await renderWithSearchParams();
+    await clickButton('Add requests');
+    mockParseDeletionEntries = text =>
+      text.trim()
+        ? [
+            { email: 'customer@example.com', pylonTicket: '1234' },
+            { email: 'other@example.com', pylonTicket: '5678' },
+          ]
+        : [];
+    await typeInto(getTextarea('deletion-entries'), 'customer@example.com\nother@example.com');
+    mockPreviewMutateAsync = async () => ({
+      accepted: [
+        {
+          email: 'customer@example.com',
+          pylonTicket: '1234',
+          warnings: [],
+          userId: 'previewed-user-id',
+        },
+        {
+          email: 'other@example.com',
+          pylonTicket: '5678',
+          warnings: [],
+          userId: 'other-user-id',
+        },
+      ],
+      rejected: [],
+    });
+    await clickButton('Preview');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    mockSubmitMutateAsync = async () => [
+      { status: 'enqueued', requestId: 'request-1' },
+      { status: 'invalid', code: 'user_hint_mismatch' },
+    ];
+
+    await clickButton('Confirm submit');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockToastError).toHaveBeenCalledWith(
+      'Some requests could not be submitted: user_hint_mismatch'
+    );
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    expect(mockQueryClient.invalidateQueries).toHaveBeenCalledTimes(2);
+    expect(dom.container.querySelector('#deletion-entries')).not.toBeNull();
+  });
+
   it('keeps submit success feedback when the draft changes during an in-flight submission', async () => {
-    const deferred = createDeferred<void>();
+    const deferred = createDeferred<unknown>();
     await openPreviewedAddDialog(deferred);
 
     await act(async () => {
-      deferred.resolve();
+      deferred.resolve([{ status: 'enqueued', requestId: 'request-1' }]);
       await deferred.promise;
       await Promise.resolve();
     });
@@ -906,7 +1129,7 @@ describe('DeletionQueueContent email filter', () => {
   });
 
   it('keeps submit error feedback when the draft changes during an in-flight submission', async () => {
-    const deferred = createDeferred<void>();
+    const deferred = createDeferred<unknown>();
     await openPreviewedAddDialog(deferred);
 
     await act(async () => {

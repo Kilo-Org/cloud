@@ -25,10 +25,7 @@ import {
   parseGitLabManualRepositoryId,
   parseLegacyGitLabProjectId,
 } from '@/lib/code-reviews/core/repository-selection';
-import {
-  classifyCodeReviewActionRequiredFailure,
-  isRepositoryCloneTimeoutMessage,
-} from '@kilocode/app-shared/code-review';
+import { classifyCodeReviewActionRequiredFailure } from '@kilocode/app-shared/code-review';
 import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
   CODE_REVIEW_ACTION_REQUIRED_RUNTIME_STATE_KEY,
@@ -67,13 +64,6 @@ type DisableCodeReviewForActionRequiredFailureArgs = {
   platformProjectId?: number | string | null;
   reason: CodeReviewActionRequiredReason;
   errorMessage: string;
-};
-
-type DisableCodeReviewForRepeatedCloneTimeoutsTodayArgs = {
-  owner: Owner;
-  platform: CodeReviewPlatform;
-  reviewId: string;
-  errorMessage?: string | null;
 };
 
 type MarkActionRequiredEmailSentArgs = {
@@ -507,14 +497,4 @@ export async function disableCodeReviewForActionRequiredFailure(
 ): Promise<void> {
   const shouldSendEmail = await persistActionRequiredDisable(args);
   await sendAndMarkActionRequiredEmailNotifications(args, shouldSendEmail);
-}
-
-export async function disableCodeReviewForRepeatedCloneTimeoutsToday(
-  args: DisableCodeReviewForRepeatedCloneTimeoutsTodayArgs
-): Promise<CodeReviewActionRequiredReason | null> {
-  if (!isRepositoryCloneTimeoutMessage(args.errorMessage)) return null;
-
-  // Temporarily disabled until after focus week: this is too sensitive to
-  // GitHub clone outages and could disable many cloud reviews at once.
-  return null;
 }

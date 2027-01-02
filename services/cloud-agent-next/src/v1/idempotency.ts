@@ -1,9 +1,11 @@
 import {
   admitOperation,
+  classifyExistingOperationRow,
   formatSandboxV1OperationKey,
   getOperation,
   MAX_CANONICAL_RESULT_BYTES,
   settleOperation,
+  type ExistingOperationClassification,
 } from '@kilocode/db/operation-ledger';
 import { z } from 'zod';
 import { hashToSandboxId } from '../sandbox-id.js';
@@ -192,24 +194,17 @@ type ExistingAdmission = Extract<
   }
 >;
 
-function liveDuplicateFromSnapshot(
-  row: Awaited<ReturnType<typeof getOperation>> | null,
-  request: IdempotencyRequest,
-  requestSha256: string,
-  nowMs: number
+function duplicateFromClassification(
+  row: NonNullable<Awaited<ReturnType<typeof getOperation>>>,
+  classification: ExistingOperationClassification
 ): ExistingAdmission | null {
-  if (!row) return null;
-  if (Date.parse(row.expires_at) < nowMs) return null;
-  if (row.organization_id !== (request.orgId ?? null)) return null;
-  if (row.canonical_result?.requestSha256 !== requestSha256) return null;
-  const leaseExpiresAt = Date.parse(row.lease_expires_at);
-  switch (row.status) {
-    case 'completed':
+  switch (classification) {
+    case 'duplicate_settled':
       return { admission: 'duplicate_settled', row };
-    case 'admitted':
-      return leaseExpiresAt >= nowMs ? { admission: 'duplicate_in_flight', row } : null;
-    case 'reconcile_pending':
-      return leaseExpiresAt >= nowMs ? { admission: 'duplicate_reconcile_in_progress', row } : null;
+    case 'duplicate_in_flight':
+      return { admission: 'duplicate_in_flight', row };
+    case 'duplicate_reconcile_in_progress':
+      return { admission: 'duplicate_reconcile_in_progress', row };
     default:
       return null;
   }
@@ -233,8 +228,16 @@ export async function claimIdempotency(
     domain: 'sandbox_v1',
     operationKey,
   });
-  const duplicate = liveDuplicateFromSnapshot(existing, request, requestSha256, Date.now());
-  if (duplicate) return duplicateClaim(env, request, duplicate);
+  if (existing) {
+    const classification = classifyExistingOperationRow(existing, {
+      orgId: request.orgId ?? null,
+      expectedCanonicalField: { key: 'requestSha256', value: requestSha256 },
+      retryFailed: true,
+      now: new Date(Date.now()),
+    });
+    const duplicate = duplicateFromClassification(existing, classification);
+    if (duplicate) return duplicateClaim(env, request, duplicate);
+  }
 
   const claimToken = crypto.randomUUID();
   const claim = await admitOperation(db, {

@@ -7,6 +7,7 @@ import {
   HOSTED_DELETE_INTENT,
   MANAGED_PERSONAL_SESSION_DELETE_INTENT,
   admitOperation,
+  classifyExistingOperationRow,
   getOperation,
   isGenerationPinnedSessionDeleteRow,
   OPERATION_STATUS_ADMITTED,
@@ -179,6 +180,9 @@ describe('session-delete operation ledger contracts', () => {
     expect(readQuery.params).toContain(MANAGED_PERSONAL_SESSION_DELETE_INTENT);
     expect(readQuery.sql).toContain('coalesce(');
     expect(readQuery.sql).toContain(`'generation'`);
+    expect(readQuery.params).toContain('sandbox_v1');
+    expect(readQuery.params).toContain(OPERATION_STATUS_ADMITTED);
+    expect(readQuery.params).toContain(OPERATION_STATUS_RECONCILE_PENDING);
 
     const admitDb = {
       insert: () => ({
@@ -203,6 +207,62 @@ describe('session-delete operation ledger contracts', () => {
       leaseSeconds: 120,
     });
     expect(result.admission).toBe('duplicate_in_flight');
+  });
+
+  it('classifies live sandbox claims past retention as in progress', () => {
+    const now = new Date();
+    const nowMs = now.getTime();
+    const sandboxRow = {
+      id: '66666666-6666-4666-8666-666666666666',
+      kilo_user_id: 'user_1',
+      organization_id: null,
+      domain: 'sandbox_v1',
+      operation_key: 'exec:key-1',
+      intent: 'exec',
+      resource_key: null,
+      provider_ref: null,
+      taxonomy: 'reconcile-first',
+      status: OPERATION_STATUS_ADMITTED,
+      outcome_code: null,
+      canonical_result: { requestSha256: 'hash' },
+      settled_at: null,
+      admitted_at: new Date(nowMs - 120_000).toISOString(),
+      lease_expires_at: new Date(nowMs + 60_000).toISOString(),
+      expires_at: new Date(nowMs - 60_000).toISOString(),
+    } as Parameters<typeof classifyExistingOperationRow>[0];
+    const options = {
+      orgId: null,
+      expectedCanonicalField: { key: 'requestSha256', value: 'hash' },
+      retryFailed: true,
+      now,
+    };
+
+    expect(classifyExistingOperationRow(sandboxRow, options)).toBe('duplicate_in_flight');
+    expect(
+      classifyExistingOperationRow(
+        { ...sandboxRow, status: OPERATION_STATUS_RECONCILE_PENDING },
+        options
+      )
+    ).toBe('duplicate_reconcile_in_progress');
+    expect(
+      classifyExistingOperationRow(
+        {
+          ...sandboxRow,
+          status: OPERATION_STATUS_COMPLETED,
+        },
+        options
+      )
+    ).toBe('expired');
+    expect(
+      classifyExistingOperationRow(
+        {
+          ...sandboxRow,
+          expires_at: new Date(nowMs + 60_000).toISOString(),
+          lease_expires_at: new Date(nowMs - 1).toISOString(),
+        },
+        options
+      )
+    ).toBe('takeover_admitted');
   });
 
   it('parses only valid session-delete progress rows', () => {

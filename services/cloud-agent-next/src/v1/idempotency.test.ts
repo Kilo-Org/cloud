@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as OperationLedgerModule from '@kilocode/db/operation-ledger';
 import type { Env } from '../types.js';
 import { claimIdempotency, requestHash, type IdempotencyClaim } from './idempotency.js';
 
@@ -21,14 +22,18 @@ vi.mock('../sandbox-id.js', () => ({
 vi.mock('../sandbox-control/stub.js', () => ({
   getSandboxControlStub: mocks.getStub,
 }));
-vi.mock('@kilocode/db/operation-ledger', () => ({
-  MAX_CANONICAL_RESULT_BYTES: 4096,
-  formatSandboxV1OperationKey: (input: { operation: string; key: string }) =>
-    `${input.operation}:${input.key}`,
-  getOperation: mocks.getOperation,
-  admitOperation: mocks.admit,
-  settleOperation: mocks.settle,
-}));
+vi.mock('@kilocode/db/operation-ledger', async importOriginal => {
+  const actual = await importOriginal<typeof OperationLedgerModule>();
+  return {
+    MAX_CANONICAL_RESULT_BYTES: 4096,
+    formatSandboxV1OperationKey: (input: { operation: string; key: string }) =>
+      `${input.operation}:${input.key}`,
+    getOperation: mocks.getOperation,
+    admitOperation: mocks.admit,
+    settleOperation: mocks.settle,
+    classifyExistingOperationRow: actual.classifyExistingOperationRow,
+  };
+});
 
 const env = {
   WORKSPACE_ARTIFACTS_BUCKET: {
@@ -341,6 +346,7 @@ function ledgerRow(
   const now = Date.now();
   return {
     id: 'row-1',
+    domain: 'sandbox_v1',
     organization_id: null,
     status: 'completed',
     expires_at: new Date(now + 60_000).toISOString(),
@@ -460,6 +466,30 @@ describe('v1 idempotency read-only fast path', () => {
     }
   );
 
+  it.each(['admitted', 'reconcile_pending'] as const)(
+    'answers a %s live lease past retention as in progress without admission',
+    async status => {
+      const requestSha256 = await requestHash(baseRequest.intent);
+      const past = new Date(Date.now() - 60_000).toISOString();
+      const future = new Date(Date.now() + 60_000).toISOString();
+      mocks.getOperation.mockResolvedValue(
+        ledgerRow(requestSha256, {
+          status,
+          expires_at: past,
+          lease_expires_at: future,
+          canonical_result: { requestSha256 },
+        })
+      );
+
+      await expect(claimIdempotency(env, baseRequest)).rejects.toMatchObject({
+        status: 409,
+        code: 'idempotency_in_progress',
+        options: { retryable: true, retryAfterSeconds: 1 },
+      });
+      expect(mocks.admit).not.toHaveBeenCalled();
+    }
+  );
+
   it('keeps expiry and lease boundaries aligned with admission', async () => {
     const fixed = 1_900_000_000_000;
     vi.spyOn(Date, 'now').mockReturnValue(fixed);
@@ -539,11 +569,11 @@ describe('v1 idempotency read-only fast path', () => {
         }),
       ],
       [
-        'live lease past retention',
+        'expired retention and lease',
         ledgerRow(requestSha256, {
           status: 'admitted',
           expires_at: past,
-          lease_expires_at: future,
+          lease_expires_at: past,
           canonical_result: { requestSha256, resourceId: 'resource-1' },
         }),
       ],

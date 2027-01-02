@@ -799,11 +799,17 @@ export async function admitOperation(
   return runInTransaction(database, tx => admitOperationInTransaction(tx, input));
 }
 
-/** Read an unexpired operation or a hosted teardown whose runtime identity is pinned. */
+/** SQL predicate for a live non-terminal sandbox claim past its retention timestamp. */
+function liveSandboxClaimSql(nowIso: string): SQL {
+  return sql`(${operation_ledgers.domain} = ${'sandbox_v1'} AND ${inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES)} AND ${operation_ledgers.lease_expires_at} >= ${nowIso}::timestamptz)`;
+}
+
+/** Read an unexpired operation, a live sandbox claim, or a generation-pinned teardown. */
 export async function getOperation(
   database: LedgerDatabase,
   input: { userId: string; domain: string; operationKey: string }
 ): Promise<OperationLedgerRow | null> {
+  const nowIso = new Date().toISOString();
   const [row] = await database
     .select()
     .from(operation_ledgers)
@@ -812,7 +818,7 @@ export async function getOperation(
         eq(operation_ledgers.kilo_user_id, input.userId),
         eq(operation_ledgers.domain, input.domain),
         eq(operation_ledgers.operation_key, input.operationKey),
-        sql`(${operation_ledgers.expires_at} >= ${new Date().toISOString()}::timestamptz OR (${generationPinnedSessionDeleteSql()}))`
+        sql`(${operation_ledgers.expires_at} >= ${nowIso}::timestamptz OR (${generationPinnedSessionDeleteSql()}) OR ${liveSandboxClaimSql(nowIso)})`
       )
     )
     .limit(1);
@@ -884,6 +890,84 @@ async function admitOperationInTransaction(
   return evaluateExistingRow(tx, existing[0], input, now);
 }
 
+export type ExistingOperationClassification =
+  | 'expired'
+  | 'organization_mismatch'
+  | 'canonical_mismatch'
+  | 'retry_failed'
+  | 'duplicate_in_flight'
+  | 'takeover_admitted'
+  | 'duplicate_reconcile_in_progress'
+  | 'claim_reconcile'
+  | 'duplicate_settled'
+  | 'unknown_status';
+
+function hasLiveSandboxClaim(
+  row: Pick<OperationLedgerRow, 'domain' | 'status' | 'lease_expires_at'>,
+  nowMs: number
+): boolean {
+  return (
+    row.domain === 'sandbox_v1' &&
+    (OPERATION_NON_TERMINAL_STATUSES as readonly string[]).includes(row.status) &&
+    new Date(row.lease_expires_at).getTime() >= nowMs
+  );
+}
+
+/**
+ * Canonical disposition of an existing ledger row for admission and read-only
+ * replay. Expired rows are reclaimable unless they are a live sandbox claim (or
+ * a generation-pinned session delete), which stays classified as in flight.
+ */
+export function classifyExistingOperationRow(
+  row: OperationLedgerRow,
+  options: {
+    orgId?: string | null;
+    expectedCanonicalField?: { key: string; value: unknown };
+    retryFailed?: boolean;
+    now: Date;
+  }
+): ExistingOperationClassification {
+  const nowMs = options.now.getTime();
+  const leaseExpiresAt = new Date(row.lease_expires_at).getTime();
+  const liveSandboxClaim = hasLiveSandboxClaim(row, nowMs);
+  if (
+    !isGenerationPinnedSessionDeleteRow(row) &&
+    !liveSandboxClaim &&
+    new Date(row.expires_at).getTime() < nowMs
+  ) {
+    return 'expired';
+  }
+
+  // An operation's identity includes its organization scope, which the
+  // uniqueness key does not. A row stored in another scope belongs to a
+  // different operation, so it is reported before any status is classified.
+  if (row.organization_id !== (options.orgId ?? null)) {
+    return 'organization_mismatch';
+  }
+
+  const expected = options.expectedCanonicalField;
+  if (expected && row.canonical_result?.[expected.key] !== expected.value) {
+    return 'canonical_mismatch';
+  }
+
+  if (row.status === OPERATION_STATUS_FAILED && options.retryFailed) {
+    return 'retry_failed';
+  }
+  if (row.status === OPERATION_STATUS_ADMITTED) {
+    return leaseExpiresAt >= nowMs ? 'duplicate_in_flight' : 'takeover_admitted';
+  }
+  if (row.status === OPERATION_STATUS_RECONCILE_PENDING) {
+    // A live reconciliation lease means another retry already claimed it and
+    // is reconciling; the caller must surface an in-progress response and must
+    // not run the effect.
+    return liveSandboxClaim || leaseExpiresAt > nowMs
+      ? 'duplicate_reconcile_in_progress'
+      : 'claim_reconcile';
+  }
+  if (row.status === OPERATION_STATUS_COMPLETED) return 'duplicate_settled';
+  return 'unknown_status';
+}
+
 async function evaluateExistingRow(
   tx: LedgerTransaction,
   row: OperationLedgerRow,
@@ -891,108 +975,93 @@ async function evaluateExistingRow(
   now: Date
 ): Promise<AdmitOperationResult> {
   const nowMs = now.getTime();
-  const leaseExpiresAt = new Date(row.lease_expires_at).getTime();
-  const hasLiveSandboxClaim =
-    row.domain === 'sandbox_v1' &&
-    OPERATION_NON_TERMINAL_STATUSES.some(status => status === row.status) &&
-    leaseExpiresAt >= nowMs;
-  if (
-    !isGenerationPinnedSessionDeleteRow(row) &&
-    !hasLiveSandboxClaim &&
-    new Date(row.expires_at).getTime() < nowMs
-  ) {
-    await tx.delete(operation_ledgers).where(eq(operation_ledgers.id, row.id));
-    const [fresh] = await tx
-      .insert(operation_ledgers)
-      .values(admissionInsertValues(input, now))
-      .returning();
-    if (!fresh) {
-      throw new Error('Operation ledger re-insert returned no row');
+  const classification = classifyExistingOperationRow(row, {
+    orgId: input.orgId ?? null,
+    expectedCanonicalField: input.expectedCanonicalField,
+    retryFailed: input.retryFailed,
+    now,
+  });
+
+  switch (classification) {
+    case 'expired': {
+      await tx.delete(operation_ledgers).where(eq(operation_ledgers.id, row.id));
+      const [fresh] = await tx
+        .insert(operation_ledgers)
+        .values(admissionInsertValues(input, now))
+        .returning();
+      if (!fresh) {
+        throw new Error('Operation ledger re-insert returned no row');
+      }
+      return { admission: 'admitted', row: fresh };
     }
-    return { admission: 'admitted', row: fresh };
-  }
-
-  // An operation's identity includes its organization scope, which the
-  // uniqueness key does not. A row stored in another scope belongs to a
-  // different operation, so it is reported before any status is classified.
-  if (row.organization_id !== (input.orgId ?? null)) {
-    return { admission: 'organization_mismatch' };
-  }
-
-  const expected = input.expectedCanonicalField;
-  if (expected && row.canonical_result?.[expected.key] !== expected.value) {
-    if (row.domain === 'sandbox_v1') logSandboxLedgerRefusal('admit', 'canonical_mismatch');
-    return { admission: 'canonical_mismatch', row };
-  }
-
-  if (row.status === OPERATION_STATUS_FAILED && input.retryFailed) {
-    // The row lock serializes retries, so only one can clear the failure.
-    const [retried] = await tx
-      .update(operation_ledgers)
-      .set({
-        status: OPERATION_STATUS_ADMITTED,
-        outcome_code: null,
-        settled_at: null,
-        lease_expires_at: new Date(nowMs + input.leaseSeconds * 1000).toISOString(),
-        canonical_result: claimedCanonicalResult(row, input.claimToken),
-      })
-      .where(eq(operation_ledgers.id, row.id))
-      .returning();
-    return { admission: 'takeover', row: retried };
-  }
-
-  if (row.status === OPERATION_STATUS_ADMITTED) {
-    if (leaseExpiresAt >= nowMs) {
+    case 'organization_mismatch':
+      return { admission: 'organization_mismatch' };
+    case 'canonical_mismatch':
+      if (row.domain === 'sandbox_v1') logSandboxLedgerRefusal('admit', 'canonical_mismatch');
+      return { admission: 'canonical_mismatch', row };
+    case 'retry_failed': {
+      // The row lock serializes retries, so only one can clear the failure.
+      const [retried] = await tx
+        .update(operation_ledgers)
+        .set({
+          status: OPERATION_STATUS_ADMITTED,
+          outcome_code: null,
+          settled_at: null,
+          lease_expires_at: new Date(nowMs + input.leaseSeconds * 1000).toISOString(),
+          canonical_result: claimedCanonicalResult(row, input.claimToken),
+        })
+        .where(eq(operation_ledgers.id, row.id))
+        .returning();
+      return { admission: 'takeover', row: retried };
+    }
+    case 'duplicate_in_flight':
       return { admission: 'duplicate_in_flight', row };
-    }
-    // Compare-and-set lease takeover: renew only while the lease is still expired.
-    const renewedLease = new Date(nowMs + input.leaseSeconds * 1000).toISOString();
-    const [renewed] = await tx
-      .update(operation_ledgers)
-      .set({
-        lease_expires_at: renewedLease,
-        canonical_result: claimedCanonicalResult(row, input.claimToken),
-      })
-      .where(
-        and(
-          eq(operation_ledgers.id, row.id),
-          eq(operation_ledgers.status, OPERATION_STATUS_ADMITTED),
-          sql`${operation_ledgers.lease_expires_at} < ${now.toISOString()}::timestamptz`
+    case 'takeover_admitted': {
+      // Compare-and-set lease takeover: renew only while the lease is still expired.
+      const renewedLease = new Date(nowMs + input.leaseSeconds * 1000).toISOString();
+      const [renewed] = await tx
+        .update(operation_ledgers)
+        .set({
+          lease_expires_at: renewedLease,
+          canonical_result: claimedCanonicalResult(row, input.claimToken),
+        })
+        .where(
+          and(
+            eq(operation_ledgers.id, row.id),
+            eq(operation_ledgers.status, OPERATION_STATUS_ADMITTED),
+            sql`${operation_ledgers.lease_expires_at} < ${now.toISOString()}::timestamptz`
+          )
         )
-      )
-      .returning();
-    return { admission: 'takeover', row: renewed ?? row };
-  }
-
-  if (row.status === OPERATION_STATUS_RECONCILE_PENDING) {
-    // A live reconciliation lease means another retry already claimed it and
-    // is reconciling; the caller must surface an in-progress response and must
-    // not run the effect.
-    if (hasLiveSandboxClaim || leaseExpiresAt > nowMs) {
+        .returning();
+      return { admission: 'takeover', row: renewed ?? row };
+    }
+    case 'duplicate_reconcile_in_progress':
       return { admission: 'duplicate_reconcile_in_progress', row };
-    }
-    // Compare-and-set lease claim: reconcile only while the lease is still
-    // claimable. The row lock serializes concurrent claims; the CAS guards a
-    // claim renewed between the read and the update.
-    const claimedLease = new Date(nowMs + input.leaseSeconds * 1000).toISOString();
-    const [claimed] = await tx
-      .update(operation_ledgers)
-      .set({
-        lease_expires_at: claimedLease,
-        canonical_result: claimedCanonicalResult(row, input.claimToken),
-      })
-      .where(
-        and(
-          eq(operation_ledgers.id, row.id),
-          eq(operation_ledgers.status, OPERATION_STATUS_RECONCILE_PENDING),
-          sql`${operation_ledgers.lease_expires_at} <= ${now.toISOString()}::timestamptz`
+    case 'claim_reconcile': {
+      // Compare-and-set lease claim: reconcile only while the lease is still
+      // claimable. The row lock serializes concurrent claims; the CAS guards a
+      // claim renewed between the read and the update.
+      const claimedLease = new Date(nowMs + input.leaseSeconds * 1000).toISOString();
+      const [claimed] = await tx
+        .update(operation_ledgers)
+        .set({
+          lease_expires_at: claimedLease,
+          canonical_result: claimedCanonicalResult(row, input.claimToken),
+        })
+        .where(
+          and(
+            eq(operation_ledgers.id, row.id),
+            eq(operation_ledgers.status, OPERATION_STATUS_RECONCILE_PENDING),
+            sql`${operation_ledgers.lease_expires_at} <= ${now.toISOString()}::timestamptz`
+          )
         )
-      )
-      .returning();
-    return { admission: 'duplicate_reconcile_pending', row: claimed ?? row };
+        .returning();
+      return { admission: 'duplicate_reconcile_pending', row: claimed ?? row };
+    }
+    case 'duplicate_settled':
+    case 'unknown_status':
+      return { admission: 'duplicate_settled', row };
   }
-
-  return { admission: 'duplicate_settled', row };
 }
 
 // ----- progress and provider reference ------------------------------------------

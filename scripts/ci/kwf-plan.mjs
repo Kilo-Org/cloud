@@ -226,6 +226,16 @@ function verifyTestedCheckout(testedSha, cwd) {
   }
 }
 
+function resolveDiffBase(baseSha, testedSha, cwd) {
+  if (!baseSha || !commitExists(baseSha, cwd)) return baseSha;
+  // A pull request's base branch tip can advance past the branch point. Diffing
+  // against that tip directly reports main's later commits as changes in the
+  // pull request, which can spuriously select unrelated suites. Always plan
+  // against the merge base when it is available.
+  const mergeBase = git(['merge-base', baseSha, testedSha], cwd).trim();
+  return mergeBase && commitExists(mergeBase, cwd) ? mergeBase : baseSha;
+}
+
 function changedFilesFromGit(baseSha, testedSha, cwd) {
   verifyTestedCheckout(testedSha, cwd);
   if (!baseSha || !commitExists(baseSha, cwd)) return [];
@@ -1228,8 +1238,8 @@ export function buildNativePlan(rawInput, options = {}) {
   const repoDir = options.cwd ?? process.cwd();
   const policyRoot =
     options.policyRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-  const baseSha = input.baseSha;
   verifyTestedCheckout(input.testedSha, repoDir);
+  const baseSha = resolveDiffBase(input.baseSha, input.testedSha, repoDir);
   const baseValid = typeof baseSha === 'string' && commitExists(baseSha, repoDir);
   const changedFiles =
     input.changedFiles !== undefined

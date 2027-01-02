@@ -1941,6 +1941,55 @@ test('non-CI workflow changes do not force hosted extension e2e planning', () =>
   }
 });
 
+test('pull request planning diffs from the merge base when the base branch advanced', () => {
+  const { dir, base, git } = fixture;
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    mkdirSync(join(dir, 'docs'), { recursive: true });
+    writeFileSync(join(dir, 'docs/pr-note.md'), '# pull request change\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'pull request change']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+
+    git(['reset', '--quiet', '--hard', base]);
+    writeFileSync(join(dir, 'apps/extension/src/index.ts'), 'export const ext = 3;\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'main extension change']);
+    const advancedBase = git(['rev-parse', 'HEAD']).trim();
+
+    git(['reset', '--quiet', '--hard', headSha]);
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: advancedBase,
+        policySha: base,
+        prNumber: 1,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    assert.equal(
+      plan.baseSha,
+      base,
+      'plan diffs against the branch point, not the advanced base tip'
+    );
+    const suites = normalizeSuites(plan);
+    assert.equal(
+      suites['extension-ci'].disposition,
+      'not_applicable',
+      'main branch commits after the branch point do not select the extension suite'
+    );
+    assert.deepEqual(suites['extension-ci'].obligations, []);
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
 test('unsafe workspace member names fail closed in planning', () => {
   const { dir, base, git } = fixture;
   const workspaceManifest = join(dir, 'packages/shared/package.json');

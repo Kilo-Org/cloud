@@ -133,23 +133,23 @@ export const createLocalAgentDispatcher = ({
 
         await ownedBy(controllerId, input.data.sessionHandle);
 
-        let result: JsonRpcResult;
-
         try {
-          result = await bridge.callTool(controllerId, params);
+          const result = await bridge.callTool(controllerId, params);
+
+          // The registry may have ended the session while the call ran: report the stop or the loss, not a stale result.
+          await ownedBy(controllerId, input.data.sessionHandle);
+
+          return result;
         } catch (error) {
           // A stop can race the call: only the registry knows whether the user stopped the session.
-          if ((await registry.lookupSession(input.data.sessionHandle)).kind === 'stopped') {
+          const session = await registry.lookupSession(input.data.sessionHandle);
+
+          if (session.kind === 'stopped') {
             throw userStopped();
           }
 
           throw error;
         }
-
-        // The registry may have ended the session while the call ran: report the stop or the loss, not a stale result.
-        await ownedBy(controllerId, input.data.sessionHandle);
-
-        return result;
       }
 
       if (method === 'upload.begin' || method === 'upload.chunk' || method === 'upload.end') {

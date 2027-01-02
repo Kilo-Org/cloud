@@ -1013,6 +1013,127 @@ describe('evaluateAlerts SLO page episodes', () => {
     expect(kv.gets.get(ERROR_EPISODE_KEY)).toBe(2);
   });
 
+  it('batches page-crossing episode reads across dimensions and concurrent windows', async () => {
+    const models = ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7'];
+    const kv = makeKv();
+    const { fetchFn, slackMessages } = makeFetch({
+      mode: 'empty',
+      backlog: 0,
+      rows: sql =>
+        sql.includes("blob4 = '1'")
+          ? models.map(model => ({
+              provider: 'openai',
+              model,
+              client_name: 'kilo-gateway',
+              weighted_errors: 1_000,
+              weighted_total: 10_000,
+            }))
+          : [],
+    });
+    vi.stubGlobal('fetch', fetchFn);
+    const configs = models.map(model => ({ ...errorConfig, model }));
+
+    await evaluateAlerts(makeEnv(kv, makeConfigNamespace(configs, [])));
+
+    const episodeKeys = models.map(
+      model => `o11y:episode:page:error_rate:openai:${model}:kilo-gateway`
+    );
+    const episodeBulk = kv.bulkGetCalls.filter(keys =>
+      keys.every(key => key.startsWith('o11y:episode:page:error_rate:'))
+    );
+    expect(episodeBulk).toEqual([episodeKeys]);
+    expect(
+      kv.singleGetKeys.filter(key => key.startsWith('o11y:episode:page:error_rate:'))
+    ).toHaveLength(0);
+    for (const key of episodeKeys) expect(kv.gets.get(key)).toBe(1);
+    expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(
+      models.length
+    );
+  });
+
+  it('bounds page-crossing episode prefetch chunks to the KV multi-get limit', async () => {
+    const models = Array.from({ length: 101 }, (_, index) => `m${index}`);
+    const kv = makeKv();
+    const { fetchFn } = makeFetch({
+      mode: 'empty',
+      backlog: 0,
+      rows: sql =>
+        sql.includes("blob4 = '1'")
+          ? models.map(model => ({
+              provider: 'openai',
+              model,
+              client_name: 'kilo-gateway',
+              weighted_errors: 1_000,
+              weighted_total: 10_000,
+            }))
+          : [],
+    });
+    vi.stubGlobal('fetch', fetchFn);
+    const configs = models.map(model => ({ ...errorConfig, model }));
+
+    await evaluateAlerts(makeEnv(kv, makeConfigNamespace(configs, [])));
+
+    const episodeBulk = kv.bulkGetCalls.filter(
+      keys => keys.length > 0 && keys.every(key => key.startsWith('o11y:episode:page:error_rate:'))
+    );
+    expect(episodeBulk.map(keys => keys.length)).toEqual([100, 1]);
+    expect(
+      kv.singleGetKeys.filter(key => key.startsWith('o11y:episode:page:error_rate:'))
+    ).toHaveLength(0);
+  });
+
+  it('falls back to single-key episode reads when a page-crossing bulk read fails', async () => {
+    const models = ['m0', 'm1'];
+    const kv = makeKv();
+    const typed = kv as unknown as {
+      get: (key: string | string[]) => Promise<string | null | Map<string, string | null>>;
+    };
+    const baseGet = typed.get;
+    let failedBulk = false;
+    typed.get = async keyOrKeys => {
+      if (
+        !failedBulk &&
+        Array.isArray(keyOrKeys) &&
+        keyOrKeys.some(key => key.startsWith('o11y:episode:page:error_rate:'))
+      ) {
+        failedBulk = true;
+        throw new Error('kv bulk get failed');
+      }
+      return baseGet(keyOrKeys);
+    };
+    const { fetchFn, slackMessages } = makeFetch({
+      mode: 'empty',
+      backlog: 0,
+      rows: sql =>
+        sql.includes("blob4 = '1'")
+          ? models.map(model => ({
+              provider: 'openai',
+              model,
+              client_name: 'kilo-gateway',
+              weighted_errors: 1_000,
+              weighted_total: 10_000,
+            }))
+          : [],
+    });
+    vi.stubGlobal('fetch', fetchFn);
+    const configs = models.map(model => ({ ...errorConfig, model }));
+
+    await expect(evaluateAlerts(makeEnv(kv, makeConfigNamespace(configs, [])))).rejects.toThrow(
+      /error_rate page episode batch read/
+    );
+
+    const episodeKeys = models.map(
+      model => `o11y:episode:page:error_rate:openai:${model}:kilo-gateway`
+    );
+    expect(
+      kv.singleGetKeys.filter(key => key.startsWith('o11y:episode:page:error_rate:')).sort()
+    ).toEqual(episodeKeys.sort());
+    expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(2);
+    for (const key of episodeKeys) {
+      expect(kv.store.get(key)).toBe(JSON.stringify({ active: true, consecutiveBelowCount: 0 }));
+    }
+  });
+
   it('delivers TTFB tickets for every model from one combined threshold query', async () => {
     const kv = makeKv();
     const slowModel: TtfbAlertingConfig = { ...ttfbConfig, model: 'gpt-4', ttfbThresholdMs: 2000 };

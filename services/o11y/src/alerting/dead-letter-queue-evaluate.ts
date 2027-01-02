@@ -139,7 +139,7 @@ export async function evaluateDeadLetterQueueAlert(
     return;
   }
 
-  if (nextBaseline !== baseline || nextCooldownUntil !== cooldownUntil) {
+  if (legacyFallback || nextBaseline !== baseline || nextCooldownUntil !== cooldownUntil) {
     const nextState: DeadLetterQueueState = {
       baseline: nextBaseline,
       cooldownUntil: nextCooldownUntil,

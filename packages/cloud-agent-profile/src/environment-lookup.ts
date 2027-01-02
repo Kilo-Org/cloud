@@ -6,7 +6,7 @@ import {
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import {
   normalizeBitbucketUuid,
-  normalizeGitlabCloneUrl,
+  normalizeGitlabCloneUrlIdentity,
   normalizeRepoFullName,
   type EnvironmentOwner,
   type EnvironmentPlatform,
@@ -91,7 +91,10 @@ function repositoryMatch(repository: EnvironmentRepositoryIdentity): RepositoryM
       return {
         platform: 'gitlab',
         columns: [
-          { column: 'gitlab_clone_url', value: normalizeGitlabCloneUrl(repository.cloneUrl) },
+          {
+            column: 'gitlab_clone_url',
+            value: normalizeGitlabCloneUrlIdentity(repository.cloneUrl),
+          },
         ],
       };
     case 'bitbucket':
@@ -111,6 +114,13 @@ function repositoryMatch(repository: EnvironmentRepositoryIdentity): RepositoryM
   }
 }
 
+function gitlabCloneUrlIdentitySql(url: SQL): SQL {
+  const withoutQuery = sql`regexp_replace(trim(${url}), '[?#].*$', '')`;
+  const withoutScheme = sql`regexp_replace(${withoutQuery}, '^[A-Za-z][A-Za-z0-9+.-]*://([^/@]+@)?', '')`;
+  const withoutScpUser = sql`regexp_replace(${withoutScheme}, '^[^@/\\s]+@([^:/\\s]+):', '\\1/')`;
+  return sql`lower(regexp_replace(${withoutScpUser}, '(?:\\.git)?/*$', ''))`;
+}
+
 /**
  * Whether an environment contains a repository: the V1 identity columns match,
  * or `repositories` contains an entry with the same identity. Containment uses
@@ -126,9 +136,27 @@ export function environmentContainsRepository(repository: EnvironmentRepositoryI
   };
   const v1Identity = and(
     eq(cloud_agent_environments.platform, match.platform),
-    ...match.columns.map(({ column, value }) => eq(cloud_agent_environments[column], value))
+    ...match.columns.map(({ column, value }) => {
+      if (column === 'gitlab_clone_url') {
+        const storedCloneUrl = sql`${cloud_agent_environments.gitlab_clone_url}`;
+        return sql`${gitlabCloneUrlIdentitySql(storedCloneUrl)} = ${value}`;
+      }
+      return eq(cloud_agent_environments[column], value);
+    })
   );
-  const v2Containment = sql`${cloud_agent_environments.repositories} @> ${JSON.stringify([probe])}::jsonb`;
+  const gitlabEntryIdentity = gitlabCloneUrlIdentitySql(sql`entry->>'gitlabCloneUrl'`);
+  const gitlabValue = match.columns[0]?.value ?? '';
+  const v2Containment =
+    match.platform === 'gitlab'
+      ? sql`exists (
+          select 1
+          from jsonb_array_elements(
+            coalesce(${cloud_agent_environments.repositories}, '[]'::jsonb)
+          ) as entry
+          where entry->>'platform' = 'gitlab'
+            and ${gitlabEntryIdentity} = ${gitlabValue}
+        )`
+      : sql`${cloud_agent_environments.repositories} @> ${JSON.stringify([probe])}::jsonb`;
   return sql`(${v1Identity} OR ${v2Containment})`;
 }
 

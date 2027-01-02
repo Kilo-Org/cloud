@@ -5,6 +5,13 @@ import {
 } from '@kilocode/app-shared/agent-profile';
 export { isReservedEnvironmentKey };
 
+import {
+  gitUrlHost,
+  parseGitRemoteUrl,
+  stripGitSuffix,
+} from '@kilocode/app-shared/git-url-project';
+import { gitlabProjectPathSchema } from '@kilocode/worker-utils/cloud-agent-authority';
+import { parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
 import { SETUP_SCRIPT_LIMITS } from './setup-script';
 import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
@@ -450,9 +457,75 @@ export function normalizeRepoFullName(repoFullName: string): string {
   return repoFullName.trim().toLowerCase();
 }
 
-/** GitLab identity is the clone URL, trimmed before comparison. */
+/** GitLab identity is the clone URL, trimmed before storage. */
 export function normalizeGitlabCloneUrl(cloneUrl: string): string {
   return cloneUrl.trim();
+}
+
+function normalizeGitlabProjectPath(path: string): string {
+  return stripGitSuffix(path.trim().replace(/\/+$/, '')).replace(/\/+$/, '').toLowerCase();
+}
+
+function parseGitlabClonePath(cloneUrl: string): string | null {
+  const parsed = parseGitRemoteUrl(cloneUrl.trim());
+  if (!parsed || parsed.hasEmptySegment) return null;
+  if (
+    parsed.protocol !== 'https:' &&
+    parsed.protocol !== 'http:' &&
+    parsed.protocol !== 'ssh:' &&
+    parsed.protocol !== 'scp'
+  ) {
+    return null;
+  }
+  const projectPath = stripGitSuffix(parsed.rawSegments.join('/')).replace(/\/+$/, '');
+  return gitlabProjectPathSchema.safeParse(projectPath).success ? projectPath : null;
+}
+
+/**
+ * Canonical GitLab project path used for identity comparisons: derived from the
+ * clone URL when present, falling back to the saved repository name, with any
+ * `.git` suffix or trailing slash removed and the path lowercased.
+ */
+export function gitlabProjectPath(
+  repoFullName: string,
+  cloneUrl: string | null | undefined
+): string {
+  const trimmed = cloneUrl?.trim();
+  if (!trimmed) {
+    return normalizeGitlabProjectPath(repoFullName);
+  }
+  const clonePath = parseGitlabClonePath(trimmed);
+  if (clonePath === null) {
+    return normalizeGitlabProjectPath(repoFullName);
+  }
+  if (gitUrlHost(trimmed) === 'gitlab.com') {
+    const parsed = parseGitLabCloneUrl(trimmed);
+    return normalizeGitlabProjectPath(parsed.success ? parsed.projectPath : clonePath);
+  }
+  return normalizeGitlabProjectPath(clonePath);
+}
+
+/** Canonical GitLab repository identity key, shared by the server and web. */
+export function gitlabRepositoryKey(
+  repoFullName: string,
+  cloneUrl: string | null | undefined
+): string {
+  return `gitlab:${gitlabProjectPath(repoFullName, cloneUrl)}`;
+}
+
+/**
+ * Canonical GitLab clone URL comparison identity: the lowercased host and path,
+ * without the scheme, credentials, query, fragment, `.git` suffix or trailing
+ * slash. The host stays qualified so different GitLab instances never alias.
+ */
+export function normalizeGitlabCloneUrlIdentity(cloneUrl: string): string {
+  const trimmed = cloneUrl.trim();
+  const parsed = parseGitRemoteUrl(trimmed);
+  if (parsed) {
+    const path = stripGitSuffix(parsed.rawSegments.join('/')).replace(/\/+$/, '');
+    return (path === '' ? parsed.host : `${parsed.host}/${path}`).toLowerCase();
+  }
+  return normalizeGitlabProjectPath(trimmed);
 }
 
 /** Bitbucket UUID identity is lowercased before storage and comparison. */
@@ -461,8 +534,8 @@ export function normalizeBitbucketUuid(uuid: string): string {
 }
 
 /**
- * Whether two repository identities name the same repository, after the
- * normalization the V1 identity columns use.
+ * Whether two repository identities name the same repository, after
+ * normalization. GitLab compares canonical host and path without regard to case.
  */
 export function sameRepositoryIdentity(
   left: EnvironmentRepositoryIdentity,
@@ -477,7 +550,8 @@ export function sameRepositoryIdentity(
     case 'gitlab':
       return (
         right.platform === 'gitlab' &&
-        normalizeGitlabCloneUrl(left.cloneUrl) === normalizeGitlabCloneUrl(right.cloneUrl)
+        normalizeGitlabCloneUrlIdentity(left.cloneUrl) ===
+          normalizeGitlabCloneUrlIdentity(right.cloneUrl)
       );
     case 'bitbucket':
       return (

@@ -180,11 +180,29 @@ describe('sameRepositoryIdentity', () => {
     expect(sameRepositoryIdentity(left, { ...left, repoFullName: 'acme/other' })).toBe(false);
   });
 
-  it('compares GitLab repositories by their trimmed clone URL', () => {
+  it('compares GitLab repositories by canonical host and path without regard to case', () => {
     const left = { platform: 'gitlab' as const, cloneUrl: 'https://gitlab.com/g/p.git' };
     expect(
       sameRepositoryIdentity(left, { ...left, cloneUrl: ' https://gitlab.com/g/p.git ' })
     ).toBe(true);
+    expect(
+      sameRepositoryIdentity(left, {
+        ...left,
+        cloneUrl: 'https://GitLab.com/G/P/',
+      })
+    ).toBe(true);
+    expect(
+      sameRepositoryIdentity(left, {
+        ...left,
+        cloneUrl: 'https://gitlab.com/g/p',
+      })
+    ).toBe(true);
+    expect(
+      sameRepositoryIdentity(left, {
+        ...left,
+        cloneUrl: 'https://gitlab.example.com/g/p.git',
+      })
+    ).toBe(false);
     expect(sameRepositoryIdentity(left, { ...left, cloneUrl: 'https://gitlab.com/g/q.git' })).toBe(
       false
     );

@@ -2,14 +2,15 @@ import {
   canonicalRepoFullName,
   environmentRepositoryMemberOf,
   environmentRepositoryMembers,
+  gitlabProjectPath,
+  gitlabRepositoryKey,
   type EnvironmentIdentityResponse,
   type EnvironmentRepositoryEntry,
   type EnvironmentRepositoryMember,
 } from '@kilocode/cloud-agent-profile';
-import { gitUrlHost } from '@kilocode/app-shared/git-url-project';
-import { parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
 import type { EnvironmentRepository } from '@/hooks/useCloudAgentEnvironments';
-import { parseGitLabProjectPath } from './cloud-session-fork';
+
+export { gitlabProjectPath };
 
 export function repositoryName(repository: EnvironmentRepository): string {
   return repository.platform === 'gitlab' ? repository.projectPath : repository.fullName;
@@ -17,43 +18,14 @@ export function repositoryName(repository: EnvironmentRepository): string {
 
 /** Identity of a repository as the server compares it: the UUID pair for Bitbucket, else the path. */
 export function repositoryKey(repository: EnvironmentRepository): string {
-  return repository.platform === 'bitbucket'
-    ? `bitbucket:${repository.workspaceUuid.toLowerCase()}:${repository.repositoryUuid.toLowerCase()}`
-    : `${repository.platform}:${canonicalRepoFullName(repositoryName(repository))}`;
-}
-
-function gitlabSaaSInstance(hostname: string): boolean {
-  return hostname === 'gitlab.com';
-}
-
-function gitlabCloneUrlHost(cloneUrl: string): string | null {
-  return gitUrlHost(cloneUrl.trim()) ?? null;
-}
-
-/** Project path derived from the GitLab clone URL when present, preserving original case. */
-export function gitlabProjectPath(
-  repoFullName: string,
-  cloneUrl: string | null | undefined
-): string {
-  const trimmed = cloneUrl?.trim();
-  if (!trimmed) {
-    return repoFullName;
+  switch (repository.platform) {
+    case 'bitbucket':
+      return `bitbucket:${repository.workspaceUuid.toLowerCase()}:${repository.repositoryUuid.toLowerCase()}`;
+    case 'gitlab':
+      return gitlabRepositoryKey(repository.projectPath, null);
+    case 'github':
+      return `github:${canonicalRepoFullName(repository.fullName)}`;
   }
-  const clonePath = parseGitLabProjectPath(trimmed);
-  if (clonePath === null) {
-    return repoFullName;
-  }
-
-  const host = gitlabCloneUrlHost(trimmed);
-  if (host !== null && gitlabSaaSInstance(host)) {
-    const parsed = parseGitLabCloneUrl(trimmed);
-    return parsed.success ? parsed.projectPath : clonePath;
-  }
-  // A self-hosted clone URL may include an instance base path that cannot be
-  // distinguished from a leading namespace without the configured instance
-  // URL. Prefer the full clone URL path so a stale saved name never drops
-  // namespace segments.
-  return clonePath;
 }
 
 function memberToRepository(member: EnvironmentRepositoryMember): EnvironmentRepository {

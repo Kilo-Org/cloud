@@ -4,6 +4,7 @@ import {
   isSafeRepositoryLeaf,
   repositoryLeaf,
   environmentRepositoryEntrySchema,
+  gitlabRepositoryKey,
   type EnvironmentRepositoryEntry,
 } from './environment-contracts';
 
@@ -17,7 +18,7 @@ function identityKey(entry: EnvironmentRepositoryEntry): string {
     case 'github':
       return `github:${entry.repoFullName}`;
     case 'gitlab':
-      return `gitlab:${entry.gitlabCloneUrl}`;
+      return gitlabRepositoryKey(entry.repoFullName, entry.gitlabCloneUrl);
     case 'bitbucket':
       return `bitbucket:${entry.bitbucketWorkspaceUuid}:${entry.bitbucketRepositoryUuid}`;
   }

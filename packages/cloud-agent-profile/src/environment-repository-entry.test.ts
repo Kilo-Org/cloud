@@ -200,6 +200,23 @@ describe('environmentRepositoriesSchema', () => {
     ]);
   });
 
+  it('rejects a GitLab duplicate whose clone URL differs only by path casing', () => {
+    expect(
+      errorMessages([
+        {
+          platform: 'gitlab',
+          repoFullName: 'group/project',
+          gitlabCloneUrl: 'https://gitlab.com/group/project.git',
+        },
+        {
+          platform: 'gitlab',
+          repoFullName: 'group/project',
+          gitlabCloneUrl: 'https://gitlab.com/Group/Project.git',
+        },
+      ])
+    ).toEqual(['Repository group/project is listed more than once']);
+  });
+
   it('rejects a Bitbucket duplicate with a different name and names the second', () => {
     const bitbucket = (repoFullName: string) => ({
       platform: 'bitbucket' as const,

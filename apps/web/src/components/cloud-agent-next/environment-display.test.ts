@@ -232,11 +232,23 @@ describe('memberMatchesRepository', () => {
         {
           platform: 'gitlab',
           repoFullName: '  group/stale-name  ',
-          gitlabCloneUrl: 'https://gitlab.com/Group/Project.git',
+          gitlabCloneUrl: 'https://GitLab.com/Group/Project.git',
           bitbucketWorkspaceUuid: null,
           bitbucketRepositoryUuid: null,
         },
         { platform: 'gitlab', projectPath: '  group/project  ' }
+      )
+    ).toBe(true);
+    expect(
+      memberMatchesRepository(
+        {
+          platform: 'gitlab',
+          repoFullName: 'group/project',
+          gitlabCloneUrl: 'https://gitlab.example.com/group/project.git',
+          bitbucketWorkspaceUuid: null,
+          bitbucketRepositoryUuid: null,
+        },
+        { platform: 'gitlab', projectPath: 'group/project' }
       )
     ).toBe(true);
   });

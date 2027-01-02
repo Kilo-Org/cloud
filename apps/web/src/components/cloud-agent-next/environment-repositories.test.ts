@@ -19,25 +19,28 @@ const bitbucket = {
 
 describe('environment repository list', () => {
   it.each([
-    ['https://gitlab.com/Group/Tool.git', 'Group/Tool'],
-    ['https://gitlab.example.com/gitlab/Group/Tool.git', 'gitlab/Group/Tool'],
-  ])('preserves the GitLab project path from the clone URL: %s', (cloneUrl, projectPath) => {
-    const entry = {
-      platform: 'gitlab' as const,
-      repoFullName: 'group/tool',
-      gitlabCloneUrl: cloneUrl,
-    };
-    const repository = { platform: 'gitlab', projectPath };
-    expect(entryToRepository(entry)).toEqual(repository);
-    expect(repositoriesForEnvironment({ repositories: [entry] })).toEqual([repository]);
-    expect(
-      repositoriesForEnvironment({
-        ...entry,
-        bitbucketWorkspaceUuid: null,
-        bitbucketRepositoryUuid: null,
-      })
-    ).toEqual([repository]);
-  });
+    ['https://gitlab.com/Group/Tool.git', 'group/tool'],
+    ['https://gitlab.example.com/gitlab/Group/Tool.git', 'gitlab/group/tool'],
+  ])(
+    'derives the canonical GitLab project path from the clone URL: %s',
+    (cloneUrl, projectPath) => {
+      const entry = {
+        platform: 'gitlab' as const,
+        repoFullName: 'group/tool',
+        gitlabCloneUrl: cloneUrl,
+      };
+      const repository = { platform: 'gitlab', projectPath };
+      expect(entryToRepository(entry)).toEqual(repository);
+      expect(repositoriesForEnvironment({ repositories: [entry] })).toEqual([repository]);
+      expect(
+        repositoriesForEnvironment({
+          ...entry,
+          bitbucketWorkspaceUuid: null,
+          bitbucketRepositoryUuid: null,
+        })
+      ).toEqual([repository]);
+    }
+  );
 
   it('loads the same editor list for older and newer environments', () => {
     const legacy = {
@@ -54,7 +57,7 @@ describe('environment repository list', () => {
       })
     ).toEqual([web]);
     expect(repositoriesForEnvironment({ ...legacy, platform: 'gitlab' })).toEqual([
-      { platform: 'gitlab', projectPath: 'Acme/Web' },
+      { platform: 'gitlab', projectPath: 'acme/web' },
     ]);
     expect(
       repositoriesForEnvironment({
@@ -75,6 +78,9 @@ describe('environment repository list', () => {
     expect(repositoryKey(web)).not.toBe(
       repositoryKey({ platform: 'gitlab', projectPath: 'acme/web' })
     );
+    expect(repositoryKey({ platform: 'gitlab', projectPath: 'Group/Tool' })).toBe(
+      repositoryKey({ platform: 'gitlab', projectPath: '  group/tool  ' })
+    );
     expect(repositoryKey(bitbucket)).toBe(
       repositoryKey({ ...bitbucket, fullName: 'team/new-name' })
     );
@@ -87,7 +93,7 @@ describe('environment repository list', () => {
         repoFullName: '  group/tool  ',
         gitlabCloneUrl: 'https://gitlab.com/Group/Tool.git',
       })
-    ).toEqual({ platform: 'gitlab', projectPath: 'Group/Tool' });
+    ).toEqual({ platform: 'gitlab', projectPath: 'group/tool' });
     // A stale name with fewer segments must not truncate the clone URL's path.
     expect(
       entryToRepository({
@@ -108,7 +114,7 @@ describe('environment repository list', () => {
       entryToRepository({
         platform: 'gitlab',
         repoFullName: 'sub/project',
-        gitlabCloneUrl: 'https://gitlab.example.com/group/sub/project.git',
+        gitlabCloneUrl: 'https://gitlab.example.com/Group/Sub/Project.git',
       })
     ).toEqual({ platform: 'gitlab', projectPath: 'group/sub/project' });
     // A stale name with more segments still prefers the clone URL's path.
@@ -124,6 +130,12 @@ describe('environment repository list', () => {
   it('adds a repository once and keeps the order', () => {
     const list = addRepository(addRepository([web], api), { ...web, fullName: 'acme/WEB' });
     expect(list).toEqual([web, api]);
+    expect(
+      addRepository([{ platform: 'gitlab', projectPath: 'group/tool' }], {
+        platform: 'gitlab',
+        projectPath: 'Group/Tool',
+      })
+    ).toEqual([{ platform: 'gitlab', projectPath: 'group/tool' }]);
   });
 
   it('removes a repository by identity', () => {

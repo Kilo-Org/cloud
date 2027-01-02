@@ -33,7 +33,6 @@ import {
   createWorkspaceTabsState,
   fileTabId,
   getWorkspaceTabScope,
-  resetWorkspaceTabs,
   selectWorkspaceTab,
   terminalIdFromTabId,
   terminalTabId,
@@ -636,11 +635,10 @@ describe('cloud agent workspace terminal tabs', () => {
     expect(closeTerminalTab(state, 'missing')).toBe(state);
   });
 
-  it('returns to chat when the last terminal closes or the session resets', () => {
+  it('returns to chat when the last terminal closes', () => {
     const state = addTerminalTab(createWorkspaceTabsState(), 'tab-a', 'cloud-agent-session-a');
 
     expect(closeTerminalTab(state, 'tab-a')).toEqual(createWorkspaceTabsState());
-    expect(resetWorkspaceTabs(state)).toEqual(createWorkspaceTabsState());
   });
 });
 

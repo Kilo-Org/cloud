@@ -7,7 +7,7 @@ import {
 } from './config-import';
 import { type SshHost } from './hosts';
 import { MAX_IMPORT_ROWS } from './import-limits';
-import { parseSshConfig } from './ssh-config-parse';
+import { directiveRulesOf, firstDirectiveForHost, parseSshConfig } from './ssh-config-parse';
 
 // The planner imports the stores, whose ids come from `expo-crypto`. Under Node
 // that module loads Expo's runtime setup, which reads `__DEV__`; the mock keeps
@@ -75,6 +75,74 @@ Match host *.example.com
       patterns: ['web'],
       entries: [{ key: 'identityfile', value: '/keys/my key' }],
     });
+  });
+});
+
+describe('firstDirectiveForHost', () => {
+  it('matches wildcard patterns case-insensitively across separators and single characters', () => {
+    const rules = directiveRulesOf(
+      parseSshConfig(`
+Host *.Corp
+  ProxyJump corp-gateway
+Host web-*
+  ProxyJump web-gateway
+Host db-*.local
+  ProxyJump db-gateway
+Host node?
+  ProxyJump single-char
+Host *-mid?dle-*
+  ProxyJump mid-gateway
+`),
+      'proxyjump'
+    );
+
+    expect(firstDirectiveForHost(rules, 'api.CORP')).toBe('corp-gateway');
+    expect(firstDirectiveForHost(rules, 'web-1')).toBe('web-gateway');
+    expect(firstDirectiveForHost(rules, 'db-1.local')).toBe('db-gateway');
+    expect(firstDirectiveForHost(rules, 'node7')).toBe('single-char');
+    expect(firstDirectiveForHost(rules, 'node77')).toBeNull();
+    expect(firstDirectiveForHost(rules, 'pre-mid7dle-post')).toBe('mid-gateway');
+    expect(firstDirectiveForHost(rules, 'pre-mid77dle-post')).toBeNull();
+  });
+
+  it('settles a long non-matching wildcard rule without rescanning the suffix', () => {
+    const alias = 'a'.repeat(120_000);
+    const text = `Host ${alias}\n  User ada\nHost *${'a'.repeat(60_000)}b\n  ProxyJump gateway\n`;
+
+    const started = performance.now();
+    const plan = planSshConfigImport(text, [existingHost('gateway')]);
+    const elapsed = performance.now() - started;
+
+    expect(plan.hosts).toHaveLength(1);
+    expect(plan.hosts[0]).toMatchObject({ alias, jumpTarget: null });
+    expect(elapsed).toBeLessThan(1000);
+  });
+
+  it('settles a long non-matching wildcard rule with single-character wildcards promptly', () => {
+    const alias = 'a'.repeat(120_000);
+    const text = `Host ${alias}\n  User ada\nHost *?${'a'.repeat(60_000)}b*\n  ProxyJump gateway\n`;
+
+    const started = performance.now();
+    const plan = planSshConfigImport(text, [existingHost('gateway')]);
+    const elapsed = performance.now() - started;
+
+    expect(plan.hosts).toHaveLength(1);
+    expect(plan.hosts[0]).toMatchObject({ alias, jumpTarget: null });
+    expect(elapsed).toBeLessThan(1000);
+  });
+
+  it('matches a long single-character wildcard rule whose literals cover the alias', () => {
+    const alias = `${'a'.repeat(60_000)}b${'a'.repeat(60_000)}`;
+    const pattern = `*?b${'a'.repeat(60_000)}*`;
+    const text = `Host ${alias}\n  User ada\nHost ${pattern}\n  ProxyJump gateway\n`;
+
+    const started = performance.now();
+    const plan = planSshConfigImport(text, [existingHost('gateway')]);
+    const elapsed = performance.now() - started;
+
+    expect(plan.hosts).toHaveLength(1);
+    expect(plan.hosts[0]).toMatchObject({ alias, jumpTarget: 'gateway' });
+    expect(elapsed).toBeLessThan(1000);
   });
 });
 
@@ -341,5 +409,114 @@ Host web
       skipped: [],
       startSortOrder: 0,
     });
+  });
+
+  it('refuses repeated Host blocks that exceed the directive limit', () => {
+    const text = 'Host a\nPort\n'.repeat(20_001);
+
+    expect(() => planSshConfigImport(text, [])).toThrow(SshConfigTooLargeError);
+  });
+
+  it('refuses repeated aliases on one Host line that exceed the directive limit', () => {
+    const aliases = Array.from({ length: 20_001 }, () => 'web').join(' ');
+    const text = `Host ${aliases}\nUser igor\n`;
+
+    expect(() => planSshConfigImport(text, [])).toThrow(SshConfigTooLargeError);
+  });
+
+  it('applies a global ProxyJump default', () => {
+    const plan = planSshConfigImport('ProxyJump gateway\nHost internal\n  User igor\n', [
+      existingHost('gateway'),
+    ]);
+
+    expect(plan.hosts[0]).toMatchObject({
+      alias: 'internal',
+      jumpTarget: 'gateway',
+      jumpHostId: 'id-gateway',
+    });
+  });
+
+  it('applies a wildcard ProxyJump default that appears after the host', () => {
+    const plan = planSshConfigImport(
+      `
+Host internal.corp
+  User igor
+
+Host *.corp
+  ProxyJump gateway
+`,
+      [existingHost('gateway')]
+    );
+
+    expect(plan.hosts[0]).toMatchObject({
+      alias: 'internal.corp',
+      jumpTarget: 'gateway',
+      jumpHostId: 'id-gateway',
+    });
+  });
+
+  it('uses the first matching ProxyJump rule and keeps an explicit none', () => {
+    const plan = planSshConfigImport(
+      `
+Host internal
+  User igor
+
+Host explicit
+  User igor
+  ProxyJump none
+
+Host *
+  ProxyJump gateway
+`,
+      [existingHost('gateway')]
+    );
+
+    expect(plan.hosts[0]).toMatchObject({ alias: 'internal', jumpTarget: 'gateway' });
+    expect(plan.hosts[1]).toMatchObject({
+      alias: 'explicit',
+      jumpTarget: null,
+      jumpHostId: null,
+      warnings: [],
+    });
+  });
+
+  it('skips negated Host patterns and does not apply their ProxyJump to the excluded host', () => {
+    const plan = planSshConfigImport(
+      `
+Host * !bastion
+  ProxyJump gateway
+
+Host bastion
+  User jump
+
+Host internal
+  User igor
+`,
+      []
+    );
+
+    expect(plan.skipped).toEqual([]);
+    expect(plan.hosts.map(host => host.alias)).toEqual(['bastion', 'internal']);
+    expect(plan.hosts[0]).toMatchObject({ alias: 'bastion', jumpTarget: null, warnings: [] });
+    expect(plan.hosts[1]).toMatchObject({ alias: 'internal', jumpTarget: null });
+    expect(plan.hosts[1]?.warnings).toEqual([{ kind: 'jumpHostMissing', target: 'gateway' }]);
+  });
+
+  it('reports an unresolved wildcard ProxyJump target instead of connecting directly', () => {
+    const plan = planSshConfigImport(
+      `
+Host web.corp
+  User igor
+
+Host *.corp
+  ProxyJump missing-bastion
+`,
+      []
+    );
+
+    expect(plan.hosts[0]).toMatchObject({ alias: 'web.corp', jumpTarget: null });
+    expect(plan.hosts[0]?.warnings).toEqual([
+      { kind: 'jumpHostMissing', target: 'missing-bastion' },
+    ]);
   });
 });

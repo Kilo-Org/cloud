@@ -7,6 +7,8 @@
  * maps and keeps no Node dependency.
  */
 
+import { findSegment } from './wildcard-match';
+
 export type SshConfigEntry = Readonly<{ key: string; value: string }>;
 
 type SshConfigBlockBase = Readonly<{ entries: SshConfigEntry[] }>;
@@ -69,6 +71,130 @@ function splitDirective(line: string): string[] {
     ];
   }
   return splitTokens(withoutComment);
+}
+
+export type SshConfigDirectiveRule = Readonly<{
+  patterns: readonly string[] | null;
+  value: string;
+}>;
+
+function segmentMatchesAt(segment: string, value: string, valueStart: number): boolean {
+  for (let index = 0; index < segment.length; index += 1) {
+    const patternCode = segment.codePointAt(index);
+    if (patternCode !== 63 && patternCode !== value.codePointAt(valueStart + index)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Whether `pattern` matches `value` using OpenSSH `*` and `?` wildcards only. */
+function wildcardMatches(pattern: string, value: string): boolean {
+  const lowerPattern = pattern.toLowerCase();
+  const lowerValue = value.toLowerCase();
+  const segments = lowerPattern.split('*');
+  if (segments.length === 1) {
+    const segment = segments.at(0) ?? '';
+    return segment.length === lowerValue.length && segmentMatchesAt(segment, lowerValue, 0);
+  }
+  const first = segments.at(0) ?? '';
+  if (
+    first.length > 0 &&
+    (lowerValue.length < first.length || !segmentMatchesAt(first, lowerValue, 0))
+  ) {
+    return false;
+  }
+  const last = segments.at(-1) ?? '';
+  const lastStart = lowerValue.length - last.length;
+  if (
+    lastStart < first.length ||
+    (last.length > 0 && !segmentMatchesAt(last, lowerValue, lastStart))
+  ) {
+    return false;
+  }
+  let valueIndex = first.length;
+  for (let index = 1; index < segments.length - 1; index += 1) {
+    const segment = segments.at(index) ?? '';
+    if (segment.length > 0) {
+      const found = findSegment({
+        segment,
+        value: lowerValue,
+        from: valueIndex,
+        maxStart: lastStart - segment.length,
+      });
+      if (found === -1) {
+        return false;
+      }
+      valueIndex = found + segment.length;
+    }
+  }
+  return true;
+}
+
+function hostLineMatches(patterns: readonly string[], alias: string): boolean {
+  let positiveMatch = false;
+  for (const pattern of patterns) {
+    if (pattern.startsWith('!')) {
+      if (wildcardMatches(pattern.slice(1), alias)) {
+        return false;
+      }
+    } else if (pattern.length > 0 && wildcardMatches(pattern, alias)) {
+      positiveMatch = true;
+    }
+  }
+  return positiveMatch;
+}
+
+function ruleOfBlock(block: SshConfigBlock, key: string): SshConfigDirectiveRule | null {
+  if (block.kind === 'match') {
+    return null;
+  }
+  const value = block.entries.find(entry => entry.key === key)?.value;
+  if (value === undefined) {
+    return null;
+  }
+  if (block.kind === 'global') {
+    return { patterns: null, value };
+  }
+  return block.patterns.length > 0 ? { patterns: block.patterns, value } : null;
+}
+
+/**
+ * The first value of `key` from each global or `Host` block in file order,
+ * stopping after the first unconditional rule that matches every host.
+ */
+export function directiveRulesOf(
+  blocks: readonly SshConfigBlock[],
+  key: string
+): SshConfigDirectiveRule[] {
+  const rules: SshConfigDirectiveRule[] = [];
+  for (const block of blocks) {
+    const rule = ruleOfBlock(block, key);
+    if (rule !== null) {
+      rules.push(rule);
+      const unconditional =
+        rule.patterns === null ||
+        (rule.patterns.some(pattern => pattern === '*') &&
+          !rule.patterns.some(pattern => pattern.startsWith('!')));
+      if (unconditional) {
+        break;
+      }
+    }
+  }
+  return rules;
+}
+
+/** The first rule in file order that matches `alias`. */
+export function firstDirectiveForHost(
+  rules: readonly SshConfigDirectiveRule[],
+  alias: string
+): string | null {
+  for (const rule of rules) {
+    if (rule.patterns === null || hostLineMatches(rule.patterns, alias)) {
+      return rule.value;
+    }
+  }
+  return null;
 }
 
 export function parseSshConfig(text: string): SshConfigBlock[] {

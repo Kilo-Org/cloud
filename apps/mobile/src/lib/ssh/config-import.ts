@@ -20,7 +20,13 @@ import {
   isRepeatableDirective,
   type SshConfigForwardDraft,
 } from './ssh-config-forward';
-import { parseSshConfig, type SshConfigBlock, type SshConfigEntry } from './ssh-config-parse';
+import {
+  directiveRulesOf,
+  firstDirectiveForHost,
+  parseSshConfig,
+  type SshConfigBlock,
+  type SshConfigEntry,
+} from './ssh-config-parse';
 
 /** Something the preview says about a host before it is imported. */
 export type SshConfigWarning =
@@ -100,16 +106,15 @@ function mergeHostBlocks(blocks: readonly SshConfigBlock[]): Map<string, MergedH
   for (const block of blocks) {
     const patterns = block.kind === 'host' ? block.patterns : [];
     for (const pattern of patterns) {
-      if (!WILDCARD_PATTERN.test(pattern)) {
+      if (!WILDCARD_PATTERN.test(pattern) && !pattern.startsWith('!')) {
         const key = pattern.toLowerCase();
         const target = merged.get(key) ?? { alias: pattern, entries: [], keys: new Set() };
         merged.set(key, target);
-        const before = target.entries.length;
-        mergeEntriesInto(target, block.entries);
-        directives += target.entries.length - before;
+        directives += block.entries.length;
         if (merged.size > MAX_IMPORT_ROWS || directives > MAX_HOST_DIRECTIVES) {
           throw new SshConfigTooLargeError();
         }
+        mergeEntriesInto(target, block.entries);
       }
     }
   }
@@ -244,6 +249,7 @@ export function planSshConfigImport(text: string, existing: readonly SshHost[]):
   const blocks = parseSshConfig(text);
   const globals = blocks.flatMap(block => (block.kind === 'global' ? block.entries : []));
   const merged = mergeHostBlocks(blocks);
+  const proxyJumpRules = directiveRulesOf(blocks, 'proxyjump');
   const existingByLabel = new Map(existing.map(host => [host.label.toLowerCase(), host]));
   const batch = new Map<string, string>();
   const accepted: {
@@ -270,7 +276,7 @@ export function planSshConfigImport(text: string, existing: readonly SshHost[]):
 
   for (const { alias, entries, username, port } of accepted) {
     const identityFile = firstValue(entries, 'identityfile') ?? firstValue(globals, 'identityfile');
-    const jump = resolveJump(firstValue(entries, 'proxyjump'), batch, existingByLabel);
+    const jump = resolveJump(firstDirectiveForHost(proxyJumpRules, alias), batch, existingByLabel);
     const { forwards, failed } = forwardsOf(entries);
     const warnings: SshConfigWarning[] = [...jump.warnings];
     if (identityFile !== null) {

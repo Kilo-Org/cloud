@@ -30,9 +30,8 @@ import {
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
 import { signInMethodChangeErrorMessage } from '@/lib/auth/sign-in-method-change-codes';
 import {
-  SHARED_AUTH_ERRORS,
-  STANDARD_OAUTH_ERRORS,
   canonicalAuthErrorCode,
+  getAuthErrorDescriptor,
   type AuthErrorBody,
 } from '@/components/auth/auth-error-classification';
 import {
@@ -142,18 +141,8 @@ function canonicalAuthErrorMessage(code: string): string | undefined {
   if (canonicalCode === 'SIGNUP-UNAVAILABLE' || canonicalCode === 'USER-NOT-FOUND') {
     return undefined;
   }
-  if (Object.hasOwn(SHARED_AUTH_ERRORS, canonicalCode)) {
-    return authErrorBodyMessage(
-      SHARED_AUTH_ERRORS[canonicalCode as keyof typeof SHARED_AUTH_ERRORS].body
-    );
-  }
-  if (Object.hasOwn(STANDARD_OAUTH_ERRORS, canonicalCode)) {
-    const descriptor = STANDARD_OAUTH_ERRORS[canonicalCode];
-    if (descriptor) {
-      return authErrorBodyMessage(descriptor.body);
-    }
-  }
-  return undefined;
+  const descriptor = getAuthErrorDescriptor(canonicalCode);
+  return descriptor ? authErrorBodyMessage(descriptor.body) : undefined;
 }
 
 /** The declined/failed authorization copy, keyed by the returned error code. */

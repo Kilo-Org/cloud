@@ -1,6 +1,12 @@
 /* eslint-disable max-lines -- every probe answer the Firefox gate reads is parsed here against one payload set: frames, targets, focus, presence and mask boxes */
 import { z } from 'zod';
-import { originPatternMatches, toBrowserOrigin } from './browser-agent-checks';
+import {
+  originPatternMatches,
+  parseBrowserSensitiveProbe,
+  parseSensitiveFieldPresence,
+  toBrowserOrigin,
+} from './browser-agent-checks';
+import type { BrowserSensitiveProbe } from './browser-agent-checks';
 import {
   MASK_FAILED_ERROR,
   maskScreenshotDataUrl,
@@ -54,13 +60,6 @@ export interface IsolatedAgentFrame {
   readonly url: string;
 }
 
-/** The sensitive-target classification the debugger probe answers too, read by `browser-agent-probes.ts`. */
-export interface IsolatedTargetProbe {
-  readonly fields: readonly { readonly kind: string }[];
-  readonly inPaymentForm?: boolean | undefined;
-  readonly paymentFormSubmit: boolean;
-}
-
 /**
  * One `target` probe's answer: the single matched element's classification,
  * and, for an `<iframe>`/`<frame>`, the frame it hosts. A frame the browser
@@ -68,7 +67,7 @@ export interface IsolatedTargetProbe {
  * an undefined `frameId`.
  */
 export interface IsolatedTargetProbeAnswer {
-  readonly probe?: IsolatedTargetProbe | undefined;
+  readonly probe?: BrowserSensitiveProbe | undefined;
   readonly hostedFrame?: { readonly frameId: string | undefined } | undefined;
 }
 
@@ -76,26 +75,21 @@ export interface IsolatedTargetProbeAnswer {
 export const MAIN_FRAME_ID = 0;
 
 const probeTextSchema = z.string();
+const unknownValueSchema = z.unknown();
 const framePayloadSchema = z.object({
   origin: z.string(),
   owners: z.array(z.number().nullable()).optional(),
   parentFrameId: z.number().nullable(),
   url: z.string(),
 });
-const targetProbeSchema = z.object({
-  fields: z.array(z.object({ kind: z.string() })),
-  inPaymentForm: z.boolean().optional(),
-  paymentFormSubmit: z.boolean(),
-});
 const targetPayloadSchema = z.object({
   frameId: z.number().nullable().optional(),
-  probe: targetProbeSchema.optional(),
+  probe: z.unknown().optional(),
 });
 const focusedPayloadSchema = z.object({
   frameId: z.number().nullable().optional(),
-  probe: targetProbeSchema.optional(),
+  probe: z.unknown().optional(),
 });
-const presencePayloadSchema = z.object({ closed: z.boolean(), present: z.boolean() });
 const boxSchema = z.object({
   height: z.number(),
   left: z.number(),
@@ -218,8 +212,15 @@ export const readIsolatedTargetProbe = async (
     return undefined;
   }
 
+  const probeAnswer =
+    payload.probe === undefined ? undefined : parseBrowserSensitiveProbe(payload.probe);
+
+  if (payload.probe !== undefined && probeAnswer === undefined) {
+    return undefined;
+  }
+
   return {
-    ...(payload.probe === undefined ? {} : { probe: payload.probe }),
+    ...(probeAnswer === undefined ? {} : { probe: probeAnswer }),
     ...('frameId' in payload
       ? { hostedFrame: { frameId: payload.frameId === null ? undefined : String(payload.frameId) } }
       : {}),
@@ -236,7 +237,7 @@ export const readIsolatedTargetProbe = async (
  */
 export const readIsolatedFocusProbe = async (
   probe: IsolatedAgentProbe
-): Promise<{ readonly frameId?: string; readonly probe?: IsolatedTargetProbe } | undefined> => {
+): Promise<{ readonly frameId?: string; readonly probe?: BrowserSensitiveProbe } | undefined> => {
   const [answer] = await runProbe(probe, { kind: 'focused' }, [MAIN_FRAME_ID]);
   const payload = parsePayload(answer?.result, focusedPayloadSchema);
 
@@ -244,11 +245,18 @@ export const readIsolatedFocusProbe = async (
     return undefined;
   }
 
+  const probeAnswer =
+    payload.probe === undefined ? undefined : parseBrowserSensitiveProbe(payload.probe);
+
+  if (payload.probe !== undefined && probeAnswer === undefined) {
+    return undefined;
+  }
+
   if (payload.frameId !== undefined) {
     return payload.frameId === null ? {} : { frameId: String(payload.frameId) };
   }
 
-  return payload.probe === undefined ? {} : { probe: payload.probe };
+  return probeAnswer === undefined ? {} : { probe: probeAnswer };
 };
 
 /** Whether one frame holds a password, one-time-code or payment field; `unknown` when it cannot be read. */
@@ -257,7 +265,7 @@ export const readIsolatedSensitivePresence = async (
   frameId: string
 ): Promise<'absent' | 'present' | 'unknown'> => {
   const [answer] = await runProbe(probe, { kind: 'presence' }, [Number(frameId)]);
-  const payload = parsePayload(answer?.result, presencePayloadSchema);
+  const payload = parseSensitiveFieldPresence(parsePayload(answer?.result, unknownValueSchema));
 
   if (payload === undefined) {
     return 'unknown';

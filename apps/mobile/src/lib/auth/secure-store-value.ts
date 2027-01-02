@@ -230,9 +230,9 @@ export const PENDING_CLEAR_MARKER_VALUE = '1';
 
 // The retrying read's cadence in `lib/auth/secure-store-read`, so a refused
 // delete or marker call backs off on the same schedule the credential read does.
-const RETRY_DELAYS_MS = [250, 500, 1000] as const;
+export const RETRY_DELAYS_MS = [250, 500, 1000] as const;
 
-async function delayMs(ms: number): Promise<void> {
+export async function delayMs(ms: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<undefined>();
   setTimeout(() => {
     resolve(undefined);

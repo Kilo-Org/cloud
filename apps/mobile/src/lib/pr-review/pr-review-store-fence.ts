@@ -21,6 +21,7 @@ type PrReviewStoreFence = {
   readClearFence: (kv: StoreFenceKv | null) => Promise<ClearFenceStatus>;
   clearClearFence: (kv: StoreFenceKv | null, isStale?: () => boolean) => Promise<boolean>;
   clearedScopeStatus: (kv: StoreFenceKv | null) => Promise<ClearedScopeStatus>;
+  clearDataScopesWithRetry: (kv: StoreFenceKv) => Promise<void>;
   currentEpoch: () => number;
   isStale: (startEpoch: number) => boolean;
   isInvalidated: (startEpoch: number) => boolean;
@@ -60,6 +61,7 @@ export function createPrReviewStoreFence(
     readClearFence,
     clearClearFence,
     clearedScopeStatus,
+    clearDataScopesWithRetry,
   } = createPrReviewStoreFencePersistence(scopeKey, extraDataScopes);
 
   // Monotonic account-boundary epoch. Clears and test resets bump it
@@ -264,6 +266,7 @@ export function createPrReviewStoreFence(
     readClearFence,
     clearClearFence,
     clearedScopeStatus,
+    clearDataScopesWithRetry,
     currentEpoch: () => clearEpoch,
     isStale: startEpoch => startEpoch !== clearEpoch,
     isInvalidated: startEpoch => startEpoch !== clearEpoch || clearsInFlight > 0,

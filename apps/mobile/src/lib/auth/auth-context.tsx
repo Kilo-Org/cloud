@@ -528,11 +528,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         beginAuthenticatedOwner();
         setAuthEpoch(currentAuthEpoch());
         const epoch = currentAuthEpoch();
-        // A sign-in superseded by a newer sign-in or sign-out while its
-        // credential write was fenced must not clear the signed-out guard.
-        if (!isCurrentAuthEpoch(epoch)) {
-          return;
-        }
         isSignedOutReference.current = false;
         setSessionEnded(false);
         // The incoming account's consent decision has not loaded yet; the

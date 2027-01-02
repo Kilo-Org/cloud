@@ -52,25 +52,10 @@ type TabUpdate = Pick<
 >;
 type TabExpressions = { [Key in keyof Required<TabUpdate>]: SQL<string[]> };
 
-function ownerScope(
-  table: typeof cloud_agent_worktrees | typeof cli_sessions_v2,
-  scope: WorkspaceTabScope
-) {
-  return and(
-    eq(table.kilo_user_id, scope.userId),
-    scope.organizationId === null
-      ? isNull(table.organization_id)
-      : eq(table.organization_id, scope.organizationId)
-  );
-}
-
 function writableWorkspace(scope: WorkspaceTabScope, worktreeId?: string) {
   return and(
-    ownerScope(cloud_agent_worktrees, scope),
-    worktreeId === undefined ? undefined : eq(cloud_agent_worktrees.worktree_id, worktreeId),
-    isNull(cloud_agent_worktrees.deletion_started_at),
-    isNull(cloud_agent_worktrees.deletion_completed_at),
-    activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, scope.userId)
+    liveWorkspaceScopeSql(scope),
+    worktreeId === undefined ? undefined : eq(cloud_agent_worktrees.worktree_id, worktreeId)
   );
 }
 

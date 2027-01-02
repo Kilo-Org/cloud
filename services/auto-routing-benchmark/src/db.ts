@@ -74,6 +74,7 @@ export { PARKED_REQUESTED_AT };
 import {
   deciderRunScopeSql,
   minimumPromptRevisionFloorSql,
+  minimumPromptRevisionsCteSql,
   pendingOutputUngradedSql,
   profileInvalidationFenceSql,
   reusablePendingOutputPayloadSql,
@@ -153,6 +154,10 @@ const PROFILE_ENTRY_FILTER_BATCH_SIZE = 30;
 // fixed clause. `GET /admin/runs` caps a page at 100 ids, so 90 leaves room for
 // that clause inside D1's 100-variable ceiling.
 const RUN_ID_FILTER_BATCH_SIZE = 90;
+
+// Each reuse entry contributes three statements (graded copy, pending copy, cleanup)
+// so 30 entries keep a batch at 90 statements while cutting initialization round trips.
+const REUSE_ENTRY_BATCH_SIZE = 30;
 
 /**
  * Rows per config INSERT. D1 allows 100 bound variables per statement and the
@@ -851,85 +856,77 @@ export async function upsertCaseResult(
 
 /**
  * Statement {@link reuseDeciderCaseResults} runs per entry; exported for the query-plan test.
- * D1 keeps no planner statistics, so with a plain JOIN SQLite may scan every case_results
- * row per entry. CROSS JOIN pins the order: filter the runs, then seek each run's pair.
+ * D1 keeps no planner statistics, so a plain JOIN SQLite may scan every case_results
+ * row per entry. CROSS JOIN pins the order: walk the settled-run index newest-first,
+ * then seek each run's exact pair by its row primary-key index.
  */
 export const PRIOR_CASE_RESULTS_REUSE_SQL = `
-  WITH ranked AS (
-    SELECT source.*,
-      ROW_NUMBER() OVER (
-        PARTITION BY source.case_id, source.rep
-        ORDER BY run.started_at DESC, run.id DESC
-      ) AS reuse_rank
-    -- Drive from the slot-keyed index and probe the run by primary key: historical
-    -- runs are never scanned, only compatible source slots are sought.
-    FROM case_results AS source
-    CROSS JOIN benchmark_runs AS run
-    WHERE run.id = source.run_id
-      AND ${deciderRunScopeSql({ routerSql: '?', engineIdentitySql: '?' })}
-      -- A prior run of any repetition count contributes only the repetitions it
-      -- measured, and only the repetitions this run measures: repetition r fills
-      -- repetition r, so one stored repetition is never copied to two.
-      AND source.rep < ?
-      AND source.model = ? AND source.variant = ?
-      AND ${usableGradedResultSql('source')}
-      AND ${profileInvalidationFenceSql({
-        routerSql: 'run.router',
-        engineIdentitySql: 'run.engine_identity',
-        sourceModelSql: 'source.model',
-        sourceVariantSql: 'source.variant',
-      })}
-      AND ${minimumPromptRevisionFloorSql({
-        sourceCaseIdSql: 'source.case_id',
-        sourcePromptRevisionSql: 'source.prompt_revision',
-        minimumRevisionsSql: '?',
-      })}
-  )
+  WITH ${minimumPromptRevisionsCteSql()}
   INSERT INTO case_results (${CASE_RESULT_COLUMNS.join(', ')})
-  SELECT ${caseResultCopySelectSql('?')}
-  FROM ranked WHERE reuse_rank = 1
+  SELECT ${caseResultCopySelectSql('?', 'source')}
+  FROM benchmark_runs AS run
+  CROSS JOIN case_results AS source INDEXED BY sqlite_autoindex_case_results_1
+  WHERE run.id = source.run_id
+    AND ${deciderRunScopeSql({ routerSql: '?', engineIdentitySql: '?' })}
+    -- A prior run of any repetition count contributes only the repetitions it
+    -- measured, and only the repetitions this run measures: repetition r fills
+    -- repetition r, so one stored repetition is never copied to two.
+    AND source.rep < ?
+    AND source.model = ? AND source.variant = ?
+    AND ${usableGradedResultSql('source')}
+    AND ${profileInvalidationFenceSql({
+      routerSql: 'run.router',
+      engineIdentitySql: 'run.engine_identity',
+      sourceModelSql: 'source.model',
+      sourceVariantSql: 'source.variant',
+    })}
+    AND ${minimumPromptRevisionFloorSql({
+      sourceCaseIdSql: 'source.case_id',
+      sourcePromptRevisionSql: 'source.prompt_revision',
+    })}
+  -- The settled-run index already yields (started_at, id) DESC, so the first row
+  -- seen for a case/rep is the newest eligible one; ON CONFLICT keeps it.
+  ORDER BY run.started_at DESC, run.id DESC
   ON CONFLICT (run_id, model, variant, case_id, rep) DO NOTHING
 `;
 
 /** Pending-output twin of {@link PRIOR_CASE_RESULTS_REUSE_SQL}, with the same join order. */
 export const PRIOR_PENDING_OUTPUTS_REUSE_SQL = `
-  WITH ranked AS (
-    SELECT source.*,
-      ROW_NUMBER() OVER (
-        PARTITION BY source.case_id, source.rep
-        ORDER BY run.started_at DESC, run.id DESC
-      ) AS reuse_rank
-    -- Drive from the slot-keyed pending index and probe the run by primary key.
-    FROM pending_decider_outputs AS source
-    CROSS JOIN benchmark_runs AS run
-    WHERE run.id = source.run_id
-      AND ${deciderRunScopeSql({ routerSql: '?', engineIdentitySql: '?' })}
-      -- Same repetition rule as PRIOR_CASE_RESULTS_REUSE_SQL.
-      AND source.rep < ?
-      AND source.model = ? AND source.variant = ?
-      AND ${profileInvalidationFenceSql({
-        routerSql: 'run.router',
-        engineIdentitySql: 'run.engine_identity',
-        sourceModelSql: 'source.model',
-        sourceVariantSql: 'source.variant',
-      })}
-      AND ${reusablePendingOutputPayloadSql('source')}
-      AND ${minimumPromptRevisionFloorSql({
-        sourceCaseIdSql: 'source.case_id',
-        sourcePromptRevisionSql: 'source.prompt_revision',
-        minimumRevisionsSql: '?',
-      })}
-      AND ${pendingOutputUngradedSql('source')}
-  )
+  WITH ${minimumPromptRevisionsCteSql()}
   INSERT INTO pending_decider_outputs (run_id, model, variant, case_id, rep, payload,
     prompt_revision)
-  SELECT ?, model, variant, case_id, rep, payload, prompt_revision FROM ranked
-  WHERE reuse_rank = 1 AND NOT EXISTS (
-    SELECT 1 FROM case_results AS destination
-    WHERE destination.run_id = ? AND destination.model = ranked.model
-      AND destination.variant = ranked.variant AND destination.case_id = ranked.case_id
-      AND destination.rep = ranked.rep
-  )
+  SELECT ?, source.model, source.variant, source.case_id, source.rep, source.payload,
+    source.prompt_revision
+  FROM benchmark_runs AS run
+  CROSS JOIN pending_decider_outputs AS source
+    INDEXED BY sqlite_autoindex_pending_decider_outputs_1
+  WHERE run.id = source.run_id
+    AND ${deciderRunScopeSql({ routerSql: '?', engineIdentitySql: '?' })}
+    -- Same repetition rule as PRIOR_CASE_RESULTS_REUSE_SQL.
+    AND source.rep < ?
+    AND source.model = ? AND source.variant = ?
+    AND ${profileInvalidationFenceSql({
+      routerSql: 'run.router',
+      engineIdentitySql: 'run.engine_identity',
+      sourceModelSql: 'source.model',
+      sourceVariantSql: 'source.variant',
+    })}
+    AND ${reusablePendingOutputPayloadSql('source')}
+    AND ${minimumPromptRevisionFloorSql({
+      sourceCaseIdSql: 'source.case_id',
+      sourcePromptRevisionSql: 'source.prompt_revision',
+    })}
+    AND ${pendingOutputUngradedSql('source')}
+    AND NOT EXISTS (
+      SELECT 1 FROM case_results AS destination
+      WHERE destination.run_id = ?
+        AND destination.model = source.model
+        AND destination.variant = source.variant
+        AND destination.case_id = source.case_id
+        AND destination.rep = source.rep
+    )
+  -- Same newest-first precedence as PRIOR_CASE_RESULTS_REUSE_SQL.
+  ORDER BY run.started_at DESC, run.id DESC
   ON CONFLICT (run_id, model, variant, case_id, rep) DO NOTHING
 `;
 
@@ -957,18 +954,19 @@ export async function reuseDeciderCaseResults(
 ): Promise<number> {
   const minimumRevisions = JSON.stringify(params.minimumRevisions);
   let copied = 0;
-  for (let offset = 0; offset < params.entries.length; offset += 10) {
+  for (let offset = 0; offset < params.entries.length; offset += REUSE_ENTRY_BATCH_SIZE) {
     const statements: D1PreparedStatement[] = [];
-    for (const entry of params.entries.slice(offset, offset + 10)) {
+    for (const entry of params.entries.slice(offset, offset + REUSE_ENTRY_BATCH_SIZE)) {
       if (entry.model.startsWith('~')) continue;
+      const variant = variantToStorage(entry.variant);
       const bindings = [
+        minimumRevisions,
+        params.runId,
         params.router,
         params.engineIdentity,
         params.repetitions,
         entry.model,
-        variantToStorage(entry.variant),
-        minimumRevisions,
-        params.runId,
+        variant,
       ];
       statements.push(
         db.prepare(PRIOR_CASE_RESULTS_REUSE_SQL).bind(...bindings),
@@ -985,7 +983,7 @@ export async function reuseDeciderCaseResults(
                 AND graded.rep = pending_decider_outputs.rep
             )
           `)
-          .bind(entry.model, variantToStorage(entry.variant))
+          .bind(entry.model, variant)
       );
     }
     if (statements.length === 0) continue;
@@ -1006,20 +1004,14 @@ export async function reuseDeciderCaseResults(
  * minimum revision, and not preceded by the profile's invalidation.
  */
 export const ADOPT_CASE_RESULT_SQL = `
-  INSERT INTO case_results (${CASE_RESULT_COLUMNS.join(', ')})
-  SELECT ${caseResultCopySelectSql('?1', 'candidate')}
-  FROM (
-    SELECT source.*
-    -- Slot-keyed source seek, then run primary-key probe. The uncorrelated
-    -- destination guard below skips the whole lookup when this run already holds it.
-    FROM case_results AS source
-    CROSS JOIN benchmark_runs AS run
+  WITH settled_candidate AS (
+    SELECT source.*, run.started_at AS candidate_started_at, run.id AS candidate_run_id
+    -- Walk the settled-run index newest-first, seeking each run's exact slot by its
+    -- primary-key index. ORDER BY matches the index, so LIMIT 1 stops at the first hit.
+    FROM benchmark_runs AS run
+    CROSS JOIN case_results AS source INDEXED BY sqlite_autoindex_case_results_1
     WHERE run.id = source.run_id
-      AND ${deciderRunScopeSql({
-        routerSql: '?2',
-        engineIdentitySql: '?3',
-        includeRunning: true,
-      })}
+      AND ${deciderRunScopeSql({ routerSql: '?2', engineIdentitySql: '?3' })}
       AND source.model = ?4 AND source.variant = ?5 AND source.rep = ?6
       AND source.case_id = ?7
       AND ${usableGradedResultSql('source')}
@@ -1032,35 +1024,75 @@ export const ADOPT_CASE_RESULT_SQL = `
       })}
     ORDER BY run.started_at DESC, run.id DESC
     LIMIT 1
-  ) AS candidate
-  -- SQLite requires a WHERE between a derived-table alias and ON CONFLICT in
-  -- INSERT…SELECT; without it the whole statement fails to prepare.
-  WHERE NOT EXISTS (
-    SELECT 1 FROM case_results AS destination
-    WHERE destination.run_id = ?1 AND destination.model = ?4
-      AND destination.variant = ?5 AND destination.case_id = ?7
-      AND destination.rep = ?6
+  ),
+  running_candidate AS (
+    SELECT source.*, run.started_at AS candidate_started_at, run.id AS candidate_run_id
+    -- Running runs are checked separately through their own partial index.
+    FROM benchmark_runs AS run
+    CROSS JOIN case_results AS source INDEXED BY sqlite_autoindex_case_results_1
+    WHERE run.id = source.run_id
+      AND run.kind = 'decider' AND run.status = 'running'
+      AND run.router = ?2 AND run.engine_identity = ?3
+      AND source.model = ?4 AND source.variant = ?5 AND source.rep = ?6
+      AND source.case_id = ?7
+      AND ${usableGradedResultSql('source')}
+      AND source.prompt_revision >= ?8
+      AND ${profileInvalidationFenceSql({
+        routerSql: 'run.router',
+        engineIdentitySql: 'run.engine_identity',
+        sourceModelSql: 'source.model',
+        sourceVariantSql: 'source.variant',
+      })}
+    ORDER BY run.started_at DESC, run.id DESC
+    LIMIT 1
+  ),
+  candidate AS (
+    -- Compare the newest settled hit with the newest running hit by recency
+    -- without sorting either branch's history.
+    SELECT * FROM settled_candidate AS picked
+    WHERE NOT EXISTS (
+      SELECT 1 FROM running_candidate AS running
+      WHERE running.candidate_started_at > picked.candidate_started_at
+        OR (running.candidate_started_at = picked.candidate_started_at
+          AND running.candidate_run_id > picked.candidate_run_id)
+    )
+    UNION ALL
+    SELECT * FROM running_candidate AS picked
+    WHERE NOT EXISTS (
+      SELECT 1 FROM settled_candidate AS settled
+      WHERE settled.candidate_started_at > picked.candidate_started_at
+        OR (settled.candidate_started_at = picked.candidate_started_at
+          AND settled.candidate_run_id > picked.candidate_run_id)
+    )
   )
+  INSERT INTO case_results (${CASE_RESULT_COLUMNS.join(', ')})
+  SELECT ${caseResultCopySelectSql('?1', 'candidate')}
+  FROM (
+    SELECT 1
+    WHERE NOT EXISTS (
+      SELECT 1 FROM case_results AS destination
+      WHERE destination.run_id = ?1 AND destination.model = ?4
+        AND destination.variant = ?5 AND destination.case_id = ?7
+        AND destination.rep = ?6
+    )
+  ) AS guard
+  CROSS JOIN candidate
+  -- SQLite requires a WHERE between a derived-table alias and ON CONFLICT in
+  -- INSERT…SELECT; without it the whole statement fails to prepare. The guard
+  -- runs first, so a slot this run already holds skips the candidate lookup.
+  WHERE 1
   ON CONFLICT (run_id, model, variant, case_id, rep) DO NOTHING
 `;
 
 /** Pending-output twin of {@link ADOPT_CASE_RESULT_SQL}, for an ungraded durable output. */
 export const ADOPT_PENDING_OUTPUT_SQL = `
-  INSERT INTO pending_decider_outputs (run_id, model, variant, case_id, rep, payload,
-    prompt_revision)
-  SELECT ?1, candidate.model, candidate.variant, candidate.case_id, candidate.rep,
-    candidate.payload, candidate.prompt_revision
-  FROM (
-    SELECT source.*
-    -- Slot-keyed pending source seek, then run primary-key probe.
-    FROM pending_decider_outputs AS source
-    CROSS JOIN benchmark_runs AS run
+  WITH settled_candidate AS (
+    SELECT source.*, run.started_at AS candidate_started_at, run.id AS candidate_run_id
+    FROM benchmark_runs AS run
+    CROSS JOIN pending_decider_outputs AS source
+      INDEXED BY sqlite_autoindex_pending_decider_outputs_1
     WHERE run.id = source.run_id
-      AND ${deciderRunScopeSql({
-        routerSql: '?2',
-        engineIdentitySql: '?3',
-        includeRunning: true,
-      })}
+      AND ${deciderRunScopeSql({ routerSql: '?2', engineIdentitySql: '?3' })}
       AND source.model = ?4 AND source.variant = ?5 AND source.rep = ?6
       AND source.case_id = ?7
       AND ${profileInvalidationFenceSql({
@@ -1074,17 +1106,65 @@ export const ADOPT_PENDING_OUTPUT_SQL = `
       AND ${pendingOutputUngradedSql('source')}
     ORDER BY run.started_at DESC, run.id DESC
     LIMIT 1
-  ) AS candidate
-  -- SQLite requires a WHERE between a derived-table alias and ON CONFLICT in
-  -- INSERT…SELECT; without it the whole statement fails to prepare. The guard is
-  -- uncorrelated: adopting a graded result first in the same batch suppresses this
-  -- pending copy entirely (a destination PK seek that finds nothing left to do).
-  WHERE NOT EXISTS (
-    SELECT 1 FROM case_results AS destination
-    WHERE destination.run_id = ?1 AND destination.model = ?4
-      AND destination.variant = ?5 AND destination.case_id = ?7
-      AND destination.rep = ?6
+  ),
+  running_candidate AS (
+    SELECT source.*, run.started_at AS candidate_started_at, run.id AS candidate_run_id
+    FROM benchmark_runs AS run
+    CROSS JOIN pending_decider_outputs AS source
+      INDEXED BY sqlite_autoindex_pending_decider_outputs_1
+    WHERE run.id = source.run_id
+      AND run.kind = 'decider' AND run.status = 'running'
+      AND run.router = ?2 AND run.engine_identity = ?3
+      AND source.model = ?4 AND source.variant = ?5 AND source.rep = ?6
+      AND source.case_id = ?7
+      AND ${profileInvalidationFenceSql({
+        routerSql: 'run.router',
+        engineIdentitySql: 'run.engine_identity',
+        sourceModelSql: 'source.model',
+        sourceVariantSql: 'source.variant',
+      })}
+      AND ${reusablePendingOutputPayloadSql('source')}
+      AND source.prompt_revision >= ?8
+      AND ${pendingOutputUngradedSql('source')}
+    ORDER BY run.started_at DESC, run.id DESC
+    LIMIT 1
+  ),
+  candidate AS (
+    SELECT * FROM settled_candidate AS picked
+    WHERE NOT EXISTS (
+      SELECT 1 FROM running_candidate AS running
+      WHERE running.candidate_started_at > picked.candidate_started_at
+        OR (running.candidate_started_at = picked.candidate_started_at
+          AND running.candidate_run_id > picked.candidate_run_id)
+    )
+    UNION ALL
+    SELECT * FROM running_candidate AS picked
+    WHERE NOT EXISTS (
+      SELECT 1 FROM settled_candidate AS settled
+      WHERE settled.candidate_started_at > picked.candidate_started_at
+        OR (settled.candidate_started_at = picked.candidate_started_at
+          AND settled.candidate_run_id > picked.candidate_run_id)
+    )
   )
+  INSERT INTO pending_decider_outputs (run_id, model, variant, case_id, rep, payload,
+    prompt_revision)
+  SELECT ?1, candidate.model, candidate.variant, candidate.case_id, candidate.rep,
+    candidate.payload, candidate.prompt_revision
+  FROM (
+    SELECT 1
+    WHERE NOT EXISTS (
+      SELECT 1 FROM case_results AS destination
+      WHERE destination.run_id = ?1 AND destination.model = ?4
+        AND destination.variant = ?5 AND destination.case_id = ?7
+        AND destination.rep = ?6
+    )
+  ) AS guard
+  CROSS JOIN candidate
+  -- SQLite requires a WHERE between a derived-table alias and ON CONFLICT in
+  -- INSERT…SELECT; without it the whole statement fails to prepare. The guard
+  -- runs first, so adopting a graded result in the same batch suppresses this
+  -- pending lookup entirely.
+  WHERE 1
   ON CONFLICT (run_id, model, variant, case_id, rep) DO NOTHING
 `;
 
@@ -2129,13 +2209,13 @@ export async function listPendingPaidCancellations(
   return rows.results;
 }
 
-export async function markPaidCancellationDelivered(
+export function markPaidCancellationDeliveredStatement(
   db: D1Database,
   intent: PaidCancellationIntent,
   error: string | null = null,
   now: number = Date.now()
-): Promise<void> {
-  await db
+): D1PreparedStatement {
+  return db
     .prepare(
       `UPDATE paid_benchmark_cancellations
       SET status = 'delivered', delivered_at = ?, updated_at = ?, last_error = ?
@@ -2152,19 +2232,27 @@ export async function markPaidCancellationDelivered(
       intent.rep,
       intent.case_id,
       intent.generation
-    )
-    .run();
+    );
+}
+
+export async function markPaidCancellationDelivered(
+  db: D1Database,
+  intent: PaidCancellationIntent,
+  error: string | null = null,
+  now: number = Date.now()
+): Promise<void> {
+  await markPaidCancellationDeliveredStatement(db, intent, error, now).run();
 }
 
 /** Backoff a failed cancellation delivery; the intent stays pending for the next pass. */
-export async function deferPaidCancellation(
+export function deferPaidCancellationStatement(
   db: D1Database,
   intent: PaidCancellationIntent,
   error: string,
   now: number = Date.now()
-): Promise<void> {
+): D1PreparedStatement {
   const delayMs = Math.min(300_000, 15_000 * 2 ** Math.min(intent.attempts, 4));
-  await db
+  return db
     .prepare(
       `UPDATE paid_benchmark_cancellations
       SET attempts = attempts + 1, available_at = ?, updated_at = ?, last_error = ?
@@ -2181,8 +2269,16 @@ export async function deferPaidCancellation(
       intent.rep,
       intent.case_id,
       intent.generation
-    )
-    .run();
+    );
+}
+
+export async function deferPaidCancellation(
+  db: D1Database,
+  intent: PaidCancellationIntent,
+  error: string,
+  now: number = Date.now()
+): Promise<void> {
+  await deferPaidCancellationStatement(db, intent, error, now).run();
 }
 
 export type LaneCaseCount = { model: string; variant: string; rep: number; n: number };
@@ -2471,7 +2567,7 @@ export async function getExistingCaseResultIds(
   return new Set(rows.map(row => row.case_id));
 }
 
-type PendingDeciderOutputKey = {
+export type PendingDeciderOutputKey = {
   run_id: string;
   model: string;
   variant: string;
@@ -2673,6 +2769,80 @@ export async function needsPendingOutputRecovery(
   return row !== null;
 }
 
+/** SQL for {@link listNeededPendingOutputRecoveryKeys}; one JSON parameter carries the set. */
+export const NEEDED_PENDING_OUTPUT_RECOVERIES_SQL = `
+  SELECT
+    json_extract(wanted.value, '$.run_id') AS run_id,
+    json_extract(wanted.value, '$.model') AS model,
+    json_extract(wanted.value, '$.variant') AS variant,
+    CAST(json_extract(wanted.value, '$.rep') AS INTEGER) AS rep,
+    json_extract(wanted.value, '$.case_id') AS case_id
+  FROM json_each(?1) AS wanted
+  WHERE EXISTS (
+    SELECT 1 FROM benchmark_runs AS run
+    WHERE run.id = json_extract(wanted.value, '$.run_id') AND (
+      run.status != 'running' OR EXISTS (
+        SELECT 1 FROM run_lane_failures
+        WHERE run_id = run.id
+          AND model = json_extract(wanted.value, '$.model')
+          AND variant = json_extract(wanted.value, '$.variant')
+          AND rep = CAST(json_extract(wanted.value, '$.rep') AS INTEGER)
+      ) OR ${SCHEDULER_SETTLED_RUN_PREDICATE}
+    ) AND EXISTS (
+      SELECT 1 FROM pending_decider_outputs
+      WHERE run_id = run.id
+        AND model = json_extract(wanted.value, '$.model')
+        AND variant = json_extract(wanted.value, '$.variant')
+        AND case_id = json_extract(wanted.value, '$.case_id')
+        AND rep = CAST(json_extract(wanted.value, '$.rep') AS INTEGER)
+    ) AND NOT EXISTS (
+      SELECT 1 FROM case_results
+      WHERE run_id = run.id
+        AND model = json_extract(wanted.value, '$.model')
+        AND variant = json_extract(wanted.value, '$.variant')
+        AND case_id = json_extract(wanted.value, '$.case_id')
+        AND rep = CAST(json_extract(wanted.value, '$.rep') AS INTEGER)
+    )
+  )
+`;
+
+// Bound keys per eligibility query: one JSON parameter carries the slice, so this only
+// bounds payload size and the returned row count, never D1's bound-variable ceiling.
+const PENDING_OUTPUT_RECOVERY_KEY_BATCH_SIZE = 100;
+
+/**
+ * Batched form of {@link needsPendingOutputRecovery}. Returns the input keys whose durable
+ * output still needs a recovery job, preserving input order and dropping duplicates.
+ */
+export async function listNeededPendingOutputRecoveryKeys(
+  db: D1Database,
+  keys: readonly PendingDeciderOutputKey[]
+): Promise<PendingDeciderOutputKey[]> {
+  if (keys.length === 0) return [];
+  const unique: PendingDeciderOutputKey[] = [];
+  const seen = new Set<string>();
+  for (const key of keys) {
+    const id = JSON.stringify([key.run_id, key.model, key.variant, key.case_id, key.rep]);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    unique.push(key);
+  }
+  const needed = new Set<string>();
+  for (let offset = 0; offset < unique.length; offset += PENDING_OUTPUT_RECOVERY_KEY_BATCH_SIZE) {
+    const chunk = unique.slice(offset, offset + PENDING_OUTPUT_RECOVERY_KEY_BATCH_SIZE);
+    const rows = await db
+      .prepare(NEEDED_PENDING_OUTPUT_RECOVERIES_SQL)
+      .bind(JSON.stringify(chunk))
+      .all<PendingDeciderOutputKey>();
+    for (const row of rows.results) {
+      needed.add(JSON.stringify([row.run_id, row.model, row.variant, row.case_id, row.rep]));
+    }
+  }
+  return unique.filter(key =>
+    needed.has(JSON.stringify([key.run_id, key.model, key.variant, key.case_id, key.rep]))
+  );
+}
+
 /** SQL for {@link listPendingOutputRecoveries}; exported for the query-plan test. */
 export const LIST_PENDING_OUTPUT_RECOVERIES_SQL = `
   SELECT p.run_id, p.model, p.variant, p.rep, p.case_id
@@ -2790,18 +2960,22 @@ export async function getRunSummariesForRouter(
   runId: string,
   router: AutoRouter
 ): Promise<BenchmarkModelSummary[] | null> {
-  const run = await drizzle(db)
-    .select({ id: benchmarkRuns.id })
-    .from(benchmarkRuns)
-    .where(
-      and(
-        eq(benchmarkRuns.id, runId),
-        or(eq(benchmarkRuns.router, router), eq(benchmarkRuns.kind, 'classifier'))
+  const orm = drizzle(db);
+  const [runs, summaryRows] = await orm.batch([
+    orm
+      .select({ id: benchmarkRuns.id })
+      .from(benchmarkRuns)
+      .where(
+        and(
+          eq(benchmarkRuns.id, runId),
+          or(eq(benchmarkRuns.router, router), eq(benchmarkRuns.kind, 'classifier'))
+        )
       )
-    )
-    .get();
-  if (!run) return null;
-  return getSummaries(db, runId);
+      .limit(1),
+    orm.select().from(modelSummaries).where(eq(modelSummaries.run_id, runId)),
+  ]);
+  if (!runs[0]) return null;
+  return summaryRows.map(mapSummaryRow);
 }
 
 type RunListFilter = { router?: AutoRouter; kind?: BenchmarkKind; purpose?: BenchmarkRunPurpose };
@@ -3888,6 +4062,35 @@ export async function recordLaneFailure(
   await recordLaneFailureStatement(drizzle(db), { ...row, failedAtIso });
 }
 
+// Lane failure rows bind eight columns each; 50 statements per D1 batch keeps recovery
+// transactions bounded while removing the per-chunk round trip.
+const LANE_FAILURE_BATCH_SIZE = 50;
+
+/** Record many lane deaths in bounded D1 batches, preserving each chunk's identity/cause. */
+export async function recordLaneFailures(
+  db: D1Database,
+  rows: readonly {
+    runId: string;
+    model: string;
+    /** Storage form ('' = default variant). */
+    variant: string;
+    rep: number;
+    chunk: number;
+    shard: number;
+    failureClass: BenchmarkLaneFailureClass;
+  }[],
+  failedAtIso: string = new Date().toISOString()
+): Promise<void> {
+  if (rows.length === 0) return;
+  const orm = drizzle(db);
+  for (let index = 0; index < rows.length; index += LANE_FAILURE_BATCH_SIZE) {
+    const statements = rows
+      .slice(index, index + LANE_FAILURE_BATCH_SIZE)
+      .map(row => recordLaneFailureStatement(orm, { ...row, failedAtIso }));
+    await orm.batch(statements as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]);
+  }
+}
+
 /** SQL for {@link listLaneFailures}; shared with the settled-lane snapshot batch. */
 export const LIST_LANE_FAILURES_SQL = `SELECT run_id, model, variant, rep, chunk, shard,
   failed_at, failure_class FROM run_lane_failures WHERE run_id = ?`;
@@ -4461,6 +4664,33 @@ export async function getSummariesForRuns(
     queries as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
   )) as unknown as ModelSummaryRow[][];
   return resultSets.flat().map(mapSummaryRowWithRun);
+}
+
+/**
+ * Whether any of the given runs started after `afterIso`. Deduplicates repeated run ids and
+ * chunks bound parameters so a large shared-run table stays below D1's variable ceiling.
+ */
+export async function hasRunStartedAfter(
+  db: D1Database,
+  runIds: readonly string[],
+  afterIso: string
+): Promise<boolean> {
+  const unique = [...new Set(runIds)];
+  if (unique.length === 0) return false;
+  const statements: D1PreparedStatement[] = [];
+  for (let i = 0; i < unique.length; i += RUN_ID_FILTER_BATCH_SIZE) {
+    const chunk = unique.slice(i, i + RUN_ID_FILTER_BATCH_SIZE);
+    statements.push(
+      db
+        .prepare(
+          `SELECT 1 FROM benchmark_runs
+          WHERE id IN (${chunk.map(() => '?').join(', ')}) AND started_at > ? LIMIT 1`
+        )
+        .bind(...chunk, afterIso)
+    );
+  }
+  const results = await db.batch(statements);
+  return results.some(result => result.results.length > 0);
 }
 
 /**

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import type * as SentryNextjs from '@sentry/nextjs';
-import type { Event, NodeOptions } from '@sentry/nextjs';
+import type { Event } from '@sentry/nextjs';
 import {
   addBreadcrumb,
   captureException,
@@ -13,11 +13,13 @@ import {
   withIsolationScope,
 } from '@sentry/nextjs';
 import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-server';
-
-type Transport = ReturnType<NonNullable<NodeOptions['transport']>>;
-type Envelope = Parameters<Transport['send']>[0];
-
-const sentEnvelopes: Envelope[] = [];
+import type * as SentryEventHelper from '@kilocode/web-shared/tests/helpers/sentry-event.helper';
+import {
+  capturedSentryEnvelopes,
+  clearCapturedSentryEnvelopes,
+  getCapturedSentryEvents,
+  setupSentryCaptureHarness,
+} from '@kilocode/web-shared/tests/helpers/sentry-event.helper';
 
 // Fake values only. They stay away from the capture calls, because the SDK sends
 // nearby source lines as stack frame context.
@@ -81,31 +83,18 @@ const CREDENTIAL_COOKIE_NAMES = [
 ];
 const fakeCredential = (name: string) => `fake-credential-${name.toLowerCase()}`;
 
-function memoryTransport(): Transport {
-  return {
-    send: async envelope => {
-      sentEnvelopes.push(envelope);
-      return {};
-    },
-    flush: async () => true,
-  };
-}
-
 // The real SDK runs with the options initServerSentry registers; only the
 // network transport is replaced so the test reads the envelopes it would send.
 jest.mock('@sentry/nextjs', () => {
   const actual = jest.requireActual<typeof SentryNextjs>('@sentry/nextjs');
-  return {
-    ...actual,
-    init: (options: NodeOptions) => actual.init({ ...options, transport: memoryTransport }),
-  };
+  const { mockSentryNextjsWithMemoryTransport } = jest.requireActual<typeof SentryEventHelper>(
+    '@kilocode/web-shared/tests/helpers/sentry-event.helper'
+  );
+  return mockSentryNextjsWithMemoryTransport(actual);
 });
 
 async function sentEvents(): Promise<Event[]> {
-  await flush(2000);
-  return sentEnvelopes.flatMap(([, items]) =>
-    items.filter(([header]) => header.type === 'event').map(([, payload]) => payload as Event)
-  );
+  return getCapturedSentryEvents(flush);
 }
 
 function expectNoFakeValue(value: unknown): void {
@@ -115,23 +104,19 @@ function expectNoFakeValue(value: unknown): void {
   }
 }
 
-let silencedConsole: jest.SpiedFunction<typeof console.warn>[];
+let sentryHarness: ReturnType<typeof setupSentryCaptureHarness> | undefined;
 
 beforeAll(() => {
-  silencedConsole = (['log', 'warn', 'error'] as const).map(level =>
-    jest.spyOn(console, level).mockImplementation(() => undefined)
-  );
-  process.env.NEXT_PUBLIC_SENTRY_DSN = 'https://fakepublickey@o0.ingest.example.invalid/0';
+  sentryHarness = setupSentryCaptureHarness(close);
   initServerSentry();
 });
 
 afterAll(async () => {
-  await close(2000);
-  for (const spy of silencedConsole) spy.mockRestore();
+  await sentryHarness?.teardown();
 });
 
 beforeEach(() => {
-  sentEnvelopes.length = 0;
+  clearCapturedSentryEnvelopes();
 });
 
 describe('initServerSentry keeps credentials in free text out of the envelope', () => {
@@ -216,7 +201,7 @@ describe('initServerSentry keeps credentials in free text out of the envelope', 
 
     expect(event?.request?.cookies).toBeUndefined();
     expect(event?.request?.headers?.host).toBe('app.kilo.sh');
-    const envelopes = JSON.stringify(sentEnvelopes);
+    const envelopes = JSON.stringify(capturedSentryEnvelopes);
     for (const name of [...CREDENTIAL_HEADER_NAMES, ...CREDENTIAL_COOKIE_NAMES]) {
       expect(envelopes).not.toContain(fakeCredential(name));
     }
@@ -243,12 +228,14 @@ describe('initServerSentry keeps credentials in free text out of the envelope', 
     });
 
     await flush(2000);
-    const types = sentEnvelopes.flatMap(([, items]) => items.map(([header]) => header.type));
+    const types = capturedSentryEnvelopes.flatMap(([, items]) =>
+      items.map(([header]) => header.type)
+    );
 
     expect(types).toContain('event');
     expect(types).not.toContain('transaction');
     expect(types).not.toContain('span');
-    expectNoFakeValue(sentEnvelopes);
+    expectNoFakeValue(capturedSentryEnvelopes);
   });
 });
 
@@ -277,7 +264,7 @@ describe('initServerSentry keeps credentials out of the request and the trace', 
       referer: 'https://app.kilo.sh/s/:share_token',
       'x-pathname': '/users/accept-invite/:token',
     });
-    const serialized = JSON.stringify(sentEnvelopes);
+    const serialized = JSON.stringify(capturedSentryEnvelopes);
     expect(serialized).not.toContain(FAKE_INVITE_TOKEN);
     expect(serialized).not.toContain(FAKE_SHARE_TOKEN);
   });
@@ -290,7 +277,7 @@ describe('initServerSentry keeps credentials out of the request and the trace', 
         encodeURIComponent(capabilityPath),
         encodeURIComponent(encodeURIComponent(capabilityPath)),
       ].entries()) {
-        sentEnvelopes.length = 0;
+        clearCapturedSentryEnvelopes();
         const query = new URLSearchParams({ callbackPath: value, plan: 'pro' }).toString();
         withIsolationScope(scope => {
           scope.setContext('nextjs', {
@@ -304,7 +291,9 @@ describe('initServerSentry keeps credentials out of the request and the trace', 
         const [event] = await sentEvents();
 
         expect(event?.contexts?.nextjs?.request_path).toBe('/users/sign_in?plan=pro');
-        expect(JSON.stringify(sentEnvelopes)).not.toContain(encodeURIComponent(capabilityPath));
+        expect(JSON.stringify(capturedSentryEnvelopes)).not.toContain(
+          encodeURIComponent(capabilityPath)
+        );
       }
     }
   );
@@ -319,7 +308,9 @@ describe('initServerSentry keeps credentials out of the request and the trace', 
     });
     await flush(2000);
 
-    const types = sentEnvelopes.flatMap(([, items]) => items.map(([header]) => header.type));
+    const types = capturedSentryEnvelopes.flatMap(([, items]) =>
+      items.map(([header]) => header.type)
+    );
     expect(types).toContain('event');
     expect(types).not.toContain('transaction');
     expect(types).not.toContain('span');
@@ -341,7 +332,9 @@ describe('initServerSentry keeps credentials out of the request and the trace', 
       if (options) options.tracesSampler = sampler;
     }
 
-    const types = sentEnvelopes.flatMap(([, items]) => items.map(([header]) => header.type));
+    const types = capturedSentryEnvelopes.flatMap(([, items]) =>
+      items.map(([header]) => header.type)
+    );
     expect(types).toContain('event');
     expect(types).not.toContain('transaction');
     expect(types).not.toContain('span');

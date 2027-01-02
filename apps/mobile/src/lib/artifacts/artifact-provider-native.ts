@@ -26,6 +26,13 @@ type ArtifactsProviderModule = {
    * provider serve the mirror.
    */
   setArtifactsProviderVisible?: (visible: boolean) => void;
+  /**
+   * A persisted fence that withholds the mirror from the platform provider
+   * after a failed clear until a complete snapshot is applied.
+   */
+  setArtifactsProviderFenced?: (fenced: boolean) => void;
+  /** Whether the persisted clear fence is set. */
+  isArtifactsProviderFenced?: () => boolean;
 };
 
 const nativeModule = requireOptionalNativeModule<ArtifactsProviderModule>('ArtifactsProvider');
@@ -60,4 +67,21 @@ export function setArtifactsProviderLock(enabled: boolean, intervalMs: number): 
  */
 export function setArtifactsProviderVisible(visible: boolean): void {
   nativeModule?.setArtifactsProviderVisible?.(visible);
+}
+
+/**
+ * Set or clear the persisted provider fence that withholds the mirror after a
+ * failed clear. No-op when the module or the entry point is absent, such as an
+ * older module.
+ */
+export function setArtifactsProviderFenced(fenced: boolean): void {
+  nativeModule?.setArtifactsProviderFenced?.(fenced);
+}
+
+/**
+ * Whether the persisted provider fence is set. Returns false when the module or
+ * the entry point is absent, such as an older module.
+ */
+export function isArtifactsProviderFenced(): boolean {
+  return nativeModule?.isArtifactsProviderFenced?.() ?? false;
 }

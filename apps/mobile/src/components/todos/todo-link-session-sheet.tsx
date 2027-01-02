@@ -101,7 +101,9 @@ function TodoLinkSessionSheetContent({
         className={cn(TODO_SHEET_STATE_BODY_CLASS, 'text-center text-sm text-muted-foreground')}
       >
         {list.gitUrl
-          ? t('todos.linkSession.emptyInRepository', { repository: list.gitUrl })
+          ? t('todos.linkSession.emptyInRepository', {
+              repository: formatGitUrlProject(list.gitUrl),
+            })
           : t('todos.linkSession.empty')}
       </Text>
     );

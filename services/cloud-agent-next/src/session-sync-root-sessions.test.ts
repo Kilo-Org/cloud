@@ -558,11 +558,12 @@ describe('listHostedRootSessions discovery', () => {
     expect(legacyQuery.sql).toContain('"cloud_agent_worktree_id" = ');
     expect(legacyQuery.sql).toContain('"updated_at" >= ');
     expect(legacyQuery.sql).toContain(
-      `date_trunc('milliseconds', "cli_sessions_v2"."updated_at", 'UTC') <= `
+      `date_trunc('milliseconds', "cli_sessions_v2"."updated_at" AT TIME ZONE 'UTC') <= (`
     );
     expect(legacyQuery.sql).toContain(
-      `date_trunc('milliseconds', "cli_sessions_v2"."updated_at", 'UTC') < `
+      `date_trunc('milliseconds', "cli_sessions_v2"."updated_at" AT TIME ZONE 'UTC') < (`
     );
+    expect(legacyQuery.sql).toContain(`::timestamptz AT TIME ZONE 'UTC')`);
     expect(legacyQuery.sql).toContain('"session_id" < ');
     const legacyParams = sqlParams(legacyCondition);
     expect(legacyParams).toContain(workspaceId);
@@ -581,7 +582,7 @@ describe('listHostedRootSessions discovery', () => {
       return new PgDialect().sqlToQuery(arg).sql;
     });
     expect(legacyOrderSql?.[0]).toMatch(
-      /date_trunc\('milliseconds',\s+"cli_sessions_v2"\."updated_at",\s*'UTC'\)\s+desc/i
+      /date_trunc\('milliseconds',\s+"cli_sessions_v2"\."updated_at"\s+AT\s+TIME\s+ZONE\s+'UTC'\)\s+desc/i
     );
     expect(legacyOrderSql?.[1]).toMatch(/"session_id"\s+desc/i);
 

@@ -795,10 +795,8 @@ describe('Linear bot mention authorization', () => {
     expect(mockedProcessLinkedMessage).not.toHaveBeenCalled();
   });
 
-  it('unlinks a stale Linear link and prompts reconnect instead of running the message', async () => {
-    const reconnectError = new LinearBotLinkReconnectRequired();
-    (reconnectError as { linkUnlinked: boolean }).linkUnlinked = false;
-    mockAssertLinearBotLinkAuthorized.mockRejectedValueOnce(reconnectError);
+  it('prompts reconnect without unlinking when Linear authorization requires reconnect', async () => {
+    mockAssertLinearBotLinkAuthorized.mockRejectedValueOnce(new LinearBotLinkReconnectRequired());
 
     await getLinearMentionHandler()(makeThread(), makeMessage());
 
@@ -810,7 +808,7 @@ describe('Linear bot mention authorization', () => {
         platformIntegration: integration,
       })
     );
-    expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity);
+    expect(mockedUnlinkKiloUser).not.toHaveBeenCalled();
     expect(mockLinearBotPlatform.promptLinkAccount).toHaveBeenCalledWith(
       expect.objectContaining({ identity, platformIntegration: integration })
     );

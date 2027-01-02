@@ -1288,6 +1288,43 @@ describe('collectSystemSearchDocuments session catalog', () => {
     expect(sessions).toEqual([]);
   });
 
+  it('publishes an empty catalog when only a narrowed list belongs to a revoked organization', async () => {
+    const client = new QueryClient();
+    client.setQueryData(
+      [
+        ['cliSessionsV2', 'list'],
+        { type: 'infinite', input: { organizationId: 'org-1', createdOnPlatform: 'ios' } },
+      ],
+      {
+        pages: [
+          {
+            cliSessions: [{ session_id: 'org-session', title: 'Org session' }],
+            nextCursor: null,
+          },
+        ],
+      }
+    );
+    client.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+
+    const { sessions } = await collectSystemSearchDocuments(client);
+
+    expect(sessions).toEqual([]);
+  });
+
+  it('publishes an empty catalog when only live sessions belong to a revoked organization', async () => {
+    const client = new QueryClient();
+    client.setQueryData(ACTIVE_SESSIONS_KEY, {
+      sessions: [
+        { id: 'live-org', title: 'Live org session', organizationId: 'org-1', gitBranch: null },
+      ],
+    });
+    client.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+
+    const { sessions } = await collectSystemSearchDocuments(client);
+
+    expect(sessions).toEqual([]);
+  });
+
   it('keeps the catalog untouched when no sessions read settled', async () => {
     // A cold launch collects before the history loads. A settled membership
     // list alone is not evidence that a scope's sessions were read, so the

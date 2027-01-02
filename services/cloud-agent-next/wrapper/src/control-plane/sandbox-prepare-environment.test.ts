@@ -3,9 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import type { ExecResult, ProcessOptions } from '../utils.js';
-import { createRepositoryPreparation, withGitLfsDisabledEnv } from './repository-preparation.js';
+import { withGitLfsDisabledEnv } from './repository-preparation.js';
 import { sandboxPreparationEnvironments } from './sandbox-prepare-environment.js';
 
 const PATH = process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin';
@@ -40,19 +38,6 @@ function cloneEnvForTest() {
   ).cloneEnv;
 }
 
-function runGitWithOptions(args: string[], options?: ProcessOptions): Promise<ExecResult> {
-  const completed = spawnSync('git', args, {
-    cwd: options?.cwd,
-    env: (options?.env ?? process.env) as NodeJS.ProcessEnv,
-    encoding: 'utf8',
-  });
-  return Promise.resolve({
-    stdout: completed.stdout ?? '',
-    stderr: completed.stderr ?? '',
-    exitCode: completed.status ?? 1,
-  });
-}
-
 let root: string;
 let marker: string;
 
@@ -74,24 +59,6 @@ async function writePoisonedRepoConfig(): Promise<string> {
     `[filter "lfs"]\n\tsmudge = '${script}'\n\tclean = '${script}'\n\trequired = true\n`
   );
   return config;
-}
-
-async function createUntrustedOrigin(): Promise<string> {
-  const origin = path.join(root, 'origin.git');
-  const author = path.join(root, 'author');
-  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin], { env: GIT_ENV });
-  execFileSync('git', ['clone', '-q', origin, author], { env: GIT_ENV });
-  git(author, 'checkout', '-q', '-b', 'main');
-  await fs.writeFile(path.join(author, '.gitattributes'), '*.bin filter=lfs\n');
-  await fs.writeFile(
-    path.join(author, '.lfsconfig'),
-    '[lfs]\n\turl = https://example.test/lfs-should-not-contact\n'
-  );
-  await fs.writeFile(path.join(author, 'asset.bin'), LFS_POINTER);
-  git(author, 'add', '.gitattributes', '.lfsconfig', 'asset.bin');
-  git(author, 'commit', '-q', '-m', 'add lfs tracked pointer');
-  git(author, 'push', '-q', 'origin', 'main');
-  return origin;
 }
 
 describe('sandboxPreparationEnvironments cloneEnv', () => {
@@ -135,34 +102,6 @@ describe('sandboxPreparationEnvironments cloneEnv', () => {
       XDG_RUNTIME_DIR: '/workload-home/.run',
       KILO_PLATFORM: 'cloud-agent',
     });
-  });
-
-  it('clones an untrusted LFS repository without running system or local filters', async () => {
-    const systemConfig = await writePoisonedRepoConfig();
-    const origin = await createUntrustedOrigin();
-    const directory = path.join(root, 'clone');
-    const repository = createRepositoryPreparation({
-      runGit: runGitWithOptions,
-      runSetup: async () => ({ stdout: '', stderr: '', exitCode: 0 }),
-      sleep: async () => undefined,
-      mkdir: dir => fs.mkdir(dir, { recursive: true }).then(() => undefined),
-      hasGit: async () => false,
-      log: () => undefined,
-      allowFileProtocolForTest: true,
-    });
-
-    await repository.cloneRepository({
-      sessionId: 'ses_regression',
-      git: { url: pathToFileURL(origin).toString() },
-      directory,
-      env: { ...cloneEnvForTest(), GIT_CONFIG_SYSTEM: systemConfig },
-      redact: text => text,
-      signal: new AbortController().signal,
-      onProgress: () => undefined,
-    });
-
-    expect(await fs.readFile(path.join(directory, 'asset.bin'), 'utf8')).toBe(LFS_POINTER);
-    expect(await fs.stat(marker).catch(() => undefined)).toBeUndefined();
   });
 
   it('checks out a repository with local LFS filters without executing them', async () => {

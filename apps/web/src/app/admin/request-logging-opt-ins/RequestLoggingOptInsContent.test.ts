@@ -54,6 +54,9 @@ jest.mock('@/lib/trpc/utils', () => ({
   }),
 }));
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock('@/app/(app)/claw/kilo-chat/components/BotStatus', () => {
+  throw new Error('Admin request logging UI must not import the chat UI module');
+});
 jest.mock('@/components/ui/select', () => ({
   Select: () => null,
   SelectContent: () => null,
@@ -71,6 +74,7 @@ describe('RequestLoggingOptInsContent expiry', () => {
   let container: HTMLElement;
   let cleanup: () => void;
   let Content: typeof RequestLoggingOptInsContentComponent;
+  let createComponentRoot: typeof createReactRoot;
 
   beforeEach(async () => {
     mockCanExportApiRequestLogs = true;
@@ -106,6 +110,7 @@ describe('RequestLoggingOptInsContent expiry', () => {
     if (!element) throw new Error('Test root missing');
     container = element;
     const { createRoot }: { createRoot: typeof createReactRoot } = await import('react-dom/client');
+    createComponentRoot = createRoot;
     const {
       default: RequestLoggingOptInsContent,
     }: {
@@ -120,6 +125,20 @@ describe('RequestLoggingOptInsContent expiry', () => {
     act(() => root?.unmount());
     cleanup?.();
     jest.useRealTimers();
+  });
+
+  it('clears its ticker interval when unmounted', () => {
+    const extraContainer = document.createElement('div');
+    document.body.appendChild(extraContainer);
+    const extraRoot = createComponentRoot(extraContainer);
+
+    act(() => extraRoot.render(createElement(Content)));
+    const clearIntervalSpy = jest.spyOn(globalThis, 'clearInterval');
+
+    act(() => extraRoot.unmount());
+    expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+    clearIntervalSpy.mockRestore();
+    extraContainer.remove();
   });
 
   it('uses the shared form limits and start-date message', () => {

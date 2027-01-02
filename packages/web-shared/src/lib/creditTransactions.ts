@@ -37,33 +37,6 @@ export type CreditSummary = {
   credit_transaction_count: number;
 };
 
-export async function getCreditTransactionsSummaryByUserId(
-  kiloUserId: string
-): Promise<CreditSummary> {
-  const { rows } = await db.execute(
-    sql`
-    select
-      coalesce(sum(amount_microdollars) filter (where is_free and paid_credit_policy is null),0) :: bigint total_promotional_musd,
-      coalesce(sum(${paidCreditPrincipalSql}) filter (where ${isPaidCreditReportingSql}),0) :: bigint total_purchased_musd,
-      count(*) as credit_transaction_count
-    from public.credit_transactions
-    where kilo_user_id = ${kiloUserId}
-      and organization_id is null
-  `
-  );
-  const result = rows[0] as {
-    total_promotional_musd: string;
-    total_purchased_musd: string;
-    credit_transaction_count: string;
-  };
-
-  return {
-    total_promotional_musd: Number(result.total_promotional_musd),
-    total_purchased_musd: Number(result.total_purchased_musd),
-    credit_transaction_count: Number(result.credit_transaction_count),
-  };
-}
-
 export async function getCreditTransactionsSummaryForOrganization(
   organizationId: Organization['id']
 ): Promise<CreditSummary> {

@@ -68,23 +68,33 @@ describe('forced connectivity', () => {
     expect(reports).toEqual([online, offline, wifiOnly]);
     unsubscribe();
     expect(source.size()).toBe(0);
+    force('offline');
+    expect(reports).toEqual([online, offline, wifiOnly]);
   });
 
   it('starts offline for a subscription made while offline holds', () => {
     force('offline');
     const source = liveSource();
-    const { reports } = record(source.subscribe);
+    const { reports, unsubscribe } = record(source.subscribe);
     source.emit(online);
 
+    expect(reports).toEqual([offline]);
+    unsubscribe();
+    expect(source.size()).toBe(0);
+    force('clear');
     expect(reports).toEqual([offline]);
   });
 
   it('leaves connectivity live in every other mode', () => {
     const source = liveSource();
-    const { reports } = record(source.subscribe);
+    const { reports, unsubscribe } = record(source.subscribe);
     force('retryable');
     source.emit(online);
 
+    expect(reports).toEqual([online]);
+    unsubscribe();
+    expect(source.size()).toBe(0);
+    force('offline');
     expect(reports).toEqual([online]);
   });
 });

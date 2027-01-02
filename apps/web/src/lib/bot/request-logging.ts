@@ -83,20 +83,6 @@ type MarkBotRequestCloudAgentSessionTerminalParams = {
   fetchedAt?: string;
 };
 
-type RecordBotRequestCloudAgentSessionResultParams = {
-  botRequestId: string;
-  cloudAgentSessionId: string;
-  finalMessage: string;
-  resultError?: string;
-  fetchedAt?: string;
-};
-
-type RecordBotRequestCloudAgentSessionResultErrorParams = {
-  botRequestId: string;
-  cloudAgentSessionId: string;
-  errorMessage: string;
-};
-
 const MAX_FINAL_MESSAGE_ERROR_LENGTH = 4000;
 
 function truncateFinalMessageError(errorMessage: string): string {
@@ -299,50 +285,6 @@ export async function markBotRequestCloudAgentSessionTerminalStrict(
           END
         `,
       }),
-    })
-    .where(
-      and(
-        eq(bot_request_cloud_agent_sessions.bot_request_id, params.botRequestId),
-        eq(bot_request_cloud_agent_sessions.cloud_agent_session_id, params.cloudAgentSessionId)
-      )
-    )
-    .returning({ id: bot_request_cloud_agent_sessions.id });
-
-  return Boolean(row);
-}
-
-export async function recordBotRequestCloudAgentSessionResultStrict(
-  params: RecordBotRequestCloudAgentSessionResultParams
-): Promise<boolean> {
-  const [row] = await db
-    .update(bot_request_cloud_agent_sessions)
-    .set({
-      final_message: params.finalMessage,
-      final_message_fetched_at: params.fetchedAt ?? new Date().toISOString(),
-      final_message_error: params.resultError
-        ? truncateFinalMessageError(params.resultError)
-        : null,
-    })
-    .where(
-      and(
-        eq(bot_request_cloud_agent_sessions.bot_request_id, params.botRequestId),
-        eq(bot_request_cloud_agent_sessions.cloud_agent_session_id, params.cloudAgentSessionId)
-      )
-    )
-    .returning({ id: bot_request_cloud_agent_sessions.id });
-
-  return Boolean(row);
-}
-
-export async function recordBotRequestCloudAgentSessionResultErrorStrict(
-  params: RecordBotRequestCloudAgentSessionResultErrorParams
-): Promise<boolean> {
-  const [row] = await db
-    .update(bot_request_cloud_agent_sessions)
-    .set({
-      final_message: null,
-      final_message_fetched_at: null,
-      final_message_error: truncateFinalMessageError(params.errorMessage),
     })
     .where(
       and(

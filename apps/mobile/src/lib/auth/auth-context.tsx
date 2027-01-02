@@ -183,14 +183,27 @@ const BOUNDARY_CLEAR_TIMEOUT_MS = 5000;
  * Clears the session-scoped state and waits for its device-wide and durable
  * deletes, so the next account is published over an empty device. The wait is
  * bounded: a native clear that never answers must not hold the sign-in screen.
+ * The late clear stays observed after a timeout wins the race, so a rejection
+ * that arrives later is never unhandled.
  */
-async function clearSessionScopedStateBounded(): Promise<void> {
-  const { promise: timeout, resolve } = Promise.withResolvers<undefined>();
+async function clearSessionScopedStateBounded(
+  options: {
+    readonly failOnTimeout?: boolean;
+  } = {}
+): Promise<void> {
+  const { failOnTimeout = false } = options;
+  const clearing = clearSessionScopedState();
+  void Promise.allSettled([clearing]);
+  const { promise: timeout, reject, resolve } = Promise.withResolvers<undefined>();
   const timer = setTimeout(() => {
-    resolve(undefined);
+    if (failOnTimeout) {
+      reject(new Error('Timed out clearing session-scoped state'));
+    } else {
+      resolve(undefined);
+    }
   }, BOUNDARY_CLEAR_TIMEOUT_MS);
   try {
-    await Promise.race([clearSessionScopedState(), timeout]);
+    await Promise.race([clearing, timeout]);
   } finally {
     clearTimeout(timer);
   }
@@ -496,13 +509,17 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // killed around the account switch cannot restore the new session over
           // the previous account's stored state.
           clearAccountPreferences();
-          await Promise.allSettled([
+          const sessionClears = await Promise.allSettled([
             clearToolSummaryTranslations(),
             clearSessionAttentionForSignOut(),
             clearCacheScopeForSignOut(readCachedUserId(queryClient)),
             clearAccountTelemetry(),
-            clearSessionScopedStateBounded(),
+            clearSessionScopedStateBounded({ failOnTimeout: true }),
           ]);
+          const failedSessionClear = sessionClears[4];
+          if (failedSessionClear.status === 'rejected') {
+            throw failedSessionClear.reason;
+          }
         });
         // Close admission before publishing the pending generation. The second bump
         // fences what was scheduled while the clears and the grant write ran.

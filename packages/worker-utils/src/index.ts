@@ -41,6 +41,13 @@ export {
 
 export { formatError } from './format-error';
 
+export { createDoCapabilityMacCache } from './do-capability-cache';
+export type {
+  CapabilityCacheEntry,
+  DoCapabilityMacCache,
+  DoCapabilityMacCacheOptions,
+} from './do-capability-cache';
+
 export { extractBearerToken, extractStrictBearerToken } from './extract-bearer-token';
 
 export { sha256Hex, sha384Hex, sha512Hex } from './sha256';
@@ -155,6 +162,9 @@ export type {
 export {
   BITBUCKET_LEGACY_SUMMARY_MARKER,
   BITBUCKET_SUMMARY_HEADING,
+  BITBUCKET_SUMMARY_AUTHOR_KIND,
+  BITBUCKET_MAX_COMMENT_PAGES,
+  BITBUCKET_MAX_COMMENTS,
   isBitbucketCodeReviewSummaryBody,
 } from './bitbucket-review-summary';
 export {

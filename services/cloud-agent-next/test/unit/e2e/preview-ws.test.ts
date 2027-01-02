@@ -103,7 +103,78 @@ describe('parseHandshakeResponse', () => {
   });
 });
 
+async function startWebSocketServer(onOpen: (socket: net.Socket) => void): Promise<{
+  port: number;
+  close: () => Promise<void>;
+}> {
+  const server = net.createServer(socket => {
+    socket.once('data', (chunk: Buffer) => {
+      const requestHead = chunk.toString('latin1');
+      const key = /Sec-WebSocket-Key: (.+)\r\n/i.exec(requestHead)?.[1]?.trim() ?? '';
+      const accept = createHash('sha1')
+        .update(key + WS_GUID)
+        .digest('base64');
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+          `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+      );
+      onOpen(socket);
+    });
+  });
+  const port = await new Promise<number>((resolve, reject) => {
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve((server.address() as net.AddressInfo).port));
+  });
+  return {
+    port,
+    close: () => new Promise<void>(resolve => server.close(() => resolve())),
+  };
+}
+
 describe('connectWebSocket', () => {
+  it('does not hand a later frame to a waiter that timed out', async () => {
+    const sockets: net.Socket[] = [];
+    const server = await startWebSocketServer(socket => sockets.push(socket));
+    const connection = await connectWebSocket({
+      host: '127.0.0.1',
+      port: server.port,
+      path: '/ws',
+      timeoutMs: 5_000,
+    });
+    try {
+      await expect(connection.nextFrame(10)).rejects.toThrow('websocket frame timed out');
+      sockets[0]?.write(encodeTextFrame('later', false));
+      const frame = await connection.nextFrame(1_000);
+      expect(frame.opcode).toBe(WS_OPCODE_TEXT);
+      expect(frame.payload.toString('utf8')).toBe('later');
+    } finally {
+      connection.destroy();
+      for (const socket of sockets) socket.destroy();
+      await server.close();
+    }
+  });
+
+  it('rejects pending and future frame waits when the socket closes after the handshake', async () => {
+    const sockets: net.Socket[] = [];
+    const server = await startWebSocketServer(socket => sockets.push(socket));
+    const connection = await connectWebSocket({
+      host: '127.0.0.1',
+      port: server.port,
+      path: '/ws',
+      timeoutMs: 5_000,
+    });
+    try {
+      const pending = connection.nextFrame(200);
+      sockets[0]?.destroy();
+      await expect(pending).rejects.toThrow('websocket connection closed');
+      await expect(connection.nextFrame(200)).rejects.toThrow('websocket connection closed');
+    } finally {
+      connection.destroy();
+      for (const socket of sockets) socket.destroy();
+      await server.close();
+    }
+  });
+
   it('dials connectHost while sending the preview host as the Host header', async () => {
     let requestHead = '';
     const server = net.createServer(socket => {

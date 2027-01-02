@@ -1665,6 +1665,7 @@ describe('internal-read-proxy HTTP handler', () => {
           stsIssuer: 'https://sts.kilo-sts.dev',
           webOrigin: 'https://app.kilo.ai',
           doJurisdiction: 'eu',
+          r2GrantsV2Enabled: false,
         }
       );
       expect(verifier).not.toBeNull();

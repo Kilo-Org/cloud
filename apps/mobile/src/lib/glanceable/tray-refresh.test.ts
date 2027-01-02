@@ -187,6 +187,7 @@ describe('publishTrayOnce', () => {
       boundCloudAgentSessionId: 'agent_1',
     });
     expect(second.snapshot.revision).toBeGreaterThan(first.snapshot.revision);
+    expect(askBinding._askBoundListenerCountForTests()).toBe(0);
   });
 
   it.each([
@@ -267,6 +268,7 @@ describe('publishTrayOnce', () => {
 
     await expect(publishTrayOnce(CTX)).rejects.toThrow('offline');
     expect(frames).toHaveLength(0);
+    expect(askBinding._askBoundListenerCountForTests()).toBe(0);
   });
 
   it('keeps the surfaces blank when the account signed out during the read', async () => {

@@ -2565,9 +2565,10 @@ describe('kv behavior', () => {
       journal: { entries: { idx: number; tag: string; when: number }[] };
       migrations: Record<string, string>;
     };
-    expect(bundle.journal.entries.some(entry => entry.idx >= 9)).toBe(false);
-
-    for (const entry of bundle.journal.entries) {
+    // Apply the shipped migrations that were present when the runtime
+    // visibility upgrade was introduced, then let open run any later ones.
+    const preVisibilityMigration = 8;
+    for (const entry of bundle.journal.entries.filter(item => item.idx <= preVisibilityMigration)) {
       const sql = bundle.migrations[`m${String(entry.idx).padStart(4, '0')}`];
       if (!sql) {
         throw new Error(`Missing migration: ${entry.tag}`);

@@ -169,8 +169,6 @@ const mockMintRetryWorkflowToken = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockDisableCodeReviewForActionRequiredFailure = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const mockDisableCodeReviewForRepeatedCloneTimeoutsToday = jest.fn<any>();
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockClassifyCodeReviewPublication = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockRecordCodeReviewPublicationOutcome = jest.fn<any>();
@@ -446,8 +444,6 @@ jest.mock('@/lib/code-reviews/action-required', () => {
     ...actual,
     disableCodeReviewForActionRequiredFailure: (...args: unknown[]) =>
       mockDisableCodeReviewForActionRequiredFailure(...args),
-    disableCodeReviewForRepeatedCloneTimeoutsToday: (...args: unknown[]) =>
-      mockDisableCodeReviewForRepeatedCloneTimeoutsToday(...args),
   };
 });
 
@@ -709,7 +705,6 @@ beforeEach(async () => {
     async (params: {
       codeReviewId: string;
       attemptId?: string;
-      verifiedAttempt?: unknown;
       status: string;
       sessionId?: string;
       cliSessionId?: string;
@@ -725,9 +720,6 @@ beforeEach(async () => {
       const attempt = await mockUpdateCodeReviewAttemptForCallback({
         codeReviewId: params.codeReviewId,
         attemptId: params.attemptId,
-        verifiedAttempt: params.verifiedAttempt as Parameters<
-          typeof mockUpdateCodeReviewAttemptForCallback
-        >[0]['verifiedAttempt'],
         status: params.status as Parameters<
           typeof mockUpdateCodeReviewAttemptForCallback
         >[0]['status'],
@@ -875,7 +867,6 @@ beforeEach(async () => {
       footer.usage || footer.reviewGuidance?.used ? 'body with footer' : body
   );
   mockDisableCodeReviewForActionRequiredFailure.mockResolvedValue(undefined);
-  mockDisableCodeReviewForRepeatedCloneTimeoutsToday.mockResolvedValue(null);
   // Load after the module mocks above are registered so the council persistence write stays mocked.
   ({ deriveCouncilManifestNonce } =
     await import('@/lib/code-reviews/council/finalize-council-result'));
@@ -2472,7 +2463,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
-    it('passes the latest attempt read as the verified attempt for its explicit callback', async () => {
+    it('updates the latest attempt for its explicit callback', async () => {
       const verifiedAttemptId = '00000000-0000-4000-8000-000000000515';
       const latestAttempt = makeAttempt({ id: verifiedAttemptId, status: 'running' });
       mockGetCodeReviewById.mockResolvedValue(makeReview());
@@ -2502,12 +2493,11 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
         expect.objectContaining({
           attemptId: verifiedAttemptId,
-          verifiedAttempt: latestAttempt,
         })
       );
     });
 
-    it('passes the STS proof attempt as the verified attempt when a newer attempt is latest', async () => {
+    it('authorizes an STS proof attempt when a newer attempt is latest', async () => {
       const reviewId = '00000000-0000-4000-8000-000000000591';
       const verifiedAttemptId = '00000000-0000-4000-8000-000000000592';
       const proofAttempt = makeAttempt({
@@ -2550,7 +2540,6 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
         expect.objectContaining({
           attemptId: verifiedAttemptId,
-          verifiedAttempt: proofAttempt,
         })
       );
     });
@@ -4861,7 +4850,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
-    it('publishes a normal failure for a below-threshold repository clone timeout', async () => {
+    it('publishes a normal failure for a repository clone timeout', async () => {
       const errorMessage = 'Repository clone timed out: termination hard_timeout, elapsed 300041ms';
       mockGetCodeReviewById.mockResolvedValue(
         makeReview({ status: 'running', session_id: 'agent-clone-timeout-retry' })
@@ -4884,7 +4873,6 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           retry_of_attempt_id: '00000000-0000-0000-0000-000000000450',
         })
       );
-      mockDisableCodeReviewForRepeatedCloneTimeoutsToday.mockResolvedValue(null);
 
       const response = await POST(
         makeRequest({
@@ -4904,12 +4892,6 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'failed',
         expect.objectContaining({ errorMessage, terminalReason: 'sandbox_error' })
       );
-      expect(mockDisableCodeReviewForRepeatedCloneTimeoutsToday).toHaveBeenCalledWith({
-        owner: { type: 'user', id: 'user-1', userId: 'user-1' },
-        platform: 'github',
-        reviewId: REVIEW_ID,
-        errorMessage,
-      });
       expect(mockDisableCodeReviewForActionRequiredFailure).not.toHaveBeenCalled();
       expect(mockUpdateCheckRun).toHaveBeenCalledWith(
         'inst-1',
@@ -4928,141 +4910,6 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'workflow'
       );
       expect(JSON.stringify(mockUpdateCheckRun.mock.calls)).not.toContain(errorMessage);
-    });
-
-    it('publishes action-required GitHub check output on the third repository clone timeout', async () => {
-      const errorMessage = 'Repository clone timed out: termination hard_timeout, elapsed 300041ms';
-      mockGetCodeReviewById.mockResolvedValue(
-        makeReview({ status: 'running', session_id: 'agent-third-clone-timeout' })
-      );
-      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(
-        makeAttempt({
-          id: '00000000-0000-0000-0000-000000000461',
-          status: 'failed',
-          session_id: 'agent-third-clone-timeout',
-          retry_reason: 'infra_failure',
-          retry_of_attempt_id: '00000000-0000-0000-0000-000000000460',
-        })
-      );
-      mockGetLatestCodeReviewAttempt.mockResolvedValue(
-        makeAttempt({
-          id: '00000000-0000-0000-0000-000000000461',
-          status: 'failed',
-          session_id: 'agent-third-clone-timeout',
-          retry_reason: 'infra_failure',
-          retry_of_attempt_id: '00000000-0000-0000-0000-000000000460',
-        })
-      );
-      mockDisableCodeReviewForRepeatedCloneTimeoutsToday.mockResolvedValue(
-        'repeated_repository_clone_timeout'
-      );
-
-      const response = await POST(
-        makeRequest({
-          status: 'failed',
-          cloudAgentSessionId: 'agent-third-clone-timeout',
-          errorMessage,
-          terminalReason: 'sandbox_error',
-        }),
-        makeParams(REVIEW_ID)
-      );
-
-      expect(response.status).toBe(200);
-      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
-        REVIEW_ID,
-        'failed',
-        expect.objectContaining({ errorMessage, terminalReason: 'sandbox_error' })
-      );
-      expect(mockDisableCodeReviewForRepeatedCloneTimeoutsToday).toHaveBeenCalledWith({
-        owner: { type: 'user', id: 'user-1', userId: 'user-1' },
-        platform: 'github',
-        reviewId: REVIEW_ID,
-        errorMessage,
-      });
-      expect(mockDisableCodeReviewForActionRequiredFailure).not.toHaveBeenCalled();
-      expect(mockUpdateCheckRun).toHaveBeenCalledWith(
-        'inst-1',
-        'owner',
-        'repo',
-        12345,
-        expect.objectContaining({
-          status: 'completed',
-          conclusion: 'action_required',
-          output: expect.objectContaining({
-            title: 'Code Reviewer disabled: clone timeouts',
-            summary:
-              'Code Reviewer was disabled after three repository clone timeouts today. Contact hi@kilo.ai for help, then enable Code Reviewer again.',
-          }),
-        }),
-        'standard',
-        'int-1',
-        'workflow'
-      );
-    });
-
-    it('publishes action-required GitLab commit status on the third repository clone timeout', async () => {
-      const errorMessage = 'Repository clone timed out: termination hard_timeout, elapsed 300041ms';
-      mockGetCodeReviewById.mockResolvedValue(
-        makeReview({
-          status: 'running',
-          session_id: 'agent-third-gitlab-clone-timeout',
-          platform: 'gitlab',
-          platform_project_id: 42,
-          check_run_id: null,
-        })
-      );
-      mockGetIntegrationById.mockResolvedValue(
-        makeIntegration({ platform: 'gitlab', platform_installation_id: null })
-      );
-      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(
-        makeAttempt({
-          id: '00000000-0000-0000-0000-000000000471',
-          status: 'failed',
-          session_id: 'agent-third-gitlab-clone-timeout',
-          retry_reason: 'infra_failure',
-          retry_of_attempt_id: '00000000-0000-0000-0000-000000000470',
-        })
-      );
-      mockGetLatestCodeReviewAttempt.mockResolvedValue(
-        makeAttempt({
-          id: '00000000-0000-0000-0000-000000000471',
-          status: 'failed',
-          session_id: 'agent-third-gitlab-clone-timeout',
-          retry_reason: 'infra_failure',
-          retry_of_attempt_id: '00000000-0000-0000-0000-000000000470',
-        })
-      );
-      mockDisableCodeReviewForRepeatedCloneTimeoutsToday.mockResolvedValue(
-        'repeated_repository_clone_timeout'
-      );
-
-      const response = await POST(
-        makeRequest({
-          status: 'failed',
-          cloudAgentSessionId: 'agent-third-gitlab-clone-timeout',
-          errorMessage,
-          terminalReason: 'sandbox_error',
-        }),
-        makeParams(REVIEW_ID)
-      );
-
-      expect(response.status).toBe(200);
-      expect(mockDisableCodeReviewForRepeatedCloneTimeoutsToday).toHaveBeenCalledWith({
-        owner: { type: 'user', id: 'user-1', userId: 'user-1' },
-        platform: 'gitlab',
-        reviewId: REVIEW_ID,
-        errorMessage,
-      });
-      expect(mockSetCommitStatus).toHaveBeenCalledWith(
-        'mock-token',
-        42,
-        'abc123',
-        'failed',
-        expect.objectContaining({
-          description: 'Code Reviewer disabled: three repository clone timeouts today',
-        }),
-        'https://gitlab.com'
-      );
     });
 
     it('marks the retry attempt failed when retry startup fails', async () => {

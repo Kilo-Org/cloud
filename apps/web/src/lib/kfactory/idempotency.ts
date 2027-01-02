@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { resolveKFactoryActorUserId } from './actor';
 import type { KFactoryDatabase, KFactoryTransaction } from './database';
 import { idempotencyRecords } from './schema';
 
@@ -21,19 +22,6 @@ export type KFactoryIdempotentPreflightResult<T> =
   | { status: 'absent' }
   | { status: 'replayed'; response: T }
   | { status: 'conflict' };
-
-function parseKFactoryIdempotencyActor(ownerId: string, actorValue?: string) {
-  if (actorValue === undefined) {
-    if (ownerId.startsWith('org:')) {
-      throw new Error('KFactory organization writes require an actor user id');
-    }
-    return ownerId;
-  }
-  if (typeof actorValue !== 'string' || actorValue.length === 0) {
-    throw new Error('KFactory idempotency actor is invalid');
-  }
-  return actorValue;
-}
 
 export function kfactoryStoredIdempotencyScope(scope: string, actorId: string): string {
   const actorSuffix = createHash('sha256').update(actorId).digest('hex').slice(0, 32);
@@ -78,7 +66,10 @@ export async function checkKFactoryIdempotentWrite<T>(input: {
   storedResponseSchema: z.ZodType<T>;
 }): Promise<KFactoryIdempotentPreflightResult<T>> {
   const { key, scope } = parseKFactoryIdempotentIdentity(input.key, input.scope);
-  const actorId = parseKFactoryIdempotencyActor(input.ownerId, input.actorId);
+  const actorId = resolveKFactoryActorUserId({
+    ownerId: input.ownerId,
+    actorUserId: input.actorId,
+  });
   const storedScope = kfactoryStoredIdempotencyScope(scope, actorId);
   const requestHash = hashKFactoryRequest(input.request);
   const [existing] = await input.db
@@ -113,7 +104,10 @@ export async function runKFactoryIdempotentWrite<T>(input: {
   write: (tx: KFactoryTransaction) => Promise<T>;
 }): Promise<KFactoryIdempotentWriteResult<T>> {
   const { key, scope } = parseKFactoryIdempotentIdentity(input.key, input.scope);
-  const actorId = parseKFactoryIdempotencyActor(input.ownerId, input.actorId);
+  const actorId = resolveKFactoryActorUserId({
+    ownerId: input.ownerId,
+    actorUserId: input.actorId,
+  });
   const storedScope = kfactoryStoredIdempotencyScope(scope, actorId);
   const requestHash = hashKFactoryRequest(input.request);
   const recordKey = {

@@ -1,5 +1,5 @@
 import { SignJWT } from 'jose';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../../src/app';
 import type { Env } from '../../src/env';
 import { batch, client, newSessionID, personal, testEnv } from '../helpers';
@@ -57,6 +57,10 @@ async function fixture() {
 }
 
 describe('Cloud Agent upload-only access', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it.each([null, 'synthetic-other-origin'])(
     'denies exchanges and uploads without this sandbox proof: %s',
     async originProof => {
@@ -64,8 +68,10 @@ describe('Cloud Agent upload-only access', () => {
       expect(
         (await f.request('POST', '/v1/auth/exchange', { version: 1 }, originProof)).status
       ).toBe(401);
-      if (originProof === null)
-        expect(f.authorizeUpload.mock.calls[0]?.[0]).not.toHaveProperty('originProof');
+      if (originProof === null) {
+        expect(f.authorizeUpload).toHaveBeenCalledTimes(1);
+        expect(f.authorizeUpload).toHaveBeenNthCalledWith(1, { handle: f.handle });
+      }
       expect(
         (
           await f.request(

@@ -6,7 +6,6 @@ import { captureResult, retainCaptureIds, MAX_RETAINED_CAPTURES } from './native
 const REQUEST = {
   image: 'registry.example/app:1',
   instance: 'standard-3' as const,
-  mainProcess: 'supervisor' as const,
   command: { argv: ['/bin/sh', CONTROL_SUPERVISOR_PATH] },
   env: { A: '1' },
   interception: false,

@@ -4,6 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+  CONTROL_GIT_CREDENTIAL_RECORD_PATH,
+  GIT_CREDENTIAL_USERNAMES,
+} from './shared/runtime-environment.js';
 
 const scriptPath = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -43,14 +47,7 @@ function createHelperHome(): string {
 }
 
 function writeCredentialRecord(home: string, credential: StoredCredential): string {
-  const credentialFile = path.join(
-    home,
-    '.local',
-    'share',
-    'kilo',
-    'cloud-agent',
-    'git-credentials'
-  );
+  const credentialFile = path.join(home, CONTROL_GIT_CREDENTIAL_RECORD_PATH);
   fs.mkdirSync(path.dirname(credentialFile), { recursive: true });
   fs.writeFileSync(
     credentialFile,
@@ -73,14 +70,7 @@ function writeCredentialRecords(
   home: string,
   records: ReadonlyArray<Record<string, string>>
 ): string {
-  const credentialFile = path.join(
-    home,
-    '.local',
-    'share',
-    'kilo',
-    'cloud-agent',
-    'git-credentials'
-  );
+  const credentialFile = path.join(home, CONTROL_GIT_CREDENTIAL_RECORD_PATH);
   fs.mkdirSync(path.dirname(credentialFile), { recursive: true });
   fs.writeFileSync(
     credentialFile,
@@ -161,6 +151,18 @@ function expectPassword(actual: string | undefined, expected: string): void {
 }
 
 describe('kilo-git-credential', () => {
+  it.each([
+    ['github', 'github.com', 'GH_TOKEN'],
+    ['gitlab', 'gitlab.com', 'GITLAB_TOKEN'],
+    ['bitbucket', 'bitbucket.org', 'BITBUCKET_TOKEN'],
+  ] as const)('emits the canonical %s username for %s', (platform, host, tokenVar) => {
+    const result = runHelper('get', credentialInput('https', host), {
+      [tokenVar]: 'canonical-token',
+    });
+    expect(result.status).toBe(0);
+    expect(parseCredential(result.stdout).username).toBe(GIT_CREDENTIAL_USERNAMES[platform]);
+  });
+
   it('returns GitHub credentials including a capability token', () => {
     const token = 'kgh2.cap';
     const result = runHelper('get', credentialInput('https', 'github.com'), { GH_TOKEN: token });

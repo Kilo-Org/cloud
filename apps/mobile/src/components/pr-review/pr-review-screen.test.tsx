@@ -282,7 +282,7 @@ describe('PrReviewScreen Submit review reachability', () => {
           title: 'Fix the thing',
           state: 'open',
           mergeable: true,
-          headSha: 'head-1',
+          headSha: 'abc123',
           counts: { changedFiles: 1 },
         },
         isLoading: false,
@@ -609,16 +609,19 @@ describe('PrReviewScreen Merge action', () => {
     expect(button?.props).toEqual(expect.objectContaining({ disabled: true }));
   });
 
-  it('disables Merge when the loaded head SHA is empty', () => {
-    prQueryResult = {
-      data: { ...MERGEABLE_OVERVIEW, headSha: '' },
-      isLoading: false,
-      isError: false,
-      isFetching: false,
-    };
-    const button = findHeaderMergeButton();
-    expect(button?.props).toEqual(expect.objectContaining({ disabled: true }));
-  });
+  it.each(['', '   ', 'head-1'])(
+    'disables Merge when the loaded head SHA is invalid (%j)',
+    headSha => {
+      prQueryResult = {
+        data: { ...MERGEABLE_OVERVIEW, headSha },
+        isLoading: false,
+        isError: false,
+        isFetching: false,
+      };
+      const button = findHeaderMergeButton();
+      expect(button?.props).toEqual(expect.objectContaining({ disabled: true }));
+    }
+  );
 
   it('offers Merge for an open provider merge request and pushes its own sheet route', () => {
     // A GitLab/Bitbucket arm normalizes `mergeable` to null, so the gate keys
@@ -901,7 +904,7 @@ describe('PrReviewScreen fixed header and disabled actions', () => {
         title: 'Bump the dep',
         state: 'open',
         mergeable: true,
-        headSha: 'head-1',
+        headSha: 'abc123',
         webUrl: 'https://gl.example.com/group/repo/-/merge_requests/12',
       },
       isLoading: false,
@@ -947,7 +950,7 @@ describe('PrReviewScreen fixed header and disabled actions', () => {
             title: 'Bump the dep',
             state: 'open',
             mergeable: true,
-            headSha: 'head-1',
+            headSha: 'abc123',
             counts: { changedFiles: 2 },
             commentCount: 3,
           },
@@ -1049,7 +1052,7 @@ describe('PrReviewScreen fixed header and disabled actions', () => {
           title: 'Bump the dep',
           state: 'open',
           mergeable: true,
-          headSha: 'head-1',
+          headSha: 'abc123',
           counts: { changedFiles: 2 },
           commentCount: 3,
         },

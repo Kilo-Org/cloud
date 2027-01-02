@@ -161,7 +161,7 @@ function supportedPlatform(repository: { platform: SandboxRepositoryInput['platf
 
 /** The display path of one canonical clone URL, as the Sandbox DO reads it back. */
 export function fullNameOfCloneUrl(url: string): string {
-  return new URL(url).pathname.slice(1).replace(/\.git$/, '');
+  return new URL(url).pathname.slice(1).replace(/\.git$/i, '');
 }
 
 /** The credential-free clone URL of one repository. */

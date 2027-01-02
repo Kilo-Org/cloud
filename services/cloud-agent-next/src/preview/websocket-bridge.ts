@@ -599,20 +599,38 @@ export function gateResponseBody(
 }
 
 /**
- * Joins the browser-facing socket and the container socket until either side closes. When set,
- * the preview credential deadline bounds the bridge lifetime. Parent authorization is checked
- * while idle and before relaying due frames.
+ * Applies preview expiry and revocation gating to an upstream response. WebSocket responses are
+ * relayed through a fresh client pair; streamed bodies are wrapped so open streams end when the
+ * credential expires or its gate closes. Null-body and ungated responses pass through unchanged.
  */
-export function bridgeSockets(
-  browser: WebSocket,
-  container: WebSocket,
-  expiresAtMs?: number,
-  authorization?: PreviewSocketAuthorization
-): void {
-  relaySockets(browser, container, {
-    ...(expiresAtMs === undefined
-      ? {}
-      : { deadline: { atMs: expiresAtMs, closeCode: 1008, reason: 'Preview session expired' } }),
-    ...(authorization === undefined ? {} : { gate: utsSocketGate(authorization) }),
-  });
+export function gatePreviewResponse(
+  response: Response,
+  options: ResponseBodyGateOptions = {}
+): Response {
+  const { expiresAtMs, gate } = options;
+  if (response.webSocket !== null && response.webSocket !== undefined) {
+    const pair = new WebSocketPair();
+    relaySockets(pair[1], response.webSocket, {
+      ...(expiresAtMs === undefined
+        ? {}
+        : { deadline: { atMs: expiresAtMs, closeCode: 1008, reason: 'Preview session expired' } }),
+      ...(gate === undefined ? {} : { gate }),
+    });
+    return new Response(null, {
+      status: response.status,
+      headers: response.headers,
+      webSocket: pair[0],
+    });
+  }
+  const body = response.body;
+  if (body === null || (expiresAtMs === undefined && gate === undefined)) {
+    return response;
+  }
+  return new Response(
+    gateResponseBody(body as ReadableStream<Uint8Array>, {
+      expiresAtMs,
+      ...(gate === undefined ? {} : { gate }),
+    }),
+    { status: response.status, headers: response.headers }
+  );
 }

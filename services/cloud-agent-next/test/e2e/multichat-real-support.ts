@@ -477,10 +477,10 @@ export async function observe(runtime: Runtime, chat: Chat) {
   };
   runtime.signal.addEventListener('abort', stop, { once: true });
   ws.on('error', () => {
-    failure = 'stream transport error';
+    failure ??= 'stream transport error';
   });
   ws.on('close', () => {
-    if (!closed) failure = 'stream closed unexpectedly';
+    if (!closed) failure ??= 'stream closed unexpectedly';
   });
   ws.on('message', raw => {
     try {

@@ -41,6 +41,13 @@ export {
 
 export { formatError } from './format-error';
 
+export { createDoCapabilityMacCache } from './do-capability-cache';
+export type {
+  CapabilityCacheEntry,
+  DoCapabilityMacCache,
+  DoCapabilityMacCacheOptions,
+} from './do-capability-cache';
+
 export { extractBearerToken, extractStrictBearerToken } from './extract-bearer-token';
 
 export { sha256Hex, sha384Hex, sha512Hex } from './sha256';

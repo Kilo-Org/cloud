@@ -67,6 +67,7 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
 import { useUtsBrowserStatus } from '@/components/auth/uts-browser-status-context';
 import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
+import { clearAuditReportQueries } from '@/lib/security-agent/audit-report-query';
 import { useSecurityAgent } from './SecurityAgentContext';
 import { SecurityAgentActionBar, SecurityAgentActionBarField } from './SecurityAgentActionBar';
 import { SeverityBadge } from './SeverityBadge';
@@ -306,13 +307,7 @@ export function auditReportControlsReducer(
 }
 
 export function SecurityAuditReportPage() {
-  const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const pathname = usePathname();
-  const router = useRouter();
-  const searchParams = useSearchParams();
-  const currentSearchParams = searchParams.toString();
-  const { isOrg, organizationId, canViewAuditReport } = useSecurityAgent();
   const utsStatus = useUtsBrowserStatus();
   const [isSessionEnded, setIsSessionEnded] = useState(false);
   const sessionEnded = isSessionEnded || utsStatus?.status === 'unauthenticated';
@@ -320,43 +315,8 @@ export function SecurityAuditReportPage() {
   const lastViewerUserIdRef = useRef(utsStatus?.viewerUser?.id ?? null);
   const retireAuditReport = useCallback(() => {
     setIsSessionEnded(true);
-    void queryClient.cancelQueries({ queryKey: trpc.securityAgent.getAuditReport.queryKey() });
-    queryClient.removeQueries({ queryKey: trpc.securityAgent.getAuditReport.queryKey() });
-    void queryClient.cancelQueries({
-      queryKey: trpc.organizations.securityAgent.getAuditReport.queryKey(),
-    });
-    queryClient.removeQueries({
-      queryKey: trpc.organizations.securityAgent.getAuditReport.queryKey(),
-    });
-  }, [queryClient, trpc]);
-  const requestedRange = {
-    startDate: searchParams.get('startDate') ?? '',
-    endDate: searchParams.get('endDate') ?? '',
-  };
-  const initialRange = isValidAuditReportDateRange(requestedRange)
-    ? requestedRange
-    : getDefaultAuditReportDateRange();
-  const initialFilters = parseAuditReportFilters(searchParams);
-  const { startDate: initialStartDate, endDate: initialEndDate } = initialRange;
-  const {
-    severity: initialSeverity,
-    state: initialState,
-    repository: initialRepository,
-  } = initialFilters;
-  const [controlsState, dispatchControlsState] = useReducer(
-    auditReportControlsReducer,
-    { initialRange, initialFilters },
-    createAuditReportControlsState
-  );
-  const {
-    draftRange,
-    submittedRange,
-    draftFilters,
-    submittedFilters,
-    isRangePickerOpen,
-    isSelectingRangeEnd,
-  } = controlsState;
-  const pendingUrlReplacementRef = useRef<string | null>(null);
+    clearAuditReportQueries(queryClient);
+  }, [queryClient]);
 
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
@@ -367,59 +327,6 @@ export function SecurityAuditReportPage() {
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
   }, [retireAuditReport]);
-
-  useEffect(() => {
-    if (pendingUrlReplacementRef.current !== null) {
-      const isSelfReplacement = pendingUrlReplacementRef.current === currentSearchParams;
-      pendingUrlReplacementRef.current = null;
-      if (isSelfReplacement) return;
-    }
-    dispatchControlsState({
-      type: 'sync-from-url',
-      range: { startDate: initialStartDate, endDate: initialEndDate },
-      filters: {
-        severity: initialSeverity,
-        state: initialState,
-        repository: initialRepository,
-      },
-    });
-  }, [
-    initialStartDate,
-    initialEndDate,
-    initialSeverity,
-    initialState,
-    initialRepository,
-    currentSearchParams,
-  ]);
-
-  const completeDraftRange = toAuditReportDateRange(draftRange);
-  const latestSelectableDate = utcDateAsLocalCalendarDate(new Date());
-  const hasOwnerContext = hasSecurityAgentAuditReportOwnerContext(isOrg, organizationId);
-  const canLoadReport = hasOwnerContext && canViewAuditReport && !sessionEnded;
-
-  const queryInput = buildAuditReportQueryInput(submittedRange, submittedFilters);
-  const queryOptions = isOrg
-    ? trpc.organizations.securityAgent.getAuditReport.queryOptions({
-        organizationId: organizationId ?? '',
-        ...queryInput,
-      })
-    : trpc.securityAgent.getAuditReport.queryOptions(queryInput);
-
-  const {
-    data: reportQueryData,
-    isFetching: isReportFetching,
-    isLoading: isReportLoading,
-    isError: isReportError,
-    error: reportError,
-    refetch: refetchReport,
-  } = useQuery({
-    ...queryOptions,
-    enabled: canLoadReport,
-    retry: shouldRetryAuditReportQuery,
-    staleTime: 60_000,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
-  });
 
   useEffect(() => {
     const identityReset = utsStatus?.identityReset;
@@ -454,11 +361,120 @@ export function SecurityAuditReportPage() {
     }
   }, [utsStatus?.status, utsStatus?.identityReset, utsStatus?.viewerUser?.id, retireAuditReport]);
 
+  if (sessionEnded) {
+    return (
+      <div className="space-y-6">
+        <Alert variant="warning">
+          <TriangleAlert aria-hidden="true" />
+          <AlertTitle>Your session has ended</AlertTitle>
+          <AlertDescription>
+            This report was cleared because the sign-in ended or changed in another tab. Reload the
+            page to continue.
+          </AlertDescription>
+        </Alert>
+        <Button type="button" onClick={() => window.location.reload()}>
+          Reload page
+        </Button>
+      </div>
+    );
+  }
+
+  return <AuditReportPageContent />;
+}
+
+function AuditReportPageContent() {
+  const trpc = useTRPC();
+  const pathname = usePathname();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const currentSearchParams = searchParams.toString();
+  const { isOrg, organizationId, canViewAuditReport } = useSecurityAgent();
+  const requestedRange = {
+    startDate: searchParams.get('startDate') ?? '',
+    endDate: searchParams.get('endDate') ?? '',
+  };
+  const initialRange = isValidAuditReportDateRange(requestedRange)
+    ? requestedRange
+    : getDefaultAuditReportDateRange();
+  const initialFilters = parseAuditReportFilters(searchParams);
+  const { startDate: initialStartDate, endDate: initialEndDate } = initialRange;
+  const {
+    severity: initialSeverity,
+    state: initialState,
+    repository: initialRepository,
+  } = initialFilters;
+  const [controlsState, dispatchControlsState] = useReducer(
+    auditReportControlsReducer,
+    { initialRange, initialFilters },
+    createAuditReportControlsState
+  );
+  const {
+    draftRange,
+    submittedRange,
+    draftFilters,
+    submittedFilters,
+    isRangePickerOpen,
+    isSelectingRangeEnd,
+  } = controlsState;
+  const pendingUrlReplacementRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (pendingUrlReplacementRef.current !== null) {
+      const isSelfReplacement = pendingUrlReplacementRef.current === currentSearchParams;
+      pendingUrlReplacementRef.current = null;
+      if (isSelfReplacement) return;
+    }
+    dispatchControlsState({
+      type: 'sync-from-url',
+      range: { startDate: initialStartDate, endDate: initialEndDate },
+      filters: {
+        severity: initialSeverity,
+        state: initialState,
+        repository: initialRepository,
+      },
+    });
+  }, [
+    initialStartDate,
+    initialEndDate,
+    initialSeverity,
+    initialState,
+    initialRepository,
+    currentSearchParams,
+  ]);
+
+  const completeDraftRange = toAuditReportDateRange(draftRange);
+  const latestSelectableDate = utcDateAsLocalCalendarDate(new Date());
+  const hasOwnerContext = hasSecurityAgentAuditReportOwnerContext(isOrg, organizationId);
+  const canLoadReport = hasOwnerContext && canViewAuditReport;
+
+  const queryInput = buildAuditReportQueryInput(submittedRange, submittedFilters);
+  const queryOptions = isOrg
+    ? trpc.organizations.securityAgent.getAuditReport.queryOptions({
+        organizationId: organizationId ?? '',
+        ...queryInput,
+      })
+    : trpc.securityAgent.getAuditReport.queryOptions(queryInput);
+
+  const {
+    data: reportQueryData,
+    isFetching: isReportFetching,
+    isLoading: isReportLoading,
+    isError: isReportError,
+    error: reportError,
+    refetch: refetchReport,
+  } = useQuery({
+    ...queryOptions,
+    enabled: canLoadReport,
+    retry: shouldRetryAuditReportQuery,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+
   const isPermissionError = isReportError && isAuditReportPermissionError(reportError);
   const showPermissionNotice = !canViewAuditReport || isPermissionError;
 
-  const unfilteredReport =
-    !sessionEnded && reportQueryData?.status === 'ok' ? reportQueryData.report : null;
+  const unfilteredReport = reportQueryData?.status === 'ok' ? reportQueryData.report : null;
   const repositoryOptions = unfilteredReport?.availableRepositories ?? [];
   const effectiveDraftFilters = unfilteredReport
     ? normalizeAuditReportRepositoryFilter(draftFilters, repositoryOptions)
@@ -551,24 +567,6 @@ export function SecurityAuditReportPage() {
   function handleClearFilters() {
     dispatchControlsState({ type: 'clear-filters' });
     replaceReportUrl(submittedRange, ALL_AUDIT_REPORT_FILTERS);
-  }
-
-  if (sessionEnded) {
-    return (
-      <div className="space-y-6">
-        <Alert variant="warning">
-          <TriangleAlert aria-hidden="true" />
-          <AlertTitle>Your session has ended</AlertTitle>
-          <AlertDescription>
-            This report was cleared because the sign-in ended or changed in another tab. Reload the
-            page to continue.
-          </AlertDescription>
-        </Alert>
-        <Button type="button" onClick={() => window.location.reload()}>
-          Reload page
-        </Button>
-      </div>
-    );
   }
 
   return (

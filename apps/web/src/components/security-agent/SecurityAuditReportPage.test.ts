@@ -25,7 +25,9 @@ let mockSearchParams = new URLSearchParams();
 let mockAuditReportResult: SecurityAgentAuditReport | null = null;
 let mockAuditReportPending: Promise<{ status: 'ok'; report: SecurityAgentAuditReport }> | null =
   null;
-let mockAuditReportSignal: AbortSignal | null = null;
+const AUDIT_REPORT_QUERY_PATH = ['securityAgent', 'getAuditReport'] as const;
+const ORG_AUDIT_REPORT_QUERY_PATH = ['organizations', 'securityAgent', 'getAuditReport'] as const;
+const mockAuditReportSignals = new Map<string, AbortSignal>();
 let mockUtsStatus: {
   status: 'authenticated' | 'unauthenticated' | 'loading';
   identityReset?: number;
@@ -38,15 +40,29 @@ const mockSecurityAgentState = {
   canViewAuditReport: true,
 };
 
-function mockAuditReportProcedure(keyPrefix = 'mock-getAuditReport') {
+function auditReportSignalKey(path: readonly string[], input: Record<string, unknown> | undefined) {
+  return JSON.stringify([path, input ?? null]);
+}
+
+function getAuditReportSignal(
+  path: readonly string[],
+  input: Record<string, unknown> | undefined
+): AbortSignal | null {
+  return mockAuditReportSignals.get(auditReportSignalKey(path, input)) ?? null;
+}
+
+function mockAuditReportProcedure(path: readonly string[]) {
+  const queryKey = (input?: Record<string, unknown>) =>
+    input === undefined ? [path] : [path, { input, type: 'query' }];
   return {
-    queryKey: (input?: Record<string, unknown>) =>
-      input === undefined ? [keyPrefix] : [keyPrefix, input],
+    queryKey,
     queryOptions: (input: Record<string, unknown>) => ({
-      queryKey: [keyPrefix, input],
+      queryKey: queryKey(input),
       queryFn: async ({ signal }: { signal?: AbortSignal } = {}) => {
         mockAuditReportCalls.push(input);
-        mockAuditReportSignal = signal ?? null;
+        if (signal) {
+          mockAuditReportSignals.set(auditReportSignalKey(path, input), signal);
+        }
         if (mockAuditReportPending) return mockAuditReportPending;
         return mockAuditReportResult
           ? { status: 'ok' as const, report: mockAuditReportResult }
@@ -57,9 +73,11 @@ function mockAuditReportProcedure(keyPrefix = 'mock-getAuditReport') {
 }
 
 const mockTrpc = {
-  securityAgent: { getAuditReport: mockAuditReportProcedure() },
+  securityAgent: { getAuditReport: mockAuditReportProcedure(AUDIT_REPORT_QUERY_PATH) },
   organizations: {
-    securityAgent: { getAuditReport: mockAuditReportProcedure('mock-getOrgAuditReport') },
+    securityAgent: {
+      getAuditReport: mockAuditReportProcedure(ORG_AUDIT_REPORT_QUERY_PATH),
+    },
   },
 };
 
@@ -1392,7 +1410,7 @@ describe('audit report session retirement', () => {
   beforeEach(() => {
     mockAuditReportCalls.length = 0;
     mockAuditReportPending = null;
-    mockAuditReportSignal = null;
+    mockAuditReportSignals.clear();
     mockUtsStatus = {
       status: 'authenticated',
       identityReset: 0,
@@ -1418,7 +1436,7 @@ describe('audit report session retirement', () => {
     activeCleanup = undefined;
     mockAuditReportResult = null;
     mockAuditReportPending = null;
-    mockAuditReportSignal = null;
+    mockAuditReportSignals.clear();
     mockUtsStatus = null;
   });
 
@@ -1436,12 +1454,18 @@ describe('audit report session retirement', () => {
     return harness.client
       .getQueryCache()
       .getAll()
-      .filter(
-        query =>
-          (query.queryKey[0] === 'mock-getAuditReport' ||
-            query.queryKey[0] === 'mock-getOrgAuditReport') &&
-          query.state.data !== undefined
-      );
+      .filter(query => isAuditReportQueryKey(query.queryKey) && query.state.data !== undefined);
+  }
+
+  function isAuditReportQueryKey(queryKey: readonly unknown[]) {
+    const path = queryKey[0];
+    if (!Array.isArray(path)) return false;
+    return (
+      (path.length === AUDIT_REPORT_QUERY_PATH.length &&
+        path.every((part, index) => part === AUDIT_REPORT_QUERY_PATH[index])) ||
+      (path.length === ORG_AUDIT_REPORT_QUERY_PATH.length &&
+        path.every((part, index) => part === ORG_AUDIT_REPORT_QUERY_PATH[index]))
+    );
   }
 
   async function mountReport() {
@@ -1529,7 +1553,7 @@ describe('audit report session retirement', () => {
     expect(harness.reload).toHaveBeenCalledTimes(1);
   });
 
-  it('cancels in-flight queries and removes both personal and organization caches on peer sign-out', async () => {
+  it('cancels in-flight personal and organization queries and removes both caches on peer sign-out', async () => {
     let resolvePending: (value: {
       status: 'ok';
       report: SecurityAgentAuditReport;
@@ -1538,24 +1562,39 @@ describe('audit report session retirement', () => {
       resolvePending = resolve;
     });
     const harness = await mountReport();
-    await settle(() => mockAuditReportSignal !== null, 'the in-flight audit report query');
+    await settle(() => mockAuditReportCalls.length > 0, 'the in-flight audit report query');
+    const personalInput = mockAuditReportCalls[0];
+    expect(personalInput).toBeDefined();
+    const personalSignal = getAuditReportSignal(AUDIT_REPORT_QUERY_PATH, personalInput);
+    expect(personalSignal).not.toBeNull();
 
-    const orgKey = mockTrpc.organizations.securityAgent.getAuditReport.queryKey({
+    const orgInput = {
       organizationId: 'org-1',
       startDate: '2026-06-01',
       endDate: '2026-06-15',
-    });
-    harness.client.setQueryData(orgKey, { status: 'query_failed' });
+    };
+    const orgFetch = harness.client
+      .fetchQuery(mockTrpc.organizations.securityAgent.getAuditReport.queryOptions(orgInput))
+      .catch(() => undefined);
+    await settle(
+      () => getAuditReportSignal(ORG_AUDIT_REPORT_QUERY_PATH, orgInput) !== null,
+      'the in-flight organization audit report query'
+    );
+    const orgSignal = getAuditReportSignal(ORG_AUDIT_REPORT_QUERY_PATH, orgInput);
     expect(harness.client.getQueryCache().getAll()).toHaveLength(2);
-    expect(mockAuditReportSignal?.aborted).toBe(false);
+    expect(personalSignal?.aborted).toBe(false);
+    expect(orgSignal?.aborted).toBe(false);
 
     harness.dispatchStorage('nextauth.message', PEER_SIGN_OUT, harness.localStorage);
 
-    expect(mockAuditReportSignal?.aborted).toBe(true);
+    expect(personalSignal?.aborted).toBe(true);
+    expect(orgSignal?.aborted).toBe(true);
     expect(cachedAuditReportData(harness)).toHaveLength(0);
+    expect(harness.client.getQueryCache().getAll()).toHaveLength(0);
 
     resolvePending({ status: 'ok', report: mockAuditReportResult! });
     await act(async () => {
+      await orgFetch;
       await new Promise(resolve => setTimeout(resolve, 0));
     });
     expect(harness.container.textContent).toContain('Your session has ended');

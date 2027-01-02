@@ -29,7 +29,7 @@ import {
 import type { Root } from 'react-dom/client';
 import { useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
 import { useUser } from '@/hooks/useUser';
-import { UtsSessionProvider, useBrowserViewer } from './UtsSessionProvider';
+import { UtsSessionProvider, useBrowserViewer, useUtsBrowserStatus } from './UtsSessionProvider';
 import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 const START = new Date('2026-11-28T12:00:00.000Z');
@@ -82,9 +82,15 @@ const PEER_SIGN_OUT = JSON.stringify({
 function SessionProbe() {
   const viewer = useBrowserViewer();
   const mode = useBrowserSessionMode();
+  const identityReset = useUtsBrowserStatus()?.identityReset;
   return createElement(
     'p',
-    { 'data-testid': 'probe', 'data-status': viewer.status, 'data-mode': mode },
+    {
+      'data-testid': 'probe',
+      'data-status': viewer.status,
+      'data-mode': mode,
+      'data-reset': String(identityReset),
+    },
     viewer.email ?? 'no identity'
   );
 }
@@ -598,6 +604,16 @@ describe('UtsSessionProvider revalidation', () => {
     }
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    const auditReportKeys = [
+      [['securityAgent', 'getAuditReport'], { input: { startDate: '2026-06-01' }, type: 'query' }],
+      [
+        ['organizations', 'securityAgent', 'getAuditReport'],
+        { input: { organizationId: 'org-1', startDate: '2026-06-01' }, type: 'query' },
+      ],
+    ] as const;
+    for (const key of auditReportKeys) {
+      client?.setQueryData(key, { status: 'ok' });
+    }
 
     await act(async () => {
       dispatchStorage('nextauth.message', PEER_SIGN_OUT);
@@ -608,6 +624,9 @@ describe('UtsSessionProvider revalidation', () => {
     expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
     for (const key of keys) {
       expect(client?.getQueryState(key)?.isInvalidated).toBe(true);
+    }
+    for (const key of auditReportKeys) {
+      expect(client?.getQueryData(key)).toBeUndefined();
     }
 
     await act(async () => {
@@ -622,23 +641,33 @@ describe('UtsSessionProvider revalidation', () => {
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
   });
 
-  test('a back-forward cache restore drops cached device lists while no card is mounted', async () => {
+  test('a back-forward cache restore drops cached device lists and reports while no card is mounted', async () => {
     jest.useFakeTimers({ now: START });
     dom = installDom();
     answerInOrder(signedInAnswer);
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    const auditReportKey = [
+      ['securityAgent', 'getAuditReport'],
+      { input: { startDate: '2026-06-01' }, type: 'query' },
+    ] as const;
+    client?.setQueryData(auditReportKey, { status: 'ok' });
 
     await act(async () => {
       dispatchPageShow(false);
     });
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expect(client?.getQueryData(auditReportKey)).toEqual({ status: 'ok' });
 
     await act(async () => {
       dispatchPageShow(true);
     });
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(auditReportKey)).toBeUndefined();
+    expect(dom.container.querySelector('[data-testid="probe"]')?.getAttribute('data-reset')).toBe(
+      '1'
+    );
     expect(requested).toEqual([SESSION_PATH]);
   });
 

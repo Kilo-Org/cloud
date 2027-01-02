@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
+import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ViewGroup.LayoutParams
@@ -60,6 +61,9 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
           putString("error", error)
         })
       }
+    },
+    onDeliveryError = { error ->
+      Log.e(LOG_TAG, "Failed to deliver terminal output", error)
     },
   )
 
@@ -374,6 +378,7 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
   private fun dpSize(dp: Double): Int = (dp * density()).roundToInt()
 
   private companion object {
+    const val LOG_TAG = "KiloSshTerminal"
     const val TRANSCRIPT_ROWS = 10_000
     const val DEFAULT_FONT_SIZE_DP = 13.0
     const val MIN_FONT_SIZE_DP = 7.0

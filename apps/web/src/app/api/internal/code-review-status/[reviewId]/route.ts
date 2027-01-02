@@ -1466,7 +1466,6 @@ export async function POST(
       callbackAttemptId || undefined
     );
     if (authorization.kind === 'refused') return authorization.response;
-    const proofAttempt = authorization.proofAttempt;
     const { review, latestAttempt: initialLatestAttempt } = authorization.preloaded;
 
     const rawBody: unknown = await req.json();
@@ -1796,7 +1795,6 @@ export async function POST(
     const callbackAttemptFields = {
       codeReviewId: reviewId,
       attemptId: attemptId ?? undefined,
-      verifiedAttempt: initialLatestAttempt.id === attemptId ? initialLatestAttempt : proofAttempt,
       status,
       sessionId,
       cliSessionId,

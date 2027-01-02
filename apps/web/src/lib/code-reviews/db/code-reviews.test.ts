@@ -5535,7 +5535,7 @@ describe('error message normalization', () => {
   });
 });
 
-describe('updateCodeReviewAttemptForCallback verified attempt', () => {
+describe('updateCodeReviewAttemptForCallback explicit attempts', () => {
   let testUser: User;
   const reviewIds: string[] = [];
 
@@ -5575,7 +5575,7 @@ describe('updateCodeReviewAttemptForCallback verified attempt', () => {
     return review.id;
   }
 
-  it('skips the ownership select when the verified attempt matches', async () => {
+  it('updates an explicit attempt without a prior select', async () => {
     const reviewId = await insertReview();
     const attempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
@@ -5587,22 +5587,21 @@ describe('updateCodeReviewAttemptForCallback verified attempt', () => {
       const updated = await updateCodeReviewAttemptForCallback({
         codeReviewId: reviewId,
         attemptId: attempt.id,
-        verifiedAttempt: { id: attempt.id, code_review_id: reviewId },
         status: 'failed',
-        errorMessage: 'verified callback',
+        errorMessage: 'explicit callback',
         terminalReason: 'sandbox_error',
       });
 
       expect(updated.id).toBe(attempt.id);
       expect(updated.status).toBe('failed');
-      expect(updated.error_message).toBe('verified callback');
+      expect(updated.error_message).toBe('explicit callback');
       expect(selectSpy).not.toHaveBeenCalled();
     } finally {
       selectSpy.mockRestore();
     }
   });
 
-  it('ignores a verified attempt that belongs to another review and throws not-found', async () => {
+  it('throws not-found for an attempt that belongs to another review', async () => {
     const reviewId = await insertReview();
     const otherReviewId = await insertReview();
     const foreignAttempt = await createCodeReviewAttempt({
@@ -5615,7 +5614,6 @@ describe('updateCodeReviewAttemptForCallback verified attempt', () => {
       updateCodeReviewAttemptForCallback({
         codeReviewId: reviewId,
         attemptId: foreignAttempt.id,
-        verifiedAttempt: { id: foreignAttempt.id, code_review_id: otherReviewId },
         status: 'failed',
         errorMessage: 'must not touch the foreign row',
       })
@@ -5626,7 +5624,7 @@ describe('updateCodeReviewAttemptForCallback verified attempt', () => {
     expect(stored?.error_message).toBeNull();
   });
 
-  it('returns a terminal verified attempt unchanged', async () => {
+  it('returns a terminal explicit attempt unchanged', async () => {
     const reviewId = await insertReview();
     const terminalAttempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
@@ -5639,7 +5637,6 @@ describe('updateCodeReviewAttemptForCallback verified attempt', () => {
     const returned = await updateCodeReviewAttemptForCallback({
       codeReviewId: reviewId,
       attemptId: terminalAttempt.id,
-      verifiedAttempt: { id: terminalAttempt.id, code_review_id: reviewId },
       status: 'cancelled',
       errorMessage: 'late callback',
       terminalReason: 'superseded',

@@ -1707,4 +1707,394 @@ describe('UserSessionDO UTS socket liveness', () => {
       restoreUtsFeed();
     }
   });
+
+  async function subscribeUtsContexts(
+    sockets: { ws: WebSocket; stub: SessionStub }[],
+    context: string
+  ): Promise<void> {
+    for (const socket of sockets) {
+      socket.ws.send(JSON.stringify({ type: 'context.subscribe', contexts: [context] }));
+    }
+    const stub = sockets[0]!.stub;
+    await vi.waitFor(async () => {
+      const contexts = await runInDurableObject(stub, (_instance, state) =>
+        state
+          .getWebSockets()
+          .map(server => (server.deserializeAttachment() as { contexts?: string[] }).contexts ?? [])
+      );
+      expect(contexts).toHaveLength(sockets.length);
+      for (const entries of contexts) expect(entries).toContain(context);
+    });
+  }
+
+  async function markAllSocketsDue(stub: SessionStub): Promise<void> {
+    const staleCheckedAt = Date.now() - UTS_SOCKET_RECHECK_INTERVAL_MS - 1000;
+    await runInDurableObject(stub, (_instance, state) => {
+      for (const server of state.getWebSockets()) {
+        const attachment = server.deserializeAttachment() as Record<string, unknown>;
+        server.serializeAttachment({ ...attachment, utsRevocationCheckedAt: staleCheckedAt });
+      }
+    });
+  }
+
+  it('starts independent UTS revalidations concurrently and arms the alarm once per push', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    installUtsFeed(fixture);
+    try {
+      const userId = 'user-uts-concurrent-revalidation';
+      const firstSid = crypto.randomUUID();
+      const secondSid = crypto.randomUUID();
+      const first = await connectUtsWs(userId, { sid: firstSid });
+      const second = await connectUtsWs(userId, { sid: secondSid });
+      try {
+        await subscribeUtsContexts([first, second], 'project:concurrent');
+        await markAllSocketsDue(first.stub);
+        await runInDurableObject(first.stub, async (instance, state) => {
+          const target = instance as unknown as {
+            checkUtsRecord: (record: UtsSocketRecord) => Promise<UtsSocketRevocationOutcome>;
+            armUtsAlarm: () => Promise<void>;
+          };
+          const started: string[] = [];
+          const release = Promise.withResolvers<void>();
+          target.checkUtsRecord = async record => {
+            started.push(record.sid);
+            await release.promise;
+            return 'live';
+          };
+          const arm = target.armUtsAlarm.bind(instance);
+          let arms = 0;
+          target.armUtsAlarm = async () => {
+            arms += 1;
+            await arm();
+          };
+          const pending = instance.pushEvent('project:concurrent', 'task.created', {});
+          try {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            expect(new Set(started)).toEqual(new Set([firstSid, secondSid]));
+            expect(arms).toBe(0);
+          } finally {
+            release.resolve();
+          }
+          expect(await pending).toBe(true);
+          expect(arms).toBe(1);
+          const seqs = state
+            .getWebSockets()
+            .map(server => (server.deserializeAttachment() as { seq: number }).seq)
+            .sort();
+          expect(seqs).toEqual([1, 1]);
+        });
+      } finally {
+        first.ws.close();
+        second.ws.close();
+      }
+    } finally {
+      restoreUtsFeed();
+    }
+  });
+
+  it('delivers a ready UTS socket before an unrelated slow check settles', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    installUtsFeed(fixture);
+    try {
+      const userId = 'user-uts-early-delivery';
+      const fastSid = crypto.randomUUID();
+      const slowSid = crypto.randomUUID();
+      const fast = await connectUtsWs(userId, { sid: fastSid });
+      const slow = await connectUtsWs(userId, { sid: slowSid });
+      try {
+        await subscribeUtsContexts([fast, slow], 'project:early');
+        await markAllSocketsDue(fast.stub);
+        await runInDurableObject(fast.stub, async (instance, state) => {
+          const target = instance as unknown as {
+            checkUtsRecord: (record: UtsSocketRecord) => Promise<UtsSocketRevocationOutcome>;
+          };
+          const slowStarted = Promise.withResolvers<void>();
+          const releaseSlow = Promise.withResolvers<void>();
+          target.checkUtsRecord = async record => {
+            if (record.sid === slowSid) {
+              slowStarted.resolve();
+              await releaseSlow.promise;
+            }
+            return 'live';
+          };
+          const pending = instance.pushEvent('project:early', 'task.created', {});
+          await slowStarted.promise;
+          const seqFor = (sid: string): number | undefined => {
+            const server = state
+              .getWebSockets()
+              .find(
+                socket => (socket.deserializeAttachment() as { utsSid?: string }).utsSid === sid
+              );
+            return (server?.deserializeAttachment() as { seq?: number } | undefined)?.seq;
+          };
+          await vi.waitFor(() => expect(seqFor(fastSid)).toBe(1));
+          expect(seqFor(slowSid)).toBe(0);
+          releaseSlow.resolve();
+          expect(await pending).toBe(true);
+          expect(seqFor(fastSid)).toBe(1);
+          expect(seqFor(slowSid)).toBe(1);
+        });
+      } finally {
+        fast.ws.close();
+        slow.ws.close();
+      }
+    } finally {
+      restoreUtsFeed();
+    }
+  });
+
+  it('handles mixed live, revoked and unavailable UTS sockets in one push', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    installUtsFeed(fixture);
+    try {
+      const userId = 'user-uts-mixed-outcomes';
+      const liveSid = crypto.randomUUID();
+      const revokedSid = crypto.randomUUID();
+      const unavailableSid = crypto.randomUUID();
+      const live = await connectUtsWs(userId, { sid: liveSid });
+      const revoked = await connectUtsWs(userId, { sid: revokedSid });
+      const unavailable = await connectUtsWs(userId, { sid: unavailableSid });
+      try {
+        await subscribeUtsContexts([live, revoked, unavailable], 'project:mixed');
+        await markAllSocketsDue(live.stub);
+        const revokedClosed = closeEvent(revoked.ws);
+        const unavailableClosed = closeEvent(unavailable.ws);
+        await runInDurableObject(live.stub, async (instance, state) => {
+          const target = instance as unknown as {
+            checkUtsRecord: (record: UtsSocketRecord) => Promise<UtsSocketRevocationOutcome>;
+            armUtsAlarm: () => Promise<void>;
+          };
+          target.checkUtsRecord = async record => {
+            if (record.sid === liveSid) return 'live';
+            if (record.sid === revokedSid) return 'revoked';
+            return 'unavailable';
+          };
+          const arm = target.armUtsAlarm.bind(instance);
+          let arms = 0;
+          target.armUtsAlarm = async () => {
+            arms += 1;
+            await arm();
+          };
+          expect(await instance.pushEvent('project:mixed', 'task.created', {})).toBe(true);
+          expect(arms).toBe(1);
+          const attachments = state.getWebSockets().map(server => {
+            return server.deserializeAttachment() as { utsSid?: string; seq: number };
+          });
+          expect(attachments.find(attachment => attachment.utsSid === liveSid)?.seq).toBe(1);
+        });
+        expect(await revokedClosed).toEqual({ code: 1008, reason: 'Session revoked' });
+        expect(await unavailableClosed).toEqual({
+          code: 1013,
+          reason: 'Session check unavailable',
+        });
+        expect(live.ws.readyState).toBe(1 /* OPEN */);
+      } finally {
+        live.ws.close();
+        revoked.ws.close();
+        unavailable.ws.close();
+      }
+    } finally {
+      restoreUtsFeed();
+    }
+  });
+
+  it('deduplicates a shared-record UTS check across sockets and arms the alarm once', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    installUtsFeed(fixture);
+    try {
+      const userId = 'user-uts-shared-record';
+      const stub = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
+      await attachUtsFeed(stub, fixture);
+      const { headers } = buildUtsHeaders(userId);
+      const firstRes = await stub.fetch('https://do/connect', { headers: new Headers(headers) });
+      const secondRes = await stub.fetch('https://do/connect', { headers: new Headers(headers) });
+      expect(firstRes.status).toBe(101);
+      expect(secondRes.status).toBe(101);
+      const firstWs = firstRes.webSocket!;
+      const secondWs = secondRes.webSocket!;
+      firstWs.accept();
+      secondWs.accept();
+      try {
+        await subscribeUtsContexts(
+          [
+            { ws: firstWs, stub },
+            { ws: secondWs, stub },
+          ],
+          'project:shared-record'
+        );
+        await markAllSocketsDue(stub);
+        fixture.setHeadAgeSeconds(0);
+        fixture.calls.head = 0;
+        fixture.calls.list = 0;
+        fixture.calls.bootstrap = 0;
+        fixture.calls.jwks = 0;
+        await runInDurableObject(stub, async (instance, state) => {
+          const target = instance as unknown as { armUtsAlarm: () => Promise<void> };
+          const arm = target.armUtsAlarm.bind(instance);
+          let arms = 0;
+          target.armUtsAlarm = async () => {
+            arms += 1;
+            await arm();
+          };
+          expect(await instance.pushEvent('project:shared-record', 'task.created', {})).toBe(true);
+          expect(arms).toBe(1);
+          const seqs = state
+            .getWebSockets()
+            .map(server => (server.deserializeAttachment() as { seq: number }).seq);
+          expect(seqs).toEqual([1, 1]);
+        });
+        expect(fixture.calls).toEqual({ head: 1, list: 0, bootstrap: 0, jwks: 0 });
+      } finally {
+        firstWs.close();
+        secondWs.close();
+      }
+    } finally {
+      restoreUtsFeed();
+    }
+  });
+
+  it('skips delivery when a UTS socket unsubscribes during its revalidation', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    installUtsFeed(fixture);
+    try {
+      const userId = 'user-uts-concurrent-unsubscribe';
+      const { ws, stub } = await connectUtsWs(userId);
+      try {
+        await subscribeUtsContexts([{ ws, stub }], 'project:unsubscribe');
+        await markAllSocketsDue(stub);
+        await runInDurableObject(stub, async (instance, state) => {
+          const target = instance as unknown as {
+            checkUtsRecord: (record: UtsSocketRecord) => Promise<UtsSocketRevocationOutcome>;
+          };
+          const started = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          target.checkUtsRecord = async () => {
+            started.resolve();
+            await release.promise;
+            return 'live';
+          };
+          const pending = instance.pushEvent('project:unsubscribe', 'task.created', {});
+          await started.promise;
+          const server = state.getWebSockets()[0]!;
+          const attachment = server.deserializeAttachment() as Record<string, unknown>;
+          server.serializeAttachment({ ...attachment, contexts: [] });
+          release.resolve();
+          expect(await pending).toBe(false);
+          const updated = server.deserializeAttachment() as { contexts: string[]; seq: number };
+          expect(updated.contexts).toEqual([]);
+          expect(updated.seq).toBe(0);
+        });
+      } finally {
+        ws.close();
+      }
+    } finally {
+      restoreUtsFeed();
+    }
+  });
+
+  it('preserves concurrent ack state across overlapping pushes sharing a UTS recheck', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    installUtsFeed(fixture);
+    try {
+      const userId = 'user-uts-overlapping-pushes';
+      const { ws, stub } = await connectUtsWs(userId);
+      try {
+        await subscribeUtsContexts([{ ws, stub }], 'project:overlap');
+        await markAllSocketsDue(stub);
+        await runInDurableObject(stub, async (instance, state) => {
+          const target = instance as unknown as {
+            checkUtsRecord: (record: UtsSocketRecord) => Promise<UtsSocketRevocationOutcome>;
+          };
+          const started = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          let checks = 0;
+          target.checkUtsRecord = async () => {
+            checks += 1;
+            started.resolve();
+            await release.promise;
+            return 'live';
+          };
+          const first = instance.pushEvent('project:overlap', 'task.created', {});
+          await started.promise;
+          const second = instance.pushEvent('project:overlap', 'task.updated', {});
+          const server = state.getWebSockets()[0]!;
+          const attachment = server.deserializeAttachment() as Record<string, unknown>;
+          server.serializeAttachment({ ...attachment, acked: 0, ackReceived: true });
+          release.resolve();
+          expect(await Promise.all([first, second])).toEqual([true, true]);
+          expect(checks).toBe(1);
+          const updated = server.deserializeAttachment() as {
+            seq: number;
+            acked: number;
+            ackReceived: boolean;
+            contexts: string[];
+          };
+          expect(updated.seq).toBe(2);
+          expect(updated.acked).toBe(0);
+          expect(updated.ackReceived).toBe(true);
+          expect(updated.contexts).toContain('project:overlap');
+        });
+      } finally {
+        ws.close();
+      }
+    } finally {
+      restoreUtsFeed();
+    }
+  });
+
+  it('restores the UTS alarm when one concurrent push check rejects', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    installUtsFeed(fixture);
+    try {
+      const userId = 'user-uts-push-check-rejected';
+      const rejectedSid = crypto.randomUUID();
+      const revokedSid = crypto.randomUUID();
+      const rejected = await connectUtsWs(userId, { sid: rejectedSid });
+      const revoked = await connectUtsWs(userId, { sid: revokedSid });
+      try {
+        await subscribeUtsContexts([rejected, revoked], 'project:rejected');
+        await markAllSocketsDue(rejected.stub);
+        const revokedClosed = closeEvent(revoked.ws);
+        await runInDurableObject(rejected.stub, async instance => {
+          const target = instance as unknown as {
+            checkUtsRecord: (record: UtsSocketRecord) => Promise<UtsSocketRevocationOutcome>;
+            revalidateUtsSocket: (...args: unknown[]) => Promise<unknown>;
+            armUtsAlarm: () => Promise<void>;
+          };
+          target.checkUtsRecord = async record => (record.sid === revokedSid ? 'revoked' : 'live');
+          const revalidate = target.revalidateUtsSocket.bind(instance) as (
+            ...args: unknown[]
+          ) => Promise<unknown>;
+          target.revalidateUtsSocket = async (ws, ...rest) => {
+            const attachment = (ws as WebSocket).deserializeAttachment() as { utsSid?: string };
+            if (attachment.utsSid === rejectedSid) throw new Error('check rejected');
+            return revalidate(ws, ...rest);
+          };
+          const arm = target.armUtsAlarm.bind(instance);
+          let arms = 0;
+          target.armUtsAlarm = async () => {
+            arms += 1;
+            await arm();
+          };
+          await expect(instance.pushEvent('project:rejected', 'task.created', {})).rejects.toThrow(
+            'check rejected'
+          );
+          expect(arms).toBe(1);
+        });
+        expect(await revokedClosed).toEqual({ code: 1008, reason: 'Session revoked' });
+      } finally {
+        rejected.ws.close();
+        revoked.ws.close();
+      }
+    } finally {
+      restoreUtsFeed();
+    }
+  });
 });

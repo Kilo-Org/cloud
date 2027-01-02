@@ -20,9 +20,9 @@ const devStatus = (
   portOffset = 0,
   defaultPorts: Record<string, unknown> = DEFAULT_PORTS
 ): unknown => ({
+  defaultPorts,
   portOffset,
   services: services.map(service => ({ group: 'app', status: 'up', ...service })),
-  defaultPorts,
   session: 'kilo-dev-test',
 });
 
@@ -71,11 +71,11 @@ describe('e2e port resolution', () => {
           ],
           100,
           {
-            nextjs: 4100,
+            'ai-gateway': 4110,
             'cloud-agent-next': 7894,
             'cloudflare-session-ingest': 7921,
+            nextjs: 4100,
             uts: 7900,
-            'ai-gateway': 4110,
           }
         ),
         {}
@@ -95,15 +95,15 @@ describe('e2e port resolution', () => {
     expect(
       resolveE2ePorts(
         {
-          portOffset: 0,
-          services: [],
           defaultPorts: {
-            nextjs: 4000,
+            'ai-gateway': 4010,
             'cloud-agent-next': 6894,
             'cloudflare-session-ingest': 6921,
+            nextjs: 4000,
             uts: 6900,
-            'ai-gateway': 4010,
           },
+          portOffset: 0,
+          services: [],
           session: 'kilo-dev-test',
         },
         {}
@@ -120,12 +120,12 @@ describe('e2e port resolution', () => {
   });
 
   it('throws when neither services nor defaultPorts supplies a required port', () => {
-    expect(() => resolveE2ePorts({ services: [], defaultPorts: {}, session: 's' }, {})).toThrow(
+    expect(() => resolveE2ePorts({ defaultPorts: {}, services: [], session: 's' }, {})).toThrow(
       /no usable port for nextjs/
     );
     expect(() =>
       resolveE2ePorts(
-        devStatus([{ name: 'nextjs', port: 3100 }], 0, { nextjs: 3100, 'ai-gateway': 0 }),
+        devStatus([{ name: 'nextjs', port: 3100 }], 0, { 'ai-gateway': 0, nextjs: 3100 }),
         {}
       )
     ).toThrow(/no usable port for ai-gateway/);
@@ -135,9 +135,9 @@ describe('e2e port resolution', () => {
     expect(
       resolveE2ePorts(
         {
+          defaultPorts: { 'ai-gateway': 3010, 'cloudflare-session-ingest': 8821 },
           portOffset: 0,
           services: [],
-          defaultPorts: { 'ai-gateway': 3010, 'cloudflare-session-ingest': 8821 },
           session: 'kilo-dev-test',
         },
         {

@@ -250,8 +250,6 @@
     "passkeyFailed": "Nu s-a putut face autentificarea cu o cheie de acces. Încearcă din nou.",
     "couldNotCompleteSignIn": "Nu s-a putut finaliza autentificarea. Încearcă din nou.",
     "sessionEnded": "Sesiunea ta s-a încheiat. Autentifică-te din nou.",
-    "signInCodeExpired": "Codul tău de autentificare a expirat. Încearcă din nou.",
-    "accessDenied": "Accesul a fost refuzat.",
     "codeSent": "Cod trimis",
     "pleaseEnterEmail": "Introdu adresa ta de e-mail.",
     "signInCodeField": "Cod de autentificare",

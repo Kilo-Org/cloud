@@ -253,8 +253,6 @@
     "passkeyFailed": "Ni allai'r allwedd mynediad honno eich mewngofnodi. Mewngofnodwch gydag Apple, Google neu eich e-bost yn lle hynny.",
     "couldNotCompleteSignIn": "Ni ellid cwblhau'r broses mewngofnodi. Ceisiwch eto.",
     "sessionEnded": "Daeth eich sesiwn i ben. Mewngofnodwch eto.",
-    "signInCodeExpired": "Mae eich cod mewngofnodi wedi dod i ben. Ceisiwch eto.",
-    "accessDenied": "Gwrthodwyd mynediad.",
     "codeSent": "Cod wedi'i anfon",
     "pleaseEnterEmail": "Nodwch eich cyfeiriad e-bost.",
     "signInCodeField": "Cod mewngofnodi",

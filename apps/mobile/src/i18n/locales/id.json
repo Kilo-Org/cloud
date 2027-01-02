@@ -248,8 +248,6 @@
     "passkeyFailed": "Tidak dapat masuk dengan kunci sandi. Coba lagi.",
     "couldNotCompleteSignIn": "Tidak dapat menyelesaikan proses masuk. Coba lagi.",
     "sessionEnded": "Sesimu telah berakhir. Masuk lagi.",
-    "signInCodeExpired": "Kode masukmu telah kedaluwarsa. Coba lagi.",
-    "accessDenied": "Akses ditolak.",
     "codeSent": "Kode terkirim",
     "signInCodeField": "Kode masuk",
     "pleaseEnterEmail": "Masukkan alamat emailmu.",

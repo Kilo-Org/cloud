@@ -252,8 +252,6 @@
     "passkeyFailed": "Ma stajtx tidħol b'ċavetta tal-aċċess. Erġa' pprova.",
     "couldNotCompleteSignIn": "Ma setax jitlesta d-dħul. Jekk jogħġbok erġa' pprova.",
     "sessionEnded": "Is-sessjoni tiegħek intemmet. Jekk jogħġbok idħol mill-ġdid.",
-    "signInCodeExpired": "Il-kodiċi tad-dħul tiegħek skada. Jekk jogħġbok erġa' pprova.",
-    "accessDenied": "L-aċċess ġie miċħud.",
     "codeSent": "Kodiċi mibgħut",
     "pleaseEnterEmail": "Jekk jogħġbok daħħal l-indirizz tal-email tiegħek.",
     "signInCodeField": "Kodiċi tad-dħul",

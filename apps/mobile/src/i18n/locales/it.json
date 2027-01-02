@@ -250,8 +250,6 @@
     "passkeyFailed": "Impossibile accedere con una passkey. Riprova.",
     "couldNotCompleteSignIn": "Impossibile completare l'accesso. Riprova.",
     "sessionEnded": "La tua sessione è terminata. Accedi di nuovo.",
-    "signInCodeExpired": "Il tuo codice di accesso è scaduto. Riprova.",
-    "accessDenied": "Accesso negato.",
     "codeSent": "Codice inviato",
     "signInCodeField": "Codice di accesso",
     "pleaseEnterEmail": "Inserisci il tuo indirizzo email.",

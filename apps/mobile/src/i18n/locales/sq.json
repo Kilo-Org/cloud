@@ -249,8 +249,6 @@
     "passkeyFailed": "Nuk u arrit të hyhej me një çelës hyrjeje. Provo përsëri.",
     "couldNotCompleteSignIn": "Nuk u arrit të përfundohej hyrja. Provo përsëri.",
     "sessionEnded": "Sesioni yt përfundoi. Hyr përsëri.",
-    "signInCodeExpired": "Kodi yt i hyrjes ka skaduar. Provo përsëri.",
-    "accessDenied": "Qasja u refuzua.",
     "codeSent": "Kodi u dërgua",
     "pleaseEnterEmail": "Shkruaj adresën tënde të emailit.",
     "signInCodeField": "Kodi i hyrjes",

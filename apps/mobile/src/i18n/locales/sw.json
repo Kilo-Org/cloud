@@ -249,8 +249,6 @@
     "passkeyFailed": "Imeshindikana kuingia kwa ufunguo wa kuingia. Jaribu tena.",
     "couldNotCompleteSignIn": "Imeshindikana kukamilisha kuingia. Tafadhali jaribu tena.",
     "sessionEnded": "Kikao chako kimeisha. Tafadhali ingia tena.",
-    "signInCodeExpired": "Muda wa kutumia msimbo wako wa kuingia umeisha. Tafadhali jaribu tena.",
-    "accessDenied": "Ufikiaji umekataliwa.",
     "codeSent": "Msimbo umetumwa",
     "pleaseEnterEmail": "Tafadhali ingiza anwani yako ya barua pepe.",
     "signInCodeField": "Msimbo wa kuingia",

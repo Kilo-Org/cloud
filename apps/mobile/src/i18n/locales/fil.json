@@ -249,8 +249,6 @@
     "passkeyFailed": "Hindi makapag-sign in gamit ang passkey na iyon. Mag-sign in gamit ang Apple, Google, o ang iyong email sa halip.",
     "couldNotCompleteSignIn": "Hindi makumpleto ang pag-sign in. Pakisubukang muli.",
     "sessionEnded": "Natapos na ang sesyon mo. Mag-sign in muli.",
-    "signInCodeExpired": "Nag-expire na ang code mo sa pag-sign in. Pakisubukang muli.",
-    "accessDenied": "Tinanggihan ang pag-access.",
     "codeSent": "Naipadala ang code",
     "pleaseEnterEmail": "Pakilagay ang iyong email address.",
     "signInCodeField": "Code sa pag-sign in",

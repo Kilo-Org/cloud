@@ -249,8 +249,6 @@
     "passkeyFailed": "ورود با آن کلید عبور ممکن نشد. به‌جای آن با Apple، Google یا ایمیل خود وارد شوید.",
     "couldNotCompleteSignIn": "تکمیل ورود ممکن نشد. لطفاً دوباره تلاش کنید.",
     "sessionEnded": "نشست شما به پایان رسید. لطفاً دوباره وارد شوید.",
-    "signInCodeExpired": "کد ورود شما منقضی شده است. لطفاً دوباره تلاش کنید.",
-    "accessDenied": "دسترسی رد شد.",
     "codeSent": "کد ارسال شد",
     "pleaseEnterEmail": "لطفاً نشانی ایمیل خود را وارد کنید.",
     "signInCodeField": "کد ورود",

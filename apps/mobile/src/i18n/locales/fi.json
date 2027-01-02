@@ -249,8 +249,6 @@
     "passkeyFailed": "Kirjautuminen pääsyavaimella ei onnistunut. Kirjaudu sen sijaan Applella, Googlella tai sähköpostillasi.",
     "couldNotCompleteSignIn": "Kirjautumista ei voitu viimeistellä. Yritä uudelleen.",
     "sessionEnded": "Istuntosi päättyi. Kirjaudu uudelleen.",
-    "signInCodeExpired": "Kirjautumiskoodisi on vanhentunut. Yritä uudelleen.",
-    "accessDenied": "Pääsy evättiin.",
     "codeSent": "Koodi lähetetty",
     "pleaseEnterEmail": "Anna sähköpostiosoitteesi.",
     "signInCodeField": "Kirjautumiskoodi",

@@ -60,12 +60,12 @@ import {
   bootToCompletion,
   createOwnedSessionRegistry,
   createScenarioDeadline,
+  prepareSession,
   sendTurn,
   trackCreations,
   waitForPresentAllocation,
   type ScenarioDeadline,
 } from './scenarios-shared-runtime.js';
-import { prepareSession } from './scenarios-shared-faults.js';
 import { assertScenarioPreconditions } from './public-surface-support.js';
 import { CONTROL_PLANE_WRAPPER_BASENAME } from './sandbox-control.js';
 import type { LifecycleArgs, LifecycleResult } from './lifecycle.js';

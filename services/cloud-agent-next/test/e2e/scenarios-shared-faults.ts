@@ -38,7 +38,6 @@ import {
   isMessageCompleted,
   messageIdFromEvent,
   openConnectedStream,
-  prepareBrowserSession,
   releaseGate,
   waitForGateEngaged,
   type DriverConfig,
@@ -58,6 +57,7 @@ import {
   bootToCompletion,
   createOwnedSessionRegistry,
   createScenarioDeadline,
+  prepareSession,
   readAllocation,
   requireRunning,
   sendTurn,
@@ -65,7 +65,6 @@ import {
   startPacedHoldTurn,
   trackCreations,
   waitForPresentAllocation,
-  type InFlightCreations,
   type ScenarioDeadline,
 } from './scenarios-shared-runtime.js';
 import { assertScenarioPreconditions } from './public-surface-support.js';
@@ -111,16 +110,6 @@ function hasMessageFailed(events: StreamEvent[], messageId: string): boolean {
   return events.some(
     event =>
       event.streamEventType === 'cloud.message.failed' && messageIdFromEvent(event) === messageId
-  );
-}
-
-export async function prepareSession(
-  creations: InFlightCreations<WorktreeSessionResult>,
-  config: DriverConfig,
-  prompt: string
-): Promise<WorktreeSessionResult> {
-  return creations.run('prepare session', signal =>
-    prepareBrowserSession(config, { prompt, operationKey: randomUUID(), autoCommit: false }, signal)
   );
 }
 

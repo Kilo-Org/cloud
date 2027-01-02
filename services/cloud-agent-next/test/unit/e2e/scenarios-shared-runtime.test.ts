@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
       event.streamEventType === 'cloud.message.completed' &&
       event.data?.messageId === messageId
   ),
+  prepareBrowserSession: vi.fn(),
 }));
 
 vi.mock('../../e2e/client.js', () => ({
@@ -25,6 +26,7 @@ vi.mock('../../e2e/client.js', () => ({
   resolveFakeScope: mocks.resolveFakeScope,
   fakeDirective: mocks.fakeDirective,
   isMessageCompleted: mocks.isMessageCompleted,
+  prepareBrowserSession: mocks.prepareBrowserSession,
 }));
 
 import type { DriverConfig, StreamConnection, StreamEvent } from '../../e2e/client.js';

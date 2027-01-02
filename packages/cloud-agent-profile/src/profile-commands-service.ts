@@ -1,6 +1,6 @@
 import type { WorkerDb } from '@kilocode/db';
 import { agent_environment_profile_commands } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   MAX_PROFILE_COMMAND_LENGTH,
@@ -97,6 +97,19 @@ export async function listCommands(
   return commands;
 }
 
+/** Session column projection shared by the per-profile and batched reads. */
+export const profileCommandsSessionColumns = {
+  command: agent_environment_profile_commands.command,
+} as const;
+
+/** Session sort order shared by the per-profile and batched reads. */
+export const profileCommandsSessionOrder = [asc(agent_environment_profile_commands.sequence)];
+
+/** Convert stored command rows to the setup command strings a session uses. */
+export function materializeCommandsForSession(rows: readonly { command: string }[]): string[] {
+  return rows.map(row => row.command);
+}
+
 /**
  * Get commands for a profile for session preparation.
  * Returns just the command strings in order.
@@ -104,12 +117,10 @@ export async function listCommands(
  */
 export async function getCommandsForSession(db: WorkerDb, profileId: string): Promise<string[]> {
   const commands = await db
-    .select({
-      command: agent_environment_profile_commands.command,
-    })
+    .select(profileCommandsSessionColumns)
     .from(agent_environment_profile_commands)
     .where(eq(agent_environment_profile_commands.profile_id, profileId))
-    .orderBy(agent_environment_profile_commands.sequence);
+    .orderBy(...profileCommandsSessionOrder);
 
-  return commands.map(c => c.command);
+  return materializeCommandsForSession(commands);
 }

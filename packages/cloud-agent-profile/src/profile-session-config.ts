@@ -8,7 +8,7 @@ import {
   agent_environment_profile_kilo_commands,
   agent_environment_profile_instructions,
 } from '@kilocode/db/schema';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import {
   anyEncryptedEnvelopeSchema,
   bindEnvelopeAad,
@@ -18,8 +18,9 @@ import {
 } from '@kilocode/encryption';
 import type { AgentConfig } from '@kilocode/db/schema-types';
 import { resolveSessionProfileSelection } from './profile-service';
-import type { VarForSession } from './profile-vars-service';
+import { profileVarsSessionColumns, type VarForSession } from './profile-vars-service';
 import {
+  profileMcpServersSessionColumns,
   materializeMcpServerForSession,
   type McpServerForSession,
   type SessionMcpSecretValue,
@@ -27,17 +28,37 @@ import {
 } from './profile-mcp-service';
 import {
   materializeSkillForSession,
+  profileSkillsSessionColumns,
+  profileSkillsSessionFilter,
+  profileSkillsSessionOrder,
   type SkillForSession,
   type StoredSkillForSessionRow,
 } from './profile-skills-service';
 import {
   materializeAgentsForSession,
+  profileAgentsSessionColumns,
+  profileAgentsSessionOrder,
   type AgentForSession,
   type SessionAgents,
   type StoredAgentForSessionRow,
 } from './profile-agents-service';
-import type { KiloCommandForSession } from './profile-kilo-commands-service';
-import type { InstructionForSession } from './profile-instructions-service';
+import {
+  materializeCommandsForSession,
+  profileCommandsSessionColumns,
+  profileCommandsSessionOrder,
+} from './profile-commands-service';
+import {
+  profileKiloCommandsSessionColumns,
+  profileKiloCommandsSessionFilter,
+  profileKiloCommandsSessionOrder,
+  type KiloCommandForSession,
+} from './profile-kilo-commands-service';
+import {
+  profileInstructionsSessionColumns,
+  profileInstructionsSessionFilter,
+  profileInstructionsSessionOrder,
+  type InstructionForSession,
+} from './profile-instructions-service';
 import { appliesRepoBindings, resolveProfileLayers } from './profile-resolution';
 import type { EnvironmentSessionLayer } from './environment-contracts';
 import type { ProfileOwner } from './types';
@@ -190,7 +211,19 @@ type SessionCollectionRow = {
   items: unknown;
 };
 
-function sessionCollectionQuery(profileIds: string[]) {
+function sessionProjection(columns: Record<string, SQLWrapper>): SQL {
+  const fields = Object.entries(columns).map(
+    ([key, column]) => sql`${sql.raw(`'${key}'`)}, ${column}`
+  );
+  return sql`jsonb_build_object(${sql.join(fields, sql`, `)})`;
+}
+
+function sessionAggregate(projection: SQL, order: readonly SQL[] = []): SQL {
+  if (order.length === 0) return sql`jsonb_agg(${projection})`;
+  return sql`jsonb_agg(${projection} order by ${sql.join([...order], sql`, `)})`;
+}
+
+export function sessionCollectionQuery(profileIds: string[]) {
   const ids = () =>
     sql.join(
       profileIds.map(id => sql`${id}::uuid`),
@@ -201,88 +234,69 @@ function sessionCollectionQuery(profileIds: string[]) {
     [
       sql`
         select ${agent_environment_profile_vars.profile_id} as profile_id, 'vars' as kind,
-          jsonb_agg(jsonb_build_object(
-            'key', ${agent_environment_profile_vars.key},
-            'value', ${agent_environment_profile_vars.value},
-            'isSecret', ${agent_environment_profile_vars.is_secret},
-            'delivery', ${agent_environment_profile_vars.delivery},
-            'allowedHosts', ${agent_environment_profile_vars.allowed_hosts},
-            'locations', ${agent_environment_profile_vars.injection_locations}
-          )) as items
+          ${sessionAggregate(sessionProjection(profileVarsSessionColumns))} as items
         from ${agent_environment_profile_vars}
         where ${agent_environment_profile_vars.profile_id} in (${ids()})
         group by ${agent_environment_profile_vars.profile_id}
       `,
       sql`
         select ${agent_environment_profile_commands.profile_id} as profile_id, 'commands' as kind,
-          jsonb_agg(${agent_environment_profile_commands.command} order by ${agent_environment_profile_commands.sequence}) as items
+          ${sessionAggregate(
+            sessionProjection(profileCommandsSessionColumns),
+            profileCommandsSessionOrder
+          )} as items
         from ${agent_environment_profile_commands}
         where ${agent_environment_profile_commands.profile_id} in (${ids()})
         group by ${agent_environment_profile_commands.profile_id}
       `,
       sql`
         select ${agent_environment_profile_mcp_servers.profile_id} as profile_id, 'mcpServers' as kind,
-          jsonb_agg(jsonb_build_object(
-            'id', ${agent_environment_profile_mcp_servers.id},
-            'name', ${agent_environment_profile_mcp_servers.name},
-            'type', ${agent_environment_profile_mcp_servers.type},
-            'enabled', ${agent_environment_profile_mcp_servers.enabled},
-            'timeout', ${agent_environment_profile_mcp_servers.timeout},
-            'config', ${agent_environment_profile_mcp_servers.config}
-          )) as items
+          ${sessionAggregate(sessionProjection(profileMcpServersSessionColumns))} as items
         from ${agent_environment_profile_mcp_servers}
         where ${agent_environment_profile_mcp_servers.profile_id} in (${ids()})
         group by ${agent_environment_profile_mcp_servers.profile_id}
       `,
       sql`
         select ${agent_environment_profile_skills.profile_id} as profile_id, 'skills' as kind,
-          jsonb_agg(jsonb_build_object(
-            'name', ${agent_environment_profile_skills.name},
-            'sourceType', ${agent_environment_profile_skills.source_type},
-            'sourceUrl', ${agent_environment_profile_skills.source_url},
-            'rawMarkdown', ${agent_environment_profile_skills.raw_markdown},
-            'files', ${agent_environment_profile_skills.files}
-          ) order by ${agent_environment_profile_skills.name}) as items
+          ${sessionAggregate(
+            sessionProjection(profileSkillsSessionColumns),
+            profileSkillsSessionOrder
+          )} as items
         from ${agent_environment_profile_skills}
         where ${agent_environment_profile_skills.profile_id} in (${ids()})
-          and ${agent_environment_profile_skills.enabled} = true
+          and ${profileSkillsSessionFilter}
         group by ${agent_environment_profile_skills.profile_id}
       `,
       sql`
         select ${agent_environment_profile_agents.profile_id} as profile_id, 'agents' as kind,
-          jsonb_agg(jsonb_build_object(
-            'slug', ${agent_environment_profile_agents.slug},
-            'name', ${agent_environment_profile_agents.name},
-            'config', ${agent_environment_profile_agents.config}
-          ) order by ${agent_environment_profile_agents.slug}) as items
+          ${sessionAggregate(
+            sessionProjection(profileAgentsSessionColumns),
+            profileAgentsSessionOrder
+          )} as items
         from ${agent_environment_profile_agents}
         where ${agent_environment_profile_agents.profile_id} in (${ids()})
         group by ${agent_environment_profile_agents.profile_id}
       `,
       sql`
         select ${agent_environment_profile_kilo_commands.profile_id} as profile_id, 'kiloCommands' as kind,
-          jsonb_agg(jsonb_build_object(
-            'name', ${agent_environment_profile_kilo_commands.name},
-            'description', ${agent_environment_profile_kilo_commands.description},
-            'template', ${agent_environment_profile_kilo_commands.template},
-            'agent', ${agent_environment_profile_kilo_commands.agent},
-            'model', ${agent_environment_profile_kilo_commands.model},
-            'subtask', ${agent_environment_profile_kilo_commands.subtask}
-          ) order by ${agent_environment_profile_kilo_commands.sort_order}, ${agent_environment_profile_kilo_commands.name}) as items
+          ${sessionAggregate(
+            sessionProjection(profileKiloCommandsSessionColumns),
+            profileKiloCommandsSessionOrder
+          )} as items
         from ${agent_environment_profile_kilo_commands}
         where ${agent_environment_profile_kilo_commands.profile_id} in (${ids()})
-          and ${agent_environment_profile_kilo_commands.enabled} = true
+          and ${profileKiloCommandsSessionFilter}
         group by ${agent_environment_profile_kilo_commands.profile_id}
       `,
       sql`
         select ${agent_environment_profile_instructions.profile_id} as profile_id, 'instructions' as kind,
-          jsonb_agg(jsonb_build_object(
-            'name', ${agent_environment_profile_instructions.name},
-            'content', ${agent_environment_profile_instructions.content}
-          ) order by ${agent_environment_profile_instructions.name}) as items
+          ${sessionAggregate(
+            sessionProjection(profileInstructionsSessionColumns),
+            profileInstructionsSessionOrder
+          )} as items
         from ${agent_environment_profile_instructions}
         where ${agent_environment_profile_instructions.profile_id} in (${ids()})
-          and ${agent_environment_profile_instructions.enabled} = true
+          and ${profileInstructionsSessionFilter}
         group by ${agent_environment_profile_instructions.profile_id}
       `,
     ],
@@ -323,7 +337,7 @@ async function loadSessionProfileData(
         entry.vars = items as VarForSession[];
         break;
       case 'commands':
-        entry.commands = items as string[];
+        entry.commands = materializeCommandsForSession(items as { command: string }[]);
         break;
       case 'mcpServers':
         entry.mcpServers = items.map(server =>

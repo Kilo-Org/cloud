@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type { WorkerDb } from '@kilocode/db';
 import type { AadBoundEnvelope } from '@kilocode/encryption';
 import type { ProfileOwner } from './types';
@@ -6,6 +7,7 @@ import {
   mergeExplicitProfileConfiguration,
   mergeProfileConfiguration,
   ProfileNotFoundError,
+  sessionCollectionQuery,
 } from './profile-session-config';
 
 const resolveSessionProfileSelection = vi.hoisted(() => vi.fn());
@@ -63,7 +65,11 @@ function fakeDb(profiles: Record<string, SeedProfile> = {}) {
   for (const [profileId, data] of Object.entries(profiles)) {
     if (data.vars?.length) rows.push({ profile_id: profileId, kind: 'vars', items: data.vars });
     if (data.commands?.length) {
-      rows.push({ profile_id: profileId, kind: 'commands', items: data.commands });
+      rows.push({
+        profile_id: profileId,
+        kind: 'commands',
+        items: data.commands.map(command => ({ command })),
+      });
     }
     if (data.mcpServers?.length) {
       rows.push({ profile_id: profileId, kind: 'mcpServers', items: data.mcpServers });
@@ -578,5 +584,35 @@ describe('the Web and session resolution', () => {
     ]);
     expect(merged.resolvedProfileId).toBe(PROFILE_ID);
     expect(execute).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('batched session collection query', () => {
+  const compiled = new PgDialect().sqlToQuery(sessionCollectionQuery([PROFILE_ID]));
+
+  it('uses the shared projections, enabled filters, and sort orders', () => {
+    const sqlText = compiled.sql;
+    for (const fragment of [
+      `jsonb_build_object('key', "agent_environment_profile_vars"."key"`,
+      `'isSecret', "agent_environment_profile_vars"."is_secret"`,
+      `'locations', "agent_environment_profile_vars"."injection_locations"`,
+      `jsonb_build_object('command', "agent_environment_profile_commands"."command")`,
+      `'config', "agent_environment_profile_mcp_servers"."config"`,
+      `'sourceType', "agent_environment_profile_skills"."source_type"`,
+      `'rawMarkdown', "agent_environment_profile_skills"."raw_markdown"`,
+      `'slug', "agent_environment_profile_agents"."slug"`,
+      `'subtask', "agent_environment_profile_kilo_commands"."subtask"`,
+      `jsonb_build_object('name', "agent_environment_profile_instructions"."name", 'content', "agent_environment_profile_instructions"."content")`,
+      `order by "agent_environment_profile_commands"."sequence" asc`,
+      `order by "agent_environment_profile_skills"."name" asc`,
+      `order by "agent_environment_profile_agents"."slug" asc`,
+      `order by "agent_environment_profile_kilo_commands"."sort_order" asc, "agent_environment_profile_kilo_commands"."name" asc`,
+      `order by "agent_environment_profile_instructions"."name" asc`,
+    ]) {
+      expect(sqlText).toContain(fragment);
+    }
+    expect(compiled.params.filter(value => value === PROFILE_ID)).toHaveLength(7);
+    expect(compiled.params.filter(value => value === true)).toHaveLength(3);
+    expect(sqlText.match(/ union all /g)).toHaveLength(6);
   });
 });

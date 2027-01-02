@@ -3,7 +3,7 @@ import {
   agent_environment_profile_skills,
   type AgentEnvironmentProfileSkill,
 } from '@kilocode/db/schema';
-import { and, eq, count } from 'drizzle-orm';
+import { and, asc, eq, count } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileSkillResponse } from './types';
 import {
@@ -327,26 +327,32 @@ export function materializeSkillForSession(skill: StoredSkillForSessionRow): Ski
   };
 }
 
+/** Session column projection shared by the per-profile and batched reads. */
+export const profileSkillsSessionColumns = {
+  name: agent_environment_profile_skills.name,
+  sourceType: agent_environment_profile_skills.source_type,
+  sourceUrl: agent_environment_profile_skills.source_url,
+  rawMarkdown: agent_environment_profile_skills.raw_markdown,
+  files: agent_environment_profile_skills.files,
+} as const;
+
+/** Session filter shared by the per-profile and batched reads. */
+export const profileSkillsSessionFilter = eq(agent_environment_profile_skills.enabled, true);
+
+/** Session sort order shared by the per-profile and batched reads. */
+export const profileSkillsSessionOrder = [asc(agent_environment_profile_skills.name)];
+
 export async function getSkillsForSession(
   db: WorkerDb,
   profileId: string
 ): Promise<SkillForSession[]> {
   const skills = await db
-    .select({
-      name: agent_environment_profile_skills.name,
-      sourceType: agent_environment_profile_skills.source_type,
-      sourceUrl: agent_environment_profile_skills.source_url,
-      rawMarkdown: agent_environment_profile_skills.raw_markdown,
-      files: agent_environment_profile_skills.files,
-    })
+    .select(profileSkillsSessionColumns)
     .from(agent_environment_profile_skills)
     .where(
-      and(
-        eq(agent_environment_profile_skills.profile_id, profileId),
-        eq(agent_environment_profile_skills.enabled, true)
-      )
+      and(eq(agent_environment_profile_skills.profile_id, profileId), profileSkillsSessionFilter)
     )
-    .orderBy(agent_environment_profile_skills.name);
+    .orderBy(...profileSkillsSessionOrder);
 
   return skills.map(materializeSkillForSession);
 }

@@ -231,6 +231,27 @@ describe('GET /api/models/stats', () => {
     expect(filter).not.toHaveBeenCalled();
   });
 
+  test('ignores malformed verification timestamps when bounding cached responses', async () => {
+    const base = Date.parse(benchmark.ingestedAt);
+    const malformed = { checkedAt: new Date(base + 1).toISOString() };
+    const snapshot: Cache.ModelStatsSnapshot = {
+      entries: [entry({}, malformed)],
+      observedAt: base,
+      generation: 0,
+      customLlmIds: new Set(['acme/stats-list']),
+    };
+    jest.mocked(getModelStatsSnapshot).mockResolvedValue(snapshot);
+    const publish = jest.mocked(publishEnkryptModelStats);
+    publish.mockClear();
+
+    await models();
+    expect(publish).toHaveBeenCalledTimes(1);
+
+    jest.mocked(Date.now).mockReturnValue(base + 2);
+    await models();
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
   test('expires cached responses at the Enkrypt freshness boundary', async () => {
     const staleAfter = Date.parse(published.staleAfter);
     jest.mocked(Date.now).mockReturnValue(staleAfter - 1);

@@ -23,6 +23,19 @@ test('reports credentialed fetch calls without explicit redirect refusal', () =>
   );
 });
 
+test('allows aliases that explicitly refuse redirects', () => {
+  const source = [
+    'const impl = fetch;',
+    "impl(url, { headers: { Authorization: 'value' }, redirect: 'error' });",
+    "new Request(url, { headers: { cookie: 'a=b' }, redirect: 'manual' });",
+    "fetchWithTimeout(fetch, url, { headers: { token: value }, redirect: 'manual' });",
+    "fetchWithTimeout(url, { credentials: 'include', redirect: 'error' });",
+    'const endpoint = { fetch };',
+    "endpoint.fetch(url, { headers: { 'x-api-key': key }, redirect: 'error' });",
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/aliases-allowed.mjs', source]], []), []);
+});
+
 test('allows uncredentialed calls and calls with explicit redirect refusal', () => {
   const source = [
     'fetch(url);',
@@ -43,6 +56,129 @@ test('allows uncredentialed calls and calls with explicit redirect refusal', () 
     "const pattern = 'fetch(url, { headers: { token: value } })';",
   ].join('\n');
   assert.deepEqual(violations([['scripts/allowed.mjs', source]], []), []);
+});
+
+test('recognizes fetch aliases, member fetch, fetchWithTimeout, and Request', () => {
+  const source = [
+    'const impl = fetch;',
+    'const endpoint = { fetch };',
+    'function send(url, options, fetchImpl = fetch) {',
+    "  fetchImpl(url, { headers: { Authorization: 'value' } });",
+    "  endpoint.fetch(url, { headers: { cookie: 'a=b' } });",
+    "  new Request(url, { headers: { 'x-api-key': key } });",
+    "  fetchWithTimeout(url, { credentials: 'include' });",
+    '  fetchWithTimeout(fetch, url, { headers: { secret: value } });',
+    '  impl(url, { headers: { token: value } });',
+    "  (fetchImpl ?? fetch)(url, { headers: { Authorization: 'value' } });",
+    "  (endpoint.fetch)(url, { headers: { Authorization: 'value' }, redirect: 'manual' });",
+    '}',
+  ].join('\n');
+  assert.deepEqual(
+    violations([['scripts/aliases.mjs', source]], []),
+    [4, 5, 6, 7, 8, 9, 10].map(line => `Unwaived ${RULE} scripts/aliases.mjs:${line}`)
+  );
+});
+
+test('reports credentialed options passed through wrapper parameters', () => {
+  const source = [
+    'async function fetchJson(url, init) {',
+    '  return fetch(url, init);',
+    '}',
+    'async function run(token) {',
+    '  await fetchJson(url, { headers: { Authorization: `${token}` } });',
+    '  await fetchJson(url, { method: "POST" });',
+    '}',
+    'async function uncredentialed(url, init) {',
+    '  return fetch(url, init);',
+    '}',
+    'await uncredentialed(url, { method: "POST" });',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/wrapper.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/wrapper.mjs:2`,
+  ]);
+});
+
+test('analyzes conditional options, header helpers, and unresolved credential identifiers', () => {
+  const source = [
+    'function authHeaders(value) { return { authorization: `${value}` }; }',
+    'function buildHeaders() { return { Accept: "application/json" }; }',
+    'fetch(url, cond ? { headers: { Authorization: token } } : {});',
+    'fetch(url, { headers: authHeaders(token) });',
+    'fetch(url, { headers: getAuthHeaders() });',
+    'fetch(url, { headers: externalAuthHeaders });',
+    'fetch(url, { headers: buildHeaders() });',
+    "fetch(url, { headers: { authorization: token }, ...(cond ? { redirect: 'error' } : { redirect: 'manual' }) });",
+  ].join('\n');
+  assert.deepEqual(
+    violations([['scripts/headers.mjs', source]], []),
+    [3, 4, 5, 6].map(line => `Unwaived ${RULE} scripts/headers.mjs:${line}`)
+  );
+});
+
+test('treats unresolved spreads and later redirect mutations as overriding refusal', () => {
+  const source = [
+    'const extra = buildOptions();',
+    "fetch(url, { headers: { Authorization: 'value' }, redirect: 'error', ...extra });",
+    "fetch(url, { headers: { Authorization: 'value' }, ...extra, redirect: 'manual' });",
+    'const options = { headers: { Authorization: "value" }, redirect: "error" };',
+    'options.redirect = "follow";',
+    'fetch(url, options);',
+    'const safe = { headers: { Authorization: "value" }, redirect: "manual" };',
+    'safe.redirect = "error";',
+    'fetch(url, safe);',
+    'const prepared = {};',
+    'prepared.headers = { authorization: "value" };',
+    'fetch(url, prepared);',
+  ].join('\n');
+  assert.deepEqual(
+    violations([['scripts/mutations.mjs', source]], []),
+    [2, 6, 12].map(line => `Unwaived ${RULE} scripts/mutations.mjs:${line}`)
+  );
+});
+
+test('does not treat conditional mutations or reassignments as redirect refusal', () => {
+  const source = [
+    'const opts = { headers: { Authorization: token } };',
+    "if (cond) { opts.redirect = 'error'; }",
+    'fetch(url, opts);',
+    'let branch = { headers: { Authorization: token } };',
+    "if (cond) { branch = { headers: { Authorization: token }, redirect: 'error' }; }",
+    'fetch(url, branch);',
+    'const safe = { headers: { Authorization: token }, redirect: "error" };',
+    'if (cond) { safe.redirect = "follow"; }',
+    'fetch(url, safe);',
+    'const both = { headers: { Authorization: token }, redirect: "error" };',
+    'if (cond) { both.redirect = "manual"; }',
+    'fetch(url, both);',
+  ].join('\n');
+  assert.deepEqual(
+    violations([['scripts/conditional.mjs', source]], []),
+    [3, 6, 9].map(line => `Unwaived ${RULE} scripts/conditional.mjs:${line}`)
+  );
+});
+
+test('does not resolve computed property keys from unresolved identifier names', () => {
+  const source = [
+    'const redirect = getKey();',
+    "fetch(url, { headers: { Authorization: 'value' }, [redirect]: 'error' });",
+    'const token = getKey();',
+    "fetch(url, { headers: { [token]: 'value' } });",
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/computed.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/computed.mjs:2`,
+  ]);
+});
+
+test('preserves redirect refusal when credentials are added by a later mutation', () => {
+  const source = [
+    "const options = { redirect: 'error' };",
+    "options.headers = { Authorization: 'value' };",
+    'fetch(url, options);',
+    "const weak = { redirect: 'error' };",
+    "weak.credentials = 'include';",
+    'fetch(url, weak);',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/mutated.mjs', source]], []), []);
 });
 
 test('a waiver covers one occurrence and stale waivers are reported', () => {

@@ -556,15 +556,19 @@ describe('the outbound remote MCP fetch', () => {
         body: '{"jsonrpc":"2.0"}',
       });
 
-    await remoteMcpFetch(post(), { method: 'GET' });
+    const skipped = post();
+    await remoteMcpFetch(skipped, { method: 'GET' });
     expect(expoFetchMock.mock.calls[1]?.[1]).toEqual(
       expect.objectContaining({ method: 'GET', body: undefined })
     );
+    expect(skipped.bodyUsed).toBe(false);
 
-    await remoteMcpFetch(post(), { method: 'head' });
+    const skippedHead = post();
+    await remoteMcpFetch(skippedHead, { method: 'head' });
     expect(expoFetchMock.mock.calls[2]?.[1]).toEqual(
       expect.objectContaining({ method: 'head', body: undefined })
     );
+    expect(skippedHead.bodyUsed).toBe(false);
   });
 
   it('lets init.body, including null, override the Request body', async () => {
@@ -580,6 +584,46 @@ describe('the outbound remote MCP fetch', () => {
 
     await remoteMcpFetch(post(), { body: null });
     expect(expoFetchMock.mock.calls[1]?.[1]?.body).toBeNull();
+  });
+
+  it('keeps init body, headers, and signal ahead of the Request values', async () => {
+    expoFetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+    const requestSignal = new AbortController();
+    const initSignal = new AbortController();
+    const request = new Request('https://alpha.example.test/mcp', {
+      method: 'POST',
+      headers: { accept: 'application/json', 'x-origin': 'request' },
+      body: '{"from":"request"}',
+      signal: requestSignal.signal,
+    });
+
+    await remoteMcpFetch(request, {
+      body: '{"from":"init"}',
+      headers: { accept: 'text/event-stream', 'x-origin': 'init' },
+      signal: initSignal.signal,
+    });
+
+    expect(request.bodyUsed).toBe(false);
+    expect(expoFetchMock).toHaveBeenCalledWith(
+      'https://alpha.example.test/mcp',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { accept: 'text/event-stream', 'x-origin': 'init' },
+        body: '{"from":"init"}',
+        signal: initSignal.signal,
+      })
+    );
+  });
+
+  it('normalizes a URL input to its href', async () => {
+    expoFetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+
+    await remoteMcpFetch(new URL('https://alpha.example.test/mcp?x=1'), { method: 'GET' });
+
+    expect(expoFetchMock).toHaveBeenCalledWith(
+      'https://alpha.example.test/mcp?x=1',
+      expect.objectContaining({ method: 'GET' })
+    );
   });
 
   it('rejects an already-consumed Request instead of forwarding it without its body', async () => {

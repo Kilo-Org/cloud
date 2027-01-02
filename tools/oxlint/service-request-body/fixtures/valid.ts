@@ -1,4 +1,7 @@
 import type { Context } from 'hono';
+import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest as ForeignNextRequest } from './other-request.js';
+import { readBoundedFormData, readBoundedJson, readBoundedRequestBytes } from './bounded-json.js';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import {
   consumeBoundedRequestBodyBytes,
@@ -178,9 +181,56 @@ async function broadAnnotationNonRequest(value: any): Promise<unknown> {
   return value.json();
 }
 
+async function webBoundedRequestReaders(request: NextRequest): Promise<unknown> {
+  const json = await readBoundedJson(request);
+  const form = await readBoundedFormData(request);
+  const bytes = await readBoundedRequestBytes(request);
+  return { bytes, form, json };
+}
+
+async function nextRequestMetadataAndStream(request: NextRequest): Promise<unknown> {
+  const reader = request.body?.getReader();
+  const url = request.nextUrl;
+  const contentType = request.headers.get('content-type');
+  const clone = request.clone();
+  const clonedUrl = clone.nextUrl;
+  return { clone, clonedUrl, contentType, reader, url };
+}
+
+async function nextResponseBuilders(): Promise<unknown> {
+  const response = NextResponse.json({ ok: true });
+  const parsed = await response.json();
+  return parsed;
+}
+
+async function foreignNextRequest(foreign: ForeignNextRequest): Promise<unknown> {
+  return foreign.json();
+}
+
+async function locallyConstructedForeignNextRequest(): Promise<unknown> {
+  const foreign = new ForeignNextRequest('https://example.invalid/');
+  return foreign.json();
+}
+
+async function locallyConstructedShadowedNextRequest(): Promise<unknown> {
+  class NextRequest {
+    async json() {
+      return { local: true };
+    }
+  }
+  const local = new NextRequest();
+  return local.json();
+}
+
 export {
   awaitedNonRequestAnnotation,
   boundedRequestReaders,
+  foreignNextRequest,
+  locallyConstructedForeignNextRequest,
+  locallyConstructedShadowedNextRequest,
+  nextRequestMetadataAndStream,
+  nextResponseBuilders,
+  webBoundedRequestReaders,
   broadAnnotationNonRequest,
   defaultMockParameter,
   destructuredNonRequestAnnotations,

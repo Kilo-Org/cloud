@@ -38,10 +38,10 @@ import {
   type LeaseOwners,
 } from './workspace-lease.js';
 import {
+  createWorkspaceSnapshotRouteEligibility,
   readWorkspaceSnapshotRaw,
   snapshotOwner,
   workspaceSnapshotRestoreSkip,
-  workspaceSnapshotRouteEligible,
 } from './workspace-snapshot.js';
 import {
   isSandboxV1Workspace,
@@ -393,8 +393,14 @@ export async function applyAllocationEvent(
     const skip =
       owner === null || specOwned
         ? 'missing_descriptor'
-        : workspaceSnapshotRestoreSkip(db, owner, routes, route =>
-            workspaceSnapshotRouteEligible(platform, db, owners, route)
+        : workspaceSnapshotRestoreSkip(
+            db,
+            owner,
+            routes,
+            createWorkspaceSnapshotRouteEligibility(platform, db, owners, {
+              freshAllocationOnly: workspace?.spec.repositoryPolicy === 'isolated-read-only',
+              requiresSandboxV1: specOwned,
+            })
           );
     const workspaceTail =
       owner !== null &&

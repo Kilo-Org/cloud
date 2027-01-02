@@ -30,12 +30,12 @@ import {
 } from './sandbox-processes.js';
 import {
   captureIdleWorkspaceSnapshot,
+  createWorkspaceSnapshotRouteEligibility,
   liveWorkspaceRoutes,
   readWorkspaceSnapshot,
   readWorkspaceSnapshotAllocation,
   sameWorkspaceSnapshotIdentity,
   WORKSPACE_SNAPSHOT_TTL_MS,
-  workspaceSnapshotRouteEligible,
   type WorkspaceSnapshotAllocation,
   type WorkspaceSnapshotIdentity,
 } from './workspace-snapshot.js';
@@ -965,7 +965,7 @@ async function captureAndStopWorkspace(
             return captureSignal;
           },
           enqueue: operation => platform.enqueue(operation),
-          eligible: route => workspaceSnapshotRouteEligible(platform, db, owners, route),
+          eligible: createWorkspaceSnapshotRouteEligibility(platform, db, owners),
           stored: () => commitWorkspaceStop(platform, db, owners),
           read: current,
         })) === 'stored'

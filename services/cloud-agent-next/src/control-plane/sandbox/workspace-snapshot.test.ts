@@ -4,6 +4,7 @@ import {
   WORKSPACE_SNAPSHOT_CACHE_TTL_MS,
   captureIdleWorkspaceSnapshot,
   clearWorkspaceSnapshotAllocation,
+  createWorkspaceSnapshotRouteEligibility,
   createWorkspaceSnapshotState,
   deleteWorkspaceSnapshot,
   discardedWorkspaceDisk,
@@ -191,12 +192,15 @@ function descriptorFixture(
   };
 }
 
-function workspaceSpecRow(repositoryPolicy?: 'isolated-read-only') {
+function workspaceSpecRow(
+  repositoryPolicy?: 'isolated-read-only',
+  contract: 'sandbox_v1' | 'legacy_chat_workspace' = 'sandbox_v1'
+) {
   const isolated = repositoryPolicy === 'isolated-read-only';
   return {
     id: 'current',
     workspace_id: WORKSPACE_ID,
-    contract: 'sandbox_v1',
+    contract,
     harness: 'kilo2',
     origin: null,
     idle_timeout_ms: null,
@@ -700,6 +704,109 @@ describe('workspace snapshot runtime identity compatibility', () => {
     expect(
       selectWorkspaceSnapshot(db, identity, runtimeIdentity, 'cloudflare-containers')
     ).toBeNull();
+  });
+});
+
+describe('workspace snapshot route eligibility', () => {
+  const sandboxId = `ses-${'a'.repeat(48)}`;
+  const platform = { sandboxId } as unknown as Platform;
+  const credentialFor = (index: number) => ({
+    userId: 'user-1',
+    kiloSessionId: `kilo-${index}`,
+    kiloToken: 'not-a-real-token',
+    workspaceId: WORKSPACE_ID as `worktree_${string}`,
+    scopeId: WORKSPACE_ID,
+    createdOnPlatform: 'cloud-agent-web',
+  });
+  const routeFor = (index: number): RouteRecord => ({
+    sessionId: `session-${index}`,
+    spec: {
+      sessionId: `session-${index}`,
+      kiloSessionId: `ses-${index}`,
+      directory: '/workspace/app',
+      attemptId: `attempt-${index}`,
+    },
+    grant: null,
+    credentialSource: credentialFor(index),
+    environment: null,
+    state: 'ready',
+    attemptId: `attempt-${index}`,
+    attemptDeadlineAt: 0,
+    reason: null,
+  });
+  const ownersWith = (adapter: () => unknown) => ({
+    provider: { adapter: adapter as never, pin: () => null },
+  });
+
+  it('reads and parses the workspace spec once per eligibility pass', () => {
+    const { db, ops } = fakeDatabase({ workspaceSpec: workspaceSpecRow() });
+    const adapter = vi.fn(() => ({ workspaceSnapshots: {} }));
+    const eligible = createWorkspaceSnapshotRouteEligibility(platform, db, ownersWith(adapter));
+    const routes = Array.from({ length: 25 }, (_, index) => routeFor(index));
+
+    expect(routes.map(route => eligible(route))).toEqual(routes.map(() => true));
+    expect(ops.selects).toBe(1);
+    expect(adapter).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies isolated-read-only precedence to every route with one spec read', () => {
+    const { db, ops } = fakeDatabase({
+      workspaceSpec: workspaceSpecRow('isolated-read-only'),
+    });
+    const adapter = vi.fn(() => ({ workspaceSnapshots: {} }));
+    const eligible = createWorkspaceSnapshotRouteEligibility(platform, db, ownersWith(adapter));
+    const routes = Array.from({ length: 25 }, (_, index) => routeFor(index));
+
+    expect(routes.map(route => eligible(route))).toEqual(routes.map(() => false));
+    expect(ops.selects).toBe(1);
+    expect(adapter).not.toHaveBeenCalled();
+    const reasons = vi
+      .mocked(logControlDiagnostic)
+      .mock.calls.map(call => (call[1] as { reason?: string }).reason);
+    expect(reasons).toEqual(Array.from({ length: 25 }, () => 'fresh_allocation_only'));
+  });
+
+  it('keeps per-route credential and class checks for non-sandbox workspaces', () => {
+    const { db, ops } = fakeDatabase({
+      workspaceSpec: workspaceSpecRow(undefined, 'legacy_chat_workspace'),
+    });
+    const adapter = vi.fn(() => ({ workspaceSnapshots: {} }));
+    const eligible = createWorkspaceSnapshotRouteEligibility(platform, db, ownersWith(adapter));
+    const routes = Array.from({ length: 25 }, (_, index) => routeFor(index));
+    expect(routes.map(route => eligible(route))).toEqual(routes.map(() => true));
+
+    const missingCredentials = { ...routeFor(90), credentialSource: null };
+    expect(eligible(missingCredentials)).toBe(false);
+    const unattended = {
+      ...routeFor(91),
+      credentialSource: { ...credentialFor(91), createdOnPlatform: 'sandbox-v1' },
+    };
+    expect(eligible(unattended)).toBe(false);
+    const unregistered = {
+      ...routeFor(92),
+      credentialSource: { ...credentialFor(92), workspaceId: undefined },
+    };
+    expect(eligible(unregistered)).toBe(false);
+    const scopeMismatch = {
+      ...routeFor(93),
+      credentialSource: { ...credentialFor(93), scopeId: 'other-scope' },
+    };
+    expect(eligible(scopeMismatch)).toBe(false);
+    expect(ops.selects).toBe(1);
+    expect(adapter).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports unsupported providers for every route after one spec read', () => {
+    const { db, ops } = fakeDatabase({
+      workspaceSpec: workspaceSpecRow(undefined, 'legacy_chat_workspace'),
+    });
+    const adapter = vi.fn(() => ({}));
+    const eligible = createWorkspaceSnapshotRouteEligibility(platform, db, ownersWith(adapter));
+    const routes = Array.from({ length: 25 }, (_, index) => routeFor(index));
+
+    expect(routes.map(route => eligible(route))).toEqual(routes.map(() => false));
+    expect(ops.selects).toBe(1);
+    expect(adapter).toHaveBeenCalledTimes(1);
   });
 });
 

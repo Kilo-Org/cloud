@@ -95,29 +95,47 @@ export function SystemSearchIndexMount(): null {
   shouldClearIndexRef.current = shouldClearIndex;
   const clearStateRef = useRef<SystemSearchClearState>({ tag: 'idle' });
   const clearAttemptRef = useRef(0);
+  const clearPendingRef = useRef(false);
   const prevSyncStateRef = useRef<{ status: typeof status; enabled: boolean } | null>(null);
 
   const ensureSystemSearchCleared = useCallback((): void => {
-    if (!isSystemSearchSyncEnabled() || clearStateRef.current.tag !== 'idle') {
+    if (!isSystemSearchSyncEnabled()) {
       return;
     }
-    const attempt = clearAttemptRef.current + 1;
-    clearAttemptRef.current = attempt;
-    clearStateRef.current = { tag: 'clearing', attempt };
-    const runClear = async (): Promise<void> => {
-      try {
-        await clearSystemSearchIndex();
-        if (clearAttemptRef.current === attempt) {
-          clearStateRef.current = { tag: 'cleared' };
+    if (clearStateRef.current.tag === 'clearing') {
+      clearPendingRef.current = true;
+      return;
+    }
+    if (clearStateRef.current.tag !== 'idle') {
+      return;
+    }
+    clearPendingRef.current = false;
+    const startAttempt = (): void => {
+      const attempt = clearAttemptRef.current + 1;
+      clearAttemptRef.current = attempt;
+      clearStateRef.current = { tag: 'clearing', attempt };
+      const runClear = async (): Promise<void> => {
+        try {
+          await clearSystemSearchIndex();
+          if (clearAttemptRef.current === attempt) {
+            clearStateRef.current = { tag: 'cleared' };
+            clearPendingRef.current = false;
+          }
+        } catch (error: unknown) {
+          reportSystemSearchFailure('clear', error);
+          if (clearAttemptRef.current === attempt) {
+            clearStateRef.current = { tag: 'idle' };
+            const retry = clearPendingRef.current && shouldClearIndexRef.current;
+            clearPendingRef.current = false;
+            if (retry) {
+              startAttempt();
+            }
+          }
         }
-      } catch (error: unknown) {
-        reportSystemSearchFailure('clear', error);
-        if (clearAttemptRef.current === attempt) {
-          clearStateRef.current = { tag: 'idle' };
-        }
-      }
+      };
+      void trackDeviceClear(runClear());
     };
-    void trackDeviceClear(runClear());
+    startAttempt();
   }, []);
 
   useEffect(() => {
@@ -146,6 +164,7 @@ export function SystemSearchIndexMount(): null {
     return () => {
       clearAttemptRef.current += 1;
       clearStateRef.current = { tag: 'idle' };
+      clearPendingRef.current = false;
       appStateSubscription.remove();
       detach();
       syncRef.current = null;
@@ -191,9 +210,12 @@ export function SystemSearchIndexMount(): null {
   useEffect(() => {
     if (shouldClearIndex) {
       ensureSystemSearchCleared();
-    } else if (clearStateRef.current.tag !== 'idle') {
-      clearAttemptRef.current += 1;
-      clearStateRef.current = { tag: 'idle' };
+    } else {
+      clearPendingRef.current = false;
+      if (clearStateRef.current.tag !== 'idle') {
+        clearAttemptRef.current += 1;
+        clearStateRef.current = { tag: 'idle' };
+      }
     }
     const previous = prevSyncStateRef.current;
     prevSyncStateRef.current = { status, enabled };

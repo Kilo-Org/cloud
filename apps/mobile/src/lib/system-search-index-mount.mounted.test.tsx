@@ -516,6 +516,34 @@ describe('the system-search index under App Lock', () => {
     mounted.unmount();
   });
 
+  it('retries a clear requested while an earlier clear is still in flight', async () => {
+    seedSession('Fix login bug');
+    unlock.status = 'locked';
+    const clear = Promise.withResolvers<undefined>();
+    nativeSearch.clearSystemSearchIndex.mockReturnValueOnce(clear.promise);
+
+    const mounted = await mountSync();
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+
+    // A foreground resume while the clear is in flight must not be lost when
+    // that attempt rejects.
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+      }
+      await Promise.resolve();
+    });
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      clear.reject(new Error('native clear failed'));
+      await vi.waitFor(() => {
+        expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledTimes(2);
+      });
+    });
+    mounted.unmount();
+  });
+
   it('re-indexes once an in-flight clear settles after App Lock is turned off', async () => {
     seedSession('Protected title');
     unlock.status = 'unlocked';

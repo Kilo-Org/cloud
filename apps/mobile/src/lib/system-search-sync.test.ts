@@ -1171,12 +1171,50 @@ describe('gating the OS index independently of the App Intents catalog', () => {
       isIndexEnabled: () => indexEnabled,
     });
 
-    await expect(sync.syncNow()).resolves.toBe('skipped');
+    await expect(sync.syncOnResume()).resolves.toBe('skipped');
     expect(bridge.applyUpdate).not.toHaveBeenCalled();
 
     indexEnabled = true;
     disableDuringCollect = false;
-    await expect(sync.syncNow()).resolves.toBe('applied');
+    await expect(sync.syncOnResume()).resolves.toBe('applied');
     expect(bridge.applyUpdate).toHaveBeenCalledOnce();
+  });
+
+  it('publishes the session catalog for a withheld plan and indexes on a later resume', async () => {
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    let indexEnabled = true;
+    let disableDuringCollect = true;
+    const sync = new harness.SystemSearchIndexSync({
+      queryClient,
+      collect: async () => {
+        if (disableDuringCollect) {
+          indexEnabled = false;
+        }
+        return harness.collectSystemSearchDocuments(queryClient);
+      },
+      fingerprints: bridge.indexedFingerprints,
+      apply: async update => {
+        await bridge.applySystemSearchUpdate({ add: update.add, removeIds: update.remove });
+      },
+      applySessions: bridge.replaceSessions,
+      report: vi.fn<(error: unknown) => void>(),
+      isEnabled: () => true,
+      isIndexEnabled: () => indexEnabled,
+    });
+
+    await expect(sync.syncOnResume()).resolves.toBe('applied');
+    expect(bridge.applyUpdate).not.toHaveBeenCalled();
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([
+      { id: 'sess-1', title: 'Fix login bug' },
+    ]);
+
+    indexEnabled = true;
+    disableDuringCollect = false;
+    await expect(sync.syncOnResume()).resolves.toBe('applied');
+    expect(bridge.applyUpdate).toHaveBeenCalledOnce();
+    expect(bridge.replaceSessions).toHaveBeenCalledOnce();
   });
 });

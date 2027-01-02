@@ -222,6 +222,23 @@ describe('autoRoutingAnalytics.getSavings catalog', () => {
   });
 });
 
+describe('todos.items.sessionCandidates catalog', () => {
+  it('publishes the linkable-session query with its UUID input contract', () => {
+    const row = catalog['todos.items.sessionCandidates'];
+    expect(row).toBeDefined();
+    expect(row.kind).toBe('query');
+    expect(row.tags).toEqual(['todos', 'items', 'sessioncandidates', 'todoid']);
+    expect(row.searchBlob).toBe(
+      `todos.items.sessionCandidates ${row.summary} todos items sessioncandidates todoid todoId`
+    );
+
+    const validator = new Validator(row.inputSchema as Schema, '2020-12');
+    expect(validator.validate({ todoId: organizationId }).valid).toBe(true);
+    expect(validator.validate({}).valid).toBe(false);
+    expect(validator.validate({ todoId: 'not-a-uuid' }).valid).toBe(false);
+  });
+});
+
 describe('cloud agent session id catalog schemas', () => {
   it.each([
     'cliSessions.create',

@@ -28,6 +28,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 
 import {
+  invalidateLegacyOrgAccessCache,
   kiloJwtAuthMiddleware,
   rejectUnscopedUtsBearer,
   rejectUtsBearerOnInvalidation,
@@ -571,6 +572,10 @@ app.post(
     }
 
     invalidateKiloUserPepperCache(parsed.data.kiloUserId);
+    invalidateLegacyOrgAccessCache(
+      parsed.data.kiloUserId,
+      parsed.data.allSessions ? undefined : parsed.data.organizationId
+    );
     const cache = getSessionAccessCacheDO(c.env, { kiloUserId: parsed.data.kiloUserId });
     if (parsed.data.allSessions) {
       await cache.invalidateAll();

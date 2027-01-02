@@ -9,6 +9,7 @@ import {
 } from '@kilocode/worker-uts-auth/testing';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
+import type * as WorkerUtilsModule from '@kilocode/worker-utils';
 import type * as KiloUserPepper from '../services/kilo-user-pepper';
 import {
   clearSecretCacheForTest,
@@ -31,6 +32,7 @@ import {
 
 import { signConnectionTicket } from '../dos/connection-ticket';
 import {
+  invalidateLegacyOrgAccessCache,
   kiloJwtAuthMiddleware,
   selectUtsActiveSessionsRoute,
   selectUtsCliRoute,
@@ -58,10 +60,16 @@ const dbState = vi.hoisted(() => ({
 }));
 const getWorkerDbMock = vi.hoisted(() => vi.fn());
 const readInteractiveOrganizationAccess = vi.hoisted(() => vi.fn());
+const hasEffectiveOrganizationAccess = vi.hoisted(() => vi.fn());
 
 vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
   ...(await importOriginal<typeof OrganizationSsoModule>()),
   readInteractiveOrganizationAccess,
+}));
+
+vi.mock('@kilocode/worker-utils', async importOriginal => ({
+  ...(await importOriginal<typeof WorkerUtilsModule>()),
+  hasEffectiveOrganizationAccess,
 }));
 
 // Production caches active account rows per isolate; these tests expect every
@@ -440,7 +448,9 @@ describe('kiloJwtAuthMiddleware', () => {
     dbState.accountFailures = [];
     dbState.onDeviceQuery = null;
     getWorkerDbMock.mockClear();
+    invalidateLegacyOrgAccessCache();
     readInteractiveOrganizationAccess.mockReset().mockResolvedValue('admitted');
+    hasEffectiveOrganizationAccess.mockReset().mockResolvedValue(true);
   });
 
   it('keeps the legacy verifier for a legacy bearer on the active-sessions read', async () => {
@@ -477,6 +487,240 @@ describe('kiloJwtAuthMiddleware', () => {
       amr: undefined,
       tokenOrganizationId: organizationId,
     });
+  });
+
+  it('caches admitted legacy organization access until the TTL expires', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const token = await signClaims({
+      version: 3,
+      kiloUserId: 'usr_123',
+      apiTokenPepper: 'pepper-current',
+      env: 'production',
+      tokenSource: 'kilo-chat',
+      organizationId,
+    });
+    let now = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      expect((await request(token).response).status).toBe(200);
+      now += 1_999;
+      expect((await request(token).response).status).toBe(200);
+      expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(1);
+
+      now += 1;
+      expect((await request(token).response).status).toBe(200);
+      expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('separates legacy organization access entries across authorization contexts', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const otherOrganizationId = '22222222-2222-4222-8222-222222222222';
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const nonInteractive = await signClaims({
+      version: 3,
+      kiloUserId: 'usr_123',
+      apiTokenPepper: 'pepper-current',
+      env: 'production',
+      tokenSource: 'webhook-trigger',
+      organizationId,
+    });
+    const interactive = await signClaims({
+      version: 3,
+      kiloUserId: 'usr_123',
+      apiTokenPepper: 'pepper-current',
+      env: 'production',
+      tokenSource: 'kilo-chat',
+      organizationId,
+    });
+    const interactiveOtherOrganization = await signClaims({
+      version: 3,
+      kiloUserId: 'usr_123',
+      apiTokenPepper: 'pepper-current',
+      env: 'production',
+      tokenSource: 'kilo-chat',
+      organizationId: otherOrganizationId,
+    });
+    const interactiveSso = await signClaims({
+      version: 3,
+      kiloUserId: 'usr_123',
+      apiTokenPepper: 'pepper-current',
+      env: 'production',
+      aud: SESSION_INGEST_AUDIENCE,
+      tokenPurpose: 'human-api',
+      credentialExchange: false,
+      organizationId,
+      ssoOrganizationId: 'org_workos_alpha',
+    });
+    const interactiveOtherSso = await signClaims({
+      version: 3,
+      kiloUserId: 'usr_123',
+      apiTokenPepper: 'pepper-current',
+      env: 'production',
+      aud: SESSION_INGEST_AUDIENCE,
+      tokenPurpose: 'human-api',
+      credentialExchange: false,
+      organizationId,
+      ssoOrganizationId: 'org_workos_beta',
+    });
+
+    expect((await request(nonInteractive).response).status).toBe(200);
+    expect((await request(nonInteractive).response).status).toBe(200);
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledTimes(1);
+
+    expect((await request(interactive).response).status).toBe(200);
+    expect((await request(interactive).response).status).toBe(200);
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(1);
+
+    expect((await request(interactiveOtherOrganization).response).status).toBe(200);
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(2);
+
+    const otherConnection = {
+      ...makeEnv(TEST_JWT_SECRET),
+      HYPERDRIVE: { connectionString: 'postgres://other-test' },
+    };
+    expect((await request(interactive, { env: otherConnection }).response).status).toBe(200);
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(3);
+
+    expect((await request(interactiveSso).response).status).toBe(200);
+    expect(readInteractiveOrganizationAccess).toHaveBeenLastCalledWith(expect.anything(), {
+      kiloUserId: 'usr_123',
+      organizationId,
+      amr: ['sso'],
+      tokenOrganizationId: organizationId,
+      ssoOrganizationId: 'org_workos_alpha',
+    });
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(4);
+
+    expect((await request(interactiveOtherSso).response).status).toBe(200);
+    expect(readInteractiveOrganizationAccess).toHaveBeenLastCalledWith(expect.anything(), {
+      kiloUserId: 'usr_123',
+      organizationId,
+      amr: ['sso'],
+      tokenOrganizationId: organizationId,
+      ssoOrganizationId: 'org_workos_beta',
+    });
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(5);
+  });
+
+  it('never caches legacy organization access denials or database failures', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const interactive = await signClaims({
+      version: 3,
+      kiloUserId: 'usr_123',
+      apiTokenPepper: 'pepper-current',
+      env: 'production',
+      tokenSource: 'kilo-chat',
+      organizationId,
+    });
+    const nonInteractive = await signClaims({
+      version: 3,
+      kiloUserId: 'usr_123',
+      apiTokenPepper: 'pepper-current',
+      env: 'production',
+      tokenSource: 'webhook-trigger',
+      organizationId,
+    });
+
+    readInteractiveOrganizationAccess.mockResolvedValue('sso_required');
+    expect((await request(interactive).response).status).toBe(403);
+    expect((await request(interactive).response).status).toBe(403);
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(2);
+
+    readInteractiveOrganizationAccess.mockResolvedValue('not_member');
+    expect((await request(interactive).response).status).toBe(403);
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(3);
+
+    hasEffectiveOrganizationAccess.mockResolvedValue(false);
+    expect((await request(nonInteractive).response).status).toBe(403);
+    expect((await request(nonInteractive).response).status).toBe(403);
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledTimes(2);
+
+    const failure = new Error('connection refused');
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      readInteractiveOrganizationAccess.mockResolvedValue('admitted');
+      readInteractiveOrganizationAccess.mockRejectedValueOnce(failure);
+      expect((await request(interactive).response).status).toBe(503);
+      expect((await request(interactive).response).status).toBe(200);
+      expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(5);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('invalidates legacy organization access by user, organization, and globally', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const token = await signClaims({
+      version: 3,
+      kiloUserId: 'usr_123',
+      apiTokenPepper: 'pepper-current',
+      env: 'production',
+      tokenSource: 'kilo-chat',
+      organizationId,
+    });
+
+    expect((await request(token).response).status).toBe(200);
+    expect((await request(token).response).status).toBe(200);
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(1);
+
+    invalidateLegacyOrgAccessCache('other-user');
+    expect((await request(token).response).status).toBe(200);
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(1);
+
+    invalidateLegacyOrgAccessCache('usr_123', '22222222-2222-4222-8222-222222222222');
+    expect((await request(token).response).status).toBe(200);
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(1);
+
+    invalidateLegacyOrgAccessCache('usr_123', organizationId);
+    expect((await request(token).response).status).toBe(200);
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(2);
+
+    invalidateLegacyOrgAccessCache('usr_123');
+    expect((await request(token).response).status).toBe(200);
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(3);
+
+    invalidateLegacyOrgAccessCache();
+    expect((await request(token).response).status).toBe(200);
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not cache a legacy organization decision that finishes after invalidation', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const token = await signClaims({
+      version: 3,
+      kiloUserId: 'usr_123',
+      apiTokenPepper: 'pepper-current',
+      env: 'production',
+      tokenSource: 'kilo-chat',
+      organizationId,
+    });
+    let signalStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      signalStarted = resolve;
+    });
+    let resolveAccess!: (value: 'admitted') => void;
+    readInteractiveOrganizationAccess.mockImplementationOnce(() => {
+      signalStarted();
+      return new Promise<'admitted'>(resolve => {
+        resolveAccess = resolve;
+      });
+    });
+
+    const pending = request(token).response;
+    await started;
+    invalidateLegacyOrgAccessCache('usr_123', organizationId);
+    resolveAccess('admitted');
+    expect((await pending).status).toBe(200);
+
+    expect((await request(token).response).status).toBe(200);
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledTimes(2);
   });
 
   it('refuses an unattested legacy bearer carrying a bot id', async () => {

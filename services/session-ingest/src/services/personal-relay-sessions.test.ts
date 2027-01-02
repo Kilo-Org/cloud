@@ -3,6 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import {
   PersonalRelayLineageCache,
+  PERSONAL_LINEAGE_CACHE_MAX_ENTRY_WITNESS_NODES,
   PERSONAL_LINEAGE_CACHE_TTL_MS,
   PERSONAL_RELAY_LINEAGE_MAX_DEPTH,
   readPersonalRelayLineageWithWitnesses,
@@ -234,9 +235,37 @@ describe('personal relay lineage witness validation', () => {
     const query = execute.mock.calls[0]?.[0] as SQL;
     const compiled = new PgDialect().sqlToQuery(query);
 
+    expect(PERSONAL_RELAY_LINEAGE_MAX_DEPTH).toBeGreaterThan(
+      PERSONAL_LINEAGE_CACHE_MAX_ENTRY_WITNESS_NODES
+    );
     expect(compiled.sql).not.toContain('array_append');
     expect(compiled.sql).toContain('lineage.depth <');
     expect(compiled.sql).toContain('array_agg(ancestor ORDER BY depth)');
     expect(compiled.params).toContain(PERSONAL_RELAY_LINEAGE_MAX_DEPTH);
+  });
+
+  it('resolves lineage witnesses deeper than the cache limit but leaves them uncached', async () => {
+    const deep = lineage('leaf', 'root', PERSONAL_LINEAGE_CACHE_MAX_ENTRY_WITNESS_NODES + 1);
+    const execute = vi.fn(async () => ({
+      rows: [
+        {
+          id: deep.id,
+          parent: deep.parent,
+          root: deep.root,
+          path: deep.witness.map(node => node.id),
+        },
+      ],
+    }));
+
+    const result = await readPersonalRelayLineageWithWitnesses({ execute } as never, user, [
+      'leaf',
+    ]);
+
+    expect(result.get('leaf')?.witness).toHaveLength(
+      PERSONAL_LINEAGE_CACHE_MAX_ENTRY_WITNESS_NODES + 1
+    );
+    const cache = new PersonalRelayLineageCache();
+    expect(cache.setIfCurrent(user, 'leaf', deep, cache.generationFor(user))).toBe(false);
+    expect(cache.get(user, 'leaf')).toBeUndefined();
   });
 });

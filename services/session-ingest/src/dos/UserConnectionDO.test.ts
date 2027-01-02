@@ -1604,6 +1604,143 @@ describe('UTS CLI relay authorization', () => {
     }
   });
 
+  it('does not share an in-flight personal lineage read across different expected roots', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const oldRead = Promise.withResolvers<{ rows: Record<string, unknown>[] }>();
+    let reads = 0;
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          reads += 1;
+          if (reads === 1) return oldRead.promise;
+          return {
+            rows: [
+              {
+                id: 'personal',
+                parent: 'new-root',
+                root: 'new-root',
+                path: ['personal', 'new-root'],
+              },
+            ],
+          };
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal'), makeSession('new-root')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const web = addWebSocket(mockCtx, 'viewer', ['personal']);
+    const sendEvent = (parentSessionId: string | undefined, index: number) =>
+      doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({
+          type: 'event',
+          sessionId: 'personal',
+          ...(parentSessionId === undefined ? {} : { parentSessionId }),
+          event: 'message.updated',
+          data: { index },
+        })
+      );
+    try {
+      const first = sendEvent(undefined, 0);
+      await vi.waitFor(() => expect(reads).toBe(1));
+      const second = sendEvent('new-root', 1);
+      await second;
+
+      expect(reads).toBe(2);
+      expect(
+        allSent(web).filter(
+          message => message.type === 'event' && (message.data as { index: number }).index === 1
+        )
+      ).toHaveLength(1);
+
+      oldRead.resolve({
+        rows: [{ id: 'personal', parent: null, root: 'personal', path: ['personal'] }],
+      });
+      await first;
+      expect(allSent(web).filter(message => message.type === 'event')).toHaveLength(2);
+    } finally {
+      verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('lets a joined personal lineage read retry after a shared transient failure', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const firstAttempt = Promise.withResolvers<{ rows: Record<string, unknown>[] }>();
+    let reads = 0;
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          reads += 1;
+          if (reads === 1) return firstAttempt.promise;
+          if (reads === 2) throw new Error('Connection terminated unexpectedly');
+          return {
+            rows: [{ id: 'personal', parent: null, root: 'personal', path: ['personal'] }],
+          };
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const web = addWebSocket(mockCtx, 'viewer', ['personal']);
+    const sendEvent = (index: number) =>
+      doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({
+          type: 'event',
+          sessionId: 'personal',
+          event: 'message.updated',
+          data: { index },
+        })
+      );
+    try {
+      const owner = sendEvent(0);
+      await vi.waitFor(() => expect(reads).toBe(1));
+      const joined = sendEvent(1);
+      await flushAsync();
+      firstAttempt.reject(new Error('Connection terminated unexpectedly'));
+      await Promise.all([owner, joined]);
+
+      expect(reads).toBe(3);
+      const delivered = allSent(web).filter(message => message.type === 'event');
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]).toMatchObject({ data: { index: 1 } });
+    } finally {
+      warn.mockRestore();
+      verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
   it('validates every distinct personal witness for one session in a batch', async () => {
     const { doInstance, mockCtx } = setup(databaseEnv());
     let currentRow: Record<string, unknown> = {

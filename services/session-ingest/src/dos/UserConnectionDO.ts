@@ -4518,38 +4518,51 @@ export class UserConnectionDO extends DurableObject<Env> {
   ): Promise<PersonalRelayLineage | undefined> {
     const kiloUserId = attachment.kiloUserId;
     if (!kiloUserId) return undefined;
-    const cached = this.personalLineageCache.get(kiloUserId, sessionId);
-    if (cached) {
-      if (cached.root === expectedRoot) return cached;
-      this.personalLineageCache.evict(kiloUserId, sessionId);
-    }
-    const generation = this.personalLineageCache.generationFor(kiloUserId);
-    const key = `${kiloUserId}\u0000${sessionId}`;
-    let inFlight = this.personalEventLineageReadsInFlight.get(key);
-    if (inFlight && inFlight.generation !== generation) inFlight = undefined;
-    if (!inFlight) {
-      const promise = this.readPersonalRelaySessionsWithWitnesses(kiloUserId, [sessionId]).then(
-        lineages => {
-          const lineage = lineages?.get(sessionId);
-          if (lineage) {
-            this.personalLineageCache.setIfCurrent(kiloUserId, sessionId, lineage, generation);
+    // A frame admitted for a different expected root must not join a read
+    // started against the old ancestry: include the root in the key.
+    const key = `${kiloUserId}\u0000${sessionId}\u0000${expectedRoot}`;
+    for (let attempt = 0; ; attempt += 1) {
+      const cached = this.personalLineageCache.get(kiloUserId, sessionId);
+      if (cached) {
+        if (cached.root === expectedRoot) return cached;
+        this.personalLineageCache.evict(kiloUserId, sessionId);
+      }
+      const generation = this.personalLineageCache.generationFor(kiloUserId);
+      let inFlight = this.personalEventLineageReadsInFlight.get(key);
+      if (inFlight && inFlight.generation !== generation) inFlight = undefined;
+      let joined = false;
+      if (!inFlight) {
+        const promise = this.readPersonalRelaySessionsWithWitnesses(kiloUserId, [sessionId]).then(
+          lineages => {
+            const lineage = lineages?.get(sessionId);
+            if (lineage && lineage.root === expectedRoot) {
+              this.personalLineageCache.setIfCurrent(kiloUserId, sessionId, lineage, generation);
+            }
+            return lineage;
           }
-          return lineage;
-        }
-      );
-      const entry = { generation, promise };
-      this.personalEventLineageReadsInFlight.set(key, entry);
-      const clear = () => {
-        if (this.personalEventLineageReadsInFlight.get(key) === entry) {
-          this.personalEventLineageReadsInFlight.delete(key);
-        }
-      };
-      void promise.then(clear, clear);
-      inFlight = entry;
+        );
+        const entry = { generation, promise };
+        this.personalEventLineageReadsInFlight.set(key, entry);
+        const clear = () => {
+          if (this.personalEventLineageReadsInFlight.get(key) === entry) {
+            this.personalEventLineageReadsInFlight.delete(key);
+          }
+        };
+        void promise.then(clear, clear);
+        inFlight = entry;
+      } else {
+        joined = true;
+      }
+      const lineage = await inFlight.promise;
+      if (lineage?.root === expectedRoot) return lineage;
+      // A shared read that failed or returned a stale root does not decide
+      // every joined frame: let a joined caller retry once with a fresh
+      // (still single-flight) read.
+      if (!joined || attempt >= 1) return undefined;
+      if (this.personalEventLineageReadsInFlight.get(key) === inFlight) {
+        this.personalEventLineageReadsInFlight.delete(key);
+      }
     }
-    const lineage = await inFlight.promise;
-    if (!lineage) return undefined;
-    return lineage.root === expectedRoot ? lineage : undefined;
   }
 
   private async resolveStalePersonalLineages(

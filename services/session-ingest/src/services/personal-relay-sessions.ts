@@ -25,8 +25,13 @@ export const PERSONAL_LINEAGE_CACHE_MAX_ENTRIES = 256;
 export const PERSONAL_LINEAGE_CACHE_MAX_TOTAL_WITNESS_NODES = 4_096;
 /** A lineage with more nodes than this is resolved fresh but never cached. */
 export const PERSONAL_LINEAGE_CACHE_MAX_ENTRY_WITNESS_NODES = 128;
-/** Maximum ancestry nodes walked in SQL, matching the supported witness depth. */
-export const PERSONAL_RELAY_LINEAGE_MAX_DEPTH = PERSONAL_LINEAGE_CACHE_MAX_ENTRY_WITNESS_NODES;
+/**
+ * Hard maximum ancestry nodes walked in SQL. Deliberately decoupled from the
+ * cache entry witness limit: lineages deeper than the cache limit still resolve
+ * fresh and are only left out of the cache, while chains beyond this hard bound
+ * fail closed as unresolved.
+ */
+export const PERSONAL_RELAY_LINEAGE_MAX_DEPTH = 1_024;
 
 const emptyLineage: ReadonlyMap<string, PersonalLineage> = new Map();
 const emptyWitnessLineage: ReadonlyMap<string, PersonalRelayLineage> = new Map();

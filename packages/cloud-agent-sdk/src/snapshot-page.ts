@@ -16,6 +16,7 @@ import { SESSION_SNAPSHOT_FAILURE_KINDS } from './types';
 import { partSettledAt } from './part-utils';
 import type { TransportSink } from './transport';
 
+export { SESSION_SNAPSHOT_FAILURE_KINDS };
 export type { SessionSnapshotFailureKind } from './types';
 
 /**

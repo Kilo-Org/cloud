@@ -4,12 +4,12 @@ import {
   replaySnapshotPage,
   replayStoredMessages,
   SESSION_HISTORY_UNAVAILABLE_MESSAGE,
+  SESSION_SNAPSHOT_FAILURE_KINDS,
   sessionSnapshotFailureMessage,
   sessionSnapshotPageOutcomeFromMessagesPage,
   type SessionMessagesPageResult,
 } from './snapshot-page';
 import {
-  SESSION_SNAPSHOT_FAILURE_KINDS,
   type KiloSessionId,
   type MessageInfo,
   type Part,

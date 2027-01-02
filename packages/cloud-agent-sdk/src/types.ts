@@ -423,7 +423,11 @@ export type SessionSnapshotFailureKind = (typeof SESSION_SNAPSHOT_FAILURE_KINDS)
 
 /**
  * Result of a single `fetchSnapshotPage` call. The discriminated `kind` lets
- * callers distinguish a successful page from each failure mode.
+ * the caller distinguish a successful bounded read from typed worker-side
+ * failures (`retryable_failure` for transient DO read issues,
+ * `invalid_data` for shape mismatches, `too_large` for oversize pages) so
+ * retry semantics can be surfaced without inferring them from the worker's
+ * text.
  */
 export type SessionSnapshotPageOutcome =
   | (SessionSnapshotPage & { kind: 'success' })

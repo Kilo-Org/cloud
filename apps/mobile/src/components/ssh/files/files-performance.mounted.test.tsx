@@ -64,6 +64,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('react-native', async () => {
   const React = await import('react');
   return {
+    AccessibilityInfo: { announceForAccessibility: vi.fn() },
     View: 'View',
     Pressable: 'Pressable',
     ScrollView: React.forwardRef(function MockScrollView(

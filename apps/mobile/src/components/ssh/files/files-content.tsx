@@ -2,7 +2,6 @@ import { type SftpEntry } from '../../../../modules/kilo-ssh/src';
 import { memo, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
-import { toast } from 'sonner-native';
 
 import { BreadcrumbBar } from '@/components/ssh/files/breadcrumb-bar';
 import { FilesBody } from '@/components/ssh/files/files-body';
@@ -10,8 +9,8 @@ import { TransfersTray } from '@/components/ssh/files/transfers-tray';
 import { ArrowUp } from '@/components/ui/icons';
 import { IconButton } from '@/components/ui/icon-button';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { shareLocalFile } from '@/lib/share-remote-file';
 import { breadcrumbTrail, parentRemotePath } from '@/lib/ssh/files/paths';
+import { shareDownloadedFile } from '@/lib/ssh/files/share-downloaded';
 import {
   cancelTransfer,
   clearFinishedTransfers,
@@ -22,7 +21,6 @@ import {
 import { useSessionTransfers } from '@/lib/ssh/files/use-file-actions';
 import { type SftpBrowserPhase } from '@/lib/ssh/files/use-sftp-browser';
 import { type SshSession } from '@/lib/ssh/session/types';
-import { registerTempFile } from '@/lib/temp-file-registry';
 
 type FilesContentViewProps = Readonly<{
   sessionId: string;
@@ -108,14 +106,7 @@ const SessionTransfersTray = memo(function SessionTransfersTray({
       if (uri === null) {
         return;
       }
-      void (async () => {
-        try {
-          registerTempFile(uri);
-          await shareLocalFile(uri);
-        } catch {
-          toast.error(t('ssh.files.shareFailed'));
-        }
-      })();
+      void shareDownloadedFile(uri, t('ssh.files.shareFailed'));
     },
     [t]
   );

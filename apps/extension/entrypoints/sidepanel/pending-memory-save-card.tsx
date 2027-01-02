@@ -2,11 +2,7 @@ import { storage } from '#imports';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
-import {
-  MAX_MEMORY_NOTE_LENGTH,
-  MAX_MEMORY_TEXT_LENGTH,
-  sanitizeMemoryPageTitle,
-} from '@/src/shared/agent-memories';
+import { MAX_MEMORY_NOTE_LENGTH, sanitizeMemoryPageTitle } from '@/src/shared/agent-memories';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import {
   decidePendingApproval,
@@ -14,6 +10,7 @@ import {
   pendingApprovalAtom,
 } from './pending-approval';
 import {
+  MEMORY_TRUNCATION_NOTICE,
   buildDraftSelectionPreview,
   deriveNoteCharacterCount,
   deriveSaveCardState,
@@ -25,7 +22,6 @@ import { dismissLayer, useEscapeKey } from './use-dismiss';
 const SAVE_ERROR_MESSAGE = "Couldn't save memory. Try again.";
 const LOAD_ERROR_MESSAGE = "Couldn't load memories. Try again.";
 const FULL_MESSAGE = 'Memory is full. Delete memories to save new ones.';
-const TRUNCATION_NOTICE = `Selection truncated to ${MAX_MEMORY_TEXT_LENGTH.toLocaleString('en-US')} characters`;
 const secondaryButtonClass =
   'type-label h-8 rounded-md border border-border bg-surface-overlay px-3 text-foreground-on-secondary transition hover:bg-surface-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background disabled:cursor-not-allowed disabled:bg-surface-selected disabled:text-foreground-subtle';
 
@@ -248,7 +244,9 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
                         </>
                       ) : null}
                       {pendingDraft.truncated === true ? (
-                        <p className="type-label text-foreground-muted">{TRUNCATION_NOTICE}</p>
+                        <p className="type-label text-foreground-muted">
+                          {MEMORY_TRUNCATION_NOTICE}
+                        </p>
                       ) : null}
                     </div>
 

@@ -49,7 +49,6 @@ export type AgentTaskSnapshot = {
   publicationIds: string[];
   handoffIds: Record<string, string>;
   messageIds: string[];
-  messageBodies: Record<string, string>;
   journalEntries: number;
   downloads: Record<string, string>;
 };
@@ -484,10 +483,6 @@ async function captureTaskSnapshot(
     handoffMap[handoff.producerUnitId] = handoff.id;
   }
   const messages = await listMessages(ctx, scope, taskId);
-  const messageBodies: Record<string, string> = {};
-  for (const message of messages) {
-    messageBodies[message.id] = (await readMessage(ctx, scope, taskId, message.id)).body;
-  }
   const journal = await readJournalEntries(ctx, scope, taskId);
   return {
     taskId,
@@ -502,7 +497,6 @@ async function captureTaskSnapshot(
     publicationIds: publications.map(item => item.id).sort(),
     handoffIds: handoffMap,
     messageIds: messages.map(item => item.id).sort(),
-    messageBodies,
     journalEntries: journal.length,
     downloads,
   };

@@ -1,10 +1,15 @@
-import { cli_session_retirements } from '@kilocode/db/schema';
+import { cli_session_retirements, cli_sessions_v2 } from '@kilocode/db/schema';
 import { and, eq, sql } from 'drizzle-orm';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import type { Env } from '../env';
 import { RETHROW_UNTOUCHED, reportDbFailureOnce, retryDbOperation } from '../util/db-failure';
 import type { SessionDeleteTransaction } from './session-delete-serialization';
 import { lockSessionRetirement, lockWriterRetirementFence } from './session-row';
+import {
+  validatePersonalLineageWitness,
+  type PersonalLineageWitnessRecord,
+  type PersonalLineageWitnessRow,
+} from './personal-relay-sessions';
 
 export type SessionRetirement = { kind: 'retired' } | { kind: 'available' };
 
@@ -103,27 +108,77 @@ export async function isSessionRetired(
  */
 const RELAY_FENCE_ATTEMPTS = 2;
 
+export type SessionRetirementFenceOptions = {
+  /** Cached personal ancestry witnesses that must still match the locked rows. */
+  personalLineageWitnesses?: readonly PersonalLineageWitnessRecord[];
+  /** Called after the fence refuses a stale witness without delivering anything. */
+  onStalePersonalLineage?: (staleSessionIds: ReadonlySet<string>) => void;
+};
+
 export async function sendWithSessionRetirementFence(
   db: Pick<WorkerDb, 'transaction'>,
   kiloUserId: string,
   sessionIds: readonly string[],
-  send: (retired: ReadonlySet<string>) => void
+  send: (retired: ReadonlySet<string>) => void,
+  options?: SessionRetirementFenceOptions
 ): Promise<void> {
   let released = false;
+  let staleSessionIds: ReadonlySet<string> = new Set();
+  const witnesses = options?.personalLineageWitnesses ?? [];
   await retryDbOperation('relay_retirement_fence', {
     attempts: RELAY_FENCE_ATTEMPTS,
     failureOf: error => (released ? RETHROW_UNTOUCHED : error),
     run: async () => {
+      staleSessionIds = new Set();
       await db.transaction(
         async tx => {
           await tx.execute(
             sql`SELECT set_config('lock_timeout', '1s', true), set_config('statement_timeout', '2s', true)`
           );
-          await lockSessionRetirement(tx, kiloUserId, sessionIds, 'shared');
+          const witnessSessionIds = witnesses.flatMap(record =>
+            record.witness.map(node => node.id)
+          );
+          // Retirement locks are taken in the established ascending key order
+          // before any session row lock, and include every witness node so an
+          // intermediate ancestor cannot change during delivery.
+          await lockSessionRetirement(
+            tx,
+            kiloUserId,
+            [...new Set([...sessionIds, ...witnessSessionIds])],
+            'shared'
+          );
           const { rows } = await tx.execute<{ session_id: string }>(sql`
       SELECT session_id FROM ${cli_session_retirements}
       WHERE kilo_user_id = ${kiloUserId} AND session_id = ANY(${sql.param(sessionIds)}::text[])
     `);
+          if (witnesses.length > 0) {
+            const witnessIds = [...new Set(witnessSessionIds)];
+            const locked = await tx.execute<PersonalLineageWitnessRow>(sql`
+              SELECT session_id, parent_session_id, kilo_user_id, organization_id
+              FROM ${cli_sessions_v2}
+              WHERE kilo_user_id = ${kiloUserId}
+                AND session_id = ANY(${sql.param(witnessIds)}::text[])
+              FOR SHARE
+            `);
+            const rowsById = new Map(locked.rows.map(row => [row.session_id, row]));
+            const stale = new Set<string>();
+            for (const record of witnesses) {
+              if (
+                !validatePersonalLineageWitness(
+                  kiloUserId,
+                  record.sessionId,
+                  record.witness,
+                  rowsById
+                )
+              ) {
+                stale.add(record.sessionId);
+              }
+            }
+            if (stale.size > 0) {
+              staleSessionIds = stale;
+              return;
+            }
+          }
           // The send is synchronous: a delete cannot commit while this transaction
           // still holds the shared locks.
           released = true;
@@ -136,4 +191,5 @@ export async function sendWithSessionRetirementFence(
       throw error;
     },
   });
+  if (staleSessionIds.size > 0) options?.onStalePersonalLineage?.(staleSessionIds);
 }

@@ -30,6 +30,14 @@ vi.mock('../dos/SessionAccessCacheDO', () => ({
   getSessionAccessCacheDO: vi.fn(),
 }));
 
+const connectionInvalidate = vi.hoisted(() => vi.fn(async () => undefined));
+
+vi.mock('../dos/UserConnectionDO', () => ({
+  getUserConnectionDO: vi.fn(() => ({
+    invalidatePersonalRelayLineage: connectionInvalidate,
+  })),
+}));
+
 vi.mock('../session-events', () => ({
   mapSessionEventRow: vi.fn((row: SessionEventDbRow) => ({
     source: 'v2' as const,
@@ -767,6 +775,7 @@ describe('applyMetadataChanges', () => {
     vi.mocked(getWorkerDb).mockReset();
     vi.mocked(notifyUserSessionEvent).mockReset();
     vi.mocked(getSessionAccessCacheDO).mockReset();
+    connectionInvalidate.mockReset().mockResolvedValue(undefined);
     cacheRemove.mockReset();
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
       remove: cacheRemove,
@@ -1401,6 +1410,36 @@ describe('applyMetadataChanges', () => {
     expect(vi.mocked(mapSessionEventRow)).toHaveBeenLastCalledWith(
       expect.objectContaining({ parent_session_id: 'ses_parent' })
     );
+  });
+
+  it('invalidates personal relay lineage after an applied ancestry change and not on a no-op', async () => {
+    const parentDb = createApplyMetadataDb({ parentExists: true });
+    vi.mocked(getWorkerDb).mockReturnValue(parentDb as never);
+    await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['parentId', 'ses_parent']]));
+    expect(connectionInvalidate).toHaveBeenCalledTimes(1);
+
+    connectionInvalidate.mockClear();
+    const unchangedDb = createApplyMetadataDb({
+      initialTitle: null,
+      parentSessionId: 'ses_parent',
+      parentExists: true,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(unchangedDb as never);
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['title', 'Updated title'],
+        ['parentId', 'ses_parent'],
+      ])
+    );
+    expect(connectionInvalidate).not.toHaveBeenCalled();
+
+    const orgDb = createApplyMetadataDb({ membershipRows: 1 });
+    vi.mocked(getWorkerDb).mockReturnValue(orgDb as never);
+    await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['orgId', 'org_owned']]));
+    expect(connectionInvalidate).toHaveBeenCalledTimes(1);
   });
 
   it('returns the persisted row from combined main and parent UPDATEs without a read-back SELECT', async () => {

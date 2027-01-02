@@ -55,7 +55,8 @@ const relayFence = vi.hoisted(() => ({
       _db: unknown,
       _owner: string,
       _ids: readonly string[],
-      send: (retired: ReadonlySet<string>) => void
+      send: (retired: ReadonlySet<string>) => void,
+      _options?: { onStalePersonalLineage?: (stale: ReadonlySet<string>) => void }
     ) => send(new Set())
   ),
 }));
@@ -1085,6 +1086,9 @@ describe('UTS CLI relay authorization', () => {
       const finalClaim = doInstance.webSocketMessage(cli as never, heartbeat);
       await checking.promise;
       personal = false;
+      relayFence.send.mockImplementationOnce(async (_db, _owner, _ids, _send, options) => {
+        options?.onStalePersonalLineage?.(new Set(['grandchild']));
+      });
       check.resolve({ ok: true });
       await expect(finalRename).resolves.toEqual({ delivered: false });
       await Promise.all([finalEvent, finalClaim]);
@@ -1294,6 +1298,164 @@ describe('UTS CLI relay authorization', () => {
     } finally {
       send.mockRestore();
       error.mockRestore();
+    }
+  });
+
+  it('reuses personal event lineage across sequential frames and invalidates it', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const personalRow = { id: 'personal', parent: null, root: 'personal', path: ['personal'] };
+    let reads = 0;
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          reads += 1;
+          return { rows: [personalRow] };
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const web = addWebSocket(mockCtx, 'viewer', ['personal']);
+    const sendEvent = (index: number) =>
+      doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({
+          type: 'event',
+          sessionId: 'personal',
+          event: 'message.updated',
+          data: { index },
+        })
+      );
+    try {
+      for (let index = 0; index < 5; index += 1) await sendEvent(index);
+      expect(reads).toBe(1);
+      expect(allSent(web).filter(message => message.type === 'event')).toHaveLength(5);
+
+      await doInstance.clearSession('ancestor');
+      // Clearing also authorizes the outbound unsubscribe notice on its fresh-read path.
+      await flushAsync();
+      expect(reads).toBe(2);
+      await sendEvent(5);
+      expect(reads).toBe(3);
+
+      await doInstance.notifySessionEvent({
+        type: 'session.deleted',
+        data: {
+          source: 'v2',
+          sessionId: 'ancestor',
+          parentSessionId: null,
+          organizationId: null,
+          gitUrl: null,
+          gitBranch: null,
+          createdOnPlatform: 'web',
+          deletedAt: '2026-01-01T00:00:02.000Z',
+        },
+      });
+      await sendEvent(6);
+      expect(reads).toBe(4);
+      expect(allSent(web).filter(message => message.type === 'event')).toHaveLength(7);
+    } finally {
+      verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('resolves personal lineage freshly when a cached root is stale', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    let currentRow: Record<string, unknown> = {
+      id: 'personal',
+      parent: null,
+      root: 'personal',
+      path: ['personal'],
+    };
+    let reads = 0;
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          reads += 1;
+          return { rows: [currentRow] };
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal'), makeSession('new-root')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const web = addWebSocket(mockCtx, 'viewer', ['personal']);
+    const sendEvent = (parentSessionId: string | undefined, index: number) =>
+      doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({
+          type: 'event',
+          sessionId: 'personal',
+          ...(parentSessionId === undefined ? {} : { parentSessionId }),
+          event: 'message.updated',
+          data: { index },
+        })
+      );
+    try {
+      await sendEvent(undefined, 0);
+      expect(reads).toBe(1);
+
+      currentRow = {
+        id: 'personal',
+        parent: 'new-root',
+        root: 'new-root',
+        path: ['personal', 'new-root'],
+      };
+      await sendEvent('new-root', 1);
+      expect(reads).toBe(2);
+      expect(
+        allSent(web).filter(
+          message => message.type === 'event' && (message.data as { index: number }).index === 1
+        )
+      ).toHaveLength(1);
+
+      currentRow = {
+        id: 'personal',
+        parent: 'newer-root',
+        root: 'newer-root',
+        path: ['personal', 'newer-root'],
+      };
+      relayFence.send.mockImplementationOnce(async (_db, _owner, _ids, _send, options) => {
+        options?.onStalePersonalLineage?.(new Set(['personal']));
+      });
+      await sendEvent('new-root', 2);
+      expect(reads).toBe(3);
+      expect(
+        allSent(web).some(
+          message => message.type === 'event' && (message.data as { index: number }).index === 2
+        )
+      ).toBe(false);
+    } finally {
+      verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
     }
   });
 });

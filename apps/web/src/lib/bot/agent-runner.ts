@@ -163,7 +163,15 @@ async function buildSystemPrompt(
 
   return {
     instructions,
-    hasUntrustedConversationContext: hasUntrustedConversationContext(conversationContext),
+    hasUntrustedConversationContext: hasUntrustedConversationContext(
+      conversationContext,
+      [
+        triggerMessage.author.fullName,
+        triggerMessage.author.userName,
+        triggerMessage.author.userId,
+      ],
+      triggerMessage.text
+    ),
   };
 }
 

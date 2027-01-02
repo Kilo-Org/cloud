@@ -518,6 +518,29 @@ describe('createGitHubBotPlatform.getConversationContext', () => {
     expect(context).toContain('Comment that triggered this bot run:');
   });
 
+  it('omits an empty issue description block', async () => {
+    mockIssuesGetFn.mockResolvedValue({
+      data: {
+        body: null,
+        html_url: 'https://github.com/Kilo-Org/on-call/issues/38',
+        number: 38,
+        state: 'open',
+        title: 'Empty issue',
+        user: { login: 'RSO' },
+      },
+    });
+    mockIssuesListCommentsFn.mockResolvedValue({ data: [], headers: {} });
+
+    const context = await githubPlatform.getConversationContext({
+      thread: createThread({ id: 'github:Kilo-Org/on-call:issue:38' }),
+      triggerMessage: createMessage({ id: '401', text: '@kilocode-dev Please fix this' }),
+      platformIntegration: createIntegration(),
+    });
+
+    expect(context).toContain('Issue description:\n(No description provided.)');
+    expect(context).not.toContain('<github_description');
+  });
+
   it('marks its link prompt as posting directly into the thread', () => {
     expect(githubPlatform.postsLinkPromptToThread).toBe(true);
   });

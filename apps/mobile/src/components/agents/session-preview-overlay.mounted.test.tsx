@@ -21,6 +21,7 @@ import {
 import {
   clearSessionPreviewStore,
   closeSessionPreviewStore,
+  getSessionPreviewOpenEpoch,
   getSessionPreviewSnapshot,
   releaseSessionPreviewStore,
 } from './session-preview-state';
@@ -743,7 +744,9 @@ describe('SessionPreviewOverlay', () => {
 
     pressByLabel(renderer, i18n.t('common.cancel'));
     expect(getSessionPreviewSnapshot().target).toBeNull();
+    const epochWhileUnlocked = getSessionPreviewOpenEpoch();
     setOverlayLockStatus(renderer, 'locked');
+    expect(getSessionPreviewOpenEpoch()).toBeGreaterThan(epochWhileUnlocked);
 
     await act(async () => {
       await new Promise<void>(resolve => {

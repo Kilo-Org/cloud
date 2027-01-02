@@ -414,6 +414,17 @@ vars:
     const easTargets = [...manifest.targets.values()].filter(
       target => target.definition.kind === 'eas'
     );
+    const easProject = JSON.parse(
+      fs.readFileSync(
+        path.join(import.meta.dirname, '../../../apps/mobile/eas-project.json'),
+        'utf8'
+      )
+    ) as { projectId: string[] };
+    const easProjectId = easProject.projectId.join('-');
+    for (const target of easTargets) {
+      if (target.definition.kind !== 'eas') throw new Error('expected EAS target');
+      expect(target.definition.projectId).toBe(easProjectId);
+    }
     expect(
       Object.fromEntries(
         easTargets.map(target => [target.id, [...target.production.keys()].sort()])

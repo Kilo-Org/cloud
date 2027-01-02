@@ -640,6 +640,12 @@ describe('getModelCapabilities', () => {
       expect(result.get('pool/vision')?.contextLength).toBe(65536);
       const capabilityPuts = put.mock.calls.filter(call => call[0] === 'model_capabilities_v2');
       expect(capabilityPuts).toEqual([]);
+
+      // A skipped write-back must not update the cached union, so the next
+      // lookup still treats the id as missing and re-queries the DB.
+      const next = await getModelCapabilities(env, { additionalModelIds: ['pool/vision'] });
+      expect(next.get('pool/vision')?.contextLength).toBe(65536);
+      expect(dbWhere).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }
@@ -865,6 +871,99 @@ describe('getModelCapabilities', () => {
     expect(JSON.parse(store.get('model_capabilities_v2') as string)).toMatchObject({
       'byok/private-model': { absent: true },
     });
+
+    // The just-written tombstone is available in memory without a KV reload.
+    const next = await getModelCapabilities(env, { additionalModelIds: ['byok/private-model'] });
+    expect(next.has('byok/private-model')).toBe(false);
+    expect(dbWhere).toHaveBeenCalledTimes(1);
+    expect(kv.getWithMetadata).toHaveBeenCalledTimes(1);
+  });
+
+  it('serves a partially filled union from memory without another KV read, parse, or DB query', async () => {
+    dbWhere.mockImplementation(() =>
+      Promise.resolve([
+        {
+          openrouterId: 'pool/vision',
+          inputModalities: ['image'],
+          contextLength: 65536,
+          isActive: true,
+        },
+      ])
+    );
+    const { kv } = makeKv({
+      model_capabilities_v2: JSON.stringify({
+        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
+        'b/chat': { inputModalities: ['text'], contextLength: 16384, isActive: true },
+      }),
+    });
+    const env = makeEnv(null);
+    env.AUTO_ROUTING_CONFIG = kv;
+
+    const warm = await getModelCapabilities(env);
+    expect(kv.getWithMetadata).toHaveBeenCalledTimes(1);
+
+    const poolIds = ['pool/vision', 'pool/missing', 'constructor', '__proto__'];
+    const filled = await getModelCapabilities(env, { additionalModelIds: poolIds });
+    expect(filled.get('pool/vision')?.contextLength).toBe(65536);
+    expect(filled.has('pool/missing')).toBe(false);
+    expect(dbWhere).toHaveBeenCalledTimes(1);
+    expect(kv.getWithMetadata).toHaveBeenCalledTimes(1);
+
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const reused = await getModelCapabilities(env, { additionalModelIds: poolIds });
+      expect(reused.get('pool/vision')?.contextLength).toBe(65536);
+      expect(reused.get('pool/vision')).toBe(filled.get('pool/vision'));
+      expect(reused.has('pool/missing')).toBe(false);
+      expect(reused.has('constructor')).toBe(false);
+      expect(reused.has('__proto__')).toBe(false);
+      expect(dbWhere).toHaveBeenCalledTimes(1);
+      expect(kv.getWithMetadata).toHaveBeenCalledTimes(1);
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
+
+    // Earlier returned maps stay untouched by the in-place cache update.
+    expect(warm.size).toBe(2);
+    expect(warm.has('pool/vision')).toBe(false);
+  });
+
+  it('does not update the in-memory cache when the write-back fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { kv, put } = makeKv({
+      model_capabilities_v2: JSON.stringify({
+        'a/chat': { inputModalities: ['text'], contextLength: 8192, isActive: true },
+      }),
+    });
+    put.mockRejectedValueOnce(new Error('kv down'));
+    dbWhere.mockImplementation(() =>
+      Promise.resolve([
+        {
+          openrouterId: 'pool/vision',
+          inputModalities: ['image'],
+          contextLength: 65536,
+          isActive: true,
+        },
+      ])
+    );
+    const env = makeEnv(null);
+    env.AUTO_ROUTING_CONFIG = kv;
+
+    try {
+      const first = await getModelCapabilities(env, { additionalModelIds: ['pool/vision'] });
+      expect(first.get('pool/vision')?.contextLength).toBe(65536);
+      expect(dbWhere).toHaveBeenCalledTimes(1);
+
+      // A failed put did not publish the row, so the next lookup still misses
+      // in memory and resolves it from the DB again.
+      const second = await getModelCapabilities(env, { additionalModelIds: ['pool/vision'] });
+      expect(second.get('pool/vision')?.contextLength).toBe(65536);
+      expect(dbWhere).toHaveBeenCalledTimes(2);
+      expect(kv.getWithMetadata).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('rebuilds the materialized map after clearModelCapabilitiesCache', async () => {
@@ -883,6 +982,7 @@ describe('getModelCapabilities', () => {
     expect(second).not.toBe(first);
     expect(second.get('a/chat')).not.toBe(first.get('a/chat'));
     expect(second.get('a/chat')?.contextLength).toBe(8192);
+    expect(kv.getWithMetadata).toHaveBeenCalledTimes(2);
   });
 
   it('hands capability cache-miss writes to waitUntil and resolves before the put settles', async () => {

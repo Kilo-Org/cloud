@@ -2,18 +2,17 @@ import type * as gatewayTranscriptionPreference from './gateway-transcription-pr
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const store = vi.hoisted(() => new Map<string, string>());
-const { captureException, toastError } = vi.hoisted(() => ({
-  captureException: vi.fn(),
-  toastError: vi.fn(),
-}));
-
-vi.mock('expo-secure-store', () => ({
+const failingWrites = vi.hoisted(() => new Set<string>());
+const secureStoreMock = vi.hoisted(() => ({
   getItemAsync: vi.fn(async (key: string) => {
     await Promise.resolve();
     return store.get(key) ?? null;
   }),
   setItemAsync: vi.fn(async (key: string, value: string) => {
     await Promise.resolve();
+    if (failingWrites.has(key)) {
+      throw new Error('disk full');
+    }
     store.set(key, value);
   }),
   deleteItemAsync: vi.fn(async (key: string) => {
@@ -21,6 +20,12 @@ vi.mock('expo-secure-store', () => ({
     store.delete(key);
   }),
 }));
+const { captureException, toastError } = vi.hoisted(() => ({
+  captureException: vi.fn(),
+  toastError: vi.fn(),
+}));
+
+vi.mock('expo-secure-store', () => secureStoreMock);
 vi.mock('@sentry/react-native', () => ({ captureException }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: toastError } }));
 
@@ -50,6 +55,7 @@ function importPreferenceModule(): Promise<typeof gatewayTranscriptionPreference
 
 beforeEach(() => {
   store.clear();
+  failingWrites.clear();
   vi.resetModules();
   captureException.mockReset();
   toastError.mockReset();
@@ -77,6 +83,40 @@ describe('gateway transcription enabled preference', () => {
     const reloaded = await importPreferenceModule();
     await flushPreferences();
     expect(reloaded.isGatewayTranscriptionEnabled()).toBe(true);
+  });
+
+  it('notifies subscribers synchronously when toggled off before the write settles', async () => {
+    store.set(ENABLED_KEY, 'true');
+    const mod = await importPreferenceModule();
+    await flushPreferences();
+    const listener = vi.fn<() => void>();
+    const unsubscribe = mod.subscribeToGatewayTranscriptionEnabled(listener);
+
+    mod.setGatewayTranscriptionEnabled(false);
+
+    expect(mod.isGatewayTranscriptionEnabled()).toBe(false);
+    expect(listener).toHaveBeenCalledTimes(1);
+    await flushPreferences();
+    expect(store.get(ENABLED_KEY)).toBe('false');
+    unsubscribe();
+  });
+
+  it('notifies subscribers synchronously when toggled off and the write fails', async () => {
+    store.set(ENABLED_KEY, 'true');
+    const mod = await importPreferenceModule();
+    await flushPreferences();
+    const listener = vi.fn<() => void>();
+    const unsubscribe = mod.subscribeToGatewayTranscriptionEnabled(listener);
+    failingWrites.add(ENABLED_KEY);
+
+    mod.setGatewayTranscriptionEnabled(false);
+
+    expect(mod.isGatewayTranscriptionEnabled()).toBe(false);
+    expect(listener).toHaveBeenCalledTimes(1);
+    await flushPreferences();
+    expect(toastError).toHaveBeenCalled();
+    expect(listener.mock.calls.length).toBeGreaterThanOrEqual(2);
+    unsubscribe();
   });
 
   it('persists false when toggled off after being on', async () => {

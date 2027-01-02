@@ -202,16 +202,9 @@ const workspace = {
   workspaceUuid: '33333333-3333-4333-8333-333333333333',
   workspaceSlug: 'fixture-workspace',
 };
-const target = {
-  uuid: workspace.workspaceUuid,
-  slug: workspace.workspaceSlug,
-  displayName: 'Fixture',
-};
 const personal = { userId };
 const org = { userId, orgId: organizationId };
 const botOwner = { userId: bot, orgId: organizationId };
-const callbackUrl = `https://app.example.test/api/webhooks/bitbucket/${workspace.integrationId}`;
-const webhookFixture = 'fixture-webhook-value-for-local-tests-only';
 const expected = { authorizationId: '55555555-5555-4555-8555-555555555555', credentialVersion: 2 };
 const issuer = STS_ISSUERS.development;
 const disconnect = '/internal/github-user-authorizations/disconnect';
@@ -219,7 +212,6 @@ const ghToken = '/internal/github-user-authorizations/token';
 const gitlab = '/internal/gitlab/credentials';
 const bbList = '/internal/bitbucket/repositories';
 const bbToken = '/internal/bitbucket/workspace-access-token';
-const bbEnsure = '/internal/bitbucket/code-review/webhooks/ensure';
 
 async function fixture() {
   const stsKey = await generateKeyPair('EdDSA', { extractable: true });
@@ -264,7 +256,6 @@ async function fixture() {
     return await mint(route);
   });
   const sent: { path: string; headers: Headers; status: number; noStore: string | null }[] = [];
-  let ensureRequest: Request | undefined;
   const jwks = { keys: [{ ...(await exportJWK(stsKey.publicKey)), kid: 'fixture-sts-key' }] };
   jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
@@ -272,7 +263,6 @@ async function fixture() {
     if (url.origin !== origin && url.origin !== 'http://localhost:8802')
       throw new Error('Unexpected network destination');
     const req = new Request(url, init);
-    if (url.pathname === bbEnsure) ensureRequest = req.clone();
     const response = await worker.fetch(req, env);
     sent.push({
       path: url.pathname,
@@ -284,7 +274,7 @@ async function fixture() {
   });
   const resign = (payload: JWTPayload, typ = 'kilo-git-user+jwt', kid = key.kid) =>
     new SignJWT(payload).setProtectedHeader({ alg: 'EdDSA', typ, kid }).sign(signer.privateKey);
-  return { env, key, sent, nextAuthGet, mint, resign, getEnsureRequest: () => ensureRequest };
+  return { env, key, sent, nextAuthGet, mint, resign };
 }
 
 // One UTS fixture for the whole file: the receiver gate caches its verifier (and its feed
@@ -384,63 +374,6 @@ it('runs the same Git broker operations and actors over the sts wire', async () 
   mockGitHub.mockResolvedValue({ connected: false, reason: 'not_connected' });
   mockGitLab.mockResolvedValue({ status: 'not_connected' });
   mockList.mockResolvedValue({ status: 'available', repositories: [] });
-  mockWorkspace.mockResolvedValue({
-    status: 'available',
-    token: 'fixture-bitbucket-provider-token',
-    workspace: target,
-    integrationId: workspace.integrationId,
-    organizationId,
-    credentialId: expected.authorizationId,
-    credentialVersion: expected.credentialVersion,
-    providerScopes: ['account', 'pullrequest', 'repository', 'repository:write', 'webhook'],
-  });
-  mockPullRequest.mockResolvedValue({ success: false, reason: 'not_found' });
-  const hookId = '66666666-6666-4666-8666-666666666666';
-  const unrelatedId = '77777777-7777-4777-8777-777777777777';
-  const events = [
-    'pullrequest:created',
-    'pullrequest:updated',
-    'pullrequest:fulfilled',
-    'pullrequest:rejected',
-  ];
-  const unrelated = {
-    uuid: unrelatedId,
-    url: 'https://other.example.test/webhook',
-    active: true,
-    events,
-    secret_set: false,
-  };
-  const expectedHook = { uuid: hookId, url: callbackUrl, active: true, events, secret_set: true };
-  const hooks = new Map([[unrelatedId, unrelated]]);
-  const hooksPath = `/2.0/workspaces/${workspace.workspaceSlug}/hooks`;
-  mockProviderFetch.mockImplementation(async (input: string, init: RequestInit) => {
-    const endpoint = new URL(input);
-    expect(endpoint.origin).toBe('https://api.bitbucket.org');
-    switch (init.method ?? 'GET') {
-      case 'GET':
-        expect(endpoint.pathname).toBe(hooksPath);
-        return Response.json({ pagelen: 50, values: [...hooks.values()] });
-      case 'POST':
-      case 'PUT': {
-        const creating = init.method === 'POST';
-        expect(endpoint.pathname).toBe(creating ? hooksPath : `${hooksPath}/${hookId}`);
-        expect(JSON.parse(String(init.body))).toMatchObject({
-          url: callbackUrl,
-          active: true,
-          events,
-          secret: webhookFixture,
-        });
-        hooks.set(hookId, expectedHook);
-        return Response.json(expectedHook, { status: creating ? 201 : 200 });
-      }
-      case 'DELETE':
-        expect(endpoint.pathname).toBe(`${hooksPath}/${hookId}`);
-        expect(hooks.delete(hookId)).toBe(true);
-        return new Response(null, { status: 204 });
-      default:
-        throw new Error('Unexpected provider operation');
-    }
-  });
 
   await expect(disconnectStoredGitHubUserAuthorization(userId, expected)).resolves.toBeUndefined();
   await expect(

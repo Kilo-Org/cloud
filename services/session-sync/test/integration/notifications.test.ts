@@ -11,12 +11,14 @@ import {
 import { session, sessionStatus } from '../../src/db/sqlite-schema';
 import { getSessionSyncDOStub, RETENTION_MS } from '../../src/dos/SessionSyncDO';
 import { mintTicket } from '../../src/live/ticket';
+import { snapshot } from '../../src/dos/session-sync/notifications';
+import { TITLE_CACHE_TTL_MS, TitleCache, type Meta } from '../../src/dos/session-sync/session';
 import {
   sessionNotificationSchema,
   type SessionNotification,
 } from '../../src/notifications/protocol';
 import type { Principal } from '../../src/protocol';
-import { batch, client, grant, member, newSessionID, personal, testEnv } from '../helpers';
+import { batch, client, grant, member, newSessionID, personal, sha256, testEnv } from '../helpers';
 
 const sockets = new Map<WebSocket, Promise<CloseEvent>>();
 afterEach(async () => {
@@ -262,6 +264,7 @@ describe('session notifications', () => {
     const result = await runInDurableObject(stub, async (instance, state) => {
       const queries: string[] = [];
       const previous = Reflect.get(instance, 'db');
+      const previousPublish = Reflect.get(instance, 'publishSummary');
       const storage = {
         sql: {
           exec(query: string, ...bindings: SqlStorageValue[]) {
@@ -272,25 +275,343 @@ describe('session notifications', () => {
         transactionSync: <T>(fn: () => T) => state.storage.transactionSync(fn),
       };
       Reflect.set(instance, 'db', drizzle(storage as unknown as DurableObjectStorage));
+      Reflect.set(instance, 'publishSummary', async () => false);
       try {
-        const applied = await instance.applyBatch({
+        const first = await instance.applyBatch({
           principal: f.principal,
           sessionID: f.id,
           body: JSON.stringify(batch(f.sourceID, 0, 1, [])),
         });
-        return { applied, queries };
+        const afterFirst = queries.length;
+        const second = await instance.applyBatch({
+          principal: f.principal,
+          sessionID: f.id,
+          body: JSON.stringify(batch(f.sourceID, 1, 2, [])),
+        });
+        return {
+          first,
+          second,
+          firstQueries: queries.slice(0, afterFirst),
+          secondQueries: queries.slice(afterFirst),
+        };
       } finally {
         Reflect.set(instance, 'db', previous);
+        Reflect.set(instance, 'publishSummary', previousPublish);
       }
     });
-    expect(result.applied).toMatchObject({ ok: true, value: { revision: 1 } });
+    expect(result.first).toMatchObject({ ok: true, value: { revision: 1 } });
+    expect(result.second).toMatchObject({ ok: true, value: { revision: 2 } });
+    for (const queries of [result.firstQueries, result.secondQueries]) {
+      expect(queries.filter(query => /^select .* from "session" where/.test(query))).toHaveLength(
+        3
+      );
+      expect(
+        queries.filter(query => /^select .* from "session_status" where/.test(query))
+      ).toHaveLength(1);
+    }
     expect(
-      result.queries.filter(query => /^select .* from "session" where/.test(query))
-    ).toHaveLength(3);
-    expect(
-      result.queries.filter(query => /^select .* from "session_status" where/.test(query))
+      result.firstQueries.filter(query => /^select .* from "entities" where/.test(query))
     ).toHaveLength(1);
+    expect(
+      result.secondQueries.filter(query => /^select .* from "entities" where/.test(query))
+    ).toHaveLength(0);
     await f.stream.next('session.updated');
+    await f.stream.next('session.updated');
+    await f.stream.barrier();
+    expect(f.stream.events.at(-1)).not.toHaveProperty('session.title');
+  });
+
+  it('caches undefined and null notification titles with TTL and backward clock expiry', () => {
+    let reads = 0;
+    const entity: { value?: string } = {};
+    const db = {
+      select() {
+        return {
+          from() {
+            return {
+              where() {
+                return {
+                  get() {
+                    reads += 1;
+                    return entity.value === undefined ? undefined : { value: entity.value };
+                  },
+                };
+              },
+            };
+          },
+        };
+      },
+    } as unknown as Parameters<typeof snapshot>[0];
+    const meta = {
+      session_id: 'ses_cache_contract',
+      tenant_type: 'user',
+      tenant_id: 'user_cache_contract',
+      revision: 1,
+      position: 0,
+      created_at: 1,
+      updated_at: 1,
+      deleted_at: null,
+      title_override: null,
+      generated_title: null,
+    } as unknown as Meta;
+    let now = 1_000;
+    const cache = new TitleCache(() => now);
+
+    const missing = snapshot(db, 'session.updated', now, meta, null, cache);
+    expect(missing.session).not.toHaveProperty('title');
+    expect(reads).toBe(1);
+    const missingAgain = snapshot(db, 'session.updated', now, meta, null, cache);
+    expect(missingAgain.session).not.toHaveProperty('title');
+    expect(reads).toBe(1);
+
+    entity.value = JSON.stringify({ title: 'Entity title' });
+    const entityMeta = { ...meta, session_id: 'ses_cache_entity' } as Meta;
+    const firstEntity = snapshot(db, 'session.updated', now, entityMeta, null, cache);
+    expect(firstEntity.session.title).toBe('Entity title');
+    expect(reads).toBe(2);
+
+    now += TITLE_CACHE_TTL_MS;
+    const expired = snapshot(db, 'session.updated', now, entityMeta, null, cache);
+    expect(expired.session.title).toBe('Entity title');
+    expect(reads).toBe(3);
+
+    now -= 1;
+    const rewound = snapshot(db, 'session.updated', now, entityMeta, null, cache);
+    expect(rewound.session.title).toBe('Entity title');
+    expect(reads).toBe(4);
+
+    const deletedMeta = { ...entityMeta, deleted_at: now + 10 } as Meta;
+    const deleted = snapshot(db, 'session.deleted', now, deletedMeta, null, cache);
+    expect(deleted.session.title).toBeNull();
+    const deletedAgain = snapshot(db, 'session.deleted', now, deletedMeta, null, cache);
+    expect(deletedAgain.session.title).toBeNull();
+  });
+
+  it('reuses a cached batch title and refreshes it after entity changes, expiry and clock rollback', async () => {
+    const f = await fixture();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: f.principal.tenant, sessionID: f.id });
+    const bytes = new TextEncoder().encode('blob-backed session entity');
+    const hash = await sha256(bytes);
+    expect((await f.api.putBlob(f.id, hash, bytes)).status).toBe(201);
+    let now = Date.now();
+    const steps = await runInDurableObject(stub, async (instance, state) => {
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      const queries: string[] = [];
+      const events: SessionNotification[] = [];
+      const previousDb = Reflect.get(instance, 'db');
+      const previousNotify = Reflect.get(instance, 'notify');
+      const previousPublish = Reflect.get(instance, 'publishSummary');
+      const storage = {
+        sql: {
+          exec(query: string, ...bindings: SqlStorageValue[]) {
+            queries.push(query);
+            return state.storage.sql.exec(query, ...bindings);
+          },
+        },
+        transactionSync: <T>(fn: () => T) => state.storage.transactionSync(fn),
+      };
+      Reflect.set(instance, 'db', drizzle(storage as unknown as DurableObjectStorage));
+      Reflect.set(instance, 'publishSummary', async () => false);
+      Reflect.set(instance, 'notify', (_userID: string, event: SessionNotification | undefined) => {
+        if (event) events.push(event);
+      });
+      const apply = async (
+        after: number,
+        through: number,
+        changes: Parameters<typeof batch>[3]
+      ) => {
+        const queryStart = queries.length;
+        const eventStart = events.length;
+        const applied = await instance.applyBatch({
+          principal: f.principal,
+          sessionID: f.id,
+          body: JSON.stringify(batch(f.sourceID, after, through, changes)),
+        });
+        return {
+          applied,
+          title: events[eventStart]?.session.title,
+          hasTitle: events[eventStart] ? 'title' in events[eventStart]!.session : false,
+          entityReads: queries
+            .slice(queryStart)
+            .filter(query => /^select "value" from "entities" where/.test(query)).length,
+        };
+      };
+      try {
+        const results = [];
+        results.push(
+          await apply(0, 1, [
+            { op: 'put', kind: 'session', id: f.id, value: { title: 'Entity title' } },
+          ])
+        );
+        results.push(await apply(1, 2, [{ op: 'put', kind: 'message', id: 'm1', value: 'one' }]));
+        results.push(
+          await apply(2, 3, [
+            { op: 'put', kind: 'session', id: f.id, value: { other: 'title cleared' } },
+          ])
+        );
+        results.push(await apply(3, 4, [{ op: 'put', kind: 'message', id: 'm2', value: 'two' }]));
+        results.push(
+          await apply(4, 5, [
+            {
+              op: 'put',
+              kind: 'session',
+              id: f.id,
+              blob: { hash, bytes: bytes.byteLength },
+            },
+          ])
+        );
+        results.push(await apply(5, 6, [{ op: 'put', kind: 'message', id: 'm3', value: 'three' }]));
+        results.push(
+          await apply(6, 7, [
+            { op: 'put', kind: 'session', id: f.id, value: { title: 'Restored' } },
+          ])
+        );
+        results.push(await apply(7, 8, [{ op: 'put', kind: 'message', id: 'm4', value: 'four' }]));
+        now += TITLE_CACHE_TTL_MS;
+        results.push(await apply(8, 9, [{ op: 'put', kind: 'message', id: 'm5', value: 'five' }]));
+        results.push(await apply(9, 10, [{ op: 'put', kind: 'message', id: 'm6', value: 'six' }]));
+        now -= 1;
+        results.push(
+          await apply(10, 11, [{ op: 'put', kind: 'message', id: 'm7', value: 'seven' }])
+        );
+        return results;
+      } finally {
+        Reflect.set(instance, 'db', previousDb);
+        Reflect.set(instance, 'notify', previousNotify);
+        Reflect.set(instance, 'publishSummary', previousPublish);
+        clock.mockRestore();
+      }
+    });
+    expect(steps.filter(step => !step.applied.ok)).toEqual([]);
+    expect(steps.map(step => step.title)).toEqual([
+      'Entity title',
+      'Entity title',
+      null,
+      null,
+      undefined,
+      undefined,
+      'Restored',
+      'Restored',
+      'Restored',
+      'Restored',
+      'Restored',
+    ]);
+    expect(steps[4]?.hasTitle).toBe(false);
+    expect(steps[5]?.hasTitle).toBe(false);
+    expect(steps.map(step => step.entityReads)).toEqual([1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
+  });
+
+  it('isolates cached batch titles between session objects', async () => {
+    const principal = personal(`cache-isolation-${crypto.randomUUID()}`);
+    const api = client(principal);
+    const alphaID = newSessionID();
+    const alphaSource = crypto.randomUUID();
+    const betaID = newSessionID();
+    const betaSource = crypto.randomUUID();
+    expect((await api.register(alphaID, alphaSource)).status).toBe(201);
+    expect((await api.register(betaID, betaSource)).status).toBe(201);
+    const alpha = getSessionSyncDOStub(testEnv, {
+      tenant: principal.tenant,
+      sessionID: alphaID,
+    });
+    const beta = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID: betaID });
+    const run = async (
+      stub: ReturnType<typeof getSessionSyncDOStub>,
+      sourceID: string,
+      sessionID: string,
+      title: string
+    ) =>
+      runInDurableObject(stub, async instance => {
+        const events: SessionNotification[] = [];
+        const previousNotify = Reflect.get(instance, 'notify');
+        Reflect.set(
+          instance,
+          'notify',
+          (_userID: string, event: SessionNotification | undefined) => {
+            if (event) events.push(event);
+          }
+        );
+        try {
+          const apply = (after: number, through: number, changes: Parameters<typeof batch>[3]) =>
+            instance.applyBatch({
+              principal,
+              sessionID,
+              body: JSON.stringify(batch(sourceID, after, through, changes)),
+            });
+          const titled = await apply(0, 1, [
+            { op: 'put', kind: 'session', id: sessionID, value: { title } },
+          ]);
+          const cached = await apply(1, 2, []);
+          return {
+            titled,
+            cached,
+            title: events.at(-1)?.session.title,
+          };
+        } finally {
+          Reflect.set(instance, 'notify', previousNotify);
+        }
+      });
+    const alphaResult = await run(alpha, alphaSource, alphaID, 'Alpha title');
+    const betaResult = await run(beta, betaSource, betaID, 'Beta title');
+    expect(alphaResult).toMatchObject({
+      titled: { ok: true },
+      cached: { ok: true },
+      title: 'Alpha title',
+    });
+    expect(betaResult).toMatchObject({
+      titled: { ok: true },
+      cached: { ok: true },
+      title: 'Beta title',
+    });
+    await runInDurableObject(alpha, async instance => {
+      const applied = await instance.applyBatch({
+        principal,
+        sessionID: alphaID,
+        body: JSON.stringify(
+          batch(alphaSource, 2, 3, [
+            { op: 'put', kind: 'session', id: alphaID, value: { title: 'Alpha renamed' } },
+          ])
+        ),
+      });
+      expect(applied).toMatchObject({ ok: true });
+    });
+    const betaCached = await runInDurableObject(beta, async (instance, state) => {
+      const events: SessionNotification[] = [];
+      const queries: string[] = [];
+      const previousDb = Reflect.get(instance, 'db');
+      const previousNotify = Reflect.get(instance, 'notify');
+      const storage = {
+        sql: {
+          exec(query: string, ...bindings: SqlStorageValue[]) {
+            queries.push(query);
+            return state.storage.sql.exec(query, ...bindings);
+          },
+        },
+        transactionSync: <T>(fn: () => T) => state.storage.transactionSync(fn),
+      };
+      Reflect.set(instance, 'db', drizzle(storage as unknown as DurableObjectStorage));
+      Reflect.set(instance, 'notify', (_userID: string, event: SessionNotification | undefined) => {
+        if (event) events.push(event);
+      });
+      try {
+        expect(
+          await instance.applyBatch({
+            principal,
+            sessionID: betaID,
+            body: JSON.stringify(batch(betaSource, 2, 3, [])),
+          })
+        ).toMatchObject({ ok: true });
+        return {
+          title: events.at(-1)?.session.title,
+          entityReads: queries.filter(query => /^select .* from "entities" where/.test(query))
+            .length,
+        };
+      } finally {
+        Reflect.set(instance, 'db', previousDb);
+        Reflect.set(instance, 'notify', previousNotify);
+      }
+    });
+    expect(betaCached).toEqual({ title: 'Beta title', entityReads: 0 });
   });
 
   it('still bounds ordinary notifications when the queue is full', async () => {

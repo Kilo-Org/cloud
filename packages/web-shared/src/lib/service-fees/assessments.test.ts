@@ -15,70 +15,11 @@ import {
   settleServiceFeeAssessment,
   summarizeServiceFeePreSettlementRefunds,
   upsertServiceFeeAssessment,
-  type ServiceFeeAssessmentRecord,
   type ServiceFeeAssessmentStore,
 } from '@kilocode/web-shared/lib/service-fees/assessments';
 import { SERVICE_FEE_ACTIVATION_UNIX_SECONDS } from '@kilocode/web-shared/lib/service-fees/constants';
 import type { PrepareAssessmentInput } from '@kilocode/web-shared/lib/service-fees/types';
-
-function createMemoryAssessmentStore(): ServiceFeeAssessmentStore {
-  const rows = new Map<string, ServiceFeeAssessmentRecord>();
-
-  const store: ServiceFeeAssessmentStore = {
-    async transact(fn) {
-      return fn(store);
-    },
-    async findByAssessmentKey(assessmentKey) {
-      return rows.get(assessmentKey) ?? null;
-    },
-    async insert(record) {
-      if (rows.has(record.assessmentKey)) {
-        throw new Error(`duplicate assessment_key ${record.assessmentKey}`);
-      }
-      const copy = { ...record, metadata: { ...record.metadata } };
-      rows.set(record.assessmentKey, copy);
-      return { ...copy };
-    },
-    async update(assessmentKey, patch, options) {
-      const existing = rows.get(assessmentKey);
-      if (!existing) throw new Error(`missing ${assessmentKey}`);
-      if (
-        options?.expectedMetadata !== undefined &&
-        JSON.stringify(sanitizeServiceFeeAssessmentMetadata(existing.metadata)) !==
-          JSON.stringify(sanitizeServiceFeeAssessmentMetadata(options.expectedMetadata))
-      ) {
-        throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
-      }
-      if (
-        options?.expectedRefunds !== undefined &&
-        (existing.refundedProductMinor !== options.expectedRefunds.refundedProductMinor ||
-          existing.refundedFeeMinor !== options.expectedRefunds.refundedFeeMinor ||
-          existing.refundedGrossMinor !== options.expectedRefunds.refundedGrossMinor)
-      ) {
-        throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
-      }
-      if (
-        options?.expectedSettledAt !== undefined &&
-        existing.settledAt !== options.expectedSettledAt
-      ) {
-        throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
-      }
-      const next = {
-        ...existing,
-        ...patch,
-        metadata:
-          patch.metadata !== undefined
-            ? sanitizeServiceFeeAssessmentMetadata(patch.metadata)
-            : { ...existing.metadata },
-      };
-      rows.set(assessmentKey, next);
-      return { ...next };
-    },
-  };
-
-  return store;
-}
-
+import { createMemoryServiceFeeAssessmentStore } from '@kilocode/web-shared/tests/helpers/service-fee-assessment-store.helper';
 const ACTIVATION = new Date(SERVICE_FEE_ACTIVATION_UNIX_SECONDS * 1000);
 const BEFORE_ACTIVATION = new Date((SERVICE_FEE_ACTIVATION_UNIX_SECONDS - 1) * 1000);
 
@@ -177,7 +118,7 @@ describe('prepareServiceFeeAssessmentDecision', () => {
 
 describe('upsertServiceFeeAssessment', () => {
   test('is idempotent on assessment_key and enriches absent Stripe IDs', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const decision = await prepareServiceFeeAssessmentDecision(personalInput());
     const first = await upsertServiceFeeAssessment({
       store,
@@ -202,7 +143,7 @@ describe('upsertServiceFeeAssessment', () => {
   });
 
   test('rejects conflicting owner, flow, currency, subtotal, expected fee, and Stripe IDs', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const decision = await prepareServiceFeeAssessmentDecision(personalInput());
     await upsertServiceFeeAssessment({
       store,
@@ -352,7 +293,7 @@ describe('service fee assessment transitions', () => {
     expect(canTransitionServiceFeeOutcome('exempt', 'charged')).toBe(false);
     expect(canTransitionServiceFeeOutcome('pre_activation', 'charged')).toBe(false);
 
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const pending = await persistPending(store);
     const charged = await markServiceFeeAssessmentCharged({
       store,
@@ -371,7 +312,7 @@ describe('service fee assessment transitions', () => {
       })
     ).rejects.toBeInstanceOf(ServiceFeeAssessmentConflictError);
 
-    const missedStore = createMemoryAssessmentStore();
+    const missedStore = createMemoryServiceFeeAssessmentStore();
     const missedPending = await persistPending(
       missedStore,
       personalInput({ assessmentKey: 'checkout:missed' })
@@ -404,7 +345,7 @@ describe('service fee assessment transitions', () => {
   });
 
   test('links Stripe IDs only when absent or identical', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const pending = await persistPending(store);
     const linked = await linkServiceFeeAssessmentStripeIds({
       store,
@@ -452,7 +393,7 @@ describe('service fee assessment transitions', () => {
 
 describe('settleServiceFeeAssessment', () => {
   test('rejects pending and records observed product, fee, and gross idempotently', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const pending = await persistPending(store);
 
     await expect(
@@ -515,7 +456,7 @@ describe('settleServiceFeeAssessment', () => {
   });
 
   test('settles a loaded pending assessment atomically and skips unchanged replays', async () => {
-    const base = createMemoryAssessmentStore();
+    const base = createMemoryServiceFeeAssessmentStore();
     let updates = 0;
     const store: ServiceFeeAssessmentStore = {
       async transact(fn) {
@@ -577,7 +518,7 @@ describe('settleServiceFeeAssessment', () => {
   });
 
   test('loaded pending assessment rejects missing transitions and zero-fee settlement of nonzero product', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const pending = await persistPending(store);
     const assessment = await store.findByAssessmentKey(pending.assessmentKey);
     if (!assessment) throw new Error('missing assessment');
@@ -607,7 +548,7 @@ describe('settleServiceFeeAssessment', () => {
   });
 
   test('caps settled product at the eligible subtotal and can settle exempt or missed rows', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const decision = await prepareServiceFeeAssessmentDecision(organizationInput(), {
       findEffectiveExemption: async () => ({ id: 'hist_1', isExempt: true }),
     });
@@ -627,7 +568,7 @@ describe('settleServiceFeeAssessment', () => {
 
 describe('refunds and disputes', () => {
   test('refunds are monotonic and disputes are mutable without changing outcome', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const pending = await persistPending(store);
     await markServiceFeeAssessmentCharged({
       store,
@@ -747,7 +688,7 @@ describe('refunds and disputes', () => {
   });
 
   test('rejects stale concurrent refund updates instead of lowering refunded columns', async () => {
-    const base = createMemoryAssessmentStore();
+    const base = createMemoryServiceFeeAssessmentStore();
     const pending = await persistPending(base);
     await markServiceFeeAssessmentCharged({
       store: base,
@@ -827,7 +768,7 @@ describe('refunds and disputes', () => {
   });
 
   test('rejects pre-settlement refund updates after the assessment has settled', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const pending = await persistPending(store);
     await markServiceFeeAssessmentCharged({
       store,

@@ -112,7 +112,7 @@ import {
   buildDirectProvider,
   type DirectUpstreamAuth,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/build-direct-provider';
-import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
+import { resolveUpstreamApiKeyAuth } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/api-key-auth';
 import { isEligibleForCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
 import { isCustomLlmServedInCountry } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import { readCustomLlmCredentials } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
@@ -426,25 +426,9 @@ async function resolveDirectByokModel(
 async function resolveCustomLlmAuth(
   credentials: CustomLlmCredentials
 ): Promise<DirectUpstreamAuth> {
-  switch (credentials.type) {
-    case 'api_key':
-      return { type: 'api_key', apiKey: credentials.api_key, apiKeyHeader: null };
-    case 'x-api-key':
-      return { type: 'api_key', apiKey: credentials.api_key, apiKeyHeader: 'x-api-key' };
-    case 'service_account':
-      return {
-        type: 'api_key',
-        apiKey: await getGoogleServiceAccountAccessToken({
-          client_email: credentials.client_email,
-          private_key: credentials.private_key,
-        }),
-        apiKeyHeader: null,
-      };
-    case 'secure_proxy':
-      return { type: 'secure_proxy', credentials };
-    case 'aws_bedrock':
-      return { type: 'aws_bedrock', credentials };
-  }
+  if (credentials.type === 'secure_proxy') return { type: 'secure_proxy', credentials };
+  if (credentials.type === 'aws_bedrock') return { type: 'aws_bedrock', credentials };
+  return { type: 'api_key', ...(await resolveUpstreamApiKeyAuth(credentials)) };
 }
 
 /**

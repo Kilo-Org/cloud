@@ -53,3 +53,18 @@ export const bufferTextLength = buffer.toString().length;
 export const fatalBufferDecode = JSON.parse(
   new TextDecoder('utf-8', { fatal: true }).decode(buffer)
 );
+
+declare function parseSchema(value: unknown): unknown;
+declare function readStatus(): number;
+export const schemaWrappedFatal = parseSchema(
+  JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes))
+);
+const branchFatalText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+let conditionallyParsedFatal: unknown;
+if (readStatus() === 404) {
+  conditionallyParsedFatal = JSON.parse(branchFatalText);
+}
+export const conditionalFatalParse = conditionallyParsedFatal;
+export const unknownAssertionFatal = JSON.parse(
+  new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
+) as unknown;

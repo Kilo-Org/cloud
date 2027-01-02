@@ -5,25 +5,51 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 /**
- * Phase 1 tasks only read `src/`, `e2e/`, and write `dist/` (build). They run
- * concurrently, bounded so a 12-vCPU CI slot runs the whole phase in one wave.
+ * Dependency-aware check plan. Task order is the launch priority: the longest
+ * root tasks come first, so `build` and `test` start in the first wave with
+ * the short checks filling the remaining slots.
  *
- * Phase 2 tasks read `dist/` (check:platform, check:package), so they wait
- * until phase 1 is done.
+ * `check:platform` and `check:package` read `dist/`, so they depend on
+ * `build` alone and start as soon as it lands, even while `test` is running.
  *
- * Phase 3 regenerates the migrations in place and asks git whether anything
- * moved, so it runs alone after phase 2: a phase 1/2 failure must never kill
- * it while it rewrites `src/plugins/store/migrations.ts`.
+ * `check:migrations` regenerates the migrations in place and asks git whether
+ * anything moved, so it depends on every other task: nothing else may read
+ * `src/plugins/store/migrations.ts` concurrently with the rewrite, and a
+ * failing sibling's SIGTERM must never land mid-rewrite.
  */
-export const PHASES = [
-  ['typecheck', 'typecheck:e2e', 'lint', 'check:boundaries', 'test', 'test:ci-runner', 'build'],
-  ['check:platform', 'check:package'],
-  ['check:migrations'],
-];
+export const CHECK_CI_TASKS = Object.freeze([
+  { name: 'build', dependsOn: [] },
+  { name: 'test', dependsOn: [] },
+  { name: 'typecheck', dependsOn: [] },
+  { name: 'typecheck:e2e', dependsOn: [] },
+  { name: 'lint', dependsOn: [] },
+  { name: 'check:boundaries', dependsOn: [] },
+  { name: 'check:platform', dependsOn: ['build'] },
+  { name: 'check:package', dependsOn: ['build'] },
+  {
+    name: 'check:migrations',
+    dependsOn: [
+      'build',
+      'test',
+      'typecheck',
+      'typecheck:e2e',
+      'lint',
+      'check:boundaries',
+      'test:ci-runner',
+      'check:platform',
+      'check:package',
+    ],
+  },
+  { name: 'test:ci-runner', dependsOn: [] },
+]);
 
 const HANDLED_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
 
-export const defaultParallelism = () => Math.min(7, Math.max(2, availableParallelism()));
+export const defaultParallelism = () => {
+  const override = Number.parseInt(process.env.CHECK_CI_CONCURRENCY ?? '', 10);
+  if (Number.isInteger(override) && override > 0) return override;
+  return Math.min(6, Math.max(2, availableParallelism()));
+};
 
 export const exitCodeForSignal = signal => 128 + (osConstants.signals[signal] ?? 0);
 
@@ -128,21 +154,9 @@ export const createRunState = ({
   };
 };
 
-export async function runPhase(scripts, options) {
-  const {
-    root,
-    spawnProcess = spawn,
-    concurrency = defaultParallelism(),
-    onResult = () => {},
-    state = createRunState(),
-    platform = process.platform,
-  } = options;
-  const running = new Map();
-  let next = 0;
-  let failed;
-  const results = [];
-
-  const runOne = script =>
+const taskRunner =
+  ({ root, spawnProcess, state, platform }) =>
+  script =>
     new Promise(resolve => {
       /* Node 24 refuses to spawn `.cmd` shims without a shell (EINVAL), so
          Windows runs the fixed script names through cmd.exe. */
@@ -153,7 +167,6 @@ export async function runPhase(scripts, options) {
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: platform !== 'win32',
       });
-      running.set(script, child);
       state.register(child);
       const chunks = [];
       const output = () => Buffer.concat(chunks).toString('utf8');
@@ -163,7 +176,6 @@ export async function runPhase(scripts, options) {
           return;
         }
         settled = true;
-        running.delete(script);
         state.unregister(child);
         resolve(result);
       };
@@ -188,31 +200,11 @@ export async function runPhase(scripts, options) {
       });
     });
 
-  const worker = async () => {
-    while (!state.aborted && next < scripts.length) {
-      const script = scripts[next];
-      next += 1;
-      const result = await runOne(script);
-      results.push(result);
-      onResult(result);
-      if (!result.ok && failed === undefined) {
-        failed = result;
-        state.abort({ kind: 'failure', script: result.script });
-      }
-    }
-  };
-
-  const workers = Math.max(1, Math.min(concurrency, scripts.length));
-  await Promise.all(Array.from({ length: workers }, () => worker()));
-
-  return { ok: failed === undefined && !state.aborted, results, failed };
-}
-
 export async function runCheckCi(options = {}) {
   const {
     root = join(import.meta.dirname, '..'),
     parallelism = defaultParallelism(),
-    phases = PHASES,
+    tasks = CHECK_CI_TASKS,
     spawnProcess = spawn,
     write = text => process.stdout.write(text),
     signalSource = process,
@@ -221,6 +213,12 @@ export async function runCheckCi(options = {}) {
     platform = process.platform,
     spawnTaskkill = spawn,
   } = options;
+  if (!Number.isFinite(parallelism) || parallelism < 1) {
+    throw new RangeError(
+      `parallelism must be a positive finite number, got ${String(parallelism)}`
+    );
+  }
+  const limit = Math.max(1, Math.floor(parallelism));
   const state = createRunState({ graceMs, kill, platform, spawnTaskkill });
   const listeners = HANDLED_SIGNALS.map(signal => {
     const listener = () => state.abort({ kind: 'signal', signal });
@@ -234,38 +232,136 @@ export async function runCheckCi(options = {}) {
   };
 
   try {
-    for (const phase of phases) {
-      if (state.reason?.kind === 'signal') {
-        return { ok: false, signal: state.reason.signal };
+    const plan = tasks.map(task => ({
+      name: task.name,
+      dependsOn: [...(task.dependsOn ?? [])],
+    }));
+    const order = new Map();
+    for (const [index, task] of plan.entries()) {
+      if (order.has(task.name)) {
+        throw new Error(`duplicate check task in plan: ${task.name}`);
       }
-      if (state.aborted) {
-        return { ok: false, failed: state.reason };
+      order.set(task.name, index);
+    }
+    const dependents = new Map(plan.map(task => [task.name, []]));
+    const indegree = new Map();
+    for (const task of plan) {
+      if (new Set(task.dependsOn).size !== task.dependsOn.length) {
+        const duplicate = task.dependsOn.find(
+          (dependency, index) => task.dependsOn.indexOf(dependency) !== index
+        );
+        throw new Error(`duplicate dependency ${duplicate} for check task ${task.name}`);
       }
-      write(`\n${phase.join(', ')}\n`);
-      const result = await runPhase(phase, {
-        root,
-        spawnProcess,
-        concurrency: parallelism,
-        state,
-        platform,
-        onResult: task => {
-          const status = task.ok
-            ? 'passed'
-            : task.error !== undefined
-              ? `failed (${task.error})`
-              : `failed (${task.code !== null ? `exit ${String(task.code)}` : `signal ${String(task.signal)}`})`;
-          write(`\n--- ${task.script}: ${status} ---\n`);
-          if (task.output !== '') {
-            write(task.output.endsWith('\n') ? task.output : `${task.output}\n`);
+      for (const dependency of task.dependsOn) {
+        if (!order.has(dependency)) {
+          throw new Error(`unknown dependency ${dependency} for check task ${task.name}`);
+        }
+        if (dependency === task.name) {
+          throw new Error(`check task ${task.name} cannot depend on itself`);
+        }
+        dependents.get(dependency).push(task.name);
+      }
+      indegree.set(task.name, task.dependsOn.length);
+    }
+    const topological = plan.filter(task => task.dependsOn.length === 0).map(task => task.name);
+    for (let index = 0; index < topological.length; index += 1) {
+      for (const dependent of dependents.get(topological[index])) {
+        const remaining = indegree.get(dependent) - 1;
+        indegree.set(dependent, remaining);
+        if (remaining === 0) topological.push(dependent);
+      }
+    }
+    if (topological.length !== plan.length) {
+      const cyclic = plan.filter(task => indegree.get(task.name) > 0).map(task => task.name);
+      throw new Error(`check plan has a dependency cycle: ${cyclic.join(', ')}`);
+    }
+    const completed = new Set();
+    const priority = name => (plan[order.get(name)].dependsOn.length === 0 ? 1 : 0);
+    const byPriority = (a, b) => priority(a) - priority(b) || order.get(a) - order.get(b);
+    const ready = plan
+      .filter(task => task.dependsOn.length === 0)
+      .map(task => task.name)
+      .sort(byPriority);
+    const running = new Map();
+    let failed;
+    let settleAll;
+    const drained = new Promise(resolve => {
+      settleAll = resolve;
+    });
+    const onResult = task => {
+      const status = task.ok
+        ? 'passed'
+        : task.error !== undefined
+          ? `failed (${task.error})`
+          : `failed (${task.code !== null ? `exit ${String(task.code)}` : `signal ${String(task.signal)}`})`;
+      write(`\n--- ${task.script}: ${status} ---\n`);
+      if (task.output !== '') {
+        write(task.output.endsWith('\n') ? task.output : `${task.output}\n`);
+      }
+    };
+    const spawnTask = taskRunner({ root, spawnProcess, state, platform });
+    const failure = (script, error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        script,
+        ok: false,
+        code: null,
+        signal: null,
+        error: message,
+        output: `${message}\n`,
+      };
+    };
+    const settleTask = (name, result) => {
+      running.delete(name);
+      try {
+        onResult(result);
+        if (!result.ok) {
+          if (failed === undefined) {
+            failed = result;
+            state.abort({ kind: 'failure', script: result.script });
           }
-        },
-      });
-      if (state.reason?.kind === 'signal') {
-        return { ok: false, signal: state.reason.signal };
+        } else {
+          completed.add(name);
+          for (const dependent of dependents.get(name)) {
+            const task = plan[order.get(dependent)];
+            if (task.dependsOn.every(dependency => completed.has(dependency))) {
+              ready.push(dependent);
+            }
+          }
+          ready.sort(byPriority);
+        }
+      } finally {
+        pump();
       }
-      if (!result.ok) {
-        return { ok: false, failed: result.failed ?? state.reason };
+    };
+
+    const pump = () => {
+      while (!state.aborted && running.size < limit && ready.length > 0) {
+        const name = ready.shift();
+        let promise;
+        try {
+          promise = Promise.resolve(spawnTask(name));
+        } catch (error) {
+          promise = Promise.reject(error);
+        }
+        running.set(name, promise);
+        promise.then(
+          result => settleTask(name, result),
+          error => settleTask(name, failure(name, error))
+        );
       }
+      if (running.size === 0) {
+        settleAll();
+      }
+    };
+    pump();
+    await drained;
+
+    if (state.reason?.kind === 'signal') {
+      return { ok: false, signal: state.reason.signal };
+    }
+    if (state.aborted || failed !== undefined) {
+      return { ok: false, failed: failed ?? state.reason };
     }
     return { ok: true };
   } finally {

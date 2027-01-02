@@ -329,35 +329,6 @@ function pruneForAdd(
 }
 
 /**
- * Whether a scope has adopted a shared canonical handle under `fence`. True when
- * at least one accepted entry is stored for the scope under the fence, INCLUDING
- * an entry whose JWT `exp` has passed: that expired entry is the adoption marker
- * until {@link pruneForAdd} actually removes it, so an adopted scope whose
- * canonical just expired is still recovered rather than treated as per-session.
- */
-export async function hasAcceptedScopeHandle(
-  storage: AcceptedHandleStorage,
-  scopeGrantId: string,
-  fence: AcceptedHandleFence
-): Promise<boolean> {
-  return (await loadAcceptedHandles(storage)).hasForScope(scopeGrantId, fence);
-}
-
-/**
- * The unexpired accepted entries for one scope under the current fence. Used by
- * adoption to find the canonical handle a scope is already serving; returns an
- * empty list when the scope has none.
- */
-export async function listAcceptedHandlesForScope(
-  storage: AcceptedHandleStorage,
-  scopeGrantId: string,
-  fence: AcceptedHandleFence,
-  now = Date.now()
-): Promise<AcceptedRuntimeProxyHandle[]> {
-  return (await loadAcceptedHandles(storage)).listForScope(scopeGrantId, fence, now);
-}
-
-/**
  * Every accepted entry for one scope under the current fence, INCLUDING an entry
  * whose JWT `exp` has passed. Membership (digest) checks use this so a scope that
  * adopted a canonical handle is still recognized as adopted while that canonical

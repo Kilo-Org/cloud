@@ -78,6 +78,9 @@ export type { ProcessStatus, RequestUpdates } from '../db/types';
 // Printable visible ASCII (0x21-0x7e), 1-256 chars; rejects blank, whitespace, and control chars.
 const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7e]{1,256}$/;
 
+/** How long a parsed trigger config stays memoized on the Durable Object instance. */
+export const CONFIG_MEMO_TTL_MS = 5 * 60 * 1000;
+
 export const TriggerConfig = triggerConfigSchema;
 
 export type TriggerConfig = SharedTriggerConfig;
@@ -249,6 +252,12 @@ export class TriggerDO extends DurableObject<Env> {
   private schemaDropped = false;
 
   /**
+   * Single-entry memo of the parsed trigger config for this Durable Object instance. Cleared on
+   * every authoritative write and lifecycle transition, and expired after CONFIG_MEMO_TTL_MS.
+   */
+  private configMemo: { value: TriggerConfig | null; expiresAt: number } | undefined;
+
+  /**
    * Monotonic counter bumped by `deleteTrigger()`. An alarm or scheduled capture that was mid-await
    * when the trigger was deleted compares it afterwards and stops before touching SQL or arming
    * another alarm.
@@ -327,6 +336,7 @@ export class TriggerDO extends DurableObject<Env> {
       }
       await migrate(this.db, migrations);
       this.schemaDropped = false;
+      this.invalidateConfigCache();
     });
   }
 
@@ -532,6 +542,7 @@ export class TriggerDO extends DurableObject<Env> {
         set: updateValues,
       })
       .run();
+    this.invalidateConfigCache();
     invalidateWebhookBodySchemaCache();
 
     if (config.activationMode === 'scheduled' && config.cronExpression) {
@@ -561,22 +572,40 @@ export class TriggerDO extends DurableObject<Env> {
     return { success: true };
   }
 
+  private invalidateConfigCache(): void {
+    this.configMemo = undefined;
+  }
+
   async exists(): Promise<boolean> {
-    return (await this.getConfig()) !== null;
+    // No schema means no trigger. Reading must not create one.
+    if (this.schemaDropped) return false;
+    if (this.configMemo !== undefined && Date.now() < this.configMemo.expiresAt) {
+      return this.configMemo.value !== null;
+    }
+    const row = this.db
+      .select({ triggerId: triggerConfigTable.trigger_id })
+      .from(triggerConfigTable)
+      .limit(1)
+      .get();
+    return row !== undefined;
   }
 
   async getConfig(): Promise<TriggerConfig | null> {
     // No schema means no trigger. Reading must not create one.
     if (this.schemaDropped) return null;
+    if (this.configMemo !== undefined && Date.now() < this.configMemo.expiresAt) {
+      return this.configMemo.value;
+    }
     const rows = this.db.select().from(triggerConfigTable).limit(1).all();
 
     if (rows.length === 0) {
+      this.configMemo = { value: null, expiresAt: Date.now() + CONFIG_MEMO_TTL_MS };
       return null;
     }
 
     const record = rows[0];
     const targetType = webhookTriggerTargetSchema.parse(record.target_type);
-    return {
+    const config: TriggerConfig = {
       triggerId: record.trigger_id,
       namespace: record.namespace,
       userId: record.user_id,
@@ -612,6 +641,8 @@ export class TriggerDO extends DurableObject<Env> {
       lastScheduledAt: record.last_scheduled_at ?? null,
       nextScheduledAt: record.next_scheduled_at ?? null,
     };
+    this.configMemo = { value: config, expiresAt: Date.now() + CONFIG_MEMO_TTL_MS };
+    return config;
   }
 
   async getConfigForResponse(): Promise<TriggerConfigResponse | null> {
@@ -662,6 +693,7 @@ export class TriggerDO extends DurableObject<Env> {
     }
     const [firstUpdateIssue] = updateIssues;
     if (firstUpdateIssue) {
+      this.invalidateConfigCache();
       throw new Error(firstUpdateIssue.message);
     }
 
@@ -752,6 +784,7 @@ export class TriggerDO extends DurableObject<Env> {
       })
       .where(eq(triggerConfigTable.trigger_id, updatedConfig.triggerId))
       .run();
+    this.invalidateConfigCache();
     invalidateWebhookBodySchemaCache();
 
     if (updatedConfig.activationMode === 'scheduled') {
@@ -1638,6 +1671,7 @@ export class TriggerDO extends DurableObject<Env> {
       .set({ last_scheduled_at: timestamp })
       .where(eq(triggerConfigTable.trigger_id, config.triggerId))
       .run();
+    this.invalidateConfigCache();
 
     await this.scheduleNextAlarm(updatedConfig, generation, scheduleVersion);
   }
@@ -1928,6 +1962,7 @@ export class TriggerDO extends DurableObject<Env> {
       .set({ next_scheduled_at: null })
       .where(eq(triggerConfigTable.trigger_id, triggerId))
       .run();
+    this.invalidateConfigCache();
     await this.ctx.storage.deleteAlarm();
     if (this.wasDeletedSince(generation)) return;
     await this.ctx.storage.delete('alarmRetry');
@@ -1978,6 +2013,7 @@ export class TriggerDO extends DurableObject<Env> {
         .set({ next_scheduled_at: null })
         .where(eq(triggerConfigTable.trigger_id, config.triggerId))
         .run();
+      this.invalidateConfigCache();
       await this.ctx.storage.setAlarm(Date.now() + 3_600_000);
       return;
     }
@@ -2003,6 +2039,7 @@ export class TriggerDO extends DurableObject<Env> {
       .set({ next_scheduled_at: nextScheduledAt })
       .where(eq(triggerConfigTable.trigger_id, config.triggerId))
       .run();
+    this.invalidateConfigCache();
   }
 
   async deleteTrigger(expectedRegistry?: { rowId: string }): Promise<{ success: boolean }> {
@@ -2025,6 +2062,7 @@ export class TriggerDO extends DurableObject<Env> {
     // generation bump makes an alarm or scheduled capture already in flight stop.
     this.generation += 1;
     this.schemaDropped = true;
+    this.invalidateConfigCache();
     await this.ctx.blockConcurrencyWhile(async () => {
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();

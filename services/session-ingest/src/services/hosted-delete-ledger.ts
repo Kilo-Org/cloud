@@ -134,17 +134,13 @@ async function settleHostedDelete(db: WorkerDb, identity: HostedDeleteIdentity):
     );
 }
 
-/**
- * Tombstones every binding of a committed hosted delete and settles the record only when every
- * tombstone succeeded. A refusal leaves the record replayable by a retry or the scheduled sweep.
- */
-export async function tombstoneHostedDeleteRecord(
+async function tombstoneHostedDeleteIfPending(
   db: WorkerDb,
   env: Env,
   ctx: SecretsExecutionContext | undefined,
-  identity: HostedDeleteIdentity
+  identity: HostedDeleteIdentity,
+  record: { status: string; bindings: readonly HostedDeleteBinding[] } | undefined
 ): Promise<'settled' | 'pending'> {
-  const record = await loadHostedDeleteRecord(db, identity);
   if (record === undefined || record.status === OPERATION_STATUS_COMPLETED) return 'settled';
   for (const binding of record.bindings) {
     const outcome = await tombstoneSessionSyncSession({
@@ -159,6 +155,25 @@ export async function tombstoneHostedDeleteRecord(
   }
   await settleHostedDelete(db, identity);
   return 'settled';
+}
+
+/**
+ * Tombstones every binding of a committed hosted delete and settles the record only when every
+ * tombstone succeeded. A refusal leaves the record replayable by a retry or the scheduled sweep.
+ */
+export async function tombstoneHostedDeleteRecord(
+  db: WorkerDb,
+  env: Env,
+  ctx: SecretsExecutionContext | undefined,
+  identity: HostedDeleteIdentity
+): Promise<'settled' | 'pending'> {
+  return tombstoneHostedDeleteIfPending(
+    db,
+    env,
+    ctx,
+    identity,
+    await loadHostedDeleteRecord(db, identity)
+  );
 }
 
 /** The route that observed a failed hosted-delete bookkeeping step. */
@@ -236,8 +251,7 @@ export async function replayHostedDeletes(env: Env, deadlineAt: number): Promise
       for (const row of pending) {
         attempted.add(`${row.kiloUserId}\n${row.operationKey}`);
         try {
-          const sessionId = parseHostedDeleteOperationKey(row.operationKey);
-          await db
+          const [claimed] = await db
             .update(operation_ledgers)
             .set({
               status: OPERATION_STATUS_RECONCILE_PENDING,
@@ -249,13 +263,29 @@ export async function replayHostedDeletes(env: Env, deadlineAt: number): Promise
                 eq(operation_ledgers.domain, 'session'),
                 eq(operation_ledgers.intent, HOSTED_DELETE_INTENT),
                 eq(operation_ledgers.operation_key, row.operationKey),
-                inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES)
+                inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES),
+                sql`${operation_ledgers.lease_expires_at} < now()`
               )
+            )
+            .returning({
+              status: operation_ledgers.status,
+              canonical_result: operation_ledgers.canonical_result,
+            });
+          if (claimed !== undefined) {
+            await tombstoneHostedDeleteIfPending(
+              db,
+              env,
+              undefined,
+              {
+                kiloUserId: row.kiloUserId,
+                sessionId: parseHostedDeleteOperationKey(row.operationKey),
+              },
+              {
+                status: claimed.status,
+                bindings: parseHostedDeleteBindings(claimed.canonical_result),
+              }
             );
-          await tombstoneHostedDeleteRecord(db, env, undefined, {
-            kiloUserId: row.kiloUserId,
-            sessionId,
-          });
+          }
         } catch (error) {
           // One record must not abort the rest of the batch or escape the scheduled handler; the
           // record stays due for the next sweep.

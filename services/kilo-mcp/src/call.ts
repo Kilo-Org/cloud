@@ -1145,16 +1145,58 @@ export async function forwardCatalogCall(options: {
   return serializeCatalogResult(options.row.path, options.input, upstream, options.maxResultBytes);
 }
 
+const WORKTREE_BRANCH_OPERATION_PATHS: ReadonlySet<string> = new Set([
+  'cloudAgentNext.syncWorktreeBranch',
+  'cloudAgentNext.restackWorktreeBranch',
+  'organizations.cloudAgentNext.syncWorktreeBranch',
+  'organizations.cloudAgentNext.restackWorktreeBranch',
+]);
+
+function escapeWorktreeControlCharacters(text: string): string {
+  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, character => {
+    const codePoint = character.codePointAt(0) ?? 0;
+    if (codePoint <= 0xffff) return `\\u${codePoint.toString(16).padStart(4, '0')}`;
+    const offset = codePoint - 0x10000;
+    const high = 0xd800 + (offset >> 10);
+    const low = 0xdc00 + (offset & 0x3ff);
+    return `\\u${high.toString(16).padStart(4, '0')}\\u${low.toString(16).padStart(4, '0')}`;
+  });
+}
+
 function serializeCatalogResult(
   path: string,
   input: unknown,
   upstream: unknown,
   maxBytes = MAX_RESULT_BYTES
 ) {
-  if (path !== SAVINGS_BREAKDOWN_PATH) return serializeWithCap(upstream, maxBytes);
+  if (path === SAVINGS_BREAKDOWN_PATH) {
+    const data = labelSavingsModes(input, upstream);
+    return serializeWithCap(data, maxBytes, summarizeSavingsBreakdown);
+  }
+  if (!WORKTREE_BRANCH_OPERATION_PATHS.has(path)) return serializeWithCap(upstream, maxBytes);
 
-  const data = labelSavingsModes(input, upstream);
-  return serializeWithCap(data, maxBytes, summarizeSavingsBreakdown);
+  let data = upstream;
+  if (
+    typeof upstream === 'object' &&
+    upstream !== null &&
+    !Array.isArray(upstream) &&
+    (upstream as Record<string, unknown>).status === 'conflict' &&
+    Object.prototype.hasOwnProperty.call(upstream, 'instruction')
+  ) {
+    data = Object.fromEntries(
+      Object.entries(upstream as Record<string, unknown>).filter(([key]) => key !== 'instruction')
+    );
+  }
+  const serialized = serializeWithCap(data, maxBytes);
+  const escaped = escapeWorktreeControlCharacters(serialized.text);
+  if (escaped === serialized.text) return serialized;
+  if (!Number.isFinite(maxBytes)) {
+    return maxBytes > 0 ? { text: escaped, truncated: serialized.truncated } : serialized;
+  }
+  if (utf8ByteLength(escaped) <= maxBytes) {
+    return { text: escaped, truncated: serialized.truncated };
+  }
+  return truncateWithMarker(escaped, maxBytes);
 }
 
 export async function fetchCatalogCall(options: {

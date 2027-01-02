@@ -153,6 +153,22 @@ export function skillCompanionFileSegments(path: string): string[] | null {
 }
 
 /**
+ * The one path rule for a companion-file key, shared by validation and both
+ * stored-skill projections: a bounded relative POSIX path with safe characters,
+ * no `.` or `..` segments or `..` substring, and never the skill manifest.
+ */
+function isSafeSkillCompanionFilePath(path: string): boolean {
+  return (
+    path.length > 0 &&
+    path.length <= MAX_SKILL_COMPANION_PATH_LENGTH &&
+    SKILL_FILE_PATH_PATTERN.test(path) &&
+    skillCompanionFileSegments(path) !== null &&
+    !path.includes('..') &&
+    path.toLowerCase() !== SKILL_MANIFEST_FILE_NAME
+  );
+}
+
+/**
  * Companion files to deliver for a stored skill: entries outside the path rule
  * are dropped, and the first spelling wins when two keys share a case-folded
  * value.
@@ -161,13 +177,11 @@ export function acceptedSkillCompanionFiles(files: Record<string, string>): Reco
   const accepted: Array<[string, string]> = [];
   const seen = new Set<string>();
   for (const [path, content] of Object.entries(files)) {
-    const segments = skillCompanionFileSegments(path);
-    if (segments === null) continue;
-    const joined = segments.join('/');
-    const folded = joined.toLowerCase();
-    if (folded === SKILL_MANIFEST_FILE_NAME || seen.has(folded)) continue;
+    if (!isSafeSkillCompanionFilePath(path)) continue;
+    const folded = path.toLowerCase();
+    if (seen.has(folded)) continue;
     seen.add(folded);
-    accepted.push([joined, content]);
+    accepted.push([path, content]);
   }
   return Object.fromEntries(accepted);
 }

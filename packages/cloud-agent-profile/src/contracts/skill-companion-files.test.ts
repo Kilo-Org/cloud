@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { acceptedSkillCompanionFiles } from './skill-companion-files';
-import { skillFilesSchema } from './skills';
+import { MAX_SKILL_COMPANION_PATH_LENGTH, skillFilesSchema } from './skills';
 
 function firstIssue(files: Record<string, string>): string | undefined {
   const result = skillFilesSchema.safeParse(files);
@@ -51,5 +51,17 @@ describe('acceptedSkillCompanionFiles', () => {
   test('keeps a key spelled like an inherited property', () => {
     const accepted = acceptedSkillCompanionFiles(Object.fromEntries([['__proto__', 'keep']]));
     expect(Object.entries(accepted)).toEqual([['__proto__', 'keep']]);
+  });
+
+  test('drops keys outside the full path rule', () => {
+    const tooLong = 'p'.repeat(MAX_SKILL_COMPANION_PATH_LENGTH + 1);
+    expect(
+      acceptedSkillCompanionFiles({
+        'a..b.md': 'drop',
+        'bad path.md': 'drop',
+        [tooLong]: 'drop',
+        'notes.md': 'keep',
+      })
+    ).toEqual({ 'notes.md': 'keep' });
   });
 });

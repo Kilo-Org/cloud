@@ -129,6 +129,7 @@ describe('shared skill companion path rule parity', () => {
       '..',
       'a/./b.md',
       'a/../b.md',
+      'a..b.md',
       'a//b.md',
       '/absolute.md',
       'bad path.md',
@@ -147,11 +148,15 @@ describe('shared skill companion path rule parity', () => {
     }
   });
 
-  it('agrees on case-folded duplicate companion files', () => {
+  it('agrees on accepted and rejected companion files', () => {
+    const tooLong = 'p'.repeat(MAX_SKILL_COMPANION_PATH_LENGTH + 1);
     const files = {
       'scripts/run.sh': 'first',
       'scripts/RUN.sh': 'second',
       './bad.md': 'drop',
+      'a..b.md': 'drop-interior-dots',
+      'bad path.md': 'drop-invalid-characters',
+      [tooLong]: 'drop-too-long',
       'a.md': 'first-a',
       'A.md': 'second-a',
       'skill.md': 'manifest',
@@ -164,6 +169,9 @@ describe('shared skill companion path rule parity', () => {
     expect(runtime.rejected).toEqual([
       { path: 'scripts/RUN.sh', reason: 'duplicate' },
       { path: './bad.md', reason: 'path' },
+      { path: 'a..b.md', reason: 'path' },
+      { path: 'bad path.md', reason: 'path' },
+      { path: tooLong, reason: 'path' },
       { path: 'A.md', reason: 'duplicate' },
       { path: 'skill.md', reason: 'path' },
     ]);

@@ -1,17 +1,131 @@
 import { atom, getDefaultStore } from 'jotai';
 import { atomFamily } from 'jotai-family';
+import { accountScopeGeneration } from '@/src/shared/account-scope';
 import type { ContextUsage } from '@/src/shared/context-usage';
 import type { RemoteMcpStore } from '@/src/shared/remote-mcp';
+import { loadRemoteMcpStore, remoteMcpStoreMutationVersion } from '@/src/shared/remote-mcp-storage';
+import type { RemoteMcpStorageArea } from '@/src/shared/remote-mcp-storage';
 import { conversationStoreAtom } from '@/src/shared/agent-conversation-tabs';
 
 export { conversationStoreAtom };
 
+const remoteMcpStoreStateAtom = atom<RemoteMcpStore>({ servers: [] });
+
 /*
  * Shared remote MCP servers, hydrated from storage. Settings mutates it and the
  * chat panel reads it at submit time, so newly added/connected servers are
- * usable without a reload.
+ * usable without a reload. Every write, including a direct `store.set`, replaces
+ * the state object so a late storage read can detect any intervening update.
  */
-export const remoteMcpStoreAtom = atom<RemoteMcpStore>({ servers: [] });
+export const remoteMcpStoreAtom = atom(
+  get => get(remoteMcpStoreStateAtom),
+  (_get, set, next: RemoteMcpStore) => {
+    set(remoteMcpStoreStateAtom, next);
+  }
+);
+
+type JotaiStore = ReturnType<typeof getDefaultStore>;
+
+interface InFlightRemoteMcpHydration {
+  readonly interests: Set<symbol>;
+  promise: Promise<RemoteMcpStore | undefined>;
+}
+
+/*
+ * Per-store coordination for the shared remote MCP atom. In-flight reads
+ * coalesce per account scope and stay registered until settlement, and a read
+ * with no interested callers left publishes nothing.
+ */
+interface RemoteMcpHydrationCoordination {
+  readonly inFlight: Map<number, InFlightRemoteMcpHydration>;
+}
+
+const remoteMcpHydrationByStore = new WeakMap<JotaiStore, RemoteMcpHydrationCoordination>();
+
+const hydrationCoordinationFor = (store: JotaiStore): RemoteMcpHydrationCoordination => {
+  let coordination = remoteMcpHydrationByStore.get(store);
+  if (coordination === undefined) {
+    coordination = { inFlight: new Map() };
+    remoteMcpHydrationByStore.set(store, coordination);
+  }
+  return coordination;
+};
+
+/* Shared writer for settings mutations and chat refresh progress/final results. */
+export const writeRemoteMcpStore = (store: JotaiStore, next: RemoteMcpStore): void => {
+  store.set(remoteMcpStoreAtom, next);
+};
+
+/*
+ * Hydrate the shared remote MCP store from storage. Returns the loaded store only
+ * when it was published; failures, cancellation, and stale reads return undefined.
+ */
+export const hydrateRemoteMcpStore = async (
+  storageArea: RemoteMcpStorageArea,
+  store: JotaiStore,
+  signal?: AbortSignal
+): Promise<RemoteMcpStore | undefined> => {
+  if (signal?.aborted === true) {
+    return undefined;
+  }
+  const coordination = hydrationCoordinationFor(store);
+  const scopeGeneration = accountScopeGeneration();
+  let entry = coordination.inFlight.get(scopeGeneration);
+  if (entry === undefined) {
+    const mutationVersion = remoteMcpStoreMutationVersion();
+    const stateSnapshot = store.get(remoteMcpStoreStateAtom);
+    const interests = new Set<symbol>();
+    const created: InFlightRemoteMcpHydration = {
+      interests,
+      promise: Promise.resolve(undefined),
+    };
+    const isCurrent = (): boolean =>
+      coordination.inFlight.get(scopeGeneration) === created &&
+      interests.size > 0 &&
+      accountScopeGeneration() === scopeGeneration &&
+      remoteMcpStoreMutationVersion() === mutationVersion &&
+      store.get(remoteMcpStoreStateAtom) === stateSnapshot;
+    coordination.inFlight.set(scopeGeneration, created);
+    created.promise = (async () => {
+      try {
+        const loaded = await loadRemoteMcpStore(storageArea);
+        if (!isCurrent()) {
+          return undefined;
+        }
+        store.set(remoteMcpStoreStateAtom, loaded);
+        return loaded;
+      } catch {
+        // A failed hydration leaves the shared store untouched and must not reject.
+        return undefined;
+      } finally {
+        if (coordination.inFlight.get(scopeGeneration) === created) {
+          coordination.inFlight.delete(scopeGeneration);
+        }
+      }
+    })();
+    entry = created;
+  }
+  const activeEntry = entry;
+  const token = Symbol();
+  activeEntry.interests.add(token);
+  const release = (): void => {
+    activeEntry.interests.delete(token);
+  };
+  if (signal === undefined) {
+    try {
+      return await activeEntry.promise;
+    } finally {
+      release();
+    }
+  }
+  signal.addEventListener('abort', release, { once: true });
+  try {
+    return await activeEntry.promise;
+  } finally {
+    signal.removeEventListener('abort', release);
+    release();
+  }
+};
 
 /*
  * Per-conversation draft text, mirrored to storage (`local:kiloAgentDrafts`) on every edit so a
@@ -111,7 +225,9 @@ export const clearPerConversationAtoms = (): void => {
   store.set(compactingConversationIdsAtom, []);
   // The shared remote MCP servers carry the previous account's credentials.
   // The next account must start from an empty store and hydrate its own.
-  store.set(remoteMcpStoreAtom, { servers: [] });
+  // Reset hydration coordination too so a late read from the prior account cannot publish.
+  hydrationCoordinationFor(store).inFlight.clear();
+  writeRemoteMcpStore(store, { servers: [] });
   /*
    * Drop the active conversation store so a different account cannot read the
    * previous account's active conversation id or mode.

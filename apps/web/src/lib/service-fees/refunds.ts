@@ -430,7 +430,11 @@ export async function observeServiceFeeCreditNote(params: {
     refundedGrossMinor: existing =>
       Math.max(
         existing.refundedGrossMinor,
-        summarizeServiceFeePreSettlementRefunds(existing).effectiveGrossMinor
+        preSettlementEffectiveGrossExcludingCreditNotes(
+          existing.metadata,
+          collected.voidedCreditNoteIds
+        ),
+        collected.allocation.productMinor + collected.allocation.feeMinor
       ),
     refundedProductMinor: applied.productMinor,
     refundedFeeMinor: applied.feeMinor,
@@ -712,6 +716,24 @@ function preSettlementEffectiveGrossMinor(metadata: ServiceFeeAssessmentMetadata
     Math.max(chargeGross, creditNoteChargeRefunded) +
     Math.max(0, creditNoteGross - creditNoteChargeRefunded)
   );
+}
+
+function preSettlementEffectiveGrossExcludingCreditNotes(
+  metadata: ServiceFeeAssessmentMetadata,
+  excludedCreditNoteIds: ReadonlySet<string>
+): number {
+  const sanitized = sanitizeServiceFeeAssessmentMetadata(metadata);
+  const ledger = sanitized[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS];
+  if (ledger && excludedCreditNoteIds.size > 0) {
+    const remainingLedger: Record<string, ServiceFeePreSettlementCreditNoteRefund> = {};
+    for (const [id, entry] of Object.entries(ledger)) {
+      if (excludedCreditNoteIds.has(id)) continue;
+      setCreditNoteLedgerEntry(remainingLedger, id, entry);
+    }
+    sanitized[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS] =
+      remainingLedger;
+  }
+  return preSettlementEffectiveGrossMinor(sanitized);
 }
 
 function capturePreSettlementCreditNoteError(
@@ -1043,9 +1065,17 @@ async function collectCreditNoteAllocations(params: {
   invoiceId: string | null;
   stripe?: ServiceFeeRefundStripeClient;
   currentCreditNote?: ServiceFeeCreditNoteObservation;
-}): Promise<{ allocation: ServiceFeeRefundAllocation; complete: boolean }> {
+}): Promise<{
+  allocation: ServiceFeeRefundAllocation;
+  complete: boolean;
+  voidedCreditNoteIds: ReadonlySet<string>;
+}> {
   if (!params.invoiceId) {
-    return { allocation: { productMinor: 0, feeMinor: 0 }, complete: false };
+    return {
+      allocation: { productMinor: 0, feeMinor: 0 },
+      complete: false,
+      voidedCreditNoteIds: new Set(),
+    };
   }
 
   const { invoiceId, stripe } = params;
@@ -1056,6 +1086,11 @@ async function collectCreditNoteAllocations(params: {
   invoiceLinesPromise?.catch(() => {});
 
   const creditNotes = await creditNotesPromise;
+  const voidedCreditNoteIds = new Set(
+    creditNotes.items
+      .filter(creditNote => creditNote.status === 'void')
+      .map(creditNote => creditNote.id)
+  );
 
   const activeCreditNotes = creditNotes.items.filter(creditNote => creditNote.status !== 'void');
   if (activeCreditNotes.length === 0) {
@@ -1063,12 +1098,14 @@ async function collectCreditNoteAllocations(params: {
       return {
         allocation: { productMinor: 0, feeMinor: 0 },
         complete: creditNotes.complete && Boolean(stripe?.invoices),
+        voidedCreditNoteIds,
       };
     }
     const invoiceLines = await invoiceLinesPromise;
     return {
       allocation: { productMinor: 0, feeMinor: 0 },
       complete: creditNotes.complete && invoiceLines.complete,
+      voidedCreditNoteIds,
     };
   }
 
@@ -1100,7 +1137,7 @@ async function collectCreditNoteAllocations(params: {
     }
   }
 
-  return { allocation: { productMinor, feeMinor }, complete };
+  return { allocation: { productMinor, feeMinor }, complete, voidedCreditNoteIds };
 }
 
 async function listInvoiceCreditNotes(

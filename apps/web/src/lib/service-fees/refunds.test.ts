@@ -1273,6 +1273,80 @@ describe('observeServiceFeeChargeRefunded', () => {
     expect(deferred.metadata).toEqual({});
   });
 
+  test('post-settlement voided credit note does not carry its ledger gross into refunded gross', async () => {
+    const store = createMemoryRefundStore();
+    await persistSettledAssessment(store);
+    const voidNote = creditNote({ id: 'cn_post_void_only', status: 'void', lines: [] });
+    await store.update(ASSESSMENT_KEY, {
+      metadata: {
+        pre_settlement_credit_note_refunds: {
+          cn_post_void_only: {
+            grossMinor: 2_000,
+            productMinor: 2_000,
+            feeMinor: 0,
+            complete: true,
+          },
+        },
+      },
+    });
+    const stripe = createStripeMock({ creditNotes: [voidNote] });
+
+    const result = await observeServiceFeeCreditNote({
+      store,
+      creditNote: voidNote,
+      stripe,
+    });
+
+    expect(result.assessment).toMatchObject({
+      refundedGrossMinor: 0,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 0,
+      metadata: {},
+    });
+  });
+
+  test('post-settlement voided credit note keeps remaining active ledger gross only', async () => {
+    const store = createMemoryRefundStore();
+    await persistSettledAssessment(store);
+    const activeNote = creditNote({
+      id: 'cn_post_active',
+      lines: [creditNoteLine('cnli_post_active', PRODUCT_LINE_ID, 3_000)],
+    });
+    const voidNote = creditNote({ id: 'cn_post_void', status: 'void', lines: [] });
+    await store.update(ASSESSMENT_KEY, {
+      metadata: {
+        pre_settlement_credit_note_refunds: {
+          cn_post_active: {
+            grossMinor: 3_000,
+            productMinor: 3_000,
+            feeMinor: 0,
+            complete: true,
+          },
+          cn_post_void: {
+            grossMinor: 2_000,
+            productMinor: 2_000,
+            feeMinor: 0,
+            complete: true,
+          },
+        },
+      },
+    });
+    const stripe = createStripeMock({ creditNotes: [activeNote, voidNote] });
+
+    const result = await observeServiceFeeCreditNote({
+      store,
+      creditNote: voidNote,
+      stripe,
+    });
+
+    expect(result.assessment).toMatchObject({
+      refundedGrossMinor: 3_000,
+      refundedProductMinor: 3_000,
+      refundedFeeMinor: 0,
+      metadata: {},
+    });
+  });
+
   test('captures non-integer pre-settlement credit-note amounts without dropping the ledger entry', async () => {
     const store = createMemoryRefundStore();
     await persistChargedAssessment(store);

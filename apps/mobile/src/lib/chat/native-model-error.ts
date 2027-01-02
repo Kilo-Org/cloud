@@ -1,6 +1,11 @@
 import { ModelError } from '@kilocode/harness-sdk';
 
 import { LocalModelError, type LocalModelProblem, localModelProblemKey } from './local-model-error';
+import {
+  ON_DEVICE_MODEL_REASONS,
+  ON_DEVICE_STATUS,
+  type OnDeviceModelReason,
+} from './on-device-model-contract';
 import { type NativeAvailability } from './native-model-client';
 
 type NativeModelProvider = 'apple' | 'android';
@@ -19,32 +24,32 @@ type NativeReasonEntry = {
  * empty-library copy would misdescribe it.
  */
 const NATIVE_REASONS = {
-  model_download_required: { problem: 'downloadRequired' },
-  model_downloading: { problem: 'downloading' },
-  model_not_ready: { problem: 'preparing' },
-  system_update_required: { problem: 'updateRequired' },
-  aicore_incompatible: { problem: 'updateRequired' },
-  apple_intelligence_disabled: { problem: 'settingsOff' },
-  device_not_eligible: { problem: 'ineligible' },
-  battery_quota_exceeded: { problem: 'quotaExhausted' },
-  check_failed: { problem: 'checkFailed' },
-  models_unreadable: { problem: 'checkFailed' },
-  unsupported_os: {
+  [ON_DEVICE_MODEL_REASONS.model_download_required]: { problem: 'downloadRequired' },
+  [ON_DEVICE_MODEL_REASONS.model_downloading]: { problem: 'downloading' },
+  [ON_DEVICE_MODEL_REASONS.model_not_ready]: { problem: 'preparing' },
+  [ON_DEVICE_MODEL_REASONS.system_update_required]: { problem: 'updateRequired' },
+  [ON_DEVICE_MODEL_REASONS.aicore_incompatible]: { problem: 'updateRequired' },
+  [ON_DEVICE_MODEL_REASONS.apple_intelligence_disabled]: { problem: 'settingsOff' },
+  [ON_DEVICE_MODEL_REASONS.device_not_eligible]: { problem: 'ineligible' },
+  [ON_DEVICE_MODEL_REASONS.battery_quota_exceeded]: { problem: 'quotaExhausted' },
+  [ON_DEVICE_MODEL_REASONS.check_failed]: { problem: 'checkFailed' },
+  [ON_DEVICE_MODEL_REASONS.models_unreadable]: { problem: 'checkFailed' },
+  [ON_DEVICE_MODEL_REASONS.unsupported_os]: {
     problem: 'unavailable',
     providerKeys: {
       apple: 'modelChat.localModels.reasons.unsupportedOs',
       android: 'modelChat.localModels.reasons.androidUnsupportedOs',
     },
   },
-  model_unavailable: {
+  [ON_DEVICE_MODEL_REASONS.model_unavailable]: {
     problem: 'unavailable',
     providerKeys: {
       android: 'modelChat.localModels.reasons.androidModelUnavailable',
     },
   },
-  busy: { problem: 'busy' },
-  background_use_blocked: { problem: 'background' },
-} as const satisfies Record<string, NativeReasonEntry>;
+  [ON_DEVICE_MODEL_REASONS.busy]: { problem: 'busy' },
+  [ON_DEVICE_MODEL_REASONS.background_use_blocked]: { problem: 'background' },
+} as const satisfies Partial<Record<OnDeviceModelReason, NativeReasonEntry>>;
 
 function reasonEntry(reason: string | undefined): NativeReasonEntry | undefined {
   if (reason === undefined || !Object.hasOwn(NATIVE_REASONS, reason)) {
@@ -74,13 +79,13 @@ type NativeAvailabilityResolution =
  * specific explanation than its problem class.
  */
 function resolveNativeAvailability(availability: NativeAvailability): NativeAvailabilityResolution {
-  if (availability.status === 'available') {
+  if (availability.status === ON_DEVICE_STATUS.available) {
     return { kind: 'available' };
   }
-  if (availability.status === 'downloadable') {
+  if (availability.status === ON_DEVICE_STATUS.downloadable) {
     return { kind: 'problem', problem: 'downloadRequired' };
   }
-  if (availability.status === 'downloading') {
+  if (availability.status === ON_DEVICE_STATUS.downloading) {
     return { kind: 'problem', problem: 'downloading' };
   }
   const { reason } = availability;

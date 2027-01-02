@@ -24,6 +24,7 @@ import { contextWindowFor, templateSupportsThinking, templateSupportsTools } fro
 import { THINKING_SWITCH_VARIANTS } from './effort';
 import { type LocalModelProvider } from './local-models';
 import { type NativeAvailability } from './native-model-client';
+import { ON_DEVICE_MODEL_REASONS, ON_DEVICE_STATUS } from './on-device-model-contract';
 
 const INDEX = 'models.json';
 
@@ -191,14 +192,18 @@ function ggufAvailability(): Promise<NativeAvailability> {
     // library: the copy has to name the failed check, not a model that is gone.
     return Promise.resolve({
       ...NO_LIMITS,
-      status: 'unavailable',
-      reason: 'models_unreadable',
+      status: ON_DEVICE_STATUS.unavailable,
+      reason: ON_DEVICE_MODEL_REASONS.models_unreadable,
     });
   }
   return Promise.resolve(
     snapshot.models.length > 0
-      ? { ...NO_LIMITS, status: 'available' }
-      : { ...NO_LIMITS, status: 'unavailable', reason: 'model_unavailable' }
+      ? { ...NO_LIMITS, status: ON_DEVICE_STATUS.available }
+      : {
+          ...NO_LIMITS,
+          status: ON_DEVICE_STATUS.unavailable,
+          reason: ON_DEVICE_MODEL_REASONS.model_unavailable,
+        }
   );
 }
 

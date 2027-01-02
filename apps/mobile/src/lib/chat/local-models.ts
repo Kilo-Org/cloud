@@ -15,6 +15,13 @@ import {
   nativeModelClient,
   type NativeModelEvent,
 } from './native-model-client';
+import {
+  ON_DEVICE_AVAILABILITY_KEYS,
+  ON_DEVICE_MODEL_REASONS,
+  ON_DEVICE_OPTIONAL_BOOLEAN_DEFAULTS,
+  ON_DEVICE_STATUS,
+  type OnDeviceAvailabilityKey,
+} from './on-device-model-contract';
 import { omittedToolsCached } from './native-tool-omission-cache';
 
 /** One on-device provider. The harness still owns the conversation; this supplies inference. */
@@ -78,8 +85,8 @@ type SystemModelModule = InstanceType<
  * device cannot run the model.
  */
 const UNANSWERED: NativeAvailability = {
-  status: 'unavailable',
-  reason: 'check_failed',
+  status: ON_DEVICE_STATUS.unavailable,
+  reason: ON_DEVICE_MODEL_REASONS.check_failed,
   modelId: '',
   contextWindow: 0,
   maxOutputTokens: 0,
@@ -103,11 +110,17 @@ function systemFacts(availability: NativeAvailability | undefined): ModelFacts {
   };
 }
 
-function sameAvailability(a: NativeAvailability, b: NativeAvailability): boolean {
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
-  for (const key of keys) {
-    const field = key as keyof NativeAvailability;
-    if (a[field] !== b[field]) {
+const optionalBooleanDefaults: Partial<Record<OnDeviceAvailabilityKey, boolean | 'strict'>> =
+  ON_DEVICE_OPTIONAL_BOOLEAN_DEFAULTS;
+
+export function sameAvailability(a: NativeAvailability, b: NativeAvailability): boolean {
+  for (const key of ON_DEVICE_AVAILABILITY_KEYS) {
+    const absentEquals = optionalBooleanDefaults[key];
+    if (absentEquals === undefined || absentEquals === 'strict') {
+      if (a[key] !== b[key]) {
+        return false;
+      }
+    } else if ((a[key] ?? absentEquals) !== (b[key] ?? absentEquals)) {
       return false;
     }
   }

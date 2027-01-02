@@ -11,6 +11,11 @@ import { z } from 'zod';
 
 import { nativeAvailabilityFailure, nativeModelFailure } from './native-model-error';
 import { cancelNative, openProvider, type Provider } from './native-round-slot';
+import {
+  ON_DEVICE_MODEL_REASONS,
+  ON_DEVICE_STATUS,
+  type OnDeviceModelStatus,
+} from './on-device-model-contract';
 import { estimatedTokens, inputTokensOf } from './native-model-usage';
 import {
   matchingToolRoundInputTokens,
@@ -27,11 +32,12 @@ export { IMAGE_NOT_SENT } from './native-request';
 
 /** What an on-device provider says about itself. Reasons are stable codes, never raw text. */
 export type NativeAvailability = {
-  readonly status: 'available' | 'unavailable' | 'downloadable' | 'downloading';
+  readonly status: OnDeviceModelStatus;
   readonly reason?: string;
   readonly modelId: string;
   readonly contextWindow: number;
   readonly maxOutputTokens: number;
+  readonly maxInputTokens?: number;
   readonly systemInstructions: boolean;
   readonly tokenCounting?: boolean;
   /** The model reads image parts. Absent means it reads none. */
@@ -87,7 +93,7 @@ const codedRejection = z.object({ code: z.string() });
 const TOOLS_CLOSED =
   'No tool can run for the rest of this answer. Answer now with the results you already have.';
 
-const TRANSIENT_REASON = 'token_generation_failed';
+const TRANSIENT_REASON = ON_DEVICE_MODEL_REASONS.token_generation_failed;
 let sequence = 0;
 
 function nextRequestId(): string {
@@ -134,7 +140,7 @@ function answer(
     // request has nothing that answers it. Refuse rather than cancel it or
     // steal its slot. The slot is untouched for the round that owns it.
     if (held !== undefined && resumption === undefined && !abandoned) {
-      return Effect.fail(nativeModelFailure('busy', false));
+      return Effect.fail(nativeModelFailure(ON_DEVICE_MODEL_REASONS.busy, false));
     }
     // The round this request answers — or replaces — starts here, so the bridge
     // is free again until that round asks for tools itself.
@@ -161,7 +167,7 @@ function answer(
     };
     const failOrRetry = (reason: string | undefined) => {
       if (
-        (reason === TRANSIENT_REASON || reason === 'empty_response') &&
+        (reason === TRANSIENT_REASON || reason === ON_DEVICE_MODEL_REASONS.empty_response) &&
         output === '' &&
         retries > 0
       ) {
@@ -173,7 +179,7 @@ function answer(
     };
     const finish = async (done: Extract<NativeModelEvent, { kind: 'done' }>) => {
       if (!hasPreviousText && output.trim() === '') {
-        fail('empty_response');
+        fail(ON_DEVICE_MODEL_REASONS.empty_response);
         return;
       }
       state = 'finishing';
@@ -275,16 +281,12 @@ function answer(
       }
     };
     const generate = async () => {
-      try {
-        await bridge.generate({ ...native, id });
-        // A bridge resolves only after it emitted its terminal event. A resolve
-        // with none is a bridge defect: failing is what releases the caller
-        // instead of leaving the answer streaming forever.
-        if (state === 'running') {
-          fail('missing_terminal_event');
-        }
-      } catch (error) {
-        rejected(error);
+      await bridge.generate({ ...native, id }).catch(rejected);
+      // A bridge resolves only after it emitted its terminal event. A resolve
+      // with none is a bridge defect: failing is what releases the caller
+      // instead of leaving the answer streaming forever.
+      if (state === 'running') {
+        fail('missing_terminal_event');
       }
     };
     const run = async () => {
@@ -344,14 +346,11 @@ export function nativeModelClient(bridge: NativeModelBridge): ModelClientService
     stream: request =>
       Stream.unwrap(
         Effect.tryPromise({
-          try: async () => {
-            const availability = await bridge.availability();
-            return availability;
-          },
-          catch: () => nativeModelFailure('check_failed', false),
+          try: () => bridge.availability(),
+          catch: () => nativeModelFailure(ON_DEVICE_MODEL_REASONS.check_failed, false),
         }).pipe(
           Effect.filterOrFail(
-            availability => availability.status === 'available',
+            availability => availability.status === ON_DEVICE_STATUS.available,
             availability => nativeAvailabilityFailure(availability)
           ),
           Effect.map(availability => answer(provider, availability, request))

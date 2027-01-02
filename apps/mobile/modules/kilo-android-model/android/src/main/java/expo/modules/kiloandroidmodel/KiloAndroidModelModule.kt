@@ -41,18 +41,20 @@ class KiloAndroidModelModule : Module() {
         foreground = false
         // Inference is foreground-only. The system-managed download is not
         // inference, so leaving the app does not abort it.
-        if (active?.isDownload == false) stopActive("background_use_blocked")
+        if (active?.isDownload == false) {
+          stopActive(OnDeviceModelContract.REASON_BACKGROUND_USE_BLOCKED)
+        }
       }
     }
     OnActivityDestroys {
       scope.launch {
         foreground = false
-        stopActive("released")
+        stopActive(OnDeviceModelContract.REASON_RELEASED)
       }
     }
     OnDestroy {
       scope.launch {
-        stopActive("released")
+        stopActive(OnDeviceModelContract.REASON_RELEASED)
         scope.cancel()
       }
     }
@@ -90,7 +92,7 @@ class KiloAndroidModelModule : Module() {
           promise.resolve(null)
         }
       ) { operation ->
-        if (id.isEmpty()) throw ModelFailure("invalid_request")
+        if (id.isEmpty()) throw ModelFailure(OnDeviceModelContract.REASON_INVALID_REQUEST)
         createBackend(operation).generate(ModelRequest.parse(request)) { text ->
           appendDelta(operation, text)
         }
@@ -100,14 +102,14 @@ class KiloAndroidModelModule : Module() {
     AsyncFunction("cancel") { id: String, promise: Promise ->
       enqueue(promise) {
         val matched = active?.id == id
-        if (matched) stopActive("cancelled")
+        if (matched) stopActive(OnDeviceModelContract.REASON_CANCELLED)
         promise.resolve(matched)
       }
     }
 
     AsyncFunction("release") { promise: Promise ->
       enqueue(promise) {
-        stopActive("released")
+        stopActive(OnDeviceModelContract.REASON_RELEASED)
         promise.resolve(null)
       }
     }
@@ -129,13 +131,15 @@ class KiloAndroidModelModule : Module() {
       // Reject rather than queue or overwrite a live inference. The rejected
       // promise is the busy result; don't send an error under a reused live id.
       if (active != null) {
-        promise.reject("busy", "busy", null)
+        promise.reject(OnDeviceModelContract.REASON_BUSY, OnDeviceModelContract.REASON_BUSY, null)
         return@enqueue
       }
       val operation = Operation(promise, id, isDownload, currentCoroutineContext()[Job]!!)
       active = operation
       try {
-        if (!foreground) throw ModelFailure("background_use_blocked")
+        if (!foreground) {
+          throw ModelFailure(OnDeviceModelContract.REASON_BACKGROUND_USE_BLOCKED)
+        }
         val result = body(operation)
         currentCoroutineContext().ensureActive()
         if (!operation.terminal) {
@@ -144,12 +148,12 @@ class KiloAndroidModelModule : Module() {
           complete(result)
         }
       } catch (error: CancellationException) {
-        fail(operation, "cancelled")
+        fail(operation, OnDeviceModelContract.REASON_CANCELLED)
       } catch (error: Exception) {
         fail(
           operation,
           (error as? ModelFailure)?.reason
-            ?: operation.backend?.classify(error) ?: "provider_error",
+            ?: operation.backend?.classify(error) ?: OnDeviceModelContract.REASON_PROVIDER_ERROR,
           flushPending = true
         )
       } finally {
@@ -161,12 +165,14 @@ class KiloAndroidModelModule : Module() {
   }
 
   private suspend fun availability(): Map<String, Any> {
-    if (Build.VERSION.SDK_INT < 26) return unavailableAvailability("unsupported_os")
+    if (Build.VERSION.SDK_INT < 26) {
+      return unavailableAvailability(OnDeviceModelContract.REASON_UNSUPPORTED_OS)
+    }
     // Like createBackend: the kept ML Kit class loads only after the SDK guard.
     val backend = try {
       MlKitPromptBackend()
     } catch (error: Exception) {
-      return unavailableAvailability("provider_error")
+      return unavailableAvailability(OnDeviceModelContract.REASON_PROVIDER_ERROR)
     }
     return try {
       backend.availability()
@@ -180,7 +186,7 @@ class KiloAndroidModelModule : Module() {
   }
 
   private fun createBackend(operation: Operation): PromptBackend {
-    if (Build.VERSION.SDK_INT < 26) throw ModelFailure("unsupported_os")
+    if (Build.VERSION.SDK_INT < 26) throw ModelFailure(OnDeviceModelContract.REASON_UNSUPPORTED_OS)
     // The kept implementation class is first loaded here, AFTER the SDK guard.
     // Neither this module's fields nor PromptBackend reference any ML Kit type.
     return MlKitPromptBackend().also { operation.backend = it }
@@ -188,7 +194,7 @@ class KiloAndroidModelModule : Module() {
 
   private fun enqueue(promise: Promise, action: suspend () -> Unit) {
     if (!scope.isActive) {
-      promise.reject("released", "released", null)
+      promise.reject(OnDeviceModelContract.REASON_RELEASED, OnDeviceModelContract.REASON_RELEASED, null)
       return
     }
     scope.launch { action() }

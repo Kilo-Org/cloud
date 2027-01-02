@@ -13,6 +13,7 @@ import {
   type EnvironmentRepositoryIdentity,
 } from './environment-contracts';
 import { OPEN_SETUP_RUN_STATUSES } from './environment-setup-contracts';
+import { buildOwnerCondition } from './profile-utils';
 
 /**
  * Finding environments. A V1 environment holds one repository in its identity
@@ -21,17 +22,13 @@ import { OPEN_SETUP_RUN_STATUSES } from './environment-setup-contracts';
  * row that contain the same repository are both found.
  */
 
-export function buildEnvironmentOwnershipCondition(owner: EnvironmentOwner) {
-  return owner.type === 'user'
-    ? eq(cloud_agent_environments.owned_by_user_id, owner.id)
-    : eq(cloud_agent_environments.owned_by_organization_id, owner.id);
+export function buildEnvironmentOwnershipCondition(owner: EnvironmentOwner): SQL {
+  return buildOwnerCondition(cloud_agent_environments, owner);
 }
 
 /** The same ownership alternative applied to setup runs. */
-export function setupRunOwnershipCondition(owner: EnvironmentOwner) {
-  return owner.type === 'user'
-    ? eq(cloud_agent_environment_setup_runs.owned_by_user_id, owner.id)
-    : eq(cloud_agent_environment_setup_runs.owned_by_organization_id, owner.id);
+export function setupRunOwnershipCondition(owner: EnvironmentOwner): SQL {
+  return buildOwnerCondition(cloud_agent_environment_setup_runs, owner);
 }
 
 /**

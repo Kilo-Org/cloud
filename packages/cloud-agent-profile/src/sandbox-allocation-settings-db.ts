@@ -12,10 +12,6 @@ export type SandboxAllocationSettingRow = {
 
 const t = cloud_agent_sandbox_allocation_settings;
 
-function ownerCondition(owner: ProfileOwner) {
-  return buildOwnerCondition(t, owner);
-}
-
 export async function selectAllocationSettings(
   db: ProfileDatabase,
   owner: ProfileOwner
@@ -28,7 +24,7 @@ export async function selectAllocationSettings(
       allocation: t.allocation,
     })
     .from(t)
-    .where(ownerCondition(owner));
+    .where(buildOwnerCondition(t, owner));
 }
 
 export async function selectRepoAllocation(
@@ -47,7 +43,7 @@ export async function selectRepoAllocation(
     .from(t)
     .where(
       and(
-        ownerCondition(owner),
+        buildOwnerCondition(t, owner),
         eq(t.repository_full_name, repositoryFullName),
         eq(t.repository_platform, repositoryPlatform)
       )
@@ -63,7 +59,7 @@ export async function countRepoAllocations(
   const [row] = await db
     .select({ n: count() })
     .from(t)
-    .where(and(ownerCondition(owner), isNotNull(t.repository_full_name)));
+    .where(and(buildOwnerCondition(t, owner), isNotNull(t.repository_full_name)));
   return Number(row.n);
 }
 
@@ -94,7 +90,7 @@ export async function selectAllocationCandidates(
       allocation: t.allocation,
     })
     .from(t)
-    .where(and(ownerCondition(owner), candidate));
+    .where(and(buildOwnerCondition(t, owner), candidate));
 }
 
 export async function upsertContextAllocation(
@@ -161,7 +157,7 @@ export async function deleteContextAllocation(
   db: ProfileDatabase,
   owner: ProfileOwner
 ): Promise<void> {
-  await db.delete(t).where(and(ownerCondition(owner), isNull(t.repository_full_name)));
+  await db.delete(t).where(and(buildOwnerCondition(t, owner), isNull(t.repository_full_name)));
 }
 
 export async function deleteRepoAllocation(
@@ -174,7 +170,7 @@ export async function deleteRepoAllocation(
     .delete(t)
     .where(
       and(
-        ownerCondition(owner),
+        buildOwnerCondition(t, owner),
         eq(t.repository_full_name, repositoryFullName),
         eq(t.repository_platform, repositoryPlatform)
       )

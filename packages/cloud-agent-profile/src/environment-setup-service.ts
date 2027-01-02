@@ -72,6 +72,7 @@ import {
   type NetworkSecretWrites,
 } from './network-secret-storage';
 import { presealSecrets, sealsWithKms, type SecretEncryption } from './secret-sealing';
+import { buildOwnerColumns } from './profile-utils';
 
 export type EnvironmentSetupStatusReason = (typeof ENVIRONMENT_SETUP_STATUS_REASONS)[number];
 
@@ -571,8 +572,7 @@ export async function createSetupRunWithDraft(
     const [run] = await tx
       .insert(runs)
       .values({
-        owned_by_user_id: input.owner.type === 'user' ? input.owner.id : null,
-        owned_by_organization_id: input.owner.type === 'organization' ? input.owner.id : null,
+        ...buildOwnerColumns(input.owner),
         created_by_user_id: input.createdByUserId,
         draft_environment_id: draftEnvironmentId,
         target_environment_id: target?.id ?? null,

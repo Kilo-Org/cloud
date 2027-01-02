@@ -16,6 +16,7 @@ import { credentialFreeGitUrl } from '../control/git-credentials.js';
 import { createOutputRedactor } from '../redact-output.js';
 import { matchesProviderReviewRef } from '../../../src/shared/git-branch.js';
 import { isSyntheticReviewRef } from '../git-review-ref.js';
+import { HARDENED_GIT_COMMAND_ENV } from './workload-identity.js';
 import {
   SETUP_COMMAND_HARD_TIMEOUT_MS,
   SETUP_COMMAND_INACTIVITY_TIMEOUT_MS,
@@ -171,8 +172,7 @@ const GIT_LFS_DISABLE_ENTRIES = [
 export function withGitLfsDisabledEnv(env: Record<string, string>): Record<string, string> {
   const result: Record<string, string> = {
     ...env,
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: '/dev/null',
+    ...HARDENED_GIT_COMMAND_ENV,
     GIT_LFS_SKIP_SMUDGE: '1',
   };
   const rawCount = env.GIT_CONFIG_COUNT;

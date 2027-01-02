@@ -173,6 +173,24 @@ export const WORKLOAD_HARDENED_GIT_CONFIG_ARGS = [
   'core.hooksPath=/dev/null',
 ] as const;
 
+/**
+ * Hardened Git environment shared by wrapper-constructed environments: ignore
+ * system Git config and never block on interactive credential prompts.
+ */
+export const HARDENED_GIT_ENV = {
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_TERMINAL_PROMPT: '0',
+} as const;
+
+/**
+ * Hardened Git environment for wrapper-spawned internal Git commands: also
+ * ignore the user's global Git config.
+ */
+export const HARDENED_GIT_COMMAND_ENV = {
+  ...HARDENED_GIT_ENV,
+  GIT_CONFIG_GLOBAL: '/dev/null',
+} as const;
+
 /** Wraps `node:child_process.spawn` to drop privileges to `workload`. */
 export function createWorkloadSpawn(
   workload: WorkloadIdentity,
@@ -227,9 +245,7 @@ export function hardenedWorkloadGitOptions(
       ? {
           ...env,
           ...(env.HOME === undefined && workload !== undefined ? { HOME: workload.home } : {}),
-          GIT_CONFIG_NOSYSTEM: '1',
-          GIT_CONFIG_GLOBAL: '/dev/null',
-          GIT_TERMINAL_PROMPT: '0',
+          ...HARDENED_GIT_COMMAND_ENV,
           GIT_SSH: undefined,
           GIT_SSH_COMMAND: undefined,
         }
@@ -237,15 +253,11 @@ export function hardenedWorkloadGitOptions(
         ? {
             PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
             HOME: workload.home,
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_CONFIG_GLOBAL: '/dev/null',
-            GIT_TERMINAL_PROMPT: '0',
+            ...HARDENED_GIT_COMMAND_ENV,
           }
         : {
             ...process.env,
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_CONFIG_GLOBAL: '/dev/null',
-            GIT_TERMINAL_PROMPT: '0',
+            ...HARDENED_GIT_COMMAND_ENV,
             GIT_SSH: undefined,
             GIT_SSH_COMMAND: undefined,
           };
@@ -269,8 +281,7 @@ export async function runWorkloadGit(
       env: {
         PATH: executablePath ?? '/usr/local/bin:/usr/bin:/bin',
         HOME: workload.home,
-        GIT_CONFIG_NOSYSTEM: '1',
-        GIT_TERMINAL_PROMPT: '0',
+        ...HARDENED_GIT_ENV,
       },
       spawn: createWorkloadSpawn(workload),
     });

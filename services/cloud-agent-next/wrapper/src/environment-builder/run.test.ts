@@ -999,6 +999,7 @@ describe('builder setup environment', () => {
       XDG_RUNTIME_DIR: '/home/abc/.run',
       KILO_PLATFORM: 'cloud-agent',
       ...SYSTEM_GIT_CONFIG_ENV,
+      GIT_CONFIG_NOSYSTEM: '1',
       GIT_TERMINAL_PROMPT: '0',
       KILO_ENVIRONMENT_BUILD: '1',
     });

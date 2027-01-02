@@ -25,6 +25,7 @@ import {
   createWorkloadSpawn,
   grantWorkloadReadAccess,
   separatesFromWrapper,
+  HARDENED_GIT_COMMAND_ENV,
   WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
   type WorkloadIdentity,
 } from './control-plane/workload-identity.js';
@@ -42,10 +43,8 @@ import {
 } from './utils.js';
 
 const ISOLATED_GIT_ENV: NodeJS.ProcessEnv = {
-  GIT_CONFIG_NOSYSTEM: '1',
-  GIT_CONFIG_GLOBAL: '/dev/null',
+  ...HARDENED_GIT_COMMAND_ENV,
   GIT_ATTR_NOSYSTEM: '1',
-  GIT_TERMINAL_PROMPT: '0',
   GIT_NO_REPLACE_OBJECTS: '1',
   GIT_LFS_SKIP_SMUDGE: '1',
 };

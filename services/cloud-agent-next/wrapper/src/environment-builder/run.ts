@@ -32,7 +32,11 @@ import {
   type ExecResult,
   type GitOptions,
 } from '../utils.js';
-import { WORKLOAD_HARDENED_GIT_CONFIG_ARGS } from '../control-plane/workload-identity.js';
+import {
+  HARDENED_GIT_COMMAND_ENV,
+  HARDENED_GIT_ENV,
+  WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
+} from '../control-plane/workload-identity.js';
 import {
   LOCAL_GIT_TIMEOUT_MS,
   type RepositoryPreparation,
@@ -98,7 +102,7 @@ export function builderSetupEnvironment(input: {
     ...fixedHomeEnvironment(input.directory, input.home),
     ...SYSTEM_GIT_CONFIG_ENV,
     ...(input.isV2 ? MULTI_MEMBER_GIT_CREDENTIAL_ENV : {}),
-    GIT_TERMINAL_PROMPT: '0',
+    ...HARDENED_GIT_ENV,
     KILO_ENVIRONMENT_BUILD: '1',
   };
 }
@@ -173,10 +177,8 @@ const BUILDER_GIT_CONFIG_ARGS = [
 function builderGitCommandEnvironment(env: Record<string, string>): Record<string, string> {
   return {
     ...(env.PATH === undefined ? {} : { PATH: env.PATH }),
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: '/dev/null',
+    ...HARDENED_GIT_COMMAND_ENV,
     GIT_ATTR_NOSYSTEM: '1',
-    GIT_TERMINAL_PROMPT: '0',
     GIT_NO_REPLACE_OBJECTS: '1',
     GIT_LFS_SKIP_SMUDGE: '1',
   };

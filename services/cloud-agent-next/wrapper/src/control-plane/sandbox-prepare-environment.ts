@@ -3,6 +3,7 @@ import { SYSTEM_GIT_CONFIG_ENV } from '../../../src/shared/runtime-environment.j
 import { withGitLfsDisabledEnv } from './repository-preparation.js';
 import { networkEnvironment, workloadEnvironment } from './sandbox-exec.js';
 import { fixedHomeEnvironment } from './workspace-home.js';
+import { HARDENED_GIT_COMMAND_ENV, HARDENED_GIT_ENV } from './workload-identity.js';
 
 export function sandboxPreparationEnvironments(
   spec: Pick<ControlPlaneRouteSpec, 'directory' | 'env'>,
@@ -21,13 +22,12 @@ export function sandboxPreparationEnvironments(
       PATH: inherited.PATH ?? '/usr/local/bin:/usr/bin:/bin',
       HOME: privateHome,
       ...SYSTEM_GIT_CONFIG_ENV,
-      GIT_TERMINAL_PROMPT: '0',
+      ...HARDENED_GIT_COMMAND_ENV,
     }),
     setupEnv: {
       ...workload,
       ...fixedHomeEnvironment(spec.directory, workloadHome),
-      GIT_CONFIG_NOSYSTEM: '1',
-      GIT_TERMINAL_PROMPT: '0',
+      ...HARDENED_GIT_ENV,
     },
   };
 }

@@ -8,6 +8,7 @@ import type {
 } from '../../../src/shared/worktree-git-operations.js';
 import { git, type ExecResult, type ProcessOptions } from '../utils.js';
 import {
+  HARDENED_GIT_COMMAND_ENV,
   WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
   createWorkloadSpawn,
   separatesFromWrapper,
@@ -336,9 +337,7 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
       ? {
           ...stripRepositorySelectionGitEnv(baseEnv),
           ...(baseEnv.HOME === undefined && workload !== undefined ? { HOME: workload.home } : {}),
-          GIT_CONFIG_NOSYSTEM: '1',
-          GIT_CONFIG_GLOBAL: '/dev/null',
-          GIT_TERMINAL_PROMPT: '0',
+          ...HARDENED_GIT_COMMAND_ENV,
           GIT_SSH: undefined,
           GIT_SSH_COMMAND: undefined,
         }
@@ -346,14 +345,10 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
         ? {
             PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
             HOME: workload.home,
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_CONFIG_GLOBAL: '/dev/null',
-            GIT_TERMINAL_PROMPT: '0',
+            ...HARDENED_GIT_COMMAND_ENV,
           }
         : {
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_CONFIG_GLOBAL: '/dev/null',
-            GIT_TERMINAL_PROMPT: '0',
+            ...HARDENED_GIT_COMMAND_ENV,
             GIT_SSH: undefined,
             GIT_SSH_COMMAND: undefined,
           };

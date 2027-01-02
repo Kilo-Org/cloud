@@ -34,6 +34,7 @@ import {
   type WorktreeRecovery,
 } from '../../../src/shared/worktree-changes-wire.js';
 import {
+  HARDENED_GIT_COMMAND_ENV,
   WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
   createWorkloadSpawn,
   grantWorkloadReadAccess,
@@ -382,9 +383,7 @@ async function collectWorktree(
         ? { HOME: workload.home }
         : {}),
       PATH: preparedEnvironment?.PATH ?? process.env.PATH,
-      GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: '/dev/null',
-      GIT_TERMINAL_PROMPT: '0',
+      ...HARDENED_GIT_COMMAND_ENV,
       GIT_NO_REPLACE_OBJECTS: '1',
       GIT_LITERAL_PATHSPECS: '1',
       GIT_SSH: undefined,

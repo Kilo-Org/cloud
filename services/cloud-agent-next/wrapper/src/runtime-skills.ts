@@ -25,6 +25,7 @@ import {
   writeTrustedFileAt,
 } from './control-plane/sandbox-files.js';
 import { createSafeProcessDiagnostic, runProcess } from './utils.js';
+import { HARDENED_GIT_ENV } from './control-plane/workload-identity.js';
 import { workspaceBootstrapError } from './bootstrap-error.js';
 
 export const MAX_CONCURRENT_REMOTE_SKILL_INSTALLS = 4;
@@ -717,7 +718,7 @@ async function installSkillsShSkill(
             pnpm_config_dlx_cache_max_age: String(Math.floor(cacheTtlMs / 60_000)),
             CI: '1',
             DISABLE_TELEMETRY: '1',
-            GIT_TERMINAL_PROMPT: '0',
+            ...HARDENED_GIT_ENV,
           },
           timeoutMs: 60_000,
           maxOutputBytes: 8_192,

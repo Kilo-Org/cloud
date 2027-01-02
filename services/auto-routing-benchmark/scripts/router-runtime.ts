@@ -21,9 +21,7 @@ import {
   AutoRouterSchema,
   AutoRoutingDecisionResponseSchema,
   buildRoutingConstraints,
-  detectRequiredInputModalities,
-  estimateRoutingTokens,
-  normalizeClassifierInput,
+  normalizeRoutingRequest,
   resolveRouterSnapshot,
   type AutoRouter,
   type MirrorPayload,
@@ -810,18 +808,17 @@ async function createRuntime(options: {
     bodyBytes: number;
   } {
     const body = { model: `kilo-auto/${input.router}`, messages: input.messages };
-    const normalized = normalizeClassifierInput('chat_completions', body);
+    const normalized = normalizeRoutingRequest('chat_completions', body);
     if (!normalized) {
       throw new HttpError(400, { error: 'messages_not_classifiable' });
     }
-    const requiredInputModalities = detectRequiredInputModalities(body);
-    const promptTokensEstimate = estimateRoutingTokens(body);
+    const { input: classifierInput, requiredInputModalities, promptTokensEstimate } = normalized;
     const bodyBytes = Buffer.byteLength(JSON.stringify(body));
     const constraints = buildRoutingConstraints({ requiredInputModalities, promptTokensEstimate });
     return {
       bodyBytes,
       payload: {
-        input: normalized,
+        input: classifierInput,
         router: input.router,
         ...(constraints ? { constraints } : {}),
         userId: `benchmark-run:${input.runId}`,

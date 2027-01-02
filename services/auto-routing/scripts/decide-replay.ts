@@ -7,10 +7,8 @@ import { parseArgs } from 'node:util';
 import {
   AUTO_ROUTING_PRODUCTION_ORIGIN,
   buildRoutingConstraints,
-  detectRequiredInputModalities,
-  estimateRoutingTokens,
   MirrorPayloadSchema,
-  normalizeClassifierInput,
+  normalizeRoutingRequest,
   type MirrorPayload,
 } from '@kilocode/auto-routing-contracts';
 import {
@@ -81,10 +79,9 @@ export function decidePayload(
   body: ChatBody,
   identity: { userId: string; sessionId: string; machineId: string }
 ): MirrorPayload {
-  const input = normalizeClassifierInput('chat_completions', body);
-  if (!input) throw new Error('Could not normalize the synthetic request');
-  const requiredInputModalities = detectRequiredInputModalities(body);
-  const promptTokensEstimate = estimateRoutingTokens(body);
+  const normalized = normalizeRoutingRequest('chat_completions', body);
+  if (!normalized) throw new Error('Could not normalize the synthetic request');
+  const { input, requiredInputModalities, promptTokensEstimate } = normalized;
   const constraints = buildRoutingConstraints({ requiredInputModalities, promptTokensEstimate });
   return MirrorPayloadSchema.parse({
     input,

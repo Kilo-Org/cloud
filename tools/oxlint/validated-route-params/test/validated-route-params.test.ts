@@ -51,7 +51,13 @@ function expectedReportedLines(fixture: string): number[] {
     .flatMap((line, index) => (line.endsWith('// reported') ? [index + 1] : []));
 }
 
-async function assertReportsOnlyMarkedLines(fixture: string): Promise<void> {
+async function assertReportsOnlyMarkedLines(
+  fixture: string,
+  expectedRule: { readonly code: string; readonly message: string } = {
+    code: 'validated-route-params(require-parsed-param)',
+    message: 'parseParam',
+  }
+): Promise<void> {
   const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
   const expected = expectedReportedLines(fixture);
   const { exitCode, stdout } = await runOxlint(fixture);
@@ -60,8 +66,7 @@ async function assertReportsOnlyMarkedLines(fixture: string): Promise<void> {
   assert.ok(
     report.diagnostics.every(
       diagnostic =>
-        diagnostic.code === 'validated-route-params(require-parsed-param)' &&
-        diagnostic.message.includes('parseParam')
+        diagnostic.code === expectedRule.code && diagnostic.message.includes(expectedRule.message)
     )
   );
   assert.deepEqual(
@@ -86,6 +91,14 @@ test('reports a required inline string param even outside a bracketed route file
 test('reports optional identifier query params used without a validator', async () => {
   assert.equal(expectedReportedLines('optional-id.tsx').length, 4);
   await assertReportsOnlyMarkedLines('optional-id.tsx');
+});
+
+test('reports raw dynamic segments in Href templates and accepts encoded ones', async () => {
+  assert.equal(expectedReportedLines('encoded-route-segment.tsx').length, 4);
+  await assertReportsOnlyMarkedLines('encoded-route-segment.tsx', {
+    code: 'validated-route-params(require-encoded-route-segment)',
+    message: 'encodeRouteSegment',
+  });
 });
 
 test('accepts parser helpers, safeParse, optional query params, catch-all params, and other hooks', async () => {

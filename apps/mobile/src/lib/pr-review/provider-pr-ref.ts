@@ -35,7 +35,7 @@ import {
   parseProviderPrNumber,
   splitHttpUrl,
 } from '@/lib/pr-review/provider-pr-url';
-import { parseParam } from '@/lib/route-params';
+import { encodeRouteSegment, parseParam } from '@/lib/route-params';
 import { PULL_REQUEST_HREF_PREFIX } from '@/lib/system-search-families';
 
 export { providerPrRefKey, type GitHubPrRef, type ProviderPrPlatform, type ProviderPrRef };
@@ -275,7 +275,7 @@ function providerPrHref(
   if (ref.platform === 'github') {
     return `${PULL_REQUEST_HREF_PREFIX}${encoded}${suffix}${search}` as Href;
   }
-  return `${PULL_REQUEST_HREF_PREFIX}${platform}/${encoded}${suffix}${search}` as Href;
+  return `${PULL_REQUEST_HREF_PREFIX}${encodeRouteSegment(platform)}/${encoded}${suffix}${search}` as Href;
 }
 
 /**

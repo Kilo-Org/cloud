@@ -271,7 +271,7 @@ export function getProfileOverviewPath(
   options: ProfileOverviewPathOptions = {}
 ): Href {
   const stack = options.stack ?? 'profileTab';
-  return `${PROFILE_ROOTS[stack]}/${profileId}${profileContextQuery(options.organizationId, options.openedFrom)}` as Href;
+  return `${PROFILE_ROOTS[stack]}/${encodeRouteSegment(profileId)}${profileContextQuery(options.organizationId, options.openedFrom)}` as Href;
 }
 
 /** The Stack and organization a section route carries. */
@@ -291,7 +291,7 @@ function profileSectionPath(
   context: ProfileSectionContext
 ): Href {
   const { organizationId, stack } = context;
-  return `${PROFILE_ROOTS[stack]}/${profileId}/${segment}${profileContextQuery(organizationId)}` as Href;
+  return `${PROFILE_ROOTS[stack]}/${encodeRouteSegment(profileId)}/${encodeRouteSegment(segment)}${profileContextQuery(organizationId)}` as Href;
 }
 
 /** The profile editor's Variables tab. */

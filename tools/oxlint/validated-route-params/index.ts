@@ -1,6 +1,8 @@
 import { defineRule, eslintCompatPlugin } from '@oxlint/plugins';
 import type { ESTree, Scope, SourceCode, Variable } from '@oxlint/plugins';
 
+import { requireEncodedRouteSegmentRule } from './rules/require-encoded-route-segment.ts';
+
 const HOOK_NAMES = new Set(['useLocalSearchParams', 'useGlobalSearchParams']);
 const NON_VALIDATING_PARSERS = new Set(['parseInt', 'parseFloat']);
 
@@ -427,6 +429,7 @@ const validatedRouteParamsPlugin = eslintCompatPlugin({
   meta: { name: 'validated-route-params' },
   rules: {
     'require-parsed-param': requireParsedParamRule,
+    'require-encoded-route-segment': requireEncodedRouteSegmentRule,
   },
 });
 

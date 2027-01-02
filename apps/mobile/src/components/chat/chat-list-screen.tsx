@@ -31,6 +31,7 @@ import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-s
 import { useEffectiveTabBarHeight } from '@/lib/tab-bar-clearance';
 import { useOrganization } from '@/lib/organization-context';
 import { useLocalResetNotice } from '@/lib/persist/use-local-reset-notice';
+import { encodeRouteSegment } from '@/lib/route-params';
 
 import { BetaPill } from './beta-pill';
 import { ChatRow } from './chat-row';
@@ -138,7 +139,7 @@ function ScopedChatListScreen() {
         });
         // Whatever the last attempt failed with is moot once a chat starts.
         toast.dismiss('chat-start-failed');
-        router.push(`/(app)/(tabs)/(4_chat)/${sessionId}` as Href);
+        router.push(`/(app)/(tabs)/(4_chat)/${encodeRouteSegment(sessionId)}` as Href);
       } catch (error) {
         /* Starting the chat or opening its session failed. Saying nothing would
            read as a button that does not work, and a toast that dismissed itself
@@ -162,7 +163,7 @@ function ScopedChatListScreen() {
 
   const open = useCallback(
     (sessionId: string) => {
-      router.push(`/(app)/(tabs)/(4_chat)/${sessionId}` as Href);
+      router.push(`/(app)/(tabs)/(4_chat)/${encodeRouteSegment(sessionId)}` as Href);
     },
     [router]
   );

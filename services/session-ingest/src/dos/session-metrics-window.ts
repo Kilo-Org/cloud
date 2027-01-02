@@ -1,4 +1,4 @@
-import { and, inArray, lt, sql } from 'drizzle-orm';
+import { and, desc, inArray, lt, ne, sql } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 
 import { ingestItems } from '../db/sqlite-schema';
@@ -17,14 +17,7 @@ export const SESSION_METRICS_WINDOW_MAX_BYTES = 8 * 1024 * 1024;
  * toward the row ceiling.
  */
 export const SESSION_METRICS_WINDOW_MAX_ROW_BYTES = 1024 * 1024;
-/**
- * Bodies up to this size travel with the bounded scan: even a full row ceiling of them stays
- * within the byte budget. Larger bodies are measured in SQL and fetched only for the rows the
- * budget selects, so the isolate never holds more than the budget in row bodies.
- */
-export const SESSION_METRICS_WINDOW_INLINE_BODY_BYTES = Math.floor(
-  SESSION_METRICS_WINDOW_MAX_BYTES / SESSION_METRICS_WINDOW_MAX_ROWS
-);
+const SESSION_METRICS_WINDOW_BATCH_ROWS = 16;
 
 /**
  * The single-row items that carry the metrics anchors: the session time window and the platform
@@ -61,107 +54,114 @@ type ScannedRow = {
   item_data: string;
 };
 
-type WindowScanRow = ScannedRow & {
-  body_bytes: number;
-  dropped: number;
-};
-
 /**
- * A row whose body the scan projects away: R2-offloaded, larger than the per-row ceiling, or
- * empty. Its row still counts toward the row ceiling and marks the read partial, but the
- * isolate never receives a body it cannot use.
- */
-const droppedBodySql = sql`(
-  ${ingestItems.item_data_r2_key} IS NOT NULL
-  OR length(CAST(${ingestItems.item_data} AS BLOB)) > ${SESSION_METRICS_WINDOW_MAX_ROW_BYTES}
-  OR ${ingestItems.item_data} = ''
-)`;
-
-/**
- * The scan projects a body to the empty string when it is R2-offloaded or larger than
- * `SESSION_METRICS_WINDOW_MAX_ROW_BYTES`; the isolate never receives such a body whole.
- * `body_bytes` carries the SQLite BLOB byte length the projection already measures, so the
- * byte ceiling needs no JavaScript encoding of the row body.
+ * The metadata scan measures each body's SQLite BLOB byte length once, so the byte ceiling
+ * needs no JavaScript encoding of the row body. It never selects the body itself: bodies are
+ * fetched only for the rows that fit the budget, keeping peak body retention within it.
  */
 function windowColumns() {
   return {
     id: ingestItems.id,
     item_id: ingestItems.item_id,
     item_type: ingestItems.item_type,
-    item_data: sql<string>`CASE
-      WHEN ${droppedBodySql} THEN ''
-      ELSE ${ingestItems.item_data}
-    END`,
+    item_data_r2_key: ingestItems.item_data_r2_key,
     body_bytes: sql<number>`CASE
-      WHEN ${droppedBodySql} THEN 0
+      WHEN ${ingestItems.item_data_r2_key} IS NOT NULL THEN 0
       ELSE length(CAST(${ingestItems.item_data} AS BLOB))
     END`,
   };
 }
 
+/**
+ * Anchor bodies are single metadata rows, so they travel with the lookup. A body the projection
+ * excludes (R2-offloaded or larger than `SESSION_METRICS_WINDOW_MAX_ROW_BYTES`) is blanked; the
+ * isolate never receives such a body whole.
+ */
+function anchorColumns() {
+  return {
+    id: ingestItems.id,
+    item_id: ingestItems.item_id,
+    item_type: ingestItems.item_type,
+    item_data: sql<string>`CASE
+      WHEN ${ingestItems.item_data_r2_key} IS NOT NULL THEN ''
+      WHEN length(CAST(${ingestItems.item_data} AS BLOB)) > ${SESSION_METRICS_WINDOW_MAX_ROW_BYTES} THEN ''
+      ELSE ${ingestItems.item_data}
+    END`,
+  };
+}
+
 export function readSessionMetricsWindow(db: DrizzleSqliteDODatabase): SessionMetricsWindow {
-  const rows: ScannedRow[] = [];
+  const accepted: Array<{ id: number; item_id: string; item_type: string }> = [];
   const seenItemIds = new Set<string>();
+  let consumedBytes = 0;
+  let rowsRead = 0;
   let droppedBody = false;
   let stoppedForBudget = false;
   let lastRowId: number | null = null;
 
-  // One bounded scan reads at most the newest rows, with per-row drop and byte projections
-  // computed in SQL. The isolate applies the cumulative byte budget over those metadata rows;
-  // bodies omitted by the scan are fetched only for the rows that fit the budget.
-  const scanned = db.all<WindowScanRow>(sql`SELECT
-    ${ingestItems.id} AS id,
-    ${ingestItems.item_id} AS item_id,
-    ${ingestItems.item_type} AS item_type,
-    CASE
-      WHEN ${droppedBodySql}
-        OR length(CAST(${ingestItems.item_data} AS BLOB)) > ${SESSION_METRICS_WINDOW_INLINE_BODY_BYTES}
-      THEN ''
-      ELSE ${ingestItems.item_data}
-    END AS item_data,
-    CASE
-      WHEN ${droppedBodySql} THEN 0
-      ELSE length(CAST(${ingestItems.item_data} AS BLOB))
-    END AS body_bytes,
-    CASE WHEN ${droppedBodySql} THEN 1 ELSE 0 END AS dropped
-  FROM ${ingestItems}
-  WHERE ${ingestItems.item_type} <> 'session_diff'
-  ORDER BY ${ingestItems.id} DESC
-  LIMIT ${SESSION_METRICS_WINDOW_MAX_ROWS}`);
+  // Budget-aware metadata pages: stop issuing page queries as soon as the cumulative byte
+  // budget is crossed, so large bodies cost only the page that crossed it rather than every
+  // row up to the row ceiling. No page carries a body.
+  while (rowsRead < SESSION_METRICS_WINDOW_MAX_ROWS) {
+    const limit = Math.min(
+      SESSION_METRICS_WINDOW_BATCH_ROWS,
+      SESSION_METRICS_WINDOW_MAX_ROWS - rowsRead
+    );
+    const page = db
+      .select(windowColumns())
+      .from(ingestItems)
+      .where(
+        and(
+          ne(ingestItems.item_type, 'session_diff'),
+          lastRowId === null ? undefined : lt(ingestItems.id, lastRowId)
+        )
+      )
+      .orderBy(desc(ingestItems.id))
+      .limit(limit)
+      .all();
+    if (page.length === 0) break;
 
-  let rowsRead = 0;
-  let consumedBytes = 0;
-  const pendingBodyIds: number[] = [];
-  for (const row of scanned) {
-    rowsRead += 1;
-    seenItemIds.add(row.item_id);
-    lastRowId = row.id;
-    if (row.dropped === 1) {
-      droppedBody = true;
-      continue;
+    for (const row of page) {
+      rowsRead += 1;
+      seenItemIds.add(row.item_id);
+      lastRowId = row.id;
+      const rowBytes = row.body_bytes;
+      // A body the projection excludes (R2-offloaded, empty, or above the per-row ceiling)
+      // contributes nothing. Its row still consumed a row of the ceiling.
+      if (
+        row.item_data_r2_key !== null ||
+        rowBytes === 0 ||
+        rowBytes > SESSION_METRICS_WINDOW_MAX_ROW_BYTES
+      ) {
+        droppedBody = true;
+        continue;
+      }
+      if (consumedBytes + rowBytes > SESSION_METRICS_WINDOW_MAX_BYTES) {
+        stoppedForBudget = true;
+        break;
+      }
+      consumedBytes += rowBytes;
+      accepted.push({ id: row.id, item_id: row.item_id, item_type: row.item_type });
     }
-    if (consumedBytes + row.body_bytes > SESSION_METRICS_WINDOW_MAX_BYTES) {
-      stoppedForBudget = true;
-      break;
-    }
-    consumedBytes += row.body_bytes;
-    rows.push({
-      id: row.id,
-      item_id: row.item_id,
-      item_type: row.item_type,
-      item_data: row.item_data,
-    });
-    if (row.item_data === '') pendingBodyIds.push(row.id);
+    if (stoppedForBudget) break;
+    if (page.length < limit) break;
   }
-  if (pendingBodyIds.length > 0) {
+
+  const rows: ScannedRow[] = [];
+  if (accepted.length > 0) {
     const bodyRows = db.all<{ id: number; item_data: string }>(sql`SELECT
       ${ingestItems.id} AS id,
       ${ingestItems.item_data} AS item_data
     FROM ${ingestItems}
-    WHERE ${ingestItems.id} IN (${sql.raw(pendingBodyIds.join(', '))})`);
+    WHERE ${ingestItems.id} IN (${sql.raw(accepted.map(row => row.id).join(', '))})`);
     const bodies = new Map(bodyRows.map(row => [row.id, row.item_data]));
-    for (const row of rows) {
-      if (row.item_data === '') row.item_data = bodies.get(row.id) ?? '';
+    for (const row of accepted) {
+      rows.push({
+        id: row.id,
+        item_id: row.item_id,
+        item_type: row.item_type,
+        item_data: bodies.get(row.id) ?? '',
+      });
     }
   }
 
@@ -204,7 +204,7 @@ function hasOlderCountedRow(db: DrizzleSqliteDODatabase, id: number): boolean {
 
 function readAnchorRows(db: DrizzleSqliteDODatabase, seenItemIds: Set<string>): ScannedRow[] {
   const rows = db
-    .select(windowColumns())
+    .select(anchorColumns())
     .from(ingestItems)
     .where(inArray(ingestItems.item_id, ANCHOR_ITEM_IDS))
     .all();

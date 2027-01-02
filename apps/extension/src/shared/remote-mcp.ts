@@ -20,9 +20,14 @@ export type RemoteMcpAuth =
   | { readonly headerName: string; readonly headerValue?: string; readonly type: 'header' }
   | { readonly type: 'oauth'; readonly oauth?: RemoteMcpOAuthState | undefined };
 
-export const REMOTE_MCP_AUTH_TYPES = ['none', 'bearer', 'header', 'oauth'] as const;
+export type RemoteMcpAuthType = RemoteMcpAuth['type'];
 
-export type RemoteMcpAuthType = (typeof REMOTE_MCP_AUTH_TYPES)[number];
+export const REMOTE_MCP_AUTH_TYPES = [
+  'none',
+  'bearer',
+  'header',
+  'oauth',
+] as const satisfies readonly RemoteMcpAuthType[];
 
 export const REMOTE_MCP_AUTH_LABELS = {
   bearer: 'Bearer token',

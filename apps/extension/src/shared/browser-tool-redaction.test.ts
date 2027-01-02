@@ -272,16 +272,14 @@ describe('body redaction', () => {
     // Quadratic work on these takes many seconds.
     expect(performance.now() - startedAt).toBeLessThan(1500);
     // A stray quote before a key does not hide it.
-    expect(redactSensitiveBody('{"a":"b"c","token":"SYN_A"')).toBe(
-      '{"a":"b"c","token":"[REDACTED]"'
-    );
+    expect(redactSensitiveBody('{"a":"b"c","token":"a1"')).toBe('{"a":"b"c","token":"[REDACTED]"');
   });
 
   it.each([
-    [String.raw`{\"password":"SYN_A","n":1}`, String.raw`{\"password":"[REDACTED]","n":1}`],
-    [String.raw`{\"password\":\"SYN_A\",\"n\":1}`, String.raw`{\"password\":"[REDACTED]",\"n\":1}`],
-    [String.raw`{"token\"x":"SYN_A","n":1,}`, String.raw`{"token\"x":"[REDACTED]","n":1,}`],
-    ['{"password"\f:\u00A0"SYN_A"}', '{"password"\f:\u00A0"[REDACTED]"}'],
+    [String.raw`{\"password":"a1","n":1}`, String.raw`{\"password":"[REDACTED]","n":1}`],
+    [String.raw`{\"password\":\"a1\",\"n\":1}`, String.raw`{\"password\":"[REDACTED]",\"n\":1}`],
+    [String.raw`{"token\"x":"a1","n":1,}`, String.raw`{"token\"x":"[REDACTED]","n":1,}`],
+    ['{"password"\f:\u00A0"a1"}', '{"password"\f:\u00A0"[REDACTED]"}'],
     // Two backslashes do not escape the opening quote, so the escaped quote inside does not end the value.
     [String.raw`{"password":\\"SYN\"SECRET"}`, '{"password":"[REDACTED]"}'],
     // A backslash hides a delimiter from the end of a bare value.
@@ -307,19 +305,19 @@ describe('body redaction', () => {
       String.raw`{\"password\":"[REDACTED]",\"n\":1}`,
     ],
     // A quote inside a key that was escaped once more does not cut the key.
-    [String.raw`{\"token\\\"x\":\"SYN_A\"}`, String.raw`{\"token\\\"x\":"[REDACTED]"}`],
-    [String.raw`{"token\"x\\":"SYN_A",}`, String.raw`{"token\"x\\":"[REDACTED]",}`],
+    [String.raw`{\"token\\\"x\":\"a1\"}`, String.raw`{\"token\\\"x\":"[REDACTED]"}`],
+    [String.raw`{"token\"x\\":"a1",}`, String.raw`{"token\"x\\":"[REDACTED]",}`],
     // The escaped letter of such a key was escaped once more too.
-    [String.raw`{\"to\\u006ben\":\"SYN_A\"}`, String.raw`{\"to\\u006ben\":"[REDACTED]"}`],
+    [String.raw`{\"to\\u006ben\":\"a1\"}`, String.raw`{\"to\\u006ben\":"[REDACTED]"}`],
   ])('finds the sensitive key of malformed %s', (body, printed) => {
     expect(redactSensitiveBody(body)).toBe(printed);
   });
 
   it('replaces listed keys in JSON text that does not parse', () => {
-    expect(redactSensitiveBody('{"token":"SYN_A","n":1}\n{"token":"SYN_B"}')).toBe(
+    expect(redactSensitiveBody('{"token":"a1","n":1}\n{"token":"b1"}')).toBe(
       '{"token":"[REDACTED]","n":1}\n{"token":"[REDACTED]"}'
     );
-    expect(redactSensitiveBody(String.raw`{"to\u006ben": "SYN_CUT`)).toBe(
+    expect(redactSensitiveBody(String.raw`{"to\u006ben": "c1`)).toBe(
       String.raw`{"to\u006ben": "[REDACTED]"`
     );
     // Where a listed key holds a container, nothing after it is trusted.
@@ -352,6 +350,10 @@ describe('body redaction', () => {
     expect(redactSensitiveBody('user[password]=hunter2&remember=true')).toBe(
       'user[password]=[REDACTED]&remember=true'
     );
+  });
+
+  it('replaces an entire urlencoded value that contains a semicolon', () => {
+    expect(redactSensitiveBody('password=a;b=c&user=ada')).toBe('password=[REDACTED]&user=ada');
   });
 
   it('replaces multipart listed-field values and keeps other parts', () => {
@@ -713,6 +715,223 @@ describe('body redaction', () => {
       values.mockRestore();
       arrayMap.mockRestore();
     }
+  });
+
+  it('redacts structured credentials inside JSON array and object string values', () => {
+    const body = JSON.stringify({
+      items: [JSON.stringify({ password: 'n1' })],
+      form: 'user=ada&password=f1',
+      encoded: JSON.stringify(JSON.stringify({ token: 'd1' })),
+      url: 'https://a.example/cb?token=u1',
+    });
+    const result = redactSensitiveBody(body);
+
+    expect(result).toBeDefined();
+    expect(result).not.toMatch(/n1|f1|d1|u1/u);
+    expect(parseJsonObject(result!)).toStrictEqual({
+      items: ['{"password":"[REDACTED]"}'],
+      form: 'user=ada&password=[REDACTED]',
+      encoded: JSON.stringify(JSON.stringify({ token: '[REDACTED]' })),
+      url: 'https://a.example/cb?token=[REDACTED]',
+    });
+  });
+
+  it('redacts nested credentials in JSON string values past the depth bound', () => {
+    let nested = JSON.stringify({ password: 'p1' });
+    for (let layer = 0; layer < 8; layer += 1) {
+      nested = JSON.stringify(nested);
+    }
+
+    const result = redactSensitiveBody(JSON.stringify({ data: nested }));
+
+    expect(result).toBeDefined();
+    expect(result).not.toContain('p1');
+  });
+
+  it('redacts encoded form field names and structured form field values', () => {
+    expect(
+      redactSensitiveBody(
+        'state=%7B%22password%22%3A%22j1%22%7D&pass%77ord=m1&next=https%3A%2F%2Fa.example%2F%3Ftoken%3Du1'
+      )
+    ).toBe('state=[REDACTED]&pass%77ord=[REDACTED]&next=[REDACTED]');
+    expect(redactSensitiveBody('data={"password":"r1"}&password=m1')).toBe(
+      'data={"password":"[REDACTED]"}&password=[REDACTED]'
+    );
+  });
+
+  it('replaces a named multipart part beside parts carrying form and data lines', () => {
+    const body = [
+      '--BOUNDARY',
+      'Content-Disposition: form-data; name="password"',
+      '',
+      'plainvalue',
+      '--BOUNDARY',
+      'Content-Disposition: form-data; name="payload"',
+      '',
+      'user=ada&token=t1',
+      '--BOUNDARY',
+      'Content-Disposition: form-data; name="events"',
+      '',
+      'data: {"password":"d1"}',
+      '--BOUNDARY--',
+      '',
+    ].join('\n');
+
+    const result = redactSensitiveBody(body);
+
+    expect(result).toContain(
+      ['Content-Disposition: form-data; name="password"', '', '[REDACTED]'].join('\n')
+    );
+    expect(result).toContain(
+      ['Content-Disposition: form-data; name="payload"', '', 'user=ada&token=[REDACTED]'].join('\n')
+    );
+    expect(result).not.toContain('plainvalue');
+    expect(result).not.toContain('t1');
+    expect(result).not.toContain('d1');
+  });
+
+  it('redacts structured multipart part bodies even when the body has no equals sign', () => {
+    const body = [
+      '--BOUNDARY',
+      'Content-Disposition: form-data',
+      'Content-Type: application/json',
+      '',
+      '{"password":"j1"}',
+      '--BOUNDARY--',
+      '',
+    ].join('\n');
+
+    expect(redactSensitiveBody(body)).toBe(
+      [
+        '--BOUNDARY',
+        'Content-Disposition: form-data',
+        'Content-Type: application/json',
+        '',
+        '{"password":"[REDACTED]"}',
+        '--BOUNDARY--',
+        '',
+      ].join('\n')
+    );
+  });
+
+  it('redacts structured and URL values in non-sensitive LF multipart parts', () => {
+    const body = [
+      '--BOUNDARY',
+      'Content-Disposition: form-data; name="payload"',
+      '',
+      'user=ada&password=f1',
+      '--BOUNDARY',
+      'Content-Disposition: form-data; name="target"',
+      '',
+      'https://a.example/cb?token=u1',
+      '--BOUNDARY--',
+      '',
+    ].join('\n');
+
+    expect(redactSensitiveBody(body)).toBe(
+      [
+        '--BOUNDARY',
+        'Content-Disposition: form-data; name="payload"',
+        '',
+        'user=ada&password=[REDACTED]',
+        '--BOUNDARY',
+        'Content-Disposition: form-data; name="target"',
+        '',
+        'https://a.example/cb?token=[REDACTED]',
+        '--BOUNDARY--',
+        '',
+      ].join('\n')
+    );
+  });
+
+  it('redacts values inside prefixed, callback, event-stream, and assigned JSON bodies', () => {
+    const prettyPassword = JSON.stringify({ password: '[REDACTED]' }, null, 2);
+    const prettyToken = JSON.stringify({ token: '[REDACTED]' }, null, 2);
+
+    expect(redactSensitiveBody(')]}\',\n{"password":"x1"}')).toBe(`)]}',\n${prettyPassword}`);
+    expect(redactSensitiveBody('callback({"password":"q1"});')).toBe(
+      `callback(${prettyPassword});`
+    );
+
+    const sse = 'data: {"password":"s1"}\n\n';
+    expect(redactSensitiveBody(sse)).toBe(
+      `data: ${prettyPassword.split('\n').join('\ndata: ')}\n\n`
+    );
+    expect(redactSensitiveBody('data: {"password":"c1')).toBe('data: {"password":"[REDACTED]"');
+
+    expect(redactSensitiveBody('var a = {"password":"a1"};\nwindow.b = {"token":"b1"};')).toBe(
+      `var a = ${prettyPassword};\nwindow.b = ${prettyToken};`
+    );
+  });
+
+  it('keeps urlencoded form bodies carrying JSON values on the form path', () => {
+    expect(redactSensitiveBody('state={"ok":true}&password=f1')).toBe(
+      'state={"ok":true}&password=[REDACTED]'
+    );
+  });
+
+  it('redacts credentials inside BOM-prefixed JSON bodies and string values', () => {
+    const body = `\uFEFF${JSON.stringify({ items: ['{"password":"b1"}'] })}`;
+
+    expect(redactSensitiveBody(body)).toBe(
+      `\uFEFF${JSON.stringify({ items: ['{"password":"[REDACTED]"}'] }, null, 2)}`
+    );
+    expect(redactSensitiveBody(JSON.stringify({ data: '\uFEFF{"token":"b2"}' }))).toBe(
+      JSON.stringify({ data: '\uFEFF{"token":"[REDACTED]"}' }, null, 2)
+    );
+  });
+
+  it('redacts non-JSON structured values that start with JSON punctuation', () => {
+    const body = JSON.stringify({ quoted: '"user=ada&password=f1"', broken: '{bad?token=u1' });
+
+    expect(redactSensitiveBody(body)).toBe(
+      JSON.stringify(
+        { quoted: '"user=ada&password=[REDACTED]"', broken: '{bad?token=[REDACTED]' },
+        null,
+        2
+      )
+    );
+  });
+
+  it('redacts truncated assignments and mixed assigned lines', () => {
+    const prettyPassword = JSON.stringify({ password: '[REDACTED]' }, null, 2);
+
+    expect(redactSensitiveBody('export default {"password":"p1')).toBe(
+      'export default {"password":"[REDACTED]"'
+    );
+    expect(redactSensitiveBody('var a = {"password":"a1"};\nuser=ada&password=f1')).toBe(
+      `var a = ${prettyPassword};\nuser=ada&password=[REDACTED]`
+    );
+  });
+
+  it('redacts mixed-line-ending multipart bodies', () => {
+    const body = [
+      '--BOUNDARY',
+      'Content-Disposition: form-data; name="payload"',
+      '',
+      'line1\r\nuser=ada&password=f1',
+      '--BOUNDARY--',
+      '',
+    ].join('\n');
+
+    expect(redactSensitiveBody(body)).toBe(
+      [
+        '--BOUNDARY',
+        'Content-Disposition: form-data; name="payload"',
+        '',
+        'line1\r\nuser=ada&password=[REDACTED]',
+        '--BOUNDARY--',
+        '',
+      ].join('\n')
+    );
+  });
+
+  it('scans unclosed assignments once', () => {
+    const startedAt = performance.now();
+
+    redactSensitiveBody('a={;\n'.repeat(20_000));
+
+    expect(performance.now() - startedAt).toBeLessThan(1500);
   });
 });
 

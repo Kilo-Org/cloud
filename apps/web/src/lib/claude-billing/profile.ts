@@ -16,7 +16,10 @@ import {
   insertClaudeBillingProfile,
   type ClaudeBillingOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
-import { claudeBillingPayerStateOwnerKey } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/payer-state-cache';
+import {
+  claudeBillingPayerStateOwnerKey,
+  invalidateClaudeBillingPayerState,
+} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/payer-state-cache';
 import { publishClaudeBillingPayerStateInvalidation } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/payer-state-invalidation';
 
 /** The state a connection row reports, which the card and the router share. */
@@ -103,7 +106,9 @@ export async function ensureClaudeBillingProfile(
   if (outcome.orphaned) {
     await scheduleOrphanCleanup();
   } else {
-    await publishClaudeBillingPayerStateInvalidation([claudeBillingPayerStateOwnerKey(owner)]);
+    const ownerKey = claudeBillingPayerStateOwnerKey(owner);
+    invalidateClaudeBillingPayerState(ownerKey);
+    await publishClaudeBillingPayerStateInvalidation([ownerKey]);
   }
   return outcome.result;
 }

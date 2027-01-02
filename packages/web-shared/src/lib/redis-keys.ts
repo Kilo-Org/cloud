@@ -227,3 +227,8 @@ export const claudeBillingPayerStateInvalidatedRedisKey = (digest: string) =>
 export const CLAUDE_BILLING_PAYER_STATE_INVALIDATED_ALL_REDIS_KEY = redisKey(
   'claude-billing:payer-state-invalidated:v1:all'
 );
+
+/** Monotonic sequence shared by every instance when publishing Claude payer invalidation markers. */
+export const CLAUDE_BILLING_PAYER_STATE_INVALIDATION_SEQUENCE_REDIS_KEY = redisKey(
+  'claude-billing:payer-state-invalidation:v1:sequence'
+);

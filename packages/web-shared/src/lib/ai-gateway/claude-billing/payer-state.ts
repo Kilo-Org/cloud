@@ -12,11 +12,14 @@ import { claudeBillingOwnerMatches } from './owner';
 import {
   claudeBillingPayerStateOwnerKey,
   getOrLoadClaudeBillingPayerState,
-  invalidateClaudeBillingPayerState,
   readClaudeBillingPayerStateCache,
   type ClaudeBillingPayerState,
 } from './payer-state-cache';
-import { isClaudeBillingPayerStateRemotelyInvalidated } from './payer-state-invalidation';
+import {
+  claudeBillingPayerStateInvalidationTag,
+  isClaudeBillingPayerStateInvalidationTagAtLeastAsFresh,
+  readClaudeBillingPayerStateInvalidationMarkers,
+} from './payer-state-invalidation';
 import type { ConnectionConnector } from '../connector';
 
 export type { ClaudeBillingPayerState } from './payer-state-cache';
@@ -77,32 +80,29 @@ export async function getClaudeBillingPayerState(
   owner: ClaudeBillingOwner
 ): Promise<ClaudeBillingPayerState | null> {
   const ownerKey = claudeBillingPayerStateOwnerKey(owner);
-  let invalidation: Promise<boolean> | undefined;
 
   const cached = readClaudeBillingPayerStateCache(ownerKey);
   if (cached.hit) {
     // Cached non-connected states cannot authorize a charge and need no remote check.
     if (!isConnectedPayerState(cached.state)) return cached.state;
-    if (!(await isClaudeBillingPayerStateRemotelyInvalidated(ownerKey))) {
-      return cached.state;
-    }
-    invalidateClaudeBillingPayerState(ownerKey);
-    invalidation = Promise.resolve(true);
+    const markers = await readClaudeBillingPayerStateInvalidationMarkers(ownerKey);
+    const tag = claudeBillingPayerStateInvalidationTag(markers);
+    if (cached.tag === tag) return cached.state;
+    return await getOrLoadClaudeBillingPayerState(
+      ownerKey,
+      async () => ({ state: await loadClaudeBillingPayerState(owner), tag }),
+      {
+        expectedTag: tag,
+        isTagAtLeastAsFresh: isClaudeBillingPayerStateInvalidationTagAtLeastAsFresh,
+      }
+    );
   }
 
-  let remotelyInvalidated = false;
-  return await getOrLoadClaudeBillingPayerState(
-    ownerKey,
-    async () => {
-      const checkInvalidation =
-        invalidation ?? isClaudeBillingPayerStateRemotelyInvalidated(ownerKey);
-      const [state, invalidated] = await Promise.all([
-        loadClaudeBillingPayerState(owner),
-        checkInvalidation,
-      ]);
-      remotelyInvalidated = invalidated;
-      return state;
-    },
-    state => !(remotelyInvalidated && isConnectedPayerState(state))
-  );
+  return await getOrLoadClaudeBillingPayerState(ownerKey, async () => {
+    // Read markers before the database read starts so a mutation published while
+    // the read is in flight cannot have its marker stamped onto older state.
+    const markers = await readClaudeBillingPayerStateInvalidationMarkers(ownerKey);
+    const state = await loadClaudeBillingPayerState(owner);
+    return { state, tag: claudeBillingPayerStateInvalidationTag(markers) };
+  });
 }

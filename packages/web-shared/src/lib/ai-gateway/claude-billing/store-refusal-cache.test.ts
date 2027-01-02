@@ -9,7 +9,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
 
 jest.mock('@kilocode/web-shared/lib/redis', () => {
   const replicaReadClient = { mget: jest.fn() };
-  const deferredRedisClient = { set: jest.fn() };
+  const deferredRedisClient = { set: jest.fn(), incr: jest.fn() };
   return {
     replicaReadClient,
     deferredRedisClient,
@@ -17,15 +17,21 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
     getReplicaReadRedisClient: jest.fn(async () => replicaReadClient),
   };
 });
+jest.mock('next/server', () => ({ after: jest.fn() }));
 
 import { beforeEach, describe, expect, it } from '@jest/globals';
+import { after } from 'next/server';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
-import { claudeBillingPayerStateInvalidatedRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import {
+  CLAUDE_BILLING_PAYER_STATE_INVALIDATED_ALL_REDIS_KEY,
+  claudeBillingPayerStateInvalidatedRedisKey,
+} from '@kilocode/web-shared/lib/redis-keys';
 import { sessionCacheDigest } from '../session-cache';
 import type { ClaudeBillingOwner } from './owner';
 import { CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS } from './payer-state-invalidation';
 import {
   clearClaudeBillingRefusal,
+  markClaudeBillingUnavailable,
   recordClaudeBillingRefusal,
   retireClaudeBillingPayerForAdmin,
 } from './store';
@@ -51,10 +57,13 @@ type PayerIdentity = {
 };
 
 const mockDb = db as unknown as MockDb;
-const { deferredRedisClient } = jest.requireMock<{ deferredRedisClient: { set: jest.Mock } }>(
-  '@kilocode/web-shared/lib/redis'
-);
+const { deferredRedisClient } = jest.requireMock<{
+  deferredRedisClient: { set: jest.Mock; incr: jest.Mock };
+}>('@kilocode/web-shared/lib/redis');
 const mockedSet = deferredRedisClient.set;
+const mockedIncr = deferredRedisClient.incr;
+const mockedAfter = jest.mocked(after);
+let markerSequence = 0;
 const owner: ClaudeBillingOwner = { kind: 'personal', kiloUserId: 'owner' };
 const ORGANIZATION_ID = '123e4567-e89b-12d3-a456-426614174000';
 const UNRELATED_ORGANIZATION_ID = '00000000-0000-0000-0000-000000000000';
@@ -87,6 +96,18 @@ function seed(owner: ClaudeBillingOwner, hasRefusal: boolean): void {
 
 function cached(owner: ClaudeBillingOwner) {
   return readClaudeBillingPayerStateCache(claudeBillingPayerStateOwnerKey(owner));
+}
+
+async function runAfterTasks() {
+  for (const [task] of mockedAfter.mock.calls) {
+    if (typeof task === 'function') await task();
+  }
+}
+
+function ownerInvalidationKey(owner: ClaudeBillingOwner) {
+  return claudeBillingPayerStateInvalidatedRedisKey(
+    sessionCacheDigest([claudeBillingPayerStateOwnerKey(owner)])
+  );
 }
 
 function mockUpdateResult(row: PayerIdentity | null): void {
@@ -167,6 +188,10 @@ describe('Claude billing refusal cache invalidation', () => {
     mockDb.transaction.mockReset();
     mockedSet.mockReset();
     mockedSet.mockResolvedValue('OK');
+    mockedIncr.mockReset();
+    markerSequence = 0;
+    mockedIncr.mockImplementation(async () => ++markerSequence);
+    mockedAfter.mockReset();
     resetClaudeBillingPayerStateCacheForTest();
   });
 
@@ -186,9 +211,18 @@ describe('Claude billing refusal cache invalidation', () => {
     expect(cached(owner)).toEqual({ hit: false });
     expect(cached(organization)).toEqual({ hit: false });
     expect(cached(unrelatedOrganization)).toEqual({ hit: true, state: cacheState(false) });
+    expect(mockedSet).not.toHaveBeenCalled();
+    await runAfterTasks();
+    expect(mockedSet).toHaveBeenCalledTimes(2);
+    expect(mockedSet).toHaveBeenCalledWith(ownerInvalidationKey(owner), expect.any(String), {
+      ex: CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS,
+    });
+    expect(mockedSet).toHaveBeenCalledWith(ownerInvalidationKey(organization), expect.any(String), {
+      ex: CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS,
+    });
   });
 
-  it('keeps cached entries when a repeated refusal leaves has_refusal unchanged', async () => {
+  it('keeps local cached entries but still publishes markers for a repeated refusal', async () => {
     mockUpdateResult({ id: 'payer', kilo_user_id: 'owner', organization_id: null });
     mockActiveGrants([{ kilo_user_id: null, organization_id: ORGANIZATION_ID }]);
     seed(owner, true);
@@ -206,6 +240,26 @@ describe('Claude billing refusal cache invalidation', () => {
     expect(cached(organization)).toEqual({ hit: true, state: cacheState(true) });
     expect(cached(unrelatedOrganization)).toEqual({ hit: true, state: cacheState(true) });
     expect(claudeBillingPayerStateCacheGeneration()).toBe(generation);
+    expect(mockedSet).not.toHaveBeenCalled();
+    await runAfterTasks();
+    expect(mockedSet).toHaveBeenCalledTimes(2);
+    expect(mockedSet).toHaveBeenCalledWith(ownerInvalidationKey(owner), expect.any(String), {
+      ex: CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS,
+    });
+    expect(mockedSet).toHaveBeenCalledWith(ownerInvalidationKey(organization), expect.any(String), {
+      ex: CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS,
+    });
+    const written = mockedSet.mock.calls[0]?.[1] as string;
+    expect(cached(owner)).toEqual({
+      hit: true,
+      state: cacheState(true),
+      tag: JSON.stringify([written, null]),
+    });
+    expect(cached(organization)).toEqual({
+      hit: true,
+      state: cacheState(true),
+      tag: JSON.stringify([written, null]),
+    });
   });
 
   it('skips invalidation when record updates no connected row', async () => {
@@ -222,6 +276,9 @@ describe('Claude billing refusal cache invalidation', () => {
     expect(cached(owner)).toEqual({ hit: true, state: cacheState(false) });
     expect(mockDb.select).not.toHaveBeenCalled();
     expect(claudeBillingPayerStateCacheGeneration()).toBe(generation);
+    expect(mockedAfter).not.toHaveBeenCalled();
+    await runAfterTasks();
+    expect(mockedSet).not.toHaveBeenCalled();
   });
 
   it('clearClaudeBillingRefusal invalidates only the payer scopes', async () => {
@@ -236,6 +293,14 @@ describe('Claude billing refusal cache invalidation', () => {
     expect(cached(owner)).toEqual({ hit: false });
     expect(cached(organization)).toEqual({ hit: false });
     expect(cached(unrelatedOrganization)).toEqual({ hit: true, state: cacheState(true) });
+    expect(mockedSet).not.toHaveBeenCalled();
+    await runAfterTasks();
+    expect(mockedSet).toHaveBeenCalledWith(ownerInvalidationKey(owner), expect.any(String), {
+      ex: CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS,
+    });
+    expect(mockedSet).toHaveBeenCalledWith(ownerInvalidationKey(organization), expect.any(String), {
+      ex: CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS,
+    });
   });
 
   it('invalidates payer scopes when clear matches no row with a refusal', async () => {
@@ -252,6 +317,8 @@ describe('Claude billing refusal cache invalidation', () => {
     expect(cached(organization)).toEqual({ hit: false });
     expect(cached(unrelatedOrganization)).toEqual({ hit: true, state: cacheState(true) });
     expect(mockDb.select).toHaveBeenCalledTimes(2);
+    await runAfterTasks();
+    expect(mockedSet).toHaveBeenCalledTimes(2);
   });
 
   it('invalidates all cached state when clear finds no connection for the profile', async () => {
@@ -265,9 +332,10 @@ describe('Claude billing refusal cache invalidation', () => {
     expect(cached(owner)).toEqual({ hit: false });
     expect(cached(unrelatedOrganization)).toEqual({ hit: false });
     expect(mockDb.select).toHaveBeenCalledTimes(1);
+    expect(mockedAfter).not.toHaveBeenCalled();
   });
 
-  it('invalidates all cached state when resolving the payer grants fails', async () => {
+  it('invalidates all cached state and schedules a global marker when resolving the payer grants fails', async () => {
     mockUpdateResult({ id: 'payer', kilo_user_id: 'owner', organization_id: null });
     mockActiveGrants(new Error('grants unavailable'));
     seed(owner, false);
@@ -285,6 +353,13 @@ describe('Claude billing refusal cache invalidation', () => {
     expect(cached(owner)).toEqual({ hit: false });
     expect(cached(unrelatedOrganization)).toEqual({ hit: false });
     expect(claudeBillingPayerStateCacheGeneration()).toBe(generation + 1);
+    expect(mockedSet).not.toHaveBeenCalled();
+    await runAfterTasks();
+    expect(mockedSet).toHaveBeenCalledWith(
+      CLAUDE_BILLING_PAYER_STATE_INVALIDATED_ALL_REDIS_KEY,
+      expect.any(String),
+      { ex: CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS }
+    );
   });
 
   it('invalidates all cached state when the clear connection lookup fails', async () => {
@@ -301,6 +376,38 @@ describe('Claude billing refusal cache invalidation', () => {
     expect(cached(owner)).toEqual({ hit: false });
     expect(cached(unrelatedOrganization)).toEqual({ hit: false });
     expect(claudeBillingPayerStateCacheGeneration()).toBe(generation + 1);
+  });
+
+  it('markClaudeBillingUnavailable skips cache changes and markers when no connected row updates', async () => {
+    mockUpdateResult(null);
+    seed(owner, false);
+    const generation = claudeBillingPayerStateCacheGeneration();
+
+    await markClaudeBillingUnavailable('uprof_owner', 'user_profile_not_billable', connectedAt);
+
+    expect(cached(owner)).toEqual({ hit: true, state: cacheState(false) });
+    expect(claudeBillingPayerStateCacheGeneration()).toBe(generation);
+    expect(mockedAfter).not.toHaveBeenCalled();
+    await runAfterTasks();
+    expect(mockedSet).not.toHaveBeenCalled();
+  });
+
+  it('markClaudeBillingUnavailable invalidates local state and schedules a global marker after the response', async () => {
+    mockUpdateResult({ id: 'payer', kilo_user_id: 'owner', organization_id: null });
+    seed(owner, false);
+    seed(unrelatedOrganization, false);
+
+    await markClaudeBillingUnavailable('uprof_owner', 'user_profile_not_billable', connectedAt);
+
+    expect(cached(owner)).toEqual({ hit: false });
+    expect(cached(unrelatedOrganization)).toEqual({ hit: false });
+    expect(mockedSet).not.toHaveBeenCalled();
+    await runAfterTasks();
+    expect(mockedSet).toHaveBeenCalledWith(
+      CLAUDE_BILLING_PAYER_STATE_INVALIDATED_ALL_REDIS_KEY,
+      expect.any(String),
+      { ex: CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS }
+    );
   });
 
   it('retireClaudeBillingPayerForAdmin invalidates local and remote payer state for every affected owner', async () => {
@@ -327,14 +434,14 @@ describe('Claude billing refusal cache invalidation', () => {
       claudeBillingPayerStateInvalidatedRedisKey(
         sessionCacheDigest([claudeBillingPayerStateOwnerKey(owner)])
       ),
-      '1',
+      expect.any(String),
       { ex: CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS }
     );
     expect(mockedSet).toHaveBeenCalledWith(
       claudeBillingPayerStateInvalidatedRedisKey(
         sessionCacheDigest([claudeBillingPayerStateOwnerKey(organization)])
       ),
-      '1',
+      expect.any(String),
       { ex: CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS }
     );
   });

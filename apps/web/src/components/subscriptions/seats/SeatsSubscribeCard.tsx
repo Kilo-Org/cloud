@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { usePostHog } from 'posthog-js/react';
 import { toast } from 'sonner';
 import { Loader2 } from 'lucide-react';
@@ -49,6 +49,7 @@ export function SeatsSubscribeCard({
   const [selectedPlanOverride, setSelectedPlanOverride] = useState<OrganizationPlan | null>(null);
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('annual');
   const [seatCount, setSeatCount] = useState<number | null>(null);
+  const seatCountId = useId();
   const seededFromDefaults = useRef(false);
   const hog = usePostHog();
 
@@ -185,7 +186,9 @@ export function SeatsSubscribeCard({
 
         <div className="bg-muted/5 rounded-xl p-3 md:p-4">
           <div className="flex flex-col items-center justify-center gap-3 text-center md:flex-row md:gap-4">
-            <div className="text-base font-medium md:text-sm">Number of seats</div>
+            <label htmlFor={seatCountId} className="text-base font-medium md:text-sm">
+              Number of seats
+            </label>
 
             <div className="flex flex-col items-center gap-2.5 md:flex-row md:gap-3">
               <div className="flex items-center gap-1.5">
@@ -193,6 +196,7 @@ export function SeatsSubscribeCard({
                   type="button"
                   variant="ghost"
                   size="sm"
+                  aria-label="Decrease seat count"
                   disabled={decrementDisabled}
                   onClick={() => {
                     seededFromDefaults.current = true;
@@ -200,10 +204,13 @@ export function SeatsSubscribeCard({
                   }}
                   className="bg-background/80 h-11 w-11 rounded-xl px-0 text-sm hover:bg-background"
                 >
-                  <span className="text-lg leading-none">-</span>
+                  <span aria-hidden="true" className="text-lg leading-none">
+                    -
+                  </span>
                 </Button>
 
                 <Input
+                  id={seatCountId}
                   value={effectiveSeatCount}
                   inputMode="numeric"
                   disabled={isPending}
@@ -220,6 +227,7 @@ export function SeatsSubscribeCard({
                   type="button"
                   variant="ghost"
                   size="sm"
+                  aria-label="Increase seat count"
                   disabled={incrementDisabled}
                   onClick={() => {
                     seededFromDefaults.current = true;
@@ -227,7 +235,9 @@ export function SeatsSubscribeCard({
                   }}
                   className="bg-background/80 h-11 w-11 rounded-xl px-0 text-sm hover:bg-background"
                 >
-                  <span className="text-lg leading-none">+</span>
+                  <span aria-hidden="true" className="text-lg leading-none">
+                    +
+                  </span>
                 </Button>
               </div>
 

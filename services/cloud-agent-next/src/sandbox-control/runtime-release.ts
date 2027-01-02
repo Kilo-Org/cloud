@@ -213,19 +213,24 @@ export const runtimeReleaseDescriptorSchema = z
 export type RuntimeReleaseDescriptor = z.infer<typeof runtimeReleaseDescriptorSchema>;
 
 /**
- * Serialize to the exact UTF-8 bytes that are embedded in launch configuration and
- * published as release evidence. Throws when the descriptor exceeds the launch
- * cap: a descriptor that cannot start is a blocked release, not a runtime fallback.
+ * Encode an already-validated descriptor to the exact UTF-8 bytes that are embedded
+ * in launch configuration and published as release evidence. Throws when the
+ * descriptor exceeds the launch cap: a descriptor that cannot start is a blocked
+ * release, not a runtime fallback.
  */
-export function serializeRuntimeRelease(descriptor: RuntimeReleaseDescriptor): Uint8Array {
-  const parsed = runtimeReleaseDescriptorSchema.parse(descriptor);
-  const bytes = new TextEncoder().encode(JSON.stringify(parsed));
+export function encodeRuntimeRelease(descriptor: RuntimeReleaseDescriptor): Uint8Array {
+  const bytes = new TextEncoder().encode(JSON.stringify(descriptor));
   if (bytes.byteLength > RUNTIME_DESCRIPTOR_MAX_BYTES) {
     throw new Error(
       `runtime descriptor is ${bytes.byteLength} bytes, above the ${RUNTIME_DESCRIPTOR_MAX_BYTES} byte cap`
     );
   }
   return bytes;
+}
+
+/** Validate and encode a descriptor for publication and fixture callers. */
+export function serializeRuntimeRelease(descriptor: RuntimeReleaseDescriptor): Uint8Array {
+  return encodeRuntimeRelease(runtimeReleaseDescriptorSchema.parse(descriptor));
 }
 
 /** Parse launch-supplied descriptor bytes. Any shape error rejects the launch. */

@@ -9,9 +9,12 @@ import {
   kilo2AssetKey,
   kilo2PartPosition,
   kilo2ToolFileId,
+  parseKilo2FileReferences,
+  projectKilo2Message,
   readKilo2Messages,
 } from './kilo2-source-messages';
 import {
+  kilo2FileContentSchema,
   kilo2MessageSchema,
   kilo2PartFileId,
   kilo2PartId,
@@ -788,6 +791,142 @@ describe('versioned native conversation sources', () => {
     });
   });
 
+  it('does not re-parse an unchanged tool item while a sibling text item streams', () => {
+    const reader = createConversationSourceReader();
+    const tool = {
+      type: 'tool',
+      id: 'call_read',
+      name: 'read',
+      state: {
+        status: 'completed',
+        input: { path: 'image.png' },
+        content: [
+          {
+            type: 'file',
+            uri: 'data:image/png;base64,AQID',
+            mime: 'image/png',
+            name: 'image.png',
+          },
+        ],
+      },
+    };
+    const send = (text: string) =>
+      reader.read(
+        wire('conversation.message.updated', {
+          sessionID: session.id,
+          source,
+          message: {
+            id: 'msg_stream_tool',
+            type: 'assistant',
+            time: { created: 2 },
+            content: [{ type: 'text', text }, tool],
+          },
+        })
+      ).events;
+    const parse = jest.spyOn(kilo2FileContentSchema, 'safeParse');
+    try {
+      const first = send('before');
+      expect(first.filter(event => event.type === 'message.part.updated')).toHaveLength(3);
+      expect(parse).toHaveBeenCalled();
+      parse.mockClear();
+
+      const streamed = send('after');
+      expect(streamed).toHaveLength(1);
+      expect(streamed[0]).toMatchObject({
+        type: 'message.part.updated',
+        part: { id: 'msg_stream_tool_000000', type: 'text', text: 'after' },
+      });
+      expect(parse).not.toHaveBeenCalled();
+
+      expect(send('after')).toEqual([]);
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('removes stale tool attachments so a returning attachment re-emits', () => {
+    const reader = createConversationSourceReader();
+    const message = (withFile: boolean) => ({
+      id: 'msg_attachment',
+      type: 'assistant',
+      time: { created: 2 },
+      content: [
+        {
+          type: 'tool',
+          id: 'call_attach',
+          name: 'read',
+          state: {
+            status: 'completed',
+            input: {},
+            content: withFile
+              ? [{ type: 'file', uri: 'data:image/png;base64,AQID', mime: 'image/png' }]
+              : [{ type: 'text', text: 'no file' }],
+          },
+        },
+      ],
+    });
+    const send = (withFile: boolean) =>
+      reader.read(
+        wire('conversation.message.updated', {
+          sessionID: session.id,
+          source,
+          message: message(withFile),
+        })
+      ).events;
+    expect(
+      send(true).filter(
+        event => event.type === 'message.part.updated' && event.part.type === 'file'
+      )
+    ).toHaveLength(1);
+    expect(
+      send(false).filter(
+        event => event.type === 'message.part.updated' && event.part.type === 'file'
+      )
+    ).toEqual([]);
+    const restored = send(true).filter(
+      event => event.type === 'message.part.updated' && event.part.type === 'file'
+    );
+    expect(restored).toHaveLength(1);
+    expect(restored[0]).toMatchObject({
+      type: 'message.part.updated',
+      part: { id: kilo2PartFileId('msg_attachment', 0, 0), type: 'file' },
+    });
+  });
+
+  it('rejects a live update adding an unresolved attachment without mutating cached emissions', () => {
+    const reader = createConversationSourceReader();
+    const valid = {
+      id: 'msg_guard',
+      type: 'assistant',
+      time: { created: 2 },
+      content: [{ type: 'text', text: 'stable' }],
+    };
+    const send = (message: unknown) =>
+      reader.read(wire('conversation.message.updated', { sessionID: session.id, source, message }))
+        .events;
+    expect(send(valid)).toHaveLength(2);
+    expect(send(valid)).toEqual([]);
+    const unresolved = {
+      ...valid,
+      content: [
+        ...valid.content,
+        {
+          type: 'tool',
+          id: 'call_media',
+          name: 'read',
+          state: {
+            status: 'completed',
+            input: {},
+            content: [{ type: 'file', uri: `media:${'a'.repeat(64)}`, mime: 'image/png' }],
+          },
+        },
+      ],
+    };
+    expect(send(unresolved)).toEqual([]);
+    expect(send(valid)).toEqual([]);
+  });
+
   it('invalidates a live-event part so the next snapshot reconciles only that part', () => {
     const reader = createConversationSourceReader();
     const message = {
@@ -1065,6 +1204,79 @@ describe('native file result projection', () => {
       expect(hasUnresolvedKilo2Assets(message)).toBe(false);
     }
   );
+
+  it('parses completed tool file entries once across guards and single-message projection', () => {
+    const message = kilo2MessageSchema.parse({
+      id: 'msg_single_projection_parse',
+      type: 'assistant',
+      time: { created: 1, completed: 2 },
+      content: [
+        {
+          type: 'tool',
+          id: 'call_single_projection_parse',
+          name: 'read',
+          state: {
+            status: 'completed',
+            input: {},
+            content: [
+              { type: 'file', uri: 'data:image/png;base64,AQID', mime: 'image/png' },
+              {
+                type: 'file',
+                uri: 'data:application/pdf;base64,JVBERg==',
+                mime: 'application/pdf',
+              },
+            ],
+          },
+        },
+      ],
+    });
+    const parse = jest.spyOn(kilo2FileContentSchema, 'safeParse');
+    try {
+      const projected = projectKilo2Message(session, message);
+      expect(projected?.parts.filter(part => part.type === 'file')).toHaveLength(2);
+      expect(parse).toHaveBeenCalledTimes(2);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('reuses pre-parsed references across both asset guards without changing their results', () => {
+    const message = kilo2MessageSchema.parse({
+      id: 'msg_guard_reuse',
+      type: 'assistant',
+      time: { created: 1, completed: 2 },
+      content: [
+        {
+          type: 'tool',
+          id: 'call_guard_reuse',
+          name: 'read',
+          state: {
+            status: 'completed',
+            input: {},
+            content: [
+              { type: 'file', uri: `media:${'a'.repeat(64)}`, mime: 'image/png' },
+              {
+                type: 'file',
+                uri: 'https://fixture.invalid/remote.png',
+                mime: 'image/png',
+              },
+            ],
+          },
+        },
+      ],
+    });
+    const parse = jest.spyOn(kilo2FileContentSchema, 'safeParse');
+    try {
+      const references = parseKilo2FileReferences(message);
+      expect(parse).toHaveBeenCalledTimes(2);
+      parse.mockClear();
+      expect(hasUnresolvedKilo2Assets(message, undefined, undefined, references)).toBe(true);
+      expect(hasIncompleteKilo2Assets(message, undefined, undefined, references)).toBe(true);
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
 
   it('checks inline data URIs before building asset keys or probing asset URLs', () => {
     const userMessage = kilo2MessageSchema.parse({

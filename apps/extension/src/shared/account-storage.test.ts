@@ -4,6 +4,7 @@ import {
   ACCOUNT_SCOPED_STORE_KEYS,
   ACCOUNT_STORE_KEYS,
   AGENT_CONVERSATION_ITEM_STORE_KEY,
+  AGENT_MEMORY_ITEM_STORE_KEY,
   AGENT_WORKFLOW_ITEM_STORE_KEY,
   scopedKeyAccount,
 } from './account-scope';
@@ -155,7 +156,11 @@ describe('account storage on sign-out', () => {
       expect(scopedKeyAccount(storeKey)).toBeNull();
     }
 
-    for (const itemKey of [AGENT_CONVERSATION_ITEM_STORE_KEY, AGENT_WORKFLOW_ITEM_STORE_KEY]) {
+    for (const itemKey of [
+      AGENT_CONVERSATION_ITEM_STORE_KEY,
+      AGENT_MEMORY_ITEM_STORE_KEY,
+      AGENT_WORKFLOW_ITEM_STORE_KEY,
+    ]) {
       expect(scopedKeyAccount(`${itemKey}::conv-1`)).toBeNull();
     }
   });
@@ -179,6 +184,19 @@ describe('account storage on sign-out', () => {
     expect(local.get('kiloAgentConversationItem:team%3A%3Abob::conv-2')).toStrictEqual({
       events: ['bob'],
     });
+  });
+
+  it('attributes encoded per-memory item keys to their exact subject', async () => {
+    const { local, storage } = createLocalStorage({
+      'kiloAgentMemoryItem::mem-unscoped': { id: 'mem-unscoped' },
+      'kiloAgentMemoryItem:team%3A%3Aalice::mem-1': { id: 'mem-1' },
+      'kiloAgentMemoryItem:team%3A%3Abob::mem-2': { id: 'mem-2' },
+    });
+
+    await clearAccountStorage(storage, 'team::alice');
+    expect(local.has('kiloAgentMemoryItem:team%3A%3Aalice::mem-1')).toBe(false);
+    expect(local.has('kiloAgentMemoryItem::mem-unscoped')).toBe(false);
+    expect(local.get('kiloAgentMemoryItem:team%3A%3Abob::mem-2')).toStrictEqual({ id: 'mem-2' });
   });
 
   it('attributes encoded per-workflow item keys to their exact subject', async () => {
@@ -218,6 +236,7 @@ describe('account storage on sign-out', () => {
   it('migrates unkeyed conversation items under the encoded subject key', async () => {
     const { local, storage } = createLocalStorage({
       'kiloAgentConversationItem::conv-1': { events: ['legacy'] },
+      'kiloAgentMemoryItem::mem-1': { id: 'mem-1' },
       'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
     });
 
@@ -227,6 +246,10 @@ describe('account storage on sign-out', () => {
       events: ['legacy'],
     });
     expect(local.has('kiloAgentConversationItem::conv-1')).toBe(false);
+    expect(local.get('kiloAgentMemoryItem:team%3A%3Aalice::mem-1')).toStrictEqual({
+      id: 'mem-1',
+    });
+    expect(local.has('kiloAgentMemoryItem::mem-1')).toBe(false);
     expect(local.get('kiloAgentWorkflowItem:team%3A%3Aalice::wf-1')).toStrictEqual({
       id: 'wf-1',
     });

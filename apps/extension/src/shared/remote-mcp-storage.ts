@@ -639,6 +639,31 @@ export const loadRemoteMcpOAuthState = (
   });
 };
 
+/*
+ * Reads only the server key for a call-time availability check. It skips cached
+ * tool normalization and does not queue on the store update chain, so repeated
+ * tool calls do not contend with status or sign-in writes. The returned record
+ * carries no cached tools.
+ */
+export const loadRemoteMcpServer = async (
+  storageArea: RemoteMcpStorageArea,
+  serverId: string
+): Promise<RemoteMcpServer | undefined> => {
+  const key = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  const raw = await storageArea.getItem(key);
+  if (accountScopeGeneration() !== generation) {
+    return;
+  }
+  const store = normalizeOAuthStore(raw);
+  const current = store.servers.find(server => server.id === serverId);
+  if (current === undefined) {
+    return;
+  }
+  const { cachedTools: _rawCachedTools, ...record } = current;
+  return { ...record, cachedTools: emptyCachedTools() };
+};
+
 export interface RemoteMcpStoreUpdate<Result> {
   readonly result: Result;
   readonly store: RemoteMcpStore;

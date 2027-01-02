@@ -200,8 +200,8 @@ function createHarness() {
         harness.open = async () => true;
         return harness;
       },
-      installCredentials: async (key, nextEnv) => {
-        await runtimes.get(key)?.installCredentials(nextEnv);
+      installCredentials: async (key, nextEnv, grant, config) => {
+        await runtimes.get(key)?.installCredentials(nextEnv, grant, config);
         turns.credentialsInstalled(key);
       },
       isUnavailable: key => {
@@ -284,7 +284,9 @@ describe('directory-key flip (production dispatcher)', () => {
 
       const runtime = h.runtimes.get(DIRECTORY);
       expect(runtime).toBeDefined();
-      expect(JSON.parse(runtime!.env.KILO_CONFIG_CONTENT).mcp.docs).toEqual({
+      expect(runtime!.env.KILO_CONFIG_CONTENT).toBeUndefined();
+      expect(runtime!.env.OPENCODE_CONFIG_CONTENT).toBeUndefined();
+      expect(runtime!.config).toHaveProperty('mcp.docs', {
         type: 'remote',
         url: 'https://docs.test/mcp',
       });

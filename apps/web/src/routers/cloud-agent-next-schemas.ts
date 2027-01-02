@@ -104,6 +104,10 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-attachments';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '@cloud-agent-shared/preview-port';
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
+export {
+  previewOptionsInputSchema as basePreviewOptionsNextSchema,
+  workerPreviewOptionsSchema,
+} from '@cloud-agent-shared/preview-target';
 import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
 import {
   CloudAgentExecutionStatusProjectionSchema,
@@ -835,13 +839,6 @@ export const baseCreatePreviewNextOutputSchema = z.object({
   expiresAt: z.number().int().positive(),
 });
 
-export const basePreviewOptionsNextSchema = z.intersection(
-  previewTargetSchema,
-  z.object({
-    organizationId: z.uuid().optional(),
-  })
-);
-
 /**
  * The target from a parsed preview input. The shared schema guarantees exactly
  * one field; this narrows the union for the ownership check and ticket payload.
@@ -856,12 +853,6 @@ export function previewTargetFromInput(input: {
   }
   return null;
 }
-
-/** The Worker's answer: its preview hostname with a `{port}` placeholder. */
-export const workerPreviewOptionsSchema = z.discriminatedUnion('enabled', [
-  z.object({ enabled: z.literal(false) }),
-  z.object({ enabled: z.literal(true), hostTemplate: z.string().min(1) }),
-]);
 
 /** The browser's answer: the full preview URL with a `{port}` placeholder. */
 export const basePreviewOptionsNextOutputSchema = z.discriminatedUnion('enabled', [

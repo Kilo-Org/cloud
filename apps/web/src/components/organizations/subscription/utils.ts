@@ -12,13 +12,6 @@ export const formatDate = (timestamp: number) => {
   });
 };
 
-export const formatCurrency = (amount: number) => {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-  }).format(amount / 100); // Stripe amounts are in cents
-};
-
 /** True for roles that may manage billing (owner or billing_manager). */
 export const canManageBilling = canManageOrganizationBilling;
 

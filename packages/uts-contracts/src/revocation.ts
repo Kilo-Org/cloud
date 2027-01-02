@@ -1043,7 +1043,11 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
         signal
       );
       const body = UtsBootstrapWireSchema.parse(
-        JSON.parse(new TextDecoder().decode(await readCapped(response, LIST_BODY_LIMIT)))
+        JSON.parse(
+          new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(
+            await readCapped(response, LIST_BODY_LIMIT)
+          )
+        )
       );
       // The body keeps the shape every reader release accepts; only the header names the
       // signers this set carries no fresh answer for.

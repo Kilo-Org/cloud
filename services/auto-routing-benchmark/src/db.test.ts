@@ -5,9 +5,14 @@ import type { RankedCandidate, RoutingTable } from '@kilocode/auto-routing-contr
 import {
   adoptReusableCaseResult,
   exactPairKey,
+  getClassifierWinner,
   getPendingDeciderOutput,
+  getRunWithModels,
   getRoutingCaseResultsForEntries,
   getSummariesForRuns,
+  listNeededPendingOutputRecoveryKeys,
+  listPendingCurrentProfiles,
+  listPendingQueueWork,
   listQueuedRemeasures,
   listReadyCurrentProfilesForEntries,
   mapRunRow,
@@ -1530,6 +1535,204 @@ describe('pending decider output loading', () => {
         retried: false,
       });
       await expect(getPendingDeciderOutput(sqliteD1(sqlite), key)).rejects.toThrow();
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe('batched read paths', () => {
+  it('loads a run and its models in one batch round trip', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    let roundTrips = 0;
+    const db = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    try {
+      sqlite
+        .prepare(
+          `INSERT INTO benchmark_runs (
+            id, kind, status, started_at, min_accuracy, switch_cost_factor, max_concurrency,
+            engine_identity
+          ) VALUES ('run-1', 'decider', 'running', '2026-01-01T00:00:00.000Z', 0.7, 3, 4,
+            'engine-1')`
+        )
+        .run();
+      sqlite
+        .prepare(
+          `INSERT INTO run_models (run_id, model, variant, enqueued)
+           VALUES ('run-1', 'vendor/a', '', 1), ('run-1', 'vendor/b', '', 0)`
+        )
+        .run();
+
+      const loaded = await getRunWithModels(db, 'run-1');
+      expect(roundTrips).toBe(1);
+      expect(loaded?.run.id).toBe('run-1');
+      expect(loaded?.models.map(model => model.model).toSorted()).toEqual(['vendor/a', 'vendor/b']);
+
+      roundTrips = 0;
+      await expect(getRunWithModels(db, 'missing')).resolves.toBeNull();
+      expect(roundTrips).toBe(1);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('batches chunked recovery eligibility lookups into one round trip', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs (
+          id, kind, status, started_at, min_accuracy, switch_cost_factor, max_concurrency,
+          engine_identity
+        ) VALUES ('run-1', 'decider', 'completed', '2026-01-01T00:00:00.000Z', 0.7, 3, 4,
+          'engine-1')`
+      )
+      .run();
+    const keys = Array.from({ length: 130 }, (_, index) => ({
+      run_id: 'run-1',
+      model: `vendor/m-${index}`,
+      variant: '',
+      case_id: `case-${index}`,
+      rep: 0,
+    }));
+    const insertPending = sqlite.prepare(
+      `INSERT INTO pending_decider_outputs (run_id, model, variant, case_id, rep, payload)
+       VALUES (?, ?, ?, ?, ?, '{}')`
+    );
+    for (const key of keys) {
+      insertPending.run(key.run_id, key.model, key.variant, key.case_id, key.rep);
+    }
+    sqlite
+      .prepare(
+        `INSERT INTO case_results (run_id, model, variant, case_id, route_key, score, latency_ms, rep)
+         VALUES ('run-1', 'vendor/m-5', '', 'case-5', 'route', 1, 10, 0)`
+      )
+      .run();
+    const absent = { ...keys[0]!, model: 'vendor/absent', case_id: 'case-absent' };
+    const input = [...keys, keys[7]!, absent];
+    let roundTrips = 0;
+    const db = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    try {
+      const eligible = await listNeededPendingOutputRecoveryKeys(db, input);
+      expect(roundTrips).toBe(1);
+      expect(eligible).toEqual(keys.filter(key => key.model !== 'vendor/m-5'));
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('reads pending profiles and queued remeasures in one batch round trip', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    const now = '2026-01-01T00:00:00.000Z';
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (
+          router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+          updated_at, platform_requested, user_requested
+        ) VALUES
+          ('efficient', 'pending-a', '', 'engine-1', 1, 'pending', NULL, ?, ?, 1, 0),
+          ('efficient', 'pending-user', '', 'engine-1', 1, 'pending', NULL, ?, ?, 0, 1),
+          ('efficient', 'ready-a', '', 'engine-1', 1, 'ready', 'prior-run', ?, ?, 1, 0)`
+      )
+      .run(now, now, now, now, now, now);
+    sqlite
+      .prepare(
+        `INSERT INTO profile_remeasures (
+          router, model, variant, engine_identity, repetitions, run_id, requested_at
+        ) VALUES ('efficient', 'ready-a', '', 'engine-1', 1, NULL, ?)`
+      )
+      .run(now);
+    let roundTrips = 0;
+    const db = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    const current = { engineIdentity: 'engine-1', repetitions: 1 };
+    try {
+      const [pending, remeasures] = await listPendingQueueWork(db, current, 'platform');
+      expect(roundTrips).toBe(1);
+      expect(pending.map(row => row.model)).toEqual(['pending-a']);
+      expect(remeasures.map(row => row.model)).toEqual(['ready-a']);
+
+      roundTrips = 0;
+      expect(await listPendingCurrentProfiles(db, current, 'platform')).toEqual(pending);
+      expect(await listQueuedRemeasures(db, current, 'platform')).toEqual(remeasures);
+      expect(roundTrips).toBe(2);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('loads the latest classifier winner in one joined query', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs (
+          id, kind, status, started_at, completed_at, min_accuracy, switch_cost_factor,
+          max_concurrency, engine_identity
+        ) VALUES ('classifier-1', 'classifier', 'completed', '2026-01-01T00:00:00.000Z',
+          '2026-01-01T02:00:00.000Z', 0.7, 3, 4, 'engine-1')`
+      )
+      .run();
+    sqlite
+      .prepare(
+        `INSERT INTO model_summaries (
+          run_id, model, variant, route_key, accuracy, avg_cost_usd, avg_latency_ms, cases, errors,
+          p95_latency_ms, route_accuracy
+        ) VALUES ('classifier-1', 'vendor/classifier', '', '*', 0.9, 0.01, 100, 2, 0, 120, 0.95)`
+      )
+      .run();
+    let roundTrips = 0;
+    const db = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    try {
+      const winner = await getClassifierWinner(db, 'engine-1');
+      expect(roundTrips).toBe(1);
+      expect(winner).toMatchObject({
+        engine: 'system-one',
+        model: 'vendor/classifier',
+        runId: 'classifier-1',
+        accuracy: 0.9,
+        p95LatencyMs: 120,
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('does not fall back to an older classifier run when the latest has no star summaries', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    const insertRun = sqlite.prepare(
+      `INSERT INTO benchmark_runs (
+        id, kind, status, started_at, completed_at, min_accuracy, switch_cost_factor,
+        max_concurrency, engine_identity
+      ) VALUES (?, 'classifier', 'completed', '2026-01-01T00:00:00.000Z', ?, 0.7, 3, 4,
+        'engine-1')`
+    );
+    insertRun.run('classifier-old', '2026-01-01T01:00:00.000Z');
+    insertRun.run('classifier-new', '2026-01-01T02:00:00.000Z');
+    const insertSummary = sqlite.prepare(
+      `INSERT INTO model_summaries (
+        run_id, model, variant, route_key, accuracy, avg_latency_ms, cases, errors
+      ) VALUES (?, ?, '', ?, 0.9, 100, 2, 0)`
+    );
+    insertSummary.run('classifier-old', 'vendor/old-winner', '*');
+    insertSummary.run('classifier-new', 'vendor/new-candidate', 'some-route');
+    let roundTrips = 0;
+    const db = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    try {
+      await expect(getClassifierWinner(db, 'engine-1')).resolves.toBeNull();
+      expect(roundTrips).toBe(1);
     } finally {
       sqlite.close();
     }

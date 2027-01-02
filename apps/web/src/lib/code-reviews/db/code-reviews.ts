@@ -1227,12 +1227,6 @@ export async function createInfraRetryAttemptIfMissing(params: {
   }
 }
 
-type AttemptCallbackParams = AttemptCallbackFields & {
-  verifiedAttempt?: Pick<CloudAgentCodeReviewAttempt, 'id' | 'code_review_id'> & {
-    session_id?: string | null;
-  };
-};
-
 type AttemptResolution = {
   attempt: CloudAgentCodeReviewAttempt;
   claimed: boolean;
@@ -1351,7 +1345,7 @@ async function insertAttemptForCallbackOn(
 
 async function claimAttemptForCallbackOn(
   tx: DrizzleTransaction,
-  params: AttemptCallbackParams,
+  params: AttemptCallbackFields,
   options: { deferInfraRetryAttempt?: boolean } = {}
 ): Promise<AttemptResolution> {
   if (params.attemptId) {
@@ -1634,7 +1628,7 @@ export async function ensureCodeReviewAttemptForRunningCallback(params: {
 }
 
 export async function updateCodeReviewAttemptForCallback(
-  params: AttemptCallbackParams,
+  params: AttemptCallbackFields,
   captureOperation?: string
 ): Promise<CloudAgentCodeReviewAttempt> {
   try {
@@ -1713,7 +1707,7 @@ class CodeReviewDryRunRollbackError extends Error {
  * not claimed; a losing parent claim rolls the attempt write back too.
  */
 export async function transitionCodeReviewCallback(
-  params: AttemptCallbackParams & {
+  params: AttemptCallbackFields & {
     parent?: {
       updates: CodeReviewStatusUpdates;
       dispatchReservationId?: string;
@@ -3821,7 +3815,7 @@ async function cancelActiveCodeReviewsForIntegrationWithDatabase(
  * cancellation itself.
  */
 export async function settleCancelledReviews(
-  cancelled: CancelledReviewRow[],
+  cancelled: Pick<CancelledReviewRow, 'id' | 'triggerSource'>[],
   terminalReason: 'superseded' | 'user_cancelled' | 'pull_request_closed'
 ): Promise<void> {
   if (cancelled.length === 0) return;

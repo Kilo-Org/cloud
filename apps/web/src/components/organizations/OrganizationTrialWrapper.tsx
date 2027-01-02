@@ -8,7 +8,6 @@ import { FreeTrialWarningBanner } from './FreeTrialWarningBanner';
 import { UpgradeTrialDialog } from './UpgradeTrialDialog';
 import { isStatusReadOnly } from '@kilocode/web-shared/lib/organizations/trial-utils';
 import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
-import { OrganizationUpgradeProvider } from '@/contexts/OrganizationUpgradeContext';
 import { LockableContainerProvider } from '@/contexts/LockableContainerContext';
 import { useEffectiveOrganizationRole } from './OrganizationContextWrapper';
 import { PageContainer } from '@/components/layouts/PageContainer';
@@ -75,63 +74,55 @@ export function OrganizationTrialWrapper({
     ? "Contact your parent organization's billing owner to subscribe."
     : "Contact your organization's billing owner to subscribe.";
 
-  // Provide upgrade dialog trigger to all child components via context
-  const contextValue = useMemo(
-    () => ({
-      openUpgradeDialog: () => setShowUpgradeDialog(true),
-    }),
-    []
-  );
+  const openUpgradeDialog = useMemo(() => () => setShowUpgradeDialog(true), []);
 
   return (
-    <OrganizationUpgradeProvider value={contextValue}>
-      <LockableContainerProvider
-        value={{
-          isLocked,
-          tooltipWhenLocked: 'Upgrade to Use',
-        }}
-      >
-        {/* Trial Lock Dialog - shows on top of everything when in lock state */}
-        {isLocked && trial && !softLockDismissed && !allowReadOnlyInvoiceAccess && (
-          <FreeTrialWarningDialog
+    <LockableContainerProvider
+      value={{
+        isLocked,
+        tooltipWhenLocked: 'Upgrade to Use',
+      }}
+    >
+      {/* Trial Lock Dialog - shows on top of everything when in lock state */}
+      {isLocked && trial && !softLockDismissed && !allowReadOnlyInvoiceAccess && (
+        <FreeTrialWarningDialog
+          trialStatus={trialStatus}
+          daysExpired={Math.abs(trial.daysRemaining)}
+          organization={{ name: organizationName }}
+          onClose={
+            trialStatus === 'trial_expired_soft' ? () => setSoftLockDismissed(true) : undefined
+          }
+          onUpgradeClick={checkoutOrganization ? openUpgradeDialog : undefined}
+          contactBilling={contactBilling}
+          invoicesHref={invoicesHref}
+        />
+      )}
+
+      {/* Upgrade Dialog - separate from lock dialog */}
+      {showUpgradeDialog && checkoutOrganization && (
+        <UpgradeTrialDialog
+          open={showUpgradeDialog}
+          onOpenChange={setShowUpgradeDialog}
+          organizationId={checkoutOrganization.id}
+          organizationName={checkoutOrganization.name}
+          currentPlan={checkoutOrganization.plan}
+        />
+      )}
+
+      <div className="w-full">
+        {trialStatus && trialStatus !== 'subscribed' && trial && (
+          <FreeTrialWarningBanner
+            plan={trial.plan}
             trialStatus={trialStatus}
-            daysExpired={Math.abs(trial.daysRemaining)}
-            organization={{ name: organizationName }}
-            onClose={
-              trialStatus === 'trial_expired_soft' ? () => setSoftLockDismissed(true) : undefined
-            }
-            onUpgradeClick={checkoutOrganization ? contextValue.openUpgradeDialog : undefined}
+            trialEndsAt={trial.trialEndsAt}
+            daysRemaining={trial.daysRemaining}
+            onUpgradeClick={checkoutOrganization ? openUpgradeDialog : undefined}
             contactBilling={contactBilling}
-            invoicesHref={invoicesHref}
           />
         )}
 
-        {/* Upgrade Dialog - separate from lock dialog */}
-        {showUpgradeDialog && checkoutOrganization && (
-          <UpgradeTrialDialog
-            open={showUpgradeDialog}
-            onOpenChange={setShowUpgradeDialog}
-            organizationId={checkoutOrganization.id}
-            organizationName={checkoutOrganization.name}
-            currentPlan={checkoutOrganization.plan}
-          />
-        )}
-
-        <div className="w-full">
-          {trialStatus && trialStatus !== 'subscribed' && trial && (
-            <FreeTrialWarningBanner
-              plan={trial.plan}
-              trialStatus={trialStatus}
-              trialEndsAt={trial.trialEndsAt}
-              daysRemaining={trial.daysRemaining}
-              onUpgradeClick={checkoutOrganization ? contextValue.openUpgradeDialog : undefined}
-              contactBilling={contactBilling}
-            />
-          )}
-
-          {fullBleed ? children : <PageContainer>{children}</PageContainer>}
-        </div>
-      </LockableContainerProvider>
-    </OrganizationUpgradeProvider>
+        {fullBleed ? children : <PageContainer>{children}</PageContainer>}
+      </div>
+    </LockableContainerProvider>
   );
 }

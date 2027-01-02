@@ -3,24 +3,23 @@ import { logger } from '../logger.js';
 import { isTrustedCodeReviewAllocationOrigin } from '../session-identity.js';
 import type { WorkerDb } from '@kilocode/db/client';
 import { getSandboxAllocationCandidates, type ProfileOwner } from '@kilocode/cloud-agent-profile';
-import { repoFullNameFromGitUrl } from '@kilocode/worker-utils/git-url';
 import {
   allocationSupportsMultiRepository,
-  getSandboxAllocationProvider,
   isSelectableSandboxAllocation,
   type SandboxAllocation,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import { egressRequestSupported } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { isMultiRepositoryEnvironment } from '../environment-build/reference.js';
 import {
   assertSandboxAllocationAvailable,
+  eligibleSavedSandboxAllocations,
   getSandboxSelectionCapabilities,
   isSandboxAllocationAvailable,
   type SandboxAllocationCapability,
 } from '../sandbox-selection.js';
 import { requiredProviderCapability } from '../session-identity.js';
+import { hostedRepositoryFullName } from './environment-launch.js';
 import type { Env } from '../types.js';
 import type {
   SessionCreateRequest,
@@ -41,7 +40,7 @@ export function repositoryAllocationTarget(
 ): RepositoryAllocationTarget | undefined {
   if (repository.type === 'github') return { platform: 'github', fullName: repository.repo };
   if (repository.type === 'gitlab') {
-    const fullName = repoFullNameFromGitUrl(repository.url, repository.url);
+    const fullName = hostedRepositoryFullName(repository);
     return fullName ? { platform: 'gitlab', fullName } : undefined;
   }
   return undefined;
@@ -61,17 +60,6 @@ function profileOwner(owner: SelectionOwner): ProfileOwner {
  */
 export function requestNeedsEgressPolicy(runtime: SessionRuntimeIntent | undefined): boolean {
   return runtime?.egressMode === 'allowlist' || runtime?.egressAudit === true;
-}
-
-function selectableAllocations(candidates: (string | undefined)[]) {
-  return candidates.filter(isSelectableSandboxAllocation);
-}
-
-function enforcesRequestedEgress(
-  allocation: SandboxAllocation,
-  runtime: SessionRuntimeIntent | undefined
-): boolean {
-  return egressRequestSupported(getSandboxAllocationProvider(allocation), runtime ?? {});
 }
 
 /**
@@ -122,11 +110,14 @@ export async function resolveSavedSandboxAllocation(args: {
     ...(args.ctx === undefined ? {} : { ctx: args.ctx }),
   };
   const candidates = await getSandboxAllocationCandidates(db, profileOwner(owner), target);
-  const ownerDefaults = selectableAllocations([
-    candidates.repositoryAllocation,
-    candidates.contextAllocation,
-  ]).filter(allocation => enforcesRequestedEgress(allocation, args.runtime));
-  const allocations = [...selectableAllocations([environmentAllocation]), ...ownerDefaults];
+  const ownerDefaults = eligibleSavedSandboxAllocations(
+    [candidates.repositoryAllocation, candidates.contextAllocation],
+    args.runtime
+  );
+  const environmentAllocations = isSelectableSandboxAllocation(environmentAllocation)
+    ? [environmentAllocation]
+    : [];
+  const allocations = [...environmentAllocations, ...ownerDefaults];
   if (allocations.length === 0) return undefined;
 
   const capabilities = await (args.capabilities ??

@@ -113,6 +113,35 @@ describe('legacy-cancel', { concurrency: 8 }, () => {
     }
   });
 
+  test('lean dry run reports run details and writes nothing', async () => {
+    const f = fixture();
+    try {
+      seed(f.sqlite);
+      const before = readAll(f.sqlite);
+      const result = await leanRun(f.path, leanArgs('--dry-run', f.path));
+      assert.equal(result.code, EXIT.ok, JSON.stringify(result.events));
+      assert.equal(result.last('dry_run_ok').writes, 0);
+      assert.equal(result.last('dry_run_ok').statements, 7);
+      assert.deepEqual(result.last('would_cancel').runs, [
+        {
+          id: 'run-live-a',
+          kind: 'decider',
+          purpose: 'platform',
+          startedAt: '2026-11-20T06:00:00.000Z',
+        },
+        {
+          id: 'run-live-b',
+          kind: 'decider',
+          purpose: 'user',
+          startedAt: '2026-11-20T07:00:00.000Z',
+        },
+      ]);
+      assert.deepEqual(readAll(f.sqlite), before, 'a dry run must not write');
+    } finally {
+      f.close();
+    }
+  });
+
   test('bounded remote path never reads the full-history digest', async () => {
     const f = fixture();
     try {

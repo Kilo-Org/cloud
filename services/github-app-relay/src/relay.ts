@@ -18,6 +18,7 @@ import {
   validateStsAppAssertion,
   type AccessTokenValidationDetail,
   type ParsedAccessTokensRequest,
+  type RelayRevokeFailureLog,
 } from './sts-github-app';
 
 /**
@@ -71,6 +72,8 @@ export type RelayDeps = {
   verifiers: readonly StsVerifier[];
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   log: (line: RelayLog) => void;
+  /** Structured failure events for compensating token revocations; optional and secret-free. */
+  onRevokeFailure?: (line: RelayRevokeFailureLog) => void;
   waitUntil: (promise: Promise<unknown>) => void;
   now?: () => number;
   maxInFlight?: number;
@@ -231,6 +234,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
         signal: stop.signal,
         now,
         waitUntil,
+        onRevokeFailure: deps.onRevokeFailure,
       });
       return finish(response, reason, detail);
     } finally {

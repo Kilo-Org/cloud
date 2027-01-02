@@ -34,6 +34,7 @@ import {
   canManageOrganization,
   canManageOrganizationBilling,
 } from '@kilocode/app-shared/organizations';
+import { projectDisplayLabel } from '@kilocode/app-shared/utils';
 import { inferenceProviderName } from '@kilocode/app-shared/inference-provider-names';
 import { SummarySection } from './SummarySection';
 import { PrimaryChart } from './PrimaryChart';
@@ -97,7 +98,6 @@ import { UsageViewNavigation, resolveUsageView, usageViewTabs } from './UsageVie
 import { UsageHistoryNotice } from './UsageHistoryNotice';
 import type { BenchmarkChargesCard as BenchmarkChargesCardComponent } from './BenchmarkChargesCard';
 import { UsageScopeIndicator } from './UsageScopeIndicator';
-import { projectDisplayLabel } from './project-labels';
 import { useEffectiveOrganizationRole } from '@/components/organizations/OrganizationContextWrapper';
 import {
   MAX_USER_LABEL_LOOKUP_IDS,

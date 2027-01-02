@@ -234,14 +234,14 @@ class ReactNativeSshModule : Module() {
     }
 
     AsyncFunction("startLocalForward").SuspendBody { sessionId: String, config: ForwardConfigRecord ->
-      registerForward(sessionId, "local", config) {
-        session(sessionId).startLocalForward(config.toNative(), forwardSink(sessionId))
+      registerForward(sessionId, "local", config) { sink ->
+        session(sessionId).startLocalForward(config.toNative(), sink)
       }
     }
 
     AsyncFunction("startRemoteForward").SuspendBody { sessionId: String, config: ForwardConfigRecord ->
-      registerForward(sessionId, "remote", config) {
-        session(sessionId).startRemoteForward(config.toNative(), forwardSink(sessionId))
+      registerForward(sessionId, "remote", config) { sink ->
+        session(sessionId).startRemoteForward(config.toNative(), sink)
       }
     }
 
@@ -370,10 +370,10 @@ class ReactNativeSshModule : Module() {
     sessionId: String,
     direction: String,
     config: ForwardConfigRecord,
-    start: suspend () -> ForwardHandle,
+    start: suspend (ForwardSink) -> ForwardHandle,
   ): ForwardStartRecord {
     val forwardId = sshRegistry.forwardIds.next()
-    val handle = translateSuspendFailures(start)
+    val handle = translateSuspendFailures { start(forwardSink(sessionId, forwardId)) }
     val port = handle.actualPort().toInt()
 
     sshRegistry.putForward(
@@ -413,10 +413,13 @@ class ReactNativeSshModule : Module() {
     }
   }
 
-  private fun forwardSink(sessionId: String) = object : ForwardSink {
+  private fun forwardSink(sessionId: String, forwardId: String) = object : ForwardSink {
     override fun onError(message: String) {
       runCatching {
-        sendEvent(EVENT_FORWARD_ERROR, mapOf("sessionId" to sessionId, "message" to message))
+        sendEvent(
+          EVENT_FORWARD_ERROR,
+          mapOf("sessionId" to sessionId, "forwardId" to forwardId, "message" to message),
+        )
       }
     }
   }

@@ -10,12 +10,12 @@ import {
 } from '@kilocode/app-shared/provider-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createTRPCClient, httpLink } from '@trpc/client';
 import { useState } from 'react';
 import { View } from 'react-native';
 
 import { PrReviewOverview } from '@/components/pr-review/pr-review-overview';
 import {
+  createFixtureTrpcClient,
   fixtureErrorResponse,
   fixtureResponse,
 } from '@/components/pr-review/pr-review-fixture-http';
@@ -263,37 +263,29 @@ function providerErrorResponse(code: string, httpStatus: number): Response {
 }
 
 function createFixtureClient(surface: PrReviewOverviewFixtureSurface) {
-  return createTRPCClient<MobileRouter>({
-    links: [
-      httpLink({
-        url: 'http://pr-review-overview-fixture.invalid/api/trpc',
-        fetch: async (input, init) => {
-          await Promise.resolve();
-          const url = input instanceof Request ? input.url : input.toString();
-          if (init?.method !== 'GET') {
-            throw new Error('Review overview fixture does not allow writes');
-          }
-          if (url.includes('/githubPrReview.getPullRequest')) {
-            return fixtureResponse(githubOverviewFixture(surface));
-          }
-          if (url.includes('/githubPrReview.listChecks')) {
-            return fixtureResponse(CHECKS_BY_SHAPE[SURFACE_READS[surface].checks]);
-          }
-          if (url.includes('/providerReview.getPullRequest')) {
-            if (surface === 'merge-request') {
-              return fixtureResponse(mergeRequestSummary);
-            }
-            return surface === 'merge-request-missing'
-              ? providerErrorResponse('NOT_FOUND', 404)
-              : providerErrorResponse('INTERNAL_SERVER_ERROR', 500);
-          }
-          if (url.includes('/providerReview.listChecks')) {
-            return fixtureResponse(providerChecksFixture);
-          }
-          throw new Error('Read not provided by the review overview fixture');
-        },
-      }),
-    ],
+  return createFixtureTrpcClient({
+    url: 'http://pr-review-overview-fixture.invalid/api/trpc',
+    writeError: 'Review overview fixture does not allow writes',
+    respond: url => {
+      if (url.includes('/githubPrReview.getPullRequest')) {
+        return fixtureResponse(githubOverviewFixture(surface));
+      }
+      if (url.includes('/githubPrReview.listChecks')) {
+        return fixtureResponse(CHECKS_BY_SHAPE[SURFACE_READS[surface].checks]);
+      }
+      if (url.includes('/providerReview.getPullRequest')) {
+        if (surface === 'merge-request') {
+          return fixtureResponse(mergeRequestSummary);
+        }
+        return surface === 'merge-request-missing'
+          ? providerErrorResponse('NOT_FOUND', 404)
+          : providerErrorResponse('INTERNAL_SERVER_ERROR', 500);
+      }
+      if (url.includes('/providerReview.listChecks')) {
+        return fixtureResponse(providerChecksFixture);
+      }
+      throw new Error('Read not provided by the review overview fixture');
+    },
   });
 }
 

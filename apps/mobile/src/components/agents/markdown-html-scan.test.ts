@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { convertHtmlToMarkdown, convertHtmlToMarkdownWithTail } from './markdown-html-convert';
 import { scanMarkdownCode } from './markdown-html-scan';
-import { findMarkdownImages, gateMarkdownImages } from './markdown-image-gate';
+import { findMarkdownImagesIncremental, gateMarkdownImages } from './markdown-image-gate';
 import { countMarkdownWork } from './markdown-work-counter.test-helpers';
 
 // The trusted-image-host store reaches SecureStore, Sentry and the toast
@@ -173,13 +173,13 @@ describe('convertHtmlToMarkdown generated fixtures', () => {
         (_, index) => `![i${index}](https://evil.example/${index}.png)`
       ).join('\n\n');
     const smallValue = imageMarkdown(count / 4);
-    const smallImages = findMarkdownImages(smallValue);
+    const smallImages = findMarkdownImagesIncremental(smallValue).images;
     expect(smallImages).toHaveLength(count / 4);
     const value = imageMarkdown(count);
-    const images = findMarkdownImages(value);
+    const images = findMarkdownImagesIncremental(value).images;
     expect(images).toHaveLength(count);
     const warm = '![i](https://evil.example/i.png)';
-    gateMarkdownImages(warm, findMarkdownImages(warm), t);
+    gateMarkdownImages(warm, findMarkdownImagesIncremental(warm).images, t);
     // The lex and the lookup above are the caller's work; the gate's own pass is
     // what the counter covers, so each lex runs outside its measurement.
     const smallWork = countMarkdownWork(() => {

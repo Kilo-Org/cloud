@@ -194,28 +194,27 @@ export const PolicySettingComputedMapSchema = z.object(
 );
 export type PolicySettingComputedMap = z.infer<typeof PolicySettingComputedMapSchema>;
 
-function validEntries(raw: object, shape: Record<string, z.ZodType>): Record<string, unknown> {
+function validEntries<T>(raw: object, shape: Record<string, z.ZodType>): T {
   const valid: Record<string, unknown> = {};
   for (const [key, schema] of Object.entries(shape)) {
     if (!(key in raw)) continue;
     const value: unknown = Reflect.get(raw, key);
-    if (schema.safeParse(value).success) valid[key] = value;
+    const parsed = schema.safeParse(value);
+    if (parsed.success) valid[key] = parsed.data;
   }
-  return valid;
+  return valid as T;
 }
 
 /** Stored overrides with every entry that fails its key's schema dropped. */
 export function parseStoredPolicyOverrides(raw: unknown): PolicySettingOverrides | null {
   if (raw === null || typeof raw !== 'object') return null;
-  return PolicySettingOverridesSchema.parse(validEntries(raw, PolicySettingOverridesSchema.shape));
+  return validEntries<PolicySettingOverrides>(raw, PolicySettingOverridesSchema.shape);
 }
 
 /** Stored computed records with every entry that fails its key's schema dropped. */
 export function parseStoredPolicyComputed(raw: unknown): PolicySettingComputedMap | null {
   if (raw === null || typeof raw !== 'object') return null;
-  return PolicySettingComputedMapSchema.parse(
-    validEntries(raw, PolicySettingComputedMapSchema.shape)
-  );
+  return validEntries<PolicySettingComputedMap>(raw, PolicySettingComputedMapSchema.shape);
 }
 
 export const PolicySettingStateSchema = z.object({

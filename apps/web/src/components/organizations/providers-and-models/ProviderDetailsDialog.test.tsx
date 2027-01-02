@@ -320,6 +320,19 @@ describe('ProviderDetailsDialog virtualization', () => {
   const dataRows = (container: Element | Document) =>
     Array.from(container.querySelectorAll('tbody tr[data-variant-id]'));
 
+  it('labels each per-model enable checkbox with its model name', () => {
+    const document = renderStatic(createElement(ProviderDetailsDialog, dialogProps()));
+    const checkboxes = Array.from(
+      document.querySelectorAll('tbody tr[data-variant-id] input[type="checkbox"]')
+    );
+
+    expect(checkboxes.map(checkbox => checkbox.getAttribute('aria-label'))).toEqual([
+      'Enable Model 0',
+      'Enable Model 1',
+      'Enable Model 2',
+    ]);
+  });
+
   it('renders every row in server markup when the list fits the initial viewport', () => {
     const document = renderStatic(createElement(ProviderDetailsDialog, dialogProps()));
     const table = document.querySelector('table[aria-label="Provider models"]');

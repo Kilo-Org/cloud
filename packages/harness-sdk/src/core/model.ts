@@ -1,19 +1,8 @@
 import { Context, Data, type Effect, Stream } from 'effect';
 import type { CatalogError, ModelFacts } from './catalog.js';
+import { EFFORTS, type Effort } from './effort.js';
 import type { Prompt } from './prompt.js';
 import type { ToolCall, ToolDefinition, ToolResult } from './tool.js';
-
-/**
- * How hard the model should think. The model SDKs and the gateway spell the
- * levels this way; `none` asks a reasoning model not to think at all.
- *
- * This is not `maxTokens`. `maxTokens` is a wall the server enforces and the
- * model cannot see; effort is a dial the model itself follows. A reasoning
- * model spends its thinking out of `maxTokens`, so a low wall and a high effort
- * together produce no answer at all.
- */
-const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
-type Effort = (typeof EFFORTS)[number];
 
 /**
  * The Chat Completions field that carries the output token limit. Most providers
@@ -134,6 +123,22 @@ const zeroUsage: ModelUsage = {
   cacheWriteTokens: 0,
 };
 
+/**
+ * The cost of two parts together. A part that reported none adds nothing, and
+ * the sum stays absent only when neither reported one: a caller has to be able
+ * to tell a session nobody priced from a session that cost nothing.
+ */
+const costOf = (held: number | undefined, part: number | undefined): { readonly cost?: number } =>
+  held === undefined && part === undefined ? {} : { cost: (held ?? 0) + (part ?? 0) };
+
+const addUsage = (held: ModelUsage, part: ModelUsage): ModelUsage => ({
+  inputTokens: held.inputTokens + part.inputTokens,
+  outputTokens: held.outputTokens + part.outputTokens,
+  cacheReadTokens: held.cacheReadTokens + part.cacheReadTokens,
+  cacheWriteTokens: held.cacheWriteTokens + part.cacheWriteTokens,
+  ...costOf(held.cost, part.cost),
+});
+
 /** One catalog answer, success or failure, for a question. */
 type FactsOutcome =
   | { readonly ok: true; readonly facts: ModelFacts }
@@ -191,6 +196,7 @@ export type {
   StopReason,
 };
 export {
+  addUsage,
   completionTokenFields,
   defaultCompletionTokenField,
   EFFORTS,

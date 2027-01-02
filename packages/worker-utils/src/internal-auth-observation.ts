@@ -25,6 +25,7 @@
  * compatibility dates from 2025-04-01.
  */
 import { INTERNAL_AUTH_ANALYTICS_DATASET } from '@kilocode/sts-contracts';
+import { createMinuteBucketAggregator } from './minute-bucket-aggregator';
 
 export const INTERNAL_AUTH_OBSERVATION_EVENT = 'kilo_internal_auth';
 /** The one way to stop the lines: exactly `false`. Everything else, including unset, keeps them. */
@@ -219,28 +220,12 @@ export function isInternalAuthObservationEnabled(): boolean {
   );
 }
 
-type Bucket = {
-  minute: number;
-  count: number;
-  /** How much of `count` a line already carries. */
-  written: number;
+type InternalAuthBucketFields = {
   receiver: string;
   route: string;
   auth: InternalAuthMethod;
   caller: string;
-  /** The last sink of this bucket; a relayed Worker ships rows to `o11y` through it. */
-  sink: InternalAuthSink | undefined;
 };
-
-/**
- * One bucket per (receiver, route, auth, caller) of the current minute. A Worker isolate or Vercel
- * instance keeps it across requests; the cap bounds memory if a receiver ever sees unbounded
- * combinations, and flushing at the cap only splits a bucket into more lines.
- */
-const MAX_BUCKETS = 512;
-const buckets = new Map<string, Bucket>();
-/** The largest minute observed, so a normal request does not scan the map. */
-let lastMinute = 0;
 
 /** Writes one line. Never throws: telemetry must not refuse or delay a request. */
 export function writeInternalAuthLine(line: InternalAuthLine): void {
@@ -251,55 +236,23 @@ export function writeInternalAuthLine(line: InternalAuthLine): void {
   }
 }
 
-/** Writes part of a bucket's count and accounts for it. */
-function writeBucket(bucket: Bucket, count: number): void {
-  if (count <= 0) return;
-  bucket.written += count;
-  const line: InternalAuthLine = {
+/**
+ * One bucket per (receiver, route, auth, caller) of the current minute. A Worker isolate or Vercel
+ * instance keeps it across requests.
+ */
+const aggregator = createMinuteBucketAggregator<InternalAuthBucketFields, InternalAuthLine>({
+  buildLine: (fields, minute, count) => ({
     event: INTERNAL_AUTH_OBSERVATION_EVENT,
     v: 1,
-    receiver: bucket.receiver,
-    route: bucket.route,
-    auth: bucket.auth,
-    caller: bucket.caller,
+    receiver: fields.receiver,
+    route: fields.route,
+    auth: fields.auth,
+    caller: fields.caller,
     count,
-    minute: bucket.minute,
-  };
-  writeInternalAuthLine(line);
-  try {
-    bucket.sink?.(line);
-  } catch {
-    // A failing sink never refuses or delays the request; the log line still went out.
-  }
-}
-
-/** Writes every bucket of an earlier minute and drops it: the minute has turned. */
-function flushBefore(minute: number): void {
-  for (const [key, bucket] of buckets) {
-    if (bucket.minute >= minute) continue;
-    writeBucket(bucket, bucket.count - bucket.written);
-    buckets.delete(key);
-  }
-}
-
-/** Opens a bucket at `minute` and writes its first request at once. */
-function openBucket(
-  key: string,
-  minute: number,
-  receiver: string,
-  route: string,
-  auth: InternalAuthMethod,
-  caller: string,
-  sink: InternalAuthSink | undefined
-): void {
-  if (buckets.size >= MAX_BUCKETS) {
-    for (const bucket of buckets.values()) writeBucket(bucket, bucket.count - bucket.written);
-    buckets.clear();
-  }
-  const bucket: Bucket = { minute, count: 1, written: 0, receiver, route, auth, caller, sink };
-  buckets.set(key, bucket);
-  writeBucket(bucket, 1);
-}
+    minute,
+  }),
+  writeLine: writeInternalAuthLine,
+});
 
 /**
  * Reports one accepted request. `caller` is the allowlisted `x-kilo-caller` value when the request
@@ -318,24 +271,7 @@ export function observeInternalAuth(
     if (!isInternalAuthObservationEnabled()) return;
     const minute = Math.floor(Date.now() / 60_000) * 60;
     const key = `${receiver}|${route}|${auth}|${caller}`;
-    if (minute > lastMinute) {
-      lastMinute = minute;
-      flushBefore(minute);
-    }
-    const held = buckets.get(key);
-    if (held === undefined) {
-      openBucket(key, minute, receiver, route, auth, caller, sink);
-      return;
-    }
-    if (held.minute !== minute) {
-      // Only a backwards clock reaches here: `flushBefore` keeps a later minute's bucket.
-      writeBucket(held, held.count - held.written);
-      buckets.delete(key);
-      openBucket(key, minute, receiver, route, auth, caller, sink);
-      return;
-    }
-    held.count++;
-    if (sink !== undefined) held.sink = sink;
+    aggregator.observe(key, minute, { receiver, route, auth, caller }, sink);
   } catch {
     // Dropped; the verdict stands.
   }
@@ -343,6 +279,5 @@ export function observeInternalAuth(
 
 /** Test hook: forget every bucket without writing. */
 export function resetInternalAuthObservation(): void {
-  buckets.clear();
-  lastMinute = 0;
+  aggregator.reset();
 }

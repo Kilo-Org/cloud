@@ -1,5 +1,5 @@
 import { decodeCodeReviewStreamEvent } from '@kilocode/app-shared/code-review';
-import type { CloudAgentEvent } from '@/lib/cloud-agent-next/event-types';
+import type { CloudAgentEvent } from '@kilocode/cloud-agent-sdk';
 
 export type CodeReviewDisplayEvent = {
   timestamp: string;

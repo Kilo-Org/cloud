@@ -8,8 +8,6 @@ export type Palette = {
   good: HexColor;
   info: HexColor;
   idle: HexColor;
-  primary: HexColor;
-  primaryForeground: HexColor;
   secondary: HexColor;
   divider: HexColor;
 };

@@ -182,7 +182,7 @@ suite('real Kilo v2 review catalog recovery', () => {
       model: 'kilo/fake-deterministic',
       agents: { title: { disabled: true } },
     };
-    const configContent = JSON.stringify(applyGitHubReviewPublishConfig(baseConfig, publishBinary));
+    const config = applyGitHubReviewPublishConfig(baseConfig, publishBinary);
     const env = {
       PATH: `${path.dirname(binary)}:${process.env.PATH ?? ''}`,
       HOME: root,
@@ -194,7 +194,7 @@ suite('real Kilo v2 review catalog recovery', () => {
       KILO_AUTH_CONTENT: JSON.stringify({ kilo: { type: 'api', key: 'local-test' } }),
       KILO_API_URL: fixture.url,
       KILO_AI_GATEWAY_URL: `${fixture.url}/v1`,
-      KILO_CONFIG_CONTENT: configContent,
+
       KILO_DISABLE_FFF: '1',
       KILO_GITHUB_REVIEW_TARGET: JSON.stringify(TARGET),
       GH_TOKEN: 'ghs_fixture',
@@ -214,6 +214,7 @@ suite('real Kilo v2 review catalog recovery', () => {
     const runtime = createKiloRuntime({
       directory,
       env,
+      config,
       timers: CONTROL_PLANE_TIMERS,
       pidfileDirectory: path.join(root, 'pids'),
       log: message => {
@@ -327,6 +328,22 @@ suite('real Kilo v2 review catalog recovery', () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kilo2-catalog-persistent-'));
     const directory = path.join(root, 'workspace');
     await fs.mkdir(directory);
+    const config = {
+      autoupdate: false,
+      snapshot: false,
+      permission: { '*': 'allow' },
+      provider: {
+        kilo: {
+          options: {
+            apiKey: 'local-test',
+            kilocodeToken: 'local-test',
+            baseURL: `${fixture.url}/api/openrouter`,
+          },
+        },
+      },
+      model: 'kilo/fake-deterministic',
+      agents: { title: { disabled: true } },
+    };
     const env = {
       PATH: `${path.dirname(binary)}:${process.env.PATH ?? ''}`,
       HOME: root,
@@ -338,22 +355,7 @@ suite('real Kilo v2 review catalog recovery', () => {
       KILO_AUTH_CONTENT: JSON.stringify({ kilo: { type: 'api', key: 'local-test' } }),
       KILO_API_URL: fixture.url,
       KILO_AI_GATEWAY_URL: `${fixture.url}/v1`,
-      KILO_CONFIG_CONTENT: JSON.stringify({
-        autoupdate: false,
-        snapshot: false,
-        permission: { '*': 'allow' },
-        provider: {
-          kilo: {
-            options: {
-              apiKey: 'local-test',
-              kilocodeToken: 'local-test',
-              baseURL: `${fixture.url}/api/openrouter`,
-            },
-          },
-        },
-        model: 'kilo/fake-deterministic',
-        agents: { title: { disabled: true } },
-      }),
+
       KILO_DISABLE_FFF: '1',
     };
     const frames: ControlPlaneWrapperFrame[] = [];
@@ -369,6 +371,7 @@ suite('real Kilo v2 review catalog recovery', () => {
     const runtime = createKiloRuntime({
       directory,
       env,
+      config,
       timers: CONTROL_PLANE_TIMERS,
       pidfileDirectory: path.join(root, 'pids'),
       log: message => {

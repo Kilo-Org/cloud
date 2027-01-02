@@ -34,3 +34,7 @@ export const v18 =
 export const v19 =
   error instanceof Error && // reported
   (error.name === 'TimeoutError' || a === b);
+export const v20 =
+  !(a === b) &&
+  error instanceof Error && // reported
+  error.name === 'TimeoutError';

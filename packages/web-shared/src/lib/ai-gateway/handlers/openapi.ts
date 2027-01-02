@@ -1763,7 +1763,7 @@ function generateGatewayOpenApiDocument() {
           tags: ['Profile'],
           summary: 'Get the caller account profile and credit balance',
           description:
-            'Requires a UTS token with the `kilo-gateway:profile.read` scope. Returns only the active bound organization.',
+            "Requires a direct interactive user UTS access token from an allowlisted client carrying the `kilo-gateway:profile.read` scope within that scope's maximum token lifetime; PATs, bot keys, delegated runtime tokens, workflow grants, and internal automation tokens are rejected. The returned organization is determined solely by the signed `org` claim: when an `x-kilocode-organizationid` header is present it must match that claim (including rejecting the header on a personal token with a null org), otherwise the endpoint returns 403 `org_mismatch`. Returns only the active bound organization.",
           security: bearerSecurity,
           responses: {
             '200': jsonResponse('Account profile.', schemaRef('ProfileResponse')),

@@ -10,8 +10,14 @@ import { SheetHeader } from '@/components/sheet-header';
 import { Sheet } from '@/components/ui/sheet';
 import { Text } from '@/components/ui/text';
 
+/**
+ * Text with line breaks, controls, or format/bidi characters needs confirmation.
+ * Tab is preserved by both native paste paths, so a single-line tab input goes straight through.
+ */
+const HAS_LINE_BREAK_OR_CONTROL = /[\r\n\u2028\u2029]|(?!\t)\p{Cc}|\p{Cf}/u;
+
 type TerminalPaste = Readonly<{
-  /** Pastes the clipboard, asking first when it holds several lines. */
+  /** Pastes the clipboard, asking first when it holds several lines or control characters. */
   pasteFromClipboard: () => Promise<void>;
   /** The confirm sheet, for the screen to render beside the terminal. */
   sheet: ReactNode;
@@ -19,9 +25,9 @@ type TerminalPaste = Readonly<{
 
 /**
  * The paste behaviour shared by the SSH and sandbox terminals, for both the
- * paste key and native paste actions: one line goes straight into the shell,
- * several lines ask first because a paste that spans lines is several commands
- * sent at once.
+ * paste key and native paste actions: plain single-line text goes straight
+ * into the shell, while line breaks, controls, or format/bidi characters ask
+ * first because such a paste can send several commands or alter terminal input.
  */
 export function useTerminalPaste(terminalRef: RefObject<TerminalViewHandle | null>): TerminalPaste {
   const { t } = useTranslation();
@@ -32,7 +38,7 @@ export function useTerminalPaste(terminalRef: RefObject<TerminalViewHandle | nul
     if (text.length === 0) {
       return;
     }
-    if (text.includes('\r') || text.includes('\n')) {
+    if (HAS_LINE_BREAK_OR_CONTROL.test(text)) {
       setPending(text);
       return;
     }

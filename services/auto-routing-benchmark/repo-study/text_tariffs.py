@@ -532,9 +532,9 @@ def worst_case_quote(quotes, model, effort, cfg, classifier_allowance_usd=None):
         raise TariffError("Router quote requires at least one quoted pool model")
     maxima = {}
     for quote in quotes:
-        validate_quote({"financial_quote": quote})
-        for key, value in quote["component_maxima"].items():
-            maxima[key] = max(maxima.get(key, Decimal(0)), rate(value, "pool component maximum"))
+        _, quote_maxima, _ = _validated_quote({"financial_quote": quote})
+        for key, value in quote_maxima.items():
+            maxima[key] = max(maxima.get(key, Decimal(0)), value)
     quantities = {tuple(sorted(quote["quantities"].items())) for quote in quotes}
     if len(quantities) != 1:
         raise TariffError("Pool quotes do not share one frozen quantity contract")
@@ -579,18 +579,16 @@ def attempt_reservation(quote, estimated_input_tokens=None, request_bytes=None):
     bound and the exact request byte length, plus a 2048 fudge. The bound
     is rounded up to whole microdollars for exact ledger accounting.
     """
-    validate_quote({"financial_quote": quote})
+    quote, maxima, allowance = _validated_quote({"financial_quote": quote})
     for value, what in ((estimated_input_tokens, "estimated input tokens"), (request_bytes, "request bytes")):
         if value is not None and (type(value) is not int or value < 0):
             raise TariffError(f"{what} must be a nonnegative integer when supplied")
     quantity = max(estimated_input_tokens or 0, request_bytes or 0) + GATEWAY_INPUT_FUDGE_TOKENS
-    maxima = {key: rate(value, "financial component maximum") for key, value in quote["component_maxima"].items()}
-    allowance = rate(quote["classifier_allowance_usd"], "classifier allowance")
     solver, bound = _bound(maxima, quantity, quote["quantities"]["output_tokens"], allowance)
     return {"bound_usd": bound, "solver_usd": solver, "classifier_allowance_usd": allowance, "input_quantity": quantity, "estimated_input_tokens": estimated_input_tokens, "request_bytes": request_bytes, "output_tokens": quote["quantities"]["output_tokens"]}
 
 
-def validate_quote(candidate):
+def _validated_quote(candidate):
     quote = candidate.get("financial_quote") if isinstance(candidate, dict) else None
     if not isinstance(quote, dict) or quote.get("policy") != FINANCIAL_QUOTE_POLICY:
         raise TariffError("A complete current Kilo catalog quote is required; token-only bounds are not a full charge")
@@ -606,7 +604,11 @@ def validate_quote(candidate):
     quoted = quote.get("candidate") if isinstance(quote.get("candidate"), dict) else {}
     if not isinstance(quoted.get("model"), str) or not quoted["model"]:
         raise TariffError("Quote lacks its candidate model identity")
-    return quote
+    return quote, maxima, allowance
+
+
+def validate_quote(candidate):
+    return _validated_quote(candidate)[0]
 
 
 ROLES = {"system", "user", "assistant"}

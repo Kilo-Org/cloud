@@ -144,7 +144,11 @@ export function createUtsAccountOperator({
     }
     let body: unknown = null;
     try {
-      body = JSON.parse(new TextDecoder().decode(await readCapped(response, OPERATOR_BODY_LIMIT)));
+      body = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(
+          await readCapped(response, OPERATOR_BODY_LIMIT)
+        )
+      );
     } catch {
       // A body the caller's deadline cancelled is a budget cancellation, not a malformed reply.
       if (deadline?.aborted) return { kind: 'cancelled' };

@@ -8,7 +8,7 @@ import { eq } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 
 type UserLookupResponse = {
@@ -99,7 +99,7 @@ export async function GET(
 async function checkHasKiloPass(userId: string): Promise<boolean> {
   const state = await getKiloPassStateForUser(db, userId);
   if (!state) return false;
-  return !isStripeSubscriptionEnded(state.status);
+  return !isKiloPassSubscriptionEndedStatus(state.status);
 }
 
 async function checkHasKiloClaw(userId: string): Promise<boolean> {

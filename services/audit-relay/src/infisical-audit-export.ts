@@ -9,7 +9,7 @@ import {
 } from './dos/RegistryDO';
 import { mintDoCapability } from './dos/capability-auth';
 import { resolveAuditEnvironment, type Env } from './env';
-import { gzipText, putImmutable, readAtMost } from './relay/archive';
+import { gzipBytes, putImmutable, readAtMost } from './relay/archive';
 import { ingestAuditEvents } from './relay/axiom';
 import {
   INFISICAL_AUDIT_ARCHIVE_PREFIX,
@@ -105,7 +105,8 @@ type WindowExport = {
   key: string;
 };
 
-const AXIOM_EVENTS_PER_POST = 500;
+export const AXIOM_EVENTS_PER_POST = 500;
+export const AXIOM_INGEST_CONCURRENCY = 4;
 const UTF8_ENCODER = new TextEncoder();
 
 function cursorDate(value: string | null): Date | null {
@@ -189,9 +190,14 @@ async function verifyExisting(
   if (text !== expected) throw new Error('archive_conflict:content');
 }
 
+/** Encodes one canonical JSONL body once for digest, size check, and compression. */
+function encodeJsonl(jsonl: string): Uint8Array {
+  return UTF8_ENCODER.encode(jsonl);
+}
+
 /** The canonical JSONL digest used for every archive key and replay check. */
-async function digestOfJsonl(jsonl: string): Promise<string> {
-  return sha256Hex(UTF8_ENCODER.encode(jsonl));
+async function digestOfJsonl(jsonlBytes: Uint8Array): Promise<string> {
+  return sha256Hex(jsonlBytes);
 }
 
 /** Saves one immutable gzip JSONL object and verifies an existing copy. */
@@ -199,14 +205,14 @@ async function putJsonl(
   env: Env,
   key: string,
   jsonl: string,
+  jsonlBytes: Uint8Array,
   budget: FetchBudget
 ): Promise<'written' | 'existing'> {
   assertDeadline(budget);
-  const jsonlBytes = UTF8_ENCODER.encode(jsonl);
   if (jsonlBytes.byteLength > MAX_ARCHIVE_EXPANDED_BYTES) {
     throw new InfisicalAuditFetchError('size');
   }
-  const body = await gzipText(jsonl);
+  const body = await gzipBytes(jsonlBytes);
   if (body.byteLength > MAX_ARCHIVE_COMPRESSED_BYTES) {
     throw new InfisicalAuditFetchError('size');
   }
@@ -216,7 +222,7 @@ async function putJsonl(
 }
 
 /** Posts one part's events, skipping a part whose digest was already delivered. */
-async function postAxiom(
+export async function postAxiom(
   env: Env,
   key: string,
   digest: string,
@@ -229,21 +235,45 @@ async function postAxiom(
   if (cursor.axiomDigests[key] === digest) return 'skipped';
   const axiomToken = await secretsFor(env).get(AUDIT_RELAY_SECRET_NAMES.axiomToken);
   const environment = resolveAuditEnvironment(env.AUDIT_ENVIRONMENT);
-  const events = logs.map(log => infisicalAuditEvent(log, environment));
-  for (let start = 0; start < events.length; start += AXIOM_EVENTS_PER_POST) {
-    assertDeadline(budget);
-    const batch = events.slice(start, start + AXIOM_EVENTS_PER_POST);
-    const ingest = await ingestAuditEvents(
-      { url: env.AXIOM_URL, dataset: env.AXIOM_DATASET, token: axiomToken },
-      batch,
-      http
-    );
-    if (ingest.kind === 'payload_rejected') throw new InfisicalAuditFetchError('rejected');
-    if (ingest.kind !== 'ok') {
-      const detail = ingest.kind === 'refused' ? `http_${ingest.status}` : ingest.detail;
-      throw new Error(`axiom_${ingest.kind}:${detail}`);
+  const chunkCount = Math.ceil(logs.length / AXIOM_EVENTS_PER_POST);
+  let nextChunk = 0;
+  let hasError = false;
+  let firstError: unknown;
+  const worker = async (): Promise<void> => {
+    while (!hasError) {
+      const index = nextChunk;
+      if (index >= chunkCount) return;
+      nextChunk += 1;
+      const start = index * AXIOM_EVENTS_PER_POST;
+      try {
+        assertDeadline(budget);
+        const batch = logs
+          .slice(start, start + AXIOM_EVENTS_PER_POST)
+          .map(log => infisicalAuditEvent(log, environment));
+        const ingest = await ingestAuditEvents(
+          { url: env.AXIOM_URL, dataset: env.AXIOM_DATASET, token: axiomToken },
+          batch,
+          http
+        );
+        if (ingest.kind === 'payload_rejected') {
+          throw new InfisicalAuditFetchError('rejected');
+        }
+        if (ingest.kind !== 'ok') {
+          const detail = ingest.kind === 'refused' ? `http_${ingest.status}` : ingest.detail;
+          throw new Error(`axiom_${ingest.kind}:${detail}`);
+        }
+      } catch (error) {
+        if (!hasError) {
+          hasError = true;
+          firstError = error;
+        }
+        return;
+      }
     }
-  }
+  };
+  const workers = Math.min(AXIOM_INGEST_CONCURRENCY, chunkCount);
+  await Promise.all(Array.from({ length: workers }, () => worker()));
+  if (hasError) throw firstError;
   cursor.axiomDigests[key] = digest;
   const keys = Object.keys(cursor.axiomDigests);
   for (const stale of keys.slice(0, Math.max(0, keys.length - MAX_DIGEST_HISTORY))) {
@@ -330,9 +360,10 @@ async function ensureDailyPart(
         budget
       );
       const jsonl = fetched.jsonl;
-      const digest = await digestOfJsonl(jsonl);
+      const jsonlBytes = encodeJsonl(jsonl);
+      const digest = await digestOfJsonl(jsonlBytes);
       const key = dailyPartKey(day, label, digest);
-      await putJsonl(env, key, jsonl, budget);
+      await putJsonl(env, key, jsonl, jsonlBytes, budget);
       const empty = fetched.logs.length === 0;
       progress.hours[label] = {
         key,
@@ -349,8 +380,8 @@ async function ensureDailyPart(
     } catch (error) {
       if (isBudget(error)) {
         // The next run resumes this hour slice by slice instead of restarting it whole.
+        // The daily loop's catch persists this progress together with deferral/gap updates.
         hourSlices[label] = { hourStart: hourIso, slices: {}, gaps: [] };
-        await writeCursor(env, cursor);
         throw error;
       }
       if (!isPermanentWindowFailure(error)) throw error;
@@ -382,15 +413,11 @@ async function ensureDailyPart(
   // the caller records it and the finished slices stay archived as evidence.
   if (result.gaps.length > 0) throw new InfisicalAuditFetchError('size');
   const manifest = JSON.stringify({ hour: hourIso, slices: result.entries, gaps: [] });
-  const digest = await sha256Hex(UTF8_ENCODER.encode(manifest));
+  const manifestBytes = UTF8_ENCODER.encode(manifest);
+  const digest = await sha256Hex(manifestBytes);
   const key = `${dailyDir(day)}hour-${label}-manifest-${digest}.json`;
   assertDeadline(budget);
-  const stored = await putImmutable(
-    env.AUDIT_ARCHIVE,
-    key,
-    UTF8_ENCODER.encode(manifest),
-    'application/json'
-  );
+  const stored = await putImmutable(env.AUDIT_ARCHIVE, key, manifestBytes, 'application/json');
   if (stored === 'existing') await verifyExisting(env, key, manifest, 'json');
   progress.hours[label] = { key, digest, events: result.events, posted: true };
   delete hourSlices[label];
@@ -423,15 +450,11 @@ async function finishDay(
   if (hours.length + gaps.length !== 24) throw new Error('daily_progress_incomplete');
   const events = hours.reduce((total, hour) => total + hour.events, 0);
   const manifest = JSON.stringify({ day: dayKey(day), hours, gaps }, null, 0);
-  const digest = await sha256Hex(UTF8_ENCODER.encode(manifest));
+  const manifestBytes = UTF8_ENCODER.encode(manifest);
+  const digest = await sha256Hex(manifestBytes);
   const key = manifestKey(day, digest);
   assertDeadline(budget);
-  const stored = await putImmutable(
-    env.AUDIT_ARCHIVE,
-    key,
-    UTF8_ENCODER.encode(manifest),
-    'application/json'
-  );
+  const stored = await putImmutable(env.AUDIT_ARCHIVE, key, manifestBytes, 'application/json');
   if (stored === 'existing') await verifyExisting(env, key, manifest, 'json');
   let capacityReached = false;
   if (gaps.length > 0) {
@@ -706,11 +729,12 @@ async function fetchSlicedHour(
         budget
       );
       const jsonl = fetched.jsonl;
-      const digest = await digestOfJsonl(jsonl);
+      const jsonlBytes = encodeJsonl(jsonl);
+      const digest = await digestOfJsonl(jsonlBytes);
       const key = sliceKeyFor(label, digest);
       // The archive write is part of the slice: a permanent archive size failure gaps
       // only this slice, never the whole hour.
-      await putJsonl(env, key, jsonl, budget);
+      await putJsonl(env, key, jsonl, jsonlBytes, budget);
       entry = { key, digest, events: fetched.logs.length, posted: fetched.logs.length === 0 };
     } catch (error) {
       if (!isPermanentWindowFailure(error)) {
@@ -810,15 +834,11 @@ async function deliverHourSliced(
     budget
   );
   const manifest = JSON.stringify({ hour: hourIso, slices: result.entries, gaps: result.gaps });
-  const digest = await sha256Hex(UTF8_ENCODER.encode(manifest));
+  const manifestBytes = UTF8_ENCODER.encode(manifest);
+  const digest = await sha256Hex(manifestBytes);
   const key = hourlyManifestKey(hour, digest);
   assertDeadline(budget);
-  const archive = await putImmutable(
-    env.AUDIT_ARCHIVE,
-    key,
-    UTF8_ENCODER.encode(manifest),
-    'application/json'
-  );
+  const archive = await putImmutable(env.AUDIT_ARCHIVE, key, manifestBytes, 'application/json');
   if (archive === 'existing') await verifyExisting(env, key, manifest, 'json');
   for (const gap of progress.gaps) {
     if (!cursor.hourlySliceGaps.includes(gap)) cursor.hourlySliceGaps.push(gap);
@@ -851,9 +871,10 @@ async function deliverHourWhole(
     budget
   );
   const jsonl = fetched.jsonl;
-  const digest = await digestOfJsonl(jsonl);
+  const jsonlBytes = encodeJsonl(jsonl);
+  const digest = await digestOfJsonl(jsonlBytes);
   const key = infisicalHourlyKey(hour, digest);
-  const archive = await putJsonl(env, key, jsonl, budget);
+  const archive = await putJsonl(env, key, jsonl, jsonlBytes, budget);
   cursor.pendingHourly = { hourStart: hour.toISOString(), key, digest };
   await writeCursor(env, cursor);
   const axiom = await postAxiom(env, key, digest, fetched.logs, cursor, http, budget);
@@ -882,9 +903,9 @@ async function deliverHour(
     return await deliverHourWhole(env, token, baseUrl, hour, cursor, http, budget);
   } catch (error) {
     if (isBudget(error)) {
+      // The hourly loop's catch persists this progress together with deferral/gap updates.
       cursor.pendingHourly = null;
       cursor.hourlyProgress = { hourStart: hour.toISOString(), slices: {}, gaps: [] };
-      await writeCursor(env, cursor);
       throw error;
     }
     if (isPermanentWindowFailure(error)) {

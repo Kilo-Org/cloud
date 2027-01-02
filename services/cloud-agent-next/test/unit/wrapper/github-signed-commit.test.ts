@@ -496,6 +496,37 @@ describe('publishSignedCommit response handling', () => {
     });
   });
 
+  it('reconciles a missing commit OID when the signed commit landed remotely', async () => {
+    const fixture = setupGit();
+    let mutations = 0;
+    const fetchImpl = (async (url: string | URL | Request) => {
+      const urlString = requestUrl(url);
+      if (urlString === verificationUrl) return verifiedCommitResponse(true);
+      if (!urlString.endsWith('/graphql')) throw new Error(`unexpected request ${urlString}`);
+      mutations += 1;
+      fixture.setRemoteHead(remoteSignedCommit, localTree);
+      return Response.json({ data: { createCommitOnBranch: null } }, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const outcome = await publish(fetchImpl);
+
+    expect(outcome).toEqual({
+      kind: 'committed',
+      commitOid: remoteSignedCommit,
+      commitMessage: 'test commit\n\nbody line',
+      localSync: 'synced',
+    });
+    expect(mutations).toBe(1);
+    expect(fixture.calls).toContainEqual([
+      'update-ref',
+      '-m',
+      'kilo-autocommit: published signed commit',
+      `refs/heads/${branch}`,
+      remoteSignedCommit,
+      localHead,
+    ]);
+  });
+
   it('treats a 200 OK GraphQL response with an invalid commit OID as an uncertain failure', async () => {
     setupGit();
     const outcome = await publish(
@@ -693,6 +724,29 @@ describe('publishSignedCommit response handling', () => {
     expect(fixture.calls.some(args => args[0] === 'update-ref')).toBe(false);
   });
 
+  it('rejects a remote commit whose tree differs from the local head during reconciliation', async () => {
+    const fixture = setupGit();
+    const requested: string[] = [];
+    const fetchImpl = (async (url: string | URL | Request) => {
+      const urlString = requestUrl(url);
+      requested.push(urlString);
+      if (urlString === verificationUrl) return verifiedCommitResponse(true);
+      if (!urlString.endsWith('/graphql')) throw new Error(`unexpected request ${urlString}`);
+      fixture.setRemoteHead(remoteSignedCommit, '4'.repeat(40));
+      return Response.json({ message: 'Bad Gateway' }, { status: 502 });
+    }) as unknown as typeof fetch;
+
+    const outcome = await publish(fetchImpl);
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'GitHub API returned an unexpected response (HTTP 502)',
+      unknown: true,
+    });
+    expect(requested).toEqual(['https://api.github.com/graphql']);
+    expect(fixture.calls.some(args => args[0] === 'update-ref')).toBe(false);
+  });
+
   it('does not recover from a tree-only match without a trusted signature', async () => {
     const fixture = setupGit();
     fixture.setCommitText(
@@ -782,6 +836,35 @@ describe('publishSignedCommit response handling', () => {
         args => args[0] === 'update-ref' && args.includes(`refs/remotes/origin/${branch}`)
       )
     ).toBe(false);
+  });
+
+  it('requests GitHub commit verification as a bodyless GET', async () => {
+    const fixture = setupGit();
+    let verificationInit: RequestInit | undefined;
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      const urlString = requestUrl(url);
+      if (urlString === verificationUrl) {
+        verificationInit = init;
+        return verifiedCommitResponse(true);
+      }
+      if (!urlString.endsWith('/graphql')) throw new Error(`unexpected request ${urlString}`);
+      fixture.setRemoteHead(remoteSignedCommit, localTree);
+      return Response.json({ message: 'Bad Gateway' }, { status: 502 });
+    }) as unknown as typeof fetch;
+
+    const outcome = await publish(fetchImpl);
+
+    expect(outcome).toEqual({
+      kind: 'committed',
+      commitOid: remoteSignedCommit,
+      commitMessage: 'test commit\n\nbody line',
+      localSync: 'synced',
+    });
+    if (verificationInit === undefined) throw new Error('missing verification request');
+    expect(verificationInit.method).toBe('GET');
+    expect(verificationInit).not.toHaveProperty('body');
+    const headerNames = Object.keys(verificationInit.headers ?? {}).map(name => name.toLowerCase());
+    expect(headerNames).not.toContain('content-type');
   });
 
   it.each([

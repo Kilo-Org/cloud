@@ -713,7 +713,7 @@ def _extract_member(archive, member, destination, budget):
 
 
 def _extract_testbed(container, temporary):
-    stream, _ = container.get_archive("/testbed")
+    stream, _ = container.get_archive("/testbed/.git")
     root = Path(temporary) / "testbed"
     root.mkdir(mode=0o700)
     budget = {"entries": 0, "files": 0, "bytes": 0}

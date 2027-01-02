@@ -1,5 +1,1 @@
-import { isKiloPassSubscriptionEndedStatus } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
-
-export function isStripeSubscriptionEnded(status: string): boolean {
-  return isKiloPassSubscriptionEndedStatus(status);
-}
+export { isKiloPassSubscriptionEndedStatus as isStripeSubscriptionEnded } from '@kilocode/worker-utils/kilo-pass-bonus-projection';

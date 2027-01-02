@@ -401,6 +401,9 @@ export function childSessionToolsForList(
  */
 export const WORKSPACE_FOLDER_STATUS_TIMEOUT_MS = 2_500;
 
+/** How long a failed grant-status read suppresses further probes. */
+export const WORKSPACE_FOLDER_STATUS_FAILURE_TTL_MS = 5_000;
+
 /** The one stable event a failed grant-status read emits. */
 const WORKSPACE_FOLDER_STATUS_EVENT = 'kilo_mcp_workspace_folder_status_unavailable';
 
@@ -463,6 +466,11 @@ const workspaceFolderStatusCache = createBoundedTtlCache<boolean>({
   ttlMs: 30 * 1000,
 });
 
+const workspaceFolderStatusFailureCache = createBoundedTtlCache<boolean>({
+  maxEntries: 256,
+  ttlMs: WORKSPACE_FOLDER_STATUS_FAILURE_TTL_MS,
+});
+
 function workspaceFolderStatusCacheKey(options: {
   auth: ForwardedAuth;
   webBaseUrl: string;
@@ -475,11 +483,14 @@ export function invalidateWorkspaceFolderStatusCache(options: {
   webBaseUrl: string;
 }): void {
   const key = workspaceFolderStatusCacheKey(options);
-  if (key !== null) workspaceFolderStatusCache.delete(key);
+  if (key === null) return;
+  workspaceFolderStatusCache.delete(key);
+  workspaceFolderStatusFailureCache.delete(key);
 }
 
 export function clearWorkspaceFolderStatusCache(): void {
   workspaceFolderStatusCache.clear();
+  workspaceFolderStatusFailureCache.clear();
 }
 
 function isFolderAuthorizationFailure(error: unknown): boolean {
@@ -533,6 +544,7 @@ export async function workspaceFolderToolsVisible(options: {
   if (cacheKey !== null) {
     const cached = workspaceFolderStatusCache.get(cacheKey);
     if (cached !== undefined) return cached;
+    if (workspaceFolderStatusFailureCache.get(cacheKey) !== undefined) return false;
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), WORKSPACE_FOLDER_STATUS_TIMEOUT_MS);
@@ -558,11 +570,15 @@ export async function workspaceFolderToolsVisible(options: {
     ]);
     const allowed = z.strictObject({ allowed: z.boolean() }).parse(JSON.parse(result.text)).allowed;
     if (cacheKey !== null) {
+      workspaceFolderStatusFailureCache.delete(cacheKey);
       workspaceFolderStatusCache.set(cacheKey, allowed, authority.expiresAt);
     }
     return allowed;
   } catch (error) {
-    if (cacheKey !== null) workspaceFolderStatusCache.delete(cacheKey);
+    if (cacheKey !== null) {
+      workspaceFolderStatusCache.delete(cacheKey);
+      workspaceFolderStatusFailureCache.set(cacheKey, false, authority.expiresAt);
+    }
     console.warn(
       JSON.stringify({
         event: WORKSPACE_FOLDER_STATUS_EVENT,

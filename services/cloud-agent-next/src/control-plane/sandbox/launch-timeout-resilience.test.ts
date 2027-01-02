@@ -12,6 +12,7 @@ import {
 } from '../../shared/control-plane-timers.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import migrations from './drizzle/migrations.js';
+import { createSqliteStorage } from './sqlite-test-storage.js';
 import { createLaunchState, ensureCompute, runCreate, trackRetainedWorkspace } from './launch.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { dispatchProviderPin } from './provider-pin.js';
@@ -94,65 +95,13 @@ async function sqliteFixture() {
   onTestFinished(() => sqlite.close());
   const kvStore = new Map<string, unknown>();
   const statements: { sql: string; params: SQLInputValue[] }[] = [];
-  const kv = {
-    get<T>(key: string): T | undefined {
-      return kvStore.get(key) as T | undefined;
-    },
-    put(key: string, value: unknown): void {
-      kvStore.set(key, value);
-    },
-    delete(key: string): boolean {
-      return kvStore.delete(key);
-    },
-    list({ prefix }: { prefix?: string } = {}): Iterable<[string, unknown]> {
-      return [...kvStore.entries()].filter(
-        ([key]) => prefix === undefined || key.startsWith(prefix)
-      );
-    },
-  };
-  const storage = {
-    kv,
-    async get(key: string): Promise<unknown> {
-      return kvStore.get(key);
-    },
-    async put(keyOrEntries: string | Record<string, unknown>, value?: unknown): Promise<void> {
-      if (typeof keyOrEntries === 'string') {
-        kvStore.set(keyOrEntries, value);
-        return;
-      }
-      for (const [key, entry] of Object.entries(keyOrEntries)) kvStore.set(key, entry);
-    },
-    async delete(key: string): Promise<boolean> {
-      return kvStore.delete(key);
-    },
-    sql: {
-      exec(query: string, ...params: SQLInputValue[]) {
-        statements.push({ sql: query, params });
-        const statement = sqlite.prepare(query);
-        const columns = statement.columns();
-        const rows = statement.all(...params);
-        return {
-          toArray: () => rows,
-          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
-          [Symbol.iterator]: () => rows[Symbol.iterator](),
-        };
-      },
-    },
-    transactionSync<T>(action: () => T): T {
-      sqlite.exec('BEGIN');
-      try {
-        const result = action();
-        sqlite.exec('COMMIT');
-        return result;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  } as unknown as DurableObjectStorage;
+  const storage = createSqliteStorage(sqlite, {
+    kvStore,
+    onExec: (sql, params) => statements.push({ sql, params }),
+  });
   const db = drizzle(storage);
   await migrate(db, migrations);
-  return { db, sqlite, kvStore, kv, storage, statements };
+  return { db, sqlite, kvStore, kv: storage.kv, storage, statements };
 }
 
 function workspaceSpec(factoryGrantId?: string) {

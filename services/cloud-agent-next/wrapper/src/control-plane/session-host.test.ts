@@ -205,7 +205,7 @@ async function hostFixture(
     abortRequested: abortRequested.promise,
     stopped,
     async runtime(key: string, directory = '/workspace', env: Record<string, string> = {}) {
-      await host.runtimes.ensure({ key, directory, env });
+      await host.runtimes.ensure({ key, directory, env, config: {} });
       const runtime = host.runtimes.get(key);
       const source = feeds.at(-1)?.source;
       if (runtime && source) {

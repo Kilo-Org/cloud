@@ -114,6 +114,10 @@
     {
       "name": "test-hygiene",
       "specifier": "../../tools/oxlint/test-hygiene/index.ts"
+    },
+    {
+      "name": "error-narrowing",
+      "specifier": "../../tools/oxlint/error-narrowing/index.ts"
     }
   ],
   "overrides": [
@@ -145,6 +149,24 @@
         "typescript/prefer-as-const": "error",
         "typescript/prefer-namespace-keyword": "error",
         "typescript/triple-slash-reference": "error"
+      }
+    },
+    {
+      // An Error-only instanceof guard misses DOMException timeout and abort errors
+      // where DOMException is not an Error subclass, so name checks must accept both.
+      "files": ["src/**"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "error-narrowing/no-error-only-abort-timeout-check": "error"
       }
     },
     {

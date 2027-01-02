@@ -11,6 +11,7 @@ import {
   AWS_STACK_PROXY_VM_PORT,
 } from '../../../../packages/worker-utils/src/aws-stack-proxy-constants.mjs';
 import { proxyReleaseParameterPath } from '../../../sandbox-egress/src/proxy-release.ts';
+import { PROTECTED_STACK_RESOURCE_IDS, renderStackPolicy } from './stack-policy.ec2.mjs';
 
 const template = JSON.parse(readFileSync(new URL('template.ec2.json', import.meta.url), 'utf8'));
 const publicResolvers = JSON.parse(
@@ -28,6 +29,24 @@ const proxy = statements('ProxyRole');
 const actions = role => Object.values(role).flatMap(statement => [statement.Action].flat());
 const ofType = type => Object.values(resources).filter(({ Type }) => Type === type);
 const PROXY_ADDRESS = AWS_STACK_PROXY_VM_ADDRESS;
+
+test('the stack policy protects only existing template resources', () => {
+  const policy = JSON.parse(
+    readFileSync(new URL('stack-policy.ec2.json', import.meta.url), 'utf8')
+  );
+  assert.deepEqual(policy, renderStackPolicy());
+  const deny = policy.Statement.find(statement => statement.Effect === 'Deny');
+  assert.ok(Array.isArray(deny.Resource));
+  const protectedIds = deny.Resource.map(resource => {
+    assert.match(resource, /^LogicalResourceId\/[A-Za-z0-9]+$/);
+    return resource.slice('LogicalResourceId/'.length);
+  });
+  assert.deepEqual(protectedIds, PROTECTED_STACK_RESOURCE_IDS);
+  assert.equal(new Set(protectedIds).size, protectedIds.length, 'duplicate protected resource');
+  for (const id of protectedIds) {
+    assert.ok(Object.hasOwn(resources, id), `${id} is not a resource in template.ec2.json`);
+  }
+});
 
 test('sandboxes have no route, AWS DNS or AWS identity, only the stack proxy', () => {
   assert.equal(template.Metadata.KiloProvider, 'aws-ec2');

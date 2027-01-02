@@ -102,6 +102,26 @@ describe('stuck-job invariant', () => {
     );
   });
 
+  it('scopes completions to production kilocode-app lambda cron routes before parsing', () => {
+    const apl = stuckJobApl(NOW);
+    const whereEnd = apl.indexOf('| extend');
+    expect(whereEnd).toBeGreaterThan(-1);
+    const preParse = apl.slice(0, whereEnd);
+    expect(preParse).toContain("['vercel.environment'] == 'production'");
+    expect(preParse).toContain("['vercel.projectName'] == 'kilocode-app'");
+    expect(preParse).toContain("['vercel.source'] == 'lambda'");
+    expect(preParse).toContain("['vercel.route'] startswith '/api/cron/'");
+    expect(apl.indexOf("['vercel.projectName'] == 'kilocode-app'")).toBeLessThan(
+      apl.indexOf('parse_json(message)')
+    );
+    expect(apl.indexOf("['vercel.source'] == 'lambda'")).toBeLessThan(
+      apl.indexOf('parse_json(message)')
+    );
+    expect(apl.indexOf("['vercel.route'] startswith '/api/cron/'")).toBeLessThan(
+      apl.indexOf('parse_json(message)')
+    );
+  });
+
   it('derives the event name and version from the shared contract constants', async () => {
     vi.resetModules();
     vi.doMock('@kilocode/worker-utils/scheduled-job-observability', () => ({

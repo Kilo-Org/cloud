@@ -288,6 +288,20 @@ function setup(
   const database = () => (sqlite ??= new DatabaseSync(':memory:'));
   const storage = {
     map: new Map<string, unknown>(),
+    kv: {
+      get<T>(key: string): T | undefined {
+        return storage.map.get(key) as T | undefined;
+      },
+      put(key: string, value: unknown): void {
+        storage.map.set(key, value);
+      },
+      delete(key: string): boolean {
+        return storage.map.delete(key);
+      },
+      list(): Iterable<[string, unknown]> {
+        return storage.map.entries();
+      },
+    },
     sql: {
       exec(query: string, ...params: SQLInputValue[]) {
         const db = database();
@@ -4209,6 +4223,27 @@ describe('SandboxContainers capture by id', () => {
     expect(storage.map.get('containers:captures:v1')).toEqual(
       Array.from({ length: 8 }, (_, index) => `capture-${9 - index}`)
     );
+  });
+
+  it('keeps the retention index and stored records aligned under concurrent captures', async () => {
+    const { instance, container, storage } = runningForCapture();
+    container.snapshotBehavior = { kind: 'deferred' };
+    const ids = Array.from({ length: 10 }, (_, index) => `capture-${index}`);
+    const captures = ids.map(id => instance.captureSnapshot(REF_A, id));
+    await vi.waitFor(() => expect(container.deferredSnapshots).toHaveLength(ids.length));
+    for (const [index, pending] of container.deferredSnapshots.entries()) {
+      pending.resolve(`snap-${index}`);
+    }
+    await Promise.all(captures);
+
+    const index = storage.map.get('containers:captures:v1');
+    expect(Array.isArray(index)).toBe(true);
+    expect(index).toHaveLength(8);
+    const stored = [...storage.map.keys()]
+      .filter(key => key.startsWith('containers:capture:v1:'))
+      .map(key => key.slice('containers:capture:v1:'.length))
+      .sort();
+    expect(stored).toEqual([...(index as string[])].sort());
   });
 });
 

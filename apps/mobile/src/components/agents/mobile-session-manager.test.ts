@@ -129,6 +129,9 @@ const answerSessionPermissionMock = vi.mocked(mockedAnswerSessionPermission);
 const { toast: sonnerToast } = await import('sonner-native');
 const { fetchMobileSessionSnapshotPage, readMobileSessionSnapshotPage } =
   await import('@/components/agents/mobile-session-page-adapter');
+const { cacheToolAttachment: mockedCacheToolAttachment } =
+  await import('@/components/agents/tool-card-image-cache');
+const cacheToolAttachmentMock = vi.mocked(mockedCacheToolAttachment);
 const {
   createMobileAgentSessionManager,
   fetchSessionWithNotFoundRetry,
@@ -1996,6 +1999,46 @@ describe('createMobileAgentSessionManager cold open', () => {
     expect(store.get(manager.atoms.messagesList)).toHaveLength(0);
     expect(store.get(manager.atoms.isLoading)).toBe(true);
     expect(store.get(manager.atoms.isRefreshingCachedTranscript)).toBe(false);
+  });
+});
+
+describe('tool attachment session scoping', () => {
+  const attachment = {
+    mime: 'image/png',
+    filename: 'shot.png',
+    dataUrl: 'data:image/png;base64,QUJD',
+  };
+
+  beforeEach(() => {
+    configHolder.current = null;
+    vi.clearAllMocks();
+  });
+
+  it('scopes attachment writes to the opened root session and clears on destroy', async () => {
+    const options = { store: {}, userWebConnection: {} };
+    const manager = createMobileAgentSessionManager(options as never);
+    const config = configHolder.current;
+    if (!config) {
+      throw new Error('createSessionManager did not capture a config');
+    }
+    const otherSessionId = 'ses_other_session_id_0000001' as KiloSessionId;
+
+    // No session captured yet: attachment writes fail closed.
+    config.onToolAttachment?.('part-1', attachment);
+    expect(cacheToolAttachmentMock).not.toHaveBeenCalled();
+
+    await config.readResolvedDeliveryFailures?.(SESSION_ID);
+    config.onToolAttachment?.('part-1', attachment);
+    expect(cacheToolAttachmentMock).toHaveBeenCalledWith(SESSION_ID, 'part-1', attachment);
+
+    await config.readResolvedDeliveryFailures?.(otherSessionId);
+    config.onToolAttachment?.('part-1', attachment);
+    expect(cacheToolAttachmentMock).toHaveBeenLastCalledWith(otherSessionId, 'part-1', attachment);
+
+    cacheToolAttachmentMock.mockClear();
+    manager.destroy();
+    config.onToolAttachment?.('part-1', attachment);
+    expect(cacheToolAttachmentMock).not.toHaveBeenCalled();
   });
 });
 

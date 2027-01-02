@@ -138,15 +138,6 @@ export function PrReviewFileList({
   const paginationItem = useMemo(
     () =>
       buildPaginationItem({
-        files,
-        expanded,
-        expandedContext,
-        headSha,
-        owner,
-        repo,
-        number,
-        changedFiles,
-        viewMode: effectiveViewMode,
         isLoading: query.isLoading,
         isFetchingNextPage: query.isFetchingNextPage,
         hasNextPage: query.hasNextPage,
@@ -155,10 +146,6 @@ export function PrReviewFileList({
         fetchToCompletionLoaded: fetchToCompletion.loadedFiles,
         totalFiles: changedFiles,
       }),
-    // buildPaginationItem only reads the pagination-specific fields below;
-    // the other fields are required by BuildItemsArgs but unused by this
-    // builder so they must not force a rebuild when file-level state changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       query.isLoading,
       query.isFetchingNextPage,

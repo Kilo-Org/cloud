@@ -7,6 +7,7 @@ import {
   createTRPCRouter,
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
+import { mapWithConcurrency } from '@kilocode/web-shared/lib/concurrency';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { organizations } from '@kilocode/db/schema';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
@@ -163,38 +164,6 @@ type BreakdownValues = ReturnType<typeof mapBreakdownValues>;
 
 /** How many widget reads one dashboard request runs at once against the read pool. */
 export const DASHBOARD_QUERY_CONCURRENCY = 4;
-
-/**
- * Runs `tasks` with at most `limit` in flight. After the first rejection no
- * queued task starts, and the caller waits for the already-running tasks to
- * settle before propagating, so an abandoned fan-out does not outlive the
- * request or its read scope.
- */
-async function runWithConcurrency(
-  tasks: readonly (() => Promise<void>)[],
-  limit: number
-): Promise<void> {
-  let next = 0;
-  let failed = false;
-  const workers = Array.from({ length: Math.min(limit, tasks.length) }, async () => {
-    while (!failed) {
-      const index = next++;
-      const task = tasks[index];
-      if (!task) return;
-      try {
-        await task();
-      } catch (error) {
-        failed = true;
-        throw error;
-      }
-    }
-  });
-  const results = await Promise.allSettled(workers);
-  const rejection = results.find(
-    (result): result is PromiseRejectedResult => result.status === 'rejected'
-  );
-  if (rejection) throw rejection.reason;
-}
 
 function dashboardWidgetError(error: unknown): DashboardWidgetError {
   if (error instanceof TRPCError) {
@@ -900,10 +869,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
           });
         }
 
-        await runWithConcurrency(
-          tasks.map(entry => entry.task),
-          DASHBOARD_QUERY_CONCURRENCY
-        );
+        await mapWithConcurrency(tasks, DASHBOARD_QUERY_CONCURRENCY, entry => entry.task());
 
         const userIds = new Set<string>();
         if (user) {

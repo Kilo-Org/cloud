@@ -62,6 +62,57 @@ function assertSweepAlarm(alarm: number, expiresAt: number): void {
   expect(alarm).toBeLessThan(expiresAt + 10_000);
 }
 
+async function probeTransactions<T>(
+  stub: DurableObjectStub<ConnectionTicketDO>,
+  run: (instance: ConnectionTicketDO) => Promise<T>,
+  options: { failMarkerPut?: () => boolean } = {}
+): Promise<{ value: T; markerReads: number; markerWrites: number }> {
+  return runInDurableObject(stub, async (instance, state) => {
+    let markerReads = 0;
+    let markerWrites = 0;
+    const transaction = state.storage.transaction.bind(state.storage);
+    const spy = vi.spyOn(state.storage, 'transaction').mockImplementation(callback =>
+      transaction(txn => {
+        const raw = txn as unknown as {
+          get(key: string): Promise<unknown>;
+          put(keyOrEntries: string | Record<string, unknown>, value?: unknown): Promise<void>;
+        };
+        const proxied = new Proxy(txn, {
+          get(target, property) {
+            if (property === 'get') {
+              return (key: string) => {
+                if (key === '_shard') markerReads += 1;
+                return raw.get(key);
+              };
+            }
+            if (property === 'put') {
+              return (keyOrEntries: string | Record<string, unknown>, value?: unknown) => {
+                if (keyOrEntries === '_shard') {
+                  if (options.failMarkerPut?.() === true) {
+                    return Promise.reject(new Error('marker write failed'));
+                  }
+                  markerWrites += 1;
+                  return raw.put(keyOrEntries, value);
+                }
+                return value === undefined ? raw.put(keyOrEntries) : raw.put(keyOrEntries, value);
+              };
+            }
+            const member = Reflect.get(target, property, target);
+            return typeof member === 'function' ? member.bind(target) : member;
+          },
+        });
+        return callback(proxied);
+      })
+    );
+    try {
+      const value = await run(instance);
+      return { value, markerReads, markerWrites };
+    } finally {
+      spy.mockRestore();
+    }
+  });
+}
+
 describe('event-service connection ticket MAC', () => {
   const objectId = 'a'.repeat(64);
   const expiresAt = Date.now() + 30_000;
@@ -198,30 +249,38 @@ describe('event-service shard connection ticket Durable Object', () => {
     expect(snapshot.keys).toEqual(['_shard', ...keys].sort());
     assertSweepAlarm(await sweepAlarm(stub), expiresAt);
 
-    await expect(stub.consume(`${tickets[0]!.secret}-forged`)).resolves.toBeNull();
+    const forged = await probeTransactions(stub, instance =>
+      instance.consume(`${tickets[0]!.secret}-forged`)
+    );
+    expect(forged.value).toBeNull();
+    expect(forged.markerReads).toBe(0);
     await expect(storageSnapshot(stub)).resolves.toEqual(snapshot);
 
-    await expect(stub.consume(tickets[1]!.secret)).resolves.toEqual({
+    const consumed = await probeTransactions(stub, instance =>
+      instance.consume(tickets[1]!.secret)
+    );
+    expect(consumed.value).toEqual({
       userId: 'shard-user-1',
     });
+    expect(consumed.markerReads).toBe(0);
     snapshot = await storageSnapshot(stub);
     expect(snapshot.marker).toBe(true);
     expect(snapshot.legacy).toBeUndefined();
     expect(snapshot.keys).toEqual(['_shard', keys[0]!, keys[2]!].sort());
     expect(snapshot.alarm).not.toBeNull();
 
-    const results = await Promise.all([
-      stub.consume(tickets[0]!.secret),
-      stub.consume(tickets[0]!.secret),
-    ]);
-    expect(results.filter(result => result !== null)).toEqual([
+    const concurrent = await probeTransactions(stub, instance =>
+      Promise.all([instance.consume(tickets[0]!.secret), instance.consume(tickets[0]!.secret)])
+    );
+    expect(concurrent.value.filter(result => result !== null)).toEqual([
       {
         userId: 'shard-user-0',
         deviceSessionId: tickets[0]!.deviceSessionId,
         mintedAt: now,
       },
     ]);
-    expect(results.filter(result => result === null)).toHaveLength(1);
+    expect(concurrent.value.filter(result => result === null)).toHaveLength(1);
+    expect(concurrent.markerReads).toBe(0);
 
     snapshot = await storageSnapshot(stub);
     expect(snapshot.marker).toBe(true);
@@ -229,7 +288,9 @@ describe('event-service shard connection ticket Durable Object', () => {
     expect(snapshot.keys).toEqual(['_shard', keys[2]!].sort());
     expect(snapshot.alarm).not.toBeNull();
 
-    await expect(stub.consume(tickets[2]!.secret)).resolves.toEqual({ userId: 'shard-user-2' });
+    const last = await probeTransactions(stub, instance => instance.consume(tickets[2]!.secret));
+    expect(last.value).toEqual({ userId: 'shard-user-2' });
+    expect(last.markerReads).toBe(0);
     snapshot = await storageSnapshot(stub);
     expect(snapshot.marker).toBe(true);
     expect(snapshot.legacy).toBeUndefined();
@@ -296,15 +357,108 @@ describe('event-service shard connection ticket Durable Object', () => {
       expect(await state.storage.get('_shard')).toBeUndefined();
     });
 
-    await expect(stub.consume(first.secret)).resolves.toEqual({ userId: 'named-shard-first' });
+    const firstConsume = await probeTransactions(stub, instance => instance.consume(first.secret));
+    expect(firstConsume.value).toEqual({ userId: 'named-shard-first' });
+    expect(firstConsume.markerReads).toBe(1);
+    expect(firstConsume.markerWrites).toBe(1);
     let snapshot = await storageSnapshot(stub);
     expect(snapshot.marker).toBe(true);
     expect(snapshot.legacy).toBeUndefined();
     expect(snapshot.keys).toEqual(['_shard', secondKey].sort());
 
-    await expect(stub.consume(second.secret)).resolves.toEqual({ userId: 'named-shard-second' });
+    const secondConsume = await probeTransactions(stub, instance =>
+      instance.consume(second.secret)
+    );
+    expect(secondConsume.value).toEqual({ userId: 'named-shard-second' });
+    expect(secondConsume.markerReads).toBe(0);
     snapshot = await storageSnapshot(stub);
     expect(snapshot.marker).toBe(true);
+    expect(snapshot.keys).toEqual(['_shard']);
+  });
+
+  it('retries a cold named shard marker write after a failed transaction and caches on success', async () => {
+    const namespace = ticketNamespace();
+    const stub = namespace.get(namespace.idFromName(`ticket-shard-${crypto.randomUUID()}`));
+    const expiresAt = Date.now() + 60_000;
+    const first: TicketMintRequest = {
+      userId: 'named-retry-first',
+      secret: crypto.randomUUID(),
+      expiresAt,
+    };
+    const second: TicketMintRequest = {
+      userId: 'named-retry-second',
+      secret: crypto.randomUUID(),
+      expiresAt,
+    };
+    const firstKey = await ticketStorageKey(first.secret);
+    const secondKey = await ticketStorageKey(second.secret);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put(firstKey, first);
+      await state.storage.put(secondKey, second);
+      expect(await state.storage.get('_shard')).toBeUndefined();
+    });
+
+    const failed = await probeTransactions(
+      stub,
+      async instance => {
+        await expect(instance.consume(first.secret)).rejects.toThrow('marker write failed');
+      },
+      { failMarkerPut: () => true }
+    );
+    expect(failed.markerReads).toBe(1);
+    expect(failed.markerWrites).toBe(0);
+    let snapshot = await storageSnapshot(stub);
+    expect(snapshot.marker).toBeUndefined();
+    expect(snapshot.keys).toEqual([firstKey, secondKey].sort());
+
+    const retried = await probeTransactions(stub, instance => instance.consume(first.secret));
+    expect(retried.value).toEqual({ userId: 'named-retry-first' });
+    expect(retried.markerReads).toBe(1);
+    expect(retried.markerWrites).toBe(1);
+
+    const warm = await probeTransactions(stub, instance => instance.consume(second.secret));
+    expect(warm.value).toEqual({ userId: 'named-retry-second' });
+    expect(warm.markerReads).toBe(0);
+    snapshot = await storageSnapshot(stub);
+    expect(snapshot.marker).toBe(true);
+    expect(snapshot.legacy).toBeUndefined();
+    expect(snapshot.keys).toEqual(['_shard']);
+  });
+
+  it('reads the marker once for an unnamed shard object and reuses the cache', async () => {
+    const stub = freshUniqueTicket();
+    const expiresAt = Date.now() + 60_000;
+    const first: TicketMintRequest = {
+      userId: 'unnamed-shard-first',
+      secret: crypto.randomUUID(),
+      expiresAt,
+    };
+    const second: TicketMintRequest = {
+      userId: 'unnamed-shard-second',
+      secret: crypto.randomUUID(),
+      expiresAt,
+    };
+    const firstKey = await ticketStorageKey(first.secret);
+    const secondKey = await ticketStorageKey(second.secret);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('_shard', true);
+      await state.storage.put(firstKey, first);
+      await state.storage.put(secondKey, second);
+    });
+
+    const firstConsume = await probeTransactions(stub, instance => instance.consume(first.secret));
+    expect(firstConsume.value).toEqual({ userId: 'unnamed-shard-first' });
+    expect(firstConsume.markerReads).toBe(1);
+    expect(firstConsume.markerWrites).toBe(0);
+
+    const secondConsume = await probeTransactions(stub, instance =>
+      instance.consume(second.secret)
+    );
+    expect(secondConsume.value).toEqual({ userId: 'unnamed-shard-second' });
+    expect(secondConsume.markerReads).toBe(0);
+    const snapshot = await storageSnapshot(stub);
+    expect(snapshot.marker).toBe(true);
+    expect(snapshot.legacy).toBeUndefined();
     expect(snapshot.keys).toEqual(['_shard']);
   });
 
@@ -522,6 +676,258 @@ describe('event-service shard connection ticket Durable Object', () => {
     });
     expect(await sweepAlarm(stub)).toBe(armed);
   });
+
+  it('coalesces concurrent cold-shard mints into one alarm read', async () => {
+    const stub = freshShard();
+    const expiresAt = Date.now() + 120_000;
+    const tickets: TicketMintRequest[] = Array.from({ length: 8 }, (_, index) => ({
+      userId: `shard-coalesce-${index}`,
+      secret: crypto.randomUUID(),
+      expiresAt,
+    }));
+    await runInDurableObject(stub, async (instance, state) => {
+      const originalGetAlarm = state.storage.getAlarm.bind(state.storage);
+      const originalPut = state.storage.put.bind(state.storage) as (
+        key: unknown,
+        value: unknown
+      ) => Promise<unknown>;
+      let getAlarmCalls = 0;
+      let putCalls = 0;
+      let markFirstReadStarted!: () => void;
+      const firstReadStarted = new Promise<void>(resolve => {
+        markFirstReadStarted = resolve;
+      });
+      let releaseFirstRead!: () => void;
+      const firstReadGate = new Promise<void>(resolve => {
+        releaseFirstRead = resolve;
+      });
+      let markAllPutsSettled!: () => void;
+      const allPutsSettled = new Promise<void>(resolve => {
+        markAllPutsSettled = resolve;
+      });
+      const getAlarm = vi.spyOn(state.storage, 'getAlarm').mockImplementation(async () => {
+        getAlarmCalls += 1;
+        if (getAlarmCalls === 1) {
+          markFirstReadStarted();
+          await firstReadGate;
+        }
+        return originalGetAlarm();
+      });
+      const put = vi.spyOn(state.storage, 'put').mockImplementation(((
+        key: unknown,
+        value: unknown
+      ) => {
+        const result = originalPut(key, value);
+        putCalls += 1;
+        if (putCalls === tickets.length) {
+          void result.then(markAllPutsSettled, markAllPutsSettled);
+        }
+        return result;
+      }) as unknown as typeof state.storage.put);
+      try {
+        const first = instance.mint(tickets[0]!, { sharded: true });
+        await firstReadStarted;
+        const rest = tickets.slice(1).map(ticket => instance.mint(ticket, { sharded: true }));
+        await allPutsSettled;
+        await new Promise(resolve => setTimeout(resolve, 0));
+        releaseFirstRead();
+        await Promise.all([first, ...rest]);
+        expect(getAlarmCalls).toBe(1);
+        expect(await originalGetAlarm()).toBeTypeOf('number');
+        expect(await state.storage.get('_shard')).toBe(true);
+        for (const ticket of tickets) {
+          expect(await state.storage.get(await ticketStorageKey(ticket.secret))).toEqual(ticket);
+        }
+      } finally {
+        put.mockRestore();
+        getAlarm.mockRestore();
+      }
+    });
+  });
+
+  it('reuses a confirmed sweep alarm for covering mints and reads again for earlier or expired ones', async () => {
+    const stub = freshShard();
+    const base = Date.now();
+    const first: TicketMintRequest = {
+      userId: 'shard-cache-first',
+      secret: crypto.randomUUID(),
+      expiresAt: base + 120_000,
+    };
+    const later: TicketMintRequest = {
+      userId: 'shard-cache-later',
+      secret: crypto.randomUUID(),
+      expiresAt: base + 300_000,
+    };
+    const earlier: TicketMintRequest = {
+      userId: 'shard-cache-earlier',
+      secret: crypto.randomUUID(),
+      expiresAt: base + 30_000,
+    };
+    await runInDurableObject(stub, async (instance, state) => {
+      const originalGetAlarm = state.storage.getAlarm.bind(state.storage);
+      const originalNow = Date.now;
+      let now = originalNow();
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      const getAlarm = vi.spyOn(state.storage, 'getAlarm');
+      const setAlarm = vi.spyOn(state.storage, 'setAlarm');
+      try {
+        await instance.mint(first, { sharded: true });
+        expect(getAlarm).toHaveBeenCalledTimes(1);
+        expect(setAlarm).toHaveBeenCalledTimes(1);
+        const armed = await originalGetAlarm();
+
+        await instance.mint(later, { sharded: true });
+        expect(getAlarm).toHaveBeenCalledTimes(1);
+        expect(setAlarm).toHaveBeenCalledTimes(1);
+        expect(await originalGetAlarm()).toBe(armed);
+
+        await instance.mint(earlier, { sharded: true });
+        expect(getAlarm).toHaveBeenCalledTimes(2);
+        expect(setAlarm).toHaveBeenCalledTimes(2);
+        const earlierAlarm = await originalGetAlarm();
+        expect(earlierAlarm).not.toBeNull();
+        expect(armed).not.toBeNull();
+        expect(earlierAlarm!).toBeLessThan(armed!);
+
+        now += 10_001;
+        await instance.mint(
+          {
+            userId: 'shard-cache-after-ttl',
+            secret: crypto.randomUUID(),
+            expiresAt: base + 300_000,
+          },
+          { sharded: true }
+        );
+        expect(getAlarm).toHaveBeenCalledTimes(3);
+        expect(setAlarm).toHaveBeenCalledTimes(2);
+        expect(await originalGetAlarm()).toBe(earlierAlarm);
+      } finally {
+        setAlarm.mockRestore();
+        getAlarm.mockRestore();
+        nowSpy.mockRestore();
+      }
+    });
+  });
+
+  it('rejects coalesced mints when alarm scheduling fails and retries on a later mint', async () => {
+    const stub = freshShard();
+    const expiresAt = Date.now() + 120_000;
+    const tickets: TicketMintRequest[] = Array.from({ length: 3 }, (_, index) => ({
+      userId: `shard-failure-${index}`,
+      secret: crypto.randomUUID(),
+      expiresAt,
+    }));
+    await runInDurableObject(stub, async (instance, state) => {
+      const originalGetAlarm = state.storage.getAlarm.bind(state.storage);
+      const originalPut = state.storage.put.bind(state.storage) as (
+        key: unknown,
+        value: unknown
+      ) => Promise<unknown>;
+      let getAlarmCalls = 0;
+      let putCalls = 0;
+      let markFirstReadStarted!: () => void;
+      const firstReadStarted = new Promise<void>(resolve => {
+        markFirstReadStarted = resolve;
+      });
+      let releaseFirstRead!: () => void;
+      const firstReadGate = new Promise<void>(resolve => {
+        releaseFirstRead = resolve;
+      });
+      let markAllPutsSettled!: () => void;
+      const allPutsSettled = new Promise<void>(resolve => {
+        markAllPutsSettled = resolve;
+      });
+      const getAlarm = vi.spyOn(state.storage, 'getAlarm').mockImplementation(async () => {
+        getAlarmCalls += 1;
+        if (getAlarmCalls === 1) {
+          markFirstReadStarted();
+          await firstReadGate;
+          throw new Error('alarm read failed');
+        }
+        return originalGetAlarm();
+      });
+      const put = vi.spyOn(state.storage, 'put').mockImplementation(((
+        key: unknown,
+        value: unknown
+      ) => {
+        const result = originalPut(key, value);
+        putCalls += 1;
+        if (putCalls === 2) {
+          void result.then(markAllPutsSettled, markAllPutsSettled);
+        }
+        return result;
+      }) as unknown as typeof state.storage.put);
+      try {
+        const first = instance.mint(tickets[0]!, { sharded: true });
+        await firstReadStarted;
+        const second = instance.mint(tickets[1]!, { sharded: true });
+        await allPutsSettled;
+        await new Promise(resolve => setTimeout(resolve, 0));
+        releaseFirstRead();
+        const results = await Promise.allSettled([first, second]);
+        for (const result of results) {
+          expect(result.status).toBe('rejected');
+          if (result.status === 'rejected') {
+            expect(result.reason).toBeInstanceOf(Error);
+            expect((result.reason as Error).message).toBe('alarm read failed');
+          }
+        }
+        expect(getAlarmCalls).toBe(1);
+
+        await instance.mint(tickets[2]!, { sharded: true });
+        expect(getAlarmCalls).toBe(2);
+        expect(await originalGetAlarm()).toBeTypeOf('number');
+      } finally {
+        put.mockRestore();
+        getAlarm.mockRestore();
+      }
+    });
+  });
+
+  it('invalidates the confirmed sweep alarm when the alarm runs', async () => {
+    const stub = freshShard();
+    const base = Date.now();
+    const first: TicketMintRequest = {
+      userId: 'shard-alarm-entry-first',
+      secret: crypto.randomUUID(),
+      expiresAt: base + 120_000,
+    };
+    const second: TicketMintRequest = {
+      userId: 'shard-alarm-entry-second',
+      secret: crypto.randomUUID(),
+      expiresAt: base + 300_000,
+    };
+    await runInDurableObject(stub, async (instance, state) => {
+      const originalGetAlarm = state.storage.getAlarm.bind(state.storage);
+      const getAlarm = vi.spyOn(state.storage, 'getAlarm');
+      const setAlarm = vi.spyOn(state.storage, 'setAlarm');
+      try {
+        await instance.mint(first, { sharded: true });
+        await instance.mint(second, { sharded: true });
+        expect(getAlarm).toHaveBeenCalledTimes(1);
+        const armed = await originalGetAlarm();
+
+        await instance.alarm();
+        expect(getAlarm).toHaveBeenCalledTimes(2);
+        expect(setAlarm).toHaveBeenCalledTimes(1);
+
+        await instance.mint(
+          {
+            userId: 'shard-alarm-entry-third',
+            secret: crypto.randomUUID(),
+            expiresAt: base + 400_000,
+          },
+          { sharded: true }
+        );
+        expect(getAlarm).toHaveBeenCalledTimes(3);
+        expect(setAlarm).toHaveBeenCalledTimes(1);
+        expect(await originalGetAlarm()).toBe(armed);
+      } finally {
+        setAlarm.mockRestore();
+        getAlarm.mockRestore();
+      }
+    });
+  });
 });
 
 describe('event-service legacy single-ticket Durable Object', () => {
@@ -571,11 +977,14 @@ describe('event-service legacy single-ticket Durable Object', () => {
       await state.storage.put('sentinel', 'deleteAll must remove this too');
     });
 
-    await expect(stub.consume(input.secret)).resolves.toEqual({
+    const consumed = await probeTransactions(stub, instance => instance.consume(input.secret));
+    expect(consumed.value).toEqual({
       userId: input.userId,
       deviceSessionId: input.deviceSessionId,
       mintedAt: input.mintedAt,
     });
+    expect(consumed.markerReads).toBe(1);
+    expect(consumed.markerWrites).toBe(0);
     await expect(storageSnapshot(stub)).resolves.toEqual({
       keys: [],
       marker: undefined,

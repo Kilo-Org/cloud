@@ -44,6 +44,7 @@ import {
 import { ProviderCountry } from './ProviderCountry';
 import { getProviderDescription } from './providerDescriptions';
 import { ProviderLogo } from './ProviderLogo';
+import { useDialogFocusRestoration } from '@/hooks/useDialogFocusRestoration';
 import { InferenceRegionFlags } from './InferenceRegionFlags';
 import {
   computeModelsTableLayout,
@@ -82,6 +83,7 @@ const ProviderModelTableRow = memo(function ProviderModelTableRow({
     <TableRow data-variant-id={model.variantId} aria-rowindex={rowIndex + 2}>
       <TableCell>
         <Checkbox
+          aria-label={`Enable ${model.modelName}`}
           checked={isAllowed}
           disabled={!canEdit}
           onCheckedChange={nextChecked => {
@@ -163,7 +165,8 @@ export function ProviderDetailsDialog({
   onCloseAutoFocus?: ComponentProps<typeof DialogContent>['onCloseAutoFocus'];
   footer?: ReactNode;
 }) {
-  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const { onOpenAutoFocus, onCloseAutoFocus: handleCloseAutoFocus } =
+    useDialogFocusRestoration(onCloseAutoFocus);
   // The dialog portal mounts its content after this component's first layout effects, so
   // keep the scroll container in state to rerun them once it exists.
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
@@ -313,20 +316,8 @@ export function ProviderDetailsDialog({
     <Dialog open={open} onOpenChange={nextOpen => (nextOpen ? null : onClose())}>
       <DialogContent
         className="flex max-h-[85vh] max-w-4xl flex-col max-lg:p-4"
-        onOpenAutoFocus={() => {
-          const activeElement = document.activeElement;
-          previouslyFocusedRef.current =
-            activeElement instanceof HTMLElement ? activeElement : null;
-        }}
-        onCloseAutoFocus={event => {
-          onCloseAutoFocus?.(event);
-          const previouslyFocused = previouslyFocusedRef.current;
-          previouslyFocusedRef.current = null;
-          if (event.defaultPrevented) return;
-          if (!previouslyFocused?.isConnected) return;
-          event.preventDefault();
-          previouslyFocused.focus();
-        }}
+        onOpenAutoFocus={onOpenAutoFocus}
+        onCloseAutoFocus={handleCloseAutoFocus}
       >
         <DialogHeader className="text-left wrap-anywhere">
           <div className="flex items-center gap-3 max-sm:flex-wrap max-sm:pr-9">

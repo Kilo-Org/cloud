@@ -696,10 +696,10 @@ export class NativeSyncClient {
       );
     }
   }
-  async request<T>(path: string, init?: RequestInit, organizationID?: string): Promise<T> {
+  async request(path: string, init?: RequestInit, organizationID?: string): Promise<unknown> {
     // Snapshot parsing lives at its canonical boundary; other callers validate below.
     try {
-      return (await this.authorized(path, init, organizationID, readJson)) as T;
+      return await this.authorized(path, init, organizationID, readJson);
     } catch (error) {
       if (init?.signal?.aborted) throw new NativeSyncError('request_canceled');
       throw error;
@@ -1070,10 +1070,16 @@ export class NativeSyncClient {
             resolve({ commandID, instanceID, status: 'unknown' });
           }, 10_000);
           pending.set(commandID, { resolve, timer, instanceID });
-          if (!connection.send({ channel: 'commands', type, instanceID, commandID, body })) {
+          try {
+            if (!connection.send({ channel: 'commands', type, instanceID, commandID, body })) {
+              clearTimeout(timer);
+              pending.delete(commandID);
+              reject(new NativeSyncError('instance_offline'));
+            }
+          } catch (error) {
             clearTimeout(timer);
             pending.delete(commandID);
-            reject(new NativeSyncError('instance_offline'));
+            reject(error);
           }
         });
       },
@@ -1090,7 +1096,7 @@ export class NativeSyncClient {
     signal?: AbortSignal
   ): Promise<NativeSnapshot> {
     return fetchNativeSnapshot(
-      <T>(route: string, init?: RequestInit) => this.request<T>(route, init, organizationID),
+      (route: string, init?: RequestInit) => this.request(route, init, organizationID),
       sessionID,
       signal,
       (route: string, advertisedBytes: number, init?: RequestInit) =>
@@ -1868,17 +1874,7 @@ export class NativeSyncClient {
       requestRecovery: async () => {
         if (closed) return;
         // Already whole: nothing to fetch, so the retry resolves at once.
-        const unavailable = new Set<string>(state.unavailableAssetKeys);
-        if (
-          state.session &&
-          !state.messages.some(
-            item =>
-              item.incomplete ||
-              hasUnresolvedKilo2Assets(item.message, state.assetURLs, unavailable)
-          ) &&
-          !state.pendingSnapshotMessageIDs?.length
-        )
-          return;
+        if (!transcriptHasGap(transcriptFacts())) return;
         const epoch = liveEpoch;
         if (!epoch?.current()) return;
         // Re-enters the recovery loop over the live socket; the socket stays open.

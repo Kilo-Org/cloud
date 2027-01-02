@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  readApplyPatchFileHeader,
+  readApplyPatchMoveHeader,
   readApplyPatchPaths,
   readToolDetailMarker,
   TOOL_DETAIL_MARKER_FIELD,
@@ -257,6 +259,73 @@ describe('projectToolPartForDisplay', () => {
 
     expect(readApplyPatchPaths(patchText, { limit: 200 })).toEqual(paths.slice(0, 200));
     expect(headersRead).toBe(200);
+  });
+
+  it('ignores envelope markers when the envelope is not required', () => {
+    const patchText = [
+      '*** Begin Patch',
+      '*** Add File: src/a.ts',
+      '*** End Patch',
+      '*** Add File: src/b.ts',
+    ].join('\n');
+    expect(readApplyPatchPaths(patchText)).toEqual(['src/a.ts', 'src/b.ts']);
+  });
+
+  it('only splits apply_patch headers on newline characters', () => {
+    const patchText = [
+      '*** Begin Patch',
+      '*** Add File: src/a.ts',
+      '+content\u2028*** Add File: src/separator.ts',
+      '+content\r*** Add File: src/carriage.ts',
+      '*** End Patch',
+    ].join('\n');
+    expect(readApplyPatchPaths(patchText, { requireEnvelope: true })).toEqual(['src/a.ts']);
+    expect(
+      readApplyPatchPaths(
+        '\u2028*** Begin Patch\u2028\n*** Add File: src/b.ts\n\u2029*** End Patch\u2029',
+        {
+          requireEnvelope: true,
+        }
+      )
+    ).toEqual(['src/b.ts']);
+  });
+
+  it('accepts padded envelope markers and move-to lines while rejecting indented headers', () => {
+    const patchText = [
+      '  *** Begin Patch  ',
+      '*** Add File: src/a.ts',
+      '*** Update File: src/b.ts',
+      '*** Move to: src/c.ts',
+      '  *** End Patch  ',
+    ].join('\n');
+    expect(readApplyPatchPaths(patchText)).toEqual(['src/a.ts', 'src/b.ts', 'src/c.ts']);
+    expect(readApplyPatchPaths(patchText, { requireEnvelope: true, includeMoveTo: false })).toEqual(
+      ['src/a.ts', 'src/b.ts']
+    );
+    expect(readApplyPatchPaths('  *** Add File: src/d.ts')).toEqual([]);
+    expect(
+      readApplyPatchPaths(
+        '*** Begin Patch\n*** Update File: src/a.ts\n *** Add File: src/fake.ts\n*** End Patch',
+        { requireEnvelope: true }
+      )
+    ).toEqual(['src/a.ts']);
+    expect(readApplyPatchPaths('  *** Move to: src/e.ts')).toEqual([]);
+    expect(readApplyPatchPaths('*** Move to:   ')).toEqual([]);
+    expect(readApplyPatchPaths('*** Move to:')).toEqual([]);
+  });
+
+  it('keeps single-line header helpers aligned with the shared path grammar', () => {
+    expect(readApplyPatchFileHeader('*** Add File: src/a.ts')).toEqual({
+      operation: 'add',
+      path: 'src/a.ts',
+    });
+    expect(readApplyPatchFileHeader('*** Add File: a\u2028b')).toBeNull();
+    expect(readApplyPatchFileHeader('*** Add File: a\rb')).toBeNull();
+    expect(readApplyPatchMoveHeader('*** Move to: src/b.ts')).toBe('src/b.ts');
+    expect(readApplyPatchMoveHeader('*** Move to: src/b.ts\r')).toBe('src/b.ts');
+    expect(readApplyPatchMoveHeader('*** Move to:src/b.ts')).toBeNull();
+    expect(readApplyPatchMoveHeader('*** Move to:   ')).toBeNull();
+    expect(readApplyPatchMoveHeader('*** Move to: a\u2029b')).toBeNull();
   });
 
   it('caps apply_patch summary paths at the summary limit', () => {

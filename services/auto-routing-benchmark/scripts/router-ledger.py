@@ -138,6 +138,17 @@ def historical_commitment(db, row):
     return grant is not None and any(item == row for item in grant["historical_rows"])
 
 
+def historical_commitments(db, candidate_rows):
+    candidates = list(candidate_rows)
+    if not candidates:
+        return set()
+    authorization = effective_authorization(db)
+    if authorization is None:
+        return set()
+    historical = {item["id"]: item for item in authorization["historical_rows"]}
+    return {row["id"] for row in candidates if historical.get(row["id"]) == row}
+
+
 def authorize(path, approval_path):
     content = Path(approval_path).read_bytes()
     approval = json.loads(content)

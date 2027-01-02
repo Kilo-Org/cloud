@@ -3,7 +3,9 @@ import { z } from 'zod';
 import { toBrowserOrigin } from './browser-agent-checks';
 import { browserCallerSchema } from './browser-caller';
 import type { BrowserCaller } from './browser-caller';
+import { parsePngDimensionsFromDataUrl, PNG_DATA_URL_PREFIX } from './browser-png';
 import { createSerialAsyncChain } from './serial-async-chain';
+import { hasVisibleTabContextTitle, stripTabContextUrlDetails } from './tab-context-sanitize';
 
 export const DEBUGGER_PROTOCOL_VERSION = '1.3';
 export const LIST_INSPECTABLE_TABS_MESSAGE = 'kilo.tabs.listInspectable';
@@ -592,7 +594,11 @@ export const listInspectableTabs = async (
 
       return {
         id: target.tabId,
-        title: title === undefined || title === '' ? target.url : title,
+        title: stripTabContextUrlDetails(
+          title === undefined || title === '' || !hasVisibleTabContextTitle(title)
+            ? target.url
+            : title
+        ),
         url: target.url,
       };
     });
@@ -613,7 +619,9 @@ export const listInspectableTabsWithTabsApi = async (
 
       return {
         id: tab.id,
-        title: title === undefined || title === '' ? tab.url : title,
+        title: stripTabContextUrlDetails(
+          title === undefined || title === '' || !hasVisibleTabContextTitle(title) ? tab.url : title
+        ),
         url: tab.url,
       };
     });
@@ -662,76 +670,14 @@ export const getInspectableTab = async ({
   }
 };
 
-const pngDataUrlPrefix = 'data:image/png;base64,';
-const pngHeaderBase64Length = 32;
-const pngHeaderScanLength = 64;
-const pngSignature = [137, 80, 78, 71, 13, 10, 26, 10] as const;
-const isAsciiWhitespace = (character: string): boolean =>
-  character === ' ' ||
-  character === '\t' ||
-  character === '\n' ||
-  character === '\r' ||
-  character === '\f';
-
-const getPngDimensions = (dataUrl: string): { height: number; width: number } | undefined => {
-  try {
-    const payloadStart = pngDataUrlPrefix.length;
-    const scanEnd = Math.min(dataUrl.length, payloadStart + pngHeaderScanLength);
-    let headerBase64 = '';
-
-    // The PNG header is the first 24 bytes: signature, chunk header, then IHDR width and height.
-    for (
-      let index = payloadStart;
-      index < scanEnd && headerBase64.length < pngHeaderBase64Length;
-      index += 1
-    ) {
-      const character = dataUrl[index] ?? '';
-
-      if (character !== '' && !isAsciiWhitespace(character)) {
-        headerBase64 += character;
-      }
-    }
-
-    if (headerBase64.length < pngHeaderBase64Length) {
-      return undefined;
-    }
-
-    const header = atob(headerBase64);
-
-    if (header.length < 24) {
-      return undefined;
-    }
-
-    for (let index = 0; index < pngSignature.length; index += 1) {
-      if (header.codePointAt(index) !== pngSignature[index]) {
-        return undefined;
-      }
-    }
-
-    const readUint32 = (offset: number): number => {
-      let value = 0;
-
-      for (let index = 0; index < 4; index += 1) {
-        value = value * 256 + (header.codePointAt(offset + index) ?? 0);
-      }
-
-      return value;
-    };
-
-    return { height: readUint32(20), width: readUint32(16) };
-  } catch {
-    return undefined;
-  }
-};
-
 // One global capture lock since captureVisibleTab grabs whichever tab is active in a window, so the activate/capture/restore window must not interleave (screenshots are rare; key per-window only if throughput matters).
 const screenshotCaptureChain = createSerialAsyncChain();
 
 const viewportScreenshotOf = (dataUrl: string): EvalTabResult => {
-  if (!dataUrl.startsWith('data:image/png;base64,')) {
+  if (!dataUrl.startsWith(PNG_DATA_URL_PREFIX)) {
     return { error: 'Viewport screenshot API returned an invalid image.', ok: false };
   }
-  const dimensions = getPngDimensions(dataUrl);
+  const dimensions = parsePngDimensionsFromDataUrl(dataUrl);
 
   return {
     ok: true,

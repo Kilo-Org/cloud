@@ -1,6 +1,10 @@
 import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
   COUNCIL_MAX_SPECIALISTS,
+  ExcludedBaseBranchNameSchema as APP_SHARED_EXCLUDED_BASE_BRANCH_NAME_SCHEMA,
+  MAX_EXCLUDED_BASE_BRANCHES as APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY as APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES as APP_SHARED_MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
 } from '@kilocode/app-shared/code-review';
 import {
   KiloPassOrgAgreementState as APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE,
@@ -55,6 +59,10 @@ import {
   BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS,
   BYOC_SETUP_STATUSES,
   ByocSetupStatusSchema,
+  CLOUD_AGENT_ACTIVE_RUN_STATUSES,
+  CLOUD_AGENT_TERMINAL_RUN_STATUSES,
+  CLOUD_AGENT_SESSION_RUN_STATUSES,
+  isCloudAgentTerminalRunStatus,
   ByokPrivateProviderConnectionSchema,
   ByokPrivateProviderDefinitionSchema,
   ByokPrivateProviderIdSchema,
@@ -91,6 +99,10 @@ import {
   ModelsSchema,
   VercelModelsSchema,
   OpenCodePromptSchema,
+  ExcludedBaseBranchNameSchema,
+  MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
   OpenRouterPricing,
   OpenRouterProvider,
   NormalizedProvider,
@@ -129,6 +141,51 @@ import {
   enkryptRequestLogSchema,
 } from './schema-types';
 import type { GatewayModel } from './schema-types';
+
+describe('cloud agent session run status contract', () => {
+  it('partitions active and terminal run statuses without overlap', () => {
+    expect([...CLOUD_AGENT_ACTIVE_RUN_STATUSES, ...CLOUD_AGENT_TERMINAL_RUN_STATUSES]).toEqual([
+      ...CLOUD_AGENT_SESSION_RUN_STATUSES,
+    ]);
+    const active = new Set<string>(CLOUD_AGENT_ACTIVE_RUN_STATUSES);
+    for (const status of CLOUD_AGENT_TERMINAL_RUN_STATUSES) {
+      expect(active.has(status)).toBe(false);
+    }
+  });
+
+  it('identifies terminal statuses and rejects active or unrecognized values', () => {
+    for (const status of CLOUD_AGENT_TERMINAL_RUN_STATUSES) {
+      expect(isCloudAgentTerminalRunStatus(status)).toBe(true);
+    }
+    for (const status of [...CLOUD_AGENT_ACTIVE_RUN_STATUSES, 'unknown', '']) {
+      expect(isCloudAgentTerminalRunStatus(status)).toBe(false);
+    }
+  });
+
+  it('derives the open-run index predicate and status check constraint from the canonical tuples', () => {
+    const config = getTableConfig(schema.cloud_agent_session_runs);
+    const dialect = new PgDialect();
+
+    const openIndex = config.indexes.find(
+      candidate => candidate.config.name === 'IDX_cloud_agent_session_runs_open'
+    );
+    expect(openIndex).toBeDefined();
+    if (!openIndex) throw new Error('missing open-run index');
+    expect(openIndex.config.where).toBeDefined();
+    if (!openIndex.config.where) throw new Error('missing open-run predicate');
+    expect(dialect.sqlToQuery(openIndex.config.where as SQL).sql).toBe(
+      `"cloud_agent_session_runs"."status" IN ('queued', 'accepted')`
+    );
+
+    const constraint = config.checks.find(
+      check => check.name === 'cloud_agent_session_runs_status_check'
+    );
+    expect(constraint).toBeDefined();
+    expect(dialect.sqlToQuery(constraint!.value as SQL).sql).toBe(
+      `"cloud_agent_session_runs"."status" IN ('queued', 'accepted', 'completed', 'failed', 'interrupted')`
+    );
+  });
+});
 
 describe('BYOC setup status contract', () => {
   it('keeps the shared schema aligned with the database check constraint', () => {
@@ -2008,6 +2065,19 @@ describe('OpenCodePromptSchema', () => {
       'ling',
       'gpt55',
     ]);
+  });
+});
+
+describe('excluded base branch contract', () => {
+  it('re-exports the canonical app-shared schema and caps by reference', () => {
+    expect(ExcludedBaseBranchNameSchema).toBe(APP_SHARED_EXCLUDED_BASE_BRANCH_NAME_SCHEMA);
+    expect(MAX_EXCLUDED_BASE_BRANCHES).toBe(APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES);
+    expect(MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY).toBe(
+      APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY
+    );
+    expect(MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES).toBe(
+      APP_SHARED_MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES
+    );
   });
 });
 

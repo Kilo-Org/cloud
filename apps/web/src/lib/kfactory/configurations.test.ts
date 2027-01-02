@@ -34,6 +34,7 @@ import {
   readKFactoryJournalPage,
 } from './journal';
 import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
+import { memoryStore } from '@/tests/helpers/kfactory.helper';
 import {
   configurationRevisionSkills,
   configurationRevisions,
@@ -48,34 +49,6 @@ import {
   prdDrivenWorkflow,
   quickFixWorkflow,
 } from './workflows.fixture';
-
-function memoryStore(options?: {
-  failPutText?: string;
-  failDeleteText?: string;
-  beforePut?: (text: string) => Promise<void>;
-}) {
-  const objects = new Map<string, string>();
-  let puts = 0;
-  const store: KFactoryBlobStore = {
-    put: async (key, text) => {
-      puts += 1;
-      await options?.beforePut?.(text);
-      objects.set(key, text);
-      if (options?.failPutText === text) throw new Error('Blob write confirmation failed');
-    },
-    get: async key => {
-      const text = objects.get(key);
-      return text === undefined ? null : new Response(text).body;
-    },
-    delete: async key => {
-      if (options?.failDeleteText === objects.get(key)) {
-        throw new Error('Blob delete failed');
-      }
-      objects.delete(key);
-    },
-  };
-  return { objects, store, puts: () => puts };
-}
 
 async function appliedCreate(
   db: KFactoryDatabase,

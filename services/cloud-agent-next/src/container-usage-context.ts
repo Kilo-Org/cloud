@@ -24,6 +24,7 @@ import {
   SANDBOX_CAPACITIES,
   SANDBOX_USAGE_SKUS,
   billingCapacityForSandboxClass,
+  containerUsageMetadataSchema,
   isContainersBillingClassName,
   usageServiceForSandboxClass,
   type ContainersBillingClassName,
@@ -131,12 +132,7 @@ export const sandboxBillingInputEnvelopeSchema = z
     onBehalfOf: billingSubjectSchema.optional(),
     sessionId: z.string().min(1).max(256).optional(),
     workspaceId: z.string().min(1).max(256).optional(),
-    metadata: z
-      .record(z.string().min(1).max(64), z.string().max(512))
-      .refine(metadata => Object.keys(metadata).length <= 16, {
-        message: 'Metadata may contain at most 16 entries',
-      })
-      .optional(),
+    metadata: containerUsageMetadataSchema.optional(),
     enforcementRequested: z.boolean().optional(),
     sandboxKind: sandboxKindSchema.optional(),
   })

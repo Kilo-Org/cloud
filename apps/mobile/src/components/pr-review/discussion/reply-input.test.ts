@@ -15,7 +15,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '@/i18n';
 import type * as ReactI18next from 'react-i18next';
 import { clearUgcTermsAcceptanceCache } from '@/lib/pr-review/ugc-terms-cache';
-import { ensureTermsAcceptedOutcome } from './reply-input';
+import { ensureTermsAcceptedOutcome } from '@/lib/pr-review/ugc-terms-gate';
 
 type AlertButton = { text: string; style?: string; onPress?: () => void };
 type AlertCall = { title: string; message: string; buttons: AlertButton[] };

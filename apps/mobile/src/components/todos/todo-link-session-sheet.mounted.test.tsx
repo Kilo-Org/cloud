@@ -60,9 +60,6 @@ vi.mock('@/components/ui/text', () => ({
 vi.mock('@/components/agents/session-detail-rename-state', () => ({
   namedSessionTitle: (title: string | null) => title,
 }));
-vi.mock('@kilocode/app-shared/git-url-project', () => ({
-  formatGitUrlProject: (gitUrl: string) => gitUrl,
-}));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: '#000', mutedForeground: '#666' }),
 }));
@@ -184,6 +181,16 @@ describe('TodoLinkSessionSheet', () => {
       close?.onPress?.();
     });
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('names the repository project rather than its stored URL in the empty state', async () => {
+    fetchSessions.mockResolvedValue({ cliSessions: [] });
+    const mounted = await mountSheet('https://gitlab.com/kilo-org/cloud');
+    await waitFor(() =>
+      bodyText(mounted).includes(
+        i18n.t('todos.linkSession.emptyInRepository', { repository: 'kilo-org/cloud' })
+      )
+    );
   });
 
   it('closes from the candidate list and still links a picked session', async () => {

@@ -13,11 +13,10 @@ import {
   isMissingRemoteRef,
   type GitRouteClass,
 } from './git-errors.js';
+import { createGitProgressReporter } from './session-bootstrap.js';
 
 const LONG_GIT_COMMAND_INACTIVITY_TIMEOUT_MS = 120_000;
 const LONG_GIT_COMMAND_HARD_TIMEOUT_MS = 300_000;
-const GIT_PROGRESS_PATTERN =
-  /\b(Receiving objects|Resolving deltas|Updating files|Checking out files|Compressing objects):\s+(\d+)%/g;
 
 // The probe reads local tree metadata only. It runs alongside the checkout and
 // is never awaited on the checkout's critical path, so its bounded time cannot
@@ -109,30 +108,13 @@ function gitProgressReporter(
   prefix: string,
   onPhase?: (phase: ControlPlaneCheckoutPhase) => void
 ): (stream: ProcessOutputStream, output: string) => void {
-  let bufferedOutput = '';
-  let lastReportedProgress = '';
-  let lastReportedAt = 0;
-
-  return (_stream, output) => {
-    bufferedOutput = (bufferedOutput + output).slice(-1_024);
-    const latest = [...bufferedOutput.matchAll(GIT_PROGRESS_PATTERN)].at(-1);
-    if (!latest) return;
-
-    // The phase is telemetry, not a UI update. Record it on every recognized
-    // line, before the report throttle can suppress a later phase.
-    const phase = checkoutPhaseOf(latest[1]);
-    if (phase !== undefined) onPhase?.(phase);
-
-    const progressText = `${latest[1]}: ${latest[2]}%`;
-    if (progressText === lastReportedProgress) return;
-
-    const now = Date.now();
-    if (lastReportedAt !== 0 && now - lastReportedAt < 5_000) return;
-
-    lastReportedProgress = progressText;
-    lastReportedAt = now;
-    onProgress?.(`${prefix} ${progressText}`);
-  };
+  return createGitProgressReporter(
+    progressText => onProgress?.(`${prefix} ${progressText}`),
+    label => {
+      const phase = checkoutPhaseOf(label);
+      if (phase !== undefined) onPhase?.(phase);
+    }
+  );
 }
 
 function longGitOptions(

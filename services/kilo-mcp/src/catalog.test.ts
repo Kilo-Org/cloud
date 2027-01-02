@@ -222,6 +222,25 @@ describe('autoRoutingAnalytics.getSavings catalog', () => {
   });
 });
 
+describe('kiloPass.getState catalog schema', () => {
+  it('accepts an omitted input object or explicit null, matching the nullish router input', () => {
+    const validator = new Validator(catalog['kiloPass.getState'].inputSchema as Schema, '2020-12');
+
+    for (const input of [
+      null,
+      {},
+      { includeAverageMonthlyUsageLast3Months: true },
+      { includeAverageMonthlyUsageLast3Months: false },
+    ]) {
+      expect(validator.validate(input).valid).toBe(true);
+    }
+
+    for (const input of [{ includeAverageMonthlyUsageLast3Months: 'true' }, [], 'state']) {
+      expect(validator.validate(input).valid).toBe(false);
+    }
+  });
+});
+
 describe('cloud agent session id catalog schemas', () => {
   it.each([
     'cliSessions.create',

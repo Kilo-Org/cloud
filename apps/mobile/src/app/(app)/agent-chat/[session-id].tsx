@@ -38,6 +38,7 @@ import { parseResumeAnchor } from '@/lib/session-resume';
 import { useRestoredAccountId } from '@/lib/hooks/use-restored-account-id';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { shouldRetrySessionNotFound } from '@/lib/spawned-not-found-retry';
+import { readTrpcErrorField } from '@/lib/trpc-error';
 import {
   foregroundMetadataRefreshOptions,
   refreshForegroundQueryIfStale,
@@ -186,9 +187,7 @@ export default function SessionDetailScreen() {
         // metadata read. The account boundary stays immediate because an
         // access denial is `UNAUTHORIZED`/`FORBIDDEN`, which the predicate
         // never retries.
-        const errorCode =
-          (error as { data?: { code?: string } } | null)?.data?.code ??
-          (error as { code?: string } | null)?.code;
+        const errorCode = readTrpcErrorField(error, 'code');
         return shouldRetrySessionNotFound({
           attempt: failureCount,
           errorCode,

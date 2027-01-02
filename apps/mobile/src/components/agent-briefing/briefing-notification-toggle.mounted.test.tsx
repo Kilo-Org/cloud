@@ -1,6 +1,7 @@
 import { createElement, type FunctionComponent } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { type BriefingPreferences } from '@/lib/agent-briefing';
 import { act, TestRenderer } from '@/test/renderer';
 
@@ -27,7 +28,7 @@ type MutationOptions = {
 };
 
 const mutate = vi.hoisted(() => vi.fn());
-const toastError = vi.hoisted(() => vi.fn());
+const announceError = vi.hoisted(() => vi.fn());
 const preferencesRead = vi.hoisted(() => ({ isError: false, refetch: vi.fn() }));
 const push = vi.hoisted(() => vi.fn());
 const mutationState = vi.hoisted(() => ({ options: undefined as MutationOptions | undefined }));
@@ -90,7 +91,7 @@ beforeEach(() => {
   queryClient.setQueriesData.mockReset();
   queryClient.setQueryData.mockReset();
   queryClient.invalidateQueries.mockReset();
-  toastError.mockReset();
+  announceError.mockReset();
   mutationState.options = undefined;
 });
 afterEach(() => {
@@ -112,7 +113,9 @@ vi.mock('@tanstack/react-query', () => ({
   },
   useQueryClient: () => queryClient,
 }));
-vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({
+  announcingToast: { success: vi.fn(), error: announceError },
+}));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/card', () => ({ Card: 'Card' }));
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
@@ -425,6 +428,29 @@ it('does not let a stale success overwrite a newer optimistic value', async () =
   });
 });
 
+it('does not roll back cached preferences when a newer save superseded the failure', async () => {
+  queryClient.cancelQueries.mockResolvedValue(undefined);
+  queryClient.getQueriesData.mockReturnValue([[PREFERENCES_KEY, preferencesState.base]]);
+  queryClient.setQueriesData.mockReturnValue([]);
+  const mounted = mount(BriefingNotificationToggle, {});
+  const options = mountedMutationOptions();
+  const firstInput = { ...preferencesState.base, notificationsEnabled: true };
+  const secondInput = { ...preferencesState.base, notificationsEnabled: false };
+
+  const firstContext = await options.onMutate(firstInput);
+  await options.onMutate(secondInput);
+  options.onError(new Error('save failed'), firstInput, firstContext);
+  options.onSettled?.(undefined, new Error('save failed'), firstContext);
+
+  expect(queryClient.setQueryData).not.toHaveBeenCalled();
+  expect(announcingToast.error).toHaveBeenCalledWith('common.couldNotSaveSetting');
+  expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: PREFERENCES_KEY });
+
+  act(() => {
+    mounted.unmount();
+  });
+});
+
 it('rolls back and invalidates cached preferences when saving fails', async () => {
   queryClient.cancelQueries.mockResolvedValue(undefined);
   queryClient.getQueriesData.mockReturnValue([[PREFERENCES_KEY, preferencesState.base]]);
@@ -438,7 +464,7 @@ it('rolls back and invalidates cached preferences when saving fails', async () =
   options.onSettled?.(undefined, new Error('save failed'), context);
 
   expect(queryClient.setQueryData).toHaveBeenCalledWith(PREFERENCES_KEY, preferencesState.base);
-  expect(toastError).toHaveBeenCalledWith('common.couldNotSaveSetting');
+  expect(announcingToast.error).toHaveBeenCalledWith('common.couldNotSaveSetting');
   expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(1);
   expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: PREFERENCES_KEY });
 

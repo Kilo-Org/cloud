@@ -11,6 +11,7 @@ import type { AgentMode } from '../schema.js';
 import type { Attachments } from '../router/schemas.js';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
+import type { CloudAgentAdmissionFailureCode } from '@kilocode/worker-utils/cloud-agent-failure';
 import type { RetryableResultCode } from '../shared/retryable-result-codes.js';
 
 /** Mode of execution - passed directly to kilocode CLI */
@@ -125,15 +126,7 @@ export type { CustomerBillingFailure };
 
 export type AdmissionFailure = {
   success: false;
-  code:
-    | 'NOT_FOUND'
-    | 'BAD_REQUEST'
-    | 'INTERNAL'
-    | 'PAYMENT_REQUIRED'
-    | 'COMPUTE_STOPPING'
-    | 'BILLING_UNAVAILABLE'
-    | 'PENDING_QUEUE_FULL'
-    | RetryableResultCode;
+  code: Exclude<CloudAgentAdmissionFailureCode, 'UNKNOWN'>;
   error: string;
   billingFailure?: CustomerBillingFailure;
   failureBoundary?: 'registration' | 'admission';
@@ -147,11 +140,4 @@ export type DurableAdmissionAck = {
   compatibilityDelivery: 'queued' | 'sent';
 };
 
-export type ModelValidationAdmissionFailure = Omit<AdmissionFailure, 'code'> & {
-  code: 'FORBIDDEN' | 'MODEL_VALIDATION_UNAVAILABLE';
-};
-
-export type SessionMessageAdmissionResult =
-  | DurableAdmissionAck
-  | AdmissionFailure
-  | ModelValidationAdmissionFailure;
+export type SessionMessageAdmissionResult = DurableAdmissionAck | AdmissionFailure;

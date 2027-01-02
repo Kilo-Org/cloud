@@ -321,8 +321,7 @@ app.notFound(createNotFoundHandler());
 app.onError(benchmarkErrorHandler);
 
 export default {
-  fetch: (request: Request, env: Env, ctx: ExecutionContext) =>
-    runWithTraceContext(parseTraceContext(request.headers), () => app.fetch(request, env, ctx)),
+  fetch: (request: Request, env: Env, ctx: ExecutionContext) => app.fetch(request, env, ctx),
   async scheduled(
     controller: ScheduledController,
     env: Env,

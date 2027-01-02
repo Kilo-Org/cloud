@@ -29,7 +29,7 @@ export async function fetchClaudeWithRetry(
           : Math.max(0, Date.parse(retryAfter) - Date.now());
     // Return long Retry-After values to the caller rather than retrying early.
     if (!Number.isFinite(delay) || delay > CLAUDE_RETRY_MAX_DELAY_MS) return response;
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     await setTimeout(delay, undefined, { signal });
   }
   // `CLAUDE_RETRY_MAX_ATTEMPTS` is at least 1, so the loop above always returns.

@@ -1,4 +1,5 @@
-import fs from 'node:fs';
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
 import type { Subprocess } from 'bun';
 import type {
   ControlPlaneSandboxTerminalConnectFrame,
@@ -72,22 +73,53 @@ type TerminalState = {
   signalDeadline: number;
   /** Whether the shell runs under `setsid -c -w` and owns a separate terminal session. */
   usesSetsid: boolean;
-  /** The shell's session id once discovered from /proc. */
-  shellSession: number | null;
+  /** The shell's session leader identity once discovered from /proc. */
+  shellSession: ProcIdentity | null;
+  /** Invalidates in-flight signal attempts when a newer signal or exit wins. */
+  signalToken: number;
 };
 
-type ProcStat = { pid: number; ppid: number; pgrp: number; session: number };
+type ProcStat = {
+  pid: number;
+  ppid: number;
+  pgrp: number;
+  session: number;
+  startTime: number;
+};
+
+type ProcIdentity = { pid: number; startTime: number };
+
+type ProcSnapshot = {
+  entries: ProcStat[];
+  byPid: Map<number, ProcStat>;
+  createdAt: number;
+};
 
 const SHELL_EXIT_DRAIN_MS = 250;
 const SESSION_DISCOVERY_POLL_MS = 10;
 const SESSION_DISCOVERY_MAX_ATTEMPTS = 20;
 const SESSION_DISCOVERY_TIMEOUT_MS = 200;
-const HAS_PROC = fs.existsSync('/proc');
+const PROC_SNAPSHOT_TTL_MS = 50;
+const PROC_SNAPSHOT_MAX_ENTRIES = 4;
+const PROC_READ_CONCURRENCY = 16;
+const HAS_PROC = fsSync.existsSync('/proc');
 
-function readProcStat(pid: number): ProcStat | null {
+const procSnapshotCache = new Map<string, ProcSnapshot>();
+let procSnapshotVersion = 0;
+let procSnapshotInFlight: Promise<ProcSnapshot | null> | null = null;
+let procSnapshotInFlightVersion = 0;
+
+function invalidateProcSnapshots(): void {
+  procSnapshotVersion += 1;
+  procSnapshotCache.clear();
+  procSnapshotInFlight = null;
+  procSnapshotInFlightVersion = 0;
+}
+
+async function readProcStat(pid: number): Promise<ProcStat | null> {
   let raw: string;
   try {
-    raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    raw = await fs.readFile(`/proc/${pid}/stat`, 'utf8');
   } catch {
     return null;
   }
@@ -97,31 +129,94 @@ function readProcStat(pid: number): ProcStat | null {
   const ppid = Number(fields[1]);
   const pgrp = Number(fields[2]);
   const session = Number(fields[3]);
-  if (!Number.isInteger(ppid) || !Number.isInteger(pgrp) || !Number.isInteger(session)) {
+  const startTime = Number(fields[19]);
+  if (
+    !Number.isInteger(ppid) ||
+    !Number.isInteger(pgrp) ||
+    !Number.isInteger(session) ||
+    !Number.isInteger(startTime)
+  ) {
     return null;
   }
-  return { pid, ppid, pgrp, session };
+  return { pid, ppid, pgrp, session, startTime };
 }
 
-function procStats(): ProcStat[] {
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  run: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const index = next;
+      next += 1;
+      if (index >= items.length) return;
+      const item = items[index];
+      if (item === undefined) continue;
+      results[index] = await run(item);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+async function scanProcSnapshot(): Promise<ProcSnapshot | null> {
   let entries: string[];
   try {
-    entries = fs.readdirSync('/proc');
+    entries = await fs.readdir('/proc');
   } catch {
-    return [];
+    return null;
   }
-  const stats: ProcStat[] = [];
+  const pids: number[] = [];
   for (const entry of entries) {
-    if (!/^\d+$/.test(entry)) continue;
-    const stat = readProcStat(Number(entry));
-    if (stat !== null) stats.push(stat);
+    if (/^\d+$/.test(entry)) pids.push(Number(entry));
   }
-  return stats;
+  const stats = await mapWithConcurrency(pids, PROC_READ_CONCURRENCY, readProcStat);
+  const list: ProcStat[] = [];
+  const byPid = new Map<number, ProcStat>();
+  for (const stat of stats) {
+    if (stat === null) continue;
+    list.push(stat);
+    byPid.set(stat.pid, stat);
+  }
+  return { entries: list, byPid, createdAt: Date.now() };
 }
 
-function isSetsidWrapper(pid: number): boolean {
+async function getProcSnapshot(): Promise<ProcSnapshot | null> {
+  const key = 'all';
+  const cached = procSnapshotCache.get(key);
+  if (cached !== undefined) {
+    if (Date.now() - cached.createdAt <= PROC_SNAPSHOT_TTL_MS) return cached;
+    procSnapshotCache.delete(key);
+  }
+  if (procSnapshotInFlight !== null && procSnapshotInFlightVersion === procSnapshotVersion) {
+    return procSnapshotInFlight;
+  }
+  const version = procSnapshotVersion;
+  const promise = scanProcSnapshot()
+    .then(snapshot => {
+      if (snapshot !== null && version === procSnapshotVersion) {
+        if (procSnapshotCache.size >= PROC_SNAPSHOT_MAX_ENTRIES) {
+          const oldest = procSnapshotCache.keys().next().value;
+          if (oldest !== undefined) procSnapshotCache.delete(oldest);
+        }
+        procSnapshotCache.set(key, snapshot);
+      }
+      return snapshot;
+    })
+    .finally(() => {
+      if (procSnapshotInFlight === promise) procSnapshotInFlight = null;
+    });
+  procSnapshotInFlight = promise;
+  procSnapshotInFlightVersion = version;
+  return promise;
+}
+
+async function isSetsidWrapper(pid: number): Promise<boolean> {
   try {
-    return fs.readFileSync(`/proc/${pid}/comm`, 'utf8').trim() === 'setsid';
+    return (await fs.readFile(`/proc/${pid}/comm`, 'utf8')).trim() === 'setsid';
   } catch {
     return false;
   }
@@ -156,7 +251,7 @@ function waitForOpen(socket: WebSocket, timeoutMs: number): Promise<boolean> {
  * control. A host without `setsid` (not the sandbox image) runs the shell directly.
  */
 function shellArgv(): { argv: string[]; usesSetsid: boolean } {
-  const shell = fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
+  const shell = fsSync.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
   const setsid = Bun.which('setsid');
   return setsid === null
     ? { argv: [shell, '-l'], usesSetsid: false }
@@ -226,7 +321,7 @@ export class SandboxTerminals {
     let child: Subprocess;
     const shell = shellArgv();
     try {
-      fs.mkdirSync(identity.home, { recursive: true, mode: 0o700 });
+      fsSync.mkdirSync(identity.home, { recursive: true, mode: 0o700 });
       // PTY data arrives on a later task, after `state` exists.
       pty = new Bun.Terminal({
         cols: frame.cols,
@@ -269,8 +364,10 @@ export class SandboxTerminals {
       signalDeadline: 0,
       usesSetsid: shell.usesSetsid,
       shellSession: null,
+      signalToken: 0,
     };
     state = created;
+    invalidateProcSnapshots();
     this.terminals.set(created.id, created);
     this.armDetached(created);
     created.ended = this.awaitExit(created);
@@ -451,9 +548,15 @@ export class SandboxTerminals {
     } catch {
       exitCode = null;
     }
+    // Invalidate pending signal attempts and clear retry timers once the shell has exited.
+    state.signalToken += 1;
+    if (state.signalRetryTimer !== null) clearTimeout(state.signalRetryTimer);
+    state.signalRetryTimer = null;
+    if (state.killTimer !== null) clearTimeout(state.killTimer);
+    state.killTimer = null;
     // Escalation and exit cleanup guarantee the whole terminal session is gone before closeAll
     // resolves, even when the shell spawned jobs in other process groups.
-    if (state.closing) this.killRemaining(state);
+    if (state.closing) await this.killRemaining(state);
     // Let the PTY deliver the shell's last output before the exit message.
     await new Promise(resolve => setTimeout(resolve, SHELL_EXIT_DRAIN_MS));
     let signal = typeof state.child.signalCode === 'string' ? state.child.signalCode : null;
@@ -497,6 +600,7 @@ export class SandboxTerminals {
   }
 
   private forget(state: TerminalState): void {
+    state.signalToken += 1;
     if (this.terminals.get(state.id) === state) this.terminals.delete(state.id);
     if (state.detachedTimer !== null) clearTimeout(state.detachedTimer);
     state.detachedTimer = null;
@@ -536,18 +640,40 @@ export class SandboxTerminals {
       clearTimeout(state.signalRetryTimer);
       state.signalRetryTimer = null;
     }
-    const session = state.shellSession ?? this.terminalSession(state);
+    const token = ++state.signalToken;
+    void this.runSignal(state, signal, onSent, token).catch(() => {
+      this.options.log?.('sandbox_terminal_signal_failed');
+    });
+  }
+
+  private signalStillAllowed(state: TerminalState, token: number | null): boolean {
+    return state.exit === null && (token === null || state.signalToken === token);
+  }
+
+  private async runSignal(
+    state: TerminalState,
+    signal: NodeJS.Signals,
+    onSent: (() => void) | undefined,
+    token: number
+  ): Promise<void> {
+    if (!this.signalStillAllowed(state, token)) return;
+    const session = state.shellSession ?? (await this.terminalSession(state));
+    if (!this.signalStillAllowed(state, token)) return;
     if (session !== null) {
       state.shellSession = session;
-      state.signalAttempts = 0;
-      state.signalDeadline = 0;
-      this.signalSession(session, signal);
-      onSent?.();
-      return;
+      const outcome = await this.signalSession(state, session, signal, token);
+      if (!this.signalStillAllowed(state, token)) return;
+      if (outcome !== 'retry') {
+        state.signalAttempts = 0;
+        state.signalDeadline = 0;
+        onSent?.();
+        return;
+      }
     }
-    if (state.usesSetsid && HAS_PROC && signal !== 'SIGKILL') {
-      // `setsid` may not have created the shell session yet; signalling its group would kill
-      // only the wrapper. Retry within a bounded budget, then fall back to the direct child.
+    if (session !== null || (state.usesSetsid && HAS_PROC && signal !== 'SIGKILL')) {
+      // A discovered session that could not be signalled (for example, a transient /proc read
+      // failure) and `setsid` before it has created the shell session both retry within a
+      // bounded budget. Signalling an unverified group would kill only the wrapper.
       const now = Date.now();
       if (state.signalDeadline === 0) {
         state.signalDeadline = now + SESSION_DISCOVERY_TIMEOUT_MS;
@@ -555,6 +681,7 @@ export class SandboxTerminals {
       if (
         state.closing &&
         state.exit === null &&
+        state.signalToken === token &&
         state.signalAttempts < SESSION_DISCOVERY_MAX_ATTEMPTS &&
         now < state.signalDeadline
       ) {
@@ -568,7 +695,8 @@ export class SandboxTerminals {
         return;
       }
     }
-    this.signalChild(state, signal);
+    await this.signalChild(state, signal, token);
+    if (!this.signalStillAllowed(state, token)) return;
     onSent?.();
   }
 
@@ -576,10 +704,15 @@ export class SandboxTerminals {
    * Last-resort signal for a child whose session cannot be discovered. The process group is
    * only signalled when its id cannot match the wrapper's own pid, pgrp, or session.
    */
-  private signalChild(state: TerminalState, signal: NodeJS.Signals): void {
+  private async signalChild(
+    state: TerminalState,
+    signal: NodeJS.Signals,
+    token: number | null
+  ): Promise<void> {
     const pid = state.child.pid;
     if (pid > 1 && pid !== process.pid) {
-      const own = HAS_PROC ? readProcStat(process.pid) : null;
+      const own = HAS_PROC ? await readProcStat(process.pid) : null;
+      if (!this.signalStillAllowed(state, token)) return;
       if (own !== null && pid !== own.pid && pid !== own.pgrp && pid !== own.session) {
         try {
           process.kill(-pid, signal);
@@ -588,6 +721,7 @@ export class SandboxTerminals {
         }
       }
     }
+    if (!this.signalStillAllowed(state, token)) return;
     try {
       state.child.kill(signal);
     } catch {
@@ -596,14 +730,22 @@ export class SandboxTerminals {
   }
 
   /** SIGKILL anything left in the shell session after a wrapper-initiated close. */
-  private killRemaining(state: TerminalState): void {
-    const session = state.shellSession ?? this.terminalSession(state);
+  private async killRemaining(state: TerminalState): Promise<void> {
+    const session = state.shellSession ?? (await this.terminalSession(state));
     if (session !== null) {
       state.shellSession = session;
-      this.signalSession(session, 'SIGKILL');
+      for (let attempt = 0; attempt < SESSION_DISCOVERY_MAX_ATTEMPTS; attempt += 1) {
+        if (!this.signalStillAllowed(state, null)) return;
+        if ((await this.signalSession(state, session, 'SIGKILL', null)) !== 'retry') return;
+        await new Promise(resolve => setTimeout(resolve, SESSION_DISCOVERY_POLL_MS));
+      }
       return;
     }
     if (state.usesSetsid && HAS_PROC) return;
+    if (HAS_PROC) {
+      await this.signalChild(state, 'SIGKILL', null);
+      return;
+    }
     try {
       process.kill(-state.child.pid, 'SIGKILL');
     } catch {
@@ -615,56 +757,93 @@ export class SandboxTerminals {
     }
   }
 
-  private terminalSession(state: TerminalState): number | null {
+  private async terminalSession(state: TerminalState): Promise<ProcIdentity | null> {
     if (!HAS_PROC) return null;
-    const own = readProcStat(process.pid);
-    const child = readProcStat(state.child.pid);
-    if (own === null || child === null) return null;
+    const snapshot = await getProcSnapshot();
+    if (snapshot === null) return null;
+    const own = snapshot.byPid.get(process.pid);
+    const child = snapshot.byPid.get(state.child.pid);
+    if (own === undefined || child === undefined) return null;
     if (
       child.session === child.pid &&
       child.session !== own.session &&
       child.pid !== process.pid &&
-      !isSetsidWrapper(child.pid)
+      !(await isSetsidWrapper(child.pid))
     ) {
-      return child.session;
+      return { pid: child.session, startTime: child.startTime };
     }
     if (!state.usesSetsid) return null;
-    for (const stat of procStats()) {
+    for (const stat of snapshot.entries) {
       if (
         stat.ppid === child.pid &&
         stat.session === stat.pid &&
         stat.session !== own.session &&
         stat.pid !== process.pid &&
-        !isSetsidWrapper(stat.pid)
+        !(await isSetsidWrapper(stat.pid))
       ) {
-        return stat.session;
+        return { pid: stat.session, startTime: stat.startTime };
       }
     }
     return null;
   }
 
-  private signalSession(session: number, signal: NodeJS.Signals): void {
-    const own = HAS_PROC ? readProcStat(process.pid) : null;
+  private async signalSession(
+    state: TerminalState,
+    session: ProcIdentity,
+    signal: NodeJS.Signals,
+    token: number | null
+  ): Promise<'sent' | 'empty' | 'retry'> {
+    const own = HAS_PROC ? await readProcStat(process.pid) : null;
+    if (!this.signalStillAllowed(state, token)) return 'retry';
+    if (HAS_PROC && own === null) return 'retry';
     if (
-      session <= 1 ||
-      session === process.pid ||
-      (own !== null && (session === own.session || session === own.pgrp))
+      session.pid <= 1 ||
+      session.pid === process.pid ||
+      (own !== null && (session.pid === own.session || session.pid === own.pgrp))
     ) {
-      return;
+      return 'empty';
     }
-    try {
-      process.kill(-session, signal);
-    } catch {
-      // The process group may already be gone; signal any remaining session members below.
-    }
-    for (const stat of procStats()) {
-      if (stat.session !== session || stat.pid === process.pid || stat.pid <= 1) continue;
-      if (stat.pgrp === session || stat.pgrp === own?.pgrp) continue;
+    const leader = HAS_PROC ? await readProcStat(session.pid) : null;
+    if (!this.signalStillAllowed(state, token)) return 'retry';
+    let signaled = false;
+    let groupSignaled = false;
+    if (
+      leader !== null &&
+      leader.startTime === session.startTime &&
+      leader.session === session.pid &&
+      leader.pid !== process.pid &&
+      leader.pid > 1
+    ) {
       try {
-        process.kill(stat.pid, signal);
+        process.kill(-session.pid, signal);
+        groupSignaled = true;
+        signaled = true;
+      } catch {
+        // The process group may already be gone; signal any remaining session members below.
+      }
+    }
+    if (!HAS_PROC) return signaled ? 'sent' : 'empty';
+    const snapshot = await getProcSnapshot();
+    if (!this.signalStillAllowed(state, token)) return 'retry';
+    if (snapshot === null) return 'retry';
+    for (const stat of snapshot.entries) {
+      if (stat.session !== session.pid || stat.pid === process.pid || stat.pid <= 1) continue;
+      if ((groupSignaled && stat.pgrp === session.pid) || stat.pgrp === own?.pgrp) continue;
+      if (!this.signalStillAllowed(state, token)) return 'retry';
+      const fresh = await readProcStat(stat.pid);
+      if (!this.signalStillAllowed(state, token)) return 'retry';
+      if (fresh === null || fresh.startTime !== stat.startTime) continue;
+      if (fresh.pid <= 1 || fresh.pid === process.pid) continue;
+      if (fresh.session !== session.pid) continue;
+      if ((groupSignaled && fresh.pgrp === session.pid) || fresh.pgrp === own?.pgrp) continue;
+      if (own !== null && (fresh.pid === own.pid || fresh.pgrp === own.pgrp)) continue;
+      try {
+        process.kill(fresh.pid, signal);
+        signaled = true;
       } catch {
         // Already exited.
       }
     }
+    return signaled ? 'sent' : 'empty';
   }
 }

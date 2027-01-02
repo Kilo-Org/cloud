@@ -399,7 +399,7 @@ describe('TerminalConnection', () => {
     expect(harness.closed).toEqual([]);
   });
 
-  it('does not publish pending output from a stale socket after replacement', async () => {
+  it('closes the superseded socket and ignores its events after replacement', async () => {
     const harness = createHarness();
     harness.connection.start();
     await flush();
@@ -410,6 +410,8 @@ describe('TerminalConnection', () => {
     await flush();
 
     expect(harness.data).toEqual([new TextEncoder().encode('old')]);
+    expect(first?.closed).toEqual([{ code: 1000, reason: 'Terminal reconnecting' }]);
+    expect(harness.operations.close).not.toHaveBeenCalled();
     const second = harness.sockets.at(-1);
     expect(second).not.toBe(first);
     second?.open();

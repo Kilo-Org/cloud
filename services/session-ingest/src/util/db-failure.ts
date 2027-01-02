@@ -115,15 +115,23 @@ function causeOf(error: unknown): unknown {
   return undefined;
 }
 
+/** The error and its wrapped causes, outermost first, for at most five object levels. */
+function* errorChain(error: unknown): Generator<object> {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (typeof current !== 'object' || current === null) return;
+    yield current;
+    current = causeOf(current);
+  }
+}
+
 /**
  * The first non-empty string `code` or `constraint` on the error or one of its
  * wrapped causes. Drizzle wraps the driver error, so the SQLSTATE and errno are
  * always one level down.
  */
 export function driverField(error: unknown, field: 'code' | 'constraint'): string | undefined {
-  let current: unknown = error;
-  for (let depth = 0; depth < 5; depth += 1) {
-    if (typeof current !== 'object' || current === null) return undefined;
+  for (const current of errorChain(error)) {
     const value =
       field === 'code'
         ? 'code' in current
@@ -133,7 +141,6 @@ export function driverField(error: unknown, field: 'code' | 'constraint'): strin
           ? current.constraint
           : undefined;
     if (typeof value === 'string' && value.length > 0) return value;
-    current = causeOf(current);
   }
   return undefined;
 }
@@ -141,12 +148,9 @@ export function driverField(error: unknown, field: 'code' | 'constraint'): strin
 /** Every non-empty driver `code` on the error and its wrapped causes, outermost first. */
 function driverCodes(error: unknown): string[] {
   const codes: string[] = [];
-  let current: unknown = error;
-  for (let depth = 0; depth < 5; depth += 1) {
-    if (typeof current !== 'object' || current === null) break;
+  for (const current of errorChain(error)) {
     const code = 'code' in current && typeof current.code === 'string' ? current.code : undefined;
     if (code !== undefined && code.length > 0) codes.push(code);
-    current = causeOf(current);
   }
   return codes;
 }
@@ -164,9 +168,7 @@ export function sqlStateOf(error: unknown): string | null {
 }
 
 function connectionFailureReason(error: unknown): DbFailureReason | null {
-  let current: unknown = error;
-  for (let depth = 0; depth < 5; depth += 1) {
-    if (typeof current !== 'object' || current === null) return null;
+  for (const current of errorChain(error)) {
     const code = 'code' in current && typeof current.code === 'string' ? current.code : undefined;
     if (code !== undefined) {
       if (CONNECTION_STATES.has(code)) return 'connection_lost';
@@ -185,7 +187,6 @@ function connectionFailureReason(error: unknown): DbFailureReason | null {
       const errno = errnoReason(readFailure[1]);
       if (errno !== null) return errno;
     }
-    current = causeOf(current);
   }
   return null;
 }

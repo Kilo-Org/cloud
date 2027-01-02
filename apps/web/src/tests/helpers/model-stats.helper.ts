@@ -1,20 +1,21 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { modelStats } from '@kilocode/db/schema';
 import type { ModelStats } from '@kilocode/db/schema';
+import { nextFixtureId } from '@kilocode/web-shared/tests/helpers/fixture-id.helper';
 import { randomUUID } from 'crypto';
 
 export async function insertTestModelStats(data: Partial<ModelStats> = {}): Promise<ModelStats> {
-  const randomSuffix = Math.random().toString(36).substring(2, 8);
+  const fixtureId = nextFixtureId('fixture');
   const now = new Date().toISOString();
 
   const testData = {
     id: data.id || randomUUID(),
-    openrouterId: data.openrouterId || `openrouter/test-model-${randomSuffix}`,
-    slug: data.slug || `test-slug-${randomSuffix}`,
+    openrouterId: data.openrouterId || `openrouter/test-model-${fixtureId}`,
+    slug: data.slug || `test-slug-${fixtureId}`,
     name: data.name || 'Test Model',
     isActive: data.isActive ?? true,
     openrouterData: data.openrouterData ?? {
-      id: data.openrouterId || `openrouter/test-model-${randomSuffix}`,
+      id: data.openrouterId || `openrouter/test-model-${fixtureId}`,
       name: data.name || 'Test Model',
       created: Date.now(),
       description: 'Test model for testing purposes',

@@ -8,7 +8,6 @@ import {
   createWorkspaceTabsState,
   fileTabId,
   openFileTab,
-  resetWorkspaceTabs,
   selectWorkspaceTab,
   setFileTabMode,
   setTerminalTabPty,
@@ -151,7 +150,7 @@ describe('cloud agent workspace tabs', () => {
       'README.md',
       'expanded'
     );
-    const reset = resetWorkspaceTabs(state);
+    const reset = createWorkspaceTabsState();
     const reopened = openFileTab(reset, 'README.md');
 
     expect(reset).toEqual(createWorkspaceTabsState());

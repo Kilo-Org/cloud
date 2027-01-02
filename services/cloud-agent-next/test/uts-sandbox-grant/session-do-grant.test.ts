@@ -19,7 +19,7 @@ import { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js'
 import { openMessages } from '../../src/control-plane/session/messages.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
-import { recordSandboxAttempt, UTS_SANDBOX_GRANT_KEY } from '../../src/uts-sandbox-grant.js';
+import { sandboxStateForAttempt, UTS_SANDBOX_GRANT_KEY } from '../../src/uts-sandbox-grant.js';
 import {
   isUtsRuntimeHandle,
   verifyRuntimeCredentialProxyHandle,
@@ -106,9 +106,10 @@ async function utsReachable(stub: DurableObjectStub<SandboxSessionV2>, reachable
 
 /** Makes `attemptId` the session's current route attempt, as a route prepare does. */
 async function becomeCurrent(stub: DurableObjectStub<SandboxSessionV2>, attemptId: string) {
-  await runInDurableObject(stub, (_instance, state) =>
-    recordSandboxAttempt(state.storage, attemptId)
-  );
+  await runInDurableObject(stub, async (_instance, state) => {
+    const update = await sandboxStateForAttempt(state.storage, attemptId);
+    if (update !== null) await state.storage.put(update.key, update.value);
+  });
 }
 
 type GrantState = {

@@ -20,7 +20,6 @@ import { ComposerInlineError } from '@/components/pr-review/composer-inline-erro
 import {
   CommentBodyField,
   ComposerFooter,
-  composerRangeLabel,
   ContextPreview,
 } from '@/components/pr-review/pr-review-comment-composer-parts';
 import { Button } from '@/components/ui/button';
@@ -38,6 +37,7 @@ import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
 import { buildSuggestionFence } from '@/lib/pr-review/build-suggestion-fence';
 import { getDiffSelection } from '@/lib/pr-review/diff-selection-bridge';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
+import { formatLineRangeLabel } from '@/lib/pr-review/line-range-label';
 import { prMutationRetryableCopyKey } from '@/lib/pr-review/merge/pr-operation-ledger';
 import { usePendingReview } from '@/lib/pr-review/pending-review-provider';
 import { type ReviewSide } from '@kilocode/app-shared/pr-review';
@@ -109,10 +109,15 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
   // Durable comment draft (create mode only). Edit mode edits an already-queued
   // item, durable through the pending-review provider, so no draft there.
   const { userId, isLoading: isIdentityLoading } = useCurrentUserId();
+  const providerScope = useProviderPrScopeOrNull();
   const positionDraftKey = prCommentDraftKey(owner, repo, number, path, side, line, startLine);
-  // Provider arms fold the collision-free ref identity into the key (identity
-  // rule 17); the GitHub bytes stay exactly as stored before this slice.
-  const commentDraftKey = providerPrScopedKey(prRef, positionDraftKey);
+  // Provider arms fold the collision-free ref identity and live organization
+  // scope into the key (identity rule 17); the GitHub bytes stay exactly as
+  // stored before this slice.
+  let commentDraftKey = providerPrScopedKey(prRef, positionDraftKey);
+  if (prRef && prRef.platform !== 'github') {
+    commentDraftKey = `${commentDraftKey}@org:${JSON.stringify(providerScope?.organizationId ?? null)}`;
+  }
   const draftUserId = isEdit ? undefined : userId;
   const draft = useFencedDraftLoad({
     userId: draftUserId,
@@ -144,7 +149,7 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
   const { feedback, failure, begin, clearWhere } = useSurfaceFeedback<PrInlineFailure>();
   // The route publishes the provider scope for every pr-review screen; a
   // GitLab/Bitbucket composer names its own provider in the reconnect copy.
-  const platform = useProviderPrScopeOrNull()?.ref.platform;
+  const platform = providerScope?.ref.platform;
 
   const isSubmitting = feedback.status === 'pending';
   // The Terms gate runs before the write is dispatched, so it must not lock
@@ -152,7 +157,7 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
   // a spinner. Cancel stays live while the gate is the only work in flight.
   const { awaitingGate, cancelGate, runGate } = useTermsGate(userId);
   const dismissalLocked = isSubmitting && !awaitingGate;
-  const lineRangeLabel = composerRangeLabel(line, startLine);
+  const lineRangeLabel = formatLineRangeLabel(line, startLine);
 
   // automaticallyAdjustKeyboardInsets can scroll the focused field under the
   // pinned header. Compact kb layout fits at offset 0 — snap back so body +

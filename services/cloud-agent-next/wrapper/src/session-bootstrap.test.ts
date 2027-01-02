@@ -949,6 +949,67 @@ describe('materializePromptAttachments', () => {
     }
   });
 
+  it('yields to the event loop between streamed chunks without synchronous writes', async () => {
+    const localPath = path.join(tmpDir, 'streamed-yield.bin');
+    const prompt: WrapperPromptRequest = {
+      message: {
+        id: 'msg_yield',
+        prompt: 'Process this file',
+        attachments: [
+          {
+            filename: 'streamed-yield.bin',
+            mime: 'application/octet-stream',
+            signedUrl: 'https://r2.example.com/streamed-yield.bin',
+            localPath,
+          },
+        ],
+      },
+      session: {
+        ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+        workerAuthToken: 'token',
+        wrapperRunId: 'wr_test',
+        wrapperGeneration: 1,
+        wrapperConnectionId: 'conn_test',
+      },
+    };
+    const writeSyncSpy = spyOn(fs, 'writeSync');
+    const writeSpy = spyOn(fs, 'write');
+    try {
+      let progressed = false;
+      let completedBeforeProgress = false;
+      const immediate = new Promise<void>(resolve => {
+        setImmediate(() => {
+          progressed = true;
+          resolve();
+        });
+      });
+      const download = materializePromptAttachments(prompt, {
+        attachmentRoot: tmpDir,
+        fetch: asFetch(async () => new Response(makeByteStream(8 * 64 * 1024), { status: 200 })),
+      }).then(result => {
+        if (!progressed) completedBeforeProgress = true;
+        return result;
+      });
+
+      const [result] = await Promise.all([download, immediate]);
+
+      expect(completedBeforeProgress).toBe(false);
+      expect(writeSyncSpy).not.toHaveBeenCalled();
+      expect(writeSpy).toHaveBeenCalled();
+      expect(result.message.parts).toEqual([
+        { type: 'text', text: 'Process this file' },
+        {
+          type: 'text',
+          text: `binary attachment saved: filename=streamed-yield.bin mime=application/octet-stream size=${8 * 64 * 1024} path=${localPath}`,
+        },
+      ]);
+      expect((await fsp.stat(localPath)).size).toBe(8 * 64 * 1024);
+    } finally {
+      writeSyncSpy.mockRestore();
+      writeSpy.mockRestore();
+    }
+  });
+
   it('aborts in-flight attachment downloads and stops claiming more on cancellation', async () => {
     const attachments = Array.from({ length: 6 }, (_, index) => ({
       filename: `abort-${index}.txt`,

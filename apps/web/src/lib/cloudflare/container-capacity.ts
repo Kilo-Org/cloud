@@ -1,6 +1,15 @@
 export {
+  MEBIBYTE_BYTES,
+  MEGABYTE_BYTES,
+  buildCloudAgentContainerMetadata,
+  cloudAgentContainerMetadataSchema,
+  cloudAgentDurableObjectIdSchema,
+  cloudAgentProviderIdentityMetadataSchema,
   containerCapacityForService,
+  containerCapacityFromUnits,
+  containerUsageMetadataSchema,
   formatContainerCapacity,
+  parseRecordedContainerCapacity,
   sharedContainerCapacity,
   type ContainerCapacity,
 } from '@kilocode/app-shared/cloud-agent';

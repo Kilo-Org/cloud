@@ -9,7 +9,12 @@ import {
   type CloudAgentQueueReport,
   type CloudAgentRunStateReport,
 } from '@kilocode/worker-utils/cloud-agent-queue-report';
-import { cloud_agent_session_runs, cloud_agent_sessions } from '@kilocode/db/schema';
+import {
+  cloud_agent_session_runs,
+  cloud_agent_sessions,
+  isCloudAgentTerminalRunStatus,
+  type CloudAgentSessionRunStatus,
+} from '@kilocode/db/schema';
 import {
   CloudAgentSessionFailureSchema,
   classifyCloudAgentFailure,
@@ -67,7 +72,7 @@ type ReportingParent = {
   initialMessageId: string | null;
 };
 type StoredRunRow = {
-  status: 'queued' | 'accepted' | 'completed' | 'failed' | 'interrupted';
+  status: CloudAgentSessionRunStatus;
   wrapperRunId: string | null;
   container: NonNullable<CloudAgentRunStateReport['run']['container']> | null;
   queuedAt: string | null;
@@ -297,10 +302,6 @@ function earliestTimestamp(current: string | null, incoming: string | undefined)
   return Date.parse(current) <= Date.parse(incoming) ? current : incoming;
 }
 
-function isTerminalStatus(status: StoredRunRow['status']): boolean {
-  return status === 'completed' || status === 'failed' || status === 'interrupted';
-}
-
 function sameValue(current: string | null | undefined, next: string | null | undefined): boolean {
   return (current ?? null) === (next ?? null);
 }
@@ -431,7 +432,7 @@ export function createCloudAgentReportStore(db: WorkerDb) {
       return { outcome: 'applied', kiloSessionId: parent.kiloSessionId, changed: true };
     }
 
-    const establishedTerminal = isTerminalStatus(existing.status);
+    const establishedTerminal = isCloudAgentTerminalRunStatus(existing.status);
     if (
       existing.container != null &&
       incoming.container !== undefined &&
@@ -445,7 +446,7 @@ export function createCloudAgentReportStore(db: WorkerDb) {
         messageId: incoming.messageId,
       });
     }
-    const incomingTerminal = isTerminalStatus(incoming.status);
+    const incomingTerminal = isCloudAgentTerminalRunStatus(incoming.status);
     if (establishedTerminal && incomingTerminal && existing.status !== incoming.status) {
       console.error('Conflicting Cloud Agent terminal report ignored', {
         cloudAgentSessionId,

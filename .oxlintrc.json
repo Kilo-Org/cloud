@@ -788,14 +788,46 @@
       }
     },
     {
-      // Incoming HTTP request bodies in cloud-agent-next must be read through
-      // bounded stream helpers so a large or slow request cannot buffer
-      // unbounded bytes. Pre-existing production sites below are deferred for
-      // separate bounded-body migration review.
-      "files": ["services/cloud-agent-next/src/**/*.ts"],
+      // Incoming HTTP request bodies in cloud-agent-next and web route handlers
+      // must be read through bounded stream helpers. Existing production
+      // handlers below are deferred to separate bounded-body review.
+      "files": ["services/cloud-agent-next/src/**/*.ts", "apps/web/src/app/**/*.ts"],
       "excludeFiles": [
         "services/cloud-agent-next/src/server.ts",
         "services/cloud-agent-next/src/aws-stack-proxy/release-health.ts",
+        // Existing web route handlers deferred to separate bounded-body review.
+        "apps/web/src/app/admin/api/auto-routing/mutation-route.ts",
+        "apps/web/src/app/admin/api/organizations/*/consume-credits/route.ts",
+        "apps/web/src/app/admin/api/users/*/dev/insert-usage-record/route.ts",
+        "apps/web/src/app/admin/api/users/add-credit/route.ts",
+        "apps/web/src/app/admin/api/users/gdpr-removal/route.ts",
+        "apps/web/src/app/api/billing/update-email/route.ts",
+        "apps/web/src/app/api/chat/link-account/route.ts",
+        "apps/web/src/app/api/cloud-agent-next/sessions/stream-ticket/route.ts",
+        "apps/web/src/app/api/cloud-agent-next/token/route.ts",
+        "apps/web/src/app/api/cloud-agent-next/write-admission/route.ts",
+        "apps/web/src/app/api/dev/auth.ts",
+        "apps/web/src/app/api/exa/*/route.ts",
+        "apps/web/src/app/api/internal/auto-routing/pool-pins/route.ts",
+        "apps/web/src/app/api/internal/bot-session-callback/*/route.ts",
+        "apps/web/src/app/api/internal/cloud-agent-next/hosted-workspace-pull-request/refresh/route.ts",
+        "apps/web/src/app/api/internal/code-review-status/*/route.ts",
+        "apps/web/src/app/api/internal/glanceable-agents-snapshot/route.ts",
+        "apps/web/src/app/api/internal/kiloclaw/billing-side-effects/route.ts",
+        "apps/web/src/app/api/internal/kiloclaw/instance-ready/route.ts",
+        "apps/web/src/app/api/internal/kiloclaw/scheduled-action-side-effects/route.ts",
+        "apps/web/src/app/api/internal/organizations/compute-balance-alert/route.ts",
+        "apps/web/src/app/api/internal/security-agent/notifications/route.ts",
+        "apps/web/src/app/api/internal/security-analysis-callback/*/route.ts",
+        "apps/web/src/app/api/internal/security-analysis/resolve-principal/route.ts",
+        "apps/web/src/app/api/internal/user-data-exports/ready/route.ts",
+        "apps/web/src/app/api/internal/work-grants/authorize-cloud-agent-automation/route.ts",
+        "apps/web/src/app/api/internal/work-grants/authorize-cloud-agent-bot/route.ts",
+        "apps/web/src/app/api/internal/work-grants/validate-bot-link/route.ts",
+        "apps/web/src/app/api/internal/work-grants/validate-link/route.ts",
+        "apps/web/src/app/api/kilo-pass/play/notifications/route.ts",
+        "apps/web/src/app/api/mobile/widgets/push-token/route.ts",
+        "apps/web/src/app/api/profile/redeem-promocode/route.ts",
         "**/*.test.ts",
         "**/*.test.tsx",
         "**/__tests__/**/*.ts",

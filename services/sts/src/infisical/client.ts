@@ -106,7 +106,7 @@ export const CRUD_INVENTORY_MAX_ENTRIES = 50_000;
 const CRUD_MAX_FOLDER_DEPTH = 20;
 const CRUD_FOLDER_CONCURRENCY = 8;
 
-type LoginFn = (deadlineMs?: number) => Promise<string>;
+type LoginFn = (deadlineMs?: number) => Promise<AccessToken>;
 type TaskScheduler = <T>(task: () => Promise<T>) => Promise<T | undefined>;
 
 /**
@@ -342,8 +342,8 @@ export class InfisicalClient {
     this.sharePendingLogin = options.sharePendingLogin ?? true;
   }
 
-  private invalidateToken(): void {
-    if (this.token === null) return;
+  private invalidateToken(failedToken: AccessToken): void {
+    if (this.token !== failedToken) return;
     this.token = null;
     // Tell every in-flight operation that its memoized token is no longer valid.
     this.tokenGeneration += 1;
@@ -369,35 +369,27 @@ export class InfisicalClient {
     return pending;
   }
 
-  private login(deadlineMs?: number): Promise<string> {
-    const cached = this.token;
-    if (cached !== null && cached.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()) {
-      return Promise.resolve(cached.value);
-    }
-    return this.loginToken(deadlineMs).then(token => token.value);
-  }
-
   /**
    * A login function scoped to one multi-request operation. Worker-scope clients still never
    * merge unrelated callers, but every request of the same operation shares one pending login.
    */
   private createOperationLogin(): LoginFn {
     let token: AccessToken | null = null;
-    let pending: Promise<string> | null = null;
+    let pending: Promise<AccessToken> | null = null;
     return deadlineMs => {
       if (token !== null) {
         if (
           token.generation === this.tokenGeneration &&
           token.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()
         ) {
-          return Promise.resolve(token.value);
+          return Promise.resolve(token);
         }
         token = null;
       }
       const cached = this.token;
       if (cached !== null && cached.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()) {
         token = cached;
-        return Promise.resolve(token.value);
+        return Promise.resolve(token);
       }
       let current = pending;
       if (current === null) {
@@ -407,7 +399,7 @@ export class InfisicalClient {
         current = request
           .then(access => {
             token = access;
-            return access.value;
+            return access;
           })
           .finally(() => {
             pending = null;
@@ -418,8 +410,8 @@ export class InfisicalClient {
     };
   }
 
-  private useLogin(login: LoginFn | undefined, deadlineMs?: number): Promise<string> {
-    return login === undefined ? this.login(deadlineMs) : login(deadlineMs);
+  private useLogin(login: LoginFn | undefined, deadlineMs?: number): Promise<AccessToken> {
+    return login === undefined ? this.loginToken(deadlineMs) : login(deadlineMs);
   }
 
   private async performLogin(deadlineMs?: number): Promise<AccessToken> {
@@ -518,10 +510,10 @@ export class InfisicalClient {
       const token = await this.useLogin(login, deadlineMs);
       const response = await managerFetch(
         `${this.config.baseUrl}/api/v1/projects/${encodeURIComponent(this.config.projectId)}`,
-        { headers: { authorization: `Bearer ${token}` } },
+        { headers: { authorization: `Bearer ${token.value}` } },
         deadlineMs
       );
-      if (response.status === 401 || response.status === 403) this.invalidateToken();
+      if (response.status === 401 || response.status === 403) this.invalidateToken(token);
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined);
         return {
@@ -769,10 +761,10 @@ export class InfisicalClient {
       url.searchParams.set('path', folder);
       const response = await managerFetch(
         url,
-        { headers: { authorization: `Bearer ${token}` } },
+        { headers: { authorization: `Bearer ${token.value}` } },
         deadlineMs
       );
-      if (response.status === 401 || response.status === 403) this.invalidateToken();
+      if (response.status === 401 || response.status === 403) this.invalidateToken(token);
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined);
         return null;
@@ -886,10 +878,10 @@ export class InfisicalClient {
       url.searchParams.set('path', folder);
       const response = await managerFetch(
         url,
-        { headers: { authorization: `Bearer ${token}` } },
+        { headers: { authorization: `Bearer ${token.value}` } },
         deadlineMs
       );
-      if (response.status === 401 || response.status === 403) this.invalidateToken();
+      if (response.status === 401 || response.status === 403) this.invalidateToken(token);
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined);
         return null;
@@ -975,10 +967,10 @@ export class InfisicalClient {
     name: string
   ): Promise<boolean> {
     try {
-      const token = await this.login();
+      const token = await this.loginToken();
       const response = await managerFetch(`${this.config.baseUrl}/api/v1/folders`, {
         method: 'POST',
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        headers: { authorization: `Bearer ${token.value}`, 'content-type': 'application/json' },
         body: JSON.stringify({
           workspaceId: this.config.projectId,
           environment: environmentSlug,
@@ -986,7 +978,7 @@ export class InfisicalClient {
           path: parentPath,
         }),
       });
-      if (response.status === 401 || response.status === 403) this.invalidateToken();
+      if (response.status === 401 || response.status === 403) this.invalidateToken(token);
       void response.body?.cancel().catch(() => undefined);
       return response.ok;
     } catch {
@@ -1076,10 +1068,10 @@ export class InfisicalClient {
       url.searchParams.set('viewSecretValue', 'false');
       const response = await managerFetch(
         url,
-        { headers: { authorization: `Bearer ${token}` } },
+        { headers: { authorization: `Bearer ${token.value}` } },
         deadlineMs
       );
-      if (response.status === 401 || response.status === 403) this.invalidateToken();
+      if (response.status === 401 || response.status === 403) this.invalidateToken(token);
       if (!response.ok) throw unreachableFor(response, 'crud read');
       const read = await readCappedJsonResult(response, CRUD_METADATA_MAX_BYTES);
       if (!read.ok) {
@@ -1146,7 +1138,7 @@ export class InfisicalClient {
       url.searchParams.set('viewSecretValue', String(viewValues));
       const response = await managerFetch(
         url,
-        { headers: { authorization: `Bearer ${token}` } },
+        { headers: { authorization: `Bearer ${token.value}` } },
         params.deadlineMs
       );
       const limit = viewValues ? CRUD_READ_MAX_BYTES : CRUD_METADATA_MAX_BYTES;
@@ -1160,7 +1152,7 @@ export class InfisicalClient {
         void response.body?.cancel().catch(() => undefined);
         throw new ManagerUnreachableError('manager crud read failed with status 404', null);
       }
-      if (response.status === 401 || response.status === 403) this.invalidateToken();
+      if (response.status === 401 || response.status === 403) this.invalidateToken(token);
       if (!response.ok) throw unreachableFor(response, 'crud read');
       const parsed = CrudListResponseSchema.safeParse(await readCappedJson(response, limit));
       if (!parsed.success) {
@@ -1233,13 +1225,13 @@ export class InfisicalClient {
   ): Promise<CrudWriteResult> {
     let mutationOutcome: 'not_applied' | 'unknown' = 'not_applied';
     try {
-      const token = await this.login(params.deadlineMs);
+      const token = await this.loginToken(params.deadlineMs);
       mutationOutcome = 'unknown';
       const response = await managerFetch(
         `${this.config.baseUrl}/api/v4/secrets/${encodeURIComponent(params.key)}`,
         {
           method,
-          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          headers: { authorization: `Bearer ${token.value}`, 'content-type': 'application/json' },
           body: JSON.stringify({
             projectId: this.config.projectId,
             environment: params.environmentSlug,
@@ -1250,7 +1242,7 @@ export class InfisicalClient {
         },
         params.deadlineMs
       );
-      if (response.status === 401 || response.status === 403) this.invalidateToken();
+      if (response.status === 401 || response.status === 403) this.invalidateToken(token);
       if (response.status === 404) {
         void response.body?.cancel().catch(() => undefined);
         return { status: 'not_found' };
@@ -1296,7 +1288,7 @@ export class InfisicalClient {
     recursive: boolean,
     ifNoneMatch: string | null
   ): Promise<FolderRead> {
-    const token = await this.login();
+    const token = await this.loginToken();
     const url = new URL(`${this.config.baseUrl}/api/v4/secrets`);
     url.searchParams.set('projectId', this.config.projectId);
     url.searchParams.set('environment', this.config.environmentSlug);
@@ -1306,7 +1298,7 @@ export class InfisicalClient {
     url.searchParams.set('includeImports', 'false');
     url.searchParams.set('viewSecretValue', 'true');
 
-    const headers = new Headers({ authorization: `Bearer ${token}` });
+    const headers = new Headers({ authorization: `Bearer ${token.value}` });
     if (ifNoneMatch !== null) headers.set('if-none-match', ifNoneMatch);
     const response = await managerFetch(url, { headers });
 
@@ -1322,7 +1314,7 @@ export class InfisicalClient {
     }
     if (response.status === 401 || response.status === 403) {
       // A revoked or rotated token must not be reused on the next attempt.
-      this.invalidateToken();
+      this.invalidateToken(token);
     }
     if (!response.ok) throw unreachableFor(response, 'read');
 

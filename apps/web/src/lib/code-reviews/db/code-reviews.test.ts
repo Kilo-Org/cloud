@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const mockCaptureMessage = jest.fn();
@@ -4261,12 +4262,12 @@ describe('settleCancelledReviews batched ledger settlement', () => {
   });
 
   it('accepts minimal settled-review rows at the type level', () => {
-    const dir = mkdtempSync(join(__dirname, '.settle-cancelled-typecheck-'));
+    const dir = mkdtempSync(join(tmpdir(), 'settle-cancelled-typecheck-'));
     try {
       writeFileSync(
         join(dir, 'fixture.ts'),
         [
-          "import { settleCancelledReviews } from '../code-reviews';",
+          `import { settleCancelledReviews } from ${JSON.stringify(resolve(__dirname, 'code-reviews'))};`,
           "settleCancelledReviews([{ id: 'review-id', triggerSource: null }], 'superseded');",
           "settleCancelledReviews([{ id: 'review-id', triggerSource: 'manual' }], 'user_cancelled');",
           '// @ts-expect-error rows must provide id and triggerSource',
@@ -4283,10 +4284,11 @@ describe('settleCancelledReviews batched ledger settlement', () => {
           exclude: ['node_modules', '.next'],
         })
       );
-      execFileSync(resolve(__dirname, '../../../../node_modules/.bin/tsc'), [
-        '-p',
-        join(dir, 'tsconfig.json'),
-      ]);
+      execFileSync(
+        resolve(__dirname, '../../../../node_modules/.bin/tsc'),
+        ['-p', join(dir, 'tsconfig.json')],
+        { timeout: 60_000 }
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

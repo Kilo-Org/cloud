@@ -17,7 +17,10 @@ vi.mock('../dos/SessionIngestDO', () => ({
   getSessionIngestDO: vi.fn(() => ({ isRetired: vi.fn(async () => false) })),
 }));
 vi.mock('../ingest/direct-ingest', () => ({ handleDirectIngestRequest: vi.fn() }));
-vi.mock('../services/session-access', () => ({ resolveAccessibleKiloSession: vi.fn() }));
+vi.mock('../services/session-access', () => ({
+  resolveAccessibleKiloSession: vi.fn(),
+  verifyVerifiedKiloSessionAccess: vi.fn(),
+}));
 vi.mock('../services/cloud-agent-worktree-scope', async importOriginal => ({
   ...(await importOriginal<typeof CloudAgentWorktreeScopeModule>()),
   resolveScopedChildSession: vi.fn(),
@@ -62,7 +65,10 @@ import {
 } from '../services/cloud-agent-worktree-scope';
 import type * as CloudAgentWorktreeScopeModule from '../services/cloud-agent-worktree-scope';
 import { getSessionExport } from '../services/session-export';
-import { resolveAccessibleKiloSession } from '../services/session-access';
+import {
+  resolveAccessibleKiloSession,
+  verifyVerifiedKiloSessionAccess,
+} from '../services/session-access';
 import { readCommittedSessionRetirement } from '../services/session-creation-fence';
 import { canCreateCliSessionForUser } from '../services/user-session-admission';
 import { cloudAgentSessionScopeApi } from './cloud-agent-session-scope';
@@ -792,6 +798,42 @@ describe('Cloud Agent session scope routes', () => {
       },
       9
     );
+  });
+
+  it('keeps creating a scoped child when acquiring the cache stub for warm-up fails', async () => {
+    const created = persistedRow();
+    const { db, insertedValues } = makeDb(
+      [
+        [
+          {
+            sessionId: rootSessionId,
+            organizationId: created.organization_id,
+            cloudAgentSessionScopeId: cloudAgentSessionId,
+          },
+        ],
+      ],
+      [created]
+    );
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    vi.mocked(getSessionAccessCacheDO)
+      .mockReturnValueOnce({
+        getInvalidationEpoch: vi.fn(async () => 3),
+      } as never)
+      .mockImplementationOnce(() => {
+        throw new Error('cache stub unavailable');
+      });
+
+    const response = await makeApp().fetch(
+      new Request('https://example.test/session', {
+        method: 'POST',
+        headers: assertionHeaders(),
+        body: JSON.stringify({ sessionId: childSessionId }),
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(insertedValues).toHaveLength(1);
   });
 
   it('bounds the invalidation epoch read by its deadline and still creates the child', async () => {
@@ -2327,6 +2369,7 @@ describe('Cloud Agent session scope v2 routes', () => {
       organizationId: v2OrganizationId,
       cloudAgentSessionScopeId: 'workspace_root',
     };
+    vi.mocked(verifyVerifiedKiloSessionAccess).mockResolvedValue(verifiedSession);
 
     await expect(
       actualGetSessionExport(env, childSessionId, 'usr_test', {
@@ -2335,6 +2378,11 @@ describe('Cloud Agent session scope v2 routes', () => {
       })
     ).resolves.toEqual({ status: 'ok', stream });
     expect(resolveAccessibleKiloSession).not.toHaveBeenCalled();
+    expect(verifyVerifiedKiloSessionAccess).toHaveBeenCalledWith(env, {
+      kiloUserId: 'usr_test',
+      sessionId: childSessionId,
+      verifiedSession,
+    });
     expect(getAllStream).toHaveBeenCalledTimes(1);
 
     await expect(
@@ -2352,6 +2400,26 @@ describe('Cloud Agent session scope v2 routes', () => {
       })
     ).resolves.toEqual({ status: 'session_not_found' });
     expect(resolveAccessibleKiloSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns session_not_found when live verification rejects a verified export session', async () => {
+    const { getSessionExport: actualGetSessionExport } = await vi.importActual<
+      typeof SessionExportModule
+    >('../services/session-export');
+    vi.mocked(verifyVerifiedKiloSessionAccess).mockResolvedValue(null);
+    const getAllStream = vi.fn(async () => new Blob(['{"events":[]}']).stream());
+    vi.mocked(getSessionIngestDO).mockReturnValue({ getAllStream } as never);
+
+    await expect(
+      actualGetSessionExport(env, childSessionId, 'usr_test', {
+        verifiedSession: {
+          kiloSessionId: childSessionId,
+          organizationId: v2OrganizationId,
+          cloudAgentSessionScopeId: 'workspace_root',
+        },
+      })
+    ).resolves.toEqual({ status: 'session_not_found' });
+    expect(getAllStream).not.toHaveBeenCalled();
   });
 
   it('checks legacy SSO concurrently with the create epoch before opening a transaction', async () => {
@@ -2386,6 +2454,39 @@ describe('Cloud Agent session scope v2 routes', () => {
     expect(putScopedChildValidated).not.toHaveBeenCalled();
     epochDeferred.resolve(7);
     await Promise.resolve();
+  });
+
+  it('creates a v2 child when acquiring the cache stub for warm-up fails', async () => {
+    vi.mocked(resolveScopedCreateParent).mockResolvedValue({
+      kind: 'ok',
+      parent: rootParentRow(),
+      memberRoot: {
+        sessionId: memberRootId,
+        parentSessionId: null,
+        cloudAgentSessionId: 'workspace_root',
+        cloudAgentSessionScopeId: 'workspace_root',
+      },
+      memberRootScopeId: 'workspace_root',
+    });
+    const created = persistedRow({
+      parent_session_id: memberRootId,
+      organization_id: v2OrganizationId,
+      cloud_agent_session_scope_id: 'workspace_root',
+      cloud_agent_worktree_id: v2WorktreeId,
+    });
+    const { db } = makeDb([[{ sessionId: memberRootId }], []], [created]);
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    vi.mocked(getSessionAccessCacheDO)
+      .mockReturnValueOnce({
+        getInvalidationEpoch: vi.fn(async () => 5),
+      } as never)
+      .mockImplementationOnce(() => {
+        throw new Error('cache stub unavailable');
+      });
+
+    const response = await makeApp().fetch(createRequest(v2Headers()), env);
+
+    expect(response.status).toBe(200);
   });
 
   it('runs both post-create cache warm-ups in parallel via executionContext.waitUntil', async () => {

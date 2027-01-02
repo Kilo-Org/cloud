@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { describeDbFailure } from '../util/db-failure';
@@ -22,7 +23,7 @@ export type LegacyOrganizationSsoContext = {
 export async function checkLegacyOrganizationSso(
   params: LegacyOrganizationSsoContext & {
     connectionString?: string;
-    db?: Pick<WorkerDb, 'select'>;
+    db?: Pick<WorkerDb, 'select' | 'execute'>;
     kiloUserId: string;
     organizationId: string | null | undefined;
   }
@@ -54,16 +55,27 @@ export async function checkLegacyOrganizationSso(
   try {
     const db =
       params.db ?? getWorkerDb(params.connectionString as string, { statement_timeout: 2_000 });
-    const admitted = await admitsInteractiveOrganizationCredential(db, {
-      organizationId: params.organizationId,
-      amr,
-      ...(!interactiveGrant &&
-        params.legacyOrganizationId !== undefined && {
-          tokenOrganizationId: params.legacyOrganizationId,
-        }),
-      ...(ssoOrganizationId !== undefined && { ssoOrganizationId }),
-    });
-    return admitted ? 'admitted' : 'sso_required';
+    // The shared transaction connection has no statement_timeout of its own, so bound the
+    // policy reads locally and restore the session setting before the rest of the transaction.
+    if (params.db !== undefined) {
+      await params.db.execute(sql`SET LOCAL statement_timeout = '2s'`);
+    }
+    try {
+      const admitted = await admitsInteractiveOrganizationCredential(db, {
+        organizationId: params.organizationId,
+        amr,
+        ...(!interactiveGrant &&
+          params.legacyOrganizationId !== undefined && {
+            tokenOrganizationId: params.legacyOrganizationId,
+          }),
+        ...(ssoOrganizationId !== undefined && { ssoOrganizationId }),
+      });
+      return admitted ? 'admitted' : 'sso_required';
+    } finally {
+      if (params.db !== undefined) {
+        await params.db.execute(sql`RESET statement_timeout`).catch(() => undefined);
+      }
+    }
   } catch (error) {
     console.error({
       event: 'legacy_organization_sso_check_failed',

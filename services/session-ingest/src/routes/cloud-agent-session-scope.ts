@@ -660,11 +660,18 @@ async function warmScopedSessionAccessCache(
   expectedEpoch?: number
 ): Promise<void> {
   if (expectedEpoch === undefined) return;
-  await writeScopedSessionAccessCache(
-    getSessionAccessCacheDO(c.env, { kiloUserId: params.kiloUserId }),
-    params,
-    expectedEpoch
-  );
+  let cache: SessionAccessCacheStub;
+  try {
+    cache = getSessionAccessCacheDO(c.env, { kiloUserId: params.kiloUserId });
+  } catch (error) {
+    console.error('Failed to acquire session access cache after scoped session bootstrap', {
+      kiloUserId: params.kiloUserId,
+      sessionId: params.sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return;
+  }
+  await writeScopedSessionAccessCache(cache, params, expectedEpoch);
 }
 
 async function warmScopedCreateCaches(
@@ -681,7 +688,17 @@ async function warmScopedCreateCaches(
   expectedEpoch?: number
 ): Promise<void> {
   if (expectedEpoch === undefined) return;
-  const cache = getSessionAccessCacheDO(c.env, { kiloUserId: params.kiloUserId });
+  let cache: SessionAccessCacheStub;
+  try {
+    cache = getSessionAccessCacheDO(c.env, { kiloUserId: params.kiloUserId });
+  } catch (error) {
+    console.error('Failed to acquire session access cache after scoped session creation', {
+      kiloUserId: params.kiloUserId,
+      sessionId: params.sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return;
+  }
   const warm = Promise.all([
     writeScopedSessionAccessCache(
       cache,

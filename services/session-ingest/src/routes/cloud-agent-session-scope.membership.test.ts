@@ -14,7 +14,10 @@ vi.mock('../dos/SessionIngestDO', () => ({
   getSessionIngestDO: vi.fn(() => ({ isRetired: vi.fn(async () => false) })),
 }));
 vi.mock('../ingest/direct-ingest', () => ({ handleDirectIngestRequest: vi.fn() }));
-vi.mock('../services/session-access', () => ({ resolveAccessibleKiloSession: vi.fn() }));
+vi.mock('../services/session-access', () => ({
+  resolveAccessibleKiloSession: vi.fn(),
+  verifyVerifiedKiloSessionAccess: vi.fn(),
+}));
 vi.mock('../services/session-export', () => ({ getSessionExport: vi.fn() }));
 vi.mock('../services/session-title', async importOriginal => ({
   ...(await importOriginal<typeof SessionTitleModule>()),

@@ -8,7 +8,11 @@ import { and, eq } from 'drizzle-orm';
 import type { Env } from '../env';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import { readSessionSyncExportTranscript } from './hosted-share';
-import { resolveAccessibleKiloSession, type AccessibleKiloSession } from './session-access';
+import {
+  resolveAccessibleKiloSession,
+  verifyVerifiedKiloSessionAccess,
+  type AccessibleKiloSession,
+} from './session-access';
 import { readCommittedSessionRetirement } from './session-creation-fence';
 import { checkLegacyOrganizationSso } from './legacy-organization-sso';
 
@@ -54,7 +58,11 @@ export async function getSessionExport(
 ): Promise<SessionExportResult> {
   const accessibleSession =
     verifiedSession && !personalOnly
-      ? verifiedSession
+      ? await verifyVerifiedKiloSessionAccess(env, {
+          kiloUserId,
+          sessionId,
+          verifiedSession,
+        })
       : await resolveAccessibleKiloSession(
           env,
           {

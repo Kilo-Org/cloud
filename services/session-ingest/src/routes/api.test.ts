@@ -56,6 +56,7 @@ vi.mock('../ingest/metadata', () => ({
 
 vi.mock('../services/session-access', () => ({
   resolveAccessibleKiloSession: vi.fn(),
+  verifyVerifiedKiloSessionAccess: vi.fn(),
   provePersonalDiffUpload: vi.fn(async () => undefined),
 }));
 

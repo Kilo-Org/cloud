@@ -180,16 +180,23 @@ export function createSessionExecutionV2Handlers() {
             ).admitDiscordRunStream(initialMessageId, grant.binding);
           }
           assertPrefetchedMetadataIdentity(prefetchedMetadata, ctx.userId, sessionId);
-          const [replayResult, inspectionResult] = await Promise.allSettled([
-            replayPreparedInitialMessageIfAlreadyAdmitted(admissionInput, admissionContext),
-            inspectRuntimeAuthorizationStatus(input.cloudAgentSessionId, admissionContext),
-          ]);
-          if (replayResult.status === 'rejected') throw replayResult.reason;
-          if (replayResult.value) {
-            return { ...withLegacyExecutionId(replayResult.value), discordRunStreamReference };
+          const inspectionResult = inspectRuntimeAuthorizationStatus(
+            input.cloudAgentSessionId,
+            admissionContext
+          ).then(
+            value => ({ ok: true as const, value }),
+            (error: unknown) => ({ ok: false as const, error })
+          );
+          const replay = await replayPreparedInitialMessageIfAlreadyAdmitted(
+            admissionInput,
+            admissionContext
+          );
+          if (replay) {
+            return { ...withLegacyExecutionId(replay), discordRunStreamReference };
           }
-          if (inspectionResult.status === 'rejected') throw inspectionResult.reason;
-          const inspection = inspectionResult.value;
+          const settledInspection = await inspectionResult;
+          if (!settledInspection.ok) throw settledInspection.error;
+          const inspection = settledInspection.value;
 
           if (inspection.expectedOldId !== undefined) {
             await completeRuntimeAuthorizationRecovery(

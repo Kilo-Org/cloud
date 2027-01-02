@@ -292,12 +292,25 @@ describe('authorizeBotExecution Session DO RPCs', () => {
       settled = true;
       return value;
     });
-    await Promise.resolve();
+    await vi.waitFor(() => expect(authorizeBotSessionMock).toHaveBeenCalledTimes(2));
     expect(settled).toBe(false);
 
     gate.resolve();
     await expect(wrapped).resolves.toEqual(botMetadata);
     expect(authorizeBotSessionMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('propagates bot authorization failure from authorizeBotExecution', async () => {
+    const gate = deferred<void>();
+    checkBotRuntimeMock.mockResolvedValue({ live: true, metadata: botMetadata });
+    authorizeBotSessionMock.mockReturnValue(gate.promise);
+    const botContext = { ...context, botWorkGrant } as TRPCContext;
+
+    const authorization = authorizeBotExecution(botContext, cloudAgentSessionId, 'health');
+    await vi.waitFor(() => expect(authorizeBotSessionMock).toHaveBeenCalledTimes(1));
+    gate.reject(new TRPCError({ code: 'FORBIDDEN', message: 'Bot authorization denied' }));
+
+    await expect(authorization).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });
 
@@ -519,6 +532,27 @@ describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
     replayGate.resolve(undefined);
     inspectGate.resolve({ workspaceSessionId: undefined, decodedClaims: null });
     await expect(initiation).resolves.toMatchObject({ messageId, executionId: messageId });
+  });
+
+  it('returns a replay hit without waiting for inspection to settle', async () => {
+    const inspectGate = deferred<unknown>();
+    replayPreparedInitialMessageIfAlreadyAdmittedMock.mockResolvedValue({
+      cloudAgentSessionId,
+      status: 'started',
+      streamUrl: `/stream?cloudAgentSessionId=${cloudAgentSessionId}`,
+      messageId,
+      delivery: 'queued',
+    });
+    inspectRuntimeAuthorizationStatusMock.mockReturnValue(inspectGate.promise);
+    const caller = appRouter.createCaller(context);
+
+    await expect(
+      caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId })
+    ).resolves.toMatchObject({ messageId, executionId: messageId });
+    expect(inspectRuntimeAuthorizationStatusMock).toHaveBeenCalledTimes(1);
+
+    inspectGate.reject(new Error('late inspection failure'));
+    await Promise.resolve();
   });
 
   it('returns a replay hit without recovery or later stages when inspection rejects', async () => {

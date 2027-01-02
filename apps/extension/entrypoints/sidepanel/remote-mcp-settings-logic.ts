@@ -1,5 +1,6 @@
 import type {
   RemoteMcpAuth,
+  RemoteMcpAuthType,
   RemoteMcpCachedTool,
   RemoteMcpServer,
   RemoteMcpStatus,
@@ -35,7 +36,7 @@ export const isSameRemoteMcpUrl = (left: string, right: string): boolean => {
 
 const buildAuth = (
   fields: {
-    authType: 'none' | 'bearer' | 'header' | 'oauth';
+    authType: RemoteMcpAuthType;
     bearerToken: string;
     headerName: string;
     headerValue: string;
@@ -94,7 +95,7 @@ export const buildDraftFromForm = (
   fields: {
     displayName: string;
     url: string;
-    authType: 'none' | 'bearer' | 'header' | 'oauth';
+    authType: RemoteMcpAuthType;
     bearerToken: string;
     headerName: string;
     headerValue: string;

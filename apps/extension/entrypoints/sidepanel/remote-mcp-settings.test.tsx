@@ -2,7 +2,7 @@
 // @vitest-environment jsdom
 
 import { createStore, Provider as JotaiProvider } from 'jotai';
-import { act, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('#imports', () => ({ storage: {} }));
@@ -17,7 +17,11 @@ vi.mock('./remote-mcp-client', () => ({
   invalidateRemoteMcpSession: vi.fn(),
 }));
 
-import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
+import {
+  REMOTE_MCP_AUTH_LABELS,
+  type RemoteMcpServer,
+  type RemoteMcpStore,
+} from '../../src/shared/remote-mcp';
 import { loadRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
 import { remoteMcpStoreAtom } from './agent-chat-atoms';
 import { RemoteMcpSettings } from './remote-mcp-settings';
@@ -66,6 +70,32 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
       expect(mockLoad).toHaveBeenCalledOnce();
     });
     expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
+  });
+
+  it('renders one auth option per shared label and hydrates the stored auth type', async () => {
+    mockLoad.mockResolvedValue({
+      servers: [
+        {
+          ...lateServer,
+          auth: { headerName: 'X-Api-Key', headerValue: 'secret', type: 'header' },
+        },
+      ],
+    });
+    const store = createStore();
+    render(
+      <JotaiProvider store={store}>
+        <RemoteMcpSettings />
+      </JotaiProvider>
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add server' }));
+    const select = screen.getByLabelText('Auth') as HTMLSelectElement;
+    expect(Array.from(select.options, option => [option.value, option.textContent])).toStrictEqual(
+      Object.entries(REMOTE_MCP_AUTH_LABELS)
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Late server' }));
+    expect((screen.getByLabelText('Auth') as HTMLSelectElement).value).toBe('header');
   });
 
   it('keeps the shared store intact when hydration rejects', async () => {

@@ -595,16 +595,16 @@ export class SessionRelayDO extends DurableObject<Env> {
     try {
       value = ws.deserializeAttachment();
     } catch {
-      ws.close(1008, 'Invalid relay attachment');
+      closeSocketQuietly(ws, 1008, 'Invalid relay attachment');
       return undefined;
     }
     const parsed = attachmentSchema.safeParse(value);
     if (!parsed.success) {
-      ws.close(1008, 'Invalid relay attachment');
+      closeSocketQuietly(ws, 1008, 'Invalid relay attachment');
       return undefined;
     }
     if (parsed.data.closed) {
-      ws.close(1000, 'Relay connection closed');
+      closeSocketQuietly(ws, 1000, 'Relay connection closed');
       return undefined;
     }
     this.attachments.set(ws, parsed.data);

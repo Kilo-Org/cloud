@@ -620,6 +620,88 @@ describe('runAutoCommit', () => {
     ]);
   });
 
+  it.each(['timeout', 'inactivity_timeout', 'hard_timeout'] as const)(
+    'fails closed when the post-commit upstream lookup is terminated by %s',
+    async terminationReason => {
+      mockGetCurrentBranch.mockResolvedValue('feature/topic');
+      mockGit.mockImplementation(async args => {
+        if (args[0] === 'rev-parse' && args.at(-1) === '@{u}') {
+          return {
+            ...ok(),
+            exitCode: 124,
+            terminationReason,
+          };
+        }
+        if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/topic' }));
+        if (args.includes('reflog')) return raw(`${commitHash}\n`);
+        if (args.includes('cat-file')) return commitObject('test commit');
+        return ok();
+      });
+
+      const { opts, events } = createOpts();
+      expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+      expect(mockGit.mock.calls.some(([args]) => args[0] === 'commit')).toBe(true);
+      expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
+      expect(events.at(-1)?.data).toMatchObject({
+        success: true,
+        commitHash,
+        pushStatus: 'failed',
+        message: 'Changes committed (push failed: could not determine the upstream branch)',
+      });
+    }
+  );
+
+  it('fails closed when the post-commit upstream lookup exits 124 without a termination reason', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/topic');
+    mockGit.mockImplementation(async args => {
+      if (args[0] === 'rev-parse' && args.at(-1) === '@{u}') {
+        return { ...ok(), exitCode: 124 };
+      }
+      if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/topic' }));
+      if (args.includes('reflog')) return raw(`${commitHash}\n`);
+      if (args.includes('cat-file')) return commitObject('test commit');
+      return ok();
+    });
+
+    const { opts, events } = createOpts();
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'commit')).toBe(true);
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
+    expect(events.at(-1)?.data).toMatchObject({
+      success: true,
+      commitHash,
+      pushStatus: 'failed',
+      message: 'Changes committed (push failed: could not determine the upstream branch)',
+    });
+  });
+
+  it('keeps abort semantics when the post-commit upstream lookup is aborted', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/topic');
+    mockGit.mockImplementation(async args => {
+      if (args[0] === 'rev-parse' && args.at(-1) === '@{u}') {
+        return { ...ok(), exitCode: 124, terminationReason: 'abort' as const };
+      }
+      if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/topic' }));
+      if (args.includes('reflog')) return raw(`${commitHash}\n`);
+      if (args.includes('cat-file')) return commitObject('test commit');
+      return ok();
+    });
+
+    const { opts, events } = createOpts();
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'commit')).toBe(true);
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
+    expect(events.at(-1)?.data).toMatchObject({
+      success: true,
+      commitHash,
+      pushStatus: 'unknown',
+      message: 'Changes committed (push not attempted)',
+    });
+  });
+
   it('re-checks the checked-out branch after committing before pushing', async () => {
     mockGetCurrentBranch.mockResolvedValue('feature/other');
     mockGit.mockImplementation(async args => {

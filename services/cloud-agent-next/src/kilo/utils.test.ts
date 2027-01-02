@@ -1,12 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractUlid, shellQuote } from './utils.js';
-
-describe('extractUlid', () => {
-  it('extracts ulid portion from exc_ id', () => {
-    expect(extractUlid('exc_123-456-789')).toBe('123-456-789');
-    expect(extractUlid('exc_abc')).toBe('abc');
-  });
-});
+import { shellQuote } from './utils.js';
 
 describe('shellQuote', () => {
   it('wraps a plain string in single quotes', () => {

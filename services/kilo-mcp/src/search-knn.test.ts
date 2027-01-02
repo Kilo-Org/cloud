@@ -27,6 +27,17 @@ function fakeEnv(overrides?: { run?: RunFn; query?: QueryFn }): {
   return { env: { AI: { run }, VECTORIZE: { query } }, run, query };
 }
 
+function deferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+} {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(res => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 describe('createSemanticCandidates', () => {
   beforeEach(() => {
     clearSemanticCandidatesCache();
@@ -176,6 +187,122 @@ describe('createSemanticCandidates', () => {
     const candidates = createSemanticCandidates(env);
     await candidates('q', 3);
     invalidateSemanticCandidatesCache('q', 20);
+    await candidates('q', 10);
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('coalesces concurrent misses for the same clamped lookup and clones results per caller', async () => {
+    const gate = deferred<{ data: number[][]; shape?: number[] }>();
+    const { env, run, query } = fakeEnv({ run: async () => gate.promise });
+    const candidates = createSemanticCandidates(env);
+    const firstPromise = candidates('q', 3);
+    const secondPromise = candidates('q', 10);
+    gate.resolve({ data: [VECTOR_768], shape: [1, EMBEDDING_DIMENSIONS] });
+    const [first, second] = await Promise.all([firstPromise, secondPromise]);
+    expect(run).toHaveBeenCalledOnce();
+    expect(query).toHaveBeenCalledOnce();
+    expect(first).toEqual([{ path: 'user.getBalance', score: 0.9 }]);
+    expect(second).toEqual([{ path: 'user.getBalance', score: 0.9 }]);
+    first[0]!.score = 0;
+    expect(second[0]!.score).toBe(0.9);
+  });
+
+  it('does not share in-flight lookups across different queries or clamped topK values', async () => {
+    const gate = deferred<{ data: number[][]; shape?: number[] }>();
+    const { env, run, query } = fakeEnv({ run: async () => gate.promise });
+    const candidates = createSemanticCandidates(env);
+    const queries = Promise.all([candidates('q', 20), candidates('q', 100), candidates('r', 20)]);
+    gate.resolve({ data: [VECTOR_768], shape: [1, EMBEDDING_DIMENSIONS] });
+    await queries;
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(query).toHaveBeenCalledTimes(3);
+  });
+
+  it('shares a concurrent failing lookup without caching it and retries fresh afterwards', async () => {
+    let attempts = 0;
+    const gate = deferred<void>();
+    const { env, run, query } = fakeEnv({
+      run: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          await gate.promise;
+          throw new Error('AI binding unavailable');
+        }
+        return { data: [VECTOR_768], shape: [1, EMBEDDING_DIMENSIONS] };
+      },
+    });
+    const candidates = createSemanticCandidates(env);
+    const firstPromise = candidates('q', 10);
+    const secondPromise = candidates('q', 10);
+    gate.resolve();
+    await expect(firstPromise).rejects.toThrow('AI binding unavailable');
+    await expect(secondPromise).rejects.toThrow('AI binding unavailable');
+    expect(run).toHaveBeenCalledOnce();
+    await expect(candidates('q', 10)).resolves.toEqual([{ path: 'user.getBalance', score: 0.9 }]);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledOnce();
+  });
+
+  it('shares a concurrent empty result without caching it and retries fresh afterwards', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const gate = deferred<{ matches: Array<{ id: string; score: number }>; count?: number }>();
+      let calls = 0;
+      const { env, query } = fakeEnv({
+        query: async () => {
+          calls += 1;
+          if (calls === 1) return gate.promise;
+          return { matches: [{ id: 'user.getBalance', score: 0.9 }], count: 1 };
+        },
+      });
+      const candidates = createSemanticCandidates(env);
+      const firstPromise = candidates('q', 10);
+      const secondPromise = candidates('q', 10);
+      gate.resolve({ matches: [] });
+      await expect(Promise.all([firstPromise, secondPromise])).resolves.toEqual([[], []]);
+      expect(query).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledOnce();
+      await expect(candidates('q', 10)).resolves.toEqual([{ path: 'user.getBalance', score: 0.9 }]);
+      expect(query).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not repopulate the cache when invalidated while a lookup is in flight', async () => {
+    let calls = 0;
+    const gate = deferred<void>();
+    const { env, run } = fakeEnv({
+      run: async () => {
+        calls += 1;
+        if (calls === 1) await gate.promise;
+        return { data: [VECTOR_768], shape: [1, EMBEDDING_DIMENSIONS] };
+      },
+    });
+    const candidates = createSemanticCandidates(env);
+    const pending = candidates('q', 10);
+    invalidateSemanticCandidatesCache('q', 20);
+    gate.resolve();
+    await pending;
+    await candidates('q', 10);
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not repopulate the cache when cleared while a lookup is in flight', async () => {
+    let calls = 0;
+    const gate = deferred<void>();
+    const { env, run } = fakeEnv({
+      run: async () => {
+        calls += 1;
+        if (calls === 1) await gate.promise;
+        return { data: [VECTOR_768], shape: [1, EMBEDDING_DIMENSIONS] };
+      },
+    });
+    const candidates = createSemanticCandidates(env);
+    const pending = candidates('q', 10);
+    clearSemanticCandidatesCache();
+    gate.resolve();
+    await pending;
     await candidates('q', 10);
     expect(run).toHaveBeenCalledTimes(2);
   });

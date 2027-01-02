@@ -10,12 +10,19 @@ const MAX_TOP_K = 100;
 const CANDIDATE_CACHE_MAX_ENTRIES = 256;
 const CANDIDATE_CACHE_TTL_MS = 5 * 60 * 1000;
 
+type Candidate = { path: string; score: number };
+
 type CachedCandidates = {
-  candidates: Array<{ path: string; score: number }>;
+  candidates: Candidate[];
   expiresAt: number;
 };
 
+type InFlightCandidates = {
+  promise: Promise<Candidate[]>;
+};
+
 const semanticCandidatesCache = new Map<string, CachedCandidates>();
+const semanticCandidatesInFlight = new Map<string, InFlightCandidates>();
 
 function semanticCandidatesCacheKey(query: string, topK: number): string {
   return JSON.stringify([query, topK]);
@@ -23,11 +30,14 @@ function semanticCandidatesCacheKey(query: string, topK: number): string {
 
 export function invalidateSemanticCandidatesCache(query: string, limit: number): void {
   const topK = Math.min(Math.max(limit, MIN_TOP_K), MAX_TOP_K);
-  semanticCandidatesCache.delete(semanticCandidatesCacheKey(query, topK));
+  const cacheKey = semanticCandidatesCacheKey(query, topK);
+  semanticCandidatesCache.delete(cacheKey);
+  semanticCandidatesInFlight.delete(cacheKey);
 }
 
 export function clearSemanticCandidatesCache(): void {
   semanticCandidatesCache.clear();
+  semanticCandidatesInFlight.clear();
 }
 
 /**
@@ -71,33 +81,55 @@ export function createSemanticCandidates(env: SearchKnnEnv): SemanticCandidates 
       }
       semanticCandidatesCache.delete(cacheKey);
     }
-    const embedding = await env.AI.run(EMBEDDING_MODEL, { text: query });
-    const vector = embedding.data[0];
-    if (!vector || vector.length === 0) {
-      throw new Error(`embedding model ${EMBEDDING_MODEL} returned an empty vector`);
+    let inFlight = semanticCandidatesInFlight.get(cacheKey);
+    if (!inFlight) {
+      if (semanticCandidatesInFlight.size >= CANDIDATE_CACHE_MAX_ENTRIES) {
+        const oldestKey = semanticCandidatesInFlight.keys().next().value;
+        if (oldestKey !== undefined) semanticCandidatesInFlight.delete(oldestKey);
+      }
+      const entry: InFlightCandidates = { promise: Promise.resolve([]) };
+      semanticCandidatesInFlight.set(cacheKey, entry);
+      entry.promise = Promise.resolve()
+        .then(async () => {
+          const embedding = await env.AI.run(EMBEDDING_MODEL, { text: query });
+          const vector = embedding.data[0];
+          if (!vector || vector.length === 0) {
+            throw new Error(`embedding model ${EMBEDDING_MODEL} returned an empty vector`);
+          }
+          const result = await env.VECTORIZE.query(vector, { topK, returnMetadata: 'none' });
+          if (result.matches.length === 0) {
+            // Empty index (embed job not yet run) or no similar rows: not an error,
+            // but say so — the results the caller sees are token-only.
+            console.warn(
+              '[kilo-mcp] semantic index returned no candidates (index may be empty or unpopulated); continuing with token-only results'
+            );
+            return [];
+          }
+          const candidates = result.matches.map(match => ({ path: match.id, score: match.score }));
+          if (semanticCandidatesInFlight.get(cacheKey) === entry) {
+            if (
+              !semanticCandidatesCache.has(cacheKey) &&
+              semanticCandidatesCache.size >= CANDIDATE_CACHE_MAX_ENTRIES
+            ) {
+              const oldestKey = semanticCandidatesCache.keys().next().value;
+              if (oldestKey !== undefined) semanticCandidatesCache.delete(oldestKey);
+            }
+            semanticCandidatesCache.delete(cacheKey);
+            semanticCandidatesCache.set(cacheKey, {
+              candidates,
+              expiresAt: now + CANDIDATE_CACHE_TTL_MS,
+            });
+          }
+          return candidates;
+        })
+        .finally(() => {
+          if (semanticCandidatesInFlight.get(cacheKey) === entry) {
+            semanticCandidatesInFlight.delete(cacheKey);
+          }
+        });
+      inFlight = entry;
     }
-    const result = await env.VECTORIZE.query(vector, { topK, returnMetadata: 'none' });
-    if (result.matches.length === 0) {
-      // Empty index (embed job not yet run) or no similar rows: not an error,
-      // but say so — the results the caller sees are token-only.
-      console.warn(
-        '[kilo-mcp] semantic index returned no candidates (index may be empty or unpopulated); continuing with token-only results'
-      );
-      return [];
-    }
-    const candidates = result.matches.map(match => ({ path: match.id, score: match.score }));
-    if (
-      !semanticCandidatesCache.has(cacheKey) &&
-      semanticCandidatesCache.size >= CANDIDATE_CACHE_MAX_ENTRIES
-    ) {
-      const oldestKey = semanticCandidatesCache.keys().next().value;
-      if (oldestKey !== undefined) semanticCandidatesCache.delete(oldestKey);
-    }
-    semanticCandidatesCache.delete(cacheKey);
-    semanticCandidatesCache.set(cacheKey, {
-      candidates,
-      expiresAt: now + CANDIDATE_CACHE_TTL_MS,
-    });
+    const candidates = await inFlight.promise;
     return candidates.map(candidate => ({ ...candidate }));
   };
 }

@@ -96,11 +96,13 @@ describe('deleteAtPath', () => {
   });
 
   it('only deletes own properties', () => {
-    const inherited = Object.create({ shared: true });
+    const prototype = { shared: { nested: true } };
+    const inherited = Object.create(prototype);
     const body = { child: inherited };
-    deleteAtPath(body, 'child.shared');
-    expect(Object.getPrototypeOf(body.child)).toHaveProperty('shared', true);
-    deleteAtPath(body, 'toString');
+    expect(deleteAtPath(body, 'child.shared.nested')).toBe(0);
+    expect(body.child.shared).toEqual({ nested: true });
+    expect(Object.getPrototypeOf(body.child)).toBe(prototype);
+    expect(deleteAtPath(body, 'toString')).toBe(0);
     expect(typeof body.toString).toBe('function');
   });
 

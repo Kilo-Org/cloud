@@ -1063,7 +1063,16 @@ describe('incremental streaming markdown rendering', () => {
       '- item\n<https://example.com>',
       '- item\n<span>text</span>',
       `**${'bold '.repeat(30)}end**`,
+      `**${'bold '.repeat(30)}[x end**`,
       `\`${'code '.repeat(30)}end\``,
+      '> foo\n>     bar\nlazy',
+      '> foo\n> -\nlazy',
+      '> ```\n> - ```\n> foo\n> ```\n> para\nlazy',
+      '> - ```\n>     code\n>     ```\n> para\nlazy',
+      '> -\t```\n>     code\n>     ```\n> para\nlazy',
+      '> -\t\t```\n>        code\n>        ```\n> para\nlazy',
+      '> > ```\n> text\nlazy',
+      '> > ```\n> ```\n> foo\nlazy',
     ];
 
     cases.forEach((finalText, index) => {

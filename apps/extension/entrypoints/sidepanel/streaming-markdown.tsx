@@ -504,35 +504,125 @@ const isListContinuationLine = (line: string): boolean => {
   return /^[ \t]/u.test(line);
 };
 
-const stripContainerMarkers = (line: string): string => {
+type QuoteContainer =
+  | { readonly kind: 'quote' }
+  | { readonly kind: 'list'; readonly indent: number };
+
+interface QuoteFenceState {
+  readonly containers: readonly QuoteContainer[];
+  readonly info: FenceOpenInfo;
+}
+
+interface QuoteLeafResult {
+  readonly fence: QuoteFenceState | undefined;
+  readonly paragraphOpen: boolean;
+}
+
+interface QuoteLeafInfo {
+  readonly containers: readonly QuoteContainer[];
+  readonly hasListMarker: boolean;
+  readonly leaf: string;
+}
+
+const stripOneQuoteMarker = (line: string): string | undefined => {
+  const quote = /^ {0,3}> ?/u.exec(line);
+  return quote === null ? undefined : line.slice(quote[0].length);
+};
+
+const measureColumns = (text: string, startColumns: number): number => {
+  let columns = startColumns;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text.charAt(index);
+    if (char === '\t') {
+      columns += 4 - (columns % 4);
+    } else {
+      columns += 1;
+    }
+  }
+  return columns - startColumns;
+};
+
+const removeLeadingIndentColumns = (line: string, maxColumns: number): string => {
+  let columns = 0;
+  let index = 0;
+  while (index < line.length && columns < maxColumns) {
+    const char = line.charAt(index);
+    if (char === ' ') {
+      columns += 1;
+    } else if (char === '\t') {
+      columns += 4 - (columns % 4);
+    } else {
+      break;
+    }
+    index += 1;
+  }
+  return line.slice(index);
+};
+
+const parseQuoteLeaf = (line: string): QuoteLeafInfo => {
   let current = line;
+  let column = 0;
+  const containers: QuoteContainer[] = [];
+  let hasListMarker = false;
   for (let guard = 0; guard < 64; guard += 1) {
-    const quote = /^ {0,3}> ?/u.exec(current);
-    if (quote !== null) {
-      current = current.slice(quote[0].length);
+    const afterQuote = stripOneQuoteMarker(current);
+    if (afterQuote !== undefined) {
+      const markerWidth = measureColumns(
+        current.slice(0, current.length - afterQuote.length),
+        column
+      );
+      column += markerWidth;
+      containers.push({ kind: 'quote' });
+      current = afterQuote;
       continue;
     }
     if (isThematicBreak(current)) {
-      return current;
+      break;
     }
     const list = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/u.exec(current);
     if (list !== null) {
+      const indent = measureColumns(list[0], column);
+      column += indent;
+      containers.push({ indent, kind: 'list' });
+      hasListMarker = true;
       current = current.slice(list[0].length);
       continue;
     }
     break;
   }
-  return current;
+  return { containers, hasListMarker, leaf: current };
 };
 
-const quoteLeafAllowsLazyContinuation = (leaf: string): boolean =>
-  leaf.length > 0 &&
-  !isBlankLine(leaf) &&
-  !isThematicBreak(leaf) &&
-  !isAtxHeading(leaf) &&
-  !isIndentedCode(leaf) &&
-  !isHtmlBlockStartLine(leaf) &&
-  matchFenceOpen(leaf) === undefined;
+interface FenceContainerMatch {
+  readonly allMatched: boolean;
+  readonly leaf: string;
+  readonly matched: readonly QuoteContainer[];
+}
+
+const matchFenceContainers = (
+  line: string,
+  containers: readonly QuoteContainer[]
+): FenceContainerMatch => {
+  let current = line;
+  const matched: QuoteContainer[] = [];
+  for (const container of containers) {
+    if (container.kind === 'quote') {
+      const afterQuote = stripOneQuoteMarker(current);
+      if (afterQuote === undefined) {
+        return { allMatched: false, leaf: current, matched };
+      }
+      current = afterQuote;
+      matched.push(container);
+      continue;
+    }
+    if (leadingIndentColumns(current) < container.indent) {
+      return { allMatched: false, leaf: current, matched };
+    }
+    current = removeLeadingIndentColumns(current, container.indent);
+    matched.push(container);
+  }
+  return { allMatched: true, leaf: current, matched };
+};
 
 const completeBlock = (
   text: string,
@@ -709,8 +799,40 @@ const scanFence = (text: string, start: number, finalized: boolean): ScanResult 
 const scanBlockquote = (text: string, start: number, finalized: boolean): ScanResult => {
   let cursor = start;
   let lastContentEnd = start;
-  let lazyAllowed = true;
-  let quoteFence: FenceOpenInfo | undefined = undefined;
+  let quoteParagraphOpen = false;
+  let quoteFence: QuoteFenceState | undefined = undefined;
+  const applyQuoteLeaf = (info: QuoteLeafInfo, paragraphOpen: boolean): QuoteLeafResult => {
+    const fence = matchFenceOpen(info.leaf);
+    if (fence !== undefined) {
+      return { fence: { containers: info.containers, info: fence }, paragraphOpen: false };
+    }
+    if (paragraphOpen) {
+      if (isBlankLine(info.leaf)) {
+        // An empty list item cannot interrupt an open paragraph; it is paragraph text.
+        return { fence: undefined, paragraphOpen: info.hasListMarker };
+      }
+      if (
+        isSetextUnderline(info.leaf) ||
+        isTableDelimiter(info.leaf) ||
+        isParagraphInterruptingBlockStart(info.leaf)
+      ) {
+        return { fence: undefined, paragraphOpen: false };
+      }
+      return { fence: undefined, paragraphOpen: true };
+    }
+    return {
+      fence: undefined,
+      paragraphOpen:
+        info.leaf.length > 0 &&
+        !isBlankLine(info.leaf) &&
+        !isThematicBreak(info.leaf) &&
+        !isAtxHeading(info.leaf) &&
+        !isIndentedCode(info.leaf) &&
+        !isHtmlBlockStartLine(info.leaf) &&
+        !isSetextUnderline(info.leaf) &&
+        !isTableDelimiter(info.leaf),
+    };
+  };
   while (cursor < text.length) {
     const line = readLine(text, cursor);
     const content = text.slice(line.start, line.contentEnd);
@@ -721,24 +843,39 @@ const scanBlockquote = (text: string, start: number, finalized: boolean): ScanRe
       return completeBlock(text, start, lastContentEnd, line.start, 'block');
     }
     if (!isBlockquote(content)) {
-      if (!lazyAllowed || isParagraphInterruptingBlockStart(content)) {
+      if (
+        !quoteParagraphOpen ||
+        isParagraphInterruptingBlockStart(content) ||
+        isSetextUnderline(content) ||
+        isTableDelimiter(content)
+      ) {
         return completeBlock(text, start, lastContentEnd, line.start, 'block');
       }
+    } else if (quoteFence === undefined) {
+      const next = applyQuoteLeaf(parseQuoteLeaf(content), quoteParagraphOpen);
+      quoteFence = next.fence;
+      quoteParagraphOpen = next.paragraphOpen;
     } else {
-      const leaf = stripContainerMarkers(content);
-      if (quoteFence !== undefined) {
-        if (isFenceClose(leaf, quoteFence)) {
+      const match = matchFenceContainers(content, quoteFence.containers);
+      if (match.allMatched) {
+        if (isFenceClose(match.leaf, quoteFence.info)) {
           quoteFence = undefined;
         }
-        lazyAllowed = false;
+        quoteParagraphOpen = false;
       } else {
-        const fence = matchFenceOpen(leaf);
-        if (fence !== undefined) {
-          quoteFence = fence;
-          lazyAllowed = false;
-        } else {
-          lazyAllowed = quoteLeafAllowsLazyContinuation(leaf);
-        }
+        // The fence's container closed on this line; re-evaluate the line in the surviving outer containers.
+        quoteFence = undefined;
+        const inner = parseQuoteLeaf(match.leaf);
+        const next = applyQuoteLeaf(
+          {
+            containers: [...match.matched, ...inner.containers],
+            hasListMarker: inner.hasListMarker,
+            leaf: inner.leaf,
+          },
+          quoteParagraphOpen
+        );
+        quoteFence = next.fence;
+        quoteParagraphOpen = next.paragraphOpen;
       }
     }
     lastContentEnd = line.contentEnd;
@@ -929,7 +1066,7 @@ interface LongUnclosedRecord {
   readonly openerStart: number;
   readonly pieceIndex: number;
   readonly start: number;
-  readonly triggerChars: readonly string[];
+  readonly triggerChar: string;
   checkedLength: number;
 }
 
@@ -1232,27 +1369,27 @@ const needsMarkdownParseFor = (content: string): boolean =>
 
 interface OpenerInfo {
   readonly end: number;
-  readonly triggerChars: readonly string[];
+  readonly triggerChar: string;
 }
 
 const openerInfoAt = (text: string, index: number): OpenerInfo => {
   const char = text.charAt(index);
   if (char === '*' || char === '_' || char === '~' || char === '`') {
-    return { end: index + countRun(text, index, char), triggerChars: [char] };
+    return { end: index + countRun(text, index, char), triggerChar: char };
   }
   if (char === '[') {
-    return { end: index + 1, triggerChars: [']'] };
+    return { end: index + 1, triggerChar: ']' };
   }
   if (char === '<') {
-    return { end: index + 1, triggerChars: ['>'] };
+    return { end: index + 1, triggerChar: '>' };
   }
   if (char === '&') {
-    return { end: index + 1, triggerChars: [';'] };
+    return { end: index + 1, triggerChar: ';' };
   }
   if (char === '(') {
-    return { end: index + 1, triggerChars: [')'] };
+    return { end: index + 1, triggerChar: ')' };
   }
-  return { end: index + 1, triggerChars: [char] };
+  return { end: index + 1, triggerChar: char };
 };
 
 const findRelaxedWhitespaceBoundary = (
@@ -1281,20 +1418,134 @@ const findRelaxedWhitespaceBoundary = (
 };
 
 const constructClosesInText = (text: string, start: number): boolean => {
+  if (start >= text.length) {
+    return false;
+  }
+  const opener = text.charAt(start);
   const state = createInlineScanState();
-  let sawOpen = false;
-  let index = start;
-  while (index < text.length) {
-    const step = advanceInlineScanner(text, index, state);
-    index = step.nextIndex;
-    if (isInlineClosed(state)) {
-      if (sawOpen) {
+
+  if (opener === '*' || opener === '_' || opener === '~') {
+    let index = start;
+    let tracked: { readonly char: string; count: number } | undefined = undefined;
+    while (index < text.length) {
+      const step = advanceInlineScanner(text, index, state);
+      index = step.nextIndex;
+      if (tracked === undefined) {
+        tracked = state.delimiters.at(-1);
+        if (tracked === undefined) {
+          return false;
+        }
+        continue;
+      }
+      if (!state.delimiters.includes(tracked)) {
         return true;
       }
-    } else {
-      sawOpen = true;
     }
+    return false;
   }
+
+  if (opener === '`') {
+    let index = start;
+    let opened = false;
+    while (index < text.length) {
+      const step = advanceInlineScanner(text, index, state);
+      index = step.nextIndex;
+      if (!opened) {
+        if (state.codeTicks === undefined) {
+          return false;
+        }
+        opened = true;
+        continue;
+      }
+      if (state.codeTicks === undefined) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (opener === '[') {
+    let index = start;
+    let opened = false;
+    while (index < text.length) {
+      const step = advanceInlineScanner(text, index, state);
+      index = step.nextIndex;
+      if (!opened) {
+        if (state.bracketDepth === 0) {
+          return false;
+        }
+        opened = true;
+        continue;
+      }
+      if (state.bracketDepth === 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (opener === '(') {
+    let index = start;
+    let opened = false;
+    while (index < text.length) {
+      const step = advanceInlineScanner(text, index, state);
+      index = step.nextIndex;
+      if (!opened) {
+        if (state.parenDepth === 0) {
+          return false;
+        }
+        opened = true;
+        continue;
+      }
+      if (state.parenDepth === 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (opener === '<') {
+    let index = start;
+    let opened = false;
+    while (index < text.length) {
+      const stepChar = text.charAt(index);
+      const step = advanceInlineScanner(text, index, state);
+      index = step.nextIndex;
+      if (!opened) {
+        if (!state.pendingAngle) {
+          return false;
+        }
+        opened = true;
+        continue;
+      }
+      if (!state.pendingAngle) {
+        return stepChar === '>';
+      }
+    }
+    return false;
+  }
+
+  if (opener === '&') {
+    let index = start;
+    let opened = false;
+    while (index < text.length) {
+      const stepChar = text.charAt(index);
+      const step = advanceInlineScanner(text, index, state);
+      index = step.nextIndex;
+      if (!opened) {
+        if (!state.pendingAmp) {
+          return false;
+        }
+        opened = true;
+        continue;
+      }
+      if (!state.pendingAmp) {
+        return stepChar === ';';
+      }
+    }
+    return false;
+  }
+
   return false;
 };
 
@@ -1325,7 +1576,17 @@ const advanceParagraphPieces = (
   let cursor = usablePrevious?.pieceEnd ?? 0;
   const pieces: ParagraphPiece[] = usablePrevious === undefined ? [] : [...usablePrevious.pieces];
   let records: LongUnclosedRecord[] =
-    usablePrevious === undefined ? [] : usablePrevious.longUnclosed.map(record => ({ ...record }));
+    usablePrevious === undefined
+      ? []
+      : usablePrevious.longUnclosed.map(
+          ({ checkedLength, openerStart, pieceIndex, start: recordStart, triggerChar }) => ({
+            checkedLength,
+            openerStart,
+            pieceIndex,
+            start: recordStart,
+            triggerChar,
+          })
+        );
 
   for (let recordIndex = 0; recordIndex < records.length; recordIndex += 1) {
     const record = records[recordIndex];
@@ -1334,7 +1595,7 @@ const advanceParagraphPieces = (
     }
     const newText = paragraphText.slice(record.checkedLength);
     record.checkedLength = paragraphText.length;
-    if (!record.triggerChars.some(char => newText.includes(char))) {
+    if (!newText.includes(record.triggerChar)) {
       continue;
     }
     if (!constructClosesInText(paragraphText, record.openerStart)) {
@@ -1371,6 +1632,12 @@ const advanceParagraphPieces = (
     let contentEnd = -1;
     let whitespaceEnd = -1;
     let unclosedSince = -1;
+    const delimiterStarts = new WeakMap<{ readonly char: string; count: number }, number>();
+    const bracketStarts: number[] = [];
+    const parenStarts: number[] = [];
+    let codeStart: number | undefined = undefined;
+    let angleStart: number | undefined = undefined;
+    let ampStart: number | undefined = undefined;
 
     while (index < paragraphText.length) {
       const char = paragraphText.charAt(index);
@@ -1385,13 +1652,78 @@ const advanceParagraphPieces = (
         }
         break;
       }
-      const wasClosed = isInlineClosed(scanState);
+      const oldBracketDepth = scanState.bracketDepth;
+      const oldParenDepth = scanState.parenDepth;
+      const hadCode = scanState.codeTicks !== undefined;
+      const hadPendingAngle = scanState.pendingAngle;
+      const hadPendingAmp = scanState.pendingAmp;
       const step = advanceInlineScanner(paragraphText, index, scanState);
-      const isClosed = isInlineClosed(scanState);
-      if (isClosed) {
+      for (const delimiter of scanState.delimiters) {
+        if (!delimiterStarts.has(delimiter)) {
+          delimiterStarts.set(delimiter, index);
+        }
+      }
+
+      if (scanState.bracketDepth > oldBracketDepth) {
+        bracketStarts.push(index);
+      } else if (scanState.bracketDepth < oldBracketDepth) {
+        bracketStarts.pop();
+      }
+      if (scanState.parenDepth > oldParenDepth) {
+        parenStarts.push(index);
+      } else if (scanState.parenDepth < oldParenDepth) {
+        parenStarts.pop();
+      }
+      if (!hadCode && scanState.codeTicks !== undefined) {
+        codeStart = index;
+      } else if (hadCode && scanState.codeTicks === undefined) {
+        codeStart = undefined;
+      }
+      if (!hadPendingAngle && scanState.pendingAngle) {
+        angleStart = index;
+      } else if (hadPendingAngle && !scanState.pendingAngle) {
+        angleStart = undefined;
+      }
+      if (!hadPendingAmp && scanState.pendingAmp) {
+        ampStart = index;
+      } else if (hadPendingAmp && !scanState.pendingAmp) {
+        ampStart = undefined;
+      }
+
+      if (isInlineClosed(scanState)) {
         unclosedSince = -1;
-      } else if (wasClosed || unclosedSince === -1) {
-        unclosedSince = index;
+      } else {
+        let earliestOpen: number | undefined = undefined;
+        for (const delimiter of scanState.delimiters) {
+          const delimiterStart = delimiterStarts.get(delimiter);
+          if (
+            delimiterStart !== undefined &&
+            (earliestOpen === undefined || delimiterStart < earliestOpen)
+          ) {
+            earliestOpen = delimiterStart;
+          }
+        }
+        const bracketOpen = bracketStarts[0];
+        if (
+          bracketOpen !== undefined &&
+          (earliestOpen === undefined || bracketOpen < earliestOpen)
+        ) {
+          earliestOpen = bracketOpen;
+        }
+        const parenOpen = parenStarts[0];
+        if (parenOpen !== undefined && (earliestOpen === undefined || parenOpen < earliestOpen)) {
+          earliestOpen = parenOpen;
+        }
+        if (codeStart !== undefined && (earliestOpen === undefined || codeStart < earliestOpen)) {
+          earliestOpen = codeStart;
+        }
+        if (angleStart !== undefined && (earliestOpen === undefined || angleStart < earliestOpen)) {
+          earliestOpen = angleStart;
+        }
+        if (ampStart !== undefined && (earliestOpen === undefined || ampStart < earliestOpen)) {
+          earliestOpen = ampStart;
+        }
+        unclosedSince = earliestOpen ?? -1;
       }
       index = step.nextIndex;
     }
@@ -1428,7 +1760,7 @@ const advanceParagraphPieces = (
               openerStart: unclosedSince,
               pieceIndex: pieces.length,
               start: cursor,
-              triggerChars: opener.triggerChars,
+              triggerChar: opener.triggerChar,
             },
           ];
           pieces.push({

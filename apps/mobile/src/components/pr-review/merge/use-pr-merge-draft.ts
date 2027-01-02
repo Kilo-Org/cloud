@@ -15,7 +15,7 @@ import {
   type AllowedMergeMethod,
   isAllowedMergeMethod,
 } from '@/lib/pr-review/merge/merge-blocked-reasons';
-import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
+import { type ProviderPrRef, useProviderPrScopeOrNull } from '@/lib/pr-review/provider-pr-ref';
 
 // The native inputs stay uncontrolled; writing their refs also schedules persistence.
 function savingRef<T>(target: { current: T }, onWrite: () => void) {
@@ -56,8 +56,14 @@ export function usePrMergeDraft({
   // The save reads the ref, so a write never waits for the next render.
   const methodRef = useRef<AllowedMergeMethod>(fallbackMethod);
   const { userId, isLoading: isIdentityLoading } = useCurrentUserId();
+  const providerScope = useProviderPrScopeOrNull();
   const positionDraftKey = prMergeDraftKey(owner, repoName, number);
-  const mergeDraftKey = providerPrScopedKey(prRef, positionDraftKey);
+  // Provider arms fold the collision-free ref identity and live organization
+  // scope into the key; GitHub bytes stay exactly as stored before providers.
+  let mergeDraftKey = providerPrScopedKey(prRef, positionDraftKey);
+  if (prRef && prRef.platform !== 'github') {
+    mergeDraftKey = `${mergeDraftKey}@org:${JSON.stringify(providerScope?.organizationId ?? null)}`;
+  }
   const draft = useFencedDraftLoad<MergeDraft>({
     userId,
     isIdentityLoading,

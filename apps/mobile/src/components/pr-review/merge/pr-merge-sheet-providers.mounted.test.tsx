@@ -1,8 +1,13 @@
 import './pr-merge-sheet.test-mocks';
 import { describe, expect, it, vi } from 'vitest';
 import { type ProviderPrMergeState } from '@kilocode/app-shared/provider-review';
-import { act } from '@/test/renderer';
-import { type ProviderPrRef, providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
+import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
+import {
+  type ProviderPrRef,
+  providerPrRefKey,
+  ProviderPrScopeProvider,
+} from '@/lib/pr-review/provider-pr-ref';
+import { PrMergeSheet } from './pr-merge-sheet';
 import {
   baseProps,
   button,
@@ -17,6 +22,7 @@ import {
   state,
   storedDraft,
   submit,
+  unmount,
   update,
   visibleText,
 } from './pr-merge-sheet.test-support';
@@ -38,7 +44,7 @@ const allowed: ProviderPrMergeState = {
 
 describe('PrMergeSheet provider behavior', () => {
   it('submits the edited GitLab title and message with the head fence and squash choice', async () => {
-    const key = `${draftKey}@${providerPrRefKey(gitlab)}`;
+    const key = `${draftKey}@${providerPrRefKey(gitlab)}@org:null`;
     seedDraft('u1', key, { title: 'GitLab saved title', message: 'GitLab saved message' });
     seedDraft('u1', draftKey, { title: 'GitHub saved title', message: 'GitHub saved message' });
     const renderer = await mount({ prRef: gitlab, mergeState: allowed });
@@ -59,6 +65,49 @@ describe('PrMergeSheet provider behavior', () => {
     });
     expect(storedDraft('u1', key)).toBeNull();
     expect(storedDraft()?.title).toBe('GitHub saved title');
+  });
+
+  it('isolates unhinted GitLab drafts across organization scopes', async () => {
+    const baseKey = `${draftKey}@${providerPrRefKey(gitlab)}`;
+    const personalKey = `${baseKey}@org:null`;
+    const orgAKey = `${baseKey}@org:${JSON.stringify('org-a')}`;
+    const orgBKey = `${baseKey}@org:${JSON.stringify('org-b')}`;
+    seedDraft('u1', baseKey, { title: 'Legacy unscoped title' });
+    seedDraft('u1', personalKey, { title: 'Personal title' });
+    seedDraft('u1', orgAKey, { title: 'Org A title' });
+    seedDraft('u1', orgBKey, { title: 'Org B title' });
+
+    const renderForScope = (organizationId: string | null) => (
+      <ProviderPrScopeProvider value={{ ref: gitlab, organizationId }}>
+        <PrMergeSheet {...baseProps} prRef={gitlab} mergeState={allowed} />
+      </ProviderPrScopeProvider>
+    );
+    const holder: { current: ReactTestRenderer | undefined } = { current: undefined };
+    await act(async () => {
+      holder.current = TestRenderer.create(renderForScope(null));
+      await Promise.resolve();
+    });
+    const renderer = holder.current;
+    if (!renderer) {
+      throw new Error('Merge sheet did not mount');
+    }
+    try {
+      expect(input(renderer, 'Commit title').props.defaultValue).toBe('Personal title');
+
+      await act(async () => {
+        renderer.update(renderForScope('org-a'));
+        await Promise.resolve();
+      });
+      expect(input(renderer, 'Commit title').props.defaultValue).toBe('Org A title');
+
+      await act(async () => {
+        renderer.update(renderForScope('org-b'));
+        await Promise.resolve();
+      });
+      expect(input(renderer, 'Commit title').props.defaultValue).toBe('Org B title');
+    } finally {
+      await unmount(renderer);
+    }
   });
 
   it('offers only Bitbucket merge and sends a message without an invisible title', async () => {
@@ -152,7 +201,7 @@ describe('PrMergeSheet provider behavior', () => {
   });
 
   it('arms GitLab auto-merge from the mounted CTA without sending form values', async () => {
-    const key = `${draftKey}@${providerPrRefKey(gitlab)}`;
+    const key = `${draftKey}@${providerPrRefKey(gitlab)}@org:null`;
     seedDraft('u1', key, { title: 'Saved title', message: 'Saved message' });
     const renderer = await mount({
       prRef: gitlab,

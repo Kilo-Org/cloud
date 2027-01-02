@@ -118,3 +118,13 @@ test('moving a plugin package moves the key', () => {
 
   assert.notEqual(keyOf(changed).key, keyOf(before).key);
 });
+
+test('editing the hashed plugin policy file rotates the key', () => {
+  const before = repository();
+  const rotated = edited(before, root => {
+    const path = join(root, 'scripts/ttsc-plugin-key.mjs');
+    writeFileSync(path, `${readFileSync(path, 'utf8')}\n// policy rotation\n`);
+  });
+
+  assert.notEqual(keyOf(rotated).key, keyOf(before).key);
+});

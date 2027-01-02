@@ -67,12 +67,7 @@ import {
   type CurrentProfileContext,
   type ProfileRow,
 } from './profiles';
-import {
-  parseProfileState,
-  wireProfileFailure,
-  type ProfileState,
-  type ProfileStateRow,
-} from './profile-failure';
+import { parseProfileState, wireProfileFailure, type ProfileState } from './profile-failure';
 import { loadSubscriptionSnapshot } from './subscriptions';
 import { hasMeasuringRun, measuringRunSql, READY_PROFILE_STATUS } from './profile-readiness';
 import { variantFromStorage } from './reasoning-effort';
@@ -887,24 +882,19 @@ function measurementStatus<T extends MeasurementRow>(
   rows: readonly T[],
   isCurrent: (row: T) => boolean,
   measuredAt: (row: T) => string,
-  isComplete?: (row: T) => boolean,
   /**
    * How to read this row's failure state. Platform rows share the full registry shape; client
    * rows have only status/reason/updated_at, so each call site passes its own reader rather
    * than forcing one schema onto both.
    */
-  failureState: (row: T) => ProfileState = row =>
-    parseProfileState(row as unknown as ProfileStateRow)
+  failureState: (row: T) => ProfileState,
+  isComplete?: (row: T) => boolean
 ): MeasurementStatus {
   const served = newestReadyMeasurement(rows, isCurrent, measuredAt, isComplete);
   if (served) return { status: served.stale ? 'stale' : 'ready', failureReason: null };
   const currentRow = rows.find(isCurrent);
   if (!currentRow) return { status: 'missing', failureReason: null };
   if (currentRow.status === 'failed' || currentRow.status === 'unavailable') {
-    // Client rows carry only `status`, `failure_reason`, `updated_at`: they have no attempt
-    // counters, class or timestamps. Parsing them through the platform state reader yields
-    // undefined attempts (NaN on the wire), so the failure is built from what a client row
-    // actually has — a single failed attempt at its own last update.
     const failure = wireProfileFailure(failureState(currentRow));
     return {
       status: 'failed',
@@ -1071,14 +1061,15 @@ function statusResponseFromMeasurements(
                   row =>
                     isCurrentLinkedProfile(row, current, linked, catalog) &&
                     platformRowIsQueueWork(row, cutoverAt, paidRequestedPairs),
-                  platformMeasuredAt
+                  platformMeasuredAt,
+                  parseProfileState
                 )
               : measurementStatus(
                   clientRows.get(clientPairKey(ref, variant)) ?? [],
                   row => isCurrentClientProfile(row, current),
                   clientMeasuredAt,
-                  clientProfileComplete(context.baseRouter, current.repetitions),
-                  clientRowProfileState
+                  clientRowProfileState,
+                  clientProfileComplete(context.baseRouter, current.repetitions)
                 );
             return {
               variant,
@@ -1130,7 +1121,8 @@ function statusResponseFromMeasurements(
             row =>
               isCurrentBenchmarkProfile(row, current, pair) &&
               platformRowIsQueueWork(row, cutoverAt, paidRequestedPairs),
-            platformMeasuredAt
+            platformMeasuredAt,
+            parseProfileState
           );
           return {
             variant: pair.variant,

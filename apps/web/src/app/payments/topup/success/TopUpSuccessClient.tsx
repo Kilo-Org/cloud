@@ -12,25 +12,12 @@ export { getRedirectUrl } from './redirect-url';
 
 const MAX_TRANSACTION_LOOKUP_ATTEMPTS = 15;
 
-export default function TopUpSuccessClient({
-  returnUrl,
-  initialAttempt = 0,
-}: {
-  returnUrl: string | null;
-  initialAttempt?: number;
-}) {
+export default function TopUpSuccessClient({ initialAttempt = 0 }: { initialAttempt?: number }) {
   useEffect(() => {
     let cancelled = false;
 
     const processPayment = async () => {
       const searchParams = new URLSearchParams(window.location.search);
-      if (searchParams.get('origin') === 'extension') {
-        return redirect('/sign-in-to-editor?path=profile');
-      }
-      if (returnUrl) {
-        return redirect(getRedirectUrl(undefined, returnUrl));
-      }
-
       const sessionId = searchParams.get('session_id') ?? '';
       const findCreditTransaction = async (
         attempt: number
@@ -61,7 +48,7 @@ export default function TopUpSuccessClient({
     return () => {
       cancelled = true;
     };
-  }, [returnUrl, initialAttempt]);
+  }, [initialAttempt]);
 
   return (
     <PageContainer>

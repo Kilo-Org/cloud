@@ -1,8 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { PageTitleProvider } from '@/contexts/PageTitleContext';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 import type { SecurityAgentLayout as SecurityAgentLayoutComponent } from './SecurityAgentLayout';
 import type { selectSecurityAgentSetupState as SelectSecurityAgentSetupState } from './security-agent-setup-state';
 
@@ -166,68 +166,18 @@ beforeAll(async () => {
   ({ SecurityAgentLayout } = await import('./SecurityAgentLayout'));
 });
 
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: Record<string, any>; document: Document };
-};
-
-function installDom(): { container: HTMLElement; cleanup: () => void } {
-  const requireFromHere = createRequire(__filename);
-  let linkedom: LinkedomModule;
-  try {
-    linkedom = requireFromHere('linkedom') as LinkedomModule;
-  } catch {
-    linkedom = requireFromHere(
-      '../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom'
-    ) as LinkedomModule;
-  }
-
-  const { window, document } = linkedom.parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-  const installed = {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Text: window.Text,
-    Comment: window.Comment,
-    DocumentFragment: window.DocumentFragment,
-    Document: window.Document,
-    SVGElement: window.SVGElement,
-    Event: window.Event,
-    CustomEvent: window.CustomEvent,
-    navigator: window.navigator,
-    requestAnimationFrame: (callback: FrameRequestCallback) =>
-      setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: (id: number) => clearTimeout(id),
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  // Save descriptors, not values: a global absent in node must be deleted, not left as undefined.
-  const saved = Object.keys(installed).map(
-    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
-  );
-  Object.assign(globalThis, installed);
-
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-  return {
-    container: container as HTMLElement,
-    cleanup: () => {
-      for (const [name, descriptor] of saved) {
-        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-        else Reflect.deleteProperty(globalThis, name);
-      }
-    },
-  };
-}
-
 type Mounted = { root: Root; cleanup: () => void };
 
 let mounted: Mounted | undefined;
 
 async function mountLayout(): Promise<HTMLElement> {
-  const dom = installDom();
+  const dom = installLinkedom({
+    globals: {
+      requestAnimationFrame: (callback: FrameRequestCallback) =>
+        setTimeout(() => callback(Date.now()), 0),
+      cancelAnimationFrame: (id: number) => clearTimeout(id),
+    },
+  });
   const root = createRoot(dom.container);
   const entry: Mounted = {
     root,

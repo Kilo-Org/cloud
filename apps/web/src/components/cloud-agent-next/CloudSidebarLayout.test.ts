@@ -57,7 +57,7 @@ let mockWorkspace: WorkspaceSummary | undefined;
 let mockOpenChats: ReturnType<typeof workspaceChatFixture>[];
 let mockCurrentTabStateRefreshing: boolean;
 const mockRequestClosedHistory = jest.fn();
-const mockCreateLocalSession = jest.fn(() => 'local-session-1');
+const mockCreateLocalSession = jest.fn((): string | null => 'local-session-1');
 const mockSetPlatformFilter = jest.fn();
 const mockSetProjectFilter = jest.fn();
 const mockRefreshWorkspaceFolders = jest.fn(async () => {});
@@ -705,6 +705,30 @@ it('keeps the existing terminal, preview source and new chat after closing the l
       })
     );
     expect(mockRequestClosedHistory).not.toHaveBeenCalled();
+  } finally {
+    mounted.cleanup();
+  }
+});
+
+it('does not open a worktree chat when local session creation is refused', async () => {
+  mockWorkspace = workspaceSummaryFixture({ cloudAgentSessionId: 'agent_test' });
+  mockOpenChats = [workspaceChatFixture({ cloudAgentSessionId: 'agent_test' })];
+  mockSearchParams = new URLSearchParams({ sessionId: 'ses_root' });
+  mockCreateLocalSession.mockReturnValueOnce(null);
+  const mounted = await mountLayout({
+    currentUserId,
+    children: createElement(WorkspaceHeaderProbe),
+  });
+  try {
+    await act(async () => workspaceButton('New chat').click());
+    expect(mockCreateLocalSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        worktreeId: mockWorkspace.worktreeId,
+        request: { kind: 'worktree-chat', sourceKiloSessionId: 'ses_root' },
+      })
+    );
+    expect(mockReplaceChatTab).not.toHaveBeenCalled();
+    expect(mockRouterPush).not.toHaveBeenCalled();
   } finally {
     mounted.cleanup();
   }

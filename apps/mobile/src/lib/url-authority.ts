@@ -233,13 +233,62 @@ function urlPathOf(url: string): string {
   const schemeEnd = url.indexOf('://');
   const remainder = url.slice(schemeEnd + 3);
   const authorityEnd = remainder.search(/[/?#]/);
-  return authorityEnd === -1 ? '/' : remainder.slice(authorityEnd);
+  if (authorityEnd === -1) {
+    return '/';
+  }
+  const path = remainder.slice(authorityEnd);
+  return path.startsWith('/') ? path : `/${path}`;
 }
 
 /** The path of an `http(s)` URL with its query and fragment removed. */
 function basePathOf(path: string): string {
   const queryIndex = path.search(/[?#]/);
   return queryIndex === -1 ? path : path.slice(0, queryIndex);
+}
+
+function parseUrlOrNull(value: string): URL | null {
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True only for an `http(s)` URL whose scheme and canonical host+port match
+ * `expectedOrigin` and whose path is exactly `expectedPath`. Fails closed when
+ * the expected origin is missing or malformed, when either authority carries
+ * userinfo or a backslash, or when WHATWG parsing disagrees with the literal
+ * authority or path. Query and fragment are allowed.
+ */
+export function isSameOriginPathUrl(
+  url: string,
+  expectedOrigin: string,
+  expectedPath: string
+): boolean {
+  if (!url || !expectedOrigin || expectedPath === '') {
+    return false;
+  }
+  const origin = parseHttpUrlAuthority(expectedOrigin);
+  if (origin === null || origin.hasUserInfo) {
+    return false;
+  }
+  const authority = parseHttpUrlAuthority(url);
+  if (authority === null || authority.hasUserInfo) {
+    return false;
+  }
+  if (
+    authority.protocol !== origin.protocol ||
+    formatHttpUrlHost(authority) !== formatHttpUrlHost(origin)
+  ) {
+    return false;
+  }
+  const parsed = parseUrlOrNull(url);
+  const parsedOrigin = parseUrlOrNull(expectedOrigin);
+  if (parsed === null || parsedOrigin === null || parsed.origin !== parsedOrigin.origin) {
+    return false;
+  }
+  return basePathOf(urlPathOf(url)) === expectedPath && parsed.pathname === expectedPath;
 }
 
 /**

@@ -27,7 +27,7 @@ jobs:
   install:
     # Guard: only the canonical repo may run this workflow.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 15
     permissions: {}
     env:
@@ -54,8 +54,8 @@ jobs:
       # when the optional platform package is absent (dist/vc.js), and a
       # credential-bearing stage, promote or decide job must never download and
       # run an unverified binary next to its Vercel token. Packing both verified
-      # architectures lets install, stage (x86_64 KWF spot), and promote
-      # (aarch64 Blacksmith) run on different runner architectures without
+      # architectures lets install, stage (x86_64), and promote (aarch64)
+      # run on different runner architectures without
       # Exec format errors.
       - name: Install Vercel CLI
         env:

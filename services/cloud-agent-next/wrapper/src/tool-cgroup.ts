@@ -128,6 +128,24 @@ export async function readProcessTable(
   return readProcessEntries(procRoot, pids, options);
 }
 
+export type TcpListenerSocket = { inode: number; port: number };
+/** Parses listening TCP sockets from one `/proc/net/tcp{,6}` table. */
+export function parseTcpListeners(text: string): TcpListenerSocket[] {
+  const listeners: TcpListenerSocket[] = [];
+  for (const line of text.split('\n')) {
+    const fields = line.trim().split(/\s+/);
+    if (fields.length < 10 || fields[3] !== '0A') continue;
+    const local = fields[1] ?? '';
+    const separator = local.lastIndexOf(':');
+    if (separator === -1) continue;
+    const port = Number.parseInt(local.slice(separator + 1), 16);
+    const inode = Number(fields[9]);
+    if (!Number.isSafeInteger(port) || port <= 0 || port > 65535) continue;
+    if (Number.isSafeInteger(inode) && inode > 0) listeners.push({ inode, port });
+  }
+  return listeners;
+}
+
 /** Socket inodes listening on `port` in this proc root's TCP tables. */
 export async function readListeningSocketInodes(
   procRoot: string,
@@ -142,16 +160,8 @@ export async function readListeningSocketInodes(
     } catch {
       continue;
     }
-    for (const line of text.split('\n')) {
-      const fields = line.trim().split(/\s+/);
-      if (fields.length < 10 || fields[3] !== '0A') continue;
-      const local = fields[1] ?? '';
-      const separator = local.lastIndexOf(':');
-      if (separator === -1) continue;
-      const localPort = Number.parseInt(local.slice(separator + 1), 16);
-      if (!Number.isSafeInteger(localPort) || localPort !== port) continue;
-      const inode = Number(fields[9]);
-      if (Number.isSafeInteger(inode) && inode > 0) inodes.add(inode);
+    for (const listener of parseTcpListeners(text)) {
+      if (listener.port === port) inodes.add(listener.inode);
     }
   }
   return inodes;

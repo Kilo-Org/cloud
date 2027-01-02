@@ -19,6 +19,12 @@
 import { buildKeyInput } from './build-key-inputs.mjs';
 
 const plugins = ['ttsc', 'typia', '@ttsc/unplugin', 'typescript'];
+// Rotation policy for the plugin build environment. This script is hashed by
+// buildKeyInput below, by kwf-task's fallback key and by KWF's lock-key hash,
+// so bumping the version (or editing this file) rotates every consumer key and
+// keeps stale Blacksmith-built `.ready` entries from masquerading as seeds
+// compiled in the KWF runner container.
+export const POLICY_VERSION = 'container-nocgo-v1';
 // The action holds the cache steps, and this script decides the inputs: a
 // change to either must not reuse plugins restored the old way.
 export const files = [

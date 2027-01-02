@@ -349,6 +349,49 @@ describe('processOrganizationExpirations', () => {
     expect(expirations).toHaveLength(1);
   });
 
+  it('treats a legacy closure row without an organization id as already closed', async () => {
+    const originalId = randomUUID();
+    await db.insert(creditTransactionsTable).values([
+      {
+        id: originalId,
+        kilo_user_id: ownerId,
+        organization_id: orgId,
+        amount_microdollars: 10_000_000,
+        is_free: true,
+        expiry_date: '2024-01-10T00:00:00Z',
+        expiration_baseline_microdollars_used: 0,
+        original_baseline_microdollars_used: 0,
+        description: 'Legacy expiring credits',
+      },
+      {
+        kilo_user_id: 'system',
+        organization_id: null,
+        amount_microdollars: -7_000_000,
+        is_free: true,
+        credit_category: 'credits_expired',
+        original_transaction_id: originalId,
+        original_baseline_microdollars_used: 0,
+      },
+    ]);
+
+    try {
+      const result = await processOrganizationExpirations(orgId, new Date('2024-01-15T00:00:00Z'));
+
+      expect(result.total_microdollars_acquired).toBe(10_000_000);
+      expect(result.next_credit_expiration_at).toBeNull();
+      const expirations = await db
+        .select()
+        .from(creditTransactionsTable)
+        .where(eq(creditTransactionsTable.credit_category, 'credits_expired'));
+      expect(expirations).toHaveLength(1);
+      expect(expirations[0].original_transaction_id).toBe(originalId);
+    } finally {
+      await db
+        .delete(creditTransactionsTable)
+        .where(eq(creditTransactionsTable.original_transaction_id, originalId));
+    }
+  });
+
   it('returns the same committed state to concurrent callers without duplicate expirations', async () => {
     await db.insert(creditTransactionsTable).values({
       kilo_user_id: ownerId,

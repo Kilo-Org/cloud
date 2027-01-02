@@ -530,12 +530,12 @@ export async function listOrganizationGroupsForManager(
   }));
 }
 
-export async function getOrganizationGroupForManager(
+async function readOrganizationGroupForManager(
+  client: typeof db | DrizzleTransaction,
   organizationId: string,
   groupId: string
 ): Promise<OrganizationGroupWithMembers | null> {
-  await assertEnterpriseOrganization(organizationId);
-  const [group] = await db
+  const [group] = await client
     .select()
     .from(organization_groups)
     .where(
@@ -546,7 +546,7 @@ export async function getOrganizationGroupForManager(
     )
     .limit(1);
   if (!group) return null;
-  const memberships = await db
+  const memberships = await client
     .select({ userId: organization_group_memberships.kilo_user_id })
     .from(organization_group_memberships)
     .where(
@@ -560,6 +560,32 @@ export async function getOrganizationGroupForManager(
     policies: parseGroupPolicies(group, organizationId),
     memberIds: memberships.map(membership => membership.userId),
   };
+}
+
+export async function getOrganizationGroupForManager(
+  organizationId: string,
+  groupId: string
+): Promise<OrganizationGroupWithMembers | null> {
+  await assertEnterpriseOrganization(organizationId);
+  return await readOrganizationGroupForManager(db, organizationId, groupId);
+}
+
+export async function getOrganizationGroupForManagerWithPolicyRevision(
+  organizationId: string,
+  groupId: string
+): Promise<{ group: OrganizationGroupWithMembers | null; policyRevision: number }> {
+  return await db.transaction(
+    async tx => {
+      await assertEnterpriseOrganization(organizationId, tx);
+      const group = await readOrganizationGroupForManager(tx, organizationId, groupId);
+      const settings = canonicalSettingsFrom(
+        await readOrganizationGroupPolicySettingsRow(tx, organizationId),
+        organizationId
+      );
+      return { group, policyRevision: settings.policyRevision };
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' }
+  );
 }
 
 export async function listOrganizationGroupsForMember(
@@ -732,11 +758,21 @@ export async function updateOrganizationGroupDetails(params: {
   namedPolicyAssignments?: NamedGroupPolicyAssignments;
   namedPolicyDrafts?: readonly NamedPolicyDraft[];
   permissionPolicyAdmin?: boolean;
+  expectedPolicyRevision?: number;
 }) {
   return await withOrganizationGroupPolicyMutation(
     params.organizationId,
     params.actor.id,
-    async ({ tx, pendingPolicyRevision }) => {
+    async ({ tx, pendingPolicyRevision, currentSettings }) => {
+      if (
+        params.expectedPolicyRevision !== undefined &&
+        currentSettings.policyRevision !== params.expectedPolicyRevision
+      ) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'This group was updated since you opened it. Reload and try again.',
+        });
+      }
       const existing = await getGroupForUpdate(tx, params.organizationId, params.groupId);
       const canonicalName = parseGroupName(params.name);
       await assertGroupNameAvailable(tx, params.organizationId, canonicalName, params.groupId);

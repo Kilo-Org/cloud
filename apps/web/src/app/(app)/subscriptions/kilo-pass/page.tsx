@@ -25,7 +25,9 @@ export default async function KiloPassSubscriptionPage() {
   // Seed the state, credit history, and provider-gated management queries so the
   // loaded page paints on first render instead of flashing loading states. A
   // failed or slow prefetch is non-fatal: the client queries still fetch and retry.
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
   await runBoundedServerPrefetch({
     queryClient,
     prefetch: async ({ isTimedOut, deadlineAt }) => {

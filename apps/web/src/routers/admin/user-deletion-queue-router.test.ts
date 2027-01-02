@@ -171,6 +171,26 @@ describe('adminUserDeletionQueueRouter', () => {
     expect(USER_DELETION_CATALOG_VERSION).toBe(5);
   });
 
+  it('submit enforces the previewed trusted user id', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+
+    const [mismatch] = await caller.admin.userDeletionQueue.submit({
+      entries: [{ email: targetUser.google_user_email, trustedUserId: regularUser.id }],
+    });
+    expect(mismatch).toEqual({ status: 'invalid', code: 'user_hint_mismatch' });
+
+    const [absenceMismatch] = await caller.admin.userDeletionQueue.submit({
+      entries: [{ email: targetUser.google_user_email, trustedUserId: null }],
+    });
+    expect(absenceMismatch).toEqual({ status: 'invalid', code: 'user_hint_mismatch' });
+
+    const [matched] = await caller.admin.userDeletionQueue.submit({
+      entries: [{ email: targetUser.google_user_email, trustedUserId: ` ${targetUser.id} ` }],
+    });
+    expect(matched?.status).toBe('enqueued');
+    if (matched?.status === 'enqueued') requestIds.push(matched.requestId);
+  });
+
   it('submit records the queued deletion against the target user', async () => {
     const caller = await createSessionCallerForUser(admin.id);
     const [result] = await caller.admin.userDeletionQueue.submit({

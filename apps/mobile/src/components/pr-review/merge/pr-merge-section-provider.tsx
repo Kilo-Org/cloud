@@ -28,11 +28,13 @@ import {
 type PrMergeSectionProviderProps = Readonly<{
   /** The provider ref the section pushes its sheet route under. */
   prRef: ProviderPrRef;
+  /** The loaded overview head SHA the merge sheet must fence on. */
+  headSha: string;
   /** The overview lifecycle state; `open` is the only mergeable one. */
   state: 'open' | 'closed' | 'merged';
 }>;
 
-export function PrMergeSectionProvider({ prRef, state }: PrMergeSectionProviderProps) {
+export function PrMergeSectionProvider({ prRef, headSha, state }: PrMergeSectionProviderProps) {
   const router = useRouter();
   const colors = useThemeColors();
   const { t } = useTranslation();
@@ -48,6 +50,10 @@ export function PrMergeSectionProvider({ prRef, state }: PrMergeSectionProviderP
     return <ClosedChip nounKey={providerPrNounKey(prRef.platform)} />;
   }
 
+  if (!headSha) {
+    return null;
+  }
+
   const autoMerge = providerPrCapabilities(prRef.platform).autoMerge;
   const mergeLabel = providerPrMergeTitles(t, prRef.platform).action;
 
@@ -55,7 +61,9 @@ export function PrMergeSectionProvider({ prRef, state }: PrMergeSectionProviderP
     <View className="gap-2">
       <Button
         onPress={() => {
-          router.push(providerPrSheetHref(prRef, 'merge', { mode: 'merge' }));
+          router.push(
+            providerPrSheetHref(prRef, 'merge', { mode: 'merge', expectedHeadSha: headSha })
+          );
         }}
         accessibilityLabel={mergeLabel}
       >
@@ -71,6 +79,7 @@ export function PrMergeSectionProvider({ prRef, state }: PrMergeSectionProviderP
             router.push(
               providerPrSheetHref(prRef, 'merge', {
                 mode: 'enable-auto-merge',
+                expectedHeadSha: headSha,
               })
             );
           }}

@@ -11,13 +11,13 @@
       "Principal": "*",
       "Action": ["Update:Replace", "Update:Delete"],
       "Resource": [
+        "LogicalResourceId/Artifacts",
         "LogicalResourceId/EgressAddress",
-        "LogicalResourceId/Vpc",
-        "LogicalResourceId/PublicSubnet",
         "LogicalResourceId/PrivateSubnet",
         "LogicalResourceId/ProxyAddressReservation",
+        "LogicalResourceId/PublicSubnet",
         "LogicalResourceId/StackKey",
-        "LogicalResourceId/Artifacts"
+        "LogicalResourceId/Vpc"
       ]
     }
   ]

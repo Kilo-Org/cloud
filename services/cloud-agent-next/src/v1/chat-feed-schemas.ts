@@ -11,6 +11,7 @@ import {
   DIGEST_MAX_CHARS,
   DIGEST_MIN_CHARS,
 } from '../control-plane/session/turn-digest.js';
+import { decodeBase64Url, encodeBase64Url } from '../utils/base64url.js';
 export { chatEventItemSchema };
 
 export const CHAT_EVENT_DEFAULT_LIMIT = 100;
@@ -71,22 +72,20 @@ const MAX_EPOCH_LENGTH = 64;
 
 /** The opaque public cursor: `{c: mutationCursor, p: prunedThrough, e: epoch}` as base64url JSON. */
 export function encodeChatCursor(cursor: ChatFeedCursor): string {
-  const bytes = new TextEncoder().encode(
+  return encodeBase64Url(
     JSON.stringify({
       c: cursor.mutationCursor,
       p: cursor.prunedThrough,
       e: cursor.epoch,
     })
   );
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
 
 export function decodeChatCursor(value: string): ChatFeedCursor | null {
-  if (!/^[A-Za-z0-9_-]+$/.test(value)) return null;
+  const decoded = decodeBase64Url(value);
+  if (decoded === null) return null;
   try {
-    const parsed: unknown = JSON.parse(atob(value.replaceAll('-', '+').replaceAll('_', '/')));
+    const parsed: unknown = JSON.parse(decoded);
     if (parsed === null || typeof parsed !== 'object') return null;
     const { c, p, e } = parsed as { c?: unknown; p?: unknown; e?: unknown };
     if (typeof c !== 'number' || !Number.isSafeInteger(c) || c < 0) return null;

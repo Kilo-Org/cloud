@@ -628,6 +628,10 @@ export function createMobileAgentSessionManager({
   // account's scope, so the write path re-checks this epoch. An empty owner
   // skips the memory entirely.
   const resolvedDeliveryOwner = { userId: userId ?? '', authEpoch: currentAuthEpoch() };
+  // The owning root session for attachment cache writes, captured when
+  // `switchSession` starts and cleared when this manager is destroyed. Never
+  // derived from a wire-supplied part's session id.
+  let activeRootSessionId: string | undefined = undefined;
   const manager = createSessionManager({
     store,
     websocketBaseUrl: CLOUD_AGENT_WS_URL,
@@ -641,8 +645,10 @@ export function createMobileAgentSessionManager({
     // Durable memory of retried delivery failures, so the DO's stored-event
     // replay on the next open cannot restore a footer the retry cleared.
     // eslint-disable-next-line @typescript-eslint/promise-function-async -- passthrough returns the promise directly
-    readResolvedDeliveryFailures: (id: KiloSessionId) =>
-      readResolvedDeliveryFailures(resolvedDeliveryOwner.userId, id),
+    readResolvedDeliveryFailures: (id: KiloSessionId) => {
+      activeRootSessionId = id;
+      return readResolvedDeliveryFailures(resolvedDeliveryOwner.userId, id);
+    },
     persistResolvedDeliveryFailure: (id: KiloSessionId, messageId: string) => {
       void persistResolvedDeliveryFailure(resolvedDeliveryOwner, id, messageId);
     },
@@ -679,7 +685,10 @@ export function createMobileAgentSessionManager({
     supportsRemoteAttachmentParts: true,
     isStalledTransportError,
     onToolAttachment: (partId, attachment) => {
-      cacheToolAttachment(partId, attachment);
+      if (activeRootSessionId === undefined) {
+        return;
+      }
+      cacheToolAttachment(activeRootSessionId, partId, attachment);
     },
     onFilePart: (partId, file) => {
       cacheFilePart(partId, file);
@@ -1054,6 +1063,7 @@ export function createMobileAgentSessionManager({
       applyCatalogSeed(seed);
     },
     destroy: () => {
+      activeRootSessionId = undefined;
       readScope.abort();
       catalogCache = null;
       resolvedReadOnly = null;

@@ -39,6 +39,7 @@ import { configAllowsGitLabProject } from '@/lib/code-reviews/core/repository-se
 import {
   enrollGitLabForgeGrant,
   gitLabForgeBearer,
+  readActiveGitLabPrimaryCredential,
   retireGitLabForgeGrantMetadata,
   type GitLabForgeGrantBearer,
   type GitLabForgeGrantCreate,
@@ -1624,7 +1625,10 @@ export async function repairGitLabForgeGrantEnrollment(
     if (!integration || readGitLabForgeGrantBinding(integration.metadata) !== null) return;
     // The interactive repair is the one path allowed to replace a `null` tombstone, and it must
     // still refuse when the connection's primary credential moved while it read.
-    const primary = await gitlabPrimaryCredential(integration.id, integration.integration_type);
+    const primary = await readActiveGitLabPrimaryCredential(
+      integration.id,
+      integration.integration_type
+    );
     if (primary === null) return;
     await enrollSelectedGitLabProjects(owner, userId, undefined, undefined, undefined, {
       expectedConnection: {
@@ -1642,59 +1646,6 @@ export async function repairGitLabForgeGrantEnrollment(
         error instanceof TRPCError ? error.code : error instanceof Error ? error.name : 'unknown',
     });
   }
-}
-
-/**
- * The exact active primary credential of a GitLab connection: the OAuth row for an OAuth
- * connection, otherwise the integration-level personal access token row.
- */
-async function gitlabPrimaryCredential(
-  integrationId: string,
-  integrationType: string | null
-): Promise<{
-  credentialTable: 'pat' | 'oauth';
-  credentialId: string;
-  credentialVersion: number;
-} | null> {
-  if (integrationType !== 'pat') {
-    const [oauth] = await db
-      .select({
-        id: platform_oauth_credentials.id,
-        version: platform_oauth_credentials.credential_version,
-      })
-      .from(platform_oauth_credentials)
-      .where(
-        and(
-          eq(platform_oauth_credentials.platform_integration_id, integrationId),
-          isNull(platform_oauth_credentials.revoked_at)
-        )
-      )
-      .limit(1);
-    if (oauth) {
-      return {
-        credentialTable: 'oauth',
-        credentialId: oauth.id,
-        credentialVersion: oauth.version,
-      };
-    }
-  }
-  const [pat] = await db
-    .select({
-      id: platform_access_token_credentials.id,
-      version: platform_access_token_credentials.credential_version,
-    })
-    .from(platform_access_token_credentials)
-    .where(
-      and(
-        eq(platform_access_token_credentials.platform_integration_id, integrationId),
-        isNull(platform_access_token_credentials.provider_resource_id),
-        eq(platform_access_token_credentials.provider_credential_type, 'personal_access_token')
-      )
-    )
-    .limit(1);
-  return pat
-    ? { credentialTable: 'pat', credentialId: pat.id, credentialVersion: pat.version }
-    : null;
 }
 
 async function provisionGitLabProjectAccessToken(

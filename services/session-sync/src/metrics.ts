@@ -227,6 +227,7 @@ export type DiagnosticOperation =
   | 'locateBlob'
   | 'deleteSession'
   | 'authorizeLive'
+  | 'revalidateLive'
   | 'relayWatch'
   | 'presenceConnect'
   | 'presenceCommand'

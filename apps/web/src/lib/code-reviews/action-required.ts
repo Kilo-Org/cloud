@@ -28,7 +28,6 @@ import {
 } from '@/lib/code-reviews/core/repository-selection';
 import {
   classifyCodeReviewActionRequiredFailure,
-  isRepositoryCloneTimeoutMessage,
   normalizeGitLabProjectPath,
 } from '@kilocode/app-shared/code-review';
 import { readGitLabInstanceUrlFromMetadata } from '@/lib/integrations/platforms/gitlab/instance-url';
@@ -73,13 +72,6 @@ type DisableCodeReviewForActionRequiredFailureArgs = {
   platformProjectId?: number | string | null;
   reason: CodeReviewActionRequiredReason;
   errorMessage: string;
-};
-
-type DisableCodeReviewForRepeatedCloneTimeoutsTodayArgs = {
-  owner: Owner;
-  platform: CodeReviewPlatform;
-  reviewId: string;
-  errorMessage?: string | null;
 };
 
 type MarkActionRequiredEmailSentArgs = {
@@ -261,15 +253,10 @@ function parseGitLabProjectPathFromErrorMessage(errorMessage?: string): string |
   return undefined;
 }
 
-async function resolveGitLabProjectAccessTokenUrl(
-  owner: Owner,
-  projectPath: string,
-  tx: DrizzleTransaction
-): Promise<string | undefined> {
+async function resolveGitLabInstanceUrl(owner: Owner): Promise<string | undefined> {
   try {
-    const integration = await getIntegrationForOwner(owner, 'gitlab', undefined, tx);
-    const instanceUrl = readGitLabInstanceUrlFromMetadata(integration?.metadata);
-    return buildGitLabProjectAccessTokenSettingsUrl(instanceUrl, projectPath);
+    const integration = await getIntegrationForOwner(owner, 'gitlab', undefined);
+    return readGitLabInstanceUrlFromMetadata(integration?.metadata);
   } catch {
     return undefined;
   }
@@ -440,6 +427,10 @@ async function persistActionRequiredDisable(
   const copy = getCodeReviewActionRequiredCopy(args.reason);
   const gitLabProject = await resolveGitLabProject(args);
   const gitLabProjectId = gitLabProject.projectId;
+  const gitLabInstanceUrl =
+    args.platform === 'gitlab' && args.reason === 'gitlab_project_access_required'
+      ? await resolveGitLabInstanceUrl(args.owner)
+      : undefined;
   const removedGitLabProjectCleanups: RemovedGitLabProjectCleanup[] = [];
 
   const result = await db.transaction(async tx => {
@@ -512,16 +503,22 @@ async function persistActionRequiredDisable(
           normalizeGitLabProjectPath(gitLabProject.reviewRepoFullName) ??
           parseGitLabProjectPathFromErrorMessage(args.errorMessage))
         : undefined;
-    const existingProjectPath =
-      existingState?.reason === args.reason ? existingState.projectPath : undefined;
-    const projectPath =
-      resolvedProjectPath ??
-      (existingProjectPath ? normalizeGitLabProjectPath(existingProjectPath) : undefined);
+    const normalizedExistingProjectPath =
+      existingState?.reason === args.reason
+        ? normalizeGitLabProjectPath(existingState.projectPath)
+        : undefined;
+    const projectPath = resolvedProjectPath ?? normalizedExistingProjectPath;
     const projectUrl =
       (projectPath
-        ? await resolveGitLabProjectAccessTokenUrl(args.owner, projectPath, tx)
+        ? buildGitLabProjectAccessTokenSettingsUrl(gitLabInstanceUrl, projectPath)
         : undefined) ??
-      (existingState?.reason === args.reason ? existingState.projectUrl : undefined);
+      (existingState?.reason === args.reason &&
+      existingState.projectUrl &&
+      normalizedExistingProjectPath &&
+      projectPath &&
+      normalizedExistingProjectPath === projectPath
+        ? existingState.projectUrl
+        : undefined);
     const stateCopy = projectPath
       ? getCodeReviewActionRequiredCopy(args.reason, projectPath)
       : copy;
@@ -616,14 +613,4 @@ export async function disableCodeReviewForActionRequiredFailure(
 ): Promise<void> {
   const result = await persistActionRequiredDisable(args);
   await sendAndMarkActionRequiredEmailNotifications(args, result);
-}
-
-export async function disableCodeReviewForRepeatedCloneTimeoutsToday(
-  args: DisableCodeReviewForRepeatedCloneTimeoutsTodayArgs
-): Promise<CodeReviewActionRequiredReason | null> {
-  if (!isRepositoryCloneTimeoutMessage(args.errorMessage)) return null;
-
-  // Temporarily disabled until after focus week: this is too sensitive to
-  // GitHub clone outages and could disable many cloud reviews at once.
-  return null;
 }

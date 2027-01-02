@@ -109,40 +109,164 @@ function truncateToUtf8Bytes(value: string, maxBytes: number): string {
   return value.slice(0, end);
 }
 
+function countJsonReescapeExtraBytes(serialized: string): number {
+  let extra = 0;
+  for (let i = 0; i < serialized.length; i++) {
+    const code = serialized.charCodeAt(i);
+    if (code === 0x22 || code === 0x5c) extra += 1;
+  }
+  return extra;
+}
+
 /**
  * Serialize a tool list as JSON bounded to fit an Analytics Engine blob. Lists that
  * already fit keep their exact serialization; oversized lists keep as many entries
  * as fit, truncating individual entries to a byte budget, and remain valid JSON.
- * Callers keep the original list length for the count metric.
+ * Callers keep the original list length for the count metric. `encodedBytes` is the
+ * UTF-8 byte length of the field once the list string is itself JSON-encoded as part
+ * of an exported record, so batch sizing never has to re-stringify the record.
  */
-function serializeToolList(tools: readonly string[]): string {
+function serializeToolList(tools: readonly string[]): { json: string; encodedBytes: number } {
   const serializedEntries: string[] = [];
   let bytes = 2; // "[]"
+  let encodedBytes = 4; // JSON-encoded "[]"
   for (const tool of tools) {
     const separatorBytes = serializedEntries.length > 0 ? 1 : 0;
     const available = MAX_TOOL_LIST_BYTES - bytes - separatorBytes;
     if (available < 2) break;
-    let serializedEntry = JSON.stringify(tool);
+    let rawValue = tool;
+    let serializedEntry = JSON.stringify(rawValue);
     let entryBytes = utf8ByteLength(serializedEntry);
     if (entryBytes > available) {
-      serializedEntry = JSON.stringify(truncateToUtf8Bytes(tool, MAX_TOOL_ENTRY_BYTES));
+      rawValue = truncateToUtf8Bytes(tool, MAX_TOOL_ENTRY_BYTES);
+      serializedEntry = JSON.stringify(rawValue);
       entryBytes = utf8ByteLength(serializedEntry);
       if (entryBytes > available) break;
     }
     serializedEntries.push(serializedEntry);
     bytes += separatorBytes + entryBytes;
+    encodedBytes += separatorBytes;
+    const rawLength = rawValue.length;
+    if (serializedEntry.length === rawLength + 2) {
+      // Only the two JSON string quotes need re-escaping in the outer record.
+      encodedBytes += entryBytes + 2;
+    } else {
+      encodedBytes += entryBytes + countJsonReescapeExtraBytes(serializedEntry);
+    }
   }
-  return `[${serializedEntries.join(',')}]`;
+  return { json: `[${serializedEntries.join(',')}]`, encodedBytes };
+}
+
+function jsonStringContentBytes(value: string): number {
+  let bytes = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code === 0x22 || code === 0x5c) {
+      bytes += 2;
+    } else if (code < 0x20) {
+      if (code === 0x08 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d) {
+        bytes += 2;
+      } else {
+        bytes += 6;
+      }
+    } else if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4;
+          i += 1;
+          continue;
+        }
+      }
+      bytes += 6; // JSON.stringify escapes lone surrogates as \uXXXX
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      bytes += 6;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+function jsonStringBytes(value: string): number {
+  return jsonStringContentBytes(value) + 2;
+}
+
+function jsonNumberBytes(value: number): number {
+  return Number.isFinite(value) ? String(value).length : 4; // non-finite serializes as null
+}
+
+/** Match Buffer.byteLength(JSON.stringify(record), 'utf8') without serializing the record. */
+function apiMetricsRecordJsonByteLength(
+  record: ApiMetricsStreamRecord,
+  toolsAvailableEncodedBytes: number,
+  toolsUsedEncodedBytes: number
+): number {
+  let bytes = 2; // "{}"
+  let fieldCount = 0;
+  const add = (name: string, valueBytes: number) => {
+    bytes += (fieldCount > 0 ? 1 : 0) + name.length + 3 + valueBytes;
+    fieldCount += 1;
+  };
+  const addString = (name: string, value: string | undefined) => {
+    if (value !== undefined) add(name, jsonStringBytes(value));
+  };
+  const addBoolean = (name: string, value: boolean | undefined) => {
+    if (value !== undefined) add(name, value ? 4 : 5);
+  };
+  const addNumber = (name: string, value: number | undefined) => {
+    if (value !== undefined) add(name, jsonNumberBytes(value));
+  };
+
+  add('provider', jsonStringBytes(record.provider));
+  add('resolved_model', jsonStringBytes(record.resolved_model));
+  add('client_name', jsonStringBytes(record.client_name));
+  addBoolean('is_error', record.is_error);
+  addString('inference_provider', record.inference_provider);
+  addBoolean('user_byok', record.user_byok);
+  add('kilo_user_id', jsonStringBytes(record.kilo_user_id));
+  addNumber('ttfb_ms', record.ttfb_ms);
+  addNumber('complete_request_ms', record.complete_request_ms);
+  addNumber('status_code', record.status_code);
+  addNumber('created_at', record.created_at);
+  addString('organization_id', record.organization_id);
+  addString('requested_model', record.requested_model);
+  addString('mode', record.mode);
+  addBoolean('is_streaming', record.is_streaming);
+  addBoolean('is_anonymous', record.is_anonymous);
+  addString('stream_outcome', record.stream_outcome);
+  if (record.tools_available !== undefined) add('tools_available', toolsAvailableEncodedBytes);
+  if (record.tools_used !== undefined) add('tools_used', toolsUsedEncodedBytes);
+  addNumber('tools_available_count', record.tools_available_count);
+  addNumber('tools_used_count', record.tools_used_count);
+  addNumber('input_tokens', record.input_tokens);
+  addNumber('output_tokens', record.output_tokens);
+  addNumber('cache_write_tokens', record.cache_write_tokens);
+  addNumber('cache_hit_tokens', record.cache_hit_tokens);
+  addNumber('total_tokens', record.total_tokens);
+  return bytes;
+}
+
+interface BuiltApiMetricsEntry {
+  record: ApiMetricsStreamRecord;
+  toolsAvailableEncodedBytes: number;
+  toolsUsedEncodedBytes: number;
 }
 
 function buildApiMetricsEntry(
   params: ApiMetricsParams,
   clientName: string,
   env: Env
-): ApiMetricsStreamRecord {
+): BuiltApiMetricsEntry {
   const isError = params.statusCode >= 400;
-  const toolsAvailableJson = serializeToolList(params.toolsAvailable);
-  const toolsUsedJson = serializeToolList(params.toolsUsed);
+  const toolsAvailable = serializeToolList(params.toolsAvailable);
+  const toolsUsed = serializeToolList(params.toolsUsed);
+  const toolsAvailableJson = toolsAvailable.json;
+  const toolsUsedJson = toolsUsed.json;
 
   const blobValues: Record<ApiMetricsBlobField, string> = {
     provider: params.provider,
@@ -184,32 +308,36 @@ function buildApiMetricsEntry(
   //   ./pipelines/recreate-stream.sh o11y_api_metrics_stream \
   //     o11y_api_metrics_pipeline o11y_api_metrics_sink
   return {
-    provider: params.provider,
-    resolved_model: params.resolvedModel,
-    client_name: clientName,
-    is_error: isError,
-    inference_provider: params.inferenceProvider,
-    user_byok: params.userByok,
-    kilo_user_id: '',
-    ttfb_ms: params.ttfbMs,
-    complete_request_ms: params.completeRequestMs,
-    status_code: params.statusCode,
-    created_at: Date.now(),
-    organization_id: undefined,
-    requested_model: params.requestedModel,
-    mode: params.mode,
-    is_streaming: params.isStreaming,
-    is_anonymous: params.isAnonymous,
-    stream_outcome: params.streamOutcome,
-    tools_available: toolsAvailableJson,
-    tools_used: toolsUsedJson,
-    tools_available_count: params.toolsAvailable.length,
-    tools_used_count: params.toolsUsed.length,
-    input_tokens: params.tokens?.inputTokens,
-    output_tokens: params.tokens?.outputTokens,
-    cache_write_tokens: params.tokens?.cacheWriteTokens,
-    cache_hit_tokens: params.tokens?.cacheHitTokens,
-    total_tokens: params.tokens?.totalTokens,
+    record: {
+      provider: params.provider,
+      resolved_model: params.resolvedModel,
+      client_name: clientName,
+      is_error: isError,
+      inference_provider: params.inferenceProvider,
+      user_byok: params.userByok,
+      kilo_user_id: '',
+      ttfb_ms: params.ttfbMs,
+      complete_request_ms: params.completeRequestMs,
+      status_code: params.statusCode,
+      created_at: Date.now(),
+      organization_id: undefined,
+      requested_model: params.requestedModel,
+      mode: params.mode,
+      is_streaming: params.isStreaming,
+      is_anonymous: params.isAnonymous,
+      stream_outcome: params.streamOutcome,
+      tools_available: toolsAvailableJson,
+      tools_used: toolsUsedJson,
+      tools_available_count: params.toolsAvailable.length,
+      tools_used_count: params.toolsUsed.length,
+      input_tokens: params.tokens?.inputTokens,
+      output_tokens: params.tokens?.outputTokens,
+      cache_write_tokens: params.tokens?.cacheWriteTokens,
+      cache_hit_tokens: params.tokens?.cacheHitTokens,
+      total_tokens: params.tokens?.totalTokens,
+    },
+    toolsAvailableEncodedBytes: toolsAvailable.encodedBytes,
+    toolsUsedEncodedBytes: toolsUsed.encodedBytes,
   };
 }
 
@@ -217,7 +345,14 @@ function buildApiMetricsEntry(
  * Split outgoing records so each Pipelines send stays within the record-count and serialized
  * UTF-8 byte limits, measured on the actual exported records rather than the request payload.
  */
-function splitApiMetricsRecords(records: ApiMetricsStreamRecord[]): ApiMetricsStreamRecord[][] {
+interface MeasuredApiMetricsRecord {
+  record: ApiMetricsStreamRecord;
+  bytes: number;
+}
+
+function splitApiMetricsRecords(
+  records: readonly MeasuredApiMetricsRecord[]
+): ApiMetricsStreamRecord[][] {
   const batches: ApiMetricsStreamRecord[][] = [];
   let current: ApiMetricsStreamRecord[] = [];
   let currentBytes = 2; // "[]"
@@ -228,8 +363,9 @@ function splitApiMetricsRecords(records: ApiMetricsStreamRecord[]): ApiMetricsSt
     currentBytes = 2;
   };
 
-  for (const record of records) {
-    const recordBytes = utf8ByteLength(JSON.stringify(record));
+  for (const entry of records) {
+    const record = entry.record;
+    const recordBytes = entry.bytes;
     if (recordBytes > API_METRICS_MAX_BATCH_BYTES) {
       flush();
       batches.push([record]);
@@ -264,8 +400,25 @@ export function writeApiMetricsDataPoints(
   env: Env,
   waitUntil: (p: Promise<unknown>) => void
 ): void {
-  const records = paramsList.map(params => buildApiMetricsEntry(params, clientName, env));
-  for (const batch of splitApiMetricsRecords(records)) {
+  if (paramsList.length === 0) return;
+  if (paramsList.length === 1) {
+    const { record } = buildApiMetricsEntry(paramsList[0], clientName, env);
+    scheduleStreamSendBatch(env.API_METRICS_STREAM, 'api_metrics', [record], waitUntil);
+    return;
+  }
+  const measuredRecords: MeasuredApiMetricsRecord[] = [];
+  for (const params of paramsList) {
+    const built = buildApiMetricsEntry(params, clientName, env);
+    measuredRecords.push({
+      record: built.record,
+      bytes: apiMetricsRecordJsonByteLength(
+        built.record,
+        built.toolsAvailableEncodedBytes,
+        built.toolsUsedEncodedBytes
+      ),
+    });
+  }
+  for (const batch of splitApiMetricsRecords(measuredRecords)) {
     scheduleStreamSendBatch(env.API_METRICS_STREAM, 'api_metrics', batch, waitUntil);
   }
 }

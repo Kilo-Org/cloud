@@ -1,7 +1,15 @@
 const mockSendCodeReviewDisabledEmail = jest.fn();
 const mockGetValidGitLabToken = jest.fn();
 const mockDeleteProjectWebhook = jest.fn();
+const mockGetIntegrationForOwner = jest.fn();
 
+jest.mock('@/lib/integrations/db/platform-integrations', () => {
+  const actual = jest.requireActual('@/lib/integrations/db/platform-integrations');
+  return {
+    ...actual,
+    getIntegrationForOwner: (...args: unknown[]) => mockGetIntegrationForOwner(...args),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendCodeReviewDisabledEmail: (...args: unknown[]) => mockSendCodeReviewDisabledEmail(...args),
 }));
@@ -30,7 +38,6 @@ import { and, eq } from 'drizzle-orm';
 import {
   classifyCodeReviewActionRequiredFailure,
   disableCodeReviewForActionRequiredFailure,
-  disableCodeReviewForRepeatedCloneTimeoutsToday,
   getCodeReviewActionRequiredCopy,
   getCodeReviewActionRequiredRecoveryHref,
   getCodeReviewActionRequiredState,
@@ -326,6 +333,12 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
 
   beforeEach(async () => {
     extraUserIds = [];
+    const actualPlatformIntegrations = jest.requireActual(
+      '@/lib/integrations/db/platform-integrations'
+    ) as { getIntegrationForOwner: (...args: unknown[]) => unknown };
+    mockGetIntegrationForOwner.mockImplementation(
+      actualPlatformIntegrations.getIntegrationForOwner
+    );
     mockSendCodeReviewDisabledEmail.mockResolvedValue({ sent: true });
     await db.insert(agent_configs).values({
       owned_by_user_id: testUser.id,
@@ -360,6 +373,7 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
     mockSendCodeReviewDisabledEmail.mockReset();
     mockGetValidGitLabToken.mockReset();
     mockDeleteProjectWebhook.mockReset();
+    mockGetIntegrationForOwner.mockReset();
   });
 
   afterAll(async () => {
@@ -804,6 +818,92 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
     );
   });
 
+  it('does not reuse a GitLab project settings URL from another project', async () => {
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    await db.insert(agent_configs).values({
+      owned_by_user_id: testUser.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {},
+      is_enabled: false,
+      created_by: testUser.id,
+      runtime_state: {
+        code_review_action_required: {
+          reason: 'gitlab_project_access_required',
+          detectedAt: '2026-01-01T00:00:00.000Z',
+          lastSeenAt: '2026-01-01T00:00:00.000Z',
+          lastErrorMessage: 'Code Reviewer was disabled.',
+          projectPath: 'group/one',
+          projectUrl: 'https://gitlab.com/group/one/-/settings/access_tokens',
+        },
+      },
+    });
+    await db.insert(platform_integrations).values({
+      owned_by_user_id: testUser.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      platform_account_id: '98',
+      metadata: { gitlab_instance_url: 'http://insecure.example.test' },
+    });
+    const errorMessage =
+      'Dispatch failed: Failed to create Project Access Token for GitLab code review on group/two. Error: GitLab create Project Access Token failed: 400 - {"message":"400 Bad request - User does not have permission"}';
+
+    await disableCodeReviewForActionRequiredFailure({
+      owner,
+      platform: 'gitlab',
+      reviewId: crypto.randomUUID(),
+      platformProjectId: 202,
+      reason: 'gitlab_project_access_required',
+      errorMessage,
+    });
+
+    const state = getCodeReviewActionRequiredState(await getStoredConfig('gitlab'));
+    expect(state?.projectPath).toBe('group/two');
+    expect(state?.projectUrl).toBeUndefined();
+    expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledWith(
+      testUser.google_user_email,
+      expect.objectContaining({
+        reason: expect.stringContaining('for project group/two.'),
+        recoveryUrl: expect.stringMatching(/\/code-reviews\?platform=gitlab$/),
+      })
+    );
+    expect(JSON.stringify(mockSendCodeReviewDisabledEmail.mock.calls)).not.toContain(
+      'https://gitlab.com/group/one/-/settings/access_tokens'
+    );
+  });
+
+  it('still disables when the GitLab integration lookup fails', async () => {
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    await insertGitLabConfig({
+      selected_repository_ids: [101],
+      manually_added_repositories: [
+        { id: 101, name: 'one', full_name: 'group/one', private: false },
+      ],
+    });
+    const errorMessage =
+      'Dispatch failed: Failed to create Project Access Token for GitLab code review on group/one. Error: GitLab create Project Access Token failed: 400 - {"message":"400 Bad request - User does not have permission"}';
+    mockGetIntegrationForOwner.mockRejectedValueOnce(
+      new Error('simulated integration lookup failure')
+    );
+
+    await disableCodeReviewForActionRequiredFailure({
+      owner,
+      platform: 'gitlab',
+      reviewId: crypto.randomUUID(),
+      platformProjectId: 101,
+      reason: 'gitlab_project_access_required',
+      errorMessage,
+    });
+
+    const config = await getStoredConfig('gitlab');
+    const state = getCodeReviewActionRequiredState(config);
+    expect(config?.is_enabled).toBe(false);
+    expect(state?.reason).toBe('gitlab_project_access_required');
+    expect(state?.projectPath).toBe('group/one');
+    expect(state?.projectUrl).toBeUndefined();
+  });
+
   it('keeps a legacy GitLab action-required state parseable without project details', () => {
     const legacyState = getCodeReviewActionRequiredState({
       runtime_state: {
@@ -871,106 +971,5 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
       expect.objectContaining({ selected_repository_ids: [404, 505] })
     );
     expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not disable when fewer than three repository clone timeouts completed today', async () => {
-    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
-    const errorMessage = 'Repository clone timed out';
-    await seedFailedReview({ errorMessage });
-    const triggeringReviewId = await seedFailedReview({ errorMessage });
-
-    const result = await disableCodeReviewForRepeatedCloneTimeoutsToday({
-      owner,
-      platform: 'github',
-      reviewId: triggeringReviewId,
-      errorMessage,
-    });
-
-    const config = await getStoredConfig();
-    const [triggeringReview] = await db
-      .select({ terminalReason: cloud_agent_code_reviews.terminal_reason })
-      .from(cloud_agent_code_reviews)
-      .where(eq(cloud_agent_code_reviews.id, triggeringReviewId))
-      .limit(1);
-
-    expect(result).toBeNull();
-    expect(config?.is_enabled).toBe(true);
-    expect(getCodeReviewActionRequiredState(config)).toBeNull();
-    expect(triggeringReview?.terminalReason).toBe('sandbox_error');
-    expect(mockSendCodeReviewDisabledEmail).not.toHaveBeenCalled();
-  });
-
-  it('keeps Code Reviewer enabled on the third repository clone timeout while auto-disable is paused', async () => {
-    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
-    await seedFailedReview({ errorMessage: 'repository clone timed out' });
-    await seedFailedReview({ errorMessage: 'Repository clone timed out' });
-    const errorMessage = 'Repository Clone Timed Out: termination hard_timeout, elapsed 300041ms';
-    const triggeringReviewId = await seedFailedReview({ errorMessage });
-
-    const result = await disableCodeReviewForRepeatedCloneTimeoutsToday({
-      owner,
-      platform: 'github',
-      reviewId: triggeringReviewId,
-      errorMessage,
-    });
-
-    const config = await getStoredConfig();
-    const [triggeringReview] = await db
-      .select({ terminalReason: cloud_agent_code_reviews.terminal_reason })
-      .from(cloud_agent_code_reviews)
-      .where(eq(cloud_agent_code_reviews.id, triggeringReviewId))
-      .limit(1);
-
-    expect(result).toBeNull();
-    expect(config?.is_enabled).toBe(true);
-    expect(getCodeReviewActionRequiredState(config)).toBeNull();
-    expect(triggeringReview?.terminalReason).toBe('sandbox_error');
-    expect(mockSendCodeReviewDisabledEmail).not.toHaveBeenCalled();
-  });
-
-  it('returns null on a repository clone timeout when the agent config is missing', async () => {
-    await db
-      .delete(agent_configs)
-      .where(
-        and(
-          eq(agent_configs.owned_by_user_id, testUser.id),
-          eq(agent_configs.agent_type, 'code_review')
-        )
-      );
-
-    const result = await disableCodeReviewForRepeatedCloneTimeoutsToday({
-      owner: { type: 'user', id: testUser.id, userId: testUser.id },
-      platform: 'github',
-      reviewId: 'missing-config-review',
-      errorMessage: 'Repository clone timed out',
-    });
-
-    expect(result).toBeNull();
-    expect(mockSendCodeReviewDisabledEmail).not.toHaveBeenCalled();
-  });
-
-  it('does not count other owners, other platforms, or yesterday for clone timeout threshold', async () => {
-    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
-    const otherUser = await insertTestUser();
-    extraUserIds.push(otherUser.id);
-    const errorMessage = 'Repository clone timed out';
-    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
-
-    const triggeringReviewId = await seedFailedReview({ errorMessage });
-    await seedFailedReview({ ownerId: otherUser.id, errorMessage });
-    await seedFailedReview({ platform: 'gitlab', errorMessage });
-    await seedFailedReview({ errorMessage, completedAt: yesterday });
-
-    const result = await disableCodeReviewForRepeatedCloneTimeoutsToday({
-      owner,
-      platform: 'github',
-      reviewId: triggeringReviewId,
-      errorMessage,
-    });
-
-    const config = await getStoredConfig();
-    expect(result).toBeNull();
-    expect(config?.is_enabled).toBe(true);
-    expect(mockSendCodeReviewDisabledEmail).not.toHaveBeenCalled();
   });
 });

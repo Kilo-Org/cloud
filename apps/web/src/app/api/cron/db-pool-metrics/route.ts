@@ -49,6 +49,7 @@ async function scrapeDatabase(
   });
 
   if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
     const error = `HTTP ${response.status} from ${label} (${ref})`;
     captureException(new Error(error));
     return { metrics: null, error };

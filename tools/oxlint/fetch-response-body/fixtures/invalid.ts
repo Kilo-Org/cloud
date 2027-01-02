@@ -5,6 +5,7 @@ declare const flag: boolean;
 declare const otherStream: ReadableStream;
 declare const otherResponse: Response;
 declare function risky(): Promise<void>;
+declare function wrapInSafeResponse(response: Response): Response;
 
 export async function returnsBeforeUsingResponse() {
   const response = await fetch(url);
@@ -214,4 +215,16 @@ export async function injectedFetchImplEarlyThrow(fetchImpl: typeof fetch) {
   const response = await fetchImpl(url);
   if (!response.ok) throw new Error('request failed'); // reported
   return response;
+}
+
+export async function routeHandlerNonOkEarlyReturn() {
+  const response = await fetch(url);
+  if (!response.ok) return new Response('unavailable', { status: 503 }); // reported
+  return new Response(response.body);
+}
+
+export async function routeHandlerNonOkEarlyReturnThroughUnknownWrapper() {
+  const response = await fetch(url);
+  if (!response.ok) return new Response('unavailable', { status: 503 }); // reported
+  return wrapInSafeResponse(response); // reported
 }

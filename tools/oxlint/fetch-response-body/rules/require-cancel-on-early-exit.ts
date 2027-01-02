@@ -591,6 +591,19 @@ function returnsResponse(
       );
     });
   }
+  if (value.type === 'CallExpression') {
+    const callee = unwrap(value.callee);
+    const isSafeResponseWrapper =
+      (callee.type === 'Identifier' && callee.name === 'wrapInSafeNextResponse') ||
+      (callee.type === 'MemberExpression' &&
+        memberPropertyName(callee) === 'wrapInSafeNextResponse');
+    return (
+      isSafeResponseWrapper &&
+      value.arguments.some(
+        argument => argument.type !== 'SpreadElement' && isResponseRef(argument, target)
+      )
+    );
+  }
   return false;
 }
 

@@ -131,6 +131,7 @@ export async function POST(request: NextRequest) {
   }
   if (!response.ok) {
     reportSiteverifyHttpError(response.status);
+    await response.body?.cancel().catch(() => undefined);
     return NextResponse.json({ error: 'Turnstile verification unavailable' }, { status: 503 });
   }
   let verification: unknown;

@@ -311,6 +311,31 @@ describe('SystemSearchIndexSync', () => {
     detach();
   });
 
+  it('keeps a denied source evicted across later syncs while a stale success remains cached', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    const finding = findingSearchDocument({ id: 'f-1', title: 'Cached item' }, 'personal');
+    bridge.index.set(finding.id, finding);
+    queryClient.setQueryData(
+      [['securityAgent', 'listFindings'], { type: 'query' }, { status: 'open', limit: 1 }],
+      findingsPayload('f-1')
+    );
+    const { sync } = createSync(harness, bridge, queryClient);
+    const detach = sync.attach();
+
+    denyFindingsQuery(queryClient, FINDINGS_KEY);
+    queryClient.removeQueries({ queryKey: FINDINGS_KEY, exact: true });
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await sync.getRunQueue();
+    expect(bridge.index.has(finding.id)).toBe(false);
+
+    await expect(sync.syncNow()).resolves.toBe('skipped');
+    expect(bridge.index.has(finding.id)).toBe(false);
+    detach();
+  });
+
   it('retains a denied findings source for retry after a failed apply', async () => {
     vi.useFakeTimers();
     const bridge = createBridge({ failFirstApply: true });

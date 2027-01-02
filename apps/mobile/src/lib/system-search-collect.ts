@@ -1013,12 +1013,11 @@ export function deniedFindingsSource(queryKey: readonly unknown[]): string | nul
 /**
  * Tracks findings scopes whose cached queries were denied by the server, so a
  * sync that runs after React Query dropped an inactive denied entry still
- * evicts that scope. Entries are fenced by auth epoch and numbered so a failed
- * apply can retry a denial without losing a newer one that arrived meanwhile.
+ * evicts that scope. Entries are fenced by auth epoch and cleared only by a
+ * later success for the source, an auth epoch change, or detach.
  */
 export class DeniedFindingsSources {
-  private readonly entries = new Map<string, { epoch: number; sequence: number }>();
-  private sequence = 0;
+  private readonly entries = new Map<string, number>();
 
   record(event: QueryCacheNotifyEvent): void {
     if (event.type !== 'updated') {
@@ -1050,24 +1049,16 @@ export class DeniedFindingsSources {
   }
 
   prune(epoch: number): void {
-    for (const [source, entry] of this.entries) {
-      if (entry.epoch !== epoch) {
+    for (const [source, entryEpoch] of this.entries) {
+      if (entryEpoch !== epoch) {
         this.entries.delete(source);
       }
     }
   }
 
-  snapshot(epoch: number): Map<string, number> {
+  snapshot(epoch: number): Set<string> {
     this.prune(epoch);
-    return new Map([...this.entries].map(([source, entry]) => [source, entry.sequence]));
-  }
-
-  acknowledge(snapshot: ReadonlyMap<string, number>): void {
-    for (const [source, sequence] of snapshot) {
-      if (this.entries.get(source)?.sequence === sequence) {
-        this.entries.delete(source);
-      }
-    }
+    return new Set(this.entries.keys());
   }
 
   clear(): void {
@@ -1075,8 +1066,7 @@ export class DeniedFindingsSources {
   }
 
   private markDenied(source: string): void {
-    this.sequence += 1;
-    this.entries.set(source, { epoch: currentAuthEpoch(), sequence: this.sequence });
+    this.entries.set(source, currentAuthEpoch());
   }
 }
 

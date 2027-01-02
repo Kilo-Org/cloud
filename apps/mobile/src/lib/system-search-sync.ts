@@ -331,7 +331,7 @@ export class SystemSearchIndexSync {
         this.deps.fingerprints(),
       ]);
       const observedSources = new Set(documents.observedSources);
-      for (const source of deniedSnapshot.keys()) {
+      for (const source of deniedSnapshot) {
         observedSources.add(source);
       }
       const visibleDocuments =
@@ -368,7 +368,6 @@ export class SystemSearchIndexSync {
       // drifted: the privacy lock clears it while it leaves the index and its
       // ledger alone, so the next run has to re-publish an unchanged plan.
       if (planIsEmpty && applySessions === undefined) {
-        this.deniedFindingsSources.acknowledge(deniedSnapshot);
         return { result: 'skipped', synced: true };
       }
       let changed = false;
@@ -413,7 +412,6 @@ export class SystemSearchIndexSync {
           };
         }
       }
-      this.deniedFindingsSources.acknowledge(deniedSnapshot);
       return { result: changed ? 'applied' : 'skipped', synced: true };
     } catch (error) {
       // The native ledger advances only on success, so the next trigger

@@ -29,11 +29,10 @@ export type EndUtsBrowserSessionsOptions = {
 
 /**
  * Whether a sign-out must have UTS end the account's browser sessions before it rotates the local
- * pepper. A deployment with the account copy or the legacy authority holds a UTS copy to end, and
- * so does any registered deployment this sign-out can reach: in production and staging that is
- * always configured, while local development and tests have no connection without a local STS.
- * The one deployment that skips the confirmation is therefore a rollback with no reachable UTS,
- * where the local pepper rotation is the whole sign-out.
+ * pepper: true exactly when the deployment serves UTS browser sessions, i.e.
+ * `utsBrowserSessionServingEnvironment()` names an environment (confirmed production or local
+ * development). Unregistered deployments serve none, so the local pepper rotation is the whole
+ * sign-out there.
  */
 export function requiresUtsSignOutConfirmation(): boolean {
   return utsBrowserSessionServingEnvironment() !== null;

@@ -20,6 +20,8 @@ import {
   controlPlaneAnswersSchema,
   SANDBOX_COMMAND_LIMITS,
   SANDBOX_FILE_MODE_MAX,
+  SANDBOX_FILE_PATH_MAX_LENGTH,
+  isForbiddenWorkspacePathComponent,
   sandboxCommandFields,
 } from '../shared/control-plane-protocol.js';
 import { sandboxTerminalSizeSchema } from '../shared/sandbox-terminal-protocol.js';
@@ -34,6 +36,9 @@ import {
 /** The clean public vocabulary of the `/v1` API. No internal provider or harness names leak. */
 export const sandboxProviderSchema = z.enum(PUBLIC_SANDBOX_PROVIDERS);
 /** A sandbox read can still report a workspace placed on the retired Vercel compute. */
+/** Public HTTP directory listing page cap; the internal protocol allows up to 1000. */
+const PUBLIC_FILE_LIST_LIMIT_MAX = 200;
+
 const storedSandboxProviderSchema = z.enum(STORED_SANDBOX_PROVIDERS);
 export const sandboxSizeSchema = z.enum(SANDBOX_SIZES);
 export const sandboxStatusSchema = z.enum([
@@ -59,7 +64,11 @@ export const repositorySchema = z
         'expected a repository path with at least owner/name'
       )
       .refine(
-        value => value.split('/').every(segment => segment !== '.' && segment !== '..'),
+        value =>
+          value
+            .split('/')
+            .filter(segment => segment !== '')
+            .every(segment => !isForbiddenWorkspacePathComponent(segment)),
         'repository path segments must not be . or ..'
       ),
     branch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
@@ -127,7 +136,7 @@ export const signalSchema = z
 
 export const fileQuerySchema = z
   .strictObject({
-    path: z.string().min(1).max(1024),
+    path: z.string().min(1).max(SANDBOX_FILE_PATH_MAX_LENGTH),
     /** `create` fails when the file exists; `overwrite` replaces it; `append` appends. */
     fileMode: z.enum(['create', 'overwrite', 'append']).optional(),
     mode: z
@@ -142,14 +151,14 @@ export const fileQuerySchema = z
   .describe('One workspace file path');
 
 export const fileReadQuerySchema = z
-  .strictObject({ path: z.string().min(1).max(1024) })
+  .strictObject({ path: z.string().min(1).max(SANDBOX_FILE_PATH_MAX_LENGTH) })
   .describe('One workspace file path');
 
 export const fileListQuerySchema = z
   .strictObject({
-    path: z.string().max(1024).optional(),
+    path: z.string().max(SANDBOX_FILE_PATH_MAX_LENGTH).optional(),
     cursor: z.string().max(512).optional(),
-    limit: z.coerce.number().int().min(1).max(200).optional(),
+    limit: z.coerce.number().int().min(1).max(PUBLIC_FILE_LIST_LIMIT_MAX).optional(),
   })
   .describe('One directory listing page');
 

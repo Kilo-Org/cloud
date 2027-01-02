@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderRuntimeBootstrap } from './runtime-bootstrap.js';
+import type * as StartupFailureModule from './startup-failure.js';
 import { RUNTIME_BUN_PATH } from '../shared/runtime-distribution.js';
 import {
   RUNTIME_DESCRIPTOR_MAX_BYTES,
@@ -164,5 +165,75 @@ describe('runtime release descriptor', () => {
       expect(new TextEncoder().encode(argument).byteLength).toBeLessThan(128 * 1024);
     const syntax = spawnSync('/bin/sh', ['-n'], { input: script, encoding: 'utf8' });
     expect(syntax.status, syntax.stderr).toBe(0);
+  });
+
+  it('derives the bootstrap diagnostic contract from the canonical startup-failure exports', async () => {
+    const sentinels = {
+      lockStates: ['lock_a', 'lock_b', 'lock_c', 'lock_d'],
+      stages: [
+        'stage_prepare',
+        'stage_compatible',
+        'stage_collect',
+        'stage_archive',
+        'stage_extract',
+        'stage_release',
+        'stage_link',
+        'stage_preflight',
+        'stage_lock',
+        'stage_install',
+        'stage_supervisor',
+        'stage_probe',
+      ],
+      unknown: 'unknown_sentinel',
+      lockHolderPidMax: 987_654_321,
+    };
+    const contract = {
+      lockStates: sentinels.lockStates,
+      lockHolderCommands: ['holder_sentinel', sentinels.unknown],
+      stages: [...sentinels.stages, sentinels.unknown],
+      causeCodes: ['CAUSE_SENTINEL', sentinels.unknown],
+      lockHolderPidMax: sentinels.lockHolderPidMax,
+    };
+    vi.resetModules();
+    vi.doMock('./startup-failure.js', async importOriginal => {
+      const actual = await importOriginal<typeof StartupFailureModule>();
+      return {
+        ...actual,
+        STARTUP_FAILURE_LOCK_STATES: sentinels.lockStates,
+        STARTUP_FAILURE_STAGES: sentinels.stages,
+        STARTUP_FAILURE_UNKNOWN: sentinels.unknown,
+        STARTUP_FAILURE_DIAGNOSTIC_CONTRACT: contract,
+      };
+    });
+    try {
+      const { renderRuntimeBootstrap: renderWithSentinels } =
+        await import('./runtime-bootstrap.js');
+      const command = renderWithSentinels({
+        descriptor: JSON.stringify(descriptor()),
+        artifactBaseUrl: 'https://runtime.example.com/artifacts',
+        reportUrl: 'https://runtime.example.com/startup',
+        allocationId: 'allocation_test',
+        grant: 'runtime-test-grant',
+        deadlineAt: Date.now() + 300_000,
+      });
+      const script = command.argv[2] ?? '';
+      for (const value of [
+        ...sentinels.lockStates,
+        ...sentinels.stages,
+        sentinels.unknown,
+        'holder_sentinel',
+        'CAUSE_SENTINEL',
+        String(sentinels.lockHolderPidMax),
+      ]) {
+        expect(script).toContain(value);
+      }
+      expect(script).not.toContain('4194304');
+      expect(script).not.toContain("step('prepare')");
+      const syntax = spawnSync('/bin/sh', ['-n'], { input: script, encoding: 'utf8' });
+      expect(syntax.status, syntax.stderr).toBe(0);
+    } finally {
+      vi.doUnmock('./startup-failure.js');
+      vi.resetModules();
+    }
   });
 });

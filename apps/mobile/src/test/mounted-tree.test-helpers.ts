@@ -1,5 +1,22 @@
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 
+export function collectText(node: ReactTestInstance): string {
+  const texts: string[] = [];
+  const walk = (instance: ReactTestInstance): void => {
+    for (const child of instance.children) {
+      if (typeof child === 'string') {
+        texts.push(child);
+      } else if (typeof child === 'number') {
+        texts.push(String(child));
+      } else {
+        walk(child);
+      }
+    }
+  };
+  walk(node);
+  return texts.join(' ');
+}
+
 export function findAll(root: ReactTestInstance, type: string): ReactTestInstance[] {
   return root.findAll(node => typeof node.type === 'string' && node.type === type);
 }

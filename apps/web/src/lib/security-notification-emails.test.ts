@@ -97,6 +97,32 @@ describe('Security Agent notification emails', () => {
     expect(html).toContain('href="https://app.example.test/security-agent/config?tab=sla"');
   });
 
+  it('falls back to medium styling for unknown and inherited severity names', () => {
+    const fallbackStyle =
+      'border: 1px solid #fde68a; border-radius: 999px; background: #fef3c7; color: #854d0e';
+
+    for (const severity of ['unknown', 'constructor', 'toString', '__proto__']) {
+      const html = renderTemplate('securityFindingNew', {
+        ...securityFindingTemplateVars({
+          severity,
+          repositoryName: 'acme/api',
+          findingTitle: 'Unexpected severity value',
+          description: null,
+          cveId: null,
+          ghsaId: null,
+          cvssScore: null,
+          actionUrl: 'https://app.example.test/security-agent/findings',
+          manageNotificationsUrl:
+            'https://app.example.test/security-agent/config?tab=notifications',
+        }),
+        year: '2026',
+      });
+
+      expect(html).toContain(fallbackStyle);
+      expect(html).not.toContain('undefined');
+    }
+  });
+
   it('renders missing advisory IDs without broken links', () => {
     const html = renderTemplate('securityFindingNew', {
       ...securityFindingTemplateVars({

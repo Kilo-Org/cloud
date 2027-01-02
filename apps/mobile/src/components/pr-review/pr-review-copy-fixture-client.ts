@@ -5,11 +5,11 @@ import {
   type ProviderReviewCapabilities,
 } from '@kilocode/app-shared/provider-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
-import { createTRPCClient, httpLink } from '@trpc/client';
 import { z } from 'zod';
 
 import { reviewOverviewFixture } from '@/components/pr-review/pr-review-overview-copy-fixture';
 import {
+  createFixtureTrpcClient,
   fixtureErrorResponse,
   fixtureResponse,
 } from '@/components/pr-review/pr-review-fixture-http';
@@ -197,62 +197,54 @@ function fixtureFilesPage(url: string, surface: string | undefined) {
  * every other surface answers a loaded read.
  */
 export function createFixtureClient(surface: string | undefined) {
-  return createTRPCClient<MobileRouter>({
-    links: [
-      httpLink({
-        // The fixture never reaches the network: the fetch below answers every
-        // read, so this marker only names which client answered it. The base
-        // lets the read below parse the query off the relative URL the link
-        // builds from that marker.
-        url: FIXTURE_URL,
-        fetch: async (input, init) => {
-          await Promise.resolve();
-          const url = input instanceof Request ? input.url : input.toString();
-          if (init?.method !== 'GET') {
-            throw new Error(FIXTURE_WRITE_REFUSED);
-          }
-          if (url.includes('/githubPrReview.getPullRequest')) {
-            return fixtureResponse(githubOverview(surface));
-          }
-          // The provider route shape's reads. The screens normalize these
-          // through the seam, so the provider arm paints the same cards.
-          if (url.includes('/providerReview.getPullRequest')) {
-            return fixtureResponse(providerSummary);
-          }
-          if (url.includes('/providerReview.getMergeState')) {
-            return fixtureResponse(providerMergeState);
-          }
-          if (url.includes('/providerReview.getCapabilities')) {
-            return fixtureResponse(gitlabCapabilities);
-          }
-          if (url.includes('/providerReview.listFiles')) {
-            return fixtureResponse(fixtureFilesPage(url, surface));
-          }
-          if (url.includes('/githubPrReview.listChecks')) {
-            return surface === 'checks-not-available'
-              ? fixtureErrorResponse({
-                  path: 'githubPrReview.listChecks',
-                  message: 'No checks endpoint for this ref',
-                  code: 'NOT_FOUND',
-                  httpStatus: 404,
-                })
-              : fixtureResponse(checks);
-          }
-          if (url.includes('/githubPrReview.listFiles')) {
-            return fixtureResponse(fixtureFilesPage(url, surface));
-          }
-          if (url.includes('/user.getMe')) {
-            return fixtureResponse({
-              success: true,
-              id: 'review-copy-fixture',
-              email: 'review-copy@example.com',
-              isAdmin: false,
-            } satisfies RouterOutputs['user']['getMe']);
-          }
-          throw new Error('Read not provided by review copy fixture');
-        },
-      }),
-    ],
+  return createFixtureTrpcClient({
+    // The fixture never reaches the network: the responder below answers every
+    // read, so this marker only names which client answered it. The base lets
+    // the read below parse the query off the relative URL the link builds from
+    // that marker.
+    url: FIXTURE_URL,
+    writeError: FIXTURE_WRITE_REFUSED,
+    respond: url => {
+      if (url.includes('/githubPrReview.getPullRequest')) {
+        return fixtureResponse(githubOverview(surface));
+      }
+      // The provider route shape's reads. The screens normalize these
+      // through the seam, so the provider arm paints the same cards.
+      if (url.includes('/providerReview.getPullRequest')) {
+        return fixtureResponse(providerSummary);
+      }
+      if (url.includes('/providerReview.getMergeState')) {
+        return fixtureResponse(providerMergeState);
+      }
+      if (url.includes('/providerReview.getCapabilities')) {
+        return fixtureResponse(gitlabCapabilities);
+      }
+      if (url.includes('/providerReview.listFiles')) {
+        return fixtureResponse(fixtureFilesPage(url, surface));
+      }
+      if (url.includes('/githubPrReview.listChecks')) {
+        return surface === 'checks-not-available'
+          ? fixtureErrorResponse({
+              path: 'githubPrReview.listChecks',
+              message: 'No checks endpoint for this ref',
+              code: 'NOT_FOUND',
+              httpStatus: 404,
+            })
+          : fixtureResponse(checks);
+      }
+      if (url.includes('/githubPrReview.listFiles')) {
+        return fixtureResponse(fixtureFilesPage(url, surface));
+      }
+      if (url.includes('/user.getMe')) {
+        return fixtureResponse({
+          success: true,
+          id: 'review-copy-fixture',
+          email: 'review-copy@example.com',
+          isAdmin: false,
+        } satisfies RouterOutputs['user']['getMe']);
+      }
+      throw new Error('Read not provided by review copy fixture');
+    },
   });
 }
 

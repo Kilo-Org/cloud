@@ -2,10 +2,7 @@ import type { Context } from 'hono';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { z } from 'zod';
 import { FEED_REFRESH_AFTER_MS, MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
-import {
-  CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
-  isInteractiveUserUtsGrant,
-} from '@kilocode/uts-contracts';
+import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
@@ -14,8 +11,9 @@ import { ssoOrganizationIdSchema } from '@kilocode/worker-utils/kilo-token';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
-import { createUtsUserGate, userBearerFamily, type UtsUserRoute } from '@kilocode/worker-uts-auth';
+import { userBearerFamily } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
+import { cloudAgentGate } from '../uts/cloud-agent-gate.js';
 import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
 import type { HostedTenant } from '../hosted-tenant.js';
 import { logger } from '../logger.js';
@@ -85,27 +83,6 @@ const personalOnlyOperations: ReadonlySet<string> = new Set([
   'GET /trpc/getHostedTurnResult',
   'POST /trpc/send',
 ]);
-
-const scopes = {
-  read: CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
-  write: 'cloud-agent-next:sessions.write',
-  delete: 'cloud-agent-next:sessions.delete',
-} as const;
-
-// A request that names no organization needs a personal token. One that names an organization
-// needs a token bound to it: the mint checked the membership, and the gate compares the claim
-// with the request, so the derived credential only ever carries a verified organization.
-const gate = createUtsUserGate({
-  audience: CLOUD_AGENT_NEXT_AUDIENCE,
-  routes: {
-    read: { scope: scopes.read, requiresSession: true, org: 'forbidden' },
-    write: { scope: scopes.write, requiresSession: true, org: 'forbidden' },
-    delete: { scope: scopes.delete, requiresSession: true, org: 'forbidden' },
-    'read.org': { scope: scopes.read, requiresSession: true, org: 'required' },
-    'write.org': { scope: scopes.write, requiresSession: true, org: 'required' },
-    'delete.org': { scope: scopes.delete, requiresSession: true, org: 'required' },
-  } satisfies Record<string, UtsUserRoute>,
-});
 
 type CallerRoute = {
   method: 'GET' | 'POST';
@@ -274,10 +251,19 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
   try {
     const feedEnv = cloudAgentFeedEnv(c.env);
     const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
+    // A request that names no organization needs a personal grant. One that names an organization
+    // needs a grant bound to it: the mint checked the membership, and the gate compares the claim
+    // with the request, so the derived authorization only ever carries a verified organization.
     const decision =
       requestOrg === undefined
-        ? await gate.decide(token, feedEnv, route.access, waitUntil)
-        : await gate.decide(token, feedEnv, `${route.access}.org`, waitUntil, requestOrg);
+        ? await cloudAgentGate.decide(token, feedEnv, `sessions.${route.access}`, waitUntil)
+        : await cloudAgentGate.decide(
+            token,
+            feedEnv,
+            `sessions.${route.access}.org`,
+            waitUntil,
+            requestOrg
+          );
     if (decision.kind === 'refused') {
       logRefusal(route.label, decision.reason);
       return decision.response;
@@ -446,7 +432,8 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
           response,
           decision.claims.exp * 1000,
           async () =>
-            (await gate.checkTokenRecord(record, feedEnv, waitUntil)).ok && (await liveAccess())
+            (await cloudAgentGate.checkTokenRecord(record, feedEnv, waitUntil)).ok &&
+            (await liveAccess())
         ),
     };
   } catch {

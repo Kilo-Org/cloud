@@ -9,6 +9,7 @@ import {
 } from '../../shared/control-plane-protocol.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import migrations from './drizzle/migrations.js';
+import { createSqliteStorage } from './sqlite-test-storage.js';
 import {
   abandonSandboxProcesses,
   acknowledgeSandboxProcessSignal,
@@ -62,33 +63,12 @@ async function sqliteFixture() {
   onTestFinished(() => sqlite.close());
   const statements: Array<{ sql: string; params: SQLInputValue[] }> = [];
   const transactions = { count: 0 };
-  const storage = {
-    sql: {
-      exec(query: string, ...params: SQLInputValue[]) {
-        statements.push({ sql: query, params });
-        const statement = sqlite.prepare(query);
-        const columns = statement.columns();
-        const rows = statement.all(...params);
-        return {
-          toArray: () => rows,
-          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
-          [Symbol.iterator]: () => rows[Symbol.iterator](),
-        };
-      },
-    },
-    transactionSync<T>(action: () => T): T {
+  const storage = createSqliteStorage(sqlite, {
+    onExec: (query, params) => statements.push({ sql: query, params }),
+    onTransaction: () => {
       transactions.count += 1;
-      sqlite.exec('BEGIN');
-      try {
-        const result = action();
-        sqlite.exec('COMMIT');
-        return result;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
     },
-  } as unknown as DurableObjectStorage;
+  });
   const db = drizzle(storage);
   await migrate(db, migrations);
   statements.length = 0;

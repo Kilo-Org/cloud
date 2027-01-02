@@ -77,7 +77,6 @@ export function NewSessionPromptClone({
         isLoadingModels={isLoadingModels}
         modelLocked={modelLocked}
         modelLockLabel={modelLockLabel}
-        wrap
       />
       {/* The full error above owns a failed catalog. This one is the model row's
           own state: the catalog answered, the organization default did not. */}

@@ -803,6 +803,11 @@ describe('reuse statements on production migrations', () => {
   }
 
   it('walks settled runs newest-first and seeks each run by its row primary key', () => {
+    for (const statement of [PRIOR_CASE_RESULTS_REUSE_SQL, PRIOR_PENDING_OUTPUTS_REUSE_SQL]) {
+      expect(statement.match(/minimum_prompt_revisions AS MATERIALIZED/g)).toHaveLength(1);
+      expect(statement.match(/\bjson_each\s*\(/g) ?? []).toHaveLength(1);
+      expect(statement).not.toContain('json_type');
+    }
     const casesPlan = plan(PRIOR_CASE_RESULTS_REUSE_SQL);
     const pendingPlan = plan(PRIOR_PENDING_OUTPUTS_REUSE_SQL);
     for (const statementPlan of [casesPlan, pendingPlan]) {

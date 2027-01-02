@@ -10,7 +10,15 @@
 // eslint-disable-next-line import/no-nodejs-modules -- Test-only helper: these suites run under Node, never in the app bundle
 import { execFileSync } from 'node:child_process';
 // eslint-disable-next-line import/no-nodejs-modules -- Test-only helper: these suites run under Node, never in the app bundle
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+// eslint-disable-next-line import/no-nodejs-modules -- Test-only helper: these suites run under Node, never in the app bundle
+import { tmpdir } from 'node:os';
+// eslint-disable-next-line import/no-nodejs-modules -- Test-only helper: these suites run under Node, never in the app bundle
+import { join } from 'node:path';
+// eslint-disable-next-line import/no-nodejs-modules -- Test-only helper: these suites run under Node, never in the app bundle
+import { fileURLToPath, type URL } from 'node:url';
+
+import { expect } from 'vitest';
 
 export type SwiftToolchain = readonly [command: string, ...compilerArgs: string[]];
 
@@ -28,5 +36,32 @@ export function swiftToolchain(): SwiftToolchain | undefined {
     return darwin ? ['xcrun', 'swiftc'] : ['swiftc'];
   } catch {
     return undefined;
+  }
+}
+
+export type SwiftCheck = {
+  readonly prefix: string;
+  readonly binaryName: string;
+  readonly sources: readonly URL[];
+  readonly expectedOutput?: string;
+};
+
+export function runSwiftChecks(
+  [command, ...compilerArgs]: SwiftToolchain,
+  { prefix, binaryName, sources, expectedOutput = 'all checks passed' }: SwiftCheck
+): void {
+  const directory = mkdtempSync(join(tmpdir(), prefix));
+  const binary = join(directory, binaryName);
+  try {
+    execFileSync(command, [
+      ...compilerArgs,
+      '-parse-as-library',
+      ...sources.map(source => fileURLToPath(source)),
+      '-o',
+      binary,
+    ]);
+    expect(execFileSync(binary, { encoding: 'utf8' })).toContain(expectedOutput);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
 }

@@ -1,7 +1,31 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createBoundedOutputSpool, parseAgentScopes } from './local-agent-session';
+import {
+  createBoundedOutputSpool,
+  listFilesRecursive,
+  parseAgentScopes,
+} from './local-agent-session';
+
+describe('listFilesRecursive', () => {
+  it('returns an empty list for a missing directory and propagates non-ENOENT errors', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'kfactory-agent-files-'));
+    const filePath = path.join(dir, 'plain-file');
+    writeFileSync(filePath, 'content');
+    try {
+      expect(listFilesRecursive(path.join(dir, 'missing'))).toEqual([]);
+      let caught: unknown;
+      try {
+        listFilesRecursive(filePath);
+      } catch (error) {
+        caught = error;
+      }
+      expect((caught as NodeJS.ErrnoException | undefined)?.code).toBe('ENOTDIR');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('parseAgentScopes', () => {
   it('defaults to both scopes and accepts comma-separated scope names', () => {

@@ -294,12 +294,12 @@ export const DYNAMIC_COUNTED_KEYS = new Map([
     },
   ],
   [
-    'kilo.statusKey',
+    'view.statusKey',
     {
       keys: MCP_STATUS_KEYS,
       source: 'apps/mobile/src/components/chat/mcp-settings-state.ts',
       declaration: 'McpStatusKey',
-      reason: 'the same McpStatusKey union through kiloServerRow',
+      reason: 'every member of the McpStatusKey union through KiloMcpSection view prop',
     },
   ],
   [

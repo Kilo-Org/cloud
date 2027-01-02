@@ -24,6 +24,8 @@ import {
   type SystemSearchCollection,
 } from '@/lib/system-search-collect';
 import {
+  documentsContainClosedOrganization,
+  organizationIdsOfDocuments,
   planRemovesClosedOrganizationDocument,
   planSystemSearchUpdate,
   type SystemSearchDocument,
@@ -192,6 +194,12 @@ export class SystemSearchIndexSync {
    * settled sessions read; this keeps the clear retryable until it lands.
    */
   private pendingEmptyCatalogClearEpoch: number | null = null;
+  /**
+   * The organization ids observed in this auth epoch whose titles may still be
+   * in the device catalog. Kept across detach so re-attaching to an account
+   * that lost an organization still has evidence to clear the catalog.
+   */
+  private knownCatalogOrganizations: { epoch: number; organizations: Set<string> } | null = null;
 
   constructor(deps: SystemSearchSyncDeps) {
     // Copy the inputs so a caller cannot retarget this owner by changing them.
@@ -438,6 +446,12 @@ export class SystemSearchIndexSync {
       ) {
         this.pendingEmptyCatalogClearEpoch = null;
       }
+      if (
+        this.knownCatalogOrganizations !== null &&
+        this.knownCatalogOrganizations.epoch !== epoch
+      ) {
+        this.knownCatalogOrganizations = null;
+      }
       if (!this.deps.isEnabled()) {
         return { result: 'skipped', synced: false };
       }
@@ -508,20 +522,40 @@ export class SystemSearchIndexSync {
       // cold launch, or the list entry a rename dropped while it refetches).
       // The device keeps the titles it already stored: replacing them with the
       // none this run saw would break every saved shortcut that names one.
-      // The one exception is when the plan removes an indexed entry from a
-      // closed organization scope: that evidence is strong enough to clear the
-      // catalog too, so revoked organization titles do not stay exposed.
+      // The exception is any evidence the account lost an organization: an
+      // indexed removal from a closed scope, a cached document still naming
+      // one, or an organization observed earlier in this auth epoch that the
+      // settled membership list no longer names.
+      const knownOrganizations = this.knownCatalogOrganizations?.organizations;
+      const accessibleOrganizations = documents.accessibleOrganizations;
+      const revokedKnownOrganization =
+        knownOrganizations !== undefined &&
+        accessibleOrganizations !== null &&
+        [...knownOrganizations].some(
+          organizationId => !accessibleOrganizations.has(organizationId)
+        );
       const closedOrganizationRemoved =
         plan !== null &&
         documents.sessions === null &&
         planRemovesClosedOrganizationDocument({
           indexed,
           remove: plan.remove,
-          accessibleOrganizations: documents.accessibleOrganizations,
+          accessibleOrganizations,
+        });
+      const closedOrganizationInDocuments =
+        documents.sessions === null &&
+        documentsContainClosedOrganization({
+          documents: documents.documents,
+          accessibleOrganizations,
         });
       const catalog =
         documents.sessions ??
-        (closedOrganizationRemoved || this.pendingEmptyCatalogClearEpoch === epoch ? [] : null);
+        (closedOrganizationRemoved ||
+        closedOrganizationInDocuments ||
+        revokedKnownOrganization ||
+        this.pendingEmptyCatalogClearEpoch === epoch
+          ? []
+          : null);
       // An empty catalog is an authoritative clear, whether it came from a
       // settled empty read or from an organization the account can no longer
       // open. Remember it until the device actually accepts the clear: the
@@ -529,6 +563,21 @@ export class SystemSearchIndexSync {
       // refused write must still be retried.
       if (catalog?.length === 0) {
         this.pendingEmptyCatalogClearEpoch = epoch;
+      }
+      let nextKnownCatalogOrganizations: { epoch: number; organizations: Set<string> } | null =
+        null;
+      if (accessibleOrganizations !== null) {
+        nextKnownCatalogOrganizations = {
+          epoch,
+          organizations: new Set(accessibleOrganizations),
+        };
+      } else if (documents.sessions !== null) {
+        const merged =
+          knownOrganizations === undefined ? new Set<string>() : new Set(knownOrganizations);
+        for (const organizationId of organizationIdsOfDocuments(documents.documents)) {
+          merged.add(organizationId);
+        }
+        nextKnownCatalogOrganizations = { epoch, organizations: merged };
       }
       if (applySessions !== undefined && catalog !== null) {
         const catalogOutcome = await this.publishSessionCatalog({
@@ -541,6 +590,16 @@ export class SystemSearchIndexSync {
           return { result: changed ? 'applied' : 'skipped', synced: false };
         }
         changed = catalogOutcome === 'published' || changed;
+      }
+      // Only drop the revoked organization ids once the device accepted the
+      // replacement catalog (or no replacement was needed). A failed, refused
+      // or stale publish leaves the old titles on the device, so the previous
+      // memberships stay as evidence that a later run still has to clear them.
+      if (
+        nextKnownCatalogOrganizations !== null &&
+        (catalog === null || applySessions !== undefined)
+      ) {
+        this.knownCatalogOrganizations = nextKnownCatalogOrganizations;
       }
       return { result: changed ? 'applied' : 'skipped', synced: !indexWithheld };
     } catch (error) {

@@ -191,7 +191,8 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   if (creationGuardRef.current === null) {
     creationGuardRef.current = createFirstChatCreationGuard();
   }
-  const { createLocalSession, discardedPrompt, clearDiscardedPrompt } = useLocalSessions();
+  const { restored, createLocalSession, discardedPrompt, clearDiscardedPrompt } =
+    useLocalSessions();
   const [isGitHubIdentityHintDismissed, setIsGitHubIdentityHintDismissed] = useState<
     boolean | null
   >(null);
@@ -1304,6 +1305,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     attachmentUpload.attachments,
   ]);
   const isFormValid =
+    restored &&
     !draftRetired &&
     prompt.trim().length > 0 &&
     sessionEnvironment.selection.status !== 'loading' &&
@@ -1318,7 +1320,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     !attachmentUpload.hasUploadingAttachments;
 
   const handleStartSession = useCallback(() => {
-    if (draftRetiredRef.current) return;
+    if (!restored || draftRetiredRef.current) return;
     const guard = creationGuardRef.current;
     if (!guard || !guard.tryBegin()) return;
 
@@ -1471,6 +1473,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     variant,
     organizationId,
     prompt,
+    restored,
     router,
     selectedPlatform,
     selectedRepo,

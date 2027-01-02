@@ -583,6 +583,36 @@ describe('buildRoutingConstraints', () => {
       promptTokensEstimate: 12345,
     });
   });
+
+  it('omits non-integer, non-finite, and non-positive prompt tokens', () => {
+    expect(buildRoutingConstraints({ promptTokensEstimate: 1.5 })).toBeUndefined();
+    expect(buildRoutingConstraints({ promptTokensEstimate: Infinity })).toBeUndefined();
+    expect(buildRoutingConstraints({ promptTokensEstimate: Number.NaN })).toBeUndefined();
+    expect(
+      buildRoutingConstraints({ requiredInputModalities: ['image'], promptTokensEstimate: 1.5 })
+    ).toEqual({ requiredInputModalities: ['image'] });
+  });
+
+  it('filters blank modality strings and omits the field when none remain', () => {
+    expect(buildRoutingConstraints({ requiredInputModalities: ['', '   '] })).toBeUndefined();
+    expect(buildRoutingConstraints({ requiredInputModalities: ['image', '', '  '] })).toEqual({
+      requiredInputModalities: ['image'],
+    });
+  });
+
+  it('produces constraints accepted by RoutingConstraintsSchema for odd inputs', () => {
+    for (const input of [
+      { promptTokensEstimate: 1.5 },
+      { promptTokensEstimate: Infinity },
+      { requiredInputModalities: ['image', ''] },
+      { requiredInputModalities: ['   '], promptTokensEstimate: -2 },
+    ]) {
+      const constraints = buildRoutingConstraints(input);
+      if (constraints !== undefined) {
+        expect(RoutingConstraintsSchema.parse(constraints)).toEqual(constraints);
+      }
+    }
+  });
 });
 
 describe('MirrorPayloadSchema with routing constraints', () => {

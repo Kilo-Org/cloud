@@ -70,13 +70,18 @@ export function buildRoutingConstraints(input: {
   requiredInputModalities?: string[];
   promptTokensEstimate?: number;
 }): RoutingConstraints | undefined {
-  const hasModalities = (input.requiredInputModalities?.length ?? 0) > 0;
+  const requiredInputModalities =
+    input.requiredInputModalities?.filter(modality => modality.trim().length > 0) ?? [];
+  const hasModalities = requiredInputModalities.length > 0;
+  const promptTokensEstimate = input.promptTokensEstimate;
   const hasPromptTokensEstimate =
-    input.promptTokensEstimate !== undefined && input.promptTokensEstimate > 0;
+    promptTokensEstimate !== undefined &&
+    Number.isInteger(promptTokensEstimate) &&
+    promptTokensEstimate > 0;
   if (!hasModalities && !hasPromptTokensEstimate) return undefined;
   return {
-    ...(hasModalities ? { requiredInputModalities: input.requiredInputModalities } : {}),
-    ...(hasPromptTokensEstimate ? { promptTokensEstimate: input.promptTokensEstimate } : {}),
+    ...(hasModalities ? { requiredInputModalities } : {}),
+    ...(hasPromptTokensEstimate ? { promptTokensEstimate } : {}),
   };
 }
 

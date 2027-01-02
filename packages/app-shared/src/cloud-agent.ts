@@ -6,6 +6,7 @@ import {
   type AgentVisibilityMode,
 } from '@kilocode/session-ingest-contracts';
 import * as z from 'zod';
+import { hasUserByokAvailable, isFreeModelOption } from './model-data-disclosure';
 
 export {
   AGENT_PERMISSION_ACTIONS,
@@ -209,7 +210,7 @@ export function isFreeOrByokModel(model: {
   isFree?: boolean | undefined;
   hasUserByokAvailable?: boolean | undefined;
 }): boolean {
-  return model.isFree === true || model.hasUserByokAvailable === true;
+  return isFreeModelOption(model) || hasUserByokAvailable(model);
 }
 
 /** Maximum date range for compute charges, shared by the web client clamp and server validation. */

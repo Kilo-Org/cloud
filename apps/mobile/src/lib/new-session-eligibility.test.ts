@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { CLOUD_AGENT_MIN_BALANCE_DOLLARS } from '@kilocode/app-shared/cloud-agent';
 
 import {
+  isModelAllowedWithLimitedAccess,
   resolveNewSessionEligibility,
   resolveNewSessionModelBlock,
 } from './new-session-eligibility';
@@ -50,6 +51,21 @@ describe('resolveNewSessionEligibility', () => {
         minimumBalanceDollars: minimum,
       });
     }
+  });
+});
+
+describe('isModelAllowedWithLimitedAccess', () => {
+  it('allows only free or user-BYOK models', () => {
+    expect(isModelAllowedWithLimitedAccess({ isFree: true, hasUserByokAvailable: false })).toBe(
+      true
+    );
+    expect(isModelAllowedWithLimitedAccess({ isFree: false, hasUserByokAvailable: true })).toBe(
+      true
+    );
+    expect(isModelAllowedWithLimitedAccess({ isFree: false, hasUserByokAvailable: false })).toBe(
+      false
+    );
+    expect(isModelAllowedWithLimitedAccess({})).toBe(false);
   });
 });
 

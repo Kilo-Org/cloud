@@ -21,7 +21,13 @@ export type ModelDataDisclosure = {
   hasUserByokAvailable?: boolean;
 };
 
-export function isFreeModelOption(model: ModelDataDisclosure | undefined) {
+type ModelFreeByokFacts = {
+  id?: string;
+  isFree?: boolean | undefined;
+  hasUserByokAvailable?: boolean | undefined;
+};
+
+export function isFreeModelOption(model: ModelFreeByokFacts | undefined) {
   return model?.isFree === true;
 }
 
@@ -29,7 +35,7 @@ export function mayTrainOnYourPrompts(model: ModelDataDisclosure | undefined) {
   return model?.mayTrainOnYourPrompts === true;
 }
 
-export function hasUserByokAvailable(model: ModelDataDisclosure | undefined) {
+export function hasUserByokAvailable(model: ModelFreeByokFacts | undefined) {
   return model?.hasUserByokAvailable === true;
 }
 

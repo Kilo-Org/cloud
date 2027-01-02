@@ -49,6 +49,13 @@ export function resolveNewSessionEligibility(input: {
   };
 }
 
+/** Whether a model stays selectable when the account has limited access. */
+export function isModelAllowedWithLimitedAccess(
+  model: Pick<NewSessionEligibilityModelOption, 'isFree' | 'hasUserByokAvailable'>
+): boolean {
+  return isFreeOrByokModel(model);
+}
+
 /**
  * Why a limited-access Cloud Agent session cannot start with the active model,
  * or null when Start stays allowed. Remote targets are never blocked. The

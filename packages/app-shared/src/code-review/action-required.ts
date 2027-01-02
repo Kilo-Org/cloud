@@ -30,20 +30,24 @@ export type CodeReviewActionRequiredState = {
   projectUrl?: string;
 };
 
-const GITLAB_PROJECT_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const GITLAB_PROJECT_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.-]+$/;
+const GITLAB_PROJECT_PATH_SEGMENT_MAX_LENGTH = 255;
+const GITLAB_PROJECT_PATH_MAX_LENGTH = 1024;
 
 export function normalizeGitLabProjectPath(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 255) return undefined;
+  if (!trimmed || trimmed.length > GITLAB_PROJECT_PATH_MAX_LENGTH) return undefined;
   const segments = trimmed.split('/');
   if (segments.length < 2) return undefined;
 
   for (const segment of segments) {
     if (
-      !GITLAB_PROJECT_PATH_SEGMENT_PATTERN.test(segment) ||
-      segment.includes('..') ||
-      segment.endsWith('.')
+      segment.length === 0 ||
+      segment.length > GITLAB_PROJECT_PATH_SEGMENT_MAX_LENGTH ||
+      segment === '.' ||
+      segment === '..' ||
+      !GITLAB_PROJECT_PATH_SEGMENT_PATTERN.test(segment)
     ) {
       return undefined;
     }

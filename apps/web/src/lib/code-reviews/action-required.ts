@@ -497,10 +497,10 @@ async function persistActionRequiredDisable(
 
     const resolvedProjectPath =
       args.platform === 'gitlab' && args.reason === 'gitlab_project_access_required'
-        ? ((gitLabProjectId !== null
+        ? (normalizeGitLabProjectPath(gitLabProject.reviewRepoFullName) ??
+          (gitLabProjectId !== null
             ? readGitLabProjectPathFromConfig(config.config, gitLabProjectId)
             : undefined) ??
-          normalizeGitLabProjectPath(gitLabProject.reviewRepoFullName) ??
           parseGitLabProjectPathFromErrorMessage(args.errorMessage))
         : undefined;
     const normalizedExistingProjectPath =

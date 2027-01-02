@@ -9,6 +9,10 @@ import {
 } from '@kilocode/app-shared/code-review';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
+import {
+  isUnsafeHostname,
+  stripIpv6Brackets,
+} from '@/lib/integrations/platforms/gitlab/host-safety';
 
 export {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
@@ -81,25 +85,8 @@ function normalizeSafeGitLabHttpsUrl(value: string | undefined): string | undefi
     if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
       return undefined;
     }
-    const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (!hostname || hostname === 'localhost' || hostname.endsWith('.localhost')) return undefined;
-    if (hostname.includes(':')) {
-      if (hostname === '::1' || /^(?:fc|fd|fe80)/i.test(hostname)) return undefined;
-    } else if (/^\d+\.\d+\.\d+\.\d+$/.test(hostname)) {
-      const octets = hostname.split('.').map(Number);
-      const [first, second] = octets;
-      if (
-        octets.some(octet => octet < 0 || octet > 255) ||
-        first === 0 ||
-        first === 10 ||
-        first === 127 ||
-        (first === 169 && second === 254) ||
-        (first === 172 && second >= 16 && second <= 31) ||
-        (first === 192 && second === 168)
-      ) {
-        return undefined;
-      }
-    }
+    const hostname = stripIpv6Brackets(url.hostname.toLowerCase()).replace(/\.$/, '');
+    if (!hostname || isUnsafeHostname(hostname)) return undefined;
 
     const pathSegments = url.pathname.split('/').filter(Boolean);
     for (const segment of pathSegments) {
@@ -167,7 +154,7 @@ export function buildGitLabProjectAccessTokenSettingsUrlFromReviewUrl(
       return undefined;
     }
     const marker = `/${projectPath}/`;
-    const markerIndex = reviewUrl.pathname.indexOf(marker);
+    const markerIndex = reviewUrl.pathname.lastIndexOf(marker);
     if (markerIndex < 0) return undefined;
     const reviewSuffix = reviewUrl.pathname.slice(markerIndex + marker.length);
     if (!/^-\/merge_requests\/\d+\/?$/.test(reviewSuffix)) return undefined;

@@ -414,6 +414,7 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
     ownerId?: string;
     platform?: 'github' | 'gitlab';
     platformProjectId?: number;
+    repoFullName?: string;
     errorMessage: string;
     completedAt?: Date;
   }): Promise<string> {
@@ -421,7 +422,7 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
     await db.insert(cloud_agent_code_reviews).values({
       id,
       owned_by_user_id: params.ownerId ?? testUser.id,
-      repo_full_name: `clone-timeout-test/repo-${id}`,
+      repo_full_name: params.repoFullName ?? `clone-timeout-test/repo-${id}`,
       pr_number: 1,
       pr_url: `https://example.com/clone-timeout-test/repo-${id}/pull/1`,
       pr_title: 'Test PR',
@@ -948,6 +949,36 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
     expect(getCodeReviewActionRequiredState(config)).toBeNull();
     expect(config?.config).toEqual(expect.objectContaining({ selected_repository_ids: [505] }));
     expect(mockSendCodeReviewDisabledEmail).not.toHaveBeenCalled();
+  });
+
+  it('prefers the failing review project path over the cached config snapshot', async () => {
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    await insertGitLabConfig({
+      selected_repository_ids: [101],
+      manually_added_repositories: [
+        { id: 101, name: 'stale', full_name: 'group/stale', private: false },
+      ],
+    });
+    const errorMessage =
+      'Dispatch failed: Failed to create Project Access Token for GitLab code review on group/error. Error: GitLab create Project Access Token failed: 400 - {"message":"400 Bad request - User does not have permission"}';
+    const reviewId = await seedFailedReview({
+      platform: 'gitlab',
+      platformProjectId: 101,
+      repoFullName: 'group/current',
+      errorMessage,
+    });
+
+    await disableCodeReviewForActionRequiredFailure({
+      owner,
+      platform: 'gitlab',
+      reviewId,
+      reason: 'gitlab_project_access_required',
+      errorMessage,
+    });
+
+    const state = getCodeReviewActionRequiredState(await getStoredConfig('gitlab'));
+    expect(state?.projectPath).toBe('group/current');
+    expect(state?.projectUrl).toBe('https://gitlab.com/group/current/-/settings/access_tokens');
   });
 
   it('falls back to disabling when no valid GitLab project ID can be resolved', async () => {

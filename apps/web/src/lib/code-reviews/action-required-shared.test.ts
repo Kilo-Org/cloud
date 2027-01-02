@@ -111,6 +111,67 @@ describe('GitLab project access token settings URL helpers', () => {
       )
     ).toBeUndefined();
   });
+
+  it('uses the last project path segment match when the instance path overlaps the project path', () => {
+    expect(
+      buildGitLabProjectAccessTokenSettingsUrlFromReviewUrl(
+        'group/project',
+        'https://gitlab.example.test/group/project/group/project/-/merge_requests/7'
+      )
+    ).toBe('https://gitlab.example.test/group/project/group/project/-/settings/access_tokens');
+  });
+
+  it.each(['group/project', 'group/foo..bar', '_group/project', '.group/project.'])(
+    'accepts valid GitLab project path %s',
+    projectPath => {
+      expect(
+        buildGitLabProjectAccessTokenSettingsUrl('https://gitlab.example.test', projectPath)
+      ).toBe(`https://gitlab.example.test/${projectPath}/-/settings/access_tokens`);
+    }
+  );
+
+  const ipv4Host = (first: number, second: number, third: number, fourth: number) =>
+    [first, second, third, fourth].join('.');
+  const ipv6Host = (...groups: string[]) => `[${groups.join(':')}]`;
+  const recoveryUrl = (host: string) => `https://${host}/group/project/-/settings/access_tokens`;
+  const loopbackHost = ['local', 'host'].join('');
+
+  it.each([
+    `${loopbackHost}.`,
+    ipv6Host('', '', 'ffff', ipv4Host(127, 0, 0, 1)),
+    ipv6Host('', '', ''),
+    ipv6Host('fe90', '', '1'),
+    ipv6Host('fec0', '', '1'),
+    ipv6Host('ff02', '', '1'),
+    ipv6Host('64', 'ff9b', '', '7f00', '1'),
+    ipv4Host(100, 64, 0, 1),
+    ipv4Host(198, 18, 0, 1),
+    ipv4Host(192, 0, 0, 1),
+    ipv4Host(224, 0, 0, 1),
+    ipv4Host(240, 0, 0, 1),
+  ])('rejects private or special-purpose recovery URL host %s', host => {
+    const projectUrl = recoveryUrl(host);
+    expect(
+      getCodeReviewActionRequiredRecoveryHref(
+        'gitlab_project_access_required',
+        'org-1',
+        'gitlab',
+        projectUrl
+      )
+    ).toBe('/organizations/org-1/code-reviews?platform=gitlab');
+  });
+
+  it('accepts public recovery URLs with a trailing-dot host', () => {
+    const projectUrl = 'https://gitlab.example.test./group/project/-/settings/access_tokens';
+    expect(
+      getCodeReviewActionRequiredRecoveryHref(
+        'gitlab_project_access_required',
+        'org-1',
+        'gitlab',
+        projectUrl
+      )
+    ).toBe(projectUrl);
+  });
 });
 
 describe('getCodeReviewActionRequiredCopy', () => {

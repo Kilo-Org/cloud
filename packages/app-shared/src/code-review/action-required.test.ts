@@ -26,6 +26,7 @@ import {
   isRepositoryCloneTimeoutMessage,
   isSelectedModelActionRequiredMessage,
   isSelectedModelUnavailableMessage,
+  normalizeGitLabProjectPath,
 } from './action-required';
 
 describe('isCodeReviewActionRequiredReason', () => {
@@ -39,6 +40,31 @@ describe('isCodeReviewActionRequiredReason', () => {
       expect(isCodeReviewActionRequiredReason(reason)).toBe(false);
     }
   );
+});
+
+describe('normalizeGitLabProjectPath', () => {
+  it.each([
+    ['group/project', 'group/project'],
+    ['_group/project', '_group/project'],
+    ['group/foo..bar', 'group/foo..bar'],
+    ['.group/project.', '.group/project.'],
+    [`${'a'.repeat(150)}/${'b'.repeat(150)}`, `${'a'.repeat(150)}/${'b'.repeat(150)}`],
+  ])('accepts valid GitLab project path %s', (value, expected) => {
+    expect(normalizeGitLabProjectPath(value)).toBe(expected);
+  });
+
+  it.each([
+    'project',
+    'group/',
+    '/project',
+    'group/./project',
+    'group/../project',
+    `group/${'a'.repeat(256)}`,
+    `${'a'.repeat(255)}/${'b'.repeat(255)}/${'c'.repeat(255)}/${'d'.repeat(255)}/${'e'}`,
+    'group/project name',
+  ])('rejects invalid GitLab project path %s', value => {
+    expect(normalizeGitLabProjectPath(value)).toBeUndefined();
+  });
 });
 
 describe('getCodeReviewActionRequiredCopy', () => {

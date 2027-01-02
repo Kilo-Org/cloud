@@ -27,8 +27,6 @@ export const STREAM_EVENT_TYPES = [
   'wrapper_resumed', // Wrapper reconnected after disconnect (may have lost events)
   'autocommit_started', // Auto-commit process began
   'autocommit_completed', // Auto-commit finished (success, skip, or failure)
-  // Wrapper -> DO (internal size-safety signal, not persisted or broadcast)
-  'wrapper_event_truncated', // A wrapper ingest event was compacted/replaced to fit the frame budget
   // DO -> /stream clients (connection status)
   'wrapper_disconnected', // Wrapper WebSocket closed unexpectedly
   'wrapper_reconnected', // Wrapper reconnected successfully
@@ -102,49 +100,6 @@ export type AutocommitStartedData = {
   messageId?: string;
   /** The repository the event is about, for a multi-repository turn. */
   repository?: string;
-};
-
-/**
- * Push status values mirrored from `@kilocode/app-shared/cloud-agent` so the
- * isolated wrapper bundle stays workspace-import free. Guarded by a parity
- * test against the canonical list.
- */
-export const AUTO_COMMIT_PUSH_STATUSES = ['pushed', 'failed', 'not_attempted', 'unknown'] as const;
-
-export type AutoCommitPushStatus = (typeof AUTO_COMMIT_PUSH_STATUSES)[number];
-
-/**
- * Data included in 'autocommit_completed' events.
- */
-export type AutocommitCompletedData = {
-  success: boolean;
-  message: string;
-  messageId?: string;
-  skipped?: boolean;
-  commitHash?: string;
-  commitMessage?: string;
-  userMessageId?: string;
-  committedAt?: string;
-  pushStatus?: AutoCommitPushStatus;
-  commitMessageTruncated?: true;
-  /** The repository the event is about, for a multi-repository turn. */
-  repository?: string;
-};
-
-/**
- * Data included in internal 'wrapper_event_truncated' events.
- *
- * Emitted by the wrapper when an ingest event had to be compacted or replaced
- * to stay under the per-frame byte budget. The DO treats this as a
- * liveness-relevant signal but does not persist or broadcast it to /stream
- * clients; it is an internal size-safety diagnostic only.
- */
-export type WrapperEventTruncatedData = {
-  originalStreamEventType: StreamEventType;
-  kiloEventName?: string;
-  originalBytes: number;
-  compactedBytes?: number;
-  reason: string;
 };
 
 /**

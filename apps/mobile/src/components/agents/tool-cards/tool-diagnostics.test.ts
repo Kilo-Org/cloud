@@ -1,9 +1,10 @@
 // oxlint-disable max-lines
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
+import { readToolDiagnostics, readToolPartDiagnostics } from '@kilocode/app-shared/tool-detail';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { readToolDiagnostics, readToolPartDiagnostics, ToolDiagnostics } from './tool-diagnostics';
+import { ToolDiagnostics } from './tool-diagnostics';
 
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/ui/text', async () => {
@@ -149,6 +150,22 @@ describe('readToolDiagnostics', () => {
       'bad range',
     ]);
     expect(diagnostics.every(diagnostic => diagnostic.range === undefined)).toBe(true);
+  });
+
+  it('keeps grapheme clusters whole when truncating at 400 code units', () => {
+    const message = `${'a'.repeat(399)}\u{1F600}tail`;
+    const diagnostics = readToolDiagnostics({ 'src/a.ts': [{ severity: 1, message }] }, 'src/a.ts');
+
+    expect(diagnostics).toEqual([{ severity: 1, message: `${'a'.repeat(399)}\u2026` }]);
+  });
+
+  it('rejects non-plain diagnostic entries and range objects', () => {
+    const nonPlainEntry = Object.assign(new Map(), { severity: 1, message: 'not plain' });
+    const nonPlainRange = Object.assign(new Map(), { start: { line: 0, character: 0 } });
+    const entries = [nonPlainEntry, { severity: 1, message: 'bad range', range: nonPlainRange }];
+    const diagnostics = readToolDiagnostics({ 'src/a.ts': entries }, 'src/a.ts');
+
+    expect(diagnostics).toEqual([{ severity: 1, message: 'bad range' }]);
   });
 
   it('accepts only plain and null-prototype diagnostic records', () => {

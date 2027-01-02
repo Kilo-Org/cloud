@@ -7,9 +7,9 @@ import {
   readApplyPatchFiles,
   readApplyPatchInputPaths,
   readFileToolMetadata,
-  readToolDiagnostics,
   sumFileChanges,
 } from './toolDiffUtils';
+import { readToolDiagnostics } from '@kilocode/app-shared/tool-detail';
 
 const patch = '--- src/a.ts\n+++ src/a.ts\n@@ -90,1 +90,1 @@\n-before\n+after\n';
 

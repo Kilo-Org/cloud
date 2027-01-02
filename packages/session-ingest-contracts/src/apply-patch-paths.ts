@@ -1,6 +1,4 @@
-const APPLY_PATCH_HEADER_SOURCE = String.raw`^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)\r?$`;
 const APPLY_PATCH_FILE_HEADER_RE = /^\*\*\* (Add|Update|Delete) File: (.+?)\r?$/;
-const APPLY_PATCH_HEADER_RE = new RegExp(APPLY_PATCH_HEADER_SOURCE, 'gm');
 export type ApplyPatchFileHeader = { operation: 'add' | 'update' | 'delete'; path: string };
 export type ReadApplyPatchPathsOptions = {
   limit?: number;
@@ -50,27 +48,26 @@ export function readApplyPatchPaths(
     paths.push(path);
     return paths.length >= limit;
   };
-  if (!requireEnvelope) {
-    for (const match of patchText.matchAll(APPLY_PATCH_HEADER_RE)) {
-      if (!includeMoveTo && match[0]?.startsWith('*** Move to:')) continue;
-      if (record(match[1] ?? '')) break;
-    }
-    return paths;
-  }
-  for (let pos = 0, inEnvelope = false; ;) {
+  for (let pos = 0, inEnvelope = !requireEnvelope; ;) {
     const markerIndex = patchText.indexOf('***', pos);
-    if (markerIndex === -1) return [];
+    if (markerIndex === -1) return requireEnvelope ? [] : paths;
     const lineStart = patchText.lastIndexOf('\n', markerIndex - 1) + 1;
     const nextNewline = patchText.indexOf('\n', markerIndex);
     const line = patchText.slice(lineStart, nextNewline === -1 ? patchText.length : nextNewline);
     pos = nextNewline === -1 ? patchText.length + 1 : nextNewline + 1;
-    const marker = readApplyPatchEnvelopeMarker(line);
-    if (marker === 'begin') inEnvelope = true;
-    else if (inEnvelope) {
-      if (marker === 'end') return paths;
-      const headerPath = readApplyPatchFileHeader(line)?.path;
-      const path = headerPath ?? (includeMoveTo ? readApplyPatchMoveHeader(line) : null);
-      if (path && paths.length < limit) record(path);
+    if (requireEnvelope) {
+      const marker = readApplyPatchEnvelopeMarker(line);
+      if (marker === 'begin') inEnvelope = true;
+      else if (inEnvelope) {
+        if (marker === 'end') return paths;
+        const headerPath = readApplyPatchFileHeader(line)?.path;
+        const path = headerPath ?? (includeMoveTo ? readApplyPatchMoveHeader(line) : null);
+        if (path && paths.length < limit) record(path);
+      }
+      continue;
     }
+    const headerPath = readApplyPatchFileHeader(line)?.path;
+    const path = headerPath ?? (includeMoveTo ? readApplyPatchMoveHeader(line) : null);
+    if (path && record(path)) return paths;
   }
 }

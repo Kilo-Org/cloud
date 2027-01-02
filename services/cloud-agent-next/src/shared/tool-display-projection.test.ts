@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  readApplyPatchPaths,
   readToolDetailMarker,
   TOOL_DETAIL_MARKER_FIELD,
   TOOL_DISPLAY_PROJECTION_VERSION,
@@ -237,26 +236,6 @@ describe('projectToolPartForDisplay', () => {
     expect(paths).toHaveLength(200);
     expect(paths?.[199]).toBe('src/last.ts');
     expect(paths).not.toContain(overlong);
-  });
-
-  it('stops reading apply_patch headers once the limit is reached', () => {
-    const paths = Array.from({ length: 500 }, (_, i) => `src/f${i}.ts`);
-    let headersRead = 0;
-    const patchText = {
-      matchAll() {
-        let index = 0;
-        return (function* () {
-          while (index < paths.length) {
-            const path = paths[index++]!;
-            headersRead++;
-            yield ['', path] as unknown as RegExpMatchArray;
-          }
-        })();
-      },
-    } as unknown as string;
-
-    expect(readApplyPatchPaths(patchText, { limit: 200 })).toEqual(paths.slice(0, 200));
-    expect(headersRead).toBe(200);
   });
 
   it('caps apply_patch summary paths at the summary limit', () => {

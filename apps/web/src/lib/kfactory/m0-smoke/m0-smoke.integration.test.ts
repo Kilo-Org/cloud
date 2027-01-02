@@ -6,18 +6,17 @@ import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
 import {
   agent_environment_profiles,
-  device_sessions,
   kilocode_users,
   organization_memberships,
   organizations,
 } from '@kilocode/db/schema';
 import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 import { kfactoryBlobStore } from '@/lib/kfactory/blob';
 import type { KFactoryBlobStore } from '@/lib/kfactory/blob-store';
 import { openKFactoryDatabase } from '@/lib/kfactory/database';
 import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
+import { createDeviceToken, memoryStore } from '@/tests/helpers/kfactory.helper';
 import { createSmokeClient } from '@/lib/kfactory/m0-smoke/client';
 import { loadSmokeConfig } from '@/lib/kfactory/m0-smoke/config';
 import { runApiSmoke } from '@/lib/kfactory/m0-smoke/api-flow';
@@ -40,25 +39,6 @@ jest.mock('@/lib/kfactory/database', () => ({
   ...jest.requireActual('@/lib/kfactory/database'),
   openKFactoryDatabase: jest.fn(),
 }));
-
-type MemoryStore = { store: KFactoryBlobStore };
-
-function memoryStore(): MemoryStore {
-  const objects = new Map<string, string>();
-  const store: KFactoryBlobStore = {
-    put: async (key, text) => {
-      objects.set(key, text);
-    },
-    get: async key => {
-      const text = objects.get(key);
-      return text === undefined ? null : new Response(text).body;
-    },
-    delete: async key => {
-      objects.delete(key);
-    },
-  };
-  return { store };
-}
 
 type RouteHandler = (
   request: Request,
@@ -339,25 +319,6 @@ describe('KFactory M0 smoke harness', () => {
     restoreEnv = () => env.restore();
     jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: db.$client });
     jest.mocked(kfactoryBlobStore).mockResolvedValue(store);
-  }
-
-  async function createDeviceToken(
-    user: Parameters<typeof generateApiToken>[0],
-    organizationId?: string
-  ) {
-    const [session] = await cloudDb
-      .insert(device_sessions)
-      .values({ kilo_user_id: user.id })
-      .returning({ id: device_sessions.id });
-    if (!session) throw new Error('Expected a device session');
-    return generateApiToken(
-      user,
-      {
-        deviceSessionId: session.id,
-        ...(organizationId ? { organizationId } : {}),
-      },
-      { expiresIn: 3600 }
-    );
   }
 
   it('runs the M0 matrix, fresh-session readback, membership removal and grant revocation against real route handlers', async () => {

@@ -107,7 +107,6 @@ import {
   matchNetworkSecret,
   networkSecretBatchFailure,
   openNetworkSecretEnvelope,
-  type NetworkSecretAuthority,
 } from '../../network-secrets/admission.js';
 import {
   beginNetworkSecretBatch,
@@ -2378,18 +2377,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
         return null;
       }
       if (this.owners.credentials.outboundContainerId() !== input.outboundContainerId) return null;
-      const grantAuthority: NetworkSecretAuthority = {
-        userId: authority.ownerId,
-        sandboxId: this.sandboxId,
-        provider: this.owners.provider.kind(),
-        outboundContainerId: input.outboundContainerId,
-        preparedAt: 0,
-        expiresAt: Number.MAX_SAFE_INTEGER,
-        members: [{ sessionId: authority.memberId }],
-        networkSecrets: authority.grants,
-      };
       const match = matchNetworkSecret(
-        [grantAuthority],
+        [{ networkSecrets: authority.grants }],
         input.credential,
         networkSecretInfrastructureUrls(this.env),
         input.url
@@ -2448,16 +2437,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ) {
         return input.credentials.map(() => ({ kind: 'fallback' as const }));
       }
-      const grantAuthority: NetworkSecretAuthority = {
-        userId: authority.ownerId,
-        sandboxId: this.sandboxId,
-        provider: providerKind,
-        outboundContainerId: input.outboundContainerId,
-        preparedAt: 0,
-        expiresAt: Number.MAX_SAFE_INTEGER,
-        members: [{ sessionId: authority.memberId }],
-        networkSecrets: authority.grants,
-      };
+      const grantAuthority = [{ networkSecrets: authority.grants }];
       let excludedUrls: readonly string[];
       try {
         excludedUrls = networkSecretInfrastructureUrls(this.env);
@@ -2472,7 +2452,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         }
         try {
           const match = matchNetworkSecret(
-            [grantAuthority],
+            grantAuthority,
             candidate.credential,
             excludedUrls,
             input.url

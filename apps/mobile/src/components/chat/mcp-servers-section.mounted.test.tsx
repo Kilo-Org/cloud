@@ -44,8 +44,6 @@ const row = (over: Partial<RemoteMcpServerRow> = {}): RemoteMcpServerRow => ({
   toolCount: 3,
   retry: false,
   signIn: false,
-  canEdit: true,
-  canDelete: true,
   ...over,
 });
 

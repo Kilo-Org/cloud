@@ -1,7 +1,6 @@
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { type ViewStyle } from 'react-native';
 
 import { RowFrame } from '@/components/ui/row-frame';
 import { RowGroupItem, rowGroupPosition } from '@/components/ui/row-group';
@@ -10,60 +9,39 @@ import { formatCalendarDate, formatDurationIncludingZero } from '@/lib/format';
 import { type ComputeCharges, type ComputeChargesGroupBy } from '@/lib/hooks/use-compute-charges';
 
 import { formatComputeAmount, formatComputeHourlyRate } from './usage-format';
+import {
+  estimateStackedListHeight,
+  normalizeFontScale,
+  resolveStackedListStyle,
+  USAGE_ROW_MIN_HEIGHT,
+  USAGE_ROW_TITLE_LINE_HEIGHT,
+  USAGE_ROW_VERTICAL_PADDING,
+} from './usage-list-height';
 
 const COMPUTE_LIST_MAX_HEIGHT = 420;
 
 const EMPTY_ROW_HEIGHTS: ReadonlyMap<string, number> = new Map();
 
-// A compute row is a `RowFrame` in a `RowGroupItem`: the frame's `min-h-[48px]`,
-// or its `py-3` (10.5pt a side at NativeWind's 14pt rem) around a `text-sm`
-// title line (17.5pt) and one `text-xs` (14pt) line per subtitle with the
-// `mt-0.5` (1.75pt) gap above each, plus the group's 0.5pt hairline on every
-// cell but the last. Text lines scale with Dynamic Type; wrapped rows are
-// measured from their layout for short lists.
-const ROW_MIN_HEIGHT = 48;
-const ROW_VERTICAL_PADDING = 21;
-const ROW_TITLE_LINE_HEIGHT = 17.5;
+// A compute row adds one `text-xs` (14pt) line per subtitle with the
+// `mt-0.5` (1.75pt) gap above each to the shared `RowFrame` geometry.
 const ROW_SUBTITLE_LINE_HEIGHT = 14;
 const ROW_SUBTITLE_GAP = 1.75;
-const ROW_SEPARATOR_HEIGHT = 0.5;
 
 type ComputeCharge = ComputeCharges['rows'][number];
 
-function normalizedScale(fontScale: number): number {
-  return Number.isFinite(fontScale) && fontScale > 0 ? fontScale : 1;
-}
-
 function computeRowHeight(hasSecondSubtitle: boolean, fontScale: number): number {
-  const scale = normalizedScale(fontScale);
+  const scale = normalizeFontScale(fontScale);
   const subtitleLines = hasSecondSubtitle ? 2 : 1;
   return Math.max(
-    ROW_MIN_HEIGHT,
-    ROW_VERTICAL_PADDING +
-      ROW_TITLE_LINE_HEIGHT * scale +
+    USAGE_ROW_MIN_HEIGHT,
+    USAGE_ROW_VERTICAL_PADDING +
+      USAGE_ROW_TITLE_LINE_HEIGHT * scale +
       subtitleLines * (ROW_SUBTITLE_GAP + ROW_SUBTITLE_LINE_HEIGHT * scale)
-  );
-}
-
-function estimatedContentHeight(
-  count: number,
-  hasSecondSubtitle: boolean,
-  fontScale: number
-): number {
-  if (count <= 0) {
-    return 0;
-  }
-  return (
-    count * computeRowHeight(hasSecondSubtitle, fontScale) + (count - 1) * ROW_SEPARATOR_HEIGHT
   );
 }
 
 function computeRowKey(row: ComputeCharge, index: number): string {
   return `${row.day}-${row.skuId}-${row.sessionId ?? ''}-${row.memberId ?? ''}-${index}`;
-}
-
-function computeListStyle(height: number): ViewStyle {
-  return { flex: 0, height: Math.min(COMPUTE_LIST_MAX_HEIGHT, height) };
 }
 
 type ComputeChargeRowProps = Readonly<{
@@ -141,8 +119,9 @@ export function ComputeChargesList({
     listRef.current?.scrollToOffset({ offset: 0, animated: false });
   }, [scrollResetKey]);
 
+  const rowHeight = computeRowHeight(hasSecondSubtitle, fontScale);
   const needsRowMeasurement =
-    estimatedContentHeight(rows.length, hasSecondSubtitle, fontScale) < COMPUTE_LIST_MAX_HEIGHT;
+    estimateStackedListHeight(rows.length, rowHeight) < COMPUTE_LIST_MAX_HEIGHT;
 
   useEffect(() => {
     if (!needsRowMeasurement) {
@@ -175,19 +154,17 @@ export function ComputeChargesList({
     });
   }, []);
 
-  const listStyle = useMemo(() => {
-    const estimated = estimatedContentHeight(rows.length, hasSecondSubtitle, fontScale);
-    if (estimated >= COMPUTE_LIST_MAX_HEIGHT) {
-      return computeListStyle(COMPUTE_LIST_MAX_HEIGHT);
-    }
-    const rowHeight = computeRowHeight(hasSecondSubtitle, fontScale);
-    let height = 0;
-    for (const [index, row] of rows.entries()) {
-      const measured = measuredRowHeights.get(computeRowKey(row, index));
-      height += measured ?? rowHeight + (index === rows.length - 1 ? 0 : ROW_SEPARATOR_HEIGHT);
-    }
-    return computeListStyle(height);
-  }, [fontScale, hasSecondSubtitle, measuredRowHeights, rows]);
+  const listStyle = useMemo(
+    () =>
+      resolveStackedListStyle({
+        rows,
+        rowHeight,
+        maxHeight: COMPUTE_LIST_MAX_HEIGHT,
+        getRowKey: computeRowKey,
+        measuredRowHeights,
+      }),
+    [measuredRowHeights, rowHeight, rows]
+  );
 
   const renderItem = useCallback(
     ({ item, index }: { item: ComputeCharge | undefined; index: number }) => {

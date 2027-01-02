@@ -1,9 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AutoRouter } from '@kilocode/auto-routing-contracts';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { deciderCliPrompt } from './cli-runner';
 import { DECIDER_CASES, FRONTIER_CASES, type DeciderCase } from './datasets/decider-cases';
+import { materializeLongContext } from './datasets/long-context';
+import type * as LongContextModule from './datasets/long-context';
 import { getProbeCases } from './datasets/probe-cases';
 import {
   copyRemeasureBaselines,
@@ -29,6 +31,11 @@ import {
 } from './prompt-transport';
 import { planPromptTransportRemeasure } from './remeasure';
 import { scheduleRunChunks } from './scheduler';
+
+vi.mock('./datasets/long-context', async importOriginal => {
+  const actual = await importOriginal<typeof LongContextModule>();
+  return { ...actual, materializeLongContext: vi.fn(actual.materializeLongContext) };
+});
 
 const PROBE_CASES = getProbeCases();
 const ENGINE = 'efficient:v1:test';
@@ -257,6 +264,67 @@ describe('prompt transport re-measure (real SQLite)', () => {
     expect(report.projectedCostUsd).toBeCloseTo(affected.length * 0.001 + snapshotTokens * 1e-6, 9);
     expect(snapshotTokens).toBeGreaterThan(0);
     expect(tableDump()).toEqual(before);
+  });
+
+  it('prices long-context results lazily and skips null-cost rows', async () => {
+    insertRun('old');
+    insertResult('old', longCase.id, { cost: null });
+    insertResult('old', quotedExact.id);
+    insertProfile('old');
+    const materialize = vi.mocked(materializeLongContext);
+    materialize.mockClear();
+    const longContextCalls = () =>
+      materialize.mock.calls.filter(([benchCase]) => benchCase.longContext);
+
+    const report = await planPromptTransportRemeasure(db, {
+      ...newest,
+      action: 'dry-run',
+      prices: new Map([
+        [
+          MODEL,
+          { promptUsdPerToken: 1e-6, completionUsdPerToken: 2e-6, cacheReadUsdPerToken: null },
+        ],
+      ]),
+    });
+
+    expect(longContextCalls()).toHaveLength(0);
+    expect(report).toMatchObject({
+      affectedResults: 2,
+      projectedCostUsd: 0.001,
+      unknownCostResults: 1,
+    });
+  });
+
+  it('memoizes materialized snapshot tokens across pair rows', async () => {
+    insertRun('old');
+    insertResult('old', longCase.id, { model: 'vendor/a' });
+    insertResult('old', longCase.id, { model: 'vendor/b' });
+    insertProfile('old', { model: 'vendor/a' });
+    insertProfile('old', { model: 'vendor/b' });
+    const tokenPrice = 1e-6;
+    const snapshotTokens = snapshotPromptTokens(longCase);
+    const pricing = {
+      promptUsdPerToken: tokenPrice,
+      completionUsdPerToken: 2e-6,
+      cacheReadUsdPerToken: null,
+    };
+    const materialize = vi.mocked(materializeLongContext);
+    materialize.mockClear();
+    const longContextCalls = () =>
+      materialize.mock.calls.filter(([benchCase]) => benchCase.longContext);
+
+    const report = await planPromptTransportRemeasure(db, {
+      ...newest,
+      action: 'dry-run',
+      prices: new Map([
+        ['vendor/a', pricing],
+        ['vendor/b', pricing],
+      ]),
+    });
+
+    expect(longContextCalls()).toHaveLength(1);
+    expect(longContextCalls()[0]?.[0]).toBe(longCase);
+    expect(report.projectedCostUsd).toBeCloseTo(2 * (0.001 + snapshotTokens * tokenPrice), 9);
   });
 
   it('re-measures only affected and added cases while the pair keeps serving', async () => {

@@ -112,6 +112,11 @@ export type CapturedRequest = {
   triggerSource: string;
 };
 
+export type TriggerDeliveryContext = {
+  request: CapturedRequest | null;
+  config: TriggerConfig | null;
+};
+
 /** Table-level metadata for one captured request; excludes raw headers, body, and request metadata. */
 export type CapturedRequestSummary = Pick<
   CapturedRequest,
@@ -243,6 +248,7 @@ export class TriggerDO extends DurableObject<Env> {
       this.prototype.listRequestSummaries,
       this.prototype.listAdminRequestSummaries,
       this.prototype.getRequest,
+      this.prototype.getDeliveryContext,
       this.prototype.authorizeAutomationDispatch,
       this.prototype.hasLiveCallbackCapability
     );
@@ -598,6 +604,11 @@ export class TriggerDO extends DurableObject<Env> {
   }
 
   async getConfig(): Promise<TriggerConfig | null> {
+    return this.readConfigSync();
+  }
+
+  /** Synchronous config read shared by `getConfig` and `getDeliveryContext`. */
+  private readConfigSync(): TriggerConfig | null {
     // No schema means no trigger. Reading must not create one.
     if (this.schemaDropped) return null;
     if (this.configMemo !== undefined && Date.now() < this.configMemo.expiresAt) {
@@ -1258,6 +1269,18 @@ export class TriggerDO extends DurableObject<Env> {
     }
 
     return recordToCapturedRequest(rows[0]);
+  }
+
+  /**
+   * Reads the captured request and trigger config in one RPC. Both reads run synchronously in the
+   * same turn. Returns null without creating schema when the trigger is deleted or uninitialized.
+   */
+  async getDeliveryContext(requestId: string): Promise<TriggerDeliveryContext | null> {
+    if (this.schemaDropped) return null;
+    const rows = this.db.select().from(requestsTable).where(eq(requestsTable.id, requestId)).all();
+    const request = rows.length === 0 ? null : recordToCapturedRequest(rows[0]);
+    const config = this.readConfigSync();
+    return { request, config };
   }
 
   async updateRequest(requestId: string, updates: RequestUpdates): Promise<{ success: boolean }> {

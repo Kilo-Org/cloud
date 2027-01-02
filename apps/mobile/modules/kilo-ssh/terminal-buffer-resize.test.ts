@@ -4,81 +4,14 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
+import { extractMethodBody, stripJavaComments } from './terminal-source.test-helpers';
+
 const bufferSource = stripJavaComments(
   readFileSync(
     new URL('android/src/main/java/com/termux/terminal/TerminalBuffer.java', import.meta.url),
     'utf8'
   )
 );
-
-function stripJavaComments(source: string): string {
-  let result = '';
-  for (let i = 0; i < source.length;) {
-    const ch = source[i];
-    const next = source[i + 1];
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
-      result += ch;
-      i++;
-      while (i < source.length) {
-        const current = source[i];
-        result += current;
-        i++;
-        if (current === '\\' && i < source.length) {
-          result += source[i];
-          i++;
-        } else if (current === quote) {
-          break;
-        }
-      }
-      continue;
-    }
-    if (ch === '/' && next === '/') {
-      i += 2;
-      while (i < source.length && source[i] !== '\n') i++;
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      i += 2;
-      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++;
-      i += 2;
-      continue;
-    }
-    result += ch;
-    i++;
-  }
-  return result;
-}
-
-function findClosingBrace(source: string, openIndex: number): number {
-  let depth = 0;
-  for (let i = openIndex; i < source.length; i++) {
-    if (source[i] === '{') depth++;
-    if (source[i] === '}') {
-      depth--;
-      if (depth === 0) return i;
-    }
-  }
-  throw new Error('Unbalanced braces in TerminalBuffer.java');
-}
-
-function extractMethodBody(source: string, name: string, signatureHint?: string): string {
-  const pattern = new RegExp(
-    `\\b(?:public|private|protected)\\s+[\\w<>\\[\\]]+\\s+${name}\\s*\\(`,
-    'g'
-  );
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(source))) {
-    const openParen = source.indexOf('(', match.index);
-    const closeParen = source.indexOf(')', openParen);
-    const header = source.slice(match.index, closeParen + 1);
-    if (signatureHint && !header.includes(signatureHint)) continue;
-    const open = source.indexOf('{', closeParen);
-    const close = findClosingBrace(source, open);
-    return source.slice(open + 1, close);
-  }
-  throw new Error(`Missing TerminalBuffer method: ${name}`);
-}
 
 function translateJava(body: string): string {
   let code = body;

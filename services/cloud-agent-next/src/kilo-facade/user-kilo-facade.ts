@@ -890,7 +890,7 @@ function publicRepositoryTitle(repositoryUrl: string | null): string | null {
     const repository = new URL(repositoryUrl);
     if (repository.protocol !== 'https:' || repository.username || repository.password) return null;
     const title = repository.pathname.split('/').filter(Boolean).slice(-2).join('/');
-    return title.replace(/\.git$/, '') || null;
+    return title.replace(/\.git$/i, '') || null;
   } catch {
     return null;
   }

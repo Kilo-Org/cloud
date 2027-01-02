@@ -21,7 +21,15 @@ export async function GET() {
       { status: 502 }
     );
   }
-  const schema = await readBoundedResponseJson(res, MAX_UPSTREAM_BYTES);
+  let schema: unknown;
+  try {
+    schema = await readBoundedResponseJson(res, MAX_UPSTREAM_BYTES);
+  } catch {
+    return NextResponse.json(
+      { error: `upstream ${UPSTREAM} returned invalid JSON` },
+      { status: 502 }
+    );
+  }
 
   return NextResponse.json(schema, {
     headers: {

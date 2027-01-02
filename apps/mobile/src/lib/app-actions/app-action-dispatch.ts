@@ -23,7 +23,11 @@ import {
   parseAppActionPayload,
 } from './app-action-contract';
 import { setPendingAppAction } from './pending-app-action';
-import { preflightStartAgent } from './start-agent-preflight';
+import {
+  preflightStartAgent,
+  retryableStartFailure,
+  startCancelledResult,
+} from './start-agent-preflight';
 
 /** The `StartAgent` request without its discriminant: what `start-agent.ts` takes. */
 type StartAgentInput = Omit<Extract<AppActionRequest, { action: 'StartAgent' }>, 'action'>;
@@ -236,13 +240,7 @@ async function runStartAgent(
         return startCancelledResult();
       }
       await captureAppActionError(error, 'resolve_start_agent_repository');
-      return {
-        ok: false,
-        action: 'StartAgent',
-        retryable: true,
-        code: 'start-failed',
-        message: i18n.t('agentChat.session.serviceUnavailable'),
-      };
+      return retryableStartFailure();
     }
   }
   let confirmed = false;
@@ -253,13 +251,7 @@ async function runStartAgent(
       return startCancelledResult();
     }
     await captureAppActionError(error, 'confirm_start_agent');
-    return {
-      ok: false,
-      action: 'StartAgent',
-      retryable: true,
-      code: 'start-failed',
-      message: i18n.t('agentChat.session.serviceUnavailable'),
-    };
+    return retryableStartFailure();
   }
   if (isStale() || !confirmed || !isAppUnlocked()) {
     return startCancelledResult();
@@ -274,28 +266,8 @@ async function runStartAgent(
       return startCancelledResult();
     }
     await captureAppActionError(error, 'start_agent');
-    return {
-      ok: false,
-      action: 'StartAgent',
-      retryable: true,
-      code: 'start-failed',
-      message: i18n.t('agentChat.session.serviceUnavailable'),
-    };
+    return retryableStartFailure();
   }
-}
-
-/**
- * The result a cancelled confirmation reports: the distinct non-retryable
- * `start-cancelled` code, and a message no consumer shows as an error.
- */
-function startCancelledResult(): AppActionResult {
-  return {
-    ok: false,
-    action: 'StartAgent',
-    retryable: false,
-    code: 'start-cancelled',
-    message: i18n.t('common.cancelled'),
-  };
 }
 
 /**

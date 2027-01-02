@@ -58,6 +58,7 @@ import {
 import {
   deciderRunScopeSql,
   minimumPromptRevisionFloorSql,
+  minimumPromptRevisionsCteSql,
   pendingOutputUngradedSql,
   profileInvalidationFenceSql,
   reusablePendingOutputPayloadSql,
@@ -553,18 +554,27 @@ function caseRequestCountSql(alias: string): string {
  * Whether this exact case generation is inside both request and effective spend caps.
  * All three budget metrics come from one conditional-aggregation pass over the case
  * generation, joining each model request to its single usage receipt at most once.
+ * Selection may exclude unbooked admitted reservations so blocked receipts can be
+ * reconciled before a reservation-based cap is treated as final; admission keeps them.
  */
-function withinCaseBudgetSql(alias: string): string {
-  return `((SELECT
-      COALESCE(SUM(CASE
-        WHEN prior.state IN ('admitted', 'used', 'completed') AND prior.id <> ${alias}.id
-        THEN 1 ELSE 0 END), 0) < ${CASE_INFERENCE_MAX_REQUESTS}
-      AND COALESCE(SUM(usage.microdollars), 0)
+function withinCaseBudgetSql(
+  alias: string,
+  options: { includeAdmittedReservations?: boolean } = {}
+): string {
+  const reservations =
+    options.includeAdmittedReservations === false
+      ? ''
+      : `
         + COALESCE(SUM(CASE
           WHEN prior.id <> ${alias}.id
             AND prior.state = 'admitted'
             AND usage.model_request_id IS NULL
-          THEN 1 ELSE 0 END), 0) * ${CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS}
+          THEN 1 ELSE 0 END), 0) * ${CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS}`;
+  return `((SELECT
+      COALESCE(SUM(CASE
+        WHEN prior.state IN ('admitted', 'used', 'completed') AND prior.id <> ${alias}.id
+        THEN 1 ELSE 0 END), 0) < ${CASE_INFERENCE_MAX_REQUESTS}
+      AND COALESCE(SUM(usage.microdollars), 0)${reservations}
         + ${CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS}
           < ${CASE_INFERENCE_MAX_SPEND_MICRODOLLARS}
     FROM paid_model_requests AS prior
@@ -611,6 +621,114 @@ export function paidCaseBudgetExhausted(budget: PaidCaseBudget): boolean {
     budget.reservedMicrodollars +
     CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS;
   return committed >= CASE_INFERENCE_MAX_SPEND_MICRODOLLARS;
+}
+
+/**
+ * Whether booked spend and this request's own reservation already exceed the cap.
+ * Unbooked admitted reservations are excluded so blocked-receipt handling gets its
+ * chance to book their actual usage before a cap stop is final.
+ */
+export function paidCaseBudgetBookedExhausted(budget: PaidCaseBudget): boolean {
+  if (budget.executedRequests >= CASE_INFERENCE_MAX_REQUESTS) return true;
+  return (
+    budget.spendMicrodollars + CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS >=
+    CASE_INFERENCE_MAX_SPEND_MICRODOLLARS
+  );
+}
+
+/** Build the permit-and-budget statement shared by the explicit and selected-payer reads. */
+function paidCasePermitAndBudgetQuerySql(
+  permitCteSql: string,
+  input: {
+    key: PaidCaseKey;
+    generation: number;
+    excludeModelRequestId?: string;
+  }
+): { sql: string; budgetParams: [string, string, ...Array<string | number>, number] } {
+  const exclude = input.excludeModelRequestId ?? '';
+  return {
+    sql: `WITH permit AS (
+        ${permitCteSql}
+      ),
+      budget AS (
+        SELECT
+          COALESCE(SUM(CASE
+            WHEN model.state IN ('admitted', 'used', 'completed') AND model.id <> ?
+            THEN 1 ELSE 0 END), 0) AS executed_requests,
+          COALESCE(SUM(usage.microdollars), 0) AS spend_microdollars,
+          COALESCE(SUM(CASE
+            WHEN model.id <> ?
+              AND model.state = 'admitted'
+              AND usage.model_request_id IS NULL
+            THEN 1 ELSE 0 END), 0) * ${CASE_INFERENCE_ADMITTED_RESERVE_MICRODOLLARS}
+            AS reserved_microdollars
+        FROM paid_model_requests AS model
+        LEFT JOIN paid_attempt_usage AS usage ON usage.model_request_id = model.id
+        WHERE ${caseKeyPredicate('model')} AND model.generation = ?
+      )
+      SELECT permit.blocked, budget.* FROM permit CROSS JOIN budget`,
+    budgetParams: [exclude, exclude, ...keyParams(input.key), input.generation],
+  };
+}
+
+/**
+ * One statement reading both the pool owner's outstanding permit and the generation budget,
+ * so a clear payer is decided without a second round trip or a separate statement.
+ */
+export function paidCasePermitAndBudgetStatement(
+  db: D1Database,
+  input: {
+    ownerType: 'user' | 'organization';
+    ownerId: string;
+    modelRequestId: string;
+    key: PaidCaseKey;
+    generation: number;
+    excludeModelRequestId?: string;
+  }
+): D1PreparedStatement {
+  const query = paidCasePermitAndBudgetQuerySql(
+    `SELECT EXISTS (
+          SELECT 1 FROM paid_model_requests AS outstanding
+          WHERE ${outstandingPermitPredicateSql('outstanding', '?', '?', '?')}
+          LIMIT 1
+        ) AS blocked`,
+    input
+  );
+  return db
+    .prepare(query.sql)
+    .bind(input.ownerType, input.ownerId, input.modelRequestId, ...query.budgetParams);
+}
+
+/**
+ * The same permit and budget read, resolved from the payer selection row in the same batch
+ * that chose it, so a clear selection needs no separate round trip before dispatch.
+ */
+export function paidCaseSelectedPermitAndBudgetStatement(
+  db: D1Database,
+  input: {
+    modelRequestId: string;
+    key: PaidCaseKey;
+    generation: number;
+  }
+): D1PreparedStatement {
+  const query = paidCasePermitAndBudgetQuerySql(
+    `SELECT EXISTS (
+          SELECT 1 FROM paid_model_requests AS outstanding
+          JOIN paid_model_requests AS selected ON selected.id = ?
+          WHERE selected.owner_type IS NOT NULL AND selected.owner_id IS NOT NULL
+            AND ${outstandingPermitPredicateSql(
+              'outstanding',
+              'selected.owner_type',
+              'selected.owner_id',
+              '?'
+            )}
+          LIMIT 1
+        ) AS blocked`,
+    { ...input, excludeModelRequestId: input.modelRequestId }
+  );
+  return db
+    .prepare(query.sql)
+    .bind(input.modelRequestId, input.modelRequestId, ...query.budgetParams);
 }
 
 /** One statement reading the request and spend budget a case generation has consumed. */
@@ -886,7 +1004,6 @@ export function enqueuePaidCaseBatchStatements(
         AND ${minimumPromptRevisionFloorSql({
           sourceCaseIdSql: 'stored.case_id',
           sourcePromptRevisionSql: 'stored.prompt_revision',
-          minimumRevisionsSql: '?',
         })}
         AND ${deciderRunScopeSql({
           runAlias: 'source',
@@ -977,7 +1094,8 @@ export function enqueuePaidCaseBatchStatements(
       : []),
     db
       .prepare(
-        `WITH staged_slots AS MATERIALIZED (
+        `WITH ${minimumPromptRevisionsCteSql()},
+        staged_slots AS MATERIALIZED (
           SELECT
             selected.value AS value,
             run.engine_identity AS engine_identity,
@@ -1045,8 +1163,8 @@ export function enqueuePaidCaseBatchStatements(
           AND excluded.status IN ('queued', 'running', 'reused')`
       )
       .bind(
-        // The MATERIALIZED CTE appears before the outer SELECT, so the evidence predicate
-        // and selected-slot placeholders bind first, once per statement.
+        // The leading revision-map CTE binds the map first, then the evidence predicate
+        // and selected-slot placeholders bind once per statement.
         ...reuseBinds,
         plan,
         input.requestId,
@@ -1130,8 +1248,9 @@ export function markPaidCasesReusedBatchStatements(
   return [
     db
       .prepare(
-        `WITH evidence_scope(router, engine_identity, repetitions, minimum_revisions) AS (
-          SELECT ?, ?, ?, ?
+        `WITH ${minimumPromptRevisionsCteSql()},
+        evidence_scope(router, engine_identity, repetitions) AS (
+          SELECT ?, ?, ?
         ),
         selected_cases AS (
           SELECT
@@ -1175,7 +1294,6 @@ export function markPaidCasesReusedBatchStatements(
                 AND ${minimumPromptRevisionFloorSql({
                   sourceCaseIdSql: 'source.case_id',
                   sourcePromptRevisionSql: 'source.prompt_revision',
-                  minimumRevisionsSql: '(SELECT minimum_revisions FROM evidence_scope)',
                 })}
             )
             OR EXISTS (
@@ -1197,7 +1315,6 @@ export function markPaidCasesReusedBatchStatements(
                 AND ${minimumPromptRevisionFloorSql({
                   sourceCaseIdSql: 'source.case_id',
                   sourcePromptRevisionSql: 'source.prompt_revision',
-                  minimumRevisionsSql: '(SELECT minimum_revisions FROM evidence_scope)',
                 })}
                 AND ${reusablePendingOutputPayloadSql('source')}
                 AND ${pendingOutputUngradedSql('source')}
@@ -1206,10 +1323,10 @@ export function markPaidCasesReusedBatchStatements(
         ON CONFLICT DO NOTHING`
       )
       .bind(
+        JSON.stringify(evidence.minimumRevisions),
         evidence.router,
         evidence.engineIdentity,
         evidence.repetitions,
-        JSON.stringify(evidence.minimumRevisions),
         plan,
         input.requestId,
         at,
@@ -1675,6 +1792,10 @@ export function selectPaidModelRequestPayerStatements(
     usageId: string;
     /** Run snapshot organization for a platform-covered call; null for a pool call. */
     platformOrganizationId?: string | null;
+    /** Enforce the fresh pair veto inside this selection batch (rotations). */
+    enforcePermanentFailure?: boolean;
+    /** Let selection proceed on a reservation-only cap so blocked receipts can book first. */
+    ignoreAdmittedReservations?: boolean;
     now?: number;
   }
 ): D1PreparedStatement[] {
@@ -1683,12 +1804,42 @@ export function selectPaidModelRequestPayerStatements(
   assertUuid('usageId', input.usageId);
   const at = iso(input.now ?? Date.now());
   const key = keyParams(input.key);
+  const selectionBudgetSql = (alias: string) =>
+    withinCaseBudgetSql(alias, {
+      includeAdmittedReservations: input.ignoreAdmittedReservations !== true,
+    });
   const runGuard = `EXISTS (
     SELECT 1 FROM benchmark_case_runs AS run
     WHERE ${caseKeyPredicate('run')} AND run.status = 'running' AND run.generation = ?
   )`;
   const platformCovered = `(SELECT platform_covered FROM benchmark_case_runs
     WHERE ${caseKeyPredicate()}) = 1`;
+  const permanentlyFailedRowSql = (alias: string) => `EXISTS (
+    SELECT 1
+    FROM benchmark_case_runs AS run
+    JOIN benchmark_runs AS executor ON executor.id = run.executor_run_id
+    JOIN benchmark_profiles AS profile
+      ON ${permanentProfileFailureMatchSql('profile', {
+        router: 'executor.router',
+        model: 'run.model',
+        variant: 'run.variant',
+        engineIdentity: 'run.engine_identity',
+      })}
+    WHERE run.engine_identity = ${alias}.engine_identity
+      AND run.model = ${alias}.model
+      AND run.variant = ${alias}.variant
+      AND run.rep = ${alias}.rep
+      AND run.case_id = ${alias}.case_id
+      AND run.generation = ${alias}.generation
+  )`;
+  const enforcePermanentFailure = input.enforcePermanentFailure !== false;
+  const rowPermanentlyFailed = permanentlyFailedRowSql('paid_model_requests');
+  const vetoGuard = (alias: string) =>
+    enforcePermanentFailure ? `\n          AND NOT ${permanentlyFailedRowSql(alias)}` : '';
+  const vetoCapClause = enforcePermanentFailure ? `\n            OR ${rowPermanentlyFailed}` : '';
+  const vetoReason = enforcePermanentFailure
+    ? `\n WHEN ${rowPermanentlyFailed}\n THEN 'permanently_failed'`
+    : '';
   const candidates = `
     SELECT request.id AS request_id, request.owner_type, request.owner_id,
       ROW_NUMBER() OVER (ORDER BY request.owner_type, request.owner_id, request.id) - 1
@@ -1777,11 +1928,11 @@ export function selectPaidModelRequestPayerStatements(
           owner_type = NULL, owner_id = NULL, project_id = ?, updated_at = ?
         WHERE id = ? AND state = 'selecting'
           AND ${runGuard} AND ${platformCovered}
-          AND ${withinCaseBudgetSql('paid_model_requests')}
+          AND ${selectionBudgetSql('paid_model_requests')}
           -- A platform-covered call is only signable with the paying organization:
           -- emitting a half-built platform assignment makes the gateway throw before
           -- it can post the admit request. Refuse the selection instead.
-          AND ? IS NOT NULL`
+          AND ? IS NOT NULL${vetoGuard('paid_model_requests')}`
       )
       .bind(
         input.platformOrganizationId ?? null,
@@ -1827,7 +1978,7 @@ export function selectPaidModelRequestPayerStatements(
           LIMIT 1
         ) AS chosen
         WHERE id = ? AND state = 'selecting'
-          AND ${withinCaseBudgetSql('paid_model_requests')}`
+          AND ${selectionBudgetSql('paid_model_requests')}${vetoGuard('paid_model_requests')}`
       )
       .bind(
         at,
@@ -1858,7 +2009,7 @@ export function selectPaidModelRequestPayerStatements(
            WHERE prior.model_request_id = model.id), ?, ?
         FROM paid_model_requests AS model
         WHERE model.id = ? AND model.state = 'selecting' AND ${runGuard}
-          AND ${withinCaseBudgetSql('model')}
+          AND ${selectionBudgetSql('model')}${vetoGuard('model')}
         ON CONFLICT DO NOTHING`
       )
       .bind(input.assignmentId, at, at, input.modelRequestId, ...key, input.generation),
@@ -1868,7 +2019,7 @@ export function selectPaidModelRequestPayerStatements(
       .prepare(
         `UPDATE paid_model_requests
         SET state = 'refused',
-          reason = CASE
+          reason = CASE${vetoReason}
             WHEN ${caseRequestCountSql('paid_model_requests')} >= ${CASE_INFERENCE_MAX_REQUESTS}
               THEN 'case_request_limit_exceeded'
             ELSE 'case_spend_limit_exceeded'
@@ -1877,7 +2028,9 @@ export function selectPaidModelRequestPayerStatements(
           platform_covered = 0, platform_organization_id = NULL, project_id = NULL,
           updated_at = ?
         WHERE id = ? AND state = 'selecting'
-          AND NOT ${withinCaseBudgetSql('paid_model_requests')}
+          AND (
+            NOT ${selectionBudgetSql('paid_model_requests')}${vetoCapClause}
+          )
           AND ${runGuard}`
       )
       .bind(at, input.modelRequestId, ...key, input.generation),
@@ -2764,6 +2917,73 @@ export async function readPaidCaseRun(
   return readPaidCaseRunStatement(db, key).first<PaidCaseRunRow>();
 }
 
+/** The signed executor run's payer identity and pair-scoped terminal veto. */
+export type PaidCasePayerSnapshot = {
+  runId: string;
+  generation: number;
+  engineIdentity: string;
+  model: string;
+  variant: string;
+  rep: number;
+  caseId: string;
+  benchmarkUserId: string | null;
+  benchmarkOrgId: string | null;
+  router: string | null;
+  repetitions: number | null;
+  vetoStatus: string | null;
+};
+
+/** The signed executor run's payer identity and pair-scoped terminal veto. */
+function paidCaseRunWithPayerSnapshotStatement(
+  db: D1Database,
+  input: { key: PaidCaseKey; runId: string }
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `SELECT case_run.*, run.benchmark_user_id, run.benchmark_org_id, run.router,
+        run.repetitions, profile.status AS veto_status
+      FROM benchmark_case_runs AS case_run
+      LEFT JOIN benchmark_runs AS run ON run.id = ?
+      LEFT JOIN benchmark_profiles AS profile
+        ON ${permanentProfileFailureMatchSql('profile', {
+          router: 'run.router',
+          model: '?',
+          variant: '?',
+          engineIdentity: '?',
+        })}
+      WHERE ${caseKeyPredicate('case_run')}`
+    )
+    .bind(
+      input.runId,
+      input.key.model,
+      input.key.variant,
+      input.key.engineIdentity,
+      ...keyParams(input.key)
+    );
+}
+
+function payerSnapshotFromRow(
+  row: unknown,
+  input: { key: PaidCaseKey; generation: number; runId: string }
+): PaidCasePayerSnapshot | null {
+  if (typeof row !== 'object' || row === null) return null;
+  const value = row as Record<string, unknown>;
+  return {
+    runId: input.runId,
+    generation: input.generation,
+    engineIdentity: input.key.engineIdentity,
+    model: input.key.model,
+    variant: input.key.variant,
+    rep: input.key.rep,
+    caseId: input.key.caseId,
+    benchmarkUserId: typeof value.benchmark_user_id === 'string' ? value.benchmark_user_id : null,
+    benchmarkOrgId: typeof value.benchmark_org_id === 'string' ? value.benchmark_org_id : null,
+    router: typeof value.router === 'string' ? value.router : null,
+    repetitions: typeof value.repetitions === 'number' ? value.repetitions : null,
+    vetoStatus: typeof value.veto_status === 'string' ? value.veto_status : null,
+  };
+}
+
 /** Read the live-run fence and this generation's consumed budget in one round trip. */
 export async function readPaidCaseRunWithBudget(
   db: D1Database,
@@ -2775,6 +2995,47 @@ export async function readPaidCaseRunWithBudget(
   ]);
   const run = (results[0]?.results?.[0] as PaidCaseRunRow | undefined) ?? null;
   return { run, budget: paidCaseBudgetFromRow(results[1]?.results?.[0]) };
+}
+
+/**
+ * Read the live-run fence, the generation budget and the signed executor run's payer identity
+ * and pair veto in one round trip, so admission does not spend a second serial read resolving
+ * what the initial batch can already establish.
+ */
+export async function readPaidCaseRunWithBudgetAndPayerSnapshot(
+  db: D1Database,
+  input: {
+    key: PaidCaseKey;
+    generation: number;
+    runId: string;
+    excludeModelRequestId?: string;
+  }
+): Promise<{
+  run: PaidCaseRunRow | null;
+  budget: PaidCaseBudget;
+  payerSnapshot: PaidCasePayerSnapshot | null;
+}> {
+  const results = await db.batch([
+    paidCaseRunWithPayerSnapshotStatement(db, input),
+    paidCaseBudgetStatement(db, input),
+  ]);
+  const row = results[0]?.results?.[0];
+  const payerSnapshot = payerSnapshotFromRow(row, input);
+  // The joined identity/veto columns are not part of the case-run row contract.
+  if (typeof row === 'object' && row !== null) {
+    const value = row as Record<string, unknown>;
+    delete value.benchmark_user_id;
+    delete value.benchmark_org_id;
+    delete value.router;
+    delete value.repetitions;
+    delete value.veto_status;
+  }
+  const run = (row as PaidCaseRunRow | undefined) ?? null;
+  return {
+    run,
+    budget: paidCaseBudgetFromRow(results[1]?.results?.[0]),
+    payerSnapshot,
+  };
 }
 
 /**

@@ -212,6 +212,32 @@ describe('calendarDayStartMs', () => {
     expect(Number.isNaN(calendarDayStartMs(new Date('not a date'), 'UTC'))).toBe(true);
   });
 
+  it('reads time parts in one pass without scanning the parts array', () => {
+    const original = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, 'formatToParts')
+      ?.value as Intl.DateTimeFormat['formatToParts'];
+    const partsSpy = vi
+      .spyOn(Intl.DateTimeFormat.prototype, 'formatToParts')
+      .mockImplementation(function namedFormatToParts(
+        this: Intl.DateTimeFormat,
+        ...args: Parameters<Intl.DateTimeFormat['formatToParts']>
+      ) {
+        const parts = original.call(this, args[0]);
+        Object.defineProperty(parts, 'find', {
+          value: () => {
+            throw new Error('unexpected part scan');
+          },
+        });
+        return parts;
+      });
+    try {
+      expect(calendarDayStartMs(new Date('2034-06-07T12:00:00.000Z'), 'Asia/Tokyo')).toBe(
+        Date.parse('2034-06-06T15:00:00.000Z')
+      );
+    } finally {
+      partsSpy.mockRestore();
+    }
+  });
+
   it('reuses the cached day bounds across ticks and local days without formatting again', () => {
     const zone = 'Europe/Paris';
     const firstDayNow = Date.parse('2026-11-10T12:00:00.000Z');

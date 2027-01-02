@@ -32,6 +32,7 @@ import {
   type WorkspaceSnapshotIdentity,
 } from '../sandbox/workspace-snapshot.js';
 import { readCustomerBillingFailure } from '../../persistence/customer-billing-failure.js';
+import { worktreeChangesGuardedBaseRef } from '../../shared/worktree-changes-wire.js';
 import { sameHostedGitHubRepositories } from '../../persistence/hosted-github-repositories.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
@@ -429,6 +430,7 @@ import {
   parseMessageSettlement,
   serializeMessageSettlement,
   withMessageSettlements,
+  type ControlPlaneReportFacts,
   type MessageSettlement,
 } from './message-settlement.js';
 import { setupCommandLabel } from './setup-command-label.js';
@@ -473,11 +475,7 @@ import type {
 import { isTerminalSessionEligible } from '../../terminal/access.js';
 import type { ListPreviewServicesOutput } from '../../shared/preview-services.js';
 import { readWorktreeChildSessions } from './worktree-child-sessions.js';
-import {
-  buildControlPlaneMessageReport,
-  reportAnchorForQueue,
-  type ControlPlaneReportFacts,
-} from './reports.js';
+import { buildControlPlaneMessageReport, reportAnchorForQueue } from './reports.js';
 import { computeAccountLimitCodeEnabled } from '../../telemetry/control-plane-failure.js';
 import {
   logOrganizationUnavailableCause,
@@ -5088,7 +5086,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         error: { code: 'runtime_offline', message: 'Sandbox is not available', retryable: true },
       };
     }
-    const upstreamBranch = this.metadata?.repository?.upstreamBranch;
+    const baseRef = worktreeChangesGuardedBaseRef(this.metadata?.repository?.upstreamBranch);
     return peer.kiloRequest({
       session: {
         sessionId: this.sessionId,
@@ -5099,9 +5097,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         parsed.name === 'session.diff'
           ? {
               name: 'session.diff',
-              ...(upstreamBranch === undefined || upstreamBranch.startsWith('refs/')
-                ? {}
-                : { baseRef: `refs/remotes/origin/${upstreamBranch}` }),
+              ...(baseRef === undefined ? {} : { baseRef }),
             }
           : parsed,
     });

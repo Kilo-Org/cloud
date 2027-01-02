@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "mobile-sync-external-store", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "mobile-sync-external-store/require-stable-subscribe": "error"
+  }
+}

@@ -2,9 +2,11 @@ import {
   AdminSlackNotificationError,
   type AdminSlackNotification,
 } from '@kilocode/web-shared/lib/slack/admin-notifications';
+import { listAllStripePages, type StripePage } from '@kilocode/web-shared/lib/service-fees/values';
 import { assertServiceFeeAuditReadOnly } from '@/lib/service-fees/read-only';
 
 export { assertServiceFeeAuditReadOnly } from '@/lib/service-fees/read-only';
+export { listAllStripePages, type StripePage };
 
 export const SERVICE_FEE_RESTRICTED_COUPON_EVENT = 'service_fee.restricted_coupon_detected';
 export const SERVICE_FEE_RESTRICTED_COUPON_NAMESPACE = 'service_fee';
@@ -63,29 +65,6 @@ export type RestrictedCouponAuditDeps = {
   capture?: (payload: RestrictedCouponAlertPayload) => void;
   log?: (event: Record<string, unknown>) => void;
 };
-
-export type StripePage<T> = {
-  data: readonly T[];
-  has_more: boolean;
-};
-
-export async function listAllStripePages<T extends { id: string }>(
-  listPage: (startingAfter: string | undefined) => Promise<StripePage<T>>
-): Promise<T[]> {
-  const rows: T[] = [];
-  let startingAfter: string | undefined;
-
-  for (;;) {
-    const page = await listPage(startingAfter);
-    rows.push(...page.data);
-    if (!page.has_more) return rows;
-    const cursor = page.data.at(-1)?.id;
-    if (!cursor) {
-      throw new Error('stripe page is marked has_more without a cursor');
-    }
-    startingAfter = cursor;
-  }
-}
 
 /**
  * Structural view of the Stripe coupon fields this audit reads. `applies_to`

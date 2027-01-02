@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import {
   MAX_WORKTREE_SNAPSHOT_BYTES,
   jsonUtf8ByteLength,
+  worktreeChangesGuardedBaseRef,
 } from '../../../src/shared/worktree-changes-wire.js';
 import type { WorktreeSnapshotCapture } from '../../../src/shared/worktree-changes-wire.js';
 import type {
@@ -98,6 +99,9 @@ describe('the changes of a multi-repository route', () => {
     expect(
       rootBaseRef({ directory: '/w/a', repoFullName: 'a/a', requestedBranch: 'refs/pull/1/head' })
     ).toBe(undefined);
+    expect(worktreeChangesGuardedBaseRef('release')).toBe('refs/remotes/origin/release');
+    expect(worktreeChangesGuardedBaseRef(undefined)).toBe(undefined);
+    expect(worktreeChangesGuardedBaseRef('refs/pull/1/head')).toBe(undefined);
   });
 
   it('captures each repository against its own base, with repository-relative paths', async () => {

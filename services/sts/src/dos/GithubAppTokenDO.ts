@@ -1771,9 +1771,6 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         break;
       }
     }
-    if (hitBudget && lastCursor !== undefined) {
-      this.ctx.storage.kv.put(TOKEN_REVOKE_CURSOR_KEY, lastCursor);
-    }
     let rateLimited = false;
     let transientFailures = 0;
     let maxRetryAfterMs: number | null = null;
@@ -1852,6 +1849,9 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     const activeBackoff = this.#readRevocationBackoff();
     if (activeBackoff !== null && now < activeBackoff.until) return activeBackoff.until;
     if (hitBudget) {
+      if (lastCursor !== undefined) {
+        this.ctx.storage.kv.put(TOKEN_REVOKE_CURSOR_KEY, lastCursor);
+      }
       this.#revokeSweepMemo = null;
       return now + 1_000;
     }

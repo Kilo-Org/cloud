@@ -9,7 +9,6 @@ import {
 import { and, desc, eq, getTableColumns, inArray, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
-  getEnvironmentNames,
   getEnvironments,
   isOpenSetupRunStatus,
   type EnvironmentOwner,
@@ -98,32 +97,6 @@ function environmentNameOf(
     if (targetName !== undefined) return targetName;
   }
   return null;
-}
-
-/**
- * List responses only need environment names and never expose diffs or agent
- * state, so they read names without loading variables or computing diffs.
- */
-export async function setupRunListResponses(
-  runs: CloudAgentEnvironmentSetupRun[],
-  owner: EnvironmentOwner
-): Promise<SetupRunResponse[]> {
-  if (runs.length === 0) return [];
-
-  const environmentIds = new Set<string>();
-  for (const run of runs) {
-    for (const slot of ['draft', 'target'] as const) {
-      const id = environmentIdOf(run, slot);
-      if (id) environmentIds.add(id);
-    }
-  }
-
-  if (environmentIds.size === 0) {
-    return runs.map(run => toSetupRunListResponse(run, null));
-  }
-
-  const names = await getEnvironmentNames(db, [...environmentIds], owner);
-  return runs.map(run => toSetupRunListResponse(run, environmentNameOf(run, names)));
 }
 
 async function setupRunResponseWithEnvironments(

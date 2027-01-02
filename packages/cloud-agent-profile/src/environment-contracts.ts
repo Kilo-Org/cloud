@@ -4,6 +4,13 @@ import {
   MAX_PROFILE_VARS,
 } from '@kilocode/app-shared/agent-profile';
 export { isReservedEnvironmentKey };
+import {
+  gitUrlHost,
+  parseGitRemoteUrl,
+  stripGitSuffix,
+} from '@kilocode/app-shared/git-url-project';
+import { gitlabProjectPathSchema } from '@kilocode/worker-utils/cloud-agent-authority';
+import { parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
 
 import { SETUP_SCRIPT_LIMITS } from './setup-script';
 import * as z from 'zod';
@@ -458,6 +465,56 @@ export function normalizeGitlabCloneUrl(cloneUrl: string): string {
 /** Bitbucket UUID identity is lowercased before storage and comparison. */
 export function normalizeBitbucketUuid(uuid: string): string {
   return uuid.toLowerCase();
+}
+
+/** Project path derived from the GitLab clone URL when present, preserving original case. */
+export function gitlabProjectPath(
+  repoFullName: string,
+  cloneUrl: string | null | undefined
+): string {
+  const trimmed = cloneUrl?.trim();
+  if (!trimmed) return repoFullName;
+  const parsed = parseGitRemoteUrl(trimmed);
+  const clonePath =
+    parsed &&
+    !parsed.hasEmptySegment &&
+    (parsed.protocol === 'https:' ||
+      parsed.protocol === 'http:' ||
+      parsed.protocol === 'ssh:' ||
+      parsed.protocol === 'scp')
+      ? stripGitSuffix(parsed.rawSegments.join('/')).replace(/\/+$/, '')
+      : null;
+  if (clonePath === null || !gitlabProjectPathSchema.safeParse(clonePath).success) {
+    return repoFullName;
+  }
+  if (gitUrlHost(trimmed) !== 'gitlab.com') return clonePath;
+  const parsedCloneUrl = parseGitLabCloneUrl(trimmed);
+  return parsedCloneUrl.success ? parsedCloneUrl.projectPath : clonePath;
+}
+
+export type EnvironmentRepositoryKeyInput = {
+  platform: EnvironmentPlatform;
+  repoFullName: string;
+  gitlabCloneUrl?: string | null;
+  bitbucketWorkspaceUuid?: string | null;
+  bitbucketRepositoryUuid?: string | null;
+};
+
+/** Canonical identity key shared by server duplicate validation and web selection. */
+export function environmentRepositoryKey(repository: EnvironmentRepositoryKeyInput): string {
+  switch (repository.platform) {
+    case 'github':
+      return `github:${normalizeRepoFullName(repository.repoFullName)}`;
+    case 'gitlab':
+      return `gitlab:${normalizeRepoFullName(
+        gitlabProjectPath(repository.repoFullName, repository.gitlabCloneUrl)
+      )}`;
+    case 'bitbucket': {
+      const workspace = normalizeBitbucketUuid(repository.bitbucketWorkspaceUuid ?? '');
+      const repositoryUuid = normalizeBitbucketUuid(repository.bitbucketRepositoryUuid ?? '');
+      return `bitbucket:${workspace}:${repositoryUuid}`;
+    }
+  }
 }
 
 /**

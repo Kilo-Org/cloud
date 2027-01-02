@@ -61,12 +61,17 @@ const removeStaleFixtures = () => {
   }
 };
 
-const unboundedRouteSource = (() => {
-  const source = readFileSync(path.join(fixtureDirectory, 'invalid.ts'), 'utf8');
-  const start = source.indexOf('export async function globalThisFetchRead');
-  const end = source.indexOf('export async function reassignedResponse');
-  return source.slice(start, end);
-})();
+const unboundedRouteSource = [
+  'export async function GET() {',
+  "  const response = await fetch('https://example.invalid/');",
+  '  try {',
+  '    return Response.json(await response.json());',
+  '  } catch {',
+  "    return new Response('bad upstream', { status: 502 });",
+  '  }',
+  '}',
+  '',
+].join('\n');
 
 const allowedRouteSource = [
   'export async function POST(request: Request) {',

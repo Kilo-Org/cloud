@@ -188,9 +188,11 @@ export class UserSessionDO extends DurableObject<Env> {
     return withLogTags({ source: 'UserSessionDO.webSocketMessage' }, async () => {
       configureDevLogging(this.env);
       const initial = this.getState(ws);
+      let state = initial;
       if (initial.utsSid !== undefined) {
         const revalidation = await this.revalidateUtsSocket(ws, initial);
         if (!revalidation.live) return;
+        state = this.getState(ws);
       }
       if (typeof rawMessage !== 'string') return;
 
@@ -207,16 +209,18 @@ export class UserSessionDO extends DurableObject<Env> {
 
       switch (msg.type) {
         case 'context.subscribe': {
-          const state = this.getState(ws);
           let overflowed = false;
+          let changed = false;
           for (const ctx of msg.contexts) {
-            if (state.contexts.size >= MAX_CONTEXTS && !state.contexts.has(ctx)) {
+            if (state.contexts.has(ctx)) continue;
+            if (state.contexts.size >= MAX_CONTEXTS) {
               overflowed = true;
               continue;
             }
             state.contexts.add(ctx);
+            changed = true;
           }
-          this.saveState(ws, state);
+          if (changed) this.saveState(ws, state);
           logger.debug('subscribed', { contexts: msg.contexts, overflowed });
           if (overflowed) {
             const errorMsg = {
@@ -233,19 +237,22 @@ export class UserSessionDO extends DurableObject<Env> {
           break;
         }
         case 'context.unsubscribe': {
-          const state = this.getState(ws);
-          for (const ctx of msg.contexts) state.contexts.delete(ctx);
-          this.saveState(ws, state);
+          let changed = false;
+          for (const ctx of msg.contexts) {
+            if (state.contexts.delete(ctx)) changed = true;
+          }
+          if (changed) this.saveState(ws, state);
           logger.debug('unsubscribed', { contexts: msg.contexts });
           break;
         }
         case 'ack': {
-          const state = this.getState(ws);
+          const previousAcked = state.acked;
+          const ackReceivedChanged = !state.ackReceived;
           // An ack can only cover events already written to this socket, so
           // the stored watermark stays within the socket's own sequence.
           state.acked = Math.min(state.seq, Math.max(state.acked, msg.seq));
           state.ackReceived = true;
-          this.saveState(ws, state);
+          if (ackReceivedChanged || state.acked !== previousAcked) this.saveState(ws, state);
           logger.debug('acked', { seq: msg.seq, acked: state.acked });
           this.checkZombieClose(ws, state);
           break;

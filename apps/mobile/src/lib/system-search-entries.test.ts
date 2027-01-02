@@ -6,8 +6,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   activeSessionSearchDocument,
+  documentsContainClosedOrganization,
   findingSearchDocument,
   inboxPrSearchDocument,
+  organizationIdsOfDocuments,
   planRemovesClosedOrganizationDocument,
   planSystemSearchUpdate,
   providerInboxSourceScope,
@@ -607,6 +609,41 @@ describe('planSystemSearchUpdate', () => {
         indexed: [organizationSession],
         remove: [personalSession.id],
         accessibleOrganizations: new Set(['org-2']),
+      })
+    ).toBe(false);
+  });
+
+  it('collects the organization ids referenced by documents and detects closed ones', () => {
+    const organizationSession = storedSessionSearchDocument({
+      session_id: 'b',
+      title: 'Beta',
+      organization_id: 'org-1',
+    });
+    const personalSession = sessionDocument('a', 'Alpha');
+    if (organizationSession === null) {
+      throw new Error('expected an organization session document');
+    }
+
+    expect(organizationIdsOfDocuments([personalSession, organizationSession])).toEqual(
+      new Set(['org-1'])
+    );
+    expect(organizationIdsOfDocuments([personalSession])).toEqual(new Set());
+    expect(
+      documentsContainClosedOrganization({
+        documents: [personalSession, organizationSession],
+        accessibleOrganizations: new Set(['org-2']),
+      })
+    ).toBe(true);
+    expect(
+      documentsContainClosedOrganization({
+        documents: [personalSession, organizationSession],
+        accessibleOrganizations: new Set(['org-1']),
+      })
+    ).toBe(false);
+    expect(
+      documentsContainClosedOrganization({
+        documents: [organizationSession],
+        accessibleOrganizations: null,
       })
     ).toBe(false);
   });

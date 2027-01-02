@@ -84,7 +84,15 @@ export async function GET() {
       { status: 502 }
     );
   }
-  const upstream = (await readBoundedResponseJson(res, MAX_UPSTREAM_BYTES)) as Schema;
+  let upstream: Schema;
+  try {
+    upstream = (await readBoundedResponseJson(res, MAX_UPSTREAM_BYTES)) as Schema;
+  } catch {
+    return NextResponse.json(
+      { error: `upstream ${UPSTREAM} returned invalid JSON` },
+      { status: 502 }
+    );
+  }
   const merged = merge(upstream);
 
   return NextResponse.json(merged, {

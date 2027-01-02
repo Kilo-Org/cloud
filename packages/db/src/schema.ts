@@ -3312,12 +3312,10 @@ export type AutoTopUpConfig = typeof auto_top_up_configs.$inferSelect;
  * 8 KiB catalog tuple limit for `pg_index.indexprs` on PostgreSQL 16.
  */
 export function normalizedEmailSql(emailColumn: AnyPgColumn): SQL<string> {
-  const trimmed = sql`lower(btrim(${emailColumn}, chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))`;
-  const domain = sql`split_part(${trimmed}, '@', -1)`;
-  const local = sql`left(${trimmed}, length(${trimmed}) - length(${domain}) - 1)`;
-  const withoutTag = sql`(case when left(${local}, 1) = '+' then ${local} else split_part(${local}, '+', 1) end)`;
-  const gmailMailbox = sql`regexp_replace(${withoutTag}, '^(\\.+)$|\\.', '\\1', 'g')`;
-  return sql`(case when strpos(${trimmed}, '@') = 0 then ${trimmed} when ${domain} in ('gmail.com', 'googlemail.com') then ${gmailMailbox} || '@gmail.com' else ${withoutTag} || '@' || ${domain} end)`;
+  const trimmed = sql`lower(btrim(${emailColumn}, E'\\t\\n\\x0b\\f\\r '))`;
+  const withoutTag = sql`regexp_replace(${trimmed}, '^([^+]+)\\+.*(@[^@]*)$', '\\1\\2')`;
+  const gmailMailbox = sql`regexp_replace(regexp_replace(${withoutTag}, '@[^@]*$', ''), '^(\\.+)$|\\.', '\\1', 'g')`;
+  return sql`(case when strpos(${trimmed}, '@') = 0 then ${trimmed} when split_part(${trimmed}, '@', -1) in ('gmail.com', 'googlemail.com') then ${gmailMailbox} || '@gmail.com' else ${withoutTag} end)`;
 }
 
 export const user_auth_provider = pgTable(

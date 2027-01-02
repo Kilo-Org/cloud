@@ -1072,10 +1072,18 @@ describe('controlError refusal status mapping', () => {
     expect(failure).toMatchObject({ status, code: expectedCode });
   });
 
-  it('uses the shared refusal status table for workspace_not_ready and capacity', () => {
-    for (const code of ['workspace_not_ready', 'capacity']) {
-      const failure = controlError({ code, message: 'refused', retryable: false });
-      expect(failure.status).toBe(CONTROL_REFUSAL_STATUS[code]);
+  it('derives every shared refusal status from the table', () => {
+    const statuses = CONTROL_REFUSAL_STATUS as unknown as Record<string, number>;
+    for (const code of Object.keys(statuses)) {
+      const original = statuses[code];
+      statuses[code] = 599;
+      try {
+        const failure = controlError({ code, message: 'refused', retryable: false });
+        expect(failure.status).toBe(599);
+        expect(failure.code).toBe(code === 'not_ready' ? 'sandbox_not_running' : code);
+      } finally {
+        statuses[code] = original;
+      }
     }
   });
 

@@ -10,6 +10,11 @@ import { zodJsonValidator } from '@kilocode/worker-utils';
 
 const app = new Hono();
 
+const REVIEW_ROUTES = {
+  dispatch: { path: '/review' },
+  cancel: { path: '/reviews/:reviewId/cancel' },
+} as const;
+
 const localLimit = bodyLimit({ maxSize: 2048 });
 const aliasedLimit = enforceBodyLimit({ maxSize: 2048 });
 const namespaceLimit = honoBodyLimit.bodyLimit({ maxSize: 2048 });
@@ -98,6 +103,16 @@ app.post(
     return c.json(body);
   }
 );
+
+app.post(REVIEW_ROUTES.dispatch.path, bodyLimit({ maxSize: 1024 * 1024 }), async c => {
+  const body = await c.req.json();
+  return c.json(body, 202);
+});
+
+app.post(REVIEW_ROUTES.cancel.path, bodyLimit({ maxSize: 16 * 1024 }), async c => {
+  const body = await c.req.json().catch(() => null);
+  return c.json(body);
+});
 
 // GET and HEAD routes without JSON body reads are ignored.
 app.get('/get', async c => {

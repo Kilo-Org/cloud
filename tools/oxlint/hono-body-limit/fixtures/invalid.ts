@@ -10,6 +10,11 @@ import { bodyLimit as unrelatedLimit } from './unrelated-middleware';
 
 const app = new Hono();
 
+const REVIEW_ROUTES = {
+  dispatch: { path: '/review' },
+  cancel: { path: '/reviews/:reviewId/cancel' },
+} as const;
+
 app.post('/post', async c => {
   const body = await c.req.json().catch(() => null); // reported
   return c.json(body);
@@ -277,6 +282,16 @@ function setUnsafeHandler() {
 functionOverwrittenHandler = async c => c.json({ ok: true });
 setUnsafeHandler();
 app.post('/function-write-before-dominating', functionOverwrittenHandler);
+
+app.post(REVIEW_ROUTES.dispatch.path, async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body, 202);
+});
+
+app.post(REVIEW_ROUTES.cancel.path, async c => {
+  const body = await c.req.json().catch(() => null); // reported
+  return c.json(body);
+});
 
 function registerTypedRoutes(app: Hono<{ Variables: { userId: string } }>) {
   app.post('/typed-hono', async c => {

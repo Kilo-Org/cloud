@@ -1410,122 +1410,134 @@ app.get('/terminal', async (c: Context<HonoContext>) => {
 /** Concurrent revocation closes per wave. */
 const ORG_STREAM_CLOSE_CONCURRENCY = 8;
 
-app.post('/internal/streams/close', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c, 'streamsClose');
-  if (unauthorized) return unauthorized;
+app.post(
+  '/internal/streams/close',
+  bodyLimit({ maxSize: 16 * 1024 }),
+  async (c: Context<HonoContext>) => {
+    const unauthorized = await requireInternalApi(c, 'streamsClose');
+    if (unauthorized) return unauthorized;
 
-  const body = (await c.req.json().catch(() => null)) as {
-    userId?: unknown;
-    organizationId?: unknown;
-  } | null;
-  const userId = body?.userId;
-  const organizationId = body?.organizationId;
-  if (
-    typeof userId !== 'string' ||
-    userId.length === 0 ||
-    typeof organizationId !== 'string' ||
-    organizationId.length === 0
-  ) {
-    return c.text('Invalid request', 400);
+    const body = (await c.req.json().catch(() => null)) as {
+      userId?: unknown;
+      organizationId?: unknown;
+    } | null;
+    const userId = body?.userId;
+    const organizationId = body?.organizationId;
+    if (
+      typeof userId !== 'string' ||
+      userId.length === 0 ||
+      typeof organizationId !== 'string' ||
+      organizationId.length === 0
+    ) {
+      return c.text('Invalid request', 400);
+    }
+
+    const db = getPgDb(c.env);
+    const rows = await db
+      .select({ cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id })
+      .from(cli_sessions_v2)
+      .where(
+        and(
+          eq(cli_sessions_v2.kilo_user_id, userId),
+          eq(cli_sessions_v2.organization_id, organizationId),
+          isNotNull(cli_sessions_v2.cloud_agent_session_id)
+        )
+      );
+
+    // The caller bounds this request, and a close that has a route to retire can
+    // refresh the provider policy or stop its sandbox. Matching closes therefore
+    // run in waves of eight, so the sessions of one wave share the caller's
+    // budget and the request keeps a bounded number of concurrent DO calls.
+    const sessionIds = rows.flatMap(row => {
+      const sessionId = row.cloudAgentSessionId;
+      return sessionId && isControlSession(sessionId) ? [sessionId] : [];
+    });
+    for (let index = 0; index < sessionIds.length; index += ORG_STREAM_CLOSE_CONCURRENCY) {
+      await Promise.all(
+        sessionIds.slice(index, index + ORG_STREAM_CLOSE_CONCURRENCY).map(async sessionId => {
+          try {
+            await getSandboxSessionStub(c.env, userId, sessionId).closeOrgStreams(organizationId);
+          } catch (error) {
+            // One session's failed close (an unreachable Durable Object, or a
+            // release that could not finish) must not stop the others. Every
+            // later grant is issued only on a current membership, so authority
+            // ends at the next issuance: until then the session keeps the grant
+            // it already holds.
+            logger
+              .withFields({
+                cloudAgentSessionId: sessionId,
+                userId,
+                error: error instanceof Error ? error.message : String(error),
+              })
+              .error('/internal/streams/close: session close failed');
+          }
+        })
+      );
+    }
+
+    return c.body(null, 204);
   }
-
-  const db = getPgDb(c.env);
-  const rows = await db
-    .select({ cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id })
-    .from(cli_sessions_v2)
-    .where(
-      and(
-        eq(cli_sessions_v2.kilo_user_id, userId),
-        eq(cli_sessions_v2.organization_id, organizationId),
-        isNotNull(cli_sessions_v2.cloud_agent_session_id)
-      )
-    );
-
-  // The caller bounds this request, and a close that has a route to retire can
-  // refresh the provider policy or stop its sandbox. Matching closes therefore
-  // run in waves of eight, so the sessions of one wave share the caller's
-  // budget and the request keeps a bounded number of concurrent DO calls.
-  const sessionIds = rows.flatMap(row => {
-    const sessionId = row.cloudAgentSessionId;
-    return sessionId && isControlSession(sessionId) ? [sessionId] : [];
-  });
-  for (let index = 0; index < sessionIds.length; index += ORG_STREAM_CLOSE_CONCURRENCY) {
-    await Promise.all(
-      sessionIds.slice(index, index + ORG_STREAM_CLOSE_CONCURRENCY).map(async sessionId => {
-        try {
-          await getSandboxSessionStub(c.env, userId, sessionId).closeOrgStreams(organizationId);
-        } catch (error) {
-          // One session's failed close (an unreachable Durable Object, or a
-          // release that could not finish) must not stop the others. Every
-          // later grant is issued only on a current membership, so authority
-          // ends at the next issuance: until then the session keeps the grant
-          // it already holds.
-          logger
-            .withFields({
-              cloudAgentSessionId: sessionId,
-              userId,
-              error: error instanceof Error ? error.message : String(error),
-            })
-            .error('/internal/streams/close: session close failed');
-        }
-      })
-    );
-  }
-
-  return c.body(null, 204);
-});
+);
 
 // Home widget identity read for the trusted web backend only: the internal key
 // gates the route, the body names the exact owned session, and the response
 // carries a one-way binding plus the pending request's command as one trimmed
 // line, never the raw permission or any mutation authority.
-app.post('/internal/widgets/approval-key', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c, 'widgetApprovalKeyRead');
-  if (unauthorized) return unauthorized;
+app.post(
+  '/internal/widgets/approval-key',
+  bodyLimit({ maxSize: 16 * 1024 }),
+  async (c: Context<HonoContext>) => {
+    const unauthorized = await requireInternalApi(c, 'widgetApprovalKeyRead');
+    if (unauthorized) return unauthorized;
 
-  const parsed = widgetApprovalKeyRequestSchema.safeParse(await c.req.json().catch(() => null));
-  if (!parsed.success) {
-    return c.text('Invalid request', 400);
-  }
+    const parsed = widgetApprovalKeyRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.text('Invalid request', 400);
+    }
 
-  let approval: WidgetApproval;
-  try {
-    approval = await readWidgetApprovalKey(c.env, parsed.data);
-  } catch (error) {
-    // Ownership refusals (403) and an unavailable access read (503) come from
-    // `requireCurrentSessionAccess`; anything else is a DO failure (500).
-    if (error instanceof TRPCError) return projectSessionAccessHttpError(error);
-    throw error;
+    let approval: WidgetApproval;
+    try {
+      approval = await readWidgetApprovalKey(c.env, parsed.data);
+    } catch (error) {
+      // Ownership refusals (403) and an unavailable access read (503) come from
+      // `requireCurrentSessionAccess`; anything else is a DO failure (500).
+      if (error instanceof TRPCError) return projectSessionAccessHttpError(error);
+      throw error;
+    }
+    c.header('Cache-Control', 'no-store');
+    return c.json({ approvalKey: approval.approvalKey, command: approval.command });
   }
-  c.header('Cache-Control', 'no-store');
-  return c.json({ approvalKey: approval.approvalKey, command: approval.command });
-});
+);
 
 // Batched form of the same identity read for followed session cards: every
 // target is checked against the shared user and organization scope in one
 // access read, inaccessible or mispaired entries answer with null fields, and
 // one session's DO failure isolates to that entry.
-app.post('/internal/widgets/approval-keys', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c, 'widgetApprovalKeyRead');
-  if (unauthorized) return unauthorized;
+app.post(
+  '/internal/widgets/approval-keys',
+  bodyLimit({ maxSize: 64 * 1024 }),
+  async (c: Context<HonoContext>) => {
+    const unauthorized = await requireInternalApi(c, 'widgetApprovalKeyRead');
+    if (unauthorized) return unauthorized;
 
-  const parsed = widgetApprovalKeysRequestSchema.safeParse(await c.req.json().catch(() => null));
-  if (!parsed.success) {
-    return c.text('Invalid request', 400);
-  }
+    const parsed = widgetApprovalKeysRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.text('Invalid request', 400);
+    }
 
-  let approvals: WidgetApproval[];
-  try {
-    approvals = await readWidgetApprovalKeys(c.env, parsed.data);
-  } catch (error) {
-    // A transient access lookup (503) comes from `resolveCurrentSessionsAccess`;
-    // anything else is an unexpected failure (500).
-    if (error instanceof TRPCError) return projectSessionAccessHttpError(error);
-    throw error;
+    let approvals: WidgetApproval[];
+    try {
+      approvals = await readWidgetApprovalKeys(c.env, parsed.data);
+    } catch (error) {
+      // A transient access lookup (503) comes from `resolveCurrentSessionsAccess`;
+      // anything else is an unexpected failure (500).
+      if (error instanceof TRPCError) return projectSessionAccessHttpError(error);
+      throw error;
+    }
+    c.header('Cache-Control', 'no-store');
+    return c.json({ approvals });
   }
-  c.header('Cache-Control', 'no-store');
-  return c.json({ approvals });
-});
+);
 
 app.use('/trpc/*', authMiddleware);
 app.use(

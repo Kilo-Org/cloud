@@ -814,7 +814,11 @@
       // hono/body-limit bodyLimit middleware so a request cannot buffer an
       // unbounded body. Tests and fixtures exercise invalid shapes and stay
       // outside this rule.
-      "files": ["services/session-ingest/src/**/*.ts"],
+      "files": [
+        "services/session-ingest/src/**/*.ts",
+        "services/code-review-infra/src/**/*.ts",
+        "services/cloud-agent-next/src/**/*.ts"
+      ],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",

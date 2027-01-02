@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('#imports', () => ({ storage: {} }));
 
 vi.mock('../../src/shared/remote-mcp-storage', async importOriginal => {
-  const actual = await importOriginal<typeof RemoteMcpStorage>();
+  const actual = await importOriginal<object>();
   return {
     ...actual,
     loadRemoteMcpStore: vi.fn(),
@@ -22,7 +22,6 @@ vi.mock('./remote-mcp-client', () => ({
 }));
 
 import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
-import type * as RemoteMcpStorage from '../../src/shared/remote-mcp-storage';
 import { loadRemoteMcpStore, updateRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
 import { remoteMcpStoreAtom } from './agent-chat-atoms';
 import { connectAndPersistRemoteMcpServer, invalidateRemoteMcpSession } from './remote-mcp-client';
@@ -118,7 +117,7 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
     await waitFor(() => {
       expect(mockInvalidate).toHaveBeenCalledWith(expect.any(String));
     });
-    const savedServer = store.get(remoteMcpStoreAtom).servers[0];
+    const [savedServer] = store.get(remoteMcpStoreAtom).servers;
     expect(savedServer?.enabled).toBe(false);
     expect(savedServer?.displayName).toBe('Disabled server');
     expect(mockInvalidate).toHaveBeenCalledWith(savedServer?.id);

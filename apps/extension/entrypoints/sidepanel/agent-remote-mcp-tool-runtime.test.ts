@@ -5,7 +5,7 @@ import type { KiloGatewayToolCallRequest } from '@/src/shared/kilo-api-client';
 
 const mocks = vi.hoisted(() => ({
   callRemoteMcpTool: vi.fn<(args: unknown) => Promise<unknown>>(),
-  loadRemoteMcpStore: vi.fn(),
+  loadRemoteMcpServer: vi.fn(),
 }));
 
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
@@ -13,7 +13,7 @@ vi.mock('./remote-mcp-client', () => ({ callRemoteMcpTool: mocks.callRemoteMcpTo
 
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
 vi.mock('../../src/shared/remote-mcp-storage', () => ({
-  loadRemoteMcpStore: mocks.loadRemoteMcpStore,
+  loadRemoteMcpServer: mocks.loadRemoteMcpServer,
 }));
 
 // eslint-disable-next-line import/first
@@ -189,16 +189,14 @@ describe('remote MCP tool executor', () => {
   it('returns a tool error when a stale snapshot server is disabled in storage', async () => {
     mocks.callRemoteMcpTool.mockClear();
     const server = connectedServer();
-    mocks.loadRemoteMcpStore.mockResolvedValueOnce({
-      servers: [{ ...server, enabled: false }],
-    });
+    mocks.loadRemoteMcpServer.mockResolvedValueOnce({ ...server, enabled: false });
 
     const result = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
       routes: routesFor([server]),
       servers: [server],
-      storageArea: { getItem: () => undefined, setItem: () => undefined },
+      storageArea: { getItem: () => null, setItem: () => {} },
     });
 
     expect(result.ok).toBe(false);
@@ -210,14 +208,14 @@ describe('remote MCP tool executor', () => {
     mocks.callRemoteMcpTool.mockResolvedValueOnce({ content: [{ text: 'ok', type: 'text' }] });
     const server = connectedServer();
     const freshServer = connectedServer({ lastConnectedAt: '2027-01-01T00:00:00.000Z' });
-    mocks.loadRemoteMcpStore.mockResolvedValueOnce({ servers: [freshServer] });
+    mocks.loadRemoteMcpServer.mockResolvedValueOnce(freshServer);
 
     const result = await executeRemoteMcpToolCall({
       event: searchEvent(),
       fetch: plainFetch,
       routes: routesFor([server]),
       servers: [server],
-      storageArea: { getItem: () => undefined, setItem: () => undefined },
+      storageArea: { getItem: () => null, setItem: () => {} },
     });
 
     expect(result.ok).toBe(true);

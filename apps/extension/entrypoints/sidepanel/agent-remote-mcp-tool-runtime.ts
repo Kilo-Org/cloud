@@ -2,7 +2,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { RemoteMcpToolCallEvent } from '@/src/shared/agent-conversation';
 import type { RemoteMcpServer } from '@/src/shared/remote-mcp';
 import type { RemoteMcpStorageArea } from '@/src/shared/remote-mcp-storage';
-import { loadRemoteMcpStore } from '@/src/shared/remote-mcp-storage';
+import { loadRemoteMcpServer } from '@/src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '@/src/shared/remote-mcp-tools';
 import {
   capRemoteMcpToolResult,
@@ -14,14 +14,15 @@ import { callRemoteMcpTool } from './remote-mcp-client';
 
 type FetchLike = typeof fetch;
 
+const isAvailableServer = (server: RemoteMcpServer | undefined): server is RemoteMcpServer =>
+  server !== undefined && server.enabled && server.status === 'connected';
+
 const findAvailableServer = (
   servers: readonly RemoteMcpServer[],
   serverId: string
 ): RemoteMcpServer | undefined => {
   const server = servers.find(candidate => candidate.id === serverId);
-  return server !== undefined && server.enabled && server.status === 'connected'
-    ? server
-    : undefined;
+  return isAvailableServer(server) ? server : undefined;
 };
 
 const getMcpErrorText = (result: CallToolResult): string => {
@@ -68,9 +69,8 @@ export const executeRemoteMcpToolCall = async ({
 
   let server = snapshotServer;
   if (storageArea !== undefined) {
-    const freshStore = await loadRemoteMcpStore(storageArea);
-    const freshServer = findAvailableServer(freshStore.servers, resolution.route.serverId);
-    if (freshServer === undefined) {
+    const freshServer = await loadRemoteMcpServer(storageArea, resolution.route.serverId);
+    if (!isAvailableServer(freshServer)) {
       return unavailable;
     }
     server = freshServer;

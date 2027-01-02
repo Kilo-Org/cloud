@@ -3,6 +3,7 @@ import { TRPCError } from '@trpc/server';
 import jwt from 'jsonwebtoken';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as RuntimeAuthorizationModule from '@kilocode/worker-utils/runtime-authorization';
+import type * as MetadataModule from './metadata.js';
 import { RuntimeAuthorizationRevokedError } from '@kilocode/worker-utils/runtime-authorization';
 
 const getRuntimeAuthorizationStatus = vi.fn();
@@ -38,7 +39,8 @@ vi.mock('./workspace-authority-renewal.js', () => ({
   invalidateWorkspaceAuthorityStatus,
 }));
 
-vi.mock('./metadata.js', () => ({
+vi.mock('./metadata.js', async importOriginal => ({
+  ...(await importOriginal<typeof MetadataModule>()),
   fetchSessionMetadata: vi.fn(async () => ({
     identity: { sessionId: 'workspace_12345678-1234-1234-1234-123456789abc', userId: 'usr_1' },
   })),

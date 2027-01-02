@@ -40,7 +40,8 @@ import {
 } from '@kilocode/worker-utils/runtime-authorization';
 import { readCloudAgentNextSecret, secretReadFailure } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { fetchSessionMetadata } from './metadata.js';
+import { assertPrefetchedMetadataIdentity, fetchSessionMetadata } from './metadata.js';
+import { hasPolicyBearingClaims } from './policy-bearing-token.js';
 import jwt from 'jsonwebtoken';
 import { logRuntimeAuthorizationDiagnostic } from './runtime-authorization-diagnostics.js';
 import { runtimeAuthorizationLifetime } from './runtime-authorization-lifetime.js';
@@ -213,20 +214,6 @@ async function assertSandboxV1MessageAdmission(input: {
   }
 }
 
-export function assertPrefetchedMetadataIdentity(
-  prefetched: SessionMetadata | null | undefined,
-  userId: string,
-  cloudAgentSessionId: string
-): void {
-  if (prefetched == null) return;
-  if (
-    prefetched.identity.userId !== userId ||
-    prefetched.identity.sessionId !== cloudAgentSessionId
-  ) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session metadata identity mismatch' });
-  }
-}
-
 export type RuntimeAuthorizationInspection = {
   workspaceSessionId: string | undefined;
   decodedClaims: unknown;
@@ -249,11 +236,7 @@ export async function inspectRuntimeAuthorizationStatus(
   }
   const claims = authToken ? jwt.decode(authToken) : null;
   const scoped = claims !== null && typeof claims === 'object';
-  if (
-    !ctx.utsWrite &&
-    !ctx.requireRuntimeAuthorization &&
-    (!scoped || !('aud' in claims || 'tokenPurpose' in claims || 'credentialExchange' in claims))
-  ) {
+  if (!ctx.utsWrite && !ctx.requireRuntimeAuthorization && !hasPolicyBearingClaims(claims)) {
     return { workspaceSessionId: undefined, decodedClaims: claims };
   }
   const cloudAgentScoped = scoped && 'cloudAgentAuthority' in claims;

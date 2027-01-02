@@ -3,6 +3,7 @@ import { TRPCError } from '@trpc/server';
 import jwt from 'jsonwebtoken';
 
 import type { SessionMetadata } from '../persistence/session-metadata.js';
+import type * as MetadataModule from './metadata.js';
 import type { Env } from '../types.js';
 import type { SessionId } from '../types/ids.js';
 import type { CustomerBillingFailure, SessionMessageAdmissionResult } from '../execution/types.js';
@@ -17,7 +18,10 @@ vi.mock('./model-preflight.js', () => ({
 
 const fetchSessionMetadata = vi.hoisted(() => vi.fn());
 
-vi.mock('./metadata.js', () => ({ fetchSessionMetadata }));
+vi.mock('./metadata.js', async importOriginal => ({
+  ...(await importOriginal<typeof MetadataModule>()),
+  fetchSessionMetadata,
+}));
 
 vi.mock('@kilocode/worker-utils/runtime-authorization', () => ({
   createRuntimeAuthorization: vi.fn(async () => ({

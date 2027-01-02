@@ -4,7 +4,7 @@ import { assertKiloModelAvailable } from '../model-validation.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { modelValidationAudience } from '../model-validation-audience.js';
 import type { CloudAgentSessionState, PersistenceEnv } from '../persistence/types.js';
-import { fetchSessionMetadata } from './metadata.js';
+import { assertPrefetchedMetadataIdentity, fetchSessionMetadata } from './metadata.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { DOReplayBudget } from '../utils/do-replay-budget.js';
 import { hasModernRuntimeAuthorization } from './runtime-authorization-persistence.js';
@@ -26,16 +26,6 @@ type StoredSessionPreflightInput = {
 type ExistingPromptModelPreflightInput = StoredSessionPreflightInput & {
   requestedModel?: string;
 };
-
-function assertPrefetchedMetadataIdentity(
-  metadata: CloudAgentSessionState,
-  userId: string,
-  sessionId: string
-): void {
-  if (metadata.identity.userId !== userId || metadata.identity.sessionId !== sessionId) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session metadata identity mismatch' });
-  }
-}
 
 async function requireSessionMetadata(
   input: StoredSessionPreflightInput

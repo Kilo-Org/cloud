@@ -913,7 +913,9 @@ export async function exchangeInfisicalOidcToken(
         let payload: unknown;
         try {
           const bytes = await readBoundedBody(response, INFISICAL_JWT_AUTH_MAX_RESPONSE_BYTES);
-          payload = JSON.parse(new TextDecoder().decode(bytes));
+          payload = JSON.parse(
+            new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
+          );
         } catch {
           throw new InfisicalAuditAuthError('oidc_login_invalid_response');
         }

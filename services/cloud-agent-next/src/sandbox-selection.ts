@@ -8,7 +8,6 @@ import {
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { withTimeout } from '@kilocode/worker-utils';
 import {
-  CLOUDFLARE_SANDBOX_SMALL_NATIVE_ALLOCATION,
   KILO_HOSTED_REVIEW_COMPUTE_REASON,
   SELECTABLE_SANDBOX_ALLOCATIONS,
   getSandboxAllocation,
@@ -16,6 +15,8 @@ import {
   getSandboxAllocationProvider,
   getSandboxAllocationRequest,
   isSandboxAllocationAvailable,
+  isSelectableSandboxAllocation,
+  normalizeSandboxAllocation,
   reviewComputeAllocationReason,
   type CloudflareContainersInstance,
   type SandboxAllocation,
@@ -62,12 +63,7 @@ export const RETIRED_SANDBOX_ALLOCATION_MESSAGE =
  * default.
  */
 export function isRetiredSandboxAllocation(allocation: SandboxAllocation): boolean {
-  return (
-    allocation === 'cloudflare-shared' ||
-    allocation === 'isolated-standard' ||
-    allocation === 'vercel-small' ||
-    allocation === 'vercel-large'
-  );
+  return !isSelectableSandboxAllocation(normalizeSandboxAllocation(allocation));
 }
 
 /**
@@ -371,8 +367,7 @@ export async function assertSandboxAllocationAvailable(
     });
   }
   if (isSandboxAllocationAvailable(capabilities, allocation)) return;
-  const effectiveAllocation =
-    allocation === 'cloudflare-single' ? CLOUDFLARE_SANDBOX_SMALL_NATIVE_ALLOCATION : allocation;
+  const effectiveAllocation = normalizeSandboxAllocation(allocation);
   const option = capabilities.options.find(
     candidate => getSandboxAllocation(candidate.allocation) === effectiveAllocation
   );

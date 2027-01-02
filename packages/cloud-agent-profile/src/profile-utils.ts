@@ -1,17 +1,41 @@
 import { agent_environment_profiles } from '@kilocode/db/schema';
-import { count, eq, and, or, sql, type SQL } from 'drizzle-orm';
+import { count, eq, and, isNull, or, sql, type SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { TRPCError } from '@trpc/server';
 import { MAX_OWNER_PROFILES } from './contracts/profiles';
 import type { ProfileDatabase, ProfileOwner, ProfileTransaction } from './types';
 
+type OwnerScopedTable = {
+  owned_by_user_id: AnyPgColumn;
+  owned_by_organization_id: AnyPgColumn;
+};
+
+/**
+ * Build the owner-scoped predicate shared by every owner-scoped table: the
+ * active owner column matches and the opposite owner column is null.
+ */
+export function buildOwnerCondition(table: OwnerScopedTable, owner: ProfileOwner): SQL {
+  if (owner.type === 'user') {
+    return and(eq(table.owned_by_user_id, owner.id), isNull(table.owned_by_organization_id)) as SQL;
+  }
+  return and(eq(table.owned_by_organization_id, owner.id), isNull(table.owned_by_user_id)) as SQL;
+}
+
+/**
+ * Build the owner columns for an owner-scoped insert, setting the active owner
+ * column and explicitly nulling the opposite one.
+ */
+export function buildOwnerColumns(owner: ProfileOwner) {
+  return owner.type === 'user'
+    ? { owned_by_user_id: owner.id, owned_by_organization_id: null }
+    : { owned_by_organization_id: owner.id, owned_by_user_id: null };
+}
+
 /**
  * Build ownership condition for profile queries.
  */
 export function buildOwnershipCondition(owner: ProfileOwner) {
-  return owner.type === 'user'
-    ? eq(agent_environment_profiles.owned_by_user_id, owner.id)
-    : eq(agent_environment_profiles.owned_by_organization_id, owner.id);
+  return buildOwnerCondition(agent_environment_profiles, owner);
 }
 
 export type EffectiveDefaultLookupOptions = {

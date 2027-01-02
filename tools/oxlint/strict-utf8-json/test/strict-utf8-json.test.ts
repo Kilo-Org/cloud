@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -73,7 +73,7 @@ test('reports non-fatal TextDecoder and Buffer decodes flowing into JSON.parse',
       assert.ok(!diagnostic?.message.includes('Buffer.prototype.toString()'));
     }
   }
-  assert.equal(expected.length, 32);
+  assert.equal(expected.length, 34);
   assert.equal(exitCode, 1);
 });
 
@@ -85,12 +85,21 @@ test('accepts fatal decoders, non-UTF-8 encodings, and decodes outside JSON.pars
   assert.equal(exitCode, 0);
 });
 
+const removeStaleFixtures = (serviceDirectory: string) => {
+  for (const entry of readdirSync(serviceDirectory, { withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name.startsWith('strict-utf8-json-')) {
+      rmSync(path.join(serviceDirectory, entry.name), { recursive: true, force: true });
+    }
+  }
+};
+
 for (const serviceTree of [
   'services/cloud-agent-next/src',
   'services/auto-routing-benchmark/src',
 ]) {
   test(`root config reports non-fatal decoding under ${serviceTree}`, async () => {
     const serviceDirectory = path.join(repositoryRoot, serviceTree);
+    removeStaleFixtures(serviceDirectory);
     const temporaryDirectory = mkdtempSync(path.join(serviceDirectory, 'strict-utf8-json-'));
     const nonFatalFile = path.join(temporaryDirectory, 'non-fatal.ts');
     const fatalFile = path.join(temporaryDirectory, 'fatal.ts');

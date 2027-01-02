@@ -231,7 +231,17 @@ function decoderStatus(
     return newTextDecoderStatus(sourceCode, target, seen);
   }
   if (target.type === 'AssignmentExpression') {
-    return decoderStatus(sourceCode, target.right, seen);
+    if (target.operator === '=') {
+      return decoderStatus(sourceCode, target.right, seen);
+    }
+    if (target.operator === '??=' || target.operator === '||=' || target.operator === '&&=') {
+      const leftStatus = decoderStatus(sourceCode, target.left as ESTree.Expression, seen);
+      const rightStatus = decoderStatus(sourceCode, target.right, seen);
+      if (leftStatus === 'nonfatal' || rightStatus === 'nonfatal') return 'nonfatal';
+      if (leftStatus === 'safe' && rightStatus === 'safe') return 'safe';
+      return 'other';
+    }
+    return 'other';
   }
   if (target.type === 'Identifier') {
     const variable = resolveVariable(sourceCode, target);
@@ -243,7 +253,8 @@ function decoderStatus(
     const statuses = initializers.map(initializer =>
       decoderStatus(sourceCode, initializer, new Set(seen))
     );
-    return statuses.every(status => status === 'nonfatal') ? 'nonfatal' : 'safe';
+    if (statuses.some(status => status === 'nonfatal')) return 'nonfatal';
+    return statuses.every(status => status === 'safe') ? 'safe' : 'other';
   }
   return 'other';
 }

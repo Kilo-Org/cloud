@@ -77,5 +77,10 @@ export function parseCachedFatalWrapper(message: ArrayBuffer): unknown {
   return JSON.parse(text);
 }
 
+let cachedFatalNullDecoder: TextDecoder | null = null;
+export const logicalAssignmentFatal = JSON.parse(
+  (cachedFatalNullDecoder ??= new TextDecoder('utf-8', { fatal: true })).decode(bytes)
+);
+
 const moduleFatalDecoder = new TextDecoder('utf-8', { fatal: true });
 export const moduleFatalJson = JSON.parse(moduleFatalDecoder.decode(bytes));

@@ -76,6 +76,20 @@ export function parseCachedWrapper(message: ArrayBuffer): unknown {
   return JSON.parse(text); // reported
 }
 
+declare function useLegacyDecoder(): boolean;
+let cachedNonFatalDecoder: TextDecoder | null = null;
+if (useLegacyDecoder()) cachedNonFatalDecoder = new TextDecoder();
+const cachedNonFatalText = (cachedNonFatalDecoder ??= new TextDecoder('utf-8', {
+  fatal: true,
+})).decode(bytes);
+export const logicalAssignmentCachedNonFatal = JSON.parse(cachedNonFatalText); // reported
+
+let cachedNonFatalOrDecoder: TextDecoder | null = new TextDecoder();
+const cachedNonFatalOrText = (cachedNonFatalOrDecoder ||= new TextDecoder('utf-8', {
+  fatal: true,
+})).decode(bytes);
+export const logicalAssignmentCachedOr = JSON.parse(cachedNonFatalOrText); // reported
+
 declare function readWrapperBytes(): Uint8Array;
 export const helperReturnedBytes = JSON.parse(new TextDecoder().decode(readWrapperBytes())); // reported
 

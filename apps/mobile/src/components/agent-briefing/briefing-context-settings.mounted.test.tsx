@@ -592,7 +592,7 @@ it('settles the confirm flow when the dialog is dismissed', async () => {
   });
 });
 
-it('routes a failed save through the announcing error toast', () => {
+it('announces a failed save to screen readers while keeping the error toast', () => {
   const mounted = mount(true);
   const onError = paid.mutationOptions?.onError;
   if (!onError) {
@@ -601,8 +601,10 @@ it('routes a failed save through the announcing error toast', () => {
   act(() => {
     onError(new Error('save failed'), {}, undefined);
   });
-  expect(paid.announceError).toHaveBeenCalledWith('Could not save setting.');
-  expect(toast.error).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenCalledTimes(1);
+  expect(toast.error).toHaveBeenCalledWith('Could not save setting.', undefined);
+  expect(paid.announceForAccessibility).toHaveBeenCalledTimes(1);
+  expect(paid.announceForAccessibility).toHaveBeenCalledWith('Could not save setting.');
   act(() => {
     mounted.unmount();
   });

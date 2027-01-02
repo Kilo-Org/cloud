@@ -22,7 +22,7 @@ import { Button } from '@/components/ui/button';
 import { v4 as uuidv4 } from 'uuid';
 
 import { Skeleton } from '@/components/ui/skeleton';
-import type { SessionCommit } from '@kilocode/cloud-agent-sdk';
+import type { SessionCommit, PreparationAttempt } from '@kilocode/cloud-agent-sdk';
 import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { useCloudAgent, useManager } from './CloudAgentProvider';
 import { sidebarQueryInput } from './hooks/sidebar-query-scope';
@@ -92,6 +92,7 @@ import { environmentBuildRecoveryOffered } from './environment-build-recovery';
 import {
   workspaceSnapshotRecoveryHint,
   workspaceSnapshotRecoveryOffered,
+  type PermissionResponse,
 } from '@kilocode/app-shared/cloud-agent';
 import { failedMessageRetryTarget, type FailedMessageRetryTarget } from './failed-message-retry';
 import { QuestionToolCard } from './QuestionToolCard';
@@ -161,7 +162,6 @@ import { getChatDisplayTitle } from './utils/session-title';
 import { SetPageTitle } from '@/components/SetPageTitle';
 import { formatShortModelDisplayName } from '@/lib/format-model-name';
 import type { AgentMode, StoredMessage } from './types';
-import type { PreparationAttempt } from '@kilocode/cloud-agent-sdk';
 import type { WorkspaceTabId } from './workspace-tabs';
 import type { TerminalStatus } from './useCloudAgentTerminal';
 
@@ -1388,7 +1388,7 @@ export default function CloudChatPage({
   );
 
   const handleRespondToPermission = useCallback(
-    (requestId: string, response: 'once' | 'always' | 'reject') =>
+    (requestId: string, response: PermissionResponse) =>
       manager.respondToPermission(requestId, response),
     [manager]
   );

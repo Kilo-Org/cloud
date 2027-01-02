@@ -2,7 +2,8 @@
 
 import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react';
 
-export type PermissionResponse = 'once' | 'always' | 'reject';
+import type { PermissionResponse } from '@kilocode/app-shared/cloud-agent';
+export type { PermissionResponse };
 
 type InteractionContextValue = {
   cloudAgentSessionId: string | null;

@@ -8,6 +8,7 @@ import {
   workspaceStopRetryMessage,
 } from '@kilocode/app-shared/cloud-agent-error';
 import { isControlPlaneSessionId, WORKSPACE_DELETING } from '@kilocode/session-ingest-contracts';
+import type { PermissionResponse } from '@kilocode/session-ingest-contracts';
 import { isSelectedModelUnavailableMessage } from '@kilocode/app-shared/code-review';
 import type { CloudSessionSnapshotPage } from './types';
 import {
@@ -34,8 +35,7 @@ import type {
 } from './remote-model-catalog';
 import type { RemoteCommandState } from './remote-command-catalog';
 import type { ChatEventVersion, NormalizedEvent } from './normalizer';
-import { atom } from 'jotai';
-import type { Atom, WritableAtom } from 'jotai';
+import { atom, type Atom, type WritableAtom } from 'jotai';
 import {
   createCloudAgentSession,
   REMOTE_SESSION_CREATION_NOT_SUPPORTED,
@@ -102,8 +102,7 @@ import { indicatorForCloudStatus, indicatorForStatus } from './status-indicator'
 import type { SessionStatusIndicator } from './status-indicator';
 import type { UserWebConnection } from './user-web-connection';
 import { generateMessageId } from './message-id';
-import { findLatestContextUsage } from './context-usage';
-import type { ContextUsage } from './context-usage';
+import { findLatestContextUsage, type ContextUsage } from './context-usage';
 import { CLI_MODEL_ID, cliModelLabel } from './cli-model';
 import { readCloudSnapshotPage, type SnapshotRead } from './cloud-agent-transport';
 
@@ -838,7 +837,7 @@ type SessionManager = {
   clearTranscript(): void;
   answerQuestion(requestId: string, answers: string[][]): Promise<void>;
   rejectQuestion(requestId: string): Promise<void>;
-  respondToPermission(requestId: string, response: 'once' | 'always' | 'reject'): Promise<void>;
+  respondToPermission(requestId: string, response: PermissionResponse): Promise<void>;
   acceptSuggestion(requestId: string, index: number): Promise<void>;
   dismissSuggestion(requestId: string): Promise<void>;
   /**
@@ -4715,7 +4714,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
 
   async function respondToPermission(
     requestId: string,
-    response: 'once' | 'always' | 'reject'
+    response: PermissionResponse
   ): Promise<void> {
     if (currentSession) await currentSession.respondToPermission({ requestId, response });
   }

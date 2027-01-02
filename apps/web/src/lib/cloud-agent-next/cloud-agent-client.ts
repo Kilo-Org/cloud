@@ -4,6 +4,9 @@ import {
   backgroundActivityInventorySchema,
   type AgentBoard,
   type BackgroundActivityInventory,
+  type CloudAgentWorktreeId,
+  type PermissionResponse,
+  WORKTREE_MEMBERSHIP_CHANGED,
 } from '@kilocode/session-ingest-contracts';
 import {
   cloudToolPartDetailInputSchema,
@@ -60,10 +63,6 @@ import {
   cloudSessionMessagesPageInputSchema,
   cloudSessionMessagesPageWireSchema,
 } from '@kilocode/cloud-agent-sdk/schemas';
-import {
-  WORKTREE_MEMBERSHIP_CHANGED,
-  type CloudAgentWorktreeId,
-} from '@kilocode/session-ingest-contracts';
 import {
   getWorktreeChangesOutputSchema,
   getWorktreeFileOutputSchema,
@@ -555,7 +554,7 @@ export type RejectQuestionInput = {
 export type AnswerPermissionInput = {
   sessionId: string;
   permissionId: string;
-  response: 'once' | 'always' | 'reject';
+  response: PermissionResponse;
 };
 
 /** Output from health procedure */

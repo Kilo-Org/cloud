@@ -6,14 +6,14 @@
  * CLI live, or CLI historical transport.
  */
 import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
+import type { PermissionResponse } from '@kilocode/session-ingest-contracts';
 import type { ToolDisplayMode } from './tool-detail-marker';
 import type { NormalizedEvent, ServiceEvent } from './normalizer';
 import type { RemoteModelState } from './remote-model-catalog';
 import type { RemoteCommandState } from './remote-command-catalog';
 import { createChatProcessor } from './chat-processor';
 import { heartbeatDataSchema, sessionsListDataSchema } from './schemas';
-import { createServiceState } from './service-state';
-import type { ServiceState, ServiceStateConfig } from './service-state';
+import { createServiceState, type ServiceState, type ServiceStateConfig } from './service-state';
 import { createCloudAgentTransport, type CloudAgentTransportConfig } from './cloud-agent-transport';
 import { createCliLiveTransport } from './cli-live-transport';
 import { createCliHistoricalTransport } from './cli-historical-transport';
@@ -148,8 +148,6 @@ type CloudAgentSessionAnswerInput = {
 type CloudAgentSessionRejectInput = {
   requestId: string;
 };
-
-type PermissionResponse = 'once' | 'always' | 'reject';
 
 type CloudAgentSessionRespondToPermissionInput = {
   requestId: string;

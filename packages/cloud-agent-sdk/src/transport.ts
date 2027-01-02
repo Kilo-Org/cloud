@@ -5,7 +5,7 @@
  * Command methods are optional — present only on interactive transports.
  */
 import type { ChatEvent, ServiceEvent } from './normalizer';
-import type { CloudAgentAttachments } from '@kilocode/app-shared/cloud-agent';
+import type { CloudAgentAttachments, PermissionResponse } from '@kilocode/app-shared/cloud-agent';
 import type {
   CloudAgentSessionId,
   KiloSessionId,
@@ -190,7 +190,7 @@ type Transport = {
   reject?: (payload: { requestId: string }) => Promise<unknown>;
   respondToPermission?: (payload: {
     requestId: string;
-    response: 'once' | 'always' | 'reject';
+    response: PermissionResponse;
   }) => Promise<unknown>;
   /** Accept a `suggest` tool action. Requires Kilo CLI >= v7.2.7 on the remote side. */
   acceptSuggestion?: (payload: { requestId: string; index: number }) => Promise<unknown>;
@@ -251,7 +251,7 @@ type CloudAgentApi = {
   respondToPermission: (payload: {
     sessionId: CloudAgentSessionId;
     requestId: string;
-    response: 'once' | 'always' | 'reject';
+    response: PermissionResponse;
   }) => Promise<unknown>;
 };
 

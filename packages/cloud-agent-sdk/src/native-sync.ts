@@ -5,6 +5,7 @@ import {
   liveTicketSubprotocol,
   sessionSyncTenantSchema,
   type LiveEnvelope,
+  type PermissionResponse,
 } from '@kilocode/session-ingest-contracts';
 import { readBoundedResponseText } from '@kilocode/app-shared/bounded-response';
 import { z } from 'zod';
@@ -135,7 +136,7 @@ export type NativeSessionConnection = {
     options?: { queueIfOffline?: boolean; ttlMs?: number }
   ): Promise<string>;
   interrupt(): Promise<string>;
-  respondPermission(requestID: string, reply: 'once' | 'always' | 'reject'): Promise<string>;
+  respondPermission(requestID: string, reply: PermissionResponse): Promise<string>;
   replyQuestion(requestID: string, answers: string[][]): Promise<string>;
   rejectQuestion(requestID: string): Promise<string>;
   sendCommand(command: string, args?: string): Promise<string>;
@@ -1828,7 +1829,7 @@ export class NativeSyncClient {
         );
       },
       interrupt: () => live('interrupt'),
-      respondPermission: (requestID: string, reply: 'once' | 'always' | 'reject') =>
+      respondPermission: (requestID: string, reply: PermissionResponse) =>
         live('permission_respond', { requestID, reply }),
       replyQuestion: (requestID: string, answers: string[][]) =>
         live('question_reply', { requestID, answers }),

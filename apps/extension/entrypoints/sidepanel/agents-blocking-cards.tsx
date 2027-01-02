@@ -1,10 +1,10 @@
 /* eslint-disable max-lines -- permission and question blocking cards share one cohesive render path */
-import { useCallback, useRef, useState } from 'react';
-import type { JSX } from 'react';
+import { useCallback, useRef, useState, type JSX } from 'react';
 import type {
   StandaloneQuestion,
   StandalonePermission,
   QuestionInfo,
+  PermissionResponse,
 } from '@kilocode/cloud-agent-sdk';
 
 type QuestionOption = QuestionInfo['options'][number];
@@ -14,13 +14,13 @@ const PermissionCard = ({
   onRespond,
 }: {
   permission: StandalonePermission;
-  onRespond: (requestId: string, response: 'once' | 'always' | 'reject') => Promise<void>;
+  onRespond: (requestId: string, response: PermissionResponse) => Promise<void>;
 }): JSX.Element => {
   const [responding, setResponding] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const respond = useCallback(
-    async (response: 'once' | 'always' | 'reject') => {
+    async (response: PermissionResponse) => {
       setError(null);
       setResponding(true);
       try {
@@ -286,10 +286,7 @@ export const AgentsBlockingCards = ({
   activePermission: StandalonePermission | null;
   onAnswerQuestion: (requestId: string, answers: string[][]) => Promise<void>;
   onRejectQuestion: (requestId: string) => Promise<void>;
-  onRespondToPermission: (
-    requestId: string,
-    response: 'once' | 'always' | 'reject'
-  ) => Promise<void>;
+  onRespondToPermission: (requestId: string, response: PermissionResponse) => Promise<void>;
 }): JSX.Element | null => {
   if (activeQuestion) {
     return (

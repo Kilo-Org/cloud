@@ -427,7 +427,7 @@ describe('GmailPushIdempotency', () => {
       }
     });
 
-    it('floors the next cleanup alarm when the earliest exp key has a malformed timestamp', async () => {
+    it('deletes malformed exp keys so they cannot re-arm the alarm in a loop', async () => {
       vi.useFakeTimers();
       try {
         const now = 1_700_000_000_000;
@@ -440,8 +440,32 @@ describe('GmailPushIdempotency', () => {
 
         await instance.alarm();
 
-        expect(storage.setAlarm).toHaveBeenCalledWith(now + 1);
-        expect(storage._alarm).toBe(now + 1);
+        expect(storage._store.has('exp:not-a-timestamp:malformed')).toBe(false);
+        expect(storage._store.has('msg:malformed')).toBe(true);
+        expect(storage.setAlarm).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('skips and deletes malformed exp keys to arm at the next valid expiry', async () => {
+      vi.useFakeTimers();
+      try {
+        const now = 1_700_000_000_000;
+        vi.setSystemTime(now);
+        const storage = createFakeStorage();
+        const { instance } = createInstance(storage);
+        storage._store.set('meta:legacy-msg-migrated-v1', 1);
+        const recent = now - 1000;
+        storage._store.set('msg:recent', recent);
+        storage._store.set(`exp:${String(recent).padStart(16, '0')}:recent`, 'msg:recent');
+        storage._store.set('exp:000169991360000x:malformed', 'msg:malformed');
+
+        await instance.alarm();
+
+        expect(storage._store.has('exp:000169991360000x:malformed')).toBe(false);
+        expect(storage.setAlarm).toHaveBeenCalledWith(recent + 86_400_000);
+        expect(storage._alarm).toBe(recent + 86_400_000);
       } finally {
         vi.useRealTimers();
       }

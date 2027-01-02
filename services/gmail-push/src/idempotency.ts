@@ -2,6 +2,7 @@ import { isStalePastAlarm } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 
 const TTL_MS = 86_400_000; // 24 hours
+const FALLBACK_CLEANUP_INTERVAL_MS = 3_600_000; // 1 hour
 const LIST_BATCH_SIZE = 1000;
 const KV_BATCH_LIMIT = 128;
 const EXP_PREFIX = 'exp:';
@@ -14,6 +15,16 @@ function padTimestamp(ts: number): string {
 
 function msgKey(messageId: string): string {
   return `${MSG_PREFIX}${messageId}`;
+}
+
+/** Returns the padded timestamp from a well-formed `exp:<16 digits>:<id>` key. */
+function parseExpiryTimestamp(key: string): number | null {
+  if (!key.startsWith(EXP_PREFIX)) return null;
+  const rest = key.slice(EXP_PREFIX.length);
+  if (rest.length < 17 || rest[16] !== ':') return null;
+  const digits = rest.slice(0, 16);
+  if (!/^\d{16}$/.test(digits)) return null;
+  return Number(digits);
 }
 
 export class GmailPushIdempotency extends DurableObject {
@@ -204,21 +215,63 @@ export class GmailPushIdempotency extends DurableObject {
       if (batch.size < LIST_BATCH_SIZE) break;
     }
 
+    const now = Date.now();
     const remaining = await this.ctx.storage.list<string>({ prefix: EXP_PREFIX, limit: 1 });
     const earliestKey = remaining.keys().next().value;
-    if (earliestKey !== undefined) {
-      const earliestTs = Number(earliestKey.slice(EXP_PREFIX.length, EXP_PREFIX.length + 16));
-      const now = Date.now();
-      const earliestExpiry = earliestTs + TTL_MS;
+    if (earliestKey === undefined) return;
+
+    let earliestExpiry: number | null = null;
+    let hasRemainingKeys = false;
+    const earliestTs = parseExpiryTimestamp(earliestKey);
+    if (earliestTs !== null) {
+      earliestExpiry = earliestTs + TTL_MS;
+    } else {
+      // An unparseable `exp:` key sorts outside the sweep's bounded range and can
+      // never be deleted by it. Remove malformed keys in bounded batches so they
+      // cannot keep re-arming the alarm in a tight loop.
+      let cursor: string | undefined;
+      let remainingBudget = LIST_BATCH_SIZE;
+      while (remainingBudget > 0 && earliestExpiry === null) {
+        const batchLimit = remainingBudget;
+        const batch = await this.ctx.storage.list<string>({
+          prefix: EXP_PREFIX,
+          limit: batchLimit,
+          ...(cursor ? { startAfter: cursor } : {}),
+        });
+        if (batch.size === 0) break;
+
+        const malformed: string[] = [];
+        for (const key of batch.keys()) {
+          cursor = key;
+          remainingBudget--;
+          const ts = parseExpiryTimestamp(key);
+          if (ts !== null) {
+            earliestExpiry = ts + TTL_MS;
+            break;
+          }
+          malformed.push(key);
+        }
+
+        for (let i = 0; i < malformed.length; i += KV_BATCH_LIMIT) {
+          await this.ctx.storage.delete(malformed.slice(i, i + KV_BATCH_LIMIT));
+        }
+
+        if (earliestExpiry !== null) break;
+        if (batch.size < batchLimit) break;
+        if (remainingBudget === 0) {
+          // More malformed keys may remain; resume on the next bounded fallback wake.
+          hasRemainingKeys = true;
+        }
+      }
+    }
+
+    if (earliestExpiry !== null) {
       // Arm at the earliest remaining entry's expiry, floored at now + 1 so a
       // due or exact-boundary entry cannot re-arm in the past or hot-loop.
-      // Malformed/non-finite timestamps fall back to the safe floor instead of
-      // passing NaN/Infinity to the alarm scheduler.
       // A concurrent checkAndMark that armed a later alarm is pulled earlier.
-      const deadline = Number.isFinite(earliestExpiry)
-        ? Math.max(earliestExpiry, now + 1)
-        : now + 1;
-      await this.ensureCleanupAlarm(deadline);
+      await this.ensureCleanupAlarm(Math.max(earliestExpiry, now + 1));
+    } else if (hasRemainingKeys) {
+      await this.ensureCleanupAlarm(now + FALLBACK_CLEANUP_INTERVAL_MS);
     }
   }
 }

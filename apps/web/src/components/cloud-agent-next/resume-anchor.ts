@@ -27,8 +27,7 @@ export type ResumeAnchor = {
  * for rendering. Null when the anchor is absent from those ids — the caller
  * then loads an older page, and gives up if it never appears.
  *
- * `groups` holds each rendered group's message ids in server order; the flat
- * order of `groups` is the same order `anchorPosition` expects.
+ * `groups` holds each rendered group's message ids in server order.
  */
 export function resumeAnchor(
   groups: readonly (readonly string[])[],

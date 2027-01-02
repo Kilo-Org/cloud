@@ -387,10 +387,12 @@ export class SessionPresenceDO extends DurableObject<Env> {
     await this.sweep();
     const connections = this.connections();
     const limit = ticket.role === 'runner' ? PROVISIONAL_RUNNER_LIMIT : LIVE_LIMITS.viewers;
-    const competing = connections.filter(([, state]) =>
-      ticket.role === 'runner'
-        ? state.ticket.role === 'runner' && state.instanceID === undefined
-        : state.ticket.role !== 'runner'
+    const competing = connections.filter(
+      ([, state]) =>
+        sameTenant(state.ticket.tenant, ticket.tenant) &&
+        (ticket.role === 'runner'
+          ? state.ticket.role === 'runner' && state.instanceID === undefined
+          : state.ticket.role !== 'runner')
     );
     if (competing.length >= limit) {
       return Response.json(
@@ -613,23 +615,15 @@ export class SessionPresenceDO extends DurableObject<Env> {
       // tenant's next snapshot entries. Offline peers also need a budget recheck
       // because `false` is one byte longer than `true` for each of them.
       for (const [other, attachment] of this.connections()) {
+        if (!sameTenant(attachment.ticket.tenant, tenant)) continue;
         const otherAdvertisedID = advertisedRunnerID(attachment);
-        if (
-          other !== ws &&
-          otherAdvertisedID === instanceID &&
-          sameTenant(attachment.ticket.tenant, tenant)
-        ) {
+        if (other !== ws && otherAdvertisedID === instanceID) {
           replaced.push([other, attachment]);
           if (this.contributesToInstances(attachment)) snapshotBudgetNeeded = true;
         }
         if (attachment.ticket.role === 'runner' && attachment.instanceID !== undefined)
           advertisedRunners++;
-        if (
-          !sameTenant(attachment.ticket.tenant, tenant) ||
-          otherAdvertisedID === undefined ||
-          otherAdvertisedID === instanceID
-        )
-          continue;
+        if (otherAdvertisedID === undefined || otherAdvertisedID === instanceID) continue;
         const advertisement = this.advertisements.get(attachment.connectionID);
         if (!advertisement) continue;
         const online = this.online(attachment, now);

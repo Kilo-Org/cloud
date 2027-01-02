@@ -917,6 +917,58 @@ describe('live presence', () => {
     expect(response.headers.get('retry-after')).not.toBeNull();
   }, 30_000);
 
+  it('isolates provisional runner sockets per tenant for the same user', async () => {
+    const userID = `usr-${crypto.randomUUID()}`;
+    const a = member(userID, crypto.randomUUID());
+    const b = personal(userID);
+    for (let index = 0; index < 8; index++) await connect(a, 'runner');
+    const tokenA = await ticket(a, 'runner');
+    const rejected = await SELF.fetch('https://session-sync.test/v1/presence', {
+      headers: { upgrade: 'websocket', authorization: `Bearer ${tokenA}` },
+    });
+    expect(rejected.status).toBe(503);
+    expect(rejected.headers.get('retry-after')).not.toBeNull();
+    await connect(b, 'runner');
+  }, 30_000);
+
+  it('isolates advertised instances per tenant for the same user', async () => {
+    const userID = `usr-${crypto.randomUUID()}`;
+    const a = member(userID, crypto.randomUUID());
+    const b = personal(userID);
+    for (let index = 0; index < 32; index++) {
+      const runner = await connect(a, 'runner');
+      await heartbeat(runner, `instance-${index}`);
+    }
+    const extraA = await connect(a, 'runner');
+    extraA.ws.send(
+      JSON.stringify({
+        type: 'heartbeat',
+        instanceID: 'instance-33',
+        advertisement: advertisement(),
+      })
+    );
+    expect((await extraA.closed).code).toBe(1013);
+    const runnerB = await connect(b, 'runner');
+    await heartbeat(runnerB, 'instance-b');
+    expect(await getPresenceStub(testEnv, userID).list()).toHaveLength(33);
+  }, 30_000);
+
+  it('isolates viewer and controller sockets per tenant for the same user', async () => {
+    const userID = `usr-${crypto.randomUUID()}`;
+    const a = member(userID, crypto.randomUUID());
+    const b = personal(userID);
+    for (let index = 0; index < 100; index++)
+      await connect(a, index % 2 === 0 ? 'viewer' : 'controller');
+    const tokenA = await ticket(a, 'viewer');
+    const rejected = await SELF.fetch('https://session-sync.test/v1/presence', {
+      headers: { upgrade: 'websocket', authorization: `Bearer ${tokenA}` },
+    });
+    expect(rejected.status).toBe(503);
+    expect(rejected.headers.get('retry-after')).not.toBeNull();
+    await connect(b, 'viewer');
+    await connect(b, 'controller');
+  }, 60_000);
+
   it('stores large advertisements in SQLite and avoids unchanged heartbeat writes after reconstruction', async () => {
     const principal = personal(`usr-${crypto.randomUUID()}`);
     const stub = getPresenceStub(testEnv, principal.userID);

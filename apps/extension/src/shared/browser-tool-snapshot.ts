@@ -1,8 +1,10 @@
 /* eslint-disable max-lines -- The aria snapshot substrate: CDP Accessibility decoding, ref allocation, box lookup and the injected DOM fallback are one cohesive unit. */
 import { z } from 'zod';
-import { ambiguousSelectorError } from './browser-agent-checks';
+import { ambiguousSelectorError, ARIA_REF_PATTERN, ARIA_REF_PREFIX } from './browser-agent-checks';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import type { BrowserToolRefEntry, BrowserToolSession } from './browser-tool-session';
+
+export { ARIA_REF_PATTERN, ARIA_REF_PREFIX };
 
 /**
  * The subset of `BrowserToolSession` the read-only tools drive. Narrowing the
@@ -306,10 +308,6 @@ const normalizeAriaName = (value: string): string =>
   collapseWhitespace(value).slice(0, MAX_BROWSER_TOOL_NAME_LENGTH);
 
 /** `[ref=eN]` targets are encoded from the backend node id, so a ref survives every snapshot of the same document. */
-export const ARIA_REF_PREFIX = 'e';
-
-export const ARIA_REF_PATTERN = new RegExp(`^${ARIA_REF_PREFIX}(\\d+)$`, 'u');
-
 export const toAriaRef = (backendNodeId: number): string =>
   `${ARIA_REF_PREFIX}${String(backendNodeId)}`;
 

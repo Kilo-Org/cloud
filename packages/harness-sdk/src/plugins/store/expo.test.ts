@@ -55,18 +55,19 @@ const checkInflightEviction = async (
   expect(result.rows).toEqual([[1]]);
 };
 const commitParker = (database: ExpoDatabase) => {
-  let armed = false;
-  let reached: (() => void) | undefined;
-  let until: Promise<void> = Promise.resolve();
+  const state: { armed: boolean; reached?: () => void; until: Promise<void> } = {
+    armed: false,
+    until: Promise.resolve(),
+  };
   const wrapped: ExpoDatabase = {
     prepareAsync: async sql => {
       const statement = await database.prepareAsync(sql);
       return {
         executeAsync: async params => {
-          if (armed && sql.trim() === 'COMMIT') {
-            armed = false;
-            reached?.();
-            await until;
+          if (state.armed && sql.trim() === 'COMMIT') {
+            state.armed = false;
+            state.reached?.();
+            await state.until;
           }
           return statement.executeAsync(params);
         },
@@ -78,9 +79,9 @@ const commitParker = (database: ExpoDatabase) => {
   const park = () => {
     const hit = Promise.withResolvers<void>();
     const open = Promise.withResolvers<void>();
-    armed = true;
-    reached = hit.resolve;
-    until = open.promise;
+    state.armed = true;
+    state.reached = hit.resolve;
+    state.until = open.promise;
     return { reached: hit.promise, release: open.resolve };
   };
   return { database: wrapped, park };
@@ -401,6 +402,7 @@ it('finalizes what it prepared for a build that failed', async () => {
 it('keeps a concurrent load out of an append that is mid-transaction', async () => {
   const { database } = standIn();
   const parking = commitParker(database);
+  let loadedBeforeCommit = false;
 
   const loaded = await Effect.runPromise(
     Effect.scoped(
@@ -417,7 +419,6 @@ it('keeps a concurrent load out of an append that is mid-transaction', async () 
                       first.append(oneTurn(session.id, 'written', 1))
                     );
                     yield* Effect.promise(() => parked.reached);
-                    let loadedBeforeCommit = false;
                     const loading = yield* Effect.forkChild(
                       Effect.tap(second.load(session.id), () =>
                         Effect.sync(() => {
@@ -428,9 +429,8 @@ it('keeps a concurrent load out of an append that is mid-transaction', async () 
                     yield* Effect.promise(() => delay(10));
                     const beforeCommit = loadedBeforeCommit;
                     parked.release();
-                    const turns = yield* Fiber.join(loading);
                     yield* Fiber.join(appending);
-                    return { beforeCommit, turns };
+                    return { beforeCommit, turns: yield* Fiber.join(loading) };
                   })
                 ),
                 secondContext
@@ -443,7 +443,7 @@ it('keeps a concurrent load out of an append that is mid-transaction', async () 
     )
   );
 
-  expect(loaded.beforeCommit).toBe(false);
+  expect(loaded.beforeCommit).toBeFalsy();
   expect(loaded.turns.map(textOf)).toEqual(['written']);
 });
 

@@ -30,6 +30,26 @@ const DIFF_CASES: RestoreDiffs[] = [
   { applied: 1, skipped: 2, total: 3 },
   {
     applied: 0,
+    skipped: 4,
+    total: 4,
+    skippedDiffs: [
+      { file: 'b.ts', reason: 'unlink_failed' },
+      { file: 'a.ts', reason: 'write_failed' },
+      { file: 'b.ts', reason: 'unlink_failed' },
+      { file: 'a.ts', reason: 'unlink_failed' },
+    ],
+  },
+  {
+    applied: 0,
+    skipped: 60,
+    total: 60,
+    skippedDiffs: Array.from({ length: 60 }, (_, index) => ({
+      file: `src/file-${index}.ts`,
+      reason: 'patch_apply_failed',
+    })),
+  },
+  {
+    applied: 0,
     skipped: 1,
     total: 1,
     skippedDiffs: [{ file: 'a.ts', reason: 'custom_reason' }],
@@ -66,6 +86,15 @@ describe('restore-outcome mirror parity', () => {
     expect(parseMirrorMessage('Cloning repository')).toEqual(
       parseCanonicalMessage('Cloning repository')
     );
+    const periodless = 'Session restore incomplete: 2 of 3 files were not restored (unknown)';
+    expect(parseCanonicalMessage(periodless)).toEqual({
+      skipped: 2,
+      total: 3,
+      reasons: [{ kind: 'unknown', phrase: 'unknown' }],
+      listedPaths: '',
+      omittedPaths: 0,
+    });
+    expect(parseMirrorMessage(periodless)).toEqual(parseCanonicalMessage(periodless));
   });
 
   it('parses every reason phrase to the same structured code', () => {

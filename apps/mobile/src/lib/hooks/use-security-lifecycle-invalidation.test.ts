@@ -9,7 +9,6 @@ import {
 } from './security-refresh-coalescing';
 import {
   FULL_INVALIDATION_COALESCE_MS,
-  invalidateAllSecurityLifecycleScopes,
   invalidateSecurityLifecycleScope,
   subscribeToSecurityLifecycleInvalidation,
 } from './use-security-lifecycle-invalidation';
@@ -160,60 +159,6 @@ describe('invalidateSecurityLifecycleScope', () => {
       expect(observerMock).toHaveBeenCalledWith(queryClient, deps.trpc, scope);
     }
   );
-});
-
-describe('invalidateAllSecurityLifecycleScopes', () => {
-  it('invalidates the personal and organization families with no scope', () => {
-    const queryClient = makeQueryClient();
-    const deps = { trpc: makeTrpcStub(), queryClient };
-
-    invalidateAllSecurityLifecycleScopes(deps as never);
-
-    expect(mocks.reconcileFirstPage).toHaveBeenCalledWith(queryClient, [
-      'securityAgent',
-      'listFindings',
-    ]);
-    expect(mocks.reconcileFirstPage).toHaveBeenCalledWith(queryClient, [
-      'organizations',
-      'securityAgent',
-      'listFindings',
-    ]);
-
-    for (const queryKey of [
-      ['securityAgent', 'getFinding'],
-      ['securityAgent', 'getAnalysis'],
-      ['securityAgent', 'getAnalysisCapacity'],
-      ['securityAgent', 'getStats'],
-      ['securityAgent', 'getDashboardStats'],
-      ['securityAgent', 'getLastSyncTime'],
-      ['securityAgent', 'getRepositories'],
-      ['securityAgent', 'getRepositoryCount'],
-      ['securityAgent', 'getPermissionStatus'],
-      ['securityAgent', 'getConfig'],
-      ['securityAgent', 'getCommandStatuses'],
-      ['securityAgent', 'getCommandStatus'],
-      ['securityAgent', 'listActiveCommands'],
-      ['securityAgent', 'getOrphanedRepositories'],
-      ['securityAgent', 'getAuditReport'],
-      ['organizations', 'securityAgent', 'getFinding'],
-      ['organizations', 'securityAgent', 'getAnalysis'],
-      ['organizations', 'securityAgent', 'getAnalysisCapacity'],
-      ['organizations', 'securityAgent', 'getStats'],
-      ['organizations', 'securityAgent', 'getDashboardStats'],
-      ['organizations', 'securityAgent', 'getLastSyncTime'],
-      ['organizations', 'securityAgent', 'getRepositories'],
-      ['organizations', 'securityAgent', 'getRepositoryCount'],
-      ['organizations', 'securityAgent', 'getPermissionStatus'],
-      ['organizations', 'securityAgent', 'getConfig'],
-      ['organizations', 'securityAgent', 'getCommandStatuses'],
-      ['organizations', 'securityAgent', 'getCommandStatus'],
-      ['organizations', 'securityAgent', 'listActiveCommands'],
-      ['organizations', 'securityAgent', 'getOrphanedRepositories'],
-      ['organizations', 'securityAgent', 'getAuditReport'],
-    ]) {
-      expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey });
-    }
-  });
 });
 
 describe('subscribeToSecurityLifecycleInvalidation', () => {

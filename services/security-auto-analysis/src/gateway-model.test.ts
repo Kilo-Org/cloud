@@ -330,6 +330,48 @@ describe('gateway model catalog cache', () => {
     expect(fetchMock).toHaveBeenCalledTimes(CATALOG_CACHE_MAX_ENTRIES + 1);
   });
 
+  it('keeps fresh catalogs when transient failures fill the failure cache', async () => {
+    let unavailable = false;
+    const fetchMock = vi.fn(async () =>
+      unavailable
+        ? new Response('unavailable', { status: 503 })
+        : Response.json({ data: [{ id: 'vendor/current' }] })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const callUser = (payerUserId: string) =>
+      resolveGatewayModelWithCatalog('vendor/current', { ...payerConnection, payerUserId });
+
+    for (let index = 0; index < CATALOG_CACHE_MAX_ENTRIES; index++) {
+      await callUser(`user-${index}`);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(CATALOG_CACHE_MAX_ENTRIES);
+
+    unavailable = true;
+    for (let index = 0; index < CATALOG_CACHE_MAX_ENTRIES + 1; index++) {
+      await expect(callUser(`outage-${index}`)).resolves.toEqual({
+        model: 'vendor/current',
+        catalog: null,
+      });
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(
+      CATALOG_CACHE_MAX_ENTRIES + (CATALOG_CACHE_MAX_ENTRIES + 1) * 2
+    );
+
+    unavailable = false;
+    await expect(callUser('user-0')).resolves.toMatchObject({
+      model: 'vendor/current',
+      catalog: [{ id: 'vendor/current' }],
+    });
+    await expect(callUser('outage-64')).resolves.toEqual({
+      model: 'vendor/current',
+      catalog: null,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(
+      CATALOG_CACHE_MAX_ENTRIES + (CATALOG_CACHE_MAX_ENTRIES + 1) * 2
+    );
+  });
+
   it('clears cached entries on invalidation', async () => {
     const fetchMock = stubCatalog([{ id: 'vendor/current' }]);
 

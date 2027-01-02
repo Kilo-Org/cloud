@@ -34,17 +34,23 @@ const CatalogEntrySchema = CatalogModelSchema.extend({ id: z.string() });
 type CatalogEntry = z.infer<typeof CatalogEntrySchema>;
 
 type CachedCatalog = {
-  entries: CatalogEntry[] | null;
+  entries: CatalogEntry[];
+  expiresAt: number;
+};
+
+type CachedCatalogFailure = {
   expiresAt: number;
 };
 
 const catalogCache = new Map<string, CachedCatalog>();
+const catalogFailureCache = new Map<string, CachedCatalogFailure>();
 const inFlightCatalogFetches = new Map<string, Promise<CatalogEntry[] | null>>();
 let catalogCacheGeneration = 0;
 
 /** Clears cached catalogs and prevents in-flight fetches from repopulating them. */
 export function invalidateGatewayCatalogCache(): void {
   catalogCache.clear();
+  catalogFailureCache.clear();
   inFlightCatalogFetches.clear();
   catalogCacheGeneration += 1;
 }
@@ -69,6 +75,17 @@ function getCatalogCacheKey(connection: GatewayConnection): string | null {
 
 /** Returns `undefined` on a miss, `null` for a cached transient failure, or the entries. */
 function readCachedCatalog(key: string, now: number): CatalogEntry[] | null | undefined {
+  const failure = catalogFailureCache.get(key);
+  if (failure) {
+    if (failure.expiresAt <= now) {
+      catalogFailureCache.delete(key);
+    } else {
+      // Refresh insertion order so the least recently used entry is evicted first.
+      catalogFailureCache.delete(key);
+      catalogFailureCache.set(key, failure);
+      return null;
+    }
+  }
   const cached = catalogCache.get(key);
   if (!cached) return undefined;
   if (cached.expiresAt <= now) {
@@ -81,6 +98,17 @@ function readCachedCatalog(key: string, now: number): CatalogEntry[] | null | un
   return cached.entries;
 }
 
+function pruneCache<T extends { expiresAt: number }>(cache: Map<string, T>, now: number): void {
+  for (const [cachedKey, cached] of cache) {
+    if (cached.expiresAt <= now) cache.delete(cachedKey);
+  }
+  while (cache.size > CATALOG_CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
 function writeCachedCatalog(
   key: string,
   entries: CatalogEntry[] | null,
@@ -88,15 +116,14 @@ function writeCachedCatalog(
   ttlMs: number
 ): void {
   catalogCache.delete(key);
+  catalogFailureCache.delete(key);
+  if (entries === null) {
+    catalogFailureCache.set(key, { expiresAt: now + ttlMs });
+    pruneCache(catalogFailureCache, now);
+    return;
+  }
   catalogCache.set(key, { entries, expiresAt: now + ttlMs });
-  for (const [cachedKey, cached] of catalogCache) {
-    if (cached.expiresAt <= now) catalogCache.delete(cachedKey);
-  }
-  while (catalogCache.size > CATALOG_CACHE_MAX_ENTRIES) {
-    const oldest = catalogCache.keys().next().value;
-    if (oldest === undefined) break;
-    catalogCache.delete(oldest);
-  }
+  pruneCache(catalogCache, now);
 }
 
 export type GatewayCatalog = readonly CatalogEntry[];

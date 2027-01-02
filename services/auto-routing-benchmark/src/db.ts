@@ -2208,13 +2208,13 @@ export async function listPendingPaidCancellations(
   return rows.results;
 }
 
-export async function markPaidCancellationDelivered(
+export function markPaidCancellationDeliveredStatement(
   db: D1Database,
   intent: PaidCancellationIntent,
   error: string | null = null,
   now: number = Date.now()
-): Promise<void> {
-  await db
+): D1PreparedStatement {
+  return db
     .prepare(
       `UPDATE paid_benchmark_cancellations
       SET status = 'delivered', delivered_at = ?, updated_at = ?, last_error = ?
@@ -2231,19 +2231,27 @@ export async function markPaidCancellationDelivered(
       intent.rep,
       intent.case_id,
       intent.generation
-    )
-    .run();
+    );
+}
+
+export async function markPaidCancellationDelivered(
+  db: D1Database,
+  intent: PaidCancellationIntent,
+  error: string | null = null,
+  now: number = Date.now()
+): Promise<void> {
+  await markPaidCancellationDeliveredStatement(db, intent, error, now).run();
 }
 
 /** Backoff a failed cancellation delivery; the intent stays pending for the next pass. */
-export async function deferPaidCancellation(
+export function deferPaidCancellationStatement(
   db: D1Database,
   intent: PaidCancellationIntent,
   error: string,
   now: number = Date.now()
-): Promise<void> {
+): D1PreparedStatement {
   const delayMs = Math.min(300_000, 15_000 * 2 ** Math.min(intent.attempts, 4));
-  await db
+  return db
     .prepare(
       `UPDATE paid_benchmark_cancellations
       SET attempts = attempts + 1, available_at = ?, updated_at = ?, last_error = ?
@@ -2260,8 +2268,16 @@ export async function deferPaidCancellation(
       intent.rep,
       intent.case_id,
       intent.generation
-    )
-    .run();
+    );
+}
+
+export async function deferPaidCancellation(
+  db: D1Database,
+  intent: PaidCancellationIntent,
+  error: string,
+  now: number = Date.now()
+): Promise<void> {
+  await deferPaidCancellationStatement(db, intent, error, now).run();
 }
 
 export type LaneCaseCount = { model: string; variant: string; rep: number; n: number };
@@ -2550,7 +2566,7 @@ export async function getExistingCaseResultIds(
   return new Set(rows.map(row => row.case_id));
 }
 
-type PendingDeciderOutputKey = {
+export type PendingDeciderOutputKey = {
   run_id: string;
   model: string;
   variant: string;
@@ -2750,6 +2766,80 @@ export async function needsPendingOutputRecovery(
     .bind(key.run_id, key.model, key.variant, key.case_id, key.rep)
     .first<{ needed: number }>();
   return row !== null;
+}
+
+/** SQL for {@link listNeededPendingOutputRecoveryKeys}; one JSON parameter carries the set. */
+export const NEEDED_PENDING_OUTPUT_RECOVERIES_SQL = `
+  SELECT
+    json_extract(wanted.value, '$.run_id') AS run_id,
+    json_extract(wanted.value, '$.model') AS model,
+    json_extract(wanted.value, '$.variant') AS variant,
+    CAST(json_extract(wanted.value, '$.rep') AS INTEGER) AS rep,
+    json_extract(wanted.value, '$.case_id') AS case_id
+  FROM json_each(?1) AS wanted
+  WHERE EXISTS (
+    SELECT 1 FROM benchmark_runs AS run
+    WHERE run.id = json_extract(wanted.value, '$.run_id') AND (
+      run.status != 'running' OR EXISTS (
+        SELECT 1 FROM run_lane_failures
+        WHERE run_id = run.id
+          AND model = json_extract(wanted.value, '$.model')
+          AND variant = json_extract(wanted.value, '$.variant')
+          AND rep = CAST(json_extract(wanted.value, '$.rep') AS INTEGER)
+      ) OR ${SCHEDULER_SETTLED_RUN_PREDICATE}
+    ) AND EXISTS (
+      SELECT 1 FROM pending_decider_outputs
+      WHERE run_id = run.id
+        AND model = json_extract(wanted.value, '$.model')
+        AND variant = json_extract(wanted.value, '$.variant')
+        AND case_id = json_extract(wanted.value, '$.case_id')
+        AND rep = CAST(json_extract(wanted.value, '$.rep') AS INTEGER)
+    ) AND NOT EXISTS (
+      SELECT 1 FROM case_results
+      WHERE run_id = run.id
+        AND model = json_extract(wanted.value, '$.model')
+        AND variant = json_extract(wanted.value, '$.variant')
+        AND case_id = json_extract(wanted.value, '$.case_id')
+        AND rep = CAST(json_extract(wanted.value, '$.rep') AS INTEGER)
+    )
+  )
+`;
+
+// Bound keys per eligibility query: one JSON parameter carries the slice, so this only
+// bounds payload size and the returned row count, never D1's bound-variable ceiling.
+const PENDING_OUTPUT_RECOVERY_KEY_BATCH_SIZE = 100;
+
+/**
+ * Batched form of {@link needsPendingOutputRecovery}. Returns the input keys whose durable
+ * output still needs a recovery job, preserving input order and dropping duplicates.
+ */
+export async function listNeededPendingOutputRecoveryKeys(
+  db: D1Database,
+  keys: readonly PendingDeciderOutputKey[]
+): Promise<PendingDeciderOutputKey[]> {
+  if (keys.length === 0) return [];
+  const unique: PendingDeciderOutputKey[] = [];
+  const seen = new Set<string>();
+  for (const key of keys) {
+    const id = JSON.stringify([key.run_id, key.model, key.variant, key.case_id, key.rep]);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    unique.push(key);
+  }
+  const needed = new Set<string>();
+  for (let offset = 0; offset < unique.length; offset += PENDING_OUTPUT_RECOVERY_KEY_BATCH_SIZE) {
+    const chunk = unique.slice(offset, offset + PENDING_OUTPUT_RECOVERY_KEY_BATCH_SIZE);
+    const rows = await db
+      .prepare(NEEDED_PENDING_OUTPUT_RECOVERIES_SQL)
+      .bind(JSON.stringify(chunk))
+      .all<PendingDeciderOutputKey>();
+    for (const row of rows.results) {
+      needed.add(JSON.stringify([row.run_id, row.model, row.variant, row.case_id, row.rep]));
+    }
+  }
+  return unique.filter(key =>
+    needed.has(JSON.stringify([key.run_id, key.model, key.variant, key.case_id, key.rep]))
+  );
 }
 
 /** SQL for {@link listPendingOutputRecoveries}; exported for the query-plan test. */
@@ -3971,6 +4061,35 @@ export async function recordLaneFailure(
   await recordLaneFailureStatement(drizzle(db), { ...row, failedAtIso });
 }
 
+// Lane failure rows bind eight columns each; 50 statements per D1 batch keeps recovery
+// transactions bounded while removing the per-chunk round trip.
+const LANE_FAILURE_BATCH_SIZE = 50;
+
+/** Record many lane deaths in bounded D1 batches, preserving each chunk's identity/cause. */
+export async function recordLaneFailures(
+  db: D1Database,
+  rows: readonly {
+    runId: string;
+    model: string;
+    /** Storage form ('' = default variant). */
+    variant: string;
+    rep: number;
+    chunk: number;
+    shard: number;
+    failureClass: BenchmarkLaneFailureClass;
+  }[],
+  failedAtIso: string = new Date().toISOString()
+): Promise<void> {
+  if (rows.length === 0) return;
+  const orm = drizzle(db);
+  for (let index = 0; index < rows.length; index += LANE_FAILURE_BATCH_SIZE) {
+    const statements = rows
+      .slice(index, index + LANE_FAILURE_BATCH_SIZE)
+      .map(row => recordLaneFailureStatement(orm, { ...row, failedAtIso }));
+    await orm.batch(statements as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]);
+  }
+}
+
 /** SQL for {@link listLaneFailures}; shared with the settled-lane snapshot batch. */
 export const LIST_LANE_FAILURES_SQL = `SELECT run_id, model, variant, rep, chunk, shard,
   failed_at, failure_class FROM run_lane_failures WHERE run_id = ?`;
@@ -4544,6 +4663,33 @@ export async function getSummariesForRuns(
     queries as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
   )) as unknown as ModelSummaryRow[][];
   return resultSets.flat().map(mapSummaryRowWithRun);
+}
+
+/**
+ * Whether any of the given runs started after `afterIso`. Deduplicates repeated run ids and
+ * chunks bound parameters so a large shared-run table stays below D1's variable ceiling.
+ */
+export async function hasRunStartedAfter(
+  db: D1Database,
+  runIds: readonly string[],
+  afterIso: string
+): Promise<boolean> {
+  const unique = [...new Set(runIds)];
+  if (unique.length === 0) return false;
+  const statements: D1PreparedStatement[] = [];
+  for (let i = 0; i < unique.length; i += RUN_ID_FILTER_BATCH_SIZE) {
+    const chunk = unique.slice(i, i + RUN_ID_FILTER_BATCH_SIZE);
+    statements.push(
+      db
+        .prepare(
+          `SELECT 1 FROM benchmark_runs
+          WHERE id IN (${chunk.map(() => '?').join(', ')}) AND started_at > ? LIMIT 1`
+        )
+        .bind(...chunk, afterIso)
+    );
+  }
+  const results = await db.batch(statements);
+  return results.some(result => result.results.length > 0);
 }
 
 /**

@@ -24,12 +24,17 @@ import {
   storeSharedPreviewCacheEntry,
 } from '@/components/agents/file-part-preview-cache';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
+import {
+  estimateDataUrlByteLength,
+  MAX_INLINE_DATA_URL_BYTES,
+  stripDataUrlBase64Prefix,
+} from '@/lib/base64-data-url';
 import {
   downloadRemoteFile,
   getSafeCacheFilename,
   getShareFailureKind,
   type MaterializedRemoteFile,
+  ShareRemoteFileError,
 } from '@/lib/share-remote-file';
 import { registerTempFile } from '@/lib/temp-file-registry';
 import { isAllowedArtifactUrl } from '@/lib/url-authority';
@@ -287,6 +292,9 @@ async function materializePreviewCopy({
   }
   try {
     if (url.startsWith('data:')) {
+      if (estimateDataUrlByteLength(url, target.mimeType) > MAX_INLINE_DATA_URL_BYTES) {
+        throw new ShareRemoteFileError('download-too-large');
+      }
       const payload = stripDataUrlBase64Prefix(url, target.mimeType);
       if (payload === undefined) {
         throw new Error('decode-failed');

@@ -140,6 +140,8 @@ test('applies the rule to cloud-agent-next production files outside tests and fi
 
   assert.equal(overrides.length, 1);
   assert.ok(overrides[0]?.files?.includes('services/cloud-agent-next/src/**/*.ts'));
+  assert.ok(overrides[0]?.files?.includes('services/sts/src/**/*.ts'));
+  assert.ok(overrides[0]?.files?.includes('services/session-ingest/src/**/*.ts'));
   assert.ok(overrides[0]?.excludeFiles?.includes('**/*.test.ts'));
   assert.ok(overrides[0]?.excludeFiles?.includes('**/fixtures/**/*.ts'));
 });

@@ -26,12 +26,12 @@ runs=$(gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/actions/workflow
 while IFS=$'\t' read -r run attempt head_sha; do
   [[ -n "$run" && "$head_sha" == "$sha" ]] || continue
   job=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/$attempt/jobs?per_page=100" \
-    --jq '.jobs[] | select(.name == "uts-migrations / migrate" and .status == "completed" and .conclusion == "success") | .head_sha')
+    --jq '.jobs[] | select((.name == "uts-migrations / migrate" or .name == "uts-migrations / noop") and .status == "completed" and .conclusion == "success") | .head_sha')
   if [[ "$job" == "$sha" ]]; then
     printf 'Verified UTS migrations for %s in CI run %s, attempt %s\n' "$sha" "$run" "$attempt"
     exit 0
   fi
 done <<< "$runs"
 
-echo '::error::This Worker requires a successful uts-migrations / migrate job on a successful main-push CI run for the checked-out SHA.' >&2
+echo '::error::This Worker requires a successful uts-migrations / migrate or uts-migrations / noop job on a successful main-push CI run for the checked-out SHA.' >&2
 exit 1

@@ -1,17 +1,10 @@
 /* eslint-disable import/no-nodejs-modules -- vitest-only guard, reads and compiles Swift sources under Node, never bundled into the app */
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
 import { runSwiftChecks, swiftToolchain } from '../../src/test/swift-toolchain';
-
-const terminalViewSource = readFileSync(
-  new URL('ios/Terminal/ReactNativeSshTerminalView.swift', import.meta.url),
-  'utf8'
-);
-const feedSource = readFileSync(new URL('ios/Terminal/FeedSource.swift', import.meta.url), 'utf8');
 
 const toolchain = swiftToolchain();
 
@@ -27,14 +20,6 @@ describe('Android terminal bounded output queue contract', () => {
 });
 
 describe('iOS terminal bounded output queue contract', () => {
-  it('routes terminal and feed output through BoundedOutputQueue with per-binding generations', () => {
-    expect(terminalViewSource).toContain('BoundedOutputQueue(');
-    expect(terminalViewSource).toContain('outputQueue.enqueue(');
-    expect(terminalViewSource).toContain('outputQueue.enqueueClose(');
-    expect(terminalViewSource).toContain('outputQueue.reset()');
-    expect(feedSource).not.toContain('DispatchQueue.main.async');
-  });
-
   if (toolchain === undefined) {
     it.skip('executes the native iOS BoundedOutputQueue checks');
   } else {

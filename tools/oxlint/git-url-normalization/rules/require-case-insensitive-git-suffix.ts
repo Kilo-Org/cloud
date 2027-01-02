@@ -75,6 +75,12 @@ function isCaseSensitiveGitSuffixRegex(regex: {
   return withoutAnchor.endsWith('\\.git') || withoutAnchor.endsWith('.git');
 }
 
+function isLowercaseGitSuffixRegex(regex: { readonly pattern: string; readonly flags: string }) {
+  if (!isCaseSensitiveGitSuffixRegex(regex)) return false;
+  const withoutAnchor = regex.pattern.slice(0, -1).replace(/\)+$/, '');
+  return withoutAnchor.endsWith('\\.git') || withoutAnchor.endsWith('.git');
+}
+
 function resolveVariable(
   sourceCode: SourceCode,
   identifier: ESTree.IdentifierReference
@@ -178,6 +184,12 @@ export const requireCaseInsensitiveGitSuffixRule = defineRule({
         if (argument === undefined || argument.type === 'SpreadElement') return;
         if (!isRegexLiteral(argument)) return;
         if (!isCaseSensitiveGitSuffixRegex(argument.regex)) return;
+        if (
+          isLowercaseGitSuffixRegex(argument.regex) &&
+          isLowercasedReceiver(context.sourceCode, callee.object as ESTree.Expression, new Set())
+        ) {
+          return;
+        }
         context.report({ node, messageId: 'caseSensitiveGitSuffix' });
       },
     };

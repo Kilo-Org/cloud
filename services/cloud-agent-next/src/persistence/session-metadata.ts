@@ -3,6 +3,7 @@ import { hostedGitHubRepositoriesSchema } from './hosted-github-repositories.js'
 import * as z from 'zod';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { GitHubAppTypeSchema } from '@kilocode/worker-utils/github-authorization';
+import { GATE_THRESHOLDS } from '@kilocode/app-shared/code-review';
 import { RuntimeTokensSchema } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   cloudAgentWorktreeIdSchema,
@@ -275,7 +276,7 @@ const MetadataFinalizationSchema = z
     autoCommit: z.boolean().optional(),
     autoBranch: z.boolean().optional(),
     condenseOnComplete: z.boolean().optional(),
-    gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
+    gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
   })
   .strip();
 

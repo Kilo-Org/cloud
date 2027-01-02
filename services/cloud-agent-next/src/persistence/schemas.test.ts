@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   AttachmentsSchema,
   EncryptedSecretEnvelopeSchema,
@@ -403,6 +403,71 @@ describe('MCPServerConfigSchema', () => {
       const result = MCPServerConfigSchema.parse(config);
       expect(result).toEqual({ type: 'local', command: ['node'] });
     });
+  });
+});
+
+describe('gateThreshold enums', () => {
+  it('derives all gateThreshold enums from the canonical GATE_THRESHOLDS export', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/app-shared/code-review', async importOriginal => {
+      const actual = (await importOriginal()) as Record<string, unknown>;
+      return { ...actual, GATE_THRESHOLDS: ['sentinel'] };
+    });
+    try {
+      const { MetadataSchema: DynamicMetadataSchema } = await import('./schemas.js');
+      const { CurrentSessionMetadataSchema } = await import('./session-metadata.js');
+      const { PrepareSessionInput, StartSessionInput } = await import('../router/schemas.js');
+
+      const metadata = (gateThreshold: string) => ({
+        version: 1,
+        sessionId: 'session123',
+        userId: 'user123',
+        timestamp: 1,
+        gateThreshold,
+      });
+      const currentMetadata = (gateThreshold: string) => ({
+        metadataSchemaVersion: 2,
+        identity: { sessionId: 'session123', userId: 'user123' },
+        auth: {},
+        lifecycle: { version: 1, timestamp: 1 },
+        finalization: { gateThreshold },
+      });
+      const prepareSession = (gateThreshold: string) => ({
+        prompt: 'continue',
+        mode: 'code',
+        model: 'claude-sonnet-4-5-20250929',
+        variant: 'thinking',
+        githubRepo: 'acme/repo',
+        gateThreshold,
+      });
+      const startSession = (gateThreshold: string) => ({
+        message: { prompt: 'continue' },
+        agent: { mode: 'code', model: 'claude-sonnet-4-5-20250929', variant: 'thinking' },
+        repository: { type: 'github', repo: 'acme/repo' },
+        finalization: { gateThreshold },
+      });
+
+      for (const schema of [
+        DynamicMetadataSchema,
+        CurrentSessionMetadataSchema,
+        PrepareSessionInput,
+        StartSessionInput,
+      ]) {
+        const build =
+          schema === DynamicMetadataSchema
+            ? metadata
+            : schema === CurrentSessionMetadataSchema
+              ? currentMetadata
+              : schema === PrepareSessionInput
+                ? prepareSession
+                : startSession;
+        expect(schema.safeParse(build('sentinel')).success).toBe(true);
+        expect(schema.safeParse(build('warning')).success).toBe(false);
+      }
+    } finally {
+      vi.doUnmock('@kilocode/app-shared/code-review');
+      vi.resetModules();
+    }
   });
 });
 

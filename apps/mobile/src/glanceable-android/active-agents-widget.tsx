@@ -43,8 +43,6 @@ const LIGHT: Palette = {
   good: lightColors.good,
   info: lightColors.info,
   idle: lightColors.mutedForeground,
-  primary: lightColors.primary,
-  primaryForeground: lightColors.primaryForeground,
   secondary: lightColors.secondary,
   divider: '#E6E3DA',
 };
@@ -56,8 +54,6 @@ const DARK: Palette = {
   good: darkColors.good,
   info: darkColors.info,
   idle: darkColors.mutedForeground,
-  primary: darkColors.primary,
-  primaryForeground: darkColors.primaryForeground,
   secondary: '#26262B',
   divider: '#2A2A30',
 };

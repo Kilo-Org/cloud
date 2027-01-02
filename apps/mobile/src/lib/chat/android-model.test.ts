@@ -248,6 +248,7 @@ describe('Android Gemini Nano', () => {
       modelId: '',
       contextWindow: 0,
       maxOutputTokens: 0,
+      maxInputTokens: 0,
       systemInstructions: false,
     });
     expect(android.availability).toHaveBeenCalledOnce();

@@ -1,7 +1,7 @@
 import { ModelError } from '@kilocode/harness-sdk';
 
 import { LocalModelError, type LocalModelProblem, localModelProblemKey } from './local-model-error';
-import { type NativeAvailability } from './native-model-client';
+import { NATIVE_MODEL_REASONS, type NativeAvailability } from './native-model-contract';
 
 type NativeModelProvider = 'apple' | 'android';
 
@@ -12,13 +12,13 @@ type NativeReasonEntry = {
 };
 
 /**
- * The one native-reason classification table for both send-time failures and
- * the on-device settings row. Every stable native code maps to one problem
- * class; provider-specific copy overrides live beside it. `models_unreadable`
- * is the failed check: the saved list could not be read, so the generic
- * empty-library copy would misdescribe it.
+ * Provider-specific entries in the one native-reason classification table for
+ * both send-time failures and the on-device settings row. Every reason in the
+ * canonical contract gets an entry; provider-specific copy overrides live
+ * beside it. `models_unreadable` is the failed check: the saved list could not
+ * be read, so the generic empty-library copy would misdescribe it.
  */
-const NATIVE_REASONS = {
+const NATIVE_REASON_OVERRIDES = {
   model_download_required: { problem: 'downloadRequired' },
   model_downloading: { problem: 'downloading' },
   model_not_ready: { problem: 'preparing' },
@@ -45,6 +45,15 @@ const NATIVE_REASONS = {
   busy: { problem: 'busy' },
   background_use_blocked: { problem: 'background' },
 } as const satisfies Record<string, NativeReasonEntry>;
+
+const NATIVE_REASONS: Readonly<Record<string, NativeReasonEntry>> = Object.fromEntries(
+  NATIVE_MODEL_REASONS.map((reason): [string, NativeReasonEntry] => [
+    reason,
+    Object.hasOwn(NATIVE_REASON_OVERRIDES, reason)
+      ? NATIVE_REASON_OVERRIDES[reason as keyof typeof NATIVE_REASON_OVERRIDES]
+      : { problem: 'failed' },
+  ])
+);
 
 function reasonEntry(reason: string | undefined): NativeReasonEntry | undefined {
   if (reason === undefined || !Object.hasOwn(NATIVE_REASONS, reason)) {

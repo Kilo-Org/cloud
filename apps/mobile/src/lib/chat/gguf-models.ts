@@ -23,7 +23,7 @@ import {
 import { contextWindowFor, templateSupportsThinking, templateSupportsTools } from './gguf-template';
 import { THINKING_SWITCH_VARIANTS } from './effort';
 import { type LocalModelProvider } from './local-models';
-import { type NativeAvailability } from './native-model-client';
+import { type NativeAvailability, NO_AVAILABILITY_LIMITS } from './native-model-contract';
 
 const INDEX = 'models.json';
 
@@ -180,7 +180,7 @@ function ggufStore() {
   return downloads;
 }
 
-const NO_LIMITS = { modelId: '', contextWindow: 0, maxOutputTokens: 0, systemInstructions: true };
+const NO_LIMITS = { ...NO_AVAILABILITY_LIMITS, systemInstructions: true };
 
 /** The provider's own answer about whether anything is downloaded; limits are per model. */
 // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule

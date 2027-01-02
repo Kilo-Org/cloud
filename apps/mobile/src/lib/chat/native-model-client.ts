@@ -9,6 +9,7 @@ import {
 import { Cause, Effect, Queue, Stream } from 'effect';
 import { z } from 'zod';
 
+import { type NativeAvailability } from './native-model-contract';
 import { nativeAvailabilityFailure, nativeModelFailure } from './native-model-error';
 import { cancelNative, openProvider, type Provider } from './native-round-slot';
 import { estimatedTokens, inputTokensOf } from './native-model-usage';
@@ -23,26 +24,8 @@ import {
   withRequestAccounting,
 } from './native-request';
 
+export { type NativeAvailability };
 export { IMAGE_NOT_SENT } from './native-request';
-
-/** What an on-device provider says about itself. Reasons are stable codes, never raw text. */
-export type NativeAvailability = {
-  readonly status: 'available' | 'unavailable' | 'downloadable' | 'downloading';
-  readonly reason?: string;
-  readonly modelId: string;
-  readonly contextWindow: number;
-  readonly maxOutputTokens: number;
-  readonly systemInstructions: boolean;
-  readonly tokenCounting?: boolean;
-  /** The model reads image parts. Absent means it reads none. */
-  readonly images?: boolean;
-  /** The most images one request can carry. Absent means no fixed limit. */
-  readonly maxImages?: number;
-  /** True when the module runs the harness tool loop. Absent means text only. */
-  readonly tools?: boolean;
-  /** True when the module accepts request accounting identity on resumed tool results. */
-  readonly accounting?: boolean;
-};
 
 export type NativeModelEvent =
   | { readonly id: string; readonly kind: 'delta'; readonly text: string }

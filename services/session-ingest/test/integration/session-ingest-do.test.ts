@@ -17,6 +17,7 @@ import {
   KILO_SDK_HISTORY_BOUNDED_MESSAGE_SCAN_ROW_WORK_CAP,
   MAX_KILO_SDK_HISTORY_MATERIALIZATION_BYTES,
   MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES,
+  PERSONAL_DIFF_VERIFICATION_CACHE_TTL_MS,
 } from '../../src/dos/kilo-sdk-materialization';
 import { cloneSessionIntoDestination } from '../../src/clone/session-clone';
 import type { Env } from '../../src/env';
@@ -2110,6 +2111,10 @@ describe('SessionIngestDO integration', () => {
 
       await runInDurableObject(stub, async instance => {
         const digest = crypto.subtle.digest.bind(crypto.subtle);
+        const now = Date.now();
+        const clock = vi
+          .spyOn(Date, 'now')
+          .mockReturnValue(now + PERSONAL_DIFF_VERIFICATION_CACHE_TTL_MS + 1);
         const delayedRead = vi
           .spyOn(crypto.subtle, 'digest')
           .mockImplementationOnce(async (...args) => {
@@ -2131,6 +2136,7 @@ describe('SessionIngestDO integration', () => {
           expect(await instance.readPersonalSessionDiff()).toBeNull();
         } finally {
           delayedRead.mockRestore();
+          clock.mockRestore();
         }
       });
       expect(await stub.readPersonalSessionDiff()).toBeNull();
@@ -2152,6 +2158,10 @@ describe('SessionIngestDO integration', () => {
 
       await runInDurableObject(stub, async instance => {
         const digest = crypto.subtle.digest.bind(crypto.subtle);
+        const now = Date.now();
+        const clock = vi
+          .spyOn(Date, 'now')
+          .mockReturnValue(now + PERSONAL_DIFF_VERIFICATION_CACHE_TTL_MS + 1);
         const delayedRead = vi
           .spyOn(crypto.subtle, 'digest')
           .mockImplementationOnce(async (...args) => {
@@ -2170,6 +2180,7 @@ describe('SessionIngestDO integration', () => {
           expect(await instance.readPersonalSessionDiff()).toEqual({ kind: 'retryable_failure' });
         } finally {
           delayedRead.mockRestore();
+          clock.mockRestore();
         }
       });
       expect(await stub.readPersonalSessionDiff()).toEqual({

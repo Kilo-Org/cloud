@@ -106,4 +106,4 @@ export {
   RuntimeKiloCommandsContractSchema,
   RuntimeSkillContractSchema,
   RuntimeSkillsContractSchema,
-} from './runtime-contract';
+} from '@kilocode/app-shared/agent-profile';

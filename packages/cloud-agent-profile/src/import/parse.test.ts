@@ -1,10 +1,13 @@
 import { describe, expect, test, vi } from 'vitest';
+import {
+  RUNTIME_AGENT_CONFIG_KEYS,
+  RUNTIME_KILO_COMMAND_KEYS,
+} from '@kilocode/app-shared/agent-profile';
 import { createScanner, parse, parseTree, visit } from 'jsonc-parser';
 import type * as JsoncParser from 'jsonc-parser';
 import { kiloCommandCreateInputSchema } from '../contracts/kilo-commands';
 import { MAX_SKILL_DESCRIPTION_LENGTH } from '../contracts/skills';
 import { collectImportItems, parseLocalConfigArchive, type ImportPreview } from './index';
-import { RUNTIME_AGENT_CONFIG_KEYS, RUNTIME_KILO_COMMAND_KEYS } from './runtime-contract';
 import { buildRepresentativeImportArchive, buildStoredZip, buildZip } from './test-fixtures';
 import {
   MAX_IMPORT_CONFIG_DUPLICATE_ISSUES,

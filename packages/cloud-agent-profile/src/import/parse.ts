@@ -1,3 +1,8 @@
+import {
+  RUNTIME_AGENT_CONFIG_KEYS,
+  RUNTIME_BUILTIN_AGENT_SLUGS,
+  RUNTIME_KILO_COMMAND_KEYS,
+} from '@kilocode/app-shared/agent-profile';
 import { parseSkillFrontmatter } from '../contracts/skills';
 import { decodeConfigArchive, ImportArchiveError, type ArchiveEntry } from './archive';
 import { CONFIG_FILE_NAMES, readConfigSections, type ConfigSections } from './config-file';
@@ -23,11 +28,6 @@ import {
   registerIdentity,
   type ParseState,
 } from './parse-state';
-import {
-  RUNTIME_AGENT_CONFIG_KEYS,
-  RUNTIME_BUILTIN_AGENT_SLUGS,
-  RUNTIME_KILO_COMMAND_KEYS,
-} from './runtime-contract';
 import type { ImportIssue, ImportPreview, ParsedLocalConfig } from './types';
 
 /**

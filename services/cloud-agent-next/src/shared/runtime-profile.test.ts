@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { RESERVED_AGENT_SLUGS } from '@kilocode/app-shared/agent-profile';
+import {
+  RESERVED_AGENT_SLUGS,
+  RUNTIME_LIMITS,
+  acceptedSkillCompanionFiles,
+  skillCompanionFileIssues,
+} from '@kilocode/app-shared/agent-profile';
 import {
   AGENT_PERMISSION_ACTIONS as CANONICAL_AGENT_PERMISSION_ACTIONS,
   AGENT_VISIBILITY_MODES as CANONICAL_AGENT_VISIBILITY_MODES,
@@ -11,9 +16,11 @@ import {
 import {
   AGENT_PERMISSION_ACTIONS,
   AGENT_VISIBILITY_MODES,
+  acceptedRuntimeSkillFiles,
   agentPermissionActionSchema,
   agentVisibilityModeSchema,
   isReservedRuntimeAgentSlug,
+  isSafeSkillFilePath,
   PERMISSION_RESPONSES,
   permissionResponseSchema,
   PersistedRuntimeAgentsSchema,
@@ -24,6 +31,7 @@ import {
   RESERVED_RUNTIME_AGENT_SLUGS,
   RuntimeAgentSchema,
   RuntimeAgentsSchema,
+  RuntimeProfileLimits,
   RuntimeSkillsSchema,
 } from './runtime-profile.js';
 
@@ -61,6 +69,77 @@ describe('shared agent vocabulary parity', () => {
       expect(canonicalPermissionResponseSchema.safeParse(response).success, response).toBe(true);
     }
     expect(permissionResponseSchema.safeParse('never').success).toBe(false);
+  });
+});
+
+describe('shared runtime limit parity', () => {
+  it('keeps every canonical app-shared runtime limit equal', () => {
+    const localLimits = RuntimeProfileLimits as unknown as Record<string, number>;
+    for (const [key, value] of Object.entries(RUNTIME_LIMITS)) {
+      expect(localLimits[key], key).toBe(value);
+    }
+  });
+});
+
+function canonicalSkillFilePathAccepted(path: string): boolean {
+  let accepted = true;
+  skillCompanionFileIssues(
+    { [path]: 'ok' },
+    {
+      maxFiles: RUNTIME_LIMITS.MAX_RUNTIME_SKILL_COMPANION_FILES,
+      maxFileSize: RUNTIME_LIMITS.MAX_RUNTIME_SKILL_COMPANION_FILE_SIZE,
+      maxTotalSize: RUNTIME_LIMITS.MAX_RUNTIME_SKILL_COMPANION_FILES_TOTAL,
+      pathLength: {
+        max: RUNTIME_LIMITS.MAX_RUNTIME_SKILL_COMPANION_PATH_LENGTH,
+        tooLong: () => 'too-long',
+      },
+      tooManyFiles: 'too-many',
+      pathInvalidCharacters: () => 'invalid-characters',
+      pathRejected: () => 'rejected',
+      manifestInFiles: 'manifest',
+      duplicatePath: () => 'duplicate',
+      fileTooLarge: () => 'too-large',
+      totalTooLarge: () => 'total-too-large',
+    },
+    () => {
+      accepted = false;
+    }
+  );
+  return accepted;
+}
+
+describe('shared skill companion path rule parity', () => {
+  it('keeps the accepted path vocabulary equal to the canonical app-shared rules', () => {
+    const probes = [
+      'scripts/run.sh',
+      'scripts/../run.sh',
+      './bad.md',
+      'a//b.txt',
+      '/abs.txt',
+      'nested/SKILL.md',
+      'skill.md',
+      'SKILL.MD',
+      'bad char.md',
+      'a..b.txt',
+      'a'.repeat(RUNTIME_LIMITS.MAX_RUNTIME_SKILL_COMPANION_PATH_LENGTH),
+      'a'.repeat(RUNTIME_LIMITS.MAX_RUNTIME_SKILL_COMPANION_PATH_LENGTH + 1),
+      '__proto__',
+      '',
+    ];
+    for (const path of probes) {
+      expect(isSafeSkillFilePath(path), path).toBe(canonicalSkillFilePathAccepted(path));
+    }
+  });
+
+  it('keeps accepted and dropped companion maps equal to the canonical selection', () => {
+    const files = {
+      'scripts/run.sh': 'ok',
+      'scripts/RUN.sh': 'duplicate',
+      './bad.md': 'drop',
+      'skill.md': 'manifest',
+      'notes.txt': 'kept',
+    };
+    expect(acceptedRuntimeSkillFiles(files).accepted).toEqual(acceptedSkillCompanionFiles(files));
   });
 });
 

@@ -1,13 +1,13 @@
 import type { ZodType } from 'zod';
-import { agentCreateInputSchema } from '../contracts/agents';
-import { kiloCommandCreateInputSchema } from '../contracts/kilo-commands';
-import { skillCustomInputSchema } from '../contracts/skills';
-import { instructionImportSchema } from './instructions';
 import {
   RuntimeAgentContractSchema,
   RuntimeKiloCommandContractSchema,
   RuntimeSkillContractSchema,
-} from './runtime-contract';
+} from '@kilocode/app-shared/agent-profile';
+import { agentCreateInputSchema } from '../contracts/agents';
+import { kiloCommandCreateInputSchema } from '../contracts/kilo-commands';
+import { skillCustomInputSchema } from '../contracts/skills';
+import { instructionImportSchema } from './instructions';
 import type {
   ImportCategory,
   ImportedAgent,

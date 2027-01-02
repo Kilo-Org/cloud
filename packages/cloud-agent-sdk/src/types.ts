@@ -412,6 +412,15 @@ export type CachedSessionSnapshotPage = SessionSnapshotPage & {
   sessionConfig?: SessionConfig;
 };
 
+/** The canonical machine kinds of a failed session-history snapshot page read. */
+export const SESSION_SNAPSHOT_FAILURE_KINDS = [
+  'retryable_failure',
+  'too_large',
+  'invalid_data',
+] as const;
+
+export type SessionSnapshotFailureKind = (typeof SESSION_SNAPSHOT_FAILURE_KINDS)[number];
+
 /**
  * Result of a single `fetchSnapshotPage` call. The discriminated `kind` lets
  * the caller distinguish a successful bounded read from typed worker-side
@@ -422,9 +431,9 @@ export type CachedSessionSnapshotPage = SessionSnapshotPage & {
  */
 export type SessionSnapshotPageOutcome =
   | (SessionSnapshotPage & { kind: 'success' })
-  | { kind: 'retryable_failure' }
-  | { kind: 'invalid_data' }
-  | { kind: 'too_large' };
+  | {
+      [K in SessionSnapshotFailureKind]: { kind: K };
+    }[SessionSnapshotFailureKind];
 
 /**
  * Typed failure state for the manager's older-messages load. Mirrors the

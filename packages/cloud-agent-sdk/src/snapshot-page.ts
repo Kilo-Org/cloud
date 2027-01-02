@@ -8,13 +8,16 @@ import type {
   SessionGoal,
   SessionInfo,
   SessionSnapshot,
+  SessionSnapshotFailureKind,
   SessionSnapshotPage,
   SessionSnapshotPageOutcome,
 } from './types';
+import { SESSION_SNAPSHOT_FAILURE_KINDS } from './types';
 import { partSettledAt } from './part-utils';
 import type { TransportSink } from './transport';
 
-export type SessionSnapshotFailureKind = Exclude<SessionSnapshotPageOutcome['kind'], 'success'>;
+export { SESSION_SNAPSHOT_FAILURE_KINDS };
+export type { SessionSnapshotFailureKind } from './types';
 
 /**
  * Callers that still read the whole transcript in one call hand back a
@@ -116,7 +119,7 @@ export function isSessionSnapshotFailure(value: unknown): value is SessionSnapsh
   const { kind, message } = value;
   return (
     typeof message === 'string' &&
-    (kind === 'retryable_failure' || kind === 'too_large' || kind === 'invalid_data')
+    SESSION_SNAPSHOT_FAILURE_KINDS.some(failureKind => failureKind === kind)
   );
 }
 
@@ -198,15 +201,14 @@ export function sessionSnapshotPageOutcomeFromMessagesPage(
   };
 }
 
+const SESSION_SNAPSHOT_FAILURE_MESSAGES: Record<SessionSnapshotFailureKind, string> = {
+  retryable_failure: SESSION_HISTORY_UNAVAILABLE_MESSAGE,
+  too_large: 'Session history too large to load',
+  invalid_data: 'Session history is unavailable',
+};
+
 export function sessionSnapshotFailureMessage(
   kind: SessionSnapshotFailureKind
 ): SessionSnapshotFailure {
-  switch (kind) {
-    case 'retryable_failure':
-      return { kind, message: SESSION_HISTORY_UNAVAILABLE_MESSAGE };
-    case 'too_large':
-      return { kind, message: 'Session history too large to load' };
-    case 'invalid_data':
-      return { kind, message: 'Session history is unavailable' };
-  }
+  return { kind, message: SESSION_SNAPSHOT_FAILURE_MESSAGES[kind] };
 }

@@ -105,6 +105,7 @@ export type {
   PermissionResponse,
 } from './session';
 
+export { SESSION_SNAPSHOT_FAILURE_KINDS } from './snapshot-page';
 export type { SessionSnapshotFailure, SessionSnapshotFailureKind } from './snapshot-page';
 export { cloudMessageInfoSchema, cloudMessagePartSchema } from './cloud-conversation-schemas';
 export { normalize, normalizeCliEvent, isChatEvent, projectSessionGoal } from './normalizer';

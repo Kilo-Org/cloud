@@ -1,6 +1,6 @@
 import { createChatProcessor } from './chat-processor';
 import { createMemoryStorage } from './storage/memory';
-import type { ChatEvent, ServiceEvent } from './normalizer';
+import { normalizeCliEvent, type ChatEvent, type ServiceEvent } from './normalizer';
 import {
   createCliLiveTransport,
   REMOTE_MODEL_DISCOVERY_MAX_ATTEMPTS,
@@ -246,6 +246,26 @@ function emitMessageUpdated(connection: FakeUserWebConnection, sessionId = KILO_
       info: { id: 'msg-live', sessionID: sessionId, role: 'assistant', time: { created: 1 } },
     },
   });
+}
+
+function instrumentCliData<T extends object>(data: T): { value: T; getReads: () => number } {
+  let reads = 0;
+  const wrap = (target: unknown): unknown => {
+    if (target === null || typeof target !== 'object') return target;
+    return new Proxy(target as Record<PropertyKey, unknown>, {
+      get(object, property, receiver) {
+        if (typeof property === 'string') reads += 1;
+        return wrap(Reflect.get(object, property, receiver));
+      },
+    });
+  };
+  return { value: wrap(data) as T, getReads: () => reads };
+}
+
+function liveMessageUpdatedData(id: string) {
+  return {
+    info: { id, sessionID: KILO_SESSION_ID, role: 'assistant', time: { created: 1 } },
+  };
 }
 
 function emitHeartbeat(
@@ -1249,6 +1269,124 @@ describe('CliLiveTransport unified user web connection', () => {
       'message.part.updated',
       'message.updated',
     ]);
+    transport.destroy();
+  });
+
+  it('normalizes each buffered live event once across snapshot replay', async () => {
+    let resolveSnapshot: ((snapshot: SessionSnapshot) => void) | undefined;
+    const fetchSnapshot = jest.fn(
+      () =>
+        new Promise<SessionSnapshot>(resolve => {
+          resolveSnapshot = resolve;
+        })
+    );
+    const { userWebConnection, transport, chatEvents, serviceEvents } = createTransportWithSinks({
+      fetchSnapshot,
+    });
+    transport.connect();
+
+    const messageData = instrumentCliData(liveMessageUpdatedData('msg-live'));
+    const updatedData = instrumentCliData({ info: { id: KILO_SESSION_ID, title: 'updated' } });
+    const invalidData = instrumentCliData({ info: { id: 1 } });
+    const messageBaseline = instrumentCliData(liveMessageUpdatedData('msg-baseline'));
+    const updatedBaseline = instrumentCliData({ info: { id: KILO_SESSION_ID, title: 'updated' } });
+    const invalidBaseline = instrumentCliData({ info: { id: 1 } });
+    expect(normalizeCliEvent('message.updated', messageBaseline.value)).not.toBeNull();
+    expect(normalizeCliEvent('session.updated', updatedBaseline.value)).not.toBeNull();
+    expect(normalizeCliEvent('message.updated', invalidBaseline.value)).toBeNull();
+
+    userWebConnection.emitCli({
+      sessionId: KILO_SESSION_ID,
+      event: 'message.updated',
+      data: messageData.value,
+    });
+    userWebConnection.emitCli({
+      sessionId: KILO_SESSION_ID,
+      event: 'message.updated',
+      data: invalidData.value,
+    });
+    userWebConnection.emitCli({
+      sessionId: KILO_SESSION_ID,
+      event: 'session.updated',
+      data: updatedData.value,
+    });
+    expect(chatEvents).toHaveLength(0);
+    expect(serviceEvents).toHaveLength(0);
+
+    resolveSnapshot?.(makeSnapshot({ id: KILO_SESSION_ID }, []));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(chatEvents).toHaveLength(1);
+    expect(serviceEvents.map(event => event.type)).toEqual(['session.created', 'session.updated']);
+    expect(messageData.getReads()).toBe(messageBaseline.getReads());
+    expect(updatedData.getReads()).toBe(updatedBaseline.getReads());
+    expect(invalidData.getReads()).toBe(invalidBaseline.getReads());
+    transport.destroy();
+  });
+
+  it('normalizes a pass-through service event once while a snapshot read is pending', async () => {
+    const fetchSnapshot = jest.fn(() => new Promise<SessionSnapshot>(() => undefined));
+    const { userWebConnection, transport, serviceEvents } = createTransportWithSinks({
+      fetchSnapshot,
+    });
+    transport.connect();
+
+    const statusData = instrumentCliData({
+      sessionID: KILO_SESSION_ID,
+      status: { type: 'busy' },
+    });
+    const statusBaseline = instrumentCliData({
+      sessionID: KILO_SESSION_ID,
+      status: { type: 'busy' },
+    });
+    expect(normalizeCliEvent('session.status', statusBaseline.value)).not.toBeNull();
+
+    userWebConnection.emitCli({
+      sessionId: KILO_SESSION_ID,
+      event: 'session.status',
+      data: statusData.value,
+    });
+
+    expect(serviceEvents).toEqual([expect.objectContaining({ type: 'session.status' })]);
+    expect(statusData.getReads()).toBe(statusBaseline.getReads());
+    transport.destroy();
+  });
+
+  it('reuses normalized events across superseded snapshot reads', async () => {
+    const fetchSnapshotPage = jest
+      .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+      .mockReturnValueOnce(new Promise<SessionSnapshotPageOutcome | null>(() => undefined))
+      .mockResolvedValueOnce({ kind: 'invalid_data' });
+    const { transport, userWebConnection, chatEvents } = createPageTransport({ fetchSnapshotPage });
+    transport.connect();
+    await Promise.resolve();
+
+    const firstData = instrumentCliData(liveMessageUpdatedData('msg-first'));
+    const secondData = instrumentCliData(liveMessageUpdatedData('msg-second'));
+    const baseline = instrumentCliData(liveMessageUpdatedData('msg-baseline'));
+    expect(normalizeCliEvent('message.updated', baseline.value)).not.toBeNull();
+
+    userWebConnection.emitCli({
+      sessionId: KILO_SESSION_ID,
+      event: 'message.updated',
+      data: firstData.value,
+    });
+    userWebConnection.emitReconnect();
+    userWebConnection.emitCli({
+      sessionId: KILO_SESSION_ID,
+      event: 'message.updated',
+      data: secondData.value,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(
+      chatEvents.map(event => (event.type === 'message.updated' ? event.info.id : event.type))
+    ).toEqual(['msg-first', 'msg-second']);
+    expect(firstData.getReads()).toBe(baseline.getReads());
+    expect(secondData.getReads()).toBe(baseline.getReads());
     transport.destroy();
   });
 

@@ -3,6 +3,9 @@ import * as z from 'zod';
 /** Canonical route path for the cloud-agent stream-ticket endpoint. */
 export const CLOUD_AGENT_STREAM_TICKET_PATH = '/api/cloud-agent-next/sessions/stream-ticket';
 
+/** Default deadline applied when a caller does not supply `timeoutMs`. */
+export const DEFAULT_STREAM_TICKET_TIMEOUT_MS = 15_000;
+
 /** Wire body accepted by the stream-ticket route. */
 export const streamTicketRequestSchema = z.object({
   cloudAgentSessionId: z.string().min(1),
@@ -167,7 +170,10 @@ export async function requestCloudAgentStreamTicket(
   options: StreamTicketRequestOptions
 ): Promise<{ ticket: string; expiresAt: number }> {
   const token = options.token;
-  const { signal, cleanup } = createRequestSignal(options.signal, options.timeoutMs);
+  const { signal, cleanup } = createRequestSignal(
+    options.signal,
+    options.timeoutMs ?? DEFAULT_STREAM_TICKET_TIMEOUT_MS
+  );
   try {
     let response: Response;
     try {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CurrentSessionMetadataSchema } from '../persistence/session-metadata.js';
 import { worktreeChangesContext } from '../sandbox-session/worktree-changes.js';
+import { stackedWorkspaceInstruction } from './stacked-workspace-instruction.js';
 import {
   adoptWorktreeBaseTRPCCode,
   matchesExpectedWorktree,
@@ -164,6 +165,72 @@ describe('withRepositoryBase', () => {
     });
     expect(refreshed).not.toBe(adopted);
     expect(refreshed.repository?.baseSha).toBe(current.baseSha);
+  });
+
+  it('adds a missing stacked instruction when adopting the same base', () => {
+    const metadata = sessionFixture('ses_11111111111111111111111111');
+    const expectedInstruction = stackedWorkspaceInstruction('feat/old', 'kilo/stacked');
+
+    const adopted = withRepositoryBase(metadata, {
+      baseBranch: 'feat/old',
+      baseSha: 'a'.repeat(40),
+    });
+
+    expect(adopted).not.toBe(metadata);
+    expect(adopted.repository).toMatchObject({ baseBranch: 'feat/old', baseSha: 'a'.repeat(40) });
+    expect(adopted.agent?.appendSystemPrompt).toBe(`Be concise.\n\n${expectedInstruction}`);
+    expect(CurrentSessionMetadataSchema.safeParse(adopted).success).toBe(true);
+  });
+
+  it.each([
+    [
+      'stale base',
+      'Be concise.\n\nThis workspace is stacked on `feat/stale`. Open pull requests with `--base feat/stale`. Do not rebase or push branches other than `kilo/stacked`.',
+    ],
+    [
+      'stale branch',
+      'Be concise.\n\nThis workspace is stacked on `feat/old`. Open pull requests with `--base feat/old`. Do not rebase or push branches other than `kilo/stale`.',
+    ],
+  ])('replaces a stacked instruction naming a %s when adopting the same base', (_, prompt) => {
+    const metadata = sessionFixture('ses_11111111111111111111111111');
+    const expectedInstruction = stackedWorkspaceInstruction('feat/old', 'kilo/stacked');
+    const withPrompt = {
+      ...metadata,
+      agent: { ...metadata.agent!, appendSystemPrompt: prompt },
+    };
+
+    const adopted = withRepositoryBase(withPrompt, {
+      baseBranch: 'feat/old',
+      baseSha: 'a'.repeat(40),
+    });
+
+    expect(adopted).not.toBe(withPrompt);
+    expect(adopted.repository).toEqual(withPrompt.repository);
+    expect(adopted.agent?.appendSystemPrompt).toBe(`Be concise.\n\n${expectedInstruction}`);
+    expect(adopted.agent?.appendSystemPrompt?.match(/This workspace is stacked on/g)).toHaveLength(
+      1
+    );
+    expect(CurrentSessionMetadataSchema.safeParse(adopted).success).toBe(true);
+  });
+
+  it('returns the same metadata when the base and stacked instruction are already current', () => {
+    const metadata = sessionFixture('ses_11111111111111111111111111');
+    const expectedInstruction = stackedWorkspaceInstruction('feat/old', 'kilo/stacked');
+    const withPrompt = {
+      ...metadata,
+      agent: {
+        ...metadata.agent!,
+        appendSystemPrompt: `Be concise.\n\n${expectedInstruction}`,
+      },
+    };
+    const base = { baseBranch: 'feat/old', baseSha: 'a'.repeat(40) };
+
+    const first = withRepositoryBase(withPrompt, base);
+    const second = withRepositoryBase(first, base);
+
+    expect(first).toBe(withPrompt);
+    expect(second).toBe(withPrompt);
+    expect(CurrentSessionMetadataSchema.safeParse(first).success).toBe(true);
   });
 });
 

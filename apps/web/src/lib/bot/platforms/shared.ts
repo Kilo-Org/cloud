@@ -133,6 +133,21 @@ export async function collectMessages(
   return collected;
 }
 
+export function formatPromptContextComment(params: {
+  tag: string;
+  id: string | number;
+  author: string;
+  time: string;
+  body?: string | null;
+  maxBodyLength: number;
+}): string {
+  const author = sanitizeForDelimiters(params.author);
+  const body = sanitizeForDelimiters(
+    truncate(params.body?.trim() || '(empty comment)', params.maxBodyLength)
+  );
+  return `<${params.tag} id="${params.id}" author="${author}" time="${params.time}">${body}</${params.tag}>`;
+}
+
 export function formatUserMessage(msg: FormattedMessage): string {
   const tag = PROMPT_CONTEXT_TAGS.userMessage;
   return `<${tag} author="${msg.authorName}" time="${msg.time}">${msg.text}</${tag}>`;

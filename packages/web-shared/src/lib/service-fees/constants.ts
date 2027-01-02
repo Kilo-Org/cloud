@@ -37,6 +37,8 @@ export const ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH = 500;
 export const SERVICE_FEE_ASSESSMENT_METADATA_KEYS = {
   RATE_DEVIATION: 'service_fee_rate_deviation',
   REFUND_ALLOCATION_UNRESOLVED: 'refund_allocation_unresolved',
+  PRE_SETTLEMENT_CHARGE_REFUNDED_GROSS: 'pre_settlement_charge_refunded_gross_minor',
+  PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS: 'pre_settlement_credit_note_refunds',
 } as const;
 
 export type ServiceFeeAssessmentMetadataKey =
@@ -46,7 +48,20 @@ export const SERVICE_FEE_ASSESSMENT_METADATA_KEY_LIST = Object.values(
   SERVICE_FEE_ASSESSMENT_METADATA_KEYS
 ) as readonly ServiceFeeAssessmentMetadataKey[];
 
-export type ServiceFeeAssessmentMetadata = Partial<Record<ServiceFeeAssessmentMetadataKey, true>>;
+export type ServiceFeePreSettlementCreditNoteRefund = {
+  grossMinor: number;
+  productMinor: number;
+  feeMinor: number;
+  complete: boolean;
+  chargeRefundedMinor?: number;
+};
+
+export type ServiceFeeAssessmentMetadata = {
+  service_fee_rate_deviation?: true;
+  refund_allocation_unresolved?: true;
+  pre_settlement_charge_refunded_gross_minor?: number;
+  pre_settlement_credit_note_refunds?: Record<string, ServiceFeePreSettlementCreditNoteRefund>;
+};
 
 export const SERVICE_FEE_FAILURE_APPLICATION = 'fee_application_failed' as const;
 export const SERVICE_FEE_FAILURE_ACTIVATION_BOUNDARY =

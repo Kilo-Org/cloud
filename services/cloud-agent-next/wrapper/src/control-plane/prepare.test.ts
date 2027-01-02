@@ -1,3 +1,6 @@
+import { InvalidKiloConfigurationError } from '../kilo-server-auth.js';
+import { MAX_KILO_CONFIG_BYTES } from '../../../src/shared/runtime-environment.js';
+import { buildWorktreeKiloEnvironment } from '../control/worktree-runtime.js';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -760,6 +763,7 @@ function routeSpec(overrides: Partial<ControlPlaneRouteSpec> = {}): ControlPlane
 }
 
 type EnsureInput = {
+  config: Record<string, unknown>;
   key: string;
   directory: string;
   env: Record<string, string>;
@@ -776,6 +780,7 @@ type Harness = {
   ensureCalls: () => number;
   ensureInputs: EnsureInput[];
   installCalls: Array<{
+    config: Record<string, unknown>;
     key: string;
     env: Record<string, string>;
     cloudAgentMcp?: ControlPlaneSessionCredentialsPayload['cloudAgentMcp'];
@@ -830,6 +835,7 @@ function createHarness(
   options: {
     hasGit?: boolean;
     beforeEnsure?: () => Promise<void>;
+    onRemove?: () => void;
     homeRoot?: string;
     allocationId?: string;
     realWorkspaceStamps?: boolean;
@@ -841,6 +847,7 @@ function createHarness(
     runSetup?: PrepareDeps['runSetup'];
     releaseCleanupDeadlineMs?: number;
     runtimes?: PrepareRuntimePort;
+    runtimeEnvironment?: PrepareDeps['runtimeEnvironment'];
     runSkillInstall?: typeof processUtils.runProcess;
     spawnSetup?: ProcessSpawn;
     readRecentHistory?: PrepareDeps['readRecentHistory'];
@@ -922,6 +929,7 @@ function createHarness(
         key: input.key,
         directory: input.directory,
         env: input.env,
+        config: input.config,
         secretEnvKeys: input.secretEnvKeys,
       });
       runtimeKeys.add(input.key);
@@ -1015,8 +1023,8 @@ function createHarness(
       currentClient.supportsHistoryPreload = options.supportsHistoryPreload;
       return currentClient;
     },
-    installCredentials: async (key, env, cloudAgentMcp) => {
-      installCalls.push({ key, env, cloudAgentMcp });
+    installCredentials: async (key, env, cloudAgentMcp, config) => {
+      installCalls.push({ key, env, cloudAgentMcp, config });
       await options.beforeInstall?.();
     },
     isUnavailable: key => unavailableKeys.has(key) || !runtimeKeys.has(key),
@@ -1024,6 +1032,7 @@ function createHarness(
     remove: key => {
       removeCalls.push(key);
       runtimeKeys.delete(key);
+      options.onRemove?.();
     },
     release: key => {
       releaseCalls.push(key);
@@ -1044,6 +1053,7 @@ function createHarness(
     onNativeDiagnostic,
     onPreparedRoute: spec => preparedRoutes.push(spec),
     runtimes,
+    runtimeEnvironment: options.runtimeEnvironment,
     runSkillInstall: options.runSkillInstall,
     spawnSetup: options.spawnSetup,
     sandboxWorkload: options.sandboxWorkload,
@@ -1271,6 +1281,7 @@ function createRegistryRuntimes(): {
       created += 1;
       let env = options.env;
       return {
+        config: options.config,
         directory: options.directory,
         get env() {
           return env;
@@ -1290,8 +1301,8 @@ function createRegistryRuntimes(): {
   });
   const port: PrepareRuntimePort = {
     ensure: input => registry.ensure(input),
-    installCredentials: async (key, env) => {
-      await registry.get(key)?.installCredentials(env);
+    installCredentials: async (key, env, grant, config) => {
+      await registry.get(key)?.installCredentials(env, grant, config);
     },
     isUnavailable: key => registry.get(key)?.isUnavailable() ?? false,
     getLiveClient: key => liveRuntimeClient(registry.get(key)),
@@ -1530,7 +1541,7 @@ describe('createPreparationManager', () => {
 
     const runtimeEnv = harness.ensureInputs[0]?.env;
     expect(runtimeEnv).toBeDefined();
-    const config = JSON.parse(runtimeEnv!.KILO_CONFIG_CONTENT ?? '{}') as {
+    const config = harness.ensureInputs[0].config as {
       mcp?: Record<string, unknown>;
     };
     expect(config.mcp).toEqual(spec.mcp);
@@ -1542,6 +1553,109 @@ describe('createPreparationManager', () => {
         frame.events.some(event => event.type === 'session.setup.output')
     );
     expect(setupOutput).toBeDefined();
+  });
+
+  it('rejects oversized overlays before git, setup or runtime admission', async () => {
+    const harness = createHarness();
+    const spec = routeSpec({
+      git: { url: 'https://github.com/example/repo.git', platform: 'github' },
+      setupCommands: ['npm install'],
+      mcp: {
+        docs: {
+          type: 'remote',
+          url: 'https://example.test',
+          headers: { Authorization: 'x'.repeat(160 * 1024) },
+        },
+      },
+    });
+    await harness.manager.prepare(spec);
+    expect(harness.frames.at(-1)).toMatchObject({
+      type: 'session.failed',
+      reason: 'invalid_configuration',
+    });
+    expect(harness.gitCalls).toEqual([]);
+    expect(harness.setupCalls).toEqual([]);
+    expect(harness.ensureCalls()).toBe(0);
+  });
+
+  it.each([false, true])(
+    'rejects an overlay that fits until v2 adds runtime settings before git or setup (wakeup: %s)',
+    async wakeup => {
+      const spec = routeSpec({
+        git: { url: 'https://github.com/example/repo.git', platform: 'github' },
+        setupCommands: ['npm install'],
+        ...(wakeup ? { cloudWakeup: 'snapshot' } : {}),
+      });
+      if (!spec.kilo) throw new Error('Missing Kilo config');
+      const headers = { Authorization: 'x' };
+      spec.mcp = { docs: { type: 'remote', url: 'https://example.test', headers } };
+      const size = () => {
+        const { config } = buildWorktreeKiloEnvironment(
+          spec.directory,
+          '/home/test',
+          spec.kilo!,
+          {},
+          {},
+          spec.mcp,
+          spec
+        );
+        return Buffer.byteLength(JSON.stringify(config));
+      };
+      const target = MAX_KILO_CONFIG_BYTES - (wakeup ? 2048 : 0);
+      headers.Authorization += 'x'.repeat(target - size());
+      expect(size()).toBe(target);
+      const previous = process.env.KILO_RUNTIME_HARNESS;
+      let harness: Harness;
+      try {
+        process.env.KILO_RUNTIME_HARNESS = 'kilo2';
+        harness = createHarness(FAST_TIMERS, {
+          runtimeEnvironment: async (route, env) =>
+            route.cloudWakeup
+              ? {
+                  ...env,
+                  KILO_CLOUD_WAKEUP_PLUGIN: JSON.stringify({
+                    package: `file:///runtime/${'x'.repeat(2048)}`,
+                    options: { url: 'http://127.0.0.1:1234/wakeups' },
+                  }),
+                }
+              : env,
+        });
+      } finally {
+        if (previous === undefined) delete process.env.KILO_RUNTIME_HARNESS;
+        else process.env.KILO_RUNTIME_HARNESS = previous;
+      }
+      await harness.manager.prepare(spec);
+      expect(harness.frames.at(-1)).toMatchObject({
+        type: 'session.failed',
+        reason: 'invalid_configuration',
+      });
+      expect(harness.gitCalls).toEqual([]);
+      expect(harness.setupCalls).toEqual([]);
+      expect(harness.ensureCalls()).toBe(0);
+    }
+  );
+
+  it('preserves a healthy runtime when a credential refresh exceeds the overlay limit', async () => {
+    const harness = createHarness();
+    const spec = routeSpec();
+    await harness.manager.prepare(spec);
+    expect(harness.manager.isPrepared(spec.sessionId)).toBe(true);
+    const failure = await harness.manager
+      .installCredentials({
+        sessionId: spec.sessionId,
+        kilo: { token: 'x'.repeat(160 * 1024) },
+      })
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(InvalidKiloConfigurationError);
+    expect(harness.installCalls).toEqual([]);
+    expect(harness.removeCalls).toEqual([]);
+    expect(harness.manager.isPrepared(spec.sessionId)).toBe(true);
+    await harness.manager.installCredentials({
+      sessionId: spec.sessionId,
+      kilo: { token: 'renewed' },
+    });
+    expect(harness.installCalls[0].env.KILOCODE_TOKEN).toBe('renewed');
+    expect(harness.ensureCalls()).toBe(1);
   });
 
   it('fails a shared-runtime route without retrying when the warm runtime MCP config drifted', async () => {
@@ -1569,9 +1683,12 @@ describe('createPreparationManager', () => {
     expect(harness.frames.find(frame => frame.type === 'session.failed')).toBeDefined();
   });
 
-  it('fails a shared-runtime route without retrying on an authorization-policy mismatch', async () => {
+  it.each([
+    new KiloWorktreePolicyMismatchError(),
+    new InvalidKiloConfigurationError('Kilo configuration is too large'),
+  ])('fails a shared-runtime route without retrying on %s', async error => {
     const harness = createHarness();
-    harness.setEnsureError(new KiloWorktreePolicyMismatchError());
+    harness.setEnsureError(error);
     const spec = routeSpec();
 
     await harness.manager.prepare(spec);
@@ -3462,6 +3579,27 @@ describe('createPreparationManager', () => {
     });
   });
 
+  it('does not retry or advertise a retry when session import rejects the configuration', async () => {
+    const harness = createHarness();
+    harness.setSessionExists(false);
+    harness.setEnsureSessionError(
+      new InvalidKiloConfigurationError('Kilo configuration is too large')
+    );
+    const spec = routeSpec();
+
+    await harness.manager.prepare(spec);
+
+    expect(harness.ensureSessionCalls()).toBe(1);
+    expect(harness.frames.filter(frame => frame.type === 'session.restore_attempt')).toEqual([
+      expect.objectContaining({ attempt: 1, willRetry: false }),
+    ]);
+    expect(lastFrame(harness.frames)).toMatchObject({
+      type: 'session.failed',
+      step: 'kilo_session',
+      reason: 'invalid_configuration',
+    });
+  });
+
   it('reports a permanent ruleset failure with the session-import subtype', async () => {
     const harness = createHarness();
     harness.setSessionExists(false);
@@ -3927,6 +4065,41 @@ describe('createPreparationManager', () => {
       reason: 'workspace_setup_failed',
       step: 'kilo_runtime',
     });
+  });
+
+  it('issues a fresh v2 wakeup secret after removing a failed runtime', async () => {
+    const previous = process.env.KILO_RUNTIME_HARNESS;
+    let harness: Harness;
+    let activeSecret: string | undefined;
+    let issued = 0;
+    try {
+      process.env.KILO_RUNTIME_HARNESS = 'kilo2';
+      harness = createHarness(FAST_TIMERS, {
+        runtimeEnvironment: async (_spec, env) => {
+          activeSecret ??= `wakeup-${++issued}`;
+          return { ...env, KILO_CLOUD_WAKEUP_SECRET: activeSecret };
+        },
+        onRemove: () => {
+          activeSecret = undefined;
+        },
+        beforeEnsure: async () => {
+          if (harness.ensureCalls() === 1) throw new Error('first start failed');
+        },
+      });
+    } finally {
+      if (previous === undefined) delete process.env.KILO_RUNTIME_HARNESS;
+      else process.env.KILO_RUNTIME_HARNESS = previous;
+    }
+    const spec = routeSpec({ cloudWakeup: 'snapshot' });
+    await harness.manager.prepare(spec);
+
+    expect(harness.removeCalls).toEqual([spec.directory]);
+    expect(harness.ensureInputs.map(input => input.env.KILO_CLOUD_WAKEUP_SECRET)).toEqual([
+      'wakeup-1',
+      'wakeup-2',
+    ]);
+    expect(activeSecret).toBe('wakeup-2');
+    expect(lastFrame(harness.frames)?.type).toBe('session.ready');
   });
 
   it('retries the Kilo runtime start once before failing the step', async () => {
@@ -4451,12 +4624,19 @@ describe('createPreparationManager', () => {
       if (organizationId) expect(env?.KILOCODE_ORGANIZATION_ID).toBe(organizationId);
       else expect(env?.KILOCODE_ORGANIZATION_ID).toBeUndefined();
       for (const key of ['KILO_CONFIG_CONTENT', 'OPENCODE_CONFIG_CONTENT']) {
-        const config = JSON.parse(env?.[key] ?? '{}');
-        expect(config.provider.kilo.options.kilocodeOrganizationId).toBe(organizationId);
-        expect(config.provider.kilo.options.baseURL).toBe(
-          credentials.proxy?.targets.providerBaseUrl
-        );
+        expect(env?.[key]).toBeUndefined();
       }
+      const config = harness.ensureInputs[0].config;
+      const assertOrganization = (overlay: Record<string, unknown>) => {
+        const key = 'provider.kilo.options.kilocodeOrganizationId';
+        if (organizationId) expect(overlay).toHaveProperty(key, organizationId);
+        else expect(overlay).not.toHaveProperty(key);
+      };
+      assertOrganization(config);
+      expect(config).toHaveProperty(
+        'provider.kilo.options.baseURL',
+        credentials.proxy?.targets.providerBaseUrl
+      );
       expect(env?.KILOCODE_TOKEN).toBe('proxy-handle');
 
       await harness.manager.installCredentials({
@@ -4466,10 +4646,7 @@ describe('createPreparationManager', () => {
       if (organizationId)
         expect(harness.installCalls[0]?.env.KILOCODE_ORGANIZATION_ID).toBe(organizationId);
       else expect(harness.installCalls[0]?.env.KILOCODE_ORGANIZATION_ID).toBeUndefined();
-      expect(
-        JSON.parse(harness.installCalls[0]?.env.KILO_CONFIG_CONTENT ?? '{}').provider.kilo.options
-          .kilocodeOrganizationId
-      ).toBe(organizationId);
+      assertOrganization(harness.installCalls[0].config);
     }
   );
 
@@ -4515,15 +4692,15 @@ describe('createPreparationManager', () => {
         cloudAgentMcp,
       });
       const env = harness.ensureInputs[0]?.env;
-      const config = JSON.parse(env?.KILO_CONFIG_CONTENT ?? '{}');
-      expect(config.mcp['kilo-cloud-agent']).toEqual({
+      const config = harness.ensureInputs[0].config;
+      expect(config).toHaveProperty('mcp.kilo-cloud-agent', {
         type: 'remote',
         url: cloudAgentMcp.url,
         oauth: false,
         headers: { Authorization: `Bearer ${cloudAgentMcp.token}` },
       });
       expect(env?.KILOCODE_TOKEN).toBe('model-runtime-alias');
-      expect(config.provider.kilo.options.apiKey).toBe('model-runtime-alias');
+      expect(config).toHaveProperty('provider.kilo.options.apiKey', 'model-runtime-alias');
       expect(env?.KILO_AUTH_CONTENT).not.toContain(cloudAgentMcp.token);
       expect(JSON.stringify(spec)).not.toContain(cloudAgentMcp.token);
       expect(JSON.stringify(harness.frames)).not.toContain(cloudAgentMcp.token);
@@ -4531,8 +4708,8 @@ describe('createPreparationManager', () => {
         sessionId: spec.sessionId,
         kilo: { token: 'renewed-model-alias' },
       });
-      const renewed = JSON.parse(harness.installCalls[0]?.env.KILO_CONFIG_CONTENT ?? '{}');
-      expect(renewed.mcp['kilo-cloud-agent']).toEqual(config.mcp['kilo-cloud-agent']);
+      const renewed = harness.installCalls[0]?.config;
+      expect(renewed.mcp).toEqual(config.mcp);
       expect(harness.installCalls[0]?.env.KILOCODE_TOKEN).toBe('renewed-model-alias');
       const recoveredGrant = {
         ...cloudAgentMcp,
@@ -4545,10 +4722,10 @@ describe('createPreparationManager', () => {
         cloudAgentMcp: recoveredGrant,
       });
       expect(harness.installCalls[1]?.cloudAgentMcp).toEqual(recoveredGrant);
-      expect(
-        JSON.parse(harness.installCalls[1]?.env.KILO_CONFIG_CONTENT ?? '{}').mcp['kilo-cloud-agent']
-          .headers.Authorization
-      ).toBe(`Bearer ${recoveredGrant.token}`);
+      expect(harness.installCalls[1]?.config).toHaveProperty(
+        'mcp.kilo-cloud-agent.headers.Authorization',
+        `Bearer ${recoveredGrant.token}`
+      );
       const preparedGrant = { ...recoveredGrant, token: 'reprepared-mcp-token' };
       await harness.manager.prepare(spec, {
         sessionId: spec.sessionId,
@@ -4564,17 +4741,17 @@ describe('createPreparationManager', () => {
         runtimeIsolation,
       });
       await harness.manager.prepare(child);
-      const childConfig = JSON.parse(harness.ensureInputs[1]?.env.KILO_CONFIG_CONTENT ?? '{}');
-      expect(childConfig.mcp?.['kilo-cloud-agent']).toBeUndefined();
-      expect(harness.ensureInputs[1]?.env.KILO_CONFIG_CONTENT).not.toContain(cloudAgentMcp.token);
+      const childConfig = harness.ensureInputs[1]?.config;
+      expect(childConfig).not.toHaveProperty('mcp.kilo-cloud-agent');
+      expect(JSON.stringify(harness.ensureInputs[1]?.config)).not.toContain(cloudAgentMcp.token);
     }
   );
 
   it('does not inject a Cloud Agent MCP entry without a workspace grant', async () => {
     const harness = createHarness();
     await harness.manager.prepare(routeSpec());
-    const config = JSON.parse(harness.ensureInputs[0]?.env.KILO_CONFIG_CONTENT ?? '{}');
-    expect(config.mcp?.['kilo-cloud-agent']).toBeUndefined();
+    const config = harness.ensureInputs[0]?.config;
+    expect(config).not.toHaveProperty('mcp.kilo-cloud-agent');
   });
 
   it('shares workspace MCP configuration across sibling chats and refreshes its credential', async () => {
@@ -4591,11 +4768,14 @@ describe('createPreparationManager', () => {
       cloudAgentMcp,
     });
     const env = harness.ensureInputs[0]?.env;
-    const config = JSON.parse(env?.KILO_CONFIG_CONTENT ?? '{}');
-    expect(config.mcp?.['kilo-cloud-agent']).toMatchObject({
-      url: cloudAgentMcp.url,
-      headers: { Authorization: `Bearer ${cloudAgentMcp.token}` },
-    });
+    const config = harness.ensureInputs[0].config;
+    expect(config).toHaveProperty(
+      'mcp.kilo-cloud-agent',
+      expect.objectContaining({
+        url: cloudAgentMcp.url,
+        headers: { Authorization: `Bearer ${cloudAgentMcp.token}` },
+      })
+    );
     const sibling = routeSpec({
       sessionId: 'workspace_sibling',
       kiloSessionId: 'ses_22222222222222222222222222',
@@ -4608,7 +4788,7 @@ describe('createPreparationManager', () => {
     const siblingRuntime = harness.ensureInputs[1];
     expect(siblingRuntime?.key).toBe(spec.directory);
     expect(siblingRuntime?.env.HOME).toBe(env?.HOME);
-    expect(JSON.parse(siblingRuntime?.env.KILO_CONFIG_CONTENT ?? '{}').mcp).toEqual(config.mcp);
+    expect(siblingRuntime?.config.mcp).toEqual(config.mcp);
     expect(harness.installCalls).toHaveLength(0);
     const refreshedGrant = { ...cloudAgentMcp, token: 'renewed-workspace-parent-token' };
     await harness.manager.installCredentials({
@@ -4618,10 +4798,10 @@ describe('createPreparationManager', () => {
     });
     expect(harness.installCalls[0]?.key).toBe(spec.directory);
     expect(harness.installCalls[0]?.cloudAgentMcp).toEqual(refreshedGrant);
-    expect(
-      JSON.parse(harness.installCalls[0]?.env.KILO_CONFIG_CONTENT ?? '{}').mcp['kilo-cloud-agent']
-        .headers.Authorization
-    ).toBe(`Bearer ${refreshedGrant.token}`);
+    expect(harness.installCalls[0]?.config).toHaveProperty(
+      'mcp.kilo-cloud-agent.headers.Authorization',
+      `Bearer ${refreshedGrant.token}`
+    );
     expect(JSON.stringify(harness.frames)).not.toContain(cloudAgentMcp.token);
     expect(JSON.stringify(harness.frames)).not.toContain(refreshedGrant.token);
   });
@@ -4651,10 +4831,10 @@ describe('createPreparationManager', () => {
         kilo: { token: 'model-alias' },
         ...(kind === 'older' ? { cloudAgentMcp: olderGrant } : {}),
       });
-      expect(
-        JSON.parse(harness.ensureInputs[1]?.env.KILO_CONFIG_CONTENT ?? '{}').mcp['kilo-cloud-agent']
-          .headers.Authorization
-      ).toBe(`Bearer ${grant.token}`);
+      expect(harness.ensureInputs[1]?.config).toHaveProperty(
+        'mcp.kilo-cloud-agent.headers.Authorization',
+        `Bearer ${grant.token}`
+      );
       const renewed = { ...grant, token: 'renewed-grant', expiresAt: grant.expiresAt + 60 };
       await harness.manager.installCredentials({
         sessionId: spec.sessionId,
@@ -4670,19 +4850,15 @@ describe('createPreparationManager', () => {
         const installed = harness.installCalls.at(-1);
         expect(installed?.key).toBe(spec.directory);
         expect(installed?.cloudAgentMcp).toEqual(renewed);
-        expect(
-          JSON.parse(installed?.env.KILO_CONFIG_CONTENT ?? '{}').mcp['kilo-cloud-agent'].headers
-            .Authorization
-        ).toBe(`Bearer ${renewed.token}`);
+        expect(installed?.config).toHaveProperty(
+          'mcp.kilo-cloud-agent.headers.Authorization',
+          `Bearer ${renewed.token}`
+        );
       }
       harness.manager.release(spec.sessionId);
       harness.manager.release(sibling.sessionId);
       await harness.manager.prepare(spec);
-      expect(
-        JSON.parse(harness.ensureInputs.at(-1)?.env.KILO_CONFIG_CONTENT ?? '{}').mcp?.[
-          'kilo-cloud-agent'
-        ]
-      ).toBeUndefined();
+      expect(harness.ensureInputs.at(-1)?.config).not.toHaveProperty('mcp.kilo-cloud-agent');
     }
   );
 
@@ -4707,10 +4883,10 @@ describe('createPreparationManager', () => {
     expect(harness.installCalls).toHaveLength(1);
     expect(harness.installCalls[0]?.key).toBe(spec.directory);
     expect(harness.installCalls[0]?.cloudAgentMcp).toEqual(grant);
-    expect(
-      JSON.parse(harness.installCalls[0]?.env.KILO_CONFIG_CONTENT ?? '{}').mcp['kilo-cloud-agent']
-        .headers.Authorization
-    ).toBe(`Bearer ${grant.token}`);
+    expect(harness.installCalls[0]?.config).toHaveProperty(
+      'mcp.kilo-cloud-agent.headers.Authorization',
+      `Bearer ${grant.token}`
+    );
   });
 
   it('installs a recovered workspace MCP grant after the last sibling releases during prepare', async () => {
@@ -5797,22 +5973,24 @@ describe('control-plane runtime profiles', () => {
     });
     await harness.manager.prepare(spec);
     expect(harness.frames.at(-1)?.type).toBe('session.ready');
-    const assertEnvironment = (env: Record<string, string>) => {
+    const assertEnvironment = ({ env, config }: EnsureInput | Harness['installCalls'][number]) => {
       expect(JSON.parse(env.KILO_GITHUB_REVIEW_TARGET)).toEqual(githubReviewTarget);
       expect(env.KILO_GITHUB_REVIEW_API_BASE).toBeUndefined();
-      const config = JSON.parse(env.KILO_CONFIG_CONTENT);
-      expect(config.mcp.code_review.command).toEqual(['github-review-publish-mcp']);
-      expect(config.mcp.code_review.codemode).toBe(false);
-      expect(config.permission.code_review_publish_review_summary).toBe('allow');
-      expect(config.permission.bash['gh api repos/*/issues/*/comments* --input*']).toBe('deny');
-      expect(config.permission.bash['gh pr comment']).toBe('deny');
+      expect(env.KILO_CONFIG_CONTENT).toBeUndefined();
+      expect(config).toMatchObject({
+        mcp: { code_review: { command: ['github-review-publish-mcp'], codemode: false } },
+        permission: {
+          code_review_publish_review_summary: 'allow',
+          bash: { 'gh api repos/*/issues/*/comments* --input*': 'deny', 'gh pr comment': 'deny' },
+        },
+      });
     };
-    assertEnvironment(harness.ensureInputs[0].env);
+    assertEnvironment(harness.ensureInputs[0]);
     await harness.manager.installCredentials({
       sessionId: spec.sessionId,
       kilo: { token: 'rotated-token' },
     });
-    assertEnvironment(harness.installCalls[0].env);
+    assertEnvironment(harness.installCalls[0]);
   });
 
   it('retains worker-owned permissions through preparation and credential refresh', async () => {
@@ -5830,16 +6008,12 @@ describe('control-plane runtime profiles', () => {
     });
     await harness.manager.prepare(spec);
     expect(harness.frames.at(-1)?.type).toBe('session.ready');
-    expect(JSON.parse(harness.ensureInputs[0].env.KILO_CONFIG_CONTENT).permission).toMatchObject(
-      permission
-    );
+    expect(harness.ensureInputs[0].config.permission).toMatchObject(permission);
     await harness.manager.installCredentials({
       sessionId: spec.sessionId,
       kilo: { token: 'rotated-token' },
     });
-    expect(JSON.parse(harness.installCalls[0].env.KILO_CONFIG_CONTENT).permission).toMatchObject(
-      permission
-    );
+    expect(harness.installCalls[0].config.permission).toMatchObject(permission);
   });
 
   it('runs skills.sh installation through the setup process spawn', async () => {
@@ -6240,9 +6414,7 @@ describe('workspace configuration ownership', () => {
       ...sibling,
       ...harness.manager.workspaceConfiguration(sibling, second),
     });
-    expect(JSON.parse(harness.ensureInputs[1]?.env.KILO_CONFIG_CONTENT ?? '{}').mcp).toEqual(
-      first.mcp
-    );
+    expect(harness.ensureInputs[1]?.config.mcp).toEqual(first.mcp);
   });
 
   it('keeps the retained configuration when a prepared route re-attaches', async () => {
@@ -6300,7 +6472,7 @@ describe('release cleanup and last-route accounting', () => {
     const specB = sharedSpec('ses_b', rootB);
     await harness.manager.prepare(specA, credentialsFor(specA, proxyHandle(exp)));
     await harness.manager.prepare(specB, credentialsFor(specB, proxyHandle(exp)));
-    const config = harness.ensureInputs[0]?.env.KILO_CONFIG_CONTENT;
+    const config = harness.ensureInputs[0]?.config;
     harness.setChildren(rootA, [{ id: childA, directory }]);
 
     harness.manager.release('ses_a');
@@ -6312,7 +6484,7 @@ describe('release cleanup and last-route accounting', () => {
     expect(harness.removeCalls).toEqual([]);
     expect(harness.installCalls).toEqual([]);
     expect(harness.manager.isPrepared('ses_b')).toBe(true);
-    expect(harness.ensureInputs[0]?.env.KILO_CONFIG_CONTENT).toBe(config);
+    expect(harness.ensureInputs[0]?.config).toBe(config);
     // The walk runs only because a sibling keeps the key.
     expect(
       harness.nativeDiagnostics.some(

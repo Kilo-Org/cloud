@@ -806,13 +806,18 @@ describe('admission transaction re-checks', () => {
       status: 'canceling',
     });
 
+    // The conflict must re-arm stopping cleanup even when the earlier alarm was lost.
+    harness.alarms.length = 0;
     releases[0]!.resolve(null);
     await expect(inFlight).resolves.toEqual({
       status: 'conflict',
       reason: 'cleanup_pending',
       buildId: firstBuildId,
     });
+    expect(harness.alarms).toEqual([NOW]);
     expect(harness.store.activeBuild()?.state).toBe('stopping');
+    expect(harness.store.activeBuild()?.id).toBe(firstBuildId);
+    expect(harness.store.buildByRequest(REQUEST_ID_TWO)).toBeNull();
     expect(harness.store.latestTerminal()).toBeNull();
   });
 
@@ -837,6 +842,8 @@ describe('admission transaction re-checks', () => {
       state: 'queued',
       allocation_id: null,
     });
+    // The active build's queued wakeup was lost before the raced request arrived.
+    harness.alarms.length = 0;
     runtime.resolve(null);
 
     await expect(pending).resolves.toEqual({
@@ -844,7 +851,9 @@ describe('admission transaction re-checks', () => {
       reason: 'build_in_progress',
       buildId: OTHER_BUILD_ID,
     });
+    expect(harness.alarms).toEqual([NOW + PREPARING_TICK_MS]);
     expect(harness.store.activeBuild()?.id).toBe(OTHER_BUILD_ID);
+    expect(harness.store.buildByRequest(REQUEST_ID_TWO)).toBeNull();
   });
 
   it('returns revision_superseded instead of backoff for a superseded revision after a scope change', async () => {
@@ -1815,6 +1824,42 @@ describe('crash-safe admission alarms', () => {
     expect(alarm!).toBeGreaterThanOrEqual(before + PREPARING_TICK_MS);
     expect(alarm!).toBeLessThanOrEqual(after + PREPARING_TICK_MS);
   });
+
+  it.each([
+    {
+      state: 'preparing' as const,
+      nextCleanupAt: null,
+      expectedAlarm: NOW + PREPARING_TICK_MS,
+    },
+    {
+      state: 'capturing' as const,
+      nextCleanupAt: null,
+      expectedAlarm: NOW + 15_000,
+    },
+    {
+      state: 'stopping' as const,
+      nextCleanupAt: NOW + 5_000,
+      expectedAlarm: NOW + 5_000,
+    },
+  ])(
+    're-arms an existing $state build when the Durable Object cold-starts',
+    async ({ state, nextCleanupAt, expectedAlarm }) => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+      onTestFinished(() => nowSpy.mockRestore());
+      const harness = await createHarness();
+      seedBuild(harness.store, {
+        state,
+        allocation_id: null,
+        deadline_at: NOW + 30 * 60_000,
+        next_cleanup_at: nextCleanupAt,
+      });
+
+      const instance = environmentBuildDo(harness);
+      await (instance as unknown as { initialized: Promise<void> }).initialized;
+
+      expect(harness.getAlarm()).toBe(expectedAlarm);
+    }
+  );
 });
 
 describe('member authorization during admission and publication', () => {
@@ -1987,5 +2032,71 @@ describe('member authorization during admission and publication', () => {
     });
     expect(harness.store.published()).toBeNull();
     expect(calls).toHaveLength(2);
+  });
+
+  it('fails a publishing build at its deadline without repeating rejected authorization lookups', async () => {
+    const { reference, input, record, repositories } = v2Fixture(2);
+    let now = NOW;
+    const lookups: string[] = [];
+    const stop = vi.fn(async () => 'terminal' as const);
+    const harness = await createHarness({
+      now: () => now,
+      boundProvider: { stop },
+      environment: {
+        reference: async () => reference,
+        buildInput: async () => input,
+        gitSource: async ({ member }) => {
+          lookups.push(member.repoFullName);
+          throw new Error('git source lookup rejected');
+        },
+      },
+    });
+    seedBuild(harness.store, {
+      state: 'publishing',
+      deadline_at: NOW + PREPARING_TICK_MS,
+      runtime_release: 'release-1',
+      input: JSON.stringify(record),
+      pin_group: JSON.stringify({
+        members: repositories.map(repository => ({
+          repoFullName: repository.repoFullName,
+          commit: 'a'.repeat(40),
+          branch: 'main',
+        })),
+      }),
+      capture_result: JSON.stringify({
+        status: 'stored',
+        snapshotId: 'snap-v2',
+        capturedAt: NOW,
+        baseImage: 'registry.example/app:1',
+      }),
+    });
+
+    await harness.coordinator.alarm();
+    expect(harness.store.build(BUILD_ID)).toMatchObject({
+      state: 'publishing',
+      failure_reason: null,
+    });
+    expect(lookups).toHaveLength(2);
+    const lookupsBeforeDeadline = lookups.length;
+
+    now = NOW + PREPARING_TICK_MS;
+    await harness.coordinator.alarm();
+    expect(harness.store.build(BUILD_ID)).toMatchObject({
+      state: 'stopping',
+      outcome: 'failed',
+      failure_reason: 'deadline',
+    });
+    expect(lookups).toHaveLength(lookupsBeforeDeadline);
+    expect(harness.store.published()).toBeNull();
+
+    await harness.coordinator.alarm();
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(harness.store.build(BUILD_ID)).toMatchObject({
+      state: 'failed',
+      outcome: 'failed',
+      failure_reason: 'deadline',
+    });
+    expect(lookups).toHaveLength(lookupsBeforeDeadline);
+    expect(harness.store.published()).toBeNull();
   });
 });

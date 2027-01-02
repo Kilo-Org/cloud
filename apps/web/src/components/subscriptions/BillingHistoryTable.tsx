@@ -115,7 +115,7 @@ export function BillingHistoryTable({
                           <a
                             href={entry.invoiceUrl}
                             target="_blank"
-                            rel="noreferrer"
+                            rel="noopener noreferrer"
                             className="text-primary hover:underline"
                           >
                             View

@@ -394,9 +394,9 @@ export function publishFakeAdminToken(
 
 /**
  * Publish the already-resolved e2e internal API secret into the environment the
- * local resolver reads (`resolveE2eInternalSecret` reads
- * `E2E_INTERNAL_API_SECRET` only). A setter only: it does not re-derive
- * precedence, re-read the auth file, or validate. Never prints the secret.
+ * driver reads (`E2E_INTERNAL_API_SECRET` only). A setter only: it does not
+ * re-derive precedence, re-read the auth file, or validate. Never prints the
+ * secret.
  */
 export function publishE2eInternalSecret(
   secret: string,

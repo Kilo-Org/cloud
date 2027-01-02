@@ -360,7 +360,10 @@ export async function observePersonalDomainSso(
           })
         )
         .catch((error: unknown): OrgAuthority | typeof OBSERVE_TIMEOUT => {
-          if (error instanceof Error && error.name === 'TimeoutError') {
+          if (
+            (error instanceof Error || error instanceof DOMException) &&
+            error.name === 'TimeoutError'
+          ) {
             triggerTimeout();
             return OBSERVE_TIMEOUT;
           }

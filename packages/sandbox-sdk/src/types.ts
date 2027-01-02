@@ -1,13 +1,27 @@
 import { z } from 'zod';
 import { configInput } from './config-types.js';
+import {
+  SANDBOX_V1_IDLE_TIMEOUT_MAX_SECONDS,
+  SANDBOX_V1_IDLE_TIMEOUT_MIN_SECONDS,
+  SANDBOX_V1_MAX_REPOSITORIES,
+  SANDBOX_V1_SCOPES,
+  SANDBOX_V1_SCOPE_VALUES,
+  sandboxV1DeletionStateSchema,
+  sandboxV1ExecResultFields,
+  sandboxV1PersistenceSchema,
+  sandboxV1ProcessSignalSchema,
+  sandboxV1ProviderSchema,
+  sandboxV1RepositoryFields,
+  sandboxV1RepositoryPolicySchema,
+  sandboxV1SizeSchema,
+  sandboxV1StatusSchema,
+  sandboxV1StoredProviderSchema,
+  sandboxV1WorkspaceModeSchema,
+  type SandboxV1Scope,
+} from './v1-wire-schemas.js';
 
-export const sandboxScopes = {
-  read: 'cloud-agent-next:sandboxes.v1.read',
-  use: 'cloud-agent-next:sandboxes.v1.use',
-  config: 'cloud-agent-next:sandboxes.v1.config',
-} as const;
-
-export type SandboxV1Scope = (typeof sandboxScopes)[keyof typeof sandboxScopes];
+export const sandboxScopes = SANDBOX_V1_SCOPES;
+export type { SandboxV1Scope };
 
 export type ClientOptions = {
   url?: string;
@@ -50,28 +64,13 @@ export type DigestQuery = { max?: number };
 export type ChatListQuery = Pick<PageQuery, 'limit'>;
 export type BuildLogQuery = { cursor?: number; limit?: number };
 
-const requestProvider = z.enum(['aws-ec2', 'kilo-managed']);
+const requestProvider = sandboxV1ProviderSchema;
 /** Responses still name the retired `vercel` provider for sandboxes created before it retired. */
-const provider = z.enum([...requestProvider.options, 'vercel']);
-const size = z.enum(['small', 'medium', 'large']);
-const persistence = z.enum(['durable', 'ephemeral']);
-const repositoryPolicy = z.literal('isolated-read-only');
-const repository = z.object({
-  platform: z.enum(['github', 'gitlab']),
-  fullName: z
-    .string()
-    .min(3)
-    .max(500)
-    .regex(
-      /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/,
-      'expected a repository path with at least owner/name'
-    )
-    .refine(
-      value => value.split('/').every(segment => segment !== '.' && segment !== '..'),
-      'repository path segments must not be . or ..'
-    ),
-  branch: z.string().min(1).max(256).optional(),
-});
+const provider = sandboxV1StoredProviderSchema;
+const size = sandboxV1SizeSchema;
+const persistence = sandboxV1PersistenceSchema;
+const repositoryPolicy = sandboxV1RepositoryPolicySchema;
+const repository = z.object(sandboxV1RepositoryFields);
 const sandboxInput = z
   .strictObject({
     provider: requestProvider.optional(),
@@ -82,10 +81,14 @@ const sandboxInput = z
      * entry per repository, each a branch override for a member the environment
      * already contains.
      */
-    repositories: z.array(repository).max(100).optional(),
+    repositories: z.array(repository).max(SANDBOX_V1_MAX_REPOSITORIES).optional(),
     environmentId: z.uuid().optional(),
     profileId: z.uuid().optional(),
-    idleTimeoutSeconds: z.int().min(60).max(1800).optional(),
+    idleTimeoutSeconds: z
+      .int()
+      .min(SANDBOX_V1_IDLE_TIMEOUT_MIN_SECONDS)
+      .max(SANDBOX_V1_IDLE_TIMEOUT_MAX_SECONDS)
+      .optional(),
     label: z.string().min(1).max(200).optional(),
   })
   .refine(value => value.environmentId !== undefined || (value.repositories?.length ?? 0) <= 1, {
@@ -102,20 +105,11 @@ const sandboxPreflight = z.object({
 const sandboxUpdate = z.strictObject({ label: z.string().min(1).max(200).nullable() });
 const sandbox = z.object({
   id: z.string(),
-  status: z.enum([
-    'starting',
-    'running',
-    'stopping',
-    'stopped',
-    'unreachable',
-    'unknown',
-    'failed',
-    'deleted',
-  ]),
+  status: sandboxV1StatusSchema,
   provider: provider.nullable(),
   size: size.nullable(),
   persistence: persistence.nullable(),
-  workspaceMode: z.enum(['blank', 'repository', 'environment']).nullable(),
+  workspaceMode: sandboxV1WorkspaceModeSchema.nullable(),
   repositoryPolicy: repositoryPolicy.optional(),
   repositories: z.array(
     z.object({ platform: z.string(), fullName: z.string(), branch: z.string().nullable() })
@@ -126,7 +120,7 @@ const sandbox = z.object({
   idleTimeoutSeconds: z.number().int().nullable(),
   createdAt: z.string().nullable(),
   updatedAt: z.string().nullable(),
-  deletionState: z.enum(['active', 'deleting', 'deleted']),
+  deletionState: sandboxV1DeletionStateSchema,
   // Why the sandbox failed. The server may add codes, so any string is accepted.
   errorCode: z.string().nullable(),
 });
@@ -195,7 +189,7 @@ const process = z.object({
   startedAt: z.number().int().nullable(),
   endedAt: z.number().int().nullable(),
 });
-const processSignal = z.enum(['TERM', 'KILL', 'INT']);
+const processSignal = sandboxV1ProcessSignalSchema;
 const processChunk = z.object({
   seq: z.number().int().nonnegative(),
   stream: z.enum(['stdout', 'stderr']),
@@ -222,14 +216,10 @@ export const execFrame = z.discriminatedUnion('type', [
   z.object({ type: z.literal('heartbeat') }),
   exit,
 ]);
-const execResult = z.object({
-  pid: z.string(),
-  exitCode: z.number().int().nullable(),
-  signal: z.string().nullable(),
-  stdout: z.string(),
-  stderr: z.string(),
+export const execResult = z.object({
+  ...sandboxV1ExecResultFields,
+  // Disconnect recovery via process polling may not know whether the command timed out.
   timedOut: z.boolean().nullable(),
-  truncated: z.boolean(),
   outputGaps: z.array(outputGap),
 });
 
@@ -298,7 +288,7 @@ const interaction = z.object({
 const me = z.object({
   userId: z.string(),
   organizationId: z.string().nullable(),
-  scope: z.enum([sandboxScopes.read, sandboxScopes.use, sandboxScopes.config]),
+  scope: z.enum(SANDBOX_V1_SCOPE_VALUES),
   sandboxApiEnabled: z.boolean(),
 });
 const options = z.object({

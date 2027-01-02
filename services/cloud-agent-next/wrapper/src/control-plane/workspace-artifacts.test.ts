@@ -212,7 +212,9 @@ function fakeClient(
         expectedHash: query.get('hash') ?? '',
       };
       deletes.push(call);
-      return options.delete ? options.delete(call) : { status: 'ok', statusCode: 200 };
+      return options.delete
+        ? options.delete(call)
+        : { status: 'ok', statusCode: 200, body: { status: 'deleted', revision: 1 } };
     },
     setConnected() {},
     currentGrant() {
@@ -1182,6 +1184,160 @@ describe('workspace artifact synchronizer bookkeeping', () => {
     }
   });
 
+  it('preserves the delete fence after a committed upload times out and reconciles after the conflict clears', async () => {
+    const before = 'version-one';
+    const after = 'version-two';
+    const remote = new Map<string, string>([['report.txt', sha256(before)]]);
+    let timeoutNextPut = true;
+    const client = fakeClient({
+      async put(call) {
+        remote.set(call.relativePath, call.contentHash);
+        if (timeoutNextPut) {
+          timeoutNextPut = false;
+          return { status: 'unavailable', reason: 'timeout' };
+        }
+        return { status: 'ok', statusCode: 200 };
+      },
+      async delete(call) {
+        const remoteHash = remote.get(call.relativePath);
+        if (remoteHash === undefined) {
+          return { status: 'ok', statusCode: 200, body: { status: 'absent', revision: 3 } };
+        }
+        if (remoteHash !== call.expectedHash) {
+          return {
+            status: 'ok',
+            statusCode: 200,
+            body: { status: 'hash_mismatch', revision: 2 },
+          };
+        }
+        remote.delete(call.relativePath);
+        return { status: 'ok', statusCode: 200, body: { status: 'deleted', revision: 3 } };
+      },
+    });
+    const fixture = await createFixture({ 'report.txt': before }, client);
+    try {
+      const first = await fixture.startBaseline();
+      await first.flush(5_000);
+
+      await fsp.writeFile(path.join(fixture.artifacts, 'report.txt'), after);
+      await first.flush(5_000);
+      expect(remote.get('report.txt')).toBe(sha256(after));
+      expect((await fixture.state()).files['report.txt']?.hash).toBe(sha256(before));
+
+      await fsp.rm(path.join(fixture.artifacts, 'report.txt'));
+      await first.flush(5_000);
+      expect(client.deletes).toEqual([]);
+      await first.flush(5_000);
+      expect(client.deletes).toEqual([
+        { relativePath: 'report.txt', expectedHash: sha256(before) },
+      ]);
+      expect(remote.get('report.txt')).toBe(sha256(after));
+      expect((await fixture.state()).files['report.txt']?.hash).toBe(sha256(before));
+      expect(diagnosticCount(fixture.diagnostics, 'report.txt (hash_mismatch)')).toBe(1);
+
+      await first.flush(5_000);
+      expect(client.deletes).toHaveLength(2);
+      expect(remote.get('report.txt')).toBe(sha256(after));
+      expect(diagnosticCount(fixture.diagnostics, 'report.txt (hash_mismatch)')).toBe(1);
+      await first.stop();
+
+      const second = fixture.create();
+      try {
+        await second.flush(5_000);
+        expect(client.deletes).toHaveLength(2);
+        await second.flush(5_000);
+        expect(client.deletes).toHaveLength(3);
+        expect(remote.get('report.txt')).toBe(sha256(after));
+        expect((await fixture.state()).files['report.txt']?.hash).toBe(sha256(before));
+
+        remote.delete('report.txt');
+        await second.flush(5_000);
+        expect(client.deletes).toHaveLength(4);
+        expect((await fixture.state()).files).toEqual({});
+      } finally {
+        await second.stop();
+      }
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it('clears the fence only for deleted or absent responses and reports unresolved conflicts once', async () => {
+    const names = ['deleted.txt', 'absent.txt', 'malformed.txt', 'unknown.txt'];
+    const files = Object.fromEntries(names.map(name => [name, 'content']));
+    const client = fakeClient({
+      delete: async call => {
+        if (call.relativePath === 'deleted.txt') {
+          return { status: 'ok', statusCode: 200, body: { status: 'deleted', revision: 2 } };
+        }
+        if (call.relativePath === 'absent.txt') {
+          return { status: 'ok', statusCode: 200, body: { status: 'absent', revision: 2 } };
+        }
+        if (call.relativePath === 'malformed.txt') {
+          return { status: 'ok', statusCode: 200, body: { revision: 2 } };
+        }
+        return { status: 'ok', statusCode: 200, body: { status: 'unexpected', revision: 2 } };
+      },
+    });
+    const fixture = await createFixture(files, client);
+    try {
+      const sync = await fixture.startBaseline();
+      await Promise.all(names.map(name => fsp.rm(path.join(fixture.artifacts, name))));
+      await sync.flush(5_000);
+      expect(client.deletes).toEqual([]);
+      await sync.flush(5_000);
+      expect(client.deletes.map(call => call.relativePath).sort()).toEqual([...names].sort());
+      const state = await fixture.state();
+      expect(state.files['deleted.txt']).toBeUndefined();
+      expect(state.files['absent.txt']).toBeUndefined();
+      expect(state.files['malformed.txt']?.hash).toBe(sha256('content'));
+      expect(state.files['unknown.txt']?.hash).toBe(sha256('content'));
+      expect(diagnosticCount(fixture.diagnostics, 'malformed.txt (unrecognized_response)')).toBe(1);
+      expect(diagnosticCount(fixture.diagnostics, 'unknown.txt (unexpected)')).toBe(1);
+
+      await sync.flush(5_000);
+      expect(client.deletes.filter(call => call.relativePath === 'malformed.txt')).toHaveLength(2);
+      expect(client.deletes.filter(call => call.relativePath === 'unknown.txt')).toHaveLength(2);
+      expect(diagnosticCount(fixture.diagnostics, 'malformed.txt (unrecognized_response)')).toBe(1);
+      expect(diagnosticCount(fixture.diagnostics, 'unknown.txt (unexpected)')).toBe(1);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it('keeps retrying a conflict without blocking an unrelated deletion in the same scan', async () => {
+    const client = fakeClient({
+      delete: async call =>
+        call.relativePath === 'a-conflict.txt'
+          ? { status: 'ok', statusCode: 200, body: { status: 'hash_mismatch', revision: 2 } }
+          : { status: 'ok', statusCode: 200, body: { status: 'deleted', revision: 2 } },
+    });
+    const fixture = await createFixture({ 'a-conflict.txt': 'a', 'z-ok.txt': 'z' }, client);
+    try {
+      const sync = await fixture.startBaseline();
+      await Promise.all([
+        fsp.rm(path.join(fixture.artifacts, 'a-conflict.txt')),
+        fsp.rm(path.join(fixture.artifacts, 'z-ok.txt')),
+      ]);
+      await sync.flush(5_000);
+      expect(client.deletes).toEqual([]);
+      await sync.flush(5_000);
+      expect(client.deletes.map(call => call.relativePath).sort()).toEqual([
+        'a-conflict.txt',
+        'z-ok.txt',
+      ]);
+      const state = await fixture.state();
+      expect(state.files['a-conflict.txt']?.hash).toBe(sha256('a'));
+      expect(state.files['z-ok.txt']).toBeUndefined();
+
+      await sync.flush(5_000);
+      expect(client.deletes.filter(call => call.relativePath === 'a-conflict.txt')).toHaveLength(2);
+      expect(client.deletes.filter(call => call.relativePath === 'z-ok.txt')).toHaveLength(1);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
   it('retries a reused path after its permanent skip was removed from disk', async () => {
     let restore = (): void => undefined;
     const targetName = 'reused.txt';
@@ -1275,7 +1431,7 @@ describe('workspace artifact synchronizer concurrency', () => {
         peak = Math.max(peak, inFlight);
         await Bun.sleep(25);
         inFlight -= 1;
-        return { status: 'ok', statusCode: 200 };
+        return { status: 'ok', statusCode: 200, body: { status: 'deleted', revision: 1 } };
       },
     });
     const names = Array.from({ length: 12 }, (_, index) => `artifact-${index}.txt`);

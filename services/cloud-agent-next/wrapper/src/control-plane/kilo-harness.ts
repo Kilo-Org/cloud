@@ -115,6 +115,7 @@ export function createKiloHarness(options: KiloHarnessOptions): Harness {
         undefined,
         {
           env: input.env,
+          config: input.config,
           signal,
           restoreFiles: input.restoreFiles,
           ...(options.workload === undefined ? {} : { workload: options.workload }),

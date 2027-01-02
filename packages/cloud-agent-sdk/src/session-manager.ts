@@ -92,7 +92,7 @@ import type {
   AssociatedPrData,
 } from './types';
 import type { QuestionInfo } from '@kilocode/app-shared/opencode';
-import { splitByContiguousPrefix } from './array-utils';
+import { splitByContiguousPrefix, type ContiguousPrefixSplit } from './array-utils';
 import { addBoundedKeeping, setBoundedKeeping } from './bounded-map';
 import { createRevisionedSetProjection } from './revisioned-set-projection';
 import { sessionConfigFromFetchedSession } from './session-config';
@@ -1448,6 +1448,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
     previous: readonly StoredMessage[],
     next: readonly StoredMessage[]
   ): boolean {
+    if (previous === next) return true;
     if (previous.length !== next.length) return false;
     for (let i = 0; i < next.length; i++) {
       if (previous[i] !== next[i]) return false;
@@ -1475,9 +1476,13 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
     return next;
   });
   let previousMessagesList: StoredMessage[] | null = null;
+  let messagesListChangeBase: StoredMessage[] | null = null;
+  let messagesListChangedFrom = 0;
   const messagesListAtom = atom<StoredMessage[]>(get => {
     const storage = get(sessionStorageAtom);
     const out: StoredMessage[] = [];
+    const previous = previousMessagesList;
+    let changedFrom = previous === null ? 0 : -1;
     if (storage) {
       const ids = get(orderedMessageIdsAtom);
       const msgMap = get(storage.atoms.messages);
@@ -1489,12 +1494,21 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
         const info = msgMap.get(id);
         if (!info) continue;
         if (rootSessionId !== null && info.sessionID !== rootSessionId) continue;
-        out.push(memoizedStoredMessage(id, info, partsMap.get(id) ?? EMPTY_PARTS));
+        const row = memoizedStoredMessage(id, info, partsMap.get(id) ?? EMPTY_PARTS);
+        if (previous !== null && changedFrom === -1 && previous[out.length] !== row) {
+          changedFrom = out.length;
+        }
+        out.push(row);
       }
       pruneStoredMessageMemo(ids);
     }
-    if (previousMessagesList !== null && sameMessageRows(previousMessagesList, out)) {
-      return previousMessagesList;
+    if (previous !== null) {
+      if (changedFrom === -1) {
+        if (previous.length === out.length) return previous;
+        changedFrom = Math.min(previous.length, out.length);
+      }
+      messagesListChangeBase = previous;
+      messagesListChangedFrom = changedFrom;
     }
     previousMessagesList = out;
     return out;
@@ -1506,10 +1520,22 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
    * halves below so a list change scans it once instead of once per half. The
    * halves keep their own row memo: this split allocates new arrays, and the
    * rendered halves must keep their identity while their rows are unchanged.
+   * A split hint is only used when the previous split consumed the exact base
+   * list that `messagesListChangedFrom` was computed against.
    */
-  const contiguousTranscriptSplitAtom = atom(get =>
-    splitByContiguousPrefix(get(messagesListAtom), notStreaming)
-  );
+  let previousSplitInput: StoredMessage[] | null = null;
+  let previousSplit: ContiguousPrefixSplit<StoredMessage> | null = null;
+  const contiguousTranscriptSplitAtom = atom(get => {
+    const items = get(messagesListAtom);
+    const hint =
+      previousSplit !== null && previousSplitInput === messagesListChangeBase
+        ? { previous: previousSplit, changedFrom: messagesListChangedFrom }
+        : undefined;
+    const next = splitByContiguousPrefix(items, notStreaming, hint);
+    previousSplit = next;
+    previousSplitInput = items;
+    return next;
+  });
   let previousStaticMessages: StoredMessage[] | null = null;
   const staticMessagesAtom = atom(get => {
     const next = get(contiguousTranscriptSplitAtom).staticItems;

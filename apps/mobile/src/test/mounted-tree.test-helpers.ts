@@ -1,4 +1,37 @@
-import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
+import { createElement, type ElementType, type ReactElement } from 'react';
+import { act, type ReactTestInstance, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
+
+export function mountElement(element: ReactElement): ReactTestRenderer {
+  const ref: { current: ReactTestRenderer | undefined } = { current: undefined };
+  act(() => {
+    ref.current = TestRenderer.create(element);
+  });
+  if (!ref.current) {
+    throw new Error('element did not render');
+  }
+  return ref.current;
+}
+
+export function mountComponent(component: ElementType): ReactTestRenderer {
+  return mountElement(createElement(component));
+}
+
+export function collectText(node: ReactTestInstance): string {
+  const texts: string[] = [];
+  const walk = (instance: ReactTestInstance): void => {
+    for (const child of instance.children) {
+      if (typeof child === 'string') {
+        texts.push(child);
+      } else if (typeof child === 'number') {
+        texts.push(String(child));
+      } else {
+        walk(child);
+      }
+    }
+  };
+  walk(node);
+  return texts.join(' ');
+}
 
 export function findAll(root: ReactTestInstance, type: string): ReactTestInstance[] {
   return root.findAll(node => typeof node.type === 'string' && node.type === type);

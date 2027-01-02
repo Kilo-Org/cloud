@@ -163,21 +163,3 @@ export function buildMarkdownBody(display: ReadFileDisplay): MarkdownBody {
 export function buildReadCodeBody(display: ReadFileDisplay): ReadCodeBody {
   return { text: display.text, path: display.path, footer: buildFooter(display) };
 }
-
-export function resolveMarkdownBody(part: ToolPart): MarkdownBody | undefined {
-  const display = resolveReadFileDisplay(part);
-  if (!display) {
-    return undefined;
-  }
-
-  return buildMarkdownBody(display);
-}
-
-export function resolveReadCodeBody(part: ToolPart): ReadCodeBody | undefined {
-  const display = resolveReadFileDisplay(part);
-  if (!display) {
-    return undefined;
-  }
-
-  return buildReadCodeBody(display);
-}

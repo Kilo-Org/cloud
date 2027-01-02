@@ -7,7 +7,11 @@ import {
   COUNCIL_REQUIRED_LABEL_MAX_LENGTH,
   COUNCIL_SPECIALIST_ROLES,
   DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
+  ExcludedBaseBranchNameSchema,
   GATE_THRESHOLDS,
+  MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
   REVIEW_STYLES,
 } from '@kilocode/app-shared/code-review';
 import {
@@ -132,6 +136,12 @@ export type {
 } from '@kilocode/usage-contracts';
 export { OpenCodePromptSchema };
 export type { OpenCodePrompt } from '@kilocode/app-shared/model-variants';
+export { ExcludedBaseBranchNameSchema };
+export {
+  MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
+};
 
 /**
  * A `log_only` scan has no detector that can block, so the request does not wait for it and its
@@ -2970,22 +2980,6 @@ export const RepositoryModelOverrideSchema = z.object({
 });
 export type RepositoryModelOverride = z.infer<typeof RepositoryModelOverrideSchema>;
 
-// A source branch name excluded from automatic reviews. Trim surrounding whitespace, then
-// reject remaining whitespace and Unicode control characters. Matching is exact and case-sensitive.
-export const ExcludedBaseBranchNameSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(255)
-  .refine(value => !/\s/.test(value), 'Use a branch name with no whitespace')
-  .refine(value => !/\p{Cc}/u.test(value), 'Use a branch name with no control characters');
-
-// Bound each list so a caller cannot grow the JSONB config unbounded. The per-repository list is
-// larger because it covers every repository the owner configures.
-export const MAX_EXCLUDED_BASE_BRANCHES = 100;
-export const MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY = 100;
-export const MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES = 1_000;
-
 // Per-repository source-branch exclusion. `repository_id` matches the platform repository ID by
 // exact value and type, exactly like `RepositoryModelOverrideSchema.repository_id`; the display
 // name is carried for the settings UI and is never used for matching. Uniqueness is enforced at
@@ -5389,6 +5383,25 @@ export const EndpointsSchema = z.object({
 export type StripeSubscriptionStatus =
   | (typeof STRIPE_SUBSCRIPTION_STATUSES)[number]
   | (string & {});
+
+// --- Cloud Agent session run statuses ---
+
+/** Canonical active/terminal partition of cloud_agent_session_runs.status. */
+export const CLOUD_AGENT_ACTIVE_RUN_STATUSES = ['queued', 'accepted'] as const;
+export const CLOUD_AGENT_TERMINAL_RUN_STATUSES = ['completed', 'failed', 'interrupted'] as const;
+export const CLOUD_AGENT_SESSION_RUN_STATUSES = [
+  ...CLOUD_AGENT_ACTIVE_RUN_STATUSES,
+  ...CLOUD_AGENT_TERMINAL_RUN_STATUSES,
+] as const;
+
+export type CloudAgentSessionRunStatus = (typeof CLOUD_AGENT_SESSION_RUN_STATUSES)[number];
+export type CloudAgentTerminalRunStatus = (typeof CLOUD_AGENT_TERMINAL_RUN_STATUSES)[number];
+
+export function isCloudAgentTerminalRunStatus(
+  status: string
+): status is CloudAgentTerminalRunStatus {
+  return (CLOUD_AGENT_TERMINAL_RUN_STATUSES as readonly string[]).includes(status);
+}
 
 // --- Code review terminal reasons ---
 

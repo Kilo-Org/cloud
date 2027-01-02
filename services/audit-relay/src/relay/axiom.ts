@@ -88,7 +88,7 @@ export async function ingestAuditEvents(
 
 async function readReceipt(response: Response, eventCount: number): Promise<AxiomIngestResult> {
   if (!response.ok) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     if (TRANSIENT_STATUSES.has(response.status) || response.status >= 500) {
       return { kind: 'unavailable', detail: `http_${response.status}` };
     }

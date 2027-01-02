@@ -1,4 +1,7 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
+import type { Hono as HonoType } from 'hono';
+import * as honoTypes from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { bodyLimit as enforceBodyLimit } from 'hono/body-limit';
 import * as honoBodyLimit from 'hono/body-limit';
@@ -275,3 +278,82 @@ function setUnsafeHandler() {
 functionOverwrittenHandler = async c => c.json({ ok: true });
 setUnsafeHandler();
 app.post('/function-write-before-dominating', functionOverwrittenHandler);
+
+function registerTypedRoutes(app: Hono<{ Variables: { userId: string } }>) {
+  app.post('/typed-hono', async c => {
+    const body = await c.req.json(); // reported
+    return c.json(body);
+  });
+}
+
+function registerTypeOnlyAliasRoutes(app: HonoType) {
+  app.put('/typed-type-only-alias', async c => {
+    const body = await c.req.json(); // reported
+    return c.json(body);
+  });
+}
+
+function registerTypedContextRoute(app: Hono) {
+  app.post('/typed-context', async (c: Context<{ Variables: { userId: string } }>) => {
+    const body = await c.req.json(); // reported
+    return c.json(body);
+  });
+}
+
+void registerTypedContextRoute;
+
+function registerNamespaceTypedRoutes(app: honoTypes.Hono<{ Variables: { userId: string } }>) {
+  app.on(
+    'POST',
+    '/typed-namespace-on',
+    zodJsonValidator(jsonSchema), // reported
+    async c => {
+      const body = c.req.valid('json'); // reported
+      return c.json(body);
+    }
+  );
+}
+
+function registerDefaultedTypedRoutes(
+  app: Hono<{ Variables: { userId: string } }> = new Hono<{ Variables: { userId: string } }>()
+) {
+  app.patch('/defaulted-typed-hono', async c => {
+    const body = await c.req.json(); // reported
+    return c.json(body);
+  });
+}
+
+void registerTypedRoutes;
+void registerTypeOnlyAliasRoutes;
+void registerNamespaceTypedRoutes;
+void registerDefaultedTypedRoutes;
+
+function sharedJsonHelper(c: any) {
+  return c.req.json(); // reported
+}
+
+app.post('/helper-shared', async c => sharedJsonHelper(c));
+
+function innerHelper(c: any) {
+  return c.req.json(); // reported
+}
+
+function outerHelper(c: any) {
+  return innerHelper(c);
+}
+
+app.put('/helper-nested', async c => outerHelper(c));
+
+function secondContextHelper(other: unknown, c: any) {
+  void other;
+  return c.req.json(); // reported
+}
+
+app.patch('/helper-second-arg', async c => secondContextHelper(null, c));
+
+function cyclicHelper(c: any, flag: boolean): Promise<unknown> {
+  if (flag) return cyclicHelper(c, false);
+  return c.req.json(); // reported
+}
+
+app.post('/helper-cycle', async c => cyclicHelper(c, true));

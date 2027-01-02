@@ -603,13 +603,14 @@ async function standaloneCleanup(flags: Flags): Promise<void> {
   }
 }
 
-async function readOptionalDescriptor(
+export async function readOptionalDescriptor(
   descriptorPath: string
 ): Promise<FixtureDescriptor | undefined> {
   try {
     await access(descriptorPath);
-  } catch {
-    return undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
   }
   return readPrivateDescriptor(descriptorPath);
 }

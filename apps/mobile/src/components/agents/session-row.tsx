@@ -44,7 +44,7 @@ import { formatSpokenCost, sessionRowAccessibilityLabel } from './session-row-ac
  * last row. `'card'` keeps the row's divider off (`last`) for a card that
  * draws its own edge. Content flags (`live`, `needsInput`, `subtitle`, `meta`,
  * `metaWhileLive`) are passed identically in both. */
-export type RowVariant = 'list' | 'card';
+type RowVariant = 'list' | 'card';
 
 type StoredSessionRowProps = {
   session: {

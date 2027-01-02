@@ -11,14 +11,29 @@
  * from here, so a provider difference never leaks past its mapper.
  */
 
-import type { CodeReviewPlatform } from '../code-review/enums';
+import * as z from 'zod';
+
+import { CODE_REVIEW_PLATFORMS, type CodeReviewPlatform } from '../code-review/enums';
 
 /**
  * The provider platforms the PR/MR review layer supports. Derived from the
  * package's canonical `CodeReviewPlatform` so one vocabulary cannot drift from
  * the other; the values are `github`, `gitlab`, `bitbucket`.
  */
-export type ProviderPrPlatform = CodeReviewPlatform;
+export const providerPrPlatformSchema = z.enum(CODE_REVIEW_PLATFORMS);
+export type ProviderPrPlatform = z.infer<typeof providerPrPlatformSchema>;
+
+const NON_GITHUB_PROVIDER_PLATFORMS = CODE_REVIEW_PLATFORMS.filter(
+  platform => platform !== 'github'
+) as [Exclude<CodeReviewPlatform, 'github'>, ...Exclude<CodeReviewPlatform, 'github'>[]];
+
+/**
+ * The non-GitHub provider platforms the connection check and provider inbox
+ * accept. Derived from the canonical platform list rather than a local literal
+ * so a new provider cannot appear in one place and not the other.
+ */
+export const nonGitHubProviderPrPlatformSchema = z.enum(NON_GITHUB_PROVIDER_PLATFORMS);
+export type NonGitHubProviderPrPlatform = z.infer<typeof nonGitHubProviderPrPlatformSchema>;
 
 /** A GitHub pull request: the `owner/repo#number` triple the mobile tree already routes on. */
 export type GitHubPrRef = {
@@ -50,6 +65,28 @@ export type BitbucketPrRef = {
 };
 
 export type ProviderPrRef = GitHubPrRef | GitLabMrRef | BitbucketPrRef;
+
+/** Runtime decoder for a provider PR/MR ref, aligned with `ProviderPrRef`. */
+export const providerPrRefSchema = z.discriminatedUnion('platform', [
+  z.object({
+    platform: z.literal('github'),
+    owner: z.string(),
+    repo: z.string(),
+    number: z.number(),
+  }),
+  z.object({
+    platform: z.literal('gitlab'),
+    projectPath: z.string(),
+    mrIid: z.number(),
+    instanceHint: z.string().optional(),
+  }),
+  z.object({
+    platform: z.literal('bitbucket'),
+    workspace: z.string(),
+    repoSlug: z.string(),
+    prId: z.number(),
+  }),
+]);
 
 /**
  * The canonical cache/draft/recents key for one ref.

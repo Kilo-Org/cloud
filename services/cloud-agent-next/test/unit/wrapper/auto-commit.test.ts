@@ -822,7 +822,7 @@ describe('runAutoCommit', () => {
     expect(mockGit.mock.calls.some(([args]) => args[0] === 'branch')).toBe(false);
   });
 
-  it.each(['unknown', 'failed'] as const)(
+  it.each(['pushed', 'failed'] as const)(
     'emits a bounded, anchored shared commit fact with push status %s',
     async pushStatus => {
       mockGetCurrentBranch.mockResolvedValue('work');
@@ -966,7 +966,7 @@ describe('runAutoCommit', () => {
     );
     const { opts, events } = createOpts();
     expect(await runAutoCommit(opts)).toEqual({ success: true });
-    expect(events.at(-1)?.data).toMatchObject({ success: true, commitHash, pushStatus: 'unknown' });
+    expect(events.at(-1)?.data).toMatchObject({ success: true, commitHash, pushStatus: 'pushed' });
     expect(events.at(-1)?.data.commitMessage).toBeUndefined();
   });
 
@@ -1130,6 +1130,25 @@ describe('runAutoCommit', () => {
         data: expect.objectContaining({ message: 'git status aborted' }),
       })
     );
+  });
+
+  it('redacts MCP header tokens from commit hook stderr in events and logs', async () => {
+    const secret = 'fixture-private-header-value';
+    mockGetCurrentBranch.mockResolvedValue('feature/worktree');
+    mockGit.mockImplementation(async args => {
+      if (args[0] === 'status') return ok(statusV2({ branch: 'feature/worktree' }));
+      if (args[0] === 'commit')
+        return { stdout: '', stderr: `pre-commit: rejected ${secret}`, exitCode: 1 };
+      return ok();
+    });
+    const { opts, events } = createOpts({
+      env: {},
+      config: { mcp: { docs: { headers: { 'X-Private': secret } } } },
+    });
+    await runAutoCommit(opts);
+    expect(JSON.stringify(events)).toContain('pre-commit: rejected [REDACTED]');
+    expect(JSON.stringify(events)).not.toContain(secret);
+    expect(JSON.stringify(vi.mocked(logToFile).mock.calls)).not.toContain(secret);
   });
 
   it('redacts explicit worktree profile credentials from finalization failures and logs', async () => {
@@ -1479,7 +1498,7 @@ describe('runAutoCommit', () => {
           commitMessage: 'test commit\n',
           userMessageId: 'user',
           messageId: 'assistant',
-          pushStatus: 'unknown',
+          pushStatus: 'pushed',
           message: 'Changes committed; push command completed',
         });
         expect(autoCommitRecordSchema.safeParse(events.at(-1)?.data).success).toBe(true);
@@ -2002,10 +2021,65 @@ describe('runAutoCommit', () => {
     expect(await runAutoCommit(opts)).toEqual({ success: true });
     expect(events.at(-1)?.data).toMatchObject({
       success: true,
-      pushStatus: 'unknown',
+      pushStatus: 'pushed',
       message: 'Changes committed; push command completed',
     });
     expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(true);
+  });
+
+  it.each(['worktree', 'global', 'system'])(
+    'refuses a push when sensitive git config is set in %s scope',
+    async scope => {
+      mockGetCurrentBranch.mockResolvedValue('feature/topic');
+      setupHappyPathGit('feature/topic');
+      const implementation = mockGit.getMockImplementation();
+      if (!implementation) throw new Error('Missing Git fixture');
+      mockGit.mockImplementation(async (args, options) => {
+        if (args[0] === 'config' && args.includes('--get-regexp')) {
+          return ok(`${scope}\0http.proxy\nhttp://127.0.0.1:9\0`);
+        }
+        return implementation(args, options);
+      });
+
+      const { opts, events } = createOpts();
+      expect(await runAutoCommit(opts)).toEqual({ success: true });
+      expect(mockGit.mock.calls.some(([args]) => args[0] === 'commit')).toBe(true);
+      expect(events.at(-1)?.data).toMatchObject({ success: true, pushStatus: 'failed' });
+      expect(events.at(-1)?.data.message).toContain('not safe for pushing');
+      expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
+    }
+  );
+
+  it('clears inherited git config overrides for default local auto-commit commands', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/topic');
+    setupHappyPathGit('feature/topic');
+    const { opts } = createOpts({
+      env: {
+        HOME: '/home/session',
+        GIT_CONFIG: '/tmp/untrusted-config',
+        GIT_CONFIG_PARAMETERS: "'http.sslVerify=false'",
+      },
+    });
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+    for (const command of ['status', 'add', 'commit']) {
+      const call = mockGit.mock.calls.find(([args]) => args[0] === command);
+      expect(call, `missing ${command} call`).toBeDefined();
+      expect(call?.[1]?.env?.GIT_CONFIG).toBeUndefined();
+      expect(call?.[1]?.env?.GIT_CONFIG_PARAMETERS).toBeUndefined();
+    }
+    const originConfigCall = mockGit.mock.calls.find(
+      ([args]) => args[0] === 'config' && args.includes('--get-all')
+    );
+    const regexpConfigCall = mockGit.mock.calls.find(
+      ([args]) => args[0] === 'config' && args.includes('--get-regexp')
+    );
+    expect(originConfigCall).toBeDefined();
+    expect(regexpConfigCall).toBeDefined();
+    for (const call of [originConfigCall, regexpConfigCall]) {
+      expect(call?.[1]?.env?.GIT_CONFIG).toBeUndefined();
+      expect(call?.[1]?.env?.GIT_CONFIG_PARAMETERS).toBeUndefined();
+    }
   });
 
   it('clears env-supplied git config files and hardens push configuration', async () => {
@@ -2501,7 +2575,7 @@ describe('runAutoCommit', () => {
       success: true,
       commitHash: signedServerCommit,
       commitMessage: 'test commit\n\nbody line\n',
-      pushStatus: 'unknown',
+      pushStatus: 'pushed',
       message: 'Changes committed; push command completed',
     });
   });

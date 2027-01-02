@@ -2,6 +2,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/rea
 import { useEffect, useMemo, useRef } from 'react';
 import { toast } from 'sonner-native';
 
+import { chunkEnvironmentIds } from '@kilocode/cloud-agent-sdk/environment-build-status';
 import {
   type EnvironmentBuildStatusRow,
   isBuildActive,
@@ -12,21 +13,10 @@ import { useTRPC } from '@/lib/trpc';
 
 const BUILD_POLL_MS = 3_000;
 
-/** Matches the server's `buildStatuses` input bound. */
-const BUILD_STATUS_BATCH_MAX = 100;
-
 type KnownBuildStatus = {
   status: EnvironmentBuildStatusRow;
   updatedAt: number;
 };
-
-function chunkEnvironmentIds(environmentIds: readonly string[]): string[][] {
-  const chunks: string[][] = [];
-  for (let index = 0; index < environmentIds.length; index += BUILD_STATUS_BATCH_MAX) {
-    chunks.push(environmentIds.slice(index, index + BUILD_STATUS_BATCH_MAX));
-  }
-  return chunks;
-}
 
 function environmentScope(organizationId: string | undefined): { organizationId?: string } {
   return organizationId === undefined ? {} : { organizationId };

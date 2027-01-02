@@ -5,8 +5,9 @@
 // valid. Indexing platform capabilities with that unvalidated value threw
 // `Cannot read properties of undefined (reading 'label')`.
 
-import { createElement, type ReactElement } from 'react';
-import { act, TestRenderer } from '@/test/renderer';
+import { createElement } from 'react';
+import { act } from '@/test/renderer';
+import { findAll as findByType, mountElement } from '@/test/mounted-tree.test-helpers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type ReviewerScopePlatform } from '@/lib/code-reviewer-config';
@@ -28,35 +29,8 @@ vi.mock('@/components/code-reviewer/platform-overview-screen', () => ({
   PlatformOverviewScreen: 'PlatformOverviewScreen',
 }));
 
-function findByType(
-  root: TestRenderer.ReactTestInstance,
-  type: string
-): TestRenderer.ReactTestInstance[] {
-  return root.findAll(node => typeof node.type === 'string' && (node.type as string) === type);
-}
-
-function propOf(instance: TestRenderer.ReactTestInstance | undefined, key: string): unknown {
-  if (!instance) {
-    return undefined;
-  }
-  /* eslint-disable typescript-eslint/no-unsafe-member-access -- renderer props are an index signature */
-  return instance.props[key];
-  /* eslint-enable typescript-eslint/no-unsafe-member-access */
-}
-
-function mountRoute(element: ReactElement): TestRenderer.ReactTestRenderer {
-  const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
-  act(() => {
-    ref.current = TestRenderer.create(element);
-  });
-  if (!ref.current) {
-    throw new Error('route did not render');
-  }
-  return ref.current;
-}
-
-function mountUnderLayout(params: ReviewerScopePlatform): TestRenderer.ReactTestRenderer {
-  return mountRoute(
+function mountUnderLayout(params: ReviewerScopePlatform) {
+  return mountElement(
     <ReviewerRouteParamsProvider params={params}>
       <CodeReviewerPlatformRoute />
     </ReviewerRouteParamsProvider>
@@ -78,8 +52,8 @@ describe('CodeReviewerPlatformRoute under the validated layout', () => {
 
     const screen = findByType(renderer.root, 'PlatformOverviewScreen');
     expect(screen).toHaveLength(1);
-    expect(propOf(screen[0], 'scope')).toBe('org-1');
-    expect(propOf(screen[0], 'platform')).toBe('gitlab');
+    expect(screen[0]?.props.scope).toBe('org-1');
+    expect(screen[0]?.props.platform).toBe('gitlab');
     expect(findByType(renderer.root, 'InvalidRouteState')).toHaveLength(0);
 
     act(() => {
@@ -97,8 +71,8 @@ describe('CodeReviewerPlatformRoute under the validated layout', () => {
 
     const screen = findByType(renderer.root, 'PlatformOverviewScreen');
     expect(screen).toHaveLength(1);
-    expect(propOf(screen[0], 'scope')).toBe('org-1');
-    expect(propOf(screen[0], 'platform')).toBe('bitbucket');
+    expect(screen[0]?.props.scope).toBe('org-1');
+    expect(screen[0]?.props.platform).toBe('bitbucket');
 
     act(() => {
       renderer.unmount();
@@ -111,8 +85,8 @@ describe('CodeReviewerPlatformRoute under the validated layout', () => {
 
     const screen = findByType(renderer.root, 'PlatformOverviewScreen');
     expect(screen).toHaveLength(1);
-    expect(propOf(screen[0], 'scope')).toBe('personal');
-    expect(propOf(screen[0], 'platform')).toBe('github');
+    expect(screen[0]?.props.scope).toBe('personal');
+    expect(screen[0]?.props.platform).toBe('github');
 
     act(() => {
       renderer.unmount();
@@ -123,11 +97,11 @@ describe('CodeReviewerPlatformRoute under the validated layout', () => {
 describe('CodeReviewerPlatformRoute outside the validated layout', () => {
   it('renders InvalidRouteState instead of indexing an unvalidated platform', () => {
     useLocalSearchParamsMock.mockReturnValue({});
-    const renderer = mountRoute(createElement(CodeReviewerPlatformRoute));
+    const renderer = mountElement(createElement(CodeReviewerPlatformRoute));
 
     const invalid = findByType(renderer.root, 'InvalidRouteState');
     expect(invalid).toHaveLength(1);
-    expect(propOf(invalid[0], 'backTo')).toBe('/(app)/code-reviewer');
+    expect(invalid[0]?.props.backTo).toBe('/(app)/code-reviewer');
     expect(findByType(renderer.root, 'PlatformOverviewScreen')).toHaveLength(0);
 
     act(() => {

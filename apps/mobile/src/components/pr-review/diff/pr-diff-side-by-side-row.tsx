@@ -29,7 +29,6 @@ import { highlightLine, type HighlightToken } from '@/lib/pr-review/diff/highlig
 import { type ParsedDiffLine, type ParsedHunk } from '@/lib/pr-review/diff/parse-patch';
 import { type SideBySideRow as SideBySideRowData } from '@/lib/pr-review/diff/side-by-side';
 import { MUTED_COLOR } from '@/lib/pr-review/diff/syntax-colors';
-import { LTR_TEXT_DIRECTION } from '@/lib/rtl-text';
 import { cn } from '@/lib/utils';
 import {
   type BoundedFontMetrics,
@@ -38,6 +37,11 @@ import {
   DIFF_VERTICAL_PADDING,
   useDiffFontMetrics,
 } from '@/components/pr-review/diff/diff-font-metrics';
+import {
+  diffCodeBaseStyle,
+  diffLabelBaseStyle,
+  rowBackgroundFor,
+} from '@/components/pr-review/diff/diff-row-styles';
 import { highlightRunChildren } from '@/components/pr-review/diff/highlight-runs';
 import { HunkHeaderRow } from '@/components/pr-review/diff/pr-diff-hunk-rows';
 
@@ -64,16 +68,6 @@ function sideGutterText(line: ParsedDiffLine, side: 'left' | 'right'): string {
     return '';
   }
   return `${line.newLine ?? line.oldLine ?? ''}`;
-}
-
-function rowBackgroundFor(type: ParsedDiffLine['type']): string {
-  if (type === 'add') {
-    return 'bg-good-tile-bg';
-  }
-  if (type === 'del') {
-    return 'bg-danger-tile-bg';
-  }
-  return 'bg-transparent';
 }
 
 type SideColumnProps = {
@@ -110,22 +104,9 @@ function SideColumnImpl({ line, side, language, isDark, foreground }: SideColumn
     paddingVertical: DIFF_VERTICAL_PADDING,
     paddingEnd: CODE_END_PADDING,
   };
-  const codeBaseStyle: TextStyle = {
-    ...LTR_TEXT_DIRECTION,
-    fontFamily: 'JetBrainsMono_500Medium',
-    fontSize: metrics.codeFontSize,
-    lineHeight: metrics.lineHeight,
-  };
-  const gutterTextBase: TextStyle = {
-    fontFamily: 'JetBrainsMono_500Medium',
-    fontSize: metrics.labelFontSize,
-    lineHeight: metrics.lineHeight,
-  };
-  const noNewlineBase: TextStyle = {
-    fontFamily: 'JetBrainsMono_500Medium',
-    fontSize: metrics.labelFontSize,
-    lineHeight: metrics.lineHeight,
-  };
+  const codeBaseStyle: TextStyle = diffCodeBaseStyle(metrics);
+  const gutterTextBase: TextStyle = diffLabelBaseStyle(metrics);
+  const noNewlineBase: TextStyle = diffLabelBaseStyle(metrics);
 
   return (
     <View

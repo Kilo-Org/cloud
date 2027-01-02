@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 const getWorkerDb = vi.hoisted(() => vi.fn());
 
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb }));
 
-const { isSessionRetired, readCommittedSessionRetirement, sendWithSessionRetirementFence } =
-  await import('./session-creation-fence');
+const {
+  isSessionRetired,
+  readCommittedSessionRetirement,
+  sendWithSessionRetirementFence,
+  sessionRetirementForCreation,
+} = await import('./session-creation-fence');
 
 const env = { HYPERDRIVE: { connectionString: 'postgres://test' } } as never;
 const user = 'user-1';
@@ -187,6 +193,115 @@ describe('readCommittedSessionRetirement', () => {
   });
 });
 
+const parentSession = 'ses_22222222222222222222222222';
+
+function sessionIdsFrom(condition: SQL): string[] {
+  const { params } = new PgDialect().sqlToQuery(condition);
+  return params
+    .flatMap(param => (Array.isArray(param) ? param : [param]))
+    .filter((param): param is string => typeof param === 'string' && param.startsWith('ses_'));
+}
+
+/** A creation transaction that records its fence lock and retirement query. */
+function creationTx(retired: readonly string[] = []) {
+  const events: string[] = [];
+  let queriedIds: string[] = [];
+  let limit: number | undefined;
+  let lockMode: string | undefined;
+  const chain = {
+    from: () => chain,
+    where: (condition: SQL) => {
+      queriedIds = sessionIdsFrom(condition);
+      return chain;
+    },
+    limit: (value: number) => {
+      limit = value;
+      return chain;
+    },
+    for: async (mode: string) => {
+      lockMode = mode;
+      return retired.some(id => queriedIds.includes(id)) ? [{ sessionId: retired[0] }] : [];
+    },
+  };
+  const tx = {
+    execute: vi.fn(async () => {
+      events.push('lock');
+      return { rows: [] };
+    }),
+    select: vi.fn(() => {
+      events.push('select');
+      return chain;
+    }),
+  };
+  return {
+    tx,
+    events,
+    queriedIds: () => queriedIds,
+    limit: () => limit,
+    lockMode: () => lockMode,
+  };
+}
+
+describe('sessionRetirementForCreation', () => {
+  it('checks target and parent retirement IDs in one query under the fence', async () => {
+    const harness = creationTx();
+
+    await expect(
+      sessionRetirementForCreation(harness.tx as never, {
+        kiloUserId: user,
+        sessionId: session,
+        parentSessionId: parentSession,
+      })
+    ).resolves.toEqual({ kind: 'available' });
+
+    expect(harness.events).toEqual(['lock', 'select']);
+    expect(harness.tx.execute).toHaveBeenCalledTimes(1);
+    expect(harness.tx.select).toHaveBeenCalledTimes(1);
+    expect(harness.queriedIds().sort()).toEqual([session, parentSession].sort());
+    expect(harness.limit()).toBe(1);
+    expect(harness.lockMode()).toBe('key share');
+  });
+
+  it('deduplicates a parent that matches the target session ID', async () => {
+    const harness = creationTx();
+
+    await expect(
+      sessionRetirementForCreation(harness.tx as never, {
+        kiloUserId: user,
+        sessionId: session,
+        parentSessionId: session,
+      })
+    ).resolves.toEqual({ kind: 'available' });
+
+    expect(harness.tx.select).toHaveBeenCalledTimes(1);
+    expect(harness.queriedIds()).toEqual([session]);
+  });
+
+  it('returns retired when either the target or the parent has a committed row', async () => {
+    for (const retired of [[session], [parentSession]]) {
+      const harness = creationTx(retired);
+
+      await expect(
+        sessionRetirementForCreation(harness.tx as never, {
+          kiloUserId: user,
+          sessionId: session,
+          parentSessionId: parentSession,
+        })
+      ).resolves.toEqual({ kind: 'retired' });
+      expect(harness.tx.select).toHaveBeenCalledTimes(1);
+    }
+
+    const available = creationTx();
+    await expect(
+      sessionRetirementForCreation(available.tx as never, {
+        kiloUserId: user,
+        sessionId: session,
+        parentSessionId: parentSession,
+      })
+    ).resolves.toEqual({ kind: 'available' });
+  });
+});
+
 describe('isSessionRetired', () => {
   it('reads on the supplied handle without opening a new connection', async () => {
     getWorkerDb.mockReset();
@@ -302,5 +417,107 @@ describe('sendWithSessionRetirementFence', () => {
     expect(transaction).toHaveBeenCalledTimes(2);
     expect(send).not.toHaveBeenCalled();
     expect(loggedLines(warn)).toHaveLength(1);
+  });
+});
+
+describe('sendWithSessionRetirementFence personal lineage witness validation', () => {
+  const root = 'root-session';
+  const witness = [
+    { id: session, parent: root },
+    { id: root, parent: null },
+  ];
+  const lockedRow = (
+    id: string,
+    parent: string | null,
+    overrides: Record<string, unknown> = {}
+  ) => ({
+    session_id: id,
+    parent_session_id: parent,
+    kilo_user_id: user,
+    organization_id: null,
+    ...overrides,
+  });
+
+  function witnessTransaction(rows: Record<string, unknown>[], retired: readonly string[] = []) {
+    let statements = 0;
+    return {
+      execute: async () => {
+        statements += 1;
+        if (statements === 3) return { rows: retired.map(id => ({ session_id: id })) };
+        if (statements === 4) return { rows };
+        return { rows: [] };
+      },
+    };
+  }
+
+  it('validates every witness node in the retirement transaction before sending', async () => {
+    const transaction = vi.fn(async (run: (tx: unknown) => Promise<void>) => {
+      await run(witnessTransaction([lockedRow(session, root), lockedRow(root, null)]));
+    });
+    const send = vi.fn();
+    const stale = vi.fn();
+
+    await sendWithSessionRetirementFence({ transaction } as never, user, [session], send, {
+      personalLineageWitnesses: [{ sessionId: session, witness }],
+      onStalePersonalLineage: stale,
+    });
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(new Set());
+    expect(stale).not.toHaveBeenCalled();
+  });
+
+  it('fails closed without sending when a witness owner, organization, or parent changed', async () => {
+    for (const rows of [
+      [lockedRow(session, root, { organization_id: 'org_1' }), lockedRow(root, null)],
+      [lockedRow(session, root, { kilo_user_id: 'other-user' }), lockedRow(root, null)],
+      [lockedRow(session, 'new-root'), lockedRow(root, null)],
+      [lockedRow(session, root)],
+    ]) {
+      const transaction = vi.fn(async (run: (tx: unknown) => Promise<void>) => {
+        await run(witnessTransaction(rows));
+      });
+      const send = vi.fn();
+      const stale = vi.fn();
+
+      await sendWithSessionRetirementFence({ transaction } as never, user, [session], send, {
+        personalLineageWitnesses: [{ sessionId: session, witness }],
+        onStalePersonalLineage: stale,
+      });
+
+      expect(send).not.toHaveBeenCalled();
+      expect(stale).toHaveBeenCalledWith(new Set([session]));
+    }
+  });
+
+  it('validates every distinct witness for one session before releasing the batch', async () => {
+    const otherRoot = 'new-root-session';
+    const otherWitness = [
+      { id: session, parent: otherRoot },
+      { id: otherRoot, parent: null },
+    ];
+    const transaction = vi.fn(async (run: (tx: unknown) => Promise<void>) => {
+      await run(
+        witnessTransaction([
+          lockedRow(session, root),
+          lockedRow(root, null),
+          lockedRow(otherRoot, null),
+        ])
+      );
+    });
+    const send = vi.fn();
+    const stale = vi.fn();
+
+    await sendWithSessionRetirementFence({ transaction } as never, user, [session], send, {
+      personalLineageWitnesses: [
+        { sessionId: session, witness },
+        { sessionId: session, witness: otherWitness },
+      ],
+      onStalePersonalLineage: stale,
+    });
+
+    expect(send).not.toHaveBeenCalled();
+    expect(stale).toHaveBeenCalledWith(new Set([session]));
   });
 });

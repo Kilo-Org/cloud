@@ -1,5 +1,10 @@
-import { dateTimeFormat } from '@/lib/intl-cache';
-import { DAY_MS, DAY_PART_OPTIONS, DAY_TIME_OPTIONS } from './device-calendar-day-parts';
+import {
+  DAY_MS,
+  localDateAsUtcMs,
+  zonedDateParts,
+  zonedDateTimeParts,
+  zonedOffsetMs,
+} from './device-calendar-day-parts';
 
 export { calendarDayStartMs } from './device-calendar-day-bounds';
 
@@ -62,23 +67,11 @@ export function calendarDayIndex(date: Date, timeZone: string): number {
   if (cached !== undefined) {
     return cached;
   }
-  const parts = dateTimeFormat('en-US', { ...DAY_PART_OPTIONS, timeZone }).formatToParts(date);
-  let year = Number.NaN;
-  let month = Number.NaN;
-  let day = Number.NaN;
-  for (const part of parts) {
-    if (part.type === 'year') {
-      year = Number(part.value);
-    } else if (part.type === 'month') {
-      month = Number(part.value);
-    } else if (part.type === 'day') {
-      day = Number(part.value);
-    }
-  }
-  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) {
+  const parts = zonedDateParts(date, timeZone);
+  if (parts === null) {
     return Number.NaN;
   }
-  const index = Date.UTC(year, month - 1, day) / DAY_MS;
+  const index = localDateAsUtcMs(parts) / DAY_MS;
   cacheCalendarDayIndex(timeZone, time, { index, createdAt: now });
   return index;
 }
@@ -98,42 +91,12 @@ export function calendarDayCandidate(
   if (Number.isNaN(time)) {
     return undefined;
   }
-  const parts = dateTimeFormat('en-US', { ...DAY_TIME_OPTIONS, timeZone }).formatToParts(date);
-  let year = Number.NaN;
-  let month = Number.NaN;
-  let day = Number.NaN;
-  let hour = Number.NaN;
-  let minute = Number.NaN;
-  let second = Number.NaN;
-  for (const part of parts) {
-    if (part.type === 'year') {
-      year = Number(part.value);
-    } else if (part.type === 'month') {
-      month = Number(part.value);
-    } else if (part.type === 'day') {
-      day = Number(part.value);
-    } else if (part.type === 'hour') {
-      hour = Number(part.value);
-    } else if (part.type === 'minute') {
-      minute = Number(part.value);
-    } else if (part.type === 'second') {
-      second = Number(part.value);
-    }
-  }
-  if (
-    !Number.isFinite(year) ||
-    !Number.isFinite(month) ||
-    !Number.isFinite(day) ||
-    !Number.isFinite(hour) ||
-    !Number.isFinite(minute) ||
-    !Number.isFinite(second)
-  ) {
+  const parts = zonedDateTimeParts(date, timeZone);
+  if (parts === null) {
     return undefined;
   }
-  const dayStartUtc = Date.UTC(year, month - 1, day);
-  const offsetMs =
-    Date.UTC(year, month - 1, day, hour, minute, second) - Math.floor(time / 1000) * 1000;
-  const startMs = dayStartUtc - offsetMs;
+  const dayStartUtc = localDateAsUtcMs(parts);
+  const startMs = dayStartUtc - zonedOffsetMs(parts, time);
   if (!Number.isFinite(startMs)) {
     return undefined;
   }
@@ -150,25 +113,11 @@ export function isCalendarDayStartInDay(
   candidate: CalendarDayCandidate,
   timeZone: string
 ): boolean {
-  const parts = dateTimeFormat('en-US', { ...DAY_PART_OPTIONS, timeZone }).formatToParts(
-    new Date(candidate.startMs)
-  );
-  let year = Number.NaN;
-  let month = Number.NaN;
-  let day = Number.NaN;
-  for (const part of parts) {
-    if (part.type === 'year') {
-      year = Number(part.value);
-    } else if (part.type === 'month') {
-      month = Number(part.value);
-    } else if (part.type === 'day') {
-      day = Number(part.value);
-    }
-  }
-  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) {
+  const parts = zonedDateParts(new Date(candidate.startMs), timeZone);
+  if (parts === null) {
     return false;
   }
-  return Date.UTC(year, month - 1, day) / DAY_MS === candidate.index;
+  return localDateAsUtcMs(parts) / DAY_MS === candidate.index;
 }
 
 /**

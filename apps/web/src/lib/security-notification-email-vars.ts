@@ -23,6 +23,12 @@ const severityStyles = {
   low: { color: '#166534', background: '#dcfce7', border: '#bbf7d0' },
 } as const;
 
+type SeverityStyleKey = keyof typeof severityStyles;
+
+function isSeverityStyleKey(severity: string): severity is SeverityStyleKey {
+  return Object.hasOwn(severityStyles, severity);
+}
+
 function githubRepositoryUrl(repositoryName: string): string {
   return `https://github.com/${repositoryName
     .split('/')
@@ -63,8 +69,9 @@ function metadataRow(label: string, value: string): string {
 
 function severityPill(severity: string, cvssScore: string | null): string {
   const normalizedSeverity = severity.toLowerCase();
-  const style =
-    severityStyles[normalizedSeverity as keyof typeof severityStyles] ?? severityStyles.medium;
+  const style = isSeverityStyleKey(normalizedSeverity)
+    ? severityStyles[normalizedSeverity]
+    : severityStyles.medium;
   const score = cvssScore
     ? ` <span style="opacity: 0.78">CVSS ${escapeHtml(cvssScore)}</span>`
     : '';

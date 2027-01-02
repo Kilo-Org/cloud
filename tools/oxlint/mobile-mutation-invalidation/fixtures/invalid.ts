@@ -129,3 +129,7 @@ export const computedNamespaceAccess = query['useMutation']({
     await invalidateReviewCaches(); // reported
   },
 });
+
+export const conciseOptionsInvalidation = trpc.item.update.mutationOptions({
+  onSuccess: () => queryClient.invalidateQueries(), // reported
+});

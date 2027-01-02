@@ -36,7 +36,6 @@ import { cardAction, cardFor } from './notification-card';
 import { isNotificationPermissionGranted } from './permission';
 import {
   invalidateWidgetPropsCache,
-  lastWidgetSnapshot,
   renderWidgetNow,
   translate,
   widgetPropsFor,
@@ -248,20 +247,6 @@ export async function renderStoredSnapshotWithNotice(ctx: GlanceableSinkContext)
     return;
   }
   await tryStartOrUpdate(snapshot, ctx, { carryNotice: true });
-}
-
-/**
- * Redraw a posted card whose approve state changed outside a publish. The Home
- * widget's in-place Approve settles by changing the shared surface extras, which
- * no snapshot carries, so without this the card would keep "Approving…" and hide
- * Approve until an unrelated snapshot arrived. Never starts a card.
- */
-export function refreshPostedCardAction(): void {
-  const snapshot = lastWidgetSnapshot();
-  const changed = snapshot !== null && postedAction !== actionKey(snapshot);
-  if (notificationActive && changed && hasCurrentWork(snapshot)) {
-    postNotification(snapshot, 'update');
-  }
 }
 
 /** Retry a pending start after permission turns granted. Caller owns the check. */

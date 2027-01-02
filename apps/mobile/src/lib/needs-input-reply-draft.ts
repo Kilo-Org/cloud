@@ -52,17 +52,6 @@ export function peekNeedsInputReplyDraft(kiloSessionId: string): string | null {
   return drafts.get(kiloSessionId) ?? null;
 }
 
-/** The session's held answer, if it has one; the slot empties as it is read. */
-export function takeNeedsInputReplyDraft(kiloSessionId: string): string | null {
-  const text = drafts.get(kiloSessionId);
-  if (text === undefined) {
-    return null;
-  }
-  drafts.delete(kiloSessionId);
-  notifyListeners();
-  return text;
-}
-
 /** Drop the session's held answer without offering it. */
 export function clearNeedsInputReplyDraft(kiloSessionId: string): void {
   drafts.delete(kiloSessionId);

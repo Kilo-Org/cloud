@@ -183,6 +183,20 @@ function patListRows(body: unknown): CredentialRow[] | null {
   return parsed.success ? parsed.data.pats.map(rowOf) : null;
 }
 
+function optionalBotUserId(request: Request): string | Response | undefined {
+  const raw = new URL(request.url).searchParams.get('bot_user_id');
+  if (raw === null) return undefined;
+  const parsed = StoredServiceAccountUserIdSchema.safeParse(raw);
+  return parsed.success ? parsed.data : credentialError(400, 'invalid_credential');
+}
+
+async function requireOrgManager(userId: string, orgId: string): Promise<Response | null> {
+  const memberships = await loadEffectiveMembershipRowsWithOrganization(userId, orgId);
+  return canManageOrganization(effectiveMembershipRole(memberships) ?? undefined)
+    ? null
+    : credentialError(403, 'credential_access_denied');
+}
+
 function accountApiRequest(
   issuer: string,
   path: string,
@@ -448,12 +462,9 @@ export async function manageAccountCredential(
 
   let botUserId: string | undefined;
   if (target.kind === 'bot' && operation.action === 'list') {
-    const raw = new URL(request.url).searchParams.get('bot_user_id');
-    if (raw !== null) {
-      const parsed = StoredServiceAccountUserIdSchema.safeParse(raw);
-      if (!parsed.success) return credentialError(400, 'invalid_credential');
-      botUserId = parsed.data;
-    }
+    const parsedBotUserId = optionalBotUserId(request);
+    if (parsedBotUserId instanceof Response) return parsedBotUserId;
+    botUserId = parsedBotUserId;
   }
 
   const verified = await verifiedCardSession(
@@ -464,9 +475,8 @@ export async function manageAccountCredential(
   const { session } = verified;
 
   if (target.kind === 'bot') {
-    const rows = await loadEffectiveMembershipRowsWithOrganization(session.userId, target.orgId);
-    if (!canManageOrganization(effectiveMembershipRole(rows) ?? undefined))
-      return credentialError(403, 'credential_access_denied');
+    const denied = await requireOrgManager(session.userId, target.orgId);
+    if (denied !== null) return denied;
   }
 
   let body: string | undefined;
@@ -595,12 +605,9 @@ export async function manageOrgOidcPolicies(
   }
   let botUserId: string | undefined;
   if (operation.action === 'list') {
-    const raw = new URL(request.url).searchParams.get('bot_user_id');
-    if (raw !== null) {
-      const parsed = StoredServiceAccountUserIdSchema.safeParse(raw);
-      if (!parsed.success) return credentialError(400, 'invalid_credential');
-      botUserId = parsed.data;
-    }
+    const parsedBotUserId = optionalBotUserId(request);
+    if (parsedBotUserId instanceof Response) return parsedBotUserId;
+    botUserId = parsedBotUserId;
   }
   const verified = await verifiedCardSession(
     request,
@@ -609,10 +616,8 @@ export async function manageOrgOidcPolicies(
   if (!verified.ok) return verified.response;
   const { session } = verified;
 
-  const memberships = await loadEffectiveMembershipRowsWithOrganization(session.userId, orgId);
-  if (!canManageOrganization(effectiveMembershipRole(memberships) ?? undefined)) {
-    return credentialError(403, 'credential_access_denied');
-  }
+  const denied = await requireOrgManager(session.userId, orgId);
+  if (denied !== null) return denied;
 
   let body: string | undefined;
   if (operation.action === 'create') {
@@ -636,20 +641,14 @@ export async function manageOrgOidcPolicies(
         ? ''
         : `?bot_user_id=${encodeURIComponent(botUserId)}`;
   try {
-    const response = await fetch(
-      `${session.setup.issuer}${UTS_ORGS_PATH}/${orgId}/oidc-policies${suffix}`,
+    const response = await accountApiRequest(
+      session.setup.issuer,
+      `${UTS_ORGS_PATH}/${orgId}/oidc-policies${suffix}`,
+      minted.token,
       {
         method:
           operation.action === 'list' ? 'GET' : operation.action === 'revoke' ? 'DELETE' : 'POST',
-        headers: {
-          authorization: `Bearer ${minted.token}`,
-          accept: 'application/json',
-          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-        },
         body,
-        cache: 'no-store',
-        redirect: 'error',
-        signal: AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS),
       }
     );
     if (operation.action === 'revoke' && response.status === 204) {

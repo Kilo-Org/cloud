@@ -10,11 +10,7 @@ import { and, eq, gt, sql } from 'drizzle-orm';
 import { writeSessionAudit } from '../bff/session-audit';
 import type { UtsDb } from '../db/client';
 import { accounts, runtimeHandles, sandboxGrants } from '../db/schema';
-import {
-  resolveOrgAuthorityOrNull,
-  type AuthorityPorts,
-  type OrgAuthorityAnswer,
-} from '../sso-authority/ports';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { subjectRevocationFenceSql } from '../subjects/predicates';
 import {
   assertAuthorityFence,
@@ -33,7 +29,7 @@ function liveSubject() {
   );
 }
 
-function claims(binding: unknown, accountId: string, orgId: string | null) {
+export function runtimeHandleClaims(binding: unknown, accountId: string, orgId: string | null) {
   return RuntimeHandleClaimsSchema.parse({
     ...RuntimeHandleBindingSchema.parse(binding),
     aud: UTS_RUNTIME_HANDLE_AUDIENCE,
@@ -140,22 +136,13 @@ export async function issueRuntimeHandle(
     },
   });
   return {
-    claims: claims(checked, grant.accountId, grant.orgId),
+    claims: runtimeHandleClaims(checked, grant.accountId, grant.orgId),
     reused: held?.reused ?? false,
   };
 }
 
-export async function verifyRuntimeHandle(
-  db: UtsDb,
-  ports: AuthorityPorts,
-  hash: Buffer,
-  expiryOnly: boolean
-) {
-  // The handle names its organization; that is all the pre-read may depend on, so the authority
-  // is resolved before the liveness recheck. A personal handle needs no Web answer, so its
-  // liveness predicates ride the pre-read and it returns directly. An organization handle
-  // rechecks liveness after the Web answer, so a handle, grant or account revoked while the
-  // read was in flight is observed, never cached.
+/** The pre-authority lookup: immutable handle identifiers plus the mutable predicates unless expired-only. */
+export async function readRuntimeHandleForVerify(db: UtsDb, hash: Buffer, expiryOnly: boolean) {
   const livePredicates = and(
     gt(runtimeHandles.expiresAt, sql`statement_timestamp()`),
     gt(sandboxGrants.expiresAt, sql`statement_timestamp()`),
@@ -172,15 +159,29 @@ export async function verifyRuntimeHandle(
         ? eq(runtimeHandles.credentialHash, hash)
         : and(eq(runtimeHandles.credentialHash, hash), livePredicates)
     );
-  if (row === undefined) return null;
-  if (expiryOnly) return claims(row.binding, row.accountId, row.orgId);
-  if (row.orgId === null) return claims(row.binding, row.accountId, row.orgId);
-  const authority = await resolveOrgAuthorityOrNull(ports, row.accountId, row.orgId);
+  return row ?? null;
+}
+
+/** Whether the live organization authority admits the handle; an unavailable answer throws retryable. */
+export function runtimeHandleAuthorityAllowed(authority: OrgAuthorityAnswer | null): boolean {
   const requirement = selectedOrgSsoRequirement(authority);
-  if (requirement === 'not_member' || requirement === 'required') return null;
-  if (!orgAuthorityIsMember(authority)) return null;
-  // Read-only handle verification: a fenced (stale) answer verifies nothing. The liveness
-  // recheck and the version fence share one Postgres round trip after the Web answer.
+  if (requirement === 'not_member' || requirement === 'required') return false;
+  return orgAuthorityIsMember(authority);
+}
+
+/** The post-authority liveness recheck with the version fence in one Postgres round trip. */
+export async function recheckRuntimeHandle(
+  db: UtsDb,
+  hash: Buffer,
+  row: { accountId: string; orgId: string | null },
+  authority: OrgAuthorityAnswer | null
+) {
+  const livePredicates = and(
+    gt(runtimeHandles.expiresAt, sql`statement_timestamp()`),
+    gt(sandboxGrants.expiresAt, sql`statement_timestamp()`),
+    eq(sandboxGrants.status, 'active'),
+    liveSubject()
+  );
   const [live] = await db
     .select({
       binding: runtimeHandles.binding,
@@ -191,5 +192,5 @@ export async function verifyRuntimeHandle(
     .innerJoin(accounts, eq(accounts.id, sandboxGrants.accountId))
     .where(and(eq(runtimeHandles.credentialHash, hash), livePredicates));
   if (live === undefined || live.fenced === true) return null;
-  return claims(live.binding, row.accountId, row.orgId);
+  return runtimeHandleClaims(live.binding, row.accountId, row.orgId);
 }

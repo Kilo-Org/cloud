@@ -117,8 +117,8 @@ jest.mock('@/components/ui/select', () => {
     children?: React.ReactNode;
   }) =>
     mockReact.createElement(SelectContext.Provider, { value: { value, onValueChange } }, children);
-  const SelectTrigger = ({ children }: { children?: React.ReactNode }) =>
-    mockReact.createElement('span', null, children);
+  const SelectTrigger = ({ id, children }: { id?: string; children?: React.ReactNode }) =>
+    mockReact.createElement('button', { type: 'button', id }, children);
   const SelectValue = () => {
     const context = mockReact.useContext(SelectContext);
     return mockReact.createElement('span', { 'data-select-value': context.value }, context.value);
@@ -474,6 +474,18 @@ describe('dimensionOptionsFor', () => {
 });
 
 describe('FilterGeneratorPopover inferenceProvider interactions', () => {
+  it('associates the Field label with the trigger element', async () => {
+    const { container } = await mountPopover();
+    await openPopover(container);
+
+    const label = container.querySelector('label');
+    const trigger = container.querySelector('[data-select-value]')?.parentElement;
+    expect(label?.textContent).toBe('Field');
+    expect(label?.getAttribute('for')).toBeTruthy();
+    expect(trigger?.tagName).toBe('BUTTON');
+    expect(trigger?.getAttribute('id')).toBe(label?.getAttribute('for'));
+  });
+
   it.each([true, false])(
     'offers the migrated Provider field option when canFilterByUser is %s',
     async canFilterByUser => {

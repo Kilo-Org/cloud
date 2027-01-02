@@ -207,6 +207,7 @@ function createRuntime(options: {
   unavailable?: number;
   directory?: string;
   env?: Record<string, string>;
+  config?: Record<string, unknown>;
   isIdle?: () => boolean | Promise<boolean>;
   prepareFilesystem?: KiloRuntimeOptions['prepareFilesystem'];
   sandboxProvider?: KiloRuntimeOptions['sandboxProvider'];
@@ -231,6 +232,7 @@ function createRuntime(options: {
   const runtime = createKiloRuntime({
     readSnapshot: options.readSnapshot ?? (async () => []),
     directory: options.directory ?? '/tmp/kilo-runtime-test',
+    config: options.config,
     env: options.env ?? { HOME: '/old' },
     timers: options.timers ?? TEST_TIMERS,
     pidfileDirectory: '/tmp/kilo-runtime-test-pids',
@@ -649,22 +651,22 @@ describe('Kilo startup lifecycle', () => {
     await runtime.installCredentials(
       {
         HOME: '/new',
-        KILO_CONFIG_CONTENT: JSON.stringify({
-          mcp: {
-            'kilo-cloud-agent': {
-              type: 'remote',
-              url: grant.url,
-              headers: { Authorization: `Bearer ${grant.token}` },
-            },
-          },
-        }),
       },
-      grant
+      grant,
+      {
+        mcp: {
+          'kilo-cloud-agent': {
+            type: 'remote',
+            url: grant.url,
+            headers: { Authorization: `Bearer ${grant.token}` },
+          },
+        },
+      }
     );
     expect(refreshed).toEqual([grant]);
     expect(await runtime.applyPendingCredentials(() => false)).toBe(false);
     expect(spawner.spawnCount()).toBe(1);
-    expect(runtime.env.KILO_CONFIG_CONTENT).toContain(grant.token);
+    expect(JSON.stringify(runtime.config)).toContain(grant.token);
     await runtime.shutdown();
   });
   it.each(['rejection', 'timeout'])(
@@ -2891,7 +2893,7 @@ describe('createKiloRuntimes', () => {
       readProcessStartTime: () => undefined,
       log: () => undefined,
     });
-    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {} });
+    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {}, config: {} });
     const first = runtimes.get('dir');
     expect(first).toBeDefined();
 
@@ -2903,7 +2905,7 @@ describe('createKiloRuntimes', () => {
     await waitFor(() => first!.isUnavailable());
     expect(runtimes.unavailable()).toBe(true);
 
-    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {} });
+    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {}, config: {} });
     expect(runtimes.get('dir')).not.toBe(first);
     expect(runtimes.unavailable()).toBe(false);
   });
@@ -2932,6 +2934,7 @@ describe('createKiloRuntimes', () => {
       key: 'dir',
       directory: '/tmp/dir',
       env: { DATABASE_URL: 'secret' },
+      config: {},
       secretEnvKeys: ['DATABASE_URL'],
     });
     expect(spawnedSecretKeys).toEqual(['DATABASE_URL']);
@@ -2965,7 +2968,7 @@ describe('createKiloRuntimes', () => {
         return createKiloRuntime(options);
       },
     });
-    await runtimes.ensure({ key: 'session-a', directory: '/tmp/dir', env: {} });
+    await runtimes.ensure({ key: 'session-a', directory: '/tmp/dir', env: {}, config: {} });
     expect(captured).toBeDefined();
 
     captured!.onRestart?.({ directory: '/tmp/dir', reason: 'hang' });
@@ -3016,17 +3019,22 @@ describe('createKiloRuntimes', () => {
       },
     });
 
-    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {} });
+    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {}, config: {} });
     const first = runtimes.get('dir');
     expect(first).toBeDefined();
 
     // Retire the unavailable runtime, holding its shutdown open.
     unavailable = true;
-    const retire = runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {} });
+    const retire = runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {}, config: {} });
     await shutdownStarted.promise;
 
     expect(runtimes.get('dir')).toBeUndefined();
-    const concurrent = await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {} });
+    const concurrent = await runtimes.ensure({
+      key: 'dir',
+      directory: '/tmp/dir',
+      env: {},
+      config: {},
+    });
     expect(concurrent).toBeDefined();
     expect(firstEnsureCalls).toBe(1);
     const replacement = runtimes.get('dir');
@@ -3053,8 +3061,8 @@ describe('createKiloRuntimes', () => {
       log: () => undefined,
     });
     expect(runtimes.serverPorts()).toEqual([]);
-    await runtimes.ensure({ key: 'a', directory: '/tmp/a', env: {} });
-    await runtimes.ensure({ key: 'b', directory: '/tmp/b', env: {} });
+    await runtimes.ensure({ key: 'a', directory: '/tmp/a', env: {}, config: {} });
+    await runtimes.ensure({ key: 'b', directory: '/tmp/b', env: {}, config: {} });
     // The fake spawner serves each process on a port equal to its pid.
     const ports = spawner.processes.map(record => record.pid);
     expect(runtimes.serverPorts()).toEqual(ports);
@@ -3087,7 +3095,7 @@ describe('createKiloRuntimes', () => {
       readProcessStartTime: () => undefined,
       log: () => undefined,
     });
-    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {} });
+    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {}, config: {} });
     expect(runtimes.summary()).toEqual({
       runtimeCount: 1,
       suspectedCount: 0,
@@ -3132,7 +3140,7 @@ describe('createKiloRuntimes', () => {
       log: () => undefined,
     });
     holder.runtimes = runtimes;
-    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {} });
+    await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {}, config: {} });
     spawner.processes[0]!.exit();
     await waitFor(() => spawnCalls >= 2);
     expect(duringRestart).toEqual([
@@ -3152,6 +3160,7 @@ describe('createKiloRuntimes', () => {
         return {
           directory: options.directory,
           env: options.env,
+          config: options.config,
           client: {},
           ensure: async () => ({}),
           installCredentials: async () => undefined,
@@ -3164,12 +3173,14 @@ describe('createKiloRuntimes', () => {
       },
     });
     const config = (mcp: unknown, token = 'alias-a') => ({
-      KILO_CONFIG_CONTENT: JSON.stringify({ auth: { token }, mcp }),
+      auth: { token },
+      mcp,
     });
     const input = (mcp: unknown, token?: string) => ({
       key: '/tmp/dir',
       directory: '/tmp/dir',
-      env: config(mcp, token),
+      env: {},
+      config: config(mcp, token),
     });
 
     await runtimes.ensure(input({ a: 1 }));
@@ -3219,6 +3230,7 @@ describe('createKiloRuntimes', () => {
         return {
           directory: options.directory,
           env: options.env,
+          config: options.config,
           client: {},
           ensure: async () => ({}),
           installCredentials: async () => undefined,
@@ -3231,11 +3243,20 @@ describe('createKiloRuntimes', () => {
       },
     });
     const config = (permission: unknown, reviewTarget?: string) => ({
-      KILO_CONFIG_CONTENT: JSON.stringify({ permission }),
-      ...(reviewTarget ? { KILO_GITHUB_REVIEW_TARGET: reviewTarget } : {}),
+      config: { permission },
+      env: {
+        ...(reviewTarget ? { KILO_GITHUB_REVIEW_TARGET: reviewTarget } : {}),
+      },
     });
-    const input = (env: Record<string, string>) => ({
+    const input = ({
+      env = {},
+      config,
+    }: {
+      env?: Record<string, string>;
+      config: Record<string, unknown>;
+    }) => ({
       key: '/tmp/policy-dir',
+      config,
       directory: '/tmp/policy-dir',
       env,
     });
@@ -3244,11 +3265,11 @@ describe('createKiloRuntimes', () => {
     // A rotated Kilo credential and provider key keep the policy: reuse.
     await runtimes.ensure(
       input({
-        KILOCODE_TOKEN: 'kcp1.rotated',
-        KILO_CONFIG_CONTENT: JSON.stringify({
+        env: { KILOCODE_TOKEN: 'kcp1.rotated' },
+        config: {
           permission: 'allow',
           provider: { apiKey: 'rotated' },
-        }),
+        },
       })
     );
     expect(created).toBe(1);
@@ -3256,10 +3277,10 @@ describe('createKiloRuntimes', () => {
     // The workspace MCP grant rotates between routes on one key: reuse.
     await runtimes.ensure(
       input({
-        KILO_CONFIG_CONTENT: JSON.stringify({
+        config: {
           permission: 'allow',
           mcp: { 'kilo-cloud-agent': { headers: { Authorization: 'Bearer grant-b' } } },
-        }),
+        },
       })
     );
     expect(created).toBe(1);
@@ -3291,52 +3312,22 @@ describe('createKiloRuntimes', () => {
       feed: createFeedFactory(),
       scheduler: createScheduler(),
       probe: createProbe(true),
-      env: config({ edit: 'deny' }),
+      ...config({ edit: 'deny' }),
     });
+    await runtime.installCredentials({ KILOCODE_TOKEN: 'rotated' });
+    expect(runtime.env.KILOCODE_TOKEN).toBe('rotated');
+    expect(runtime.config).toEqual({ permission: { edit: 'deny' } });
     let installDrift: unknown;
     try {
-      await runtime.installCredentials(config({ edit: 'allow' }));
+      await runtime.installCredentials({}, undefined, { permission: { edit: 'allow' } });
     } catch (error) {
       installDrift = error;
     }
     expect(installDrift).toBeInstanceOf(KiloWorktreePolicyMismatchError);
-    expect(JSON.parse(runtime.env.KILO_CONFIG_CONTENT ?? '{}')).toEqual({
+    expect(runtime.config).toEqual({
       permission: { edit: 'deny' },
     });
     await runtime.shutdown();
-  });
-
-  it('signs an unreadable runtime configuration by its own text', async () => {
-    // A configuration that cannot be read compares by its own text, so a
-    // credential install admits it only when the text is identical.
-    const { runtime } = createRuntime({
-      spawner: createSpawner(),
-      feed: createFeedFactory(),
-      scheduler: createScheduler(),
-      probe: createProbe(true),
-      env: { KILO_CONFIG_CONTENT: 'not json' },
-    });
-    let drift: unknown;
-    try {
-      await runtime.installCredentials({ KILO_CONFIG_CONTENT: '{"permission":' });
-    } catch (error) {
-      drift = error;
-    }
-    expect(drift).toBeInstanceOf(KiloWorktreePolicyMismatchError);
-    expect(runtime.env.KILO_CONFIG_CONTENT).toBe('not json');
-    await runtime.shutdown();
-
-    // The identical configuration is accepted.
-    const { runtime: unreadable } = createRuntime({
-      spawner: createSpawner(),
-      feed: createFeedFactory(),
-      scheduler: createScheduler(),
-      probe: createProbe(true),
-      env: { KILO_CONFIG_CONTENT: '{"permission":' },
-    });
-    await unreadable.installCredentials({ KILO_CONFIG_CONTENT: '{"permission":' });
-    expect(unreadable.env.KILO_CONFIG_CONTENT).toBe('{"permission":');
-    await unreadable.shutdown();
   });
 
   it('rejects a proxy/non-proxy credential-class mismatch and never recreates the runtime', async () => {
@@ -3369,6 +3360,7 @@ describe('createKiloRuntimes', () => {
       key,
       directory: key,
       env: { KILOCODE_TOKEN: token },
+      config: {},
     });
 
     // Two non-proxy envs on one directory share one runtime.

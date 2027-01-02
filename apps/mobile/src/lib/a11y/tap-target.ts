@@ -464,8 +464,7 @@ export const PART_ROW_HIT_SLOP = { top: 7, bottom: 7 } as const;
  * The box the credits screen's failed-balance retry renders, in dp. The box is
  * the touch target on its own node, as `DESIGN.md:364` measures: 46dp is past
  * the 44pt floor even after Android truncates the fractional layout to whole
- * pixels (46dp is 120.75px at 2.625px/dp, so 120px still measures 45.7dp), the
- * same reach the command card's controls carry ({@link LINE_ACTION_REACH_DP}).
+ * pixels (46dp is 120.75px at 2.625px/dp, so 120px still measures 45.7dp).
  *
  * A 28dp frame plus a uniform slop does not hold here, which is why this
  * control breaks from the slop shapes above. The amount slot's 28dp box
@@ -647,13 +646,12 @@ export const INLINE_LINK_SENTENCE_LINE_DP = 17.5;
 
 /**
  * Per-side horizontal `hitSlop` of an inline link pointing at its neighbour.
- * The two legal links are separated only by the sentence's connector, and the
- * connector's own floor ({@link INLINE_LINK_CONNECTOR_CLASS}) is the only thing
- * keeping the two facing reaches apart, so this side is deliberately short: the
- * link still reaches `DESIGN.md:364`'s 44pt from its {@link MIN_TAP_TARGET_DP}
- * floor as `28 + facing + outer`, while only `facing` of that reach points at
- * the neighbour, so the visible gap between the words stays the sentence's own
- * spacing instead of the reserved box's.
+ * The two legal links are separated only by the sentence's connector, whose
+ * floor is the only thing keeping the two facing reaches apart, so this side is
+ * deliberately short: the link still reaches `DESIGN.md:364`'s 44pt from its
+ * {@link MIN_TAP_TARGET_DP} floor as `28 + facing + outer`, while only `facing`
+ * of that reach points at the neighbour, so the visible gap between the words
+ * stays the sentence's own spacing instead of the reserved box's.
  */
 export const INLINE_LINK_FACING_HIT_SLOP_DP = 4;
 
@@ -822,65 +820,6 @@ export const LINE_ACTION_BOX_CLASS = 'min-h-[28px] -my-[7px]';
 
 /** The `hitSlop` {@link LINE_ACTION_BOX_CLASS} renders, reaching past 44dp each way. */
 export const LINE_ACTION_HIT_SLOP = { top: 9, bottom: 9, left: 5, right: 5 } as const;
-
-/**
- * The full vertical reach of a {@link LINE_ACTION_BOX_CLASS} control: the
- * `h-[46px]` box the command card's controls render as, past the 44pt
- * target. The reach is the box itself, not `box + hitSlop`: the box is the
- * target on its own node, and React Native's parent-bounds rule makes any
- * slop past a control's frame unreliable at a row's outer side (measured:
- * the vertical slop band reorders, a tap past the outer edge does nothing).
- */
-export const LINE_ACTION_REACH_DP = 46;
-
-/**
- * The overlay a command card renders its reorder and delete controls in, as
- * the absolutely positioned row the card itself parents. Each control's box
- * is the whole touch target ({@link LINE_ACTION_REACH_DP} tall and wide on
- * its own node), so the parent-bounds rule cannot clip either axis and no
- * `hitSlop` is involved; the band is the boxes' parent and exactly their
- * height.
- *
- * `top-0` pins the band to the card's top edge, so the boxes reach into the
- * card's top padding: the glyph centres at the band's 23dp midpoint, a
- * quarter dp from the one-text-line label row's centre (22.75dp). The band's
- * bottom edge (46dp from the card's top) stops above the field, whose gap
- * from the label row the card widens with {@link COMMAND_ROW_FIELD_GAP_CLASS}
- * (field top 47.5dp), so a tap aimed at the field's top strip lands on the
- * field. `end-[14px]` puts the boxes' outer edge on the card's content edge
- * (`p-4` = 14dp), so the delete control's whole 46dp width is tappable where
- * the old slop past its box was dead. `gap-3` keeps a 10.5dp band between
- * neighbouring boxes that the boxes do not cover, so a tap beside one control
- * cannot reach the next. The row covers the label's tail horizontally, so
- * `box-none` keeps the band itself touch-transparent and the label under it
- * stays pressable.
- */
-export const LINE_ACTION_OVERLAY_CLASS =
-  'absolute end-[14px] top-0 flex-row items-center gap-3 h-[46px]';
-
-/**
- * The gap between a command card's label row and its field, as a literal
- * class. The 46dp control band ({@link LINE_ACTION_REACH_DP}) ends at 46dp
- * from the card's top; the label row ends at `p-4` + one `text-sm` line
- * (14 + 17.5 = 31.5dp), so a 16dp gap puts the field's top edge at 47.5dp —
- * 1.5dp below the band's bottom edge. The shared field's own `gap-1.5` (6dp)
- * would put the band's bottom 8dp into the field, where a tap aimed at the
- * input's top strip would reorder or delete instead.
- */
-export const COMMAND_ROW_FIELD_GAP_CLASS = 'gap-y-[16px]';
-
-/**
- * The class an inline-link connector carries so the two links' facing reaches do
- * not overlap. The connector node is the only thing between them, so its floor
- * is `2 * {@link INLINE_LINK_FACING_HIT_SLOP_DP}` = 8dp plus 2dp of headroom, so
- * the two 4dp facing reaches never meet: 10dp. The old 20dp floor was the
- * symmetric `2 * 10dp` slop, which centred a short conjunction (ru `" и "`,
- * pl `" i "`, ar `" و "`, zh `" 和 "`) in 20dp and added ~4.5dp of gap on each
- * side of the `i` on top of the sentence's own space. English `" and "` is
- * already wider, so its spacing is unchanged; `text-center` keeps the shorter
- * connectors centred on the space they reserve.
- */
-export const INLINE_LINK_CONNECTOR_CLASS = 'min-w-[10px] text-center';
 
 /**
  * The box a legal link renders — the two store links under the credit packs —

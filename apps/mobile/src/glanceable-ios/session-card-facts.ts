@@ -1,45 +1,18 @@
 /**
- * The facts comparison and the stale window of one followed session's card,
- * split out of `session-follow.ts` so each module stays inside the line
- * budget. Both are pure: they read a content state and a tray row only.
+ * The stale window and row comparison of one followed session's card, split
+ * out of `session-follow.ts` so each module stays inside the line budget. Both
+ * are pure: they read a content state and a tray row only.
  */
 
 import { parseTimestamp } from '@kilocode/app-shared/utils';
 import {
-  SESSION_LIVE_ACTIVITY_CONTENT_STATE_FIELDS,
   sessionCardStaleAtMs,
   type SessionLiveActivityContentState,
   type SessionLiveActivityRow,
 } from '@kilocode/notifications/schemas';
 
-import { areStructuredValuesEqual } from '@/lib/structural-equality';
-
 import { SESSION_CARD_STALE_AFTER_SECONDS } from './session-card-press';
 import { type SessionLiveActivityProps } from './session-live-activity';
-
-/**
- * The content fields the card draws: everything in the shared schema except
- * the local update stamp, which moves on every rebuild even when nothing drawn
- * changed.
- */
-const DRAWN_CONTENT_FIELDS = SESSION_LIVE_ACTIVITY_CONTENT_STATE_FIELDS.filter(
-  field => field !== 'updatedAt'
-);
-
-function sameContentField(a: unknown, b: unknown): boolean {
-  return areStructuredValuesEqual(a ?? null, b ?? null);
-}
-
-/** The facts the card draws; a change in anything else is not an update (spec "Updates" rule 2). */
-export function drawsSame(
-  a: SessionLiveActivityProps | null,
-  b: SessionLiveActivityProps
-): boolean {
-  if (a === null) {
-    return false;
-  }
-  return DRAWN_CONTENT_FIELDS.every(field => sameContentField(a[field], b[field]));
-}
 
 /**
  * The number of seconds until the card can no longer claim to be current.

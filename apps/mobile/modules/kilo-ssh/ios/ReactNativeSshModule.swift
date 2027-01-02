@@ -340,7 +340,7 @@ public final class ReactNativeSshModule: Module {
     }
 
     let forwardId = state.forwardIds.next()
-    let sink = ForwardErrorSink(sessionId: sessionId) { event, payload in
+    let sink = ForwardErrorSink(sessionId: sessionId, forwardId: forwardId) { event, payload in
       self.sendEvent(event, payload)
     }
     let handle = try await translateAsync {

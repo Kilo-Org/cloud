@@ -485,6 +485,159 @@ test('transient ownership reads and deletes retry finitely then complete full pa
   }
 });
 
+test('multi-secret teardown reuses one secrets listing across deletions', async () => {
+  const manifest = {
+    ...identity(),
+    secrets: [
+      { id: '1'.repeat(32), name: 'FIRST_SECRET_STAGING_LOADTEST' },
+      { id: '2'.repeat(32), name: 'SECOND_SECRET_STAGING_LOADTEST' },
+      { id: '3'.repeat(32), name: 'THIRD_SECRET_STAGING_LOADTEST' },
+    ],
+  };
+  manifest.secretNames = manifest.secrets.map(secret => secret.name);
+  const present = new Set(manifest.secrets.map(secret => secret.id));
+  const secretPath = `${account}/secrets_store/stores/${manifest.secretsStoreID}/secrets`;
+  const local = await stub(request => {
+    const url = new URL(request.url, 'http://127.0.0.1');
+    if (request.method === 'DELETE' && url.pathname.startsWith(`${secretPath}/`)) {
+      const id = url.pathname.slice(secretPath.length + 1);
+      assert(manifest.secrets.some(secret => secret.id === id));
+      present.delete(id);
+      return {};
+    }
+    if (url.pathname === secretPath)
+      return {
+        body: {
+          result: {
+            secrets:
+              url.searchParams.get('page') === '1'
+                ? Array.from({ length: 100 }, (_, index) => ({
+                    id: `unrelated-${index}`,
+                    name: 'UNRELATED',
+                  }))
+                : manifest.secrets.filter(secret => present.has(secret.id)),
+          },
+          result_info: { total_pages: 2 },
+        },
+      };
+    if (
+      url.pathname.endsWith('/deployments') ||
+      url.pathname.includes('/r2/buckets/') ||
+      url.pathname.includes('/hyperdrive/configs/')
+    )
+      return { status: 404 };
+    return { body: { result: [] } };
+  });
+  try {
+    const proof = { operations: [], errors: [] };
+    await cleanupOwned(
+      manifest,
+      operatorAPI('synthetic-only', { fetch: local.fetch }),
+      async () => assert.fail('No CLI permitted'),
+      proof,
+      () => {}
+    );
+    assert.deepEqual(proof.errors, []);
+    assert.deepEqual([...present], []);
+    const deletes = local.requests.filter(row => row.method === 'DELETE');
+    const expectedDeletes = manifest.secrets.map(secret => `${secretPath}/${secret.id}`).sort();
+    assert.deepEqual(deletes.map(row => row.path).sort(), expectedDeletes);
+    const listings = local.requests.filter(
+      row => row.method === 'GET' && row.path.startsWith(secretPath)
+    );
+    assert.equal(
+      listings.filter(row => new URL(row.path, 'http://127.0.0.1').searchParams.get('page') === '1')
+        .length,
+      2
+    );
+    assert.equal(listings.length, 4);
+  } finally {
+    await local.close();
+  }
+});
+
+test('empty manifest secrets skips delete-loop listing', async () => {
+  const manifest = { ...identity(), secrets: [], secretNames: [] };
+  const secretPath = `${account}/secrets_store/stores/${manifest.secretsStoreID}/secrets`;
+  const local = await stub(request => {
+    const url = new URL(request.url, 'http://127.0.0.1');
+    if (url.pathname === secretPath)
+      return {
+        body: { result: { secrets: [] }, result_info: { total_pages: 1 } },
+      };
+    if (
+      url.pathname.endsWith('/deployments') ||
+      url.pathname.includes('/r2/buckets/') ||
+      url.pathname.includes('/hyperdrive/configs/')
+    )
+      return { status: 404 };
+    return { body: { result: [] } };
+  });
+  try {
+    const proof = { operations: [], errors: [] };
+    await cleanupOwned(
+      manifest,
+      operatorAPI('synthetic-only', { fetch: local.fetch }),
+      async () => assert.fail('No CLI permitted'),
+      proof,
+      () => {}
+    );
+    assert.deepEqual(proof.errors, []);
+    const listings = local.requests.filter(
+      row => row.method === 'GET' && row.path.startsWith(secretPath)
+    );
+    assert.equal(listings.length, 1);
+    assert(proof.operations.some(row => row.name === 'verify_secrets_absent'));
+  } finally {
+    await local.close();
+  }
+});
+
+test('secret listing denial during multi-secret teardown lists once and records each failure', async () => {
+  const manifest = {
+    ...identity(),
+    secrets: [
+      { id: '1'.repeat(32), name: 'FIRST_SECRET_STAGING_LOADTEST' },
+      { id: '2'.repeat(32), name: 'SECOND_SECRET_STAGING_LOADTEST' },
+      { id: '3'.repeat(32), name: 'THIRD_SECRET_STAGING_LOADTEST' },
+    ],
+  };
+  manifest.secretNames = manifest.secrets.map(secret => secret.name);
+  const secretPath = `${account}/secrets_store/stores/${manifest.secretsStoreID}/secrets`;
+  let secretListings = 0;
+  const local = await stub(request => {
+    const url = new URL(request.url, 'http://127.0.0.1');
+    if (url.pathname === secretPath) {
+      secretListings++;
+      if (secretListings === 1) return { status: 403 };
+      return { body: { result: { secrets: [] }, result_info: { total_pages: 1 } } };
+    }
+    if (
+      url.pathname.endsWith('/deployments') ||
+      url.pathname.includes('/r2/buckets/') ||
+      url.pathname.includes('/hyperdrive/configs/')
+    )
+      return { status: 404 };
+    return { body: { result: [] } };
+  });
+  try {
+    const proof = { operations: [], errors: [] };
+    await cleanupOwned(
+      manifest,
+      operatorAPI('synthetic-only', { fetch: local.fetch }),
+      async () => assert.fail('No CLI permitted'),
+      proof,
+      () => {}
+    );
+    assert.equal(secretListings, 2);
+    const secretErrors = proof.errors.filter(row => row.name === 'delete_staging_secret');
+    assert.equal(secretErrors.length, 3);
+    assert(proof.operations.some(row => row.name === 'verify_secrets_absent'));
+  } finally {
+    await local.close();
+  }
+});
+
 test('single-page Worker and late-page secret remnants cannot produce clean teardown', async () => {
   const manifest = identity();
   const apiWorkerName = 'Mixed_worker_' + 'a'.repeat(242);

@@ -6,7 +6,7 @@ import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { getPausedMonthSet } from '@kilocode/web-shared/lib/kilo-pass/pause-events';
 import { getPreviousIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 
 export const ENDED_KILO_PASS_STREAK_MONTHS = 0;
 
@@ -44,10 +44,10 @@ export async function resolveKiloPassStreakMonths(
   if (params.cadence !== KiloPassCadence.Monthly) {
     return ENDED_KILO_PASS_STREAK_MONTHS;
   }
-  if (isStripeSubscriptionEnded(params.status)) {
+  if (isKiloPassSubscriptionEndedStatus(params.status)) {
     return ENDED_KILO_PASS_STREAK_MONTHS;
   }
-  if (params.priorStatus != null && isStripeSubscriptionEnded(params.priorStatus)) {
+  if (params.priorStatus != null && isKiloPassSubscriptionEndedStatus(params.priorStatus)) {
     return 1;
   }
   return Math.max(

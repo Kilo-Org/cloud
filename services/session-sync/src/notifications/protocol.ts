@@ -12,6 +12,8 @@ import {
 
 export { NOTIFICATION_SOCKET_CONTRACT };
 
+/** Upper bound for update events carried by one notification RPC. */
+export const MAX_NOTIFICATION_BATCH_EVENTS = 256;
 export const sessionNotificationSchema = z.strictObject({
   version: z.literal(1),
   type: z.enum(['session.created', 'session.updated', 'session.status.updated', 'session.deleted']),
@@ -29,3 +31,7 @@ export const sessionNotificationSchema = z.strictObject({
   changedAt: z.number().int(),
 });
 export type SessionNotification = z.infer<typeof sessionNotificationSchema>;
+export const sessionNotificationBatchSchema = z
+  .array(sessionNotificationSchema)
+  .min(1)
+  .max(MAX_NOTIFICATION_BATCH_EVENTS);

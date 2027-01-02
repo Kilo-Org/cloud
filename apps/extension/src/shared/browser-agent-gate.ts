@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- The gate owns grant matching, frame target resolution, sensitive classification and the post-navigate check; splitting it would scatter the pre-action contract. */
 import {
   ambiguousSelectorError,
-  looksLikeBrowserRef,
+  parseBrowserRef,
   STALE_REF_ERROR,
   hashStepTokenArguments,
   isOAuthConsentUrl,
@@ -41,6 +41,7 @@ import {
   frameExecutionContext,
   readFrameSensitiveFields,
   sensitiveTargetsOf,
+  TARGET_ARGUMENT_KEYS,
   targetArgumentsOf,
 } from './browser-agent-probes';
 import type { ClassifiableTarget } from './browser-agent-probes';
@@ -206,7 +207,7 @@ const targetReferencesOf = (args: Record<string, unknown>): readonly string[] =>
  * a reference and is never resolved.
  */
 const targetTextsOf = (args: Record<string, unknown>): readonly string[] =>
-  targetArgumentsOf(args, ['target', 'ref', 'selector', 'startTarget', 'endTarget']);
+  targetArgumentsOf(args, TARGET_ARGUMENT_KEYS);
 
 /**
  * Runs in the candidate frame's isolated world, where `document` is that
@@ -1070,7 +1071,7 @@ const evaluateResolvedPreflight = async (
       };
     }
 
-    if (resolved === undefined && text !== undefined && looksLikeBrowserRef(text)) {
+    if (resolved === undefined && text !== undefined && parseBrowserRef(text) !== undefined) {
       return { failure: { error: STALE_REF_ERROR, kind: 'blocked' }, ok: false };
     }
   }

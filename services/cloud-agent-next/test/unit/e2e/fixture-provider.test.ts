@@ -16,6 +16,7 @@ import {
   cleanupFixture,
   directiveTemplates,
   prepareFixture,
+  readOptionalDescriptor,
 } from '../../e2e/fixture-provider.js';
 import {
   FAKE_MODEL,
@@ -589,6 +590,21 @@ describe('workspace ownership helper', () => {
         { userId: USER_ID, profileId: 'profile-1' }
       )
     ).toEqual({ owned: false, reason: 'root session was created with a different profile' });
+  });
+});
+
+describe('readOptionalDescriptor', () => {
+  it('treats a missing descriptor as absent', async () => {
+    const descriptorPath = await tempDescriptorPath();
+    await expect(readOptionalDescriptor(descriptorPath)).resolves.toBeUndefined();
+  });
+
+  it('propagates non-ENOENT filesystem errors', async () => {
+    const filePath = await tempDescriptorPath('not-a-directory');
+    await writeFile(filePath, 'x');
+    await expect(
+      readOptionalDescriptor(path.join(filePath, 'descriptor.json'))
+    ).rejects.toMatchObject({ code: 'ENOTDIR' });
   });
 });
 

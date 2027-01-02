@@ -308,6 +308,42 @@ describe('resolvePrefillRepoSelection', () => {
     expect(result).toBe('github:Kilo-Org/cloud');
   });
 
+  it('selects the matching provider row for a provider-qualified URL', () => {
+    expect(
+      resolvePrefillRepoSelection(repos, {
+        mode: 'code',
+        repo: 'https://gitlab.com/kilo-org/cloud',
+      })
+    ).toBe('gitlab:kilo-org/cloud');
+    expect(
+      resolvePrefillRepoSelection(repos, {
+        mode: 'code',
+        repo: 'https://bitbucket.org/kilo-org/cloud',
+      })
+    ).toBe('bitbucket:kilo-org/cloud');
+  });
+
+  it('resolves nested GitLab subgroup URLs against GitLab rows', () => {
+    expect(
+      resolvePrefillRepoSelection(
+        [
+          { platform: 'github', fullName: 'group/sub/project' },
+          { platform: 'gitlab', fullName: 'group/sub/project' },
+        ],
+        { mode: 'code', repo: 'https://gitlab.com/group/sub/project.git' }
+      )
+    ).toBe('gitlab:group/sub/project');
+  });
+
+  it('returns null for a provider URL when only another provider has the row', () => {
+    expect(
+      resolvePrefillRepoSelection([{ platform: 'github', fullName: 'kilo-org/cloud' }], {
+        mode: 'code',
+        repo: 'https://gitlab.com/kilo-org/cloud',
+      })
+    ).toBeNull();
+  });
+
   it.each([
     { repo: 'gh/other', desc: 'no match' },
     { repo: undefined, desc: 'absent' },
@@ -556,5 +592,16 @@ describe('describePrefillFallback', () => {
       models: settled,
     });
     expect(note).toBe(i18n.t('agentChat.newSession.prefillRepoAndModelUnavailable'));
+  });
+
+  it('shows a provider URL as its project path when the repository fallback is rendered', () => {
+    const note = describePrefillFallback({
+      prefill: { mode: 'code', repo: 'https://gitlab.com/Kilo-Org/cloud.git' },
+      repos: settled,
+      models: unsettled,
+    });
+    expect(note).toBe(
+      i18n.t('agentChat.newSession.prefillRepoUnavailable', { repo: 'Kilo-Org/cloud' })
+    );
   });
 });

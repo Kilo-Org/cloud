@@ -8,6 +8,7 @@ import {
 } from '../../shared/workspace-artifacts.js';
 import migrations from './drizzle/migrations.js';
 import type { Platform } from './platform.js';
+import { createSqliteStorage } from './sqlite-test-storage.js';
 import {
   createWorkspaceArtifactIndex,
   sweepWorkspaceArtifactOrphans,
@@ -23,50 +24,22 @@ async function sqliteFixture() {
   const kv = new Map<string, unknown>();
   const counters = { transactions: 0, kvReads: 0, kvLists: 0, kvDeletes: 0 };
   const statements: Array<{ sql: string; params: SQLInputValue[] }> = [];
-  const storage = {
-    sql: {
-      exec(query: string, ...params: SQLInputValue[]) {
-        statements.push({ sql: query, params });
-        const statement = sqlite.prepare(query);
-        const columns = statement.columns();
-        const rows = statement.all(...params);
-        return {
-          toArray: () => rows,
-          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
-          [Symbol.iterator]: () => rows[Symbol.iterator](),
-        };
-      },
-    },
-    transactionSync<T>(action: () => T): T {
+  const storage = createSqliteStorage(sqlite, {
+    kvStore: kv,
+    onExec: (sql, params) => statements.push({ sql, params }),
+    onTransaction: () => {
       counters.transactions += 1;
-      sqlite.exec('BEGIN');
-      try {
-        const result = action();
-        sqlite.exec('COMMIT');
-        return result;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
     },
-    kv: {
-      get: (key: string) => {
-        counters.kvReads += 1;
-        return kv.get(key);
-      },
-      put: (key: string, value: unknown) => {
-        kv.set(key, value);
-      },
-      delete: (key: string) => {
-        counters.kvDeletes += 1;
-        kv.delete(key);
-      },
-      list: ({ prefix }: { prefix?: string } = {}) => {
-        counters.kvLists += 1;
-        return [...kv.entries()].filter(([key]) => prefix === undefined || key.startsWith(prefix));
-      },
+    onKvRead: () => {
+      counters.kvReads += 1;
     },
-  } as unknown as DurableObjectStorage;
+    onKvList: () => {
+      counters.kvLists += 1;
+    },
+    onKvDelete: () => {
+      counters.kvDeletes += 1;
+    },
+  });
   const db = drizzle(storage);
   await migrate(db, migrations);
   counters.transactions = 0;

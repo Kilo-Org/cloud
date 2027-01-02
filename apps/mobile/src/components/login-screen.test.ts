@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- The mounted tests keep the refresh boundary, error mapping, globe, and draft-restore contracts together. */
+/* eslint-disable max-lines -- The mounted tests keep the refresh boundary, globe, and draft-restore contracts together. */
 import { createElement, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,7 +18,6 @@ import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { LoginScreen } from './login-screen';
 import { SCREEN_GUTTER_CLASS } from '@/lib/layout';
 import {
-  errorMessage,
   resolveBottomChromePadding,
   resolveFieldActionReserve,
   resolveLanguagePillLabel,
@@ -196,28 +195,6 @@ async function mountLoginRoute(): Promise<TestRenderer.ReactTestRenderer> {
   }
   return renderer;
 }
-
-describe('login-screen error mapping', () => {
-  it('maps expired to a distinct message', () => {
-    expect(errorMessage('expired', undefined)).toBe(
-      'Your sign-in code has expired. Please try again.'
-    );
-  });
-
-  it('maps denied to a distinct message', () => {
-    expect(errorMessage('denied', undefined)).toBe('Access was denied.');
-  });
-
-  it('translates a keyed error descriptor at render', () => {
-    expect(errorMessage('error', { kind: 'key', key: 'authErrors.invalidToken' })).toBe(
-      'Sign-in failed. Please try again.'
-    );
-  });
-
-  it('falls back to default when no error is provided', () => {
-    expect(errorMessage('error', undefined)).toBe('Something went wrong. Please try again.');
-  });
-});
 
 describe('login-screen short locale code', () => {
   it('derives the uppercase primary subtag from a BCP-47 language tag', () => {

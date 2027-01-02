@@ -3,10 +3,9 @@ import {
   type AutoRouter,
   type BenchmarkPair,
 } from '@kilocode/auto-routing-contracts';
-import { and, eq, getTableColumns, sql, type SQL } from 'drizzle-orm';
-import type { BatchItem } from 'drizzle-orm/batch';
-import { drizzle, type DrizzleD1Database } from 'drizzle-orm/d1';
-import { benchmarkProfiles, caseResults, profileAttemptHistory } from './db-schema';
+import { getTableColumns, sql, type SQL } from 'drizzle-orm';
+import type { DrizzleD1Database } from 'drizzle-orm/d1';
+import { caseResults, profileAttemptHistory } from './db-schema';
 import {
   deciderRunScopeSql,
   isUsableGradedResult,
@@ -15,9 +14,7 @@ import {
 import { liveBenchmarkChunksExistSql } from './profile-entry-claims';
 import {
   GATEWAY_MISCONFIGURED_FAILURE_CLASS,
-  gatewayMisconfiguredProfileFailureAssignments,
-  profileFailureAssignments,
-  profileFailureResetAssignments,
+  PROFILE_FAILURE_BUDGET,
   type ProfileFailure,
 } from './profile-failure';
 import { variantToStorage } from './reasoning-effort';
@@ -442,6 +439,18 @@ export type SettleProfileAttempt = {
   fenced?: boolean;
 };
 
+export type SettleProfileRunAttemptsRow = Pick<
+  CaseResultRow,
+  | 'model'
+  | 'variant'
+  | 'case_id'
+  | 'rep'
+  | 'error'
+  | 'timed_out'
+  | 'exit_code'
+  | 'copied_from_prior'
+>;
+
 export type SettleProfileRunAttemptsInput = {
   runId: string;
   router: AutoRouter;
@@ -449,7 +458,7 @@ export type SettleProfileRunAttemptsInput = {
   repetitions: number;
   nowIso?: string;
   /** This run's case results (`getCaseResults`). */
-  rows: readonly CaseResultRow[];
+  rows: readonly SettleProfileRunAttemptsRow[];
   /**
    * Valid slots copied from earlier runs, read from the same D1 snapshot as `rows`
    * (`getCaseResultsWithCopiedSlots`). When supplied, settling issues no extra read.
@@ -468,6 +477,192 @@ export type SettledProfileAttempt = {
   permanent: boolean;
 };
 
+type SettlementUpdateKind = 'gateway_skip' | 'progress' | 'failed';
+
+type SettlementAttemptInsert = {
+  model: string;
+  variant: string;
+  outcome: ProfileAttemptOutcome;
+  failure_class: string | null;
+  failure_reason: string | null;
+};
+
+type SettlementProfileUpdate = {
+  model: string;
+  variant: string;
+  kind: SettlementUpdateKind;
+  failure_class: string;
+  failure_reason: string;
+  terminal: 0 | 1;
+  model_increment: 0 | 1;
+};
+
+const TERMINAL_PROFILE_FAILURE_CLASSES = new Set<ProfileFailure['failureClass']>([
+  'catalog_absent',
+  'context_too_small',
+  'model_not_found',
+  'unsupported',
+]);
+
+const MODEL_PROFILE_FAILURE_CLASSES = new Set<ProfileFailure['failureClass']>([
+  'provider_unavailable',
+  'model_resolution',
+]);
+
+function truncatedFailureReason(failure: ProfileFailure): string {
+  return failure.reason.slice(0, BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH);
+}
+
+function profileFailureTierFlags(failureClass: ProfileFailure['failureClass']): {
+  terminal: 0 | 1;
+  modelIncrement: 0 | 1;
+} {
+  if (TERMINAL_PROFILE_FAILURE_CLASSES.has(failureClass)) return { terminal: 1, modelIncrement: 0 };
+  return {
+    terminal: 0,
+    modelIncrement: MODEL_PROFILE_FAILURE_CLASSES.has(failureClass) ? 1 : 0,
+  };
+}
+
+function profileFailureStreakRawSql(scope: {
+  routerSql: string;
+  modelSql: string;
+  variantSql: string;
+  engineIdentitySql: string;
+}): string {
+  const latestMarker = (outcome: 'progress' | 'reset', column: 'attempted_at' | 'run_id') => `(
+    SELECT marker.${column}
+    FROM profile_attempt_history AS marker
+    WHERE marker.router = ${scope.routerSql}
+      AND marker.model = ${scope.modelSql}
+      AND marker.variant = ${scope.variantSql}
+      AND marker.engine_identity = ${scope.engineIdentitySql}
+      AND marker.outcome = '${outcome}'
+    ORDER BY marker.attempted_at DESC, marker.run_id DESC
+    LIMIT 1)`;
+  return `(
+    SELECT COUNT(*) FROM profile_attempt_history AS attempt
+    WHERE attempt.router = ${scope.routerSql}
+      AND attempt.model = ${scope.modelSql}
+      AND attempt.variant = ${scope.variantSql}
+      AND attempt.engine_identity = ${scope.engineIdentitySql}
+      AND attempt.outcome = 'failed'
+      AND (attempt.attempted_at, attempt.run_id) > (
+        SELECT
+          CASE
+            WHEN p.progress_at IS NULL AND p.reset_at IS NULL THEN ''
+            WHEN p.reset_at IS NULL THEN p.progress_at
+            WHEN p.progress_at IS NULL THEN p.reset_at
+            WHEN (p.progress_at, p.progress_run_id) >= (p.reset_at, p.reset_run_id)
+              THEN p.progress_at
+            ELSE p.reset_at
+          END,
+          CASE
+            WHEN p.progress_at IS NULL AND p.reset_at IS NULL THEN ''
+            WHEN p.reset_at IS NULL THEN p.progress_run_id
+            WHEN p.progress_at IS NULL THEN p.reset_run_id
+            WHEN (p.progress_at, p.progress_run_id) >= (p.reset_at, p.reset_run_id)
+              THEN p.progress_run_id
+            ELSE p.reset_run_id
+          END
+        FROM (
+          SELECT
+            ${latestMarker('progress', 'attempted_at')} AS progress_at,
+            ${latestMarker('progress', 'run_id')} AS progress_run_id,
+            ${latestMarker('reset', 'attempted_at')} AS reset_at,
+            ${latestMarker('reset', 'run_id')} AS reset_run_id
+        ) AS p
+      )
+  )`;
+}
+
+const SETTLEMENT_ATTEMPT_INSERT_SQL = `INSERT INTO profile_attempt_history (
+  router, model, variant, engine_identity, run_id, repetitions, outcome,
+  failure_class, failure_reason, attempted_at
+)
+SELECT ?1, json_extract(attempt.value, '$.model'), json_extract(attempt.value, '$.variant'),
+  ?2, ?3, ?4, json_extract(attempt.value, '$.outcome'),
+  json_extract(attempt.value, '$.failure_class'),
+  json_extract(attempt.value, '$.failure_reason'), ?5
+FROM json_each(?6) AS attempt
+WHERE json_extract(attempt.value, '$.outcome') IN ('progress', 'failed')
+ON CONFLICT (router, model, variant, engine_identity, run_id) DO NOTHING`;
+
+function settlementProfileUpdateSql(): string {
+  const streak = profileFailureStreakRawSql({
+    routerSql: '?1',
+    modelSql: 'selected.model',
+    variantSql: 'selected.variant',
+    engineIdentitySql: '?2',
+  });
+  return `WITH selected AS MATERIALIZED (
+    SELECT
+      json_extract(entry.value, '$.model') AS model,
+      json_extract(entry.value, '$.variant') AS variant,
+      json_extract(entry.value, '$.kind') AS kind,
+      json_extract(entry.value, '$.failure_class') AS failure_class,
+      json_extract(entry.value, '$.failure_reason') AS failure_reason,
+      json_extract(entry.value, '$.terminal') AS terminal,
+      json_extract(entry.value, '$.model_increment') AS model_increment
+    FROM json_each(?6) AS entry
+  )
+  UPDATE benchmark_profiles AS profile
+  SET
+    failure_class = selected.failure_class,
+    failure_reason = selected.failure_reason,
+    updated_at = ?5,
+    completed_at = ?5,
+    failure_attempts = CASE
+      WHEN selected.kind = 'gateway_skip' THEN profile.failure_attempts
+      WHEN selected.kind = 'progress' THEN 0
+      ELSE ${streak}
+    END,
+    model_failure_attempts = CASE
+      WHEN selected.kind = 'gateway_skip' THEN profile.model_failure_attempts
+      WHEN selected.kind = 'progress' THEN 0
+      WHEN selected.terminal = 1 THEN profile.model_failure_attempts
+      ELSE profile.model_failure_attempts + selected.model_increment
+    END,
+    first_failed_at = CASE
+      WHEN selected.kind = 'gateway_skip' THEN profile.first_failed_at
+      WHEN selected.kind = 'progress' THEN
+        CASE WHEN selected.terminal = 1 THEN COALESCE(profile.first_failed_at, ?5) ELSE ?5 END
+      WHEN selected.terminal = 1 THEN COALESCE(profile.first_failed_at, ?5)
+      WHEN (${streak}) > 0 THEN COALESCE(profile.first_failed_at, ?5)
+      ELSE ?5
+    END,
+    status = CASE
+      WHEN selected.kind = 'gateway_skip' THEN 'failed'
+      WHEN selected.terminal = 1 THEN 'unavailable'
+      WHEN selected.kind = 'progress' THEN 'failed'
+      WHEN (${streak}) >= ${PROFILE_FAILURE_BUDGET} THEN 'unavailable'
+      ELSE 'failed'
+    END,
+    retry_after = CASE
+      WHEN selected.kind = 'gateway_skip'
+        THEN strftime('%Y-%m-%dT%H:%M:%fZ', ?5, '+1 hours')
+      WHEN selected.terminal = 1 THEN NULL
+      WHEN selected.kind = 'progress'
+        THEN strftime('%Y-%m-%dT%H:%M:%fZ', ?5, '+1 hours')
+      WHEN (${streak}) >= ${PROFILE_FAILURE_BUDGET} THEN NULL
+      ELSE strftime('%Y-%m-%dT%H:%M:%fZ', ?5,
+        '+' || MIN(24, 1 << MAX(0, (${streak}) - 1)) || ' hours')
+    END
+  FROM selected
+  WHERE profile.router = ?1
+    AND profile.model = selected.model
+    AND profile.variant = selected.variant
+    AND profile.engine_identity = ?2
+    AND profile.repetitions = ?3
+    AND profile.run_id = ?4
+    AND +profile.status = 'running'`;
+}
+
+const SETTLEMENT_PROFILE_UPDATE_SQL = settlementProfileUpdateSql();
+
+const SETTLEMENT_PERMANENT_LOOKUP_SQL = `SELECT model, variant FROM benchmark_profiles
+WHERE run_id = ?1 AND status = 'unavailable'`;
+
 /**
  * The one call a decider run makes at finalization, before `markProfilesReadyForRun`:
  * it records one attempt per enqueued entry from the run's own results, applies the
@@ -483,8 +678,7 @@ export async function settleProfileRunAttempts(
   input: SettleProfileRunAttemptsInput
 ): Promise<SettledProfileAttempt[]> {
   const nowIso = input.nowIso ?? new Date().toISOString();
-  const orm = drizzle(db);
-  const rowsByEntry = new Map<string, CaseResultRow[]>();
+  const rowsByEntry = new Map<string, SettleProfileRunAttemptsRow[]>();
   for (const row of input.rows) {
     const key = JSON.stringify([row.model, row.variant]);
     const list = rowsByEntry.get(key);
@@ -551,26 +745,12 @@ export async function settleProfileRunAttempts(
   });
 
   const settled: SettledProfileAttempt[] = [];
-  const inserts: BatchItem<'sqlite'>[] = [];
-  const updates: BatchItem<'sqlite'>[] = [];
+  const attemptInserts: SettlementAttemptInsert[] = [];
+  const profileUpdates: SettlementProfileUpdate[] = [];
+  const insertedPairs = new Set<string>();
+  const updatedPairs = new Set<string>();
 
   for (const { attempt, variant, freshValid, copiedValid } of assessments) {
-    const pair: ProfileFailurePair = {
-      router: input.router,
-      model: attempt.entry.model,
-      variant,
-      engineIdentity: input.engineIdentity,
-    };
-    const ownedProfile = () =>
-      and(
-        eq(benchmarkProfiles.router, input.router),
-        eq(benchmarkProfiles.model, attempt.entry.model),
-        eq(benchmarkProfiles.variant, variant),
-        eq(benchmarkProfiles.engine_identity, input.engineIdentity),
-        eq(benchmarkProfiles.repetitions, input.repetitions),
-        eq(benchmarkProfiles.run_id, input.runId),
-        eq(benchmarkProfiles.status, 'running')
-      );
     const classification = classifyProfileAttempt({
       enqueued: attempt.enqueued !== false,
       cancelled: attempt.cancelled === true,
@@ -580,15 +760,20 @@ export async function settleProfileRunAttempts(
       freshValid,
       copiedValid,
     });
+    const pairKey = JSON.stringify([attempt.entry.model, variant]);
     if (classification.kind === 'skip') {
-      if (attempt.gatewayMisconfigured && attempt.failure) {
+      if (attempt.gatewayMisconfigured && attempt.failure && !updatedPairs.has(pairKey)) {
         // Do not advance either counter or permit the ready sweep to publish a partial pair.
-        updates.push(
-          orm
-            .update(benchmarkProfiles)
-            .set(gatewayMisconfiguredProfileFailureAssignments(attempt.failure, nowIso))
-            .where(ownedProfile())
-        );
+        updatedPairs.add(pairKey);
+        profileUpdates.push({
+          model: attempt.entry.model,
+          variant,
+          kind: 'gateway_skip',
+          failure_class: GATEWAY_MISCONFIGURED_FAILURE_CLASS,
+          failure_reason: truncatedFailureReason(attempt.failure),
+          terminal: 0,
+          model_increment: 0,
+        });
       }
       settled.push({
         entry: attempt.entry,
@@ -602,38 +787,47 @@ export async function settleProfileRunAttempts(
       });
       continue;
     }
-    inserts.push(
-      profileAttemptInsertStatement(orm, {
-        pair,
-        runId: input.runId,
-        repetitions: input.repetitions,
+    if (!insertedPairs.has(pairKey)) {
+      insertedPairs.add(pairKey);
+      const failure = classification.kind === 'failed' ? classification.failure : null;
+      attemptInserts.push({
+        model: attempt.entry.model,
+        variant,
         outcome: classification.kind,
-        failure: classification.kind === 'failed' ? classification.failure : null,
-        attemptedAt: nowIso,
-      })
-    );
+        failure_class: failure?.failureClass ?? null,
+        failure_reason: failure ? truncatedFailureReason(failure) : null,
+      });
+    }
     if (classification.kind === 'failed') {
-      const streak = profileFailureStreakExpression(pair);
-      updates.push(
-        orm
-          .update(benchmarkProfiles)
-          .set(profileFailureAssignments(classification.failure, nowIso, streak))
-          .where(ownedProfile())
-      );
-    } else if (attempt.failure) {
+      if (!updatedPairs.has(pairKey)) {
+        updatedPairs.add(pairKey);
+        const tier = profileFailureTierFlags(classification.failure.failureClass);
+        profileUpdates.push({
+          model: attempt.entry.model,
+          variant,
+          kind: 'failed',
+          failure_class: classification.failure.failureClass,
+          failure_reason: truncatedFailureReason(classification.failure),
+          terminal: tier.terminal,
+          model_increment: tier.modelIncrement,
+        });
+      }
+    } else if (attempt.failure && !updatedPairs.has(pairKey)) {
       // The entry still fails, but the run completed new valid cases: the streak restarts
       // and the row keeps its failure reason with a fresh one-hour retry window.
-      updates.push(
-        orm
-          .update(benchmarkProfiles)
-          .set({
-            ...profileFailureResetAssignments,
-            ...(attempt.gatewayMisconfigured
-              ? gatewayMisconfiguredProfileFailureAssignments(attempt.failure, nowIso, 0)
-              : profileFailureAssignments(attempt.failure, nowIso, 0)),
-          })
-          .where(ownedProfile())
-      );
+      updatedPairs.add(pairKey);
+      const tier = profileFailureTierFlags(attempt.failure.failureClass);
+      profileUpdates.push({
+        model: attempt.entry.model,
+        variant,
+        kind: 'progress',
+        failure_class: attempt.gatewayMisconfigured
+          ? GATEWAY_MISCONFIGURED_FAILURE_CLASS
+          : attempt.failure.failureClass,
+        failure_reason: truncatedFailureReason(attempt.failure),
+        terminal: attempt.gatewayMisconfigured ? 0 : tier.terminal,
+        model_increment: 0,
+      });
     }
     settled.push({
       entry: attempt.entry,
@@ -644,30 +838,54 @@ export async function settleProfileRunAttempts(
     });
   }
 
-  const statements = [...inserts, ...updates];
-  // All inserts precede all streak UPDATEs, so every aggregate sees its run's attempt.
-  // Chunked because one run can hold far more entries than D1 accepts in one batch.
-  for (let index = 0; index < statements.length; index += 40) {
-    await orm.batch(
-      statements.slice(index, index + 40) as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
+  const needsPermanent = settled.some(item => item.outcome === 'failed');
+  const batchStatements: D1PreparedStatement[] = [];
+  if (attemptInserts.length > 0) {
+    batchStatements.push(
+      db
+        .prepare(SETTLEMENT_ATTEMPT_INSERT_SQL)
+        .bind(
+          input.router,
+          input.engineIdentity,
+          input.runId,
+          input.repetitions,
+          nowIso,
+          JSON.stringify(attemptInserts)
+        )
     );
   }
-
-  if (settled.some(item => item.outcome === 'failed')) {
-    const permanent = await orm
-      .select({ model: benchmarkProfiles.model, variant: benchmarkProfiles.variant })
-      .from(benchmarkProfiles)
-      .where(
-        and(
-          eq(benchmarkProfiles.run_id, input.runId),
-          sql`${benchmarkProfiles.status} = 'unavailable'`
+  if (profileUpdates.length > 0) {
+    batchStatements.push(
+      db
+        .prepare(SETTLEMENT_PROFILE_UPDATE_SQL)
+        .bind(
+          input.router,
+          input.engineIdentity,
+          input.repetitions,
+          input.runId,
+          nowIso,
+          JSON.stringify(profileUpdates)
         )
+    );
+  }
+  if (needsPermanent) {
+    batchStatements.push(db.prepare(SETTLEMENT_PERMANENT_LOOKUP_SQL).bind(input.runId));
+  }
+  if (batchStatements.length > 0) {
+    const results = await db.batch(batchStatements);
+    if (needsPermanent) {
+      const permanentRows = (results[results.length - 1]?.results ?? []) as {
+        model: string;
+        variant: string;
+      }[];
+      const permanentKeys = new Set(
+        permanentRows.map(row => JSON.stringify([row.model, row.variant]))
       );
-    const permanentKeys = new Set(permanent.map(row => JSON.stringify([row.model, row.variant])));
-    for (const item of settled) {
-      item.permanent = permanentKeys.has(
-        JSON.stringify([item.entry.model, variantToStorage(item.entry.variant)])
-      );
+      for (const item of settled) {
+        item.permanent = permanentKeys.has(
+          JSON.stringify([item.entry.model, variantToStorage(item.entry.variant)])
+        );
+      }
     }
   }
   return settled;

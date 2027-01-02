@@ -19,7 +19,15 @@ export async function GET() {
       { status: 502 }
     );
   }
-  const schema = await res.json();
+  let schema: unknown;
+  try {
+    schema = await res.json();
+  } catch {
+    return NextResponse.json(
+      { error: `upstream ${UPSTREAM} returned invalid JSON` },
+      { status: 502 }
+    );
+  }
 
   return NextResponse.json(schema, {
     headers: {

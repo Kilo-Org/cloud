@@ -255,17 +255,7 @@ export function beginSshSessionOwnerClear(): number {
   return token;
 }
 
-/**
- * Completes a clear pass once native teardown is verified: marks ownership
- * verified and deletes or flushes the durable mirror for the current runtime
- * owner. A superseded pass is a no-op so it can never verify ownership after
- * a newer clear has started.
- */
-export function completeSshSessionOwnerClear(token: number): Promise<void> {
-  if (!claimOwnerVerification(token)) {
-    return Promise.resolve();
-  }
-  preRuntimeVerified = true;
+function flushVerifiedOwnerMirror(): Promise<void> {
   const current = readCurrentState();
   if (current.kind !== 'known') {
     return Promise.resolve();
@@ -279,6 +269,20 @@ export function completeSshSessionOwnerClear(token: number): Promise<void> {
 }
 
 /**
+ * Completes a clear pass once native teardown is verified: marks ownership
+ * verified and deletes or flushes the durable mirror for the current runtime
+ * owner. A superseded pass is a no-op so it can never verify ownership after
+ * a newer clear has started.
+ */
+export function completeSshSessionOwnerClear(token: number): Promise<void> {
+  if (!claimOwnerVerification(token)) {
+    return Promise.resolve();
+  }
+  preRuntimeVerified = true;
+  return flushVerifiedOwnerMirror();
+}
+
+/**
  * Marks initial pre-runtime ownership verification/teardown complete and
  * flushes any deferred current-runtime owner write or delete to SecureStore.
  * A stale pass from an older clear generation is ignored, and while a clear
@@ -289,16 +293,7 @@ export function markPreRuntimeSshOwnerVerified(expectedClearGeneration?: number)
     return Promise.resolve();
   }
   preRuntimeVerified = true;
-  const current = readCurrentState();
-  if (current.kind !== 'known') {
-    return Promise.resolve();
-  }
-  const version = ownerMutationVersion;
-  if (current.userId === null) {
-    return chainMirror(deleteOwnerMirror);
-  }
-  const targetUserId = current.userId;
-  return chainMirror(() => writeOwnerMirror(targetUserId, version));
+  return flushVerifiedOwnerMirror();
 }
 
 /**

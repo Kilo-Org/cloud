@@ -150,6 +150,8 @@ export async function resetDeployTokenObject(stub: DurableObjectStub): Promise<v
     state.storage.kv.delete('window_check_script_evidence_cursor');
     state.storage.kv.delete('window_check_route_evidence_cursor');
     state.storage.kv.delete('window_check_domain_evidence_cursor');
+    state.storage.kv.delete('cloudflare_hold_until');
+    state.storage.kv.delete('cloudflare_create_hold_until');
   });
   await resetObject(stub, [
     'deploy_token',

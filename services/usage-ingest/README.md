@@ -422,7 +422,7 @@ batch size 1 and can use only one slot:
 | Consumer setting | Value | Purpose |
 |---|---|---|
 | `max_batch_size` | EU: `32`; global hedge and Enkrypt: `1` | Maximum messages delivered per invocation. |
-| `max_batch_timeout` | `0` seconds | No intentional wait to fill a batch. |
+| `max_batch_timeout` | EU: `1` second; global hedge and Enkrypt: `0` seconds | EU waits up to 1 second to coalesce messages into a batch; batch-size-1 consumers cannot coalesce and dispatch immediately. |
 | `max_concurrency` | `225`; tagged: `50` | Parallelism 2 allows at most `225 × 2 = 450` concurrent queue writer calls. The [stall hedge](#stall-hedge-to-the-global-queue) consumer has cap `25` and adds `25 × 1 = 25`, for a bound of `475`. The [tagged consumer](#enkrypt-usage-queue) adds `50 × 1 = 50`, for a combined bound of `525`. These are configured ceilings on concurrent writer HTTP calls, not observed occupancy, throughput, database connections or database capacity. |
 | `max_retries` | `20` | Initial delivery plus up to twenty retries, shared across failure classes. |
 | `retry_delay` | `60` seconds | Fallback for implicit/unexpected failures; handled failures use per-message jitter below. |
@@ -652,7 +652,7 @@ main EU consumer's writer-call ceiling is 450, and 525 combined with the hedge a
 consumers. The two processing slots are fixed in source: batch size and invocation cap remain
 separate Wrangler deployment settings, and changing them requires a Worker redeploy.
 
-With timeout zero, actual batches may still contain one message. A full production
+With a 1-second fill timeout, actual batches may still contain one message. A full production
 batch shares two writer slots among thirty-two messages; later messages can wait inside the
 invocation. Increasing batch size is a scheduling hypothesis; local tests do not establish
 batch fill or delivery-tail improvement. Compare measured batch sizes, handler entry times, full

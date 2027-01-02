@@ -18,7 +18,11 @@ import {
   queryContainerUsageAnalytics,
   type ContainerUsageAnalyticsResult,
 } from '@/lib/cloudflare/container-usage-analytics';
-import { containerCapacityForService } from '@/lib/cloudflare/container-capacity';
+import {
+  cloudAgentProviderIdentityMetadataSchema,
+  containerCapacityForService,
+  containerUsageMetadataSchema,
+} from '@/lib/cloudflare/container-capacity';
 import { isCloudAgentService } from '@kilocode/worker-utils/cloud-agent-compute';
 import {
   cloud_billing_sku,
@@ -165,13 +169,6 @@ const PROVIDER_BOUNDARY_PADDING_MS = 5_000;
 const CAPACITY_CROSS_CHECK_RELATIVE_TOLERANCE = 1e-6;
 const COMPARISON_METHOD =
   'Cloudflare memory and disk byte-seconds are queried with five seconds of boundary tolerance, normalized by configured instance capacity, and compared with accepted meter seconds for each exact meter run. CPU time is included as a secondary usage diagnostic.';
-const usageMetadataSchema = z
-  .record(z.string().min(1).max(64), z.string().max(512))
-  .refine(
-    metadata => Object.keys(metadata).length <= 16,
-    'Metadata may contain at most 16 entries'
-  );
-
 function validateUsageWindow(startValue: string, endValue: string, context: z.RefinementCtx): void {
   const error = validateUsageWindowBounds(
     new Date(startValue).getTime(),
@@ -311,7 +308,7 @@ export function serializeUsageSegment(segment: ContainerUsageSegment): Serialize
 }
 
 function parseUsageMetadata(metadata: unknown): Record<string, string> {
-  const parsed = usageMetadataSchema.safeParse(metadata ?? {});
+  const parsed = containerUsageMetadataSchema.safeParse(metadata ?? {});
   if (!parsed.success) {
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
@@ -340,10 +337,6 @@ type MeterReconciliationRow = {
   identityIssue: string | null;
 };
 
-const cloudAgentProviderIdentitySchema = z
-  .object({ durable_object_id: z.string().trim().min(1).max(256) })
-  .passthrough();
-
 function providerIdentityForMeterRow(row: {
   service: string;
   instanceId: string;
@@ -353,7 +346,7 @@ function providerIdentityForMeterRow(row: {
     return { instanceId: row.instanceId, issue: null };
   }
   if (isCloudAgentService(row.service)) {
-    const metadata = cloudAgentProviderIdentitySchema.safeParse(row.metadata);
+    const metadata = cloudAgentProviderIdentityMetadataSchema.safeParse(row.metadata);
     if (!metadata.success) {
       return {
         instanceId: null,

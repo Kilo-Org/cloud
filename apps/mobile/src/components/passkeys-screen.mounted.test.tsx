@@ -665,6 +665,23 @@ describe('passkeys-screen.sso', () => {
       view.unmount();
     });
 
+    it('reopens the approval page when the button is pressed', async () => {
+      const view = await mountWithClock();
+      await requestProof(view);
+      expect(browser.open).toHaveBeenCalledTimes(1);
+      expect(browser.open).toHaveBeenCalledWith(APPROVAL_URL);
+
+      browser.open.mockClear();
+      await press(buttonByLabel(view, 'Open the approval page'));
+      await settle();
+
+      expect(browser.open).toHaveBeenCalledTimes(1);
+      expect(browser.open).toHaveBeenCalledWith(APPROVAL_URL);
+      expect(texts(view)).toContain('Waiting for approval…');
+      expect(hasButtonLabel(view, 'Open the approval page')).toBe(true);
+      view.unmount();
+    });
+
     it.each([
       ['another origin', 'https://evil.example/passkey-approval?request=request-1'],
       ['unrelated path', 'https://app.kilo.ai/other?request=request-1'],

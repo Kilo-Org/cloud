@@ -216,7 +216,6 @@ async function fixture() {
       sessionId,
       rootKiloSessionId,
       kiloSessionId,
-      metadata: null,
       ...input,
     });
     if (page.source.version !== 'v1') throw new Error('expected v1 history page');

@@ -1,9 +1,5 @@
 import { TRPCError } from '@trpc/server';
-import {
-  type BrowserRecoveryClearTarget,
-  UTS_KEYS_REVOKE_KID_SCOPE,
-  UTS_RECOVERY_CLEAR_SCOPE,
-} from '@kilocode/uts-contracts';
+import type { BrowserRecoveryClearTarget } from '@kilocode/uts-contracts';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   decodeBrowserSessionCookie,
@@ -94,30 +90,7 @@ export async function mintOperatorBrowserToken(
     setup,
     requireSessionDeadline: true,
   });
-  if (mint.kind === 'issued') {
-    const binding = mint.claims.decision_binding;
-    if (
-      (params.scope === UTS_KEYS_REVOKE_KID_SCOPE || params.revokeKid !== undefined) &&
-      (params.revokeKid === undefined ||
-        binding === undefined ||
-        binding.action !== 'revoke_kid' ||
-        binding.kid !== params.revokeKid)
-    ) {
-      throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid UTS staff token' });
-    }
-    if (
-      (params.scope === UTS_RECOVERY_CLEAR_SCOPE || params.recoveryClear !== undefined) &&
-      (params.scope !== UTS_RECOVERY_CLEAR_SCOPE ||
-        params.recoveryClear === undefined ||
-        binding === undefined ||
-        binding.action !== 'recovery_clear' ||
-        binding.subject !== params.recoveryClear.subject ||
-        binding.operation_id !== params.recoveryClear.operation_id)
-    ) {
-      throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid UTS staff token' });
-    }
-    return mint.token;
-  }
+  if (mint.kind === 'issued') return mint.token;
   if (mint.kind === 'invalid_session') throw staleBrowserSession();
   if (mint.kind === 'retryable') throw params.unavailable();
   if (mint.error === 'insufficient_user_authentication') {

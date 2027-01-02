@@ -371,3 +371,21 @@ describe('named secret env keys', () => {
     expect(redact(`connecting to ${secret}`)).toBe(`connecting to ${secret}`);
   });
 });
+
+it('redacts secrets in typed provider and MCP overlays without serializing them into env', () => {
+  const redact = createSecretRedactor({}, [], [], {
+    provider: { kilo: { options: { apiKey: 'synthetic-provider-secret' } } },
+    mcp: {
+      docs: {
+        headers: { Authorization: 'Bearer synthetic-mcp-token' },
+        environment: { CUSTOM: 'synthetic-custom-value' },
+      },
+    },
+  });
+  for (const value of [
+    'synthetic-provider-secret',
+    'synthetic-mcp-token',
+    'synthetic-custom-value',
+  ])
+    expect(redact(`failed: ${value}`)).not.toContain(value);
+});

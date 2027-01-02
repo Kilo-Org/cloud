@@ -13,6 +13,8 @@ vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
     mockAdmitsInteractiveOrganizationCredentialFromRow,
 }));
 
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
 import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
@@ -83,6 +85,7 @@ const organizationRow = {
   id: ORGANIZATION,
   deletedAt: null,
   domains: [],
+  domainAuthorities: [],
   parentOrganizationId: null,
   parentId: null,
   parentDeletedAt: null,
@@ -92,17 +95,64 @@ const organizationRow = {
   parentWorkosOrganizationId: null,
 };
 
+let selectCalls = 0;
+let capturedAccountSelection: Record<string, unknown> | undefined;
+
 function mockAccountRow(row: Record<string, unknown>) {
+  selectCalls = 0;
+  capturedAccountSelection = undefined;
+  const ssoOrganization = row.ssoOrganization;
+  const authorityRows =
+    ssoOrganization !== null &&
+    typeof ssoOrganization === 'object' &&
+    Array.isArray((ssoOrganization as { domainAuthorities?: unknown }).domainAuthorities)
+      ? (ssoOrganization as { domainAuthorities: unknown[] }).domainAuthorities
+      : [];
   // The account read embeds `exists(...)` and SSO domain subqueries; `mapWith` keeps that
-  // construction working while the one executed statement answers the row.
-  const query = { limit: async () => [row], mapWith: () => query };
-  const from = {
-    where: () => query,
-    innerJoin: () => from,
-    leftJoin: () => from,
-  };
+  // construction working while each executed statement answers the row it asked for.
   mockGetWorkerDb.mockReset().mockReturnValue({
-    select: () => ({ from: () => from }),
+    select: (selection?: Record<string, unknown>) => {
+      // The account read is the only selection carrying the account column; the nested
+      // `exists(...)` and domain subquery builders also call `select` but never execute.
+      const isAccountSelection =
+        selection !== null && typeof selection === 'object' && Object.hasOwn(selection, 'pepper');
+      if (isAccountSelection) capturedAccountSelection = selection;
+      const result = Promise.resolve(isAccountSelection ? [row] : authorityRows);
+      let executed = false;
+      const markExecuted = () => {
+        if (executed) return;
+        executed = true;
+        selectCalls += 1;
+      };
+      const query = {
+        limit: () => {
+          if (isAccountSelection) markExecuted();
+          return result;
+        },
+        mapWith: () => query,
+        then: (
+          onFulfilled?: (value: unknown) => unknown,
+          onRejected?: (reason: unknown) => unknown
+        ) => {
+          markExecuted();
+          return result.then(onFulfilled, onRejected);
+        },
+        catch: (onRejected?: (reason: unknown) => unknown) => {
+          markExecuted();
+          return result.catch(onRejected);
+        },
+        finally: (onFinally?: () => void) => {
+          markExecuted();
+          return result.finally(onFinally);
+        },
+      };
+      const from = {
+        where: () => query,
+        innerJoin: () => from,
+        leftJoin: () => from,
+      };
+      return { from: () => from };
+    },
   });
 }
 
@@ -142,6 +192,76 @@ describe('the UTS exchange organization SSO policy', () => {
       }
     );
   });
+
+  it('projects domainAuthorities in the account read', async () => {
+    mockAdmitsInteractiveOrganizationCredentialFromRow.mockResolvedValue(true);
+
+    await exchangeOrganizationToken({ amr: ['sso'] });
+
+    const ssoOrganization = capturedAccountSelection?.ssoOrganization as
+      | { domainAuthorities?: unknown }
+      | undefined;
+    expect(ssoOrganization).toHaveProperty('domainAuthorities');
+    const rendered = new PgDialect()
+      .sqlToQuery(ssoOrganization?.domainAuthorities as SQL)
+      .sql.toLowerCase();
+    expect(rendered).toContain('jsonb_agg');
+    expect(rendered).toContain('authority_org.deleted_at is null');
+  });
+
+  it('runs the real admission decision from the joined row in one select and enforces amr', async () => {
+    const real = await vi.importActual<typeof OrganizationSsoModule>(
+      '@kilocode/worker-utils/organization-sso'
+    );
+    mockAdmitsInteractiveOrganizationCredentialFromRow.mockImplementation(
+      real.admitsInteractiveOrganizationCredentialFromRow
+    );
+    const ssoOrganization = {
+      ...organizationRow,
+      domains: ['example.com'],
+      domainAuthorities: [
+        {
+          id: ORGANIZATION,
+          domain: 'example.com',
+          matchedDomain: 'example.com',
+          parentOrganizationId: null,
+          workosOrganizationId: null,
+        },
+      ],
+    };
+    mockAccountRow({ ...accountRow, ssoOrganization });
+
+    const admitted = await exchangeOrganizationToken({ amr: ['sso'] });
+    expect(admitted.status).toBe(200);
+    expect(selectCalls).toBe(1);
+
+    mockAccountRow({ ...accountRow, ssoOrganization });
+    const denied = await exchangeOrganizationToken();
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({
+      error: { code: 'sso_required', message: 'Single sign-on is required' },
+    });
+    expect(selectCalls).toBe(1);
+  });
+
+  it.each([undefined, null])(
+    'omits %s domainAuthorities instead of passing an empty array',
+    async domainAuthorities => {
+      mockAdmitsInteractiveOrganizationCredentialFromRow.mockResolvedValue(true);
+      mockAccountRow({
+        ...accountRow,
+        ssoOrganization: { ...organizationRow, domainAuthorities },
+      });
+
+      const response = await exchangeOrganizationToken({ amr: ['sso'] });
+
+      expect(response.status).toBe(200);
+      const params = mockAdmitsInteractiveOrganizationCredentialFromRow.mock.calls[0]?.[1] as
+        | { organization?: Record<string, unknown> }
+        | undefined;
+      expect(params?.organization).not.toHaveProperty('domainAuthorities');
+    }
+  );
 
   it('admits an interactive organization token the policy admits from the joined row', async () => {
     mockAdmitsInteractiveOrganizationCredentialFromRow.mockResolvedValue(true);

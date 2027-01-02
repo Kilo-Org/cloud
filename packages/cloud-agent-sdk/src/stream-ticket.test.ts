@@ -1,6 +1,7 @@
 import {
   buildStreamTicketRequestBody,
   CLOUD_AGENT_STREAM_TICKET_PATH,
+  DEFAULT_STREAM_TICKET_TIMEOUT_MS,
   parseStreamTicketResponse,
   readStreamTicketRefusalMessage,
   requestCloudAgentStreamTicket,
@@ -89,7 +90,7 @@ describe('requestCloudAgentStreamTicket', () => {
         Authorization: 'Bearer token-1',
       },
       body: JSON.stringify({ cloudAgentSessionId: 'session-1', organizationId: 'org-1' }),
-      signal: controller.signal,
+      signal: expect.any(AbortSignal),
     });
   });
 
@@ -107,6 +108,7 @@ describe('requestCloudAgentStreamTicket', () => {
         redirect: 'manual',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ cloudAgentSessionId: 'session-1' }),
+        signal: expect.any(AbortSignal),
       }
     );
   });
@@ -234,6 +236,86 @@ describe('requestCloudAgentStreamTicket', () => {
       message: 'Failed to get stream ticket',
       retryable: true,
     });
+  });
+
+  it('aborts a stalled request at the default timeout and cleans up its timer', async () => {
+    jest.useFakeTimers();
+    try {
+      const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+      const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
+      const fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementationOnce(
+        (_input, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError'))
+            );
+          })
+      );
+
+      const pending = requestCloudAgentStreamTicket('session-1', { baseUrl: 'https://api.test' });
+      pending.catch(() => {});
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const requestSignal = fetchMock.mock.calls[0]?.[1]?.signal;
+      expect(requestSignal?.aborted).toBe(false);
+      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 15_000);
+      expect(DEFAULT_STREAM_TICKET_TIMEOUT_MS).toBe(15_000);
+
+      await jest.advanceTimersByTimeAsync(DEFAULT_STREAM_TICKET_TIMEOUT_MS - 1);
+      expect(requestSignal?.aborted).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1);
+      expect(requestSignal?.aborted).toBe(true);
+      await expect(pending).rejects.toMatchObject({
+        name: 'StreamTicketFetchError',
+        message: 'Failed to get stream ticket',
+        retryable: true,
+      });
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('preserves an explicit timeout and clears its timer on success', async () => {
+    jest.useFakeTimers();
+    try {
+      const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+      const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(Response.json({ ticket: 'ticket-1', expiresAt: 123 }));
+
+      await expect(
+        requestCloudAgentStreamTicket('session-1', { baseUrl: 'https://api.test', timeoutMs: 25 })
+      ).resolves.toEqual({ ticket: 'ticket-1', expiresAt: 123 });
+      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 25);
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('removes the caller abort listener once the request settles', async () => {
+    const addEventListener = jest.fn();
+    const removeEventListener = jest.fn();
+    const signal = {
+      aborted: false,
+      addEventListener,
+      removeEventListener,
+    } as unknown as AbortSignal;
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ ticket: 'ticket-1', expiresAt: 123 }));
+
+    await requestCloudAgentStreamTicket('session-1', {
+      baseUrl: 'https://api.test',
+      signal,
+    });
+
+    expect(addEventListener).toHaveBeenCalledTimes(1);
+    expect(addEventListener).toHaveBeenCalledWith('abort', expect.any(Function), { once: true });
+    expect(removeEventListener).toHaveBeenCalledTimes(1);
+    expect(removeEventListener).toHaveBeenCalledWith('abort', addEventListener.mock.calls[0]?.[1]);
   });
 
   it('falls back to the generic refusal message and rejects malformed ok payloads', async () => {

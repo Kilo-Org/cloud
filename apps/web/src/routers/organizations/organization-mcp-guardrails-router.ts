@@ -59,6 +59,7 @@ import {
 } from '@/lib/organizations/guardrails/guardrails-policy';
 import { requireGuardrailsOrganization } from '@/lib/organizations/require-guardrails-organization';
 import { isUniqueViolation } from '@/lib/db-errors';
+import { mapWithConcurrency } from '@kilocode/web-shared/lib/concurrency';
 
 export const MAX_ORGANIZATION_GUARDRAILS = 500;
 
@@ -556,28 +557,6 @@ async function lookupCatalogRequests(
   } finally {
     deadline.clear();
   }
-}
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  task: (item: T, index: number) => Promise<R>
-): Promise<R[]> {
-  if (items.length === 0) return [];
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-  const workerCount = Math.min(Math.max(1, limit), items.length);
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (true) {
-        const index = nextIndex;
-        nextIndex += 1;
-        if (index >= items.length) return;
-        results[index] = await task(items[index], index);
-      }
-    })
-  );
-  return results;
 }
 
 function failureFromError(error: TRPCError): AddManyOutcome {

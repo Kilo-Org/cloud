@@ -26,7 +26,9 @@ import { gitTokenReadAuth } from './git-token-rpc-auth';
 import { logger } from './logger.js';
 import type { QueueOwner, SecurityFindingAnalysis } from './types.js';
 
-function findingOwner(finding: SecurityFindingRecord): QueueOwner | null {
+function findingOwner(
+  finding: Pick<SecurityFindingRecord, 'owned_by_organization_id' | 'owned_by_user_id'>
+): QueueOwner | null {
   if (finding.owned_by_organization_id) {
     return { type: 'org', id: finding.owned_by_organization_id };
   }
@@ -266,7 +268,10 @@ export async function maybeAutoDismissCompletedAnalysis(params: {
   db: WorkerDb;
   env: CloudflareEnv;
   findingId: string;
-  finding: SecurityFindingRecord;
+  finding: Pick<
+    SecurityFindingRecord,
+    'owned_by_organization_id' | 'owned_by_user_id' | 'severity' | 'dependency_scope'
+  >;
   analysis: SecurityFindingAnalysis;
   /** Keeps an STS token renewal for the writeback alive after the invocation ends. */
   ctx?: ExecutionContext;

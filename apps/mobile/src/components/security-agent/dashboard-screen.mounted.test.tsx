@@ -2142,6 +2142,37 @@ describe('DashboardScreen reconcile card states', () => {
     );
   });
 
+  it.each([
+    ['null input', null],
+    ['primitive input', 'not-an-object'],
+    ['array input', []],
+    ['non-string repoFullName', { repoFullName: 42 }],
+  ])('retries malformed persisted outbox input (%s) without throwing', (_label, input) => {
+    outbox.needsReconcile = [
+      {
+        operationKey: 'op-1',
+        fingerprint: 'fp-1',
+        scope: 'personal',
+        input,
+      },
+    ];
+    renderScreen();
+
+    expect(() => {
+      act(() => {
+        retryCards.cards[0]?.onRetry?.();
+      });
+    }).not.toThrow();
+
+    expect(triggerSync.mutate).toHaveBeenCalledWith(
+      { repoFullName: undefined, operationKey: 'op-1' },
+      expect.objectContaining({
+        onSuccess: expect.any(Function),
+        onSettled: expect.any(Function),
+      })
+    );
+  });
+
   it('removes the outbox row on discard', () => {
     outbox.needsReconcile = [
       {

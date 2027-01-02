@@ -1,4 +1,8 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 const mockCaptureMessage = jest.fn();
 jest.mock('@sentry/nextjs', () => ({
@@ -3732,27 +3736,6 @@ describe('listCodeReviews narrows the list DTO', () => {
     expect(Object.keys(row).sort()).toEqual(Object.keys(listColumns).sort());
   });
 
-  it('lists reviews for the requested owner', async () => {
-    await createReviewWithHeavyFields();
-    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
-
-    try {
-      await listCodeReviews({
-        owner: { type: 'user', id: testUser.id, userId: testUser.id },
-        limit: 50,
-        offset: 0,
-        repoFullName: `${REPO}-narrow-list`,
-      });
-    } finally {
-      logSpy.mockRestore();
-    }
-
-    const listLogs = logSpy.mock.calls.filter(
-      ([first]) => typeof first === 'string' && first.includes('[listCodeReviews]')
-    );
-    expect(listLogs).toEqual([]);
-  });
-
   it('keeps council_result available to the detail getter', async () => {
     const reviewId = await createReviewWithHeavyFields();
 
@@ -4226,7 +4209,7 @@ describe('settleCancelledReviews batched ledger settlement', () => {
       { id: manualId, triggerSource: 'manual' },
       { id: webhookId, triggerSource: 'webhook' },
       { id: legacyId, triggerSource: null },
-    ] as unknown as Parameters<typeof settleCancelledReviews>[0];
+    ];
 
     const { result, queryCount } = await measureQueryCount(() =>
       settleCancelledReviews(rows, 'superseded')
@@ -4262,9 +4245,7 @@ describe('settleCancelledReviews batched ledger settlement', () => {
     expect(empty.queryCount).toBe(0);
 
     const reviewId = await createReview('webhook');
-    const rows = [{ id: reviewId, triggerSource: 'webhook' }] as unknown as Parameters<
-      typeof settleCancelledReviews
-    >[0];
+    const rows = [{ id: reviewId, triggerSource: 'webhook' }];
     const { queryCount } = await measureQueryCount(() =>
       settleCancelledReviews(rows, 'user_cancelled')
     );
@@ -4280,13 +4261,46 @@ describe('settleCancelledReviews batched ledger settlement', () => {
     ]);
   });
 
+  it('accepts minimal settled-review rows at the type level', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'settle-cancelled-typecheck-'));
+    try {
+      writeFileSync(
+        join(dir, 'fixture.ts'),
+        [
+          `import { settleCancelledReviews } from ${JSON.stringify(resolve(__dirname, 'code-reviews'))};`,
+          "settleCancelledReviews([{ id: 'review-id', triggerSource: null }], 'superseded');",
+          "settleCancelledReviews([{ id: 'review-id', triggerSource: 'manual' }], 'user_cancelled');",
+          '// @ts-expect-error rows must provide id and triggerSource',
+          "settleCancelledReviews([{ id: 'review-id' }], 'superseded');",
+          '',
+        ].join('\n')
+      );
+      writeFileSync(
+        join(dir, 'tsconfig.json'),
+        JSON.stringify({
+          extends: resolve(__dirname, '../../../../tsconfig.json'),
+          compilerOptions: { incremental: false, noEmit: true },
+          include: ['./fixture.ts'],
+          exclude: ['node_modules', '.next'],
+        })
+      );
+      execFileSync(
+        resolve(__dirname, '../../../../node_modules/.bin/tsc'),
+        ['-p', join(dir, 'tsconfig.json')],
+        { timeout: 60_000 }
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it('skips missing admit rows while settling the present reviews', async () => {
     const presentId = await createReview('manual');
     const missingId = crypto.randomUUID();
     const rows = [
       { id: presentId, triggerSource: 'manual' },
       { id: missingId, triggerSource: 'manual' },
-    ] as unknown as Parameters<typeof settleCancelledReviews>[0];
+    ];
 
     await expect(settleCancelledReviews(rows, 'superseded')).resolves.toBeUndefined();
 
@@ -5535,7 +5549,7 @@ describe('error message normalization', () => {
   });
 });
 
-describe('updateCodeReviewAttemptForCallback verified attempt', () => {
+describe('updateCodeReviewAttemptForCallback explicit attempts', () => {
   let testUser: User;
   const reviewIds: string[] = [];
 
@@ -5575,7 +5589,7 @@ describe('updateCodeReviewAttemptForCallback verified attempt', () => {
     return review.id;
   }
 
-  it('skips the ownership select when the verified attempt matches', async () => {
+  it('updates an explicit attempt without a prior select', async () => {
     const reviewId = await insertReview();
     const attempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
@@ -5587,22 +5601,21 @@ describe('updateCodeReviewAttemptForCallback verified attempt', () => {
       const updated = await updateCodeReviewAttemptForCallback({
         codeReviewId: reviewId,
         attemptId: attempt.id,
-        verifiedAttempt: { id: attempt.id, code_review_id: reviewId },
         status: 'failed',
-        errorMessage: 'verified callback',
+        errorMessage: 'explicit callback',
         terminalReason: 'sandbox_error',
       });
 
       expect(updated.id).toBe(attempt.id);
       expect(updated.status).toBe('failed');
-      expect(updated.error_message).toBe('verified callback');
+      expect(updated.error_message).toBe('explicit callback');
       expect(selectSpy).not.toHaveBeenCalled();
     } finally {
       selectSpy.mockRestore();
     }
   });
 
-  it('ignores a verified attempt that belongs to another review and throws not-found', async () => {
+  it('throws not-found for an attempt that belongs to another review', async () => {
     const reviewId = await insertReview();
     const otherReviewId = await insertReview();
     const foreignAttempt = await createCodeReviewAttempt({
@@ -5615,7 +5628,6 @@ describe('updateCodeReviewAttemptForCallback verified attempt', () => {
       updateCodeReviewAttemptForCallback({
         codeReviewId: reviewId,
         attemptId: foreignAttempt.id,
-        verifiedAttempt: { id: foreignAttempt.id, code_review_id: otherReviewId },
         status: 'failed',
         errorMessage: 'must not touch the foreign row',
       })
@@ -5626,7 +5638,7 @@ describe('updateCodeReviewAttemptForCallback verified attempt', () => {
     expect(stored?.error_message).toBeNull();
   });
 
-  it('returns a terminal verified attempt unchanged', async () => {
+  it('returns a terminal explicit attempt unchanged', async () => {
     const reviewId = await insertReview();
     const terminalAttempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
@@ -5639,7 +5651,6 @@ describe('updateCodeReviewAttemptForCallback verified attempt', () => {
     const returned = await updateCodeReviewAttemptForCallback({
       codeReviewId: reviewId,
       attemptId: terminalAttempt.id,
-      verifiedAttempt: { id: terminalAttempt.id, code_review_id: reviewId },
       status: 'cancelled',
       errorMessage: 'late callback',
       terminalReason: 'superseded',

@@ -237,24 +237,25 @@ suite('pinned Kilo profile discovery', () => {
     };
     await fs.mkdir(directory, { recursive: true });
     await materializeRuntimeProfile(home, profile);
-    const env = withRuntimeProfileEnvironment(
-      buildWorktreeKiloEnvironment(
-        directory,
-        home,
-        {
-          scopeId: 'profile-test',
-          token: 'local-test',
-          targets: {
-            backendBaseUrl: 'http://127.0.0.1:1',
-            providerBaseUrl: 'http://127.0.0.1:1',
-            sessionIngestBaseUrl: 'http://127.0.0.1:1',
-          },
+    const { env: baseEnv, config } = buildWorktreeKiloEnvironment(
+      directory,
+      home,
+      {
+        scopeId: 'profile-test',
+        token: 'local-test',
+        targets: {
+          backendBaseUrl: 'http://127.0.0.1:1',
+          providerBaseUrl: 'http://127.0.0.1:1',
+          sessionIngestBaseUrl: 'http://127.0.0.1:1',
         },
-        {},
-        { PATH: process.env.PATH, TMPDIR: os.tmpdir() }
-      ),
-      profile
+      },
+      {},
+      { PATH: process.env.PATH, TMPDIR: os.tmpdir() }
     );
+    const env = {
+      ...withRuntimeProfileEnvironment(baseEnv, profile),
+      KILO_CONFIG_CONTENT: JSON.stringify(config),
+    };
     const proc = Bun.spawn([binary, 'serve', '--hostname=127.0.0.1', '--port=0'], {
       cwd: directory,
       env,

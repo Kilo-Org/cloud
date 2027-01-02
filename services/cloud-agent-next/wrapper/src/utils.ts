@@ -23,6 +23,7 @@ export type ProcessSpawn = (command: string, args: string[], options: SpawnOptio
 
 export type ProcessOptions = {
   spawn?: ProcessSpawn;
+  configFd?: number;
   cwd?: string;
   stdin?: string | Buffer;
   stdinFd?: number;
@@ -161,11 +162,16 @@ export function runProcess(
     };
     const owned = opts?.spawn ? undefined : currentOwnedProcessScope();
     const proc =
-      owned?.spawn(command, args, options) ??
+      owned?.spawn(command, args, { ...options, configFd: opts?.configFd }) ??
       (opts?.spawn ?? spawn)(command, args, {
         ...options,
         detached: true,
-        stdio: [opts?.stdin === undefined ? (opts?.stdinFd ?? 'ignore') : 'pipe', 'pipe', 'pipe'],
+        stdio: [
+          opts?.stdin === undefined ? (opts?.stdinFd ?? 'ignore') : 'pipe',
+          'pipe',
+          'pipe',
+          ...(opts?.configFd === undefined ? [] : [opts.configFd]),
+        ],
       });
     if (opts?.stdin !== undefined && proc.stdin !== null) {
       proc.stdin.on('error', () => {

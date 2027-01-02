@@ -2,6 +2,7 @@ import '@/tests/setup/mock-device-session-realtime';
 import { eq } from 'drizzle-orm';
 import {
   kilo_pass_subscriptions,
+  kilocode_users,
   kiloclaw_subscriptions,
   user_deletion_requests,
 } from '@kilocode/db/schema';
@@ -339,6 +340,75 @@ describe('runDeletionPreflight ticket resolution', () => {
       .where(eq(user_deletion_requests.id, requestId));
     expect(request?.status).toBe(UserDeletionRequestStatus.Pending);
     expect(request?.preflight_attention_code).toBeNull();
+  });
+
+  it('parks an authoritative-absence request when a Cloud user appears before preflight', async () => {
+    const admin = await insertTestUser({
+      is_admin: true,
+      google_user_email: `preflight-actor-${crypto.randomUUID()}@example.com`,
+    });
+    const email = `late-signup-${crypto.randomUUID()}@example.com`;
+    const [enqueued] = await enqueueUserDeletionTargets({
+      actor: { kiloUserId: admin.id, email: admin.google_user_email },
+      targets: [{ email, trustedUserId: null }],
+    });
+    expect(enqueued.status).toBe('enqueued');
+    if (enqueued.status !== 'enqueued') throw new Error('expected enqueued');
+    const user = await insertTestUser({ google_user_email: email });
+
+    const result = await runDeletionPreflight(enqueued.requestId);
+
+    expect(result).toEqual({ kind: 'attention', code: 'user_identity_mismatch' });
+    const [request] = await db
+      .select()
+      .from(user_deletion_requests)
+      .where(eq(user_deletion_requests.id, enqueued.requestId));
+    expect(request?.status).toBe(UserDeletionRequestStatus.Pending);
+    expect(request?.user_id).toBeNull();
+    expect(request?.preflight_attention_code).toBe('user_identity_mismatch');
+    const [after] = await db
+      .select({ blockedReason: kilocode_users.blocked_reason })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, user.id));
+    expect(after?.blockedReason).toBeNull();
+  });
+
+  it.each([
+    UserDeletionCloudSubjectResolution.PriorQueueCleanup,
+    UserDeletionCloudSubjectResolution.LegacyIdentityUnresolved,
+  ])('parks a %s request when a Cloud user appears before preflight', async resolution => {
+    const admin = await insertTestUser({
+      is_admin: true,
+      google_user_email: `preflight-actor-${crypto.randomUUID()}@example.com`,
+    });
+    const email = `late-absence-${crypto.randomUUID()}@example.com`;
+    const [enqueued] = await enqueueUserDeletionTargets({
+      actor: { kiloUserId: admin.id, email: admin.google_user_email },
+      targets: [{ email, trustedUserId: null }],
+    });
+    expect(enqueued.status).toBe('enqueued');
+    if (enqueued.status !== 'enqueued') throw new Error('expected enqueued');
+    await db
+      .update(user_deletion_requests)
+      .set({ cloud_subject_resolution: resolution })
+      .where(eq(user_deletion_requests.id, enqueued.requestId));
+    const user = await insertTestUser({ google_user_email: email });
+
+    const result = await runDeletionPreflight(enqueued.requestId);
+
+    expect(result).toEqual({ kind: 'attention', code: 'user_identity_mismatch' });
+    const [request] = await db
+      .select()
+      .from(user_deletion_requests)
+      .where(eq(user_deletion_requests.id, enqueued.requestId));
+    expect(request?.status).toBe(UserDeletionRequestStatus.Pending);
+    expect(request?.user_id).toBeNull();
+    expect(request?.preflight_attention_code).toBe('user_identity_mismatch');
+    const [after] = await db
+      .select({ blockedReason: kilocode_users.blocked_reason })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, user.id));
+    expect(after?.blockedReason).toBeNull();
   });
 
   it('promotes a ticket that resolves to a current Cloud user', async () => {

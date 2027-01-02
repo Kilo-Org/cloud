@@ -23,10 +23,16 @@ const auth: WorktreeKiloAuth = {
 
 describe('cloud runtime feature configuration', () => {
   it('explicitly approves dotenv reads without enabling disabled tools', () => {
-    const env = buildWorktreeKiloEnvironment(identity.directory, '/runtime-home', auth, {}, {});
+    const { env, config } = buildWorktreeKiloEnvironment(
+      identity.directory,
+      '/runtime-home',
+      auth,
+      {},
+      {}
+    );
 
     for (const key of ['KILO_CONFIG_CONTENT', 'OPENCODE_CONFIG_CONTENT']) {
-      const config: unknown = JSON.parse(env[key]);
+      expect(env[key]).toBeUndefined();
       expect(config).toMatchObject({
         permission: {
           read: { '*': 'allow', '*.env': 'allow', '*.env.*': 'allow' },
@@ -45,7 +51,7 @@ describe('cloud runtime feature configuration', () => {
       KILO_CONFIG_CONTENT: JSON.stringify({ snapshot: true }),
       OPENCODE_CONFIG_CONTENT: JSON.stringify({ snapshot: true }),
     };
-    const env = buildWorktreeKiloEnvironment(
+    const { env, config } = buildWorktreeKiloEnvironment(
       identity.directory,
       '/runtime-home',
       auth,
@@ -54,13 +60,14 @@ describe('cloud runtime feature configuration', () => {
     );
     expect(env.KILO_EXPERIMENTAL_BACKGROUND_SUBAGENTS).toBe('false');
     expect(env.KILO_DISABLE_CODEBASE_INDEXING).toBe('vscode-no-workspace');
-    expect(JSON.parse(env.KILO_CONFIG_CONTENT).snapshot).toBe(false);
-    expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT).snapshot).toBe(false);
+    expect(config.snapshot).toBe(false);
+    expect(env.KILO_CONFIG_CONTENT).toBeUndefined();
+    expect(env.OPENCODE_CONFIG_CONTENT).toBeUndefined();
   });
 
   it('limits code review runtimes to platform-provided Kilo configuration', () => {
     const overrides = { KILO_DISABLE_PROJECT_CONFIG: '', KILO_DISABLE_EXTERNAL_SKILLS: '0' };
-    const reviewEnv = buildWorktreeKiloEnvironment(
+    const { env: reviewEnv } = buildWorktreeKiloEnvironment(
       identity.directory,
       '/runtime-home',
       auth,
@@ -72,7 +79,7 @@ describe('cloud runtime feature configuration', () => {
     expect(reviewEnv.KILO_DISABLE_PROJECT_CONFIG).toBe('1');
     expect(reviewEnv.KILO_DISABLE_EXTERNAL_SKILLS).toBe('1');
 
-    const webEnv = buildWorktreeKiloEnvironment(
+    const { env: webEnv } = buildWorktreeKiloEnvironment(
       identity.directory,
       '/runtime-home',
       auth,

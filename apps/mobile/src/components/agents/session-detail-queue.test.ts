@@ -167,6 +167,7 @@ vi.mock('react-native', () => ({
   View: 'View',
 }));
 vi.mock('@tanstack/react-query', () => ({
+  hashKey: (key: readonly unknown[]) => JSON.stringify(key),
   useMutation: () => ({ mutate: vi.fn() }),
   // The profile hook's queries settle empty, so the header shows no chip.
   useQuery: () => ({

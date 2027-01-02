@@ -1,5 +1,7 @@
+import { utf8ByteLength } from '@kilocode/app-shared/cloud-agent';
 import {
   admitOperation,
+  classifyExistingOperation,
   formatSandboxV1OperationKey,
   getOperation,
   MAX_CANONICAL_RESULT_BYTES,
@@ -12,9 +14,9 @@ import { getPgDb } from '../db/pg.js';
 import type { Env } from '../types.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import { V1Failure, conflict } from './errors.js';
+import { IDEMPOTENCY_WINDOW_MS } from '../constants.js';
 
-/** The published replay window: one key answers replays for 24 hours. */
-export const IDEMPOTENCY_WINDOW_MS = 24 * 60 * 60 * 1000;
+export { IDEMPOTENCY_WINDOW_MS };
 
 const STALE_CLAIM_MS = 2 * 60_000;
 const KEY_PATTERN = /^[\x20-\x7e]{1,255}$/;
@@ -135,30 +137,6 @@ export async function requestHash(intent: unknown): Promise<string> {
   return sha256(canonicalJson(intent));
 }
 
-/** UTF-8 byte length without allocating a buffer; matches TextEncoder for well-formed input. */
-function utf8ByteLength(text: string): number {
-  let bytes = 0;
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
-      const next = text.charCodeAt(index + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        index++;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
 const textEncoder = new TextEncoder();
 
 async function sha256Bytes(bytes: BufferSource): Promise<string> {
@@ -199,17 +177,17 @@ function liveDuplicateFromSnapshot(
   nowMs: number
 ): ExistingAdmission | null {
   if (!row) return null;
-  if (Date.parse(row.expires_at) < nowMs) return null;
-  if (row.organization_id !== (request.orgId ?? null)) return null;
-  if (row.canonical_result?.requestSha256 !== requestSha256) return null;
-  const leaseExpiresAt = Date.parse(row.lease_expires_at);
-  switch (row.status) {
-    case 'completed':
-      return { admission: 'duplicate_settled', row };
-    case 'admitted':
-      return leaseExpiresAt >= nowMs ? { admission: 'duplicate_in_flight', row } : null;
-    case 'reconcile_pending':
-      return leaseExpiresAt >= nowMs ? { admission: 'duplicate_reconcile_in_progress', row } : null;
+  const classification = classifyExistingOperation(row, {
+    organizationId: request.orgId,
+    expectedCanonicalField: { key: 'requestSha256', value: requestSha256 },
+    retryFailed: true,
+    nowMs,
+  }).classification;
+  switch (classification) {
+    case 'duplicate_settled':
+    case 'duplicate_in_flight':
+    case 'duplicate_reconcile_in_progress':
+      return { admission: classification, row };
     default:
       return null;
   }

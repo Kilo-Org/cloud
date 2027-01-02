@@ -12,12 +12,11 @@ import { isIndexedMessageCall } from '../gateway/wire/events-messages.js';
 import {
   type IndexedResponseCall,
   isIndexedResponseCall,
-  isResponsesFailure,
   isResponsesRefusal,
 } from '../gateway/wire/events-responses.js';
 import { messagesWire } from '../gateway/wire/messages.js';
 import { responsesWire } from '../gateway/wire/responses.js';
-import { isFailure, type Wire, type WirePart } from '../gateway/wire/wire.js';
+import type { Wire, WirePart } from '../gateway/wire/wire.js';
 import type { RemoteModelConfig } from './index.js';
 
 const chatToolParts = (calls: IndexedChatCallEvent): WirePart[] =>
@@ -150,7 +149,6 @@ const remoteWireFor = (
         ? request => remoteCompletionsBody(request, completionTokenField)
         : shared.toBody,
     toDelta: shared.toDelta,
-    isFailure: event => isFailure(event) || (kind === 'responses' && isResponsesFailure(event)),
     toParts: protocol.parts,
     toUsage: shared.toUsage,
     ...(shared.toModel === undefined ? {} : { toModel: shared.toModel }),

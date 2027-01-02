@@ -1,5 +1,4 @@
 /* eslint-disable max-lines -- the persist/refresh/failure-listing suites share one KV harness */
-/* eslint-disable require-await, @typescript-eslint/require-await -- the fake KV factories settle without await because they resolve immediately */
 
 // Dismiss-draft persistence contract: the hook writes the draft on persist,
 // clears it on clear, and re-hydrates the stored value on remount — so a
@@ -21,39 +20,18 @@ import {
 import { flushDraft, resetDraftTimersForTests } from '@/lib/persist/drafts';
 import { setBreadcrumbSink, type TelemetryBreadcrumb } from '@/lib/telemetry/error-sink';
 import { TRIAL_ENDED_BILLING_COPY_KEY, TRIAL_ENDED_COPY_KEY } from '@/lib/trial-refusal-copy';
+import {
+  armInMemoryEncryptedKv,
+  kvMock,
+  inMemoryEncryptedKvStore as kvStore,
+  seedInMemoryEncryptedKv,
+  storageKey,
+} from '@/test/in-memory-encrypted-kv';
 
-// In-memory KV mirror, same shape as drafts.test.ts.
-const kvStore = new Map<string, { scope: string; k: string; v: string; updatedAt: number }>();
-let nextUpdatedAt = 1;
-
-function isMockStorageEnvironmentError(error: unknown): boolean {
-  return error instanceof Error && error.message.includes('SQLITE_FULL');
-}
-
-const kvMock = vi.hoisted(() => ({
-  isStorageEnvironmentError: vi.fn(isMockStorageEnvironmentError),
-  getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
-  getItems: vi.fn(
-    async (_scope: string, _keys: readonly string[]): Promise<Map<string, string>> => new Map()
-  ),
-  setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
-  removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
-  removeItems: vi.fn(async (_scope: string, _keys: readonly string[]): Promise<void> => undefined),
-  listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
-  countEntries: vi.fn(async (_scope: string): Promise<number> => 0),
-  listOldestKeys: vi.fn(
-    async (_scope: string, _limit: number): Promise<{ k: string; updatedAt: number }[]> => []
-  ),
-  listBlankStringCandidates: vi.fn(
-    async (
-      _scope: string,
-      _after: { k: string; updatedAt: number } | null,
-      _limit: number
-    ): Promise<{ k: string; v: string; updatedAt: number }[]> => []
-  ),
-}));
-
-vi.mock('@/lib/persist/encrypted-kv', () => kvMock);
+vi.mock('@/lib/persist/encrypted-kv', async () => {
+  const shared = await import('@/test/in-memory-encrypted-kv');
+  return shared.kvMock;
+});
 const currentUser = vi.hoisted(() => ({
   userId: 'u1' as string | undefined,
   isLoading: false,
@@ -71,83 +49,16 @@ vi.mock('react-native', () => ({
   AppState: { addEventListener: vi.fn(() => ({ remove: vi.fn() })) },
 }));
 
-function storageKey(scope: string, k: string): string {
-  return `${scope}\u0000${k}`;
-}
-
-function seedStoredValue(scope: string, k: string, v: string): void {
-  kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
-  nextUpdatedAt += 1;
-}
-
 afterEach(() => {
   setBreadcrumbSink(null);
 });
 
 beforeEach(() => {
   vi.clearAllMocks();
-  kvStore.clear();
-  nextUpdatedAt = 1;
+  armInMemoryEncryptedKv();
   resetDraftTimersForTests();
   currentUser.userId = 'u1';
   currentUser.isLoading = false;
-  kvMock.getItem.mockImplementation(
-    async (scope, k) => kvStore.get(storageKey(scope, k))?.v ?? null
-  );
-  kvMock.getItems.mockImplementation(async (scope, keys) => {
-    const found = new Map<string, string>();
-    for (const k of keys) {
-      const entry = kvStore.get(storageKey(scope, k));
-      if (entry) {
-        found.set(k, entry.v);
-      }
-    }
-    return found;
-  });
-  kvMock.setItem.mockImplementation(async (scope, k, v) => {
-    kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
-    nextUpdatedAt += 1;
-  });
-  kvMock.removeItem.mockImplementation(async (scope, k) => {
-    kvStore.delete(storageKey(scope, k));
-  });
-  kvMock.removeItems.mockImplementation(async (scope, keys) => {
-    for (const key of keys) {
-      kvStore.delete(storageKey(scope, key));
-    }
-  });
-  const rowsForScope = (scope: string) =>
-    [...kvStore.values()]
-      .filter(entry => entry.scope === scope)
-      .toSorted((a, b) => a.updatedAt - b.updatedAt || (a.k < b.k ? -1 : Number(a.k > b.k)));
-  kvMock.listEntries.mockImplementation(async scope =>
-    rowsForScope(scope).map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
-  );
-  kvMock.countEntries.mockImplementation(async scope => rowsForScope(scope).length);
-  kvMock.listOldestKeys.mockImplementation(async (scope, limit) =>
-    rowsForScope(scope)
-      .slice(0, limit)
-      .map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
-  );
-  kvMock.listBlankStringCandidates.mockImplementation(async (scope, after, limit) =>
-    rowsForScope(scope)
-      .filter(entry => {
-        try {
-          const parsed: unknown = JSON.parse(entry.v);
-          return typeof parsed === 'string' && !/[!-~]/.test(parsed);
-        } catch {
-          return false;
-        }
-      })
-      .filter(
-        entry =>
-          after === null ||
-          entry.updatedAt > after.updatedAt ||
-          (entry.updatedAt === after.updatedAt && entry.k > after.k)
-      )
-      .slice(0, limit)
-      .map(entry => ({ k: entry.k, v: entry.v, updatedAt: entry.updatedAt }))
-  );
 });
 
 describe('isSecurityDismissDraft', () => {
@@ -182,18 +93,18 @@ describe('isSecurityDismissDraft', () => {
 
 describe('listSecurityDismissFailures', () => {
   it('returns only failed dismiss drafts in the scope', async () => {
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f1',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: 'boom', retryable: true })
     );
     // A different scope and a non-failed draft are both skipped.
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:org-1:f2',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: 'other', retryable: false })
     );
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f3',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: null, retryable: null })
@@ -205,12 +116,12 @@ describe('listSecurityDismissFailures', () => {
   });
 
   it('reads all matching drafts in one batched getItems call and preserves list order', async () => {
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f2',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: 'first', retryable: false })
     );
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f1',
       JSON.stringify({
@@ -221,12 +132,12 @@ describe('listSecurityDismissFailures', () => {
         retryable: true,
       })
     );
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f3',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: null, retryable: null })
     );
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:org-1:f4',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: 'other', retryable: true })
@@ -251,12 +162,12 @@ describe('listSecurityDismissFailures', () => {
   });
 
   it('returns an empty list without a batch read when no entry matches the scope', async () => {
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:org-1:f1',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: 'other', retryable: true })
     );
-    seedStoredValue('draft:u1', 'unrelated', JSON.stringify('text'));
+    seedInMemoryEncryptedKv('draft:u1', 'unrelated', JSON.stringify('text'));
 
     await expect(listSecurityDismissFailures('u1', 'personal')).resolves.toEqual([]);
     expect(kvMock.getItems).not.toHaveBeenCalled();
@@ -264,7 +175,7 @@ describe('listSecurityDismissFailures', () => {
   });
 
   it('reports a batch read rejection and returns an empty list', async () => {
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f1',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: 'boom', retryable: true })
@@ -285,7 +196,7 @@ describe('listSecurityDismissFailures', () => {
     setBreadcrumbSink(breadcrumb => {
       breadcrumbs.push(breadcrumb);
     });
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f1',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: 'boom', retryable: true })
@@ -535,7 +446,7 @@ describe('useSecurityDismissDraft save', () => {
 
 describe('useSecurityDismissDraft identity isolation', () => {
   it('clears the previous scope draft synchronously and hydrates the new scope', async () => {
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f1',
       JSON.stringify({
@@ -546,7 +457,7 @@ describe('useSecurityDismissDraft identity isolation', () => {
         retryable: null,
       })
     );
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:org-1:f1',
       JSON.stringify({
@@ -577,7 +488,7 @@ describe('useSecurityDismissDraft identity isolation', () => {
   });
 
   it('replaces the previous account draft when the signed-in account changes', async () => {
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f1',
       JSON.stringify({
@@ -588,7 +499,7 @@ describe('useSecurityDismissDraft identity isolation', () => {
         retryable: null,
       })
     );
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u2',
       'security-dismiss:personal:f1',
       JSON.stringify({
@@ -758,7 +669,7 @@ describe('useSecurityDismissDraft identity isolation', () => {
   });
 
   it('stays unhydrated while identity is loading and clears when signed out', async () => {
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f1',
       JSON.stringify({
@@ -790,7 +701,7 @@ describe('useSecurityDismissDraft identity isolation', () => {
   });
 
   it('clears the draft on sign-out even when the identity read is still loading', async () => {
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f1',
       JSON.stringify({
@@ -834,7 +745,7 @@ describe('useSecurityDismissDraft refresh and flush', () => {
 
     // A failure lands in the store after mount (as if the dismiss sheet
     // persisted it); refresh must surface it without a remount.
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f1',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: 'boom', retryable: true })
@@ -901,7 +812,7 @@ describe('useSecurityDismissDraft refresh and flush', () => {
 
 describe('useSecurityDismissFailures refresh', () => {
   it('refresh re-reads the scope failures without a remount', async () => {
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f1',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: 'boom', retryable: true })
@@ -917,7 +828,7 @@ describe('useSecurityDismissFailures refresh', () => {
     ]);
 
     // A second failure lands in the store after mount; refresh must surface it.
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f2',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: 'other', retryable: false })
@@ -935,7 +846,7 @@ describe('useSecurityDismissFailures refresh', () => {
   });
 
   it('reports a storage rejection on refresh and preserves the existing failures', async () => {
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f1',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: 'boom', retryable: true })
@@ -967,7 +878,7 @@ describe('useSecurityDismissFailures refresh', () => {
     setBreadcrumbSink(breadcrumb => {
       breadcrumbs.push(breadcrumb);
     });
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f1',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: 'boom', retryable: true })
@@ -999,7 +910,7 @@ describe('useSecurityDismissFailures refresh', () => {
   });
 
   it('re-translates a stored failure through its recorded catalog key', async () => {
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f1',
       JSON.stringify({
@@ -1028,7 +939,7 @@ describe('useSecurityDismissFailures refresh', () => {
   });
 
   it('clears the previous scope failures while the new scope read is pending', async () => {
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f1',
       JSON.stringify({
@@ -1038,7 +949,7 @@ describe('useSecurityDismissFailures refresh', () => {
         retryable: true,
       })
     );
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:org-1:f1',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: 'org boom', retryable: true })
@@ -1061,12 +972,12 @@ describe('useSecurityDismissFailures refresh', () => {
   });
 
   it('resets failures on account change and sign-out, and ignores stale account reads', async () => {
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f1',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: 'u1 boom', retryable: true })
     );
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u2',
       'security-dismiss:personal:f2',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: 'u2 boom', retryable: true })
@@ -1110,13 +1021,13 @@ describe('useSecurityDismissFailures refresh', () => {
       lastError: 'stale boom',
       retryable: true,
     });
-    seedStoredValue('draft:u1', 'security-dismiss:personal:f1', storedFailure);
-    kvMock.getItems.mockImplementation(async (_scope, keys) => {
+    seedInMemoryEncryptedKv('draft:u1', 'security-dismiss:personal:f1', storedFailure);
+    kvMock.getItems.mockImplementation((_scope, keys) => {
       const found = new Map<string, string>();
       if (keys.includes('security-dismiss:personal:f1')) {
         found.set('security-dismiss:personal:f1', storedFailure);
       }
-      return found;
+      return Promise.resolve(found);
     });
 
     const firstEntries = deferred<{ k: string; updatedAt: number }[]>();
@@ -1136,7 +1047,7 @@ describe('useSecurityDismissFailures refresh', () => {
   });
 
   it('ignores a stale scope read that resolves after the scope changes', async () => {
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:personal:f1',
       JSON.stringify({
@@ -1146,7 +1057,7 @@ describe('useSecurityDismissFailures refresh', () => {
         retryable: true,
       })
     );
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'security-dismiss:org-1:f1',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: 'org boom', retryable: true })
@@ -1210,5 +1121,6 @@ describe('securityDismissFailureCopy stored refusal', () => {
     expect(securityDismissFailureCopy({ lastError: 'boom', lastErrorKey: null }, true)).toBe(
       'boom'
     );
+    expect(securityDismissFailureCopy({ lastError: 'boom' }, true)).toBe('boom');
   });
 });

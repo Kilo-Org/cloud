@@ -1,6 +1,6 @@
 import { eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
+import type { DrizzleClient } from '@kilocode/db/client';
 import {
   kilocode_users,
   organization_memberships,
@@ -14,6 +14,7 @@ import {
   readInteractiveOrganizationAccess,
   readOrganizationCredentialAccess,
 } from '../../src/organization-sso';
+import { closeLocalPostgresClient, createLocalPostgresClient } from './local-postgres';
 
 let client: DrizzleClient;
 
@@ -21,33 +22,30 @@ const createdOrganizationIds: string[] = [];
 const createdUserIds: string[] = [];
 
 beforeAll(async () => {
-  const connectionString = process.env.POSTGRES_URL;
-  if (!connectionString) throw new Error('Set POSTGRES_URL to a local test database');
-  if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(connectionString).hostname)) {
-    throw new Error('The organization SSO tests require a local PostgreSQL database');
-  }
-  client = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
+  client = createLocalPostgresClient('organization SSO tests');
 });
 
 afterAll(async () => {
-  if (!client) return;
-  if (createdOrganizationIds.length > 0) {
-    await client.db
-      .delete(organization_memberships)
-      .where(inArray(organization_memberships.organization_id, createdOrganizationIds));
-    await client.db
-      .delete(organization_sso_domains)
-      .where(inArray(organization_sso_domains.organization_id, createdOrganizationIds));
-    // Child rows must go before their parents: the parent reference restricts deletes.
-    await client.db
-      .delete(organizations)
-      .where(inArray(organizations.parent_organization_id, createdOrganizationIds));
-    await client.db.delete(organizations).where(inArray(organizations.id, createdOrganizationIds));
-  }
-  if (createdUserIds.length > 0) {
-    await client.db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
-  }
-  await client.pool.end();
+  await closeLocalPostgresClient(client, async () => {
+    if (createdOrganizationIds.length > 0) {
+      await client.db
+        .delete(organization_memberships)
+        .where(inArray(organization_memberships.organization_id, createdOrganizationIds));
+      await client.db
+        .delete(organization_sso_domains)
+        .where(inArray(organization_sso_domains.organization_id, createdOrganizationIds));
+      // Child rows must go before their parents: the parent reference restricts deletes.
+      await client.db
+        .delete(organizations)
+        .where(inArray(organizations.parent_organization_id, createdOrganizationIds));
+      await client.db
+        .delete(organizations)
+        .where(inArray(organizations.id, createdOrganizationIds));
+    }
+    if (createdUserIds.length > 0) {
+      await client.db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
+    }
+  });
 });
 
 async function createOrganization(

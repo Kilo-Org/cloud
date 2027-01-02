@@ -280,6 +280,26 @@ describe('uploadBlob', () => {
     });
   });
 
+  it('rejects a multi-chunk body that exceeds Content-Length without writing the excess chunk', async () => {
+    const first = encoder.encode('part');
+    const second = encoder.encode('over');
+    const hash = await sha256(new Uint8Array([...first, ...second]));
+    const { bucket } = fakeBucket(nativeR2Put({ sha256: hash }));
+
+    const result = await uploadBlob(
+      bucket,
+      { key: 'blob/multi-long', deadline: Date.now() + 60_000 },
+      streamOf(first, second),
+      hash,
+      first.byteLength + 1
+    );
+
+    expect(result).toEqual({
+      ok: false,
+      error: { code: 'invalid_request', message: 'The body is longer than Content-Length' },
+    });
+  });
+
   it('rejects bodies shorter than Content-Length', async () => {
     const bytes = encoder.encode('short');
     const hash = await sha256(bytes);
@@ -541,6 +561,44 @@ describe('uploadBlob', () => {
     });
     expect(deleteSpy).not.toHaveBeenCalled();
     expect(waitUntil).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates Content-Length in the body pump without constructing an extra transform stream', async () => {
+    const bytes = encoder.encode('direct stream');
+    const hash = await sha256(bytes);
+    const { bucket } = fakeBucket(nativeR2Put({ sha256: hash }));
+    const globals = globalThis as unknown as { TransformStream: typeof TransformStream };
+    const original = globals.TransformStream;
+    let constructed = 0;
+    const CountingTransformStream = new Proxy(original, {
+      construct(target, args) {
+        constructed += 1;
+        return Reflect.construct(target, args);
+      },
+    });
+    Object.defineProperty(globals, 'TransformStream', {
+      value: CountingTransformStream,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const result = await uploadBlob(
+        bucket,
+        { key: 'blob/direct', deadline: Date.now() + 60_000 },
+        streamOf(bytes.subarray(0, 3), bytes.subarray(3)),
+        hash,
+        bytes.byteLength
+      );
+
+      expect(result).toEqual({ ok: true, value: null });
+      expect(constructed).toBe(0);
+    } finally {
+      Object.defineProperty(globals, 'TransformStream', {
+        value: original,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 
   it('does not instantiate crypto.DigestStream', async () => {

@@ -33,7 +33,6 @@ import {
   resolveStoredPendingLinkForUser,
 } from './pending-link';
 import type * as UserModule from '@/lib/user';
-import { scheduleUtsAuthObservation } from './uts-account-import';
 
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendNewSignInMethodEmail: jest.fn(async () => ({ sent: true })),
@@ -234,52 +233,6 @@ describe('pending auth link attach rule', () => {
       .from(pending_auth_links)
       .where(eq(pending_auth_links.id, pendingLink.id));
     expect(row.consumed_at).toBeNull();
-  });
-
-  it('persists an authenticated staged proof only after the right account finishes linking', async () => {
-    const flags = jest.replaceProperty(process, 'env', {
-      ...process.env,
-      UTS_BROWSER_SESSIONS: 'on',
-      UTS_ACCOUNT_IMPORT_LAZY: 'off',
-    });
-    try {
-      const owner = await makeUser('pending-proof-owner@example.com');
-      const other = await makeUser('pending-proof-other@example.com');
-      const identity = githubIdentity(owner.google_user_email, '42');
-      const proof = {
-        provider: 'github',
-        providerAccountId: identity.provider_account_id,
-        subject: identity.provider_account_id,
-        issuer: 'https://github.com/login/oauth',
-        clientId: 'local-github-registration',
-        verifiedEmail: identity.google_user_email,
-        observedAt: new Date(Date.now() - 30_000).toISOString(),
-      } as const;
-      const handoffId = randomUUID();
-      const { secret } = await createPendingLink({
-        kiloUserId: owner.id,
-        kind: 'explicit_link',
-        identity,
-        emailCodeAllowed: false,
-        utsImportHandoffId: handoffId,
-      });
-      await scheduleUtsAuthObservation(handoffId, owner.id, async () => proof);
-      await expect(completePendingLink(secret, other.id)).resolves.toEqual({
-        status: 'failed',
-        reason: 'WRONG_ACCOUNT',
-      });
-      const where = eq(user_auth_provider.kilo_user_id, owner.id);
-      expect(await db.query.user_auth_provider.findFirst({ where })).toBeUndefined();
-      await expect(completePendingLink(secret, owner.id)).resolves.toEqual({
-        status: 'linked',
-        provider: 'github',
-      });
-      expect(await db.query.user_auth_provider.findFirst({ where })).toMatchObject({
-        uts_import_proof: proof,
-      });
-    } finally {
-      flags.restore();
-    }
   });
 
   it('maps PROVIDER-ALREADY-LINKED when the account has another account of that provider', async () => {

@@ -313,11 +313,11 @@ describe('form-field.base', () => {
     });
 
     it('puts the caller gap on the label-to-input pair only', () => {
-      // A screen whose row controls hover over the label line passes
-      // COMMAND_ROW_FIELD_GAP_CLASS so the controls' touch band ends above the
-      // input's edge. The class lands on the wrapper around the label row and
-      // the input; the block root keeps `gap-1.5`, so an error or reserved
-      // message below the input keeps the ordinary spacing.
+      // A screen whose row controls hover over the label line widens the gap so
+      // the controls' touch band ends above the input's edge. The class lands
+      // on the wrapper around the label row and the input; the block root keeps
+      // `gap-1.5`, so an error or reserved message below the input keeps the
+      // ordinary spacing.
       const { root, wrapper } = mountField('gap-y-[16px]');
       expect(String(wrapper.props.className)).toBe('gap-y-[16px]');
       expect(String(root.props.className)).toBe('gap-1.5');

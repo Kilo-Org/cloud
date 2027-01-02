@@ -16,7 +16,7 @@ function kilo() {
 
 describe('buildWorktreeKiloEnvironment notifier env', () => {
   it('forces both gh update notifiers off after profile environment', () => {
-    const env = buildWorktreeKiloEnvironment(
+    const { env } = buildWorktreeKiloEnvironment(
       '/workspace/a',
       '/home/worktree-a',
       kilo(),
@@ -32,7 +32,7 @@ describe('buildWorktreeKiloEnvironment notifier env', () => {
   });
 
   it('forces the notifiers off even when the inherited environment sets them', () => {
-    const env = buildWorktreeKiloEnvironment(
+    const { env } = buildWorktreeKiloEnvironment(
       '/workspace/a',
       '/home/worktree-a',
       kilo(),
@@ -47,7 +47,7 @@ describe('buildWorktreeKiloEnvironment notifier env', () => {
 
 describe('buildWorktreeKiloEnvironment platform names', () => {
   it('uses the platform home and store and keeps the rest of the profile environment', () => {
-    const env = buildWorktreeKiloEnvironment(
+    const { env } = buildWorktreeKiloEnvironment(
       '/workspace/a',
       '/home/worktree-a',
       kilo(),
@@ -107,7 +107,7 @@ describe('buildWorktreeKiloEnvironment platform names', () => {
       SAFE_PROFILE_VAR: 'allowed',
     };
 
-    const env = buildWorktreeKiloEnvironment(
+    const { env } = buildWorktreeKiloEnvironment(
       '/workspace/a',
       '/home/worktree-a',
       kilo(),
@@ -152,7 +152,7 @@ describe('buildWorktreeKiloEnvironment repository selection', () => {
       GIT_DISCOVERY_ACROSS_FILESYSTEM: '1',
       GIT_SHALLOW_FILE: '/workspace/other/.git/shallow',
     };
-    const env = buildWorktreeKiloEnvironment(
+    const { env } = buildWorktreeKiloEnvironment(
       '/workspace/a',
       '/home/worktree-a',
       kilo(),
@@ -172,7 +172,7 @@ describe('buildWorktreeKiloEnvironment launch proxy', () => {
   it('keeps a proxy without credentials and drops one that carries them', () => {
     // Built at runtime so a secret scanner does not read it as a credential URL.
     const credentialed = `http://${['SYN_user', 'SYN_value'].join(':')}@proxy.test:3128`;
-    const env = buildWorktreeKiloEnvironment(
+    const { env } = buildWorktreeKiloEnvironment(
       '/workspace/a',
       '/home/worktree-a',
       kilo(),
@@ -193,10 +193,6 @@ describe('buildWorktreeKiloEnvironment launch proxy', () => {
 });
 
 describe('buildWorktreeKiloEnvironment model context limits', () => {
-  function configOf(env: Record<string, string>) {
-    return JSON.parse(env.KILO_CONFIG_CONTENT);
-  }
-
   it('writes personal context caps as provider model limit entries', () => {
     const env = buildWorktreeKiloEnvironment(
       '/workspace/a',
@@ -208,7 +204,7 @@ describe('buildWorktreeKiloEnvironment model context limits', () => {
       { modelContextLimits: { 'openai/gpt-6.1-sol': 300_000, 'kilo/openai/gpt-6-sol': 250_000 } }
     );
 
-    expect(configOf(env).provider.kilo.models).toEqual({
+    expect(env.config).toHaveProperty('provider.kilo.models', {
       'openai/gpt-6.1-sol': { limit: { context: 300_000 } },
       'openai/gpt-6-sol': { limit: { context: 250_000 } },
     });
@@ -232,7 +228,7 @@ describe('buildWorktreeKiloEnvironment model context limits', () => {
       { modelContextLimits: {} }
     );
 
-    expect(configOf(withoutLimits).provider.kilo.models).toBeUndefined();
-    expect(configOf(withEmptyLimits).provider.kilo.models).toBeUndefined();
+    expect(withoutLimits.config).not.toHaveProperty('provider.kilo.models');
+    expect(withEmptyLimits.config).not.toHaveProperty('provider.kilo.models');
   });
 });

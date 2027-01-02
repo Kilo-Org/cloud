@@ -9,6 +9,7 @@ import {
   github_branch_pull_requests,
 } from '@kilocode/db/schema';
 import { normalizeGitUrl } from '@kilocode/worker-utils/normalize-git-url';
+import { mapWithConcurrency } from '@kilocode/web-shared/lib/concurrency';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { WorktreeBranchOperationResult } from '@kilocode/worker-utils/cloud-agent-worktree-operations';
 
@@ -242,21 +243,6 @@ async function baseBranchOrFallback(params: {
   return defaultBranch(params);
 }
 
-async function forEachWithConcurrency<T>(
-  items: readonly T[],
-  limit: number,
-  task: (item: T) => Promise<void>
-): Promise<void> {
-  let next = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const item = items[next++];
-      await task(item);
-    }
-  });
-  await Promise.all(workers);
-}
-
 /**
  * After Postgres records a completed base, the selected session's DO has it but
  * sibling chats on the same worktree still hold the old snapshot. Fan the base
@@ -310,7 +296,7 @@ async function adoptSiblingWorktreeBases(params: {
     .map(row => row.cloudAgentSessionId)
     .filter((id): id is string => typeof id === 'string' && id.length > 0);
 
-  await forEachWithConcurrency(sessionIds, 3, async cloudAgentSessionId => {
+  await mapWithConcurrency(sessionIds, 3, async cloudAgentSessionId => {
     try {
       await params.client.adoptWorktreeBase({
         cloudAgentSessionId,

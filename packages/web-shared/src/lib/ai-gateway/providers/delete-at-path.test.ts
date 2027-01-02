@@ -96,19 +96,25 @@ describe('deleteAtPath', () => {
   });
 
   it('only deletes own properties', () => {
-    const inherited = Object.create({ shared: true });
+    const prototype = { shared: { nested: true } };
+    const inherited = Object.create(prototype);
     const body = { child: inherited };
-    deleteAtPath(body, 'child.shared');
-    expect(Object.getPrototypeOf(body.child)).toHaveProperty('shared', true);
-    deleteAtPath(body, 'toString');
+    expect(deleteAtPath(body, 'child.shared.nested')).toBe(0);
+    expect(body.child.shared).toEqual({ nested: true });
+    expect(Object.getPrototypeOf(body.child)).toBe(prototype);
+    expect(deleteAtPath(body, 'toString')).toBe(0);
     expect(typeof body.toString).toBe('function');
   });
 
   it.each(['__proto__.polluted', 'a.constructor.prototype.polluted', 'constructor', 'prototype.x'])(
     'refuses blocked path %s',
     path => {
-      const body = JSON.parse('{"__proto__": {"polluted": 1}, "a": {}}');
-      deleteAtPath(body, path);
+      const body = JSON.parse(
+        '{"__proto__": {"polluted": 1}, "a": {"constructor": {"prototype": {"polluted": 1}}}, "constructor": {"x": 1}, "prototype": {"x": 1}}'
+      );
+      const snapshot = JSON.stringify(body);
+      expect(deleteAtPath(body, path)).toBe(0);
+      expect(JSON.stringify(body)).toBe(snapshot);
       expect(Object.getOwnPropertyNames(body)).toContain('__proto__');
       expect(({} as Record<string, unknown>).polluted).toBeUndefined();
       expect(Object.prototype.hasOwnProperty.call(Object.prototype, 'polluted')).toBe(false);

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as OperationLedger from '@kilocode/db/operation-ledger';
 import type { Env } from '../types.js';
 import { claimIdempotency, requestHash, type IdempotencyClaim } from './idempotency.js';
 
@@ -21,14 +22,18 @@ vi.mock('../sandbox-id.js', () => ({
 vi.mock('../sandbox-control/stub.js', () => ({
   getSandboxControlStub: mocks.getStub,
 }));
-vi.mock('@kilocode/db/operation-ledger', () => ({
-  MAX_CANONICAL_RESULT_BYTES: 4096,
-  formatSandboxV1OperationKey: (input: { operation: string; key: string }) =>
-    `${input.operation}:${input.key}`,
-  getOperation: mocks.getOperation,
-  admitOperation: mocks.admit,
-  settleOperation: mocks.settle,
-}));
+vi.mock('@kilocode/db/operation-ledger', async importOriginal => {
+  const actual = await importOriginal<typeof OperationLedger>();
+  return {
+    ...actual,
+    MAX_CANONICAL_RESULT_BYTES: 4096,
+    formatSandboxV1OperationKey: (input: { operation: string; key: string }) =>
+      `${input.operation}:${input.key}`,
+    getOperation: mocks.getOperation,
+    admitOperation: mocks.admit,
+    settleOperation: mocks.settle,
+  };
+});
 
 const env = {
   WORKSPACE_ARTIFACTS_BUCKET: {
@@ -341,6 +346,7 @@ function ledgerRow(
   const now = Date.now();
   return {
     id: 'row-1',
+    domain: 'sandbox_v1',
     organization_id: null,
     status: 'completed',
     expires_at: new Date(now + 60_000).toISOString(),
@@ -496,7 +502,49 @@ describe('v1 idempotency read-only fast path', () => {
     expect(mocks.admit).toHaveBeenCalledTimes(1);
   });
 
-  it('routes missing, expired, mismatched, failed and unknown rows through admission', async () => {
+  it('answers live leases past retention as in flight without admission', async () => {
+    const requestSha256 = await requestHash(baseRequest.intent);
+    const future = new Date(Date.now() + 60_000).toISOString();
+    const past = new Date(Date.now() - 1).toISOString();
+    for (const status of ['admitted', 'reconcile_pending'] as const) {
+      mocks.getOperation.mockResolvedValue(
+        ledgerRow(requestSha256, {
+          status,
+          expires_at: past,
+          lease_expires_at: future,
+          canonical_result: { requestSha256, resourceId: 'resource-1' },
+        })
+      );
+      mocks.admit.mockReset();
+
+      await expect(claimIdempotency(env, baseRequest)).rejects.toMatchObject({
+        status: 409,
+        code: 'idempotency_in_progress',
+      });
+      expect(mocks.admit, status).not.toHaveBeenCalled();
+    }
+  });
+
+  it('classifies unknown statuses as settled without admission', async () => {
+    const requestSha256 = await requestHash(baseRequest.intent);
+    mocks.getOperation.mockResolvedValue(
+      ledgerRow(requestSha256, {
+        status: 'no_op',
+      })
+    );
+
+    const claim = await claimIdempotency(env, baseRequest);
+
+    expect(claim).toEqual({
+      kind: 'replay',
+      status: 201,
+      body: { ok: true },
+      resourceId: 'resource-1',
+    });
+    expect(mocks.admit).not.toHaveBeenCalled();
+  });
+
+  it('routes missing, expired, mismatched and failed rows through admission', async () => {
     const requestSha256 = await requestHash(baseRequest.intent);
     const future = new Date(Date.now() + 60_000).toISOString();
     const past = new Date(Date.now() - 1).toISOString();
@@ -524,27 +572,11 @@ describe('v1 idempotency read-only fast path', () => {
           canonical_result: { requestSha256 },
         }),
       ],
-      [
-        'unknown status',
-        ledgerRow(requestSha256, {
-          status: 'no_op',
-          canonical_result: { requestSha256 },
-        }),
-      ],
       ['organization mismatch', ledgerRow(requestSha256, { organization_id: 'org-other' })],
       [
         'request hash mismatch',
         ledgerRow(requestSha256, {
           canonical_result: { requestSha256: 'different', resourceId: 'resource-1' },
-        }),
-      ],
-      [
-        'live lease past retention',
-        ledgerRow(requestSha256, {
-          status: 'admitted',
-          expires_at: past,
-          lease_expires_at: future,
-          canonical_result: { requestSha256, resourceId: 'resource-1' },
         }),
       ],
     ];

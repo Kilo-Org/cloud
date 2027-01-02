@@ -36,6 +36,7 @@ type OrganizationRow = {
   parentParentOrganizationId?: string | null;
   workosOrganizationId?: string | null;
   parentWorkosOrganizationId?: string | null;
+  domainAuthorities?: AuthorityRow[];
 };
 
 type AuthorityRow = {
@@ -94,6 +95,7 @@ function database(rows: DatabaseRows) {
             parentParentOrganizationId: organization.parentParentOrganizationId ?? null,
             workosOrganizationId: organization.workosOrganizationId ?? null,
             parentWorkosOrganizationId: organization.parentWorkosOrganizationId ?? null,
+            domainAuthorities: organization.domainAuthorities ?? rows.authorities ?? [],
           },
         ];
       }
@@ -447,6 +449,7 @@ describe('findAttributionIdentityVerdict', () => {
     expect(db.calls.selects).toBe(1);
     expect(db.calls.selections[0]).not.toContain('domains');
     expect(db.calls.selections[0]).not.toContain('parentId');
+    expect(db.calls.selections[0]).not.toContain('domainAuthorities');
     expect(db.calls.joins[0]).toHaveLength(4);
   });
 
@@ -459,6 +462,7 @@ describe('findAttributionIdentityVerdict', () => {
     expect(db.calls.selects).toBe(1);
     expect(db.calls.selections[0]).not.toContain('domains');
     expect(db.calls.selections[0]).not.toContain('parentId');
+    expect(db.calls.selections[0]).not.toContain('domainAuthorities');
     expect(db.calls.joins[0]).toHaveLength(4);
   });
 
@@ -507,23 +511,22 @@ describe('findAttributionIdentityVerdict', () => {
     expect(db.calls.joins[0]).toHaveLength(4);
   });
 
-  it('runs an interactive token on an SSO organization as at most two queries', async () => {
+  it('runs an interactive token on an SSO organization as one query with inline domain authorities', async () => {
     mockAdmitsInteractiveOrganizationCredentialFromRow.mockImplementation(
       organizationSsoAdmission()
     );
+    const authority = {
+      id: ORGANIZATION_ID,
+      domain: 'example.test',
+      matchedDomain: 'example.test',
+      parentOrganizationId: null,
+      workosOrganizationId: null,
+    };
     const db = database({
       account: activeMember(null),
       membership: [{ role: 'member' }],
       organization: { domains: ['example.test'] },
-      authorities: [
-        {
-          id: ORGANIZATION_ID,
-          domain: 'example.test',
-          matchedDomain: 'example.test',
-          parentOrganizationId: null,
-          workosOrganizationId: null,
-        },
-      ],
+      authorities: [authority],
     });
 
     await expect(
@@ -533,7 +536,17 @@ describe('findAttributionIdentityVerdict', () => {
         tokenOrganizationId: ORGANIZATION_ID,
       })
     ).resolves.toEqual(admitted('member'));
-    expect(db.calls.selects).toBe(2);
+    expect(db.calls.selects).toBe(1);
+    expect(db.calls.selections[0]).toContain('domainAuthorities');
+    expect(mockAdmitsInteractiveOrganizationCredentialFromRow).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        organization: expect.objectContaining({
+          domains: ['example.test'],
+          domainAuthorities: [authority],
+        }),
+      })
+    );
   });
 
   it('evaluates the SSO policy with the joined organization canonical id for an uppercase claim', async () => {
@@ -563,7 +576,7 @@ describe('findAttributionIdentityVerdict', () => {
         amr: ['sso'],
       })
     ).resolves.toEqual(admitted('member'));
-    expect(db.calls.selects).toBe(2);
+    expect(db.calls.selects).toBe(1);
   });
 
   it('reports a soft-deleted parent to the SSO policy as sso_required', async () => {

@@ -6,7 +6,9 @@ import {
   type WorktreeRecovery,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
+  MAX_WORKTREE_CHANGES_BYTES,
   MAX_WORKTREE_FILE_BYTES,
+  jsonUtf8ByteLength,
   worktreeFileRecordJsonByteLength,
 } from '../shared/worktree-changes-wire.js';
 import {
@@ -42,14 +44,19 @@ function file(scope?: WorktreeChangesFile['scope'], path = 'same.txt'): Worktree
   };
 }
 
-function record(summary: WorktreeChangesFile, revision: number, text: string): WorktreeFileRecord {
+function record(
+  summary: WorktreeChangesFile,
+  revision: number,
+  text: string,
+  contentText: string = text
+): WorktreeFileRecord {
   return {
     schemaVersion: 1,
     revision,
     path: summary.path,
     ...(summary.scope === undefined ? {} : { scope: summary.scope }),
     diff: { status: 'available', patch: text },
-    content: { status: 'available', source: 'current', text },
+    content: { status: 'available', source: 'current', text: contentText },
   };
 }
 
@@ -62,6 +69,7 @@ function fixture() {
   let failNextTransactionCommit = false;
   let summaries = [file('uncommitted'), file('against-base-branch')];
   let texts = ['working', 'committed'];
+  let contentTexts: string[] | undefined;
   let invalidRecords = false;
   let omittedRecords = false;
   let recovery: WorktreeRecovery | undefined;
@@ -125,7 +133,8 @@ function fixture() {
             const saved = record(
               invalidRecords ? file(undefined, summary.path) : summary,
               revision,
-              texts[index]
+              texts[index],
+              contentTexts?.[index]
             );
             return omittedRecords
               ? {
@@ -150,9 +159,15 @@ function fixture() {
     setRecovery: (next: WorktreeRecovery | undefined) => {
       recovery = next;
     },
-    update: (files: WorktreeChangesFile[], content: string[], invalid = false) => {
+    update: (
+      files: WorktreeChangesFile[],
+      content: string[],
+      invalid = false,
+      contents?: string[]
+    ) => {
       summaries = files;
       texts = content;
+      contentTexts = contents;
       invalidRecords = invalid;
     },
     omitPayloads: (next: boolean) => {
@@ -303,6 +318,24 @@ describe('scoped worktree snapshot persistence', () => {
     const { manager } = fixture();
     await manager.refresh();
     expect(manager.recovery()).toBeUndefined();
+  });
+
+  it('bounds derived recovery patches exactly at the byte budget without a saved recovery', async () => {
+    const path = `${'p'.repeat(512)}.txt`;
+    const baseFiles = [{ path, status: 'modified' as const }];
+    const remaining = MAX_WORKTREE_CHANGES_BYTES - jsonUtf8ByteLength({ files: baseFiles });
+    const frameBytes = 9 + 2;
+    const exactPatch = 'a'.repeat(remaining - frameBytes);
+
+    const exact = fixture();
+    exact.update([file(undefined, path)], [exactPatch], false, ['x']);
+    await exact.manager.refresh();
+    expect(exact.manager.recovery()?.files[0].patch).toBe(exactPatch);
+
+    const over = fixture();
+    over.update([file(undefined, path)], [`${exactPatch}a`], false, ['x']);
+    await over.manager.refresh();
+    expect(over.manager.recovery()?.files[0].patch).toBeUndefined();
   });
 
   it('carries the saved scoped snapshot and bound net recovery for the shared seed', async () => {

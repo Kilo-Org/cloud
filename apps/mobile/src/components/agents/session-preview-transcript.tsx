@@ -11,6 +11,7 @@ import { MessageBubble } from './message-bubble';
 import { PartDetailSheetHost } from './part-detail-sheet-host';
 import { SessionMessageList } from './session-message-list';
 import { SessionSkeletonMessages } from './session-detail-skeleton';
+import { ToolAttachmentSessionContext } from './tool-attachment-session-context';
 import { UntrustedTranscriptContext } from './untrusted-transcript-context';
 
 // Message rows carry no preview state, so the renderer lives at module scope
@@ -117,19 +118,21 @@ export function SessionPreviewTranscript({
   }
   return (
     <UntrustedTranscriptContext.Provider value={untrusted}>
-      <PartDetailSheetHost messages={messages}>
-        <SessionMessageList<StoredMessage>
-          sessionId={sessionId}
-          items={messages}
-          keyExtractor={message => message.info.id}
-          hasOlderMessages={hasOlderMessages}
-          isLoadingOlderMessages={isLoadingOlderMessages}
-          olderMessagesError={olderMessagesError}
-          olderMessagesOmittedItemCount={olderMessagesOmittedItemCount}
-          onLoadOlderMessages={onLoadOlderMessages}
-          renderItem={renderItem}
-        />
-      </PartDetailSheetHost>
+      <ToolAttachmentSessionContext.Provider value={untrusted ? null : sessionId}>
+        <PartDetailSheetHost messages={messages}>
+          <SessionMessageList<StoredMessage>
+            sessionId={sessionId}
+            items={messages}
+            keyExtractor={message => message.info.id}
+            hasOlderMessages={hasOlderMessages}
+            isLoadingOlderMessages={isLoadingOlderMessages}
+            olderMessagesError={olderMessagesError}
+            olderMessagesOmittedItemCount={olderMessagesOmittedItemCount}
+            onLoadOlderMessages={onLoadOlderMessages}
+            renderItem={renderItem}
+          />
+        </PartDetailSheetHost>
+      </ToolAttachmentSessionContext.Provider>
     </UntrustedTranscriptContext.Provider>
   );
 }

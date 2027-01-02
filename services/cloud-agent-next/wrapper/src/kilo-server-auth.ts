@@ -1,3 +1,8 @@
+import {
+  MAX_KILO_CONFIG_BYTES,
+  MAX_KILO_CONFIG_FILE_BYTES,
+  type KiloRuntimeConfig,
+} from '../../src/shared/runtime-environment.js';
 import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
@@ -12,11 +17,12 @@ import {
   openSync,
   rmSync,
   rmdirSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EXECUTION_RESERVED_ENV_VAR_PREFIXES } from '../../src/shared/runtime-environment.js';
+import { isStrippedExecutionEnvVar } from './execution-env.js';
 
 /**
  * One reachable `kilo serve` and the credential it requires. The URL and its
@@ -83,30 +89,6 @@ export type PrepareKiloServerSpawnEnvDeps = {
 };
 
 const BUN_OPTIONS_PATH_WHITESPACE = /\s/;
-
-/**
- * Loader and shell-hook variables stripped before launching the privileged
- * `kilo serve` process. `BUN_OPTIONS` is replaced wholesale with the wrapper's
- * own credential-scrubbing preload.
- */
-const KILO_SERVER_STRIPPED_ENV_VARS: Readonly<Record<string, true>> = {
-  BUN_OPTIONS: true,
-  NODE_OPTIONS: true,
-  PROMPT_COMMAND: true,
-  IFS: true,
-  CDPATH: true,
-  SHELLOPTS: true,
-  BASHOPTS: true,
-  ZDOTDIR: true,
-  PYTHONSTARTUP: true,
-  PERL5OPT: true,
-  RUBYOPT: true,
-  GCONV_PATH: true,
-  SHINIT: true,
-  PS4: true,
-  FPATH: true,
-  GLOBIGNORE: true,
-};
 
 function shellSingleQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -426,8 +408,10 @@ function serverRuntimeDirectory(env: Readonly<Record<string, string>>): string {
 function wrapperServerRuntimeDirectory(override: string | undefined): string {
   const candidate =
     usableRuntimeRoot(override) ??
-    (process.platform === 'linux' && process.getuid?.() === 0 && existsSync('/run')
-      ? '/run/kilo-wrapper-env'
+    (process.platform === 'linux'
+      ? process.getuid?.() === 0 && existsSync('/run')
+        ? '/run/kilo-wrapper-env'
+        : '/tmp/kilo-wrapper-env'
       : join(usableRuntimeRoot(tmpdir()) ?? '/tmp', 'kilo-wrapper-env'));
   mkdirSync(candidate, { recursive: true, mode: 0o755 });
   const fd = openSync(candidate, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -435,13 +419,69 @@ function wrapperServerRuntimeDirectory(override: string | undefined): string {
     const stat = fstatSync(fd);
     const currentUid = process.getuid?.();
     if (currentUid !== undefined && stat.uid !== currentUid) {
-      throw new Error(`Refusing untrusted wrapper runtime directory ${candidate}`);
+      throw new InvalidKiloConfigurationError(
+        `Refusing untrusted wrapper runtime directory ${candidate}`
+      );
     }
     fchmodSync(fd, 0o755);
   } finally {
     closeSync(fd);
   }
   return candidate;
+}
+
+export class InvalidKiloConfigurationError extends Error {}
+
+function writeKiloConfigContentFile(content: string, wrapperRuntimeRoot?: string): number {
+  const root = wrapperServerRuntimeDirectory(wrapperRuntimeRoot);
+  const file = join(root, `config-${randomBytes(16).toString('hex')}`);
+  const writer = openSync(file, 'wx', 0o600);
+  let reader: number | undefined;
+  try {
+    try {
+      reader = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+      // Remove the name before writing credentials. The read-only handle has its own offset.
+      unlinkSync(file);
+      writeFileSync(writer, content);
+    } finally {
+      closeSync(writer);
+    }
+    return reader;
+  } catch (error) {
+    if (reader !== undefined) closeSync(reader);
+    rmSync(file, { force: true });
+    throw error;
+  }
+}
+
+export function serializeKiloConfig(
+  config: KiloRuntimeConfig,
+  supportsConfigContentFile: boolean
+): string {
+  const content = JSON.stringify(config);
+  const limit = supportsConfigContentFile ? MAX_KILO_CONFIG_FILE_BYTES : MAX_KILO_CONFIG_BYTES;
+  if (Buffer.byteLength(content) > limit)
+    throw new InvalidKiloConfigurationError('Kilo configuration is too large');
+  return content;
+}
+
+// The callback must spawn synchronously: the parent releases its copy before returning.
+export function withKiloConfig<T>(
+  config: KiloRuntimeConfig | undefined,
+  supportsConfigContentFile: boolean,
+  launch: (overlay: Record<string, string>, configFd?: number) => T,
+  wrapperRuntimeRoot?: string
+): T {
+  if (!config) return launch({});
+  const content = serializeKiloConfig(config, supportsConfigContentFile);
+  if (!supportsConfigContentFile)
+    return launch({ KILO_CONFIG_CONTENT: content, OPENCODE_CONFIG_CONTENT: content });
+  const fd = writeKiloConfigContentFile(content, wrapperRuntimeRoot);
+  try {
+    return launch({ KILO_CONFIG_CONTENT_FILE: '/proc/self/fd/3' }, fd);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function removeScriptDirectory(directory: string): boolean {
@@ -521,10 +561,7 @@ export function prepareKiloServerSpawnEnv(
   let cleaned = false;
   const sanitizedEnv: Record<string, string> = {};
   for (const [name, value] of Object.entries(env)) {
-    if (
-      !Object.hasOwn(KILO_SERVER_STRIPPED_ENV_VARS, name) &&
-      !EXECUTION_RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix))
-    ) {
+    if (!isStrippedExecutionEnvVar(name)) {
       sanitizedEnv[name] = value;
     }
   }

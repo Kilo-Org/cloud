@@ -5,10 +5,13 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import {
   issueRuntimeHandle,
-  verifyRuntimeHandle,
+  readRuntimeHandleForVerify,
+  recheckRuntimeHandle,
+  runtimeHandleAuthorityAllowed,
+  runtimeHandleClaims,
 } from '../../src/local-credentials/runtime-handle-store';
 import { identityStoreSandboxGrants } from '../../src/sandbox/store';
-import type { AuthorityPorts } from '../../src/sso-authority/ports';
+import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../../src/sso-authority/ports';
 import { insertAccount, randomHash, TestDatabase } from './harness';
 import { AuthorityFixture } from './sso-stub';
 
@@ -69,6 +72,21 @@ async function grant() {
   return { accountId, binding, sandboxGrantId: issued.grantId };
 }
 
+async function verifyWith(
+  store: IdentityStore,
+  ports: AuthorityPorts,
+  hash: Buffer,
+  expiryOnly = false
+) {
+  const row = await store.drizzle(db => readRuntimeHandleForVerify(db, hash, expiryOnly));
+  if (row === null) return null;
+  if (expiryOnly || row.orgId === null)
+    return runtimeHandleClaims(row.binding, row.accountId, row.orgId);
+  const authority = await resolveOrgAuthorityOrNull(ports, row.accountId, row.orgId);
+  if (!runtimeHandleAuthorityAllowed(authority)) return null;
+  return await store.drizzle(db => recheckRuntimeHandle(db, hash, row, authority));
+}
+
 describe('UTS runtime handles', () => {
   async function issue(
     binding: RuntimeHandleBinding,
@@ -82,9 +100,7 @@ describe('UTS runtime handles', () => {
   }
 
   async function verify(hash: Buffer, expiryOnly = false) {
-    return new IdentityStore(app).drizzle(db =>
-      verifyRuntimeHandle(db, authorityFixture.ports, hash, expiryOnly)
-    );
+    return verifyWith(new IdentityStore(app), authorityFixture.ports, hash, expiryOnly);
   }
 
   it('binds the live grant and does not extend the deadline or replay a retired connection', async () => {
@@ -246,7 +262,7 @@ describe('UTS runtime handles', () => {
       },
       sso: base.sso,
     };
-    expect(await store.drizzle(db => verifyRuntimeHandle(db, ports, hash, false))).toBeNull();
+    expect(await verifyWith(store, ports, hash)).toBeNull();
   });
 
   it('refuses issue and verify when the organization requires SSO (FIX-02)', async () => {
@@ -315,13 +331,9 @@ describe('UTS runtime handles', () => {
         issueRuntimeHandle(tx, 'development', hash, null, binding, open)
       )
     ).not.toBeNull();
-    expect(
-      await store.drizzle(db => verifyRuntimeHandle(db, authorityFixture.ports, hash, false))
-    ).not.toBeNull();
+    expect(await verifyWith(store, authorityFixture.ports, hash)).not.toBeNull();
     authorityFixture.policy(orgId, 'required');
-    expect(
-      await store.drizzle(db => verifyRuntimeHandle(db, authorityFixture.ports, hash, false))
-    ).toBeNull();
+    expect(await verifyWith(store, authorityFixture.ports, hash)).toBeNull();
   });
 });
 
@@ -352,7 +364,5 @@ it('refuses direct rebinding to another runtime or a backward fence without inva
       )
     ).rejects.toMatchObject({ code: '23514', constraint });
   }
-  expect(
-    await store.drizzle(db => verifyRuntimeHandle(db, authorityFixture.ports, hash, false))
-  ).toEqual(issued?.claims);
+  expect(await verifyWith(store, authorityFixture.ports, hash)).toEqual(issued?.claims);
 });

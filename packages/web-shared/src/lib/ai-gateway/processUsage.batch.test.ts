@@ -519,10 +519,7 @@ describe('insertUsageRecordBatch', () => {
 
     expect(results.every(result => result && !result.wasRedelivery)).toBe(true);
     expect(issueBonus).toHaveBeenCalledTimes(1);
-    expect(issueBonus).toHaveBeenCalledWith({
-      kiloUserId: user.id,
-      nowIso: fixture.core.created_at,
-    });
+    expect(issueBonus).toHaveBeenCalledWith({ kiloUserId: user.id });
   });
 
   test('does not deadlock when a concurrent transaction locks the second member row and updates the organization', async () => {

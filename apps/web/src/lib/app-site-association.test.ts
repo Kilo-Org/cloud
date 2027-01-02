@@ -5,14 +5,19 @@ import {
   ANDROID_PACKAGE_NAME,
   ANDROID_PLAY_INTEGRITY_CERT_FINGERPRINTS,
   ANDROID_RELEASE_CERT_FINGERPRINTS,
+  IOS_APP_ID,
+  IOS_BUNDLE_IDENTIFIER,
+  IOS_TEAM_ID,
   aasaComponents,
   androidAssetLinksDocument,
   androidPlayIntegrityCertDigestsBase64Url,
   androidReleaseWebAuthnOrigins,
+  appleAppSiteAssociationDocument,
 } from '@kilocode/app-shared/universal-links';
 import type { AasaComponent } from '@kilocode/app-shared/universal-links';
 import { load as loadYaml } from 'js-yaml';
 import { GET, HEAD } from '@/app/.well-known/apple-app-site-association/route';
+import type * as AppleAppSiteAssociationRoute from '@/app/.well-known/apple-app-site-association/route';
 import {
   GET as GET_ASSET_LINKS,
   HEAD as HEAD_ASSET_LINKS,
@@ -45,6 +50,7 @@ describe('apple-app-site-association', () => {
     const response = GET();
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('application/json');
+    expect(response.headers.get('cache-control')).toBe('public, max-age=3600');
     return {
       response,
       parsed: (await response.json()) as AssociationDocument,
@@ -58,7 +64,7 @@ describe('apple-app-site-association', () => {
 
   it('targets the Kilo iOS app ID', async () => {
     const { parsed } = await fetchAssociation();
-    expect(parsed.applinks.details[0]?.appIDs).toEqual(['X96D76J65Z.com.kilocode.kiloapp']);
+    expect(parsed.applinks.details[0]?.appIDs).toEqual([IOS_APP_ID]);
   });
 
   it('components match aasaComponents() from app-shared', async () => {
@@ -68,14 +74,50 @@ describe('apple-app-site-association', () => {
 
   it('declares webcredentials for the Kilo iOS app ID', async () => {
     const { parsed } = await fetchAssociation();
-    expect(parsed.webcredentials?.apps).toEqual(['X96D76J65Z.com.kilocode.kiloapp']);
+    expect(parsed.webcredentials?.apps).toEqual([IOS_APP_ID]);
+  });
+
+  it('matches appleAppSiteAssociationDocument() from app-shared', async () => {
+    const { parsed } = await fetchAssociation();
+    expect(parsed).toEqual(appleAppSiteAssociationDocument());
   });
 
   it('answers HEAD with the same headers and an empty body', async () => {
     const response = HEAD();
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('application/json');
+    expect(response.headers.get('cache-control')).toBe('public, max-age=3600');
     expect(await response.text()).toBe('');
+  });
+
+  it('derives the served document from appleAppSiteAssociationDocument() in app-shared', async () => {
+    const customDocument = {
+      applinks: {
+        details: [
+          {
+            appIDs: ['TESTSYNTH.0000000001.test.bundle'],
+            components: [],
+          },
+        ],
+      },
+      webcredentials: {
+        apps: ['TESTSYNTH.0000000001.test.bundle'],
+      },
+    };
+    let mockedRoute!: typeof AppleAppSiteAssociationRoute;
+    try {
+      jest.isolateModules(() => {
+        jest.doMock('@kilocode/app-shared/universal-links', () => ({
+          appleAppSiteAssociationDocument: () => customDocument,
+        }));
+        mockedRoute = jest.requireActual('@/app/.well-known/apple-app-site-association/route');
+      });
+    } finally {
+      jest.dontMock('@kilocode/app-shared/universal-links');
+    }
+    const response = mockedRoute.GET();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(customDocument);
   });
 });
 
@@ -135,6 +177,23 @@ describe('assetlinks.json', () => {
 
   it('does not ship a static assetlinks.json copy', () => {
     expect(existsSync(join(repoRoot, 'apps/web/public/.well-known/assetlinks.json'))).toBe(false);
+  });
+});
+
+describe('deployment iOS identity parity', () => {
+  it('keeps Vercel env manifest team ID and bundle ID in sync', () => {
+    const vercel = readEnvManifest('config/env/vercel.yaml');
+    expect(vercel.vars.APPLE_TEAM_ID?.production).toBe(IOS_TEAM_ID);
+    expect(vercel.vars.APPLE_APP_BUNDLE_ID?.production).toBe(IOS_BUNDLE_IDENTIFIER);
+  });
+
+  it('keeps Worker env manifest team ID and bundle ID in sync', () => {
+    const workers = readEnvManifest('config/env/workers.yaml');
+    expect(workers.vars.APNS_TEAM_ID?.production).toBe(IOS_TEAM_ID);
+    expect(workers.vars.APNS_TOPIC?.production).toBe(IOS_BUNDLE_IDENTIFIER);
+    expect(workers.vars.ATTEST_APPLE_TEAM_ID?.production).toBe(IOS_TEAM_ID);
+    expect(workers.vars.ATTEST_APPLE_BUNDLE_ID?.production).toBe(IOS_BUNDLE_IDENTIFIER);
+    expect(workers.vars.SIGNIN_APPLE_TEAM_ID?.production).toBe(IOS_TEAM_ID);
   });
 });
 

@@ -161,6 +161,7 @@ type CredentialRecord = {
   protocol: string | undefined;
   host: string | undefined;
   path: string | undefined;
+  username: string | undefined;
   password: string | undefined;
   malformed: boolean;
   fields: number;
@@ -172,6 +173,7 @@ function parseCredentialRecords(content: string): CredentialRecord[] {
     protocol: undefined,
     host: undefined,
     path: undefined,
+    username: undefined,
     password: undefined,
     malformed: false,
     fields: 0,
@@ -182,6 +184,7 @@ function parseCredentialRecords(content: string): CredentialRecord[] {
       protocol: undefined,
       host: undefined,
       path: undefined,
+      username: undefined,
       password: undefined,
       malformed: false,
       fields: 0,
@@ -210,11 +213,14 @@ function parseCredentialRecords(content: string): CredentialRecord[] {
       case 'path':
         current.path = value;
         break;
+      case 'username':
+        current.username = value;
+        break;
       case 'password':
         current.password = value;
         break;
       default:
-        if (key !== 'username') current.malformed = true;
+        current.malformed = true;
     }
   }
   finish();
@@ -224,15 +230,12 @@ function parseCredentialRecords(content: string): CredentialRecord[] {
 function usableRecord(record: CredentialRecord): string | undefined {
   if (record.malformed || record.protocol !== 'https') return undefined;
   if (record.fields !== 4 && record.fields !== 5) return undefined;
+  if (record.username === undefined || record.username === '') return undefined;
   return record.password !== undefined && record.password !== '' ? record.password : undefined;
 }
 
 function normalizeRecordPath(value: string): string {
-  return value
-    .replace(/^\/+/, '')
-    .replace(/\/+$/, '')
-    .replace(/\.git$/, '')
-    .toLowerCase();
+  return value.endsWith('.git') ? value.slice(0, -4) : value;
 }
 
 /**
@@ -883,7 +886,12 @@ export async function publishSignedCommit(
       ['diff-tree', '-r', '-z', '--no-renames', '--raw', '--no-commit-id', baseCommit, localHead],
       { maxOutputBytes: MAX_DIFF_BYTES }
     );
-    if (diff.exitCode !== 0 || diff.terminationReason !== undefined || !diff.stdoutBytes)
+    if (
+      diff.exitCode !== 0 ||
+      diff.terminationReason !== undefined ||
+      !diff.stdoutBytes ||
+      diff.stdoutTruncated === true
+    )
       return unavailable('the changed paths could not be read');
     const changes = parseRawTreeDiff(diff.stdoutBytes);
     if (changes === null) return unavailable('the changed paths could not be read');

@@ -22,6 +22,7 @@ import {
   registerSessionActivityToken,
   releaseSessionActivity,
 } from '@/lib/glanceable/session-activity-tokens';
+import { drawsSameSessionCardContent } from '@/lib/glanceable/session-card-content';
 import { getGlanceableDelivery } from '@/lib/glanceable/sink-registry';
 import { launcherSessionUrl } from '@/lib/launcher-surfaces';
 import { type FollowScope } from '@/lib/glanceable/scope';
@@ -43,7 +44,7 @@ import {
   updateSessionCardAndRecordSummary,
 } from './session-card-press';
 import { getSessionLiveActivity, type SessionLiveActivityProps } from './session-live-activity';
-import { drawsSame, isOlderThanCard, sessionCardStaleAfterSeconds } from './session-card-facts';
+import { isOlderThanCard, sessionCardStaleAfterSeconds } from './session-card-facts';
 import { liveActivitiesAllowedBySystem } from './system-switch';
 
 /**
@@ -468,7 +469,7 @@ export function syncFollowedSessionCards(
             after(new Date(Date.now() + SESSION_FINISHED_DISMISS_MS)),
             { props: content, tokens, errors: endErrors }
           );
-        } else if (!drawsSame(current, content)) {
+        } else if (!drawsSameSessionCardContent(current, content)) {
           const next: SessionLiveActivityProps = {
             ...content,
             ...currentCardPressProps(current),

@@ -14,7 +14,6 @@ const mocks = vi.hoisted(() => ({
   prepareBrowserSession: vi.fn(),
   releaseGate: vi.fn(),
   waitForGateEngaged: vi.fn(),
-  gateEngagementDetail: vi.fn(),
   updateSessionCallbackTarget: vi.fn(async () => ({ success: true })),
 }));
 
@@ -38,7 +37,6 @@ vi.mock('../../e2e/client.js', async importOriginal => {
     prepareBrowserSession: mocks.prepareBrowserSession,
     releaseGate: mocks.releaseGate,
     waitForGateEngaged: mocks.waitForGateEngaged,
-    gateEngagementDetail: mocks.gateEngagementDetail,
     updateSessionCallbackTarget: mocks.updateSessionCallbackTarget,
   };
 });

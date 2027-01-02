@@ -6,7 +6,6 @@ import {
 import {
   admitSandboxGrant,
   mintSandboxGrantToken,
-  recordSandboxAttempt,
   retireSandboxGrants,
   sandboxGrantRetryAt,
   sandboxStateAfterStop,
@@ -95,7 +94,8 @@ function retiringBinding(index: number) {
 
 /** Admits for the current route attempt `attempt-1`, as the session's route makes it current. */
 async function admit(storage: Memory, allocationId: string, auth = authorization()) {
-  await recordSandboxAttempt(storage, 'attempt-1');
+  const update = await sandboxStateForAttempt(storage, 'attempt-1');
+  if (update !== null) await storage.put(update.key, update.value);
   return admitSandboxGrant({
     env,
     storage,
@@ -318,14 +318,17 @@ describe('the current attempt and a stop', () => {
     });
     await storage.put(clear!.key, clear!.value);
     storage.writes.length = 0;
-    await recordSandboxAttempt(storage, 'attempt-1');
-    await recordSandboxAttempt(storage, 'attempt-1');
+    const first = await sandboxStateForAttempt(storage, 'attempt-1');
+    if (first !== null) await storage.put(first.key, first.value);
+    const second = await sandboxStateForAttempt(storage, 'attempt-1');
+    if (second !== null) await storage.put(second.key, second.value);
     expect(storage.writes).toEqual([UTS_SANDBOX_GRANT_KEY]);
   });
 
   it('admits only the current attempt', async () => {
     const storage = memory();
-    await recordSandboxAttempt(storage, 'attempt-2');
+    const update = await sandboxStateForAttempt(storage, 'attempt-2');
+    if (update !== null) await storage.put(update.key, update.value);
     expect(
       await admitSandboxGrant({
         env,

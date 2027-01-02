@@ -5,12 +5,58 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { expect, it } from 'vitest';
 
 import migrations from '../../drizzle/migrations';
-import { receipts } from '../../src/db/sqlite-schema';
+import { entities, receipts } from '../../src/db/sqlite-schema';
 import { getSessionSyncDOStub } from '../../src/dos/SessionSyncDO';
 import { apply } from '../../src/dos/session-sync/batch';
 import * as session from '../../src/dos/session-sync/session';
-import { LIMITS } from '../../src/protocol';
+import { batchRequestSchema, LIMITS, utf8Bytes, type Json } from '../../src/protocol';
 import { batch, client, newSessionID, personal, testEnv } from '../helpers';
+
+it('reuses validated inline serialization and byte counts when applying a batch', async () => {
+  const principal = personal(crypto.randomUUID());
+  const sessionID = newSessionID();
+  const sourceID = crypto.randomUUID();
+  const api = client(principal);
+  await (await api.register(sessionID, sourceID)).json();
+  const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+  await runInDurableObject(stub, async (_instance, state) => {
+    const db = drizzle(state.storage);
+    const plainValues: Record<string, Json>[] = [
+      { text: 'hello' },
+      { text: '😀é中文'.repeat(64) },
+      { nested: [1, true, null, '\\uD800'] },
+    ];
+    let serializations = 0;
+    const changes = plainValues.map((plain, index) => {
+      Object.defineProperty(plain, 'toJSON', {
+        enumerable: false,
+        value: () => {
+          serializations++;
+          return plain;
+        },
+      });
+      return { op: 'put' as const, kind: 'message' as const, id: `m${index}`, value: plain };
+    });
+    const packet = batchRequestSchema.parse({
+      version: 1,
+      sourceID,
+      batchID: crypto.randomUUID(),
+      after: 0,
+      through: changes.length,
+      changes,
+    });
+    expect(serializations).toBe(plainValues.length);
+
+    state.storage.transactionSync(() => apply(db, principal, sessionID, packet, 'digest', 1));
+    expect(serializations).toBe(plainValues.length);
+
+    const rows = db.select().from(entities).orderBy(asc(entities.id)).all();
+    expect(rows.map(row => row.value)).toEqual(plainValues.map(value => JSON.stringify(value)));
+    expect(rows.map(row => row.inline_bytes)).toEqual(
+      plainValues.map(value => utf8Bytes(JSON.stringify(value)))
+    );
+  });
+});
 
 it('retains the exact accepted tail across retries, rollback, migration and restart', async () => {
   const principal = personal(crypto.randomUUID());

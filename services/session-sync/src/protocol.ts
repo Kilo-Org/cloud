@@ -161,7 +161,43 @@ export function batchJsonWithinBudget(body: string): boolean {
 }
 
 export function utf8Bytes(text: string): number {
-  return new TextEncoder().encode(text).byteLength;
+  let bytes = 0;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+type InlineEncoding = { readonly source: Json; readonly value: string; readonly bytes: number };
+
+const inlineEncodings = new WeakMap<object, InlineEncoding>();
+
+/**
+ * Compact JSON text and UTF-8 byte length of an inline change value, cached by
+ * the parsed change object so validation and apply measure each value once.
+ */
+export function encodeInlineValue(change: object, value: Json): InlineEncoding {
+  const cached = inlineEncodings.get(change);
+  if (cached && Object.is(cached.source, value)) return cached;
+  const valueText = JSON.stringify(value);
+  const encoding = { source: value, value: valueText, bytes: utf8Bytes(valueText) };
+  inlineEncodings.set(change, encoding);
+  return encoding;
 }
 
 export const jsonSchema = z.custom<Json>(value => isBoundedJson(value), {
@@ -322,7 +358,7 @@ export const batchRequestSchema = z
     let total = 0;
     batch.changes.forEach((change, index) => {
       if (!('value' in change)) return;
-      const bytes = utf8Bytes(JSON.stringify(change.value));
+      const { bytes } = encodeInlineValue(change, change.value);
       total += bytes;
       if (bytes <= LIMITS.inlineBytes) return;
       ctx.addIssue({

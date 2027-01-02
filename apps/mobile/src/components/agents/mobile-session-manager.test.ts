@@ -332,6 +332,18 @@ describe('readFetchSessionErrorCode', () => {
     expect(readFetchSessionErrorCode({ shape: { data: { code: 'FORBIDDEN' } } })).toBe('FORBIDDEN');
   });
 
+  it('reads shape.code', () => {
+    expect(readFetchSessionErrorCode({ shape: { code: 'UNAUTHORIZED' } })).toBe('UNAUTHORIZED');
+  });
+
+  it('prefers shape.data.code over shape.code', () => {
+    expect(
+      readFetchSessionErrorCode({
+        shape: { code: 'UNAUTHORIZED', data: { code: 'FORBIDDEN' } },
+      })
+    ).toBe('FORBIDDEN');
+  });
+
   it('reads top-level code', () => {
     expect(readFetchSessionErrorCode({ code: 'TIMEOUT' })).toBe('TIMEOUT');
   });

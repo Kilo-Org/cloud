@@ -10,9 +10,10 @@ export const SANDBOX_OUTBOUND_BODY_READ_DEADLINE_MS = 30_000;
 export async function readBoundedRequestBodyBytes(
   request: Request,
   maxBytes: number,
-  deadlineMs = SANDBOX_OUTBOUND_BODY_READ_DEADLINE_MS
+  deadlineMs = SANDBOX_OUTBOUND_BODY_READ_DEADLINE_MS,
+  signal?: AbortSignal
 ): Promise<Uint8Array | undefined> {
-  return consumeBoundedRequestBodyBytes(request.clone(), maxBytes, deadlineMs);
+  return consumeBoundedRequestBodyBytes(request.clone(), maxBytes, deadlineMs, signal);
 }
 
 export function parseDeclaredContentLength(request: Request): number | 'invalid' | undefined {
@@ -27,10 +28,15 @@ export function parseDeclaredContentLength(request: Request): number | 'invalid'
 export async function consumeBoundedRequestBodyBytes(
   request: Request,
   maxBytes: number,
-  deadlineMs = SANDBOX_OUTBOUND_BODY_READ_DEADLINE_MS
+  deadlineMs = SANDBOX_OUTBOUND_BODY_READ_DEADLINE_MS,
+  signal?: AbortSignal
 ): Promise<Uint8Array | undefined> {
   const body: ReadableStream<Uint8Array> | null = request.body;
   if (!body) return undefined;
+  if (signal?.aborted) {
+    void body.cancel().catch(() => {});
+    return undefined;
+  }
   const declaredLength = parseDeclaredContentLength(request);
   if (declaredLength === 'invalid' || (declaredLength !== undefined && declaredLength > maxBytes)) {
     body.cancel().catch(() => {});
@@ -38,16 +44,26 @@ export async function consumeBoundedRequestBodyBytes(
   }
   const reader = body.getReader();
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   const deadline = new Promise<'timeout'>(resolve => {
     deadlineTimer = setTimeout(() => resolve('timeout'), deadlineMs);
   });
+  const aborted = signal
+    ? new Promise<'aborted'>(resolve => {
+        onAbort = () => resolve('aborted');
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+      })
+    : undefined;
   const chunks: Uint8Array[] = [];
   let total = 0;
   let emptyReadRun = 0;
   try {
     for (;;) {
-      const raced = await Promise.race([reader.read(), deadline]);
-      if (raced === 'timeout') return undefined;
+      const raced = await Promise.race(
+        aborted ? [reader.read(), deadline, aborted] : [reader.read(), deadline]
+      );
+      if (signal?.aborted || raced === 'timeout' || raced === 'aborted') return undefined;
       if (raced.done) break;
       const value = raced.value;
       if (value.byteLength === 0) {
@@ -68,6 +84,7 @@ export async function consumeBoundedRequestBodyBytes(
     return undefined;
   } finally {
     clearTimeout(deadlineTimer);
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
     reader.cancel().catch(() => {});
   }
   if (declaredLength !== undefined && total !== declaredLength) return undefined;

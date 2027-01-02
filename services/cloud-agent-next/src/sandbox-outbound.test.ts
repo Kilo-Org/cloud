@@ -20,6 +20,11 @@ const logging = vi.hoisted(() => {
 vi.mock('./logger.js', () => ({ logger: logging.logger }));
 
 import { handleManagedScmOutbound } from './sandbox-outbound.js';
+import {
+  ISOLATED_OUTBOUND_TIMEOUT_MS,
+  isolatedRepositoryOutbound,
+} from './sandbox-containers/isolated-repository-outbound.js';
+import { SANDBOX_OUTBOUND_BODY_READ_DEADLINE_MS } from './bounded-request-body.js';
 import { builderCredentialScope } from './network-secrets/builder-scope.js';
 import { builderSandboxId } from './environment-build/builder-identity.js';
 import {
@@ -1214,6 +1219,31 @@ describe('handleManagedScmOutbound keeps sandbox traffic on the provider route',
     expect(redeem).not.toHaveBeenCalled();
     expect(directFetch).toHaveBeenCalledOnce();
   });
+
+  it('rejects an already-aborted managed request before minting the STS token', async () => {
+    const directFetch = vi.fn(async () => new Response('direct'));
+    vi.stubGlobal('fetch', directFetch);
+    const sts = { mintTokens: vi.fn() };
+    const redeem = vi.fn();
+    const controller = new AbortController();
+    const reason = new Error('caller already aborted');
+    controller.abort(reason);
+    const request = new Request('https://api.github.com/repos/acme/repo/pulls/42', {
+      headers: { Authorization: `Bearer ${CAPABILITY}` },
+      signal: controller.signal,
+    });
+
+    await expect(
+      handleOutbound(request, {
+        GIT_TOKEN_SERVICE: { redeemGitHubSessionCapability: redeem },
+        STS: sts,
+        STS_BROKER_CALLER_HMAC_KEY: '0'.repeat(48),
+      } as unknown as Cloudflare.Env)
+    ).rejects.toBe(reason);
+    expect(sts.mintTokens).not.toHaveBeenCalled();
+    expect(redeem).not.toHaveBeenCalled();
+    expect(directFetch).not.toHaveBeenCalled();
+  });
 });
 
 describe('handleManagedScmOutbound Bitbucket', () => {
@@ -2338,5 +2368,293 @@ describe('handleManagedScmOutbound container outbound body limit', () => {
     const fields = JSON.stringify(logging.logger.withFields.mock.calls);
     expect(fields).not.toContain('bodyLimitBytes');
     expect(fields).not.toContain('container-outbound-body-limit');
+  });
+});
+
+describe('isolated repository GitHub outbound resilience', () => {
+  const SANDBOX_ID = 'sbx_1';
+  const REPOSITORY = 'owner/repo';
+  const GITHUB_GET_URL = 'https://github.com/owner/repo.git/info/refs?service=git-upload-pack';
+  const GITHUB_POST_URL = 'https://github.com/owner/repo.git/git-upload-pack';
+  const CREDENTIAL = createControlPlaneCredential(SANDBOX_ID, 'github');
+
+  function fixture(
+    resolveCredential: ReturnType<typeof vi.fn> = vi.fn().mockResolvedValue({
+      credential: CAPABILITY,
+    })
+  ) {
+    const redeem = vi.fn().mockResolvedValue({
+      success: true,
+      authorization: REDEEMED_GIT_AUTHORIZATION,
+      readOnly: true,
+      source: 'installation',
+    });
+    const env = {
+      GIT_TOKEN_SERVICE: { redeemGitHubSessionCapability: redeem },
+      SANDBOX_CONTROL: { getByName: vi.fn(() => ({ resolveCredential })) },
+      SANDBOX_CONTAINERS: {
+        idFromName: (id: string) => ({
+          toString: () => (id === SANDBOX_ID ? OUTBOUND_CONTEXT.containerId : `container:${id}`),
+        }),
+        idFromString: (id: string) => id,
+        get: () => ({ outboundCredentialTarget: async () => 'sandbox' }),
+      },
+    } as unknown as Parameters<typeof isolatedRepositoryOutbound>[0]['env'];
+    return {
+      resolveCredential,
+      redeem,
+      outbound: (request: Request) =>
+        isolatedRepositoryOutbound({
+          request,
+          env,
+          ctx: { waitUntil() {} },
+          containerId: OUTBOUND_CONTEXT.containerId,
+          sandboxId: SANDBOX_ID,
+          repository: REPOSITORY,
+        }),
+    };
+  }
+
+  function githubGetRequest(signal?: AbortSignal): Request {
+    return new Request(GITHUB_GET_URL, {
+      headers: { Authorization: basicCredential(CREDENTIAL) },
+      ...(signal ? { signal } : {}),
+    });
+  }
+
+  function githubPostRequest(body: BodyInit, signal?: AbortSignal): Request {
+    return new Request(GITHUB_POST_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: basicCredential(CREDENTIAL),
+        'Content-Type': 'application/x-git-upload-pack-request',
+      },
+      body,
+      ...(signal ? { signal } : {}),
+    });
+  }
+
+  async function flushMicrotasks(): Promise<void> {
+    for (let index = 0; index < 20; index += 1) await Promise.resolve();
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.unstubAllGlobals();
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse('2026-01-01T00:00:00.000Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const withheldHeaderRequests: ReadonlyArray<[string, () => Request]> = [
+    ['GET', () => githubGetRequest()],
+    ['POST', () => githubPostRequest('synthetic-upload-pack')],
+  ];
+  it.each(withheldHeaderRequests)(
+    'returns 504 when an isolated GitHub %s request withholds headers until the deadline',
+    async (_method, makeRequest) => {
+      const canceled = vi.fn();
+      const late = Promise.withResolvers<Response>();
+      const called = Promise.withResolvers<void>();
+      const fetchMock = vi.fn(() => {
+        called.resolve();
+        return late.promise;
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      const { outbound } = fixture();
+      const pending = outbound(makeRequest());
+      await called.promise;
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(ISOLATED_OUTBOUND_TIMEOUT_MS);
+      late.resolve(new Response(new ReadableStream<Uint8Array>({ cancel: canceled })));
+      const response = await pending;
+      await flushMicrotasks();
+
+      expect(response.status).toBe(504);
+      expect(await response.text()).toBe('Egress upstream timeout');
+      expect(canceled).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('returns 504 when a rate-limit retry withholds headers until the isolated deadline', async () => {
+    const canceled = vi.fn();
+    const late = Promise.withResolvers<Response>();
+    const firstCalled = Promise.withResolvers<void>();
+    const secondCalled = Promise.withResolvers<void>();
+    const fetchMock = vi.fn((_request: Request) => {
+      if (fetchMock.mock.calls.length === 1) {
+        firstCalled.resolve();
+        return Promise.resolve(
+          new Response('rate limited', { status: 429, headers: { 'retry-after': '5' } })
+        );
+      }
+      secondCalled.resolve();
+      return late.promise;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { outbound } = fixture();
+    const pending = outbound(githubGetRequest());
+    await firstCalled.promise;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await flushMicrotasks();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await secondCalled.promise;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(ISOLATED_OUTBOUND_TIMEOUT_MS);
+    late.resolve(new Response(new ReadableStream<Uint8Array>({ cancel: canceled })));
+    const response = await pending;
+    await flushMicrotasks();
+
+    expect(response.status).toBe(504);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(canceled).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects with the caller reason when aborted during a rate-limit backoff', async () => {
+    const controller = new AbortController();
+    const reason = new Error('caller cancelled backoff');
+    const firstCalled = Promise.withResolvers<void>();
+    const fetchMock = vi.fn((_request: Request) => {
+      if (fetchMock.mock.calls.length === 1) {
+        firstCalled.resolve();
+        return Promise.resolve(
+          new Response('rate limited', { status: 429, headers: { 'retry-after': '30' } })
+        );
+      }
+      return Promise.resolve(new Response('ok', { status: 200 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { outbound } = fixture();
+    const pending = outbound(githubGetRequest(controller.signal));
+    const rejection = expect(pending).rejects.toBe(reason);
+    await firstCalled.promise;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await flushMicrotasks();
+
+    controller.abort(reason);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await rejection;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops buffering a stalled GitHub upload body when the caller aborts', async () => {
+    const controller = new AbortController();
+    const reason = new Error('caller cancelled upload buffer');
+    const pullStarted = Promise.withResolvers<void>();
+    const stalledBody = new ReadableStream<Uint8Array>({
+      pull() {
+        pullStarted.resolve();
+        return new Promise<never>(() => {});
+      },
+    });
+    const fetchMock = vi.fn(async () => new Response('ok'));
+    vi.stubGlobal('fetch', fetchMock);
+    const { outbound } = fixture();
+    const request = new Request(GITHUB_POST_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: basicCredential(CREDENTIAL),
+        'Content-Type': 'application/x-git-upload-pack-request',
+      },
+      body: stalledBody,
+      duplex: 'half',
+      signal: controller.signal,
+    } as RequestInit);
+    const pending = outbound(request);
+    const rejection = expect(pending).rejects.toBe(reason);
+    await Promise.race([pullStarted.promise, vi.advanceTimersByTimeAsync(0)]);
+
+    controller.abort(reason);
+    await vi.advanceTimersByTimeAsync(SANDBOX_OUTBOUND_BODY_READ_DEADLINE_MS + 1);
+    await rejection;
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not redeem or fetch after a timed-out credential resolution completes late', async () => {
+    const lateCredential = Promise.withResolvers<{ credential: string }>();
+    const resolveStarted = Promise.withResolvers<void>();
+    const resolveCredential = vi.fn(() => {
+      resolveStarted.resolve();
+      return lateCredential.promise;
+    });
+    const fetchMock = vi.fn(async () => new Response('ok'));
+    vi.stubGlobal('fetch', fetchMock);
+    const { outbound, redeem } = fixture(resolveCredential);
+    const pending = outbound(githubGetRequest());
+    await resolveStarted.promise;
+    await vi.advanceTimersByTimeAsync(ISOLATED_OUTBOUND_TIMEOUT_MS + 1);
+
+    lateCredential.resolve({ credential: CAPABILITY });
+    const response = await pending;
+    await flushMicrotasks();
+    expect(response.status).toBe(504);
+    expect(redeem).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a late rate-limit response that arrives after caller abort', async () => {
+    const controller = new AbortController();
+    const reason = new Error('caller cancelled request');
+    const canceled = vi.fn();
+    const late = Promise.withResolvers<Response>();
+    const firstCalled = Promise.withResolvers<void>();
+    const fetchMock = vi.fn((_request: Request) => {
+      if (fetchMock.mock.calls.length === 1) {
+        firstCalled.resolve();
+        return late.promise;
+      }
+      return Promise.resolve(new Response('ok', { status: 200 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { outbound } = fixture();
+    const pending = outbound(githubGetRequest(controller.signal));
+    const rejection = expect(pending).rejects.toBe(reason);
+    await firstCalled.promise;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    controller.abort(reason);
+    late.resolve(
+      new Response(new ReadableStream<Uint8Array>({ cancel: canceled }), {
+        status: 429,
+        headers: { 'retry-after': '0' },
+      })
+    );
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await rejection;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(canceled).toHaveBeenCalledTimes(1);
+  });
+
+  it('replays an eligible GitHub upload-pack POST byte-for-byte after a 429', async () => {
+    const body = new Uint8Array([0x00, 0xff, 0x50, 0x41, 0x43, 0x4b, 0x0a, 0x80, 0x7f]);
+    const seen: Uint8Array[] = [];
+    const firstCalled = Promise.withResolvers<void>();
+    const fetchMock = vi.fn(async (request: Request) => {
+      if (seen.length === 0) firstCalled.resolve();
+      seen.push(new Uint8Array(await request.arrayBuffer()));
+      return seen.length === 1
+        ? new Response('rate limited', { status: 429, headers: { 'retry-after': '0' } })
+        : new Response('ok', { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { outbound } = fixture();
+    const pending = outbound(githubPostRequest(body));
+    await firstCalled.promise;
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const response = await pending;
+
+    expect(response.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(seen).toHaveLength(2);
+    for (const sent of seen) {
+      expect(Buffer.from(sent).equals(Buffer.from(body))).toBe(true);
+    }
   });
 });

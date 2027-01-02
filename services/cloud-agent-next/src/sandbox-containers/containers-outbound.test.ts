@@ -1305,6 +1305,43 @@ describe('isolated repository egress boundary', () => {
     expect(canceled).not.toHaveBeenCalled();
   });
 
+  it('propagates caller cancellation while buffering a stalled rejection body', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const reason = new Error('caller cancelled rejection cleanup');
+    let forwarded: Request | undefined;
+    const readStarted = Promise.withResolvers<void>();
+    const upstream = vi.fn(async (request: Request) => {
+      forwarded = request;
+      request.body?.getReader();
+      return new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            pull() {
+              readStarted.resolve();
+              return new Promise<never>(() => {});
+            },
+          },
+          { highWaterMark: 0 }
+        ),
+        { status: 429 }
+      );
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const { request } = streamingRequest(`${workerUrl}/api/session`, {
+      headers: { Authorization: `Bearer ${runtimeHandle}` },
+      signal: controller.signal,
+    });
+    const pending = worker.fetch(request);
+    const rejection = expect(pending).rejects.toBe(reason);
+    await readStarted.promise;
+    controller.abort(reason);
+    await vi.advanceTimersByTimeAsync(ISOLATED_REJECTED_RESPONSE_TIMEOUT_MS + 1);
+    await rejection;
+    expect(forwarded?.signal.aborted).toBe(true);
+  });
+
   it('bounds buffering an oversized rejection body before aborting an active upload', async () => {
     let forwarded: Request | undefined;
     const upstream = vi.fn(async (request: Request) => {

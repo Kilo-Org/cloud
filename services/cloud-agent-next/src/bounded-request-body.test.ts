@@ -237,4 +237,61 @@ describe('consumeBoundedRequestBodyBytes', () => {
       expect(result?.buffer.byteLength).toBe(0);
     }
   });
+
+  it('stops reading and cancels the body when the caller aborts', async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const cancel = vi.fn();
+      const request = streamRequest(
+        new ReadableStream<Uint8Array>({
+          pull() {
+            return new Promise<never>(() => {});
+          },
+          cancel,
+        })
+      );
+      const pending = consumeBoundedRequestBodyBytes(request, 1024, 30_000, controller.signal);
+      controller.abort(new Error('caller aborted body read'));
+      let settled = false;
+      void pending.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const stoppedWithoutDeadline = settled;
+      if (!stoppedWithoutDeadline) {
+        await vi.advanceTimersByTimeAsync(30_001);
+        await pending;
+      }
+      await pending;
+      await Promise.resolve();
+      expect(stoppedWithoutDeadline).toBe(true);
+      expect(cancel).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('returns undefined when abort races with an already-buffered next chunk', async () => {
+    const controller = new AbortController();
+    let pulls = 0;
+    const request = streamRequest(
+      new ReadableStream<Uint8Array>({
+        pull(streamController) {
+          pulls += 1;
+          if (pulls === 1) {
+            streamController.enqueue(new Uint8Array([1]));
+            return;
+          }
+          controller.abort(new Error('caller aborted between chunks'));
+          streamController.enqueue(new Uint8Array([2]));
+          streamController.close();
+        },
+      })
+    );
+
+    await expect(
+      consumeBoundedRequestBodyBytes(request, 1024, 30_000, controller.signal)
+    ).resolves.toBeUndefined();
+  });
 });

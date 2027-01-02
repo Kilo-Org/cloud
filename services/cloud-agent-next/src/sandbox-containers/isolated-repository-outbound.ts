@@ -72,10 +72,11 @@ function cancelUnreadRequestBody(request: Request): void {
   cancelUnreadBody(request.body, request.bodyUsed);
 }
 
-async function bufferRejectedResponse(response: Response): Promise<Response> {
+async function bufferRejectedResponse(response: Response, signal: AbortSignal): Promise<Response> {
   if (!response.body) return response;
   const read = await readBoundedBody(response.body, ISOLATED_REJECTED_RESPONSE_MAX_BYTES, {
     deadlineMs: ISOLATED_REJECTED_RESPONSE_TIMEOUT_MS,
+    signal,
   });
   if (read.ok) {
     return new Response(read.bytes, {
@@ -84,6 +85,7 @@ async function bufferRejectedResponse(response: Response): Promise<Response> {
       headers: response.headers,
     });
   }
+  if (read.reason === 'aborted') throw callerAbortReason(signal);
   const headers = new Headers(response.headers);
   headers.delete('Content-Length');
   headers.delete('Content-Encoding');
@@ -103,7 +105,7 @@ async function cleanRejectedResponse(
   if (body?.locked) {
     try {
       if (response.status >= 400 && response.body) {
-        return await bufferRejectedResponse(response);
+        return await bufferRejectedResponse(response, forwardedRequest.signal);
       }
       return response;
     } finally {
@@ -162,18 +164,23 @@ async function forwardWithTimeout(
   // A blackholed backend can still settle after we stop waiting for headers.
   void operation.catch(() => {});
 
+  let response: Response | undefined;
   try {
-    const response = await Promise.race([operation, timeout, aborted]);
+    response = await Promise.race([operation, timeout, aborted]);
     stopWaitingForHeaders();
     if (response.status >= 300)
       return await cleanRejectedResponse(response, forwardedRequest, uploadController);
     return response;
   } catch (error) {
     stopWaitingForHeaders();
-    void operation.then(
-      response => releaseLateResponse(response),
-      () => {}
-    );
+    if (response === undefined) {
+      void operation.then(
+        lateResponse => releaseLateResponse(lateResponse),
+        () => {}
+      );
+    } else {
+      releaseLateResponse(response);
+    }
     cancelUnreadBody(forwardedRequest.body, forwardedRequest.bodyUsed);
     if (callerSignal.aborted) {
       throw error === timeoutError ? callerAbortReason(callerSignal) : error;
@@ -281,27 +288,15 @@ export async function isolatedRepositoryOutbound(input: {
     for (const [name, value] of Object.entries(traceHeaders(traceContext))) {
       headers.set(name, value);
     }
-    const uploadController = new AbortController();
-    const managedRequest = new Request(request, {
-      headers,
-      redirect: 'manual',
-      signal: AbortSignal.any([request.signal, uploadController.signal]),
-    });
-    try {
-      response = await handleManagedScmOutbound(managedRequest, env, {
+    const managedRequest = new Request(request, { headers, redirect: 'manual' });
+    response = await forwardWithTimeout(managedRequest, ISOLATED_OUTBOUND_TIMEOUT_MS, candidate =>
+      handleManagedScmOutbound(candidate, env, {
         containerId,
         credentialTarget: 'sandbox',
         executionCtx: ctx,
         requireReadOnlyGitHub: true,
-      });
-    } catch (error) {
-      uploadController.abort();
-      cancelUnreadRequestBody(managedRequest);
-      throw error;
-    }
-    if (response.status >= 300) {
-      response = await cleanRejectedResponse(response, managedRequest, uploadController);
-    }
+      })
+    );
   } else {
     const workerOrigin = isolatedRepositoryWorkerOrigin(env.WORKER_URL);
     const controlPath = `/sandbox-control/${encodeURIComponent(sandboxId)}`;

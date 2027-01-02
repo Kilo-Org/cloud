@@ -398,45 +398,34 @@ describe('agent memories storage', () => {
       createdAt: baseInput.createdAt + 1,
       text: 'removable marker memory',
     });
-    await searchAgentMemories(await loadAgentMemories(storage), 'unchanged');
+    searchAgentMemories(await loadAgentMemories(storage), 'unchanged');
 
-    const originalToLowerCase = String.prototype.toLowerCase;
-    const lowerCased: string[] = [];
-    const toLowerCase = vi.spyOn(String.prototype, 'toLowerCase').mockImplementation(function (
-      this: string
-    ) {
-      lowerCased.push(this);
-      return originalToLowerCase.call(this);
-    });
-
-    const tokenized = (memory: AgentMemory): boolean =>
-      lowerCased.some(value => value.includes(memory.text));
-
+    const toLowerCase = vi.spyOn(String.prototype, 'toLowerCase');
     try {
-      lowerCased.length = 0;
       const added = await addAgentMemory(storage, {
         ...baseInput,
         createdAt: baseInput.createdAt + 2,
         text: 'fresh added memory',
       });
-      await searchAgentMemories(await loadAgentMemories(storage), 'unchanged');
-      expect(tokenized(keep)).toBe(false);
-      expect(tokenized(doomed)).toBe(false);
-      expect(tokenized(added)).toBe(true);
+      searchAgentMemories(await loadAgentMemories(storage), 'unchanged');
+      // Query tokenization plus only the newly added memory.
+      // eslint-disable-next-line vitest/prefer-called-times -- Exact tokenization count is the assertion.
+      expect(toLowerCase).toHaveBeenCalledTimes(2);
 
-      lowerCased.length = 0;
+      toLowerCase.mockClear();
       await deleteAgentMemory(storage, doomed.id);
-      await searchAgentMemories(await loadAgentMemories(storage), 'unchanged');
-      expect(tokenized(keep)).toBe(false);
-      expect(tokenized(doomed)).toBe(false);
+      searchAgentMemories(await loadAgentMemories(storage), 'unchanged');
+      // Query tokenization only; keep and added stay cached.
+      // eslint-disable-next-line vitest/prefer-called-once -- Query tokenization is the only call.
+      expect(toLowerCase).toHaveBeenCalledTimes(1);
 
-      lowerCased.length = 0;
+      toLowerCase.mockClear();
       const updatedKeep: AgentMemory = { ...keep, text: 'updated related token memory' };
       await saveAgentMemories(storage, [updatedKeep, added]);
-      await searchAgentMemories(await loadAgentMemories(storage), 'updated');
-      expect(tokenized(keep)).toBe(false);
-      expect(tokenized(added)).toBe(false);
-      expect(tokenized(updatedKeep)).toBe(true);
+      searchAgentMemories(await loadAgentMemories(storage), 'updated');
+      // Query tokenization plus only the edited memory.
+      // eslint-disable-next-line vitest/prefer-called-times -- Exact tokenization count is the assertion.
+      expect(toLowerCase).toHaveBeenCalledTimes(2);
     } finally {
       toLowerCase.mockRestore();
     }
@@ -473,22 +462,10 @@ describe('agent memories storage', () => {
       createdAt: baseInput.createdAt + 5,
       text: 'deleted target memory',
     });
-    await searchAgentMemories(await loadAgentMemories(storage), 'target');
+    searchAgentMemories(await loadAgentMemories(storage), 'target');
 
-    const originalToLowerCase = String.prototype.toLowerCase;
-    const lowerCased: string[] = [];
-    const toLowerCase = vi.spyOn(String.prototype, 'toLowerCase').mockImplementation(function (
-      this: string
-    ) {
-      lowerCased.push(this);
-      return originalToLowerCase.call(this);
-    });
-
-    const tokenized = (memory: AgentMemory): boolean =>
-      lowerCased.some(value => value.includes(memory.text));
-
+    const toLowerCase = vi.spyOn(String.prototype, 'toLowerCase');
     try {
-      lowerCased.length = 0;
       await saveAgentMemories(storage, [
         untouched,
         { ...noteChanged, note: 'updated note' },
@@ -496,16 +473,16 @@ describe('agent memories storage', () => {
         { ...createdAtChanged, createdAt: createdAtChanged.createdAt + 100 },
         { ...truncatedChanged, truncated: true },
       ]);
-      await searchAgentMemories(await loadAgentMemories(storage), 'target');
-      expect(tokenized(untouched)).toBe(false);
-      expect(tokenized(noteChanged)).toBe(true);
-      expect(tokenized(urlChanged)).toBe(true);
-      expect(tokenized(createdAtChanged)).toBe(true);
-      expect(tokenized(truncatedChanged)).toBe(true);
+      searchAgentMemories(await loadAgentMemories(storage), 'target');
+      // Query tokenization plus the four edited memories; untouched stays cached.
+      // eslint-disable-next-line vitest/prefer-called-times -- Exact tokenization count is the assertion.
+      expect(toLowerCase).toHaveBeenCalledTimes(5);
 
-      lowerCased.length = 0;
-      await searchAgentMemories([doomed], 'target');
-      expect(tokenized(doomed)).toBe(true);
+      toLowerCase.mockClear();
+      searchAgentMemories([doomed], 'target');
+      // Query tokenization plus the deleted memory, proving its tokens were invalidated.
+      // eslint-disable-next-line vitest/prefer-called-times -- Exact tokenization count is the assertion.
+      expect(toLowerCase).toHaveBeenCalledTimes(2);
     } finally {
       toLowerCase.mockRestore();
     }
@@ -517,23 +494,21 @@ describe('agent memories storage', () => {
       ...baseInput,
       text: 'explicit invalidation marker',
     });
-    await searchAgentMemories([memory], 'explicit');
+    searchAgentMemories([memory], 'explicit');
 
-    const originalToLowerCase = String.prototype.toLowerCase;
-    let tokenized = false;
-    const toLowerCase = vi.spyOn(String.prototype, 'toLowerCase').mockImplementation(function (
-      this: string
-    ) {
-      if (this.includes(memory.text)) {
-        tokenized = true;
-      }
-      return originalToLowerCase.call(this);
-    });
-
+    const toLowerCase = vi.spyOn(String.prototype, 'toLowerCase');
     try {
+      searchAgentMemories([memory], 'explicit');
+      // Query tokenization only; the memory tokens are cached.
+      // eslint-disable-next-line vitest/prefer-called-once -- Query tokenization is the only call.
+      expect(toLowerCase).toHaveBeenCalledTimes(1);
+
+      toLowerCase.mockClear();
       invalidateAgentMemoriesCache(storage);
-      await searchAgentMemories([memory], 'explicit');
-      expect(tokenized).toBe(true);
+      searchAgentMemories([memory], 'explicit');
+      // Query tokenization plus the freshly invalidated memory.
+      // eslint-disable-next-line vitest/prefer-called-times -- Exact tokenization count is the assertion.
+      expect(toLowerCase).toHaveBeenCalledTimes(2);
     } finally {
       toLowerCase.mockRestore();
     }

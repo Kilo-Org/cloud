@@ -333,7 +333,11 @@ describe('autoTopUp', () => {
     });
 
     it('does nothing when balance is above threshold', async () => {
-      const balanceAboveThreshold = toMicrodollars(AUTO_TOP_UP_THRESHOLD_DOLLARS + 10);
+      const balanceAboveThreshold = toMicrodollars(ORG_AUTO_TOP_UP_THRESHOLD_DOLLARS + 10);
+      await db
+        .update(organizations)
+        .set({ auto_top_up_enabled: true })
+        .where(eq(organizations.id, testOrg.id));
       const org = {
         id: testOrg.id,
         auto_top_up_enabled: true,
@@ -341,6 +345,7 @@ describe('autoTopUp', () => {
         microdollars_used: 0,
       };
 
+      jest.mocked(sendAutoTopUpFailedEmail).mockClear();
       await maybePerformOrganizationAutoTopUp(org);
 
       // Verify no config was created (no lock acquired)
@@ -348,6 +353,11 @@ describe('autoTopUp', () => {
         where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
       });
       expect(config).toBeUndefined();
+      const updatedOrg = await db.query.organizations.findFirst({
+        where: eq(organizations.id, testOrg.id),
+      });
+      expect(updatedOrg?.auto_top_up_enabled).toBe(true);
+      expect(sendAutoTopUpFailedEmail).not.toHaveBeenCalled();
     });
 
     it('disables auto-top-up when no config exists (no payment method saved)', async () => {

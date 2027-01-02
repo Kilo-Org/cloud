@@ -11,7 +11,7 @@ import {
 import { base64url } from 'jose';
 import { errorFields } from '../audit/maintenance';
 import { byteaParameter } from '../bff/session-queries';
-import { createIdentityStoreSession, withIdentityStore } from '../db/client';
+import { createIdentityStoreSession } from '../db/client';
 import { jsonResponse } from '../responses';
 import { sandboxSessionBinding } from '../sso-authority/prefetch';
 import { resolveOrgAuthorityOrNull, type OrgAuthorityAnswer } from '../sso-authority/ports';
@@ -22,7 +22,13 @@ import {
   readLocalCredentialRequest,
   type LocalCredentialDeps,
 } from './request';
-import { issueRuntimeHandle, verifyRuntimeHandle } from './runtime-handle-store';
+import {
+  issueRuntimeHandle,
+  readRuntimeHandleForVerify,
+  recheckRuntimeHandle,
+  runtimeHandleAuthorityAllowed,
+  runtimeHandleClaims,
+} from './runtime-handle-store';
 
 // The JWT-shaped projection preserves transport classification by audience; it is not a JWT
 // signature. UTS backs the opaque final component and checks the full canonical projection.
@@ -107,11 +113,25 @@ export async function handleRuntimeHandleRequest(
     if (secret === null) return refused();
     const hash = await sha256(secret);
     stage = 'verify_handle';
-    const claims = await withIdentityStore(connectionString, deps.context, store =>
-      store.drizzle(db =>
-        verifyRuntimeHandle(db, deps.ports, byteaParameter(hash), input.data.expiryOnly === true)
-      )
-    );
+    const expiryOnly = input.data.expiryOnly === true;
+    const hashParam = byteaParameter(hash);
+    const session = createIdentityStoreSession(connectionString, deps.context);
+    const claims = await session.scope(async () => {
+      const row = await session.access(store =>
+        store.drizzle(db => readRuntimeHandleForVerify(db, hashParam, expiryOnly))
+      );
+      if (row === null) return null;
+      if (expiryOnly || row.orgId === null)
+        return runtimeHandleClaims(row.binding, row.accountId, row.orgId);
+      session.release();
+      stage = 'org_authority';
+      const authority = await resolveOrgAuthorityOrNull(deps.ports, row.accountId, row.orgId);
+      if (!runtimeHandleAuthorityAllowed(authority)) return null;
+      stage = 'verify_handle';
+      return await session.access(store =>
+        store.drizzle(db => recheckRuntimeHandle(db, hashParam, row, authority))
+      );
+    });
     stage = 'crypto';
     if (!claims || project(claims, secret) !== input.data.credential) return refused();
     return jsonResponse(claims, 200);

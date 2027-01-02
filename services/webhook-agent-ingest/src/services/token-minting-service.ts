@@ -7,8 +7,9 @@ import {
   getWorkerDb,
   findUserForToken,
   findCreatorExecutionAuthorization,
-  organizationExists,
+  findOrgBotTokenLookup,
   ensureBotUserForOrg,
+  type BotUserForToken,
   type WorkerDb,
 } from '../db/queries.js';
 import { logger } from '../util/logger.js';
@@ -32,6 +33,10 @@ type MintTokenResult = {
   userId: string;
   isBot: boolean;
 };
+
+function hasUsablePepper(pepper: string | null): pepper is string {
+  return pepper != null && pepper.trim().length > 0;
+}
 
 export class CreatorExecutionAuthorizationError extends Error {}
 export class PersonalExecutionAuthorizationError extends Error {}
@@ -139,14 +144,33 @@ export class TokenMintingService {
         isBot: false,
       };
     } else if (params.orgId) {
-      logger.info('Token minting: checking org exists', { orgId: params.orgId });
-      const orgExists = await organizationExists(db, params.orgId);
-      if (!orgExists) {
+      logger.info('Token minting: looking up organization bot', { orgId: params.orgId });
+      const lookup = await findOrgBotTokenLookup(db, params.orgId);
+      if (!lookup) {
         throw new Error(`Organization not found: ${params.orgId}`);
       }
 
-      logger.info('Token minting: ensuring bot user', { orgId: params.orgId });
-      const botUser = await ensureBotUserForOrg(db, params.orgId);
+      let botUser: BotUserForToken;
+      if (lookup.botUser) {
+        if (isBlockedAccount(lookup.botUser)) {
+          throw new Error('Webhook bot user is blocked');
+        }
+        if (lookup.isDirectMember && hasUsablePepper(lookup.botUser.api_token_pepper)) {
+          botUser = {
+            id: lookup.botUser.id,
+            api_token_pepper: lookup.botUser.api_token_pepper,
+            blocked_at: lookup.botUser.blocked_at,
+            blocked_reason: lookup.botUser.blocked_reason,
+          };
+        } else {
+          logger.info('Token minting: ensuring bot user', { orgId: params.orgId });
+          botUser = await ensureBotUserForOrg(db, params.orgId);
+        }
+      } else {
+        logger.info('Token minting: ensuring bot user', { orgId: params.orgId });
+        botUser = await ensureBotUserForOrg(db, params.orgId);
+      }
+
       if (isBlockedAccount(botUser)) {
         throw new Error('Webhook bot user is blocked');
       }

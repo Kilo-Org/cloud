@@ -30,6 +30,7 @@ import { sessionCacheDigest } from '../session-cache';
 import type { ClaudeBillingOwner } from './owner';
 import { CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS } from './payer-state-invalidation';
 import {
+  claudeBillingOwnerKey,
   clearClaudeBillingRefusal,
   markClaudeBillingUnavailable,
   recordClaudeBillingRefusal,
@@ -214,6 +215,15 @@ describe('Claude billing refusal cache invalidation', () => {
     });
     mockedAfter.mockReset();
     resetClaudeBillingPayerStateCacheForTest();
+  });
+
+  it('keys organization owners without regard to identifier casing', () => {
+    const upper = { kind: 'organization', organizationId: 'ORG-ABC' } as const;
+    const lower = { kind: 'organization', organizationId: 'org-abc' } as const;
+
+    expect(claudeBillingOwnerKey(upper)).toBe('org:org-abc');
+    expect(claudeBillingOwnerKey(lower)).toBe('org:org-abc');
+    expect(claudeBillingOwnerKey(upper)).toBe(claudeBillingPayerStateOwnerKey(upper));
   });
 
   it('recordClaudeBillingRefusal invalidates only the payer scopes', async () => {

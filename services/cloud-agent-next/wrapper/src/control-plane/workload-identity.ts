@@ -279,6 +279,58 @@ export async function runWorkloadGit(
   }
 }
 
+type PinnedPathVisitor = {
+  allowedUid?: number;
+  visitRoot: (fd: number) => void;
+  visitDirectory: (fd: number) => void;
+  visitLeaf: (parentFd: number, segment: string, lexicalParent: string) => void;
+};
+
+/**
+ * Pins `stopAt` and walks `target` one segment at a time with descriptor-pinned
+ * `openat` (`O_NOFOLLOW`), handing each directory and the leaf to `visitor` and
+ * closing every descriptor exactly once.
+ */
+function visitPinnedPath(
+  resolvedStop: string,
+  resolvedTarget: string,
+  visitor: PinnedPathVisitor
+): void {
+  const { allowedUid } = visitor;
+  const stopPin = pinTrustedHome(resolvedStop, allowedUid === undefined ? {} : { allowedUid });
+  let currentFd = stopPin.fd;
+  let currentPath = stopPin.path;
+  try {
+    visitor.visitRoot(currentFd);
+    const relative = path.relative(resolvedStop, resolvedTarget);
+    if (relative === '') return;
+    const segments = relative.split(path.sep).filter(segment => segment.length > 0);
+    for (let index = 0; index < segments.length; index += 1) {
+      const segment = segments[index];
+      const isLeaf = index === segments.length - 1;
+      if (isLeaf) {
+        visitor.visitLeaf(currentFd, segment, currentPath);
+        return;
+      }
+      const nextFd = openTrustedChildDirectory(
+        currentFd,
+        segment,
+        allowedUid === undefined
+          ? { lexicalParent: currentPath }
+          : { lexicalParent: currentPath, allowedUid }
+      );
+      if (nextFd === null) return;
+      if (currentFd !== stopPin.fd) closePinnedDescriptor(currentFd);
+      currentFd = nextFd;
+      currentPath = path.join(currentPath, segment);
+      visitor.visitDirectory(currentFd);
+    }
+  } finally {
+    if (currentFd !== stopPin.fd) closePinnedDescriptor(currentFd);
+    closePinnedDescriptor(stopPin.fd);
+  }
+}
+
 /**
  * Assigns ownership of `target` (without following symlinks) and each parent
  * directory from `stopAt` down to `target` using descriptor-pinned `openat`
@@ -297,39 +349,19 @@ export async function chownPathToWorkload(
     throw new Error(`Refusing chown outside root ${resolvedStop}`);
   }
   const owner = { uid: identity.uid, gid: identity.gid };
-  const stopPin = pinTrustedHome(resolvedStop, { allowedUid: identity.uid });
-  let currentFd = stopPin.fd;
-  let currentPath = stopPin.path;
-  try {
-    fs.fchownSync(currentFd, owner.uid, owner.gid);
-    const relative = path.relative(resolvedStop, resolvedTarget);
-    if (relative === '') return;
-    const segments = relative.split(path.sep).filter(segment => segment.length > 0);
-    for (let index = 0; index < segments.length; index += 1) {
-      const segment = segments[index];
-      const isLeaf = index === segments.length - 1;
-      if (isLeaf) {
-        try {
-          chownTrustedEntryAt(currentFd, segment, owner);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        }
-        return;
+  const setOwner = (fd: number) => fs.fchownSync(fd, owner.uid, owner.gid);
+  visitPinnedPath(resolvedStop, resolvedTarget, {
+    allowedUid: identity.uid,
+    visitRoot: setOwner,
+    visitDirectory: setOwner,
+    visitLeaf: (parentFd, segment) => {
+      try {
+        chownTrustedEntryAt(parentFd, segment, owner);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }
-      const nextFd = openTrustedChildDirectory(currentFd, segment, {
-        lexicalParent: currentPath,
-        allowedUid: identity.uid,
-      });
-      if (nextFd === null) return;
-      if (currentFd !== stopPin.fd) closePinnedDescriptor(currentFd);
-      currentFd = nextFd;
-      currentPath = path.join(currentPath, segment);
-      fs.fchownSync(currentFd, owner.uid, owner.gid);
-    }
-  } finally {
-    if (currentFd !== stopPin.fd) closePinnedDescriptor(currentFd);
-    closePinnedDescriptor(stopPin.fd);
-  }
+    },
+  });
 }
 
 /**
@@ -351,53 +383,34 @@ export async function grantWorkloadReadAccess(
   if (resolvedTarget !== resolvedStop && !resolvedTarget.startsWith(`${resolvedStop}${path.sep}`)) {
     throw new Error(`Refusing group read grant outside root ${resolvedStop}`);
   }
-  const stopPin = pinTrustedHome(resolvedStop);
-  let currentFd = stopPin.fd;
-  let currentPath = stopPin.path;
-  try {
-    fs.fchownSync(currentFd, 0, identity.gid);
-    fs.fchmodSync(currentFd, 0o750);
-    const relative = path.relative(resolvedStop, resolvedTarget);
-    if (relative === '') return;
-    const segments = relative.split(path.sep).filter(segment => segment.length > 0);
-    for (let index = 0; index < segments.length; index += 1) {
-      const segment = segments[index];
-      const isLeaf = index === segments.length - 1;
-      if (isLeaf) {
-        let leafFd: number;
-        try {
-          leafFd = openTrustedFileAt(currentFd, segment, {
-            mode: 'read',
-            lexicalParent: currentPath,
-          });
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-          throw error;
-        }
-        try {
-          const st = fs.fstatSync(leafFd);
-          const nextMode = (st.mode & 0o100) !== 0 ? 0o750 : 0o640;
-          fs.fchownSync(leafFd, 0, identity.gid);
-          fs.fchmodSync(leafFd, nextMode);
-        } finally {
-          closePinnedDescriptor(leafFd);
-        }
-        return;
+  const setReadableDirectory = (fd: number) => {
+    fs.fchownSync(fd, 0, identity.gid);
+    fs.fchmodSync(fd, 0o750);
+  };
+  visitPinnedPath(resolvedStop, resolvedTarget, {
+    visitRoot: setReadableDirectory,
+    visitDirectory: setReadableDirectory,
+    visitLeaf: (parentFd, segment, lexicalParent) => {
+      let leafFd: number;
+      try {
+        leafFd = openTrustedFileAt(parentFd, segment, {
+          mode: 'read',
+          lexicalParent,
+        });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+        throw error;
       }
-      const nextFd = openTrustedChildDirectory(currentFd, segment, {
-        lexicalParent: currentPath,
-      });
-      if (nextFd === null) return;
-      if (currentFd !== stopPin.fd) closePinnedDescriptor(currentFd);
-      currentFd = nextFd;
-      currentPath = path.join(currentPath, segment);
-      fs.fchownSync(currentFd, 0, identity.gid);
-      fs.fchmodSync(currentFd, 0o750);
-    }
-  } finally {
-    if (currentFd !== stopPin.fd) closePinnedDescriptor(currentFd);
-    closePinnedDescriptor(stopPin.fd);
-  }
+      try {
+        const st = fs.fstatSync(leafFd);
+        const nextMode = (st.mode & 0o100) !== 0 ? 0o750 : 0o640;
+        fs.fchownSync(leafFd, 0, identity.gid);
+        fs.fchmodSync(leafFd, nextMode);
+      } finally {
+        closePinnedDescriptor(leafFd);
+      }
+    },
+  });
 }
 
 /** Creates the workload HOME and gives it to the workload identity. */

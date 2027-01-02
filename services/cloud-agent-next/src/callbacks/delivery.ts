@@ -10,6 +10,7 @@ import {
   CALLBACK_DELIVERY_ATTEMPT_HEADER,
   CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER,
 } from '@kilocode/worker-utils/callback-delivery-attempt';
+import { fetchWithTimeout, withTimeoutSignal } from '@kilocode/worker-utils';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from '../cloud-agent-authority.js';
 import type {
   CallbackDeliveryIdentity,
@@ -163,14 +164,13 @@ async function deliverToTarget(
         trace
       ),
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
       // A redirect would carry the target's headers (service credentials) to
       // another URL, so it counts as a non-2xx answer, never as a hop to follow.
       // Targets must be final https URLs; a moved host must be updated where it
       // is registered.
       redirect: 'manual',
     };
-    const response = await fetch(target.url, requestInit);
+    const response = await fetchWithTimeout(fetch, target.url, requestInit, DELIVERY_TIMEOUT_MS);
     const movedTo = redirectOrigin(response, target.url);
     // A challenge refuses this Worker's credential (an expired token, a grant or receiver switch
     // not live yet), not the callback itself: redeliver it like a 5xx.
@@ -224,19 +224,22 @@ async function deliverSecurityCallback(
   if (!attempt.success) {
     return { ok: false, status: 400, error: 'Invalid security callback binding target' };
   }
-  if (!env.SECURITY_AUTO_ANALYSIS) {
+  const binding = env.SECURITY_AUTO_ANALYSIS;
+  if (!binding) {
     return { ok: false, error: 'Security callback binding unavailable' };
   }
   try {
     const body: SecurityCallbackDelivery = { target: attempt.data, payload };
-    const response = await env.SECURITY_AUTO_ANALYSIS.fetch(
-      new Request(`https://security-auto-analysis${SECURITY_CALLBACK_BINDING_PATH}`, {
-        method: 'POST',
-        headers: withTraceHeaders({ 'Content-Type': 'application/json' }, trace),
-        body: JSON.stringify(body),
-        redirect: 'manual',
-        signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
-      })
+    const response = await withTimeoutSignal(DELIVERY_TIMEOUT_MS, signal =>
+      binding.fetch(
+        new Request(`https://security-auto-analysis${SECURITY_CALLBACK_BINDING_PATH}`, {
+          method: 'POST',
+          headers: withTraceHeaders({ 'Content-Type': 'application/json' }, trace),
+          body: JSON.stringify(body),
+          redirect: 'manual',
+          signal,
+        })
+      )
     );
     const { status } = response;
     cancelUnreadBody(response);

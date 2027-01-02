@@ -68,10 +68,18 @@ export type AttestationGateDeps = {
   store: AttestationAccess;
   /** Ends a request session's held store connection before external HTTP calls. */
   releaseStore?: () => void;
-  /** The codes whose attestation this isolate verifies now. */
-  inFlight: Set<string>;
+  /** The codes whose attestation this isolate verifies now, with when each attempt started. */
+  inFlight: Map<string, InFlightAttestation>;
   now: () => number;
 };
+
+/**
+ * How long an isolate holds a code in `inFlight`: the durable claim lease enforced by
+ * `guard_attestation_claim` and `claimCodeAttestation`.
+ */
+export const ATTESTATION_IN_FLIGHT_LEASE_MS = 15_000;
+
+export type InFlightAttestation = { startedAt: number };
 
 /**
  * `unattested_development` carries the store for the exempt statement, which the exchange
@@ -85,7 +93,7 @@ export type AttestationService =
   | { kind: 'verified'; gate: AttestationGateDeps };
 
 /** Codes in verification, per isolate. */
-const inFlight = new Set<string>();
+const inFlight = new Map<string, InFlightAttestation>();
 
 type IsolatePolicy =
   | { kind: 'refused'; problems: readonly AttestProblem[] }
@@ -600,19 +608,39 @@ async function runGate(
 }
 
 /** The attestation step of one code exchange: `exchange` once the code is attested. */
+function pruneInFlight(deps: AttestationGateDeps): void {
+  const now = deps.now();
+  for (const [key, entry] of deps.inFlight) {
+    if (now - entry.startedAt >= ATTESTATION_IN_FLIGHT_LEASE_MS) deps.inFlight.delete(key);
+  }
+}
+
 export async function attestCodeExchange(
   params: Params,
   code: AttestedCode,
-  deps: AttestationGateDeps
+  deps: AttestationGateDeps,
+  signal?: AbortSignal
 ): Promise<GateOutcome> {
   const proof = readProof(params);
   if (proof instanceof Response) return proof;
+  pruneInFlight(deps);
+  if (signal?.aborted) return temporarilyUnavailable();
   if (deps.inFlight.has(code.code)) return temporarilyUnavailable();
-  deps.inFlight.add(code.code);
+  const entry: InFlightAttestation = { startedAt: deps.now() };
+  deps.inFlight.set(code.code, entry);
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    signal?.removeEventListener('abort', onAbort);
+    if (deps.inFlight.get(code.code) === entry) deps.inFlight.delete(code.code);
+  };
+  const onAbort = () => release();
+  signal?.addEventListener('abort', onAbort, { once: true });
   try {
     return await runGate(proof, code, deps);
   } finally {
-    deps.inFlight.delete(code.code);
+    release();
   }
 }
 

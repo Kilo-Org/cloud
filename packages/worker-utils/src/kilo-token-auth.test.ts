@@ -674,6 +674,39 @@ describe('verifyKiloBearerAgainstCurrentPepper', () => {
     expect(refusals).toEqual(['payload_refused']);
   });
 
+  it('awaits an async pre-lookup admission predicate before account lookups and reports refusal', async () => {
+    const { token } = await signKiloToken({
+      userId: 'user-xyz-789',
+      pepper: 'pepper-current',
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: 3600,
+      env: 'production',
+    });
+    let lookupCount = 0;
+    const refusals: string[] = [];
+    const allowVerifiedPayload = vi.fn(async () => false);
+
+    await expect(
+      verifyKiloBearerAgainstCurrentPepper({
+        token,
+        nextAuthSecret: TEST_JWT_SECRET,
+        workerEnv: 'production',
+        connectionString: 'postgres://test',
+        getUserPepper: async (...args) => {
+          lookupCount++;
+          return getUserPepper(...args);
+        },
+        allowVerifiedPayload,
+        onRefusal: reason => refusals.push(reason),
+      })
+    ).resolves.toBeNull();
+    expect(allowVerifiedPayload).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kiloUserId: 'user-xyz-789', env: 'production' })
+    );
+    expect(lookupCount).toBe(0);
+    expect(refusals).toEqual(['payload_refused']);
+  });
+
   it('forwards verified organizationId and cloudAgentAuthority claims', async () => {
     const now = new Date();
     const expiresAt = Math.floor(now.getTime() / 1000) + 3600;

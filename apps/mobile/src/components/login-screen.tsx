@@ -244,7 +244,6 @@ export function LoginScreen() {
               setPhase({ kind: 'idle' });
             }}
             pendingLink={pendingLink}
-            pendingLinkRefused={false}
             onPendingLink={updatePendingLink}
             onClearPendingLink={() => {
               updatePendingLink(null);

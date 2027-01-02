@@ -23,6 +23,16 @@ const mockRouterReplace = jest.fn();
 const mockRouterPush = jest.fn();
 let mockSearchParams = new URLSearchParams();
 let mockAuditReportResult: SecurityAgentAuditReport | null = null;
+let mockAuditReportPending: Promise<{ status: 'ok'; report: SecurityAgentAuditReport }> | null =
+  null;
+const AUDIT_REPORT_QUERY_PATH = ['securityAgent', 'getAuditReport'] as const;
+const ORG_AUDIT_REPORT_QUERY_PATH = ['organizations', 'securityAgent', 'getAuditReport'] as const;
+const mockAuditReportSignals = new Map<string, AbortSignal>();
+let mockUtsStatus: {
+  status: 'authenticated' | 'unauthenticated' | 'loading';
+  identityReset?: number;
+  viewerUser?: { id: string };
+} | null = null;
 
 const mockSecurityAgentState = {
   isOrg: false,
@@ -30,12 +40,30 @@ const mockSecurityAgentState = {
   canViewAuditReport: true,
 };
 
-function mockAuditReportProcedure() {
+function auditReportSignalKey(path: readonly string[], input: Record<string, unknown> | undefined) {
+  return JSON.stringify([path, input ?? null]);
+}
+
+function getAuditReportSignal(
+  path: readonly string[],
+  input: Record<string, unknown> | undefined
+): AbortSignal | null {
+  return mockAuditReportSignals.get(auditReportSignalKey(path, input)) ?? null;
+}
+
+function mockAuditReportProcedure(path: readonly string[]) {
+  const queryKey = (input?: Record<string, unknown>) =>
+    input === undefined ? [path] : [path, { input, type: 'query' }];
   return {
+    queryKey,
     queryOptions: (input: Record<string, unknown>) => ({
-      queryKey: ['mock-getAuditReport', input],
-      queryFn: async () => {
+      queryKey: queryKey(input),
+      queryFn: async ({ signal }: { signal?: AbortSignal } = {}) => {
         mockAuditReportCalls.push(input);
+        if (signal) {
+          mockAuditReportSignals.set(auditReportSignalKey(path, input), signal);
+        }
+        if (mockAuditReportPending) return mockAuditReportPending;
         return mockAuditReportResult
           ? { status: 'ok' as const, report: mockAuditReportResult }
           : { status: 'query_failed' as const };
@@ -45,8 +73,12 @@ function mockAuditReportProcedure() {
 }
 
 const mockTrpc = {
-  securityAgent: { getAuditReport: mockAuditReportProcedure() },
-  organizations: { securityAgent: { getAuditReport: mockAuditReportProcedure() } },
+  securityAgent: { getAuditReport: mockAuditReportProcedure(AUDIT_REPORT_QUERY_PATH) },
+  organizations: {
+    securityAgent: {
+      getAuditReport: mockAuditReportProcedure(ORG_AUDIT_REPORT_QUERY_PATH),
+    },
+  },
 };
 
 jest.mock('next/navigation', () => ({
@@ -62,6 +94,9 @@ jest.mock('@/lib/trpc/utils', () => ({
 }));
 jest.mock('@/components/security-agent/SecurityAgentContext', () => ({
   useSecurityAgent: () => mockSecurityAgentState,
+}));
+jest.mock('@/components/auth/uts-browser-status-context', () => ({
+  useUtsBrowserStatus: () => mockUtsStatus,
 }));
 jest.mock(
   'lucide-react',
@@ -1360,5 +1395,342 @@ describe('audit report pagination rendering', () => {
     );
 
     expect(harness.container.querySelector('button[aria-label="Next findings page"]')).toBeNull();
+  });
+});
+
+describe('audit report session retirement', () => {
+  const RANGE = 'startDate=2026-06-01&endDate=2026-06-15';
+  const PEER_SIGN_OUT = JSON.stringify({
+    event: 'session',
+    data: { trigger: 'signout' },
+    timestamp: 1764331200,
+  });
+  let activeCleanup: (() => Promise<void>) | undefined;
+
+  beforeEach(() => {
+    mockAuditReportCalls.length = 0;
+    mockAuditReportPending = null;
+    mockAuditReportSignals.clear();
+    mockUtsStatus = {
+      status: 'authenticated',
+      identityReset: 0,
+      viewerUser: { id: 'user-a' },
+    };
+    mockAuditReportResult = report([
+      finding({
+        findingId: 'finding-1',
+        severity: 'high',
+        status: 'open',
+        title: 'Visible audit finding',
+      }),
+    ]);
+    mockRouterReplace.mockClear();
+    mockSearchParams = new URLSearchParams(RANGE);
+    mockSecurityAgentState.isOrg = false;
+    mockSecurityAgentState.organizationId = undefined;
+    mockSecurityAgentState.canViewAuditReport = true;
+  });
+
+  afterEach(async () => {
+    if (activeCleanup) await activeCleanup();
+    activeCleanup = undefined;
+    mockAuditReportResult = null;
+    mockAuditReportPending = null;
+    mockAuditReportSignals.clear();
+    mockUtsStatus = null;
+  });
+
+  async function settle(predicate: () => boolean, what: string) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (predicate()) return;
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+    }
+    throw new Error(`Did not reach ${what}`);
+  }
+
+  function cachedAuditReportData(harness: { client: QueryClient }) {
+    return harness.client
+      .getQueryCache()
+      .getAll()
+      .filter(query => isAuditReportQueryKey(query.queryKey) && query.state.data !== undefined);
+  }
+
+  function isAuditReportQueryKey(queryKey: readonly unknown[]) {
+    const path = queryKey[0];
+    if (!Array.isArray(path)) return false;
+    return (
+      (path.length === AUDIT_REPORT_QUERY_PATH.length &&
+        path.every((part, index) => part === AUDIT_REPORT_QUERY_PATH[index])) ||
+      (path.length === ORG_AUDIT_REPORT_QUERY_PATH.length &&
+        path.every((part, index) => part === ORG_AUDIT_REPORT_QUERY_PATH[index]))
+    );
+  }
+
+  async function mountReport() {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { window, document, container, cleanup } = installLinkedom({ globals: { React } });
+    const localStorage = {};
+    Object.defineProperty(window, 'localStorage', { value: localStorage, configurable: true });
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.oninput = null;
+    const reload = jest.fn();
+    Object.defineProperty(window, 'location', {
+      value: { href: 'https://example.test/', protocol: 'https:', reload },
+      configurable: true,
+      writable: true,
+    });
+    let root: Root | undefined;
+    const render = async () => {
+      const { createRoot } = await import('react-dom/client');
+      root = createRoot(container);
+      await act(async () => {
+        root?.render(
+          createElement(QueryClientProvider, { client }, createElement(SecurityAuditReportPage))
+        );
+      });
+    };
+    await render();
+    activeCleanup = async () => {
+      if (root) {
+        await act(async () => {
+          root?.unmount();
+        });
+        root = undefined;
+      }
+      client.clear();
+      cleanup();
+    };
+    return {
+      window,
+      container,
+      client,
+      localStorage,
+      reload,
+      rerender: async () => {
+        await act(async () => {
+          root?.render(
+            createElement(QueryClientProvider, { client }, createElement(SecurityAuditReportPage))
+          );
+        });
+      },
+      dispatchStorage: (key: string | null, newValue: string | null, storageArea: unknown) => {
+        const event = new window.Event('storage');
+        Object.assign(event, { key, newValue, storageArea });
+        act(() => {
+          window.dispatchEvent(event);
+        });
+      },
+    };
+  }
+
+  it('clears findings and filters and shows a session-ended notice on a peer-tab sign-out', async () => {
+    const harness = await mountReport();
+    await settle(
+      () => harness.container.textContent?.includes('Visible audit finding') === true,
+      'the audit report findings'
+    );
+    expect(harness.container.querySelector('form')).not.toBeNull();
+    expect(harness.client.getQueryCache().getAll()).toHaveLength(1);
+
+    harness.dispatchStorage('nextauth.message', PEER_SIGN_OUT, harness.localStorage);
+
+    expect(harness.container.textContent).toContain('Your session has ended');
+    expect(harness.container.textContent).not.toContain('Visible audit finding');
+    expect(harness.container.querySelector('form')).toBeNull();
+    expect(cachedAuditReportData(harness)).toHaveLength(0);
+
+    const reloadButton = Array.from(harness.container.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('Reload page')
+    );
+    expect(reloadButton).not.toBeUndefined();
+    await act(async () => {
+      reloadButton?.dispatchEvent(
+        new harness.window.Event('click', { bubbles: true, cancelable: true })
+      );
+    });
+    expect(harness.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels in-flight personal and organization queries and removes both caches on peer sign-out', async () => {
+    let resolvePending: (value: {
+      status: 'ok';
+      report: SecurityAgentAuditReport;
+    }) => void = () => {};
+    mockAuditReportPending = new Promise(resolve => {
+      resolvePending = resolve;
+    });
+    const harness = await mountReport();
+    await settle(() => mockAuditReportCalls.length > 0, 'the in-flight audit report query');
+    const personalInput = mockAuditReportCalls[0];
+    expect(personalInput).toBeDefined();
+    const personalSignal = getAuditReportSignal(AUDIT_REPORT_QUERY_PATH, personalInput);
+    expect(personalSignal).not.toBeNull();
+
+    const orgInput = {
+      organizationId: 'org-1',
+      startDate: '2026-06-01',
+      endDate: '2026-06-15',
+    };
+    const orgFetch = harness.client
+      .fetchQuery(mockTrpc.organizations.securityAgent.getAuditReport.queryOptions(orgInput))
+      .catch(() => undefined);
+    await settle(
+      () => getAuditReportSignal(ORG_AUDIT_REPORT_QUERY_PATH, orgInput) !== null,
+      'the in-flight organization audit report query'
+    );
+    const orgSignal = getAuditReportSignal(ORG_AUDIT_REPORT_QUERY_PATH, orgInput);
+    expect(harness.client.getQueryCache().getAll()).toHaveLength(2);
+    expect(personalSignal?.aborted).toBe(false);
+    expect(orgSignal?.aborted).toBe(false);
+
+    harness.dispatchStorage('nextauth.message', PEER_SIGN_OUT, harness.localStorage);
+
+    expect(personalSignal?.aborted).toBe(true);
+    expect(orgSignal?.aborted).toBe(true);
+    expect(cachedAuditReportData(harness)).toHaveLength(0);
+    expect(harness.client.getQueryCache().getAll()).toHaveLength(0);
+
+    resolvePending({ status: 'ok', report: mockAuditReportResult! });
+    await act(async () => {
+      await orgFetch;
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(harness.container.textContent).toContain('Your session has ended');
+    expect(harness.container.textContent).not.toContain('Visible audit finding');
+  });
+
+  it('ignores unrelated or non-localStorage storage events', async () => {
+    const harness = await mountReport();
+    await settle(
+      () => harness.container.textContent?.includes('Visible audit finding') === true,
+      'the audit report findings'
+    );
+
+    harness.dispatchStorage('kilo.other', PEER_SIGN_OUT, harness.localStorage);
+    harness.dispatchStorage('nextauth.message', 'not-json', harness.localStorage);
+    harness.dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: {} }),
+      harness.localStorage
+    );
+    harness.dispatchStorage('nextauth.message', PEER_SIGN_OUT, {});
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(harness.container.textContent).toContain('Visible audit finding');
+    expect(harness.container.querySelector('form')).not.toBeNull();
+    expect(harness.container.textContent).not.toContain('Your session has ended');
+    expect(harness.client.getQueryCache().getAll()).toHaveLength(1);
+  });
+
+  it('latches the retired state after an unauthenticated status even when another user signs in', async () => {
+    const harness = await mountReport();
+    await settle(
+      () => harness.container.textContent?.includes('Visible audit finding') === true,
+      'the audit report findings'
+    );
+
+    mockUtsStatus = { status: 'unauthenticated', identityReset: 0, viewerUser: { id: 'user-a' } };
+    await harness.rerender();
+
+    expect(harness.container.textContent).toContain('Your session has ended');
+    expect(harness.container.textContent).not.toContain('Visible audit finding');
+    expect(harness.container.querySelector('form')).toBeNull();
+    expect(cachedAuditReportData(harness)).toHaveLength(0);
+
+    mockUtsStatus = { status: 'authenticated', identityReset: 1, viewerUser: { id: 'user-b' } };
+    await harness.rerender();
+
+    expect(harness.container.textContent).toContain('Your session has ended');
+    expect(harness.container.textContent).not.toContain('Visible audit finding');
+    expect(cachedAuditReportData(harness)).toHaveLength(0);
+  });
+
+  it('retires the report when identityReset bumps', async () => {
+    const harness = await mountReport();
+    await settle(
+      () => harness.container.textContent?.includes('Visible audit finding') === true,
+      'the audit report findings'
+    );
+
+    mockUtsStatus = { status: 'authenticated', identityReset: 1, viewerUser: { id: 'user-a' } };
+    await harness.rerender();
+
+    expect(harness.container.textContent).toContain('Your session has ended');
+    expect(harness.container.textContent).not.toContain('Visible audit finding');
+    expect(cachedAuditReportData(harness)).toHaveLength(0);
+  });
+
+  it('retires the report when the viewer identity changes from one user to another', async () => {
+    const harness = await mountReport();
+    await settle(
+      () => harness.container.textContent?.includes('Visible audit finding') === true,
+      'the audit report findings'
+    );
+
+    mockUtsStatus = { status: 'authenticated', identityReset: 0, viewerUser: { id: 'user-b' } };
+    await harness.rerender();
+
+    expect(harness.container.textContent).toContain('Your session has ended');
+    expect(harness.container.textContent).not.toContain('Visible audit finding');
+    expect(cachedAuditReportData(harness)).toHaveLength(0);
+  });
+
+  it('retires the report when a transient loading update without identity fields occurs between users', async () => {
+    const harness = await mountReport();
+    await settle(
+      () => harness.container.textContent?.includes('Visible audit finding') === true,
+      'the audit report findings'
+    );
+
+    mockUtsStatus = { status: 'loading' };
+    await harness.rerender();
+    expect(harness.container.textContent).toContain('Visible audit finding');
+
+    mockUtsStatus = { status: 'authenticated', identityReset: 0, viewerUser: { id: 'user-b' } };
+    await harness.rerender();
+
+    expect(harness.container.textContent).toContain('Your session has ended');
+    expect(harness.container.textContent).not.toContain('Visible audit finding');
+    expect(cachedAuditReportData(harness)).toHaveLength(0);
+  });
+
+  it('does not retire on initial resolution, transient loading, or same-user updates', async () => {
+    mockUtsStatus = { status: 'loading' };
+    const harness = await mountReport();
+    await settle(
+      () => harness.container.textContent?.includes('Visible audit finding') === true,
+      'the audit report findings'
+    );
+
+    mockUtsStatus = {
+      status: 'authenticated',
+      identityReset: 0,
+      viewerUser: { id: 'user-a' },
+    };
+    await harness.rerender();
+    expect(harness.container.textContent).toContain('Visible audit finding');
+    expect(harness.container.textContent).not.toContain('Your session has ended');
+
+    mockUtsStatus = {
+      status: 'loading',
+      identityReset: 0,
+      viewerUser: { id: 'user-a' },
+    };
+    await harness.rerender();
+    expect(harness.container.textContent).toContain('Visible audit finding');
+
+    mockUtsStatus = {
+      status: 'authenticated',
+      identityReset: 0,
+      viewerUser: { id: 'user-a' },
+    };
+    await harness.rerender();
+    expect(harness.container.textContent).toContain('Visible audit finding');
+    expect(harness.container.querySelector('form')).not.toBeNull();
+    expect(harness.container.textContent).not.toContain('Your session has ended');
   });
 });

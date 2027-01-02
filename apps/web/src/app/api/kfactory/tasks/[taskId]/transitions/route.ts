@@ -1,14 +1,14 @@
-import { z } from 'zod';
-import { BoundedJsonTooLargeError } from '@/lib/auth/bounded-json';
-import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
 import {
-  kfactoryBrowserWriteRefusal,
   kfactoryErrorResponse,
   kfactoryHeadNotAllowed,
   kfactoryJsonResponse,
-  readOptionalKFactoryJsonBody,
 } from '@/lib/kfactory/http';
-import { kfactoryIdempotencyKeySchema } from '@/lib/kfactory/idempotency';
+import {
+  admitKFactoryRoute,
+  kfactoryStorageUnavailable,
+  parseKFactoryRouteIds,
+  validateKFactoryWriteRequest,
+} from '@/lib/kfactory/route-handlers';
 import {
   advanceKFactoryTransitionForOwner,
   getKFactoryTaskTransitionsForOwner,
@@ -18,8 +18,6 @@ import {
   MAX_KFACTORY_TRANSITION_REQUEST_BYTES,
 } from '@/lib/kfactory/transitions';
 
-const TaskId = z.uuid();
-
 export function HEAD(): Response {
   return kfactoryHeadNotAllowed('GET, POST, OPTIONS');
 }
@@ -28,19 +26,21 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ taskId: string }> }
 ): Promise<Response> {
-  const admission = await admitKFactoryApiRequest(request);
-  if (!admission.allowed) return admission.response;
+  const admitted = await admitKFactoryRoute(request);
+  if (!admitted.ok) return admitted.response;
 
-  const taskId = TaskId.safeParse((await params).taskId);
-  if (!taskId.success) return kfactoryErrorResponse(404, 'not_found');
+  const parsedIds = await parseKFactoryRouteIds(params, ['taskId']);
+  if (!parsedIds.ok) return parsedIds.response;
 
   try {
-    const transitions = await getKFactoryTaskTransitionsForOwner(admission.ownerId, taskId.data);
+    const transitions = await getKFactoryTaskTransitionsForOwner(
+      admitted.admission.ownerId,
+      parsedIds.ids.taskId
+    );
     if (!transitions) return kfactoryErrorResponse(404, 'not_found');
     return kfactoryJsonResponse(transitions);
   } catch {
-    console.warn('KFactory transitions read unavailable');
-    return kfactoryErrorResponse(503, 'unavailable');
+    return kfactoryStorageUnavailable('KFactory transitions read unavailable');
   }
 }
 
@@ -48,40 +48,23 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ taskId: string }> }
 ): Promise<Response> {
-  const admission = await admitKFactoryApiRequest(request);
-  if (!admission.allowed) return admission.response;
-
-  const writeRefusal = kfactoryBrowserWriteRefusal(request, admission.credential);
-  if (writeRefusal) return writeRefusal;
-
-  const taskId = TaskId.safeParse((await params).taskId);
-  if (!taskId.success) return kfactoryErrorResponse(404, 'not_found');
-
-  const idempotencyKey = kfactoryIdempotencyKeySchema.safeParse(
-    request.headers.get('idempotency-key')
-  );
-  if (!idempotencyKey.success) return kfactoryErrorResponse(400, 'invalid_idempotency_key');
-
-  let body;
-  try {
-    body = await readOptionalKFactoryJsonBody(request, MAX_KFACTORY_TRANSITION_REQUEST_BYTES);
-  } catch (error) {
-    if (error instanceof BoundedJsonTooLargeError) {
-      return kfactoryErrorResponse(413, 'payload_too_large');
-    }
-    throw error;
-  }
-  if (body.status !== 'json') return kfactoryErrorResponse(400, 'invalid_request');
-  const parsed = kfactoryTransitionInputSchema.safeParse(body.value);
-  if (!parsed.success) return kfactoryErrorResponse(400, 'invalid_request');
+  const validated = await validateKFactoryWriteRequest({
+    request,
+    params,
+    paramKeys: ['taskId'],
+    schema: kfactoryTransitionInputSchema,
+    maxBytes: MAX_KFACTORY_TRANSITION_REQUEST_BYTES,
+    bodyMode: 'optional-json',
+  });
+  if (!validated.ok) return validated.response;
 
   try {
     const result = await advanceKFactoryTransitionForOwner(
-      admission.ownerId,
-      admission.actorUserId,
-      taskId.data,
-      idempotencyKey.data,
-      parsed.data
+      validated.admission.ownerId,
+      validated.admission.actorUserId,
+      validated.ids.taskId,
+      validated.idempotencyKey,
+      validated.body
     );
     if (result.status === 'invalid_request') return kfactoryErrorResponse(400, 'invalid_request');
     if (result.status === 'not_found') return kfactoryErrorResponse(404, 'not_found');
@@ -95,7 +78,6 @@ export async function POST(
     if (result.status === 'conflict') return kfactoryErrorResponse(409, 'idempotency_conflict');
     return kfactoryJsonResponse(result.response);
   } catch {
-    console.warn('KFactory transition write unavailable');
-    return kfactoryErrorResponse(503, 'unavailable');
+    return kfactoryStorageUnavailable('KFactory transition write unavailable');
   }
 }

@@ -6,6 +6,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { isValidGitLabProjectPath, isValidGitLabUsername } from '@/lib/integrations/core/schemas';
 import type { Owner, PlatformRepository } from '@/lib/integrations/core/types';
+import { ownerCondition } from '@/lib/integrations/db/predicates';
 import {
   platform_access_token_credentials,
   platform_integrations,
@@ -59,12 +60,6 @@ export type StoreGitLabOAuthIntegrationResult = {
   instanceChanged: boolean;
   accountChanged: boolean;
 };
-
-function ownerCondition(owner: Owner) {
-  return owner.type === 'user'
-    ? eq(platform_integrations.owned_by_user_id, owner.id)
-    : eq(platform_integrations.owned_by_organization_id, owner.id);
-}
 
 function generateWebhookSecret(): string {
   return randomBytes(32).toString('hex');

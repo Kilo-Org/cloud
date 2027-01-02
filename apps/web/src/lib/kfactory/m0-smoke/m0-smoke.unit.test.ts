@@ -20,7 +20,12 @@ import {
   writeSmokeReport,
 } from './report';
 import { createSmokeRunner, SmokeFlowAbort } from './runner';
-import { listAllTasks, paginateTaskList } from './flow-helpers';
+import {
+  listAllTasks,
+  paginateTaskList,
+  readConfigurationJournal,
+  readTaskJournal,
+} from './flow-helpers';
 import { buildLocalAiSessionEnv } from './local-ai';
 import type { SmokeCaseResult, SmokeTaskManifest } from './types';
 
@@ -537,6 +542,34 @@ describe('KFactory M0 smoke harness unit behavior', () => {
     expect(calls).toBe(50);
   });
 
+  it('fails journal reads when nextCursor never clears', async () => {
+    let calls = 0;
+    const loopingJournalFetch: SmokeFetch = async () => {
+      calls += 1;
+      return new Response(JSON.stringify({ entries: [{ id: `j${calls}` }], nextCursor: 'again' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    const loopingClient = createSmokeClient({
+      baseUrl: 'https://app.kilo.ai',
+      token: TOKEN_A,
+      actorKey: 'a',
+      scope: { kind: 'personal' },
+      fetchImpl: loopingJournalFetch,
+      retryDelayMs: 0,
+    });
+
+    await expect(readTaskJournal(loopingClient, 'task-1')).rejects.toThrow(/exceeded 50 pages/);
+    expect(calls).toBe(50);
+
+    calls = 0;
+    await expect(readConfigurationJournal(loopingClient, 'config-1')).rejects.toThrow(
+      /exceeded 50 pages/
+    );
+    expect(calls).toBe(50);
+  });
+
   it('builds the local-AI session environment from an explicit allowlist', () => {
     const config = loadSmokeConfig(baseEnv(), { requireTokens: true, cwd: process.cwd() });
     const env = buildLocalAiSessionEnv(config, TOKEN_A, {
@@ -557,5 +590,73 @@ describe('KFactory M0 smoke harness unit behavior', () => {
       KFACTORY_BASE_URL: config.baseUrl,
       KFACTORY_TOKEN: TOKEN_A,
     });
+  });
+
+  it('surfaces unexpected runner failures during local-ai prepare', async () => {
+    const reportDir = mkdtempSync(path.join(os.tmpdir(), 'kfactory-m0-script-'));
+    const envKeys = [
+      'KFACTORY_M0_BASE_URL',
+      'KFACTORY_M0_ORG_X_ID',
+      'KFACTORY_M0_ORG_Y_ID',
+      'KFACTORY_M0_TOKEN_A',
+      'KFACTORY_M0_TOKEN_B',
+      'KFACTORY_M0_TOKEN_UNGRANTED',
+      'KFACTORY_M0_REPORT_DIR',
+    ];
+    const previousEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
+    const previousArgv = process.argv;
+    const previousExitCode = process.exitCode;
+    const stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      Object.assign(
+        process.env,
+        baseEnv({
+          KFACTORY_M0_REPORT_DIR: reportDir,
+        })
+      );
+      process.argv = ['node', 'kfactory-m0-smoke.ts', 'local-ai', 'prepare'];
+      process.exitCode = undefined;
+      await jest.isolateModulesAsync(async () => {
+        try {
+          jest.doMock('@/lib/kfactory/m0-smoke/runner', () => {
+            const actual = jest.requireActual('@/lib/kfactory/m0-smoke/runner') as {
+              createSmokeRunner: typeof createSmokeRunner;
+              [key: string]: unknown;
+            };
+            return {
+              ...actual,
+              createSmokeRunner: (options: Parameters<typeof actual.createSmokeRunner>[0]) => {
+                const runner = actual.createSmokeRunner(options);
+                runner.runCase = async () => {
+                  throw new Error('runner bookkeeping failed');
+                };
+                return runner;
+              },
+            };
+          });
+          await import('@/scripts/kfactory-m0-smoke');
+        } finally {
+          jest.dontMock('@/lib/kfactory/m0-smoke/runner');
+        }
+      });
+      for (let attempt = 0; attempt < 400 && process.exitCode === undefined; attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+      expect(process.exitCode).toBe(1);
+      expect(stderrSpy.mock.calls.map(call => String(call[0])).join('')).toContain(
+        'runner bookkeeping failed'
+      );
+    } finally {
+      stdoutSpy.mockRestore();
+      stderrSpy.mockRestore();
+      process.argv = previousArgv;
+      process.exitCode = previousExitCode;
+      for (const key of envKeys) {
+        const value = previousEnv[key];
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 });

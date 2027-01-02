@@ -5,10 +5,7 @@ import {
   controlWorkloadOverrides,
   type ControlWrapperLaunchEnvInput,
 } from './wrapper-launch-env.js';
-import {
-  validateControlLogUploadGrant,
-  validateSandboxTransferGrant,
-} from './sandbox-transfer-grant.js';
+import { validateSandboxTransferAuthorization } from './sandbox-transfer-grant.js';
 
 const input = {
   workerUrl: 'https://worker.example.com',
@@ -99,13 +96,20 @@ describe('buildControlWrapperLaunchEnv', () => {
       `https://worker.example/sandbox-logs/${sandboxId}/${allocationId}/${wrapperInstanceId}`
     );
 
-    const transfer = validateSandboxTransferGrant(`Bearer ${env.SANDBOX_TRANSFER_GRANT}`, secret);
+    const transfer = validateSandboxTransferAuthorization(
+      `Bearer ${env.SANDBOX_TRANSFER_GRANT}`,
+      secret
+    );
     expect(transfer?.identity).toEqual({ sandboxId, allocationId, wrapperInstanceId });
     expect(transfer?.scopes).toEqual(['logs', 'workspace_artifacts']);
 
-    expect(validateControlLogUploadGrant(`Bearer ${env.CONTROL_LOG_UPLOAD_GRANT}`, secret)).toEqual(
-      { sandboxId, allocationId, wrapperInstanceId }
+    const legacyGrant = validateSandboxTransferAuthorization(
+      `Bearer ${env.CONTROL_LOG_UPLOAD_GRANT}`,
+      secret,
+      { allowLegacyControlLogGrant: true }
     );
+    expect(legacyGrant?.identity).toEqual({ sandboxId, allocationId, wrapperInstanceId });
+    expect(legacyGrant?.scopes).toEqual(['logs']);
 
     const legacy = jwt.decode(env.CONTROL_LOG_UPLOAD_GRANT) as Record<string, unknown>;
     expect(legacy.type).toBe('control_log_upload');

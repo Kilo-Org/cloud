@@ -11,7 +11,6 @@ export type SingleFlightTtlCacheOptions<T> = {
 
 export type SingleFlightTtlCache<T> = {
   getOrLoad(key: string, load: () => T | Promise<T>): Promise<T>;
-  invalidate(key: string): void;
   clear(): void;
 };
 
@@ -98,11 +97,6 @@ export function createSingleFlightTtlCache<T>(
         });
       if (inFlight.size < maxEntries) inFlight.set(key, promise);
       return promise;
-    },
-    invalidate(key) {
-      entries.delete(key);
-      inFlight.delete(key);
-      generation += 1;
     },
     clear() {
       entries.clear();

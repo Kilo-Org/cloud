@@ -13,6 +13,7 @@ import {
   persistedSessionCredentialGrantSchema,
   sessionCredentialGrantSchema,
   resolveSessionCredential,
+  SessionCredentialUpgradeRequiredError,
   unanimousWorkspaceGitSigning,
   type CredentialGrantPreparation,
   type SessionCredentialGrant,
@@ -168,6 +169,24 @@ describe('contained runtime organization projection', () => {
       grantFailureReason: 'existing_grant_mismatch',
     });
   });
+
+  it.each([null, 'claim', true])(
+    'rejects a malformed %s runtimeAuthorization claim during credential admission',
+    async value => {
+      const token =
+        'eyJhbGciOiJub25lIn0.' +
+        Buffer.from(JSON.stringify({ runtimeAuthorization: value })).toString('base64url') +
+        '.sig';
+      const input = localPreparation();
+      input.source.kiloToken = token;
+      await expect(prepareCredentialGrant(input)).rejects.toBeInstanceOf(
+        SessionCredentialUpgradeRequiredError
+      );
+      const { grant } = await prepareCredentialGrant(localPreparation());
+      grant.kilo.token = token;
+      expect(hasRuntimeCredentialProxy(grant)).toBe(false);
+    }
+  );
 
   it('refuses metadata that combines uts-inference with botRuntime', () => {
     expect(() =>

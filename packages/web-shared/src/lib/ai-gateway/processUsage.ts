@@ -74,7 +74,7 @@ import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import type { Provider, ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
-import { getEffectiveKiloPassThreshold } from '@kilocode/web-shared/lib/kilo-pass/threshold';
+import { getEffectiveKiloPassThreshold } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 import { usageMayAutoTopUp } from './usage-auto-topup-policy';
 import {
   runBestEffortPostCommitTasks,
@@ -1136,7 +1136,6 @@ function scheduleKiloPassBonusIfNeeded(usage: CoreUsage, result: UsageStatementR
 
   void maybeIssueKiloPassBonusFromUsageThreshold({
     kiloUserId: usage.kilo_user_id,
-    nowIso: usage.created_at,
   }).catch(async error => {
     const errorMessage = error instanceof Error ? error.message : String(error);
     await appendKiloPassAuditLog(db, {

@@ -1,8 +1,6 @@
 /* eslint-disable max-lines -- one contract suite for the App Intents surface: the Swift intents, their copy, and the app-target source set share fixtures that only read correctly together */
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
-import { execFileSync } from 'node:child_process';
-// eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
 import { tmpdir } from 'node:os';
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
@@ -29,7 +27,7 @@ import {
   parseAppActionUrl,
 } from '../../src/lib/app-actions/app-action-contract';
 import { SUPPORTED_LANGUAGES } from '../../src/i18n/languages';
-import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
+import { runSwiftChecks, swiftToolchain } from '../../src/test/swift-toolchain';
 import { readSource, REPRESENTATIVE, swiftBlock } from './action-contract.test-helpers';
 
 // The native module is not built on this host, so this suite reads the sources
@@ -371,29 +369,19 @@ describe('the session entity catalog', () => {
   });
 
   const toolchain = swiftToolchain();
-  const runSwiftCatalogChecks = ([command, ...compilerArgs]: SwiftToolchain) => {
-    const directory = mkdtempSync(join(tmpdir(), 'kilo-session-catalog-'));
-    const binary = join(directory, 'catalog-tests');
-    try {
-      execFileSync(command, [
-        ...compilerArgs,
-        '-parse-as-library',
-        fileURLToPath(new URL('ios/KiloSessionCatalog.swift', import.meta.url)),
-        fileURLToPath(new URL('tests/KiloSessionCatalogTests.swift', import.meta.url)),
-        '-o',
-        binary,
-      ]);
-      expect(execFileSync(binary, { encoding: 'utf8' })).toContain('all checks passed');
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  };
 
   if (toolchain === undefined) {
     it.skip('executes the native session catalog foreground-lock checks');
   } else {
     it('executes the native session catalog foreground-lock checks', () => {
-      runSwiftCatalogChecks(toolchain);
+      runSwiftChecks(toolchain, {
+        prefix: 'kilo-session-catalog-',
+        binaryName: 'catalog-tests',
+        sources: [
+          new URL('ios/KiloSessionCatalog.swift', import.meta.url),
+          new URL('tests/KiloSessionCatalogTests.swift', import.meta.url),
+        ],
+      });
     });
   }
 });

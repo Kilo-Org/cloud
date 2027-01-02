@@ -1318,8 +1318,10 @@ export async function reconcilePaidUsageReceipts(
     limit?: number;
     fetchImpl?: typeof fetch;
     now?: number;
-    /** Exact model requests to inspect (the bounded per-payer path); omitted = fair scan. */
+    /** Exact model requests to inspect; omitted = fair scan unless `owner` is given. */
     modelRequestIds?: readonly string[];
+    /** Restrict the bounded lookup to one payer's admitted requests. */
+    owner?: { ownerType: BenchmarkPayerType; ownerId: string };
     /** Sub-second re-read delays after a pending first read; `[]` reads exactly once per pass. */
     pollDelaysMs?: readonly number[];
     /** Caller's abort, e.g. a disconnected request: stops the pass, including awaits. */
@@ -1355,24 +1357,35 @@ export async function reconcilePaidUsageReceipts(
     platform_organization_id: string | null;
   };
   const scopedIds = options.modelRequestIds;
-  const admitted = scopedIds
+  const owner = options.owner;
+  const admitted = owner
     ? await db
         .prepare(
           `SELECT * FROM paid_model_requests
           WHERE state = 'admitted' AND usage_id IS NOT NULL AND assignment_id IS NOT NULL
-            AND id IN (${scopedIds.map(() => '?').join(', ')})
+            AND owner_type = ? AND owner_id = ?
           ORDER BY updated_at, id LIMIT ?`
         )
-        .bind(...scopedIds, limit)
+        .bind(owner.ownerType, owner.ownerId, limit)
         .all<AdmittedRow>()
-    : await db
-        .prepare(
-          `SELECT * FROM paid_model_requests
-          WHERE state = 'admitted' AND usage_id IS NOT NULL AND assignment_id IS NOT NULL
-          ORDER BY updated_at, id LIMIT ?`
-        )
-        .bind(limit)
-        .all<AdmittedRow>();
+    : scopedIds
+      ? await db
+          .prepare(
+            `SELECT * FROM paid_model_requests
+            WHERE state = 'admitted' AND usage_id IS NOT NULL AND assignment_id IS NOT NULL
+              AND id IN (${scopedIds.map(() => '?').join(', ')})
+            ORDER BY updated_at, id LIMIT ?`
+          )
+          .bind(...scopedIds, limit)
+          .all<AdmittedRow>()
+      : await db
+          .prepare(
+            `SELECT * FROM paid_model_requests
+            WHERE state = 'admitted' AND usage_id IS NOT NULL AND assignment_id IS NOT NULL
+            ORDER BY updated_at, id LIMIT ?`
+          )
+          .bind(limit)
+          .all<AdmittedRow>();
   const summary = { recorded: 0, pending: 0, mismatched: 0 };
   if (admitted.results.length === 0) return summary;
   // The native writer commits the usage row in a deferred task after the response body
@@ -1471,6 +1484,10 @@ export async function reconcilePaidUsageReceipts(
       summary.mismatched += 1;
       continue;
     }
+    if (expectedPayerType === null || expectedPayerId === null) {
+      summary.mismatched += 1;
+      continue;
+    }
     if (
       receipt.payerType !== expectedPayerType ||
       receipt.payerId !== expectedPayerId ||
@@ -1491,12 +1508,8 @@ export async function reconcilePaidUsageReceipts(
         microdollars: receipt.microdollars,
         expected: {
           owner: {
-            ownerType: platformCovered
-              ? 'organization'
-              : row.owner_type === 'organization'
-                ? 'organization'
-                : 'user',
-            ownerId: platformCovered ? (platformOrgId as string) : (row.owner_id as string),
+            ownerType: platformCovered ? 'organization' : expectedPayerType,
+            ownerId: expectedPayerId,
           },
           model: row.model,
           variant: row.variant,
@@ -1552,20 +1565,11 @@ export async function reconcilePaidPayerReceipts(
   }
 ): Promise<{ recorded: number; pending: number; mismatched: number }> {
   const limit = Math.min(Math.max(input.limit ?? 5, 1), 20);
-  const ids = await env.BENCH_DB.prepare(
-    `SELECT id FROM paid_model_requests
-    WHERE state = 'admitted' AND usage_id IS NOT NULL AND assignment_id IS NOT NULL
-      AND owner_type = ? AND owner_id = ?
-    ORDER BY updated_at, id LIMIT ?`
-  )
-    .bind(input.ownerType, input.ownerId, limit)
-    .all<{ id: string }>();
-  if (ids.results.length === 0) return { recorded: 0, pending: 0, mismatched: 0 };
   return reconcilePaidUsageReceipts(env, {
     limit,
     fetchImpl: input.fetchImpl,
     now: input.now,
-    modelRequestIds: ids.results.map(row => row.id),
+    owner: { ownerType: input.ownerType, ownerId: input.ownerId },
     signal: input.signal,
     deadline: input.deadline,
     ctx: input.ctx,

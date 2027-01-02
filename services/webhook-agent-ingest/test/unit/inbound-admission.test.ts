@@ -133,9 +133,58 @@ describe('inbound webhook admission', () => {
   });
 
   it('limits one address probing many triggers', async () => {
-    const { post } = harness({ sender: 2 });
+    const { idFromName, post } = harness({ sender: 2 });
     await post('user/user-1/trigger-1');
     await post('user/user-1/trigger-2');
+    idFromName.mockClear();
     expect((await post('user/user-1/trigger-3')).status).toBe(429);
+    expect(idFromName).not.toHaveBeenCalled();
+  });
+
+  it('checks sender and trigger limits concurrently', async () => {
+    let markSenderCalled!: () => void;
+    const senderCalled = new Promise<void>(resolve => {
+      markSenderCalled = resolve;
+    });
+    let resolveSender!: (result: { success: boolean }) => void;
+    const senderLimit = vi.fn(async () => {
+      markSenderCalled();
+      return await new Promise<{ success: boolean }>(resolve => {
+        resolveSender = resolve;
+      });
+    });
+    const triggerLimit = vi.fn(async () => ({ success: true }));
+    const idFromName = vi.fn((name: string) => name);
+    const captureRequest = vi.fn(async () => ({ success: true, requestId: 'request-1' }));
+    const env = {
+      INBOUND_SENDER_RATE_LIMITER: { limit: senderLimit },
+      INBOUND_TRIGGER_RATE_LIMITER: { limit: triggerLimit },
+      TRIGGER_DO: {
+        idFromName,
+        get: () => ({ captureRequest }),
+      },
+    } as unknown as Env;
+    const app = new Hono<HonoContext>();
+    app.route('/inbound', inbound);
+
+    const responsePromise = app.fetch(
+      new Request('https://example.test/inbound/user/user-1/trigger-1', {
+        method: 'POST',
+        headers: { 'CF-Connecting-IP': '192.0.2.1' },
+        body: '{}',
+      }),
+      env
+    );
+
+    await senderCalled;
+    expect(triggerLimit).toHaveBeenCalledTimes(1);
+    expect(triggerLimit).toHaveBeenCalledWith({
+      key: '192.0.2.1|user/user-1/trigger-1',
+    });
+
+    resolveSender({ success: true });
+    expect((await responsePromise).status).toBe(200);
+    expect(idFromName).toHaveBeenCalledTimes(1);
+    expect(captureRequest).toHaveBeenCalledTimes(1);
   });
 });

@@ -10,8 +10,10 @@ import {
 import type { AddressInfo } from 'node:net';
 import { STS_GITHUB_APP_RELAY } from '@kilocode/sts-contracts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RELAY_DEFAULTS, startRelay, type RunningRelay } from '../src/main';
-import { RELAY_AUTHORIZATION_HEADER } from '../src/relay';
+import { RELAY_DEFAULTS, startRelay, type RunningRelay, type StartRelayOptions } from '../src/main';
+import { RELAY_AUTHORIZATION_HEADER, type RelayLog } from '../src/relay';
+import type { RelayInternalErrorLog } from '../src/server';
+import type { RelayRevokeFailureLog } from '../src/sts-github-app';
 import {
   PRODUCTION_ISSUER,
   createIssuer,
@@ -148,6 +150,7 @@ async function startTestRelay(options: {
   exit: (code: number) => void;
   drainTimeoutMs?: number;
   serverCloseTimeoutMs?: number;
+  log?: StartRelayOptions['log'];
 }): Promise<{ port: number; running: RunningRelay }> {
   const started = startRelay({
     port: 0,
@@ -160,7 +163,7 @@ async function startTestRelay(options: {
         redirect: 'manual',
       });
     },
-    log: () => undefined,
+    log: options.log ?? (() => undefined),
     onListening: () => undefined,
     exit: options.exit,
     drainTimeoutMs: options.drainTimeoutMs,
@@ -381,6 +384,7 @@ describe('the relay process shutdown lifecycle', () => {
     const revokeStarted = trackedDeferred();
     const releaseReject = trackedDeferred();
     const recorder = exitRecorder();
+    const logs: Array<RelayLog | RelayInternalErrorLog | RelayRevokeFailureLog> = [];
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown): void => {
       unhandled.push(reason);
@@ -402,6 +406,7 @@ describe('the relay process shutdown lifecycle', () => {
       const { port, running: active } = await startTestRelay({
         githubUrl: url,
         exit: recorder.exit,
+        log: line => logs.push(line),
       });
       const closeSpy = vi.spyOn(active.server, 'close');
 
@@ -418,9 +423,74 @@ describe('the relay process shutdown lifecycle', () => {
       expect(recorder.exits).toEqual([0]);
       expect(closeSpy).toHaveBeenCalledTimes(1);
       expect(unhandled).toEqual([]);
+      const failures = logs.filter(
+        (line): line is RelayRevokeFailureLog =>
+          'event' in line && line.event === 'github_app_relay_revoke_failed'
+      );
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toMatchObject({
+        event: 'github_app_relay_revoke_failed',
+        route: 'sts-access-tokens',
+        reason: 'transport_error',
+        status: null,
+      });
+      expect(typeof failures[0]?.errorName).toBe('string');
+      expect(failures[0]?.ms).toBeGreaterThanOrEqual(0);
+      expect(JSON.stringify(logs)).not.toContain(leakedToken);
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }
+  });
+
+  it('writes a structured revocation failure for an HTTP 500 without leaking the token', async () => {
+    const leakedToken = syntheticToken('revoke_http_500_06');
+    const recorder = exitRecorder();
+    const logs: Array<RelayLog | RelayInternalErrorLog | RelayRevokeFailureLog> = [];
+    const { url } = await startGithubStub({
+      onMint: res => {
+        res
+          .writeHead(201, { 'content-type': 'application/json' })
+          .end(overScopedReply(leakedToken));
+      },
+      onRevoke: res => {
+        res
+          .writeHead(500, { 'content-type': 'application/json' })
+          .end(JSON.stringify({ message: `private body ${leakedToken}` }));
+      },
+    });
+    const { port } = await startTestRelay({
+      githubUrl: url,
+      exit: recorder.exit,
+      log: line => logs.push(line),
+    });
+
+    const response = await sendMint(port);
+    expect(response.status).toBe(502);
+    const deadline = Date.now() + 2000;
+    while (
+      !logs.some(line => 'event' in line && line.event === 'github_app_relay_revoke_failed') &&
+      Date.now() < deadline
+    ) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    const failures = logs.filter(
+      (line): line is RelayRevokeFailureLog =>
+        'event' in line && line.event === 'github_app_relay_revoke_failed'
+    );
+    expect(failures).toEqual([
+      {
+        event: 'github_app_relay_revoke_failed',
+        route: 'sts-access-tokens',
+        reason: 'http_status',
+        status: 500,
+        errorName: null,
+        ms: expect.any(Number),
+      },
+    ]);
+    expect(failures[0]?.ms).toBeGreaterThanOrEqual(0);
+    const serialized = JSON.stringify(logs);
+    expect(serialized).not.toContain(leakedToken);
+    expect(serialized).not.toContain('private body');
   });
 
   it('exits at drainTimeoutMs when a compensating revocation hangs', async () => {

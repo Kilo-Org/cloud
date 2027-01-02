@@ -45,21 +45,20 @@ const DEFAULT_REVIEW_EVENT_OPTIONS: readonly ReviewEventOption[] = DEFAULT_REVIE
 );
 
 /** The options to render, preserving a supplied provider list's order. */
-export function selectReviewEventOptions(
-  events?: readonly ProviderReviewEvent[]
-): readonly ReviewEventOption[] {
+export function selectReviewEventOptions(events?: readonly string[]): readonly ReviewEventOption[] {
   if (!events) {
     return DEFAULT_REVIEW_EVENT_OPTIONS;
   }
-  return events.map(providerEvent => {
+  const options: ReviewEventOption[] = [];
+  for (const providerEvent of events) {
     const option = Object.values(REVIEW_EVENT_OPTIONS_BY_EVENT).find(
       candidate => candidate.providerEvent === providerEvent
     );
-    if (!option) {
-      throw new Error(`Unknown provider review event: ${providerEvent}`);
+    if (option) {
+      options.push(option);
     }
-    return option;
-  });
+  }
+  return options;
 }
 
 /** The provider submit event matching a selected GitHub review event. */

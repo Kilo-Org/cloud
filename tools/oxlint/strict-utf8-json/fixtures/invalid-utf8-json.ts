@@ -22,6 +22,7 @@ export const globalParse = globalThis.JSON.parse(new TextDecoder().decode(bytes)
 export const bracketParse = JSON['parse'](new TextDecoder().decode(bytes)); // reported
 
 declare function readBody(): Promise<Uint8Array>;
+declare function readTextBody(): Promise<string>;
 declare const schema: { safeParse(value: unknown): unknown };
 const moduleDecoder = new TextDecoder();
 
@@ -37,3 +38,50 @@ export function rawBindingJson(input: Uint8Array) {
   const raw = new TextDecoder().decode(input);
   return schema.safeParse(JSON.parse(raw)); // reported
 }
+
+let reassignedDecoder: TextDecoder;
+reassignedDecoder = new TextDecoder('utf-8');
+export const fromReassignedDecoder = JSON.parse(reassignedDecoder.decode(bytes)); // reported
+
+let assignedDecodedText: string;
+assignedDecodedText = new TextDecoder().decode(bytes);
+export const fromAssignedDecodedText = JSON.parse(assignedDecodedText); // reported
+
+export const bufferFromUtf8 = JSON.parse(Buffer.from(bytes).toString('utf8')); // reported-buffer
+const bufferConcat = Buffer.concat([Buffer.from(bytes)]);
+export const bufferConcatDefault = JSON.parse(bufferConcat.toString()); // reported-buffer
+const globalBuf = globalThis.Buffer.from(bytes);
+export const globalUndefined = JSON.parse(globalBuf.toString(undefined)); // reported-buffer
+const subarrayBuf = Buffer.from(bytes).subarray(0);
+export const parsedSubarray = JSON.parse(subarrayBuf.toString()); // reported-buffer
+const sliceBuf = Buffer.from(bytes).slice(0);
+export const parsedSlice = JSON.parse(sliceBuf.toString('utf-8')); // reported-buffer
+export const bufferUpperLabel = JSON.parse(Buffer.from(bytes).toString('UTF-8')); // reported-buffer
+const localBuffer = Buffer.from(bytes);
+export const localBufferDefault = JSON.parse(localBuffer.toString()); // reported-buffer
+let reassignedBuf: Buffer;
+reassignedBuf = Buffer.alloc(2);
+export const parsedReassigned = JSON.parse(reassignedBuf.toString('utf8')); // reported-buffer
+const decodedBufferText = Buffer.from(bytes).toString('utf8');
+export const localDecodedBuffer = JSON.parse(decodedBufferText); // reported-buffer
+let reassignedBufferText: string;
+reassignedBufferText = Buffer.from(bytes).toString('utf8');
+export const reassignedDecodedBuffer = JSON.parse(reassignedBufferText); // reported-buffer
+const encLabel = 'UTF-8';
+async function parseLabelBinding() {
+  return JSON.parse((await readBody()).toString(encLabel)); // reported-buffer
+}
+async function parseAwaitedBody() {
+  return JSON.parse((await readTextBody()).toString('utf8')); // reported-buffer
+}
+
+declare function parseSchema(value: unknown): unknown;
+declare function readStatus(): number;
+export const schemaWrapped = parseSchema(JSON.parse(new TextDecoder().decode(bytes))); // reported
+const branchText = new TextDecoder().decode(bytes);
+let conditionallyParsed: unknown;
+if (readStatus() === 404) {
+  conditionallyParsed = JSON.parse(branchText); // reported
+}
+export const conditionalParse = conditionallyParsed;
+export const unknownAssertion = JSON.parse(new TextDecoder().decode(bytes)) as unknown; // reported

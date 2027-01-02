@@ -7,7 +7,10 @@ import { z } from 'zod';
 import type { AgentBoardState } from './agent-board';
 import type { BackgroundActivityState } from './background-activity';
 import type { SessionSnapshotFailure } from './snapshot-page';
-import type { AutoCommitPushStatus } from '@kilocode/app-shared/cloud-agent';
+import {
+  WORKTREE_CHANGES_READY_EVENT,
+  type AutoCommitPushStatus,
+} from '@kilocode/app-shared/cloud-agent';
 import type { Part, QuestionInfo, Message } from '@kilocode/app-shared/opencode';
 import type {
   SessionInfo,
@@ -776,7 +779,7 @@ function normalizeInnerEvent(eventType: string, data: unknown): NormalizedEvent 
 export function normalize(raw: CloudAgentEvent): NormalizedEvent | null {
   if (!isValidCloudAgentEvent(raw)) return null;
 
-  if (raw.streamEventType === 'cloud.worktree.changes.ready') {
+  if (raw.streamEventType === WORKTREE_CHANGES_READY_EVENT) {
     const r = cloudWorktreeChangesReadyDataSchema.safeParse(raw.data);
     if (!r.success) return null;
     return {

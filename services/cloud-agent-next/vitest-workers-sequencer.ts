@@ -4,14 +4,14 @@ import { BaseSequencer, type TestSpecification, type Vitest } from 'vitest/node'
 import { z } from 'zod';
 
 // Deterministic duration-weighted sharding for the cloud-agent-next Worker
-// integration suite. `scripts/ci/run-cloud-agent-parts.sh` runs it as 64
-// `--shard=N/64` jobs; Vitest's default sequencer slices by SHA-1 file count,
+// integration suite. `scripts/ci/run-cloud-agent-parts.sh` runs it as 96
+// `--shard=N/96` jobs; Vitest's default sequencer slices by SHA-1 file count,
 // which bunches the slow integration suites into the tail shards. Longest-
 // processing-time-first bin packing over the measured per-file durations
-// spreads those files across all 64 shards.
+// spreads those files across all 96 shards.
 
 export const WORKERS_ROOT = fileURLToPath(new URL('.', import.meta.url));
-export const WORKERS_SHARD_COUNT = 64;
+export const WORKERS_SHARD_COUNT = 96;
 
 const positiveFiniteMs = z.number().finite().positive();
 
@@ -73,9 +73,10 @@ export function parseWorkersTimingManifest(
 }
 
 // Per-file test durations in milliseconds measured standalone on the CI VM
-// (2027-01-02; the four heaviest files were split into balanced halves). The
-// conservative default keeps an unlisted new file from slipping into a light
-// shard until the manifest is regenerated.
+// (2027-01-02; the heaviest files were split into balanced halves and their
+// weights apportioned by measured test duration). The conservative default
+// keeps an unlisted new file from slipping into a light shard until the
+// manifest is regenerated.
 const RAW_WORKERS_TIMING_MANIFEST = {
   version: 1 as const,
   defaultWeightMs: 28814,
@@ -104,10 +105,12 @@ const RAW_WORKERS_TIMING_MANIFEST = {
     'test/integration/control-plane-session-v2-native-events.test.ts': 9230,
     'test/integration/control-plane-session-v2-organization-visibility.test.ts': 1041,
     'test/integration/control-plane-session-v2-reports.test.ts': 11221,
-    'test/integration/control-plane-session-v2-rpc.test.ts': 25699,
+    'test/integration/control-plane-session-v2-rpc-part2.test.ts': 12821,
+    'test/integration/control-plane-session-v2-rpc.test.ts': 12878,
     'test/integration/control-plane-session-v2-transport-admission.test.ts': 18082,
     'test/integration/control-plane-session-v2-transport-adoption.test.ts': 20974,
-    'test/integration/control-plane-session-v2-transport-bounded.test.ts': 26496,
+    'test/integration/control-plane-session-v2-transport-bounded-part2.test.ts': 14565,
+    'test/integration/control-plane-session-v2-transport-bounded.test.ts': 11931,
     'test/integration/control-plane-session-v2-transport-recovery.test.ts': 16853,
     'test/integration/control-plane-session-v2.test.ts': 10364,
     'test/integration/control-plane-status-badge-v2.test.ts': 7340,
@@ -119,7 +122,8 @@ const RAW_WORKERS_TIMING_MANIFEST = {
     'test/integration/control-plane-workspace-snapshots-tail-part4.test.ts': 4090,
     'test/integration/control-plane-workspace-snapshots-tail.test.ts': 4996,
     'test/integration/control-plane-workspace-snapshots.test.ts': 23170,
-    'test/integration/control-plane-worktree-changes-v2.test.ts': 26640,
+    'test/integration/control-plane-worktree-changes-v2-part2.test.ts': 12429,
+    'test/integration/control-plane-worktree-changes-v2.test.ts': 14211,
     'test/integration/control-plane-worktree-deletion-v2.test.ts': 11439,
     'test/integration/e2e-background.test.ts': 206,
     'test/integration/egress-audit.test.ts': 5352,
@@ -141,7 +145,8 @@ const RAW_WORKERS_TIMING_MANIFEST = {
     'test/integration/preview-port-fetch.test.ts': 503,
     'test/integration/preview-tunnel-admission.test.ts': 3763,
     'test/integration/preview-tunnel-demand.test.ts': 6269,
-    'test/integration/preview-tunnel-http.test.ts': 28581,
+    'test/integration/preview-tunnel-http-part2.test.ts': 13426,
+    'test/integration/preview-tunnel-http.test.ts': 15155,
     'test/integration/preview-tunnel-route.test.ts': 6803,
     'test/integration/preview-tunnel-websocket.test.ts': 4936,
     'test/integration/sandbox-alarm-order.test.ts': 17092,
@@ -149,16 +154,19 @@ const RAW_WORKERS_TIMING_MANIFEST = {
     'test/integration/sandbox-control-v2-admission.test.ts': 16481,
     'test/integration/sandbox-control-v2-credentials-delivery.test.ts': 19478,
     'test/integration/sandbox-control-v2-credentials-diagnostics.test.ts': 21003,
-    'test/integration/sandbox-control-v2-credentials-grants.test.ts': 26990,
+    'test/integration/sandbox-control-v2-credentials-grants-part2.test.ts': 13992,
+    'test/integration/sandbox-control-v2-credentials-grants.test.ts': 12998,
     'test/integration/sandbox-control-v2-environment-snapshots.test.ts': 14907,
-    'test/integration/sandbox-control-v2-lifecycle.test.ts': 28814,
+    'test/integration/sandbox-control-v2-lifecycle-part2.test.ts': 16125,
+    'test/integration/sandbox-control-v2-lifecycle.test.ts': 12689,
     'test/integration/sandbox-control-v2-migrations.test.ts': 681,
     'test/integration/sandbox-control-v2-policy-part2.test.ts': 5308,
     'test/integration/sandbox-control-v2-policy.test.ts': 6412,
     'test/integration/sandbox-control-v2-routes-core.test.ts': 17767,
     'test/integration/sandbox-control-v2-routes-deadlines.test.ts': 15047,
     'test/integration/sandbox-control-v2-routes-idle.test.ts': 16631,
-    'test/integration/sandbox-control-v2-routes-reconnect.test.ts': 26541,
+    'test/integration/sandbox-control-v2-routes-reconnect-part2.test.ts': 11712,
+    'test/integration/sandbox-control-v2-routes-reconnect.test.ts': 14829,
     'test/integration/sandbox-control-v2-runtime-proxy-authorization.test.ts': 19050,
     'test/integration/sandbox-control-v2-runtime-proxy-prepare-fence.test.ts': 3740,
     'test/integration/sandbox-control-v2-runtime-proxy-signing.test.ts': 6570,
@@ -169,7 +177,8 @@ const RAW_WORKERS_TIMING_MANIFEST = {
     'test/integration/sandbox-v1-workspace-admission-part2.test.ts': 17983,
     'test/integration/sandbox-v1-workspace-admission.test.ts': 19258,
     'test/integration/sandbox-v1-workspace-fencing-part2.test.ts': 12443,
-    'test/integration/sandbox-v1-workspace-fencing-scm.test.ts': 28751,
+    'test/integration/sandbox-v1-workspace-fencing-scm-part2.test.ts': 12072,
+    'test/integration/sandbox-v1-workspace-fencing-scm.test.ts': 16679,
     'test/integration/sandbox-v1-workspace-fencing.test.ts': 4837,
     'test/integration/sandbox-v1-workspace-lifecycle-part2.test.ts': 18750,
     'test/integration/sandbox-v1-workspace-lifecycle-terminal-close.test.ts': 16410,

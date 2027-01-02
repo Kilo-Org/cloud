@@ -1,3 +1,4 @@
+import { withAwsSetupOwner } from '@kilocode/worker-utils/aws-onboarding';
 import {
   getAwsEc2AllocationInstanceType,
   getSandboxAllocationInstance,
@@ -5,7 +6,7 @@ import {
   normalizeSandboxAllocation,
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import type { ByocSource } from '../../byoc/owner.js';
+import { z } from 'zod';
 import {
   buildWorkspaceSandboxBillingInput,
   type SandboxBillingInput,
@@ -76,6 +77,8 @@ export function workspaceCwd(input: string | undefined, directory: string): stri
   if (!parsed.ok) throw new Error('The working directory is outside the workspace');
   return parsed.value.segments.length === 0 ? undefined : parsed.value.relative;
 }
+const legacyByocSchema = withAwsSetupOwner({ credentialId: z.uuid() });
+
 /**
  * The placement the workspace owns. Every launch path (adopt, prepare, wake,
  * status, chat) resolves it from this record and ignores a caller's selection,
@@ -128,7 +131,9 @@ export function workspacePlacementInput(
       JSON.stringify(derivedConfiguration)
   )
     throw new Error('The workspace placement configuration conflicts with its allocation');
-  const byoc = source ?? placement.byoc;
+  const legacyByoc =
+    placement.byoc === undefined ? undefined : legacyByocSchema.parse(placement.byoc);
+  const byoc = source ?? legacyByoc;
   const isolatedRepository =
     workspace.spec.repositoryPolicy === 'isolated-read-only'
       ? workspace.spec.repositories[0]
@@ -139,7 +144,7 @@ export function workspacePlacementInput(
     provider,
     ...(allocationName === undefined ? {} : { allocationName }),
     ...(sandboxKind === undefined ? {} : { sandboxKind }),
-    ...(byoc === undefined ? {} : { byoc: byoc as ByocSource }),
+    ...(byoc === undefined ? {} : { byoc }),
     configuration: derivedConfiguration,
     ...(placement.egressMode === undefined ? {} : { egressMode: placement.egressMode }),
     ...(placement.egressAllowlist === undefined

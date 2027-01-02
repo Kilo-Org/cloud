@@ -3,6 +3,7 @@ import type {
   GetWorktreeFileOutput,
   WorktreeChangesFile,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import type { z } from 'zod';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import type { SessionStub } from '../sandbox-session/session-stub.js';
@@ -49,8 +50,20 @@ function changesUnavailable(): V1Failure {
   return unavailable('changes_unavailable', 'The workspace changes are unavailable', 2);
 }
 
+function requestAborted(): V1Failure {
+  return new V1Failure(499, 'request_aborted', 'The request was aborted', { retryable: false });
+}
+
 type ChangesOperation = 'changes_capture' | 'changes_file';
 type ChangesStorage = 'sandbox_control' | 'session';
+
+function changesErrorName(error: unknown): string {
+  const { errorName } = errorDetails(error);
+  if (errorName === 'DOMException' && error instanceof Error && error.name !== '') {
+    return sanitizeDiagnosticToken(error.name);
+  }
+  return sanitizeDiagnosticToken(errorName);
+}
 
 function logChangesUnavailable(
   operation: ChangesOperation,
@@ -62,7 +75,7 @@ function logChangesUnavailable(
     operation,
     storage,
     worktreeId,
-    errorName: sanitizeDiagnosticToken(errorDetails(error).errorName),
+    errorName: changesErrorName(error),
     cause: error instanceof Error ? sanitizeDiagnosticToken(error.message) : 'unknown',
   });
 }
@@ -115,6 +128,9 @@ function ifNoneMatchMatches(header: string | undefined, etag: string): boolean {
 /** Subsequent fallback probes run in fixed concurrent batches of at most this many sessions. */
 const SESSION_PROBE_BATCH_SIZE = 6;
 
+/** Worker-side deadline for every legacy Session DO RPC in the fallback path. */
+const SESSION_RPC_TIMEOUT_MS = 5_000;
+
 type SessionProbe = {
   stub: SessionStub;
   states: Awaited<ReturnType<SessionStub['getWorktreeChangeStates']>>;
@@ -123,28 +139,26 @@ type SessionProbe = {
 type SessionProbeOutcome = ({ ok: true } & SessionProbe) | { ok: false; error: unknown };
 
 /** Starts one probe and attaches its rejection handler immediately, never leaving it unhandled. */
-function startSessionProbe(
+async function startSessionProbe(
   env: Env,
   auth: V1Auth,
   sessionId: string,
-  seedLegacy: boolean
+  seedLegacy: boolean,
+  signal?: AbortSignal
 ): Promise<SessionProbeOutcome> {
+  const deadlineAt = Date.now() + SESSION_RPC_TIMEOUT_MS;
   try {
-    const stub = getSandboxSessionStub(env, auth.principal.userId, sessionId);
-    let pending: ReturnType<SessionStub['getWorktreeChangeStates']>;
-    try {
-      pending = seedLegacy
-        ? stub.getWorktreeChangeStates()
-        : stub.getWorktreeChangeStates({ seedLegacy: false });
-    } catch (error) {
-      return Promise.resolve({ ok: false, error });
-    }
-    return Promise.resolve(pending).then(
-      (states): SessionProbeOutcome => ({ ok: true, stub, states }),
-      (error: unknown): SessionProbeOutcome => ({ ok: false, error })
-    );
+    return await withCallScope({ deadlineAt, signal }, async () => {
+      const stub = getSandboxSessionStub(env, auth.principal.userId, sessionId, {
+        retry: stubRetryForDeadline(deadlineAt),
+      });
+      const states = seedLegacy
+        ? await stub.getWorktreeChangeStates()
+        : await stub.getWorktreeChangeStates({ seedLegacy: false });
+      return { ok: true as const, stub, states };
+    });
   } catch (error) {
-    return Promise.resolve({ ok: false, error });
+    return { ok: false, error };
   }
 }
 
@@ -163,11 +177,13 @@ async function captureSession(
   env: Env,
   auth: V1Auth,
   worktreeId: string,
-  operation: ChangesOperation
+  operation: ChangesOperation,
+  signal?: AbortSignal
 ): Promise<SessionProbe | null> {
   const sessions = (await listWorkspaceChats(env, auth, worktreeId))
     .map(chat => chat.cloudAgentSessionId)
     .filter(sessionId => sessionId !== '');
+  if (signal?.aborted) throw requestAborted();
   if (sessions.length === 0) return null;
 
   let lastError: unknown;
@@ -177,9 +193,13 @@ async function captureSession(
     batch: string[],
     seedLegacy: boolean
   ): Promise<SessionProbe | null> => {
-    const probes = batch.map(sessionId => startSessionProbe(env, auth, sessionId, seedLegacy));
+    if (signal?.aborted) throw requestAborted();
+    const probes = batch.map(sessionId =>
+      startSessionProbe(env, auth, sessionId, seedLegacy, signal)
+    );
     for (const probe of probes) {
       const outcome = await probe;
+      if (signal?.aborted) throw requestAborted();
       if (!outcome.ok) {
         failed = true;
         lastError = outcome.error;
@@ -188,9 +208,14 @@ async function captureSession(
       if (outcome.states.snapshot == null) continue;
       if (seedLegacy) return { stub: outcome.stub, states: outcome.states };
       try {
-        const states = await outcome.stub.getWorktreeChangeStates();
+        const states = await withCallScope(
+          { deadlineAt: Date.now() + SESSION_RPC_TIMEOUT_MS, signal },
+          () => outcome.stub.getWorktreeChangeStates()
+        );
+        if (signal?.aborted) throw requestAborted();
         if (states.snapshot != null) return { stub: outcome.stub, states };
       } catch (error) {
+        if (signal?.aborted) throw requestAborted();
         failed = true;
         lastError = error;
       }
@@ -201,6 +226,7 @@ async function captureSession(
   const first = await consumeBatch(sessions.slice(0, 1), true);
   if (first !== null) return first;
   for (let start = 1; start < sessions.length; start += SESSION_PROBE_BATCH_SIZE) {
+    if (signal?.aborted) throw requestAborted();
     const capture = await consumeBatch(
       sessions.slice(start, start + SESSION_PROBE_BATCH_SIZE),
       false
@@ -223,9 +249,11 @@ export async function readChangesCapture(
   auth: V1Auth,
   control: Pick<V1WorkspaceControl, 'getSavedWorktreeChanges'>,
   worktreeId: string,
-  workspace: WorkspaceSpecRecord | null
+  workspace: WorkspaceSpecRecord | null,
+  signal?: AbortSignal
 ): Promise<ChangesCapture> {
   assertHasRepository(workspace);
+  if (signal?.aborted) throw requestAborted();
   let snapshot: GetWorktreeChangesOutput['snapshot'];
   try {
     snapshot = (await control.getSavedWorktreeChanges(worktreeId)).snapshot;
@@ -235,7 +263,8 @@ export async function readChangesCapture(
   }
   if (snapshot === null) {
     snapshot =
-      (await captureSession(env, auth, worktreeId, 'changes_capture'))?.states.snapshot ?? null;
+      (await captureSession(env, auth, worktreeId, 'changes_capture', signal))?.states.snapshot ??
+      null;
   }
   if (snapshot === null) throw notCaptured();
   return {
@@ -261,9 +290,11 @@ export async function readChangeFile(
   worktreeId: string,
   workspace: WorkspaceSpecRecord | null,
   query: { path: string; scope?: WorktreeChangesScope; revision: number },
-  ifNoneMatch?: string
+  ifNoneMatch?: string,
+  signal?: AbortSignal
 ): Promise<Response> {
   assertHasRepository(workspace);
+  if (signal?.aborted) throw requestAborted();
   const fileQuery = {
     path: query.path,
     ...(query.scope === undefined ? {} : { scope: query.scope }),
@@ -277,11 +308,15 @@ export async function readChangeFile(
     throw changesUnavailable();
   }
   if (result.status === 'not_captured') {
-    const capture = await captureSession(env, auth, worktreeId, 'changes_file');
+    const capture = await captureSession(env, auth, worktreeId, 'changes_file', signal);
     if (capture === null) throw notCaptured();
     try {
-      result = await capture.stub.getWorktreeFile(fileQuery);
+      result = await withCallScope<GetWorktreeFileOutput>(
+        { deadlineAt: Date.now() + SESSION_RPC_TIMEOUT_MS, signal },
+        async () => await capture.stub.getWorktreeFile(fileQuery)
+      );
     } catch (error) {
+      if (signal?.aborted) throw requestAborted();
       logChangesUnavailable('changes_file', 'session', worktreeId, error);
       throw changesUnavailable();
     }

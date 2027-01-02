@@ -13,7 +13,6 @@ import { TRPCError } from '@trpc/server';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import {
   gitlabInstanceOrigin,
-  isNetworkFailure,
   ProviderApiStatusError,
   ProviderReviewError,
   type ProviderReviewErrorKind,
@@ -24,15 +23,13 @@ import type { Owner } from '@/lib/integrations/core/types';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import {
-  DEFAULT_GITLAB_INSTANCE_URL,
   GitLabInstanceUrlError,
   normalizeGitLabInstanceUrl,
+  readGitLabInstanceUrlFromMetadata,
 } from '@/lib/integrations/platforms/gitlab/instance-url';
-import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
-  classifyProviderHttpStatus,
-  classifyProviderTrpcErrorCode,
-  extractProviderHttpStatus,
+  classifyProviderReviewError,
+  classifyProviderStatusError,
   providerReviewErrorToTrpcError,
 } from './error-mapping';
 import {
@@ -114,22 +111,12 @@ const GITLAB_TRPC_MESSAGES: Record<ProviderReviewErrorKind, string> = {
 };
 
 export function classifyGitLabStatus(status: number): GitLabReviewError {
-  const kind = classifyProviderHttpStatus(status);
-  const transient = status === 429 || status >= 500;
-  const message =
-    kind === 'retryable' && !transient
-      ? GITLAB_UNEXPECTED_ERROR_MESSAGE
-      : GITLAB_STATUS_MESSAGES[kind];
+  const { kind, message } = classifyProviderStatusError({
+    status,
+    unexpectedMessage: GITLAB_UNEXPECTED_ERROR_MESSAGE,
+    statusMessages: GITLAB_STATUS_MESSAGES,
+  });
   return new GitLabReviewError(kind, message, status);
-}
-
-function classifyTrpcError(code: TRPCError['code']): GitLabReviewError {
-  const kind = classifyProviderTrpcErrorCode(code);
-  const message =
-    code === 'SERVICE_UNAVAILABLE'
-      ? 'GitLab credentials are temporarily unavailable.'
-      : GITLAB_TRPC_MESSAGES[kind];
-  return new GitLabReviewError(kind, message);
 }
 
 /**
@@ -141,27 +128,22 @@ function classifyTrpcError(code: TRPCError['code']): GitLabReviewError {
  * can leak into the classified message.
  */
 export function classifyGitLabError(error: unknown): GitLabReviewError {
-  if (error instanceof GitLabReviewError) return error;
   if (error instanceof GitLabInstanceUrlError) {
     return new GitLabReviewError('bad_request', 'The GitLab instance URL is not allowed.');
   }
-  if (error instanceof TRPCError) {
-    return classifyTrpcError(error.code);
-  }
-  if (error instanceof GitLabApiStatusError) {
-    return classifyGitLabStatus(error.status);
-  }
-  if (error instanceof Error) {
-    const status = extractProviderHttpStatus(error.message);
-    if (status !== null) {
-      return classifyGitLabStatus(status);
-    }
-    if (isNetworkFailure(error)) {
-      return new GitLabReviewError('retryable', 'Could not reach GitLab. Please try again.');
-    }
-  }
-  logExceptInTest('[gitlab-authorization] Unclassified GitLab failure:', error);
-  return new GitLabReviewError('retryable', GITLAB_UNEXPECTED_ERROR_MESSAGE);
+  return classifyProviderReviewError({
+    error,
+    unexpectedMessage: GITLAB_UNEXPECTED_ERROR_MESSAGE,
+    serviceUnavailableMessage: 'GitLab credentials are temporarily unavailable.',
+    networkFailureMessage: 'Could not reach GitLab. Please try again.',
+    trpcMessages: GITLAB_TRPC_MESSAGES,
+    isReviewError: (candidate): candidate is GitLabReviewError =>
+      candidate instanceof GitLabReviewError,
+    apiStatusErrorClass: GitLabApiStatusError,
+    classifyStatus: classifyGitLabStatus,
+    createError: (kind, message) => new GitLabReviewError(kind, message),
+    logPrefix: '[gitlab-authorization] Unclassified GitLab failure:',
+  });
 }
 
 /**
@@ -249,14 +231,9 @@ function actorFor(owner: GitLabReviewOwner): { userId: string; organizationId?: 
 }
 
 function readInstanceUrl(integration: PlatformIntegration): string {
-  const metadata = integration.metadata;
-  const raw =
-    typeof metadata === 'object' && metadata !== null && !Array.isArray(metadata)
-      ? (metadata as { gitlab_instance_url?: unknown }).gitlab_instance_url
-      : undefined;
   // Same rule as gitlab-integration-helpers.ts:128,182 — the stored metadata
   // is the only source, and an absent URL means gitlab.com.
-  const instanceUrl = typeof raw === 'string' && raw ? raw : DEFAULT_GITLAB_INSTANCE_URL;
+  const instanceUrl = readGitLabInstanceUrlFromMetadata(integration.metadata);
   try {
     return normalizeGitLabInstanceUrl(instanceUrl);
   } catch (error) {

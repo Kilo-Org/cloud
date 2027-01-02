@@ -156,6 +156,7 @@ export {
 
 export {
   isIpAddress,
+  isLocalNetworkHost,
   isPrivateHostname,
   isPublicIp,
   PRIVATE_HOSTNAME_SUFFIXES,
@@ -182,3 +183,16 @@ export {
   type UsageFiltersInput,
   type UsageUiDimension,
 } from './usage-filters';
+
+export {
+  BENCHMARK_PLATFORM_PROJECT_ID,
+  BENCHMARK_PROJECT_ID_MAX_LENGTH,
+  BENCHMARK_PROJECT_PREFIX,
+  BENCHMARK_PROJECT_SLUG_PATTERN,
+  isBenchmarkProjectId,
+  parseBenchmarkProjectId,
+  projectDisplayLabel,
+  projectDisplayLabels,
+  type BenchmarkProjectRef,
+  type BenchmarkProjectScope,
+} from './benchmark-project';

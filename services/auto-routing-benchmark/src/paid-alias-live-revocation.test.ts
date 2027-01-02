@@ -5,6 +5,7 @@ import {
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   benchmarkProjectId,
   type BenchmarkCaseInvocation,
+  type BenchmarkConfig,
 } from '@kilocode/auto-routing-contracts';
 import { openPaidDatabase } from '../test/paid-benchmark-d1';
 import { BENCHMARK_CASE_HEADER, issueCaseInferenceCapability } from './case-inference-capability';
@@ -31,7 +32,7 @@ import { deciderCasesForRouter } from './measurement-revision';
  * request is handled by `handleCaseInference` with the store's own selection/admit path.
  */
 
-const CONFIG = {
+const CONFIG: BenchmarkConfig = {
   router: 'efficient',
   accuracyNoiseBand: 0.05,
   classifierModels: ['typesafe/jev-1.13'],
@@ -43,7 +44,7 @@ const CONFIG = {
   benchmarkOrgId: null,
   updatedAt: null,
   updatedBy: null,
-} as unknown as Parameters<typeof buildPaidBenchmarkPlan>[1]['config'];
+};
 
 const ENGINE = computeEngineIdentity('decider', 'efficient');
 const ALIAS = '~vendor/latest';
@@ -399,7 +400,7 @@ describe('alias moved: routing falls back with a warning', () => {
     };
 
     // The pool reports the fallback and asks for a fresh paid benchmark; it is not silently ready.
-    const statuses = await lookupCustomRouterStatuses(db, CONFIG as never, contextWithPin, source);
+    const statuses = await lookupCustomRouterStatuses(db, CONFIG, contextWithPin, source);
     expect(statuses.entries).toEqual([
       {
         key: `gateway:${ALIAS}`,
@@ -417,7 +418,7 @@ describe('alias moved: routing falls back with a warning', () => {
       },
     ]);
     // The dead pin is dropped from the served map and routing never pays for the move.
-    const table = await assembleCustomRouterTable(db, CONFIG as never, contextWithPin, source);
+    const table = await assembleCustomRouterTable(db, CONFIG, contextWithPin, source);
     expect(table.servingPins?.[`gateway:${ALIAS}`]).toBeUndefined();
     for (const table of ['benchmark_case_runs', 'paid_attempt_usage', 'paid_benchmark_requests'])
       expect((sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n).toBe(

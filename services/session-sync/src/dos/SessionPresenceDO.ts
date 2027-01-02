@@ -1,5 +1,4 @@
 import { DurableObject } from 'cloudflare:workers';
-import { isStalePastAlarm } from '@kilocode/worker-utils';
 import { hostedRunnerInstanceIDSchema } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { asc, count, eq, inArray, isNull, lt, lte, or } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
@@ -221,7 +220,9 @@ function batches<T>(items: readonly T[], size: number): T[][] {
 /** One user's process advertisements; heartbeat state lives only in hibernation attachments. */
 export class SessionPresenceDO extends DurableObject<Env> {
   private watches: Watch[] = [];
-  private alarmAt: number | null = null;
+  private alarmAt: number | null | undefined = undefined;
+  private alarmSerial: Promise<void> = Promise.resolve();
+  private alarmEpoch = 0;
   private db;
   private attachments = new Map<WebSocket, Attachment>();
   private advertisements = new Map<
@@ -1252,6 +1253,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    this.alarmEpoch++;
     this.alarmAt = null;
     await this.sweep();
     await this.schedule();
@@ -1546,7 +1548,16 @@ export class SessionPresenceDO extends DurableObject<Env> {
     if (reason) this.broadcast(reason);
   }
 
-  private async schedule(): Promise<void> {
+  private schedule(): Promise<void> {
+    const run = this.alarmSerial.then(() => this.reconcileAlarm());
+    this.alarmSerial = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private async reconcileAlarm(): Promise<void> {
     let due = Infinity;
     for (const [, state] of this.connections()) {
       due = Math.min(due, state.ticket.exp * 1000);
@@ -1575,15 +1586,17 @@ export class SessionPresenceDO extends DurableObject<Env> {
       .limit(1)
       .get();
     if (rate) due = Math.min(due, (rate.window + 1) * 60_000);
-    if (due === Infinity) {
-      if (this.alarmAt !== null) {
-        this.alarmAt = null;
-        await this.ctx.storage.deleteAlarm();
-      }
-    } else if (this.alarmAt === null || this.alarmAt > due || isStalePastAlarm(this.alarmAt)) {
-      this.alarmAt = Math.max(Date.now() + 1, due);
-      await this.ctx.storage.setAlarm(this.alarmAt);
+    const deadline = due === Infinity ? null : Math.max(Date.now() + 1, due);
+    if (this.alarmAt === deadline) return;
+    const epoch = this.alarmEpoch;
+    try {
+      if (deadline === null) await this.ctx.storage.deleteAlarm();
+      else await this.ctx.storage.setAlarm(deadline);
+    } catch (error) {
+      this.alarmAt = undefined;
+      throw error;
     }
+    this.alarmAt = this.alarmEpoch === epoch ? deadline : undefined;
   }
 }
 

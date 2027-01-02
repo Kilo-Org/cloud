@@ -229,4 +229,27 @@ describe('agent tool results', () => {
     expect(results.map(result => result.toolCallId)).toStrictEqual([firstToolCall.id]);
     expect(results[0]).toMatchObject({ ok: true, value: 'clicked' });
   });
+
+  it('treats a DOMException AbortError rejection as an abort when DOMException does not inherit Error', async () => {
+    class NonErrorDOMException {
+      readonly name = 'AbortError';
+    }
+
+    const toolCall = createToolCall({
+      arguments: { function: 'first' },
+      name: 'kilo_browser_evaluate',
+      tabId: 1,
+    });
+    const abortError = new NonErrorDOMException();
+    const executeToolCall = vi.fn<() => Promise<EvalTabResult>>().mockRejectedValueOnce(abortError);
+    const originalDOMException = globalThis.DOMException;
+    vi.stubGlobal('DOMException', NonErrorDOMException);
+    try {
+      const results = await runToolCalls([toolCall], executeToolCall);
+
+      expect(results).toStrictEqual([]);
+    } finally {
+      vi.stubGlobal('DOMException', originalDOMException);
+    }
+  });
 });

@@ -97,7 +97,7 @@ export async function removeWorkspaceSessionTabs(
     );
 }
 
-async function removeWorkspaceSessionTabsBatch(
+export async function removeWorkspaceSessionTabsBatch(
   tx: SessionTransaction,
   kiloUserId: string,
   rows: readonly Pick<SessionDeleteRow, 'session_id' | 'cloud_agent_worktree_id'>[]

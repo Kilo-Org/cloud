@@ -65,7 +65,7 @@ import {
   KiloPassPaymentProvider,
   KiloPassWelcomePromoEligibilityReason,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 import { closePauseEvent } from '@kilocode/web-shared/lib/kilo-pass/pause-events';
 import { captureException } from '@sentry/nextjs';
 import {
@@ -832,7 +832,7 @@ export async function handleKiloPassInvoicePaid(params: {
 
       // Derive status and ended_at from the actual Stripe subscription to avoid
       // out-of-order events incorrectly "resurrecting" a canceled subscription.
-      const subscriptionIsEnded = isStripeSubscriptionEnded(subscription.status);
+      const subscriptionIsEnded = isKiloPassSubscriptionEndedStatus(subscription.status);
       const derivedEndedAt = subscriptionIsEnded ? getStripeEndedAtIso(subscription) : null;
 
       const upserted = await tx
@@ -1369,47 +1369,24 @@ export async function handleKiloPassInvoicePaid(params: {
 
   if (shouldTrackPurchase) {
     await runAfterResponse(async () => {
-      if (!kiloUserIdForAudit) {
-        captureException(
-          new Error('kilo_pass_purchase_completed skipped: missing purchaser or state'),
-          {
-            tags: { source: 'kilo_pass_purchase_tracking' },
-            extra: { stripeInvoiceId: invoice.id },
-          }
-        );
-        return;
-      }
-
-      const [purchaser] = await db
-        .select({ email: kilocode_users.google_user_email })
-        .from(kilocode_users)
-        .where(eq(kilocode_users.id, kiloUserIdForAudit))
-        .limit(1);
-
       if (
-        !purchaser?.email ||
         !referralConversionState.userId ||
         !referralConversionState.tier ||
         !referralConversionState.cadence
       ) {
-        captureException(
-          new Error('kilo_pass_purchase_completed skipped: missing purchaser or state'),
-          {
-            tags: { source: 'kilo_pass_purchase_tracking' },
-            extra: { stripeInvoiceId: invoice.id },
-          }
-        );
+        captureException(new Error('kilo_pass_purchase_completed skipped: missing state'), {
+          tags: { source: 'kilo_pass_purchase_tracking' },
+          extra: { stripeInvoiceId: invoice.id },
+        });
         return;
       }
 
       trackKiloPassPurchaseCompleted({
         channel: 'stripe',
-        distinctId: purchaser.email,
         userId: referralConversionState.userId,
         tier: referralConversionState.tier,
         cadence: referralConversionState.cadence,
         purchaseKind: purchaseKindFromBillingReason(invoice.billing_reason),
-        stripeInvoiceId: invoice.id,
         amountPaidUsd: settledProductMinor / 100,
         currency: (invoice.currency ?? 'usd').toLowerCase(),
         livemode: invoice.livemode,

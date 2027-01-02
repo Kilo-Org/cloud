@@ -1,5 +1,15 @@
-import type { Context } from 'hono';
-import { NextRequest, NextResponse } from 'next/server';
+import type {
+  Context,
+  Context as ExternalContext,
+  HonoContext as ExternalHonoContext,
+  HonoRequest as ExternalHonoRequest,
+} from 'hono';
+import {
+  NextRequest,
+  NextRequest as ExternalNextRequest,
+  NextRequest as WebRequest,
+  NextResponse,
+} from 'next/server';
 import { NextRequest as ForeignNextRequest } from './other-request.js';
 import { readBoundedFormData, readBoundedJson, readBoundedRequestBytes } from './bounded-json.js';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
@@ -222,9 +232,51 @@ async function locallyConstructedShadowedNextRequest(): Promise<unknown> {
   return local.json();
 }
 
+async function aliasedNextRequestBoundedReaders(incoming: ExternalNextRequest): Promise<unknown> {
+  const json = await readBoundedJson(incoming);
+  const form = await readBoundedFormData(incoming);
+  const bytes = await readBoundedRequestBytes(incoming);
+  const contentType = incoming.headers.get('content-type');
+  const url = incoming.nextUrl;
+  const clone = incoming.clone();
+  return { bytes, clone, contentType, form, json, url };
+}
+
+async function aliasedHonoRequestMetadata(
+  request: ExternalHonoRequest,
+  context: ExternalContext
+): Promise<unknown> {
+  const headers = request.headers;
+  const rawHeaders = request.raw.headers.get('content-type');
+  const contextRaw = context.req.raw;
+  const contextClone = context.req.clone();
+  return { contextClone, contextRaw, headers, rawHeaders };
+}
+
+async function aliasedHonoContextMetadata(context: ExternalHonoContext): Promise<unknown> {
+  return context.req.raw.headers.get('content-type');
+}
+
+async function genericShadowedNext<WebRequest extends { json(): Promise<unknown> }>(
+  incoming: WebRequest
+): Promise<unknown> {
+  return incoming.json();
+}
+
+async function genericShadowedHono<ExternalHonoRequest extends { text(): Promise<string> }>(
+  incoming: ExternalHonoRequest
+): Promise<unknown> {
+  return incoming.text();
+}
+
 export {
+  aliasedHonoContextMetadata,
+  aliasedHonoRequestMetadata,
+  aliasedNextRequestBoundedReaders,
   awaitedNonRequestAnnotation,
   boundedRequestReaders,
+  genericShadowedHono,
+  genericShadowedNext,
   foreignNextRequest,
   locallyConstructedForeignNextRequest,
   locallyConstructedShadowedNextRequest,

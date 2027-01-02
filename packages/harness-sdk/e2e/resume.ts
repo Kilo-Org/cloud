@@ -12,14 +12,15 @@
  * provider gave, so neither depends on a guess about how a model tokenises.
  */
 import { DatabaseSync } from 'node:sqlite';
-import { Effect, Layer, Option, Stream } from 'effect';
+import { Effect, Layer, Option } from 'effect';
 import { continueSession, type ResumeContext } from '../src/core/resume.js';
 import { openSession } from '../src/core/run.js';
 import { SessionStore } from '../src/core/storage.js';
-import type { Turn } from '../src/core/turn.js';
 import type { SessionHandle } from '../src/core/handle.js';
+import type { Turn } from '../src/core/turn.js';
 import { layerNodeStore } from '../src/plugins/store/node.js';
 import { apiKinds } from '../src/core/catalog.js';
+import { ask } from './answers.js';
 import { kilo, models, room } from './setup.js';
 import { fail, passed, under } from './report.js';
 
@@ -48,19 +49,7 @@ const windowed = <A, E>(
   );
 
 /** One question, keeping what it said and what the provider counted for it. */
-const say = (session: SessionHandle, text: string) =>
-  Stream.runFold(
-    session.ask(text, { maxTokens: room }),
-    () => ({ said: '', prompted: 0 }),
-    (held, event) => {
-      if (event.kind === 'delta') {
-        return { ...held, said: held.said + event.text };
-      }
-      return event.kind === 'done'
-        ? { ...held, prompted: event.usage.inputTokens + event.usage.cacheReadTokens }
-        : held;
-    }
-  );
+const say = (session: SessionHandle, text: string) => ask(session, text, { maxTokens: room });
 
 const isSummary = (turn: Turn): boolean => turn.parts.some(part => part.kind === 'summary');
 const summariesIn = (turns: readonly Turn[]): number => turns.filter(isSummary).length;

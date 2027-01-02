@@ -104,14 +104,13 @@ export function startWrapperPump(
   void (async () => {
     while (!stopped) {
       const frame = await wrapper.next(250);
-      if (frame === null) continue;
-      try {
-        onFrame?.(frame);
-        if (frame.type === 'session.prepare') {
-          wrapper.send({ type: 'session.ready', sessionId: frame.spec.sessionId });
-        }
-      } catch {
-        return;
+      if (frame === null) {
+        if (wrapper.isClosed()) return;
+        continue;
+      }
+      onFrame?.(frame);
+      if (frame.type === 'session.prepare') {
+        wrapper.send({ type: 'session.ready', sessionId: frame.spec.sessionId });
       }
     }
   })();

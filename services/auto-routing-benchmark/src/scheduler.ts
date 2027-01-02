@@ -127,6 +127,48 @@ export async function getSchedulerOverrides(db: D1Database): Promise<StoredSched
   };
 }
 
+export const SCHEDULER_SETTINGS_CACHE_TTL_MS = 10_000;
+export const SCHEDULER_SETTINGS_CACHE_MAX_ENTRIES = 32;
+type SchedulerSettingsCacheEntry = {
+  value: StoredSchedulerOverrides;
+  expiresAt: number;
+};
+const schedulerSettingsCache = new Map<D1Database, SchedulerSettingsCacheEntry>();
+let schedulerSettingsCacheGeneration = 0;
+
+/** Drops cached scheduler settings for one binding, or all bindings when omitted. */
+export function invalidateSchedulerOverridesCache(db?: D1Database): void {
+  schedulerSettingsCacheGeneration += 1;
+  if (db) schedulerSettingsCache.delete(db);
+  else schedulerSettingsCache.clear();
+}
+
+export async function getCachedSchedulerOverrides(
+  db: D1Database
+): Promise<StoredSchedulerOverrides> {
+  const cached = schedulerSettingsCache.get(db);
+  if (cached) {
+    if (cached.expiresAt > Date.now()) return cached.value;
+    schedulerSettingsCache.delete(db);
+  }
+  const generation = schedulerSettingsCacheGeneration;
+  const value = await getSchedulerOverrides(db);
+  if (generation === schedulerSettingsCacheGeneration) {
+    if (
+      !schedulerSettingsCache.has(db) &&
+      schedulerSettingsCache.size >= SCHEDULER_SETTINGS_CACHE_MAX_ENTRIES
+    ) {
+      const oldest = schedulerSettingsCache.keys().next().value;
+      if (oldest !== undefined) schedulerSettingsCache.delete(oldest);
+    }
+    schedulerSettingsCache.set(db, {
+      value,
+      expiresAt: Date.now() + SCHEDULER_SETTINGS_CACHE_TTL_MS,
+    });
+  }
+  return value;
+}
+
 export async function saveSchedulerOverrides(
   db: D1Database,
   overrides: BenchmarkSchedulerOverrides,
@@ -142,6 +184,7 @@ export async function saveSchedulerOverrides(
   `)
     .bind(overrides.slots, overrides.modelConcurrency, updatedAt, updatedBy)
     .run();
+  invalidateSchedulerOverridesCache(db);
   return { overrides, updatedAt, updatedBy };
 }
 
@@ -210,6 +253,41 @@ function chunkAttemptCapSql(alias: string): string {
 }
 
 /**
+ * Chunk-level dispatch eligibility: pending, available now, and below its attempt cap
+ * checked in SQL so an unavailable or exhausted earlier chunk cannot hide a later runnable
+ * chunk of the same lane. Every other predicate is lane-level (see
+ * {@link laneStateEligibleSql}): SQLite cannot seek past a condition identical for every
+ * chunk of a lane, model or run, so embedding those here would turn each lane seek into a
+ * scan of the ineligible lane's whole pending backlog.
+ */
+function laneChunkEligibleSql(alias: string, nowParam: string): string {
+  return `${alias}.status = 'pending'
+      AND ${alias}.available_at <= ${nowParam}
+      AND ${alias}.attempts < ${chunkAttemptCapSql(alias)}`;
+}
+
+/**
+ * Lane-level dispatch eligibility: the lane has not dead-lettered, its model is not under
+ * a cooldown, and the owning run is running, admitted at the paid cutover, and scheduler
+ * initialized. Applied once per lane row outside the per-chunk seeks.
+ */
+function laneStateEligibleSql(alias: string, runAlias: string, nowParam: string): string {
+  return `NOT EXISTS (
+        SELECT 1 FROM run_lane_failures AS failure
+        WHERE failure.run_id = ${alias}.run_id AND failure.model = ${alias}.model
+          AND failure.variant = ${alias}.variant AND failure.rep = ${alias}.rep)
+      AND NOT EXISTS (
+        SELECT 1 FROM scheduler_cooldowns AS cooldown
+        WHERE cooldown.scope = 'model' AND cooldown.key = ${alias}.model
+          AND cooldown.until > ${nowParam})
+      AND ${runAlias}.status = 'running'
+      AND ${runAlias}.admission_marker IS NOT NULL
+      AND (SELECT cutover_at FROM benchmark_cutover WHERE id = 1) IS NOT NULL
+      AND EXISTS (
+        SELECT 1 FROM scheduler_runs WHERE scheduler_runs.run_id = ${runAlias}.id)`;
+}
+
+/**
  * A provider throttle is not a chunk failure, so it refunds the claim's attempt and
  * counts here instead. With 15–300 second backoff, the budget gives a throttled chunk
  * about an hour before it falls back to ordinary attempts and can fail its lane.
@@ -227,7 +305,7 @@ export const SCHEDULER_INIT_LEASE_MS = 2 * 60_000;
 const SCHEDULER_DISPATCH_ROUNDS = 8;
 const SCHEDULER_DISPATCH_ROUND_LIMIT = 64;
 const SCHEDULER_CLAIM_BATCH = 50;
-const SCHEDULER_MATERIALIZE_BATCH = 50;
+export const SCHEDULER_MATERIALIZE_BATCH = 250;
 
 export type SchedulerClaim = {
   id: string;
@@ -616,14 +694,16 @@ export const SCHEDULER_LIVE_SQL = `
  * all candidates: `c3` continues in the same lane, and `c2`/`c1`/`c0` are the next
  * lane of the same run at increasing scope. Those branches are disjoint and
  * already in index order, so the first non-null one is the next lane. Cost is one
- * seek per lane, independent of the backlog size.
+ * seek per lane, independent of the backlog size: the seeks evaluate only the
+ * per-chunk predicates (availability and attempt cap), and the lane/run/model
+ * predicates filter the streamed lane rows once.
  */
 export const SCHEDULER_LANE_HEADS_SQL = `
   WITH RECURSIVE lane(run_id, model, variant, rep, chunk, id, available_at) AS (
     SELECT * FROM (
       SELECT c.run_id, c.model, c.variant, c.rep, c.chunk, c.id, c.available_at
-      FROM scheduler_chunks AS c
-      WHERE c.status = 'pending'
+      FROM scheduler_chunks AS c INDEXED BY IX_scheduler_chunks_lane
+      WHERE ${laneChunkEligibleSql('c', '?1')}
       ORDER BY c.run_id, c.model, c.variant, c.rep, c.available_at, c.chunk
       LIMIT 1
     )
@@ -631,36 +711,74 @@ export const SCHEDULER_LANE_HEADS_SQL = `
     SELECT c.run_id, c.model, c.variant, c.rep, c.chunk, c.id, c.available_at
     FROM lane JOIN scheduler_chunks AS c ON c.rowid = COALESCE(
       (SELECT c3.rowid FROM scheduler_chunks AS c3
-        WHERE c3.status = 'pending' AND c3.run_id = lane.run_id AND c3.model = lane.model
+        WHERE ${laneChunkEligibleSql('c3', '?1')}
+          AND c3.run_id = lane.run_id AND c3.model = lane.model
           AND c3.variant = lane.variant AND c3.rep > lane.rep
         ORDER BY c3.rep, c3.available_at, c3.chunk LIMIT 1),
       (SELECT c2.rowid FROM scheduler_chunks AS c2
-        WHERE c2.status = 'pending' AND c2.run_id = lane.run_id AND c2.model = lane.model
+        WHERE ${laneChunkEligibleSql('c2', '?1')}
+          AND c2.run_id = lane.run_id AND c2.model = lane.model
           AND c2.variant > lane.variant
         ORDER BY c2.variant, c2.rep, c2.available_at, c2.chunk LIMIT 1),
       (SELECT c1.rowid FROM scheduler_chunks AS c1
-        WHERE c1.status = 'pending' AND c1.run_id = lane.run_id AND c1.model > lane.model
+        WHERE ${laneChunkEligibleSql('c1', '?1')}
+          AND c1.run_id = lane.run_id AND c1.model > lane.model
         ORDER BY c1.model, c1.variant, c1.rep, c1.available_at, c1.chunk LIMIT 1),
       (SELECT c0.rowid FROM scheduler_chunks AS c0
-        WHERE c0.status = 'pending' AND c0.run_id > lane.run_id
+        WHERE ${laneChunkEligibleSql('c0', '?1')}
+          AND c0.run_id > lane.run_id
         ORDER BY c0.run_id, c0.model, c0.variant, c0.rep, c0.available_at, c0.chunk LIMIT 1))
   )
   SELECT lane.run_id, lane.model, lane.variant, lane.rep, lane.chunk, lane.id, lane.available_at,
     run.router || '/' || run.purpose AS share, run.started_at
   FROM lane JOIN benchmark_runs AS run ON run.id = lane.run_id
-  WHERE run.status = 'running'
-    -- The paid cutover fence. admission_marker is the positive proof: only a Worker that
-    -- owns the paid flow writes it, so a run admitted by an older image during the deploy
-    -- overlap stays NULL however late its started_at is. A missing cutover row also drops
-    -- every lane (fail closed).
-    AND run.admission_marker IS NOT NULL
-    AND (SELECT cutover_at FROM benchmark_cutover WHERE id = 1) IS NOT NULL
-    AND EXISTS (SELECT 1 FROM scheduler_runs WHERE scheduler_runs.run_id = run.id)
-    AND NOT EXISTS (
-      SELECT 1 FROM run_lane_failures AS failure
-      WHERE failure.run_id = lane.run_id AND failure.model = lane.model
-        AND failure.variant = lane.variant AND failure.rep = lane.rep
-    )
+  WHERE ${laneStateEligibleSql('lane', 'run', '?1')}
+`;
+
+/**
+ * Bounded follow-up candidates for lanes whose head was selected in the first dispatch
+ * round. Each cursor is the consumed head `(run, model, variant, rep, available_at, chunk)`;
+ * the recursive walk follows that lane's index in `(available_at, chunk)` order, stopping
+ * after at most `?3` candidates per lane. Result rows are therefore bounded by the picked
+ * lanes (at most the slot budget) times the round cap, not by the depth of any lane.
+ */
+export const SCHEDULER_LANE_CANDIDATES_SQL = `
+  WITH RECURSIVE
+  lane_cursor(run_id, model, variant, rep, available_at, chunk) AS MATERIALIZED (
+    SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'),
+      CAST(json_extract(value, '$[3]') AS INTEGER),
+      CAST(json_extract(value, '$[4]') AS INTEGER),
+      CAST(json_extract(value, '$[5]') AS INTEGER)
+    FROM json_each(?1)
+  ),
+  candidate(run_id, model, variant, rep, chunk, id, available_at, depth) AS (
+    SELECT c.run_id, c.model, c.variant, c.rep, c.chunk, c.id, c.available_at, 1
+    FROM lane_cursor AS cursor
+    JOIN scheduler_chunks AS c ON c.rowid = (
+      SELECT c0.rowid FROM scheduler_chunks AS c0
+      WHERE ${laneChunkEligibleSql('c0', '?2')}
+        AND c0.run_id = cursor.run_id AND c0.model = cursor.model
+        AND c0.variant = cursor.variant AND c0.rep = cursor.rep
+        AND (c0.available_at > cursor.available_at
+          OR (c0.available_at = cursor.available_at AND c0.chunk > cursor.chunk))
+      ORDER BY c0.available_at, c0.chunk LIMIT 1)
+    UNION ALL
+    SELECT c.run_id, c.model, c.variant, c.rep, c.chunk, c.id, c.available_at, candidate.depth + 1
+    FROM candidate
+    JOIN scheduler_chunks AS c ON c.rowid = (
+      SELECT c1.rowid FROM scheduler_chunks AS c1
+      WHERE ${laneChunkEligibleSql('c1', '?2')}
+        AND c1.run_id = candidate.run_id AND c1.model = candidate.model
+        AND c1.variant = candidate.variant AND c1.rep = candidate.rep
+        AND (c1.available_at > candidate.available_at
+          OR (c1.available_at = candidate.available_at AND c1.chunk > candidate.chunk))
+      ORDER BY c1.available_at, c1.chunk LIMIT 1)
+    WHERE candidate.depth < ?3
+  )
+  SELECT candidate.run_id, candidate.model, candidate.variant, candidate.rep, candidate.chunk,
+    candidate.id, candidate.available_at, run.router || '/' || run.purpose AS share, run.started_at
+  FROM candidate JOIN benchmark_runs AS run ON run.id = candidate.run_id
+  WHERE ${laneStateEligibleSql('candidate', 'run', '?2')}
 `;
 
 /**
@@ -813,20 +931,6 @@ export async function renewDispatchLease(
 }
 
 /**
- * True while a dispatcher pass or a container deploy holds the dispatch lock row. The
- * deploy takes it before it applies migrations and holds it through the rollout, so an
- * activation that must not be visible to the previous image waits for this to be false:
- * until the lock is free, no instance of that image can be told apart from this one.
- */
-export async function dispatchLockHeld(db: D1Database, now: number): Promise<boolean> {
-  const row = await db
-    .prepare('SELECT 1 FROM scheduler_dispatch_lock WHERE id = ? AND lease_until > ?')
-    .bind(DISPATCH_LEASE_ID, now)
-    .first();
-  return row !== null;
-}
-
-/**
  * Claims up to the free slot budget in one pass, holding the dispatch lease while
  * it reads live occupancy, so slot and model caps are applied to a
  * stable snapshot. A dispatcher that finds the lease held returns no claims
@@ -859,6 +963,16 @@ export async function claimScheduledChunks(
     )
   );
   const claims: SchedulerClaim[] = [];
+  const claimStatement = db.prepare(`
+    UPDATE scheduler_chunks SET status = 'queued', token = ?1, slot = ?2,
+      lease_until = ?3, attempts = attempts + 1
+    WHERE id = ?4 AND status = 'pending'
+      AND attempts < ${chunkAttemptCapSql('scheduler_chunks')}
+      AND EXISTS (SELECT 1 FROM scheduler_dispatch_lock WHERE id = ${DISPATCH_LEASE_ID} AND token = ?1)
+    RETURNING *
+  `);
+  const laneKeyOf = (head: Pick<SchedulerLaneHead, 'run_id' | 'model' | 'variant' | 'rep'>) =>
+    JSON.stringify([head.run_id, head.model, head.variant, head.rep]);
   try {
     const live = await db.prepare(SCHEDULER_LIVE_SQL).all<SchedulerLiveChunk>();
     const liveChunks: SchedulerLiveChunk[] = [...live.results];
@@ -875,49 +989,103 @@ export async function claimScheduledChunks(
       const coolModels = new Set(
         cooldowns.results.filter(row => row.scope === 'model').map(row => row.key)
       );
-      for (let round = 0; round < rounds && !catalogCooled; round++) {
-        const free = remaining;
-        const heads = await db.prepare(SCHEDULER_LANE_HEADS_SQL).all<SchedulerLaneHead>();
-        const selection = selectScheduledChunks({
-          config,
-          live: liveChunks,
-          heads: heads.results,
-          coolModels,
-          free,
-          now,
-        });
-        if (selection.length === 0) break;
-        let claimed = 0;
-        for (let index = 0; index < selection.length; index += SCHEDULER_CLAIM_BATCH) {
-          const batch = selection.slice(index, index + SCHEDULER_CLAIM_BATCH);
+      // A failed conditional update leaves its slot free for work the plan could not see
+      // before the batch ran. Retry with fresh lane heads only when a planned claim did not
+      // transition; a clean pass has already simulated every round it is allowed to claim.
+      for (let attempt = 0; attempt < rounds && remaining > 0 && !catalogCooled; attempt++) {
+        const heads = await db.prepare(SCHEDULER_LANE_HEADS_SQL).bind(now).all<SchedulerLaneHead>();
+        if (heads.results.length === 0) break;
+        type DispatchLane = {
+          key: string;
+          candidates: SchedulerLaneHead[];
+          index: number;
+        };
+        const lanes = new Map<string, DispatchLane>();
+        for (const head of heads.results) {
+          const key = laneKeyOf(head);
+          lanes.set(key, { key, candidates: [head], index: 0 });
+        }
+        const planned: { head: SchedulerLaneHead; slot: number }[] = [];
+        const virtualLive: SchedulerLiveChunk[] = [...liveChunks];
+        const capacity = remaining;
+        let expanded = false;
+        for (let round = 0; round < rounds && planned.length < capacity; round++) {
+          const active: SchedulerLaneHead[] = [];
+          for (const lane of lanes.values()) {
+            const candidate = lane.candidates[lane.index];
+            if (candidate) active.push(candidate);
+          }
+          if (active.length === 0) break;
+          const selection = selectScheduledChunks({
+            config,
+            live: virtualLive,
+            heads: active,
+            coolModels,
+            free: capacity - planned.length,
+            now,
+          });
+          if (selection.length === 0) break;
+          const consumed: SchedulerLaneHead[] = [];
+          for (const picked of selection) {
+            const lane = lanes.get(laneKeyOf(picked.head));
+            if (!lane) continue;
+            lane.index += 1;
+            consumed.push(picked.head);
+            planned.push(picked);
+            virtualLive.push({
+              model: picked.head.model,
+              slot: picked.slot,
+              share: picked.head.share,
+            });
+          }
+          if (planned.length >= capacity || expanded) continue;
+          expanded = true;
+          // Only lanes selected in the first round can be selected in later rounds: counts
+          // only grow, so a lane that was at its model cap or would lose the priority order
+          // cannot become runnable by advancing another lane. Fetch their bounded next
+          // candidates once instead of re-walking every lane for each simulated round.
+          const perLane = Math.min(rounds - 1, capacity - planned.length);
+          if (perLane <= 0 || consumed.length === 0) continue;
+          const cursors = consumed.map(head => [
+            head.run_id,
+            head.model,
+            head.variant,
+            head.rep,
+            head.available_at,
+            head.chunk,
+          ]);
+          const candidates = await db
+            .prepare(SCHEDULER_LANE_CANDIDATES_SQL)
+            .bind(JSON.stringify(cursors), now, perLane)
+            .all<SchedulerLaneHead>();
+          for (const row of candidates.results) {
+            lanes.get(laneKeyOf(row))?.candidates.push(row);
+          }
+        }
+        if (planned.length === 0) break;
+        let claimedThisAttempt = 0;
+        for (let index = 0; index < planned.length; index += SCHEDULER_CLAIM_BATCH) {
+          const batch = planned.slice(index, index + SCHEDULER_CLAIM_BATCH);
           const results = await db.batch<SchedulerClaim>(
             batch.map(({ head, slot }) =>
-              db
-                .prepare(`
-                UPDATE scheduler_chunks SET status = 'queued', token = ?1, slot = ?2,
-                  lease_until = ?3, attempts = attempts + 1
-                WHERE id = ?4 AND status = 'pending'
-                  AND attempts < ${chunkAttemptCapSql('scheduler_chunks')}
-                  AND EXISTS (SELECT 1 FROM scheduler_dispatch_lock WHERE id = ${DISPATCH_LEASE_ID} AND token = ?1)
-                RETURNING *
-              `)
-                .bind(token, slot, now + SCHEDULER_QUEUE_LEASE_MS, head.id)
+              claimStatement.bind(token, slot, now + SCHEDULER_QUEUE_LEASE_MS, head.id)
             )
           );
           for (const [position, result] of results.entries()) {
-            // Only rows this statement actually transitioned count: a chunk at its attempt cap
-            // matches nothing, so it never blocks the rest of the pass from being claimed.
+            // Only rows this statement actually transitioned count: a chunk that changed
+            // status or reached its attempt cap matches nothing and never consumes a slot.
             const { head, slot } = batch[position];
             for (const row of result.results) {
-              claimed += 1;
+              claimedThisAttempt += 1;
               claims.push(row);
               liveChunks.push({ model: head.model, slot, share: head.share });
             }
           }
         }
-        remaining -= claimed;
+        remaining -= claimedThisAttempt;
         if (options.state) options.state.activeSlots = liveChunks.length;
-        if (claimed === 0 || claimed >= free) break;
+        if (claimedThisAttempt === 0) break;
+        if (claimedThisAttempt >= planned.length) break;
       }
     }
   } finally {
@@ -1213,8 +1381,8 @@ export const SCHEDULER_UNRECORDED_FAILED_CHUNKS_SQL = `
   running_run(run_id) AS MATERIALIZED (
     SELECT id FROM benchmark_runs WHERE status = 'running'
   ),
-  lane(next_lane) AS (
-    SELECT json_array(c.run_id, c.model, c.variant, c.rep) FROM (
+  lane(run_id, model, variant, rep) AS (
+    SELECT c.run_id, c.model, c.variant, c.rep FROM (
       SELECT c.run_id, c.model, c.variant, c.rep
       FROM scheduler_chunks AS c
       WHERE c.status = 'failed'
@@ -1222,49 +1390,41 @@ export const SCHEDULER_UNRECORDED_FAILED_CHUNKS_SQL = `
       ORDER BY c.run_id, c.model, c.variant, c.rep LIMIT 1
     ) AS c
     UNION ALL
-    SELECT (SELECT json_array(c.run_id, c.model, c.variant, c.rep)
-      FROM scheduler_chunks AS c
-      WHERE c.rowid = COALESCE(
-        (SELECT c3.rowid FROM scheduler_chunks AS c3
-          WHERE c3.status = 'failed' AND c3.run_id = json_extract(lane.next_lane, '$[0]')
-            AND c3.model = json_extract(lane.next_lane, '$[1]')
-            AND c3.variant = json_extract(lane.next_lane, '$[2]')
-            AND c3.rep > json_extract(lane.next_lane, '$[3]')
-          ORDER BY c3.rep LIMIT 1),
-        (SELECT c2.rowid FROM scheduler_chunks AS c2
-          WHERE c2.status = 'failed' AND c2.run_id = json_extract(lane.next_lane, '$[0]')
-            AND c2.model = json_extract(lane.next_lane, '$[1]')
-            AND c2.variant > json_extract(lane.next_lane, '$[2]')
-          ORDER BY c2.variant, c2.rep LIMIT 1),
-        (SELECT c1.rowid FROM scheduler_chunks AS c1
-          WHERE c1.status = 'failed' AND c1.run_id = json_extract(lane.next_lane, '$[0]')
-            AND c1.model > json_extract(lane.next_lane, '$[1]')
-          ORDER BY c1.model, c1.variant, c1.rep LIMIT 1),
-        (SELECT c0.rowid FROM scheduler_chunks AS c0
-          WHERE c0.status = 'failed'
-            AND c0.run_id = (
-              SELECT MIN(r.run_id) FROM running_run AS r
-              WHERE r.run_id > json_extract(lane.next_lane, '$[0]')
-                AND EXISTS (SELECT 1 FROM scheduler_chunks AS f
-                  WHERE f.status = 'failed' AND f.run_id = r.run_id))
-          ORDER BY c0.model, c0.variant, c0.rep LIMIT 1)))
-    FROM lane WHERE lane.next_lane IS NOT NULL
+    SELECT c.run_id, c.model, c.variant, c.rep
+    FROM lane JOIN scheduler_chunks AS c ON c.rowid = COALESCE(
+      (SELECT c3.rowid FROM scheduler_chunks AS c3
+        WHERE c3.status = 'failed' AND c3.run_id = lane.run_id
+          AND c3.model = lane.model AND c3.variant = lane.variant AND c3.rep > lane.rep
+        ORDER BY c3.rep LIMIT 1),
+      (SELECT c2.rowid FROM scheduler_chunks AS c2
+        WHERE c2.status = 'failed' AND c2.run_id = lane.run_id
+          AND c2.model = lane.model AND c2.variant > lane.variant
+        ORDER BY c2.variant, c2.rep LIMIT 1),
+      (SELECT c1.rowid FROM scheduler_chunks AS c1
+        WHERE c1.status = 'failed' AND c1.run_id = lane.run_id
+          AND c1.model > lane.model
+        ORDER BY c1.model, c1.variant, c1.rep LIMIT 1),
+      (SELECT c0.rowid FROM scheduler_chunks AS c0
+        WHERE c0.status = 'failed' AND c0.run_id > lane.run_id
+          AND c0.run_id IN (SELECT run_id FROM running_run)
+        ORDER BY c0.run_id, c0.model, c0.variant, c0.rep LIMIT 1))
   ),
-  unrecorded_lane(next_lane) AS MATERIALIZED (
-    SELECT lane.next_lane FROM lane
-    WHERE lane.next_lane IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM run_lane_failures AS failure
-        WHERE failure.run_id = json_extract(lane.next_lane, '$[0]')
-          AND failure.model = json_extract(lane.next_lane, '$[1]')
-          AND failure.variant = json_extract(lane.next_lane, '$[2]')
-          AND failure.rep = json_extract(lane.next_lane, '$[3]'))
+  unrecorded(run_id, model, variant, rep) AS (
+    SELECT lane.run_id, lane.model, lane.variant, lane.rep
+    FROM lane
+    WHERE lane.run_id IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM run_lane_failures AS failure
+        WHERE failure.run_id = lane.run_id AND failure.model = lane.model
+          AND failure.variant = lane.variant AND failure.rep = lane.rep
+      )
   )
-  SELECT chunk.* FROM unrecorded_lane
+  SELECT chunk.* FROM unrecorded
   CROSS JOIN scheduler_chunks AS chunk
-  WHERE chunk.run_id = json_extract(unrecorded_lane.next_lane, '$[0]')
-    AND chunk.model = json_extract(unrecorded_lane.next_lane, '$[1]')
-    AND chunk.variant = json_extract(unrecorded_lane.next_lane, '$[2]')
-    AND chunk.rep = json_extract(unrecorded_lane.next_lane, '$[3]')
+  WHERE chunk.run_id = unrecorded.run_id
+    AND chunk.model = unrecorded.model
+    AND chunk.variant = unrecorded.variant
+    AND chunk.rep = unrecorded.rep
     AND chunk.status = 'failed'
   LIMIT 250
 `;

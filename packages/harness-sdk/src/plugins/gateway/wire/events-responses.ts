@@ -105,15 +105,6 @@ interface ResponsesRefusalEvent {
   delta: string;
 }
 
-interface ResponsesFailureEvent {
-  type: 'error';
-  message: string;
-}
-
-type ResponsesFailure =
-  | ResponsesFailureEvent
-  | { type: 'response.failed'; response: { status: 'failed' } };
-
 interface ResponsesModelEvent {
   response: { model: string };
 }
@@ -128,10 +119,9 @@ const isResponsesEnd = createIs<ResponsesEndEvent>();
 const isResponsesReasoning = createIs<ResponsesReasoningEvent>();
 const isResponsesReasoningDone = createIs<ResponsesReasoningDoneEvent>();
 const isResponsesRefusal = createIs<ResponsesRefusalEvent>();
-const isResponsesFailure = createIs<ResponsesFailure>();
 const isResponsesModel = createIs<ResponsesModelEvent>();
 
-export type { IndexedResponseCall, ResponsesCounts, ResponsesFailure };
+export type { IndexedResponseCall, ResponsesCounts };
 export {
   isIndexedResponseCall,
   isResponsesCallArguments,
@@ -140,7 +130,6 @@ export {
   isResponsesCompleted,
   isResponsesDelta,
   isResponsesEnd,
-  isResponsesFailure,
   isResponsesModel,
   isResponsesReasoning,
   isResponsesReasoningDone,

@@ -5,7 +5,6 @@ type OAuthAccountLike = {
   providerAccountId: string;
   id_token?: string | null;
 };
-import { randomUUID } from 'node:crypto';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import {
   UTS_ANACONDA_ISSUER,
@@ -124,84 +123,6 @@ type Receipt = {
   receiptOrder?: string;
   sourceEnvironment?: UtsEnvironment;
 };
-const oauthReceipts = new WeakMap<
-  OAuthAccountLike,
-  { id: string; result: Promise<Receipt | undefined> }
->();
-
-/** Starts the primary receipt, but does not wait on it in the auth response path. */
-export function noteUtsAuthMethodReceipt(account: OAuthAccountLike | null): string | undefined {
-  const environment = utsBrowserSessionServingEnvironment();
-  if (account?.type !== 'oauth' || !readProofEnabled() || environment === null) return;
-  const provider = utsAuthMethodProofSchema.shape.provider.safeParse(account.provider).data;
-  if (!provider) return;
-  const observedAt = new Date().toISOString();
-  const id = randomUUID();
-  const method =
-    provider === 'openai' || provider === 'claude'
-      ? `${registrations[provider].issuer}#${account.providerAccountId}`
-      : account.providerAccountId;
-  const result = db
-    .transaction(async tx => {
-      const { rows } = await tx.execute<{ receipt: string }>(sql`
-      SELECT nextval('web_uts_import.uts_auth_import_receipt_seq')::text AS receipt
-    `);
-      const receiptOrder = rows[0]?.receipt;
-      if (receiptOrder === undefined) return undefined;
-      const identity = and(
-        eq(user_auth_provider.provider, provider),
-        eq(user_auth_provider.provider_account_id, method)
-      );
-      const [linked] = await tx
-        .select({ userId: user_auth_provider.kilo_user_id })
-        .from(user_auth_provider)
-        .where(identity);
-      if (linked && (await lockProofOwner(tx, linked.userId))) {
-        const ownerMethod = and(identity, eq(user_auth_provider.kilo_user_id, linked.userId));
-        const [stillLinked] = await tx
-          .select({ userId: user_auth_provider.kilo_user_id })
-          .from(user_auth_provider)
-          .where(ownerMethod)
-          .for('key share');
-        if (stillLinked) {
-          const hold = {
-            user_id: linked.userId,
-            receipt_provider: provider,
-            receipt_method: method,
-            receipt_at: observedAt,
-            receipt_order: receiptOrder,
-            hold_until: sql`now() + ${MAILBOX_OBSERVATION_WINDOW_MS} * interval '1 millisecond'`,
-          };
-          await tx
-            .insert(handoffs)
-            .values({ id, expires_at: sql`now() + interval '20 minutes'`, ...hold })
-            .onConflictDoUpdate({
-              target: handoffs.id,
-              set: hold,
-              setWhere: and(
-                eq(handoffs.cancelled, false),
-                or(isNull(handoffs.user_id), eq(handoffs.user_id, linked.userId)),
-                isNull(handoffs.receipt_at)
-              ),
-            });
-        }
-      }
-      return { observedAt, receiptOrder, sourceEnvironment: environment };
-    })
-    .catch(() => undefined);
-  oauthReceipts.set(account, { id, result });
-  return id;
-}
-
-export function utsAuthMethodReceipt(
-  account: OAuthAccountLike
-): Promise<Receipt | undefined> | undefined {
-  return oauthReceipts.get(account)?.result;
-}
-
-export function utsAuthReceiptHandoffId(account: OAuthAccountLike): string | undefined {
-  return oauthReceipts.get(account)?.id;
-}
 
 export async function observeUtsAuthMethod(
   method: Method,
@@ -650,52 +571,6 @@ export async function settleExpiredUtsAuthHandoffs(): Promise<void> {
   }
 }
 
-export async function discardUtsAuthHandoff(id: string | undefined): Promise<void> {
-  if (!id) return;
-  await runAfterResponse(async () => {
-    try {
-      const cancelled = {
-        cancelled: true,
-        observation: null,
-        settlement: null,
-        user_id: null,
-        receipt_provider: null,
-        receipt_method: null,
-        receipt_at: null,
-        receipt_order: null,
-        hold_until: null,
-      };
-      await db
-        .insert(handoffs)
-        .values({ id, expires_at: sql`now() + interval '20 minutes'`, ...cancelled })
-        .onConflictDoUpdate({ target: handoffs.id, set: cancelled });
-    } catch {
-      warnExceptInTest('Could not discard a refused Web account import observation');
-    }
-  });
-}
-
-export async function scheduleUtsAuthObservation(
-  id: string,
-  userId: string | null,
-  read: ReadObservation
-): Promise<void> {
-  if (!readProofEnabled()) return;
-  await runAfterResponse(async () => {
-    try {
-      const [row] = await db
-        .select({ cancelled: handoffs.cancelled })
-        .from(handoffs)
-        .where(eq(handoffs.id, id));
-      if (row?.cancelled) return;
-      const observation = await read();
-      if (observation !== undefined) await advanceHandoff(id, userId, { observation });
-    } catch {
-      warnExceptInTest('Could not stage an authenticated Web account import observation');
-    }
-  });
-}
-
 /** Records the proof UTS observed in its own authenticated callback for this exact method. */
 export async function persistUtsSignInProof(
   tx: DrizzleTransaction,
@@ -715,8 +590,7 @@ export async function persistUtsSignInProof(
 export async function recordAcceptedUtsAccountImport(
   userId: string,
   method: Method,
-  observation?: UtsAuthMethodObservation | ReadObservation | string,
-  directReceiptId?: string
+  observation?: UtsAuthMethodObservation | ReadObservation | string
 ): Promise<void> {
   if (method.provider === 'fake-login') return;
   const record = observation !== undefined && readProofEnabled();
@@ -733,21 +607,6 @@ export async function recordAcceptedUtsAccountImport(
     if (typeof observation === 'string') {
       try {
         if (record) await advanceHandoff(observation, userId, { settlement });
-      } catch {
-        warnExceptInTest('Could not record an accepted Web sign-in for account import');
-      } finally {
-        if (enqueue)
-          await enqueueUtsAccountImport(userId).catch(() =>
-            warnExceptInTest('Could not enqueue an accepted Web sign-in for account import')
-          );
-      }
-      return;
-    }
-    if (record && directReceiptId && typeof observation === 'function') {
-      try {
-        await advanceHandoff(directReceiptId, userId, { settlement });
-        const proof = await observation();
-        if (proof) await advanceHandoff(directReceiptId, userId, { observation: proof });
       } catch {
         warnExceptInTest('Could not record an accepted Web sign-in for account import');
       } finally {

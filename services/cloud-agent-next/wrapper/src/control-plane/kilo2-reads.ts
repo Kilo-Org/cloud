@@ -16,7 +16,7 @@ import { kilo2MessageActivity } from './kilo2-message-activity.js';
 export const kilo2LocationQuery = (directory: string) =>
   `location[directory]=${encodeURIComponent(directory)}`;
 const locationQuery = kilo2LocationQuery;
-const pageSchema = z.object({
+export const kilo2SessionPageSchema = z.object({
   data: z.array(kilo2SessionSchema),
   cursor: z.object({ next: z.string().nullish() }),
 });
@@ -345,7 +345,9 @@ export function createKilo2Reads(
       });
       const queryString =
         directory !== undefined ? `${query}&${locationQuery(directory)}` : query.toString();
-      const page = pageSchema.parse(await api.request(`/api/session?${queryString}`, { signal }));
+      const page = kilo2SessionPageSchema.parse(
+        await api.request(`/api/session?${queryString}`, { signal })
+      );
       fetched += page.data.length;
       sessions.push(
         ...(directory === undefined

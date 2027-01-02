@@ -304,6 +304,7 @@ beforeEach(() => {
   _setHomeWidgetStoreForTests(secureStoreMock);
   _resetWaitingAskForTests();
   _resetGlanceablePersistForTests();
+  rememberSnapshotRows(buildOpaqueScopeKey(CTX), []);
   secureStore.clear();
   _setSecureStoreForTests(secureStoreMock);
   mockAppState.currentState = 'active';
@@ -342,7 +343,7 @@ describe('iosSink start and update', () => {
     expect(mockState.snapshots.at(-1)).toMatchObject({ statusLine: 'No agents waiting' });
     expect(subscriptions).toEqual(new Set(['scope']));
 
-    publisher.applySnapshot(snapshotFor([{ status: 'busy' }], 1), CTX);
+    publisher.handleSessions([{ status: 'busy' }], CTX);
     expect(mockState.started).toMatchObject([{ ended: false, props: { running: 1 } }]);
     expect(subscriptions).toEqual(new Set(['scope', 'activity']));
     publisher.dispose();
@@ -897,6 +898,27 @@ describe('iosSink coordinated frame delivery', () => {
     await iosSink.waitForNativeTerminal?.();
     expect(mockState.started).toHaveLength(2);
     expect(mockState.started[1]?.props).toMatchObject({ needsInput: 2, running: 0 });
+  });
+
+  it('opens a deferred context frame with the reduced followed card', async () => {
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    iosSink.publish(snapshotFor([], 1));
+    await vi.waitFor(() => {
+      expect(mockState.started[0]?.ended).toBe(true);
+    });
+    setFollowedSessionsSource({
+      ids: () => ['ses_1'],
+      counts: () => ({ running: 1, needsInput: 0, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+
+    writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }, { status: 'busy' }], 2), CTX);
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(2);
+    expect(mockState.started[1]).toMatchObject({
+      ended: false,
+      props: { running: 1, needsInput: 0 },
+    });
   });
 
   it('cancels a deferred start when a newer terminal frame arrives', async () => {
@@ -2462,7 +2484,11 @@ describe('iosSink Approve gate', () => {
   it('carries canApprove only while a cloud-agent permission ask waits', () => {
     recordWaitingAsk(recordedAsk());
     iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 0), CTX);
-    expect(mockState.started.at(-1)?.props).toMatchObject({ canApprove: true });
+    expect(mockState.started.at(-1)?.props).toMatchObject({
+      canApprove: true,
+      approveSessionId: 'session-1',
+      approvePermissionId: 'perm_1',
+    });
 
     // A question ask resolves to `none`, so the layout must not offer Approve.
     recordWaitingAsk(recordedAsk({ status: 'question' }));
@@ -2482,6 +2508,35 @@ describe('iosSink Approve gate', () => {
     recordWaitingAsk(null);
     iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 4), CTX);
     expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approveSessionId');
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approvePermissionId');
+  });
+
+  it('binds the non-empty recorded ask ids onto the content state', () => {
+    recordWaitingAsk(
+      recordedAsk({
+        kiloSessionId: 'ses:bound',
+        boundPermissionId: 'perm:bound',
+      })
+    );
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 0), CTX);
+    expect(mockState.started.at(-1)?.props).toMatchObject({
+      canApprove: true,
+      approveSessionId: 'ses:bound',
+      approvePermissionId: 'perm:bound',
+    });
+
+    recordWaitingAsk(recordedAsk({ kiloSessionId: '' }));
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 1), CTX);
+    expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approveSessionId');
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approvePermissionId');
+
+    recordWaitingAsk(recordedAsk({ boundPermissionId: '' }));
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 2), CTX);
+    expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approveSessionId');
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approvePermissionId');
   });
 
   it('carries the flag through a publish update', () => {

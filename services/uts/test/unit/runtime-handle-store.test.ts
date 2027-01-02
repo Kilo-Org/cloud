@@ -2,9 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { UTS_SANDBOX_GRANT_MAX_TTL_SECONDS } from '@kilocode/uts-contracts';
 import {
   issueRuntimeHandle,
-  verifyRuntimeHandle,
+  readRuntimeHandleForVerify,
+  recheckRuntimeHandle,
+  runtimeHandleAuthorityAllowed,
+  runtimeHandleClaims,
 } from '../../src/local-credentials/runtime-handle-store';
-import type { AuthorityPorts, OrgAuthorityAnswer } from '../../src/sso-authority/ports';
+import {
+  resolveOrgAuthorityOrNull,
+  type AuthorityPorts,
+  type OrgAuthorityAnswer,
+} from '../../src/sso-authority/ports';
 import { AuthorityFixture } from '../db/sso-stub';
 import { fakeDatabase as database, type Query } from '../fake-database-support';
 
@@ -467,12 +474,27 @@ describe('issueRuntimeHandle authority-hold fence ordering', () => {
   );
 });
 
+async function verify(
+  db: Parameters<typeof readRuntimeHandleForVerify>[0],
+  ports: AuthorityPorts,
+  hash: Buffer,
+  expiryOnly: boolean
+) {
+  const row = await readRuntimeHandleForVerify(db, hash, expiryOnly);
+  if (row === null) return null;
+  if (expiryOnly || row.orgId === null)
+    return runtimeHandleClaims(row.binding, row.accountId, row.orgId);
+  const authority = await resolveOrgAuthorityOrNull(ports, row.accountId, row.orgId);
+  if (!runtimeHandleAuthorityAllowed(authority)) return null;
+  return await recheckRuntimeHandle(db, hash, row, authority);
+}
+
 describe('verifyRuntimeHandle organization authority handling', () => {
   it('short-circuits a definitive not_member refusal before any post-authority query', async () => {
     const fixture = new AuthorityFixture();
     const { db, queries } = database((_query, index) => (index === 0 ? [preReadRow] : undefined));
 
-    await expect(verifyRuntimeHandle(db, fixture.ports, HASH, false)).resolves.toBeNull();
+    await expect(verify(db, fixture.ports, HASH, false)).resolves.toBeNull();
     expect(queries).toHaveLength(1);
   });
 
@@ -480,7 +502,7 @@ describe('verifyRuntimeHandle organization authority handling', () => {
     const fixture = new AuthorityFixture().member(ACCOUNT_ID, ORG_ID).policy(ORG_ID, 'required');
     const { db, queries } = database((_query, index) => (index === 0 ? [preReadRow] : undefined));
 
-    await expect(verifyRuntimeHandle(db, fixture.ports, HASH, false)).resolves.toBeNull();
+    await expect(verify(db, fixture.ports, HASH, false)).resolves.toBeNull();
     expect(queries).toHaveLength(1);
   });
 
@@ -491,7 +513,7 @@ describe('verifyRuntimeHandle organization authority handling', () => {
     };
     const { db, queries } = database((_query, index) => (index === 0 ? [preReadRow] : undefined));
 
-    await expect(verifyRuntimeHandle(db, ports, HASH, false)).rejects.toMatchObject({
+    await expect(verify(db, ports, HASH, false)).rejects.toMatchObject({
       failure: 'retryable',
     });
     expect(queries).toHaveLength(1);
@@ -502,7 +524,7 @@ describe('verifyRuntimeHandle organization authority handling', () => {
       index === 0 ? [preReadRow] : [[binding, false]]
     );
 
-    const result = await verifyRuntimeHandle(db, openMemberPorts(7), HASH, false);
+    const result = await verify(db, openMemberPorts(7), HASH, false);
 
     expect(result).toMatchObject({ userId: ACCOUNT_ID, orgId: ORG_ID });
     expect(queries).toHaveLength(2);
@@ -519,22 +541,23 @@ describe('verifyRuntimeHandle organization authority handling', () => {
       index === 0 ? [preReadRow] : [[binding, true]]
     );
 
-    await expect(verifyRuntimeHandle(db, openMemberPorts(7), HASH, false)).resolves.toBeNull();
+    await expect(verify(db, openMemberPorts(7), HASH, false)).resolves.toBeNull();
     expect(queries).toHaveLength(2);
   });
 
   it('keeps the personal handle path to a single query and bypasses live predicates for expiryOnly', async () => {
     const personal = [binding, ACCOUNT_ID, null] as const;
     const personalRun = database((_query, index) => (index === 0 ? [personal] : undefined));
-    await expect(
-      verifyRuntimeHandle(personalRun.db, openMemberPorts(7), HASH, false)
-    ).resolves.toMatchObject({ userId: ACCOUNT_ID });
+    await expect(verify(personalRun.db, openMemberPorts(7), HASH, false)).resolves.toMatchObject({
+      userId: ACCOUNT_ID,
+    });
     expect(personalRun.queries).toHaveLength(1);
 
     const expiryRun = database((_query, index) => (index === 0 ? [preReadRow] : undefined));
-    await expect(
-      verifyRuntimeHandle(expiryRun.db, openMemberPorts(7), HASH, true)
-    ).resolves.toMatchObject({ userId: ACCOUNT_ID, orgId: ORG_ID });
+    await expect(verify(expiryRun.db, openMemberPorts(7), HASH, true)).resolves.toMatchObject({
+      userId: ACCOUNT_ID,
+      orgId: ORG_ID,
+    });
     expect(expiryRun.queries).toHaveLength(1);
     expect(expiryRun.queries[0].text).not.toContain('"uts"."revocations"');
   });

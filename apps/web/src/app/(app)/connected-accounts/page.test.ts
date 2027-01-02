@@ -1,6 +1,7 @@
 import React from 'react';
-import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
+import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { collectElements, hydratedQueryData } from '@/tests/helpers/react-tree.helper';
 
 const mockGetUserFromAuth = jest.fn<() => Promise<{ user: unknown }>>();
 const mockGetUserFromAuthOrRedirect =
@@ -79,27 +80,11 @@ jest.mock('@/components/profile/ConnectedAppsCard', () => ({
 }));
 
 type PageElementProps = { children?: React.ReactNode; className?: string; state?: unknown };
-type PageElement = React.ReactElement<PageElementProps>;
-
-function collectElements(node: React.ReactNode): PageElement[] {
-  if (!React.isValidElement<PageElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
-}
 
 function childTypes(node: React.ReactNode): unknown[] {
   return React.Children.toArray(node).map(child =>
     React.isValidElement<PageElementProps>(child) ? child.type : null
   );
-}
-
-function hydratedQueryData(node: React.ReactNode, key: string[]): unknown {
-  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
-  if (!boundary) throw new Error('missing HydrationBoundary');
-  const client = new QueryClient();
-  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
-  const data = client.getQueryData(key);
-  client.clear();
-  return data;
 }
 
 // The jest.mock factories read those mock bindings, which initialize after a

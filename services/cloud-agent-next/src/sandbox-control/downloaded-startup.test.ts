@@ -13,7 +13,7 @@ import { CONTROL_SUPERVISOR_PATH, ENVIRONMENT_BUILDER_PATH } from './container-p
 import { shellQuote } from '../kilo/utils.js';
 import { FRESH_ALLOCATION_VERSION } from '../shared/control-plane-runtime-contract.js';
 import { classifyControlPlaneFailure } from '../telemetry/control-plane-failure.js';
-import { loadRuntimeRelease } from './runtime-release-loader.js';
+import { invalidateRuntimeReleaseCache, loadRuntimeRelease } from './runtime-release-loader.js';
 import { downloadedStartup } from './downloaded-startup.js';
 import { supportsIsolatedReadOnlyRepository } from './cloudflare-containers-provider.js';
 import { newSandboxHarness, selectStartup } from './startup-selection.js';
@@ -31,6 +31,7 @@ import {
 import { mintSandboxLaunchCredential } from './credential.js';
 import {
   RUNTIME_BASE_ABI,
+  runtimeReleaseDescriptorSchema,
   runtimeReleaseHarness,
   serializeRuntimeRelease,
   type RuntimeInventoryEntry,
@@ -316,6 +317,58 @@ describe('startup selection and preflight', () => {
       })
     ).rejects.toMatchObject({ permanentReason: 'invalid_configuration' });
   });
+  it('validates the release descriptor exactly once on launch', async () => {
+    const parse = vi.spyOn(runtimeReleaseDescriptorSchema, 'parse');
+    try {
+      invalidateRuntimeReleaseCache();
+      const deadlineAt = Date.now() + 420123;
+      await downloadedStartup({
+        env: {
+          WORKER_URL: 'https://worker.test',
+          NEXTAUTH_SECRET: secret,
+          RUNTIME_RELEASE_BUCKET: {
+            async head() {
+              return { size: 1 };
+            },
+          } as unknown as R2Bucket,
+        },
+        descriptor: text,
+        sandboxId: 'sbx_test',
+        allocationId: crypto.randomUUID(),
+        deadlineAt,
+      });
+      expect(parse).toHaveBeenCalledTimes(1);
+
+      const bytes = serializeRuntimeRelease(descriptor);
+      const digest = Buffer.from(
+        await crypto.subtle.digest('SHA-256', new Uint8Array(bytes))
+      ).toString('hex');
+      parse.mockClear();
+      invalidateRuntimeReleaseCache();
+      await downloadedStartup({
+        env: {
+          WORKER_URL: 'https://worker.test',
+          NEXTAUTH_SECRET: secret,
+          RUNTIME_RELEASE_BUCKET: {
+            async head() {
+              return { size: 1 };
+            },
+            async get() {
+              return { size: bytes.byteLength, body: new Blob([new Uint8Array(bytes)]).stream() };
+            },
+          } as unknown as R2Bucket,
+        },
+        descriptor: digest,
+        sandboxId: 'sbx_test',
+        allocationId: crypto.randomUUID(),
+        deadlineAt,
+      });
+      expect(parse).toHaveBeenCalledTimes(1);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it.each([undefined, 'environment-builder'] as const)(
     'renders bounded %s commands using the Worker host',
     async mainProcess => {

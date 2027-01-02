@@ -429,11 +429,11 @@ export const FRESH_SNAPSHOT_HINT =
 /** A ref no snapshot registered, or one whose element is gone: every backend answers it with this one error. */
 export const STALE_REF_ERROR = `The element reference is stale or unknown. ${FRESH_SNAPSHOT_HINT}`;
 
-const BROWSER_REF_PATTERN = /^(?:ref=)?(?:f\d+)?e\d+$/u;
+const BROWSER_REF_PATTERN = /^(?:ref=)?((?:f\d+)?e\d+)$/u;
 
-/** Whether a target names a snapshot ref (`e12`, `ref=e12`, `f1e12`) rather than a CSS selector. */
-export const looksLikeBrowserRef = (target: string): boolean =>
-  BROWSER_REF_PATTERN.test(target.trim());
+/** The snapshot ref a target names (`e12`, `ref=e12`, `f1e12`), or `undefined` for a CSS selector. */
+export const parseBrowserRef = (target: string): string | undefined =>
+  BROWSER_REF_PATTERN.exec(target.trim())?.[1];
 
 export const ORIGIN_CHANGED_ERROR =
   'The page redirected to a different origin than the one this navigation was approved for.';

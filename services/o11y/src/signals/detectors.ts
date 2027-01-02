@@ -31,6 +31,7 @@ import {
   type CriticalFlow,
   type DetectorId,
   type SignalEvidence,
+  type SignalSeverity,
   type Surface,
 } from '@kilocode/app-shared/observability';
 
@@ -257,9 +258,19 @@ function groupBy(
   return groups;
 }
 
+const SEVERITY_RANK: Record<SignalSeverity, number> = {
+  page: 0,
+  ticket: 1,
+  info: 2,
+};
+
 function bounded(findings: SignalFinding[]): SignalFinding[] {
   return findings
-    .sort((a, b) => b.evidence.failCount - a.evidence.failCount)
+    .sort(
+      (a, b) =>
+        SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] ||
+        b.evidence.failCount - a.evidence.failCount
+    )
     .slice(0, MAX_FINDINGS_PER_DETECTOR);
 }
 

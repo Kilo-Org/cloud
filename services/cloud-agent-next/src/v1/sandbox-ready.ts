@@ -2,7 +2,7 @@ import type { Env } from '../types.js';
 import { controlRefusalStatus } from '../shared/control-refusal-status.js';
 import type { V1Auth } from './auth.js';
 import { assertWorkspaceEntitled } from './admission.js';
-import { V1Failure, invalid, notFound } from './errors.js';
+import { V1Failure } from './errors.js';
 import {
   refreshSandbox,
   requireRunning,
@@ -243,15 +243,12 @@ export function controlError(
       retryAfterSeconds: 2,
     });
   }
-  if (error.code === 'sandbox_not_running' || error.code === 'not_ready') {
-    return new V1Failure(409, 'sandbox_not_running', error.message, {
-      retryable: error.retryable,
-    });
+  const status = controlRefusalStatus(error.code);
+  if (status !== undefined) {
+    const code = error.code === 'not_ready' ? 'sandbox_not_running' : error.code;
+    return new V1Failure(status, code, error.message, { retryable: error.retryable });
   }
-  if (error.code === 'terminal_unsupported') {
-    return new V1Failure(409, error.code, error.message);
-  }
-  if (error.code === 'idempotency_conflict' || error.code === 'conflict') {
+  if (error.code === 'idempotency_conflict') {
     return new V1Failure(409, error.code, error.message);
   }
   if (error.code === 'idempotency_in_progress') {
@@ -260,14 +257,8 @@ export function controlError(
   if (error.code === 'quota_exceeded' || error.code === 'container_limit_reached') {
     return new V1Failure(403, 'quota_exceeded', error.message);
   }
-  if (error.code === 'invalid_path') return invalid('invalid_path', error.message);
   if (error.code === 'payload_too_large') {
     return new V1Failure(413, 'payload_too_large', error.message);
-  }
-  if (error.code === 'not_found') return notFound(error.message);
-  const status = controlRefusalStatus(error.code);
-  if (status !== undefined) {
-    return new V1Failure(status, error.code, error.message, { retryable: error.retryable });
   }
   return new V1Failure(
     error.retryable ? 503 : 400,

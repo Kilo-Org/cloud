@@ -1,6 +1,5 @@
 /* eslint-disable max-lines -- The owner's request-generation, delivery and already-owned recovery tests share one IAP-owner harness; splitting them would duplicate its mocks and mount scaffolding. */
 
-import { createElement } from 'react';
 import { type Purchase, type RequestPurchaseProps } from 'expo-iap';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,137 +9,23 @@ import {
 } from '@/lib/credits/store-products-loader';
 import { type StoreCreditProduct } from '@/lib/credits/store-products';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
-import { resetCreditPurchaseAuthorityForTests } from '@/lib/credits/credit-purchase-authority';
+import { act } from '@/test/renderer';
 import {
-  resetInlinePurchaseErrorOwnership,
-  resetPurchaseErrorToastDedup,
-  resetTerminalPurchaseRejections,
-} from '@/lib/credits/use-store-credit-purchase';
-import { act, TestRenderer } from '@/test/renderer';
-import {
-  type CreditNativeIapContextValue,
-  CreditNativeIapOwner,
-  useCreditNativeIap,
-} from './credit-native-iap-owner';
+  flushPool,
+  mockedIap,
+  mockedPlatform,
+  mockedQuery,
+  mockedToasts,
+  mountOwner,
+  ownerElement,
+  type OwnerHandle,
+  resetOwner,
+  unmountOwners,
+} from './credit-native-iap-owner.pool.test-helpers';
 
 const APPLE_PRODUCT_ID = 'credits.usd10.v1';
 const APP_ACCOUNT_TOKEN = '550e8400-e29b-41d4-a716-446655440000';
 const nativeRequestCounts = new Map<string, number>();
-
-const mockedIap = vi.hoisted(() => ({
-  connected: false,
-  fetchProducts: vi.fn(),
-  finishTransaction: vi.fn(),
-  getAvailablePurchases: vi.fn(),
-  handlers: null as {
-    onPurchaseError: (error: unknown) => void;
-    onPurchaseSuccess: (purchase: Purchase) => void;
-  } | null,
-  reconnect: vi.fn(),
-  requestPurchase: vi.fn(),
-  useIAP: vi.fn(),
-}));
-
-const mockedPlatform = vi.hoisted(() => ({ OS: 'ios' }));
-
-const mockedQuery = vi.hoisted(() => ({
-  completePurchase: vi.fn(),
-  invalidateQueries: vi.fn(),
-  serverProductsData: undefined as
-    | {
-        appAccountToken: string;
-        products: { appleProductId: string; googleProductId: string }[];
-        recoveryGoogleProductIds?: string[];
-      }
-    | undefined,
-}));
-const mockedToasts = vi.hoisted(() => ({
-  error: vi.fn(),
-  info: vi.fn(),
-  success: vi.fn(),
-}));
-
-vi.mock('expo-crypto', () => {
-  let sequence = 0;
-  return {
-    randomUUID: () => {
-      sequence += 1;
-      return `purchase-intent-${String(sequence)}`;
-    },
-  };
-});
-
-vi.mock('expo-iap', () => ({
-  ErrorCode: {
-    AlreadyOwned: 'already-owned',
-    BillingUnavailable: 'billing-unavailable',
-    DeferredPayment: 'deferred-payment',
-    NotPrepared: 'not-prepared',
-    Pending: 'pending',
-    UserCancelled: 'user-cancelled',
-  },
-  fetchProducts: mockedIap.fetchProducts,
-  // The owner reads unfinished purchases through the SDK's value-returning API,
-  // not `useIAP().getAvailablePurchases`, which logs every failure to the dev
-  // LogBox (see credit-native-iap-owner.tsx).
-  getAvailablePurchases: mockedIap.getAvailablePurchases,
-  useIAP: (handlers: {
-    onPurchaseError?: (error: unknown) => void;
-    onPurchaseSuccess: (purchase: Purchase) => void;
-  }) => {
-    mockedIap.useIAP(handlers);
-    mockedIap.handlers = { onPurchaseError: vi.fn<(error: unknown) => void>(), ...handlers };
-    return {
-      connected: mockedIap.connected,
-      finishTransaction: mockedIap.finishTransaction,
-      reconnect: mockedIap.reconnect,
-      requestPurchase: mockedIap.requestPurchase,
-    };
-  },
-}));
-
-vi.mock('react-native', () => ({
-  AccessibilityInfo: { announceForAccessibility: vi.fn() },
-  Platform: mockedPlatform,
-}));
-
-vi.mock('@/lib/iap/pending-store-purchases', () => ({
-  fetchPendingStorePurchases: mockedIap.getAvailablePurchases,
-}));
-
-vi.mock('@tanstack/react-query', () => ({
-  useMutation: () => ({ isPending: false, mutateAsync: mockedQuery.completePurchase }),
-  useQuery: () => ({ data: mockedQuery.serverProductsData }),
-  useQueryClient: () => ({ invalidateQueries: mockedQuery.invalidateQueries }),
-}));
-
-vi.mock('@/lib/trpc', () => ({
-  useTRPC: () => ({
-    credits: {
-      completeAppStorePurchase: { mutationOptions: () => ({}) },
-      completePlayPurchase: { mutationOptions: () => ({}) },
-      getMobileStoreProducts: { queryOptions: () => ({ queryKey: ['mobile-products'] }) },
-    },
-    user: {
-      getContextBalance: { pathFilter: () => ({ queryKey: ['balance'] }) },
-      getCreditBlocks: { pathFilter: () => ({ queryKey: ['credits'] }) },
-      getCreditSummary: { pathFilter: () => ({ queryKey: ['credit-summary'] }) },
-    },
-  }),
-}));
-
-vi.mock('sonner-native', () => ({ toast: mockedToasts }));
-
-type ProbeHandle = { value: CreditNativeIapContextValue | null };
-
-function Probe({ handle }: { handle: ProbeHandle }) {
-  handle.value = useCreditNativeIap();
-  return null;
-}
-
-function ownerElement(handle: ProbeHandle) {
-  return createElement(CreditNativeIapOwner, null, createElement(Probe, { handle }));
-}
 
 const creditPack: StoreCreditProduct = {
   backend: {
@@ -198,60 +83,13 @@ async function pendingRequestedPurchase(args: RequestPurchaseProps): Promise<Pur
   });
 }
 
-const mounted: TestRenderer.ReactTestRenderer[] = [];
-
-type OwnerMount = { handle: ProbeHandle; renderer: TestRenderer.ReactTestRenderer };
-
-async function mountOwner(): Promise<OwnerMount> {
-  const handle: ProbeHandle = { value: null };
-  const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
-  await act(async () => {
-    holder.current = TestRenderer.create(ownerElement(handle));
-    await Promise.resolve();
-  });
-  const renderer = holder.current;
-  if (!renderer) {
-    throw new Error('CreditNativeIapOwner did not mount');
-  }
-  mounted.push(renderer);
-  return { handle, renderer };
-}
-
-async function flushPromises() {
-  await act(async () => {
-    await new Promise(resolve => {
-      setImmediate(resolve);
-    });
-  });
-}
-
 beforeEach(() => {
-  vi.clearAllMocks();
-  mockedIap.requestPurchase.mockReset();
-  mockedIap.getAvailablePurchases.mockReset();
-  mockedQuery.completePurchase.mockReset();
-  resetCreditPurchaseAuthorityForTests();
-  resetInlinePurchaseErrorOwnership();
-  resetPurchaseErrorToastDedup();
-  resetTerminalPurchaseRejections();
+  resetOwner();
   nativeRequestCounts.clear();
-  mockedPlatform.OS = 'ios';
-  mockedIap.connected = false;
-  mockedIap.finishTransaction.mockResolvedValue(undefined);
-  mockedIap.getAvailablePurchases.mockResolvedValue([]);
-  mockedIap.handlers = null;
-  mockedIap.reconnect.mockResolvedValue(true);
   mockedIap.requestPurchase.mockImplementation(pendingRequestedPurchase);
-  mockedQuery.completePurchase.mockResolvedValue({ alreadyProcessed: false });
-  mockedQuery.invalidateQueries.mockResolvedValue(undefined);
-  mockedQuery.serverProductsData = undefined;
 });
 
-afterEach(() => {
-  for (const renderer of mounted.splice(0)) {
-    renderer.unmount();
-  }
-});
+afterEach(unmountOwners);
 
 describe('CreditNativeIapOwner', () => {
   it('bounds reconciliation through a hung finish and keeps its late completion off a successor', async () => {
@@ -274,10 +112,10 @@ describe('CreditNativeIapOwner', () => {
     const reopened = await mountOwner();
     const reconciliation = reopened.handle.value?.purchase(creditPack);
     try {
-      await flushPromises();
+      await flushPool();
       expect(mockedQuery.completePurchase).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(16_000);
-      await flushPromises();
+      await flushPool();
       expect(reopened.handle.value?.completingProductId).toBeNull();
       expect(reopened.handle.value?.buyAgainProductId).toBe(APPLE_PRODUCT_ID);
       mockedIap.requestPurchase.mockResolvedValueOnce(
@@ -285,12 +123,12 @@ describe('CreditNativeIapOwner', () => {
       );
       await reopened.handle.value?.buyAgain(creditPack);
       finish.resolve(undefined);
-      await flushPromises();
+      await flushPool();
       expect(reopened.handle.value?.completingProductId).toBe(APPLE_PRODUCT_ID);
       expect(mockedIap.requestPurchase).toHaveBeenCalledTimes(2);
     } finally {
       finish.resolve(undefined);
-      await flushPromises();
+      await flushPool();
       await reconciliation;
       vi.useRealTimers();
     }
@@ -318,27 +156,27 @@ describe('CreditNativeIapOwner', () => {
     const initial = reopened.handle.value?.purchase(creditPack);
     const successor: { promise?: Promise<boolean> } = {};
     try {
-      await flushPromises();
+      await flushPool();
       await vi.advanceTimersByTimeAsync(16_000);
-      await flushPromises();
+      await flushPool();
       expect(reopened.handle.value?.completingProductId).toBeNull();
       await initial;
       mockedIap.getAvailablePurchases.mockReturnValueOnce(secondLookup.promise);
       successor.promise = reopened.handle.value?.purchase(creditPack);
-      await flushPromises();
+      await flushPool();
       expect(reopened.handle.value?.completingProductId).toBe(APPLE_PRODUCT_ID);
       finish.resolve(undefined);
-      await flushPromises();
+      await flushPool();
       expect(reopened.handle.value?.completingProductId).toBe(APPLE_PRODUCT_ID);
       secondLookup.resolve([]);
       await successor.promise;
-      await flushPromises();
+      await flushPool();
       expect(reopened.handle.value?.completingProductId).toBeNull();
       expect(mockedIap.requestPurchase).toHaveBeenCalledTimes(1);
     } finally {
       finish.resolve(undefined);
       secondLookup.resolve([]);
-      await flushPromises();
+      await flushPool();
       await initial;
       await successor.promise;
       vi.useRealTimers();
@@ -393,7 +231,7 @@ describe('CreditNativeIapOwner', () => {
       const { handle } = await mountOwner();
       await handle.value?.purchase(creditPack);
       mockedIap.handlers?.onPurchaseSuccess(createPurchase());
-      await flushPromises();
+      await flushPool();
       expect(mockedQuery.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['balance'] });
       expect(mockedQuery.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['credits'] });
       expect(mockedQuery.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['credit-summary'] });
@@ -401,7 +239,7 @@ describe('CreditNativeIapOwner', () => {
       expect(handle.value?.completingProductId).toBeNull();
       balanceRefresh.reject(new Error('balance refresh failed'));
       creditBlocksRefresh.reject(new Error('credit blocks refresh failed'));
-      await flushPromises();
+      await flushPool();
       expect(unhandledRejections).toEqual([]);
     } finally {
       process.off('unhandledRejection', onUnhandledRejection);
@@ -420,14 +258,14 @@ describe('CreditNativeIapOwner', () => {
     const owner = await mountOwner();
     await owner.handle.value?.purchase(creditPack);
     mockedIap.handlers?.onPurchaseSuccess(createPurchase());
-    await flushPromises();
+    await flushPool();
     expect(mockedQuery.completePurchase).toHaveBeenCalledTimes(1);
     await act(async () => {
       owner.renderer.unmount();
       await Promise.resolve();
     });
     backend.reject(new Error('the receipt could not be completed'));
-    await flushPromises();
+    await flushPool();
     expect(mockedToasts.error).not.toHaveBeenCalled();
   });
 
@@ -497,9 +335,9 @@ describe('CreditNativeIapOwner', () => {
     await reopened.handle.value?.purchase(creditPack);
     await reopened.handle.value?.buyAgain(creditPack);
     mockedIap.handlers?.onPurchaseSuccess(createPurchase({ transactionDate: Date.now() + 1000 }));
-    await flushPromises();
+    await flushPool();
     mockedIap.handlers?.onPurchaseSuccess(createPurchase({ transactionDate: Date.now() + 1000 }));
-    await flushPromises();
+    await flushPool();
     expect(mockedQuery.completePurchase).toHaveBeenCalledTimes(1);
     // The delivery names this row's product, so the row's progress ends even
     // though the outcome could not be attributed; the barrier stays.
@@ -579,7 +417,7 @@ describe('CreditNativeIapOwner', () => {
     );
     const { handle } = await mountOwner();
     await handle.value?.purchase(creditPack);
-    await flushPromises();
+    await flushPool();
     expect(handle.value?.completedPurchaseCount).toBe(1);
     await handle.value?.purchase(creditPack);
     expect(mockedIap.requestPurchase).toHaveBeenCalledTimes(2);
@@ -594,7 +432,7 @@ describe('CreditNativeIapOwner', () => {
     const { handle } = await mountOwner();
     await handle.value?.purchase(creditPack);
     mockedIap.handlers?.onPurchaseSuccess(createPurchase());
-    await flushPromises();
+    await flushPool();
     expect(handle.value?.completingProductId).toBeNull();
     expect(handle.value?.errorMessageKey).toBe('kiloPass.purchaseFailed');
     await handle.value?.purchase(creditPack);
@@ -615,13 +453,13 @@ describe('CreditNativeIapOwner', () => {
         transactionDate: Date.now() + 1000,
       })
     );
-    await flushPromises();
+    await flushPool();
     // The delivery names this row's product, so its progress ends; the barrier
     // stays because the credit may not be this request's charge.
     expect(handle.value?.completingProductId).toBeNull();
     expect(handle.value?.hasUnresolvedPurchase).toBe(true);
     mockedIap.handlers?.onPurchaseError({ code: 'user-cancelled', productId: APPLE_PRODUCT_ID });
-    await flushPromises();
+    await flushPool();
     expect(handle.value?.completingProductId).toBeNull();
     expect(mockedQuery.completePurchase).toHaveBeenCalledTimes(1);
   });
@@ -637,13 +475,13 @@ describe('CreditNativeIapOwner', () => {
     const { handle } = await mountOwner();
     await handle.value?.purchase(creditPack);
     mockedIap.handlers?.onPurchaseSuccess(createPurchase());
-    await flushPromises();
+    await flushPool();
     await handle.value?.purchase(creditPack50);
     mockedIap.handlers?.onPurchaseError({
       code: 'user-cancelled',
       productId: APPLE_PRODUCT_ID,
     });
-    await flushPromises();
+    await flushPool();
     expect(handle.value?.completingProductId).toBe(CREDIT_PACK_50);
     expect(mockedIap.requestPurchase).toHaveBeenCalledTimes(2);
   });
@@ -663,13 +501,13 @@ describe('CreditNativeIapOwner', () => {
       mockedIap.getAvailablePurchases.mockReturnValue(Promise.withResolvers<Purchase[]>().promise);
       handle.value?.clearError();
       const retry = handle.value?.purchase(creditPack);
-      await flushPromises();
+      await flushPool();
       expect(handle.value?.completingProductId).toBe(APPLE_PRODUCT_ID);
       await handle.value?.purchase(creditPack);
       expect(mockedIap.getAvailablePurchases).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(16_000);
       await retry;
-      await flushPromises();
+      await flushPool();
       expect(handle.value?.errorMessageKey).toBe('credits.storeTimedOut');
     } finally {
       vi.useRealTimers();
@@ -686,11 +524,11 @@ describe('CreditNativeIapOwner', () => {
       mockedIap.requestPurchase.mockReturnValueOnce(new Promise(() => undefined));
       const { handle } = await mountOwner();
       const pending = handle.value?.purchase(creditPack);
-      await flushPromises();
+      await flushPool();
       expect(mockedIap.requestPurchase).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(16_000);
       expect(await pending).toBe(false);
-      await flushPromises();
+      await flushPool();
       expect(handle.value?.completingProductId).toBeNull();
       // The sheet can still be open, so the row waits instead of failing.
       expect(handle.value?.errorMessageKey).toBeNull();
@@ -716,10 +554,10 @@ describe('CreditNativeIapOwner', () => {
     try {
       const { handle } = await mountOwner();
       const initial = handle.value?.purchase(creditPack);
-      await flushPromises();
+      await flushPool();
       await vi.advanceTimersByTimeAsync(16_000);
       expect(await initial).toBe(false);
-      await flushPromises();
+      await flushPool();
 
       // The sheet may still be open: the screen says so and nothing failed.
       expect(handle.value?.completingProductId).toBeNull();
@@ -730,7 +568,7 @@ describe('CreditNativeIapOwner', () => {
       expect(handle.value?.errorMessageKey).toBeNull();
 
       native.resolve(createPurchase());
-      await flushPromises();
+      await flushPool();
       expect(mockedQuery.completePurchase).toHaveBeenCalledTimes(1);
       expect(handle.value?.completedPurchaseCount).toBe(1);
       expect(handle.value?.completingProductId).toBeNull();
@@ -738,7 +576,7 @@ describe('CreditNativeIapOwner', () => {
       expect(handle.value?.errorMessageKey).toBeNull();
     } finally {
       native.resolve(null);
-      await flushPromises();
+      await flushPool();
       vi.useRealTimers();
     }
   });
@@ -754,24 +592,24 @@ describe('CreditNativeIapOwner', () => {
     try {
       const { handle } = await mountOwner();
       const initial = handle.value?.purchase(creditPack);
-      await flushPromises();
+      await flushPool();
       await vi.advanceTimersByTimeAsync(16_000);
       expect(await initial).toBe(false);
-      await flushPromises();
+      await flushPool();
       expect(handle.value?.purchaseWait).toEqual({
         productId: APPLE_PRODUCT_ID,
         kind: 'store',
       });
 
       native.reject({ code: 'user-cancelled', message: 'the sheet was cancelled late' });
-      await flushPromises();
+      await flushPool();
       expect(handle.value?.completingProductId).toBeNull();
       expect(handle.value?.purchaseWait).toBeNull();
       expect(handle.value?.errorMessageKey).toBeNull();
       expect(handle.value?.hasUnresolvedPurchase).toBe(false);
     } finally {
       native.resolve(null);
-      await flushPromises();
+      await flushPool();
       vi.useRealTimers();
     }
   });
@@ -789,10 +627,10 @@ describe('CreditNativeIapOwner', () => {
     try {
       const { handle, renderer } = await mountOwner();
       const pending = handle.value?.purchase(creditPack);
-      await flushPromises();
+      await flushPool();
       await vi.advanceTimersByTimeAsync(16_000);
       expect(await pending).toBe(false);
-      await flushPromises();
+      await flushPool();
       expect(handle.value?.hasUnresolvedPurchase).toBe(true);
 
       // The store reconnects: whatever its pool held is gone.
@@ -807,12 +645,12 @@ describe('CreditNativeIapOwner', () => {
       const second = Promise.withResolvers<Purchase[] | null>();
       mockedIap.requestPurchase.mockReturnValueOnce(second.promise);
       expect(await handle.value?.purchase(creditPack)).toBe(false);
-      await flushPromises();
+      await flushPool();
       const consented = handle.value?.buyAgain(creditPack);
-      await flushPromises();
+      await flushPool();
       second.resolve([createPurchase({ transactionId: 'tx-after-reconnect' })]);
       await consented;
-      await flushPromises();
+      await flushPool();
 
       expect(mockedQuery.completePurchase).toHaveBeenCalledTimes(1);
       expect(handle.value?.hasUnresolvedPurchase).toBe(false);
@@ -832,18 +670,18 @@ describe('CreditNativeIapOwner', () => {
     try {
       const { handle } = await mountOwner();
       expect(await handle.value?.purchase(creditPack)).toBe(true);
-      await flushPromises();
+      await flushPool();
       mockedIap.handlers?.onPurchaseSuccess(createPurchase({ transactionId: 'tx-first' }));
-      await flushPromises();
+      await flushPool();
       expect(handle.value?.hasUnresolvedPurchase).toBe(false);
       expect(handle.value?.completingProductId).toBeNull();
 
       // The second purchase needs no consent and its own delivery settles it
       // without a timer advancing.
       expect(await handle.value?.purchase(creditPack)).toBe(true);
-      await flushPromises();
+      await flushPool();
       mockedIap.handlers?.onPurchaseSuccess(createPurchase({ transactionId: 'tx-second' }));
-      await flushPromises();
+      await flushPool();
 
       expect(mockedQuery.completePurchase).toHaveBeenCalledTimes(2);
       expect(handle.value?.completingProductId).toBeNull();
@@ -862,14 +700,14 @@ describe('CreditNativeIapOwner', () => {
     mockedIap.requestPurchase.mockReturnValueOnce(new Promise(() => undefined));
     const first = await mountOwner();
     void first.handle.value?.purchase(creditPack);
-    await flushPromises();
+    await flushPool();
     await act(async () => {
       first.renderer.unmount();
       await Promise.resolve();
     });
 
     const reopened = await mountOwner();
-    await flushPromises();
+    await flushPool();
     expect(reopened.handle.value?.hasUnresolvedPurchase).toBe(true);
     expect(reopened.handle.value?.purchaseResolution).toBe('unknown');
   });
@@ -884,10 +722,10 @@ describe('CreditNativeIapOwner', () => {
     try {
       const first = await mountOwner();
       const pending = first.handle.value?.purchase(creditPack);
-      await flushPromises();
+      await flushPool();
       await vi.advanceTimersByTimeAsync(16_000);
       expect(await pending).toBe(false);
-      await flushPromises();
+      await flushPool();
       expect(first.handle.value?.hasUnresolvedPurchase).toBe(true);
       await act(async () => {
         first.renderer.unmount();
@@ -900,7 +738,7 @@ describe('CreditNativeIapOwner', () => {
         products: [{ appleProductId: APPLE_PRODUCT_ID, googleProductId: 'credits_usd10' }],
       };
       const reopened = await mountOwner();
-      await flushPromises();
+      await flushPool();
       expect(reopened.handle.value?.hasUnresolvedPurchase).toBe(false);
       expect(reopened.handle.value?.purchaseWait).toBeNull();
       expect(mockedQuery.completePurchase).not.toHaveBeenCalled();
@@ -919,7 +757,7 @@ describe('CreditNativeIapOwner', () => {
     try {
       const first = await mountOwner();
       const pending = first.handle.value?.purchase(creditPack);
-      await flushPromises();
+      await flushPool();
       await vi.advanceTimersByTimeAsync(16_000);
       expect(await pending).toBe(false);
       await act(async () => {
@@ -929,7 +767,7 @@ describe('CreditNativeIapOwner', () => {
 
       mockedQuery.serverProductsData = undefined;
       const reopened = await mountOwner();
-      await flushPromises();
+      await flushPool();
       expect(reopened.handle.value?.hasUnresolvedPurchase).toBe(true);
 
       mockedQuery.serverProductsData = {
@@ -956,7 +794,7 @@ describe('CreditNativeIapOwner', () => {
     try {
       const first = await mountOwner();
       const pending = first.handle.value?.purchase(creditPack);
-      await flushPromises();
+      await flushPool();
       await vi.advanceTimersByTimeAsync(16_000);
       expect(await pending).toBe(false);
       await act(async () => {
@@ -965,7 +803,7 @@ describe('CreditNativeIapOwner', () => {
       });
 
       const reopened = await mountOwner();
-      await flushPromises();
+      await flushPool();
       expect(reopened.handle.value?.hasUnresolvedPurchase).toBe(true);
     } finally {
       vi.useRealTimers();
@@ -982,7 +820,7 @@ describe('CreditNativeIapOwner', () => {
     mockedIap.requestPurchase.mockReturnValueOnce(new Promise(() => undefined));
     const first = await mountOwner();
     void first.handle.value?.purchase(creditPack);
-    await flushPromises();
+    await flushPool();
     await act(async () => {
       first.renderer.unmount();
       await Promise.resolve();
@@ -990,7 +828,7 @@ describe('CreditNativeIapOwner', () => {
 
     mockedQuery.serverProductsData = undefined;
     const reopened = await mountOwner();
-    await flushPromises();
+    await flushPool();
     expect(reopened.handle.value?.hasUnresolvedPurchase).toBe(true);
 
     // The catalogue answers with the same account: still the same barrier.
@@ -1015,10 +853,10 @@ describe('CreditNativeIapOwner', () => {
     try {
       const { handle, renderer } = await mountOwner();
       const first = handle.value?.purchase(creditPack);
-      await flushPromises();
+      await flushPool();
       await vi.advanceTimersByTimeAsync(16_000);
       expect(await first).toBe(false);
-      await flushPromises();
+      await flushPool();
       expect(handle.value?.hasUnresolvedPurchase).toBe(true);
 
       // The same account with a new auth epoch is still the same account: the
@@ -1065,12 +903,12 @@ describe('CreditNativeIapOwner', () => {
     mockedIap.requestPurchase.mockResolvedValue(null);
     const { handle } = await mountOwner();
     expect(await handle.value?.purchase(creditPack)).toBe(true);
-    await flushPromises();
+    await flushPool();
     mockedQuery.completePurchase.mockRejectedValueOnce(
       new Error('This store purchase has been refunded, so Kilo cannot credit it.')
     );
     mockedIap.handlers?.onPurchaseSuccess(createPurchase({ transactionId: 'tx-a' }));
-    await flushPromises();
+    await flushPool();
     expect(handle.value?.buyAgainProductId).toBe(APPLE_PRODUCT_ID);
     expect(handle.value?.hasUnresolvedPurchase).toBe(true);
 
@@ -1078,10 +916,10 @@ describe('CreditNativeIapOwner', () => {
     // is attributed and retires the barrier.
     mockedQuery.completePurchase.mockResolvedValue({ alreadyProcessed: false });
     const consented = handle.value?.buyAgain(creditPack);
-    await flushPromises();
+    await flushPool();
     mockedIap.handlers?.onPurchaseSuccess(createPurchase({ transactionId: 'tx-b' }));
     await consented;
-    await flushPromises();
+    await flushPool();
 
     expect(handle.value?.completingProductId).toBeNull();
     expect(handle.value?.hasUnresolvedPurchase).toBe(false);
@@ -1100,7 +938,7 @@ describe('CreditNativeIapOwner', () => {
     mockedIap.reconnect.mockRejectedValueOnce(new Error('reconnect failed'));
     const { handle } = await mountOwner();
     expect(await handle.value?.purchase(creditPack)).toBe(false);
-    await flushPromises();
+    await flushPool();
     expect(handle.value?.completingProductId).toBeNull();
     expect(handle.value?.errorMessageKey).not.toBeNull();
 
@@ -1108,9 +946,9 @@ describe('CreditNativeIapOwner', () => {
     // attributed and retires the barrier.
     mockedIap.requestPurchase.mockResolvedValueOnce(null);
     expect(await handle.value?.purchase(creditPack)).toBe(true);
-    await flushPromises();
+    await flushPool();
     mockedIap.handlers?.onPurchaseSuccess(createPurchase({ transactionId: 'tx-after-reconnect' }));
-    await flushPromises();
+    await flushPool();
 
     expect(handle.value?.completingProductId).toBeNull();
     expect(handle.value?.hasUnresolvedPurchase).toBe(false);
@@ -1127,7 +965,7 @@ describe('CreditNativeIapOwner', () => {
     const { handle, renderer } = await mountOwner();
     expect(await handle.value?.purchase(creditPack)).toBe(true);
     mockedIap.handlers?.onPurchaseSuccess(createPurchase());
-    await flushPromises();
+    await flushPool();
     expect(handle.value?.buyAgainProductId).toBe(APPLE_PRODUCT_ID);
 
     // The catalogue drops back to "no account token" (a refetch, a sign-out):
@@ -1152,10 +990,10 @@ describe('CreditNativeIapOwner', () => {
     try {
       const { handle, renderer } = await mountOwner();
       const first = handle.value?.purchase(creditPack);
-      await flushPromises();
+      await flushPool();
       await vi.advanceTimersByTimeAsync(16_000);
       expect(await first).toBe(false);
-      await flushPromises();
+      await flushPool();
       expect(handle.value?.hasUnresolvedPurchase).toBe(true);
 
       mockedQuery.serverProductsData = {
@@ -1184,11 +1022,11 @@ describe('CreditNativeIapOwner', () => {
     mockedIap.requestPurchase.mockResolvedValueOnce(null);
     const { handle } = await mountOwner();
     expect(await handle.value?.purchase(creditPack)).toBe(true);
-    await flushPromises();
+    await flushPool();
     expect(handle.value?.completingProductId).toBe(APPLE_PRODUCT_ID);
 
     mockedIap.handlers?.onPurchaseSuccess(createPurchase());
-    await flushPromises();
+    await flushPool();
 
     expect(mockedQuery.completePurchase).toHaveBeenCalledTimes(1);
     expect(handle.value?.completingProductId).toBeNull();
@@ -1211,15 +1049,15 @@ describe('CreditNativeIapOwner', () => {
     const { handle } = await mountOwner();
     expect(await handle.value?.purchase(creditPack)).toBe(true);
     mockedIap.handlers?.onPurchaseSuccess(createPurchase());
-    await flushPromises();
+    await flushPool();
     expect(handle.value?.buyAgainProductId).toBe(APPLE_PRODUCT_ID);
 
     // The person picks another pack; consent names that pack from then on.
     expect(await handle.value?.purchase(creditPack50)).toBe(false);
-    await flushPromises();
+    await flushPool();
     expect(handle.value?.buyAgainProductId).toBe(CREDIT_PACK_50);
     await handle.value?.buyAgain(creditPack50);
-    await flushPromises();
+    await flushPool();
     expect(mockedIap.requestPurchase).toHaveBeenCalledTimes(2);
   });
 
@@ -1235,14 +1073,14 @@ describe('CreditNativeIapOwner', () => {
     try {
       const { handle } = await mountOwner();
       expect(await handle.value?.purchase(creditPack)).toBe(true);
-      await flushPromises();
+      await flushPool();
       expect(handle.value?.purchaseWait).toEqual({
         productId: APPLE_PRODUCT_ID,
         kind: 'pending',
       });
 
       await vi.advanceTimersByTimeAsync(16_000);
-      await flushPromises();
+      await flushPool();
 
       // The store answered; the deadline cannot replace that answer, and the
       // row itself is released while the barrier stays.
@@ -1271,7 +1109,7 @@ describe('CreditNativeIapOwner', () => {
     try {
       const { handle } = await mountOwner();
       expect(await handle.value?.purchase(creditPack)).toBe(false);
-      await flushPromises();
+      await flushPool();
 
       expect(handle.value?.purchaseWait).toEqual({
         productId: APPLE_PRODUCT_ID,
@@ -1282,7 +1120,7 @@ describe('CreditNativeIapOwner', () => {
 
       // Past the deadline the row is released and the pending copy stays.
       await vi.advanceTimersByTimeAsync(16_000);
-      await flushPromises();
+      await flushPool();
       expect(handle.value?.completingProductId).toBeNull();
       expect(handle.value?.purchaseWait).toEqual({
         productId: APPLE_PRODUCT_ID,
@@ -1305,7 +1143,7 @@ describe('CreditNativeIapOwner', () => {
     });
     const { handle } = await mountOwner();
     expect(await handle.value?.purchase(creditPack)).toBe(false);
-    await flushPromises();
+    await flushPool();
 
     expect(handle.value?.purchaseWait).toEqual({
       productId: APPLE_PRODUCT_ID,
@@ -1325,12 +1163,12 @@ describe('CreditNativeIapOwner', () => {
     try {
       const { handle } = await mountOwner();
       const initial = handle.value?.purchase(creditPack);
-      await flushPromises();
+      await flushPool();
       expect(mockedIap.requestPurchase).toHaveBeenCalledTimes(1);
       bumpAuthEpoch();
       await vi.advanceTimersByTimeAsync(16_000);
       await initial;
-      await flushPromises();
+      await flushPool();
       expect(handle.value?.errorMessageKey).toBeNull();
     } finally {
       vi.useRealTimers();
@@ -1348,9 +1186,9 @@ describe('CreditNativeIapOwner', () => {
     try {
       const { handle } = await mountOwner();
       const initial = handle.value?.purchase(creditPack);
-      await flushPromises();
+      await flushPool();
       native.resolve(createPurchase());
-      await flushPromises();
+      await flushPool();
       expect(handle.value?.completedPurchaseCount).toBe(1);
       await vi.advanceTimersByTimeAsync(16_000);
       await initial;
@@ -1388,11 +1226,11 @@ describe('CreditNativeIapOwner', () => {
     const { handle } = await mountOwner();
 
     expect(await handle.value?.purchase(creditPack)).toBe(true);
-    await flushPromises();
+    await flushPool();
     expect(handle.value?.completingProductId).toBe(APPLE_PRODUCT_ID);
 
     mockedIap.handlers?.onPurchaseSuccess(createPurchase());
-    await flushPromises();
+    await flushPool();
 
     expect(mockedQuery.completePurchase).toHaveBeenCalledWith({
       signedTransactionJws: 'signed-jws',
@@ -1412,12 +1250,12 @@ describe('CreditNativeIapOwner', () => {
     const { handle } = await mountOwner();
 
     expect(await handle.value?.purchase(creditPack)).toBe(true);
-    await flushPromises();
+    await flushPool();
     expect(handle.value?.completingProductId).toBe(APPLE_PRODUCT_ID);
 
     // A pending charge retains admission until its approved transaction completes.
     mockedIap.handlers?.onPurchaseSuccess(createPurchase({ purchaseState: 'pending' }));
-    await flushPromises();
+    await flushPool();
 
     expect(mockedQuery.completePurchase).not.toHaveBeenCalled();
     expect(mockedIap.finishTransaction).not.toHaveBeenCalled();
@@ -1428,7 +1266,7 @@ describe('CreditNativeIapOwner', () => {
     // The store approves the same transaction and re-delivers it as purchased:
     // exactly one grant and one announcement.
     mockedIap.handlers?.onPurchaseSuccess(createPurchase({ purchaseState: 'purchased' }));
-    await flushPromises();
+    await flushPool();
 
     expect(mockedQuery.completePurchase).toHaveBeenCalledTimes(1);
     expect(mockedIap.finishTransaction).toHaveBeenCalledTimes(1);
@@ -1447,7 +1285,7 @@ describe('CreditNativeIapOwner', () => {
     });
     const { handle } = await mountOwner();
     expect(await handle.value?.purchase(creditPack)).toBe(false);
-    await flushPromises();
+    await flushPool();
 
     expect(handle.value?.errorMessageKey).toBeNull();
     expect(handle.value?.completingProductId).toBe(APPLE_PRODUCT_ID);
@@ -1466,7 +1304,7 @@ describe('CreditNativeIapOwner', () => {
       mockedIap.requestPurchase.mockReturnValue(new Promise(() => undefined));
 
       const started = handle.value?.purchase(creditPack);
-      await flushPromises();
+      await flushPool();
       expect(handle.value?.completingProductId).toBe(APPLE_PRODUCT_ID);
 
       await act(async () => {
@@ -1509,9 +1347,9 @@ describe('CreditNativeIapOwner', () => {
       // The person taps the same pack again. The store cannot be told to cancel
       // the earlier request, so the owner looks for what it still holds instead
       // of charging again.
-      await flushPromises();
+      await flushPool();
       expect(await handle.value?.purchase(creditPack)).toBe(false);
-      await flushPromises();
+      await flushPool();
 
       expect(mockedIap.getAvailablePurchases).toHaveBeenCalledTimes(1);
       expect(mockedIap.requestPurchase).toHaveBeenCalledTimes(1);
@@ -1543,7 +1381,7 @@ describe('CreditNativeIapOwner', () => {
       // The store lands the charge after the row was released: the delivery is
       // not the owner's request any more, so recovery completes it.
       mockedIap.handlers?.onPurchaseSuccess(createPurchase());
-      await flushPromises();
+      await flushPool();
 
       expect(mockedQuery.completePurchase).toHaveBeenCalledTimes(1);
       expect(mockedIap.finishTransaction).toHaveBeenCalledTimes(1);
@@ -1575,21 +1413,21 @@ describe('CreditNativeIapOwner', () => {
     const { handle } = await mountOwner();
 
     expect(await handle.value?.purchase(creditPack)).toBe(true);
-    await flushPromises();
+    await flushPool();
     expect(handle.value?.completingProductId).toBe(APPLE_PRODUCT_ID);
 
     // A transaction for the other pack arrives while this one is pending.
     mockedIap.handlers?.onPurchaseSuccess(
       createPurchase({ productId: CREDIT_PACK_50, transactionId: 'tx-other-pack' })
     );
-    await flushPromises();
+    await flushPool();
 
     // It is completed as recovery, and the pending row stays pending.
     expect(mockedQuery.completePurchase).toHaveBeenCalledTimes(1);
     expect(handle.value?.completingProductId).toBe(APPLE_PRODUCT_ID);
 
     mockedIap.handlers?.onPurchaseSuccess(createPurchase());
-    await flushPromises();
+    await flushPool();
     expect(handle.value?.completingProductId).toBeNull();
   });
 
@@ -1601,7 +1439,7 @@ describe('CreditNativeIapOwner', () => {
       products: [{ appleProductId: APPLE_PRODUCT_ID, googleProductId: 'credits_usd10' }],
     };
     const { handle, renderer } = await mountOwner();
-    await flushPromises();
+    await flushPool();
 
     expect(mockedIap.getAvailablePurchases).toHaveBeenCalledTimes(1);
     expect(mockedQuery.completePurchase).toHaveBeenCalledTimes(1);
@@ -1621,7 +1459,7 @@ describe('CreditNativeIapOwner', () => {
       renderer.update(ownerElement(handle));
       await Promise.resolve();
     });
-    await flushPromises();
+    await flushPool();
 
     expect(mockedIap.getAvailablePurchases).toHaveBeenCalledTimes(2);
     expect(mockedQuery.completePurchase).toHaveBeenCalledTimes(1);
@@ -1639,7 +1477,7 @@ describe('CreditNativeIapOwner', () => {
     };
 
     const { handle } = await mountOwner();
-    await flushPromises();
+    await flushPool();
 
     // The screen's store-unavailable banner owns this state; the owner must not
     // add its own error key or attempt a completion.
@@ -1657,7 +1495,7 @@ describe('CreditNativeIapOwner', () => {
       code: 'billing-unavailable',
       message: 'Play Store service is not connected',
     });
-    await flushPromises();
+    await flushPool();
 
     expect(handle.value?.errorMessageKey).toBeNull();
   });
@@ -1673,7 +1511,7 @@ describe('CreditNativeIapOwner', () => {
     // flight. The recovery effect only runs when the store connects, so the
     // owner must complete it here instead of waiting for a remount.
     mockedIap.handlers?.onPurchaseSuccess(createPurchase());
-    await flushPromises();
+    await flushPool();
 
     expect(mockedQuery.completePurchase).toHaveBeenCalledWith({
       signedTransactionJws: 'signed-jws',
@@ -1694,11 +1532,11 @@ describe('CreditNativeIapOwner', () => {
     const { handle } = await mountOwner();
 
     expect(await handle.value?.purchase(creditPack)).toBe(true);
-    await flushPromises();
+    await flushPool();
 
     // The request's own transaction completes and announces once.
     mockedIap.handlers?.onPurchaseSuccess(createPurchase());
-    await flushPromises();
+    await flushPool();
     expect(mockedQuery.completePurchase).toHaveBeenCalledTimes(1);
     expect(handle.value?.completedPurchaseCount).toBe(1);
 
@@ -1706,7 +1544,7 @@ describe('CreditNativeIapOwner', () => {
     // re-delivers the same transaction. The request already completed it, so
     // the re-delivery must not complete or announce it a second time.
     mockedIap.handlers?.onPurchaseSuccess(createPurchase());
-    await flushPromises();
+    await flushPool();
 
     expect(mockedQuery.completePurchase).toHaveBeenCalledTimes(1);
     expect(handle.value?.completedPurchaseCount).toBe(1);
@@ -1720,7 +1558,7 @@ describe('CreditNativeIapOwner', () => {
     await mountOwner();
 
     mockedIap.handlers?.onPurchaseSuccess(createPurchase({ productId: 'other.product' }));
-    await flushPromises();
+    await flushPool();
 
     expect(mockedQuery.completePurchase).not.toHaveBeenCalled();
   });
@@ -1736,7 +1574,7 @@ describe('CreditNativeIapOwner', () => {
     });
     const { handle } = await mountOwner();
     expect(await handle.value?.purchase(creditPack)).toBe(false);
-    await flushPromises();
+    await flushPool();
 
     expect(handle.value?.errorMessageKey).toBe('kiloPass.purchaseFailed');
     expect(handle.value?.completingProductId).toBeNull();
@@ -1753,14 +1591,14 @@ describe('CreditNativeIapOwner', () => {
     const { handle } = await mountOwner();
 
     expect(await handle.value?.purchase(creditPack50)).toBe(true);
-    await flushPromises();
+    await flushPool();
     expect(handle.value?.completingProductId).toBe(CREDIT_PACK_50);
 
     // The store re-delivers an unfinished transaction for another product while
     // the $50 request is still in flight. Completing the replay must not release
     // the request the user is waiting on.
     mockedIap.handlers?.onPurchaseSuccess(createPurchase());
-    await flushPromises();
+    await flushPool();
 
     expect(mockedQuery.completePurchase).toHaveBeenCalledWith({
       signedTransactionJws: 'signed-jws',
@@ -1775,7 +1613,7 @@ describe('CreditNativeIapOwner', () => {
         transactionId: 'tx-50',
       })
     );
-    await flushPromises();
+    await flushPool();
 
     expect(handle.value?.completingProductId).toBeNull();
     expect(handle.value?.completedPurchaseCount).toBe(2);
@@ -1794,11 +1632,11 @@ describe('CreditNativeIapOwner', () => {
     const { handle } = await mountOwner();
 
     expect(await handle.value?.purchase(creditPack)).toBe(true);
-    await flushPromises();
+    await flushPool();
 
     // The $10 request's transaction arrives and its backend completion starts.
     mockedIap.handlers?.onPurchaseSuccess(createPurchase());
-    await flushPromises();
+    await flushPool();
     expect(handle.value?.completingProductId).toBe(APPLE_PRODUCT_ID);
 
     // An unrelated listener error cannot release a charge still completing.
@@ -1806,12 +1644,12 @@ describe('CreditNativeIapOwner', () => {
       code: 'billing-unavailable',
       message: 'Play Store service is not connected',
     });
-    await flushPromises();
+    await flushPool();
     expect(handle.value?.completingProductId).toBe(APPLE_PRODUCT_ID);
     expect(await handle.value?.purchase(creditPack50)).toBe(false);
     expect(mockedIap.requestPurchase).toHaveBeenCalledTimes(1);
     staleCompletion.resolve({ alreadyProcessed: false });
-    await flushPromises();
+    await flushPool();
     expect(handle.value?.completingProductId).toBeNull();
     expect(await handle.value?.purchase(creditPack50)).toBe(true);
     expect(handle.value?.completingProductId).toBe(CREDIT_PACK_50);
@@ -1829,7 +1667,7 @@ describe('CreditNativeIapOwner', () => {
     });
     const { handle } = await mountOwner();
     expect(await handle.value?.purchase(creditPack)).toBe(false);
-    await flushPromises();
+    await flushPool();
 
     // "Already owned" is not proof of another account: the outstanding
     // consumable is completed, so no account-mismatch message is shown.
@@ -1857,7 +1695,7 @@ describe('CreditNativeIapOwner', () => {
 
     const purchaseResult = handle.value?.purchase(creditPack);
     mockedIap.handlers?.onPurchaseError(alreadyOwned);
-    await flushPromises();
+    await flushPool();
 
     expect(await purchaseResult).toBe(false);
     expect(mockedIap.getAvailablePurchases).toHaveBeenCalledTimes(1);
@@ -1878,14 +1716,14 @@ describe('CreditNativeIapOwner', () => {
     const { handle } = await mountOwner();
 
     const purchaseResult = handle.value?.purchase(creditPack);
-    await flushPromises();
+    await flushPool();
     expect(mockedIap.getAvailablePurchases).toHaveBeenCalledTimes(1);
 
     mockedIap.handlers?.onPurchaseError(alreadyOwned);
-    await flushPromises();
+    await flushPool();
 
     pendingLookup.resolve([createPurchase()]);
-    await flushPromises();
+    await flushPool();
 
     expect(await purchaseResult).toBe(false);
     expect(mockedIap.getAvailablePurchases).toHaveBeenCalledTimes(1);
@@ -1912,11 +1750,11 @@ describe('CreditNativeIapOwner', () => {
       const { handle } = await mountOwner();
 
       const firstAttempt = handle.value?.purchase(creditPack);
-      await flushPromises();
+      await flushPool();
       expect(mockedIap.getAvailablePurchases).toHaveBeenCalledTimes(1);
 
       await vi.advanceTimersByTimeAsync(16_000);
-      await flushPromises();
+      await flushPool();
 
       // The deadline gives up on the hung lookup: the attempt falls back to the
       // existing purchase-failure copy and completes nothing.
@@ -1927,7 +1765,7 @@ describe('CreditNativeIapOwner', () => {
       // The slot is free, so the next attempt runs a fresh lookup, which answers.
       mockedIap.getAvailablePurchases.mockResolvedValue([createPurchase()]);
       const secondAttempt = handle.value?.purchase(creditPack);
-      await flushPromises();
+      await flushPool();
 
       expect(await secondAttempt).toBe(false);
       expect(mockedIap.getAvailablePurchases).toHaveBeenCalledTimes(2);
@@ -1938,7 +1776,7 @@ describe('CreditNativeIapOwner', () => {
       // The timed-out lookup answers late: a settled pass must ignore it, so no
       // completion lands for the transaction it carried.
       hungLookup.resolve([createPurchase({ transactionId: 'tx-late' })]);
-      await flushPromises();
+      await flushPool();
       expect(mockedQuery.completePurchase).toHaveBeenCalledTimes(1);
       expect(handle.value?.completedPurchaseCount).toBe(1);
     } finally {
@@ -1964,7 +1802,7 @@ describe('CreditNativeIapOwner', () => {
 
     const purchaseResult = handle.value?.purchase(creditPack);
     mockedIap.handlers?.onPurchaseError(alreadyOwned);
-    await flushPromises();
+    await flushPool();
 
     expect(await purchaseResult).toBe(false);
     expect(mockedQuery.completePurchase).toHaveBeenCalledTimes(1);
@@ -1987,7 +1825,7 @@ describe('CreditNativeIapOwner', () => {
     // Nothing in the store queue to recover, so the store error still owes its
     // own failure copy.
     expect(await handle.value?.purchase(creditPack)).toBe(false);
-    await flushPromises();
+    await flushPool();
     expect(mockedQuery.completePurchase).not.toHaveBeenCalled();
     expect(handle.value?.errorMessageKey).toBe('kiloPass.purchaseFailed');
   });
@@ -2007,7 +1845,7 @@ describe('CreditNativeIapOwner', () => {
     });
     mockedIap.getAvailablePurchases.mockResolvedValue([legacyPurchase]);
     const { handle } = await mountOwner();
-    await flushPromises();
+    await flushPool();
 
     expect(mockedQuery.completePurchase).toHaveBeenCalledWith({
       productId: 'credits_usd10',
@@ -2032,14 +1870,14 @@ describe('CreditNativeIapOwner', () => {
       products: [{ appleProductId: APPLE_PRODUCT_ID, googleProductId: 'credits_usd10' }],
     };
     const { handle } = await mountOwner();
-    await flushPromises();
+    await flushPool();
     expect(mockedIap.getAvailablePurchases).toHaveBeenCalledTimes(1);
 
     // Sign-out (and the next sign-in) advance the auth epoch while the store is
     // still answering this pass.
     bumpAuthEpoch();
     pendingLookup.resolve([createPurchase()]);
-    await flushPromises();
+    await flushPool();
 
     expect(mockedQuery.completePurchase).not.toHaveBeenCalled();
     expect(handle.value?.completedPurchaseCount).toBe(0);
@@ -2055,14 +1893,14 @@ describe('CreditNativeIapOwner', () => {
     const { handle } = await mountOwner();
 
     expect(await handle.value?.purchase(creditPack)).toBe(true);
-    await flushPromises();
+    await flushPool();
     mockedIap.handlers?.onPurchaseSuccess(createPurchase());
-    await flushPromises();
+    await flushPool();
 
     // The account changes while the backend answers the request's completion.
     bumpAuthEpoch();
     backendGate.resolve({ alreadyProcessed: false });
-    await flushPromises();
+    await flushPool();
 
     // The grant belongs to the old session: the new one is neither announced nor
     // refreshed, and the store transaction is still finished for this device.
@@ -2079,7 +1917,7 @@ describe('CreditNativeIapOwner', () => {
     const notReady = { code: 'not-prepared', message: 'Billing client not ready' };
     const playListing = { type: 'in-app', id: 'credits_usd10', displayPrice: '$10.99' };
 
-    async function loadPlayCatalog(handle: ProbeHandle) {
+    async function loadPlayCatalog(handle: OwnerHandle) {
       const fetchStoreProducts = handle.value?.fetchStoreProducts;
       if (!fetchStoreProducts) {
         throw new Error('CreditNativeIapOwner exposed no product fetch');
@@ -2182,7 +2020,7 @@ describe('CreditNativeIapOwner', () => {
       mockedIap.requestPurchase.mockRejectedValueOnce(notReady);
       const { handle } = await mountOwner();
       expect(await handle.value?.purchase(creditPack)).toBe(false);
-      await flushPromises();
+      await flushPool();
 
       // The request never reached the store: it is released with the generic
       // copy, and the connection is restored so the next tap can buy.

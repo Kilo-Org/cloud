@@ -7,6 +7,7 @@ import {
   RuntimeModelContextLimitsSchema,
   RuntimeKiloCommandsSchema,
   RuntimeInstructionsSchema,
+  RuntimeProfileLimits,
 } from './runtime-profile.js';
 import type {
   CloudAgentAssistantFailureReason,
@@ -42,6 +43,8 @@ import { sessionGitSummaryPayloadSchema, worktreeRecoverySchema } from './worktr
 import { PreviewServicesScanSchema } from './preview-services.js';
 import { controlPlaneWorktreeGitFrameSchema } from './worktree-git-operations.js';
 import { bitbucketReviewTargetSchema } from './bitbucket-review-target.js';
+import type { ControlPlaneGitHubAppType } from './github-app-type.js';
+import { githubReviewTargetSchema } from './github-review-target.js';
 import { AssistantUnknownSubtypeSchema } from './assistant-unknown-subtype.js';
 import { sandboxTerminalIdSchema, sandboxTerminalSizeSchema } from './sandbox-terminal-protocol.js';
 import { cloudAgentWorktreeIdSchema, workspaceAnchorSessionIdSchema } from './kilo-session-id';
@@ -163,15 +166,11 @@ export const SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV = 'SANDBOX_SNAPSHOT_RESTORE_
 export const CONTROL_PLANE_GIT_PLATFORMS = ['github', 'gitlab', 'bitbucket'] as const;
 export type ControlPlaneGitPlatform = (typeof CONTROL_PLANE_GIT_PLATFORMS)[number];
 
-// Locally resolvable mirror of the canonical GitHub App type contract. The
-// isolated wrapper build cannot resolve `@kilocode/worker-utils` values, so only
-// the type is imported here; a parity test keeps the value set aligned.
-export const CONTROL_PLANE_GITHUB_APP_TYPES = [
-  'standard',
-  'lite',
-] as const satisfies readonly GitHubAppType[];
-export type ControlPlaneGitHubAppType = (typeof CONTROL_PLANE_GITHUB_APP_TYPES)[number];
-export const controlPlaneGitHubAppTypeSchema = z.enum(CONTROL_PLANE_GITHUB_APP_TYPES);
+export {
+  CONTROL_PLANE_GITHUB_APP_TYPES,
+  controlPlaneGitHubAppTypeSchema,
+  type ControlPlaneGitHubAppType,
+} from './github-app-type.js';
 
 /**
  * Route preparation steps. `sandbox_create`, `environment_snapshot`,
@@ -729,15 +728,7 @@ const routeSpecObjectSchema = z
     kiloSessionId: z.string().min(1),
     directory: z.string().min(1).max(1024),
     createdOnPlatform: z.string().max(256).optional(),
-    githubReviewTarget: z
-      .object({
-        repo: z.string().min(1).max(256),
-        pullRequestNumber: z.number().int().positive(),
-        appType: controlPlaneGitHubAppTypeSchema,
-        botUserId: z.string().min(1).max(256),
-      })
-      .strict()
-      .optional(),
+    githubReviewTarget: githubReviewTargetSchema.optional(),
     /**
      * The trusted GitLab code-review publication target. Only a GitLab
      * code-review session carries it; the wrapper uses it to classify a direct
@@ -1178,7 +1169,11 @@ const controlPlanePromptAgentSchema = z
   .object({
     mode: z.string().min(1).max(64),
     model: z.string().min(1).max(256).regex(/\S/),
-    variant: z.string().min(1).max(64).optional(),
+    variant: z
+      .string()
+      .min(1)
+      .max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_VARIANT_LENGTH)
+      .optional(),
   })
   .strict();
 

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { Tokenizer } from '@streamparser/json';
 
 vi.mock('../util/ingest-limits', () => ({
   MAX_SINGLE_ITEM_BYTES: 256 * 1024,
@@ -11,15 +12,55 @@ const encoder = new TextEncoder();
 const CHUNK_BYTES = 4 * 1024;
 const STRING_BUFFER_BYTES = 64 * 1024;
 
-function writePayload(
+function writePayloadBytes(
   ext: { tokenizer: { write(chunk: Uint8Array): unknown; end(): void } },
-  payload: string
+  bytes: Uint8Array
 ): void {
-  const bytes = encoder.encode(payload);
   for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTES) {
     ext.tokenizer.write(bytes.subarray(offset, offset + CHUNK_BYTES));
   }
   ext.tokenizer.end();
+}
+
+function writePayload(
+  ext: { tokenizer: { write(chunk: Uint8Array): unknown; end(): void } },
+  payload: string
+): void {
+  writePayloadBytes(ext, encoder.encode(payload));
+}
+
+function concatBytes(...parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((sum, part) => sum + part.byteLength, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+  return out;
+}
+
+function wrapWithReadCount(bytes: Uint8Array, counter: { reads: number }): Uint8Array {
+  return new Proxy(bytes, {
+    get(target, prop) {
+      if (prop === 'length') return target.length;
+      if (prop === 'byteLength') return target.byteLength;
+      if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+        counter.reads += 1;
+        return target[Number(prop)];
+      }
+      if (prop === 'subarray') {
+        return (start?: number, end?: number) =>
+          wrapWithReadCount(target.subarray(start, end), counter);
+      }
+      if (prop === 'slice') {
+        return (start?: number, end?: number) =>
+          wrapWithReadCount(target.slice(start, end), counter);
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
 }
 
 describe('createItemExtractor string buffering', () => {
@@ -833,5 +874,212 @@ describe('createItemExtractor exact byte lexer bounds', () => {
     expect(ext.getParseError()).toBeNull();
     expect(ext.isComplete()).toBe(false);
     expect(ext.pending).toEqual([{ type: 'ok' }, { type: 'after' }]);
+  });
+});
+
+describe('createItemExtractor incremental UTF-8 validation', () => {
+  const jsonPrefix = encoder.encode('{"data":[{"type":"m","data":{"text":"');
+  const jsonSuffix = encoder.encode('"}}]}');
+  const withSequence = (sequence: readonly number[]): Uint8Array =>
+    concatBytes(jsonPrefix, Uint8Array.from(sequence), jsonSuffix);
+
+  const invalidSequences = [
+    { label: 'stray continuation byte', bytes: [0x80] },
+    { label: 'overlong two-byte lead c0', bytes: [0xc0, 0x80] },
+    { label: 'overlong two-byte lead c1', bytes: [0xc1, 0xbf] },
+    { label: 'overlong three-byte sequence', bytes: [0xe0, 0x9f, 0xbf] },
+    { label: 'UTF-16 surrogate half', bytes: [0xed, 0xa0, 0x80] },
+    { label: 'overlong four-byte sequence', bytes: [0xf0, 0x8f, 0xbf, 0xbf] },
+    { label: 'code point above U+10FFFF', bytes: [0xf4, 0x90, 0x80, 0x80] },
+    { label: 'invalid four-byte lead', bytes: [0xf5, 0x80, 0x80, 0x80] },
+    { label: 'invalid continuation byte', bytes: [0xc2, 0x20] },
+    { label: 'truncated three-byte sequence', bytes: [0xe2, 0x82] },
+    { label: 'truncated four-byte sequence', bytes: [0xf0, 0x9f, 0x9a] },
+  ] as const;
+
+  it.each(invalidSequences)(
+    'rejects $label when written in one chunk and byte-by-byte',
+    ({ bytes }) => {
+      const payload = withSequence(bytes);
+      for (const chunkSize of [payload.byteLength, 1]) {
+        const ext = createItemExtractor('test-key', {
+          logErrors: false,
+          logOversizedItems: false,
+          validateStructure: true,
+        });
+        for (let offset = 0; offset < payload.byteLength; offset += chunkSize) {
+          ext.tokenizer.write(payload.subarray(offset, offset + chunkSize));
+        }
+        ext.tokenizer.end();
+        expect(ext.getParseError()).toBeInstanceOf(Error);
+        expect(ext.pending).toEqual([]);
+        expect(ext.isComplete()).toBe(false);
+      }
+    }
+  );
+
+  it('rejects malformed sequences split across arbitrary write boundaries', () => {
+    for (const { bytes } of invalidSequences) {
+      const payload = withSequence(bytes);
+      for (let split = jsonPrefix.byteLength; split < payload.byteLength; split += 1) {
+        const ext = createItemExtractor('test-key', {
+          logErrors: false,
+          logOversizedItems: false,
+          validateStructure: true,
+        });
+        ext.tokenizer.write(payload.subarray(0, split));
+        ext.tokenizer.write(payload.subarray(split));
+        ext.tokenizer.end();
+        expect(ext.getParseError()).toBeInstanceOf(Error);
+      }
+    }
+  });
+
+  it('rejects incomplete multi-byte sequences at EOF across every split', () => {
+    const body = encoder.encode('{"data":[]}');
+    for (const truncated of [
+      Uint8Array.from([0xc2]),
+      Uint8Array.from([0xe2, 0x82]),
+      Uint8Array.from([0xf0, 0x9f, 0x9a]),
+    ]) {
+      const payload = concatBytes(body, truncated);
+      for (let split = body.byteLength; split <= payload.byteLength; split += 1) {
+        const ext = createItemExtractor('test-key', {
+          logErrors: false,
+          logOversizedItems: false,
+          validateStructure: true,
+        });
+        ext.tokenizer.write(payload.subarray(0, split));
+        ext.tokenizer.write(payload.subarray(split));
+        ext.tokenizer.end();
+        expect(ext.getParseError()).toBeInstanceOf(Error);
+        expect(ext.isComplete()).toBe(false);
+      }
+    }
+  });
+
+  it('accepts valid boundary sequences split across writes', () => {
+    const decoder = new TextDecoder();
+    for (const sequence of [
+      [0xc2, 0x80],
+      [0xdf, 0xbf],
+      [0xe0, 0xa0, 0x80],
+      [0xed, 0x9f, 0xbf],
+      [0xf0, 0x90, 0x80, 0x80],
+      [0xf4, 0x8f, 0xbf, 0xbf],
+    ]) {
+      const payload = withSequence(sequence);
+      const ext = createItemExtractor('test-key', {
+        logErrors: false,
+        logOversizedItems: false,
+        validateStructure: true,
+      });
+      for (let offset = 0; offset < payload.byteLength; offset += 1) {
+        ext.tokenizer.write(payload.subarray(offset, offset + 1));
+      }
+      ext.tokenizer.end();
+      const expected = decoder.decode(Uint8Array.from(sequence));
+      expect(ext.getParseError()).toBeNull();
+      expect(ext.pending).toEqual([{ type: 'm', data: { text: expected } }]);
+      expect(ext.isComplete()).toBe(true);
+    }
+  });
+
+  it('continues UTF-8 state from the primary lexer into oversized item skipping', () => {
+    const itemHeader = '{"pad":"';
+    const asciiPadding = 'a'.repeat(
+      MAX_SINGLE_ITEM_BYTES - encoder.encode(itemHeader).byteLength - 1
+    );
+    const payload = encoder.encode(
+      `{"data":[${itemHeader}${asciiPadding}🚀${'b'.repeat(1024)}"},{"type":"ok"}]}`
+    );
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+    writePayloadBytes(ext, payload);
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.getOversizedItemCount()).toBe(1);
+    expect(ext.pending).toEqual([{ type: 'ok' }]);
+    expect(ext.isComplete()).toBe(true);
+  });
+
+  it('rejects an invalid continuation byte split from its lead at the skip boundary', () => {
+    const itemHeader = '{"pad":"';
+    const asciiPadding = 'a'.repeat(
+      MAX_SINGLE_ITEM_BYTES - encoder.encode(itemHeader).byteLength - 1
+    );
+    const payload = concatBytes(
+      encoder.encode(`{"data":[${itemHeader}${asciiPadding}`),
+      Uint8Array.from([0xf0, 0x80, 0x80, 0x80]),
+      encoder.encode(`"},{"type":"ok"}]}`)
+    );
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+    writePayloadBytes(ext, payload);
+
+    expect(ext.getParseError()).toBeInstanceOf(Error);
+    expect(ext.pending).toEqual([]);
+  });
+
+  it('validates each payload byte once during the primary lexer pass', () => {
+    const text = 'a'.repeat(64 * 1024);
+    const payload = encoder.encode(`{"data":[{"type":"m","data":{"text":"${text}"}}]}`);
+    const counter = { reads: 0 };
+    const filtered = wrapWithReadCount(payload, counter);
+    const writeSpy = vi.spyOn(Tokenizer.prototype, 'write').mockImplementation(() => undefined);
+    try {
+      const ext = createItemExtractor('test-key', {
+        logErrors: false,
+        logOversizedItems: false,
+        validateStructure: true,
+      });
+      ext.tokenizer.write(filtered);
+      expect(ext.getParseError()).toBeNull();
+    } finally {
+      writeSpy.mockRestore();
+    }
+    expect(counter.reads).toBeGreaterThanOrEqual(payload.byteLength);
+    expect(counter.reads).toBeLessThan(payload.byteLength + 64);
+  });
+
+  it('records whole-item byte spans aligned with pending items', () => {
+    const first = '{"type":"m","data":{"text":"a \\"quoted\\" é"}}';
+    const oversized = `{"pad":"${'x'.repeat(MAX_SINGLE_ITEM_BYTES)}"}`;
+    const second = '{"type":"m","data":{"text":"b"}}';
+    const payload = encoder.encode(`{"data":[${first}, ${oversized}, 42, ${second}]}`);
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+      validateStructure: true,
+    });
+    writePayloadBytes(ext, payload);
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.pending).toHaveLength(2);
+    expect(ext.pendingItemByteLengths).toEqual([
+      encoder.encode(first).byteLength,
+      encoder.encode(second).byteLength,
+    ]);
+  });
+
+  it('does not accumulate item byte spans in streaming mode', () => {
+    const first = '{"type":"m","data":{"text":"a"}}';
+    const second = '{"type":"m","data":{"text":"b"}}';
+    const payload = encoder.encode(`{"data":[${first}, ${second}]}`);
+    const ext = createItemExtractor('test-key', {
+      logErrors: false,
+      logOversizedItems: false,
+    });
+    writePayloadBytes(ext, payload);
+
+    expect(ext.getParseError()).toBeNull();
+    expect(ext.pending).toHaveLength(2);
+    expect(ext.pendingItemByteLengths).toEqual([]);
   });
 });

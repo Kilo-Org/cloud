@@ -103,19 +103,6 @@ async function call<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 
-export function createEnvironmentBuildClient(authToken: string): EnvironmentBuildClient {
-  const client = createCloudAgentNextClient(authToken);
-  return {
-    build: input => call(() => client.buildEnvironment(input)),
-    status: input => call(() => client.getEnvironmentBuildStatus(input)),
-    logs: input => call(() => client.getEnvironmentBuildLogs(input)),
-    cancel: input => call(() => client.cancelEnvironmentBuild(input)),
-    environmentDeleted: environmentId =>
-      call(() => client.notifyEnvironmentDeleted({ environmentId })),
-    networkSecretPins: input => call(() => client.getEnvironmentNetworkSecretPins(input)),
-  };
-}
-
 /**
  * A Worker client acting as the caller, scoped to the organization when one is given. The two reads
  * of a personal environment come from the request's own scoped browser session; every other call,

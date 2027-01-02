@@ -50,7 +50,9 @@ import {
   createPolicyEvaluationMemo,
   dataCollectionRequiredAutoRoutingCandidates,
   deniedAutoRoutingCandidates,
+  mayNameCatalogModeKeyModel,
   policyNeedsCandidateEvaluation,
+  resolveCatalogModeCandidateIds,
   type PolicyEvaluationMemo,
   type PrivacyCandidateOptions,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
@@ -79,16 +81,11 @@ import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organ
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { AUTO_ROUTING_DECISION_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import {
-  createDirectByokReferenceResolver,
-  getDirectByokModel,
-  supportsCatalogMode,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
+import { createDirectByokReferenceResolver } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import {
   enabledStoredByokKeys,
   type StoredByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
-import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
 import type { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { isDataCollectionExplicitlyDisallowed } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
@@ -608,7 +605,10 @@ async function resolveAutoModelId(
       // The gateway serves an entry stored with a bespoke id of a catalog-mode key under its catalog
       // id, so that id is what policy checks; the worker still knows the entry by its stored id.
       deniedModelIds: async candidateIds => {
-        const servedIds = await resolveCatalogModeReferences(candidateIds, ctx);
+        const servedIds = await resolveCatalogModeCandidateIds(
+          candidateIds,
+          ctx.loadStoredByokKeys
+        );
         const denied = new Set(
           await autoRoutingDenials(
             ctx,
@@ -792,34 +792,6 @@ function answerRoutingUsage(
     ...(builtInDecision.routingUsage ?? toRoutingUsageMetadata(builtInDecision.tier, null)),
     routing_outcome: ROUTING_OUTCOME_CODES[outcome],
   };
-}
-
-/** Whether `model` may be a bespoke id of a key that could be in catalog mode. */
-async function mayNameCatalogModeKeyModel(model: string): Promise<boolean> {
-  // Only the caller's keys know its private providers, which can all serve catalog ids.
-  if (isByokPrivateModelId(model.toLowerCase())) return true;
-  const directByok = await getDirectByokModel(model.toLowerCase());
-  return directByok !== null && supportsCatalogMode(directByok.provider);
-}
-
-/**
- * The id the gateway serves each of `modelIds` under: the catalog id of a bespoke id whose key is
- * in catalog mode, and otherwise the id itself, including a bespoke id with no catalog id.
- */
-async function resolveCatalogModeReferences(
-  modelIds: ReadonlyArray<string>,
-  ctx: ModelResolutionContext
-): Promise<string[]> {
-  const mayResolve = await Promise.all(modelIds.map(mayNameCatalogModeKeyModel));
-  if (!mayResolve.includes(true)) return [...modelIds];
-  const resolveReference = createDirectByokReferenceResolver(
-    enabledStoredByokKeys(await ctx.loadStoredByokKeys())
-  );
-  return await Promise.all(
-    modelIds.map(async (modelId, index) =>
-      mayResolve[index] ? ((await resolveReference(modelId)) ?? modelId) : modelId
-    )
-  );
 }
 
 /**

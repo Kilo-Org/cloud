@@ -767,16 +767,11 @@ def pin_images(out):
         pinned_image(client, out, task)
 
 
-def evaluate(out, task_id, patch=None, label="baseline"):
-    import docker
+def _evaluate_task(out, task, client, image, patch=None, label="baseline"):
     import swebench.harness.run_evaluation as harness
     from swebench.harness.utils import make_test_spec
 
-    _, private = check_panel(out)
-    task = next(row for row in private if row["instance_id"] == task_id)
-    client = docker.from_env(timeout=1800)
-    image = pinned_image(client, out, task)
-    prediction = {"instance_id": task_id, "model_name_or_path": label, "model_patch": task["patch"] if label == "gold" else patch or ""}
+    prediction = {"instance_id": task["instance_id"], "model_name_or_path": label, "model_patch": task["patch"] if label == "gold" else patch or ""}
     run_id = f"repo-{label}-{uuid.uuid4().hex}"
     previous_create, previous_copy = harness.create_container, harness.copy_to_container
     harness.create_container = isolated_create_container
@@ -788,17 +783,33 @@ def evaluate(out, task_id, patch=None, label="baseline"):
     finally:
         harness.create_container, harness.copy_to_container = previous_create, previous_copy
         os.chdir(previous)
-    receipt = {"run_id": run_id, "instance_id": task_id, "label": label, "result": result}
+    receipt = {"run_id": run_id, "instance_id": task["instance_id"], "label": label, "result": result}
     save(out / "evaluations" / f"{run_id}.json", receipt)
     return receipt
 
 
+def evaluate(out, task_id, patch=None, label="baseline"):
+    import docker
+
+    _, private = check_panel(out)
+    task = next(row for row in private if row["instance_id"] == task_id)
+    client = docker.from_env(timeout=1800)
+    image = pinned_image(client, out, task)
+    return _evaluate_task(out, task, client, image, patch, label)
+
+
 def validate(out, ids):
-    panel, _ = check_panel(out)
+    import docker
+
+    panel, private = check_panel(out)
     selected = [task for task in panel["tasks"] if not ids or task["instance_id"] in ids]
+    tasks_by_id = {task["instance_id"]: task for task in private}
+    client = docker.from_env(timeout=1800) if selected else None
     for task in selected:
-        baseline = evaluate(out, task["instance_id"], label="baseline")
-        gold = evaluate(out, task["instance_id"], label="gold")
+        full_task = tasks_by_id[task["instance_id"]]
+        image = pinned_image(client, out, full_task)
+        baseline = _evaluate_task(out, full_task, client, image, label="baseline")
+        gold = _evaluate_task(out, full_task, client, image, label="gold")
         baseline_report = baseline["result"][1] if baseline["result"] else None
         gold_report = gold["result"][1] if gold["result"] else None
         baseline_case = baseline_report.get(task["instance_id"], {}) if baseline_report else {}

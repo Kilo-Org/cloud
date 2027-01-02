@@ -32,7 +32,7 @@ import {
   type ExecResult,
   type GitOptions,
 } from '../utils.js';
-import { WORKLOAD_HARDENED_GIT_CONFIG_ARGS } from '../control-plane/workload-identity.js';
+import { ISOLATED_GIT_CONFIG_ARGS, ISOLATED_GIT_ENV } from '../control-plane/git-isolation.js';
 import {
   LOCAL_GIT_TIMEOUT_MS,
   type RepositoryPreparation,
@@ -105,17 +105,15 @@ export function builderSetupEnvironment(input: {
 
 /** One readable line per setup event; command text is not repeated in the log. */
 export function setupEventLine(event: ControlPlaneSetupEvent): string | null {
-  const properties = event.properties as Record<string, unknown>;
-  const command = typeof properties.command === 'number' ? properties.command : undefined;
   switch (event.type) {
     case CONTROL_PLANE_SETUP_EVENTS.started:
-      return `▶ Setup command ${command} of ${String(properties.commandCount)}`;
+      return `▶ Setup command ${event.properties.command} of ${event.properties.commandCount}`;
     case CONTROL_PLANE_SETUP_EVENTS.output:
-      return typeof properties.output === 'string' ? properties.output.replace(/\n$/, '') : null;
+      return event.properties.output.replace(/\n$/, '');
     case CONTROL_PLANE_SETUP_EVENTS.finished:
-      return properties.exitCode === 0
-        ? `✓ Setup command ${command} finished`
-        : `✗ ${typeof properties.safeError === 'string' ? properties.safeError : `Setup command ${command} failed`} (exit ${String(properties.exitCode)})`;
+      return event.properties.exitCode === 0
+        ? `✓ Setup command ${event.properties.command} finished`
+        : `✗ ${event.properties.safeError ?? `Setup command ${event.properties.command} failed`} (exit ${event.properties.exitCode})`;
     default:
       return null;
   }
@@ -151,20 +149,7 @@ function failure(
 }
 
 /** Leading Git flags that keep repository-local configuration inert. */
-const BUILDER_GIT_CONFIG_ARGS = [
-  '--no-pager',
-  ...WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
-  '-c',
-  'core.attributesFile=/dev/null',
-  '-c',
-  'filter.lfs.smudge=',
-  '-c',
-  'filter.lfs.clean=',
-  '-c',
-  'filter.lfs.process=',
-  '-c',
-  'filter.lfs.required=false',
-] as const;
+const BUILDER_GIT_CONFIG_ARGS = ['--no-pager', ...ISOLATED_GIT_CONFIG_ARGS] as const;
 
 /**
  * The minimal Git environment for commands run outside the sealed owned process
@@ -173,12 +158,7 @@ const BUILDER_GIT_CONFIG_ARGS = [
 function builderGitCommandEnvironment(env: Record<string, string>): Record<string, string> {
   return {
     ...(env.PATH === undefined ? {} : { PATH: env.PATH }),
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_ATTR_NOSYSTEM: '1',
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_NO_REPLACE_OBJECTS: '1',
-    GIT_LFS_SKIP_SMUDGE: '1',
+    ...ISOLATED_GIT_ENV,
   };
 }
 

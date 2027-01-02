@@ -46,6 +46,10 @@ export function useSessionEnvironment({
     },
     [key]
   );
+  const resetEnvironment = useCallback(() => {
+    setStored({ key, id: null });
+    if (key) safeLocalStorage.removeItem(key);
+  }, [key]);
 
   return {
     /** Every environment that contains the repository; undefined while unknown. */
@@ -54,6 +58,7 @@ export function useSessionEnvironment({
     /** The environment: null when there is none, undefined while unknown or not yet chosen. */
     environment: selectedEnvironment(selection),
     chooseEnvironment,
+    resetEnvironment,
     requestedEnvironment: repository ? buildRequestedEnvironment(selection) : undefined,
   };
 }

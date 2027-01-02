@@ -12,6 +12,7 @@ import {
   readKFactoryTaskJournalPage,
 } from './journal';
 import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
+import { memoryStore } from '@/tests/helpers/kfactory.helper';
 import {
   contentVersions,
   taskRevisionMilestones,
@@ -51,48 +52,6 @@ import {
   type KFactoryTaskSummary,
   type UpdateKFactoryTaskInput,
 } from './tasks';
-
-function memoryStore(options?: {
-  failPutText?: string;
-  beforePut?: (text: string) => Promise<void>;
-  beforeGet?: (key: string, call: number) => Promise<void> | void;
-}) {
-  const objects = new Map<string, string>();
-  let puts = 0;
-  let gets = 0;
-  let inFlight = 0;
-  let maxInFlight = 0;
-  const store: KFactoryBlobStore = {
-    put: async (key, text) => {
-      puts += 1;
-      await options?.beforePut?.(text);
-      objects.set(key, text);
-      if (options?.failPutText === text) throw new Error('Blob write confirmation failed');
-    },
-    get: async key => {
-      gets += 1;
-      inFlight += 1;
-      maxInFlight = Math.max(maxInFlight, inFlight);
-      try {
-        await options?.beforeGet?.(key, gets);
-        const text = objects.get(key);
-        return text === undefined ? null : new Response(text).body;
-      } finally {
-        inFlight -= 1;
-      }
-    },
-    delete: async key => {
-      objects.delete(key);
-    },
-  };
-  return {
-    objects,
-    store,
-    puts: () => puts,
-    gets: () => gets,
-    maxInFlight: () => maxInFlight,
-  };
-}
 
 const SNAPSHOT_TABLES = new Set<unknown>([
   taskRevisionMilestones,

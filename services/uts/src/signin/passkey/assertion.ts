@@ -94,8 +94,9 @@ export async function challengeHashOf(
 }
 
 /**
- * Verifies an assertion against the stored passkey. A discoverable sign-in must name the user
- * handle the passkey was created under (WebAuthn section 7.2, step 6).
+ * Verifies an assertion against the stored passkey. A discoverable sign-in that names a user
+ * handle must match the one the passkey was created under; omitted or empty handles are accepted
+ * for authenticators and native bridges that do not return one.
  */
 export async function verifyAssertion(
   response: AuthenticationResponse,
@@ -107,7 +108,9 @@ export async function verifyAssertion(
 ): Promise<{ newCount: bigint; backupEligible: boolean; backedUp: boolean } | null> {
   if (ceremony === 'sign_in') {
     const handle = response.response.userHandle;
-    if (handle === undefined || handle !== base64url(passkey.userHandle)) return null;
+    if (handle !== undefined && handle !== '' && handle !== base64url(passkey.userHandle)) {
+      return null;
+    }
   }
   const json: AuthenticationResponseJSON = { ...response, clientExtensionResults: {} };
   try {

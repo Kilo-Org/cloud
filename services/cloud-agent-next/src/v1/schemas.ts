@@ -32,6 +32,15 @@ import {
   SANDBOX_SIZES,
   STORED_SANDBOX_PROVIDERS,
 } from '../sandbox-v1-catalog.js';
+import {
+  sandboxV1DeletionStateSchema,
+  sandboxV1ExecResultFields,
+  sandboxV1PersistenceSchema,
+  sandboxV1ProcessSignalSchema,
+  sandboxV1RepositoryFields,
+  sandboxV1StatusSchema,
+  sandboxV1WorkspaceModeSchema,
+} from '../../../../packages/sandbox-sdk/src/v1-wire-schemas';
 
 /** The clean public vocabulary of the `/v1` API. No internal provider or harness names leak. */
 export const sandboxProviderSchema = z.enum(PUBLIC_SANDBOX_PROVIDERS);
@@ -40,36 +49,19 @@ const storedSandboxProviderSchema = z.enum(STORED_SANDBOX_PROVIDERS);
 /** Public HTTP directory listing page cap; the internal protocol allows up to 1000. */
 const PUBLIC_FILE_LIST_LIMIT_MAX = 200;
 export const sandboxSizeSchema = z.enum(SANDBOX_SIZES);
-export const sandboxStatusSchema = z.enum([
-  'starting',
-  'running',
-  'stopping',
-  'stopped',
-  'unreachable',
-  'unknown',
-  'failed',
-  'deleted',
-]);
+export const sandboxStatusSchema = sandboxV1StatusSchema;
 
 export const repositorySchema = z
   .strictObject({
-    platform: z.enum(['github', 'gitlab', 'bitbucket']),
-    fullName: z
-      .string()
-      .min(3)
-      .max(500)
-      .regex(
-        /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/,
-        'expected a repository path with at least owner/name'
-      )
-      .refine(
-        value =>
-          value
-            .split('/')
-            .filter(segment => segment !== '')
-            .every(segment => !isForbiddenWorkspacePathComponent(segment)),
-        'repository path segments must not be . or ..'
-      ),
+    ...sandboxV1RepositoryFields,
+    fullName: sandboxV1RepositoryFields.fullName.refine(
+      value =>
+        value
+          .split('/')
+          .filter(segment => segment !== '')
+          .every(segment => !isForbiddenWorkspacePathComponent(segment)),
+      'repository path segments must not be . or ..'
+    ),
     branch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
   })
   .describe('One repository to clone into the workspace');
@@ -130,7 +122,7 @@ export const execSchema = commandSchema.describe(
 );
 
 export const signalSchema = z
-  .strictObject({ signal: z.enum(['TERM', 'KILL', 'INT']) })
+  .strictObject({ signal: sandboxV1ProcessSignalSchema })
   .describe('Deliver a signal to one process');
 
 export const fileQuerySchema = z
@@ -321,8 +313,8 @@ export const sandboxInfoSchema = z
     status: sandboxStatusSchema,
     provider: storedSandboxProviderSchema.nullable(),
     size: sandboxSizeSchema.nullable(),
-    persistence: z.enum(['durable', 'ephemeral']).nullable(),
-    workspaceMode: z.enum(['blank', 'repository', 'environment']).nullable(),
+    persistence: sandboxV1PersistenceSchema.nullable(),
+    workspaceMode: sandboxV1WorkspaceModeSchema.nullable(),
     repositoryPolicy: isolatedRepositoryPolicy.optional(),
     repositories: z.array(
       z.strictObject({ platform: z.string(), fullName: z.string(), branch: z.string().nullable() })
@@ -333,7 +325,7 @@ export const sandboxInfoSchema = z
     idleTimeoutSeconds: z.int().nullable(),
     createdAt: nullableTime,
     updatedAt: nullableTime,
-    deletionState: z.enum(['active', 'deleting', 'deleted']),
+    deletionState: sandboxV1DeletionStateSchema,
     errorCode: z.enum(SANDBOX_ERROR_CODES).nullable(),
   })
   .describe('The public sandbox record');
@@ -356,13 +348,7 @@ export const processInfoSchema = z
 
 export const execResultSchema = z
   .strictObject({
-    pid: z.string().min(1),
-    exitCode: z.int().nullable(),
-    signal: z.string().nullable(),
-    stdout: z.string(),
-    stderr: z.string(),
-    timedOut: z.boolean(),
-    truncated: z.boolean(),
+    ...sandboxV1ExecResultFields,
     outputGaps: z.array(z.strictObject({ fromSeq: z.int(), toSeq: z.int(), reason: z.string() })),
   })
   .describe('The buffered result of one command');

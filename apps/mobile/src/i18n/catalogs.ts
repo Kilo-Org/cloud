@@ -2,6 +2,8 @@ import { type ResourceKey } from 'i18next';
 
 import { type SupportedLanguage } from './languages.ts';
 
+declare const require: (id: string) => ResourceKey;
+
 type NodeModuleBuiltin = {
   createRequire: (filename: string | URL) => (id: string) => ResourceKey;
 };
@@ -11,29 +13,28 @@ type ProcessWithBuiltinModule = {
 };
 
 // `app.config.ts` imports the Focus-filter catalog builder under Node's native
-// TypeScript ESM loader, where module-scoped `require` is unavailable. Install a
-// module-relative fallback there; Metro and Node CJS keep their injected
-// `require`, whose literal catalog specifiers the resolver above depends on.
+// TypeScript ESM loader, where module-scoped `require` is unavailable. Resolve
+// Node loads relative to this module instead of installing or reusing a
+// process-wide fallback, which another module could own; Metro and Node CJS keep
+// their injected `require`, whose literal catalog specifiers the bundler resolves.
 const nodeModule = (globalThis as ProcessWithBuiltinModule).process?.getBuiltinModule?.(
   'node:module'
 );
 
-function hasRequireBinding(): boolean {
+// A module-scoped binding is the injected CommonJS/Metro require. In Node ESM
+// a bare `require` can only be another module's process-wide fallback, which
+// must not be reused here.
+function hasModuleRequireBinding(): boolean {
   try {
-    // CommonJS and Metro bundles expose `require` as a module-scoped binding;
-    // Node's ESM loader omits it, so reading it throws a ReferenceError there.
     const binding: unknown = require;
-    return binding !== undefined;
+    return binding !== (globalThis as { require?: unknown }).require;
   } catch {
     return false;
   }
 }
 
-if (nodeModule && !hasRequireBinding()) {
-  (globalThis as { require?: (id: string) => ResourceKey }).require = nodeModule.createRequire(
-    import.meta.url
-  );
-}
+const native =
+  nodeModule && !hasModuleRequireBinding() ? nodeModule.createRequire(import.meta.url) : undefined;
 
 /**
  * One loader per language. `require` is deliberate: a static `import` would
@@ -46,91 +47,91 @@ if (nodeModule && !hasRequireBinding()) {
  * loader contract.
  */
 export const CATALOG_LOADERS = {
-  af: () => require('./locales/af.json') as ResourceKey,
-  sq: () => require('./locales/sq.json') as ResourceKey,
-  am: () => require('./locales/am.json') as ResourceKey,
-  ar: () => require('./locales/ar.json') as ResourceKey,
-  hy: () => require('./locales/hy.json') as ResourceKey,
-  az: () => require('./locales/az.json') as ResourceKey,
-  eu: () => require('./locales/eu.json') as ResourceKey,
-  be: () => require('./locales/be.json') as ResourceKey,
-  bn: () => require('./locales/bn.json') as ResourceKey,
-  bs: () => require('./locales/bs.json') as ResourceKey,
-  bg: () => require('./locales/bg.json') as ResourceKey,
-  my: () => require('./locales/my.json') as ResourceKey,
-  ca: () => require('./locales/ca.json') as ResourceKey,
-  'zh-Hans': () => require('./locales/zh-Hans.json') as ResourceKey,
-  'zh-Hant': () => require('./locales/zh-Hant.json') as ResourceKey,
-  hr: () => require('./locales/hr.json') as ResourceKey,
-  cs: () => require('./locales/cs.json') as ResourceKey,
-  da: () => require('./locales/da.json') as ResourceKey,
-  nl: () => require('./locales/nl.json') as ResourceKey,
-  en: () => require('./locales/en.json') as ResourceKey,
-  et: () => require('./locales/et.json') as ResourceKey,
-  fil: () => require('./locales/fil.json') as ResourceKey,
-  fi: () => require('./locales/fi.json') as ResourceKey,
-  fr: () => require('./locales/fr.json') as ResourceKey,
-  gl: () => require('./locales/gl.json') as ResourceKey,
-  ka: () => require('./locales/ka.json') as ResourceKey,
-  de: () => require('./locales/de.json') as ResourceKey,
-  el: () => require('./locales/el.json') as ResourceKey,
-  gu: () => require('./locales/gu.json') as ResourceKey,
-  ht: () => require('./locales/ht.json') as ResourceKey,
-  ha: () => require('./locales/ha.json') as ResourceKey,
-  he: () => require('./locales/he.json') as ResourceKey,
-  hi: () => require('./locales/hi.json') as ResourceKey,
-  hu: () => require('./locales/hu.json') as ResourceKey,
-  is: () => require('./locales/is.json') as ResourceKey,
-  ig: () => require('./locales/ig.json') as ResourceKey,
-  id: () => require('./locales/id.json') as ResourceKey,
-  ga: () => require('./locales/ga.json') as ResourceKey,
-  it: () => require('./locales/it.json') as ResourceKey,
-  ja: () => require('./locales/ja.json') as ResourceKey,
-  kn: () => require('./locales/kn.json') as ResourceKey,
-  kk: () => require('./locales/kk.json') as ResourceKey,
-  km: () => require('./locales/km.json') as ResourceKey,
-  ko: () => require('./locales/ko.json') as ResourceKey,
-  ckb: () => require('./locales/ckb.json') as ResourceKey,
-  lo: () => require('./locales/lo.json') as ResourceKey,
-  lv: () => require('./locales/lv.json') as ResourceKey,
-  lt: () => require('./locales/lt.json') as ResourceKey,
-  mk: () => require('./locales/mk.json') as ResourceKey,
-  mg: () => require('./locales/mg.json') as ResourceKey,
-  ms: () => require('./locales/ms.json') as ResourceKey,
-  ml: () => require('./locales/ml.json') as ResourceKey,
-  mt: () => require('./locales/mt.json') as ResourceKey,
-  mi: () => require('./locales/mi.json') as ResourceKey,
-  mr: () => require('./locales/mr.json') as ResourceKey,
-  mn: () => require('./locales/mn.json') as ResourceKey,
-  ne: () => require('./locales/ne.json') as ResourceKey,
-  nb: () => require('./locales/nb.json') as ResourceKey,
-  or: () => require('./locales/or.json') as ResourceKey,
-  om: () => require('./locales/om.json') as ResourceKey,
-  ps: () => require('./locales/ps.json') as ResourceKey,
-  fa: () => require('./locales/fa.json') as ResourceKey,
-  pl: () => require('./locales/pl.json') as ResourceKey,
-  pt: () => require('./locales/pt.json') as ResourceKey,
-  'pt-BR': () => require('./locales/pt-BR.json') as ResourceKey,
-  pa: () => require('./locales/pa.json') as ResourceKey,
-  ro: () => require('./locales/ro.json') as ResourceKey,
-  ru: () => require('./locales/ru.json') as ResourceKey,
-  sr: () => require('./locales/sr.json') as ResourceKey,
-  si: () => require('./locales/si.json') as ResourceKey,
-  sk: () => require('./locales/sk.json') as ResourceKey,
-  sl: () => require('./locales/sl.json') as ResourceKey,
-  so: () => require('./locales/so.json') as ResourceKey,
-  es: () => require('./locales/es.json') as ResourceKey,
-  sw: () => require('./locales/sw.json') as ResourceKey,
-  sv: () => require('./locales/sv.json') as ResourceKey,
-  ta: () => require('./locales/ta.json') as ResourceKey,
-  te: () => require('./locales/te.json') as ResourceKey,
-  th: () => require('./locales/th.json') as ResourceKey,
-  tr: () => require('./locales/tr.json') as ResourceKey,
-  uk: () => require('./locales/uk.json') as ResourceKey,
-  ur: () => require('./locales/ur.json') as ResourceKey,
-  uz: () => require('./locales/uz.json') as ResourceKey,
-  vi: () => require('./locales/vi.json') as ResourceKey,
-  cy: () => require('./locales/cy.json') as ResourceKey,
-  yo: () => require('./locales/yo.json') as ResourceKey,
-  zu: () => require('./locales/zu.json') as ResourceKey,
+  af: () => (native ? native('./locales/af.json') : require('./locales/af.json')),
+  sq: () => (native ? native('./locales/sq.json') : require('./locales/sq.json')),
+  am: () => (native ? native('./locales/am.json') : require('./locales/am.json')),
+  ar: () => (native ? native('./locales/ar.json') : require('./locales/ar.json')),
+  hy: () => (native ? native('./locales/hy.json') : require('./locales/hy.json')),
+  az: () => (native ? native('./locales/az.json') : require('./locales/az.json')),
+  eu: () => (native ? native('./locales/eu.json') : require('./locales/eu.json')),
+  be: () => (native ? native('./locales/be.json') : require('./locales/be.json')),
+  bn: () => (native ? native('./locales/bn.json') : require('./locales/bn.json')),
+  bs: () => (native ? native('./locales/bs.json') : require('./locales/bs.json')),
+  bg: () => (native ? native('./locales/bg.json') : require('./locales/bg.json')),
+  my: () => (native ? native('./locales/my.json') : require('./locales/my.json')),
+  ca: () => (native ? native('./locales/ca.json') : require('./locales/ca.json')),
+  'zh-Hans': () => (native ? native('./locales/zh-Hans.json') : require('./locales/zh-Hans.json')),
+  'zh-Hant': () => (native ? native('./locales/zh-Hant.json') : require('./locales/zh-Hant.json')),
+  hr: () => (native ? native('./locales/hr.json') : require('./locales/hr.json')),
+  cs: () => (native ? native('./locales/cs.json') : require('./locales/cs.json')),
+  da: () => (native ? native('./locales/da.json') : require('./locales/da.json')),
+  nl: () => (native ? native('./locales/nl.json') : require('./locales/nl.json')),
+  en: () => (native ? native('./locales/en.json') : require('./locales/en.json')),
+  et: () => (native ? native('./locales/et.json') : require('./locales/et.json')),
+  fil: () => (native ? native('./locales/fil.json') : require('./locales/fil.json')),
+  fi: () => (native ? native('./locales/fi.json') : require('./locales/fi.json')),
+  fr: () => (native ? native('./locales/fr.json') : require('./locales/fr.json')),
+  gl: () => (native ? native('./locales/gl.json') : require('./locales/gl.json')),
+  ka: () => (native ? native('./locales/ka.json') : require('./locales/ka.json')),
+  de: () => (native ? native('./locales/de.json') : require('./locales/de.json')),
+  el: () => (native ? native('./locales/el.json') : require('./locales/el.json')),
+  gu: () => (native ? native('./locales/gu.json') : require('./locales/gu.json')),
+  ht: () => (native ? native('./locales/ht.json') : require('./locales/ht.json')),
+  ha: () => (native ? native('./locales/ha.json') : require('./locales/ha.json')),
+  he: () => (native ? native('./locales/he.json') : require('./locales/he.json')),
+  hi: () => (native ? native('./locales/hi.json') : require('./locales/hi.json')),
+  hu: () => (native ? native('./locales/hu.json') : require('./locales/hu.json')),
+  is: () => (native ? native('./locales/is.json') : require('./locales/is.json')),
+  ig: () => (native ? native('./locales/ig.json') : require('./locales/ig.json')),
+  id: () => (native ? native('./locales/id.json') : require('./locales/id.json')),
+  ga: () => (native ? native('./locales/ga.json') : require('./locales/ga.json')),
+  it: () => (native ? native('./locales/it.json') : require('./locales/it.json')),
+  ja: () => (native ? native('./locales/ja.json') : require('./locales/ja.json')),
+  kn: () => (native ? native('./locales/kn.json') : require('./locales/kn.json')),
+  kk: () => (native ? native('./locales/kk.json') : require('./locales/kk.json')),
+  km: () => (native ? native('./locales/km.json') : require('./locales/km.json')),
+  ko: () => (native ? native('./locales/ko.json') : require('./locales/ko.json')),
+  ckb: () => (native ? native('./locales/ckb.json') : require('./locales/ckb.json')),
+  lo: () => (native ? native('./locales/lo.json') : require('./locales/lo.json')),
+  lv: () => (native ? native('./locales/lv.json') : require('./locales/lv.json')),
+  lt: () => (native ? native('./locales/lt.json') : require('./locales/lt.json')),
+  mk: () => (native ? native('./locales/mk.json') : require('./locales/mk.json')),
+  mg: () => (native ? native('./locales/mg.json') : require('./locales/mg.json')),
+  ms: () => (native ? native('./locales/ms.json') : require('./locales/ms.json')),
+  ml: () => (native ? native('./locales/ml.json') : require('./locales/ml.json')),
+  mt: () => (native ? native('./locales/mt.json') : require('./locales/mt.json')),
+  mi: () => (native ? native('./locales/mi.json') : require('./locales/mi.json')),
+  mr: () => (native ? native('./locales/mr.json') : require('./locales/mr.json')),
+  mn: () => (native ? native('./locales/mn.json') : require('./locales/mn.json')),
+  ne: () => (native ? native('./locales/ne.json') : require('./locales/ne.json')),
+  nb: () => (native ? native('./locales/nb.json') : require('./locales/nb.json')),
+  or: () => (native ? native('./locales/or.json') : require('./locales/or.json')),
+  om: () => (native ? native('./locales/om.json') : require('./locales/om.json')),
+  ps: () => (native ? native('./locales/ps.json') : require('./locales/ps.json')),
+  fa: () => (native ? native('./locales/fa.json') : require('./locales/fa.json')),
+  pl: () => (native ? native('./locales/pl.json') : require('./locales/pl.json')),
+  pt: () => (native ? native('./locales/pt.json') : require('./locales/pt.json')),
+  'pt-BR': () => (native ? native('./locales/pt-BR.json') : require('./locales/pt-BR.json')),
+  pa: () => (native ? native('./locales/pa.json') : require('./locales/pa.json')),
+  ro: () => (native ? native('./locales/ro.json') : require('./locales/ro.json')),
+  ru: () => (native ? native('./locales/ru.json') : require('./locales/ru.json')),
+  sr: () => (native ? native('./locales/sr.json') : require('./locales/sr.json')),
+  si: () => (native ? native('./locales/si.json') : require('./locales/si.json')),
+  sk: () => (native ? native('./locales/sk.json') : require('./locales/sk.json')),
+  sl: () => (native ? native('./locales/sl.json') : require('./locales/sl.json')),
+  so: () => (native ? native('./locales/so.json') : require('./locales/so.json')),
+  es: () => (native ? native('./locales/es.json') : require('./locales/es.json')),
+  sw: () => (native ? native('./locales/sw.json') : require('./locales/sw.json')),
+  sv: () => (native ? native('./locales/sv.json') : require('./locales/sv.json')),
+  ta: () => (native ? native('./locales/ta.json') : require('./locales/ta.json')),
+  te: () => (native ? native('./locales/te.json') : require('./locales/te.json')),
+  th: () => (native ? native('./locales/th.json') : require('./locales/th.json')),
+  tr: () => (native ? native('./locales/tr.json') : require('./locales/tr.json')),
+  uk: () => (native ? native('./locales/uk.json') : require('./locales/uk.json')),
+  ur: () => (native ? native('./locales/ur.json') : require('./locales/ur.json')),
+  uz: () => (native ? native('./locales/uz.json') : require('./locales/uz.json')),
+  vi: () => (native ? native('./locales/vi.json') : require('./locales/vi.json')),
+  cy: () => (native ? native('./locales/cy.json') : require('./locales/cy.json')),
+  yo: () => (native ? native('./locales/yo.json') : require('./locales/yo.json')),
+  zu: () => (native ? native('./locales/zu.json') : require('./locales/zu.json')),
 } satisfies Record<SupportedLanguage, () => ResourceKey>;

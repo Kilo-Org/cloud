@@ -13,6 +13,7 @@ import { app } from '../../src/app';
 import { blobs, session } from '../../src/db/sqlite-schema';
 import { usage } from '../../src/db/tenant-sqlite-schema';
 import { getSessionSyncDOStub, RETENTION_MS } from '../../src/dos/SessionSyncDO';
+import * as hosted from '../../src/dos/session-sync/hosted';
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
 import { errorBodySchema, LIMITS, type Principal } from '../../src/protocol';
 import { batch, client, member, newSessionID, personal, sha256, testEnv } from '../helpers';
@@ -733,6 +734,40 @@ describe('compare-and-set producer lease', () => {
     if (!page.ok) throw new Error('Expected a readable page');
     const text = await new Response(page.value).text();
     expect(text).toContain('before replacement');
+  });
+
+  it('clears the receipt tail with an unqualified delete on lease advance', async () => {
+    const principal = personal(`hosted-lease-delete-${crypto.randomUUID()}`);
+    const { sessionID, stub } = await precreated(principal);
+    const deletes: string[] = [];
+
+    await runInDurableObject(stub, (_instance, state) => {
+      const db = drizzle(state.storage, {
+        logger: {
+          logQuery(query) {
+            if (/^\s*delete\b/i.test(query)) deletes.push(query);
+          },
+        },
+      });
+      hosted.advanceLease(
+        db,
+        principal,
+        sessionID,
+        {
+          expectedEpoch: 1,
+          transitionId: crypto.randomUUID(),
+          nextAllocationID: ALLOCATION_B,
+        },
+        Date.now()
+      );
+    });
+
+    const cleared = deletes.map(query => {
+      const normalized = query.replace(/\s+/g, ' ').trim().toLowerCase();
+      expect(normalized).not.toContain(' where ');
+      return normalized.match(/^delete from [`"]?([a-z_]+)[`"]?$/)?.[1];
+    });
+    expect(cleared).toEqual(['receipts']);
   });
 
   it('keeps a replacement receipt even when the lifetime batch count exceeds the tail', async () => {

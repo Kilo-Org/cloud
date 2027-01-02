@@ -33,7 +33,11 @@ import {
   type BuildInputRecord,
   type BuildRow,
 } from './store.js';
-import { awsEc2BuildTargetSchema } from './aws-ec2-build-target.js';
+import {
+  AWS_BYOC_CONFIGURATION_CACHE_TTL_MS,
+  awsEc2BuildTargetSchema,
+  invalidateAwsEc2BuildTargetRuntimeCache,
+} from './aws-ec2-build-target.js';
 import type * as AwsCredentialResolver from '../byoc/aws-credential-resolver.js';
 
 const resolveByocConfig = vi.hoisted(() => vi.fn());
@@ -1013,6 +1017,31 @@ describe('AWS build admission authority', () => {
     expect(resolveByocConfig).toHaveBeenCalledOnce();
   });
 
+  it('does not clear unrelated owners when a build is refused', async () => {
+    const cache = createAwsByocConfigurationCache({
+      now: () => 0,
+      resolve: resolveByocConfig,
+    });
+    const other = { organizationId: 'org-unrelated', credentialId } as ByocSource;
+    try {
+      await cache.resolve(other);
+      expect(resolveByocConfig).toHaveBeenCalledTimes(1);
+      const refuse = vi.fn(async () => {});
+      const services = activeServices({ reference: async () => null, refuse });
+      await expect(services.admitScm(buildId, activeProof, publicDownload)).resolves.toEqual({
+        ok: false,
+        status: 403,
+        code: 'allocation_unavailable',
+      });
+      expect(refuse).toHaveBeenCalledExactlyOnceWith(buildId, 'environment_deleted');
+
+      await cache.resolve(other);
+      expect(resolveByocConfig).toHaveBeenCalledTimes(1);
+    } finally {
+      invalidateAwsEc2BuildTargetRuntimeCache();
+    }
+  });
+
   it('invalidates cached input and egress derivations when the build retires, stops, or refuses', async () => {
     const grant = await activeBuildGrant();
     const allowlistInput: BuildInputRecord = {
@@ -1196,6 +1225,182 @@ describe('createAwsByocConfigurationCache', () => {
     expect(resolve).toHaveBeenCalledTimes(33);
     await cache.resolve(sources[1]);
     expect(resolve).toHaveBeenCalledTimes(34);
+  });
+
+  it('re-resolves cached configuration after the shared build-target cache invalidates the owner', async () => {
+    const resolve = vi.fn(async () => EC2_TEST_CONFIG);
+    const cache = createAwsByocConfigurationCache({ now: () => 0, resolve });
+    const source = { organizationId: 'org-a', credentialId: 'cred-a' } as ByocSource;
+    try {
+      await cache.resolve(source);
+      await cache.resolve(source);
+      expect(resolve).toHaveBeenCalledTimes(1);
+
+      invalidateAwsEc2BuildTargetRuntimeCache({ owner: { organizationId: 'org-a' } });
+      await cache.resolve(source);
+      expect(resolve).toHaveBeenCalledTimes(2);
+    } finally {
+      invalidateAwsEc2BuildTargetRuntimeCache();
+    }
+  });
+
+  it('does not reuse or repopulate an in-flight resolution invalidated by the shared cache', async () => {
+    const gate = Promise.withResolvers<void>();
+    const resolve = vi.fn(async () => {
+      await gate.promise;
+      return EC2_TEST_CONFIG;
+    });
+    const cache = createAwsByocConfigurationCache({ now: () => 0, resolve });
+    const source = { organizationId: 'org-b', credentialId: 'cred-b' } as ByocSource;
+    try {
+      const pending = cache.resolve(source);
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+      invalidateAwsEc2BuildTargetRuntimeCache({ owner: { organizationId: 'org-b' } });
+      gate.resolve();
+      await pending;
+      await cache.resolve(source);
+      expect(resolve).toHaveBeenCalledTimes(2);
+    } finally {
+      invalidateAwsEc2BuildTargetRuntimeCache();
+    }
+  });
+
+  it('keeps unrelated owners cached when a different owner invalidates', async () => {
+    const resolve = vi.fn(async () => EC2_TEST_CONFIG);
+    const cache = createAwsByocConfigurationCache({ now: () => 0, resolve });
+    const source = { organizationId: 'org-a', credentialId: 'cred-a' } as ByocSource;
+    const other = { organizationId: 'org-b', credentialId: 'cred-b' } as ByocSource;
+    try {
+      await cache.resolve(source);
+      await cache.resolve(other);
+      expect(resolve).toHaveBeenCalledTimes(2);
+
+      cache.invalidate(source);
+      await cache.resolve(other);
+      expect(resolve).toHaveBeenCalledTimes(2);
+      await cache.resolve(source);
+      expect(resolve).toHaveBeenCalledTimes(3);
+    } finally {
+      invalidateAwsEc2BuildTargetRuntimeCache();
+    }
+  });
+
+  it('does not discard an unrelated in-flight resolution when another owner invalidates', async () => {
+    const gate = Promise.withResolvers<void>();
+    const resolve = vi.fn(async () => {
+      await gate.promise;
+      return EC2_TEST_CONFIG;
+    });
+    const cache = createAwsByocConfigurationCache({ now: () => 0, resolve });
+    const source = { organizationId: 'org-a', credentialId: 'cred-a' } as ByocSource;
+    const other = { organizationId: 'org-b', credentialId: 'cred-b' } as ByocSource;
+    try {
+      const pending = cache.resolve(other);
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+      cache.invalidate(source);
+      gate.resolve();
+      await pending;
+      await cache.resolve(other);
+      expect(resolve).toHaveBeenCalledTimes(1);
+    } finally {
+      invalidateAwsEc2BuildTargetRuntimeCache();
+    }
+  });
+
+  it('retains invalidation epochs across many other owner invalidations', async () => {
+    const now = 1_000_000;
+    const resolve = vi.fn(async () => EC2_TEST_CONFIG);
+    const cache = createAwsByocConfigurationCache({ now: () => now, resolve });
+    const source = { organizationId: 'org-stable', credentialId: 'cred-stable' } as ByocSource;
+    const invalidated = { organizationId: 'org-evict', credentialId: 'cred-evict' } as ByocSource;
+    try {
+      await cache.resolve(source);
+      await cache.resolve(invalidated);
+      invalidateAwsEc2BuildTargetRuntimeCache({ owner: { organizationId: 'org-evict' } }, now);
+      await cache.resolve(invalidated);
+      expect(resolve).toHaveBeenCalledTimes(3);
+      for (let index = 0; index < 128; index++) {
+        invalidateAwsEc2BuildTargetRuntimeCache(
+          { owner: { organizationId: `org-other-${index}` } },
+          now
+        );
+      }
+      await cache.resolve(source);
+      await cache.resolve(invalidated);
+      expect(resolve).toHaveBeenCalledTimes(3);
+    } finally {
+      invalidateAwsEc2BuildTargetRuntimeCache();
+    }
+  });
+
+  it('re-resolves after invalidation epoch retention elapses without serving stale values', async () => {
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const resolve = vi.fn(async () => EC2_TEST_CONFIG);
+    const cache = createAwsByocConfigurationCache({ now: () => now, resolve });
+    const source = { organizationId: 'org-aged', credentialId: 'cred-aged' } as ByocSource;
+    try {
+      await cache.resolve(source);
+      invalidateAwsEc2BuildTargetRuntimeCache({ owner: { organizationId: 'org-aged' } });
+      now += 15_000;
+      await cache.resolve(source);
+      expect(resolve).toHaveBeenCalledTimes(2);
+    } finally {
+      invalidateAwsEc2BuildTargetRuntimeCache();
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('does not reuse an in-flight resolution older than the cache TTL', async () => {
+    let now = 1_000_000;
+    const gate = Promise.withResolvers<void>();
+    let calls = 0;
+    const resolve = vi.fn(async () => {
+      calls++;
+      if (calls === 1) await gate.promise;
+      return EC2_TEST_CONFIG;
+    });
+    const cache = createAwsByocConfigurationCache({ now: () => now, resolve });
+    const source = { organizationId: 'org-expired', credentialId: 'cred-expired' } as ByocSource;
+    try {
+      const first = cache.resolve(source);
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+      now += AWS_BYOC_CONFIGURATION_CACHE_TTL_MS;
+      await expect(cache.resolve(source)).resolves.toEqual(EC2_TEST_CONFIG);
+      expect(resolve).toHaveBeenCalledTimes(2);
+      gate.resolve();
+      await expect(first).resolves.toEqual(EC2_TEST_CONFIG);
+    } finally {
+      gate.resolve();
+      invalidateAwsEc2BuildTargetRuntimeCache();
+    }
+  });
+
+  it('does not cache a stale in-flight resolution after its invalidation epoch expires', async () => {
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const gate = Promise.withResolvers<void>();
+    const resolve = vi.fn(async () => {
+      await gate.promise;
+      return EC2_TEST_CONFIG;
+    });
+    const cache = createAwsByocConfigurationCache({ now: () => now, resolve });
+    const source = { organizationId: 'org-slow', credentialId: 'cred-slow' } as ByocSource;
+    try {
+      const pending = cache.resolve(source);
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+      invalidateAwsEc2BuildTargetRuntimeCache({ owner: { organizationId: 'org-slow' } });
+      now += AWS_BYOC_CONFIGURATION_CACHE_TTL_MS;
+      gate.resolve();
+      await pending;
+
+      await cache.resolve(source);
+      expect(resolve).toHaveBeenCalledTimes(2);
+    } finally {
+      gate.resolve();
+      invalidateAwsEc2BuildTargetRuntimeCache();
+      nowSpy.mockRestore();
+    }
   });
 });
 

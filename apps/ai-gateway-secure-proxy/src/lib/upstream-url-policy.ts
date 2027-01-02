@@ -468,24 +468,70 @@ export function clearUpstreamAgentPool({ destroy = false }: { destroy?: boolean 
   upstreamAgentPool.clear();
 }
 
-function decodeResponseStream(incoming: IncomingMessage): Readable {
-  const encoding = incoming.headers['content-encoding']?.toLowerCase().trim();
-  if (!encoding || encoding === 'identity') return incoming;
-  let decoder: Transform;
-  if (encoding === 'gzip' || encoding === 'x-gzip') {
-    decoder = createGunzip();
-  } else if (encoding === 'deflate') {
-    decoder = createInflate();
-  } else if (encoding === 'br') {
-    decoder = createBrotliDecompress();
-  } else {
-    return incoming;
+function parseContentEncodings(header: string | string[] | undefined): string[] {
+  const value = Array.isArray(header) ? header.join(',') : header;
+  if (!value) return [];
+  return value
+    .split(',')
+    .map(token => token.trim().toLowerCase())
+    .filter(token => token.length > 0 && token !== 'identity');
+}
+
+function createDecoder(coding: string): Transform {
+  if (coding === 'gzip' || coding === 'x-gzip') return createGunzip();
+  if (coding === 'deflate') return createInflate();
+  if (coding === 'br') return createBrotliDecompress();
+  throw new Error(`Unsupported Content-Encoding: ${coding}`);
+}
+
+function decodeResponseStream(incoming: IncomingMessage): {
+  stream: Readable;
+  decoded: boolean;
+} {
+  const codings = parseContentEncodings(incoming.headers['content-encoding']);
+  if (codings.length === 0) return { stream: incoming, decoded: false };
+
+  // Validate every coding before constructing any decoder or touching the pipe.
+  for (const coding of codings) {
+    if (coding !== 'gzip' && coding !== 'x-gzip' && coding !== 'deflate' && coding !== 'br') {
+      throw new Error(`Unsupported Content-Encoding: ${coding}`);
+    }
   }
-  incoming.on('error', error => decoder.destroy(error));
-  decoder.on('close', () => {
-    if (!incoming.destroyed) incoming.destroy();
-  });
-  return incoming.pipe(decoder);
+
+  const stages: Readable[] = [incoming];
+  let stream: Readable = incoming;
+  // Content-Encoding lists codings in the order they were applied; decode in reverse.
+  for (const coding of [...codings].reverse()) {
+    const decoder = createDecoder(coding);
+    stages.push(decoder);
+    stream.pipe(decoder);
+    stream = decoder;
+  }
+
+  const destroyOtherStages = (active: Readable, error?: Error) => {
+    for (const stage of stages) {
+      if (stage === active || stage.destroyed) continue;
+      if (error !== undefined) stage.destroy(error);
+      else stage.destroy();
+    }
+  };
+
+  for (const stage of stages) {
+    let ended = false;
+    stage.once('end', () => {
+      ended = true;
+    });
+    stage.on('error', error => {
+      destroyOtherStages(stage, error instanceof Error ? error : new Error(String(error)));
+    });
+    stage.on('close', () => {
+      // Normal completion closes stages only after they end; an unended close means
+      // an upstream error or consumer cancellation and must tear down the chain.
+      if (!ended) destroyOtherStages(stage);
+    });
+  }
+
+  return { stream, decoded: true };
 }
 
 /**
@@ -585,10 +631,16 @@ export function pinnedHttpsRequest(
       const statusText = incoming.statusMessage ?? '';
       const isNullBodyStatus = status === 204 || status === 205 || status === 304;
       if (isNullBodyStatus) incoming.on('error', () => {});
-      const body = isNullBodyStatus
-        ? null
-        : // Readable.toWeb returns the Node web ReadableStream, structurally identical to DOM ReadableStream.
-          (Readable.toWeb(decodeResponseStream(incoming)) as unknown as ReadableStream<Uint8Array>);
+      let body: ReadableStream<Uint8Array> | null = null;
+      if (!isNullBodyStatus) {
+        const decoded = decodeResponseStream(incoming);
+        if (decoded.decoded) {
+          responseHeaders.delete('content-encoding');
+          responseHeaders.delete('content-length');
+        }
+        // Readable.toWeb returns the Node web ReadableStream, structurally identical to DOM ReadableStream.
+        body = Readable.toWeb(decoded.stream) as unknown as ReadableStream<Uint8Array>;
+      }
       const response = new Response(body, { status, statusText, headers: responseHeaders });
       settled = true;
       if (isNullBodyStatus) {

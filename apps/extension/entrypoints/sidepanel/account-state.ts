@@ -14,6 +14,19 @@ import { clearRemoteMcpSessionPool } from './remote-mcp-client';
 import { workflowRunRequestAtom } from './workflow-settings-state';
 
 /*
+ * Chrome only exposes StorageArea.getKeys() from 130; older Chrome and some
+ * Chromium forks lack it. Fall back to the snapshot keys so the sweep still
+ * runs there.
+ */
+const listLocalStorageKeys = async (): Promise<string[]> => {
+  const local: { getKeys?: () => Promise<string[]> } = browser.storage.local;
+  if (local.getKeys === undefined) {
+    return Object.keys(await storage.snapshot('local'));
+  }
+  return local.getKeys();
+};
+
+/*
  * Every store that belongs to the signed-in account: its storage.local keys,
  * per-conversation drafts and usage, the persisted draft mirror, and the cached
  * agents data. Sign-out and session expiry both call this, so a list that grows
@@ -27,10 +40,7 @@ export const clearAccountScopedState = async (
   try {
     // Stop in-flight approval work before sweeping storage so its writes cannot land after the sweep.
     await clearPendingApproval();
-    await clearAccountStorage(
-      createAccountStorageArea(storage, () => browser.storage.local.getKeys()),
-      subject
-    );
+    await clearAccountStorage(createAccountStorageArea(storage, listLocalStorageKeys), subject);
   } finally {
     clearRemoteMcpSessionPool();
     clearPerConversationAtoms();

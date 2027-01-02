@@ -36,7 +36,7 @@ import {
 import { workflowRunRequestAtom } from './workflow-settings-state';
 
 const harness = vi.hoisted(() => ({
-  control: { failRemoveItems: false },
+  control: { failRemoveItems: false, hasGetKeys: true },
   localStore: new Map<string, unknown>(),
 }));
 
@@ -45,8 +45,13 @@ vi.mock('#imports', () => ({
   browser: {
     storage: {
       local: {
-        getKeys: () =>
-          Promise.resolve([...harness.localStore.keys()].map(key => key.replace(/^local:/u, ''))),
+        get getKeys() {
+          if (!harness.control.hasGetKeys) {
+            return undefined;
+          }
+          return () =>
+            Promise.resolve([...harness.localStore.keys()].map(key => key.replace(/^local:/u, '')));
+        },
       },
     },
   },
@@ -183,6 +188,7 @@ const populateAccountScopedState = async () => {
 describe('account scoped state cleanup', () => {
   beforeEach(() => {
     harness.control.failRemoveItems = false;
+    harness.control.hasGetKeys = true;
     harness.localStore.clear();
     clearAgentConversationCache();
   });
@@ -273,6 +279,23 @@ describe('account scoped state cleanup', () => {
 
     toAgentConversationItemList(messages);
     expect(partReads).toBeGreaterThan(readsAfterFirst);
+  });
+
+  it('sweeps account storage when the browser lacks storage.local.getKeys', async () => {
+    harness.control.hasGetKeys = false;
+    harness.localStore.set('local:kiloAgentConversations', { conversations: [] });
+    harness.localStore.set('local:kiloAgentConversations:user-2', { conversations: ['kept'] });
+    harness.localStore.set('local:kiloLocalAgentSettings', { enabled: true });
+
+    await clearAccountScopedState(createSidePanelQueryClient(), null);
+
+    expect(harness.localStore.has('local:kiloAgentConversations')).toBe(false);
+    expect(harness.localStore.get('local:kiloAgentConversations:user-2')).toStrictEqual({
+      conversations: ['kept'],
+    });
+    expect(harness.localStore.get('local:kiloLocalAgentSettings')).toStrictEqual({
+      enabled: true,
+    });
   });
 
   it('clears in-memory state even when account storage removal fails', async () => {

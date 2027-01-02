@@ -1,5 +1,6 @@
 /* eslint-disable sort-keys */
 import { describe, expect, it } from 'vitest';
+import { hashWorkflowScript } from '@/src/shared/agent-workflows';
 import type { AgentWorkflow } from '@/src/shared/agent-workflows';
 import {
   deriveWorkflowRunDisabledReason,
@@ -26,7 +27,8 @@ describe('workflow settings list item mapping', () => {
         name: 'My Script',
         scopeOrigin: 'https://shop.example.com',
         pathPrefix: '/admin',
-      })
+      }),
+      false
     );
     expect(item.name).toBe('My Script');
     expect(item.scope).toBe('https://shop.example.com/admin');
@@ -34,21 +36,27 @@ describe('workflow settings list item mapping', () => {
     expect(item.isApproved).toBe(false);
   });
 
-  it('marks as approved when approvedScriptHash is set', () => {
-    const item = toWorkflowSettingsListItem(workflow({ approvedScriptHash: 'abc123' }));
+  it('marks as approved when approvedScriptHash matches the script hash', async () => {
+    const item = toWorkflowSettingsListItem(
+      workflow({ approvedScriptHash: await hashWorkflowScript('return 1;') }),
+      true
+    );
     expect(item.isApproved).toBe(true);
   });
 
   it('omits prefix when pathPrefix is absent', () => {
-    const item = toWorkflowSettingsListItem(workflow({ scopeOrigin: 'https://example.com' }));
+    const item = toWorkflowSettingsListItem(
+      workflow({ scopeOrigin: 'https://example.com' }),
+      false
+    );
     expect(item.scope).toBe('https://example.com');
   });
 });
 
 describe('workflow settings view selection', () => {
-  it('shows loading while not loaded', () => {
+  it('shows loading while not loaded', async () => {
     expect(
-      deriveWorkflowSettingsView({
+      await deriveWorkflowSettingsView({
         isLoaded: false,
         loadError: false,
         workflows: [workflow()],
@@ -56,9 +64,9 @@ describe('workflow settings view selection', () => {
     ).toStrictEqual({ kind: 'loading' });
   });
 
-  it('shows load error after load fails', () => {
+  it('shows load error after load fails', async () => {
     expect(
-      deriveWorkflowSettingsView({
+      await deriveWorkflowSettingsView({
         isLoaded: true,
         loadError: true,
         workflows: [],
@@ -66,9 +74,9 @@ describe('workflow settings view selection', () => {
     ).toStrictEqual({ kind: 'loadError' });
   });
 
-  it('shows empty when loaded with zero workflows', () => {
+  it('shows empty when loaded with zero workflows', async () => {
     expect(
-      deriveWorkflowSettingsView({
+      await deriveWorkflowSettingsView({
         isLoaded: true,
         loadError: false,
         workflows: [],
@@ -76,9 +84,9 @@ describe('workflow settings view selection', () => {
     ).toStrictEqual({ kind: 'empty' });
   });
 
-  it('does not flash empty during loadError when prior workflows exist', () => {
+  it('does not flash empty during loadError when prior workflows exist', async () => {
     expect(
-      deriveWorkflowSettingsView({
+      await deriveWorkflowSettingsView({
         isLoaded: true,
         loadError: true,
         workflows: [workflow()],
@@ -86,10 +94,45 @@ describe('workflow settings view selection', () => {
     ).toStrictEqual({ kind: 'loadError' });
   });
 
-  it('lists workflows newest-first', () => {
+  it('does not approve workflows without a stored hash', async () => {
+    const view = await deriveWorkflowSettingsView({
+      isLoaded: true,
+      loadError: false,
+      workflows: [workflow()],
+    });
+    expect(view.kind === 'list' ? view.items[0]?.isApproved : undefined).toBe(false);
+  });
+
+  it('does not approve workflows whose stored hash does not match the script', async () => {
+    const view = await deriveWorkflowSettingsView({
+      isLoaded: true,
+      loadError: false,
+      workflows: [
+        workflow({
+          approvedScriptHash: await hashWorkflowScript('return 2;'),
+        }),
+      ],
+    });
+    expect(view.kind === 'list' ? view.items[0]?.isApproved : undefined).toBe(false);
+  });
+
+  it('approves workflows whose stored hash matches the script', async () => {
+    const view = await deriveWorkflowSettingsView({
+      isLoaded: true,
+      loadError: false,
+      workflows: [
+        workflow({
+          approvedScriptHash: await hashWorkflowScript('return 1;'),
+        }),
+      ],
+    });
+    expect(view.kind === 'list' ? view.items[0]?.isApproved : undefined).toBe(true);
+  });
+
+  it('lists workflows newest-first', async () => {
     const older = workflow({ id: 'older', name: 'Older', updatedAt: 100 });
     const newer = workflow({ id: 'newer', name: 'Newer', updatedAt: 200 });
-    const view = deriveWorkflowSettingsView({
+    const view = await deriveWorkflowSettingsView({
       isLoaded: true,
       loadError: false,
       workflows: [older, newer],

@@ -1,9 +1,9 @@
 import { useAtomValue, useSetAtom } from 'jotai';
 import type { JSX } from 'react';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { runningConversationIdsAtom } from './agent-chat-atoms';
 import { DEFAULT_WORKFLOW_SETTINGS } from '@/src/shared/agent-workflows';
-import type { AgentWorkflowSettings } from '@/src/shared/agent-workflows';
+import type { AgentWorkflow, AgentWorkflowSettings } from '@/src/shared/agent-workflows';
 import { useAgentWorkflows } from './use-agent-workflows';
 import { useOptimisticSettings } from './use-optimistic-settings';
 import { WorkflowRow } from './workflow-row';
@@ -12,7 +12,12 @@ import {
   loadWorkflowSettingsFromStorage,
   saveWorkflowSettingsToStorage,
 } from './workflow-settings-storage';
-import { deriveWorkflowSettingsView, workflowRunRequestAtom } from './workflow-settings-state';
+import {
+  derivePendingWorkflowSettingsView,
+  deriveWorkflowSettingsView,
+  workflowRunRequestAtom,
+} from './workflow-settings-state';
+import type { WorkflowSettingsView } from './workflow-settings-state';
 import {
   activeConversationIdAtom,
   conversationModeAtom,
@@ -100,7 +105,31 @@ export const SettingsToggle = ({
 
 export const WorkflowSettings = (): JSX.Element => {
   const { isLoaded, loadError, reload, workflows } = useAgentWorkflows();
-  const view = deriveWorkflowSettingsView({ isLoaded, loadError, workflows });
+  const pendingView = derivePendingWorkflowSettingsView({ isLoaded, loadError, workflows });
+  const [resolvedView, setResolvedView] = useState<{
+    workflows: readonly AgentWorkflow[];
+    view: WorkflowSettingsView;
+  }>();
+
+  useEffect(() => {
+    if (pendingView.kind !== 'list') {
+      return undefined;
+    }
+    let cancelled = false;
+    void deriveWorkflowSettingsView({ isLoaded, loadError, workflows }).then(view => {
+      if (!cancelled) {
+        setResolvedView({ view, workflows });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isLoaded, loadError, pendingView.kind, workflows]);
+
+  const view =
+    pendingView.kind === 'list' && resolvedView?.workflows === workflows
+      ? resolvedView.view
+      : pendingView;
   const runningConversationIds = useAtomValue(runningConversationIdsAtom);
   const mode = useAtomValue(conversationModeAtom);
   const activeConversationId = useAtomValue(activeConversationIdAtom);

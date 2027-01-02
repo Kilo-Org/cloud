@@ -1,5 +1,5 @@
 import { atom } from 'jotai';
-import { formatWorkflowScope } from '@/src/shared/agent-workflows';
+import { formatWorkflowScope, isWorkflowApproved } from '@/src/shared/agent-workflows';
 import type { AgentWorkflow, AgentWorkflowParam } from '@/src/shared/agent-workflows';
 import { formatLocalListDate } from './format-local-date';
 
@@ -39,26 +39,30 @@ const sortByUpdatedAtDesc = <TItem extends { updatedAt: number }>(
   items: readonly TItem[]
 ): TItem[] => [...items].toSorted((left, right) => right.updatedAt - left.updatedAt);
 
-export const toWorkflowSettingsListItem = (workflow: AgentWorkflow): WorkflowSettingsListItem => ({
+export const toWorkflowSettingsListItem = (
+  workflow: AgentWorkflow,
+  isApproved: boolean
+): WorkflowSettingsListItem => ({
   dateLabel: formatLocalListDate(workflow.updatedAt),
   deleteAriaLabel: `Delete workflow "${workflow.name}"`,
   description: workflow.description,
   id: workflow.id,
-  isApproved: workflow.approvedScriptHash !== undefined,
+  isApproved,
   name: workflow.name,
   params: workflow.params ?? [],
   scope: formatWorkflowScope(workflow),
 });
 
-export const deriveWorkflowSettingsView = ({
-  isLoaded,
-  loadError,
-  workflows,
-}: {
+type WorkflowSettingsViewInput = {
   isLoaded: boolean;
   loadError: boolean;
   workflows: readonly AgentWorkflow[];
-}): WorkflowSettingsView => {
+};
+
+const deriveWorkflowSettingsViewWith = (
+  { isLoaded, loadError, workflows }: WorkflowSettingsViewInput,
+  sortedItems: readonly WorkflowSettingsListItem[]
+): WorkflowSettingsView => {
   if (!isLoaded) {
     return { kind: 'loading' };
   }
@@ -71,10 +75,35 @@ export const deriveWorkflowSettingsView = ({
     return { kind: 'empty' };
   }
 
-  return {
-    items: sortByUpdatedAtDesc(workflows).map(entry => toWorkflowSettingsListItem(entry)),
-    kind: 'list',
-  };
+  return { items: sortedItems, kind: 'list' };
+};
+
+export const derivePendingWorkflowSettingsView = (
+  input: WorkflowSettingsViewInput
+): WorkflowSettingsView => {
+  const { isLoaded, loadError, workflows } = input;
+  if (!isLoaded || loadError || workflows.length === 0) {
+    return deriveWorkflowSettingsViewWith(input, []);
+  }
+  return deriveWorkflowSettingsViewWith(
+    input,
+    sortByUpdatedAtDesc(workflows).map(entry => toWorkflowSettingsListItem(entry, false))
+  );
+};
+
+export const deriveWorkflowSettingsView = async (
+  input: WorkflowSettingsViewInput
+): Promise<WorkflowSettingsView> => {
+  const { isLoaded, loadError, workflows } = input;
+  if (!isLoaded || loadError || workflows.length === 0) {
+    return deriveWorkflowSettingsViewWith(input, []);
+  }
+  const sorted = sortByUpdatedAtDesc(workflows);
+  const approvals = await Promise.all(sorted.map(workflow => isWorkflowApproved(workflow)));
+  return deriveWorkflowSettingsViewWith(
+    input,
+    sorted.map((entry, index) => toWorkflowSettingsListItem(entry, approvals[index] ?? false))
+  );
 };
 
 export const deriveWorkflowRunDisabledReason = ({

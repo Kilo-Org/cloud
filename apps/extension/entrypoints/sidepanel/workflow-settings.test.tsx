@@ -56,7 +56,7 @@ const approvedWorkflow = {
   script: 'return 1;',
   createdAt: 1_700_000_000_000,
   updatedAt: 1_700_000_000_000,
-  approvedScriptHash: 'abc123',
+  approvedScriptHash: 'f58b7c3af621b52a2bb7dc67d4491f9ab6c6d16e3cfa1e46e670ff4f9a301fdc',
 };
 
 const createWrapper = (store: ReturnType<typeof createStore>) =>
@@ -709,7 +709,7 @@ describe('workflow settings', () => {
       allowWorkflowsInSafeMode: true,
     });
 
-    const { getByLabelText } = render(createElement(WorkflowSettings), {
+    const { getByLabelText, getByText } = render(createElement(WorkflowSettings), {
       wrapper: createWrapper(store),
     });
 
@@ -719,6 +719,35 @@ describe('workflow settings', () => {
         expect(button.disabled).toBe(true);
       }
     });
+    expect(getByText('needs approval')).toBeDefined();
+  });
+
+  it('shows needs approval and disables Run when the stored hash does not match the script', async () => {
+    mockUseAgentWorkflows.mockReturnValue({
+      ...emptyResult,
+      workflows: [
+        {
+          ...approvedWorkflow,
+          approvedScriptHash: 'stale-hash',
+        },
+      ],
+    });
+    mockLoadWorkflowSettings.mockResolvedValue({
+      ...DEFAULT_WORKFLOW_SETTINGS,
+      allowWorkflowsInSafeMode: true,
+    });
+
+    const { getByLabelText, getByText } = render(createElement(WorkflowSettings), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      expect(getByText('needs approval')).toBeDefined();
+    });
+    const button = getByLabelText('Run workflow "Order pizza"');
+    if (button instanceof HTMLButtonElement) {
+      expect(button.disabled).toBe(true);
+    }
   });
 
   it('disables Run button when safe toggle is off in safe mode', async () => {

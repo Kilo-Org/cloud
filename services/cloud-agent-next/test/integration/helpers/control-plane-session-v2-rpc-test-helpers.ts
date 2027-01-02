@@ -35,7 +35,7 @@ export function registerRpcCleanup(): void {
   });
 }
 
-type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
+export type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
 const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDBOX_SESSION;
 
 const USER_ID = 'user_123';

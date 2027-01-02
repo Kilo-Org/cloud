@@ -58,6 +58,7 @@ import {
   registerRpcCleanup,
   sessions,
   setupGeneratedTitleSession,
+  type SessionNamespace,
 } from './helpers/control-plane-session-v2-rpc-test-helpers.js';
 
 registerRpcCleanup();

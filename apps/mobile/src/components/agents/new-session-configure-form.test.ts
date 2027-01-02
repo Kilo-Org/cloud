@@ -2,6 +2,16 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
+import {
+  collectElementsByComponent,
+  collectElementsByType,
+  containsComponent,
+  findElement,
+  findElementByComponent,
+  findElementByType,
+  findTextContent,
+  type Node,
+} from '@/components/agents/element-tree.test-helpers';
 import { type AgentMode } from '@/components/agents/mode-selector';
 import { type EffectiveAgentProfile } from '@/components/agents/use-effective-agent-profile';
 import {
@@ -181,132 +191,6 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 }));
 
 // ── helpers ────────────────────────────────────────────────────────
-type Node = { props?: Record<string, unknown> } | null | undefined | string | number | boolean;
-
-function findTextContent(node: Node, predicate: (text: string) => boolean): boolean {
-  if (typeof node === 'string') {
-    return predicate(node);
-  }
-  if (node === null || typeof node !== 'object') {
-    return false;
-  }
-  const props = node.props ?? {};
-  if (typeof props.children === 'string' && predicate(props.children)) {
-    return true;
-  }
-  const children = props.children;
-  for (const child of Array.isArray(children) ? children : [children]) {
-    if (findTextContent(child as Node, predicate)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function findElementByType(node: Node, typeName: string): Record<string, unknown> | null {
-  if (node === null || typeof node !== 'object') {
-    return null;
-  }
-  const props = node.props ?? {};
-  const children = props.children;
-  const type = (node as { type?: unknown }).type;
-  if (type === typeName) {
-    return node.props ?? {};
-  }
-  for (const child of Array.isArray(children) ? children : [children]) {
-    const found = findElementByType(child as Node, typeName);
-    if (found) {
-      return found;
-    }
-  }
-  return null;
-}
-
-function collectElementsByType(node: Node, typeName: string): Record<string, unknown>[] {
-  if (node === null || typeof node !== 'object') {
-    return [];
-  }
-  const props = node.props ?? {};
-  const children = props.children;
-  const type = (node as { type?: unknown }).type;
-  const found: Record<string, unknown>[] = type === typeName ? [props] : [];
-  for (const child of Array.isArray(children) ? children : [children]) {
-    found.push(...collectElementsByType(child as Node, typeName));
-  }
-  return found;
-}
-
-/** True when the tree contains an element of this component type (by reference). */
-function containsComponent(node: Node, component: unknown): boolean {
-  if (node === null || typeof node !== 'object') {
-    return false;
-  }
-  if ((node as { type?: unknown }).type === component) {
-    return true;
-  }
-  const props = node.props ?? {};
-  const children = props.children;
-  for (const child of Array.isArray(children) ? children : [children]) {
-    if (containsComponent(child as Node, component)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** First element of this component type (by reference) in the tree, or null. */
-function findElementByComponent(node: Node, component: unknown): Record<string, unknown> | null {
-  if (node === null || typeof node !== 'object') {
-    return null;
-  }
-  if ((node as { type?: unknown }).type === component) {
-    return node.props ?? {};
-  }
-  const props = node.props ?? {};
-  const children = props.children;
-  for (const child of Array.isArray(children) ? children : [children]) {
-    const found = findElementByComponent(child as Node, component);
-    if (found) {
-      return found;
-    }
-  }
-  return null;
-}
-
-/** Every element of this component type (by reference) in the tree, in render order. */
-function collectElementsByComponent(node: Node, component: unknown): Record<string, unknown>[] {
-  if (node === null || typeof node !== 'object') {
-    return [];
-  }
-  const found = 'type' in node && node.type === component ? [node.props ?? {}] : [];
-  const children = node.props?.children;
-  for (const child of Array.isArray(children) ? children : [children]) {
-    found.push(...collectElementsByComponent(child as Node, component));
-  }
-  return found;
-}
-
-type ElementNode = { type?: unknown; props?: Record<string, unknown> } | null;
-
-/** The first node of `typeName`, so a test can inspect its position in the tree. */
-function findElement(node: Node, typeName: string): ElementNode {
-  if (node === null || typeof node !== 'object') {
-    return null;
-  }
-  const typed = node as { type?: unknown; props?: Record<string, unknown> };
-  const children = typed.props?.children;
-  if (typed.type === typeName) {
-    return typed;
-  }
-  for (const child of Array.isArray(children) ? children : [children]) {
-    const found = findElement(child as Node, typeName);
-    if (found) {
-      return found;
-    }
-  }
-  return null;
-}
-
 const INSTANCE: InstancePickerInstance = {
   connectionId: 'conn-abc',
   name: 'laptop',

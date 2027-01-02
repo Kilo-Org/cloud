@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import {
+  collectElementsByType,
+  findElementByType,
+  type Node,
+} from '@/components/agents/element-tree.test-helpers';
 import { type CloudCreateFailure } from '@/components/agents/use-new-session-creator';
 
 import '@/i18n';
@@ -27,24 +32,6 @@ vi.mock('@/components/ui/text', () => ({
   Text: ({ children }: { children?: unknown }) => children,
 }));
 
-type Node = { props?: Record<string, unknown> } | null | undefined | string | number | boolean;
-
-function findElementsOfType(node: Node, typeName: string): Record<string, unknown>[] {
-  if (node === null || typeof node !== 'object') {
-    return [];
-  }
-  const props = node.props ?? {};
-  const children = props.children;
-  const type = (node as { type?: unknown }).type;
-  const here = type === typeName ? [props] : [];
-  const childrenList = Array.isArray(children) ? children : [children];
-  return [...here, ...childrenList.flatMap(child => findElementsOfType(child as Node, typeName))];
-}
-
-function findElementByType(node: Node, typeName: string): Record<string, unknown> | null {
-  return findElementsOfType(node, typeName)[0] ?? null;
-}
-
 const GENERIC = 'Failed to create session';
 // A retryable server reason that is deliberately not the generic copy: with the
 // generic copy the assertion below would pass even if the suppression were
@@ -56,7 +43,7 @@ function failure(over: Partial<CloudCreateFailure>): CloudCreateFailure {
 }
 
 function messages(node: Node): string[] {
-  return findElementsOfType(node, 'AccessibleStatus')
+  return collectElementsByType(node, 'AccessibleStatus')
     .map(props => props.message)
     .filter((message): message is string => typeof message === 'string');
 }

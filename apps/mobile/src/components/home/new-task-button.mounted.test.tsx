@@ -1,21 +1,11 @@
-import { createElement } from 'react';
-import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  createNewSessionNavigationHarness,
+  describeSharedNewSessionNavigationCases,
+} from '@/components/agents/new-session-navigation.mounted.test-helpers';
 import { NewTaskButton } from '@/components/home/new-task-button';
 
-const state = vi.hoisted(() => ({
-  push: vi.fn((_href: unknown) => undefined),
-  focusEffects: [] as (() => void)[],
-  now: 1_700_000_000_000,
-}));
-
-vi.mock('expo-router', () => ({
-  useRouter: () => ({ push: state.push }),
-  useFocusEffect: (effect: () => void) => {
-    state.focusEffects.push(effect);
-  },
-}));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
@@ -27,136 +17,28 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
   }),
 }));
 
-let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
-
-function nodesOfType(type: string): TestRenderer.ReactTestInstance[] {
-  return renderer === undefined
-    ? []
-    : renderer.root.findAll(node => typeof node.type === 'string' && node.type === type);
-}
-
-function entry(): TestRenderer.ReactTestInstance {
-  const buttons = nodesOfType('Button');
-  const node = buttons[0];
-  if (buttons.length !== 1 || !node) {
-    throw new Error(`Expected one entry button, received ${buttons.length}`);
-  }
-  return node;
-}
-
-/** The entry's press handler, narrowed once for the calls below. */
-function pressHandler(): () => void {
-  const handler: unknown = entry().props.onPress;
-  if (typeof handler !== 'function') {
-    throw new TypeError('Expected the New task entry to carry a press handler');
-  }
-  return handler as () => void;
-}
-
-/** Press the entry twice in the same frame, as a fast double tap does. */
-async function doublePress(): Promise<void> {
-  await act(async () => {
-    const tap = pressHandler();
-    tap();
-    tap();
-    await Promise.resolve();
-  });
-}
-
-async function press(): Promise<void> {
-  await act(async () => {
-    pressHandler()();
-    await Promise.resolve();
-  });
-}
-
-/** Run the focus effect the way the screen regaining focus does. */
-async function regainFocus(): Promise<void> {
-  await act(async () => {
-    for (const effect of state.focusEffects) {
-      effect();
-    }
-    await Promise.resolve();
-  });
-}
-
-async function mount(organizationId: string | null = null): Promise<void> {
-  await act(async () => {
-    renderer = TestRenderer.create(createElement(NewTaskButton, { organizationId }));
-    await Promise.resolve();
-  });
-}
-
-beforeEach(() => {
-  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  state.push.mockReset();
-  state.focusEffects = [];
-  state.now = 1_700_000_000_000;
-  vi.spyOn(Date, 'now').mockImplementation(() => state.now);
+const harness = createNewSessionNavigationHarness({
+  component: NewTaskButton,
+  entryType: 'Button',
+  entryLabel: 'entry button',
+  pressSubject: 'New task entry',
 });
 
-afterEach(() => {
-  act(() => renderer?.unmount());
-  renderer = undefined;
-  vi.restoreAllMocks();
-});
+beforeEach(harness.reset);
+afterEach(harness.cleanup);
 
 describe('NewTaskButton', () => {
-  it('opens the personal composer once', async () => {
-    await mount();
-
-    await press();
-
-    expect(state.push).toHaveBeenCalledExactlyOnceWith('/(app)/agent-chat/new');
-  });
-
-  it('carries the organization context into the composer route', async () => {
-    await mount('org-1');
-
-    await press();
-
-    expect(state.push).toHaveBeenCalledExactlyOnceWith(
-      '/(app)/agent-chat/new?organizationId=org-1'
-    );
-  });
-
-  it('pushes once on a fast double tap', async () => {
-    await mount('org-1');
-
-    await doublePress();
-
-    expect(state.push).toHaveBeenCalledExactlyOnceWith(
-      '/(app)/agent-chat/new?organizationId=org-1'
-    );
-  });
-
-  it('pushes again on a tap after the guard window', async () => {
-    await mount();
-    await press();
-
-    state.now += 1000;
-    await press();
-
-    expect(state.push).toHaveBeenCalledTimes(2);
-  });
-
-  it('pushes again after the screen regains focus', async () => {
-    await mount();
-    await doublePress();
-    await regainFocus();
-
-    await press();
-
-    expect(state.push).toHaveBeenCalledTimes(2);
-  });
+  describeSharedNewSessionNavigationCases(harness);
 
   it('leaves the primary fill to the default variant and paints its ink', async () => {
-    await mount();
+    await harness.mount();
 
     // The mocked Button does not resolve variant classes, so this suite pins
     // the variant that supplies the fill; the Button suite pins its `bg-primary`.
-    expect(entry().props.variant).toBe('default');
-    expect(String(nodesOfType('Text')[0]?.props.className)).toContain('text-primary-foreground');
-    expect(nodesOfType('Plus')[0]?.props.color).toBe('#FFFFFF');
+    expect(harness.entry().props.variant).toBe('default');
+    expect(String(harness.nodesOfType('Text')[0]?.props.className)).toContain(
+      'text-primary-foreground'
+    );
+    expect(harness.nodesOfType('Plus')[0]?.props.color).toBe('#FFFFFF');
   });
 });

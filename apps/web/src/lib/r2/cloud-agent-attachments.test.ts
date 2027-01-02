@@ -365,6 +365,68 @@ describe('cloud-agent batch attachment upload URL signing', () => {
     ]);
   });
 
+  it('does not release a duplicate slot key when its sibling signed successfully', async () => {
+    const userId = `batch-duplicate-signing-user-${crypto.randomUUID()}`;
+    mockGetSignedUrl
+      .mockResolvedValueOnce('https://example.test/signed-first')
+      .mockRejectedValueOnce(new Error('signing failed'));
+
+    const upload = {
+      messageUuid: MESSAGE_UUID,
+      attachmentId: ATTACHMENT_ID,
+      contentType: 'application/pdf',
+      contentLength: 42,
+      extension: 'pdf',
+    };
+    const results = await generateCloudAgentAttachmentUploadUrls({
+      userId,
+      uploads: [upload, upload],
+    });
+
+    expect(results[0]).toMatchObject({
+      ok: true,
+      attachmentId: ATTACHMENT_ID,
+      signedUrl: 'https://example.test/signed-first',
+    });
+    expect(results[1]).toMatchObject({
+      ok: false,
+      attachmentId: ATTACHMENT_ID,
+      error: {
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Failed to generate upload URL',
+      },
+    });
+    expect(mockReleasePendingUploads).not.toHaveBeenCalled();
+  });
+
+  it('does not release an existing pending row when re-presigning it fails', async () => {
+    const userId = `batch-refresh-signing-user-${crypto.randomUUID()}`;
+    mockGetSignedUrl
+      .mockResolvedValueOnce('https://example.test/signed-first')
+      .mockRejectedValueOnce(new Error('signing failed'));
+
+    const upload = {
+      messageUuid: MESSAGE_UUID,
+      attachmentId: ATTACHMENT_ID,
+      contentType: 'application/pdf',
+      contentLength: 42,
+      extension: 'pdf',
+    };
+    const first = await generateCloudAgentAttachmentUploadUrls({ userId, uploads: [upload] });
+    expect(first[0]).toMatchObject({ ok: true, attachmentId: ATTACHMENT_ID });
+
+    const second = await generateCloudAgentAttachmentUploadUrls({ userId, uploads: [upload] });
+    expect(second[0]).toMatchObject({
+      ok: false,
+      attachmentId: ATTACHMENT_ID,
+      error: {
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Failed to generate upload URL',
+      },
+    });
+    expect(mockReleasePendingUploads).not.toHaveBeenCalled();
+  });
+
   it('creates the R2 client before admitting pending uploads', async () => {
     const userId = `batch-client-user-${crypto.randomUUID()}`;
     mockGetR2Client.mockRejectedValueOnce(new Error('r2 unavailable'));

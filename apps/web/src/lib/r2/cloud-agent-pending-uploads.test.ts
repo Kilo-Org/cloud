@@ -1624,6 +1624,7 @@ describe('cloud-agent pending-upload ledger', () => {
     expect(results[0]).toEqual({
       admitted: true,
       objectKey: buildObjectKey(kiloUserId, messageUuid, firstId),
+      inserted: true,
     });
     expect(results[1]).toMatchObject({ admitted: false });
     if (!results[1]?.admitted) {
@@ -1640,6 +1641,46 @@ describe('cloud-agent pending-upload ledger', () => {
       .where(eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId));
     expect(rows).toHaveLength(CLOUD_AGENT_ATTACHMENT_MAX_COUNT);
     expect(rows.some(row => row.attachment_id === secondId)).toBe(false);
+  });
+
+  it('reports inserted false when refreshing an existing pending row for duplicate slots', async () => {
+    const kiloUserId = `ca-user-${crypto.randomUUID()}`;
+    const messageUuid = crypto.randomUUID();
+    const attachmentId = crypto.randomUUID();
+    const objectKey = buildObjectKey(kiloUserId, messageUuid, attachmentId);
+    await admit({ kiloUserId, messageUuid, attachmentId, objectKey, byteSize: 1 });
+
+    const results = await admitPendingUploads([
+      {
+        kiloUserId,
+        messageUuid,
+        attachmentId,
+        objectKey,
+        freshObjectKey: buildObjectKey(kiloUserId, messageUuid, crypto.randomUUID()),
+        byteSize: 2,
+      },
+      {
+        kiloUserId,
+        messageUuid,
+        attachmentId,
+        objectKey,
+        freshObjectKey: buildObjectKey(kiloUserId, messageUuid, crypto.randomUUID()),
+        byteSize: 3,
+      },
+    ]);
+
+    expect(results).toEqual([
+      { admitted: true, objectKey, inserted: false },
+      { admitted: true, objectKey, inserted: false },
+    ]);
+    const rows = await db
+      .select({
+        object_key: cloud_agent_pending_uploads.object_key,
+        byte_size: cloud_agent_pending_uploads.byte_size,
+      })
+      .from(cloud_agent_pending_uploads)
+      .where(eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId));
+    expect(rows).toEqual([{ object_key: objectKey, byte_size: 3 }]);
   });
 
   it('batch-admits a fresh key when the requested key conflicts with a released row', async () => {
@@ -1662,7 +1703,7 @@ describe('cloud-agent pending-upload ledger', () => {
       },
     ]);
 
-    expect(results).toEqual([{ admitted: true, objectKey: freshObjectKey }]);
+    expect(results).toEqual([{ admitted: true, objectKey: freshObjectKey, inserted: true }]);
   });
 
   it('updates the measured byte size directly on a pending row', async () => {
@@ -1720,8 +1761,8 @@ describe('cloud-agent pending-upload ledger', () => {
       },
     ]);
 
-    expect(results[0]).toEqual({ admitted: true, objectKey: refusedFreshKey });
-    expect(results[1]).toEqual({ admitted: true, objectKey: admittedKey });
+    expect(results[0]).toEqual({ admitted: true, objectKey: refusedFreshKey, inserted: true });
+    expect(results[1]).toEqual({ admitted: true, objectKey: admittedKey, inserted: true });
     const rows = await db
       .select({ object_key: cloud_agent_pending_uploads.object_key })
       .from(cloud_agent_pending_uploads)
@@ -1758,7 +1799,7 @@ describe('cloud-agent pending-upload ledger', () => {
       },
     ]);
 
-    expect(results[0]).toEqual({ admitted: true, objectKey: freshObjectKey });
+    expect(results[0]).toEqual({ admitted: true, objectKey: freshObjectKey, inserted: true });
     const rows = await db
       .select({ object_key: cloud_agent_pending_uploads.object_key })
       .from(cloud_agent_pending_uploads)
@@ -1801,8 +1842,8 @@ describe('cloud-agent pending-upload ledger', () => {
     ]);
 
     expect(results).toEqual([
-      { admitted: true, objectKey },
-      { admitted: true, objectKey },
+      { admitted: true, objectKey, inserted: true },
+      { admitted: true, objectKey, inserted: true },
     ]);
     const rows = await db
       .select({
@@ -1880,8 +1921,8 @@ describe('cloud-agent pending-upload ledger', () => {
       await client.query('COMMIT');
 
       await expect(admission).resolves.toEqual([
-        { admitted: true, objectKey: freshObjectKey },
-        { admitted: true, objectKey: freshObjectKey },
+        { admitted: true, objectKey: freshObjectKey, inserted: true },
+        { admitted: true, objectKey: freshObjectKey, inserted: true },
       ]);
     } finally {
       await client.query('ROLLBACK').catch(() => undefined);
@@ -1977,7 +2018,7 @@ describe('cloud-agent pending-upload ledger', () => {
         expect(result?.error.message).toBe('Attachment size is invalid');
       }
     }
-    expect(results[2]).toEqual({ admitted: true, objectKey: admittedKey });
+    expect(results[2]).toEqual({ admitted: true, objectKey: admittedKey, inserted: true });
     const rows = await db
       .select({
         attachment_id: cloud_agent_pending_uploads.attachment_id,

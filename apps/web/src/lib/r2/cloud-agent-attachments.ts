@@ -251,7 +251,8 @@ export async function generateCloudAgentAttachmentUploadUrls({
   const expiresAt = new Date(
     Date.now() + CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS * 1000
   ).toISOString();
-  const failedSigningKeys: string[] = [];
+  const signedKeys = new Set<string>();
+  const failedSigningEntries: { objectKey: string; inserted: boolean }[] = [];
 
   await Promise.all(
     admissible.map(async (item, admissionIndex) => {
@@ -281,6 +282,7 @@ export async function generateCloudAgentAttachmentUploadUrls({
           expiresIn: CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS,
           signableHeaders: new Set(['content-length', 'content-type']),
         });
+        signedKeys.add(admission.objectKey);
         results[item.index] = {
           ok: true,
           attachmentId: item.upload.attachmentId,
@@ -289,7 +291,10 @@ export async function generateCloudAgentAttachmentUploadUrls({
           expiresAt,
         };
       } catch (error) {
-        failedSigningKeys.push(admission.objectKey);
+        failedSigningEntries.push({
+          objectKey: admission.objectKey,
+          inserted: admission.inserted,
+        });
         console.error('[cloud-agent] Failed to sign attachment upload URL', error);
         results[item.index] = {
           ok: false,
@@ -303,9 +308,19 @@ export async function generateCloudAgentAttachmentUploadUrls({
     })
   );
 
-  if (failedSigningKeys.length > 0) {
+  // Only release rows this batch inserted. A refreshed pending row or a key
+  // shared by duplicate slots may back an earlier upload or a successful
+  // sibling, so deleting it would invalidate a URL that is still in use.
+  const unsignedKeys = [
+    ...new Set(
+      failedSigningEntries
+        .filter(entry => entry.inserted && !signedKeys.has(entry.objectKey))
+        .map(entry => entry.objectKey)
+    ),
+  ];
+  if (unsignedKeys.length > 0) {
     try {
-      await releasePendingUploads(userId, failedSigningKeys);
+      await releasePendingUploads(userId, unsignedKeys);
     } catch (error) {
       console.error('[cloud-agent] Failed to release unsigned upload rows', error);
     }

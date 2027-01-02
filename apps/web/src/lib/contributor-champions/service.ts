@@ -24,7 +24,7 @@ import { grantCreditForCategory } from '@kilocode/web-shared/lib/promotionalCred
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { captureException } from '@sentry/nextjs';
-import { mapWithConcurrency } from '@/lib/concurrency';
+import { mapWithConcurrency } from '@kilocode/web-shared/lib/concurrency';
 
 const TEAM_LOGIN_CONFIG_SCHEMA = z.union([
   z.array(z.string().min(1)),

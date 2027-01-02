@@ -77,3 +77,54 @@ export function upperStatusCodeBound(statusLength: number) {
 export function negatedInequalityIsNotExclusion(status: number) {
   return status < 500 && !(status !== 429);
 }
+
+export function disjunctionIncludes408(status: number) {
+  return status === 429 || status === 408 || status >= 500;
+}
+
+export function disjunctionIncludes408WithLooseEquality(status: number) {
+  return status == 408 || status == 429 || 500 <= status;
+}
+
+export function disjunctionWithoutServerRetryBound(status: number) {
+  return status === 429 || status === 503;
+}
+
+export function disjunctionWithMismatchedOperands(
+  left: { status: number },
+  right: { status: number }
+) {
+  return left.status === 429 || right.status >= 500;
+}
+
+export function disjunctionWithNonStatusOperand(count: number) {
+  return count === 429 || count >= 500;
+}
+
+export function disjunctionWithNonStatusProperty(payload: { code: number }) {
+  return payload.code === 429 || payload.code >= 500;
+}
+
+export function disjunctionWithNegated429Inequality(status: number) {
+  return status !== 429 || status >= 500;
+}
+
+export function disjunctionWithNegated429InequalityAnd408Exclusion(status: number) {
+  return status !== 429 || status !== 408 || status >= 500;
+}
+
+export function disjunctionWithNegated429EqualityAnd408Exclusion(status: number) {
+  return !(status === 429) || status !== 408 || status >= 500;
+}
+
+export function disjunctionWithDoubleNegated408Inequality(status: number) {
+  return status === 429 || !(status !== 408) || status >= 500;
+}
+
+export function disjunctionWithDoubleNegated408LooseInequality(status: number) {
+  return status === 429 || !(status != 408) || status >= 500;
+}
+
+export function disjunctionWith4xxBound(status: number) {
+  return status === 429 || status <= 499;
+}

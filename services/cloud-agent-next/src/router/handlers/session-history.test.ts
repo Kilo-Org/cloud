@@ -302,4 +302,16 @@ describe('workspace tool detail route', () => {
     getDetail.mockResolvedValue({ kind: 'not_found' });
     expect(await caller().getSessionToolPartDetail(input)).toEqual({ kind: 'not_found' });
   });
+
+  it('rejects malformed tool detail output through the unavailable path', async () => {
+    getDetail.mockResolvedValue({
+      kind: 'found',
+      source: { version: 'v1' },
+      revision: 1,
+    });
+    await expect(caller().getSessionToolPartDetail(input)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Tool details are temporarily unavailable',
+    });
+  });
 });

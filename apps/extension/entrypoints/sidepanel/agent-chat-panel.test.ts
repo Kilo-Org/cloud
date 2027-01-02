@@ -818,6 +818,48 @@ describe('streamed conversation updates', () => {
     }).toStrictEqual({ footerRenders, listRenders });
   });
 
+  it('stores a submitted message on the canonical active conversation', async () => {
+    renderPanel();
+    await waitFor(() => {
+      expect(panelFixture.composer).toBeDefined();
+    });
+
+    const [conversation1] = createPanelConversationStore().conversations;
+    const canonicalStore: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-2',
+      conversations: [
+        conversation1!,
+        {
+          ...conversation1!,
+          id: 'conversation-2',
+          title: 'Conversation 2',
+        },
+      ],
+      openConversationIds: ['conversation-1', 'conversation-2'],
+    };
+
+    act(() => {
+      panelFixture.conversationStore = canonicalStore;
+      store.set(conversationStoreAtom, canonicalStore);
+      store.set(draftAtomFamily('conversation-2'), 'canonical message');
+    });
+    await act(async () => {
+      panelFixture.composer?.onSubmit();
+      await Promise.resolve();
+    });
+
+    const conversation1After = panelFixture.conversationStore?.conversations.find(
+      conversation => conversation.id === 'conversation-1'
+    );
+    const conversation2After = panelFixture.conversationStore?.conversations.find(
+      conversation => conversation.id === 'conversation-2'
+    );
+    expect(conversation1After?.events).toHaveLength(0);
+    expect(
+      conversation2After?.events.find(event => event.type === 'message' && event.role === 'user')
+    ).toMatchObject({ text: 'canonical message' });
+  });
+
   it('checkpoints streamed text on appendEvents and at run completion', async () => {
     const assistant: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
       id: 'assistant-2',
@@ -1615,6 +1657,71 @@ describe('hidden panel idle work', () => {
       request: undefined,
       running: ['conversation-1'],
     });
+
+    finishRun.resolve();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    view.unmount();
+  });
+
+  it('binds a workflow request without an explicit conversation to the canonical active conversation', async () => {
+    fixture.sendMessage.mockReset().mockResolvedValue({
+      ok: true,
+      tabs: [{ id: 2, title: 'Tab', url: 'https://example.test/' }],
+      type: LIST_INSPECTABLE_TABS_MESSAGE,
+    });
+    fixture.query.mockReset().mockResolvedValue([{ id: 2 }]);
+    const finishRun = Promise.withResolvers<void>();
+    panelFixture.runAgentHandler = async () => {
+      await finishRun.promise;
+    };
+
+    const view = render(renderPanelWithVisibility(true));
+    await waitFor(() => {
+      expect(panelFixture.composer).toBeDefined();
+    });
+    await act(async () => {
+      for (let turn = 0; turn < 8; turn += 1) {
+        // eslint-disable-next-line no-await-in-loop -- each await drains one microtask turn of the loader chain.
+        await Promise.resolve();
+      }
+    });
+
+    const [conversation1] = createPanelConversationStore().conversations;
+    const canonicalStore: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-2',
+      conversations: [
+        conversation1!,
+        {
+          ...conversation1!,
+          id: 'conversation-2',
+          title: 'Conversation 2',
+        },
+      ],
+      openConversationIds: ['conversation-1', 'conversation-2'],
+    };
+
+    act(() => {
+      panelFixture.conversationStore = canonicalStore;
+      store.set(conversationStoreAtom, canonicalStore);
+      store.set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+    });
+    await waitFor(() => {
+      expect(panelFixture.runAgentOptions).toBeDefined();
+    });
+
+    expect(store.get(runningConversationIdsAtom)).toStrictEqual(['conversation-2']);
+    const conversation1After = panelFixture.conversationStore?.conversations.find(
+      conversation => conversation.id === 'conversation-1'
+    );
+    const conversation2After = panelFixture.conversationStore?.conversations.find(
+      conversation => conversation.id === 'conversation-2'
+    );
+    expect(conversation1After?.events).toHaveLength(0);
+    expect(
+      conversation2After?.events.find(event => event.type === 'message' && event.role === 'user')
+    ).toMatchObject({ text: 'Run the workflow "workflow".' });
 
     finishRun.resolve();
     await act(async () => {

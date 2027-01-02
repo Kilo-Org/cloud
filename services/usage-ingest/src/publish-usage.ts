@@ -146,9 +146,8 @@ async function handlePublishUsage(
 }
 
 type StartedSend = {
-  pending: Promise<unknown>;
+  result: Promise<SendResult>;
   sendStartedAt: number;
-  accepted: Promise<{ accepted: true } | { accepted: false; error: unknown }>;
   traceId?: string;
 };
 
@@ -197,8 +196,9 @@ function startSend(
     return errorResponse('Queue unavailable', 503);
   }
   const usageId = usage.core.id;
-  const accepted = pending.then(
-    response => {
+  const result = pending.then(
+    (response): SendResult => {
+      const durationMs = Math.round(performance.now() - sendStartedAt);
       logSafely('info', () => ({
         event: 'usage_ingest_enqueue',
         usage_id: usageId,
@@ -206,29 +206,30 @@ function startSend(
         publisher_entry_at_ms: entryAtMs,
         before_send_at_ms: beforeSendAtMs,
         after_send_at_ms: Date.now(),
-        send_duration_ms: Math.round(performance.now() - sendStartedAt),
+        send_duration_ms: durationMs,
         ...(traceId === undefined ? {} : { trace_id: traceId }),
         ...queueMetrics(response),
       }));
-      return { accepted: true as const };
+      return { outcome: 'accepted', durationMs };
     },
-    (error: unknown) => {
+    (error: unknown): SendResult => {
+      const settled = unavailable(sendStartedAt, error);
       if (ctx) {
         logSafely('warn', () => ({
           event: 'usage_ingest_enqueue_observed',
           usage_id: usageId,
           outcome: 'unavailable',
-          send_duration_ms: Math.round(performance.now() - sendStartedAt),
+          send_duration_ms: settled.durationMs,
           error_name: errorName(error),
           ...(traceId === undefined ? {} : { trace_id: traceId }),
         }));
       }
-      return { accepted: false as const, error };
+      return settled;
     }
   );
   if (ctx) {
     try {
-      ctx.waitUntil(accepted);
+      ctx.waitUntil(result);
     } catch {
       // The response path still awaits the same observation when registration fails.
       logSafely('warn', () => ({
@@ -237,12 +238,12 @@ function startSend(
       }));
     }
   }
-  return { pending, sendStartedAt, accepted, traceId };
+  return { result, sendStartedAt, traceId };
 }
 
 async function finishSend(send: StartedSend, usageId: string): Promise<Response> {
-  const result = await send.accepted;
-  if (result.accepted) return new Response(null, { status: 202 });
+  const result = await send.result;
+  if (result.outcome === 'accepted') return new Response(null, { status: 202 });
   logEnqueueUnavailable(usageId, send.sendStartedAt, send.traceId, result.error);
   return errorResponse('Queue unavailable', 503);
 }
@@ -366,7 +367,7 @@ async function publishWithHedge(
   const send = startSend(usage, env, entryAtMs, auth, traceId, ctx);
   if (send instanceof Response) return send;
   const delayMs = HEDGE_DELAY_MS;
-  const main = settleSend(send.pending, send.sendStartedAt);
+  const main = send.result;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const hedgeDue = new Promise<'hedge_due'>(resolve => {
     timer = setTimeout(() => resolve('hedge_due'), delayMs);

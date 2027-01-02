@@ -41,6 +41,28 @@ export interface ResponseInterceptPersistence {
   readonly write: (state: PersistedResponseInterceptState) => Promise<void>;
 }
 
+const normalizeState = (
+  state: PersistedResponseInterceptState
+): PersistedResponseInterceptState => {
+  const late: Record<string, InterceptedStop[]> = {};
+
+  for (const session of Object.keys(state.late).sort()) {
+    late[session] = (state.late[session] ?? []).map(stop => ({
+      filename: stop.filename,
+      url: stop.url,
+    }));
+  }
+
+  return {
+    armed: state.armed.map(tab =>
+      tab.ownerSession === undefined
+        ? { tabId: tab.tabId }
+        : { ownerSession: tab.ownerSession, tabId: tab.tabId }
+    ),
+    late,
+  };
+};
+
 /** `storage.session` as the record needs it: the same area the tab leases and the download hold live in. */
 export const createStorageSessionResponseInterceptPersistence = (storageArea: {
   // oxlint-disable-next-line anti-slop/no-unknown-returns -- storage hands back whatever an earlier write left; `read` parses it with the record schema.
@@ -49,26 +71,44 @@ export const createStorageSessionResponseInterceptPersistence = (storageArea: {
     key: typeof RESPONSE_INTERCEPT_STATE_KEY,
     value: PersistedResponseInterceptState
   ) => Promise<void> | void;
-}): ResponseInterceptPersistence => ({
-  read: async () => {
-    const parsed = stateSchema.safeParse(await storageArea.getItem(RESPONSE_INTERCEPT_STATE_KEY));
+}): ResponseInterceptPersistence => {
+  let lastWrittenSerialized: string | undefined;
 
-    return parsed.success ? parsed.data : undefined;
-  },
-  write: async state => {
-    try {
-      const late: Record<string, InterceptedStop[]> = {};
+  return {
+    read: async () => {
+      try {
+        const parsed = stateSchema.safeParse(
+          await storageArea.getItem(RESPONSE_INTERCEPT_STATE_KEY)
+        );
 
-      for (const [session, stops] of Object.entries(state.late)) {
-        late[session] = stops.map(stop => ({ filename: stop.filename, url: stop.url }));
+        if (!parsed.success) {
+          lastWrittenSerialized = undefined;
+
+          return undefined;
+        }
+
+        lastWrittenSerialized = JSON.stringify(normalizeState(parsed.data));
+
+        return parsed.data;
+      } catch (error) {
+        lastWrittenSerialized = undefined;
+        throw error;
       }
+    },
+    write: async state => {
+      try {
+        const record = normalizeState(state);
+        const serialized = JSON.stringify(record);
 
-      await storageArea.setItem(RESPONSE_INTERCEPT_STATE_KEY, {
-        armed: state.armed.map(tab => ({ ...tab })),
-        late,
-      });
-    } catch {
-      // A write that fails leaves the previous record: a woken worker owns no more tabs, never fewer.
-    }
-  },
-});
+        if (serialized === lastWrittenSerialized) {
+          return;
+        }
+
+        await storageArea.setItem(RESPONSE_INTERCEPT_STATE_KEY, record);
+        lastWrittenSerialized = serialized;
+      } catch {
+        // A write that fails leaves the previous record: a woken worker owns no more tabs, never fewer.
+      }
+    },
+  };
+};

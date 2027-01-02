@@ -3839,7 +3839,7 @@ describe('agent browser calls', () => {
 
   it('propagates session storage failures when writing the interceptor record', async () => {
     const persistence = createStorageSessionResponseInterceptPersistence({
-      getItem: () => undefined,
+      getItem: () => null,
       setItem: async () => {
         throw new Error('storage write failed');
       },

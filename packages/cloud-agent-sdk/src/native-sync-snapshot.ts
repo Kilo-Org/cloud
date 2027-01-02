@@ -125,7 +125,7 @@ const assetMappingSchema = z
   })
   .passthrough();
 
-type Request = <T>(path: string, init?: RequestInit) => Promise<T>;
+type Request = (path: string, init?: RequestInit) => Promise<unknown>;
 /** Read at most the authorized blob size, canceling the response on overflow. */
 export type NativeAssetReader = (
   path: string,
@@ -510,7 +510,7 @@ async function readSnapshot(
   options: NativeSnapshotReadOptions = {}
 ): Promise<NativeSnapshot> {
   const path = `/v1/sessions/${encodeURIComponent(sessionID)}`;
-  const state = stateSchema.parse(await request<unknown>(path));
+  const state = stateSchema.parse(await request(path));
   if (state.sessionID !== sessionID) throw new Error('Native snapshot session identity mismatch');
   if (state.deleted) {
     throw Object.assign(new Error('The native session has been deleted'), {
@@ -524,7 +524,7 @@ async function readSnapshot(
   let cursor: string | null = null;
   do {
     const query = `revision=${state.revision}&limit=100${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`;
-    const page = pageSchema.parse(await request<unknown>(`${path}/entities?${query}`));
+    const page = pageSchema.parse(await request(`${path}/entities?${query}`));
     if (page.sessionID !== sessionID)
       throw new Error('Native entity page session identity mismatch');
     if (page.revision !== state.revision) throw snapshotChanged();
@@ -580,7 +580,7 @@ async function readSnapshot(
       .filter(hash => !resolvedEntities.has(hash))
       .map(hash => async () => {
         // Non-asset entity bodies are canonical JSON.
-        const value = z.json().parse(await request<unknown>(`${path}/blobs/${hash}`));
+        const value = z.json().parse(await request(`${path}/blobs/${hash}`));
         resolvedEntities.set(hash, value);
       })
   );
@@ -683,8 +683,8 @@ export async function fetchNativeSnapshot(
         }
       );
     });
-  const cancellable: Request = <T>(path: string) =>
-    runRequest(() => request<T>(path, { signal: controller.signal }));
+  const cancellable: Request = (path: string) =>
+    runRequest(() => request(path, { signal: controller.signal }));
   const cancellableAsset = readAsset
     ? (path: string, advertisedBytes: number) =>
         runRequest(() => readAsset(path, advertisedBytes, { signal: controller.signal }))

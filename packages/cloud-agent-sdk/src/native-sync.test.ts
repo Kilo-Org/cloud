@@ -715,6 +715,39 @@ test('presence routes replies to exact calls and treats 10-second timeout as unk
   connection.close();
 });
 
+test('presence commands clear their timer and pending entry when send throws', async () => {
+  const { client } = fixture();
+  const connection = client.connectPresence(() => {});
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello());
+  socket.frame('instances', {
+    instances: [
+      {
+        instanceID: 'host',
+        tenant: { type: 'user', id: 'u' },
+        online: true,
+        advertisement: { name: 'Host', projectName: 'Demo', kind: 'remote', sessions: [] },
+      },
+    ],
+  });
+  await flush();
+  const timers = jest.getTimerCount();
+  const send = socket.send.bind(socket);
+  socket.send = () => {
+    throw new Error('serialization failed');
+  };
+  await expect(connection.command('host', 'list_models')).rejects.toThrow('serialization failed');
+  expect(jest.getTimerCount()).toBe(timers);
+  socket.send = send;
+  const retry = connection.command('host', 'list_models');
+  const commandID = socket.sent.find(frame => frame.type === 'list_models')?.commandID;
+  socket.frame('reply', { commandID, instanceID: 'host', payload: { models: [] } });
+  await flush();
+  await expect(retry).resolves.toMatchObject({ status: 'replied', body: { models: [] } });
+  connection.close();
+});
+
 test('equal-position ephemeral deltas fill incomplete snapshots and terminal state recovers durable history', async () => {
   snapshot.mockResolvedValueOnce({
     position: 10,
@@ -3342,6 +3375,34 @@ test('requestRecovery retries missing parts over the live socket and resolves on
   const clean = snapshot.mock.calls.length;
   await connection.requestRecovery();
   expect(snapshot.mock.calls.length).toBe(clean);
+  connection.close();
+});
+
+test('requestRecovery reads a fresh snapshot while a quarantined live frame remains', async () => {
+  snapshot.mockResolvedValue(complete(5));
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello(), 3);
+  await flush();
+  // The unprojectable frame sits at position 6, past the initial snapshot position.
+  socket.frame('session.step.started', { data: { data: { id: 'invalid' } } }, 4, 'events');
+  await flush();
+  await jest.advanceTimersByTimeAsync(4000);
+  await flush();
+  expect(state?.error).toContain('recovery is incomplete');
+  const reads = snapshot.mock.calls.length;
+  snapshot.mockResolvedValue({ ...complete(6), revision: 3 });
+  const recovered = connection.requestRecovery();
+  await jest.advanceTimersByTimeAsync(250);
+  await flush();
+  await recovered;
+  expect(snapshot.mock.calls.length).toBe(reads + 1);
+  expect(state?.error).toBeUndefined();
   connection.close();
 });
 

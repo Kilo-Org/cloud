@@ -140,7 +140,12 @@ export function terminalHandle(transport: Transport, sandboxId: string, terminal
       return within(
         options,
         async op => {
+          op.signal.throwIfAborted();
           const socket = await transport.socket(op, routes.terminalConnect, { params });
+          if (op.signal.aborted) {
+            socket.close(1000, 'Cancelled');
+            throw op.signal.reason;
+          }
           const { opened, connection } = attach(socket, op, options.onData);
           await op.run(() => opened);
           return connection;

@@ -680,23 +680,45 @@ function AddRequestsDialog({
                     }
                   }
                 }}
-                disabled={entries.length === 0 || previewMutation.isPending}
+                disabled={entries.length === 0 || previewMutation.isPending || submitting}
               >
                 Preview
               </Button>
               <Button
-                disabled={!canSubmit}
+                disabled={!canSubmit || previewMutation.isPending}
                 onClick={async () => {
                   if (!preview || preview.accepted.length === 0) return;
                   const version = submitVersion.current;
+                  const previewAtSubmit = previewVersion.current;
                   try {
-                    await submitMutation.mutateAsync({
+                    const results = await submitMutation.mutateAsync({
                       entries: preview.accepted.map(entry => ({
                         email: entry.email,
                         pylonTicket: entry.pylonTicket ?? undefined,
+                        ...(entry.email.trim() ? { trustedUserId: entry.userId } : {}),
                       })),
                     });
                     if (version !== submitVersion.current) return;
+                    const failures = results.flatMap(result =>
+                      result.status === 'invalid' || result.status === 'refused' ? [result] : []
+                    );
+                    if (failures.length > 0) {
+                      if (
+                        results.some(
+                          result =>
+                            result.status === 'enqueued' || result.status === 'already_active'
+                        )
+                      ) {
+                        onSubmitted();
+                      }
+                      if (previewAtSubmit === previewVersion.current) {
+                        previewVersion.current += 1;
+                        setPreview(null);
+                      }
+                      const codes = [...new Set(failures.map(failure => failure.code))].join(', ');
+                      toast.error(`Some requests could not be submitted: ${codes}`);
+                      return;
+                    }
                     toast.success('Requests submitted');
                     onSubmitted();
                     reset();

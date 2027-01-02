@@ -95,4 +95,27 @@ describe('builtin agent settings', () => {
       plan: { reasoningEffort: 'high', model: 'kilo/anthropic/claude-sonnet-4.5' },
     });
   });
+
+  it('preserves own __proto__ slugs and override fields without changing prototypes', () => {
+    const existing = JSON.parse(
+      '{"__proto__":{"polluted":true},"plan":{"disable":true,"__proto__":{"polluted":true},"reasoningEffort":"high"}}'
+    ) as unknown;
+    const merged = mergeBuiltinAgentSettingsPreservingUnknown(existing, {
+      plan: { model: 'kilo/anthropic/claude-sonnet-4.5' },
+    });
+
+    expect(Object.getPrototypeOf(merged)).toBe(Object.prototype);
+    expect(Object.hasOwn(merged, '__proto__')).toBe(true);
+    expect(merged.__proto__).toEqual({ polluted: true });
+
+    const planOverride = merged.plan as Record<string, unknown>;
+    expect(Object.getPrototypeOf(planOverride)).toBe(Object.prototype);
+    expect(Object.hasOwn(planOverride, '__proto__')).toBe(true);
+    expect(planOverride.__proto__).toEqual({ polluted: true });
+    expect(planOverride).toMatchObject({
+      reasoningEffort: 'high',
+      model: 'kilo/anthropic/claude-sonnet-4.5',
+    });
+    expect(Object.hasOwn(Object.prototype, 'polluted')).toBe(false);
+  });
 });

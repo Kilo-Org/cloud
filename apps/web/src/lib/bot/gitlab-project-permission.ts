@@ -1,6 +1,5 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
-import type { PlatformIntegration } from '@kilocode/db/schema';
 import { getGitLabAuthorizationRowsForOwner } from '@/lib/integrations/db/platform-integrations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
@@ -11,8 +10,8 @@ import {
   GITLAB_ACCESS_LEVELS,
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import {
-  DEFAULT_GITLAB_INSTANCE_URL,
   normalizeGitLabInstanceUrl,
+  readGitLabInstanceUrlFromMetadata,
 } from '@/lib/integrations/platforms/gitlab/instance-url';
 
 export type GitLabProjectAuthorization = { allowed: true } | { allowed: false; markdown: string };
@@ -59,19 +58,6 @@ function projectWriteAccessRequiredMarkdown(project: string): string {
 function isGitLabCredentialRefusal(error: unknown): boolean {
   if (isGitLabReconnectRequiredError(error)) return true;
   return error instanceof TRPCError && error.code === 'NOT_FOUND';
-}
-
-/** The instance URL a GitLab connection stores, defaulting to gitlab.com. */
-function readInstanceUrl(integration: Pick<PlatformIntegration, 'metadata'>): string {
-  const { metadata } = integration;
-  if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) {
-    return DEFAULT_GITLAB_INSTANCE_URL;
-  }
-  if (!('gitlab_instance_url' in metadata)) {
-    return DEFAULT_GITLAB_INSTANCE_URL;
-  }
-  const raw = metadata.gitlab_instance_url;
-  return typeof raw === 'string' && raw ? raw : DEFAULT_GITLAB_INSTANCE_URL;
 }
 
 /**
@@ -139,7 +125,10 @@ async function requesterGitLabConnection(
 
   const integration = healthy.find(row => {
     try {
-      return normalizeGitLabInstanceUrl(readInstanceUrl(row)) === projectInstance;
+      return (
+        normalizeGitLabInstanceUrl(readGitLabInstanceUrlFromMetadata(row.metadata)) ===
+        projectInstance
+      );
     } catch {
       return false;
     }

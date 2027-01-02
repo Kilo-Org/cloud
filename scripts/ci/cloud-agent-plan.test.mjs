@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -115,7 +115,8 @@ const fullRows = [
   'wrapper-other-3',
   'wrapper-other-4',
   'wrapper-other-5',
-  'wrapper-other-7+wrapper-other-8',
+  'wrapper-other-7',
+  'wrapper-other-8',
   'other',
   'other-pg-1',
   'other-pg-2',
@@ -494,7 +495,7 @@ test('main push selection is unchanged', () => {
 
 const plannerScript = fileURLToPath(new URL('./cloud-agent-plan.mjs', import.meta.url));
 
-test('a change only to the Cloud Agent runner script selects all 83 rows for every event', () => {
+test('a change only to the Cloud Agent runner script selects all 84 rows for every event', () => {
   const root = mkdtempSync(join(tmpdir(), 'cloud-agent-runner-filter-'));
   const scriptFile = 'scripts/ci/run-cloud-agent-parts.sh';
   try {
@@ -1156,7 +1157,7 @@ test('full expansion is unchanged', () => {
     '${{ fromJSON(needs.changes.outputs.cloud_agent_next_rows) }}'
   );
   assert.equal(job.name, 'cloud-agent-next (${{ matrix.part }})');
-  assert.equal(fullRows.length, 83);
+  assert.equal(fullRows.length, 84);
   assert.equal(new Set(logicalPartsFromRows(fullRows)).size, 85);
   assert.deepEqual(
     [...new Set(logicalPartsFromRows(fullRows))].sort(),
@@ -1205,7 +1206,7 @@ test('full expansion is unchanged', () => {
     'bun run build.ts --install-dir "$build_dir/bin"',
     "find src -name '*.test.ts' ! -name 'process.test.ts'",
     'awk -v shard="$SHARD" \'(NR - 1) % 8 == shard - 1\'',
-    'bun test "${files[@]}"',
+    'TMPDIR="$file_tmp" bun test "$file"',
     '"$repo_root/scripts/ci/cloud-agent-plan.mjs" --validate-row "$row"',
   ]) {
     assert.ok(runnerScript.includes(command), `shared runner contains ${command}`);
@@ -1274,7 +1275,7 @@ test('planner row validator rejects non-arrays, malformed rows, and duplicate lo
   }
 });
 
-test('cloud-agent-next full plan exposes 83 physical rows for 85 logical obligations', () => {
+test('cloud-agent-next full plan exposes 84 physical rows for 85 logical obligations', () => {
   const plan = planCloudAgentParts({
     eventName: 'merge_group',
     baseValid: true,
@@ -1283,8 +1284,8 @@ test('cloud-agent-next full plan exposes 83 physical rows for 85 logical obligat
     affected: {},
   });
   assert.deepEqual(plan.rows, fullRows);
-  assert.equal(plan.rows.length, 83);
-  assert.deepEqual(new Set(plan.rows).size, 83);
+  assert.equal(plan.rows.length, 84);
+  assert.deepEqual(new Set(plan.rows).size, 84);
   assert.deepEqual(logicalPartsFromRows(plan.rows).sort(), [...CLOUD_AGENT_FULL_PARTS].sort());
   assert.equal(new Set(logicalPartsFromRows(plan.rows)).size, 85);
 });
@@ -1312,7 +1313,10 @@ test('partial cloud-agent-next selections never widen a pair partner', () => {
       ['other-pg-1', 'other-pg-2', 'other-pg-3'],
       ['other-pg-1', 'other-pg-2', 'other-pg-3'],
     ],
-    [['wrapper-other-8', 'wrapper-other-7'], ['wrapper-other-7+wrapper-other-8']],
+    [
+      ['wrapper-other-8', 'wrapper-other-7'],
+      ['wrapper-other-7', 'wrapper-other-8'],
+    ],
     [
       ['workers-47', 'workers-48', 'wrapper-process', 'other'],
       ['workers-47', 'workers-48', 'wrapper-process', 'other'],
@@ -1456,7 +1460,7 @@ test('Cloud Agent planner command line validates CLOUD_AGENT_LANES and selects l
   }
 });
 
-test('full planner CLI emits 83 physical rows covering 85 logical obligations', () => {
+test('full planner CLI emits 84 physical rows covering 85 logical obligations', () => {
   const result = spawnSync(process.execPath, [plannerScript], {
     input: '{}',
     encoding: 'utf8',
@@ -1478,9 +1482,9 @@ test('full planner CLI emits 83 physical rows covering 85 logical obligations', 
   const parts = JSON.parse(outputs.parts);
   const rows = JSON.parse(outputs.rows);
   assert.equal(parts.length, 85);
-  assert.equal(rows.length, 83);
+  assert.equal(rows.length, 84);
   assert.deepEqual(rows, fullRows);
-  assert.equal(new Set(rows).size, 83);
+  assert.equal(new Set(rows).size, 84);
   const logical = logicalPartsFromRows(rows);
   assert.equal(logical.length, 85);
   assert.equal(new Set(logical).size, 85);
@@ -1538,8 +1542,8 @@ test('duration packing covers each part once within the cap and its family', () 
 
   assert.deepEqual([...CLOUD_AGENT_FULL_ROWS], fullRows);
   // The pairing target bounds multi-part rows; the longest single part
-  // (other, 50s) runs alone and sets the full-plan ceiling.
-  assert.equal(Math.max(...fullRows.map(row => cloudAgentRowSeconds(row))), 50);
+  // (wrapper-other-2, 42s) runs alone and sets the full-plan ceiling.
+  assert.equal(Math.max(...fullRows.map(row => cloudAgentRowSeconds(row))), 42);
   assert.ok(
     fullRows.every(row => {
       const members = row.split('+');
@@ -1558,13 +1562,16 @@ test('duration packing covers each part once within the cap and its family', () 
   assert.equal(cloudAgentRowSeconds('workers-1+workers-2+workers-3'), Number.POSITIVE_INFINITY);
 });
 
-test('wrapper-other packs into six rows under its 35s target', () => {
+test('wrapper-other packs into seven rows under its 35s target', () => {
   assert.equal(CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS, 35);
   assert.equal(CLOUD_AGENT_PACK_TARGET_SECONDS, 22);
   const wrapperParts = CLOUD_AGENT_FULL_PARTS.filter(part => part.startsWith('wrapper-other-'));
   const rows = packCloudAgentParts(wrapperParts);
-  assert.equal(rows.length, 6);
+  assert.equal(rows.length, 7);
   assert.ok(rows.includes('wrapper-other-2'), 'wrapper-other-2 runs solo');
+  assert.ok(rows.includes('wrapper-other-7'), 'wrapper-other-7 runs solo');
+  assert.ok(rows.includes('wrapper-other-8'), 'wrapper-other-8 runs solo');
+  assert.ok(!rows.includes('wrapper-other-7+wrapper-other-8'), '7 and 8 never share a row');
   for (const row of rows) {
     if (!row.includes('+')) continue;
     assert.ok(
@@ -1635,6 +1642,415 @@ async function waitForStubPid(dir, shard) {
     await new Promise(resolve => setTimeout(resolve, 50));
   }
 }
+function pidAlive(pid) {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const closeParen = stat.lastIndexOf(')');
+    if (closeParen !== -1 && stat[closeParen + 2] === 'Z') return false;
+  } catch {
+    /* /proc is unavailable or the process is gone */
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitForPidGone(pid, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (pidAlive(pid)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  return true;
+}
+
+const OTHER_CHECK_KEYS = [
+  'typecheck:fake-llm',
+  'build-wrapper-bundles',
+  'test:aws-runtime-bundle',
+  'test:aws-templates',
+  'test:checkers',
+  'check:duplication',
+];
+
+function otherRunnerFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'cloud-agent-other-checks-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'bin');
+  const runnerTemp = join(dir, 'runner-temp');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(runnerTemp, { recursive: true });
+  const waitForPeers = [
+    'touch "$STUB_DIR/started-$key"',
+    'n=0',
+    'while [ "$n" -lt 1000 ]; do',
+    '  count=0',
+    '  for marker in "$STUB_DIR"/started-*; do',
+    '    [ -e "$marker" ] && count=$((count + 1))',
+    '  done',
+    '  [ "$count" -ge 6 ] && break',
+    '  sleep 0.01',
+    '  n=$((n + 1))',
+    'done',
+  ];
+  const runCheck = [
+    'case "${STUB_SLEEP:-}" in',
+    '  "") ;;',
+    '  *)',
+    '    sleep 30 &',
+    '    child=$!',
+    '    echo "$child" > "$STUB_DIR/grandchild-$key"',
+    '    echo $$ > "$STUB_DIR/pid-$key"',
+    '    wait "$child"',
+    '    exit 0',
+    '    ;;',
+    'esac',
+    ...waitForPeers,
+  ];
+  writeFileSync(
+    join(bin, 'pnpm'),
+    [
+      '#!/usr/bin/env bash',
+      'set -u',
+      'key=""',
+      'case "$*" in',
+      '  *typecheck:fake-llm*) key="typecheck:fake-llm" ;;',
+      '  *test:aws-runtime-bundle*) key="test:aws-runtime-bundle" ;;',
+      '  *test:aws-templates*) key="test:aws-templates" ;;',
+      '  *test:checkers*) key="test:checkers" ;;',
+      '  *check:duplication*) key="check:duplication" ;;',
+      'esac',
+      'if [ -z "$key" ]; then echo "unexpected pnpm args: $*" >&2; exit 64; fi',
+      'echo "start $(date +%s%N)" >> "$STUB_DIR/log-$key"',
+      'echo "stdout-$key"',
+      'echo "stderr-$key" >&2',
+      ...runCheck,
+      'echo "end $(date +%s%N)" >> "$STUB_DIR/log-$key"',
+      'if [ "${STUB_FAIL_CHECK:-}" = "$key" ]; then exit "${STUB_FAIL_CODE:-7}"; fi',
+      'exit 0',
+      '',
+    ].join('\n')
+  );
+  chmodSync(join(bin, 'pnpm'), 0o755);
+  writeFileSync(
+    join(bin, 'bun'),
+    [
+      '#!/usr/bin/env bash',
+      'set -u',
+      'key="build-wrapper-bundles"',
+      'case "${1:-}:${2:-}" in',
+      '  install:--production)',
+      '    echo "start $(date +%s%N)" >> "$STUB_DIR/log-$key"',
+      '    echo "stdout-$key"',
+      '    echo "stderr-$key" >&2',
+      '    mkdir -p node_modules/@sentry',
+      '    printf "%s\\n" "$PWD" > "$STUB_DIR/build-workdir"',
+      ...runCheck,
+      '    ;;',
+      '  run:build.ts)',
+      '    case "$*" in *" --install-dir "*) ;; *) echo "missing install dir" >&2; exit 65 ;; esac',
+      '    echo "end $(date +%s%N)" >> "$STUB_DIR/log-$key"',
+      '    ;;',
+      '  *) echo "unexpected bun args: $*" >&2; exit 66 ;;',
+      'esac',
+      'exit 0',
+      '',
+    ].join('\n')
+  );
+  chmodSync(join(bin, 'bun'), 0o755);
+  const summary = join(dir, 'summary.md');
+  const script = fileURLToPath(new URL('./run-cloud-agent-parts.sh', import.meta.url));
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+  const env = extra => {
+    const value = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      TMPDIR: dir,
+      RUNNER_TEMP: runnerTemp,
+      GITHUB_WORKSPACE: repoRoot,
+      GITHUB_STEP_SUMMARY: summary,
+      STUB_DIR: dir,
+      ...extra,
+    };
+    delete value.CLOUD_AGENT_LANES_ACTIVE;
+    delete value.CLOUD_AGENT_VITE_CACHE_SUFFIX;
+    delete value.CLOUD_AGENT_ROW_DISPLAY;
+    return value;
+  };
+  const log = key => readFileSync(join(dir, `log-${key}`), 'utf8');
+  const buildWorkdir = () => readFileSync(join(dir, 'build-workdir'), 'utf8').trim();
+  return { dir, summary, script, repoRoot, env, log, buildWorkdir };
+}
+
+test('other runner runs all six checks in parallel with deterministic attributed output', async t => {
+  const f = otherRunnerFixture(t);
+  const result = spawnSync('bash', [f.script], {
+    cwd: f.repoRoot,
+    encoding: 'utf8',
+    env: f.env({ ROW: 'other' }),
+    timeout: 30000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const intervals = OTHER_CHECK_KEYS.map(key => {
+    const log = f.log(key);
+    const start = BigInt(/^start (\d+)/m.exec(log)[1]);
+    const end = BigInt(/^end (\d+)/m.exec(log)[1]);
+    assert.ok(start < end, key);
+    return { start, end };
+  });
+  const latestStart = intervals.reduce(
+    (latest, { start }) => (start > latest ? start : latest),
+    intervals[0].start
+  );
+  const earliestEnd = intervals.reduce(
+    (earliest, { end }) => (end < earliest ? end : earliest),
+    intervals[0].end
+  );
+  assert.ok(latestStart < earliestEnd, 'all six checks overlapped in time');
+  let previous = -1;
+  for (const key of OTHER_CHECK_KEYS) {
+    const header = `Cloud Agent other check ${key}: passed in `;
+    const headerIndex = result.stdout.indexOf(header);
+    assert.ok(headerIndex > previous, `${key} header appears in declared order`);
+    previous = headerIndex;
+    const blockStart = result.stdout.indexOf(`----- begin ${key} output -----`);
+    const blockEnd = result.stdout.indexOf(`----- end ${key} output -----`);
+    assert.ok(blockStart > headerIndex && blockEnd > blockStart, `${key} output block present`);
+    const block = result.stdout.slice(blockStart, blockEnd);
+    assert.ok(block.includes(`stdout-${key}`), `${key} stdout attributed`);
+    assert.ok(block.includes(`stderr-${key}`), `${key} stderr attributed`);
+    for (const other of OTHER_CHECK_KEYS) {
+      if (other === key) continue;
+      assert.ok(!block.includes(`stdout-${other}`), `${other} output stays out of ${key}`);
+      assert.ok(!block.includes(`stderr-${other}`), `${other} error stays out of ${key}`);
+    }
+  }
+  assert.match(
+    readFileSync(f.summary, 'utf8'),
+    /\| cloud-agent-next \(other\) \| `other` \| passed \|/
+  );
+  const buildDir = dirname(f.buildWorkdir());
+  assert.ok(
+    buildDir.startsWith(join(f.dir, 'runner-temp', 'wrapper-build.')),
+    `wrapper build uses RUNNER_TEMP: ${buildDir}`
+  );
+  assert.equal(existsSync(buildDir), false, 'wrapper build temp directory is removed');
+  assert.deepEqual(
+    readdirSync(join(f.dir, 'runner-temp')),
+    [],
+    'runner temp keeps no wrapper build directory'
+  );
+  assert.deepEqual(
+    readdirSync(f.dir).filter(name => name.startsWith('cloud-agent-other-')),
+    [],
+    'scoped temp directory is removed'
+  );
+});
+
+test('other runner waits for every check and preserves the failing exit status', async t => {
+  const f = otherRunnerFixture(t);
+  const result = spawnSync('bash', [f.script], {
+    cwd: f.repoRoot,
+    encoding: 'utf8',
+    env: f.env({ ROW: 'other', STUB_FAIL_CHECK: 'test:checkers', STUB_FAIL_CODE: '7' }),
+    timeout: 30000,
+  });
+  assert.equal(result.status, 1, result.stderr);
+  for (const key of OTHER_CHECK_KEYS) {
+    assert.ok(result.stdout.includes(`----- begin ${key} output -----`), `${key} ran`);
+    assert.ok(result.stdout.includes(`stdout-${key}`), `${key} output printed`);
+    if (key === 'test:checkers') {
+      assert.ok(
+        result.stdout.includes('Cloud Agent other check test:checkers: failed (exit 7) in ')
+      );
+    } else {
+      assert.ok(result.stdout.includes(`Cloud Agent other check ${key}: passed in `), key);
+    }
+  }
+  assert.match(result.stderr, /::error::Cloud Agent other check test:checkers failed \(exit 7\)/);
+  assert.match(
+    readFileSync(f.summary, 'utf8'),
+    /\| cloud-agent-next \(other\) \| `other` \| failed \(exit 7\) \|/
+  );
+});
+
+test('other runner terminates every parallel check and removes temp dirs on signals', async t => {
+  for (const [signal, expectedCode] of [
+    ['SIGTERM', 143],
+    ['SIGINT', 130],
+    ['SIGHUP', 129],
+  ]) {
+    const f = otherRunnerFixture(t);
+    const child = spawn('bash', [f.script], {
+      cwd: f.repoRoot,
+      env: f.env({ ROW: 'other', STUB_SLEEP: '1' }),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', chunk => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', chunk => {
+      stderr += chunk;
+    });
+    const exited = new Promise(resolve => child.on('close', code => resolve(code)));
+    const pids = [];
+    try {
+      for (const key of OTHER_CHECK_KEYS) {
+        pids.push(await waitForStubPid(f.dir, key));
+        pids.push(Number(readFileSync(join(f.dir, `grandchild-${key}`), 'utf8').trim()));
+      }
+      child.kill(signal);
+      let timer;
+      const code = await Promise.race([
+        exited,
+        new Promise(resolve => {
+          timer = setTimeout(() => resolve('timeout'), 15000);
+        }),
+      ]);
+      clearTimeout(timer);
+      assert.equal(code, expectedCode, `${signal}: ${stderr}`);
+      for (const pid of pids) {
+        assert.equal(await waitForPidGone(pid), true, `${signal}: pid ${pid} is gone`);
+      }
+      assert.ok(
+        stdout.includes(`Cloud Agent logical part other: cancelled (${signal})`),
+        `${signal}: ${stdout}`
+      );
+      assert.match(
+        readFileSync(f.summary, 'utf8'),
+        new RegExp(
+          `\\| cloud-agent-next \\(other\\) \\| \`other\` \\| cancelled \\(${signal}\\) \\|`
+        )
+      );
+      const signalBuildDir = dirname(f.buildWorkdir());
+      assert.ok(
+        signalBuildDir.startsWith(join(f.dir, 'runner-temp', 'wrapper-build.')),
+        `${signal}: wrapper build uses RUNNER_TEMP`
+      );
+      assert.equal(
+        existsSync(signalBuildDir),
+        false,
+        `${signal}: wrapper build temp directory is removed`
+      );
+      assert.deepEqual(
+        readdirSync(f.dir).filter(name => name.startsWith('cloud-agent-other-')),
+        [],
+        `${signal}: scoped temp directory is removed`
+      );
+      assert.deepEqual(
+        readdirSync(join(f.dir, 'runner-temp')),
+        [],
+        `${signal}: runner temp keeps no wrapper build directory`
+      );
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          /* already gone */
+        }
+      }
+      for (const pid of pids) {
+        if (!Number.isInteger(pid) || pid <= 0) continue;
+        for (const target of [-pid, pid]) {
+          try {
+            process.kill(target, 'SIGKILL');
+          } catch {
+            /* already gone */
+          }
+        }
+      }
+    }
+  }
+});
+
+test('other runner prints captured check output and running checks before cancellation cleanup', async t => {
+  const f = otherRunnerFixture(t);
+  const child = spawn('bash', [f.script], {
+    cwd: f.repoRoot,
+    env: f.env({ ROW: 'other', STUB_SLEEP: '1' }),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', chunk => {
+    stdout += chunk;
+  });
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', chunk => {
+    stderr += chunk;
+  });
+  const exited = new Promise(resolve => child.on('close', code => resolve(code)));
+  const pids = [];
+  try {
+    for (const key of OTHER_CHECK_KEYS) {
+      pids.push(await waitForStubPid(f.dir, key));
+      pids.push(Number(readFileSync(join(f.dir, `grandchild-${key}`), 'utf8').trim()));
+    }
+    child.kill('SIGTERM');
+    let timer;
+    const code = await Promise.race([
+      exited,
+      new Promise(resolve => {
+        timer = setTimeout(() => resolve('timeout'), 15000);
+      }),
+    ]);
+    clearTimeout(timer);
+    assert.equal(code, 143, stderr);
+    assert.equal(
+      stdout.split('Cloud Agent other checks captured output:').length - 1,
+      1,
+      'captured output header prints once'
+    );
+    const runningIndex = stdout.indexOf('Cloud Agent other checks still running:');
+    assert.ok(runningIndex > 0, stdout);
+    for (const key of OTHER_CHECK_KEYS) {
+      assert.ok(stdout.includes(`stdout-${key}`), `${key} captured stdout printed`);
+      assert.ok(stdout.includes(`stderr-${key}`), `${key} captured stderr printed`);
+      assert.ok(
+        stdout.slice(runningIndex).includes(`- ${key}\n`),
+        `${key} listed as still running`
+      );
+    }
+    assert.ok(
+      stdout.indexOf(`stdout-${OTHER_CHECK_KEYS[OTHER_CHECK_KEYS.length - 1]}`) < runningIndex,
+      'captured logs print before the still-running list'
+    );
+    const buildDir = dirname(f.buildWorkdir());
+    assert.equal(existsSync(buildDir), false, 'wrapper build temp dir removed after cancellation');
+    assert.deepEqual(
+      readdirSync(f.dir).filter(name => name.startsWith('cloud-agent-other-')),
+      [],
+      'scoped temp directory removed after cancellation'
+    );
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* already gone */
+      }
+    }
+    for (const pid of pids) {
+      if (!Number.isInteger(pid) || pid <= 0) continue;
+      for (const target of [-pid, pid]) {
+        try {
+          process.kill(target, 'SIGKILL');
+        } catch {
+          /* already gone */
+        }
+      }
+    }
+  }
+});
 
 function lanedRunnerFixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'cloud-agent-laned-'));

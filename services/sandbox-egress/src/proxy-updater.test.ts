@@ -1,6 +1,16 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readlink,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import type * as FsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +22,31 @@ import {
   type ProxyReleaseManifest,
   type ProxyUpdaterDeps,
 } from './proxy-updater.js';
+
+const fsFault = vi.hoisted(() => ({
+  failRemovePath: undefined as string | undefined,
+  capturedRemoved: [] as Array<{ path: string; contents: string }>,
+}));
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof FsPromises>();
+  return {
+    ...actual,
+    rm: async (
+      path: Parameters<typeof actual.rm>[0],
+      options?: Parameters<typeof actual.rm>[1]
+    ) => {
+      if (fsFault.failRemovePath === String(path)) {
+        fsFault.capturedRemoved.push({
+          path: String(path),
+          contents: await actual.readFile(String(path), 'utf8'),
+        });
+        throw new Error('injected journal removal failure');
+      }
+      return actual.rm(path, options);
+    },
+  };
+});
 
 const { publicKey, privateKey } = generateKeyPairSync('ed25519', {
   publicKeyEncoding: { type: 'spki', format: 'pem' },
@@ -131,6 +166,8 @@ function modernManifestWithBase64UrlSignatures(dual = false) {
 }
 
 afterEach(async () => {
+  fsFault.failRemovePath = undefined;
+  fsFault.capturedRemoved.length = 0;
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) await rm(dir, { recursive: true, force: true });
@@ -751,6 +788,28 @@ describe('proxy activation crash recovery (deterministic seeded fault injection)
     return join(stateDir, 'pending-activation.json');
   }
 
+  function structuredMarker(proxyVersion: string, generation: string) {
+    return JSON.stringify({ proxyVersion, generation, readyAt: 1 });
+  }
+
+  function structuredRestart(readyFile: string, proxyVersion: string, generation: string) {
+    return vi.fn(async () => {
+      await writeFile(readyFile, structuredMarker(proxyVersion, generation));
+    });
+  }
+
+  async function activateBaseline(
+    state: Awaited<ReturnType<typeof setupState>>,
+    manifest: LegacyManifest,
+    bytes: Uint8Array,
+    generation: string
+  ) {
+    const restart = structuredRestart(state.readyFile, manifest.version, generation);
+    await expect(runProxyUpdate(state.base(manifest, bytes, restart))).resolves.toMatchObject({
+      status: 'updated',
+    });
+  }
+
   it('recovers a v1 -> v2 mid-activation crash, skips failed v2, and upgrades from restored v1', async () => {
     const state = await setupState();
     await expect(
@@ -885,7 +944,7 @@ describe('proxy activation crash recovery (deterministic seeded fault injection)
     expect(existsSync(journalPath(state.stateDir))).toBe(true);
     expect(JSON.parse(await readFile(journalPath(state.stateDir), 'utf8'))).toMatchObject({
       kind: 'release',
-      phase: 'activating',
+      phase: 'restarting',
     });
     expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v2.sha256}`);
     expect(await readFile(join(state.stateDir, 'current', 'stack-proxy.mjs'))).toEqual(bytesV2);
@@ -989,6 +1048,374 @@ describe('proxy activation crash recovery (deterministic seeded fault injection)
       }
     );
     expect(existsSync(join(state.stateDir, 'current'))).toBe(false);
+  });
+
+  it('reconciles a release whose journal write fails after readiness without rollback or blacklisting', async () => {
+    const state = await setupState();
+    await activateBaseline(state, v1, bytesV1, 'gen-v1');
+
+    const faultRestart = vi.fn(async () => {
+      await writeFile(state.readyFile, structuredMarker(v2.version, 'gen-v2'));
+      await chmod(state.stateDir, 0o555);
+    });
+    try {
+      await expect(runProxyUpdate(state.base(v2, bytesV2, faultRestart))).rejects.toThrow();
+    } finally {
+      await chmod(state.stateDir, 0o755);
+    }
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v2.sha256}`);
+    expect(existsSync(journalPath(state.stateDir))).toBe(true);
+    expect(existsSync(join(state.stateDir, 'failed-sha256'))).toBe(false);
+
+    const recoveryRestart = vi.fn(async () => {
+      throw new Error('must not restart during reconciliation');
+    });
+    const recoveryDeps = {
+      ...state.base(v2, bytesV2, recoveryRestart),
+      downloadBytes: vi.fn(async () => {
+        throw new Error('must not redownload a reconciled release');
+      }),
+    };
+    await expect(runProxyUpdate(recoveryDeps)).resolves.toEqual({
+      status: 'updated',
+      version: v2.version,
+      sha256: v2.sha256,
+    });
+    expect(recoveryRestart).not.toHaveBeenCalled();
+    expect(recoveryDeps.downloadBytes).not.toHaveBeenCalled();
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v2.sha256}`);
+    expect(await readlink(join(state.stateDir, 'previous'))).toBe(`releases/${v1.sha256}`);
+    expect(existsSync(journalPath(state.stateDir))).toBe(false);
+    expect(existsSync(join(state.stateDir, 'failed-sha256'))).toBe(false);
+
+    await expect(runProxyUpdate(state.base(v2, bytesV2, state.readyRestart))).resolves.toEqual({
+      status: 'up_to_date',
+      version: v2.version,
+      sha256: v2.sha256,
+    });
+  });
+
+  it('reconciles a ready journal on startup without requiring a ready marker', async () => {
+    const state = await setupState();
+    await activateBaseline(state, v1, bytesV1, 'gen-v1');
+
+    const crash = crashOnRestart();
+    void runProxyUpdate(state.base(v2, bytesV2, crash.restartProxy));
+    await crash.reached;
+    await rm(state.readyFile, { force: true });
+    await writeFile(
+      journalPath(state.stateDir),
+      `${JSON.stringify({
+        kind: 'release',
+        version: v2.version,
+        sha256: v2.sha256,
+        target: `releases/${v2.sha256}`,
+        rollbackTarget: `releases/${v1.sha256}`,
+        phase: 'ready',
+        repairing: false,
+        previousTarget: `releases/${v1.sha256}`,
+      })}\n`
+    );
+
+    const recoveryDeps = {
+      ...state.base(v2, bytesV2, state.readyRestart),
+      downloadBytes: vi.fn(async () => {
+        throw new Error('must not redownload a reconciled release');
+      }),
+      restartProxy: vi.fn(async () => {
+        throw new Error('must not restart a reconciled release');
+      }),
+    };
+    await expect(runProxyUpdate(recoveryDeps)).resolves.toEqual({
+      status: 'updated',
+      version: v2.version,
+      sha256: v2.sha256,
+    });
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v2.sha256}`);
+    expect(await readlink(join(state.stateDir, 'previous'))).toBe(`releases/${v1.sha256}`);
+    expect(existsSync(journalPath(state.stateDir))).toBe(false);
+    expect(existsSync(join(state.stateDir, 'failed-sha256'))).toBe(false);
+  });
+
+  it('reconciles a release after a crash following readiness only when the ready marker is fresh', async () => {
+    const state = await setupState();
+    await activateBaseline(state, v1, bytesV1, 'gen-v1');
+
+    const crash = crashOnRestart();
+    void runProxyUpdate(state.base(v2, bytesV2, crash.restartProxy));
+    await crash.reached;
+    await writeFile(state.readyFile, structuredMarker(v2.version, 'gen-v2'));
+
+    const recoverDeps = {
+      ...state.base(v2, bytesV2, state.readyRestart),
+      downloadBytes: vi.fn(async () => {
+        throw new Error('must not redownload a reconciled release');
+      }),
+      restartProxy: vi.fn(async () => {
+        throw new Error('must not restart a reconciled release');
+      }),
+    };
+    await expect(runProxyUpdate(recoverDeps)).resolves.toEqual({
+      status: 'updated',
+      version: v2.version,
+      sha256: v2.sha256,
+    });
+    expect(recoverDeps.restartProxy).not.toHaveBeenCalled();
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v2.sha256}`);
+    expect(existsSync(join(state.stateDir, 'failed-sha256'))).toBe(false);
+
+    // A stale marker from the previous generation must still roll back.
+    const state2 = await setupState();
+    await activateBaseline(state2, v1, bytesV1, 'gen-v1');
+    const crash2 = crashOnRestart();
+    void runProxyUpdate(state2.base(v2, bytesV2, crash2.restartProxy));
+    await crash2.reached;
+    await writeFile(state2.readyFile, structuredMarker(v2.version, 'gen-v1'));
+
+    const rollbackRestart = structuredRestart(state2.readyFile, v1.version, 'gen-v1-restored');
+    await expect(runProxyUpdate(state2.base(v2, bytesV2, rollbackRestart))).resolves.toEqual({
+      status: 'rolled_back',
+      version: v2.version,
+      sha256: v2.sha256,
+    });
+    expect(rollbackRestart).toHaveBeenCalledOnce();
+    expect(await readlink(join(state2.stateDir, 'current'))).toBe(`releases/${v1.sha256}`);
+    expect((await readFile(join(state2.stateDir, 'failed-sha256'), 'utf8')).trim()).toBe(v2.sha256);
+  });
+
+  it('rolls back an activating journal even when a matching ready marker survives', async () => {
+    const state = await setupState();
+    await activateBaseline(state, v1, bytesV1, 'gen-v1');
+    const crash = crashOnRestart();
+    void runProxyUpdate(state.base(v2, bytesV2, crash.restartProxy));
+    await crash.reached;
+    await writeFile(
+      journalPath(state.stateDir),
+      `${JSON.stringify({
+        kind: 'release',
+        version: v2.version,
+        sha256: v2.sha256,
+        target: `releases/${v2.sha256}`,
+        rollbackTarget: `releases/${v1.sha256}`,
+        phase: 'activating',
+        previousGeneration: 'gen-v1',
+        repairing: false,
+        previousTarget: `releases/${v1.sha256}`,
+      })}\n`
+    );
+    await writeFile(state.readyFile, structuredMarker(v2.version, 'gen-v2'));
+
+    const rollbackRestart = structuredRestart(state.readyFile, v1.version, 'gen-v1-restored');
+    await expect(runProxyUpdate(state.base(v2, bytesV2, rollbackRestart))).resolves.toEqual({
+      status: 'rolled_back',
+      version: v2.version,
+      sha256: v2.sha256,
+    });
+    expect(rollbackRestart).toHaveBeenCalledOnce();
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v1.sha256}`);
+    expect((await readFile(join(state.stateDir, 'failed-sha256'), 'utf8')).trim()).toBe(v2.sha256);
+    expect(existsSync(journalPath(state.stateDir))).toBe(false);
+  });
+
+  it('rolls back a restarting journal when the ready marker is missing or mismatched', async () => {
+    for (const marker of [undefined, '{"ok":true}', structuredMarker(v1.version, 'gen-v2')]) {
+      const state = await setupState();
+      await activateBaseline(state, v1, bytesV1, 'gen-v1');
+      const crash = crashOnRestart();
+      void runProxyUpdate(state.base(v2, bytesV2, crash.restartProxy));
+      await crash.reached;
+      await rm(state.readyFile, { force: true });
+      if (marker) await writeFile(state.readyFile, marker);
+
+      const rollbackRestart = structuredRestart(state.readyFile, v1.version, 'gen-v1-restored');
+      await expect(runProxyUpdate(state.base(v2, bytesV2, rollbackRestart))).resolves.toEqual({
+        status: 'rolled_back',
+        version: v2.version,
+        sha256: v2.sha256,
+      });
+      expect(rollbackRestart).toHaveBeenCalledOnce();
+      expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v1.sha256}`);
+      expect((await readFile(join(state.stateDir, 'failed-sha256'), 'utf8')).trim()).toBe(
+        v2.sha256
+      );
+      expect(existsSync(journalPath(state.stateDir))).toBe(false);
+    }
+  });
+
+  it('persists phase ready before removing a reconciled journal so a later restart cannot roll it back', async () => {
+    const state = await setupState();
+    await activateBaseline(state, v1, bytesV1, 'gen-v1');
+    const crash = crashOnRestart();
+    void runProxyUpdate(state.base(v2, bytesV2, crash.restartProxy));
+    await crash.reached;
+    await writeFile(state.readyFile, structuredMarker(v2.version, 'gen-v2'));
+
+    const pendingPath = journalPath(state.stateDir);
+    const noRestart = vi.fn(async () => {
+      throw new Error('must not restart during reconciliation');
+    });
+    const recoveryDeps = {
+      ...state.base(v2, bytesV2, noRestart),
+      downloadBytes: vi.fn(async () => {
+        throw new Error('must not redownload a reconciled release');
+      }),
+    };
+
+    fsFault.failRemovePath = pendingPath;
+    await expect(runProxyUpdate(recoveryDeps)).rejects.toThrow('injected journal removal failure');
+    fsFault.failRemovePath = undefined;
+    expect(fsFault.capturedRemoved).toHaveLength(1);
+    expect(JSON.parse(fsFault.capturedRemoved[0]!.contents)).toMatchObject({ phase: 'ready' });
+
+    // The volatile ready marker may be gone on the next startup, but the durable ready journal
+    // must still reconcile instead of rolling the confirmed release back.
+    await rm(state.readyFile, { force: true });
+    await expect(runProxyUpdate(recoveryDeps)).resolves.toEqual({
+      status: 'updated',
+      version: v2.version,
+      sha256: v2.sha256,
+    });
+    expect(noRestart).not.toHaveBeenCalled();
+    expect(recoveryDeps.downloadBytes).not.toHaveBeenCalled();
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v2.sha256}`);
+    expect(await readlink(join(state.stateDir, 'previous'))).toBe(`releases/${v1.sha256}`);
+    expect(existsSync(pendingPath)).toBe(false);
+    expect(existsSync(join(state.stateDir, 'failed-sha256'))).toBe(false);
+  });
+
+  it('reconciles a legacy unphased journal only with a matching structured ready marker', async () => {
+    const state = await setupState();
+    await activateBaseline(state, v1, bytesV1, 'gen-v1');
+    const crash = crashOnRestart();
+    void runProxyUpdate(state.base(v2, bytesV2, crash.restartProxy));
+    await crash.reached;
+    await writeFile(
+      journalPath(state.stateDir),
+      `${JSON.stringify({
+        kind: 'release',
+        version: v2.version,
+        sha256: v2.sha256,
+        target: `releases/${v2.sha256}`,
+        rollbackTarget: `releases/${v1.sha256}`,
+      })}\n`
+    );
+    await writeFile(state.readyFile, structuredMarker(v2.version, 'gen-v2-legacy'));
+
+    const recoverDeps = {
+      ...state.base(v2, bytesV2, state.readyRestart),
+      downloadBytes: vi.fn(async () => {
+        throw new Error('must not redownload a reconciled release');
+      }),
+      restartProxy: vi.fn(async () => {
+        throw new Error('must not restart a reconciled release');
+      }),
+    };
+    await expect(runProxyUpdate(recoverDeps)).resolves.toEqual({
+      status: 'updated',
+      version: v2.version,
+      sha256: v2.sha256,
+    });
+    expect(recoverDeps.restartProxy).not.toHaveBeenCalled();
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v2.sha256}`);
+    expect(existsSync(join(state.stateDir, 'failed-sha256'))).toBe(false);
+
+    // An unstructured legacy marker cannot prove readiness and must roll back.
+    const state2 = await setupState();
+    await activateBaseline(state2, v1, bytesV1, 'gen-v1');
+    const crash2 = crashOnRestart();
+    void runProxyUpdate(state2.base(v2, bytesV2, crash2.restartProxy));
+    await crash2.reached;
+    await writeFile(
+      journalPath(state2.stateDir),
+      `${JSON.stringify({
+        kind: 'release',
+        version: v2.version,
+        sha256: v2.sha256,
+        target: `releases/${v2.sha256}`,
+        rollbackTarget: `releases/${v1.sha256}`,
+      })}\n`
+    );
+    await writeFile(state2.readyFile, '{"ok":true}');
+
+    await expect(
+      runProxyUpdate(state2.base(v2, bytesV2, structuredRestart(state2.readyFile, v1.version, 'g')))
+    ).resolves.toEqual({
+      status: 'rolled_back',
+      version: v2.version,
+      sha256: v2.sha256,
+    });
+    expect(await readlink(join(state2.stateDir, 'current'))).toBe(`releases/${v1.sha256}`);
+    expect((await readFile(join(state2.stateDir, 'failed-sha256'), 'utf8')).trim()).toBe(v2.sha256);
+  });
+
+  it('reconciles an in-place repair whose journal write fails after readiness', async () => {
+    const state = await setupState();
+    await activateBaseline(state, v1, bytesV1, 'gen-v1');
+    await activateBaseline(state, v2, bytesV2, 'gen-v2');
+    await writeFile(join(state.stateDir, 'current', 'stack-proxy.mjs'), 'local corruption');
+
+    const faultRestart = vi.fn(async () => {
+      await writeFile(state.readyFile, structuredMarker(v2.version, 'gen-v2-repaired'));
+      await chmod(state.stateDir, 0o555);
+    });
+    try {
+      await expect(runProxyUpdate(state.base(v2, bytesV2, faultRestart))).rejects.toThrow();
+    } finally {
+      await chmod(state.stateDir, 0o755);
+    }
+    expect(await readFile(join(state.stateDir, 'current', 'stack-proxy.mjs'))).toEqual(bytesV2);
+    expect(existsSync(journalPath(state.stateDir))).toBe(true);
+    expect(existsSync(join(state.stateDir, 'failed-sha256'))).toBe(false);
+
+    const recoveryRestart = vi.fn(async () => {
+      throw new Error('must not restart during reconciliation');
+    });
+    const recoveryDeps = {
+      ...state.base(v2, bytesV2, recoveryRestart),
+      downloadBytes: vi.fn(async () => {
+        throw new Error('must not redownload a reconciled repair');
+      }),
+    };
+    await expect(runProxyUpdate(recoveryDeps)).resolves.toEqual({
+      status: 'updated',
+      version: v2.version,
+      sha256: v2.sha256,
+    });
+    expect(recoveryRestart).not.toHaveBeenCalled();
+    expect(recoveryDeps.downloadBytes).not.toHaveBeenCalled();
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v2.sha256}`);
+    expect(await readlink(join(state.stateDir, 'previous'))).toBe(`releases/${v1.sha256}`);
+    expect(existsSync(journalPath(state.stateDir))).toBe(false);
+    expect(existsSync(join(state.stateDir, 'failed-sha256'))).toBe(false);
+  });
+
+  it('reconciles a baked revert whose journal write fails after readiness without restoring release', async () => {
+    const state = await setupState();
+    await activateBaseline(state, v1, bytesV1, 'gen-v1');
+
+    const faultRestart = vi.fn(async () => {
+      await writeFile(state.readyFile, structuredMarker('baked', 'gen-baked'));
+      await chmod(state.stateDir, 0o555);
+    });
+    try {
+      await expect(runProxyUpdate(state.base('baked', bytesV1, faultRestart))).rejects.toThrow();
+    } finally {
+      await chmod(state.stateDir, 0o755);
+    }
+    expect(existsSync(join(state.stateDir, 'current'))).toBe(false);
+    expect(existsSync(journalPath(state.stateDir))).toBe(true);
+
+    const recoveryRestart = vi.fn(async () => {
+      throw new Error('must not restart during reconciliation');
+    });
+    await expect(runProxyUpdate(state.base('baked', bytesV1, recoveryRestart))).resolves.toEqual({
+      status: 'reverted_to_baked',
+    });
+    expect(recoveryRestart).not.toHaveBeenCalled();
+    expect(existsSync(join(state.stateDir, 'current'))).toBe(false);
+    expect(existsSync(join(state.stateDir, 'previous'))).toBe(false);
+    expect(existsSync(journalPath(state.stateDir))).toBe(false);
+    expect(existsSync(join(state.stateDir, 'failed-sha256'))).toBe(false);
   });
 
   it('retains the journal through a mid-rollback restart failure and recovers before skipping', async () => {

@@ -53,6 +53,7 @@ jest.mock('../../drizzle/migrations', () => {
 });
 
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { MAX_TRACK_LINE_ENTRIES } from '../schemas';
 import {
   AttributionTrackerDO,
   MAX_ATTRIBUTION_EVENT_ROWS,
@@ -507,18 +508,61 @@ describe('attribution target scoping', () => {
 });
 
 describe('attribution write batching and indexes', () => {
-  it('batches line inserts within the SQLite parameter limit and preserves every row', async () => {
+  const hexHash = (seed: number) => seed.toString(16).padStart(40, '0');
+  const line = (line_number: number, seed: number, emptyHash = false) => ({
+    line_number,
+    line_hash: emptyHash ? '' : hexHash(seed),
+  });
+
+  const bothDirectionCases = [
+    {
+      name: 'stores small inputs for both directions',
+      added: [line(0, 1), line(3, 2), line(3, 2)],
+      removed: [line(0, 3, true), line(7, 4)],
+    },
+    {
+      name: 'stores both directions at the chunk boundary',
+      added: Array.from({ length: 33 }, (_, i) => line(i, i + 10)),
+      removed: Array.from({ length: 34 }, (_, i) => line(i + 1, i + 100, i % 3 === 0)),
+    },
+    {
+      name: 'stores both directions at the supported per-direction cap',
+      added: Array.from({ length: MAX_TRACK_LINE_ENTRIES }, (_, i) =>
+        line(i === 0 ? 0 : i % 100, i % 17 === 0 ? 1 : i + 1000)
+      ),
+      removed: Array.from({ length: MAX_TRACK_LINE_ENTRIES }, (_, i) =>
+        line(i % 50, i + 5000, i % 2 === 0)
+      ),
+    },
+  ];
+
+  const singleDirectionCases = [
+    {
+      name: 'stores no line rows for empty directions',
+      added: [],
+      removed: [],
+      expectedQueries: 1,
+    },
+    {
+      name: 'stores added lines with zero line numbers and duplicates',
+      added: [line(0, 1), line(0, 1), line(2, 2)],
+      removed: [],
+      expectedQueries: 2,
+    },
+    {
+      name: 'stores removed lines including empty placeholder hashes',
+      added: [],
+      removed: [line(0, 3, true), line(4, 3, true), line(4, 4)],
+      expectedQueries: 2,
+    },
+  ];
+
+  it.each([
+    ...singleDirectionCases,
+    ...bothDirectionCases.map(item => ({ ...item, expectedQueries: 3 })),
+  ])('$name and preserves every persisted line', async ({ added, removed, expectedQueries }) => {
     const { tracker, ready, database, queryCount } = openTracker();
     await ready;
-
-    const linesAdded = Array.from({ length: 100 }, (_, i) => ({
-      line_number: i + 1,
-      line_hash: `added-${String(i).padStart(40, '0')}`,
-    }));
-    const linesRemoved = Array.from({ length: 40 }, (_, i) => ({
-      line_number: i + 1,
-      line_hash: `removed-${String(i).padStart(40, '0')}`,
-    }));
 
     const before = queryCount();
     const tracked = tracker.trackAttribution({
@@ -527,30 +571,104 @@ describe('attribution write batching and indexes', () => {
       branch: 'main',
       status: 'accepted',
       task_id: 'task-bulk',
-      lines_added: linesAdded,
-      lines_removed: linesRemoved,
+      lines_added: added,
+      lines_removed: removed,
     });
     const queries = queryCount() - before;
 
-    expect(tracked.id).toBe(1);
-    expect(tracked.linesAdded).toBe(100);
-    expect(tracked.linesRemoved).toBe(40);
-    // One metadata insert plus 33-row chunks: 4 for added, 2 for removed.
-    expect(queries).toBe(1 + Math.ceil(100 / 33) + Math.ceil(40 / 33));
+    expect(tracked).toMatchObject({
+      id: 1,
+      user_id: 'user-bulk',
+      organization_id: TARGET_A.organization_id,
+      project_id: TARGET_A.project_id,
+      branch: 'main',
+      file_path: TARGET_A.file_path,
+      status: 'accepted',
+      task_id: 'task-bulk',
+      linesAdded: added.length,
+      linesRemoved: removed.length,
+    });
+    expect(queries).toBe(expectedQueries);
 
-    const storedAdded = database
-      .prepare('SELECT line_number, line_hash FROM lines_added ORDER BY line_number')
-      .all() as SqlRow[];
-    const storedRemoved = database
-      .prepare('SELECT line_number, line_hash FROM lines_removed ORDER BY line_number')
-      .all() as SqlRow[];
-    expect(storedAdded).toHaveLength(100);
-    expect(storedRemoved).toHaveLength(40);
-    expect(storedAdded[0]).toEqual({ line_number: 1, line_hash: linesAdded[0].line_hash });
-    expect(storedAdded[99]).toEqual({ line_number: 100, line_hash: linesAdded[99].line_hash });
-    expect(storedRemoved[39]).toEqual({
-      line_number: 40,
-      line_hash: linesRemoved[39].line_hash,
+    const snapshot = tableSnapshot(database);
+    expect(snapshot.attributions_metadata).toHaveLength(1);
+    expect(snapshot.attributions_metadata[0]).toMatchObject({
+      id: tracked.id,
+      user_id: 'user-bulk',
+      organization_id: TARGET_A.organization_id,
+      project_id: TARGET_A.project_id,
+      branch: 'main',
+      file_path: TARGET_A.file_path,
+      status: 'accepted',
+      task_id: 'task-bulk',
+    });
+    expect(typeof snapshot.attributions_metadata[0].created_at).toBe('string');
+    expect(snapshot.lines_added).toEqual(
+      added.map((entry, index) => ({
+        id: index + 1,
+        attributions_metadata_id: tracked.id,
+        line_number: entry.line_number,
+        line_hash: entry.line_hash,
+      }))
+    );
+    expect(snapshot.lines_removed).toEqual(
+      removed.map((entry, index) => ({
+        id: index + 1,
+        attributions_metadata_id: tracked.id,
+        line_number: entry.line_number,
+        line_hash: entry.line_hash,
+      }))
+    );
+  });
+
+  it('uses the same write-statement count for both directions regardless of line count', async () => {
+    const counts: number[] = [];
+    for (const lines of [1, 33, 34, 100, MAX_TRACK_LINE_ENTRIES]) {
+      const { tracker, ready, queryCount } = openTracker();
+      await ready;
+      const before = queryCount();
+      tracker.trackAttribution({
+        ...TARGET_A,
+        user_id: 'user-constant',
+        branch: 'main',
+        status: 'accepted',
+        task_id: 'task-constant',
+        lines_added: Array.from({ length: lines }, (_, i) => line(i, i + 1)),
+        lines_removed: Array.from({ length: lines }, (_, i) => line(i, i + 1, true)),
+      });
+      counts.push(queryCount() - before);
+    }
+    expect(counts).toEqual([3, 3, 3, 3, 3]);
+  });
+
+  it('rolls back metadata and both line tables when the second direction insert fails', async () => {
+    const { tracker, ready, database, queryCount } = openTracker();
+    await ready;
+    database.exec(`
+      CREATE TRIGGER reject_removed BEFORE INSERT ON lines_removed
+      BEGIN
+        SELECT RAISE(ABORT, 'removed insert failed');
+      END;
+    `);
+
+    const before = queryCount();
+    expect(() =>
+      tracker.trackAttribution({
+        ...TARGET_A,
+        user_id: 'user-rollback',
+        branch: 'main',
+        status: 'accepted',
+        task_id: 'task-rollback',
+        lines_added: [line(1, 1), line(2, 2)],
+        lines_removed: [line(3, 3, true)],
+      })
+    ).toThrow(/removed insert failed/);
+
+    expect(queryCount() - before).toBe(3);
+    expect(tableSnapshot(database)).toEqual({
+      attributions_metadata: [],
+      lines_added: [],
+      lines_removed: [],
     });
   });
 

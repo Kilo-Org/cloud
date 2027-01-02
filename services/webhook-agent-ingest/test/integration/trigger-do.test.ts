@@ -8,7 +8,7 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { eq } from 'drizzle-orm';
 import { describe, it, expect, vi } from 'vitest';
 import { requests, triggerConfig } from '../../src/db/sqlite-schema';
-import type { TriggerDO } from '../../src/dos/TriggerDO';
+import { CONFIG_MEMO_TTL_MS, type TriggerDO } from '../../src/dos/TriggerDO';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { validateWebhookBody } from '@kilocode/worker-utils/webhook-body-validation';
 import {
@@ -2097,6 +2097,182 @@ describe('TriggerDO', () => {
       await expect(stub.exists()).resolves.toBe(false);
       await expect(stub.listRequests()).resolves.toEqual({ requests: [] });
     });
+  });
+});
+
+describe('trigger config memoization', () => {
+  const namespace = 'user/config-memo';
+
+  function triggerStub(triggerId: string) {
+    return env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${namespace}/${triggerId}`));
+  }
+
+  function selectSpyFor(instance: TriggerDO) {
+    const db = (instance as unknown as { db: { select: (...args: unknown[]) => unknown } }).db;
+    return vi.spyOn(db, 'select');
+  }
+
+  it('answers exists from a lightweight trigger_id read even when full config parsing fails', async () => {
+    const triggerId = 'lightweight-exists';
+    const stub = triggerStub(triggerId);
+    await stub.configure(namespace, triggerId, {
+      promptTemplate: 'Process {{body}}',
+      bodySchema: { type: 'object', properties: { event: { type: 'string' } } },
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      drizzle(state.storage)
+        .update(triggerConfig)
+        .set({ sandbox_allocation: 'not-a-sandbox-allocation' })
+        .run();
+    });
+
+    const result = await runInDurableObject(stub, async instance => {
+      const selectSpy = selectSpyFor(instance);
+      try {
+        const exists = await instance.exists();
+        const existsCalls = selectSpy.mock.calls.length;
+        const existsArgs = selectSpy.mock.calls[0]?.[0];
+        await expect(instance.getConfig()).rejects.toThrow();
+        await expect(instance.getConfig()).rejects.toThrow();
+        return { exists, existsCalls, existsArgs, totalCalls: selectSpy.mock.calls.length };
+      } finally {
+        selectSpy.mockRestore();
+      }
+    });
+
+    expect(result.exists).toBe(true);
+    expect(result.existsCalls).toBe(1);
+    expect(result.existsArgs).toEqual({ triggerId: triggerConfig.trigger_id });
+    expect(result.totalCalls).toBe(3);
+  });
+
+  it('reuses the memo across repeated getConfig and warm exists calls', async () => {
+    const triggerId = 'memo-hits';
+    const stub = triggerStub(triggerId);
+    await stub.configure(namespace, triggerId, {
+      promptTemplate: 'Process {{body}}',
+      bodySchema: {
+        type: 'object',
+        properties: {
+          nested: {
+            type: 'object',
+            properties: { values: { type: 'array', items: { type: 'string' } } },
+          },
+        },
+      },
+    });
+
+    const result = await runInDurableObject(stub, async instance => {
+      const configMemo = (instance as unknown as { configMemo?: unknown }).configMemo;
+      const selectSpy = selectSpyFor(instance);
+      try {
+        const first = await instance.getConfig();
+        const afterFirst = selectSpy.mock.calls.length;
+        const second = await instance.getConfig();
+        const exists = await instance.exists();
+        return {
+          configMemoBeforeRead: configMemo,
+          first,
+          secondIsSameRef: first === second,
+          exists,
+          afterFirst,
+          afterAll: selectSpy.mock.calls.length,
+        };
+      } finally {
+        selectSpy.mockRestore();
+      }
+    });
+
+    expect(result.configMemoBeforeRead).toBeUndefined();
+    expect(result.first).not.toBeNull();
+    expect(result.secondIsSameRef).toBe(true);
+    expect(result.exists).toBe(true);
+    expect(result.afterFirst).toBe(1);
+    expect(result.afterAll).toBe(1);
+  });
+
+  it('invalidates the memo after configure and updateConfig writes', async () => {
+    const triggerId = 'memo-write-invalidation';
+    const stub = triggerStub(triggerId);
+
+    await stub.configure(namespace, triggerId, { promptTemplate: 'First' });
+    expect((await stub.getConfig())?.promptTemplate).toBe('First');
+
+    await stub.configure(namespace, triggerId, { promptTemplate: 'Second' });
+    await runInDurableObject(stub, async instance => {
+      expect((instance as unknown as { configMemo?: unknown }).configMemo).toBeUndefined();
+    });
+    expect((await stub.getConfig())?.promptTemplate).toBe('Second');
+
+    await stub.updateConfig({ promptTemplate: 'Third' });
+    await runInDurableObject(stub, async instance => {
+      expect((instance as unknown as { configMemo?: unknown }).configMemo).toBeUndefined();
+    });
+    expect((await stub.getConfig())?.promptTemplate).toBe('Third');
+  });
+
+  it('invalidates the memo when an alarm records scheduling progress', async () => {
+    const triggerId = 'memo-alarm-invalidation';
+    const stub = triggerStub(triggerId);
+    await stub.configure(namespace, triggerId, {
+      promptTemplate: 'Run',
+      activationMode: 'scheduled',
+      cronExpression: '* * * * *',
+    });
+    expect((await stub.getConfig())?.lastScheduledAt).toBeNull();
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    try {
+      await runInDurableObject(stub, async instance => {
+        await instance.alarm();
+      });
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    expect((await stub.getConfig())?.lastScheduledAt).toEqual(expect.any(String));
+  });
+
+  it('invalidates the memo on deleteTrigger', async () => {
+    const triggerId = 'memo-delete-invalidation';
+    const stub = triggerStub(triggerId);
+    await stub.configure(namespace, triggerId, { promptTemplate: 'Delete me' });
+    expect(await stub.getConfig()).not.toBeNull();
+
+    await stub.deleteTrigger();
+
+    await runInDurableObject(stub, async instance => {
+      expect((instance as unknown as { configMemo?: unknown }).configMemo).toBeUndefined();
+    });
+    expect(await stub.getConfig()).toBeNull();
+    expect(await stub.exists()).toBe(false);
+  });
+
+  it('expires the memo after CONFIG_MEMO_TTL_MS without sleeping', async () => {
+    const triggerId = 'memo-ttl-expiry';
+    const stub = triggerStub(triggerId);
+    await stub.configure(namespace, triggerId, { promptTemplate: 'Before expiry' });
+
+    const now = 1_800_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      await runInDurableObject(stub, async (instance, state) => {
+        expect((await instance.getConfig())?.promptTemplate).toBe('Before expiry');
+        drizzle(state.storage)
+          .update(triggerConfig)
+          .set({ prompt_template: 'After expiry' })
+          .where(eq(triggerConfig.trigger_id, triggerId))
+          .run();
+
+        nowSpy.mockReturnValue(now + CONFIG_MEMO_TTL_MS - 1);
+        expect((await instance.getConfig())?.promptTemplate).toBe('Before expiry');
+
+        nowSpy.mockReturnValue(now + CONFIG_MEMO_TTL_MS);
+        expect((await instance.getConfig())?.promptTemplate).toBe('After expiry');
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
 

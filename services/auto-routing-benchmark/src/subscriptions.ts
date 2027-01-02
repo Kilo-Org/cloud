@@ -743,18 +743,24 @@ export async function readPlatformSubscriptionPublishHold(
   return platformSubscriptionPublishHold(snapshot, readyPairs, claimablePairs);
 }
 
-export async function servingSubscriptionSnapshot(
+export type ReadyCurrentProfileRow = {
+  model: string;
+  variant: string;
+  run_id: string | null;
+};
+
+export async function servingSubscriptionSnapshotWithReadyProfiles(
   db: D1Database,
   config: BenchmarkConfig,
   owner: SubscriptionOwner
-): Promise<SubscriptionSnapshot> {
+): Promise<{ snapshot: SubscriptionSnapshot; readyRows: ReadyCurrentProfileRow[] }> {
   let platformOwner: PlatformSubscriptionOwner | null = null;
   if (owner.ownerType === 'platform') {
     assertPlatformSubscriptionOwner(owner);
     platformOwner = owner;
   }
   const row = await readRow(db, config.router, owner);
-  if (!row) return [];
+  if (!row) return { snapshot: [], readyRows: [] };
   const stored = StoredSnapshotSchema.parse(JSON.parse(row.snapshot));
   const snapshot = stored.entries;
   const candidates = snapshotPairs(snapshot);
@@ -805,5 +811,13 @@ export async function servingSubscriptionSnapshot(
     if (!(await replaceSnapshot(db, config.router, platformOwner, row, promoted, stored)))
       throw new Error('Benchmark subscriptions changed during table assembly.');
   }
-  return promoted;
+  return { snapshot: promoted, readyRows: ready };
+}
+
+export async function servingSubscriptionSnapshot(
+  db: D1Database,
+  config: BenchmarkConfig,
+  owner: SubscriptionOwner
+): Promise<SubscriptionSnapshot> {
+  return (await servingSubscriptionSnapshotWithReadyProfiles(db, config, owner)).snapshot;
 }

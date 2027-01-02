@@ -1,8 +1,9 @@
 import { Content, Portal, Root } from '@rn-primitives/dialog';
-import { useCallback, useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { Keyboard, Pressable, View } from 'react-native';
 
 import { DestructiveConfirmDialog } from '@/components/destructive-confirm-dialog';
+import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { useModalSurfaceHold } from '@/lib/modal-surface-veil';
 import { cn } from '@/lib/utils';
 
@@ -24,6 +25,9 @@ type DialogCardProps = {
   children: React.ReactNode;
 };
 
+/** Hides dormant portal content without unmounting it, so drafts survive. */
+const HIDDEN_CONTENT_STYLE = { opacity: 0 } as const;
+
 /**
  * A form in a card, over a dimmed app. Dismissing is the caller's, and the card
  * hosts arbitrary content: use this for a dialog that is not a confirm — a
@@ -39,22 +43,54 @@ export function DialogCard({
   placement = 'centred',
   children,
 }: Readonly<DialogCardProps>) {
+  const appUnlocked = useAppUnlocked();
+  // DialogCard renders through the app-root PortalHost, outside the scene
+  // wrapper that App Lock hides. Keep the portal mounted but hidden while
+  // locked: unmounting it would drop drafts held in uncontrolled fields inside
+  // the children, while hiding it keeps the unlock screen interactive and the
+  // modal veil released.
+  return (
+    <PresentedDialogCard onClose={onClose} placement={placement} appUnlocked={appUnlocked}>
+      {children}
+    </PresentedDialogCard>
+  );
+}
+
+function PresentedDialogCard({
+  onClose,
+  placement = 'centred',
+  appUnlocked,
+  children,
+}: Readonly<DialogCardProps & { appUnlocked: boolean }>) {
   // A portal card renders inside the app window, so the screen it covers must be
   // taken out of the app's own tree by the root: Android ignores
-  // `accessibilityViewIsModal`, which is set on the card's content below.
-  useModalSurfaceHold();
+  // `accessibilityViewIsModal`, which is set on the card's content below. Hold
+  // the veil only while presented: the lock screen lives in the covered tree.
+  useModalSurfaceHold(appUnlocked);
+  // Keep mounted fields from staying first responder while hidden: a focused
+  // input can otherwise keep or raise the keyboard over the unlock screen and
+  // still receive typing or a submit key. Children stay mounted so drafts hold.
+  useEffect(() => {
+    if (!appUnlocked) {
+      Keyboard.dismiss();
+    }
+  }, [appUnlocked]);
   return (
     <Root
       open
       onOpenChange={open => {
-        if (!open) {
+        if (!open && appUnlocked) {
           onClose();
         }
       }}
     >
       <Portal>
         <Content
-          accessibilityViewIsModal
+          accessibilityViewIsModal={appUnlocked}
+          accessibilityElementsHidden={!appUnlocked}
+          importantForAccessibility={appUnlocked ? 'auto' : 'no-hide-descendants'}
+          pointerEvents={appUnlocked ? 'auto' : 'none'}
+          style={appUnlocked ? undefined : HIDDEN_CONTENT_STYLE}
           className={cn(
             'absolute inset-0 px-6',
             placement === 'top' ? 'justify-start pt-[25%]' : 'justify-center'

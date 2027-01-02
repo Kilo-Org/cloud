@@ -68,10 +68,15 @@ export function useModalSurfacePresented(): boolean {
 }
 
 /**
- * Holds the veil for as long as the calling component is mounted. Mount a modal
- * surface only while it is open, the way `DialogCard` callers mount
+ * Holds the veil while `active` and the calling component is mounted. Mount a
+ * modal surface only while it is open, the way `DialogCard` callers mount
  * `RenameModal`, so the hold ends with the surface.
  */
-export function useModalSurfaceHold(): void {
-  useLayoutEffect(() => holdModalSurface(), []);
+export function useModalSurfaceHold(active = true): void {
+  useLayoutEffect(() => {
+    if (!active) {
+      return undefined;
+    }
+    return holdModalSurface();
+  }, [active]);
 }

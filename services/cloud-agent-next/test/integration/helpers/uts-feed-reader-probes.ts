@@ -149,6 +149,12 @@ export class FeedReadsDownProbe extends WorkerEntrypoint {
  */
 const READER_CALLS = { head: 0, bootstrap: 0 };
 
+/** The deployed gate methods, typed explicitly for the counting wrapper to call. */
+const baseReader = FeedReader.prototype as unknown as {
+  head(this: FeedReader, options?: unknown, auth?: unknown): Promise<FeedReaderHead>;
+  bootstrap(this: FeedReader, options?: unknown, auth?: unknown): Promise<FeedReaderBootstrap>;
+};
+
 /**
  * The feed Worker's own `FeedReader` entrypoint, bound locally with this Worker's
  * `props.caller`, so the suite exercises the deployed reader's gate rather than a copy of it.
@@ -160,13 +166,13 @@ export class ProductionFeedReader extends FeedReader {
   }
 
   async head(options?: unknown, auth?: unknown): Promise<FeedReaderHead> {
-    const answer = await super.head(options, auth);
+    const answer = await baseReader.head.call(this, options, auth);
     if (answer.status !== 'refused') READER_CALLS.head += 1;
     return answer;
   }
 
   async bootstrap(options?: unknown, auth?: unknown): Promise<FeedReaderBootstrap> {
-    const answer = await super.bootstrap(options, auth);
+    const answer = await baseReader.bootstrap.call(this, options, auth);
     if (answer.status !== 'refused') READER_CALLS.bootstrap += 1;
     return answer;
   }

@@ -678,7 +678,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
     expect(row?.state).toBe('failed');
     // Containment off must not resolve a containment proxy container, which the
     // e2e Worker does not bind, and must not fall back to a native user token.
-    expect(row?.grant?.containmentEnabled).toBeUndefined();
+    expect(row?.grant).toBeNull();
     expect(provider.intents).toHaveLength(0);
     expect(JSON.stringify(row)).not.toContain(NATIVE_KILO_TOKEN);
   });

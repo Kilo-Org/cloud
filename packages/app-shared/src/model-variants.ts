@@ -9,17 +9,10 @@
  * legacy list for the old clients (`providers/legacy-variants.ts`).
  */
 
-export const REASONING_EFFORTS = [
-  'none',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-] as const;
+import { EFFORTS, type Effort } from '../../harness-sdk/src/core/effort';
 
-export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+export const REASONING_EFFORTS = EFFORTS;
+export type ReasoningEffort = Effort;
 
 export * from './model-catalog-schemas';
 export * from './model-favorites';

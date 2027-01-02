@@ -635,6 +635,20 @@ const TRAILING_PUNCTUATION_WITH_CONTINUATION = String.raw`[.,;:!]${URL_CONTINUAT
 
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+const defaultPortForProtocol = (protocol: string): string | undefined => {
+  switch (protocol) {
+    case 'http:': {
+      return '80';
+    }
+    case 'https:': {
+      return '443';
+    }
+    default: {
+      return undefined;
+    }
+  }
+};
+
 const addUrlReplacements = (replacements: Map<string, string>, candidate: string): void => {
   if (candidate === '') {
     return;
@@ -645,11 +659,22 @@ const addUrlReplacements = (replacements: Map<string, string>, candidate: string
   }
   const candidates = new Set([candidate]);
   try {
-    // The browser normalizes URLs (root slash, host case, default port), so an
-    // error message can spell the same page differently from the tab URL.
-    candidates.add(new URL(candidate).href);
+    // The browser normalizes URLs (root slash, host case, default port).
+    // An error message can therefore spell the same page differently from the tab URL.
+    const normalizedUrl = new URL(candidate);
+    candidates.add(normalizedUrl.href);
+    const defaultPort = defaultPortForProtocol(normalizedUrl.protocol);
+    if (defaultPort !== undefined && normalizedUrl.port === '') {
+      const credentials =
+        normalizedUrl.username === '' && normalizedUrl.password === ''
+          ? ''
+          : `${normalizedUrl.username}${normalizedUrl.password === '' ? '' : `:${normalizedUrl.password}`}@`;
+      candidates.add(
+        `${normalizedUrl.protocol}//${credentials}${normalizedUrl.hostname}:${defaultPort}${normalizedUrl.pathname}${normalizedUrl.search}${normalizedUrl.hash}`
+      );
+    }
   } catch {
-    // Not an absolute URL; the literal candidate is the only form to match.
+    // A malformed URL only contributes its literal candidate.
   }
   for (const value of candidates) {
     const hashIndex = value.indexOf('#');

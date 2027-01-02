@@ -834,6 +834,22 @@ describe('runWorkflow function', () => {
     ).toBe('Could not read https://shop.example.com/page');
   });
 
+  it('shortens a default-port URL when the error omits the default port', () => {
+    const url = 'https://shop.example.com:443/page?page=2#frag';
+
+    expect(
+      shortenUrlInMessage('Could not read https://shop.example.com/page?page=2#frag', url)
+    ).toBe('Could not read https://shop.example.com/page');
+  });
+
+  it('shortens a URL with an explicit default port when the tab URL omits the port', () => {
+    const url = 'https://shop.example.com/page?page=2#frag';
+
+    expect(
+      shortenUrlInMessage('Could not read https://shop.example.com:443/page?page=2#frag', url)
+    ).toBe('Could not read https://shop.example.com/page');
+  });
+
   it('shortens both the current page and navigation target in a navigation failure error', async () => {
     const workflow = await buildApprovedWorkflow();
     const pageUrl = 'https://shop.example.com/page?page=2#frag';

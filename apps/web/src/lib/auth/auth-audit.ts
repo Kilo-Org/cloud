@@ -15,6 +15,7 @@ import {
   clientIpFromHeaders,
   routeFromHeaders,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
+import { readBoundedErrorBody } from '@kilocode/web-shared/lib/ai-gateway/bounded-error-body';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
@@ -235,7 +236,7 @@ export function authAuditErrorCode(error: unknown): string {
 /** The `error` code a refused JSON response carries, else `http_<status>`. */
 async function responseFailureCode(response: Response): Promise<string> {
   try {
-    const body: unknown = await response.clone().json();
+    const body: unknown = await readBoundedErrorBody(response.clone());
     if (body && typeof body === 'object' && 'error' in body && typeof body.error === 'string') {
       const code = authAuditCode(body.error);
       if (code) return code;

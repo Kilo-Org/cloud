@@ -3,6 +3,7 @@ import 'server-only';
 import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
+import { readBoundedErrorBody } from '@kilocode/web-shared/lib/ai-gateway/bounded-error-body';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import { SESSION_INGEST_UNAVAILABLE_ERROR_NAME } from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
 import { sessionIngestCredentialRetryAfterSeconds } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
@@ -1456,12 +1457,7 @@ export async function deleteSession(
           'worktree_deleting',
         ]),
       })
-      .safeParse(
-        await response
-          .clone()
-          .json()
-          .catch(() => null)
-      );
+      .safeParse(await readBoundedErrorBody(response.clone()));
     if (parsed.success) {
       // A repeated write-write race is an upstream condition, not a workspace
       // conflict: the caller retries the same delete.

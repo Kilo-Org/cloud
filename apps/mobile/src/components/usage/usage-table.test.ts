@@ -359,6 +359,119 @@ describe('usage breakdown query params', () => {
     expect(parsed).toEqual({ ...providerParams, dimension: 'inferenceProvider' });
   });
 
+  it('replays saved N-1 provider filter URLs with canonical output', () => {
+    const legacyJson = JSON.stringify({
+      providers: ['bedrock'],
+      excludedProviders: ['openai'],
+      models: ['acme/model'],
+    });
+    const expectedFilters = {
+      ...clearUsageFilters(),
+      inferenceProviders: ['bedrock'],
+      excludedInferenceProviders: ['openai'],
+      models: ['acme/model'],
+    };
+    for (const filters of [legacyJson, encodeURIComponent(legacyJson)]) {
+      const parsed = parseUsageBreakdownQuery({ range: '90d', dimension: 'provider', filters });
+      expect(parsed).toEqual({
+        range: '90d',
+        dimension: 'inferenceProvider',
+        filters: expectedFilters,
+      });
+      const upgraded = serializeUsageBreakdownQuery(parsed);
+      expect(parseSerialized(upgraded)).toEqual(parsed);
+      expect(upgraded).toContain('dimension=inferenceProvider');
+      expect(upgraded).not.toContain('dimension=provider');
+      const serializedFilters = JSON.parse(
+        new URLSearchParams(upgraded).get('filters') ?? '{}'
+      ) as Record<string, unknown>;
+      expect(serializedFilters).toMatchObject({
+        inferenceProviders: ['bedrock'],
+        excludedInferenceProviders: ['openai'],
+        models: ['acme/model'],
+      });
+      expect(serializedFilters).not.toHaveProperty('providers');
+      expect(serializedFilters).not.toHaveProperty('excludedProviders');
+    }
+  });
+
+  it('merges mixed canonical and legacy provider filters with canonical precedence', () => {
+    const cases = [
+      {
+        payload: { providers: ['legacy'], excludedInferenceProviders: ['openai'] },
+        expected: { inferenceProviders: ['legacy'], excludedInferenceProviders: ['openai'] },
+      },
+      {
+        payload: { inferenceProviders: ['bedrock'], excludedProviders: ['legacy'] },
+        expected: { inferenceProviders: ['bedrock'], excludedInferenceProviders: ['legacy'] },
+      },
+      {
+        payload: { providers: ['legacy'], inferenceProviders: [] },
+        expected: { inferenceProviders: [] },
+      },
+      {
+        payload: { excludedProviders: ['legacy'], excludedInferenceProviders: [] },
+        expected: { excludedInferenceProviders: [] },
+      },
+      {
+        payload: { providers: ['legacy'], inferenceProviders: ['canonical'] },
+        expected: { inferenceProviders: ['canonical'] },
+      },
+    ];
+    for (const { payload, expected } of cases) {
+      expect(parseFilters(JSON.stringify(payload))).toEqual({
+        ...clearUsageFilters(),
+        ...expected,
+      });
+    }
+  });
+
+  it('rejects malformed legacy provider filter payloads', () => {
+    const malformed = ['{"providers":"bedrock"}', '{"excludedProviders":[123]}'].flatMap(
+      payload => [payload, encodeURIComponent(payload)]
+    );
+    expect(malformed.map(filters => parseFilters(filters))).toEqual(
+      malformed.map(() => clearUsageFilters())
+    );
+  });
+
+  it('replays HEAD canonical provider URLs through a legacy-tolerant reader', () => {
+    const query = serializeUsageBreakdownQuery(providerParams);
+    const search = new URLSearchParams(query);
+    expect(search.get('dimension')).toBe('inferenceProvider');
+    expect(search.get('dimension')).not.toBe('provider');
+    const serializedFilters = JSON.parse(search.get('filters') ?? '{}') as Record<string, unknown>;
+    expect(serializedFilters).toEqual({
+      inferenceProviders: ['bedrock'],
+      excludedInferenceProviders: ['openai'],
+    });
+    expect(serializedFilters).not.toHaveProperty('providers');
+    expect(serializedFilters).not.toHaveProperty('excludedProviders');
+    expect(parseSerialized(query)).toEqual(providerParams);
+
+    const legacyTolerantReader = (record: Record<string, unknown>) => ({
+      include: record.inferenceProviders ?? record.providers ?? [],
+      exclude: record.excludedInferenceProviders ?? record.excludedProviders ?? [],
+    });
+    expect(legacyTolerantReader(serializedFilters)).toEqual({
+      include: ['bedrock'],
+      exclude: ['openai'],
+    });
+
+    const href = buildUsageBreakdownHref({ kind: 'personal' }, providerParams);
+    if (typeof href !== 'string') {
+      throw new Error('Expected personal usage breakdown href to be a string');
+    }
+    const hrefFilters = JSON.parse(
+      new URLSearchParams(href.split('?')[1] ?? '').get('filters') ?? '{}'
+    ) as Record<string, unknown>;
+    expect(hrefFilters).toEqual({
+      inferenceProviders: ['bedrock'],
+      excludedInferenceProviders: ['openai'],
+    });
+    expect(href).not.toContain('providers=');
+  });
+
   it('handles literal and malformed percent sequences in filters', () => {
     const pctFilters = { ...clearUsageFilters(), models: ['100%'], excludedModels: ['50%20off'] };
     const filtersJson = JSON.stringify({ models: ['100%'], excludedModels: ['50%20off'] });

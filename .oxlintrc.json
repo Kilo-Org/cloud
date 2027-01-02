@@ -769,11 +769,24 @@
       // read through bounded stream helpers so a large or slow upstream body
       // cannot buffer unbounded bytes.
       "files": [
+        "services/auto-routing-benchmark/src/**/*.ts",
         "services/cloud-agent-next/src/**/*.ts",
         "services/git-token-service/src/**/*.ts",
         "services/uts/src/**/*.ts"
       ],
       "excludeFiles": [
+        "services/auto-routing-benchmark/src/bench-runner-container.ts",
+        "services/auto-routing-benchmark/src/benchmark-token.ts",
+        "services/auto-routing-benchmark/src/case-inference.ts",
+        "services/auto-routing-benchmark/src/cli-runner.ts",
+        "services/auto-routing-benchmark/src/decider-judge.ts",
+        "services/auto-routing-benchmark/src/executable-models.ts",
+        "services/auto-routing-benchmark/src/paid-benchmark-test-harness.ts",
+        "services/auto-routing-benchmark/src/paid-billing.ts",
+        "services/auto-routing-benchmark/src/platform-models.ts",
+        "services/auto-routing-benchmark/src/system-optimal.ts",
+        "services/auto-routing-benchmark/src/probe/executor.ts",
+        "services/auto-routing-benchmark/src/scoreboard/offline-sweep.ts",
         "**/*.test.ts",
         "**/*.test.tsx",
         "**/__tests__/**/*.ts",

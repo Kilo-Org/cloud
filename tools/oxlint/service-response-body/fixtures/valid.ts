@@ -106,6 +106,39 @@ async function locallyDefinedPostWeb(): Promise<unknown> {
   return posted.response.json();
 }
 
+const localStubFetch = (async (_url: string) => ({
+  json: async () => ({ local: true }),
+})) as unknown as typeof fetch;
+
+async function parameterDefaultedToLocalStub(
+  url: string,
+  fetchImpl: typeof fetch = localStubFetch
+): Promise<unknown> {
+  const response = await fetchImpl(url);
+  return response.json();
+}
+
+async function destructuredDefaultToLocalStub(options: {
+  fetchImpl?: typeof fetch;
+}): Promise<unknown> {
+  const { fetchImpl = localStubFetch } = options;
+  const response = await fetchImpl('https://example.invalid/');
+  return response.json();
+}
+
+async function injectedNonFetchCallback(
+  fetchSomething: (url: string) => Promise<{ json(): Promise<unknown> }>,
+  url: string
+): Promise<unknown> {
+  const response = await fetchSomething(url);
+  return response.json();
+}
+
+async function unDefaultedFetcherParameter(url: string, fetcher: typeof fetch): Promise<unknown> {
+  const response = await fetcher(url);
+  return response.json();
+}
+
 export {
   boundedReads,
   cancellationAndStreams,
@@ -117,6 +150,10 @@ export {
   readProvidedThroughHelper,
   readsLocallyCreatedHelper,
   staticResponse,
+  parameterDefaultedToLocalStub,
+  destructuredDefaultToLocalStub,
+  injectedNonFetchCallback,
+  unDefaultedFetcherParameter,
   thenCallbackOfNonFetchPromise,
   thenNullAndCatchOfNonFetchPromise,
   thenPassThroughOfNonFetchPromise,

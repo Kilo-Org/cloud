@@ -1,8 +1,11 @@
 import { storage } from '#imports';
 import type { JSX } from 'react';
 import { useCallback } from 'react';
-import { loadWebMcpSettings, saveWebMcpSettings } from '@/src/shared/web-mcp-settings';
-import { DEFAULT_WEB_MCP_SETTINGS } from '@/src/shared/web-mcp-settings';
+import {
+  DEFAULT_WEB_MCP_SETTINGS,
+  loadWebMcpSettings,
+  saveWebMcpSettings,
+} from '@/src/shared/web-mcp-settings';
 import { useOptimisticSettings } from './use-optimistic-settings';
 import { SettingsToggle } from './workflow-settings';
 

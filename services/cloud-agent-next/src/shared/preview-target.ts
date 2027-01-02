@@ -20,21 +20,22 @@ export type PreviewTarget = z.infer<typeof previewTargetSchema>;
 
 /**
  * Canonical `getPreviewOptions` request: one flat preview target plus an
- * optional organization UUID, with unknown keys rejected.
+ * optional organization UUID, with unknown keys rejected. The union is
+ * JSON-Schema-representable, so the MCP catalog preserves the exactly-one
+ * target contract instead of dropping a refinement.
  */
-export const previewOptionsInputSchema = z
-  .strictObject({
-    worktreeId: PreviewWorktreeTargetIdSchema.optional(),
-    cloudAgentSessionId: PreviewWorkspaceTargetIdSchema.optional(),
+export const previewOptionsInputSchema = z.union([
+  z.strictObject({
+    worktreeId: PreviewWorktreeTargetIdSchema,
+    cloudAgentSessionId: z.never().optional(),
     organizationId: canonicalOrganizationUuidSchema.optional(),
-  })
-  .superRefine((input, ctx) => {
-    const hasWorktree = input.worktreeId !== undefined;
-    const hasSession = input.cloudAgentSessionId !== undefined;
-    if (hasWorktree === hasSession) {
-      ctx.addIssue({ code: 'custom', message: 'Expected exactly one preview target' });
-    }
-  });
+  }),
+  z.strictObject({
+    cloudAgentSessionId: PreviewWorkspaceTargetIdSchema,
+    worktreeId: z.never().optional(),
+    organizationId: canonicalOrganizationUuidSchema.optional(),
+  }),
+]);
 
 /** Canonical `getPreviewOptions` Worker response. */
 export const workerPreviewOptionsSchema = z.discriminatedUnion('enabled', [

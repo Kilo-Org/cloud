@@ -1454,6 +1454,20 @@ describe('preview target schemas', () => {
     ).toBe(true);
   });
 
+  it('requires exactly one preview target', () => {
+    expect(basePreviewOptionsNextSchema.safeParse({}).success).toBe(false);
+    expect(
+      basePreviewOptionsNextSchema.safeParse({
+        worktreeId: WORKTREE_ID,
+        cloudAgentSessionId: WORKSPACE_ID,
+      }).success
+    ).toBe(false);
+    expect(basePreviewOptionsNextSchema.safeParse({ worktreeId: WORKTREE_ID }).success).toBe(true);
+    expect(
+      basePreviewOptionsNextSchema.safeParse({ cloudAgentSessionId: WORKSPACE_ID }).success
+    ).toBe(true);
+  });
+
   it('rejects unknown keys and canonicalizes uppercase organization ids', () => {
     expect(
       basePreviewOptionsNextSchema.safeParse({

@@ -46,7 +46,7 @@ describe('getPreviewOptions', () => {
       caller.getPreviewOptions({
         cloudAgentSessionId: SESSION_ID,
         worktreeId: WORKTREE_ID,
-      })
+      } as never)
     ).rejects.toThrow();
   });
 

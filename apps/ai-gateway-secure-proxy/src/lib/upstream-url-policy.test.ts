@@ -12,7 +12,7 @@ import type { AddressInfo, LookupFunction } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TLSSocket } from 'node:tls';
-import { gzipSync } from 'node:zlib';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CredentialAdmission from './credential-admission';
 import { createSecureProxyHandler } from './secure-proxy';
@@ -542,6 +542,152 @@ describe('pinnedHttpsRequest end-to-end TLS wire behavior', () => {
     }
   });
 
+  it('decodes stacked Content-Encoding codings in reverse order and strips upstream encoding headers', async () => {
+    const payload = JSON.stringify({ stacked: true });
+    const upstream = await startHttpsServer((req, res) => {
+      if (req.url === '/gzip-br') {
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'content-encoding': 'gzip, br',
+        });
+        res.end(brotliCompressSync(gzipSync(Buffer.from(payload))));
+        return;
+      }
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'content-encoding': 'br, identity, gzip',
+      });
+      res.end(gzipSync(brotliCompressSync(Buffer.from(payload))));
+    });
+
+    try {
+      const gzipBr = await pinnedHttpsRequest(
+        rawPinnedRequest(upstream.port, new AbortController().signal, '/gzip-br'),
+        loopbackTlsFactory(PUBLIC_IPV4, {})
+      );
+      expect(gzipBr.headers.get('content-encoding')).toBeNull();
+      expect(gzipBr.headers.get('content-length')).toBeNull();
+      await expect(gzipBr.json()).resolves.toEqual({ stacked: true });
+
+      const handler = createSecureProxyHandler({
+        waitUntil: () => {},
+        resolveHostAddresses: async () => [PUBLIC_IPV4],
+        sendUpstreamRequest: req => pinnedHttpsRequest(req, loopbackTlsFactory(PUBLIC_IPV4, {})),
+      });
+      const response = await handler(
+        new Request('https://secure-proxy.example.com/api/proxy', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            kilo_secure_proxy: {
+              url: `https://${TLS_HOST}:${upstream.port}/br-identity-gzip`,
+              headers: {},
+            },
+          }),
+        })
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-encoding')).toBe('identity');
+      await expect(response.json()).resolves.toEqual({ stacked: true });
+    } finally {
+      await upstream.close();
+    }
+  });
+
+  it('strips content-encoding and content-length when unwrapping a single coding', async () => {
+    const upstream = await startHttpsServer((_req, res) => {
+      const compressed = gzipSync(Buffer.from(JSON.stringify({ decoded: true })));
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'content-encoding': 'gzip',
+        'content-length': String(compressed.byteLength),
+      });
+      res.end(compressed);
+    });
+
+    try {
+      const response = await pinnedHttpsRequest(
+        rawPinnedRequest(upstream.port),
+        loopbackTlsFactory(PUBLIC_IPV4, {})
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-encoding')).toBeNull();
+      expect(response.headers.get('content-length')).toBeNull();
+      await expect(response.json()).resolves.toEqual({ decoded: true });
+    } finally {
+      await upstream.close();
+    }
+  });
+
+  it.each(['compress', 'zstd', 'unknown-coding', 'gzip, unknown-coding'])(
+    'rejects unsupported or mixed Content-Encoding %s before decoding',
+    async coding => {
+      const upstream = await startHttpsServer((_req, res) => {
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'content-encoding': coding,
+        });
+        res.end('raw-bytes');
+      });
+
+      try {
+        await expect(
+          pinnedHttpsRequest(rawPinnedRequest(upstream.port), loopbackTlsFactory(PUBLIC_IPV4, {}))
+        ).rejects.toThrow(TypeError);
+
+        const handler = createSecureProxyHandler({
+          waitUntil: () => {},
+          resolveHostAddresses: async () => [PUBLIC_IPV4],
+          sendUpstreamRequest: req => pinnedHttpsRequest(req, loopbackTlsFactory(PUBLIC_IPV4, {})),
+        });
+        const response = await handler(
+          new Request('https://secure-proxy.example.com/api/proxy', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              kilo_secure_proxy: { url: `https://${TLS_HOST}:${upstream.port}/v1`, headers: {} },
+            }),
+          })
+        );
+        expect(response.status).toBe(502);
+        await expect(response.json()).resolves.toEqual({ error: 'Upstream request failed' });
+      } finally {
+        await upstream.close();
+      }
+    }
+  );
+
+  it('passes through a null-body status with an unsupported Content-Encoding header', async () => {
+    const incoming = new EventEmitter() as EventEmitter & {
+      rawHeaders: string[];
+      statusCode: number;
+      statusMessage: string;
+      resume: ReturnType<typeof vi.fn>;
+      destroy: ReturnType<typeof vi.fn>;
+    };
+    incoming.rawHeaders = ['content-encoding', 'compress', 'x-test', 'value'];
+    incoming.statusCode = 304;
+    incoming.statusMessage = 'Not Modified';
+    incoming.resume = vi.fn();
+    incoming.destroy = vi.fn();
+
+    const upstream = new EventEmitter() as EventEmitter & {
+      end: (body: Buffer) => void;
+      destroy: ReturnType<typeof vi.fn>;
+    };
+    upstream.end = () => {
+      queueMicrotask(() => upstream.emit('response', incoming));
+    };
+    upstream.destroy = vi.fn();
+
+    const factory: HttpsRequestFactory = () => upstream as unknown as ClientRequest;
+    const response = await pinnedHttpsRequest(rawPinnedRequest(443), factory);
+
+    expect(response.status).toBe(304);
+    expect(response.body).toBeNull();
+    expect(response.headers.get('content-encoding')).toBe('compress');
+  });
+
   it('fails closed if pinnedHttpsRequest is called directly with a non-public IP or HTTP URL', async () => {
     const factory = vi.fn<HttpsRequestFactory>();
 
@@ -580,10 +726,11 @@ describe('pinnedHttpsRequest end-to-end TLS wire behavior', () => {
 
   function rawPinnedRequest(
     port: number,
-    signal: AbortSignal = new AbortController().signal
+    signal: AbortSignal = new AbortController().signal,
+    path = '/v1'
   ): PinnedUpstreamRequest {
     return {
-      url: new URL(`https://${TLS_HOST}:${port}/v1`),
+      url: new URL(`https://${TLS_HOST}:${port}${path}`),
       hostname: TLS_HOST,
       addresses: [PUBLIC_IPV4],
       method: 'POST',

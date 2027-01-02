@@ -277,15 +277,24 @@ function isAllowedWorkspacePackedInput(input) {
 }
 
 function isAllowedMobileTestShardInput(input) {
-  if (!onlyKeys(input, ['kind', 'shard', 'total', 'mode', 'files'])) return false;
+  if (!onlyKeys(input, ['kind', 'shard', 'total', 'mode', 'files', 'guardFiles'])) return false;
   if (!isPositiveInt(input.shard) || !isPositiveInt(input.total) || input.shard > input.total) {
     return false;
   }
   const mode = input.mode ?? 'full';
   if (mode === 'full') {
-    return input.files === undefined && input.total === 24;
+    return input.files === undefined && input.guardFiles === undefined && input.total === 24;
   }
   if (mode !== 'related') return false;
+  const guardFilesValid =
+    input.guardFiles === undefined ||
+    (Array.isArray(input.guardFiles) &&
+      input.guardFiles.every(
+        file =>
+          typeof file === 'string' &&
+          /^apps\/mobile\/.+\.test\.[cm]?[jt]sx?$/.test(file) &&
+          isWellFormedRelativePath(file)
+      ));
   return (
     input.total === MOBILE_RELATED_SHARD_COUNT &&
     Array.isArray(input.files) &&
@@ -296,7 +305,8 @@ function isAllowedMobileTestShardInput(input) {
         typeof file === 'string' &&
         file.startsWith('apps/mobile/src/') &&
         isWellFormedRelativePath(file)
-    )
+    ) &&
+    guardFilesValid
   );
 }
 

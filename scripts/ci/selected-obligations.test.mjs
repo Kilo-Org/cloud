@@ -2276,6 +2276,52 @@ const malformedInputs = [
     /not valid Cloud Agent parts/,
   ],
   ['mobile flag as string', baseInput({ mobile: { mobile: 'true' } }), /mobile\.mobile/],
+  [
+    'mobile related traversal',
+    baseInput({
+      mobile: {
+        mobile: true,
+        lintOnly: false,
+        trpcOnly: false,
+        catalogs: false,
+        forceFull: false,
+        testMode: 'related',
+        testFiles: ['apps/mobile/src/../vitest.config.ts'],
+      },
+    }),
+    /safe source file/,
+  ],
+  [
+    'mobile related unsafe characters',
+    baseInput({
+      mobile: {
+        mobile: true,
+        lintOnly: false,
+        trpcOnly: false,
+        catalogs: false,
+        forceFull: false,
+        testMode: 'related',
+        testFiles: ['apps/mobile/src/a b.ts'],
+      },
+    }),
+    /safe source file/,
+  ],
+  [
+    'mobile related guard traversal',
+    baseInput({
+      mobile: {
+        mobile: true,
+        lintOnly: false,
+        trpcOnly: false,
+        catalogs: false,
+        forceFull: false,
+        testMode: 'related',
+        testFiles: ['apps/mobile/src/lib/case-guard.test.ts'],
+        testGuardFiles: ['apps/mobile/../packages/db/src/index.test.ts'],
+      },
+    }),
+    /safe test file/,
+  ],
   ['extension malformed', baseInput({ extension: { extension: 'true' } }), /extension\.extension/],
   ['priorObligations as string', baseInput({ priorObligations: 'x' }), /priorObligations/],
   [
@@ -2503,8 +2549,8 @@ const malformedInputs = [
 test('strict input corpus size', () => {
   assert.equal(
     malformedInputs.length,
-    51,
-    `expected 51 strict-input cases, defined ${malformedInputs.length}`
+    54,
+    `expected 54 strict-input cases, defined ${malformedInputs.length}`
   );
 });
 

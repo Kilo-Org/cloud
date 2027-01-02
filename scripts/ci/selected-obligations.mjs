@@ -317,6 +317,17 @@ function validateWorkspaceRows(value, name = 'workspaceRows') {
 }
 
 const MOBILE_RELATED_FILE_RE = /^apps\/mobile\/src\/.+\.(?:ts|tsx|js|jsx)$/;
+const MOBILE_GUARD_FILE_RE = /^apps\/mobile\/.+\.test\.[cm]?[jt]sx?$/;
+const MOBILE_SAFE_PATH_RE = /^[A-Za-z0-9._@()[\]/-]+$/;
+
+function isSafeMobileRelatedPath(file, pattern) {
+  return (
+    typeof file === 'string' &&
+    pattern.test(file) &&
+    MOBILE_SAFE_PATH_RE.test(file) &&
+    !file.split('/').includes('..')
+  );
+}
 
 function validateMobile(value) {
   if (value === undefined) return null;
@@ -339,12 +350,24 @@ function validateMobile(value) {
       fail(`mobile.testFiles must hold 1..${MOBILE_RELATED_MAX_FILES} files`);
     }
     for (const [index, file] of mobile.testFiles.entries()) {
-      if (typeof file !== 'string' || !MOBILE_RELATED_FILE_RE.test(file)) {
-        fail(`mobile.testFiles[${index}] must be a source file under apps/mobile/src`);
+      if (!isSafeMobileRelatedPath(file, MOBILE_RELATED_FILE_RE)) {
+        fail(`mobile.testFiles[${index}] must be a safe source file under apps/mobile/src`);
+      }
+    }
+    if (mobile.testGuardFiles !== undefined) {
+      if (!Array.isArray(mobile.testGuardFiles)) {
+        fail('mobile.testGuardFiles must be an array');
+      }
+      for (const [index, file] of mobile.testGuardFiles.entries()) {
+        if (!isSafeMobileRelatedPath(file, MOBILE_GUARD_FILE_RE)) {
+          fail(`mobile.testGuardFiles[${index}] must be a safe test file under apps/mobile`);
+        }
       }
     }
   } else if (mobile.testFiles !== undefined) {
     fail('mobile.testFiles requires mobile.testMode="related"');
+  } else if (mobile.testGuardFiles !== undefined) {
+    fail('mobile.testGuardFiles requires mobile.testMode="related"');
   }
   return mobile;
 }

@@ -24,6 +24,7 @@ import {
   MOBILE_RELATED_MAX_FILES,
   MOBILE_RELATED_SHARD_COUNT,
 } from './full-inventory.mjs';
+import { discoverMobileFsReadingTestPaths } from './mobile-fs-reading-tests.mjs';
 import { logicalId, packMatrix } from './pack-selected-tests.mjs';
 import { isValidCommit } from './resolve-base-sha.mjs';
 import { buildSelectedObligations, validateSelectedObligations } from './selected-obligations.mjs';
@@ -444,10 +445,10 @@ function selectExtension({ policyRoot, changedFiles, event, baseValid, effective
 }
 
 const MOBILE_RELATED_SOURCE_FILE_RE = /^apps\/mobile\/src\/.+\.(?:ts|tsx|js|jsx)$/;
+const MOBILE_GUARD_TEST_FILE_RE = /^apps\/mobile\/.+\.test\.[cm]?[jt]sx?$/;
 
-function relatedMobileTestFiles({ changedFiles, event, baseValid, effectiveFull }) {
-  if (effectiveFull || !baseValid) return null;
-  if (event !== 'pull_request' && event !== 'merge_group') return null;
+function relatedMobileSelection({ changedFiles, event, baseValid, effectiveFull, repoDir }) {
+  if (effectiveFull || !baseValid || event !== 'pull_request') return null;
   if (changedFiles.length === 0 || changedFiles.length > MOBILE_RELATED_MAX_FILES) return null;
   const valid = changedFiles.every(
     file =>
@@ -455,14 +456,30 @@ function relatedMobileTestFiles({ changedFiles, event, baseValid, effectiveFull 
       SAFE_PATH_RE.test(file) &&
       !file.split('/').includes('..')
   );
-  return valid ? [...changedFiles].sort() : null;
+  if (!valid) return null;
+  let guardFiles;
+  try {
+    guardFiles = discoverMobileFsReadingTestPaths(resolve(repoDir, 'apps', 'mobile')).map(
+      path => `apps/mobile/${path}`
+    );
+  } catch {
+    return null;
+  }
+  return { files: [...changedFiles].sort(), guardFiles };
 }
 
-function withMobileRelatedTests(selection, relatedFiles) {
+function withMobileRelatedTests(selection, related) {
   if (!selection.mobile || selection.lintOnly || selection.trpcOnly || selection.forceFull) {
     return selection;
   }
-  return relatedFiles ? { ...selection, testMode: 'related', testFiles: relatedFiles } : selection;
+  return related
+    ? {
+        ...selection,
+        testMode: 'related',
+        testFiles: related.files,
+        testGuardFiles: related.guardFiles,
+      }
+    : selection;
 }
 
 function selectMobile({
@@ -473,6 +490,7 @@ function selectMobile({
   event,
   baseValid,
   effectiveFull,
+  repoDir,
 }) {
   if (effectiveFull) {
     return { mobile: true, lintOnly: false, trpcOnly: false, catalogs: true, forceFull: true };
@@ -480,8 +498,14 @@ function selectMobile({
   if (event === 'push' && !baseSha) {
     return { mobile: true, lintOnly: false, trpcOnly: false, catalogs: false, forceFull: false };
   }
-  const relatedFiles = relatedMobileTestFiles({ changedFiles, event, baseValid, effectiveFull });
-  const selection = value => withMobileRelatedTests(value, relatedFiles);
+  const related = relatedMobileSelection({
+    changedFiles,
+    event,
+    baseValid,
+    effectiveFull,
+    repoDir,
+  });
+  const selection = value => withMobileRelatedTests(value, related);
   const patterns = parseMobilePatterns(policyRoot);
   const catalogs = changedFiles.some(file => patterns.catalogs.test(file));
   const lintOnly =
@@ -1101,6 +1125,20 @@ function makeMobileTask(row, addTask, mobile) {
         fail(`related mobile test file ${String(file)} is invalid`);
       }
     }
+    const guardFiles =
+      mobile?.testMode === 'related' && Array.isArray(mobile.testGuardFiles)
+        ? mobile.testGuardFiles
+        : [];
+    for (const file of guardFiles) {
+      if (
+        typeof file !== 'string' ||
+        !MOBILE_GUARD_TEST_FILE_RE.test(file) ||
+        !SAFE_PATH_RE.test(file) ||
+        file.split('/').includes('..')
+      ) {
+        fail(`related mobile guard test file ${String(file)} is invalid`);
+      }
+    }
     addTask({
       ...base,
       timeoutSeconds: TIMEOUT_SECONDS.mobileTest,
@@ -1108,6 +1146,7 @@ function makeMobileTask(row, addTask, mobile) {
         kind: 'mobile-test-shard',
         mode: 'related',
         files,
+        guardFiles,
         shard,
         total,
       },
@@ -1241,6 +1280,7 @@ export function buildNativePlan(rawInput, options = {}) {
     event: input.event,
     baseValid,
     effectiveFull,
+    repoDir,
   });
   const mobile =
     mobileSelection.trpcOnly && baseValid && baseSha
@@ -1522,7 +1562,7 @@ export function validateNativePlan(plan) {
         }
       }
       if (task.input.kind === 'mobile-test-shard') {
-        const { shard, total, mode, files } = task.input;
+        const { shard, total, mode, files, guardFiles } = task.input;
         const filesValid =
           files === undefined ||
           (Array.isArray(files) &&
@@ -1535,6 +1575,25 @@ export function validateNativePlan(plan) {
                 SAFE_PATH_RE.test(file) &&
                 !file.split('/').includes('..')
             ));
+        const guardFilesValid =
+          guardFiles === undefined ||
+          (Array.isArray(guardFiles) &&
+            guardFiles.every(
+              file =>
+                typeof file === 'string' &&
+                MOBILE_GUARD_TEST_FILE_RE.test(file) &&
+                SAFE_PATH_RE.test(file) &&
+                !file.split('/').includes('..')
+            ));
+        const modeValid =
+          mode === 'related'
+            ? total === MOBILE_RELATED_SHARD_COUNT &&
+              files !== undefined &&
+              Array.isArray(guardFiles)
+            : (mode === 'full' || mode === undefined) &&
+              total === 24 &&
+              files === undefined &&
+              guardFiles === undefined;
         if (
           !Number.isInteger(shard) ||
           !Number.isInteger(total) ||
@@ -1542,11 +1601,8 @@ export function validateNativePlan(plan) {
           shard < 1 ||
           shard > total ||
           !filesValid ||
-          (mode === 'related'
-            ? total !== MOBILE_RELATED_SHARD_COUNT || files === undefined
-            : mode === 'full'
-              ? files !== undefined
-              : mode !== undefined)
+          !guardFilesValid ||
+          !modeValid
         ) {
           problems.push(`task ${task.key} has invalid mobile-test-shard shard ${shard}/${total}`);
         }

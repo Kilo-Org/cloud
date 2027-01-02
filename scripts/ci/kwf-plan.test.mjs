@@ -29,6 +29,7 @@ import {
   evaluateFilters,
   matchesFilterPattern,
 } from './match-path-filters.mjs';
+import { discoverMobileFsReadingTestPaths } from './mobile-fs-reading-tests.mjs';
 import { buildSelectedObligations, rowsByFamily } from './selected-obligations.mjs';
 import { GHA_DELEGATED_CI_OBLIGATIONS, buildNativePlan, validateNativePlan } from './kwf-plan.mjs';
 import { resolveTaskCommand } from './kwf-task.mjs';
@@ -170,6 +171,13 @@ const COPIED_SCRIPTS = [
   'scripts/ci/resolve-base-sha.mjs',
 ];
 
+const MOBILE_FS_GUARD_TESTS = [
+  'apps/mobile/scripts/babel-plugin-lucide-icons.test.ts',
+  'apps/mobile/src/lib/case-guard.test.ts',
+  'apps/mobile/src/lib/form-sheet-contract.test.ts',
+  'apps/mobile/src/lib/vitest-project-coverage.test.ts',
+];
+
 function makeFixture(root, { linkNodeModules = true, withLockfile = false } = {}) {
   const dir = join(root, 'repo');
   mkdirSync(dir, { recursive: true });
@@ -221,6 +229,12 @@ function makeFixture(root, { linkNodeModules = true, withLockfile = false } = {}
     write(`${wsDir}/src/index.ts`, `export const value = ${JSON.stringify(name)};\n`);
     write(`${wsDir}/src/index.test.ts`, `export const test = ${JSON.stringify(name)};\n`);
     write(`${wsDir}/tsconfig.json`, `${JSON.stringify({ files: [] })}\n`);
+  }
+  for (const rel of MOBILE_FS_GUARD_TESTS) {
+    write(
+      rel,
+      "import { readFileSync } from 'node:fs';\nconst source = readFileSync('src/index.ts', 'utf8');\n"
+    );
   }
   write('apps/web/src/main.ts', "export const main = 'main';\n");
   write('docs/note.md', '# note\n');
@@ -704,7 +718,7 @@ for (const caseDef of CASES) {
     };
     if (
       !effectiveFull &&
-      (caseDef.event === 'pull_request' || caseDef.event === 'merge_group') &&
+      caseDef.event === 'pull_request' &&
       mobileInput.mobile &&
       !mobileInput.lintOnly &&
       !mobileInput.trpcOnly &&
@@ -944,13 +958,21 @@ process.stdout.write(JSON.stringify(doc));
   }
 });
 
-test('scoped apps/mobile/src pull request emits four related mobile test shards', () => {
+test('scoped apps/mobile/src pull request emits four related mobile test shards with fs guards', () => {
   const { dir, base, git } = resetFixture();
   const files = [
     'apps/mobile/src/components/agents/session-list.test.tsx',
     'apps/mobile/src/components/agents/session-list.tsx',
   ];
   try {
+    const realGuards = discoverMobileFsReadingTestPaths(join(repoRoot, 'apps/mobile'));
+    for (const guard of MOBILE_FS_GUARD_TESTS) {
+      const appRelative = guard.slice('apps/mobile/'.length);
+      assert.ok(
+        realGuards.includes(appRelative),
+        `real fs-reading guard discovery includes ${appRelative}`
+      );
+    }
     for (const rel of files) {
       const target = join(dir, rel);
       mkdirSync(dirname(target), { recursive: true });
@@ -959,8 +981,8 @@ test('scoped apps/mobile/src pull request emits four related mobile test shards'
     git(['add', '-A']);
     git(['commit', '--quiet', '-m', 'mobile component change']);
     const headSha = git(['rev-parse', 'HEAD']).trim();
-    for (const event of ['pull_request', 'merge_group']) {
-      const plan = buildNativePlan(
+    const buildPlan = (event, overrides = {}) =>
+      buildNativePlan(
         {
           version: 1,
           event,
@@ -969,58 +991,116 @@ test('scoped apps/mobile/src pull request emits four related mobile test shards'
           baseSha: base,
           policySha: base,
           ...(event === 'merge_group' ? { mergeGroupBaseSha: 'c'.repeat(40) } : { prNumber: 42 }),
+          ...overrides,
         },
         { cwd: dir, policyRoot: repoRoot }
       );
-      assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] }, event);
-      const obligations = normalizeSuites(plan)['kilo-app-ci'].obligations;
-      const expectedObligations = Array.from(
-        { length: MOBILE_RELATED_SHARD_COUNT },
-        (_, index) => `mobile/mobile-test-related-${index + 1}/${MOBILE_RELATED_SHARD_COUNT}`
+    const plan = buildPlan('pull_request');
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const obligations = normalizeSuites(plan)['kilo-app-ci'].obligations;
+    const expectedObligations = Array.from(
+      { length: MOBILE_RELATED_SHARD_COUNT },
+      (_, index) => `mobile/mobile-test-related-${index + 1}/${MOBILE_RELATED_SHARD_COUNT}`
+    );
+    for (const obligation of expectedObligations) {
+      assert.ok(obligations.includes(obligation), `pull_request selects ${obligation}`);
+    }
+    assert.ok(
+      !obligations.some(
+        obligation =>
+          obligation.startsWith('mobile/mobile-test-') && !obligation.includes('-related-')
+      ),
+      'pull_request does not fan out full mobile shards'
+    );
+    const tasks = plan.tasks.filter(task => task.input.kind === 'mobile-test-shard');
+    assert.equal(tasks.length, MOBILE_RELATED_SHARD_COUNT, 'pull_request schedules four shards');
+    for (const task of tasks) {
+      assert.equal(task.input.mode, 'related');
+      assert.equal(task.input.total, MOBILE_RELATED_SHARD_COUNT);
+      assert.deepEqual(task.input.files, [...files].sort());
+      assert.deepEqual(task.input.guardFiles, MOBILE_FS_GUARD_TESTS);
+      assert.deepEqual(task.obligations, [
+        `mobile/mobile-test-related-${task.input.shard}/${MOBILE_RELATED_SHARD_COUNT}`,
+      ]);
+      const command = resolveTaskCommand(task, { cwd: '/workspace/repo', runnerTemp: '/tmp' });
+      assert.equal(command.supported, true, `${task.key} is supported`);
+      const runsAssertAll = command.steps.some(
+        step =>
+          step.command === 'pnpm' && step.args.join(' ') === '--filter kilo-app run assert:all'
       );
-      for (const obligation of expectedObligations) {
-        assert.ok(obligations.includes(obligation), `${event} selects ${obligation}`);
-      }
+      assert.equal(
+        runsAssertAll,
+        task.input.shard === 1,
+        `${task.key} runs assert:all only on shard 1`
+      );
+      const testStep = command.steps.at(-1);
+      assert.ok(testStep.args.includes('exec'));
+      assert.ok(testStep.args.includes('vitest'));
+      assert.ok(testStep.args.includes('related'));
+      assert.ok(testStep.args.includes('--passWithNoTests'));
       assert.ok(
-        !obligations.some(
-          obligation =>
-            obligation.startsWith('mobile/mobile-test-') && !obligation.includes('-related-')
-        ),
-        `${event} does not fan out full mobile shards`
+        testStep.args.includes(`--shard=${task.input.shard}/${MOBILE_RELATED_SHARD_COUNT}`)
       );
-      const tasks = plan.tasks.filter(task => task.input.kind === 'mobile-test-shard');
-      assert.equal(tasks.length, MOBILE_RELATED_SHARD_COUNT, `${event} schedules four shards`);
-      for (const task of tasks) {
-        assert.equal(task.input.mode, 'related');
-        assert.equal(task.input.total, MOBILE_RELATED_SHARD_COUNT);
-        assert.deepEqual(task.input.files, [...files].sort());
-        assert.deepEqual(task.obligations, [
-          `mobile/mobile-test-related-${task.input.shard}/${MOBILE_RELATED_SHARD_COUNT}`,
-        ]);
-        const command = resolveTaskCommand(task, { cwd: '/workspace/repo', runnerTemp: '/tmp' });
-        assert.equal(command.supported, true, `${task.key} is supported`);
-        const runsAssertAll = command.steps.some(
-          step =>
-            step.command === 'pnpm' && step.args.join(' ') === '--filter kilo-app run assert:all'
-        );
-        assert.equal(
-          runsAssertAll,
-          task.input.shard === 1,
-          `${task.key} runs assert:all only on shard 1`
-        );
-        const testStep = command.steps.at(-1);
-        assert.ok(testStep.args.includes('exec'));
-        assert.ok(testStep.args.includes('vitest'));
-        assert.ok(testStep.args.includes('related'));
-        assert.ok(testStep.args.includes('--passWithNoTests'));
-        assert.ok(
-          testStep.args.includes(`--shard=${task.input.shard}/${MOBILE_RELATED_SHARD_COUNT}`)
-        );
-        for (const file of files) {
-          assert.ok(testStep.args.includes(`/workspace/repo/${file}`));
-        }
-        assert.equal(testStep.env.BLACKSMITH_TEST_SELECTION, '0');
+      for (const file of [...files, ...MOBILE_FS_GUARD_TESTS]) {
+        assert.ok(testStep.args.includes(`/workspace/repo/${file}`), `related runs ${file}`);
       }
+      assert.equal(testStep.env.BLACKSMITH_TEST_SELECTION, '0');
+    }
+    assert.equal(
+      plan.tasks.some(
+        task => task.input.kind === 'mobile-test-shard' && task.input.mode === 'related'
+      ),
+      true
+    );
+
+    const mergeGroup = buildPlan('merge_group');
+    const mergeTasks = mergeGroup.tasks.filter(task => task.input.kind === 'mobile-test-shard');
+    assert.equal(mergeTasks.length, 24, 'merge_group keeps the full 24-shard gate');
+    assert.equal(
+      normalizeSuites(mergeGroup)['kilo-app-ci'].obligations.includes('mobile/mobile-test-1/24'),
+      true
+    );
+    assert.equal(
+      normalizeSuites(mergeGroup)['kilo-app-ci'].obligations.some(obligation =>
+        obligation.startsWith('mobile/mobile-test-related-')
+      ),
+      false
+    );
+    const badRelated = structuredClone(plan);
+    const badRelatedTask = badRelated.tasks.find(task => task.input.kind === 'mobile-test-shard');
+    badRelatedTask.input.total = 24;
+    assert.equal(validateNativePlan(badRelated).ok, false);
+    const badFull = structuredClone(mergeGroup);
+    const badFullTask = badFull.tasks.find(task => task.input.kind === 'mobile-test-shard');
+    badFullTask.input.total = 23;
+    assert.equal(validateNativePlan(badFull).ok, false);
+
+    const twentyFiles = Object.fromEntries(
+      Array.from({ length: 20 }, (_, index) => [
+        `apps/mobile/src/components/generated/file-${index}.tsx`,
+        `export const value = ${index};\n`,
+      ])
+    );
+    const twentyHead = (() => {
+      git(['reset', '--quiet', '--hard', base]);
+      git(['clean', '--quiet', '-f']);
+      for (const [rel, body] of Object.entries(twentyFiles)) {
+        const target = join(dir, rel);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, body);
+      }
+      git(['add', '-A']);
+      git(['commit', '--quiet', '-m', 'twenty mobile files plus guards']);
+      return git(['rev-parse', 'HEAD']).trim();
+    })();
+    const twentyPlan = buildPlan('pull_request', { testedSha: twentyHead });
+    assert.deepEqual(validateNativePlan(twentyPlan), { ok: true, problems: [] });
+    const twentyTasks = twentyPlan.tasks.filter(task => task.input.kind === 'mobile-test-shard');
+    assert.equal(twentyTasks.length, MOBILE_RELATED_SHARD_COUNT);
+    for (const task of twentyTasks) {
+      assert.equal(task.input.mode, 'related');
+      assert.equal(task.input.files.length, 20, '20 changed source files stay at the limit');
+      assert.deepEqual(task.input.guardFiles, MOBILE_FS_GUARD_TESTS);
     }
   } finally {
     git(['reset', '--quiet', '--hard', base]);
@@ -1072,6 +1152,7 @@ test('mobile related mode fails closed to full mobile shards', () => {
         baseSha: base,
         policySha: base,
         ...(event === 'pull_request' ? { prNumber: 43 } : {}),
+        ...(event === 'merge_group' ? { mergeGroupBaseSha: 'c'.repeat(40) } : {}),
         ...overrides,
       },
       { cwd: dir, policyRoot: repoRoot }
@@ -1107,6 +1188,7 @@ test('mobile related mode fails closed to full mobile shards', () => {
     assertFullShards(build(commit('twenty-one mobile files', manyFiles)), '>20 changed files');
     const pushHead = commit('mobile source push', { [source]: 'export const sessionList = [];\n' });
     assertFullShards(build(pushHead, { event: 'push' }), 'push event');
+    assertFullShards(build(pushHead, { event: 'merge_group' }), 'merge_group event');
     assertFullShards(
       build(pushHead, {
         baseSha: 'f'.repeat(40),

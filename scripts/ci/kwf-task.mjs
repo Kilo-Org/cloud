@@ -38,6 +38,7 @@ import {
   MOBILE_RELATED_SHARD_COUNT,
 } from './full-inventory.mjs';
 import { FULL_WEB_SHARDS, MAX_RELATED_WEB_FILES } from './match-path-filters.mjs';
+import { discoverMobileFsReadingTestPaths } from './mobile-fs-reading-tests.mjs';
 import {
   MAX_BINS,
   MAX_MEMBERS_PER_BIN,
@@ -61,6 +62,8 @@ const POSTGRES_LABEL_URL =
 // Native web-test-shard containers are capped at 8 vCPUs; 6 Jest workers leave
 // headroom for Postgres/Redis and Node GC while avoiding host-vCPU oversubscription.
 const WEB_TEST_MAX_WORKERS = '6';
+const MOBILE_GUARD_TEST_FILE_RE = /^apps\/mobile\/.+\.test\.[cm]?[jt]sx?$/;
+const MOBILE_RELATED_MAX_GUARD_FILES = 512;
 const TIMEOUT_GRACE_MS = 5000;
 const FORCE_SETTLE_MS = 250;
 const EXIT_CLOSE_GRACE_MS = 250;
@@ -1544,7 +1547,7 @@ function buildCommands(kind, input, options = {}) {
       return { steps: withTrpcProbe(probeBase, steps) };
     }
     case 'mobile-test-shard': {
-      validateInputFields(input, ['shard', 'total', 'mode', 'files']);
+      validateInputFields(input, ['shard', 'total', 'mode', 'files', 'guardFiles']);
       const mode = input.mode ?? 'full';
       if (mode !== 'full' && mode !== 'related') {
         fail('mobile-test-shard mode must be full or related');
@@ -1552,8 +1555,12 @@ function buildCommands(kind, input, options = {}) {
       const shard = requirePositiveInt(input.shard, 'shard');
       const total = requirePositiveInt(input.total, 'total');
       let files = null;
+      let guardFiles = null;
       if (mode === 'full') {
         if (input.files !== undefined) fail('full mobile-test-shard must not carry files');
+        if (input.guardFiles !== undefined) {
+          fail('full mobile-test-shard must not carry guardFiles');
+        }
         if (total !== 24) fail('mobile-test total must be 24');
         if (shard > total) fail('mobile-test shard out of range');
       } else {
@@ -1574,12 +1581,45 @@ function buildCommands(kind, input, options = {}) {
             fail('related mobile-test-shard files must be under apps/mobile/src/');
           }
         }
+        const workDir = options.cwd ?? process.cwd();
+        if (input.guardFiles !== undefined) {
+          if (
+            !Array.isArray(input.guardFiles) ||
+            input.guardFiles.length > MOBILE_RELATED_MAX_GUARD_FILES
+          ) {
+            fail(
+              `related mobile-test-shard guardFiles must hold 0..${MOBILE_RELATED_MAX_GUARD_FILES} files`
+            );
+          }
+          guardFiles = input.guardFiles.map((file, index) =>
+            requireSafePath(file, `guardFiles[${index}]`)
+          );
+          for (const file of guardFiles) {
+            if (!MOBILE_GUARD_TEST_FILE_RE.test(file)) {
+              fail('related mobile-test-shard guardFiles must be mobile test files');
+            }
+          }
+        } else {
+          const mobileRoot = resolve(workDir, 'apps', 'mobile');
+          try {
+            guardFiles = statSync(mobileRoot).isDirectory()
+              ? discoverMobileFsReadingTestPaths(mobileRoot).map(path => `apps/mobile/${path}`)
+              : [];
+          } catch {
+            guardFiles = [];
+          }
+        }
       }
       const vitestEnv = { VITEST_MAX_WORKERS: process.env.VITEST_MAX_WORKERS || '4' };
       const steps = [prewarmedDistBuildStep('harnessSdk', { env: vitestEnv })];
       if (shard === 1) {
         steps.push(step('pnpm', ['--filter', 'kilo-app', 'run', 'assert:all'], { env: vitestEnv }));
       }
+      const workDir = options.cwd ?? process.cwd();
+      const relatedPaths =
+        mode === 'related'
+          ? [...new Set([...files, ...guardFiles])].map(file => resolve(workDir, file))
+          : [];
       const testArgs =
         mode === 'related'
           ? [
@@ -1589,7 +1629,7 @@ function buildCommands(kind, input, options = {}) {
               'exec',
               'vitest',
               'related',
-              ...files.map(file => resolve(options.cwd ?? process.cwd(), file)),
+              ...relatedPaths,
               '--passWithNoTests',
               `--shard=${shard}/${total}`,
             ]

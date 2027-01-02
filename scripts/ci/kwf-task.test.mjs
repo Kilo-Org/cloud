@@ -584,6 +584,12 @@ test('workspace-packed-bin preserves the extra workflow steps for standalone wor
 });
 
 test('related mobile-test-shard runs vitest related with assert:all on shard 1', () => {
+  const guardFiles = [
+    'apps/mobile/scripts/babel-plugin-lucide-icons.test.ts',
+    'apps/mobile/src/lib/case-guard.test.ts',
+    'apps/mobile/src/lib/form-sheet-contract.test.ts',
+    'apps/mobile/src/lib/vitest-project-coverage.test.ts',
+  ];
   const makeTask = shard => ({
     version: 1,
     taskKey: `kilo-app-ci/mobile/mobile-test-related-${shard}/4`,
@@ -596,6 +602,7 @@ test('related mobile-test-shard runs vitest related with assert:all on shard 1',
         'apps/mobile/src/components/agents/session-list.test.tsx',
         'apps/mobile/src/components/agents/session-list.tsx',
       ],
+      guardFiles,
       shard,
       total: 4,
     },
@@ -624,6 +631,7 @@ test('related mobile-test-shard runs vitest related with assert:all on shard 1',
     'related',
     '/workspace/repo/apps/mobile/src/components/agents/session-list.test.tsx',
     '/workspace/repo/apps/mobile/src/components/agents/session-list.tsx',
+    ...guardFiles.map(file => `/workspace/repo/${file}`),
     '--passWithNoTests',
     '--shard=1/4',
   ]);
@@ -734,6 +742,38 @@ test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard 
       total: 24,
     },
     /must not carry files/
+  );
+  rejects(
+    {
+      kind: 'mobile-test-shard',
+      mode: 'full',
+      guardFiles: ['apps/mobile/src/lib/case-guard.test.ts'],
+      shard: 1,
+      total: 24,
+    },
+    /must not carry guardFiles/
+  );
+  rejects(
+    {
+      kind: 'mobile-test-shard',
+      mode: 'related',
+      files: ['apps/mobile/src/components/a.tsx'],
+      guardFiles: ['../etc/passwd'],
+      shard: 1,
+      total: 4,
+    },
+    /safe relative path/
+  );
+  rejects(
+    {
+      kind: 'mobile-test-shard',
+      mode: 'related',
+      files: ['apps/mobile/src/components/a.tsx'],
+      guardFiles: ['apps/mobile/package.json'],
+      shard: 1,
+      total: 4,
+    },
+    /must be mobile test files/
   );
   rejects({ kind: 'extension-e2e-shard', shard: 5, total: 4 }, /out of range/);
   rejects({ kind: 'web-test-shard', mode: 'full', shard: 97, shardTotal: 96 }, /1\.\.96/);

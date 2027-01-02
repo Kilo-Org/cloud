@@ -15,11 +15,8 @@ import {
 } from '@kilocode/db/schema';
 import {
   claimDueOutboxEvents,
-  markOutboxDelivered,
   markOutboxDeliveredBatch,
-  markOutboxRetry,
   markOutboxRetryBatch,
-  markOutboxFailed,
   reclaimStaleSendingEvents,
   purgeExpired,
   OUTBOX_MAX_ATTEMPTS,
@@ -125,20 +122,6 @@ describe('analytics outbox (integration)', () => {
       .from(analytics_event_outbox)
       .where(eq(analytics_event_outbox.status, 'pending'));
     expect(pending).toHaveLength(1);
-  });
-
-  it('marks a claimed event delivered and clears the claim and retry clock', async () => {
-    const inserted = await insertOutboxRow();
-    const { claimToken } = await claimFirstEvent();
-
-    const delivered = await markOutboxDelivered(db, {
-      eventId: inserted.id,
-      claimedAt: claimToken,
-    });
-    expect(delivered?.status).toBe('delivered');
-    expect(delivered?.delivered_at).not.toBeNull();
-    expect(delivered?.claimed_at).toBeNull();
-    expect(delivered?.next_attempt_at).toBeNull();
   });
 
   it('marks a batch delivered in one statement while preserving per-row claim fences', async () => {
@@ -271,11 +254,9 @@ describe('analytics outbox (integration)', () => {
     const inserted = await insertOutboxRow();
     const { claimToken } = await claimFirstEvent();
 
-    const result = await markOutboxRetry(db, {
-      eventId: inserted.id,
-      claimedAt: claimToken,
-      error: 'posthog 500',
-    });
+    const [result] = await markOutboxRetryBatch(db, [
+      { eventId: inserted.id, claimedAt: claimToken, error: 'posthog 500' },
+    ]);
     expect(result?.outcome).toBe('retried');
     if (result?.outcome !== 'retried') return;
     expect(result.row.status).toBe('pending');
@@ -293,10 +274,9 @@ describe('analytics outbox (integration)', () => {
     // Second retry (old attempts = 1) waits 60s * 2^1 = 120s.
     const secondRetry = await insertOutboxRow({ attempts: 1 });
     const secondClaim = await claimFirstEvent();
-    const secondResult = await markOutboxRetry(db, {
-      eventId: secondRetry.id,
-      claimedAt: secondClaim.claimToken,
-    });
+    const [secondResult] = await markOutboxRetryBatch(db, [
+      { eventId: secondRetry.id, claimedAt: secondClaim.claimToken },
+    ]);
     expect(secondResult?.outcome).toBe('retried');
     if (secondResult?.outcome !== 'retried') return;
     const secondDelayMs =
@@ -307,10 +287,9 @@ describe('analytics outbox (integration)', () => {
     // Attempt 7 (old attempts = 6) would be 60s * 2^6 = 64min, so it caps at 60min.
     const cappedRetry = await insertOutboxRow({ attempts: 6 });
     const cappedClaim = await claimFirstEvent();
-    const cappedResult = await markOutboxRetry(db, {
-      eventId: cappedRetry.id,
-      claimedAt: cappedClaim.claimToken,
-    });
+    const [cappedResult] = await markOutboxRetryBatch(db, [
+      { eventId: cappedRetry.id, claimedAt: cappedClaim.claimToken },
+    ]);
     expect(cappedResult?.outcome).toBe('retried');
     if (cappedResult?.outcome !== 'retried') return;
     const cappedDelayMs =
@@ -323,31 +302,14 @@ describe('analytics outbox (integration)', () => {
     const inserted = await insertOutboxRow({ attempts: OUTBOX_MAX_ATTEMPTS - 1 });
     const { claimToken } = await claimFirstEvent();
 
-    const result = await markOutboxRetry(db, {
-      eventId: inserted.id,
-      claimedAt: claimToken,
-      error: 'final failure',
-    });
+    const [result] = await markOutboxRetryBatch(db, [
+      { eventId: inserted.id, claimedAt: claimToken, error: 'final failure' },
+    ]);
     expect(result?.outcome).toBe('failed');
     if (result?.outcome !== 'failed') return;
     expect(result.row.status).toBe('failed');
     expect(result.row.attempts).toBe(OUTBOX_MAX_ATTEMPTS);
     expect(result.row.next_attempt_at).toBeNull();
-  });
-
-  it('force-fails a claimed event for a definitive send error', async () => {
-    const inserted = await insertOutboxRow();
-    const { claimToken } = await claimFirstEvent();
-
-    const failed = await markOutboxFailed(db, {
-      eventId: inserted.id,
-      claimedAt: claimToken,
-      error: 'invalid payload',
-    });
-    expect(failed?.status).toBe('failed');
-    expect(failed?.attempts).toBe(1);
-    expect(failed?.claimed_at).toBeNull();
-    expect(failed?.last_error).toBe('invalid payload');
   });
 
   it('ignores late old-sender marks after a stale reclaim and re-claim', async () => {
@@ -369,14 +331,13 @@ describe('analytics outbox (integration)', () => {
 
     // The old sender's late marks must not touch the new sending claim.
     expect(
-      await markOutboxDelivered(db, { eventId: inserted.id, claimedAt: oldClaimToken })
-    ).toBeNull();
+      await markOutboxDeliveredBatch(db, [{ eventId: inserted.id, claimedAt: oldClaimToken }])
+    ).toEqual([]);
     expect(
-      await markOutboxFailed(db, { eventId: inserted.id, claimedAt: oldClaimToken, error: 'late' })
-    ).toBeNull();
-    expect(
-      await markOutboxRetry(db, { eventId: inserted.id, claimedAt: oldClaimToken, error: 'late' })
-    ).toBeNull();
+      await markOutboxRetryBatch(db, [
+        { eventId: inserted.id, claimedAt: oldClaimToken, error: 'late' },
+      ])
+    ).toEqual([]);
 
     const [row] = await db
       .select()
@@ -391,18 +352,18 @@ describe('analytics outbox (integration)', () => {
     const inserted = await insertOutboxRow();
     const { claimToken } = await claimFirstEvent();
 
-    const delivered = await markOutboxDelivered(db, {
-      eventId: inserted.id,
-      claimedAt: claimToken,
-    });
+    const [delivered] = await markOutboxDeliveredBatch(db, [
+      { eventId: inserted.id, claimedAt: claimToken },
+    ]);
     expect(delivered?.status).toBe('delivered');
 
     // Replayed marks from the now-finished sender are all no-ops.
     expect(
-      await markOutboxDelivered(db, { eventId: inserted.id, claimedAt: claimToken })
-    ).toBeNull();
-    expect(await markOutboxRetry(db, { eventId: inserted.id, claimedAt: claimToken })).toBeNull();
-    expect(await markOutboxFailed(db, { eventId: inserted.id, claimedAt: claimToken })).toBeNull();
+      await markOutboxDeliveredBatch(db, [{ eventId: inserted.id, claimedAt: claimToken }])
+    ).toEqual([]);
+    expect(
+      await markOutboxRetryBatch(db, [{ eventId: inserted.id, claimedAt: claimToken }])
+    ).toEqual([]);
 
     const [row] = await db
       .select()

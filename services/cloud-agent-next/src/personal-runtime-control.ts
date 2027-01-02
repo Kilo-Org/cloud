@@ -1,12 +1,8 @@
 import { postBackendAdmission } from './backend-admission.js';
 import type { BalanceOnlyResult } from './balance-validation.js';
 import { getWorkerDb } from '@kilocode/db/client';
-import {
-  queryPersonalRuntimeControlAccountAndTarget,
-  queryPersonalRuntimeControlTarget,
-} from '@kilocode/worker-utils/cloud-agent-session-access';
+import { queryPersonalRuntimeControlAccountAndTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
-import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
   isPersonalRuntimeControlAdmitted,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
@@ -20,18 +16,9 @@ import type { HonoContext } from './hono-context.js';
 import { buildTrpcErrorResponse } from './trpc-error.js';
 import { sessionIdSchema, type Env, type ValidatedSessionAccess } from './types.js';
 import { fetchSessionMetadata } from './session/metadata.js';
+import { cloudAgentGate } from './uts/cloud-agent-gate.js';
+export { personalRuntimeControlRoutes } from './uts/cloud-agent-gate.js';
 import { cloudAgentFeedEnv } from './uts/feed-auth.js';
-
-export const personalRuntimeControlRoutes = Object.fromEntries(
-  Object.entries(PERSONAL_RUNTIME_CONTROL_SCOPES).map(([operation, scope]) => [
-    operation,
-    { scope, requiresSession: true, org: 'forbidden' } as const,
-  ])
-);
-const gate = createUtsUserGate({
-  audience: 'cloud-agent-next',
-  routes: personalRuntimeControlRoutes,
-});
 
 export type PersonalRuntimeControlTarget = {
   kiloSessionId: string;
@@ -43,7 +30,7 @@ export type PersonalRuntimeControlAuthority = {
   userId: string;
   cloudSession: string;
   bearer: string;
-  target?: PersonalRuntimeControlTarget | null;
+  target: PersonalRuntimeControlTarget | null;
 };
 
 function isOperation(path: string): path is PersonalRuntimeControl {
@@ -65,8 +52,11 @@ export async function admitPersonalRuntimeControl(
   )
     return null;
 
-  const decision = await gate.decide(bearer, cloudAgentFeedEnv(c.env), operation, promise =>
-    ctx?.waitUntil(promise)
+  const decision = await cloudAgentGate.decide(
+    bearer,
+    cloudAgentFeedEnv(c.env),
+    operation,
+    promise => ctx?.waitUntil(promise)
   );
   if (decision.kind === 'legacy') return null;
   if (decision.kind === 'refused') {
@@ -156,27 +146,11 @@ export async function validatePersonalRuntimeControl(
   const { userId: kiloUserId, cloudSession: cloudAgentSessionId } = authority;
   let allowedKiloSessionId: string | undefined;
   try {
-    if (authority.target !== undefined) {
-      const target = authority.target;
-      if (target !== null) {
-        const metadata = await fetchSessionMetadata(env, kiloUserId, cloudAgentSessionId);
-        if (metadataMatchesTarget(metadata, kiloUserId, cloudAgentSessionId, target))
-          allowedKiloSessionId = target.kiloSessionId;
-      }
-    } else {
-      const db = getWorkerDb(env.HYPERDRIVE.connectionString);
-      const [targetResult, metadataResult] = await Promise.allSettled([
-        queryPersonalRuntimeControlTarget(db, kiloUserId, cloudAgentSessionId),
-        fetchSessionMetadata(env, kiloUserId, cloudAgentSessionId),
-      ]);
-      if (targetResult.status === 'rejected') throw targetResult.reason;
-      const target = targetResult.value;
-      if (target) {
-        if (metadataResult.status === 'rejected') throw metadataResult.reason;
-        const metadata = metadataResult.value;
-        if (metadataMatchesTarget(metadata, kiloUserId, cloudAgentSessionId, target))
-          allowedKiloSessionId = target.kiloSessionId;
-      }
+    const target = authority.target;
+    if (target !== null) {
+      const metadata = await fetchSessionMetadata(env, kiloUserId, cloudAgentSessionId);
+      if (metadataMatchesTarget(metadata, kiloUserId, cloudAgentSessionId, target))
+        allowedKiloSessionId = target.kiloSessionId;
     }
   } catch (cause) {
     throw new TRPCError({

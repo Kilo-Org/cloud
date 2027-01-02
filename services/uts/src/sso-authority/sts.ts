@@ -299,6 +299,10 @@ export function stsSsoAuthority(
 ): SsoAuthority {
   return async (input, options) => {
     if (options?.signal?.aborted === true) return { outcome: 'retry' };
+    const deadlineAt =
+      options?.timeoutMs !== undefined && Number.isFinite(options.timeoutMs)
+        ? Date.now() + options.timeoutMs
+        : undefined;
     if (input.kind === 'domain' && options?.allowCachedDomainMiss === true) {
       const normalized = SsoDomainSchema.safeParse(input.domain.toLowerCase());
       if (normalized.success) {
@@ -315,6 +319,8 @@ export function stsSsoAuthority(
         }
       }
     }
+    const resolveTimeoutMs =
+      deadlineAt === undefined ? options?.timeoutMs : deadlineAt - Date.now();
     const answer = await readWebAnswer(
       binding,
       config,
@@ -325,7 +331,7 @@ export function stsSsoAuthority(
         body: input,
         headers: { [UTS_AUTHORITY_VERSION_HEADER]: '1' },
         ...(options?.signal === undefined ? {} : { signal: options.signal }),
-        ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+        ...(resolveTimeoutMs === undefined ? {} : { timeoutMs: resolveTimeoutMs }),
       },
       'uts.sso_authority.failed',
       brokerProof

@@ -430,6 +430,7 @@ import {
   parseMessageSettlement,
   serializeMessageSettlement,
   withMessageSettlements,
+  type ControlPlaneReportFacts,
   type MessageSettlement,
 } from './message-settlement.js';
 import { setupCommandLabel } from './setup-command-label.js';
@@ -474,11 +475,7 @@ import type {
 import { isTerminalSessionEligible } from '../../terminal/access.js';
 import type { ListPreviewServicesOutput } from '../../shared/preview-services.js';
 import { readWorktreeChildSessions } from './worktree-child-sessions.js';
-import {
-  buildControlPlaneMessageReport,
-  reportAnchorForQueue,
-  type ControlPlaneReportFacts,
-} from './reports.js';
+import { buildControlPlaneMessageReport, reportAnchorForQueue } from './reports.js';
 import { computeAccountLimitCodeEnabled } from '../../telemetry/control-plane-failure.js';
 import {
   logOrganizationUnavailableCause,
@@ -1219,6 +1216,18 @@ function unavailableStatusSnapshot(): SandboxStatusSnapshot {
   };
 }
 
+export type SessionRuntimeAuthorizationStatus = {
+  state: 'legacy' | 'active' | 'expired' | 'revoked';
+  id?: string;
+  /** The workspace whose Cloud Agent authority a user send in this chat may renew. */
+  workspaceSessionId?: string;
+};
+
+export type ContinuationPreflight = {
+  metadata: SessionMetadata | null;
+  runtimeAuthorization: SessionRuntimeAuthorizationStatus;
+};
+
 export class SandboxSessionV2 extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
@@ -1726,20 +1735,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async persistWorktreeBranchOperation(
     outcome: Extract<WorktreeBranchOperationResult, { status: 'changed' | 'unchanged' }>
   ): Promise<void> {
-    const metadata = this.metadata;
-    if (metadata?.repository === undefined) return;
-    const nextBase = nextRepositoryBase({
-      current: {
-        ...(metadata.repository.baseBranch === undefined
-          ? {}
-          : { baseBranch: metadata.repository.baseBranch }),
-        ...(metadata.repository.baseSha === undefined
-          ? {}
-          : { baseSha: metadata.repository.baseSha }),
-      },
-      result: { baseBranch: outcome.baseBranch, baseSha: outcome.baseSha },
-    });
-    await this.persistAdoptedBase(nextBase, outcome.branch);
+    await this.persistAdoptedBase(
+      metadata =>
+        nextRepositoryBase({
+          current: {
+            ...(metadata.repository?.baseBranch === undefined
+              ? {}
+              : { baseBranch: metadata.repository.baseBranch }),
+            ...(metadata.repository?.baseSha === undefined
+              ? {}
+              : { baseSha: metadata.repository.baseSha }),
+          },
+          result: { baseBranch: outcome.baseBranch, baseSha: outcome.baseSha },
+        }),
+      outcome.branch
+    );
   }
 
   /**
@@ -1772,42 +1782,62 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   /**
    * Writes a base + effective prompt + route spec through the queue. Callers
-   * have already resolved the effective values; a null result keeps the
-   * current value upstream in `nextRepositoryBase`.
+   * may pass a resolver to derive the base from the metadata snapshot inside
+   * the queued callback, so fallbacks do not reintroduce a stale base. A null
+   * result keeps the current value upstream in `nextRepositoryBase`.
    */
   private async persistAdoptedBase(
-    nextBase: { baseBranch?: string; baseSha?: string },
+    resolveNextBase:
+      | { baseBranch?: string; baseSha?: string }
+      | ((metadata: SessionMetadata) => { baseBranch?: string; baseSha?: string }),
     fallbackBranch?: string
   ): Promise<boolean> {
-    const metadata = this.metadata;
-    if (metadata?.repository === undefined) return false;
-    const next = withRepositoryBase(metadata, nextBase, fallbackBranch);
-    const validated = CurrentSessionMetadataSchema.safeParse(next);
-    if (!validated.success) {
-      logger
-        .withFields({ sessionId: this.sessionId })
-        .warn('Worktree base adoption produced invalid session metadata');
-      return false;
-    }
-    await this.enqueue('persistAdoptedBase', async () => {
-      await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(validated.data));
-      this.metadata = validated.data;
+    return this.enqueue('persistAdoptedBase', async () => {
+      const metadata = this.metadata;
+      if (metadata?.repository === undefined) return false;
+      const nextBase =
+        typeof resolveNextBase === 'function' ? resolveNextBase(metadata) : resolveNextBase;
+      const next = withRepositoryBase(metadata, nextBase, fallbackBranch);
+      const validated = CurrentSessionMetadataSchema.safeParse(next);
+      if (!validated.success) {
+        logger
+          .withFields({ sessionId: this.sessionId })
+          .warn('Worktree base adoption produced invalid session metadata');
+        return false;
+      }
+      const nextMetadata = validated.data;
+      const metadataChanged = next !== metadata;
+      let nextRegistration: ControlPlaneSessionRegistration | null = null;
       if (this.registration !== null) {
         const spec = {
           ...this.registration.spec,
-          ...(validated.data.repository?.baseBranch === undefined
+          ...(nextMetadata.repository?.baseBranch === undefined
             ? {}
-            : { baseBranch: validated.data.repository.baseBranch }),
-          ...(validated.data.repository?.baseSha === undefined
+            : { baseBranch: nextMetadata.repository.baseBranch }),
+          ...(nextMetadata.repository?.baseSha === undefined
             ? {}
-            : { baseSha: validated.data.repository.baseSha }),
+            : { baseSha: nextMetadata.repository.baseSha }),
         };
-        const registration = { ...this.registration, spec };
-        await this.ctx.storage.put(REGISTRATION_KEY, registration);
-        this.registration = registration;
+        if (
+          spec.baseBranch !== this.registration.spec.baseBranch ||
+          spec.baseSha !== this.registration.spec.baseSha
+        ) {
+          nextRegistration = { ...this.registration, spec };
+        }
       }
+      if (!metadataChanged && nextRegistration === null) return true;
+      const writes: Record<string, unknown> = {};
+      if (metadataChanged) {
+        writes[SESSION_METADATA_KEY] = serializeSessionMetadata(nextMetadata);
+      }
+      if (nextRegistration !== null) {
+        writes[REGISTRATION_KEY] = nextRegistration;
+      }
+      await this.ctx.storage.put(writes);
+      if (metadataChanged) this.metadata = nextMetadata;
+      if (nextRegistration !== null) this.registration = nextRegistration;
+      return true;
     });
-    return true;
   }
 
   /** Wakes an idle sandbox through the ordinary preparation path. */
@@ -6761,7 +6791,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           rootKiloSessionId: registration.spec.kiloSessionId,
           userId: metadata.identity.userId,
           isCurrent: () => this.registration === registration,
-          broadcast: event => this.broadcast(event),
+          broadcast: event => this.broadcast(event, false, 'hydration'),
         });
       })().finally(() => {
         if (this.historyHydrations.get(kiloSessionId) === hydration)
@@ -6946,19 +6976,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return { type: 'found', result };
   }
 
-  /**
-   * Stored runtime-authorization status (legacy `getRuntimeAuthorizationStatus`
-   * plus the recovery-state read). One authoritative 4-state read over the
-   * persisted authorization: `legacy`/`active` need no recovery, `expired`
-   * carries the id the Worker needs to mint a replacement, `revoked` is denied.
-   */
-  async getRuntimeAuthorizationStatus(): Promise<{
-    state: 'legacy' | 'active' | 'expired' | 'revoked';
-    id?: string;
-    /** The workspace whose Cloud Agent authority a user send in this chat may renew. */
-    workspaceSessionId?: string;
-  }> {
-    await this.initialized;
+  private async readRuntimeAuthorizationStatus(): Promise<SessionRuntimeAuthorizationStatus> {
     const custody = await this.readUtsRuntimeDelegation();
     if (custody) {
       return {
@@ -6985,6 +7003,28 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         ? workspaceSessionIdForMetadata(this.metadata)
         : undefined;
     return workspaceSessionId === undefined ? status : { ...status, workspaceSessionId };
+  }
+
+  /**
+   * Stored runtime-authorization status (legacy `getRuntimeAuthorizationStatus`
+   * plus the recovery-state read). One authoritative 4-state read over the
+   * persisted authorization: `legacy`/`active` need no recovery, `expired`
+   * carries the id the Worker needs to mint a replacement, `revoked` is denied.
+   */
+  async getRuntimeAuthorizationStatus(): Promise<SessionRuntimeAuthorizationStatus> {
+    await this.initialized;
+    return await this.readRuntimeAuthorizationStatus();
+  }
+
+  /**
+   * One read-only RPC returning both the grouped metadata and the stored
+   * runtime-authorization status for continuation preflight.
+   */
+  async getContinuationPreflight(): Promise<ContinuationPreflight> {
+    await this.initialized;
+    const metadata = this.metadataSnapshot();
+    const runtimeAuthorization = await this.readRuntimeAuthorizationStatus();
+    return { metadata, runtimeAuthorization };
   }
 
   /**
@@ -7828,9 +7868,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * an outbound WebSocket is not hibernatable, so opening one for a bare
    * bootstrap read would keep this object active after the user left.
    */
-  private hasAttendingSandboxSocket(): boolean {
+  private hasAttendingSandboxSocket(exclude?: WebSocket): boolean {
     return (
-      this.ctx.getWebSockets('stream').some(socket => socket.readyState === WebSocket.OPEN) ||
+      this.ctx
+        .getWebSockets('stream')
+        .some(socket => socket !== exclude && socket.readyState === WebSocket.OPEN) ||
       hasBrowserTerminalSocket(this.ctx)
     );
   }
@@ -8020,8 +8062,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     });
   }
 
-  private closeSandboxStatusSubscriptionIfIdle(): void {
-    if (this.hasAttendingSandboxSocket()) return;
+  private closeSandboxStatusSubscriptionIfIdle(exclude?: WebSocket): void {
+    if (this.hasAttendingSandboxSocket(exclude)) return;
     this.cancelSandboxStatusReopen();
     const socket = this.sandboxStatusSubscription;
     this.sandboxStatusSubscription = null;
@@ -8114,6 +8156,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getAncillaryBootstrap: async () => this.eventQueries.readAncillaryBootstrap(),
       checkUtsRevoked: this.utsSocketRevocationChecker(),
       armUtsSocketAlarm: () => this.armUtsSocketAlarm(),
+      onSocketClosed: ws => this.closeSandboxStatusSubscriptionIfIdle(ws),
     });
   }
 
@@ -9486,33 +9529,34 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     };
   }
 
-  private broadcast(event: StoredEvent, buffered = false): void {
+  private broadcast(event: StoredEvent, buffered = false, origin?: 'hydration'): void {
     // A buffered text delta names the stored row but has not written it, so it is a live
     // update: the waiters coalesce it instead of flushing the buffer on every token.
     this.chatEventWaiters.wake(buffered ? 'delta' : event.id > 0 ? 'changed' : 'delta');
-    this.dispatchStreamEvent(event);
+    this.dispatchStreamEvent(event, origin);
   }
 
-  private dispatchStreamEvent(event: StoredEvent): void {
+  private dispatchStreamEvent(event: StoredEvent, origin?: 'hydration'): void {
     if (getConnectedStreamClientCount(this.ctx) === 0) return;
     const stored =
       event.id > 0 && event.mutation_cursor === undefined
         ? this.eventQueries.findById(event.id)
         : null;
+    const payload = stored === null ? event : { ...event, mutation_cursor: stored.mutation_cursor };
+    const broadcast =
+      origin === 'hydration'
+        ? this.streamHandler().broadcastEvent(payload, { historical: true })
+        : this.streamHandler().broadcastEvent(payload);
     this.ctx.waitUntil(
-      this.streamHandler()
-        .broadcastEvent(
-          stored === null ? event : { ...event, mutation_cursor: stored.mutation_cursor }
-        )
-        .catch((error: unknown) => {
-          logger
-            .withFields({
-              sessionId: this.sessionId,
-              eventId: event.id,
-              error: error instanceof Error ? error.name : 'UnknownError',
-            })
-            .error('Stream broadcast failed');
-        })
+      broadcast.catch((error: unknown) => {
+        logger
+          .withFields({
+            sessionId: this.sessionId,
+            eventId: event.id,
+            error: error instanceof Error ? error.name : 'UnknownError',
+          })
+          .error('Stream broadcast failed');
+      })
     );
   }
 

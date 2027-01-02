@@ -15,6 +15,7 @@ import {
 } from '../control-plane/workload-identity.js';
 import { isMissingRemoteRef } from '../git-errors.js';
 import { isStrippedRepositorySelectionGitEnvVar } from '../../../src/shared/runtime-environment.js';
+import { MAX_GIT_BRANCH_LENGTH, isValidGitBranchName } from '../../../src/shared/git-branch.js';
 import {
   closePinnedDescriptor,
   createPinnedExclusiveFileAt,
@@ -240,9 +241,12 @@ export type WorktreeGitOptions = {
 export type WorktreeGitExecutor = ReturnType<typeof createWorktreeGitExecutor>;
 
 function isValidBranch(branch: string): boolean {
-  return (
-    branch.length > 0 && branch.length <= 256 && !branch.startsWith('-') && !/[\0\r\n]/.test(branch)
-  );
+  return isValidGitBranchName(branch, {
+    maxLength: MAX_GIT_BRANCH_LENGTH,
+    rejectHead: true,
+    rejectRefsPrefix: true,
+    rejectLeadingPlus: true,
+  });
 }
 
 function assertBranch(branch: string): void {
@@ -789,10 +793,6 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     await text(['update-ref', lastKnownRemoteRef(branch), sha]);
   }
 
-  async function deleteLastKnownRemote(branch: string): Promise<void> {
-    await exec(['update-ref', '-d', lastKnownRemoteRef(branch)]);
-  }
-
   async function fetchBranch(branch: string): Promise<RemoteFetch> {
     assertBranch(branch);
     const result = await exec(['fetch', '--no-tags', 'origin', branch], NETWORK_GIT_TIMEOUT_MS);
@@ -849,17 +849,6 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     return null;
   }
 
-  async function seedLastKnownRemoteFromOrigin(branch: string): Promise<string | null> {
-    const existing = await resolveLastKnownRemote(branch);
-    if (existing !== null) return existing;
-    const remote = await tryResolve(`refs/remotes/origin/${branch}`);
-    if (remote === null) return null;
-    const local = await head();
-    if (!(await isAncestor(remote, local))) return null;
-    await writeLastKnownRemote(branch, remote);
-    return remote;
-  }
-
   /**
    * Record the remote commit a successful push published. Auto-commit uses this
    * so the next Sync knows which local commits were already published.
@@ -901,12 +890,10 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     conflictedFiles,
     resolveLastKnownRemote,
     writeLastKnownRemote,
-    deleteLastKnownRemote,
     fetchBranch,
     fetchBranches,
     fetchAll,
     defaultRemoteBranch,
-    seedLastKnownRemoteFromOrigin,
     rememberPushedRemote,
     directory,
     signal: options.signal,
@@ -1400,10 +1387,6 @@ export type RestackOptions = {
   expectedBranch?: string;
 };
 
-function leaseRejected(output: string): boolean {
-  return /(?:stale info|\[rejected\]|\(fetch first\)|non-fast-forward)/i.test(output);
-}
-
 export async function runWorktreeRestack(
   executor: WorktreeGitExecutorInternal,
   request: { baseBranch?: string; upstreamSha?: string },
@@ -1684,7 +1667,7 @@ async function runWorktreeRestackBody(
   );
   if (push.exitCode !== 0 || push.terminationReason !== undefined) {
     const output = `${push.stderr}\n${push.stdout}`;
-    if (push.terminationReason === undefined && leaseRejected(output)) {
+    if (push.terminationReason === undefined && pushFailureReason(output) !== null) {
       await rollbackAfterPushFailure(executor, originalHead, rebasedHead);
       await executor.clearPendingRestack(pendingRestackPath);
       return refused(

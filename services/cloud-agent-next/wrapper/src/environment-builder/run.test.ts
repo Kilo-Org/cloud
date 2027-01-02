@@ -171,6 +171,7 @@ function harness(
         () => false
       ),
     log: () => undefined,
+    allowFileProtocolForTest: true,
   });
   const cloneRepository: typeof repository.cloneRepository = options.remotes
     ? cloneInput => {
@@ -900,6 +901,23 @@ describe('environment build run', () => {
     ).toBe('build Git credential record could not be removed');
   });
 
+  it('reports a wrapper log that cannot be truncated', async () => {
+    const home = directoryHome(directory, homeRoot);
+    const logPath = path.join(root, 'log-directory');
+    await fs.mkdir(logPath, { recursive: true });
+
+    expect(
+      await removeBuildCredentials({
+        git: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+        directory,
+        home,
+        bareUrl: 'https://github.com/acme/widgets.git',
+        canaries: [],
+        logPath,
+      })
+    ).toBe('builder log could not be truncated');
+  });
+
   it('reports a failing or timed-out setup command with its step', async () => {
     const h = harness();
     expect(await h.run(buildInput({ commands: ['exit 3'] }))).toEqual({
@@ -908,6 +926,34 @@ describe('environment build run', () => {
       reason: 'setup_failed',
     });
     expect(h.lines.some(line => line.includes('Setup command 1 failed (exit 3)'))).toBe(true);
+  });
+
+  it('rejects an unsupported token-bearing URL before installing credentials', async () => {
+    const h = harness();
+    const result = await h.run(
+      v2Input('/workspace', [
+        {
+          url: 'ftp://example.test/acme/widgets.git',
+          directory: '/workspace/widgets',
+          repoFullName: 'acme/widgets',
+          token: 'build-token',
+        },
+      ])
+    );
+
+    expect(result).toEqual({
+      outcome: 'failed',
+      step: 'clone',
+      reason: 'clone_failed',
+      detail: 'acme/widgets: clone failed',
+    });
+    const home = directoryHome(path.join(root, 'workspace'), homeRoot);
+    expect(
+      await fs.access(gitCredentialRecordPath(home)).then(
+        () => true,
+        () => false
+      )
+    ).toBe(false);
   });
 
   it('reports a clone failure for an unreachable repository', async () => {

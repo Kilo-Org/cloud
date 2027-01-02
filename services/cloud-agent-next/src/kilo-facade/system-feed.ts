@@ -191,7 +191,12 @@ export async function openSystemFeedStream(params: {
       search: `?eventTypes=${SYSTEM_FEED_EVENT_TYPES}`,
       operationName: 'systemFeedEvents',
       onMessage(payload) {
-        if (closed || !isRecord(payload) || typeof payload.streamEventType !== 'string') return;
+        if (closed || !isRecord(payload)) return;
+        if (payload.type === 'error') {
+          onEnd();
+          return;
+        }
+        if (typeof payload.streamEventType !== 'string') return;
         const event = projectSystemFeedEvent(
           payload.streamEventType,
           payload.data,

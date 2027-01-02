@@ -417,17 +417,16 @@ describe('InstancePickerScreen list', () => {
     });
   });
 
-  it('checks the row for the same computer after its connection id changes', async () => {
+  it('checks no row when a same-named instance has a new connection id', async () => {
     // The form's target is the row it held when it opened: a host that
-    // rebooted reconnects its CLI under a new connectionId with the same name
-    // and project, so an identifier-only match would mark no row at all.
+    // reconnected under a new connectionId must not cause a same-named peer
+    // to be marked as the form's target.
     bridge.currentValue = { ...CLI_INSTANCE, connectionId: 'cli-before-reboot' };
     const renderer = await mount();
 
     const laptop = radioFor(renderer.root, CLI_INSTANCE.name);
     expect(laptop).toBeDefined();
-    expect(laptop?.props.accessibilityState).toMatchObject({ checked: true });
-    // The Cloud Agent row is not the target the form shows.
+    expect(laptop?.props.accessibilityState).toMatchObject({ checked: false });
     expect(
       radioFor(renderer.root, i18n.t('agentChat.instancePicker.runOnCloudAgent'))
     ).toBeDefined();

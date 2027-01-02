@@ -45,6 +45,7 @@
     "DO_JURISDICTION": "eu",
     "STS_ISSUER": "https://sts.kilo-sts.dev",
     "WEB_ORIGIN": "https://app.kilo.ai",
+    "R2_GRANTS_V2_ENABLED": "false",
   },
 
   "ratelimits": [

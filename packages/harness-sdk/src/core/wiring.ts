@@ -8,7 +8,6 @@ import {
   type ModelClientService,
   type ModelError,
   type ModelUsage,
-  zeroUsage,
 } from './model.js';
 import { PromptAssembler, type PromptAssemblerService } from './prompt.js';
 import { type Continued, makePending, type Pending } from './queue.js';
@@ -36,7 +35,6 @@ interface Wiring extends Omit<SessionOptions, 'tools'> {
   readonly client: ModelClientService;
   readonly store: Option.Option<SessionStoreService>;
   readonly state: Ref.Ref<Session>;
-  readonly totals: Ref.Ref<ModelUsage>;
   readonly modelTotals: Ref.Ref<ReadonlyMap<string, ModelUsage>>;
   /** What the last request put in front of the model. Drives compaction. */
   readonly prompted: Ref.Ref<number>;
@@ -121,6 +119,22 @@ const continuedCapacity = 256;
 /** Everything a session needs from its context, whether it is new or resumed. */
 type SessionContext = PromptAssembler | ModelClient | ModelCatalog | EntropySource | Scope.Scope;
 
+/** What a resumed session knows before its wiring is built. */
+interface WiringSettings {
+  /**
+   * What the session's last request put in front of the model. A new session
+   * has made none, and a resumed one takes what the store recorded: without it
+   * a full conversation would go back out whole before anything compacts.
+   */
+  readonly prompted?: number;
+  /**
+   * Tools the caller already resolved for these options, in the session's
+   * order. A caller that must validate them before loading history supplies
+   * them here so the registry is not read twice.
+   */
+  readonly tools?: readonly Tool[];
+}
+
 /**
  * Bridges to every plugin and resolves each one once, so the handle carries no
  * requirement of its own. What each plugin then does is the plugin's decision.
@@ -132,14 +146,15 @@ const wiringFor = (
   options: SessionOptions,
   session: Session,
   /**
-   * What the session's last request put in front of the model. A new session
-   * has made none, and a resumed one takes what the store recorded: without it
-   * a full conversation would go back out whole before anything compacts.
+   * What the session's last request put in front of the model, or that count
+   * and the tools the caller already resolved for these options.
    */
-  prompted = 0
-): Effect.Effect<Wiring, ToolMissingError, SessionContext> =>
-  Effect.gen(function* () {
-    const tools = yield* resolveTools(options.tools ?? []);
+  settings: number | WiringSettings = 0
+): Effect.Effect<Wiring, ToolMissingError, SessionContext> => {
+  const prompted = typeof settings === 'number' ? settings : (settings.prompted ?? 0);
+  const supplied = typeof settings === 'number' ? undefined : settings.tools;
+  return Effect.gen(function* () {
+    const tools = supplied ?? (yield* resolveTools(options.tools ?? []));
     const wiring: Wiring = {
       ...options,
       id: session.id,
@@ -150,7 +165,6 @@ const wiringFor = (
       facts: yield* Ref.make<Option.Option<FactsOutcome>>(Option.none()),
       store: yield* Effect.serviceOption(SessionStore),
       state: yield* Ref.make(session),
-      totals: yield* Ref.make(zeroUsage),
       modelTotals: yield* Ref.make<ReadonlyMap<string, ModelUsage>>(new Map()),
       prompted: yield* Ref.make(prompted),
       rounds: yield* Ref.make(0),
@@ -169,6 +183,7 @@ const wiringFor = (
     );
     return wiring;
   });
+};
 
 export type { ContinuedError, Running, SessionContext, SessionOptions, Wiring };
 export { wiringFor };

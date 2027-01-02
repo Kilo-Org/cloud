@@ -519,6 +519,34 @@ it('does not mark checkBotRuntime retryable', () => {
   expect(retryableMethodNames(SandboxSessionV2.prototype).has('checkBotRuntime')).toBe(false);
 });
 
+it('reads continuation preflight metadata and runtime authorization together', async () => {
+  const metadata = botMetadata();
+  const read = vi.fn(async () => ({
+    lease: { state: 'active' as const },
+    reservation: { deadline: Math.floor(Date.now() / 1000) + 600 },
+  }));
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    initialized: Promise.resolve(),
+    metadata,
+    botRuntime: { read },
+    readUtsRuntimeDelegation: async () => undefined,
+    hasFactoryGrant: () => false,
+  }) as unknown as {
+    getContinuationPreflight(): Promise<{
+      metadata: SessionMetadata | null;
+      runtimeAuthorization: { state: string };
+    }>;
+    getRuntimeAuthorizationStatus(): Promise<{ state: string }>;
+  };
+
+  await expect(instance.getContinuationPreflight()).resolves.toEqual({
+    metadata,
+    runtimeAuthorization: { state: 'active' },
+  });
+  await expect(instance.getRuntimeAuthorizationStatus()).resolves.toEqual({ state: 'active' });
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
 it('denies runtime credential proxy grant issuance before reading delegation on an invalid issuer', async () => {
   const get = vi.fn(async () => {
     throw new Error('unexpected storage read');

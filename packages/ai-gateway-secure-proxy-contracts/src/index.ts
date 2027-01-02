@@ -69,6 +69,7 @@ export const SecureProxyRequestBodySchema = z.looseObject({
 });
 
 export {
+  extractQueueTraceContext,
   parseQueueTraceContext,
   parseTraceContext,
   parseTraceparent,
@@ -76,6 +77,7 @@ export {
   traceHeaders,
   traceLogFields,
   validateTracestate,
+  type ExtractQueueTraceContextOptions,
   type QueueTraceCarrier,
   type TraceContext,
   type TraceContextHeaders,
@@ -84,8 +86,14 @@ export {
 export { isIpAddress, isPublicIp } from './ip-address';
 export { normalizeUpstreamHostname } from './upstream-hostname';
 export {
+  UpstreamAddressUnverifiedError,
+  familyOfIp,
   pickSystemResolverError,
+  requestedAddressFamily,
   resolveUpstreamHostWithRetry,
+  selectPinnedUpstreamAddresses,
+  untilAborted,
+  validatePinnedUpstreamAddresses,
   UPSTREAM_DNS_LOOKUP_ATTEMPTS,
   UPSTREAM_DNS_LOOKUP_DEADLINE_MS,
   UPSTREAM_DNS_NO_RECORDS_CODES,

@@ -31,25 +31,17 @@ export function KiloPassBonusRampDialog(props: {
   tier: KiloPassTier;
   showFirstMonthPromo?: boolean;
   streakMonths?: number;
-  showSlider?: boolean;
   subscriptionStartedAtIso?: string | null;
 }) {
-  const {
-    tier,
-    showFirstMonthPromo = false,
-    streakMonths,
-    showSlider = true,
-    subscriptionStartedAtIso,
-  } = props;
+  const { tier, showFirstMonthPromo = false, streakMonths, subscriptionStartedAtIso } = props;
   const [open, setOpen] = useState(false);
 
   const resolvedMonth =
     typeof streakMonths === 'number' && !Number.isNaN(streakMonths) ? clampMonth(streakMonths) : 1;
   const [sliderMonth, setSliderMonth] = useState(resolvedMonth);
-  const effectiveMonth = showSlider ? sliderMonth : resolvedMonth;
   const config = KILO_PASS_TIER_CONFIG[tier];
   const promoMonth = getMonthlyWelcomePromoMonth(subscriptionStartedAtIso);
-  const showPromoCallout = showSlider && showFirstMonthPromo && resolvedMonth <= promoMonth;
+  const showPromoCallout = showFirstMonthPromo && resolvedMonth <= promoMonth;
   const promoMonthLabel = promoMonth === 1 ? 'first paid month' : 'second paid month';
   const firstMonthPercent = computeMonthlyCadenceBonusPercent({
     tier,
@@ -60,31 +52,22 @@ export function KiloPassBonusRampDialog(props: {
 
   const sliderPercent = computeMonthlyCadenceBonusPercent({
     tier,
-    streakMonths: effectiveMonth,
+    streakMonths: sliderMonth,
     isFirstTimeSubscriberEver: showFirstMonthPromo,
     subscriptionStartedAtIso,
   });
 
   const totalBonusUsd = useMemo(
     () =>
-      showSlider
-        ? Array.from({ length: effectiveMonth }, (_, index) =>
-            computeMonthlyCadenceBonusPercent({
-              tier,
-              streakMonths: index + 1,
-              isFirstTimeSubscriberEver: showFirstMonthPromo,
-              subscriptionStartedAtIso,
-            })
-          ).reduce((total, percent) => total + config.monthlyPriceUsd * percent, 0)
-        : 0,
-    [
-      config.monthlyPriceUsd,
-      effectiveMonth,
-      showFirstMonthPromo,
-      showSlider,
-      subscriptionStartedAtIso,
-      tier,
-    ]
+      Array.from({ length: sliderMonth }, (_, index) =>
+        computeMonthlyCadenceBonusPercent({
+          tier,
+          streakMonths: index + 1,
+          isFirstTimeSubscriberEver: showFirstMonthPromo,
+          subscriptionStartedAtIso,
+        })
+      ).reduce((total, percent) => total + config.monthlyPriceUsd * percent, 0),
+    [config.monthlyPriceUsd, sliderMonth, showFirstMonthPromo, subscriptionStartedAtIso, tier]
   );
 
   return (
@@ -127,30 +110,26 @@ export function KiloPassBonusRampDialog(props: {
             </div>
 
             <div className="space-y-3">
-              <div className="text-foreground text-sm font-medium">
-                {showSlider ? 'Try the ramp' : 'Next bonus preview'}
-              </div>
+              <div className="text-foreground text-sm font-medium">Try the ramp</div>
               <div className="bg-muted/20 border-border/60 grid gap-3 rounded-lg border px-3 py-3">
                 <div className="flex items-center gap-2 text-xs">
                   <span className="text-muted-foreground">Streak month</span>
-                  <span className="font-mono text-amber-300">{effectiveMonth}</span>
+                  <span className="font-mono text-amber-300">{sliderMonth}</span>
                 </div>
-                {showSlider && (
-                  <input
-                    type="range"
-                    min={1}
-                    max={12}
-                    value={sliderMonth}
-                    onChange={event => {
-                      const nextMonth = Number(event.currentTarget.value);
-                      if (Number.isNaN(nextMonth)) return;
-                      const clampedMonth = Math.min(12, Math.max(1, nextMonth));
-                      setSliderMonth(clampedMonth);
-                    }}
-                    className="accent-blue-500"
-                    aria-label="Choose streak month"
-                  />
-                )}
+                <input
+                  type="range"
+                  min={1}
+                  max={12}
+                  value={sliderMonth}
+                  onChange={event => {
+                    const nextMonth = Number(event.currentTarget.value);
+                    if (Number.isNaN(nextMonth)) return;
+                    const clampedMonth = Math.min(12, Math.max(1, nextMonth));
+                    setSliderMonth(clampedMonth);
+                  }}
+                  className="accent-blue-500"
+                  aria-label="Choose streak month"
+                />
                 <div className="flex items-center gap-2 text-xs">
                   <span className="text-muted-foreground">Bonus percent</span>
                   <span className="font-mono text-emerald-300">{formatPercent(sliderPercent)}</span>
@@ -161,14 +140,10 @@ export function KiloPassBonusRampDialog(props: {
                     {formatDollars(config.monthlyPriceUsd * sliderPercent)}
                   </span>
                 </div>
-                {showSlider && (
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="text-muted-foreground">Total bonus credits</span>
-                    <span className="font-mono text-emerald-300">
-                      {formatDollars(totalBonusUsd)}
-                    </span>
-                  </div>
-                )}
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-muted-foreground">Total bonus credits</span>
+                  <span className="font-mono text-emerald-300">{formatDollars(totalBonusUsd)}</span>
+                </div>
               </div>
             </div>
 

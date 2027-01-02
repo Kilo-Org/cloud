@@ -9,6 +9,10 @@ import { filterAuthorizedGitHubInstallationIntegrationIds } from '@/lib/integrat
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import type { GitHubAppType } from './app-selector';
 import { normalizePrObservationEvent, reducePrObservation } from './pr-observations';
+import {
+  tenantCachePredicate,
+  type WebhookInstallationOwner,
+} from './webhook-handlers/tenant-predicates';
 
 export async function observePrWebhook(input: {
   eventType: string;
@@ -84,10 +88,7 @@ export async function observePrWebhook(input: {
     )
   );
   if (authorizedIds.size === 0) return;
-  const owners: (
-    | { organizationId: string; userId: null }
-    | { organizationId: null; userId: string }
-  )[] = [];
+  const owners: WebhookInstallationOwner[] = [];
   const seenOwnerKeys = new Set<string>();
   for (const integration of integrations) {
     if (!authorizedIds.has(integration.id)) continue;
@@ -98,26 +99,16 @@ export async function observePrWebhook(input: {
       const ownerKey = `organization:${organizationId}`;
       if (seenOwnerKeys.has(ownerKey)) continue;
       seenOwnerKeys.add(ownerKey);
-      owners.push({ organizationId, userId: null });
+      owners.push({ kind: 'organization', organizationId });
     } else if (userId !== null) {
       const ownerKey = `user:${userId}`;
       if (seenOwnerKeys.has(ownerKey)) continue;
       seenOwnerKeys.add(ownerKey);
-      owners.push({ organizationId: null, userId });
+      owners.push({ kind: 'user', userId });
     }
   }
   if (owners.length === 0) return;
-  const ownerConditions = owners.map(owner =>
-    owner.organizationId !== null
-      ? and(
-          eq(github_branch_pull_requests.owned_by_organization_id, owner.organizationId),
-          isNull(github_branch_pull_requests.owned_by_user_id)
-        )
-      : and(
-          eq(github_branch_pull_requests.owned_by_user_id, owner.userId),
-          isNull(github_branch_pull_requests.owned_by_organization_id)
-        )
-  );
+  const ownerConditions = owners.map(tenantCachePredicate);
   const ownerScope = ownerConditions.length === 1 ? ownerConditions[0] : or(...ownerConditions);
   const target = and(ownerScope, prMatch);
   await db.transaction(async tx => {

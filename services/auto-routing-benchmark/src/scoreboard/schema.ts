@@ -5,7 +5,6 @@ import {
   DEFAULT_AUTO_ROUTER,
   EffortByComplexitySchema,
   ProductionTokenProfileSchema,
-  RankedCandidateSchema,
   RoutingTableSchema,
 } from '@kilocode/auto-routing-contracts';
 
@@ -176,21 +175,7 @@ export const ScoreboardSchema = z.object({
 });
 export type Scoreboard = z.infer<typeof ScoreboardSchema>;
 
-const candidateWithLatencySchema = RankedCandidateSchema.safeExtend({
-  p50LatencyMs: nullableMetric.optional(),
-});
-export const ScoreboardRoutingTableSchema = RoutingTableSchema.extend({
-  routes: z
-    .record(z.string(), z.array(candidateWithLatencySchema).min(1))
-    .superRefine((routes, ctx) => {
-      const parsed = RoutingTableSchema.shape.routes.safeParse(routes);
-      if (!parsed.success) {
-        for (const issue of parsed.error.issues) {
-          ctx.addIssue({ code: 'custom', message: issue.message, path: issue.path });
-        }
-      }
-    }),
-});
+export const ScoreboardRoutingTableSchema = RoutingTableSchema;
 export type ScoreboardRoutingTable = z.infer<typeof ScoreboardRoutingTableSchema>;
 
 const storedJsonSchema = z.string().transform((value): unknown => JSON.parse(value));

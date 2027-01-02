@@ -12,7 +12,7 @@ import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { formatDateLabel } from '../helpers';
 import { formatOrgPassMoney } from './formatters';
-import { toSetupAllocations, toSetupTerms } from './mappers';
+import { toSetupAllocations } from './mappers';
 import { OrgKiloPassSetupView } from './OrgKiloPassSetupView';
 import {
   childAllocationInput,
@@ -115,7 +115,7 @@ export function OrgKiloPassSetup({
     );
   if (setupQuery.isPending || !setup) return <OrgKiloPassSetupLoading />;
 
-  const terms = toSetupTerms(setup);
+  const terms = setup.terms;
   const reconciledSelection = savedSelection
     ? reconcileOrgKiloPassSelection(savedSelection, {
         ...setup,

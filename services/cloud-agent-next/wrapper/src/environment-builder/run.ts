@@ -105,17 +105,15 @@ export function builderSetupEnvironment(input: {
 
 /** One readable line per setup event; command text is not repeated in the log. */
 export function setupEventLine(event: ControlPlaneSetupEvent): string | null {
-  const properties = event.properties as Record<string, unknown>;
-  const command = typeof properties.command === 'number' ? properties.command : undefined;
   switch (event.type) {
     case CONTROL_PLANE_SETUP_EVENTS.started:
-      return `▶ Setup command ${command} of ${String(properties.commandCount)}`;
+      return `▶ Setup command ${event.properties.command} of ${event.properties.commandCount}`;
     case CONTROL_PLANE_SETUP_EVENTS.output:
-      return typeof properties.output === 'string' ? properties.output.replace(/\n$/, '') : null;
+      return event.properties.output.replace(/\n$/, '');
     case CONTROL_PLANE_SETUP_EVENTS.finished:
-      return properties.exitCode === 0
-        ? `✓ Setup command ${command} finished`
-        : `✗ ${typeof properties.safeError === 'string' ? properties.safeError : `Setup command ${command} failed`} (exit ${String(properties.exitCode)})`;
+      return event.properties.exitCode === 0
+        ? `✓ Setup command ${event.properties.command} finished`
+        : `✗ ${event.properties.safeError ?? `Setup command ${event.properties.command} failed`} (exit ${event.properties.exitCode})`;
     default:
       return null;
   }
@@ -124,7 +122,10 @@ export function setupEventLine(event: ControlPlaneSetupEvent): string | null {
 export type BuildRunDeps = {
   input: EnvironmentBuildInput;
   reporter: Pick<BuildReporter, 'setStep' | 'line'>;
-  repository: Pick<RepositoryPreparation, 'cloneRepository' | 'runSetupCommands'>;
+  repository: Pick<
+    RepositoryPreparation,
+    'validateCloneUrl' | 'cloneRepository' | 'runSetupCommands'
+  >;
   runGit: (args: string[], options?: GitOptions) => Promise<ExecResult>;
   stopProcesses: () => Promise<void>;
   /** Acknowledged authority retirement after setup descendants stop. */
@@ -282,6 +283,16 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
   let step: EnvironmentBuildRunnerStep = 'clone';
   try {
     reporter.setStep('clone');
+    for (const target of targets) {
+      try {
+        repository.validateCloneUrl(target.url);
+      } catch (error) {
+        if (target.repoFullName === undefined || !(error instanceof WrapperBootstrapError)) {
+          throw error;
+        }
+        throw new TargetCloneError(cloneFailureDetail(target.repoFullName, 'clone failed'));
+      }
+    }
     if (isV2) {
       await writeGitCredentialRecordSet({
         home,

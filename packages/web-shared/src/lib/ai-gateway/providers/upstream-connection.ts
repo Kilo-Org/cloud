@@ -27,6 +27,13 @@
 import type { LookupFunction } from 'node:net';
 import { Agent, Pool } from 'undici';
 import type { Dispatcher } from 'undici';
+import {
+  familyOfIp,
+  requestedAddressFamily,
+  selectPinnedUpstreamAddresses,
+  UpstreamAddressUnverifiedError,
+  validatePinnedUpstreamAddresses,
+} from '@kilocode/ai-gateway-secure-proxy-contracts';
 import { isPublicIp } from './ip-address';
 import { normalizeUpstreamHostname } from './upstream-hostname';
 import {
@@ -38,6 +45,7 @@ import {
 import { refreshUpstreamHostAddresses } from './upstream-url-policy';
 
 export { normalizeUpstreamHostname };
+export { UpstreamAddressUnverifiedError };
 
 /**
  * Trust and capacity class for an upstream connection pool.
@@ -80,27 +88,6 @@ const defaultDispatchers = new Map<string, Agent>();
 const platformDispatchers = new Map<string, Pool>();
 let allocatedPlatformConnections = 0;
 
-export class UpstreamAddressUnverifiedError extends Error {
-  readonly code = 'ERR_UPSTREAM_ADDRESS_UNVERIFIED';
-
-  constructor(hostname: string, detail: string) {
-    super(`The upstream host ${hostname} was not verified: ${detail}.`);
-    this.name = 'UpstreamAddressUnverifiedError';
-  }
-}
-
-function familyOf(address: string): number {
-  // Resolvers answer with canonical literals, so a colon means IPv6.
-  return address.includes(':') ? 6 : 4;
-}
-
-/** The address family a lookup asks for, or null when any family will do. */
-function requestedFamily(family: number | string | undefined): 4 | 6 | null {
-  if (family === 4 || family === 'IPv4') return 4;
-  if (family === 6 || family === 'IPv6') return 6;
-  return null;
-}
-
 function resolvePlatformOrigin(normalizedHostname: string, origin: string | undefined): string {
   if (origin === undefined) return `https://${normalizedHostname}`;
   let parsed: URL;
@@ -142,13 +129,10 @@ export function upstreamDispatcherFor(
   tier: UpstreamPoolTier = 'default',
   origin?: string
 ): Dispatcher {
-  if (addresses.length === 0) {
-    throw new UpstreamAddressUnverifiedError(hostname, 'the URL policy returned no address');
-  }
-  const nonPublic = addresses.find(address => !isPublicIp(address));
-  if (nonPublic !== undefined) {
-    throw new UpstreamAddressUnverifiedError(hostname, `${nonPublic} is not a public address`);
-  }
+  validatePinnedUpstreamAddresses(hostname, addresses, {
+    emptyDetail: 'the URL policy returned no address',
+    isPublicAddress: isPublicIp,
+  });
 
   storeUpstreamHostAddresses(hostname, addresses, checkExpiresAt);
 
@@ -210,29 +194,31 @@ export function upstreamDispatcherFor(
 export const lookupPinnedUpstreamAddress: LookupFunction = (hostname, options, callback) => {
   const normalized = normalizeUpstreamHostname(hostname);
   const answer = (addresses: readonly string[]) => {
-    const nonPublic = addresses.find(address => !isPublicIp(address));
-    if (nonPublic !== undefined) {
-      callback(
-        new UpstreamAddressUnverifiedError(hostname, `${nonPublic} is not a public address`),
-        ''
-      );
-      return;
+    const family = requestedAddressFamily(options.family);
+    try {
+      validatePinnedUpstreamAddresses(hostname, addresses, {
+        emptyDetail: `no checked IPv${family} address`,
+        isPublicAddress: isPublicIp,
+      });
+      const usable = selectPinnedUpstreamAddresses(hostname, addresses, family, {
+        missingDetail: `no checked IPv${family} address`,
+      });
+      if (options.all === true) {
+        callback(
+          null,
+          usable.map(address => ({ address, family: familyOfIp(address) }))
+        );
+        return;
+      }
+      const [address] = usable;
+      callback(null, address, familyOfIp(address));
+    } catch (error) {
+      if (error instanceof UpstreamAddressUnverifiedError) {
+        callback(error, '');
+        return;
+      }
+      throw error;
     }
-    const family = requestedFamily(options.family);
-    const usable = family ? addresses.filter(address => familyOf(address) === family) : addresses;
-    if (usable.length === 0) {
-      callback(new UpstreamAddressUnverifiedError(hostname, `no checked IPv${family} address`), '');
-      return;
-    }
-    if (options.all === true) {
-      callback(
-        null,
-        usable.map(address => ({ address, family: familyOf(address) }))
-      );
-      return;
-    }
-    const [address] = usable;
-    callback(null, address, familyOf(address));
   };
   const refuse = (detail: string) => {
     callback(new UpstreamAddressUnverifiedError(hostname, detail), '');

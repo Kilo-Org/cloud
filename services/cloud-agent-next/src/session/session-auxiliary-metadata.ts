@@ -26,7 +26,6 @@ export async function getSessionAuxiliaryMetadata(
   associatedPr: AssociatedPr | null;
 } | null> {
   const sessionAssociatedPr = createSessionAssociatedPr({
-    workspaceMatch: 'joined',
     tenant: input.organizationId === null ? 'user' : 'organization',
   });
   const [row] = await db

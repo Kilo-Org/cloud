@@ -170,7 +170,7 @@ type TabModules = {
   createRoot: typeof CreateRoot;
   QueryClient: typeof QueryClientType;
   QueryClientProvider: typeof QueryClientProviderType;
-  BulkCreditsTab: () => React.ReactElement;
+  BulkCreditsTab: () => React.ReactElement | null;
   toast: typeof toastType;
   downloadCsv: unknown;
 };
@@ -460,5 +460,49 @@ describe('BulkCreditsTab batch isolation', () => {
     expect(container.textContent).toContain('second@example.com');
     expect(container.textContent).not.toContain('first@example.com');
     expect(container.textContent).toContain('Found 1 email in CSV');
+  });
+
+  it('clears matched users and ignores late results after a peer-tab sign-out notice', async () => {
+    const { container, toast } = rendered;
+    const signOutValue = JSON.stringify({
+      event: 'session',
+      data: { trigger: 'signout' },
+      timestamp: 1,
+    });
+    const dispatchStorage = (key: string, newValue: string, storageArea: unknown = null) => {
+      act(() => {
+        const event = new dom.window.Event('storage');
+        Object.assign(event, { key, newValue, storageArea });
+        dom.window.dispatchEvent(event);
+      });
+    };
+
+    uploadCsv(container, 'first@example.com\n');
+    completeReader(0);
+    await click(findButton(container, 'Match 1 Emails to Users'));
+    await settle(matchRequests[0], {
+      matched: [{ email: 'first@example.com', userId: 'user-1', userName: 'First' }],
+      unmatched: [],
+    });
+    expect(container.textContent).toContain('Matched Users (1)');
+    expect(container.textContent).toContain('first@example.com');
+
+    dispatchStorage('unrelated-key', 'value');
+    dispatchStorage('nextauth.message', signOutValue, {});
+    expect(container.textContent).toContain('Matched Users (1)');
+    expect(container.textContent).toContain('first@example.com');
+
+    setInputValue(container, '#amount', '10');
+    await click(findButton(container, 'Send Credits to 1 Users'));
+    expect(grantRequests).toHaveLength(1);
+
+    dispatchStorage('nextauth.message', signOutValue);
+    expect(container.textContent).toBe('');
+
+    await settle(grantRequests[0], [
+      { email: 'first@example.com', userId: 'user-1', success: true },
+    ]);
+    expect(container.textContent).toBe('');
+    expect(toast.success).toHaveBeenCalledTimes(1);
   });
 });

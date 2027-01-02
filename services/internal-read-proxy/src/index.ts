@@ -37,7 +37,13 @@ import {
 import { AuditDO } from './audit-do';
 import { signDoRpcCall } from './do-rpc-auth';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env, type ProxyConfig } from './env';
-import { findRoute, type AuthenticatedToken, type RouteDeps } from './routes';
+import {
+  findRoute,
+  type AuthenticatedToken,
+  type RouteConnectionRefusal,
+  type RouteDeps,
+  type RouteExecutor,
+} from './routes';
 import {
   buildQueryAuditEvent,
   jsonResponse,
@@ -105,6 +111,33 @@ async function recordQueryAuditShard(
   } finally {
     if (recorded !== undefined) disposeRpcResult(recorded);
   }
+}
+
+function classifyPreparedDispatch(
+  connection: RouteExecutor | RouteConnectionRefusal | undefined,
+  requestAttributes: AuditEvent['data']['attributes'] | undefined
+): PreparedDispatch {
+  return typeof connection === 'function' && requestAttributes !== undefined
+    ? { kind: 'ready', executor: connection, requestAttributes }
+    : {
+        kind: 'refused',
+        refusal:
+          connection === undefined || typeof connection === 'function'
+            ? { status: 'unavailable', retryAfterSeconds: 30 }
+            : connection,
+      };
+}
+
+function queryAuditRecorder(
+  env: Env,
+  config: ProxyConfig,
+  tokenId: string
+): (event: AuditEvent) => Promise<void> {
+  return async event => {
+    if (!(await recordQueryAuditShard(env, config, tokenId, event))) {
+      throw new Error('audit_record_refused');
+    }
+  };
 }
 
 // Bounded isolate cache of strictly immutable token metadata (tokenId, subject, service,
@@ -427,6 +460,9 @@ async function handleRequestWithTrace(
       if (!isInternalReadProxyServiceEnabled(parsed.data.service)) {
         return manageResponse({ status: 'forbidden', reason: 'service_not_enabled' });
       }
+      if (parsed.data.allowedGrants !== undefined && !config.r2GrantsV2Enabled) {
+        return manageResponse({ status: 'forbidden', reason: 'r2_grants_v2_disabled' });
+      }
       prefetchWebEligibilityToken(env, waitUntil);
       const eligibility = await authDeps.checkWebEligibility(subject, waitUntil);
       if (!eligibility.ok) {
@@ -690,16 +726,7 @@ async function handleRequestWithTrace(
           .catch(() => undefined),
         workloadRouteRequest.buildAuditMetadata().catch(() => undefined),
       ]);
-      const dispatch: PreparedDispatch =
-        typeof connection === 'function' && requestAttributes !== undefined
-          ? { kind: 'ready', executor: connection, requestAttributes }
-          : {
-              kind: 'refused',
-              refusal:
-                connection === undefined || typeof connection === 'function'
-                  ? { status: 'unavailable', retryAfterSeconds: 30 }
-                  : connection,
-            };
+      const dispatch = classifyPreparedDispatch(connection, requestAttributes);
       const admittedEvent =
         dispatch.kind === 'ready'
           ? buildQueryAuditEvent(
@@ -822,11 +849,7 @@ async function handleRequestWithTrace(
         auditTokenId: workloadTokenId,
         lease: fencedLease,
         dispatch,
-        recordAudit: async event => {
-          if (!(await recordQueryAuditShard(env, config, workloadTokenId, event))) {
-            throw new Error('audit_record_refused');
-          }
-        },
+        recordAudit: queryAuditRecorder(env, config, workloadTokenId),
         waitUntil,
         releaseLease: async (outcomeEvent, options) => {
           try {
@@ -982,11 +1005,7 @@ async function handleRequestWithTrace(
         auditTokenId: authToken.tokenId,
         lease,
         dispatch,
-        recordAudit: async event => {
-          if (!(await recordQueryAuditShard(env, config, authToken.tokenId, event))) {
-            throw new Error('audit_record_refused');
-          }
-        },
+        recordAudit: queryAuditRecorder(env, config, authToken.tokenId),
         waitUntil,
         releaseLease: async (outcomeEvent, options) => {
           try {
@@ -1043,16 +1062,7 @@ async function handleRequestWithTrace(
       }
 
       const [connection, requestAttributes] = await Promise.all([connectPromise, metadataPromise]);
-      const dispatch: PreparedDispatch =
-        typeof connection === 'function' && requestAttributes !== undefined
-          ? { kind: 'ready', executor: connection, requestAttributes }
-          : {
-              kind: 'refused',
-              refusal:
-                connection === undefined || typeof connection === 'function'
-                  ? { status: 'unavailable', retryAfterSeconds: 30 }
-                  : connection,
-            };
+      const dispatch = classifyPreparedDispatch(connection, requestAttributes);
       return { kind: 'authorized', authority, dispatch };
     };
 

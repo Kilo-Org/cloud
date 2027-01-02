@@ -110,6 +110,8 @@ export {
   canAutoDismissExtraction,
   createFallbackExtraction,
   enforceExtractionGuardrails,
+  escapeUntrustedBlockText,
+  escapeUntrustedJson,
   parseExtractionResult,
 } from './security-finding-extraction';
 export type {

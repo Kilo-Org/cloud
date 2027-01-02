@@ -33,11 +33,7 @@ type UserAdminCreditGrantProps = UserDetailProps & {
   promoCreditCategories: readonly GuiCreditCategory[];
 };
 
-export function UserAdminCreditGrant({
-  id,
-  google_user_email,
-  promoCreditCategories,
-}: UserAdminCreditGrantProps) {
+export function UserAdminCreditGrant({ id, promoCreditCategories }: UserAdminCreditGrantProps) {
   const queryClient = useQueryClient();
   const { canManageCredits } = useAdminCreditManagementPermission();
 
@@ -98,7 +94,7 @@ export function UserAdminCreditGrant({
     const isPromotionalGrant = !expectNegative && creditKind === 'promotional';
     try {
       const requestBody: AddCreditRequest = {
-        email: google_user_email,
+        kilo_user_id: id,
         amount_usd: customAmount ? parseFloat(customAmount) : undefined,
         description: customDescription.trim() || undefined,
         credit_category: selectedCredit,
@@ -121,7 +117,7 @@ export function UserAdminCreditGrant({
       if (response.ok) {
         setCreditMessage({
           type: 'success',
-          text: `Successfully added credit transaction to ${google_user_email}${creditKind === 'promotional' && expirationDate ? ` (expires ${expirationDate})` : ''}`,
+          text: `Successfully added credit transaction to ${id}${creditKind === 'promotional' && expirationDate ? ` (expires ${expirationDate})` : ''}`,
         });
         setSelectedCredit('');
         setCustomAmount('');
@@ -293,9 +289,7 @@ export function UserAdminCreditGrant({
                 </Label>
                 <Input
                   type="date"
-                  value={
-                    expirationDate ?? selectedCreditCategory?.credit_expiry_date?.toISOString()
-                  }
+                  value={expirationDate}
                   onChange={e => setExpirationDate(e.target.value)}
                   min={minExpiryDate}
                   id="date"

@@ -9,6 +9,7 @@ import {
   rearmFailedKFactoryOrganizationErasures,
   reclaimStaleKFactoryOrganizationErasures,
   releaseKFactoryOrganizationErasureClaim,
+  saveKFactoryOrganizationErasureCursor,
 } from '@kilocode/db/external-side-effect-outbox';
 import type { KFactoryOrganizationErasureOutboxPayload } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -17,6 +18,8 @@ import { kfactorySafeErrorFields } from './database';
 import { invalidateKFactoryTaskContentReads } from './task-content-reads';
 import {
   countKFactoryOwnerBlobRows,
+  decodeKFactoryErasureCursor,
+  encodeKFactoryErasureCursor,
   eraseKFactoryOwnerData,
   isKFactoryBlobMissingError,
   listKFactoryOwnerBlobBatch,
@@ -39,23 +42,25 @@ export type KFactoryOrganizationErasureSummary = {
 
 class KFactoryOrganizationErasureDeadlineError extends Error {}
 
+class KFactoryOrganizationErasureClaimLostError extends Error {}
+
 export function isKFactoryOrganizationErasurePayload(
   value: unknown
 ): value is KFactoryOrganizationErasureOutboxPayload {
   if (typeof value !== 'object' || value === null) return false;
-  const organizationId = (value as Record<string, unknown>).organizationId;
+  const record = value as Record<string, unknown>;
+  if (record.cursor !== undefined && typeof record.cursor !== 'string') return false;
   return (
-    typeof organizationId === 'string' && canonicalKFactoryOrganizationId(organizationId) !== null
+    typeof record.organizationId === 'string' &&
+    canonicalKFactoryOrganizationId(record.organizationId) !== null
   );
 }
 
-function nextCursor(
-  batch: Awaited<ReturnType<typeof listKFactoryOwnerBlobBatch>>
-): KFactoryErasureCursor | undefined {
-  if (batch.lastCursor) return batch.lastCursor;
-  const last = batch.rows[batch.rows.length - 1];
-  return last ? { kind: last.kind, createdAt: last.createdAt, id: last.id } : undefined;
-}
+export type KFactoryOrganizationErasureWorkspaceOptions = {
+  cursor?: KFactoryErasureCursor;
+  onCursor?: (cursor: KFactoryErasureCursor | null) => void;
+  onCheckpoint?: () => Promise<boolean>;
+};
 
 /**
  * Erases one organization's KFactory workspace: delete only blobs referenced
@@ -65,7 +70,8 @@ function nextCursor(
  */
 export async function eraseKFactoryOrganizationWorkspace(
   organizationId: string,
-  deadlineAt: number = Number.POSITIVE_INFINITY
+  deadlineAt: number = Number.POSITIVE_INFINITY,
+  options: KFactoryOrganizationErasureWorkspaceOptions = {}
 ): Promise<void> {
   if (Date.now() >= deadlineAt) {
     throw new KFactoryOrganizationErasureDeadlineError();
@@ -73,7 +79,7 @@ export async function eraseKFactoryOrganizationWorkspace(
   const ownerId = kfactoryOrganizationOwnerId(organizationId);
   await withKFactoryDatabase(async factoryDb => {
     const store = await kfactoryBlobStore();
-    let cursor: KFactoryErasureCursor | undefined;
+    let cursor = options.cursor;
     while (true) {
       const batch = await listKFactoryOwnerBlobBatch(
         factoryDb,
@@ -92,10 +98,15 @@ export async function eraseKFactoryOrganizationWorkspace(
         } catch (error) {
           if (!isKFactoryBlobMissingError(error)) throw error;
         }
+        cursor = { kind: row.kind, createdAt: row.createdAt, id: row.id };
+        options.onCursor?.(cursor);
       }
-      const following = nextCursor(batch);
-      if (!following) break;
-      cursor = following;
+      if (options.onCheckpoint) {
+        const active = await options.onCheckpoint();
+        if (!active) {
+          throw new KFactoryOrganizationErasureClaimLostError();
+        }
+      }
     }
 
     if (Date.now() >= deadlineAt) {
@@ -104,6 +115,7 @@ export async function eraseKFactoryOrganizationWorkspace(
     await eraseKFactoryOwnerData(factoryDb, ownerId);
     const remaining = await countKFactoryOwnerBlobRows(factoryDb, ownerId);
     if (remaining !== 0) {
+      options.onCursor?.(null);
       throw new Error('KFactory organization workspace rows remain after erasure');
     }
   });
@@ -173,18 +185,55 @@ export async function dispatchQueuedKFactoryOrganizationErasures(
       }
 
       const organizationId = payload.organizationId;
+      const initialCursor = decodeKFactoryErasureCursor(payload.cursor);
+      let pendingCursor: string | null | undefined =
+        payload.cursor !== undefined && initialCursor === undefined ? null : undefined;
       try {
-        await eraseKFactoryOrganizationWorkspace(organizationId, deadlineAt);
+        await eraseKFactoryOrganizationWorkspace(organizationId, deadlineAt, {
+          cursor: initialCursor,
+          onCursor: cursor => {
+            pendingCursor = cursor ? encodeKFactoryErasureCursor(cursor) : null;
+          },
+          onCheckpoint: async () => {
+            if (pendingCursor === undefined) return true;
+            const saved = await saveKFactoryOrganizationErasureCursor(db, {
+              id: row.id,
+              claimedAt,
+              cursor: pendingCursor,
+            });
+            if (!saved) return false;
+            pendingCursor = undefined;
+            return true;
+          },
+        });
         await deleteKFactoryOrganizationErasure(db, organizationId);
         summary.delivered += 1;
       } catch (error) {
+        if (error instanceof KFactoryOrganizationErasureClaimLostError) {
+          return summary;
+        }
         if (error instanceof KFactoryOrganizationErasureDeadlineError || Date.now() >= deadlineAt) {
           const released = await releaseKFactoryOrganizationErasureClaim(db, {
             id: row.id,
             claimedAt,
+            cursor: pendingCursor,
           });
           if (released) summary.retried += 1;
         } else {
+          if (pendingCursor !== undefined) {
+            try {
+              await saveKFactoryOrganizationErasureCursor(db, {
+                id: row.id,
+                claimedAt,
+                cursor: pendingCursor,
+              });
+            } catch (saveError) {
+              console.warn(
+                'KFactory organization erasure cursor save failed',
+                kfactorySafeErrorFields(saveError)
+              );
+            }
+          }
           const retry = await markInviteEmailRetry(db, {
             id: row.id,
             claimedAt,

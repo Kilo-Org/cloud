@@ -66,6 +66,28 @@ const R2_URL = `https://${['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c
   ''
 )}.r2.cloudflarestorage.com`;
 
+function stringLikeDataUrl(prefix: string, length: number): string {
+  const fake = {
+    length,
+    startsWith(search: string) {
+      return prefix.startsWith(search);
+    },
+    endsWith() {
+      return false;
+    },
+    slice(start: number, end?: number) {
+      if (start === 0 && end !== undefined) {
+        return prefix.slice(start, end);
+      }
+      return 'QUJD';
+    },
+    toString() {
+      return prefix;
+    },
+  };
+  return fake as unknown as string;
+}
+
 function attachmentUrl(uuid: string, filename: string): string {
   return `file:///tmp/attachments/agent-1/user-1/${uuid}/${filename}`;
 }
@@ -235,6 +257,51 @@ afterEach(() => {
   mounted.length = 0;
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+describe('useResolvedFilePartUrl inline data budget', () => {
+  it('leaves an oversized inline data URL unavailable instead of returning it raw', async () => {
+    const part: FilePart = {
+      ...makeFilePart('part-oversized', '11111111-1111-4111-8111-111111111111', 'big.pdf'),
+      mime: 'application/pdf',
+      url: stringLikeDataUrl('data:application/pdf;base64,', 300 * 1024 * 1024),
+    };
+
+    const renderer = await mountProbe(part);
+    await flushMicrotasks();
+
+    expect(textOf(renderer)).toBe('unavailable||false');
+    expect(getFilePartCacheEntry('part-oversized')).toBeUndefined();
+    expect(getAttachmentDownloadUrlMutate).not.toHaveBeenCalled();
+  });
+
+  it('leaves an inline data URL over the raw inline cap unavailable when decoded size fits', async () => {
+    const part: FilePart = {
+      ...makeFilePart('part-oversized-raw', '11111111-1111-4111-8111-111111111111', 'big.pdf'),
+      mime: 'application/pdf',
+      url: stringLikeDataUrl('data:application/pdf;base64,', 220 * 1024 * 1024),
+    };
+
+    const renderer = await mountProbe(part);
+    await flushMicrotasks();
+
+    expect(textOf(renderer)).toBe('unavailable||false');
+    expect(getFilePartCacheEntry('part-oversized-raw')).toBeUndefined();
+    expect(getAttachmentDownloadUrlMutate).not.toHaveBeenCalled();
+  });
+
+  it('still renders an inline data URL within the budget', async () => {
+    const part: FilePart = {
+      ...makeFilePart('part-small-data', '11111111-1111-4111-8111-111111111111', 'small.pdf'),
+      mime: 'application/pdf',
+      url: 'data:application/pdf;base64,QUJD',
+    };
+
+    const renderer = await mountProbe(part);
+    await flushMicrotasks();
+
+    expect(textOf(renderer)).toBe('ready|data:application/pdf;base64,QUJD|false');
+  });
 });
 
 describe('useResolvedFilePartUrl untrusted transcript', () => {

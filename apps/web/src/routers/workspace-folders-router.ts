@@ -223,6 +223,34 @@ async function readWorktreeRuntimeLocations(
   return locations.get(cloudAgentSessionId) ?? [];
 }
 
+async function lockMovableFolder(
+  tx: DrizzleTransaction,
+  scope: SidebarScope,
+  folderId: string,
+  smartFolderErrorMessage: string
+) {
+  const [folder] = await tx
+    .select({
+      id: cloud_agent_workspace_folders.id,
+      kind: cloud_agent_workspace_folders.kind,
+    })
+    .from(cloud_agent_workspace_folders)
+    .where(
+      and(
+        ownerScopeCondition(cloud_agent_workspace_folders, scope),
+        eq(cloud_agent_workspace_folders.id, folderId)
+      )
+    )
+    .for('key share');
+  if (!folder) throw new TRPCError({ code: 'NOT_FOUND', message: 'Folder not found' });
+  if (folder.kind === 'smart') {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: smartFolderErrorMessage,
+    });
+  }
+}
+
 async function lockMovableWorktree(
   tx: DrizzleTransaction,
   scope: SidebarScope,
@@ -679,26 +707,12 @@ export const workspaceFoldersRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       if (input.folderId !== null) {
-        const [folder] = await ctx.sidebarDb
-          .select({
-            id: cloud_agent_workspace_folders.id,
-            kind: cloud_agent_workspace_folders.kind,
-          })
-          .from(cloud_agent_workspace_folders)
-          .where(
-            and(
-              ownerScopeCondition(cloud_agent_workspace_folders, ctx.sidebarScope),
-              eq(cloud_agent_workspace_folders.id, input.folderId)
-            )
-          )
-          .for('key share');
-        if (!folder) throw new TRPCError({ code: 'NOT_FOUND', message: 'Folder not found' });
-        if (folder.kind === 'smart') {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message: 'Workspaces cannot be moved into a smart folder',
-          });
-        }
+        await lockMovableFolder(
+          ctx.sidebarDb,
+          ctx.sidebarScope,
+          input.folderId,
+          'Workspaces cannot be moved into a smart folder'
+        );
       }
 
       await lockMovableWorktree(ctx.sidebarDb, ctx.sidebarScope, input.worktreeId);
@@ -733,26 +747,12 @@ export const workspaceFoldersRouter = createTRPCRouter({
     .input(setWorktreePositionsInputSchema)
     .mutation(async ({ ctx, input }) => {
       if (input.folderId !== null) {
-        const [folder] = await ctx.sidebarDb
-          .select({
-            id: cloud_agent_workspace_folders.id,
-            kind: cloud_agent_workspace_folders.kind,
-          })
-          .from(cloud_agent_workspace_folders)
-          .where(
-            and(
-              ownerScopeCondition(cloud_agent_workspace_folders, ctx.sidebarScope),
-              eq(cloud_agent_workspace_folders.id, input.folderId)
-            )
-          )
-          .for('key share');
-        if (!folder) throw new TRPCError({ code: 'NOT_FOUND', message: 'Folder not found' });
-        if (folder.kind === 'smart') {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message: 'Workspaces cannot be moved into a smart folder',
-          });
-        }
+        await lockMovableFolder(
+          ctx.sidebarDb,
+          ctx.sidebarScope,
+          input.folderId,
+          'Workspaces cannot be moved into a smart folder'
+        );
       }
 
       const entries = input.positions ?? input.worktrees ?? [];
@@ -839,26 +839,12 @@ export const workspaceFoldersRouter = createTRPCRouter({
     .input(z.object({ sessionId: workspaceSessionIdSchema, folderId: uuidSchema.nullable() }))
     .mutation(async ({ ctx, input }) => {
       if (input.folderId !== null) {
-        const [folder] = await ctx.sidebarDb
-          .select({
-            id: cloud_agent_workspace_folders.id,
-            kind: cloud_agent_workspace_folders.kind,
-          })
-          .from(cloud_agent_workspace_folders)
-          .where(
-            and(
-              ownerScopeCondition(cloud_agent_workspace_folders, ctx.sidebarScope),
-              eq(cloud_agent_workspace_folders.id, input.folderId)
-            )
-          )
-          .for('key share');
-        if (!folder) throw new TRPCError({ code: 'NOT_FOUND', message: 'Folder not found' });
-        if (folder.kind === 'smart') {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message: 'Sessions cannot be moved into a smart folder',
-          });
-        }
+        await lockMovableFolder(
+          ctx.sidebarDb,
+          ctx.sidebarScope,
+          input.folderId,
+          'Sessions cannot be moved into a smart folder'
+        );
       }
 
       const readSession = () =>

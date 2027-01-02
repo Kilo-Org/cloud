@@ -39,6 +39,14 @@ export const STARTUP_FAILURE_LOCK_HOLDERS = [
   'MainThread',
 ] as const;
 
+export const STARTUP_FAILURE_UNKNOWN = 'unknown';
+
+/** The bounded setup-lock states a startup-failure report may carry. */
+export const STARTUP_FAILURE_LOCK_STATES = ['acquired', 'held', 'free', 'probe_failed'] as const;
+
+/** The largest Linux pid a startup-failure report may carry. */
+export const STARTUP_FAILURE_LOCK_HOLDER_PID_MAX = 4_194_304;
+
 /** Platform process names that may be named as the lock holder, and their label. */
 export const STARTUP_FAILURE_LOCK_PROCESS_NAMES: Readonly<
   Record<string, (typeof STARTUP_FAILURE_LOCK_HOLDERS)[number]>
@@ -89,7 +97,16 @@ export const STARTUP_FAILURE_CAUSE_CODES = [
   'EXDEV',
 ] as const;
 
-const UNKNOWN = 'unknown';
+const UNKNOWN = STARTUP_FAILURE_UNKNOWN;
+
+/** The canonical diagnostic vocabulary shared by the report schema and bootstrap scripts. */
+export const STARTUP_FAILURE_DIAGNOSTIC_CONTRACT = {
+  lockStates: STARTUP_FAILURE_LOCK_STATES,
+  lockHolderCommands: [...STARTUP_FAILURE_LOCK_HOLDERS, UNKNOWN],
+  stages: [...STARTUP_FAILURE_STAGES, UNKNOWN],
+  causeCodes: [...STARTUP_FAILURE_CAUSE_CODES, UNKNOWN],
+  lockHolderPidMax: STARTUP_FAILURE_LOCK_HOLDER_PID_MAX,
+} as const;
 
 /**
  * Bounded facts the bootstrap observed about the failure. `lock` is the setup
@@ -100,20 +117,19 @@ const UNKNOWN = 'unknown';
  */
 export const startupFailureDiagnosticSchema = z
   .object({
-    lock: z.enum(['acquired', 'held', 'free', 'probe_failed']).optional(),
-    lockHolderPid: z.number().int().positive().max(4_194_304).optional(),
+    lock: z.enum(STARTUP_FAILURE_DIAGNOSTIC_CONTRACT.lockStates).optional(),
+    lockHolderPid: z
+      .number()
+      .int()
+      .positive()
+      .max(STARTUP_FAILURE_DIAGNOSTIC_CONTRACT.lockHolderPidMax)
+      .optional(),
     lockHolderCommand: z
-      .enum([...STARTUP_FAILURE_LOCK_HOLDERS, UNKNOWN])
+      .enum(STARTUP_FAILURE_DIAGNOSTIC_CONTRACT.lockHolderCommands)
       .catch(UNKNOWN)
       .optional(),
-    stage: z
-      .enum([...STARTUP_FAILURE_STAGES, UNKNOWN])
-      .catch(UNKNOWN)
-      .optional(),
-    causeCode: z
-      .enum([...STARTUP_FAILURE_CAUSE_CODES, UNKNOWN])
-      .catch(UNKNOWN)
-      .optional(),
+    stage: z.enum(STARTUP_FAILURE_DIAGNOSTIC_CONTRACT.stages).catch(UNKNOWN).optional(),
+    causeCode: z.enum(STARTUP_FAILURE_DIAGNOSTIC_CONTRACT.causeCodes).catch(UNKNOWN).optional(),
   })
   .strict();
 

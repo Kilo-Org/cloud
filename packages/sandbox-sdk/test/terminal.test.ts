@@ -12,6 +12,7 @@ class FakeSocket {
   binaryType = 'blob';
   readyState = 0;
   readonly sent: Array<string | Uint8Array> = [];
+  readonly closes: Array<{ code: number; reason: string }> = [];
   private readonly listeners = new Map<string, Listener[]>();
 
   constructor(
@@ -28,6 +29,7 @@ class FakeSocket {
   }
 
   close(code = 1000, reason = ''): void {
+    this.closes.push({ code, reason });
     this.receiveClose(code, reason);
   }
 
@@ -185,4 +187,37 @@ void test('a refused upgrade fails the connect with a retryable error', async ()
     code: 'terminal_connect_failed',
     retryable: true,
   });
+});
+
+void test('a pre-aborted connect rejects with the abort reason without opening a socket', async () => {
+  const { client, sockets } = setup();
+  const terminal = (await client.sandboxes.get(sandboxId)).terminals.get(terminalId);
+  const reason = new Error('cancelled');
+  const controller = new AbortController();
+  controller.abort(reason);
+  await assert.rejects(
+    terminal.connect({ onData: () => undefined, signal: controller.signal }),
+    error => error === reason
+  );
+  assert.equal(sockets.length, 0);
+});
+
+void test('an abort during socket creation closes the socket before rejecting', async () => {
+  const reason = new Error('cancelled');
+  const controller = new AbortController();
+  let socket: FakeSocket | undefined;
+  const { client } = mock(() => Response.json(sandbox), {
+    webSocket: (url, headers) => {
+      socket = new FakeSocket(url, headers);
+      controller.abort(reason);
+      return socket as unknown as WebSocketLike;
+    },
+  });
+  const terminal = (await client.sandboxes.get(sandboxId)).terminals.get(terminalId);
+  await assert.rejects(
+    terminal.connect({ onData: () => undefined, signal: controller.signal }),
+    error => error === reason
+  );
+  assert.ok(socket);
+  assert.deepEqual(socket.closes, [{ code: 1000, reason: 'Cancelled' }]);
 });

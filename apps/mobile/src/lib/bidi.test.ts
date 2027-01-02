@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
 import { act, TestRenderer } from '@/test/renderer';
+import { renderSelectableChunkChildren } from '@/components/agents/code-block-chunk-content';
 import { highlightRunChildren } from '@/components/pr-review/diff/highlight-runs';
 import {
   HunkSideBySideHeader,
@@ -116,6 +117,33 @@ describe('highlightRunChildren bidi controls', () => {
 
     expect(children).toHaveLength(2);
     expect(children[0]).toBe('const ok = 1; // <U+202E>hidden<U+202C>');
+    const tagged = children[1] as ReactElement<{ children: string }>;
+    expect(tagged.props.children).toBe('"<U+2066>quoted<U+2069>"');
+  });
+});
+
+describe('renderSelectableChunkChildren bidi controls', () => {
+  it('escapes controls in plain and tagged token runs without merging runs', () => {
+    const children = renderSelectableChunkChildren(
+      [
+        [
+          { text: 'const ok = 1; // \u202Ehidden\u202C', className: null },
+          { text: '"\u2066quoted\u2069"', className: 'string' },
+        ],
+        [{ text: '', className: null }],
+        [{ text: 'const tail = "\u2069";', className: null }],
+      ],
+      'onLight',
+      true
+    );
+
+    expect(children).toEqual([
+      'const ok = 1; // <U+202E>hidden<U+202C>',
+      expect.anything(),
+      '\n ',
+      '\n',
+      'const tail = "<U+2069>";',
+    ]);
     const tagged = children[1] as ReactElement<{ children: string }>;
     expect(tagged.props.children).toBe('"<U+2066>quoted<U+2069>"');
   });

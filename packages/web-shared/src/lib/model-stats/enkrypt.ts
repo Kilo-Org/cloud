@@ -1,5 +1,11 @@
 import { KILO_AUTO_MODEL_PREFIX } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
-import { isEnkryptPublicModel } from './enkrypt-publication';
+import {
+  isEnkryptPublicModel,
+  prepareEnkryptBenchmark,
+  publishPreparedEnkryptBenchmark,
+  verifiedCheckAt,
+  type PreparedBenchmark,
+} from './enkrypt-publication';
 import {
   getCatalogModelStatsSnapshot,
   isModelStatsSnapshotFresh,
@@ -7,12 +13,7 @@ import {
   type ModelStatsCatalogSnapshot,
   type ModelStatsLoadClient,
 } from './model-stats-cache';
-import {
-  ENKRYPT_STALE_AFTER_MS,
-  EnkryptBenchmarkSchema,
-  EnkryptVerificationSchema,
-  type EnkryptPublishedBenchmark,
-} from '@kilocode/db/schema-types';
+import { ENKRYPT_STALE_AFTER_MS, type EnkryptPublishedBenchmark } from '@kilocode/db/schema-types';
 import { fingerprintEnkryptScore } from './enkrypt-fingerprint';
 import { lookupModelWithKiloGatewayFallback } from './model-id-lookup';
 
@@ -21,8 +22,7 @@ export { ENKRYPT_STALE_AFTER_MS };
 export type EnkryptBenchmarks = ModelStatsCatalogSnapshot | null;
 
 type PreparedEnkryptEntry = Readonly<{
-  benchmark: ReturnType<typeof EnkryptBenchmarkSchema.parse>;
-  ingestedAtMs: number;
+  benchmark: PreparedBenchmark;
   checkedAtMs: number | undefined;
 }>;
 
@@ -42,23 +42,14 @@ const SNAPSHOT_REVISION_BOUNDARIES = new WeakMap<ModelStatsCatalogSnapshot, read
  * invalidation stay observable immediately.
  */
 function prepareEntry(entry: ModelStatsCatalogEntry): PreparedEnkryptEntry | null {
-  const parsed = EnkryptBenchmarkSchema.safeParse(entry.stat.benchmarks?.enkrypt);
-  if (!parsed.success) return null;
-  const ingestedAtMs = Date.parse(parsed.data.ingestedAt);
-  if (!Number.isFinite(ingestedAtMs)) return null;
-
-  let checkedAtMs: number | undefined;
-  const verified = EnkryptVerificationSchema.safeParse(entry.verification);
-  if (verified.success) {
-    const checkedAt = Date.parse(verified.data.checkedAt);
-    if (
-      checkedAt >= ingestedAtMs &&
-      verified.data.scoreHash === fingerprintEnkryptScore(parsed.data)
-    ) {
-      checkedAtMs = checkedAt;
-    }
-  }
-  return { benchmark: parsed.data, ingestedAtMs, checkedAtMs };
+  const benchmark = prepareEnkryptBenchmark(entry.stat.benchmarks?.enkrypt);
+  if (!benchmark) return null;
+  const checkedAtMs = verifiedCheckAt(
+    benchmark,
+    () => fingerprintEnkryptScore(benchmark.data),
+    entry.verification
+  );
+  return { benchmark, checkedAtMs };
 }
 
 function indexSnapshot(
@@ -86,18 +77,12 @@ function publishPreparedEntry(
   prepared: PreparedEnkryptEntry,
   now: number
 ): EnkryptPublishedBenchmark | undefined {
-  if (!Number.isFinite(now) || prepared.ingestedAtMs > now) return undefined;
-  let lastCheckedAt = prepared.ingestedAtMs;
+  if (!Number.isFinite(now) || prepared.benchmark.ingestedAt > now) return undefined;
+  let lastCheckedAt = prepared.benchmark.ingestedAt;
   if (prepared.checkedAtMs !== undefined && prepared.checkedAtMs <= now) {
     lastCheckedAt = prepared.checkedAtMs;
   }
-  const staleAfter = lastCheckedAt + ENKRYPT_STALE_AFTER_MS;
-  return {
-    ...prepared.benchmark,
-    lastCheckedAt: new Date(lastCheckedAt).toISOString(),
-    staleAfter: new Date(staleAfter).toISOString(),
-    freshness: now < staleAfter ? 'fresh' : 'stale',
-  };
+  return publishPreparedEnkryptBenchmark(prepared.benchmark, lastCheckedAt, now);
 }
 
 export function enkryptFor(
@@ -135,8 +120,8 @@ function snapshotRevisionBoundaries(snapshot: ModelStatsCatalogSnapshot): readon
   const times = new Set<number>();
   for (const entry of indexSnapshot(snapshot).values()) {
     if (entry === null) continue;
-    times.add(entry.ingestedAtMs);
-    times.add(entry.ingestedAtMs + ENKRYPT_STALE_AFTER_MS);
+    times.add(entry.benchmark.ingestedAt);
+    times.add(entry.benchmark.ingestedAt + ENKRYPT_STALE_AFTER_MS);
     if (entry.checkedAtMs !== undefined) {
       times.add(entry.checkedAtMs);
       times.add(entry.checkedAtMs + ENKRYPT_STALE_AFTER_MS);

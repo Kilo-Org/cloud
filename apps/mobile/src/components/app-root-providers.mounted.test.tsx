@@ -1,9 +1,12 @@
 import {
+  flush,
   lifecycle,
   mount,
   native,
   platform,
   resetUnlockMocks,
+  retry,
+  storage,
   unlockRoot,
   unmountUnlock,
 } from '@/components/app-unlock-screen.test-helpers';
@@ -59,6 +62,38 @@ describe('app-root-providers.app-lock', () => {
   });
 });
 
+describe('app-root-providers.portal-host', () => {
+  beforeEach(resetUnlockMocks);
+  afterEach(unmountUnlock);
+
+  function portalHosts(): ReactTestInstance[] {
+    return unlockRoot().findAllByType('PortalHost' as ElementType);
+  }
+
+  it('does not mount the portal host while the unlock preference loads', async () => {
+    const read = Promise.withResolvers<string | null>();
+    storage.getItemAsync.mockReturnValueOnce(read.promise);
+
+    await mount();
+
+    expect(portalHosts()).toHaveLength(0);
+  });
+
+  it('does not mount the portal host while the app is locked', async () => {
+    native.authenticateAsync.mockResolvedValue({ success: false, error: 'user_cancel' });
+
+    await mount();
+
+    expect(portalHosts()).toHaveLength(0);
+  });
+
+  it('mounts the portal host once the app is unlocked', async () => {
+    await mount();
+
+    expect(portalHosts()).toHaveLength(1);
+  });
+});
+
 describe('app-root-providers.action-sheet', () => {
   beforeEach(resetUnlockMocks);
   afterEach(unmountUnlock);
@@ -86,12 +121,12 @@ describe('app-root-providers.modal-veil', () => {
 
   /** The view that wraps the navigator, the app chrome and the offline banner. */
   function coveredContent(): ReactTestInstance {
-    const portalHost = unlockRoot().findByType('PortalHost' as never);
-    const holder = portalHost.parent;
-    if (!holder) {
-      throw new Error('PortalHost has no parent');
-    }
-    const [covered] = holder.children;
+    const guard = unlockRoot().find(
+      node =>
+        typeof node.type === 'string' &&
+        typeof node.props.onStartShouldSetResponderCapture === 'function'
+    );
+    const [covered] = guard.children;
     if (typeof covered === 'string' || covered === undefined) {
       throw new Error('the covered view is not the first child of the touch guard');
     }
@@ -186,5 +221,36 @@ describe('app-root-providers.modal-veil', () => {
     });
 
     expect(coveredContent().props.importantForAccessibility).toBe('auto');
+  });
+
+  it('reveals the unlock surface when the app locks with a modal surface open', async () => {
+    await mount();
+
+    let release = (): void => undefined;
+    act(() => {
+      release = holdModalSurface();
+    });
+    expect(coveredContent().props.pointerEvents).toBe('none');
+
+    native.authenticateAsync.mockResolvedValueOnce({ success: false, error: 'user_cancel' });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(0);
+    await flush(() => {
+      lifecycle.change('background');
+      now.mockReturnValue(300_000);
+      lifecycle.change('active');
+    });
+    now.mockRestore();
+
+    expect(unlockRoot().findAllByType('PortalHost' as ElementType)).toHaveLength(0);
+    expect(coveredContent().props).toMatchObject({
+      accessibilityElementsHidden: false,
+      importantForAccessibility: 'auto',
+      pointerEvents: 'auto',
+    });
+    expect(retry()?.props).toMatchObject({ disabled: false });
+
+    act(() => {
+      release();
+    });
   });
 });

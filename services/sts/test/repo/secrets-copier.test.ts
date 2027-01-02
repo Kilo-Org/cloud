@@ -21,13 +21,16 @@ import {
   readUserDataExportSecret,
 } from '../../../user-data-export/src/secrets';
 import { testSts as exportSts } from '../../../user-data-export/src/sts-test-fixture';
-import { parsePolicySources } from '../../src/policy/load';
-import { PolicySchema, type Policy } from '../../src/policy/schema';
 import { repoRoot, SHARED_SECRET_NAMES, shippedPolicySources } from './repo';
+import {
+  assertCanonicalPolicyNames,
+  assertUniqueBindingRows,
+  bindingCandidates,
+  findServingBinding,
+  shippedPolicies,
+  shippedPolicy,
+} from './secrets-copier-harness';
 import { parseWorkerConfig } from './worker-configs';
-
-/** No policy secret may carry an environment suffix (src/policy/schema.ts): the folder picks it. */
-const ENVIRONMENT_SUFFIX = /_(PROD|PRODUCTION|STAGING|DEV|DEVELOPMENT)$/;
 
 /** One row of the copier table the PR body publishes. */
 type CopierRow = {
@@ -48,15 +51,6 @@ type CopierRow = {
  */
 const readWorkerConfig = (path: string) =>
   parseWorkerConfig(path, experimental_readRawConfig({ config: join(repoRoot, path) }).rawConfig);
-
-function shippedPolicies(): Map<string, Policy> {
-  return new Map(
-    Object.values(parsePolicySources(shippedPolicySources())).map(document => {
-      const policy = PolicySchema.parse(document);
-      return [policy.workload, policy] as const;
-    })
-  );
-}
 
 /** The published table's path column: where the copier copies each value. */
 const PUBLISHED_PATHS: Record<string, string> = {
@@ -95,20 +89,14 @@ async function proveWorker<N extends string>(worker: {
   plainBindings?: Partial<Record<N, string>>;
   read: (env: Record<string, string>, name: N) => Promise<string>;
 }): Promise<CopierRow[]> {
-  const policy = shippedPolicies().get(worker.workload);
-  if (policy === undefined) throw new Error(`no shipped policy for ${worker.workload}`);
-  expect([...policy.secrets].sort(), worker.workload).toEqual([...worker.names].sort());
-  for (const name of worker.names) {
-    expect(name, `${worker.workload}: ${name}`).toMatch(/^[A-Z][A-Z0-9_]*$/);
-    expect(name, `${worker.workload}: ${name}`).not.toMatch(ENVIRONMENT_SUFFIX);
-  }
+  const policy = shippedPolicy(worker.workload);
+  assertCanonicalPolicyNames(worker.workload, policy, worker.names);
 
   const { config } = readWorkerConfig(worker.configPath);
   const storeEntries = config.secrets_store_secrets ?? [];
   const candidates = [
     ...new Set([
-      ...policy.secrets,
-      ...storeEntries.map(entry => entry.binding),
+      ...bindingCandidates(policy, storeEntries),
       ...worker.names.map(name => worker.plainBindings?.[name] ?? name),
     ]),
   ];
@@ -118,18 +106,7 @@ async function proveWorker<N extends string>(worker: {
     // Reader ↔ manifest, behaviourally: a read answers only when the env carries the one binding
     // this name maps to, so exactly one candidate returns its own sentinel and every other read
     // fails closed.
-    const sentinelFor = (binding: string) => `sentinel:${binding}`;
-    const serving: string[] = [];
-    for (const candidate of candidates) {
-      const value = await worker.read({ [candidate]: sentinelFor(candidate) }, name).then(
-        read => read,
-        () => undefined
-      );
-      if (value === sentinelFor(candidate)) serving.push(candidate);
-    }
-    expect(serving, `${worker.workload}: ${name}`).toHaveLength(1);
-    const binding = serving.at(0);
-    if (binding === undefined) throw new Error(`no binding serves ${worker.workload}: ${name}`);
+    const binding = await findServingBinding(worker.workload, candidates, name, worker.read);
 
     const entry = storeEntries.find(candidate => candidate.binding === binding);
     // Manifest ↔ store name: a production block binds the live item, never a dev copy.
@@ -151,15 +128,9 @@ async function proveWorker<N extends string>(worker: {
     });
   }
 
-  // One-to-one: no two policy entries share a binding, and the manifest holds no Secrets Store
-  // binding the reader does not serve.
-  expect(new Set(rows.map(row => row.oldBinding)).size, worker.workload).toBe(rows.length);
-  for (const entry of storeEntries) {
-    expect(
-      rows.map(row => row.oldBinding),
-      `${worker.workload}: ${entry.binding}`
-    ).toContain(entry.binding);
-  }
+  // One-to-one: no two policy entries share a binding, every manifest store binding is served,
+  // and every row is a policy entry the workload's policy grants.
+  assertUniqueBindingRows(worker.workload, rows, policy, storeEntries);
   return rows;
 }
 

@@ -45,9 +45,9 @@ function createStepFinishPart(cost: number, id = 'step-1'): StepFinishPart {
   };
 }
 
-function createTaskToolPart(): Part {
+function createTaskToolPart(id = 'task-1'): Part {
   return {
-    id: 'task-1',
+    id,
     sessionID: 'session-1',
     messageID: 'assistant-1',
     type: 'tool',
@@ -241,6 +241,49 @@ describe('getSessionCostBreakdown', () => {
       olderActivityCostUsd: 0,
     });
   });
+
+  it('keeps Kilo2 stepless task-wrapper costs in root cost', () => {
+    const result = getSessionCostBreakdown(
+      [createAssistantMessage(0.42, [createTaskToolPart('assistant-1_000001')])],
+      420_000,
+      0.42
+    );
+
+    expect(result).toEqual({
+      totalCostUsd: 0.42,
+      rootCostUsd: 0.42,
+      subagentCostUsd: 0,
+      olderActivityCostUsd: 0,
+    });
+  });
+
+  it.each([
+    [
+      'missing',
+      () => {
+        const part = createStepFinishPart(0, 'assistant-1_000001');
+        Reflect.deleteProperty(part, 'cost');
+        return part;
+      },
+    ],
+    ['invalid', () => createStepFinishPart(Number.NaN, 'assistant-1_000001')],
+  ])(
+    'falls back to Kilo2 task message info cost when step-finish cost is %s',
+    (_label, createStep) => {
+      const result = getSessionCostBreakdown(
+        [createAssistantMessage(0.42, [createStep(), createTaskToolPart('assistant-1_000002')])],
+        420_000,
+        0.42
+      );
+
+      expect(result).toEqual({
+        totalCostUsd: 0.42,
+        rootCostUsd: 0.42,
+        subagentCostUsd: 0,
+        olderActivityCostUsd: 0,
+      });
+    }
+  );
 
   it('preserves root inference costs on task messages with completed steps', () => {
     const result = getSessionCostBreakdown(

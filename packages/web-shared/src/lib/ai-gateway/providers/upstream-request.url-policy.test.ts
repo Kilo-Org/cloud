@@ -43,7 +43,6 @@ jest.mock('./secure-proxy-sender', () => ({
 const originalFetch = global.fetch;
 const originalEnv = {
   NODE_ENV: process.env.NODE_ENV,
-  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
 };
 
 const PUBLIC_IP_URL = 'https://104.18.2.115/v1';
@@ -122,18 +121,11 @@ describe('upstreamRequest upstream URL policy', () => {
   afterEach(() => {
     global.fetch = originalFetch;
     setEnv('NODE_ENV', originalEnv.NODE_ENV);
-    setEnv('VERCEL_TARGET_ENV', originalEnv.VERCEL_TARGET_ENV);
   });
 
-  describe.each([
-    ['production', 'production'],
-    ['production', 'staging'],
-    ['production', 'preview'],
-    ['production', undefined],
-  ])('when NODE_ENV is %s and VERCEL_TARGET_ENV is %s', (nodeEnv, targetEnv) => {
+  describe('when NODE_ENV is production', () => {
     beforeEach(() => {
-      setEnv('NODE_ENV', nodeEnv);
-      setEnv('VERCEL_TARGET_ENV', targetEnv);
+      setEnv('NODE_ENV', 'production');
     });
 
     it('sends to a public HTTPS upstream without following redirects', async () => {
@@ -408,7 +400,6 @@ describe('upstreamRequest upstream URL policy', () => {
     'leaves the request unchecked when NODE_ENV is %s',
     async nodeEnv => {
       setEnv('NODE_ENV', nodeEnv);
-      setEnv('VERCEL_TARGET_ENV', 'production');
       const fetchMock = mockFetch();
 
       const result = await send(directProvider('http://localhost:8080/v1'));

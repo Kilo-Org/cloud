@@ -12,7 +12,11 @@ import {
 } from '../../session/preparation-history.js';
 import type { PreparingEventDataV2 } from '../../shared/protocol.js';
 import migrations from './drizzle/migrations.js';
-import { createSessionEventQueries } from './event-queries.js';
+import {
+  MATERIALIZED_REMOVAL_EVENT_TYPES,
+  MATERIALIZED_UPDATE_EVENT_TYPES,
+  createSessionEventQueries,
+} from './event-queries.js';
 import { persistSessionEvent } from './native-events.js';
 import { createPartTextBuffer } from './part-text-buffer.js';
 
@@ -32,6 +36,7 @@ async function fixture() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
   const statements: { sql: string; params: SQLInputValue[] }[] = [];
+  let transactions = 0;
   const storage = {
     sql: {
       exec(query: string, ...params: SQLInputValue[]) {
@@ -47,6 +52,7 @@ async function fixture() {
       },
     },
     transactionSync<T>(action: () => T): T {
+      transactions++;
       sqlite.exec('BEGIN');
       try {
         const result = action();
@@ -73,6 +79,10 @@ async function fixture() {
     sqlite,
     statements,
     partText,
+    transactionCount: () => transactions,
+    resetTransactionCount: () => {
+      transactions = 0;
+    },
     publish: (event: SandboxControlSessionEventInput, seed = false, onBuffered?: () => void) =>
       persistSessionEvent({ sessionId, queries, partText, event, seed, onBuffered }),
   };
@@ -154,6 +164,43 @@ function assistantUpdate(id: string, text: string, parentID?: string, sessionID 
     },
   };
 }
+
+it('snapshot materialized filters include every current session and message update type', async () => {
+  const { queries } = await fixture();
+  const updateTypes = [...MATERIALIZED_UPDATE_EVENT_TYPES];
+  const removalTypes = [...MATERIALIZED_REMOVAL_EVENT_TYPES];
+  for (const type of [...updateTypes, ...removalTypes, 'session.error']) {
+    queries.insert({
+      executionId: 'exec_materialized',
+      sessionId,
+      streamEventType: 'kilocode',
+      payload: JSON.stringify({ event: type, properties: {} }),
+      timestamp: 1,
+    });
+  }
+
+  const storedTypes = (materialized: 'updates' | 'removals') =>
+    queries
+      .findByFilters({ materialized })
+      .map(row => JSON.parse(row.payload).event as string)
+      .sort();
+
+  expect(updateTypes).toEqual(
+    expect.arrayContaining([
+      'session.created',
+      'session.updated',
+      'session.status',
+      'conversation.source',
+      'conversation.message.updated',
+      'message.updated',
+      'message.part.updated',
+      'autocommit_completed',
+    ])
+  );
+  expect(removalTypes).toEqual(expect.arrayContaining(['message.removed', 'message.part.removed']));
+  expect(storedTypes('updates')).toEqual([...updateTypes].sort());
+  expect(storedTypes('removals')).toEqual([...removalTypes].sort());
+});
 
 it('rejects a buffered text update whose row is missing and rolls back its batch', async () => {
   const { queries } = await fixture();
@@ -422,6 +469,43 @@ it('returns the persisted mutation cursor without reading event_mutation_cursor 
     statements.filter(statement => selectFrom(statement.sql, 'event_mutation_cursor'))
   ).toHaveLength(0);
   expect(done?.mutation_cursor).toBe(queries.getUpdateCursor());
+});
+
+it('writes a batch of entity upserts in one transaction with consecutive cursors', async () => {
+  const { queries, statements, transactionCount, resetTransactionCount } = await fixture();
+  statements.length = 0;
+  resetTransactionCount();
+
+  const written = queries.upsertManyWithCursor([
+    {
+      executionId: '',
+      sessionId,
+      streamEventType: 'preparing',
+      entityId: 'preparation/attempt/batch-test/step/one',
+      payload: '{"revision":1}',
+      timestamp: 100,
+    },
+    {
+      executionId: '',
+      sessionId,
+      streamEventType: 'preparing',
+      entityId: 'preparation/attempt/batch-test',
+      payload: '{"revision":1}',
+      timestamp: 100,
+    },
+  ]);
+
+  expect(transactionCount()).toBe(1);
+  expect(written.map(row => row.cursor)).toEqual([written[0]!.cursor, written[0]!.cursor + 1]);
+  expect(
+    statements.filter(statement => /\bevent_mutation_cursor\b/i.test(statement.sql))
+  ).toHaveLength(1);
+  expect(queries.findByEntityId('preparation/attempt/batch-test/step/one')?.mutation_cursor).toBe(
+    written[0]!.cursor
+  );
+  expect(queries.findByEntityId('preparation/attempt/batch-test')?.mutation_cursor).toBe(
+    written[1]!.cursor
+  );
 });
 
 it('writes a buffered conversation .done event once without flushing or reading the row back', async () => {
@@ -1120,6 +1204,49 @@ it('reads mixed v1 and native turn answers through both partial message indexes'
   expect(details.some(detail => /SCAN\s+(?:events|e)\b/i.test(detail))).toBe(false);
   expect(details.some(detail => detail.includes('idx_events_v1_messages'))).toBe(true);
   expect(details.some(detail => detail.includes('idx_events_kilo2_messages'))).toBe(true);
+});
+
+it('seeks prompt and per-shape parentID indexes when finding a turn start', async () => {
+  const { queries, publish, sqlite, statements } = await fixture();
+  publish({
+    type: 'message.updated',
+    timestamp: new Date(10).toISOString(),
+    properties: {
+      info: {
+        id: 'msg_turn_start_v1',
+        role: 'assistant',
+        sessionID: kiloSessionId,
+        parentID: userMessageId,
+        time: { created: 1 },
+      },
+    },
+  });
+  publish(assistantUpdate('msg_turn_start_v2', 'native answer', userMessageId));
+
+  statements.length = 0;
+  queries.getTurnAssistantAnswersForUserMessage(sessionId, kiloSessionId, userMessageId);
+
+  const turnStart = statements.find(statement => {
+    const { sql } = statement;
+    return (
+      sql.includes('e.entity_id = ?') &&
+      sql.includes(`'$.event') = 'message.updated'`) &&
+      sql.includes(`'$.event') = 'conversation.message.updated'`)
+    );
+  });
+  expect(turnStart).toBeDefined();
+  const details = sqlite
+    .prepare(`EXPLAIN QUERY PLAN ${turnStart?.sql}`)
+    .all(...(turnStart?.params ?? []))
+    .map(row => String((row as { detail: unknown }).detail));
+  expect(details.some(detail => detail.includes('events_entity_id_unique'))).toBe(true);
+  expect(details.some(detail => detail.includes('idx_events_v1_messages_parent_id'))).toBe(true);
+  expect(details.some(detail => detail.includes('idx_events_v1_messages_legacy_parent_id'))).toBe(
+    true
+  );
+  expect(details.some(detail => detail.includes('idx_events_messages_parent_id'))).toBe(true);
+  expect(details.some(detail => detail.includes('idx_events_messages_session_id'))).toBe(false);
+  expect(details.some(detail => /SCAN\s+(?:events|e)\b/i.test(detail))).toBe(false);
 });
 
 it('reconstructs v1 answers through indexed batched queries without N+1 part lookups', async () => {

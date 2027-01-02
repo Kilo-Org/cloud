@@ -12,7 +12,7 @@ import {
   SessionDollarVisibilityProvider,
   useSessionDollarVisibility,
 } from '@/components/cloud-agent-next/session-dollar-visibility';
-import { useTRPC } from '@/lib/trpc/utils';
+import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { getQueryErrorCode, isRetryableQueryError } from '@/lib/trpc/query-error';
 import { isActiveWebhookProcessStatus } from '@kilocode/worker-utils/webhook-trigger-target';
 import {
@@ -42,67 +42,63 @@ export function WebhookRequestLogs({
   adminScope,
 }: WebhookRequestLogsProps) {
   const trpc = useTRPC();
+  const trpcClient = useRawTRPCClient();
   const hideDollarValues = useSessionDollarVisibility(adminScope ? null : (organizationId ?? null));
   const reconciliation = useRef<{ key: string; until: number }>({ key: '', until: 0 });
   const scrollRef = useRef<HTMLDivElement>(null);
   const autoScroll = useRef(true);
-  const queryOptions = adminScope
-    ? trpc.admin.webhookTriggers.getRequestLogs.queryOptions({
+  const queryKey = adminScope
+    ? trpc.admin.webhookTriggers.getRequestLogs.queryKey({
         ...adminScope,
         triggerId,
         requestId,
         errorsOnly: true,
       })
-    : trpc.webhookTriggers.getRequestLogs.queryOptions({
+    : trpc.webhookTriggers.getRequestLogs.queryKey({
         triggerId,
         requestId,
         organizationId,
         errorsOnly: true,
       });
-  const queryKey = queryOptions.queryKey;
-  const rawQueryFn = queryOptions.queryFn;
-  const queryFn =
-    typeof rawQueryFn === 'function'
-      ? async (context: QueryFunctionContext) => {
-          const previous = context.client.getQueryData<WebhookRequestLogsResult>(queryKey);
-          const cursor = previous?.logsReady ? previous.nextCursor : undefined;
-          const fetchFull = async () =>
-            (await rawQueryFn(context as never)) as WebhookRequestLogsResult;
-          const fetchWithCursor = async (cursorValue: string) => {
-            const cursorOptions = adminScope
-              ? trpc.admin.webhookTriggers.getRequestLogs.queryOptions({
-                  ...adminScope,
-                  triggerId,
-                  requestId,
-                  cursor: cursorValue,
-                  errorsOnly: true,
-                })
-              : trpc.webhookTriggers.getRequestLogs.queryOptions({
-                  triggerId,
-                  requestId,
-                  organizationId,
-                  cursor: cursorValue,
-                  errorsOnly: true,
-                });
-            const cursorQueryFn = cursorOptions.queryFn;
-            if (typeof cursorQueryFn !== 'function') return fetchFull();
-            return (await cursorQueryFn({
-              ...context,
-              queryKey: cursorOptions.queryKey,
-            } as never)) as WebhookRequestLogsResult;
-          };
-          const raw = cursor ? await fetchWithCursor(cursor) : await fetchFull();
-          const merged = mergeWebhookRequestLogs(previous, raw);
-          if (merged) return merged;
-          // An incremental delta without a matching cached snapshot cannot be
-          // shown on its own; replace the cache with a cursorless full read.
-          return fetchFull();
-        }
-      : rawQueryFn;
+  const queryFn = async (context: QueryFunctionContext) => {
+    const previous = context.client.getQueryData<WebhookRequestLogsResult>(queryKey);
+    const cursor = previous?.logsReady ? previous.nextCursor : undefined;
+    const signal = context.signal;
+    const fetchLogs = async (cursorValue?: string): Promise<WebhookRequestLogsResult> => {
+      const options = signal ? { signal } : undefined;
+      if (adminScope) {
+        return trpcClient.admin.webhookTriggers.getRequestLogs.query(
+          {
+            ...adminScope,
+            triggerId,
+            requestId,
+            ...(cursorValue ? { cursor: cursorValue } : {}),
+            errorsOnly: true,
+          },
+          options
+        );
+      }
+      return trpcClient.webhookTriggers.getRequestLogs.query(
+        {
+          triggerId,
+          requestId,
+          organizationId,
+          ...(cursorValue ? { cursor: cursorValue } : {}),
+          errorsOnly: true,
+        },
+        options
+      );
+    };
+    const raw = cursor ? await fetchLogs(cursor) : await fetchLogs();
+    const merged = mergeWebhookRequestLogs(previous, raw);
+    if (merged) return merged;
+    // An incremental delta without a matching cached snapshot cannot be
+    // shown on its own; replace the cache with a cursorless full read.
+    return fetchLogs();
+  };
   const { data, dataUpdatedAt, error, isLoading, isFetching, refetch } = useQuery({
-    ...queryOptions,
     queryKey,
-    ...(queryFn ? { queryFn } : {}),
+    queryFn,
     refetchOnMount: 'always',
     refetchInterval: query => {
       // The worker's processStatus can turn terminal (success/failed) before

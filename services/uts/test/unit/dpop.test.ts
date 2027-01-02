@@ -392,30 +392,65 @@ describe('DPoP proof verification', () => {
 
     // Presenting with Authorization: DPoP + valid DPoP proof (matching htm, htu, jkt, ath) succeeds.
     const ath = await computeDpopAth(token);
-    const dpopProof = await new SignJWT({
-      jti: `acct-dpop-${crypto.randomUUID()}`,
-      htm: 'POST',
-      htu: `${issuer}/pats`,
-      iat: now,
-      ath,
-    })
-      .setProtectedHeader({ alg: 'ES256', typ: 'dpop+jwt', jwk: dpopPub })
-      .sign(dpopPair.privateKey);
-    expect(
-      await checkAccountBearer(`DPoP ${token}`, UTS_PATS_MANAGE_SCOPE, cfg, keys, now, {
-        proof: dpopProof,
-        method: 'POST',
-        url: `${issuer}/pats`,
+    const signedProof = async (jti: string) =>
+      await new SignJWT({
+        jti,
+        htm: 'POST',
+        htu: `${issuer}/pats`,
+        iat: now,
+        ath,
       })
-    ).toMatchObject({ status: 'ok', caller: { accountId: 'user-1' } });
+        .setProtectedHeader({ alg: 'ES256', typ: 'dpop+jwt', jwk: dpopPub })
+        .sign(dpopPair.privateKey);
+    const dpopInput = (proof: string) => ({
+      proof,
+      method: 'POST',
+      url: `${issuer}/pats`,
+    });
+    const jti = `acct-dpop-${crypto.randomUUID()}`;
+    const dpopProof = await signedProof(jti);
+    // The route records the returned proof data after its quota check.
+    expect(
+      await checkAccountBearer(
+        `DPoP ${token}`,
+        UTS_PATS_MANAGE_SCOPE,
+        cfg,
+        keys,
+        now,
+        dpopInput(dpopProof)
+      )
+    ).toMatchObject({
+      status: 'ok',
+      caller: { accountId: 'user-1' },
+      dpop: { jti, iat: now, jkt: dpopJkt },
+    });
 
-    // Replaying the exact same DPoP proof `jti` is rejected.
+    // An unauthorized request never receives the proof data to consume.
+    const unauthorizedJti = `acct-dpop-${crypto.randomUUID()}`;
+    const unauthorizedProof = await signedProof(unauthorizedJti);
     expect(
-      await checkAccountBearer(`DPoP ${token}`, UTS_PATS_MANAGE_SCOPE, cfg, keys, now, {
-        proof: dpopProof,
-        method: 'POST',
-        url: `${issuer}/pats`,
-      })
-    ).toEqual({ status: 'invalid_dpop', reason: 'dpop_replayed' });
+      await checkAccountBearer(
+        `DPoP ${token}`,
+        'uts:bot-keys.manage',
+        cfg,
+        keys,
+        now,
+        dpopInput(unauthorizedProof)
+      )
+    ).toEqual({ status: 'insufficient_scope' });
+    expect(
+      await checkAccountBearer(
+        `DPoP ${token}`,
+        UTS_PATS_MANAGE_SCOPE,
+        cfg,
+        keys,
+        now,
+        dpopInput(unauthorizedProof)
+      )
+    ).toMatchObject({
+      status: 'ok',
+      caller: { accountId: 'user-1' },
+      dpop: { jti: unauthorizedJti, iat: now, jkt: dpopJkt },
+    });
   });
 });

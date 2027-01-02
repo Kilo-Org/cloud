@@ -68,13 +68,6 @@ function actionWorkspace(
         hasChat(workspace, action.newSessionId)
       );
     }
-    if (action.type === 'reorder') {
-      return (
-        workspace.worktreeId === action.worktreeId &&
-        hasChat(workspace, action.sessionId) &&
-        (action.beforeSessionId === null || hasChat(workspace, action.beforeSessionId))
-      );
-    }
     return (
       (confirmedWorktreeId !== undefined && workspace.worktreeId === confirmedWorktreeId) ||
       hasChat(workspace, action.sessionId)
@@ -94,9 +87,6 @@ export function useClosedWorktreeChatTabs(
   );
   const { mutateAsync: reopenTab } = useMutation(
     trpc.cliSessionsV2.reopenWorkspaceTab.mutationOptions()
-  );
-  const { mutateAsync: reorderTab } = useMutation(
-    trpc.cliSessionsV2.reorderWorkspaceTab.mutationOptions()
   );
   const { mutateAsync: replaceTab } = useMutation(
     trpc.cliSessionsV2.replaceWorkspaceTab.mutationOptions()
@@ -226,13 +216,6 @@ export function useClosedWorktreeChatTabs(
             case 'open':
               await reopenTab({ ...base, sessionId: action.sessionId });
               break;
-            case 'reorder':
-              await reorderTab({
-                ...base,
-                sessionId: action.sessionId,
-                beforeSessionId: action.beforeSessionId,
-              });
-              break;
             case 'replace':
               await replaceTab({
                 ...base,
@@ -269,7 +252,7 @@ export function useClosedWorktreeChatTabs(
         if (writes.current.get(mutationKey) === write) writes.current.delete(mutationKey);
       }
     },
-    [closeTab, organizationId, refresh, removePending, reopenTab, reorderTab, replaceTab, scopeKey]
+    [closeTab, organizationId, refresh, removePending, reopenTab, replaceTab, scopeKey]
   );
 
   const update = useCallback(
@@ -464,25 +447,12 @@ export function useClosedWorktreeChatTabs(
     ) => update({ type: 'replace', worktreeId, oldSessionId, newSessionId, openSessionIds }),
     [update]
   );
-  const reorderChatTab = useCallback(
-    (worktreeId: string, sessionId: string, beforeSessionId: string | null) => {
-      const workspace = current.current.workspaces.find(row => row.worktreeId === worktreeId);
-      update({
-        type: 'reorder',
-        worktreeId,
-        sessionId,
-        beforeSessionId,
-        openSessionIds: (workspace?.openChats ?? []).map(chat => chat.sessionId),
-      });
-    },
-    [update]
-  );
   const forgetWorktreeTabs = useCallback((worktreeId: string, sessionIds: readonly string[]) => {
     const forgotten = new Set(sessionIds);
     setPending(value => ({
       ...value,
       actions: value.actions.filter(({ action }) =>
-        action.type === 'replace' || action.type === 'reorder'
+        action.type === 'replace'
           ? action.worktreeId !== worktreeId
           : !forgotten.has(action.sessionId)
       ),
@@ -494,7 +464,6 @@ export function useClosedWorktreeChatTabs(
     openChatTab,
     closeChatTab,
     replaceChatTab,
-    reorderChatTab,
     forgetWorktreeTabs,
     isReady: readyScopes.has(scopeKey),
   };

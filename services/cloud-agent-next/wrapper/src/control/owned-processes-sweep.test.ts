@@ -17,6 +17,7 @@ import type { ControlDiagnosticFields } from '../../../src/shared/control-diagno
 
 const originalFsPromises = await import('node:fs/promises');
 const originalReadFile = originalFsPromises.readFile;
+const originalReadlink = originalFsPromises.readlink;
 
 const STATS_FILES = new Set([
   'memory.current',
@@ -36,6 +37,13 @@ let onStatsRead: (() => void) | undefined;
 const realStatfsSync = realFs.statfsSync;
 const realMkdirSync = realFs.mkdirSync;
 const realWriteFileSync = realFs.writeFileSync;
+const procReadCounts = new Map<string, number>();
+
+function countProcRead(file: unknown): void {
+  const target = String(file);
+  if (!target.startsWith('/proc/')) return;
+  procReadCounts.set(target, (procReadCounts.get(target) ?? 0) + 1);
+}
 
 const fsModule = () => ({
   ...realFs,
@@ -57,6 +65,7 @@ await mock.module('node:fs', fsModule);
 const fsPromisesModule = () => ({
   ...originalFsPromises,
   readFile: ((...args: unknown[]) => {
+    countProcRead(args[0]);
     if (failStatsReads && STATS_FILES.has(path.basename(String(args[0])))) {
       statsReads += 1;
       onStatsRead?.();
@@ -66,6 +75,10 @@ const fsPromisesModule = () => ({
     }
     return Reflect.apply(originalReadFile, originalFsPromises, args);
   }) as typeof originalReadFile,
+  readlink: ((...args: unknown[]) => {
+    countProcRead(args[0]);
+    return Reflect.apply(originalReadlink, originalFsPromises, args);
+  }) as typeof originalFsPromises.readlink,
 });
 await mock.module('fs/promises', fsPromisesModule);
 await mock.module('node:fs/promises', fsPromisesModule);
@@ -93,6 +106,7 @@ suite('managed workload sweep diagnostics', () => {
     failStatsReads = false;
     statsReads = 0;
     onStatsRead = undefined;
+    procReadCounts.clear();
     for (const scope of scopes.splice(0)) scope.releaseAbandoned();
     for (const child of children.splice(0)) {
       if (child.exitCode !== null || child.signalCode !== null) continue;
@@ -286,6 +300,10 @@ suite('managed workload sweep diagnostics', () => {
 
       expect(scope.recordServerListener).toBeDefined();
       await scope.recordServerListener?.(listener?.port ?? 0);
+
+      expect(procReadCounts.get(`/proc/${child.pid}/cmdline`) ?? 0).toBe(0);
+      expect(procReadCounts.get(`/proc/${child.pid}/exe`) ?? 0).toBe(0);
+      expect(procReadCounts.get(`/proc/${listener?.pid ?? 0}/cmdline`) ?? 0).toBeGreaterThan(0);
 
       const serverMembers = readFileSync(
         path.join(groupDirectory, 'server', 'cgroup.procs'),

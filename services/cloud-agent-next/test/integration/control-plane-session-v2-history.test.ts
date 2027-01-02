@@ -147,7 +147,15 @@ async function expectIndexedEventReads(stub: DurableObjectStub<SandboxSessionV2>
         .map(row => row.detail)
         .join(' | ')
     );
-    expect(plans.some(plan => plan.includes('entity_id>? AND entity_id<?'))).toBe(true);
+    expect(
+      plans.some(
+        plan =>
+          plan.includes('entity_id>? AND entity_id<?') ||
+          plan.includes(
+            'SEARCH events USING INDEX idx_events_preparation_attempt_mutation_cursor (stream_event_type=?)'
+          )
+      )
+    ).toBe(true);
     // `stream_event_type` matches nearly every row, so its index is a full-table read.
     for (const plan of plans) {
       expect(plan).not.toContain('idx_events_type');

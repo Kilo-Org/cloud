@@ -76,11 +76,14 @@ export const supervisionScenario: ScenarioHandler = (args, ctx) => {
     finish();
   }
 
+  function requireTool(name: string): boolean {
+    if (ctx.tools.some(advertised => advertised.name === name)) return true;
+    ctx.emit.json(422, { error: `supervision fixture requires native ${name}` });
+    return false;
+  }
+
   function tool(name: string, id: string, input: Record<string, unknown>): void {
-    if (!ctx.tools.some(advertised => advertised.name === name)) {
-      ctx.emit.json(422, { error: `supervision fixture requires native ${name}` });
-      return;
-    }
+    if (!requireTool(name)) return;
     chunk({
       role: 'assistant',
       tool_calls: [
@@ -118,6 +121,7 @@ export const supervisionScenario: ScenarioHandler = (args, ctx) => {
       const id = `${workId}_${step}`;
       if (hasResult(id)) continue;
       const duration = Math.min(stepSeconds, seconds - elapsed);
+      if (!requireTool('bash')) return;
       chunk({ content: `supervision-progress-${tag}\n` });
       return tool('bash', id, {
         command: `sleep ${duration}; printf supervision-progress-${tag}`,
@@ -125,9 +129,12 @@ export const supervisionScenario: ScenarioHandler = (args, ctx) => {
         description: `Bounded progress step ${step + 1} for ${tag}`,
       });
     }
+    if (!requireTool('goal_report')) return;
     chunk({ content: `supervision-progress-${tag}\n` });
     return complete();
   }
+
+  if (!requireTool('goal_report')) return;
 
   // Native cancellation can leave its upstream request open. Bound this hold
   // independently and release it on HTTP closure or the fake server's teardown.

@@ -80,10 +80,14 @@ export function createScreenCheckpoint(path: string, snapshot: () => unknown) {
   let writes = Promise.resolve();
   return () => {
     const json = `${JSON.stringify(snapshot(), null, 2)}\n`;
-    writes = writes.then(async () => {
+    const write = writes.then(async () => {
       await writeFile(`${path}.partial`, json);
       await rename(`${path}.partial`, path);
     });
-    return writes;
+    writes = write.then(
+      () => undefined,
+      () => undefined
+    );
+    return write;
   };
 }

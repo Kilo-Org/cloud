@@ -17,6 +17,7 @@ import {
   extractProcedureName,
   extractProcedureNames,
   extractBalanceRequestScope,
+  isBatchTrpcRequest,
   readTrpcCalls,
   BALANCE_REQUIRED_MUTATIONS,
   type BalanceOnlyResult,
@@ -103,7 +104,7 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
     // The bot handlers check the live grant and exact payer with Web before admission.
     if (c.get('botWorkGrant')) return next();
     const url = new URL(c.req.url);
-    const isBatch = url.searchParams.get('batch') === '1';
+    const isBatch = isBatchTrpcRequest(url);
     const procedures = extractProcedureNames(url.pathname, isBatch);
 
     if (procedures === null) {
@@ -657,22 +658,17 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       if (sessionScoped && !scope.sessionId) {
         return buildTrpcErrorResponse(400, 'Invalid request body', call.procedure);
       }
-      if (tenant !== undefined && !sessionScoped && authority === undefined) {
-        const requestedOrganizationId = scope.orgId ?? null;
-        const boundOrganizationId =
-          tenant.organizationId === null ? null : tenant.organizationId.toLowerCase();
-        const matches =
-          requestedOrganizationId === null
-            ? boundOrganizationId === null
-            : boundOrganizationId !== null &&
-              requestedOrganizationId.toLowerCase() === boundOrganizationId;
-        if (!matches) {
-          return buildTrpcErrorResponse(
-            403,
-            'Credential is bound to another organization',
-            call.procedure
-          );
-        }
+      if (
+        tenant !== undefined &&
+        !sessionScoped &&
+        authority === undefined &&
+        !sameOrganizationId(scope.orgId, tenant.organizationId)
+      ) {
+        return buildTrpcErrorResponse(
+          403,
+          'Credential is bound to another organization',
+          call.procedure
+        );
       }
       preparedCalls.push({ call, authority, scope, sessionScoped });
       if (sessionScoped && scope.sessionId) {

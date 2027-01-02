@@ -4,6 +4,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { withTimeout } from '@kilocode/worker-utils';
 import { AWS_EGRESS_CONTROL_TIMEOUT_MS } from '@kilocode/worker-utils/aws-egress';
 import {
+  AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS,
   AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS,
   awsStackProxyWorkerMessageSchema,
   type AwsStackProxyGrant,
@@ -17,6 +18,10 @@ import type {
   AwsNetworkSecretDecision,
   AwsNetworkSecretRequest,
 } from '../egress/aws-network-secret-admission.js';
+import {
+  gitCommitSigningDenialStatus,
+  shouldLogGitCommitSigningDenial,
+} from '../git-commit-signing-denial.js';
 import { logger } from '../logger.js';
 import {
   resolveRuntimeHandleIssuer,
@@ -54,6 +59,17 @@ const PUBLIC_SCM_DOWNLOAD_HEADERS: [string, string][] = [
 const METHOD_OVERRIDE_HEADER_NAMES = new Set<string>(AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS);
 const METHOD_OVERRIDE_CLEARING_HEADERS: [string, string][] =
   AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS.map((name): [string, string] => [name, '']);
+
+type ScmAdmissionAuthorization = NonNullable<AwsScmAdmission['authorization']>;
+
+/** Exhaustive mapping from credential header names to the admission contract's fields. */
+const SCM_CREDENTIAL_AUTHORIZATION_FIELDS: Record<
+  (typeof AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS)[number],
+  keyof ScmAdmissionAuthorization
+> = {
+  authorization: 'authorization',
+  'private-token': 'privateToken',
+};
 
 /**
  * Clears HTTP method-override headers on every forward decision. Admission and capability
@@ -168,20 +184,19 @@ async function decideScm(
   ctx?: SecretsExecutionContext
 ): Promise<ScmDecision> {
   const presented = new Map(message.headers);
+  const authorization: ScmAdmissionAuthorization = {};
+  for (const name of AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS) {
+    if (presented.has(name)) {
+      authorization[SCM_CREDENTIAL_AUTHORIZATION_FIELDS[name]] = presented.get(name) ?? '';
+    }
+  }
   const admission = await withDownstreamDeadline<ControlPlaneScmForwardAdmissionResult>(
     deadlineAt,
     'AWS stack proxy SCM admission timed out',
     () =>
       owner(env, grant).admitScm({
         target: { url: message.url, method: message.method },
-        authorization: {
-          ...(presented.has('authorization')
-            ? { authorization: presented.get('authorization') ?? '' }
-            : {}),
-          ...(presented.has('private-token')
-            ? { privateToken: presented.get('private-token') ?? '' }
-            : {}),
-        },
+        authorization,
       })
   );
   if (!admission.ok) return { kind: 'deny', status: admission.status };
@@ -339,16 +354,11 @@ async function answerGitSign(
   if (authorization.type === 'unavailable')
     return deny(503, 'sandbox_authorization_unavailable', claims.sessionId);
   if (authorization.type === 'denied') {
-    const status =
-      authorization.reason === 'quota_exceeded'
-        ? 429
-        : authorization.reason === 'handle_invalid'
-          ? 401
-          : 403;
+    const status = gitCommitSigningDenialStatus(authorization);
     // The Sandbox DO logs its own denials with the sandbox and provider ids. Only a
     // Session DO denial, which has no provider, is logged here, so one attempt is
     // counted once.
-    if (!('provider' in authorization)) {
+    if (shouldLogGitCommitSigningDenial(authorization)) {
       logGitSign({
         outcome: 'cloud_agent_git_commit_sign_denied',
         reason: authorization.reason,

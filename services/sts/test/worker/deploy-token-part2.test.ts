@@ -1488,6 +1488,84 @@ describe('reaper', () => {
     expect(audited).toEqual(['gone']);
   });
 
+  it('persists sweep deletion intent before calling Cloudflare so a crash after deletion still audits the orphan on retry', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    issued((await mint()).result);
+    const fresh = '2'.repeat(32);
+    const tokenName = 'sts-development-ci-deploy-bouncer-2-9';
+    const expiresAt = Math.floor((Date.now() - 60_000) / 1000) * 1000;
+    cloudflare.tokens.set(fresh, {
+      name: tokenName,
+      expiresOn: cloudflareIso(expiresAt),
+    });
+    await sqlInObject('UPDATE deploy_token_sweep SET next_sweep_at = 0');
+    advanceClock(0);
+    const startedAt = Date.now();
+    let aborted = false;
+    const fetchBefore = globalThis.fetch;
+    try {
+      await runInDurableObject(getDeployTokenStub(env, config), async (instance, state) => {
+        await state.storage.deleteAlarm();
+        vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+          const response = await fetchBefore(input, init);
+          const url = new URL(
+            typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+          );
+          if (
+            (init?.method ?? 'GET') === 'DELETE' &&
+            url.pathname === `/client/v4/accounts/${ACCOUNT_ID}/tokens/${fresh}`
+          ) {
+            // The fake Cloudflare has already deleted the token; crash before the audit commits.
+            aborted = true;
+            state.abort('seeded mid-sweep crash');
+          }
+          return response;
+        });
+        await instance.alarm().catch(() => undefined);
+      }).catch(() => undefined);
+    } finally {
+      vi.stubGlobal('fetch', fetchBefore);
+    }
+    expect(aborted).toBe(true);
+    expect(cloudflare.tokens.has(fresh)).toBe(false);
+
+    const [retry] = await sweepRetries();
+    expect(retry).toMatchObject({ token_id: fresh, attempts: 1, failure_audited: 0 });
+    expect(retry.retry_at).toBe(startedAt + DEPLOY_TOKEN_DELETE_RETRY_MS);
+    const stored = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ token_name: string; expires_at: number }>(
+          'SELECT token_name, expires_at FROM deploy_token_sweep_retry WHERE token_id = ?',
+          fresh
+        )
+        .one()
+    );
+    expect(stored).toEqual({ token_name: tokenName, expires_at: expiresAt });
+    expect(
+      (await deployTokenEvents('reaped')).filter(event => event.data.attributes.tokenId === fresh)
+    ).toEqual([]);
+    const armed = await currentAlarm();
+    expect(armed).not.toBeNull();
+    expect(armed).toBeLessThanOrEqual(retry.retry_at);
+
+    advanceClock(retry.retry_at - Date.now());
+    await alarmNow();
+    expect(await sweepRetries()).toEqual([]);
+    const reaped = (await deployTokenEvents('reaped')).filter(
+      event => event.data.attributes.tokenId === fresh
+    );
+    expect(reaped.map(event => event.data.attributes)).toEqual([
+      expect.objectContaining({
+        source: 'sweep',
+        tokenId: fresh,
+        tokenName,
+        expiresAt: new Date(expiresAt).toISOString(),
+        result: 'gone',
+      }),
+    ]);
+  });
+
   it('batches sweep page lookups and preserves retry state across retry deletions', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});

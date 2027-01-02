@@ -597,16 +597,28 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
 
   app.on(routes.runSummariesGet.method, routes.runSummariesGet.path, async c => {
     const runId = c.req.param('runId');
+    // The per-pair totals are display-only and independent of visibility: start
+    // them alongside the visibility + summaries batch, but only warn once the
+    // run is known to be visible.
+    const totals = loadRunModelTotals(c.env.BENCH_DB, runId).then(
+      modelTotals => ({ ok: true as const, modelTotals }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
     const summaries = await getRunSummariesForRouter(c.env.BENCH_DB, runId, requestRouter(c));
     if (summaries === null) return c.json({ error: 'Run not found' }, 404);
-    // The per-pair totals are display-only: a failed aggregate must not hide the
-    // route rows, which carry the same run's detail.
-    const modelTotals = await loadRunModelTotals(c.env.BENCH_DB, runId).catch((error: unknown) => {
+    const result = await totals;
+    let modelTotals: Awaited<ReturnType<typeof loadRunModelTotals>> | undefined;
+    if (result.ok) {
+      modelTotals = result.modelTotals;
+    } else {
       console.warn(
-        JSON.stringify({ event: 'benchmark_run_model_totals_failed', runId, ...formatError(error) })
+        JSON.stringify({
+          event: 'benchmark_run_model_totals_failed',
+          runId,
+          ...formatError(result.error),
+        })
       );
-      return undefined;
-    });
+    }
     return c.json({
       summaries,
       ...(modelTotals ? { modelTotals } : {}),
@@ -687,13 +699,16 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
   // under the live engine identity, and how far each queue has got.
   app.on(routes.registryGet.method, routes.registryGet.path, async c => {
     const router = requestRouter(c);
-    const config = await getBenchmarkConfig(c.env.BENCH_DB, router);
+    // The cutover marker is independent of the policy projection. Fences pending
+    // rows out of both counters; a missing marker fails closed in the readers.
+    const [config, cutoverAt] = await Promise.all([
+      getBenchmarkConfigPolicy(c.env.BENCH_DB, router),
+      readBenchmarkCutover(c.env.BENCH_DB),
+    ]);
     if (!config) {
       return c.json({ error: 'benchmark config not set: save it in the admin panel first' }, 400);
     }
     const current = currentProfileContextFromConfig(config);
-    // Fences pending rows out of both counters; a missing marker fails closed in the readers.
-    const cutoverAt = await readBenchmarkCutover(c.env.BENCH_DB);
     const [platform, user, platformEntries, failedEntries, requeueablePlatformFailed] =
       await Promise.all([
         countCurrentProfilesByStatus(c.env.BENCH_DB, current, 'platform', cutoverAt),
@@ -903,14 +918,18 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
       }
       try {
         const owner = { ownerType: body.ownerType, ownerId: body.ownerId };
-        const catalog = await fetchExecutableBenchmarkModelCatalog(
-          c.env,
-          resolveBenchmarkIdentity(config),
-          fetch,
-          undefined,
-          requestContext(c)
-        );
-        const previous = await loadSubscriptionSnapshot(c.env.BENCH_DB, config.router, owner);
+        // Resolve synchronously so a missing identity throws before any D1 read starts.
+        const identity = resolveBenchmarkIdentity(config);
+        const [catalog, previous] = await Promise.all([
+          fetchExecutableBenchmarkModelCatalog(
+            c.env,
+            identity,
+            fetch,
+            undefined,
+            requestContext(c)
+          ),
+          loadSubscriptionSnapshot(c.env.BENCH_DB, config.router, owner),
+        ]);
         const snapshot = resolveSubscriptionSnapshot(body.entries, previous, catalog, false, true);
         const pairs = snapshotPairs(snapshot).filter(pair =>
           catalogSupportsBenchmarkPair(catalog, pair)
@@ -972,7 +991,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     }),
     async c => {
       const context = c.req.valid('json');
-      const config = await getBenchmarkConfig(c.env.BENCH_DB, context.baseRouter);
+      const config = await getBenchmarkConfigPolicy(c.env.BENCH_DB, context.baseRouter);
       if (!config) return c.json({ table: null } satisfies CustomRoutingTableResponse);
       return c.json(
         await assembleCustomRouterTable(c.env.BENCH_DB, config, context, { catalogEnv: c.env })
@@ -1038,7 +1057,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     }),
     async c => {
       const request = c.req.valid('json');
-      const config = await getBenchmarkConfig(c.env.BENCH_DB, request.router);
+      const config = await getBenchmarkConfigPolicy(c.env.BENCH_DB, request.router);
       if (!config) return c.json({ router: request.router, blocked: [] });
       return c.json(
         await lookupCustomRouterBlockers(c.env.BENCH_DB, config, request, { catalogEnv: c.env })
@@ -1072,7 +1091,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     }),
     async c => {
       const context = c.req.valid('json');
-      const config = await getBenchmarkConfig(c.env.BENCH_DB, context.baseRouter);
+      const config = await getBenchmarkConfigPolicy(c.env.BENCH_DB, context.baseRouter);
       if (!config) return c.json({ error: 'Benchmark config is not configured.' }, 400);
       const version = await computeCustomRouterReadinessVersion(c.env.BENCH_DB, config, context, {
         catalogEnv: c.env,
@@ -1238,7 +1257,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
       }
       const context = CustomRouterBenchmarkContextSchema.safeParse(rawContext);
       if (!context.success) return c.json({ error: 'Stored pool context is invalid' }, 400);
-      const config = await getBenchmarkConfig(c.env.BENCH_DB, context.data.baseRouter);
+      const config = await getBenchmarkConfigPolicy(c.env.BENCH_DB, context.data.baseRouter);
       if (!config) return c.json({ table: null });
       return c.json(
         await assembleCustomRouterTable(c.env.BENCH_DB, config, context.data, {

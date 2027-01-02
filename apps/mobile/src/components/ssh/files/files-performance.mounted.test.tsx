@@ -29,6 +29,7 @@ const state = vi.hoisted(() => {
     showPreview: vi.fn(),
     openEntry: vi.fn(),
     openPreview: vi.fn(),
+    sharePreview: vi.fn(),
     shareFile: vi.fn(),
     pick: vi.fn(),
     renameEntry: vi.fn(),
@@ -41,6 +42,7 @@ const state = vi.hoisted(() => {
     bodyRenders: 0,
     trayRenders: 0,
     onShare: null as null | ((transfer: SshTransfer) => void),
+    onPreviewShare: null as null | (() => void),
     replace: vi.fn(),
     browser,
     actions,
@@ -149,7 +151,12 @@ vi.mock('@/components/ssh/files/transfers-tray', () => ({
     return null;
   },
 }));
-vi.mock('@/components/ssh/files/files-surfaces', () => ({ FilesSurfaces: () => null }));
+vi.mock('@/components/ssh/files/files-surfaces', () => ({
+  FilesSurfaces: ({ onPreviewShare }: { onPreviewShare: () => void }) => {
+    state.onPreviewShare = onPreviewShare;
+    return null;
+  },
+}));
 
 afterEach(() => {
   act(() => {
@@ -160,6 +167,7 @@ afterEach(() => {
   state.bodyRenders = 0;
   state.trayRenders = 0;
   state.onShare = null;
+  state.onPreviewShare = null;
   __resetTempFileRegistryForTests();
   fakeFs.reset();
   vi.clearAllMocks();
@@ -308,5 +316,24 @@ it('registers a shared download with the temp-file reaper before sharing', async
   });
   expect(shareLocalFile).toHaveBeenCalledWith(uri);
   expect(isTempFileRegistered(uri)).toBe(true);
+  holder.mounted?.unmount();
+});
+
+it('shares the cached preview instead of re-downloading the remote path', () => {
+  const holder: { mounted?: ReactTestRenderer } = {};
+  act(() => {
+    holder.mounted = TestRenderer.create(<SshFilesScreen sessionId="session" />);
+  });
+  const onPreviewShare = state.onPreviewShare;
+  if (!onPreviewShare) {
+    throw new Error('expected the preview sheet to receive a share handler');
+  }
+
+  act(() => {
+    onPreviewShare();
+  });
+
+  expect(state.actions.sharePreview).toHaveBeenCalledTimes(1);
+  expect(state.actions.shareFile).not.toHaveBeenCalled();
   holder.mounted?.unmount();
 });

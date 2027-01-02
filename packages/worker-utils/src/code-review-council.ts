@@ -181,9 +181,7 @@ export const COUNCIL_RESULT_MAX_BYTES = 128 * 1024;
  * `specialistId` must be unique across the array. A duplicate is a coverage-integrity
  * violation: without this, a `Map`-based reconcile would silently keep the last entry,
  * letting a later `{id: pass}` override an earlier `{id: block}`. Rejecting duplicates
- * here makes such a manifest INVALID (→ no coverage → the decision fails closed), and
- * keeps the computed decision in agreement with `summarizeCouncilManifest` (which
- * iterates the raw array).
+ * here makes such a manifest INVALID (→ no coverage → the decision fails closed).
  */
 export const CouncilResultManifestSchema = z.object({
   specialists: z
@@ -407,27 +405,6 @@ export function parseCouncilResultManifest(
   } catch {
     return { status: 'invalid' };
   }
-}
-
-/** Per-specialist rollup for the Kilo UI: vote, highest severity, and findings count. */
-export type CouncilSpecialistSummary = {
-  specialistId: string;
-  vote: CouncilVote;
-  highestSeverity: string | null;
-  findingsCount: number;
-};
-
-/** Summarizes each specialist's result (findings count included) for UI display. Vote and
- * highest severity are DERIVED from the findings (the model reports neither). */
-export function summarizeCouncilManifest(
-  manifest: CouncilResultManifest
-): CouncilSpecialistSummary[] {
-  return manifest.specialists.map(specialist => ({
-    specialistId: specialist.specialistId,
-    vote: deriveSpecialistVote(specialist.findings),
-    highestSeverity: highestSeverityOf(specialist.findings),
-    findingsCount: specialist.findings.length,
-  }));
 }
 
 /** Coverage of a captured manifest against the specialists we asked to run. */

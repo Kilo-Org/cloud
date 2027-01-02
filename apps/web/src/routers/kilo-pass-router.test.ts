@@ -82,10 +82,8 @@ import type {
 } from '@/routers/kilo-pass-router';
 import type { RouterCaller, UtsBearerCallerForRouterOptions } from '@/routers/router-test-caller';
 import type * as PaidHosting from '@kilocode/db/kiloclaw-paid-hosting';
-import type {
-  ServiceFeeAssessmentRecord,
-  ServiceFeeAssessmentStore,
-} from '@kilocode/web-shared/lib/service-fees/assessments';
+import type { ServiceFeeAssessmentStore } from '@kilocode/web-shared/lib/service-fees/assessments';
+import { createMemoryServiceFeeAssessmentStore } from '@kilocode/web-shared/tests/helpers/service-fee-assessment-store.helper';
 import {
   SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
   SERVICE_FEE_DESCRIPTION,
@@ -368,39 +366,6 @@ async function measureQueryCount<T>(
   } finally {
     querySpy.mockRestore();
   }
-}
-
-function createMemoryAssessmentStore(): ServiceFeeAssessmentStore {
-  const rows = new Map<string, ServiceFeeAssessmentRecord>();
-  const store: ServiceFeeAssessmentStore = {
-    async transact(fn) {
-      return fn(store);
-    },
-    async findByAssessmentKey(assessmentKey) {
-      const row = rows.get(assessmentKey);
-      return row ? { ...row, metadata: { ...row.metadata } } : null;
-    },
-    async insert(record) {
-      if (rows.has(record.assessmentKey)) {
-        throw new Error(`duplicate assessment_key ${record.assessmentKey}`);
-      }
-      const copy = { ...record, metadata: { ...record.metadata } };
-      rows.set(record.assessmentKey, copy);
-      return { ...copy };
-    },
-    async update(assessmentKey, patch) {
-      const existing = rows.get(assessmentKey);
-      if (!existing) throw new Error(`missing ${assessmentKey}`);
-      const next = {
-        ...existing,
-        ...patch,
-        metadata: { ...existing.metadata, ...(patch.metadata ?? {}) },
-      };
-      rows.set(assessmentKey, next);
-      return { ...next };
-    },
-  };
-  return store;
 }
 
 type PersonalKiloPassCheckoutTestDeps = ServiceFeeCheckoutDependencies & {
@@ -6327,9 +6292,10 @@ describe('kiloPassRouter', () => {
         where: eq(kilo_pass_scheduled_changes.id, pending.id),
       });
 
-      // The API releases the schedule; the DB row is deleted asynchronously by the Stripe
-      // `subscription_schedule.updated` webhook when it transitions to released/canceled/completed.
-      expect(updated).toBeTruthy();
+      // releaseScheduledChangeForSubscription synchronously soft-deletes the row and marks it
+      // Released before releasing the Stripe schedule.
+      expect(updated?.status).toBe(KiloPassScheduledChangeStatus.Released);
+      expect(updated?.deleted_at).not.toBeNull();
     });
 
     it('reconciles and succeeds when Stripe reports the schedule was already released', async () => {
@@ -8294,7 +8260,7 @@ describe('kiloPassRouter', () => {
     });
 
     it('fails open to a product-only session when fee tax resolution fails', async () => {
-      const store = createMemoryAssessmentStore();
+      const store = createMemoryServiceFeeAssessmentStore();
       const sendAlert = jest.fn(async () => undefined);
       const createSession = jest.fn(
         async (_params: Stripe.Checkout.SessionCreateParams): Promise<CheckoutSessionLike> => ({
@@ -8357,7 +8323,7 @@ describe('kiloPassRouter', () => {
     ] as const)(
       'propagates Kilo Pass Price tax_behavior ($taxBehavior) to the fee line with one Price retrieval',
       async ({ index, taxBehavior }) => {
-        const store = createMemoryAssessmentStore();
+        const store = createMemoryServiceFeeAssessmentStore();
         const assessmentKey = `checkout:22222222-2222-4222-8222-00000000000${index}`;
         const retrieve = jest.fn(async (id: string) => ({
           id,
@@ -8414,7 +8380,7 @@ describe('kiloPassRouter', () => {
     );
 
     it('adds a separate discountable one-time 5% fee line when tax input is injected', async () => {
-      const store = createMemoryAssessmentStore();
+      const store = createMemoryServiceFeeAssessmentStore();
       const assessmentKey = 'checkout:11111111-1111-4111-8111-111111111111';
       const feeLine = checkoutFeeLine(assessmentKey);
       const createSession = jest.fn(
@@ -8499,7 +8465,7 @@ describe('kiloPassRouter', () => {
     });
 
     it('expires and replaces once near the activation boundary and does not replace outside it', async () => {
-      const nearStore = createMemoryAssessmentStore();
+      const nearStore = createMemoryServiceFeeAssessmentStore();
       const expire = jest.fn(async (_sessionId: string) => undefined);
       const nearCreate = jest
         .fn<(params: Stripe.Checkout.SessionCreateParams) => Promise<CheckoutSessionLike>>()
@@ -8553,7 +8519,7 @@ describe('kiloPassRouter', () => {
       expect(nearCreate.mock.calls[1]?.[0]?.line_items).toHaveLength(2);
       expect(nearCreate.mock.calls[1]?.[0]?.allow_promotion_codes).toBe(true);
 
-      const farStore = createMemoryAssessmentStore();
+      const farStore = createMemoryServiceFeeAssessmentStore();
       const farExpire = jest.fn(async () => undefined);
       const farCreate = jest.fn(async () => ({
         id: 'cs_far',

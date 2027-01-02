@@ -58,7 +58,39 @@ const REPLAY_BATCH_BYTES = 1_048_576; // 1 MiB
 const MAX_HELD_LIVE_EVENTS = 2_000;
 const MAX_HELD_LIVE_BYTES = 4 * 1_048_576;
 
-type HeldLiveEvents = { events: StoredEvent[]; bytes: number };
+/** Per-Session-DO bounds on concurrent stream sockets, replays, and held live bytes. */
+const MAX_STREAM_CLIENTS = 32;
+const MAX_CONCURRENT_REPLAYS = 8;
+const MAX_TOTAL_HELD_LIVE_BYTES = 16 * 1_048_576;
+
+type ReplayBudget = { activeReplays: number; heldBytes: number };
+
+/**
+ * Replay concurrency and aggregate held-live bytes for one Session DO. A DO
+ * creates a new stream handler for each request, so the budget is keyed by
+ * DurableObjectState to share across handlers while isolating distinct DOs.
+ */
+const replayBudgets = new WeakMap<DurableObjectState, ReplayBudget>();
+
+function replayBudgetFor(state: DurableObjectState): ReplayBudget {
+  let budget = replayBudgets.get(state);
+  if (budget === undefined) {
+    budget = { activeReplays: 0, heldBytes: 0 };
+    replayBudgets.set(state, budget);
+  }
+  return budget;
+}
+
+type HeldLiveEvents = {
+  events: StoredEvent[];
+  bytes: number;
+  budget: ReplayBudget;
+  overflowed: boolean;
+  /** True while deferred pre-replay work runs before replay/held flush starts. */
+  preparing: boolean;
+  skipReplay: boolean;
+  filters: StreamFilters;
+};
 
 /**
  * Sockets whose replay is running. Replay yields between batches, and a live frame sent then would
@@ -66,6 +98,26 @@ type HeldLiveEvents = { events: StoredEvent[]; bytes: number };
  * creates a handler for each call.
  */
 const replayingSockets = new WeakMap<WebSocket, HeldLiveEvents>();
+
+/** Attendance cleanup hooks for server-initiated closes, which emit no webSocketClose event. */
+const streamSocketCloseHooks = new WeakMap<WebSocket, (ws: WebSocket) => void>();
+
+function closeStreamSocket(ws: WebSocket, code: number, reason: string): void {
+  closeWebSocketQuietly(ws, code, reason);
+  const hook = streamSocketCloseHooks.get(ws);
+  if (hook === undefined) return;
+  streamSocketCloseHooks.delete(ws);
+  hook(ws);
+}
+
+function releaseHeldEvents(ws: WebSocket): void {
+  const held = replayingSockets.get(ws);
+  if (held === undefined) return;
+  replayingSockets.delete(ws);
+  held.budget.heldBytes -= held.bytes;
+  held.bytes = 0;
+  held.events = [];
+}
 
 type SentSandboxStatus = { observedAt: number; fingerprint: string };
 
@@ -118,17 +170,110 @@ function isUnavailableSandboxStatus(snapshot: unknown): boolean {
   );
 }
 
+function shouldDropDuringPreparation(
+  held: HeldLiveEvents,
+  event: StoredEvent,
+  currentCursor: number | undefined
+): boolean {
+  const { filters } = held;
+  if (held.skipReplay) {
+    if (
+      event.id > 0 &&
+      filters.afterCursor !== undefined &&
+      event.mutation_cursor !== undefined &&
+      event.mutation_cursor <= filters.afterCursor
+    )
+      return true;
+    return filters.fromId !== undefined && event.id > 0 && event.id <= filters.fromId;
+  }
+  if (filters.afterCursor !== undefined && currentCursor !== undefined) {
+    return (
+      event.id > 0 && event.mutation_cursor !== undefined && event.mutation_cursor <= currentCursor
+    );
+  }
+  if (filters.fromId !== undefined) {
+    // Rows after the fromId cursor are read fresh by replay; updates to existing
+    // rows at or below it are only reachable through this hold.
+    return event.id > filters.fromId;
+  }
+  return event.id > 0;
+}
+
+function eventBytes(event: StoredEvent): number {
+  return Buffer.byteLength(event.payload, 'utf8');
+}
+
+/**
+ * Drops events captured during deferred preparation that replay already covers
+ * (or that predate the client's requested cursor) before replay or skipReplay
+ * flush starts.
+ */
+function filterHeldEventsAfterPreparation(ws: WebSocket, throughCursor: number | undefined): void {
+  const held = replayingSockets.get(ws);
+  if (held === undefined || !held.preparing) return;
+  const { filters } = held;
+  const previousBytes = held.bytes;
+  let bytes = 0;
+  held.events = held.events.filter(event => {
+    let keep: boolean;
+    if (held.skipReplay) {
+      // A replay=false client never receives stored rows from replay, so live
+      // events that arrived during preparation must be flushed as long as they
+      // are past the client's requested cursor. Historical rows were already
+      // dropped by holdForReplay.
+      keep =
+        !(
+          event.id > 0 &&
+          filters.afterCursor !== undefined &&
+          event.mutation_cursor !== undefined &&
+          event.mutation_cursor <= filters.afterCursor
+        ) && !(filters.fromId !== undefined && event.id > 0 && event.id <= filters.fromId);
+    } else if (filters.afterCursor !== undefined && throughCursor !== undefined) {
+      keep = !(
+        event.id > 0 &&
+        event.mutation_cursor !== undefined &&
+        event.mutation_cursor <= throughCursor
+      );
+    } else if (filters.fromId !== undefined) {
+      keep = event.id <= filters.fromId;
+    } else {
+      keep = event.id <= 0;
+    }
+    if (keep) bytes += eventBytes(event);
+    return keep;
+  });
+  held.bytes = bytes;
+  held.budget.heldBytes += bytes - previousBytes;
+}
+
 /** Keeps a live event for a replaying socket. Returns false when the socket is not replaying. */
-function holdForReplay(ws: WebSocket, event: StoredEvent): boolean {
+function holdForReplay(
+  ws: WebSocket,
+  event: StoredEvent,
+  currentCursor?: number,
+  historical = false
+): boolean {
   const held = replayingSockets.get(ws);
   if (held === undefined) return false;
-  held.bytes += Buffer.byteLength(event.payload, 'utf8');
-  if (held.events.length >= MAX_HELD_LIVE_EVENTS || held.bytes > MAX_HELD_LIVE_BYTES) {
+  if (held.overflowed) return true;
+  if (historical) return true;
+  if (held.preparing && shouldDropDuringPreparation(held, event, currentCursor)) return true;
+  const bytes = eventBytes(event);
+  if (
+    held.events.length >= MAX_HELD_LIVE_EVENTS ||
+    held.bytes + bytes > MAX_HELD_LIVE_BYTES ||
+    held.budget.heldBytes + bytes > MAX_TOTAL_HELD_LIVE_BYTES
+  ) {
     // The client reconnects and resumes from the last row it received.
+    held.budget.heldBytes -= held.bytes;
+    held.bytes = 0;
     held.events = [];
-    closeWebSocketQuietly(ws, UTS_SOCKET_RETRY_CLOSE_CODE, 'Live events outpaced replay');
+    held.overflowed = true;
+    closeStreamSocket(ws, UTS_SOCKET_RETRY_CLOSE_CODE, 'Live events outpaced replay');
     return true;
   }
+  held.bytes += bytes;
+  held.budget.heldBytes += bytes;
   held.events.push(event);
   return true;
 }
@@ -232,6 +377,11 @@ export type StreamHandlerOptions = {
   getSandboxStatus?: () => Promise<SandboxStatusSnapshot>;
   checkUtsRevoked?: UtsSocketRevocationChecker;
   armUtsSocketAlarm?: () => Promise<void>;
+  /**
+   * Notified when the server closes a stream socket itself: those closes never
+   * deliver webSocketClose to the Session DO, so attendance cleanup must run here.
+   */
+  onSocketClosed?: (ws: WebSocket) => void;
 };
 
 function socketMaySend(ws: WebSocket, authorization?: StreamAttachment): boolean {
@@ -239,11 +389,11 @@ function socketMaySend(ws: WebSocket, authorization?: StreamAttachment): boolean
   if (authorization === undefined || authorization.utsSid === undefined) return true;
   const now = Date.now();
   if (utsSocketAuthorizationExpired(authorization, now)) {
-    closeWebSocketQuietly(ws, 1008, 'Session expired');
+    closeStreamSocket(ws, 1008, 'Session expired');
     return false;
   }
   if (utsSocketUncheckedGap(authorization, now)) {
-    closeWebSocketQuietly(ws, UTS_SOCKET_RETRY_CLOSE_CODE, 'Session revalidation required');
+    closeStreamSocket(ws, UTS_SOCKET_RETRY_CLOSE_CODE, 'Session revalidation required');
     return false;
   }
   return true;
@@ -273,12 +423,216 @@ export function getConnectedStreamClientCount(state: DurableObjectState): number
   return state.getWebSockets('stream').length;
 }
 
+function streamCapacityResponse(): Response {
+  return new Response('Too many stream connections', {
+    status: 429,
+    headers: { 'Retry-After': '1' },
+  });
+}
+
 export function createStreamHandler(
   state: DurableObjectState,
   eventQueries: SessionEventQueries,
   sessionId: SessionId,
   options?: StreamHandlerOptions
 ) {
+  const budget = replayBudgetFor(state);
+
+  const runReplay = async (
+    ws: WebSocket,
+    filters: StreamFilters,
+    throughCursor: number | undefined,
+    authorization?: StreamAttachment,
+    replaySlotReserved = false
+  ): Promise<boolean> => {
+    const existing = replayingSockets.get(ws);
+    if (existing?.overflowed) {
+      releaseHeldEvents(ws);
+      return false;
+    }
+    if (!replaySlotReserved) {
+      if (budget.activeReplays >= MAX_CONCURRENT_REPLAYS) return false;
+      budget.activeReplays += 1;
+    }
+    const startedAt = Date.now();
+    let totalBytesSent = 0;
+    let totalEventsSent = 0;
+    let replayRounds = 0;
+    const held: HeldLiveEvents =
+      existing !== undefined && existing.budget === budget
+        ? existing
+        : {
+            events: [],
+            bytes: 0,
+            budget,
+            overflowed: false,
+            preparing: false,
+            skipReplay: false,
+            filters,
+          };
+    held.preparing = false;
+    replayingSockets.set(ws, held);
+    try {
+      let cursor: EventId | undefined = filters.fromId;
+      let afterCursor = throughCursor === undefined ? undefined : filters.afterCursor;
+      let endCursor = throughCursor;
+      let yielded = false;
+      // The replayed revision of each row that changed after this replay started.
+      const changedRows = new Map<EventId, number>();
+
+      for (;;) {
+        if (ws.readyState !== WebSocket.OPEN) break;
+        if (!socketMaySend(ws, authorization)) return false;
+        if (afterCursor !== undefined && endCursor !== undefined && afterCursor >= endCursor) {
+          // Flushing streamed text moves its row to a new cursor and sends no frame, so a row
+          // that moved during a yield is only reachable by reading up to the latest cursor.
+          const latest = yielded ? options?.getUpdateCursor?.() : undefined;
+          if (latest === undefined || latest <= endCursor) break;
+          endCursor = latest;
+        }
+
+        let bytesSent = 0;
+        let batchLimitReached = false;
+        replayRounds++;
+
+        for (const event of eventQueries.iterateByFilters({
+          ...(afterCursor === undefined
+            ? { fromId: cursor }
+            : { afterCursor, throughCursor: endCursor }),
+          executionIds: filters.executionIds,
+          eventTypes: filters.eventTypes,
+          startTime: filters.startTime,
+          endTime: filters.endTime,
+        })) {
+          cursor = event.id;
+          if (afterCursor !== undefined) {
+            if (event.mutation_cursor === undefined || event.mutation_cursor <= afterCursor)
+              throw new Error('Historical replay did not advance its mutation cursor');
+            afterCursor = event.mutation_cursor;
+          }
+          const mutationCursor = event.mutation_cursor;
+          if (
+            mutationCursor !== undefined &&
+            throughCursor !== undefined &&
+            mutationCursor > throughCursor
+          )
+            changedRows.set(event.id, mutationCursor);
+          let serializedData = event.payload;
+          // Replay uses the same revisioned preview as history pages, so a
+          // reconnect does not redownload the tool bodies a page omitted.
+          if (
+            filters.toolDisplay === 'preview' &&
+            event.stream_event_type === 'kilocode' &&
+            mutationCursor !== undefined
+          ) {
+            const parsed: unknown = JSON.parse(event.payload);
+            const projected = projectKilocodeEventForDisplay(parsed, mutationCursor);
+            if (projected !== parsed) serializedData = JSON.stringify(projected);
+          }
+          const message = serializeStreamEvent(event, sessionId, event.id, serializedData);
+          if (!socketMaySend(ws, authorization)) return false;
+          const status =
+            event.stream_event_type === 'cloud.sandbox.status'
+              ? sandboxStatusFromPayload(event.payload)
+              : null;
+          if (status === null || shouldSendSandboxStatus(ws, status)) {
+            ws.send(message);
+            if (status !== null) rememberSandboxStatus(ws, status);
+            bytesSent += message.length;
+            totalBytesSent += message.length;
+            totalEventsSent++;
+          }
+
+          if (bytesSent >= REPLAY_BATCH_BYTES) {
+            batchLimitReached = true;
+            break;
+          }
+        }
+
+        if (!batchLimitReached) {
+          if (!yielded || afterCursor === undefined || endCursor === undefined) break;
+          afterCursor = endCursor;
+          continue;
+        }
+        // The clock and the revocation alarm only advance when replay yields to the event loop.
+        yielded = true;
+        const { promise: resumed, resolve: resume } = Promise.withResolvers<void>();
+        setTimeout(resume, 0);
+        await resumed;
+        if (
+          authorization !== undefined &&
+          options?.checkUtsRevoked !== undefined &&
+          ws.readyState === WebSocket.OPEN &&
+          !(await revalidateUtsSocket(ws, authorization, options.checkUtsRevoked, undefined, {
+            persist: patch => {
+              Object.assign(authorization, patch);
+              ws.serializeAttachment(authorization);
+            },
+          }))
+        )
+          return false;
+      }
+      const afterCursorReplay = filters.afterCursor !== undefined && throughCursor !== undefined;
+      for (const event of held.events) {
+        const replayedByQuery = afterCursorReplay
+          ? true
+          : filters.fromId === undefined
+            ? event.id > 0
+            : event.id > filters.fromId;
+        if (replayedByQuery) {
+          // A replayed row already contains every change up to its own cursor.
+          const replayedCursor = changedRows.get(event.id) ?? throughCursor ?? 0;
+          if (
+            event.id > 0 &&
+            event.mutation_cursor !== undefined &&
+            event.mutation_cursor <= replayedCursor
+          )
+            continue;
+        }
+        if (!socketMaySend(ws, authorization)) return false;
+        const status =
+          event.stream_event_type === 'cloud.sandbox.status'
+            ? sandboxStatusFromPayload(event.payload)
+            : null;
+        if (status !== null && !shouldSendSandboxStatus(ws, status)) continue;
+        ws.send(serializeStreamEvent(event, sessionId));
+        if (status !== null) rememberSandboxStatus(ws, status);
+      }
+      logger
+        .withFields({
+          sessionId,
+          totalEventsSent,
+          totalBytesSent,
+          replayRounds,
+          elapsedMs: Date.now() - startedAt,
+          socketOpen: ws.readyState === WebSocket.OPEN,
+        })
+        .info('Client stream replay completed');
+      return true;
+    } catch (error) {
+      logger
+        .withFields({
+          sessionId,
+          totalEventsSent,
+          totalBytesSent,
+          replayRounds,
+          elapsedMs: Date.now() - startedAt,
+          error: error instanceof Error ? error.message : String(error),
+        })
+        .error('Error replaying client stream events');
+      if (!socketMaySend(ws, authorization)) return false;
+      ws.send(
+        JSON.stringify(
+          createErrorMessage('WS_INTERNAL_ERROR', 'Failed to replay historical events')
+        )
+      );
+      return false;
+    } finally {
+      releaseHeldEvents(ws);
+      if (!replaySlotReserved) budget.activeReplays -= 1;
+    }
+  };
+
   return {
     /**
      * Handle incoming /stream WebSocket upgrade request.
@@ -319,32 +673,55 @@ export function createStreamHandler(
       ) {
         return new Response('Invalid mutation cursor', { status: 400 });
       }
+      const skipReplay = url.searchParams.get('replay') === 'false';
+      const bootstrap = url.searchParams.get('bootstrap') === 'true';
+
+      const attachment: StreamAttachment = {
+        filters,
+        connectedAt: Date.now(),
+        ...utsSocketLiveness(utsSocket),
+      };
+      if (utsSocketAuthorizationExpired(attachment, Date.now())) {
+        return new Response('Session expired', { status: 401 });
+      }
+
+      const openStreamClients = state
+        .getWebSockets('stream')
+        .filter(ws => ws.readyState === WebSocket.OPEN).length;
+      if (openStreamClients >= MAX_STREAM_CLIENTS) return streamCapacityResponse();
+      if (!skipReplay && budget.activeReplays >= MAX_CONCURRENT_REPLAYS)
+        return streamCapacityResponse();
 
       const pair = new WebSocketPair();
       const client = pair[0];
       const server = pair[1];
-      let holdInstalled = false;
+      let replaySlotHeld = false;
+      let heldInstalled = false;
       try {
-        const skipReplay = url.searchParams.get('replay') === 'false';
-        const bootstrap = url.searchParams.get('bootstrap') === 'true';
-
-        const attachment: StreamAttachment = {
-          filters,
-          connectedAt: Date.now(),
-          ...utsSocketLiveness(utsSocket),
-        };
-        if (utsSocketAuthorizationExpired(attachment, Date.now())) {
-          return new Response('Session expired', { status: 401 });
-        }
-
         // Accept the WebSocket with hibernation support
         // Use a single 'stream' tag since tags are capped at 10
         state.acceptWebSocket(server, ['stream']);
         server.serializeAttachment(attachment);
+        if (options?.onSocketClosed !== undefined) {
+          const onSocketClosed = options.onSocketClosed;
+          streamSocketCloseHooks.set(server, ws => onSocketClosed(ws));
+        }
+        if (!skipReplay) {
+          budget.activeReplays += 1;
+          replaySlotHeld = true;
+        }
         // Install the live-event hold before any await so a broadcast in the
         // grant gap, hydration or replay cannot advance the socket past stored rows.
-        replayingSockets.set(server, { events: [], bytes: 0 });
-        holdInstalled = true;
+        replayingSockets.set(server, {
+          events: [],
+          bytes: 0,
+          budget,
+          overflowed: false,
+          preparing: true,
+          skipReplay,
+          filters,
+        });
+        heldInstalled = true;
         if (utsSocket !== null) await options?.armUtsSocketAlarm?.();
         const sendIfAuthorized = (message: string) => {
           if (socketMaySend(server, attachment)) server.send(message);
@@ -353,6 +730,16 @@ export function createStreamHandler(
           .withFields({ sessionId, connectedClientCount: state.getWebSockets('stream').length })
           .info('Client stream WebSocket registered');
 
+        // Transfer the upgrade-time reservation to the background task. The
+        // slot stays held through deferred preparation so more than the replay
+        // cap cannot be upgraded while preparation is pending.
+        let backgroundReplaySlotHeld = replaySlotHeld;
+        replaySlotHeld = false;
+        const releaseBackgroundReplaySlot = () => {
+          if (!backgroundReplaySlotHeld) return;
+          backgroundReplaySlotHeld = false;
+          budget.activeReplays -= 1;
+        };
         const background = (async () => {
           try {
             // Let the 101 reach the caller before history-sized synchronous work.
@@ -363,12 +750,18 @@ export function createStreamHandler(
             if (server.readyState !== WebSocket.OPEN) return;
             if (!socketMaySend(server, attachment)) return;
             const updateCursor = options?.getUpdateCursor?.();
+            filterHeldEventsAfterPreparation(server, updateCursor);
 
             if (!skipReplay) {
-              const replayed = await this.replayEvents(server, filters, updateCursor, attachment);
+              let replayed: boolean;
+              try {
+                replayed = await runReplay(server, filters, updateCursor, attachment, true);
+              } finally {
+                releaseBackgroundReplaySlot();
+              }
               if (server.readyState !== WebSocket.OPEN) return;
               if (!replayed && updateCursor !== undefined) {
-                server.close(1011, 'Historical replay failed');
+                closeStreamSocket(server, 1011, 'Historical replay failed');
                 return;
               }
             } else {
@@ -384,7 +777,7 @@ export function createStreamHandler(
                   server.send(serializeStreamEvent(event, sessionId));
                   if (status !== null) rememberSandboxStatus(server, status);
                 }
-                replayingSockets.delete(server);
+                releaseHeldEvents(server);
               }
             }
 
@@ -643,25 +1036,37 @@ export function createStreamHandler(
                 error: error instanceof Error ? error.message : String(error),
               })
               .error('Client stream handshake failed');
-            closeWebSocketQuietly(server, 1011, 'Stream handshake failed');
+            if (server.readyState === WebSocket.OPEN) {
+              try {
+                server.send(
+                  JSON.stringify(createErrorMessage('WS_INTERNAL_ERROR', 'Stream handshake failed'))
+                );
+              } catch {
+                // The socket already closed.
+              }
+            }
+            closeStreamSocket(server, 1011, 'Stream handshake failed');
           } finally {
-            if (replayingSockets.has(server)) replayingSockets.delete(server);
+            releaseBackgroundReplaySlot();
+            releaseHeldEvents(server);
           }
         })();
         state.waitUntil(background);
         return new Response(null, { status: 101, webSocket: client });
       } catch (error) {
-        if (holdInstalled) replayingSockets.delete(server);
+        if (heldInstalled) releaseHeldEvents(server);
         logger
           .withFields({
             sessionId,
             error: error instanceof Error ? error.message : String(error),
           })
           .error('Client stream handshake failed');
-        closeWebSocketQuietly(server, 1011, 'Stream handshake failed');
+        closeStreamSocket(server, 1011, 'Stream handshake failed');
         // Keep the Worker's 503 mapping: the stream did not fail, the hop did.
         if (isTransientDurableObjectFailure(error)) throw error;
         return new Response('Stream handshake failed', { status: 500 });
+      } finally {
+        if (replaySlotHeld) budget.activeReplays -= 1;
       }
     },
 
@@ -682,164 +1087,13 @@ export function createStreamHandler(
      * @param ws - The WebSocket connection to send events to
      * @param filters - The client's filter preferences
      */
-    async replayEvents(
+    replayEvents(
       ws: WebSocket,
       filters: StreamFilters,
       throughCursor = options?.getUpdateCursor?.(),
       authorization?: StreamAttachment
     ): Promise<boolean> {
-      const startedAt = Date.now();
-      let totalBytesSent = 0;
-      let totalEventsSent = 0;
-      let replayRounds = 0;
-      const held: HeldLiveEvents = replayingSockets.get(ws) ?? { events: [], bytes: 0 };
-      replayingSockets.set(ws, held);
-      try {
-        let cursor: EventId | undefined = filters.fromId;
-        let afterCursor = throughCursor === undefined ? undefined : filters.afterCursor;
-        let endCursor = throughCursor;
-        let yielded = false;
-        // The replayed revision of each row that changed after this replay started.
-        const changedRows = new Map<EventId, number>();
-
-        for (;;) {
-          if (ws.readyState !== WebSocket.OPEN) break;
-          if (!socketMaySend(ws, authorization)) return false;
-          if (afterCursor !== undefined && endCursor !== undefined && afterCursor >= endCursor) {
-            // Flushing streamed text moves its row to a new cursor and sends no frame, so a row
-            // that moved during a yield is only reachable by reading up to the latest cursor.
-            const latest = yielded ? options?.getUpdateCursor?.() : undefined;
-            if (latest === undefined || latest <= endCursor) break;
-            endCursor = latest;
-          }
-
-          let bytesSent = 0;
-          let batchLimitReached = false;
-          replayRounds++;
-
-          for (const event of eventQueries.iterateByFilters({
-            ...(afterCursor === undefined
-              ? { fromId: cursor }
-              : { afterCursor, throughCursor: endCursor }),
-            executionIds: filters.executionIds,
-            eventTypes: filters.eventTypes,
-            startTime: filters.startTime,
-            endTime: filters.endTime,
-          })) {
-            cursor = event.id;
-            if (afterCursor !== undefined) {
-              if (event.mutation_cursor === undefined || event.mutation_cursor <= afterCursor)
-                throw new Error('Historical replay did not advance its mutation cursor');
-              afterCursor = event.mutation_cursor;
-            }
-            const mutationCursor = event.mutation_cursor;
-            if (
-              mutationCursor !== undefined &&
-              throughCursor !== undefined &&
-              mutationCursor > throughCursor
-            )
-              changedRows.set(event.id, mutationCursor);
-            let serializedData = event.payload;
-            // Replay uses the same revisioned preview as history pages, so a
-            // reconnect does not redownload the tool bodies a page omitted.
-            if (
-              filters.toolDisplay === 'preview' &&
-              event.stream_event_type === 'kilocode' &&
-              mutationCursor !== undefined
-            ) {
-              const parsed: unknown = JSON.parse(event.payload);
-              const projected = projectKilocodeEventForDisplay(parsed, mutationCursor);
-              if (projected !== parsed) serializedData = JSON.stringify(projected);
-            }
-            const message = serializeStreamEvent(event, sessionId, event.id, serializedData);
-            if (!socketMaySend(ws, authorization)) return false;
-            const status =
-              event.stream_event_type === 'cloud.sandbox.status'
-                ? sandboxStatusFromPayload(event.payload)
-                : null;
-            if (status === null || shouldSendSandboxStatus(ws, status)) {
-              ws.send(message);
-              if (status !== null) rememberSandboxStatus(ws, status);
-              bytesSent += message.length;
-              totalBytesSent += message.length;
-              totalEventsSent++;
-            }
-
-            if (bytesSent >= REPLAY_BATCH_BYTES) {
-              batchLimitReached = true;
-              break;
-            }
-          }
-
-          if (!batchLimitReached) {
-            if (!yielded || afterCursor === undefined || endCursor === undefined) break;
-            afterCursor = endCursor;
-            continue;
-          }
-          // The clock and the revocation alarm only advance when replay yields to the event loop.
-          yielded = true;
-          const { promise: resumed, resolve: resume } = Promise.withResolvers<void>();
-          setTimeout(resume, 0);
-          await resumed;
-          if (
-            authorization !== undefined &&
-            options?.checkUtsRevoked !== undefined &&
-            ws.readyState === WebSocket.OPEN &&
-            !(await revalidateUtsSocket(ws, authorization, options.checkUtsRevoked, undefined, {
-              persist: patch => {
-                Object.assign(authorization, patch);
-                ws.serializeAttachment(authorization);
-              },
-            }))
-          )
-            return false;
-        }
-        for (const event of held.events) {
-          // A replayed row already contains every change up to its own cursor.
-          const replayedCursor = changedRows.get(event.id) ?? throughCursor ?? 0;
-          if (event.mutation_cursor !== undefined && event.mutation_cursor <= replayedCursor)
-            continue;
-          if (!socketMaySend(ws, authorization)) return false;
-          const status =
-            event.stream_event_type === 'cloud.sandbox.status'
-              ? sandboxStatusFromPayload(event.payload)
-              : null;
-          if (status !== null && !shouldSendSandboxStatus(ws, status)) continue;
-          ws.send(serializeStreamEvent(event, sessionId));
-          if (status !== null) rememberSandboxStatus(ws, status);
-        }
-        logger
-          .withFields({
-            sessionId,
-            totalEventsSent,
-            totalBytesSent,
-            replayRounds,
-            elapsedMs: Date.now() - startedAt,
-            socketOpen: ws.readyState === WebSocket.OPEN,
-          })
-          .info('Client stream replay completed');
-        return true;
-      } catch (error) {
-        logger
-          .withFields({
-            sessionId,
-            totalEventsSent,
-            totalBytesSent,
-            replayRounds,
-            elapsedMs: Date.now() - startedAt,
-            error: error instanceof Error ? error.message : String(error),
-          })
-          .error('Error replaying client stream events');
-        if (!socketMaySend(ws, authorization)) return false;
-        ws.send(
-          JSON.stringify(
-            createErrorMessage('WS_INTERNAL_ERROR', 'Failed to replay historical events')
-          )
-        );
-        return false;
-      } finally {
-        replayingSockets.delete(ws);
-      }
+      return runReplay(ws, filters, throughCursor, authorization);
     },
 
     /**
@@ -854,7 +1108,10 @@ export function createStreamHandler(
      *
      * @param event - The stored event to broadcast
      */
-    async broadcastEvent(event: StoredEvent): Promise<void> {
+    async broadcastEvent(
+      event: StoredEvent,
+      broadcastOptions?: { historical?: boolean }
+    ): Promise<void> {
       const allWs = state.getWebSockets('stream');
       const status =
         event.stream_event_type === 'cloud.sandbox.status'
@@ -893,7 +1150,15 @@ export function createStreamHandler(
           if (!attachment) continue;
           if (!matchesFilters(event, attachment.filters)) continue;
           if (!socketMaySend(ws, attachment)) continue;
-          if (holdForReplay(ws, event)) continue;
+          if (
+            holdForReplay(
+              ws,
+              event,
+              options?.getUpdateCursor?.(),
+              broadcastOptions?.historical === true
+            )
+          )
+            continue;
           if (
             attachment.utsSid !== undefined &&
             options?.checkUtsRevoked !== undefined &&

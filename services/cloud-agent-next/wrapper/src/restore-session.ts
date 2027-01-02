@@ -185,30 +185,18 @@ function workspaceRelativePath(workspacePath: string, target: string): string | 
  */
 function openPinnedWorkspaceDirectory(workspacePath: string, target: string): number | null {
   const lexicalRoot = path.resolve(workspacePath);
-  const lexicalTarget = path.resolve(lexicalRoot, target);
-  const relative = workspaceRelativePath(lexicalRoot, lexicalTarget);
-  if (relative !== null) {
-    const roots = new Set<string>([lexicalRoot]);
-    try {
-      roots.add(fs.realpathSync(lexicalRoot));
-    } catch {
-      // Fall through to resolving the target path directly.
-    }
-    const input = relative.split(path.sep).join('/');
-    for (const root of roots) {
-      const fd = openPinnedDirectory(root, input);
-      if (fd !== null) return fd;
-    }
-  }
-  let resolved: string;
+  let realRoot: string;
   try {
-    resolved = fs.realpathSync(lexicalTarget);
+    realRoot = fs.realpathSync(lexicalRoot);
   } catch {
     return null;
   }
-  const root = path.parse(resolved).root;
-  const relativeResolved = path.relative(root, resolved);
-  return openPinnedDirectory(root, relativeResolved.split(path.sep).join('/'));
+  const lexicalTarget = path.resolve(lexicalRoot, target);
+  const relative =
+    workspaceRelativePath(lexicalRoot, lexicalTarget) ??
+    workspaceRelativePath(realRoot, lexicalTarget);
+  if (relative === null) return null;
+  return openPinnedDirectory(realRoot, relative.split(path.sep).join('/'));
 }
 
 type PinnedMetadataFile = { ok: true; content: Buffer } | { ok: false; missing: boolean };

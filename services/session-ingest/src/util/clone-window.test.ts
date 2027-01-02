@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import type { CloneBatchRow } from '../dos/SessionIngestDO';
-import { chainCloneRowDigest, cloneSourceDigestLine, cloneSourceRowBytes } from './clone-window';
+import {
+  chainCloneRowDigest,
+  cloneSourceDigestLine,
+  cloneSourceRowBytes,
+  utf8ByteLength,
+} from './clone-window';
 
 function row(overrides: Partial<CloneBatchRow> = {}): CloneBatchRow {
   return {
@@ -49,6 +54,47 @@ describe('cloneSourceRowBytes', () => {
   it('skips the body of an offloaded row', () => {
     const offloaded = row({ itemData: '{}', itemDataR2Key: 'items/blob' });
     expect(cloneSourceRowBytes(offloaded)).toBeLessThan(cloneSourceRowBytes(row()));
+  });
+});
+
+describe('utf8ByteLength', () => {
+  const encoder = new TextEncoder();
+
+  it.each([
+    ['empty', ''],
+    ['ascii', 'plain ascii'],
+    ['two-byte', 'héllo'],
+    ['three-byte', '€'],
+    ['surrogate pair', '😀'],
+    ['unpaired high surrogate', '\ud83d'],
+    ['unpaired low surrogate', '\ude00'],
+    ['mixed', 'aé€😀\ud83d\ude00\ud83d'],
+  ])('matches TextEncoder for %s', (_label, value) => {
+    expect(utf8ByteLength(value)).toBe(encoder.encode(value).byteLength);
+  });
+
+  it('does not allocate a TextEncoder per call', () => {
+    const globalWithEncoder = globalThis as unknown as {
+      TextEncoder: typeof TextEncoder;
+    };
+    const original = globalWithEncoder.TextEncoder;
+    let constructions = 0;
+    class CountingTextEncoder extends original {
+      constructor() {
+        super();
+        constructions += 1;
+      }
+    }
+    globalWithEncoder.TextEncoder = CountingTextEncoder;
+    let measured = 0;
+    try {
+      measured = utf8ByteLength('aé€😀');
+      cloneSourceRowBytes(row({ itemId: 'message/é😀', itemData: '{"text":"€"}' }));
+    } finally {
+      globalWithEncoder.TextEncoder = original;
+    }
+    expect(measured).toBe(encoder.encode('aé€😀').byteLength);
+    expect(constructions).toBe(0);
   });
 });
 

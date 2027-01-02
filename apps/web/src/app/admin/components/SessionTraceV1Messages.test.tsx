@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
+import { afterAll, afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import React, { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
+import { createMockResizeObserver, prepareLinkedomForReact } from './session-trace-test-utils';
 import {
   buildV1TraceRowOffsets,
-  computeV1TraceMessageWindow,
   computeV1TraceMessageWindowFromOffsets,
   V1TraceRowHeightCache,
   V1_TRACE_OVERSCAN,
@@ -18,74 +18,22 @@ import type {
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: typeof globalThis; document: Document };
-};
+const resizeObserver = createMockResizeObserver();
 
-const requireFromHere = createRequire(__filename);
-const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+const dom = installLinkedom({
+  globals: { ResizeObserver: resizeObserver.MockResizeObserver },
+});
+prepareLinkedomForReact(dom);
 
-type MockResizeObserverEntry = {
-  target: Element;
-  contentRect: { height: number };
-};
-
-const activeResizeObservers = new Set<MockResizeObserver>();
-
-class MockResizeObserver {
-  readonly targets = new Set<Element>();
-
-  constructor(readonly callback: ResizeObserverCallback) {
-    activeResizeObservers.add(this);
-  }
-
-  observe(target: Element) {
-    this.targets.add(target);
-  }
-
-  unobserve(target: Element) {
-    this.targets.delete(target);
-  }
-
-  disconnect() {
-    this.targets.clear();
-    activeResizeObservers.delete(this);
-  }
-}
+afterAll(() => dom.cleanup());
 
 function triggerRowResize(container: HTMLElement, text: string, height: number) {
   const row = Array.from(container.querySelectorAll('[data-testid="v1-trace-row"]')).find(
     node => node.textContent === text
   );
   if (!row) throw new Error(`Missing mounted row ${text}`);
-  const entry: MockResizeObserverEntry = { target: row, contentRect: { height } };
-  for (const observer of activeResizeObservers) {
-    if (!observer.targets.has(row)) continue;
-    observer.callback(
-      [entry as unknown as ResizeObserverEntry],
-      observer as unknown as ResizeObserver
-    );
-  }
+  resizeObserver.triggerResize(row, height);
 }
-
-function installDom() {
-  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
-    '<html><body><div id="root"></div></body></html>'
-  );
-  Object.assign(globalThis as unknown as Record<string, unknown>, {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Event: window.Event,
-    ResizeObserver: MockResizeObserver,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-  const container = document.getElementById('root');
-  if (!container) throw new Error('Missing test root');
-  return { container: container as HTMLElement, window };
-}
-
-const dom = installDom();
 
 let mockBubbleRenderCount = 0;
 
@@ -111,54 +59,6 @@ function makeMessages(count: number, prefix = 'message'): SessionTraceV1Message[
 
 const MAX_MOUNTED_ROWS =
   Math.ceil(V1_TRACE_VIEWPORT_HEIGHT / V1_TRACE_ROW_STRIDE) + 2 * V1_TRACE_OVERSCAN;
-
-describe('computeV1TraceMessageWindow', () => {
-  it('returns an empty window for empty transcripts', () => {
-    expect(computeV1TraceMessageWindow(0, 500, V1_TRACE_VIEWPORT_HEIGHT)).toEqual({
-      start: 0,
-      end: 0,
-    });
-  });
-
-  it('keeps zero spacer height for a single message', () => {
-    const window = computeV1TraceMessageWindow(1, 100, V1_TRACE_VIEWPORT_HEIGHT);
-    expect(window).toEqual({ start: 0, end: 1 });
-    expect(window.start * V1_TRACE_ROW_STRIDE).toBe(0);
-    expect((1 - window.end) * V1_TRACE_ROW_STRIDE).toBe(0);
-  });
-
-  it('clamps scroll, viewport, and overscan safely', () => {
-    const atStart = computeV1TraceMessageWindow(1000, -50, V1_TRACE_VIEWPORT_HEIGHT, undefined, -3);
-    expect(atStart).toEqual({
-      start: 0,
-      end: Math.ceil(V1_TRACE_VIEWPORT_HEIGHT / V1_TRACE_ROW_STRIDE),
-    });
-
-    const invalid = computeV1TraceMessageWindow(
-      1000,
-      Number.NaN,
-      Number.POSITIVE_INFINITY,
-      undefined,
-      Number.NaN
-    );
-    expect(invalid.start).toBe(0);
-    expect(invalid.end).toBeLessThanOrEqual(MAX_MOUNTED_ROWS);
-
-    const atEnd = computeV1TraceMessageWindow(1000, 10_000_000, V1_TRACE_VIEWPORT_HEIGHT);
-    expect(atEnd.end).toBe(1000);
-    expect(atEnd.end - atEnd.start).toBeLessThanOrEqual(MAX_MOUNTED_ROWS);
-  });
-
-  it('shifts the window with scroll position while staying viewport-bounded', () => {
-    const window = computeV1TraceMessageWindow(
-      1000,
-      500 * V1_TRACE_ROW_STRIDE,
-      V1_TRACE_VIEWPORT_HEIGHT
-    );
-    expect(window.start).toBe(500 - V1_TRACE_OVERSCAN);
-    expect(window.end - window.start).toBeLessThanOrEqual(MAX_MOUNTED_ROWS);
-  });
-});
 
 describe('V1TraceRowHeightCache', () => {
   it('evicts least recently used entries beyond the maximum size', () => {
@@ -234,7 +134,7 @@ describe('SessionTraceV1Messages', () => {
       root.unmount();
     });
     dom.container.innerHTML = '';
-    activeResizeObservers.clear();
+    resizeObserver.clear();
     jest.clearAllMocks();
   });
 

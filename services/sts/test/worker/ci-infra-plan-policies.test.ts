@@ -4,6 +4,7 @@ import { policyIndex } from '../../src/policy';
 import { loadPolicies, loadPolicyDocuments, parsePolicySources } from '../../src/policy/load';
 import {
   INFRA_PLAN_POLICIES,
+  bundleFolder,
   cloudflareDeployGrant,
   githubAppTokenGrant,
   isPinnedInfraPlanPolicy,
@@ -32,6 +33,12 @@ const SOURCES: Record<string, string> = {
 };
 
 const PRIVATE_PLANS = ['ci-infra-bouncer-apply', 'ci-infra-private-drift'];
+const EXPECTED_FOLDERS: Record<(typeof INFRA_PLAN_POLICIES)[number]['workload'], string> = {
+  'ci-infra-cloud-apply': '/ci/ci-infra-cloud-apply',
+  'ci-infra-cloud-drift': '/ci/ci-infra-cloud-drift',
+  'ci-infra-private-drift': '/ci/ci-infra-bouncer-drift',
+  'ci-infra-bouncer-apply': '/ci/ci-infra-bouncer-apply',
+};
 const BOUNCER_READ_GRANT = {
   groups: [
     'Access: Apps and Policies Read',
@@ -182,6 +189,12 @@ describe('shipped infra plan policies', () => {
       });
       expect(policy.secrets).toEqual(workload.secrets);
       expect(policy.localOnlySecrets ?? []).toEqual(workload.localOnlySecrets);
+      expect(policy.scopes).toEqual([]);
+      expect(policy.dynamic.map(entry => entry.grant)).toEqual([
+        'cloudflare-deploy',
+        ...(PRIVATE_PLANS.includes(workload.workload) ? ['github-app-token'] : []),
+      ]);
+      expect(bundleFolder(policy).path).toBe(EXPECTED_FOLDERS[workload.workload]);
       expect(policyIndex.get('development', workload.workload)).toBeNull();
     }
   );
@@ -518,6 +531,34 @@ describe('shipped infra plan policies', () => {
       expect(await verify({ ...body, ...change }), label).toMatchObject({ status: 'denied' });
     }
   });
+
+  it.each(INFRA_PLAN_POLICIES)(
+    '$workload refuses another repository, even one that names the pinned workflow',
+    async workload => {
+      const { verify } = await fixture();
+      const own = claims(workload);
+      const foreignName = 'infra-fixture';
+      const foreignId = '999999999';
+      const foreignRepository = `Kilo-Org/${foreignName}`;
+      const ownName = workload.repository.slice(workload.repository.indexOf('/') + 1);
+      const ownSubject = `repo:Kilo-Org@${workload.repositoryOwnerId}/${ownName}@${workload.repositoryId}`;
+      const foreignSubject = `repo:Kilo-Org@${workload.repositoryOwnerId}/${foreignName}@${foreignId}`;
+      const foreign = {
+        ...own,
+        sub: own.sub.replace(ownSubject, foreignSubject),
+        repository: foreignRepository,
+        repository_id: foreignId,
+      };
+      expect(await verify(foreign)).toMatchObject({ status: 'denied' });
+      expect(
+        await verify({
+          ...foreign,
+          job_workflow_ref: own.job_workflow_ref.replace(workload.repository, foreignRepository),
+          workflow_ref: own.workflow_ref.replace(workload.repository, foreignRepository),
+        })
+      ).toMatchObject({ status: 'denied' });
+    }
+  );
 
   it.each(INFRA_PLAN_POLICIES)('$workload accepts its pinned events on main', async workload => {
     const { verify } = await fixture();

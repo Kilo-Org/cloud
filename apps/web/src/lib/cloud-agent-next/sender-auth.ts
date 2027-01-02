@@ -12,6 +12,7 @@ import {
 import { isLocalStsIssuer, isOutsideVercel } from '@kilocode/web-shared/lib/sts-deployment';
 import {
   CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN,
+  LOCAL_PORT_OFFSET,
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP,
   STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
@@ -35,7 +36,8 @@ type ResolvedSender = 'legacy' | 'sts' | 'local-sts';
 export const CLOUD_AGENT_NEXT_CANONICAL_URL = CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN;
 
 const localWorkerOrigin = resourceOriginOf('development', 'cloud-agent-next');
-const localWorkerPort = localWorkerOrigin === null ? null : Number(new URL(localWorkerOrigin).port);
+const localWorkerBasePort =
+  localWorkerOrigin === null ? null : Number(new URL(localWorkerOrigin).port) - LOCAL_PORT_OFFSET;
 
 function resolveSender(url: string, route: 'trpc' | 'internal'): ResolvedSender {
   const production = isConfirmedProductionRuntime();
@@ -57,7 +59,7 @@ function resolveSender(url: string, route: 'trpc' | 'internal'): ResolvedSender 
     isLocalStsIssuer(getEnvVariable('STS_URL'))
   ) {
     const offset = Number(process.env.KILO_PORT_OFFSET ?? 0);
-    const port = localWorkerPort === null ? 0 : localWorkerPort + offset;
+    const port = localWorkerBasePort === null ? 0 : localWorkerBasePort + offset;
     if (
       !isWebStsWorkload() ||
       !Number.isSafeInteger(offset) ||

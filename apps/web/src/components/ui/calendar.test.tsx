@@ -1,11 +1,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { DayPicker } from 'react-day-picker';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 import type * as CalendarModule from './calendar';
-
-(globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 type DayPickerCapturedProps = React.ComponentProps<typeof DayPicker>;
 
@@ -65,49 +63,6 @@ jest.mock('lucide-react', () => ({
   ChevronRightIcon: (props: React.SVGProps<SVGSVGElement>) => createElement('svg', props),
 }));
 
-type LinkedomModule = {
-  parseHTML: (
-    html: string,
-    options?: { location?: URL }
-  ) => {
-    window: Record<string, unknown> & {
-      Event: typeof Event;
-      HTMLElement: typeof HTMLElement;
-      Element: typeof Element;
-      Node: typeof Node;
-    };
-    document: Document;
-  };
-};
-
-function installDom() {
-  const requireFromHere = createRequire(__filename);
-  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>',
-    { location: new URL('https://example.test/') }
-  );
-  const globals = globalThis as typeof globalThis & Record<string, unknown>;
-  const values = {
-    React,
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Event: window.Event,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
-  Object.assign(globals, values);
-  const container = document.getElementById('root');
-  if (!container) throw new Error('calendar test root missing');
-  return {
-    container: container as HTMLElement,
-    cleanup: () => previous.forEach((value, name) => (globals[name] = value)),
-  };
-}
-
 const CustomRoot = ({ children, className }: { children?: React.ReactNode; className?: string }) =>
   createElement('section', { className, 'data-custom-root': '' }, children);
 
@@ -122,7 +77,7 @@ let CalendarDayButton: typeof CalendarModule.CalendarDayButton;
 let initialGetDefaultClassNamesCalls: number;
 
 beforeAll(async () => {
-  const dom = installDom();
+  const dom = installLinkedom({ globals: { React } });
   try {
     ({ Calendar, CalendarDayButton } = await import('./calendar'));
     initialGetDefaultClassNamesCalls = mockDayPickerState.getDefaultClassNamesCalls;
@@ -138,7 +93,7 @@ describe('Calendar', () => {
 
   beforeEach(() => {
     mockDayPickerState.calls = [];
-    const dom = installDom();
+    const dom = installLinkedom({ globals: { React } });
     cleanup = dom.cleanup;
     container = dom.container;
     root = createRoot(container);

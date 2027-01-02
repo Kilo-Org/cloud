@@ -3,11 +3,6 @@ import {
   createControlTerminalRuntime,
   type TerminalRuntimePort,
 } from '../control/terminal-runtime.js';
-import {
-  forgetAttachedRoot,
-  rememberAttachedRoot,
-  rootForSession,
-} from '../control/session-directories.js';
 import type { SessionRequestIdentity } from '../../../src/shared/sandbox-control-protocol.js';
 import type {
   ControlPlaneTerminalRequestFrame,
@@ -25,6 +20,8 @@ export type ControlPlaneTerminalRuntime = {
   forgetSession(sessionId: string): Promise<void>;
   /** Detaches every attached session for a directory, for worktree deletion (R2). */
   detachDirectory(directory: string): Promise<void>;
+  /** Directory of the attached session with this Kilo session id, if any. */
+  directoryForSession(kiloSessionId: string): string | undefined;
   /** Attached sessions with input in the last 30 seconds, for diagnostics only. */
   recentInputCount(): number;
   hasActivePty(): boolean;
@@ -108,16 +105,11 @@ export function createControlPlaneTerminals(options: {
   });
 
   function rememberAttachedSession(identity: SessionRequestIdentity, runtimeKey: string): void {
-    const alreadyAttached = rootForSession(identity.kiloSessionId) === identity.kiloSessionId;
     attached.set(identity.sessionId, { identity, runtimeKey });
-    // The shared PTY path validates ownership through the attached root, which
-    // an older runtime registry would normally seed.
-    rememberAttachedRoot(identity.kiloSessionId, identity.directory);
     try {
       runtime.rememberAttachedSession(identity);
     } catch (error) {
       attached.delete(identity.sessionId);
-      if (!alreadyAttached) forgetAttachedRoot(identity.kiloSessionId, identity.directory);
       throw error;
     }
   }
@@ -128,7 +120,6 @@ export function createControlPlaneTerminals(options: {
     attached.delete(sessionId);
     inputAt.delete(sessionId);
     await runtime.detachSession(attachedSession.identity);
-    forgetAttachedRoot(attachedSession.identity.kiloSessionId, attachedSession.identity.directory);
   }
 
   async function detachDirectory(directory: string): Promise<void> {
@@ -197,6 +188,7 @@ export function createControlPlaneTerminals(options: {
     rememberAttachedSession,
     forgetSession,
     detachDirectory,
+    directoryForSession: kiloSessionId => runtime.directoryForSession(kiloSessionId),
     recentInputCount,
     hasActivePty: () =>
       [...attached.values()].some(session => runtime.hasActivePty(session.identity)),

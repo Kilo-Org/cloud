@@ -20,6 +20,10 @@ import {
   type RepoSource,
 } from '@/components/profiles/repo-bindings-model';
 import { type EnvironmentSummaryRow } from '@/lib/cloud-environments/environment-selection';
+import {
+  githubRepositoryQueryKey,
+  githubRepositoryQueryOptions,
+} from '@/lib/cloud-agent-repository-queries';
 import { useTRPC } from '@/lib/trpc';
 
 import { type TriggerCapabilities } from './trigger-sandbox';
@@ -40,13 +44,7 @@ export function useTriggerRepositories(
     search,
     limit: REPO_PICKER_PAGE_SIZE,
   };
-  const queryKey =
-    organizationId === undefined
-      ? trpc.cloudAgentNext.listGitHubRepositories.queryOptions(baseInput).queryKey
-      : trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
-          organizationId,
-          ...baseInput,
-        }).queryKey;
+  const queryKey = githubRepositoryQueryKey(trpc, organizationId, baseInput);
   const query = useInfiniteQuery({
     queryKey,
     enabled,
@@ -55,13 +53,10 @@ export function useTriggerRepositories(
     queryFn: context => {
       const offset = Math.max(0, context.pageParam);
       const pageInput = { ...baseInput, offset };
-      const pageOptions =
-        organizationId === undefined
-          ? trpc.cloudAgentNext.listGitHubRepositories.queryOptions(pageInput)
-          : trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
-              organizationId,
-              ...pageInput,
-            });
+      const pageOptions = githubRepositoryQueryOptions(trpc, {
+        organizationId,
+        input: pageInput,
+      });
       if (!pageOptions.queryFn) {
         throw new Error('Repository query is unavailable');
       }

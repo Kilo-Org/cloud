@@ -10,6 +10,18 @@ import { getVerifierDOStub, verifierName } from './VerifierDO';
 /** Singleton object name for `RegistryDO`, shared by stub helpers and capability binding. */
 export const REGISTRY_DO_NAME = 'registry';
 
+/** Maximum stream name length the custody inventory accepts (its storage key suffix). */
+export const CUSTODY_STREAM_MAX_LENGTH = 512;
+
+/**
+ * Whether `stream` is eligible for durable custody registration. Shared by `RegistryDO`, which
+ * silently ignores ineligible names, and `StreamDO`, which must not checkpoint a name the
+ * registry rejected.
+ */
+export function isEligibleCustodyStream(stream: unknown): stream is string {
+  return typeof stream === 'string' && stream !== '' && stream.length <= CUSTODY_STREAM_MAX_LENGTH;
+}
+
 /** One exact hourly part of a day, checkpointed before its Axiom forward. */
 export type DailyPartEntry = { key: string; digest: string; events: number; posted: boolean };
 
@@ -284,6 +296,56 @@ function foldAck(
   return { through, ahead };
 }
 
+/**
+ * Merges one accepted range into an already normalized `ahead` list in place. Returns the
+ * updated watermark, or `'overflow'` without mutating `ahead` when the range would exceed
+ * the parked-range cap.
+ */
+function mergeAheadRange(
+  ahead: [number, number][],
+  through: number,
+  from: number,
+  to: number
+): { through: number } | 'overflow' {
+  if (from <= through + 1) {
+    let nextThrough = Math.max(through, to);
+    let consume = 0;
+    while (consume < ahead.length) {
+      const range = ahead[consume];
+      if (range === undefined || range[0] > nextThrough + 1) break;
+      nextThrough = Math.max(nextThrough, range[1]);
+      consume += 1;
+    }
+    if (consume > 0) ahead.splice(0, consume);
+    return { through: nextThrough };
+  }
+  let first = 0;
+  while (first < ahead.length) {
+    const range = ahead[first];
+    if (range === undefined || range[1] >= from - 1) break;
+    first += 1;
+  }
+  let mergeEnd = first;
+  let mergedFrom = from;
+  let mergedTo = to;
+  while (mergeEnd < ahead.length) {
+    const range = ahead[mergeEnd];
+    if (range === undefined || range[0] > mergedTo + 1) break;
+    mergedFrom = Math.min(mergedFrom, range[0]);
+    mergedTo = Math.max(mergedTo, range[1]);
+    mergeEnd += 1;
+  }
+  const nextLength = ahead.length - (mergeEnd - first) + 1;
+  if (nextLength > MAX_AHEAD_RANGES) return 'overflow';
+  if (mergeEnd > first) {
+    ahead[first] = [mergedFrom, mergedTo];
+    ahead.splice(first + 1, mergeEnd - first - 1);
+  } else {
+    ahead.splice(first, 0, [mergedFrom, mergedTo]);
+  }
+  return { through };
+}
+
 /** Result of applying one stream's ack entries inside a single synchronous transaction. */
 type StreamAckResult = { outcomes: AckOutcome[]; prune: AckPruneRequest | undefined };
 
@@ -330,7 +392,11 @@ export class RegistryDO extends DurableObject<Env> {
     return this.#legacyFloor(stream);
   }
 
-  /** Adds `stream` to the durable custody inventory the delete-gate sweep enumerates. */
+  /**
+   * Adds `stream` to the durable custody inventory the delete-gate sweep enumerates. Entries
+   * are append-only: any future reset or deletion must also invalidate the corresponding
+   * `StreamDO` registration checkpoints before sweeps rely on this inventory.
+   */
   async noteCustodyStream(stream: string, capability?: string): Promise<void> {
     await assertDoCapability(
       this.env,
@@ -339,7 +405,7 @@ export class RegistryDO extends DurableObject<Env> {
       REGISTRY_DO_NAME,
       capability
     );
-    if (typeof stream !== 'string' || stream === '' || stream.length > 512) return;
+    if (!isEligibleCustodyStream(stream)) return;
     await this.ctx.storage.put(`custody_stream:${stream}`, true);
   }
 
@@ -352,39 +418,21 @@ export class RegistryDO extends DurableObject<Env> {
       REGISTRY_DO_NAME,
       capability
     );
-    const streams: string[] = [];
-    let startAfter: string | undefined;
-    for (let page = 0; page < CUSTODY_LIST_MAX_PAGES; page += 1) {
-      const listed = await this.ctx.storage.list({
-        prefix: 'custody_stream:',
-        limit: CUSTODY_LIST_PAGE_SIZE + 1,
-        ...(startAfter === undefined ? {} : { startAfter }),
-      });
-      const entries = [...listed.keys()];
-      const hasMore = entries.length > CUSTODY_LIST_PAGE_SIZE;
-      const scanned = hasMore ? entries.slice(0, CUSTODY_LIST_PAGE_SIZE) : entries;
-      for (const key of scanned) streams.push(key.slice('custody_stream:'.length));
-      if (!hasMore) return streams;
-      startAfter = scanned[scanned.length - 1];
-      if (page === CUSTODY_LIST_MAX_PAGES - 1) {
-        throw new Error('custody storage listing truncated for prefix custody_stream:');
-      }
-    }
-    return streams;
+    const keys = await this.#listBoundedStorageKeys('custody_stream:');
+    return keys.map(key => key.slice('custody_stream:'.length));
   }
 
   /**
-   * Lists every storage key under `prefix` using bounded pages. The `sts:` suffix is appended
-   * to `prefix` when querying `this.ctx.storage.list` and in the truncation error message. One
-   * extra key per page proves whether another page exists; scanning past the page cap throws
-   * rather than reporting partial custody totals.
+   * Lists every storage key under `prefix` using bounded pages. One extra key per page proves
+   * whether another page exists; scanning past the page cap throws rather than reporting
+   * partial custody totals.
    */
-  async #listCustodyKeys(prefix: string): Promise<string[]> {
+  async #listBoundedStorageKeys(prefix: string): Promise<string[]> {
     const keys: string[] = [];
     let startAfter: string | undefined;
     for (let page = 0; page < CUSTODY_LIST_MAX_PAGES; page += 1) {
       const listed = await this.ctx.storage.list({
-        prefix: `${prefix}sts:`,
+        prefix,
         limit: CUSTODY_LIST_PAGE_SIZE + 1,
         ...(startAfter === undefined ? {} : { startAfter }),
       });
@@ -394,11 +442,16 @@ export class RegistryDO extends DurableObject<Env> {
       keys.push(...scanned);
       if (!hasMore) return keys;
       startAfter = scanned[scanned.length - 1];
-      if (page === CUSTODY_LIST_MAX_PAGES - 1) {
-        throw new Error(`custody storage listing truncated for prefix ${prefix}sts:`);
-      }
     }
-    return keys;
+    throw new Error(`custody storage listing truncated for prefix ${prefix}`);
+  }
+
+  /**
+   * Lists every storage key under `prefix` using bounded pages, appending the `sts:` suffix to
+   * the storage prefix and truncation error message.
+   */
+  async #listCustodyKeys(prefix: string): Promise<string[]> {
+    return this.#listBoundedStorageKeys(`${prefix}sts:`);
   }
 
   /**
@@ -422,6 +475,8 @@ export class RegistryDO extends DurableObject<Env> {
     let pruneDue = false;
     let pruneNow = 0;
     let lastThrough: number | undefined;
+    let normalizedThrough: number | undefined;
+    let normalizedAhead: [number, number][] | undefined;
     const outcomes: AckOutcome[] = [];
 
     for (const { fromSeq, toSeq, receipt } of entries) {
@@ -482,22 +537,25 @@ export class RegistryDO extends DurableObject<Env> {
           throttleDirty = true;
         }
       } else {
-        const folded = foldAck(startThrough, [
-          ...current.ahead,
-          [fromSeq, toSeq] as [number, number],
-        ]);
-        if (folded.ahead.length > MAX_AHEAD_RANGES) {
+        if (normalizedThrough === undefined || normalizedAhead === undefined) {
+          const normalized = foldAck(startThrough, current.ahead);
+          normalizedThrough = normalized.through;
+          normalizedAhead = normalized.ahead;
+        }
+        const merged = mergeAheadRange(normalizedAhead, normalizedThrough, fromSeq, toSeq);
+        if (merged === 'overflow') {
           outcomes.push('overflow');
           continue;
         }
-        through = folded.through;
+        through = merged.through;
+        normalizedThrough = merged.through;
         // Real receipts reaching the baseline retire the warm-up immediately: the whole
         // pre-rollout range is now proven by receipts, not by age.
         const baselineSeq = current.baselineSeq ?? floor;
         const baselineReached = current.baselineSeeded && through >= baselineSeq;
         stored = {
           through,
-          ahead: folded.ahead,
+          ahead: normalizedAhead,
           baselineSeq: baselineReached ? 0 : baselineSeq,
           baselineAt: baselineReached ? 0 : (current.baselineAt ?? 0),
           baselineSeeded: current.baselineSeeded ?? false,
@@ -620,14 +678,17 @@ export class RegistryDO extends DurableObject<Env> {
     if (valid.length === 0) return outcomes;
 
     const kv = this.ctx.storage.kv;
+    const byStream = new Map<string, { index: number; entry: AxiomAckBatchEntry }[]>();
+    for (const item of valid) {
+      const group = byStream.get(item.entry.stream);
+      if (group === undefined) byStream.set(item.entry.stream, [item]);
+      else group.push(item);
+    }
     const hot = new Map<string, { index: number; entry: AxiomAckBatchEntry }[]>();
     const cold = new Map<string, { index: number; entry: AxiomAckBatchEntry }[]>();
-    for (const item of valid) {
-      const target =
-        kv.get<AxiomAckState>(`axiom_acked:${item.entry.stream}`) !== undefined ? hot : cold;
-      const group = target.get(item.entry.stream);
-      if (group === undefined) target.set(item.entry.stream, [item]);
-      else group.push(item);
+    for (const [stream, items] of byStream) {
+      const target = kv.get<AxiomAckState>(`axiom_acked:${stream}`) !== undefined ? hot : cold;
+      target.set(stream, items);
     }
 
     const pruneRequests = new Map<string, AckPruneRequest>();
@@ -820,8 +881,8 @@ export class RegistryDO extends DurableObject<Env> {
   }
 
   /**
-   * Reconciles one stream's custody ack row in a single synchronous storage turn: seeds
-   * or repairs the rollout baseline from a complete verifier scan, then persists the
+   * Reconciles one stream's custody ack row inside the caller's synchronous transaction:
+   * seeds or repairs the rollout baseline from a complete verifier scan, then persists the
    * folded effective watermark once that baseline is trusted. The row is read after every
    * remote call for the stream has finished, so a receipt that landed mid-sweep is folded
    * in, never overwritten. The 744 h warm-up starts only when seeding actually skips an
@@ -834,114 +895,110 @@ export class RegistryDO extends DurableObject<Env> {
     holes: { highSeq: number; legacyFloor: number },
     complete: boolean
   ): { baselineWarming: boolean; effective: { through: number; ahead: [number, number][] } } {
-    return this.ctx.storage.transactionSync(() => {
-      const kv = this.ctx.storage.kv;
-      const key = `axiom_acked:${stream}`;
-      const floor = holes.legacyFloor;
-      const current = kv.get<AxiomAckState>(key);
-      let ackState: AxiomAckState;
-      let dirty = false;
-      let deleteThrottle = false;
-      if (!complete) {
-        ackState = current ?? {
-          through: floor,
-          ahead: [],
+    const kv = this.ctx.storage.kv;
+    const key = `axiom_acked:${stream}`;
+    const floor = holes.legacyFloor;
+    const current = kv.get<AxiomAckState>(key);
+    let ackState: AxiomAckState;
+    let dirty = false;
+    let deleteThrottle = false;
+    if (!complete) {
+      ackState = current ?? {
+        through: floor,
+        ahead: [],
+        baselineSeq: floor,
+        baselineAt: 0,
+        baselineSeeded: false,
+      };
+    } else if (current !== undefined && current.baselineSeeded) {
+      // A pre-fix seeded row can be trapped below the override floor: fold it up to
+      // the floor (and any contiguous ahead ranges with it) and persist the repair.
+      const folded = foldAck(Math.max(current.through, floor), current.ahead);
+      if (folded.through === current.through && folded.ahead.length === current.ahead.length) {
+        ackState = current;
+      } else {
+        const reached = folded.through >= current.baselineSeq;
+        ackState = {
+          through: folded.through,
+          ahead: folded.ahead,
+          baselineSeq: reached ? floor : current.baselineSeq,
+          baselineAt: reached ? 0 : current.baselineAt,
+          baselineSeeded: true,
+          lastPruneAt: current.lastPruneAt,
+          acksSincePrune: current.acksSincePrune,
+        };
+        dirty = true;
+      }
+    } else {
+      const separateThrottle =
+        current === undefined ? kv.get<ReceiptPruneThrottle>(pruneThrottleKey(stream)) : undefined;
+      deleteThrottle = separateThrottle !== undefined;
+      const lastPruneAt =
+        current !== undefined ? current.lastPruneAt : separateThrottle?.lastPruneAt;
+      const acksSincePrune =
+        current !== undefined ? current.acksSincePrune : separateThrottle?.acksSincePrune;
+      const folded = foldAck(Math.max(current?.through ?? 0, floor), current?.ahead ?? []);
+      const existingThrough = folded.through;
+      if (existingThrough >= holes.highSeq) {
+        ackState = {
+          through: existingThrough,
+          ahead: folded.ahead,
           baselineSeq: floor,
           baselineAt: 0,
-          baselineSeeded: false,
-        };
-      } else if (current !== undefined && current.baselineSeeded) {
-        // A pre-fix seeded row can be trapped below the override floor: fold it up to
-        // the floor (and any contiguous ahead ranges with it) and persist the repair.
-        const folded = foldAck(Math.max(current.through, floor), current.ahead);
-        if (folded.through === current.through && folded.ahead.length === current.ahead.length) {
-          ackState = current;
-        } else {
-          const reached = folded.through >= current.baselineSeq;
-          ackState = {
-            through: folded.through,
-            ahead: folded.ahead,
-            baselineSeq: reached ? floor : current.baselineSeq,
-            baselineAt: reached ? 0 : current.baselineAt,
-            baselineSeeded: true,
-            lastPruneAt: current.lastPruneAt,
-            acksSincePrune: current.acksSincePrune,
-          };
-          dirty = true;
-        }
-      } else {
-        const separateThrottle =
-          current === undefined
-            ? kv.get<ReceiptPruneThrottle>(pruneThrottleKey(stream))
-            : undefined;
-        deleteThrottle = separateThrottle !== undefined;
-        const lastPruneAt =
-          current !== undefined ? current.lastPruneAt : separateThrottle?.lastPruneAt;
-        const acksSincePrune =
-          current !== undefined ? current.acksSincePrune : separateThrottle?.acksSincePrune;
-        const folded = foldAck(Math.max(current?.through ?? 0, floor), current?.ahead ?? []);
-        const existingThrough = folded.through;
-        if (existingThrough >= holes.highSeq) {
-          ackState = {
-            through: existingThrough,
-            ahead: folded.ahead,
-            baselineSeq: floor,
-            baselineAt: 0,
-            baselineSeeded: true,
-            lastPruneAt,
-            acksSincePrune,
-          };
-        } else {
-          // An unproved range is actually skipped: record the baseline separately and keep
-          // the REAL watermark where the receipts left it — jumping `through` to the
-          // baseline would forge receipts for batches that were never acked.
-          const baselineSeq = holes.highSeq;
-          ackState = {
-            through: existingThrough,
-            ahead: folded.ahead,
-            baselineSeq,
-            baselineAt: baselineSeq > floor ? Date.now() : 0,
-            baselineSeeded: true,
-            lastPruneAt,
-            acksSincePrune,
-          };
-        }
-        dirty = true;
-      }
-      const baselineSeq = ackState.baselineSeeded ? ackState.baselineSeq : floor;
-      const baselineAt = ackState.baselineSeeded ? ackState.baselineAt : 0;
-      // The baseline counts as covered only once it has aged out of the 744 h proof
-      // window; until then only real receipts (which clear it on reaching it) count.
-      const baselineWarming =
-        baselineSeq > floor &&
-        ackState.through < baselineSeq &&
-        Date.now() - baselineAt < ROLLOUT_BASELINE_WARMUP_MS;
-      const effective = baselineWarming
-        ? { through: ackState.through, ahead: ackState.ahead }
-        : foldAck(Math.max(ackState.through, baselineSeq), ackState.ahead);
-      // A trusted baseline's fold is persisted, so a folded `ahead` range leaves storage
-      // instead of being re-folded (and counted against the cap) every sweep.
-      if (
-        !baselineWarming &&
-        ackState.baselineSeeded &&
-        (effective.through !== ackState.through || effective.ahead.length !== ackState.ahead.length)
-      ) {
-        const reached = effective.through >= ackState.baselineSeq;
-        ackState = {
-          through: effective.through,
-          ahead: effective.ahead,
-          baselineSeq: reached ? floor : ackState.baselineSeq,
-          baselineAt: reached ? 0 : ackState.baselineAt,
           baselineSeeded: true,
-          lastPruneAt: ackState.lastPruneAt,
-          acksSincePrune: ackState.acksSincePrune,
+          lastPruneAt,
+          acksSincePrune,
         };
-        dirty = true;
+      } else {
+        // An unproved range is actually skipped: record the baseline separately and keep
+        // the REAL watermark where the receipts left it — jumping `through` to the
+        // baseline would forge receipts for batches that were never acked.
+        const baselineSeq = holes.highSeq;
+        ackState = {
+          through: existingThrough,
+          ahead: folded.ahead,
+          baselineSeq,
+          baselineAt: baselineSeq > floor ? Date.now() : 0,
+          baselineSeeded: true,
+          lastPruneAt,
+          acksSincePrune,
+        };
       }
-      if (dirty) kv.put(key, ackState);
-      if (deleteThrottle) kv.delete(pruneThrottleKey(stream));
-      return { baselineWarming, effective };
-    });
+      dirty = true;
+    }
+    const baselineSeq = ackState.baselineSeeded ? ackState.baselineSeq : floor;
+    const baselineAt = ackState.baselineSeeded ? ackState.baselineAt : 0;
+    // The baseline counts as covered only once it has aged out of the 744 h proof
+    // window; until then only real receipts (which clear it on reaching it) count.
+    const baselineWarming =
+      baselineSeq > floor &&
+      ackState.through < baselineSeq &&
+      Date.now() - baselineAt < ROLLOUT_BASELINE_WARMUP_MS;
+    const effective = baselineWarming
+      ? { through: ackState.through, ahead: ackState.ahead }
+      : foldAck(Math.max(ackState.through, baselineSeq), ackState.ahead);
+    // A trusted baseline's fold is persisted, so a folded `ahead` range leaves storage
+    // instead of being re-folded (and counted against the cap) every sweep.
+    if (
+      !baselineWarming &&
+      ackState.baselineSeeded &&
+      (effective.through !== ackState.through || effective.ahead.length !== ackState.ahead.length)
+    ) {
+      const reached = effective.through >= ackState.baselineSeq;
+      ackState = {
+        through: effective.through,
+        ahead: effective.ahead,
+        baselineSeq: reached ? floor : ackState.baselineSeq,
+        baselineAt: reached ? 0 : ackState.baselineAt,
+        baselineSeeded: true,
+        lastPruneAt: ackState.lastPruneAt,
+        acksSincePrune: ackState.acksSincePrune,
+      };
+      dirty = true;
+    }
+    if (dirty) kv.put(key, ackState);
+    if (deleteThrottle) kv.delete(pruneThrottleKey(stream));
+    return { baselineWarming, effective };
   }
 
   /**
@@ -985,7 +1042,11 @@ export class RegistryDO extends DurableObject<Env> {
       if (cursor === undefined) break;
       if (page === 49) throw new Error('sts bundle stream enumeration truncated');
     }
-    const listed = await this.#listCustodyKeys('head:');
+    const [listed, custodyStreams, acked] = await Promise.all([
+      this.#listCustodyKeys('head:'),
+      this.#listCustodyKeys('custody_stream:'),
+      this.#listCustodyKeys('axiom_acked:'),
+    ]);
     for (const key of listed) {
       const stream = key.slice('head:'.length);
       if (/^sts:[^:]+:bundle:/.test(stream)) streams.add(stream);
@@ -993,12 +1054,10 @@ export class RegistryDO extends DurableObject<Env> {
     // Durable inventories of streams that may hold only DO custody: registered on first
     // batch/row sight, and every stream with an Axiom ack row. A stream found only here is
     // still hole-checked and counted, never presumed clean.
-    const custodyStreams = await this.#listCustodyKeys('custody_stream:');
     for (const key of custodyStreams) {
       const stream = key.slice('custody_stream:'.length);
       if (/^sts:[^:]+:bundle:/.test(stream)) streams.add(stream);
     }
-    const acked = await this.#listCustodyKeys('axiom_acked:');
     for (const key of acked) {
       const stream = key.slice('axiom_acked:'.length);
       if (/^sts:[^:]+:bundle:/.test(stream)) streams.add(stream);
@@ -1025,31 +1084,33 @@ export class RegistryDO extends DurableObject<Env> {
           return { stream, counts, holes };
         })
       );
-      for (const { stream, counts, holes } of results) {
-        hotCopyParked += counts.hotCopyParked;
-        deadLetterAxiomOwed += counts.axiomOwed;
-        sequenceHoles += holes.unresolvedHoles;
-        if (!holes.complete) incompleteScans += 1;
-        // A direct batch sits in R2 awaiting Axiom while the acked watermark trails the
-        // archived head. No ack record at all counts only once the head has moved past
-        // the legacy floor (direct-era batches exist); at or below it, legacy custody
-        // counts above are the whole story.
-        // First sight of a pre-existing stream: seed its one-time rollout baseline at
-        // the verifier's archived head — in one atomic storage turn that re-reads the
-        // freshest ack row (receipts may have landed while the verifier RPCs above were
-        // in flight) and merges them, discarding none. The real watermark never jumps
-        // to the baseline; receipts advance it contiguously from where they left it.
-        // Seeding waits for a complete scan: a truncated first sweep must not persist
-        // a baseline at a head the archive has not yet proven.
-        const { baselineWarming, effective } = this.#reconcileCustodyAck(
-          stream,
-          holes,
-          holes.complete
-        );
-        if (effective.through < holes.highSeq || effective.ahead.length > 0 || baselineWarming) {
-          directAxiomPending += 1;
+      this.ctx.storage.transactionSync(() => {
+        for (const { stream, counts, holes } of results) {
+          hotCopyParked += counts.hotCopyParked;
+          deadLetterAxiomOwed += counts.axiomOwed;
+          sequenceHoles += holes.unresolvedHoles;
+          if (!holes.complete) incompleteScans += 1;
+          // A direct batch sits in R2 awaiting Axiom while the acked watermark trails the
+          // archived head. No ack record at all counts only once the head has moved past
+          // the legacy floor (direct-era batches exist); at or below it, legacy custody
+          // counts above are the whole story.
+          // First sight of a pre-existing stream: seed its one-time rollout baseline at
+          // the verifier's archived head — in one atomic storage turn that re-reads the
+          // freshest ack row (receipts may have landed while the verifier RPCs above were
+          // in flight) and merges them, discarding none. The real watermark never jumps
+          // to the baseline; receipts advance it contiguously from where they left it.
+          // Seeding waits for a complete scan: a truncated first sweep must not persist
+          // a baseline at a head the archive has not yet proven.
+          const { baselineWarming, effective } = this.#reconcileCustodyAck(
+            stream,
+            holes,
+            holes.complete
+          );
+          if (effective.through < holes.highSeq || effective.ahead.length > 0 || baselineWarming) {
+            directAxiomPending += 1;
+          }
         }
-      }
+      });
     }
     return {
       hotCopyParked,

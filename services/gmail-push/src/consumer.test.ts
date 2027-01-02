@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleQueue } from './consumer';
+import { createMockStsBinding } from './test-utils';
 import type { AppEnv, GmailPushQueueMessage } from './types';
 
 const TEST_USER = 'user123';
@@ -29,32 +30,6 @@ function createMockMessage(body: GmailPushQueueMessage): {
 function createMockIdempotencyStub(isDuplicate = false) {
   return {
     checkAndMark: vi.fn().mockResolvedValue(isDuplicate),
-  };
-}
-
-function createMockStsBinding() {
-  return {
-    getBundle: vi.fn(async () => ({
-      status: 'ok' as const,
-      workload: 'cloudflare-gmail-push',
-      environment: 'production' as const,
-      etag: '"0123456789abcdef"',
-      stale: false,
-      fetchedAt: '2026-11-28T00:00:00.000Z',
-      secrets: {},
-      missing: ['INTERNAL_API_SECRET'],
-    })),
-    mintTokens: vi.fn(async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
-      status: 'ok' as const,
-      tokens: request.tokens.map(({ audience, scope }) => ({
-        status: 'issued' as const,
-        audience,
-        scope,
-        token: `minted-${scope}`,
-        jti: 'jti-gmail-push',
-        expiresAt: Math.floor(Date.now() / 1000) + 300,
-      })),
-    })),
   };
 }
 
@@ -283,38 +258,13 @@ describe('handleQueue', () => {
   });
 
   it('re-enqueues with backoff when kiloclaw status lookup fails', async () => {
-    const kiloclawFetch = vi.fn().mockResolvedValue(new Response('error', { status: 500 }));
-    const { env, queueSend } = createMockEnv(kiloclawFetch);
-    const msg = createMockMessage({
-      userId: TEST_USER,
-      pubSubBody: TEST_PUBSUB_BODY,
-      messageId: TEST_MESSAGE_ID,
-    });
-    const batch = createBatch([msg]);
-
-    await handleQueue(batch, env);
-
-    expect(msg.ack).toHaveBeenCalledOnce();
-    expect(msg.retry).not.toHaveBeenCalled();
-    expect(queueSend).toHaveBeenCalledOnce();
-  });
-
-  it('re-enqueues with backoff when gateway token lookup fails', async () => {
+    const statusResponse = new Response('error', { status: 500 });
+    const statusCancelSpy = vi.spyOn(statusResponse.body!, 'cancel');
     const kiloclawFetch = vi.fn((req: Request) => {
       const url = new URL(req.url);
       if (url.pathname.includes('status')) {
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              flyAppName: 'test-app',
-              flyMachineId: 'machine-abc',
-              status: 'running',
-              gmailNotificationsEnabled: true,
-            })
-          )
-        );
+        return Promise.resolve(statusResponse);
       }
-      // gateway-token returns error
       return Promise.resolve(new Response('error', { status: 500 }));
     });
     const { env, queueSend } = createMockEnv(kiloclawFetch);
@@ -330,6 +280,43 @@ describe('handleQueue', () => {
     expect(msg.ack).toHaveBeenCalledOnce();
     expect(msg.retry).not.toHaveBeenCalled();
     expect(queueSend).toHaveBeenCalledOnce();
+    expect(statusCancelSpy).toHaveBeenCalledOnce();
+  });
+
+  it('re-enqueues with backoff when gateway token lookup fails', async () => {
+    const tokenResponse = new Response('error', { status: 500 });
+    const tokenCancelSpy = vi.spyOn(tokenResponse.body!, 'cancel');
+    const kiloclawFetch = vi.fn((req: Request) => {
+      const url = new URL(req.url);
+      if (url.pathname.includes('status')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              flyAppName: 'test-app',
+              flyMachineId: 'machine-abc',
+              status: 'running',
+              gmailNotificationsEnabled: true,
+            })
+          )
+        );
+      }
+      // gateway-token returns error
+      return Promise.resolve(tokenResponse);
+    });
+    const { env, queueSend } = createMockEnv(kiloclawFetch);
+    const msg = createMockMessage({
+      userId: TEST_USER,
+      pubSubBody: TEST_PUBSUB_BODY,
+      messageId: TEST_MESSAGE_ID,
+    });
+    const batch = createBatch([msg]);
+
+    await handleQueue(batch, env);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(msg.retry).not.toHaveBeenCalled();
+    expect(queueSend).toHaveBeenCalledOnce();
+    expect(tokenCancelSpy).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -721,6 +708,8 @@ describe('handleQueue', () => {
   });
 
   it('updates gmail history id on DO after successful delivery', async () => {
+    const historyResponse = new Response('ok', { status: 200 });
+    const historyCancelSpy = vi.spyOn(historyResponse.body!, 'cancel');
     const kiloclawFetch = vi.fn((req: Request) => {
       const url = new URL(req.url);
       if (url.pathname.includes('status')) {
@@ -739,7 +728,7 @@ describe('handleQueue', () => {
         return Promise.resolve(new Response(JSON.stringify({ gatewayToken: 'gw-token-xyz' })));
       }
       if (url.pathname.includes('gmail-history-id')) {
-        return Promise.resolve(new Response('ok', { status: 200 }));
+        return Promise.resolve(historyResponse);
       }
       return Promise.resolve(new Response('not found', { status: 404 }));
     });
@@ -765,9 +754,12 @@ describe('handleQueue', () => {
     const body = JSON.parse(await historyIdReq.text()) as { userId: string; historyId: string };
     expect(body.userId).toBe(TEST_USER);
     expect(body.historyId).toBe(TEST_HISTORY_ID);
+    expect(historyCancelSpy).toHaveBeenCalledOnce();
   });
 
   it('still acks if gmail-history-id update fails', async () => {
+    const historyResponse = new Response('server error', { status: 500 });
+    const historyCancelSpy = vi.spyOn(historyResponse.body!, 'cancel');
     const kiloclawFetch = vi.fn((req: Request) => {
       const url = new URL(req.url);
       if (url.pathname.includes('status')) {
@@ -786,7 +778,7 @@ describe('handleQueue', () => {
         return Promise.resolve(new Response(JSON.stringify({ gatewayToken: 'gw-token-xyz' })));
       }
       if (url.pathname.includes('gmail-history-id')) {
-        return Promise.resolve(new Response('server error', { status: 500 }));
+        return Promise.resolve(historyResponse);
       }
       return Promise.resolve(new Response('not found', { status: 404 }));
     });
@@ -803,6 +795,7 @@ describe('handleQueue', () => {
 
     expect(msg.ack).toHaveBeenCalledOnce();
     expect(msg.retry).not.toHaveBeenCalled();
+    expect(historyCancelSpy).toHaveBeenCalledOnce();
   });
 
   it('schedules historyId reporting via waitUntil without blocking handleQueue', async () => {

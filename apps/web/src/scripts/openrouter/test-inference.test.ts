@@ -88,18 +88,38 @@ describe('run', () => {
 
   test('non-OK inference response returns exit code 1 without process.exit', async () => {
     (getAuthToken as jest.Mock).mockResolvedValueOnce('token-123');
-    fetchMock.mockResolvedValueOnce({
-      ok: false,
-      status: 401,
-      statusText: 'Unauthorized',
-      json: jest.fn().mockResolvedValue({ error: { message: 'bad key' } }),
-    });
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { message: 'bad key' } }), {
+        status: 401,
+        statusText: 'Unauthorized',
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
 
     await expect(run(ORG_ID)).resolves.toEqual({ exitCode: 1 });
 
     expect(errorSpy).toHaveBeenCalledWith(
       '\n❌ Error:',
       expect.stringContaining('API request failed: bad key')
+    );
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  test('non-OK non-JSON inference response preserves raw error text', async () => {
+    (getAuthToken as jest.Mock).mockResolvedValueOnce('token-123');
+    fetchMock.mockResolvedValueOnce(
+      new Response('upstream gateway unavailable', {
+        status: 502,
+        statusText: 'Bad Gateway',
+        headers: { 'Content-Type': 'text/plain' },
+      })
+    );
+
+    await expect(run(ORG_ID)).resolves.toEqual({ exitCode: 1 });
+
+    expect(errorSpy).toHaveBeenCalledWith(
+      '\n❌ Error:',
+      expect.stringContaining('API request failed: upstream gateway unavailable')
     );
     expect(exitSpy).not.toHaveBeenCalled();
   });

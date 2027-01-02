@@ -1,7 +1,6 @@
-import { toast } from 'sonner-native';
-
 import { type Href } from 'expo-router';
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { AGENTS_SESSIONS_HREF } from '@/lib/agents-sessions-route';
 import { settleVoiceInputBeforeSubmit } from '@/lib/voice-input/voice-input-submit';
 
@@ -85,7 +84,7 @@ export async function exitRemoteSessionWithFeedback({
         // user sees the upgrade copy but cannot trigger another attempt. When
         // the host owns an inline retry surface, release it: a retry against a
         // permanent failure would keep failing forever.
-        toast.error(shown);
+        announcingToast.error(shown);
         onNonRetryableFailure?.();
       } else {
         // Retryable: transport / ACK / heartbeat failure. The draft is
@@ -109,7 +108,7 @@ export async function exitRemoteSessionWithFeedback({
           // transport is down, so the reader can restore connectivity first.
           onRetryableFailure({ message: shown, retry });
         } else {
-          toast.error(shown, {
+          announcingToast.error(shown, {
             action: {
               label: i18n.t('common.tryAgain'),
               onClick: () => {
@@ -122,7 +121,7 @@ export async function exitRemoteSessionWithFeedback({
       throw error;
     }
 
-    toast.success(i18n.t('common.sessionExited'));
+    announcingToast.success(i18n.t('common.sessionExited'));
     onAccepted();
     // `dismissTo` dispatches POP_TO, which finds the existing `(tabs)` route
     // at the stack root and truncates the stack so a back gesture cannot

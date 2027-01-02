@@ -9,6 +9,7 @@ import {
   text,
   uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
+import { CLOUD_WAKEUP_MODES, CLOUD_WAKEUP_STATES } from '../../shared/cloud-wakeup.js';
 import { SESSION_MESSAGE_STATES } from './messages.js';
 
 export const events = sqliteTable(
@@ -29,6 +30,11 @@ export const events = sqliteTable(
     index('idx_events_timestamp').on(table.timestamp),
     index('idx_events_id_execution').on(table.id, table.execution_id),
     index('idx_events_mutation_cursor').on(table.mutation_cursor),
+    index('idx_events_preparation_attempt_mutation_cursor')
+      .on(table.stream_event_type, table.mutation_cursor, table.id)
+      .where(
+        sql`${table.stream_event_type} = 'preparing' AND ${table.entity_id} >= 'preparation/attempt/' AND ${table.entity_id} < 'preparation/attempt0'`
+      ),
     index('idx_events_prunable_mutation_cursor')
       .on(table.mutation_cursor, table.entity_id)
       .where(
@@ -77,6 +83,28 @@ export const events = sqliteTable(
       )
       .where(
         sql`${table.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)} AND ${table.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)} AND json_valid(${table.payload}) AND json_extract(${table.payload}, '$.properties.parentID') IS NOT NULL`
+      ),
+    index('idx_events_v1_messages_parent_id')
+      .on(
+        table.session_id,
+        sql`json_extract(${table.payload}, '$.properties.info.sessionID')`,
+        sql`json_extract(${table.payload}, '$.properties.info.parentID')`,
+        table.id,
+        table.entity_id
+      )
+      .where(
+        sql`${table.stream_event_type} = 'kilocode' AND ${table.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)} AND ${table.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)} AND json_valid(${table.payload}) AND json_extract(${table.payload}, '$.event') = 'message.updated' AND json_extract(${table.payload}, '$.properties.info.role') = 'assistant' AND json_extract(${table.payload}, '$.properties.info.parentID') IS NOT NULL`
+      ),
+    index('idx_events_v1_messages_legacy_parent_id')
+      .on(
+        table.session_id,
+        sql`json_extract(${table.payload}, '$.properties.sessionID')`,
+        sql`json_extract(${table.payload}, '$.properties.info.parentID')`,
+        table.id,
+        table.entity_id
+      )
+      .where(
+        sql`${table.stream_event_type} = 'kilocode' AND ${table.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)} AND ${table.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)} AND json_valid(${table.payload}) AND json_extract(${table.payload}, '$.event') = 'message.updated' AND json_extract(${table.payload}, '$.properties.info.role') = 'assistant' AND json_extract(${table.payload}, '$.properties.info.parentID') IS NOT NULL AND json_type(${table.payload}, '$.properties.info.sessionID') IS NOT 'text'`
       ),
     index('idx_events_v1_messages')
       .on(
@@ -161,8 +189,8 @@ export const cloudWakeups = sqliteTable(
     dueAt: integer('due_at').notNull(),
     nextAttemptAt: integer('next_attempt_at').notNull(),
     prompt: text('prompt').notNull(),
-    mode: text('mode', { enum: ['stay-awake', 'sleep'] }).notNull(),
-    state: text('state', { enum: ['pending', 'fired', 'cancelled', 'failed'] }).notNull(),
+    mode: text('mode', { enum: CLOUD_WAKEUP_MODES }).notNull(),
+    state: text('state', { enum: CLOUD_WAKEUP_STATES }).notNull(),
     failure: text('failure'),
   },
   table => [

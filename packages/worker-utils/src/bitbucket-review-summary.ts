@@ -17,6 +17,19 @@ export const BITBUCKET_SUMMARY_HEADING = '## Code Review Summary';
  */
 export const BITBUCKET_LEGACY_SUMMARY_MARKER = '<!-- kilo-review:bitbucket:pr:';
 
+/**
+ * The Bitbucket `user.kind` value of the account a workspace access token acts
+ * as. It is the only authorship a workspace access token exposes, because
+ * `/2.0/user` answers 403 for that credential type.
+ */
+export const BITBUCKET_SUMMARY_AUTHOR_KIND = 'workspace_access_token';
+
+/** Maximum pages of pull-request comments to scan for a durable summary. */
+export const BITBUCKET_MAX_COMMENT_PAGES = 50;
+
+/** Maximum pull-request comments to scan for a durable summary. */
+export const BITBUCKET_MAX_COMMENTS = 1_000;
+
 /** Whether a Bitbucket comment body is a Code Review Summary. */
 export function isBitbucketCodeReviewSummaryBody(value: string): boolean {
   const body = value.trimStart();

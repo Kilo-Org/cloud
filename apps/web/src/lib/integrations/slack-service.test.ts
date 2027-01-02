@@ -10,9 +10,6 @@ const mockInsertValues = jest.fn();
 const mockInsertReturning = jest.fn();
 const mockAuthRevoke = jest.fn();
 const mockAuthTest = jest.fn();
-const mockPostMessage = jest.fn();
-const mockAddReaction = jest.fn();
-const mockRemoveReaction = jest.fn();
 const mockTxExecute = jest.fn();
 const mockTransaction = jest.fn();
 
@@ -49,8 +46,6 @@ jest.mock('@slack/web-api', () => ({
       revoke: mockAuthRevoke,
       test: mockAuthTest,
     },
-    chat: { postMessage: mockPostMessage },
-    reactions: { add: mockAddReaction, remove: mockRemoveReaction },
   })),
 }));
 
@@ -102,7 +97,6 @@ import {
   INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS,
 } from '@/lib/integrations/oauth/workspace-installation-lock';
 import {
-  addSlackReactionByAccessToken,
   clearSlackBotTokenCache,
   deleteInstallationByTeamId,
   deleteSlackAdapterInstallation,
@@ -110,11 +104,9 @@ import {
   getMissingSlackScopes,
   getSlackBotToken,
   invalidateSlackBotTokenCache,
-  postSlackMessageByAccessToken,
   readSlackBotToken,
   reconcileSlackAdapterInstallation,
   removeDbRowOnly,
-  removeSlackReactionByAccessToken,
   revokeSlackToken,
   SLACK_BOT_TOKEN_CACHE_MAX_ENTRIES,
   SLACK_BOT_TOKEN_CACHE_TTL_MS,
@@ -1904,41 +1896,6 @@ describe('slack-service testConnection', () => {
       error: 'Slack connection check failed',
     });
   });
-});
-
-describe('Slack message and reaction diagnostics', () => {
-  const message = { channel: 'fixture-channel', text: 'fixture-content' };
-  const reaction = { channel: 'fixture-channel', timestamp: '1.2', name: 'wave' };
-
-  it.each([
-    [
-      () => postSlackMessageByAccessToken('fixture-token', message),
-      mockPostMessage,
-      'Slack message post failed',
-    ],
-    [
-      () => addSlackReactionByAccessToken('fixture-token', reaction),
-      mockAddReaction,
-      'Slack add reaction failed',
-    ],
-    [
-      () => removeSlackReactionByAccessToken('fixture-token', reaction),
-      mockRemoveReaction,
-      'Slack remove reaction failed',
-    ],
-  ] as const)(
-    'uses fixed diagnostics for resolved refusals and SDK exceptions',
-    async (action, mock, error) => {
-      const marker = 'synthetic-slack-response-marker';
-      mock.mockResolvedValueOnce({ ok: false, error: marker });
-      mock.mockRejectedValueOnce(
-        Object.assign(new Error(marker), { code: 'slack_webapi_http_error', statusCode: 502 })
-      );
-
-      await expect(action()).resolves.toEqual({ ok: false, error });
-      await expect(action()).resolves.toEqual({ ok: false, error: `${error}: HTTP 502` });
-    }
-  );
 });
 
 describe('getMissingSlackScopes', () => {

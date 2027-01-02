@@ -1,3 +1,4 @@
+import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import { load } from 'js-yaml';
 import * as z from 'zod';
 import { mcpIdentityKey, normalizeRemoteMcpUrl } from '../mcp-identity';
@@ -11,6 +12,7 @@ export const KILO_MCP_MARKETPLACE_URL =
 const PLACEHOLDER_PATTERN = /\{\{[^}]*\}\}/g;
 const PLACEHOLDER_TOKEN = '__PLACEHOLDER__';
 const CACHE_TTL_MS = 60 * 60 * 1000;
+const MAX_MARKETPLACE_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 type MarketplaceCacheEntry = {
   items: McpCatalogItem[];
@@ -136,10 +138,10 @@ export function adaptKiloMarketplaceYaml(yamlText: string): McpCatalogItem[] {
   return items;
 }
 
-async function fetchMarketplaceResponse(): Promise<Response> {
+async function fetchMarketplaceResponse(signal: AbortSignal): Promise<Response> {
   const response = await fetch(KILO_MCP_MARKETPLACE_URL, {
     next: { revalidate: 3600 },
-    signal: AbortSignal.timeout(10_000),
+    signal,
   });
   return response;
 }
@@ -152,14 +154,23 @@ export function fetchKiloMarketplaceMcps(): Promise<McpCatalogItem[]> {
 
   cacheEntry = null;
   const requestGeneration = cacheGeneration;
-  const responsePromise = fetchMarketplaceResponse();
+  const signal = AbortSignal.timeout(10_000);
+  const responsePromise = fetchMarketplaceResponse(signal);
   const request = (async () => {
     try {
       const response = await responsePromise;
       if (!response.ok) {
         throw new Error(`The Kilo marketplace responded with ${response.status}.`);
       }
-      const items = adaptKiloMarketplaceYaml(await response.text());
+      if (response.body === null) {
+        throw new Error('The Kilo marketplace file has an unexpected shape.');
+      }
+      const body = await readBoundedBody(response.body, MAX_MARKETPLACE_RESPONSE_BYTES, { signal });
+      if (!body.ok) {
+        throw new Error(`The Kilo marketplace response could not be read: ${body.reason}.`);
+      }
+      const yamlText = new TextDecoder('utf-8', { fatal: true }).decode(body.bytes);
+      const items = adaptKiloMarketplaceYaml(yamlText);
       if (requestGeneration === cacheGeneration) {
         cacheEntry = { items, expiresAt: Date.now() + CACHE_TTL_MS };
       }

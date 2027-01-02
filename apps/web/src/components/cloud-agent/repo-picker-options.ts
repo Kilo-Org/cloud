@@ -1,6 +1,13 @@
 import {
-  computeVirtualWindowRange,
-  resolveModelListScrollWindow,
+  buildGroupedVirtualLayout,
+  computeGroupedLayoutWindow,
+  resolveGroupedLayoutScrollWindow,
+  type GroupedVirtualLayout,
+  type GroupedVirtualLayoutEntry,
+} from '../shared/grouped-virtual-layout';
+import {
+  isSubsequence,
+  normalizeSearchText,
   type VirtualWindowRange,
 } from '../shared/model-combobox-options';
 
@@ -30,28 +37,8 @@ export type RepositoryGroup = {
   entries: RepositoryOption[];
 };
 
-export type RepositoryLayoutEntry =
-  | {
-      type: 'heading';
-      key: string;
-      groupId: string;
-      heading: string;
-      top: number;
-      height: number;
-    }
-  | {
-      type: 'option';
-      key: string;
-      groupId: string;
-      repository: RepositoryOption;
-      top: number;
-      height: number;
-    };
-
-export type RepositoryListLayout = {
-  entries: RepositoryLayoutEntry[];
-  totalHeight: number;
-};
+export type RepositoryLayoutEntry = GroupedVirtualLayoutEntry<RepositoryOption>;
+export type RepositoryListLayout = GroupedVirtualLayout<RepositoryLayoutEntry>;
 
 export function parseRepositoryKey(value: string): {
   platform: RepositoryPlatform;
@@ -63,20 +50,6 @@ export function parseRepositoryKey(value: string): {
     platform: platform === 'gitlab' ? 'gitlab' : 'github',
     fullName: separator === -1 ? value : value.slice(separator + 1),
   };
-}
-
-function normalizeSearchText(value: string): string {
-  return value.replace(/[^\p{L}\p{N}]+/gu, '');
-}
-
-function isSubsequence(haystack: string, needle: string): boolean {
-  let position = 0;
-  for (const character of needle) {
-    const match = haystack.indexOf(character, position);
-    if (match === -1) return false;
-    position = match + character.length;
-  }
-  return true;
 }
 
 /**
@@ -149,57 +122,6 @@ export function groupRepositories(
   return groups;
 }
 
-type RepositoryGroupLayout = {
-  group: RepositoryGroup;
-  startIndex: number;
-  heading: string | null;
-  headingTop: number | null;
-  optionsTop: number;
-};
-
-function repositoryEntryAt(
-  groupLayouts: RepositoryGroupLayout[],
-  index: number
-): RepositoryLayoutEntry {
-  for (const layout of groupLayouts) {
-    const hasHeading = layout.heading !== null;
-    const groupEntryCount = (hasHeading ? 1 : 0) + layout.group.entries.length;
-    const localIndex = index - layout.startIndex;
-    if (localIndex < 0 || localIndex >= groupEntryCount) continue;
-
-    if (layout.heading !== null && layout.headingTop !== null && localIndex === 0) {
-      return {
-        type: 'heading',
-        key: `heading:${layout.group.id}`,
-        groupId: layout.group.id,
-        heading: layout.heading,
-        top: layout.headingTop,
-        height: REPOSITORY_HEADING_HEIGHT,
-      };
-    }
-
-    const optionIndex = localIndex - (hasHeading ? 1 : 0);
-    const repository = layout.group.entries[optionIndex];
-    return {
-      type: 'option',
-      key: `option:${layout.group.id}:${repository.platform}:${repository.id}:${repository.fullName}`,
-      groupId: layout.group.id,
-      repository,
-      top: layout.optionsTop + optionIndex * REPOSITORY_ROW_HEIGHT,
-      height: REPOSITORY_ROW_HEIGHT,
-    };
-  }
-  throw new RangeError(`Repository layout index ${index} is out of range`);
-}
-
-function virtualIndex(property: string, length: number): number {
-  if (property === '') return -1;
-  const index = Number(property);
-  return Number.isInteger(index) && index >= 0 && String(index) === property && index < length
-    ? index
-    : -1;
-}
-
 /**
  * Describe a repository list layout without materializing an entry object for
  * every row. The returned `entries` array is a lazy view that only builds
@@ -207,40 +129,17 @@ function virtualIndex(property: string, length: number): number {
  * costs work proportional to the window instead of the full catalog.
  */
 export function buildRepositoryListLayout(groups: RepositoryGroup[]): RepositoryListLayout {
-  const groupLayouts: RepositoryGroupLayout[] = [];
-  let entryCount = 0;
-  let top = 0;
-  for (const group of groups) {
-    const startIndex = entryCount;
-    const heading = group.heading ?? null;
-    const headingTop = heading !== null ? top : null;
-    if (headingTop !== null) {
-      top += REPOSITORY_HEADING_HEIGHT;
-      entryCount += 1;
-    }
-    const optionsTop = top;
-    top += group.entries.length * REPOSITORY_ROW_HEIGHT;
-    entryCount += group.entries.length;
-    groupLayouts.push({ group, startIndex, heading, headingTop, optionsTop });
-  }
-
-  const entries = new Proxy([] as RepositoryLayoutEntry[], {
-    get(target, property, receiver) {
-      if (property === 'length') return entryCount;
-      if (typeof property === 'string') {
-        const index = virtualIndex(property, entryCount);
-        if (index !== -1) return repositoryEntryAt(groupLayouts, index);
-      }
-      return Reflect.get(target, property, receiver);
-    },
-    has(target, property) {
-      if (property === 'length') return true;
-      if (typeof property === 'string' && virtualIndex(property, entryCount) !== -1) return true;
-      return Reflect.has(target, property);
-    },
+  return buildGroupedVirtualLayout<RepositoryGroup, RepositoryOption>({
+    groups,
+    getHeading: group => group.heading,
+    getItems: group => group.entries,
+    headingHeight: REPOSITORY_HEADING_HEIGHT,
+    rowHeight: REPOSITORY_ROW_HEIGHT,
+    getGroupId: group => group.id,
+    getOptionKey: (groupId, repository) =>
+      `option:${groupId}:${repository.platform}:${repository.id}:${repository.fullName}`,
+    outOfRangeMessage: index => `Repository layout index ${index} is out of range`,
   });
-
-  return { entries, totalHeight: top };
 }
 
 export function computeRepositoryWindow(
@@ -249,7 +148,7 @@ export function computeRepositoryWindow(
   viewportHeight: number = REPOSITORY_VIEWPORT_HEIGHT,
   overscan: number = REPOSITORY_OVERSCAN
 ): VirtualWindowRange {
-  return computeVirtualWindowRange(layout.entries, scrollTop, viewportHeight, overscan);
+  return computeGroupedLayoutWindow(layout, scrollTop, viewportHeight, overscan);
 }
 
 export function resolveRepositoryScrollWindow(
@@ -258,5 +157,5 @@ export function resolveRepositoryScrollWindow(
   viewportHeight: number,
   renderedRange: VirtualWindowRange
 ): { range: VirtualWindowRange; changed: boolean } {
-  return resolveModelListScrollWindow(layout.entries, scrollTop, viewportHeight, 0, renderedRange);
+  return resolveGroupedLayoutScrollWindow(layout, scrollTop, viewportHeight, renderedRange);
 }

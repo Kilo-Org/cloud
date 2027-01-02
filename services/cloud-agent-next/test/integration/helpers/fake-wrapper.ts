@@ -187,6 +187,11 @@ export class FakeWrapper {
     this.socket.send(JSON.stringify(frame));
   }
 
+  /** Whether the socket's close event has been observed. */
+  isClosed(): boolean {
+    return this.closeCode !== null;
+  }
+
   /** How many frames this wrapper has received, consumed or queued. */
   receivedFrames(): number {
     return this.received;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { sql, type SQL } from 'drizzle-orm';
+import { sql, SQL } from 'drizzle-orm';
 import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -21,6 +21,8 @@ import {
   reclaimStaleInviteEmails,
   reclaimStaleKFactoryOrganizationErasures,
   reclaimStaleWebhookTriggerErasures,
+  releaseKFactoryOrganizationErasureClaim,
+  saveKFactoryOrganizationErasureCursor,
   WEBHOOK_TRIGGER_ERASURE_MALFORMED_ERROR,
   type SideEffectOutboxDatabase,
 } from './external-side-effect-outbox';
@@ -225,6 +227,120 @@ describe('claim due erasure rows', () => {
       expect(whereParams).toEqual([operation, 10]);
     });
   }
+});
+
+describe('KFactory organization erasure cursor persistence', () => {
+  it('saves the cursor atomically under the operation and claim fence', async () => {
+    const returned = [
+      {
+        id: '00000000-0000-4000-8000-000000000001',
+        status: 'sending',
+      },
+    ];
+    const { db, recorded } = recordingReclaimDatabase(returned);
+    const dialect = new PgDialect();
+    const cursor = 'content|2026-01-01T00:00:00.000001Z|row-1';
+
+    const result = await saveKFactoryOrganizationErasureCursor(db, {
+      id: '00000000-0000-4000-8000-000000000001',
+      claimedAt: '2026-12-27T17:00:00.000Z',
+      cursor,
+    });
+
+    expect(result).toEqual(returned[0]);
+    expect(recorded.returningCalls).toBe(1);
+    expect(recorded.table).toBe(schema.external_side_effect_outbox);
+    const payload = recorded.setValues?.payload;
+    if (!(payload instanceof SQL)) throw new Error('expected compiled payload update');
+    const payloadQuery = dialect.sqlToQuery(payload);
+    expect(payloadQuery.sql).toContain(
+      `jsonb_build_object('organizationId', "external_side_effect_outbox"."payload"->>'organizationId', 'cursor', $1::text)`
+    );
+    expect(payloadQuery.params).toEqual([cursor]);
+
+    const whereSql = recorded.whereSql;
+    const whereParams = recorded.whereParams;
+    if (!whereSql || !whereParams) throw new Error('expected cursor save predicate');
+    expect(whereSql).toContain(`"external_side_effect_outbox"."operation" = $1`);
+    expect(whereSql).toContain(`"external_side_effect_outbox"."id" = $2`);
+    expect(whereSql).toContain(`"external_side_effect_outbox"."status" = $3`);
+    expect(whereSql).toContain(`"external_side_effect_outbox"."claimed_at" = $4`);
+    expect(whereParams).toEqual([
+      'purge_kfactory_organization',
+      '00000000-0000-4000-8000-000000000001',
+      'sending',
+      '2026-12-27T17:00:00.000Z',
+    ]);
+  });
+
+  it('clears the cursor with JSONB key removal when saving null', async () => {
+    const { db, recorded } = recordingReclaimDatabase([]);
+    const dialect = new PgDialect();
+
+    await saveKFactoryOrganizationErasureCursor(db, {
+      id: '00000000-0000-4000-8000-000000000001',
+      claimedAt: '2026-12-27T17:00:00.000Z',
+      cursor: null,
+    });
+
+    const payload = recorded.setValues?.payload;
+    if (!(payload instanceof SQL)) throw new Error('expected compiled payload update');
+    const payloadQuery = dialect.sqlToQuery(payload);
+    expect(payloadQuery.sql).toBe(`"external_side_effect_outbox"."payload" - 'cursor'`);
+    expect(payloadQuery.params).toEqual([]);
+  });
+
+  it('releases with a cursor atomically and keeps the cursorless release unchanged', async () => {
+    for (const cursor of ['content|2026-01-01T00:00:00.000001Z|row-1', null] as const) {
+      const { db, recorded } = recordingReclaimDatabase([]);
+      const dialect = new PgDialect();
+
+      await releaseKFactoryOrganizationErasureClaim(db, {
+        id: '00000000-0000-4000-8000-000000000001',
+        claimedAt: '2026-12-27T17:00:00.000Z',
+        cursor,
+      });
+
+      expect(recorded.setValues).toMatchObject({
+        status: 'pending',
+        claimed_at: null,
+      });
+      const payload = recorded.setValues?.payload;
+      if (!(payload instanceof SQL)) throw new Error('expected compiled payload update');
+      const payloadQuery = dialect.sqlToQuery(payload);
+      if (cursor === null) {
+        expect(payloadQuery.sql).toBe(`"external_side_effect_outbox"."payload" - 'cursor'`);
+        expect(payloadQuery.params).toEqual([]);
+      } else {
+        expect(payloadQuery.sql).toContain(`'cursor', $1::text`);
+        expect(payloadQuery.params).toEqual([cursor]);
+      }
+      const whereSql = recorded.whereSql;
+      const whereParams = recorded.whereParams;
+      if (!whereSql || !whereParams) throw new Error('expected release predicate');
+      expect(whereSql).toContain(`"external_side_effect_outbox"."operation" = $1`);
+      expect(whereSql).toContain(`"external_side_effect_outbox"."id" = $2`);
+      expect(whereSql).toContain(`"external_side_effect_outbox"."status" = $3`);
+      expect(whereSql).toContain(`"external_side_effect_outbox"."claimed_at" = $4`);
+      expect(whereParams).toEqual([
+        'purge_kfactory_organization',
+        '00000000-0000-4000-8000-000000000001',
+        'sending',
+        '2026-12-27T17:00:00.000Z',
+      ]);
+    }
+
+    const { db, recorded } = recordingReclaimDatabase([]);
+    await releaseKFactoryOrganizationErasureClaim(db, {
+      id: '00000000-0000-4000-8000-000000000001',
+      claimedAt: '2026-12-27T17:00:00.000Z',
+    });
+    expect(recorded.setValues).toEqual({
+      status: 'pending',
+      next_attempt_at: expect.anything(),
+      claimed_at: null,
+    });
+  });
 });
 
 describe('external side-effect stale reclaimers', () => {

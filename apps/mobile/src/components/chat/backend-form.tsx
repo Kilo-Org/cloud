@@ -25,6 +25,7 @@ import {
   type StoredChatBackend,
 } from '@/lib/chat/backend-store';
 
+import { useBackendCredentials } from './backend-form-credentials';
 import { useBackendFormDirty } from './backend-form-dirty';
 import { API_KINDS, type BackendFormFields, modelFields } from './backend-form-state';
 import { BackendHeadersField } from './backend-headers-field';
@@ -69,6 +70,7 @@ export function BackendForm({
     models: backend?.models.map(modelFields) ?? [],
   };
   const fields = fieldsRef as { current: BackendFormFields };
+  const credentials = useBackendCredentials(fields, backend);
   // The draft lives in `fields`; this only schedules a render after edits that
   // change rendered controls, so the display never drifts from the draft.
   const [, rerender] = useReducer((count: number) => count + 1, 0);
@@ -105,6 +107,7 @@ export function BackendForm({
   const { run } = useBackendFormActions({
     fields,
     approvedUrl,
+    bindCredentials: credentials.handleBind,
     onSave,
     setBusy,
     setStatus,
@@ -197,11 +200,13 @@ export function BackendForm({
         disabled={busy}
         onChangeText={baseUrl => {
           fields.current.baseUrl = baseUrl;
+          credentials.retarget(baseUrl);
           approvedUrl.current = null;
           setStatus(null);
           clearDiscovered();
           reportDirty();
         }}
+        onBlur={credentials.handleBind}
       />
       <Text className="text-sm text-muted-foreground">{t('modelChat.backends.baseUrlHelp')}</Text>
       <Text>{t('modelChat.backends.protocol')}</Text>
@@ -242,6 +247,7 @@ export function BackendForm({
         </View>
       )}
       <FormField
+        key={`apiKey-${credentials.keys.apiKey}`}
         label={t('modelChat.backends.apiKey')}
         defaultValue={fields.current.apiKey}
         secureTextEntry
@@ -249,17 +255,18 @@ export function BackendForm({
         autoCorrect={false}
         disabled={busy}
         onChangeText={apiKey => {
-          fields.current.apiKey = apiKey;
+          credentials.setApiKey(apiKey);
           setStatus(null);
           clearDiscovered();
           reportDirty();
         }}
       />
       <BackendHeadersField
+        key={`headers-${credentials.keys.headers}`}
         defaultValue={fields.current.headers}
         busy={busy}
         onChangeText={headers => {
-          fields.current.headers = headers;
+          credentials.setHeaders(headers);
           setStatus(null);
           clearDiscovered();
           reportDirty();

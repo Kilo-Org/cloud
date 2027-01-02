@@ -8,32 +8,11 @@ import {
 } from '@kilocode/app-shared/agent-profile';
 import type { SessionConfig as CloudAgentSessionConfig } from '@kilocode/cloud-agent-sdk';
 import type { CloudRuntimeAgent } from '@kilocode/cloud-agent-sdk/schemas';
-import type { SessionConfig, ResumeConfig, AgentMode } from './types';
+import type { AgentMode } from './types';
 
 // Re-export AgentMode for backwards compatibility
 export type { AgentMode };
 export { isBuiltinAgentMode };
-
-/**
- * Check if a SessionConfig has valid mode and model for sendMessage.
- *
- * The sendMessage schema requires:
- * - mode: any non-empty slug after alias normalization (`build` → `code`,
- *   `architect` → `plan`)
- * - model: non-empty string (min 1 character)
- *
- * @param config - SessionConfig to validate
- * @returns true if config is valid for sendMessage
- */
-export function isValidSessionConfig(config: SessionConfig | null): config is SessionConfig {
-  if (!config) return false;
-
-  const mode = normalizeAlias(config.mode);
-  const hasValidMode = mode.length > 0;
-  const hasValidModel = config.model.length > 0;
-
-  return hasValidMode && hasValidModel;
-}
 
 /**
  * Map legacy mode aliases to their canonical built-in slugs.
@@ -129,18 +108,4 @@ export function filterSessionCustomModeOptions(
       .map(agent => agent.slug)
   );
   return options.filter(option => !excludedSlugs.has(option.value));
-}
-
-/** Check if a session needs configuration before sending messages. */
-export function needsResumeConfiguration(params: {
-  currentDbSessionId: string | null;
-  resumeConfig: ResumeConfig | null;
-  persistedResumeConfig: ResumeConfig | null;
-  sessionConfig: SessionConfig | null;
-}): boolean {
-  const { currentDbSessionId, resumeConfig, persistedResumeConfig, sessionConfig } = params;
-
-  if (!currentDbSessionId) return false;
-  if (resumeConfig || persistedResumeConfig) return false;
-  return !isValidSessionConfig(sessionConfig);
 }

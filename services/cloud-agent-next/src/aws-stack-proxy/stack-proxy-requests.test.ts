@@ -5,6 +5,10 @@ import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy'
 import type { RedeemedScmHeaders } from '../scm-broker/managed-forwarding.js';
 import type { RuntimeProxyHandleClaims } from '../runtime-credential-proxy.js';
 import type { Env } from '../types.js';
+import {
+  gitCommitSigningDenialStatus,
+  shouldLogGitCommitSigningDenial,
+} from '../git-commit-signing-denial.js';
 import { AwsStackProxy } from './aws-stack-proxy-do.js';
 import { answerStackProxyRequest } from './stack-proxy-requests.js';
 
@@ -1021,5 +1025,44 @@ describe('AWS stack proxy downstream deadlines', () => {
         ],
       },
     });
+  });
+});
+
+describe('git commit signing denial policy', () => {
+  it('maps denial reasons to canonical HTTP statuses', () => {
+    expect(gitCommitSigningDenialStatus({ type: 'denied', reason: 'handle_invalid' })).toBe(401);
+    expect(
+      gitCommitSigningDenialStatus({
+        type: 'denied',
+        reason: 'quota_exceeded',
+        sandboxId: 'sbx_test',
+        provider: 'aws-ec2',
+      })
+    ).toBe(429);
+    expect(
+      gitCommitSigningDenialStatus({
+        type: 'denied',
+        reason: 'workspace_mixed',
+        sandboxId: 'sbx_test',
+        provider: 'aws-ec2',
+      })
+    ).toBe(403);
+  });
+
+  it('logs only denials without a provider', () => {
+    expect(shouldLogGitCommitSigningDenial({ type: 'denied', reason: 'handle_invalid' })).toBe(
+      true
+    );
+    expect(
+      shouldLogGitCommitSigningDenial({ type: 'denied', reason: 'runtime_binding_changed' })
+    ).toBe(true);
+    expect(
+      shouldLogGitCommitSigningDenial({
+        type: 'denied',
+        reason: 'runtime_binding_changed',
+        sandboxId: 'sbx_test',
+        provider: 'aws-ec2',
+      })
+    ).toBe(false);
   });
 });

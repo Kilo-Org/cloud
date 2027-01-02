@@ -7,7 +7,6 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
-import type { InfiniteData } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import type { RootRouter } from '@/routers/root-router';
@@ -31,7 +30,6 @@ import {
 
 export type WorkspaceListData = inferRouterOutputs<RootRouter>['cliSessionsV2']['listWorkspaces'];
 export type WorkspaceSummary = WorkspaceListData['workspaces'][number];
-type WorkspaceSummariesData = inferRouterOutputs<RootRouter>['cliSessionsV2']['workspaceSummaries'];
 
 export function getWorkspaceSummaryRefetchInterval(
   workspace: WorkspaceSummary,
@@ -96,74 +94,6 @@ function isDataAffectingCacheAction(action: unknown): boolean {
   const state = action.state;
   if (!state || typeof state !== 'object') return false;
   return 'data' in state || 'dataUpdatedAt' in state || 'dataUpdateCount' in state;
-}
-
-export function useCachedWorkspaceSummaries(
-  organizationId: string | null,
-  userId?: string
-): WorkspaceSummary[] {
-  const trpc = useTRPC();
-  const queryClient = useQueryClient();
-  const cache = queryClient.getQueryCache();
-  const listFilter = useMemo(() => trpc.cliSessionsV2.listWorkspaces.pathFilter(), [trpc]);
-  const summaryFilter = useMemo(() => trpc.cliSessionsV2.workspaceSummaries.pathFilter(), [trpc]);
-  const subscribe = useCallback(
-    (notify: () => void) => {
-      const batchedNotify = notifyManager.batchCalls(notify);
-      return cache.subscribe(event => {
-        if (event.type !== 'added' && event.type !== 'removed' && event.type !== 'updated') return;
-        const { query } = event;
-        if (
-          !matchesPathFilter(query.queryKey, listFilter) &&
-          !matchesPathFilter(query.queryKey, summaryFilter)
-        )
-          return;
-        if (!sidebarQueryMatchesScope(query.queryKey, organizationId, userId)) return;
-        if (event.type === 'updated') {
-          if (!isDataAffectingCacheAction(event.action)) return;
-        } else if (query.state.data === undefined) return;
-        batchedNotify();
-      });
-    },
-    [cache, listFilter, organizationId, summaryFilter, userId]
-  );
-  const snapshot = useCallback(
-    () =>
-      [...cache.findAll(listFilter), ...cache.findAll(summaryFilter)]
-        .filter(
-          query =>
-            query.state.data !== undefined &&
-            sidebarQueryMatchesScope(query.queryKey, organizationId, userId)
-        )
-        .map(
-          query => `${query.queryHash}:${query.state.dataUpdateCount}:${query.state.dataUpdatedAt}`
-        )
-        .join('|'),
-    [cache, listFilter, organizationId, summaryFilter, userId]
-  );
-  const version = useSyncExternalStore(subscribe, snapshot, snapshot);
-  return useMemo(() => {
-    const lists = cache.findAll(listFilter).flatMap(query => {
-      const data = query.state.data as InfiniteData<WorkspaceListData> | undefined;
-      if (!data || !sidebarQueryMatchesScope(query.queryKey, organizationId, userId)) return [];
-      return [
-        {
-          updatedAt: query.state.dataUpdatedAt,
-          workspaces: data.pages.flatMap(page => page.workspaces),
-        },
-      ];
-    });
-    const summaries = cache.findAll(summaryFilter).flatMap(query => {
-      const data = query.state.data as WorkspaceSummariesData | undefined;
-      if (!data || !sidebarQueryMatchesScope(query.queryKey, organizationId, userId)) return [];
-      return [{ updatedAt: query.state.dataUpdatedAt, workspaces: data.workspaces }];
-    });
-    const sources = [...lists, ...summaries].sort((a, b) => a.updatedAt - b.updatedAt);
-    const byId = new Map<string, WorkspaceSummary>();
-    for (const source of sources)
-      for (const workspace of source.workspaces) byId.set(workspace.worktreeId, workspace);
-    return [...byId.values()];
-  }, [cache, listFilter, organizationId, summaryFilter, userId, version]);
 }
 
 export function getMissingWorkspaceAncestorIds(

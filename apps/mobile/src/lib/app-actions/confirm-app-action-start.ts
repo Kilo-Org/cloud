@@ -11,6 +11,8 @@ import { Alert, AppState, type AppStateStatus } from 'react-native';
 
 import { i18n } from '@/i18n';
 import { isAppUnlocked, whenAppUnlocked } from '@/lib/app-lock-state';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 
 /** How long a backgrounded request waits for the app to reach an activity. */
 const ACTIVATION_TIMEOUT_MS = 10_000;
@@ -63,11 +65,12 @@ export type StartConfirmationInput = {
 };
 
 /**
- * The prompt as one line and whole: the confirmation shows exactly the text the
- * run sends, so the alert body scrolls rather than hiding a tail.
+ * The prompt whole and faithful: the confirmation shows exactly the text the
+ * run sends, so the alert body scrolls rather than hiding a tail. Line breaks
+ * and other line separators normalize to `\n` so separate lines stay separate.
  */
 function displayPrompt(prompt: string): string {
-  return prompt.replaceAll(/\s+/g, ' ').trim();
+  return prompt.replaceAll(/\r\n?|[\u2028\u2029\f\v]/g, '\n').trim();
 }
 
 /** The repository the confirmation names: the request's, or the fallback. */
@@ -95,7 +98,15 @@ function displayRepository(repository: string | undefined): string {
  * confirmed run is the one the person agreed to.
  */
 export async function confirmAppActionStart(input: StartConfirmationInput): Promise<boolean> {
-  if (!(await waitUntilActive()) || !(await whenAppUnlocked(UNLOCK_TIMEOUT_MS))) {
+  const authEpoch = currentAuthEpoch();
+  const isStale = (): boolean => !isCurrentAuthEpoch(authEpoch) || isSignOutActive();
+  if (isStale()) {
+    return false;
+  }
+  if (!(await waitUntilActive()) || isStale()) {
+    return false;
+  }
+  if (!(await whenAppUnlocked(UNLOCK_TIMEOUT_MS)) || isStale()) {
     return false;
   }
   const { promise, resolve } = Promise.withResolvers<boolean>();
@@ -121,7 +132,7 @@ export async function confirmAppActionStart(input: StartConfirmationInput): Prom
       {
         text: i18n.t('common.continue'),
         onPress: () => {
-          resolve(isAppUnlocked());
+          resolve(isAppUnlocked() && !isStale());
         },
       },
     ],

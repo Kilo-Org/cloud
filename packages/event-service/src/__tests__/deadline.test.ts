@@ -48,21 +48,29 @@ describe('withDeadline', () => {
 
   it('clears the timer after success (no late aborts)', async () => {
     vi.useFakeTimers();
+    try {
+      let signalRef: AbortSignal | undefined;
+      let abortedLate = false;
 
-    const fn = vi.fn(async () => 'ok');
-    const promise = withDeadline(10_000, fn);
+      const result = await withDeadline(10_000, async signal => {
+        signalRef = signal;
+        signal.addEventListener('abort', () => {
+          abortedLate = true;
+        });
+        return 'ok';
+      });
 
-    await vi.advanceTimersByTimeAsync(0);
-    const result = await promise;
+      expect(result).toBe('ok');
+      expect(vi.getTimerCount()).toBe(0);
 
-    expect(result).toBe('ok');
-
-    // Advance past the deadline — the timer must be cleared, so fn is not
-    // called again and no unhandled rejection is emitted.
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(fn).toHaveBeenCalledTimes(1);
-
-    vi.useRealTimers();
+      // Advance past the deadline — the timer must be cleared, so the
+      // forwarded signal is never aborted after the promise resolves.
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(signalRef?.aborted).toBe(false);
+      expect(abortedLate).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('caller abort wins over the deadline', async () => {

@@ -138,7 +138,11 @@ const ROUTE_KEY_EXCLUDED_RULE =
 
 // One flat Choice over every route key decides taskType and subtaskType; it
 // beat a taskType-then-subtype fan-out on the golden classifier cases. The
-// axis questions feed analytics only.
+// questions are not analytics-only: routeKey drives task/subtask
+// classification, reasoningComplexity drives effortByComplexity variant
+// selection in the decision engine, and the remaining axes feed analytics and
+// labeling (for example, riskLevel is persisted in the manual request label
+// store).
 const CLASSIFIER_QUESTIONS = {
   routeKey: {
     type: 'choice',
@@ -174,6 +178,34 @@ const CLASSIFIER_QUESTIONS = {
     criteria: { true: richCriterion(toolsTrue), false: richCriterion(toolsFalse) },
   },
 } as const;
+
+// The taxonomy is static and large, so serialize it once instead of traversing it
+// on every classifier request.
+const CLASSIFIER_QUESTIONS_JSON = JSON.stringify(CLASSIFIER_QUESTIONS);
+
+function serializeSystemOneRequest(request: unknown): string {
+  if (
+    typeof request !== 'object' ||
+    request === null ||
+    Array.isArray(request) ||
+    (request as { toJSON?: unknown }).toJSON !== undefined ||
+    (request as { questions?: unknown }).questions !== CLASSIFIER_QUESTIONS
+  ) {
+    return JSON.stringify(request);
+  }
+
+  const record = request as Record<string, unknown>;
+  const fields: string[] = [];
+  for (const key of Object.keys(record)) {
+    const value = record[key];
+    if (value === undefined || typeof value === 'function' || typeof value === 'symbol') continue;
+    const serializedValue =
+      value === CLASSIFIER_QUESTIONS ? CLASSIFIER_QUESTIONS_JSON : JSON.stringify(value);
+    if (serializedValue === undefined) continue;
+    fields.push(`${JSON.stringify(key)}:${serializedValue}`);
+  }
+  return `{${fields.join(',')}}`;
+}
 
 export function buildClassifierState(input: NormalizedClassifierInput) {
   return {
@@ -401,7 +433,7 @@ async function sendSystemOne(
   model: string,
   options: SystemOneRequestOptions
 ): Promise<Response> {
-  const body = JSON.stringify(request);
+  const body = serializeSystemOneRequest(request);
   const timeoutMs = options.timeoutMs ?? ATTEMPT_TIMEOUT_MS;
   const startedAt = performance.now();
   const firstAttemptTimeoutMs = Math.floor(

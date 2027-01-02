@@ -161,6 +161,7 @@ beforeEach(() => {
     path: 'src/a.ts',
     line: '1',
     side: 'RIGHT',
+    expectedHeadSha: 'abcdef123456',
   };
   vi.clearAllMocks();
 });

@@ -5,8 +5,8 @@ import * as z from 'zod';
 import { and, desc, eq, lt, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 
-import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { personalProcedure } from '@kilocode/web-shared/routers/organizations/utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   content_moderation_reports,
@@ -233,12 +233,6 @@ async function listOwnedReports(input: {
     nextCursor: hasMore && last ? encodeReportReceiptCursor(last) : null,
   };
 }
-
-/** Reports, blocks, mutes and terms are personal: an organization credential is refused. */
-const personalProcedure = baseProcedure.use(({ ctx, next }) => {
-  assertSignedOrganizationScope(ctx, undefined);
-  return next();
-});
 
 export const moderationRouter = createTRPCRouter({
   reportContent: personalProcedure

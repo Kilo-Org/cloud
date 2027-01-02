@@ -209,7 +209,7 @@ async function dispatch(
     initiate?: (request: Request) => Promise<Response>;
     prior?: Prepared;
     expectRetry?: boolean;
-    readFailure?: 'getRequest' | 'getConfig';
+    readFailure?: 'getDeliveryContext';
   } = {}
 ): Promise<Prepared> {
   let prepared: Prepared | undefined;
@@ -233,14 +233,10 @@ async function dispatch(
               get(id: DurableObjectId) {
                 const stub = env.TRIGGER_DO.get(id);
                 return {
-                  async getRequest(requestId: string) {
-                    if (readFailure === 'getRequest')
-                      throw new Error('Fixture request read failure');
-                    return stub.getRequest(requestId);
-                  },
-                  async getConfig() {
-                    if (readFailure === 'getConfig') throw new Error('Fixture config read failure');
-                    return stub.getConfig();
+                  async getDeliveryContext(requestId: string) {
+                    if (readFailure === 'getDeliveryContext')
+                      throw new Error('Fixture delivery context read failure');
+                    return stub.getDeliveryContext(requestId);
                   },
                   failUnclaimedRequest: (...args: Parameters<TriggerDO['failUnclaimedRequest']>) =>
                     stub.failUnclaimedRequest(...args),
@@ -663,38 +659,34 @@ it.each([402, 503])(
   20_000
 );
 
-it.each(['getRequest', 'getConfig'] as const)(
-  'redelivers after a final-attempt %s failure and resumes the claimed session without preparing again',
-  async readFailure => {
-    const request = await capture();
-    const prepared = await dispatch(request.requestId);
-    await countSettlementWrites(request.trigger);
-    const retry = () =>
-      dispatch(request.requestId, {
-        attempts: 3,
-        prior: prepared,
-        expectRetry: true,
-        readFailure,
-      });
-    const claimed = await rawRow(request);
-    await retry();
-    expect(await rawRow(request)).toEqual(claimed);
-    expect(await writeCount(request)).toBe(0);
-    const initiate = vi.fn(async (outgoing: Request) => {
-      expect(await outgoing.json()).toEqual({ cloudAgentSessionId: prepared.sessionId });
-      return new Response(null, { status: 200 });
+it('redelivers after a final-attempt delivery context read failure and resumes the claimed session without preparing again', async () => {
+  const request = await capture();
+  const prepared = await dispatch(request.requestId);
+  await countSettlementWrites(request.trigger);
+  const retry = () =>
+    dispatch(request.requestId, {
+      attempts: 3,
+      prior: prepared,
+      expectRetry: true,
+      readFailure: 'getDeliveryContext',
     });
-    await dispatch(request.requestId, { attempts: 4, prior: prepared, initiate });
-    expect(initiate).toHaveBeenCalledOnce();
-    expect(await rawRow(request)).toEqual(claimed);
-    await completeThroughSts(request, prepared);
-    const settled = await rawRow(request);
-    await retry();
-    expect(await rawRow(request)).toEqual(settled);
-    expect(await writeCount(request)).toBe(1);
-  },
-  20_000
-);
+  const claimed = await rawRow(request);
+  await retry();
+  expect(await rawRow(request)).toEqual(claimed);
+  expect(await writeCount(request)).toBe(0);
+  const initiate = vi.fn(async (outgoing: Request) => {
+    expect(await outgoing.json()).toEqual({ cloudAgentSessionId: prepared.sessionId });
+    return new Response(null, { status: 200 });
+  });
+  await dispatch(request.requestId, { attempts: 4, prior: prepared, initiate });
+  expect(initiate).toHaveBeenCalledOnce();
+  expect(await rawRow(request)).toEqual(claimed);
+  await completeThroughSts(request, prepared);
+  const settled = await rawRow(request);
+  await retry();
+  expect(await rawRow(request)).toEqual(settled);
+  expect(await writeCount(request)).toBe(1);
+}, 20_000);
 
 it('refuses scoped STS settlement of an existing-chat row with the matching session', async () => {
   const sessionId = `workspace_${crypto.randomUUID()}`;

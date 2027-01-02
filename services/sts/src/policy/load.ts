@@ -271,7 +271,11 @@ function canonicalIdentity(policy: Policy, includeAttestationPins = false): stri
   }
 }
 
-/** The one binding-key formatter shared by parsed and raw policy loading paths. */
+function formatBindingKey(kind: string, ...parts: string[]): string {
+  if (kind === 'github-oidc') return `github-oidc|${parts[0]}|${parts[1]}|${parts[2]}|${parts[3]}`;
+  return [kind, ...parts.slice(0, kind === 'gcp-oidc' ? 1 : 2)].join('|');
+}
+
 function bindingKeysFor(identity: object): string[] | null {
   const text = (key: string): string | null => {
     const value: unknown = Reflect.get(identity, key);
@@ -283,33 +287,34 @@ function bindingKeysFor(identity: object): string[] | null {
     case 'fly-oidc': {
       const orgId = text('orgId');
       const appId = text('appId');
-      return orgId !== null && appId !== null ? [`fly-oidc|${orgId}|${appId}`] : null;
+      return orgId !== null && appId !== null ? [formatBindingKey('fly-oidc', orgId, appId)] : null;
     }
     case 'gcp-oidc': {
       const subject = text('subject');
-      return subject !== null ? [`gcp-oidc|${subject}`] : null;
+      return subject !== null ? [formatBindingKey('gcp-oidc', subject)] : null;
     }
     case 'github-oidc': {
       const ownerId = text('repositoryOwnerId');
-      const repoId = text('repositoryId');
+      const repo = text('repositoryId');
       const envRaw: unknown = Reflect.get(identity, 'environment');
       const env = envRaw === undefined ? '' : typeof envRaw === 'string' ? envRaw : null;
       const workflowsRaw: unknown = Reflect.get(identity, 'jobWorkflowRefs');
       if (
         ownerId === null ||
-        repoId === null ||
+        repo === null ||
         env === null ||
         !Array.isArray(workflowsRaw) ||
         !workflowsRaw.every((item): item is string => typeof item === 'string')
       ) {
         return null;
       }
-      return workflowsRaw.map(workflow => `github-oidc|${ownerId}|${repoId}|${env}|${workflow}`);
+      return workflowsRaw.map(w => formatBindingKey('github-oidc', ownerId, repo, env, w));
     }
     case 'vercel-oidc': {
-      const teamId = text('teamId');
-      const projectId = text('projectId');
-      return teamId !== null && projectId !== null ? [`vercel-oidc|${teamId}|${projectId}`] : null;
+      const team = text('teamId');
+      const project = text('projectId');
+      if (team === null || project === null) return null;
+      return [formatBindingKey('vercel-oidc', team, project)];
     }
     default:
       return null;
@@ -407,21 +412,22 @@ function bindingKeysForClaims(issuer: string, claims: IssuerClaims): string[] {
     const jobWorkflowRef =
       claims.job_workflow_ref === undefined ? text('workflow_ref') : text('job_workflow_ref');
     if (ownerId === null || repositoryId === null || jobWorkflowRef === null) return [];
-    return [`github-oidc|${ownerId}|${repositoryId}|${environment}|${jobWorkflowRef}`];
+    return [formatBindingKey('github-oidc', ownerId, repositoryId, environment, jobWorkflowRef)];
   }
   if (issuer === GCP_OIDC_ISSUER) {
     const subject = text('sub');
-    return subject === null ? [] : [`gcp-oidc|${subject}`];
+    return subject === null ? [] : [formatBindingKey('gcp-oidc', subject)];
   }
   if (issuer.startsWith(FLY_OIDC_ISSUER_PREFIX)) {
     const orgId = text('org_id');
     const appId = text('app_id');
-    return orgId === null || appId === null ? [] : [`fly-oidc|${orgId}|${appId}`];
+    return orgId === null || appId === null ? [] : [formatBindingKey('fly-oidc', orgId, appId)];
   }
   if (issuer.startsWith(VERCEL_ISSUER_PREFIX)) {
-    const teamId = text('owner_id');
-    const projectId = text('project_id');
-    return teamId === null || projectId === null ? [] : [`vercel-oidc|${teamId}|${projectId}`];
+    const team = text('owner_id');
+    const project = text('project_id');
+    if (team === null || project === null) return [];
+    return [formatBindingKey('vercel-oidc', team, project)];
   }
   return [];
 }

@@ -7,6 +7,7 @@ import {
   KiloPassOrgBonusMode as APP_SHARED_KILO_PASS_ORG_BONUS_MODE,
   KiloPassOrgProcessingCondition as APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION,
 } from '@kilocode/app-shared/commerce';
+import { RUNTIME_LIMITS } from '@kilocode/app-shared/agent-profile';
 import {
   SECURITY_FINDING_NOTIFICATION_KINDS as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KINDS,
   SecurityAuditLogAction as APP_SHARED_SECURITY_AUDIT_LOG_ACTION,
@@ -2147,6 +2148,22 @@ describe('organization role contract', () => {
 });
 
 describe('AgentConfigSchema bounds', () => {
+  it('enforces the shared runtime agent field limits', () => {
+    const accepted = {
+      prompt: 'p'.repeat(RUNTIME_LIMITS.MAX_RUNTIME_AGENT_PROMPT),
+      model: 'm'.repeat(RUNTIME_LIMITS.MAX_RUNTIME_AGENT_MODEL_LENGTH),
+      variant: 'v'.repeat(RUNTIME_LIMITS.MAX_RUNTIME_AGENT_VARIANT_LENGTH),
+    };
+    expect(AgentConfigSchema.safeParse(accepted).success).toBe(true);
+    for (const overrides of [
+      { prompt: `${accepted.prompt}p` },
+      { model: `${accepted.model}m` },
+      { variant: `${accepted.variant}v` },
+    ]) {
+      expect(AgentConfigSchema.safeParse({ ...accepted, ...overrides }).success).toBe(false);
+    }
+  });
+
   it('accepts bare permission actions and per-tool glob maps', () => {
     expect(AgentConfigSchema.safeParse({ permission: 'allow' }).success).toBe(true);
     expect(

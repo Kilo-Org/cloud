@@ -13,6 +13,7 @@ import {
 import {
   MAX_AGENT_DESCRIPTION_LENGTH,
   RESERVED_AGENT_SLUGS,
+  RUNTIME_LIMITS,
 } from '@kilocode/app-shared/agent-profile';
 import {
   agentPermissionActionSchema,
@@ -2122,17 +2123,17 @@ export type EditGroupConfig = z.infer<typeof EditGroupConfigSchema>;
 const PermissionActionSchema = agentPermissionActionSchema;
 const PermissionActionOrNullSchema = z.union([PermissionActionSchema, z.null()]);
 
-export const MAX_PERMISSION_TOOL_ENTRIES = 64;
-export const MAX_PERMISSION_PATTERN_ENTRIES = 128;
-export const MAX_PERMISSION_KEY_LENGTH = 256;
-export const MAX_PERMISSION_RULE_JSON_BYTES = 16 * 1024;
-export const MAX_PERMISSION_CONFIG_JSON_BYTES = 64 * 1024;
+export const MAX_PERMISSION_TOOL_ENTRIES = RUNTIME_LIMITS.MAX_PERMISSION_TOOL_ENTRIES;
+export const MAX_PERMISSION_PATTERN_ENTRIES = RUNTIME_LIMITS.MAX_PERMISSION_PATTERN_ENTRIES;
+export const MAX_PERMISSION_KEY_LENGTH = RUNTIME_LIMITS.MAX_PERMISSION_KEY_LENGTH;
+export const MAX_PERMISSION_RULE_JSON_BYTES = RUNTIME_LIMITS.MAX_PERMISSION_RULE_JSON_BYTES;
+export const MAX_PERMISSION_CONFIG_JSON_BYTES = RUNTIME_LIMITS.MAX_PERMISSION_CONFIG_JSON_BYTES;
 
-export const MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS = 64;
-export const MAX_AGENT_OPTIONS_TOTAL_NODES = 2048;
-export const MAX_AGENT_OPTIONS_KEY_LENGTH = 256;
-export const MAX_AGENT_OPTIONS_NESTING_DEPTH = 32;
-export const MAX_AGENT_OPTIONS_JSON_BYTES = 64 * 1024;
+export const MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS = RUNTIME_LIMITS.MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS;
+export const MAX_AGENT_OPTIONS_TOTAL_NODES = RUNTIME_LIMITS.MAX_AGENT_OPTIONS_TOTAL_NODES;
+export const MAX_AGENT_OPTIONS_KEY_LENGTH = RUNTIME_LIMITS.MAX_AGENT_OPTIONS_KEY_LENGTH;
+export const MAX_AGENT_OPTIONS_NESTING_DEPTH = RUNTIME_LIMITS.MAX_AGENT_OPTIONS_NESTING_DEPTH;
+export const MAX_AGENT_OPTIONS_JSON_BYTES = RUNTIME_LIMITS.MAX_AGENT_OPTIONS_JSON_BYTES;
 
 const jsonByteEncoder = new TextEncoder();
 
@@ -2364,11 +2365,11 @@ const AgentColorSchema = z.union([
  */
 export const AgentConfigSchema = z
   .object({
-    prompt: z.string().max(50_000).optional(),
+    prompt: z.string().max(RUNTIME_LIMITS.MAX_RUNTIME_AGENT_PROMPT).optional(),
     description: z.string().max(MAX_AGENT_DESCRIPTION_LENGTH).optional(),
     mode: AgentVisibilitySchema.optional(),
-    model: z.string().max(200).nullable().optional(),
-    variant: z.string().max(50).optional(),
+    model: z.string().max(RUNTIME_LIMITS.MAX_RUNTIME_AGENT_MODEL_LENGTH).nullable().optional(),
+    variant: z.string().max(RUNTIME_LIMITS.MAX_RUNTIME_AGENT_VARIANT_LENGTH).optional(),
     temperature: z.number().optional(),
     top_p: z.number().optional(),
     steps: z.number().int().positive().optional(),
@@ -2402,11 +2403,11 @@ export const AgentConfigSchema = z
  */
 export const StoredAgentConfigSchema = z
   .object({
-    prompt: z.string().max(50_000).optional(),
+    prompt: z.string().max(RUNTIME_LIMITS.MAX_RUNTIME_AGENT_PROMPT).optional(),
     description: z.string().max(MAX_AGENT_DESCRIPTION_LENGTH).optional(),
     mode: AgentVisibilitySchema.optional(),
-    model: z.string().max(200).nullable().optional(),
-    variant: z.string().max(50).optional(),
+    model: z.string().max(RUNTIME_LIMITS.MAX_RUNTIME_AGENT_MODEL_LENGTH).nullable().optional(),
+    variant: z.string().max(RUNTIME_LIMITS.MAX_RUNTIME_AGENT_VARIANT_LENGTH).optional(),
     temperature: z.number().optional(),
     top_p: z.number().optional(),
     steps: z.number().int().positive().optional(),

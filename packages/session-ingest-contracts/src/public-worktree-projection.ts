@@ -825,6 +825,16 @@ type JsonProjectionResult =
   | { supported: true; value: unknown; changed: boolean }
   | { supported: false };
 
+function isCloneableDataProperty(descriptor: PropertyDescriptor | undefined): boolean {
+  return (
+    descriptor !== undefined &&
+    'value' in descriptor &&
+    descriptor.writable === true &&
+    descriptor.enumerable === true &&
+    descriptor.configurable === true
+  );
+}
+
 function projectJsonTree(
   value: unknown,
   replace: (text: string) => string,
@@ -843,6 +853,15 @@ function projectJsonTree(
   if (seen.has(value)) return { supported: false };
   seen.add(value);
   if (Array.isArray(value)) {
+    // Subclassed or non-extensible arrays do not retain clone semantics on the
+    // shared-branch path, so send them to structuredClone.
+    if (Object.getPrototypeOf(value) !== Array.prototype || !Object.isExtensible(value)) {
+      return { supported: false };
+    }
+    const lengthDescriptor = Object.getOwnPropertyDescriptor(value, 'length');
+    if (lengthDescriptor === undefined || lengthDescriptor.writable !== true) {
+      return { supported: false };
+    }
     const keys = Object.keys(value);
     // Arrays also own the non-enumerable `length` property; any other hidden
     // property or symbol changes clone semantics and belongs on the clone path.
@@ -853,7 +872,7 @@ function projectJsonTree(
         return { supported: false };
       }
       const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      if (descriptor === undefined || !('value' in descriptor)) return { supported: false };
+      if (!isCloneableDataProperty(descriptor)) return { supported: false };
     }
     let next: unknown[] | undefined;
     for (let index = 0; index < value.length; index += 1) {
@@ -867,8 +886,9 @@ function projectJsonTree(
     }
     return { supported: true, value: next ?? value, changed: next !== undefined };
   }
-  const prototype = Object.getPrototypeOf(value) as object | null;
-  if (prototype !== Object.prototype && prototype !== null) {
+  // structuredClone produces an extensible plain object, so null-prototype,
+  // classed and non-extensible objects must use the clone path.
+  if (Object.getPrototypeOf(value) !== Object.prototype || !Object.isExtensible(value)) {
     return { supported: false };
   }
   const keys = Object.keys(value);
@@ -876,8 +896,9 @@ function projectJsonTree(
   const entries: { key: string; name: string; value: unknown }[] = [];
   let changed = false;
   for (const key of keys) {
-    const descriptor = Object.getOwnPropertyDescriptor(value, key);
-    if (descriptor === undefined || !('value' in descriptor)) return { supported: false };
+    if (!isCloneableDataProperty(Object.getOwnPropertyDescriptor(value, key))) {
+      return { supported: false };
+    }
     const child = projectJsonTree(Reflect.get(value, key) as unknown, replace, seen);
     if (!child.supported) return child;
     const name = replace(key);
@@ -886,7 +907,7 @@ function projectJsonTree(
   }
   if (!changed) return { supported: true, value, changed: false };
   const names = resolveProjectedKeyNames(entries);
-  const projected: object = prototype === null ? (Object.create(null) as object) : {};
+  const projected: object = {};
   for (let index = 0; index < entries.length; index += 1) {
     const entry = entries[index];
     if (entry === undefined) continue;

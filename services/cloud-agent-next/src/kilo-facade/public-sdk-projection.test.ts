@@ -1583,6 +1583,40 @@ describe('private workspace projector cache and owned snapshot projection', () =
     });
   });
 
+  it('falls back to clone semantics for non-extensible, null-prototype and array-subclass owned snapshots', () => {
+    const frozenExtra = Object.freeze({ label: 'plain' });
+    const frozen = { info: { id: 'ses_frozen' }, messages: [], extra: frozenExtra };
+    const frozenProjected = projectPublicSharedSnapshot(frozen, [], { ownedSnapshot: true });
+    expect(frozenProjected).not.toBe(frozen);
+    expect(frozenProjected.extra).not.toBe(frozenExtra);
+    expect(frozenProjected.extra).toEqual({ label: 'plain' });
+    expect(Object.isFrozen(frozen.extra)).toBe(true);
+
+    const nullProto = Object.assign(Object.create(null) as Record<string, unknown>, {
+      info: { id: 'ses_null_proto' },
+      messages: [],
+    });
+    const nullProtoProjected = projectPublicSharedSnapshot(
+      nullProto as { info: { id: string }; messages: [] },
+      [],
+      { ownedSnapshot: true }
+    );
+    expect(nullProtoProjected).not.toBe(nullProto);
+    expect(Object.getPrototypeOf(nullProtoProjected)).toBe(Object.prototype);
+
+    class CustomArray extends Array<unknown> {}
+    const customArray = new CustomArray(1, 2);
+    const subclassed = { info: { id: 'ses_array' }, messages: [], extra: customArray };
+    const subclassedProjected = projectPublicSharedSnapshot(subclassed, [], {
+      ownedSnapshot: true,
+    });
+    expect(subclassedProjected).not.toBe(subclassed);
+    expect(subclassedProjected.extra).not.toBe(customArray);
+    expect(Array.isArray(subclassedProjected.extra)).toBe(true);
+    expect(subclassedProjected.extra).toEqual([1, 2]);
+    expect(subclassedProjected.extra).not.toBeInstanceOf(CustomArray);
+  });
+
   it('keeps shared references intact in owned snapshots', () => {
     const shared = { path: `${privateSession}/shared.ts` };
     const input = {

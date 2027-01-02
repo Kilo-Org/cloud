@@ -627,7 +627,10 @@ describe('BYOK private providers', () => {
     test('conflicts when the stored host changed after the host check', async () => {
       const created = await createPrivateProvider();
       const caller = await createCallerForUser(owner.id);
-      const changed = { ...DEFINITION, base_url: 'https://llm.example.com/v1?stored=1' };
+      const changed = {
+        ...DEFINITION,
+        base_url: 'https://other.example.com/v1?stored=1',
+      };
       afterPrivateProviderUrlCheck = async () => {
         await db
           .update(byok_api_keys)
@@ -646,6 +649,26 @@ describe('BYOK private providers', () => {
         message: 'The private provider changed; reload and try again',
       });
       expect((await storedRow(created.id)).settings.private_provider).toEqual(changed);
+    });
+
+    test('keeps the stored credentials for an unchanged base URL with an encoded separator', async () => {
+      const definition = {
+        ...DEFINITION,
+        base_url: 'https://llm.example.com/v1%2fopenai',
+      };
+      const created = await createPrivateProvider(definition);
+      const caller = await createCallerForUser(owner.id);
+      const renamed = { ...definition, name: 'Renamed' };
+
+      await caller.byok.updatePrivateProvider({
+        organizationId: organization.id,
+        id: created.id,
+        definition: renamed,
+      });
+
+      const row = await storedRow(created.id);
+      expect(row.settings.private_provider).toEqual(renamed);
+      expect(JSON.parse(decryptStoredKey(row))).toEqual(API_KEY_CREDENTIALS);
     });
 
     test('keeps the stored credentials for a query on the same path', async () => {

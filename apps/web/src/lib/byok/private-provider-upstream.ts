@@ -18,7 +18,7 @@ import {
 } from '@/lib/byok/private-provider-models';
 import {
   privateProviderBaseUrlChanged,
-  privateProviderUrlPathIsUnsafe,
+  privateProviderUrlPathIsUnsafeRelativeTo,
 } from '@/lib/byok/private-provider-origin';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { signBedrockRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/aws-bedrock-signing';
@@ -208,7 +208,7 @@ function nextModelsPageUrl({
     stringField(page, 'next_page_url') ??
     stringField(page, 'links', 'next');
   if (link) {
-    if (privateProviderUrlPathIsUnsafe(link)) return undefined;
+    if (privateProviderUrlPathIsUnsafeRelativeTo(link, modelsUrl)) return undefined;
     try {
       const url = new URL(link, currentUrl);
       return privateProviderBaseUrlChanged(modelsUrl, url.href) ? undefined : url.href;

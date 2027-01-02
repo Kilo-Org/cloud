@@ -316,6 +316,25 @@ describe('fetchByokPrivateProviderModels', () => {
     ]);
   });
 
+  test('follows pages under a base URL whose path has an encoded separator', async () => {
+    const baseUrl = 'https://llm.example.com/v1%2fopenai';
+    const urls = mockPages(
+      { data: models('a'), next: '/v1%2fopenai/models?page=2' },
+      { data: models('b') }
+    );
+
+    const result = await fetchByokPrivateProviderModels({
+      connection: openAiCompatible(baseUrl),
+      credentials: CREDENTIALS,
+    });
+
+    expect(internalIds(result)).toEqual(['a', 'b']);
+    expect(urls).toEqual([
+      `${baseUrl}/models`,
+      'https://llm.example.com/v1%2fopenai/models?page=2',
+    ]);
+  });
+
   test('does not send credentials to a next link on another origin', async () => {
     const urls = mockPages({ data: models('a'), next: 'https://evil.example.net/models' });
 
@@ -330,6 +349,7 @@ describe('fetchByokPrivateProviderModels', () => {
     ['another path on the same origin', '/admin/models'],
     ['a sibling path prefix', '/v1/models2'],
     ['a dot-segment path', '/v1/models/../admin'],
+    ['a dot-segment path that resolves back inside', '/v1/models/../models?page=2'],
     ['an encoded dot-segment path', '/v1/models/%2e%2e/admin'],
     ['an encoded path separator', '/v1/models%2fadmin'],
     ['an encoded backslash separator', '/v1/models%5cadmin'],

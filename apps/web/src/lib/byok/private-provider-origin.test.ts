@@ -96,6 +96,37 @@ describe('findPrivateProviderCredentialsChange', () => {
     ).toBeNull();
   });
 
+  it('trims only the whitespace the URL parser trims before comparing paths', () => {
+    for (const whitespace of ['\u00A0', '\u3000', '\uFEFF']) {
+      const suffixed = { ...OPENAI, base_url: `https://llm.example.com/v1${whitespace}` };
+      expect(findPrivateProviderCredentialsChange(OPENAI, suffixed)).toBe('host');
+      expect(findPrivateProviderCredentialsChange(suffixed, OPENAI)).toBe('host');
+    }
+  });
+
+  it('keeps the credentials for an unchanged base URL whose path has encoded separators', () => {
+    const stored = { ...OPENAI, base_url: 'https://llm.example.com/v1%2fopenai' };
+    expect(findPrivateProviderCredentialsChange(stored, { ...stored, name: 'Renamed' })).toBeNull();
+    expect(
+      findPrivateProviderCredentialsChange(stored, {
+        ...stored,
+        base_url: 'https://llm.example.com/v1%2fopenai?api-version=preview',
+      })
+    ).toBeNull();
+    expect(
+      findPrivateProviderCredentialsChange(stored, {
+        ...stored,
+        base_url: 'https://llm.example.com/v1%2fadmin',
+      })
+    ).toBe('host');
+    expect(
+      findPrivateProviderCredentialsChange(stored, {
+        ...stored,
+        base_url: 'https://llm.example.com/v1/openai',
+      })
+    ).toBe('host');
+  });
+
   it('needs new credentials for another host, path, region or location', () => {
     expect(
       findPrivateProviderCredentialsChange(OPENAI, { ...OPENAI, base_url: 'https://evil.example' })
@@ -290,6 +321,50 @@ describe('findPrivateProviderModelsUrlChange', () => {
         OPENAI,
         { ...connection, base_url: 'https://llm.example.com/v2' },
         'https://llm.example.com/v2/models'
+      )
+    ).toBe('host');
+  });
+
+  it('allows model URLs for an unchanged connection whose path has encoded separators', () => {
+    const stored = { ...OPENAI, base_url: 'https://llm.example.com/v1%2fopenai' };
+    const { name: _name, models: _models, ...connection } = stored;
+    expect(
+      findPrivateProviderModelsUrlChange(
+        stored,
+        connection,
+        'https://llm.example.com/v1%2fopenai/models?page=2'
+      )
+    ).toBeNull();
+    expect(
+      findPrivateProviderModelsUrlChange(
+        stored,
+        { ...connection, base_url: 'https://llm.example.com/v1%2fadmin' },
+        'https://llm.example.com/v1%2fadmin/models'
+      )
+    ).toBe('host');
+    expect(
+      findPrivateProviderModelsUrlChange(
+        stored,
+        connection,
+        'https://llm.example.com/v1%2fopenai/../admin/models'
+      )
+    ).toBe('host');
+    expect(
+      findPrivateProviderModelsUrlChange(
+        stored,
+        connection,
+        'https://llm.example.com/v1%2fadmin/models'
+      )
+    ).toBe('host');
+  });
+
+  it('requires the connection root, not only the models URL, to match the stored path', () => {
+    const { name: _name, models: _models, ...connection } = OPENAI;
+    expect(
+      findPrivateProviderModelsUrlChange(
+        OPENAI,
+        { ...connection, base_url: 'https://llm.example.com/v1/sub' },
+        'https://llm.example.com/v1/sub/models'
       )
     ).toBe('host');
   });

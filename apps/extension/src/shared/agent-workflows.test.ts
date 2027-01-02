@@ -385,6 +385,8 @@ describe('matchesWorkflowScope function', () => {
       'https://shop.example.com/products/.\u1806./admin',
       'https://shop.example.com/products%E2%91%8A..%E2%91%8Aadmin',
       'https://shop.example.com/products%E2%8D%81..%E2%8D%81admin',
+      'https://shop.example.com/products%C3%B7..%C3%B7admin',
+      'https://shop.example.com/products%F0%9F%84%8D..%F0%9F%84%8Dadmin',
     ];
     for (const url of rejectedUrls) {
       expect(matchesWorkflowScope(withPrefix, url)).toBe(false);

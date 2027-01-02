@@ -181,11 +181,15 @@ const normalizePathCompatibility = (value: string): string =>
     .normalize('NFKC')
     .replaceAll(/[\u3002\uFF61]/g, '.')
     .replaceAll(/[\u2044\u2215\u2216\u2571\u2572]/g, '/')
-    .replaceAll(/[\u233F\u2340\u2341\u2342\u2349\u244A]/g, '/')
-    .replaceAll(/[\u27C8\u27C9\u27CB\u27CC\u27CD]/g, '/')
-    .replaceAll(/[\u29B8\u29C4\u29C5\u29F5\u29F6\u29F7\u29F8\u29F9]/g, '/')
+    .replaceAll(/[\u233F-\u2342\u2349\u244A]/g, '/')
+    .replaceAll(/[\u27C8\u27C9\u27CB-\u27CD]/g, '/')
+    .replaceAll(/[\u29B8\u29C4\u29C5\u29F5-\u29F9]/g, '/')
     .replaceAll(/[\u2A0F\u2AEE\u2AFB\u2AFD\u2E4A]/g, '/')
-    .replaceAll(/[\u{1F67C}\u{1F67D}]/gu, '/');
+    .replaceAll(/[\u00F7\u2298\u22C7\u2797\u29BC\u2A38\uA718]/g, '/')
+    .replaceAll(
+      /[\u{1D194}\u{1D195}\u{1D199}\u{1D1A9}\u{1F10D}\u{1F10F}\u{1F16E}\u{1F67C}\u{1F67D}]/gu,
+      '/'
+    );
 
 const normalizePathSeparators = (value: string): string =>
   normalizePathCompatibility(value)

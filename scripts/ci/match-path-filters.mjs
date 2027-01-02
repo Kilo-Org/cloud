@@ -1003,7 +1003,9 @@ export function evaluateFilters({
     forceFullWebTrigger ||
     webSourceFiles.length >
       (graphReachableTestCount === null ? MAX_RELATED_FILES : MAX_GRAPH_RELATED_FILES) ||
-    (graphReachableTestCount !== null && graphReachableTestCount > MAX_RELATED_WEIGHTED_TESTS);
+    (webSourceFiles.length > MAX_RELATED_FILES &&
+      graphReachableTestCount !== null &&
+      graphReachableTestCount > MAX_RELATED_WEIGHTED_TESTS);
 
   if (!forceFullWeb && onlyWebSourcesChanged) {
     const shardCount = relatedWebShardCount(webSourceFiles, graphReachableTestCount);

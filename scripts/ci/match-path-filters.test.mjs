@@ -2055,6 +2055,30 @@ test('WEB_JEST_TEST_RE src/scripts allowlist matches apps/web/jest.config.ts tes
   assert.deepEqual(webAllowlist, jestAllowlist);
 });
 
+test('small hub batch (<=30 files) exceeding 240 weighted tests stays related-sharded at 20 shards instead of escalating to full', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-i007-small-hub-'));
+  try {
+    const files = {
+      'apps/web/src/routers/hub.ts': 'export const hub = 1;\n',
+    };
+    for (let i = 0; i < 90; i++) {
+      files[`apps/web/src/routers/hub-consumer-${i}.test.ts`] =
+        "import { hub } from './hub';\nexport const x = hub;\n";
+    }
+    buildRelatedWebRepo(root, files);
+    const out = evaluateFilters({
+      changedFiles: ['apps/web/src/routers/hub.ts'],
+      baseValid: true,
+      eventName: 'pull_request',
+      repoDir: root,
+    });
+    assert.equal(out.web_test_mode, 'related-sharded');
+    assert.equal(out.web_test_shard_count, '20');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('WEB_DISJOINT_PREFIXES and CAN_DISJOINT_PREFIXES have zero workspace or relativeReferences edges from their target suites', () => {
   const dirs = workspaceDirs();
   const refs = relativeReferences(dirs);

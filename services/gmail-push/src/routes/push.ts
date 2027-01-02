@@ -77,10 +77,6 @@ pushRoute.post('/user/:userId', async c => {
   if (cachedEmail !== undefined && cachedEmail === oidcResult.email) {
     gmailPushOidcEmail = cachedEmail;
   } else {
-    if (cachedEmail !== undefined) {
-      // The verified token is for a different email, so the cached authorization is stale.
-      gmailOidcEmailCache.invalidate(cacheKey);
-    }
     const lookup = gmailOidcEmailCache.beginLookup(cacheKey);
     try {
       let credential: PlatformCredential;
@@ -129,6 +125,8 @@ pushRoute.post('/user/:userId', async c => {
       if (gmailPushOidcEmail && oidcResult.email === gmailPushOidcEmail) {
         gmailOidcEmailCache.commitLookup(cacheKey, lookup, gmailPushOidcEmail);
       } else {
+        // Leave any existing cached authoritative email in place: a mismatched token must not
+        // evict a still-valid entry and amplify subsequent lookups.
         gmailOidcEmailCache.abandonLookup(cacheKey, lookup);
       }
     } catch (error) {

@@ -21,7 +21,7 @@ type SequencerModule = (new (options: unknown) => {
 
 const sequencerModule = jest.requireActual<SequencerModule>('./setup/timing-sequencer.cjs');
 
-function buildSeventyTwoShardCorpus(fixtureRoot: string): TestEntry[] {
+function buildNinetySixShardCorpus(fixtureRoot: string): TestEntry[] {
   const largeDir = join(fixtureRoot, 'apps', 'web', 'src', 'routers');
   const kfactoryDir = join(fixtureRoot, 'apps', 'web', 'src', 'lib', 'kfactory');
   mkdirSync(largeDir, { recursive: true });
@@ -218,16 +218,16 @@ describe('timing-sequencer', () => {
     }
   });
 
-  it('keeps 72-shard partitioning deterministic, disjoint, and complete across DB and pure suites', () => {
-    const fixtureRoot = mkdtempSync(join(tmpdir(), 'timing-sequencer-72-'));
+  it('keeps 96-shard partitioning deterministic, disjoint, and complete across DB and pure suites', () => {
+    const fixtureRoot = mkdtempSync(join(tmpdir(), 'timing-sequencer-96-'));
     try {
-      const corpus = buildSeventyTwoShardCorpus(fixtureRoot);
+      const corpus = buildNinetySixShardCorpus(fixtureRoot);
 
       const partition = (tests: TestEntry[]) => {
         const seen = new Set<string>();
         const mapping = new Map<string, number>();
-        for (let shardIndex = 1; shardIndex <= 72; shardIndex++) {
-          const slice = sequencerModule.shardTests(tests, { shardIndex, shardCount: 72 });
+        for (let shardIndex = 1; shardIndex <= 96; shardIndex++) {
+          const slice = sequencerModule.shardTests(tests, { shardIndex, shardCount: 96 });
           expect(slice.length).toBeGreaterThan(0);
           for (const test of slice) {
             expect(seen.has(test.path)).toBe(false);
@@ -314,20 +314,20 @@ describe('timing-sequencer', () => {
     expect(() => sequencerModule.shardTests(tests, { shardIndex: 7, shardCount: 6 })).toThrow();
   });
 
-  it('calibrates 72 shards with a 3x DB cost multiplier so DB and pure shard loads balance', () => {
-    const dbEntries = Array.from({ length: 100 }, (_, i) => ({
+  it('calibrates 96 shards with a 2.4x DB cost multiplier so DB and pure shard loads balance', () => {
+    const dbEntries = Array.from({ length: 140 }, (_, i) => ({
       path: `/repo/apps/web/src/integration/db-${i}.integration.test.ts`,
     }));
     const pureEntries = Array.from({ length: 1000 }, (_, i) => ({
       path: `/repo/apps/web/src/lib/pure-${i}.test.ts`,
     }));
     const tests = [...dbEntries, ...pureEntries];
-    const partition = sequencerModule.partitionTests(tests, 72);
+    const partition = sequencerModule.partitionTests(tests, 96);
 
     expect(partition.split).toBe(true);
-    expect(partition.shards).toHaveLength(72);
-    expect(partition.dbShardCount).toBe(51);
-    expect(partition.pureShardCount).toBe(21);
+    expect(partition.shards).toHaveLength(96);
+    expect(partition.dbShardCount).toBe(70);
+    expect(partition.pureShardCount).toBe(26);
 
     const seen = new Set<string>();
     const loads: number[] = [];
@@ -350,10 +350,10 @@ describe('timing-sequencer', () => {
     const maxDbLoad = Math.max(...loads.slice(0, partition.dbShardCount));
     const maxPureLoad = Math.max(...loads.slice(partition.dbShardCount));
     expect(maxDbLoad).toBe(16);
-    expect(maxPureLoad).toBe(48);
-    // 16 weight units * 3x DB cost matches the 48-unit pure shard; SHARD_COST_MULTIPLIER 2
-    // would leave only 44 DB shards with a 24-unit max (50% worse) and fail these assertions.
-    expect(maxDbLoad * 3).toBe(maxPureLoad);
+    expect(maxPureLoad).toBe(39);
+    // 16 weight units * 2.4x DB cost stays within the 39-unit pure shard; SHARD_COST_MULTIPLIER
+    // 2 would leave 66 DB shards with a 24-unit max (50% worse) and fail these assertions.
+    expect(maxDbLoad * 2.4).toBeLessThanOrEqual(maxPureLoad);
     expect(maxDbLoad).toBeLessThan(24);
   });
 

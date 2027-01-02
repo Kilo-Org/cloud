@@ -120,9 +120,9 @@ function partitionTests(tests, shardCount) {
     }
     if (dbTests.length > 0 && pureTests.length > 0) {
       // DB-backed suites carry template migration, worker DB clone, and Postgres query latency
-      // (~3x per weight unit vs pure suites), so weight DB shard allocation 3:1 to balance
+      // (~2.4x per weight unit vs pure suites), so weight DB shard allocation 2.4:1 to balance
       // DB and pure shard wall-clock while keeping pure shards completely Postgres-free.
-      const DB_SHARD_COST_MULTIPLIER = 3;
+      const DB_SHARD_COST_MULTIPLIER = 2.4;
       const effectiveDbWeight = dbWeight * DB_SHARD_COST_MULTIPLIER;
       const totalEffectiveWeight = effectiveDbWeight + pureWeight;
       const proportional = Math.round((shardCount * effectiveDbWeight) / totalEffectiveWeight);

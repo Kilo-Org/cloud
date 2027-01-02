@@ -598,8 +598,7 @@ export const LEAN_ROUTERS = ['efficient', 'frontier'];
 /** Running runs, capped with LIMIT+1 so an overrun is detected without an unbounded read. */
 export function scopeRunsSql(limit = LEAN_MAX_RUNS, { includeDetails = false } = {}) {
   const columns = includeDetails ? 'id, kind, purpose, started_at' : 'id';
-  const order = includeDetails ? ' ORDER BY started_at' : '';
-  return `SELECT ${columns} FROM benchmark_runs WHERE status = 'running'${order} LIMIT ${limit + 1}`;
+  return `SELECT ${columns} FROM benchmark_runs WHERE status = 'running' LIMIT ${limit + 1}`;
 }
 
 /** Read a capped publication history, then select the latest artifact for each router. */
@@ -1156,6 +1155,14 @@ async function resolveLeanScope(executor, previous = null, { includeRunDetails =
       `refusing a bounded verification over ${liveRunIds.length} running runs (limit ${LEAN_MAX_RUNS}); ` +
         'this is a larger operator decision, not a routine cancel'
     );
+  }
+  // Sort after the cap check so the SQL scan stays bounded by LIMIT on the partial index.
+  if (includeRunDetails) {
+    runningRows.sort((a, b) => {
+      const left = String(a.started_at ?? '');
+      const right = String(b.started_at ?? '');
+      return left < right ? -1 : left > right ? 1 : 0;
+    });
   }
   const publishedSql = scopePublishedSql();
   const publishedPlan = await readQueryPlan(executor, publishedSql);

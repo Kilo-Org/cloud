@@ -271,38 +271,51 @@ export class UserSessionDO extends DurableObject<Env> {
       logger.setTags({ userId: this.ctx.id.name, context, event });
 
       const sockets = this.ctx.getWebSockets();
-      let delivered = false;
+      let changedAny = false;
+      const results = await Promise.allSettled(
+        sockets.map(async ws => {
+          const state = this.getState(ws);
+          if (!state.contexts.has(context)) return false;
+          let deliveredState = state;
+          if (state.utsSid !== undefined) {
+            const revalidation = await this.revalidateUtsSocketWithChanges(ws, state, {
+              onChanged: () => {
+                changedAny = true;
+              },
+            });
+            if (!revalidation.live) return false;
+            if (ws.readyState !== WebSocket.OPEN) return false;
+            deliveredState = this.getState(ws);
+            if (!deliveredState.contexts.has(context)) return false;
+          }
+          deliveredState.seq += 1;
+          this.saveState(ws, deliveredState);
 
-      for (const ws of sockets) {
-        const state = this.getState(ws);
-        if (!state.contexts.has(context)) continue;
-        let deliveredState = state;
-        if (state.utsSid !== undefined) {
-          if (!(await this.revalidateUtsSocket(ws, state))) continue;
-          deliveredState = this.getState(ws);
-          if (!deliveredState.contexts.has(context)) continue;
-        }
-        deliveredState.seq += 1;
-        this.saveState(ws, deliveredState);
+          const message = {
+            type: 'event',
+            context,
+            event,
+            payload,
+            seq: deliveredState.seq,
+          } satisfies ServerMessage;
+          const text = JSON.stringify(message);
 
-        const message = {
-          type: 'event',
-          context,
-          event,
-          payload,
-          seq: deliveredState.seq,
-        } satisfies ServerMessage;
-        const text = JSON.stringify(message);
+          let sent = false;
+          try {
+            ws.send(text);
+            sent = true;
+          } catch {
+            // Connection dead — hibernation will clean up
+          }
 
-        try {
-          ws.send(text);
-          delivered = true;
-        } catch {
-          // Connection dead — hibernation will clean up
-        }
-
-        this.checkZombieClose(ws, deliveredState);
-      }
+          this.checkZombieClose(ws, deliveredState);
+          return sent;
+        })
+      );
+      if (changedAny) await this.armUtsAlarm();
+      const failed = results.find(result => result.status === 'rejected');
+      if (failed?.status === 'rejected') throw failed.reason;
+      const delivered = results.some(result => result.status === 'fulfilled' && result.value);
       logger.debug('pushEvent: delivered', { sockets: sockets.length, delivered });
       return delivered;
     });
@@ -389,14 +402,28 @@ export class UserSessionDO extends DurableObject<Env> {
     state: SocketState = this.getState(ws),
     options: { force?: boolean; scheduleAlarm?: boolean } = {}
   ): Promise<boolean> {
-    if (state.utsSid === undefined) return true;
+    const result = await this.revalidateUtsSocketWithChanges(ws, state, options);
+    if (result.changed && options.scheduleAlarm !== false) await this.armUtsAlarm();
+    return result.live;
+  }
+
+  private async revalidateUtsSocketWithChanges(
+    ws: WebSocket,
+    state: SocketState,
+    options: { force?: boolean; onChanged?: () => void } = {}
+  ): Promise<{ live: boolean; changed: boolean }> {
+    if (state.utsSid === undefined) return { live: true, changed: false };
     let changed = false;
+    const markChanged = (): void => {
+      changed = true;
+      options.onChanged?.();
+    };
     const live = await revalidateUtsSocketBinding(
       ws,
       state,
       record => this.checkUtsRecord(record),
       (code, reason) => {
-        changed = true;
+        markChanged();
         closeWebSocketQuietly(ws, code, reason);
       },
       {
@@ -404,12 +431,11 @@ export class UserSessionDO extends DurableObject<Env> {
         persist: patch => {
           const current = this.getState(ws);
           this.saveState(ws, { ...current, ...patch });
-          changed = true;
+          markChanged();
         },
       }
     );
-    if (changed && options.scheduleAlarm !== false) await this.armUtsAlarm();
-    return live;
+    return { live, changed };
   }
 
   private checkUtsRecord(record: UtsSocketRecord): Promise<UtsSocketRevocationOutcome> {

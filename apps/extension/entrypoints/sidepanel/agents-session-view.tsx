@@ -5,6 +5,7 @@ import { useAtomValue } from 'jotai';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import type { KiloSessionId, SdkStatusMessageCode } from '@kilocode/cloud-agent-sdk';
+import type { PermissionResponse } from '@kilocode/cloud-agent-sdk';
 import { AlertTriangle, ArrowLeft, GitPullRequest } from 'lucide-react';
 import { MESSAGE_SENT_EVENT, captureEvent } from '@/src/shared/analytics';
 import { getKiloApiBaseUrl } from '@/src/shared/kilo-api-url';
@@ -345,7 +346,7 @@ export const AgentsSessionView = ({
   );
 
   const handleRespondToPermission = useCallback(
-    async (requestId: string, response: 'once' | 'always' | 'reject') => {
+    async (requestId: string, response: PermissionResponse) => {
       await manager.respondToPermission(requestId, response);
     },
     [manager]

@@ -1,8 +1,9 @@
 'use client';
 
 import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react';
+import type { PermissionResponse } from '@kilocode/session-ingest-contracts';
 
-export type PermissionResponse = 'once' | 'always' | 'reject';
+export type { PermissionResponse };
 
 type InteractionContextValue = {
   cloudAgentSessionId: string | null;

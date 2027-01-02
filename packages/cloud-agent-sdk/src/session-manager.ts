@@ -1,7 +1,7 @@
 import type { ToolDisplayMode } from './tool-detail-marker';
 import type { AgentBoardState } from './agent-board';
 import type { BackgroundActivityState } from './background-activity';
-import type { CloudAgentAttachments } from '@kilocode/app-shared/cloud-agent';
+import type { CloudAgentAttachments, PermissionResponse } from '@kilocode/app-shared/cloud-agent';
 import {
   readCloudAgentErrorFields,
   WORKSPACE_STOP_RETRY_MESSAGE,
@@ -838,7 +838,7 @@ type SessionManager = {
   clearTranscript(): void;
   answerQuestion(requestId: string, answers: string[][]): Promise<void>;
   rejectQuestion(requestId: string): Promise<void>;
-  respondToPermission(requestId: string, response: 'once' | 'always' | 'reject'): Promise<void>;
+  respondToPermission(requestId: string, response: PermissionResponse): Promise<void>;
   acceptSuggestion(requestId: string, index: number): Promise<void>;
   dismissSuggestion(requestId: string): Promise<void>;
   /**
@@ -4715,7 +4715,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
 
   async function respondToPermission(
     requestId: string,
-    response: 'once' | 'always' | 'reject'
+    response: PermissionResponse
   ): Promise<void> {
     if (currentSession) await currentSession.respondToPermission({ requestId, response });
   }

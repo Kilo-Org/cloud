@@ -22,7 +22,7 @@ import { Button } from '@/components/ui/button';
 import { v4 as uuidv4 } from 'uuid';
 
 import { Skeleton } from '@/components/ui/skeleton';
-import type { SessionCommit } from '@kilocode/cloud-agent-sdk';
+import type { PermissionResponse, SessionCommit } from '@kilocode/cloud-agent-sdk';
 import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { useCloudAgent, useManager } from './CloudAgentProvider';
 import { sidebarQueryInput } from './hooks/sidebar-query-scope';
@@ -1388,7 +1388,7 @@ export default function CloudChatPage({
   );
 
   const handleRespondToPermission = useCallback(
-    (requestId: string, response: 'once' | 'always' | 'reject') =>
+    (requestId: string, response: PermissionResponse) =>
       manager.respondToPermission(requestId, response),
     [manager]
   );

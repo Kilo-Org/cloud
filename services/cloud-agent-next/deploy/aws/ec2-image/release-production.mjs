@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   MAX_RELEASE_BYTES,
+  proxyReleaseParameterPath,
   verifyProxyReleaseDigests,
 } from '../../../../sandbox-egress/src/proxy-release.ts';
 import { release, requireRelease } from './rollout.mjs';
@@ -48,7 +49,7 @@ function parameter(target, args) {
     });
   }
   return aws(
-    ['ssm', ...args, '--region', region, '--name', '/kilo/' + installation + '/proxy-release'],
+    ['ssm', ...args, '--region', region, '--name', proxyReleaseParameterPath(installation)],
     sessions.get(installation)
   );
 }

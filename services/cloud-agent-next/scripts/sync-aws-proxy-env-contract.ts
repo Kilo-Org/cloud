@@ -22,7 +22,7 @@ const templateValueExpressions: Record<AwsStackProxyEnvKey, string> = {
   KILO_LAUNCH_BUCKET: '${Artifacts}',
   KILO_KMS_KEY_ARN: '${StackKey.Arn}',
   KILO_EGRESS_ALLOCATION_ID: '${ResolvedEgressAllocationId}',
-  KILO_PROXY_RELEASE_PARAM: '/kilo/${InstallationId}/proxy-release',
+  KILO_PROXY_RELEASE_PARAM: '${ProxyReleaseParameter}',
   KILO_STACK_NAME: '${AWS::StackName}',
   KILO_PROXY_RESOURCE_ID: 'ProxyInstance',
   KILO_PUBLIC_SUBNET_ID: '${PublicSubnet}',

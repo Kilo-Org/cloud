@@ -3,6 +3,10 @@ import { createHash, createPublicKey, verify } from 'node:crypto';
 
 export const MAX_RELEASE_BYTES = 16 * 1024 * 1024;
 
+export function proxyReleaseParameterPath(installationId: string): string {
+  return `/kilo/${installationId}/proxy-release`;
+}
+
 export const KEY_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 export const PROXY_RELEASE_SIGNING_ALGORITHMS = ['ed25519', 'ml-dsa-87'] as const;
 export type ProxyReleaseSigningAlgorithm = (typeof PROXY_RELEASE_SIGNING_ALGORITHMS)[number];

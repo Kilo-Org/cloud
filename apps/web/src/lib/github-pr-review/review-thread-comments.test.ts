@@ -3,7 +3,6 @@
  */
 import {
   CONVERSATION_COMMENTS_QUERY_FOR_TEST,
-  fetchAllThreadComments,
   fetchAllThreadsComments,
   REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY_FOR_TEST,
 } from '@/routers/github-pr-review-router';
@@ -64,7 +63,33 @@ function commentNode(
   };
 }
 
-describe('fetchAllThreadComments', () => {
+// Production GraphQL contract for top-level PR conversation comments.
+// `reactors` is a connection; GitHub rejects the query without first/last.
+// The local stub harness cannot catch a bare `reactors` regression.
+describe('CONVERSATION_COMMENTS_QUERY', () => {
+  it('locks its load-bearing selection shape', () => {
+    expect(CONVERSATION_COMMENTS_QUERY_FOR_TEST).toMatch(/query\s+PrReviewConversationComments\b/);
+    // Operation must select PR conversation comments (not review threads).
+    expect(CONVERSATION_COMMENTS_QUERY_FOR_TEST).toMatch(
+      /pullRequest\s*\([^)]*\)\s*\{\s*comments\s*\(/
+    );
+    expect(CONVERSATION_COMMENTS_QUERY_FOR_TEST).toContain('reactors(first: 0)');
+    // Bare `reactors {` is invalid GraphQL against GitHub (connection needs first/last).
+    expect(CONVERSATION_COMMENTS_QUERY_FOR_TEST).not.toMatch(/reactors\s*\{/);
+  });
+});
+
+describe('fetchAllThreadsComments', () => {
+  function overflowThread(index: number) {
+    return {
+      id: `thread_${index}`,
+      comments: {
+        pageInfo: { hasNextPage: true, endCursor: `c_${index}` },
+        nodes: [commentNode(index * 10)],
+      },
+    };
+  }
+
   it('follows the comment cursor until hasNextPage is false and uses only valid variables', async () => {
     const request = jest
       .fn()
@@ -95,32 +120,38 @@ describe('fetchAllThreadComments', () => {
         },
       });
 
-    const octokit = { request } as never;
-
-    const { comments, truncated } = await fetchAllThreadComments({
-      octokit,
-      threadId: 'thread_1',
-      initialConnection: {
-        pageInfo: { hasNextPage: true, endCursor: 'c1' },
-        nodes: [commentNode(1)],
-      },
+    const { commentsByThread: results, truncated } = await fetchAllThreadsComments({
+      octokit: { request } as never,
+      threads: [
+        {
+          id: 'thread_1',
+          comments: {
+            pageInfo: { hasNextPage: true, endCursor: 'c1' },
+            nodes: [commentNode(1)],
+          },
+        },
+      ],
     });
 
     // All three pages aggregated to completion — no silent truncation.
     expect(truncated).toBe(false);
-    expect(comments.map(c => c.databaseId)).toEqual([1, 2, 3]);
+    expect(results[0]?.map(c => c.databaseId)).toEqual([1, 2, 3]);
     // Zero-count reactionGroups are dropped; DTO reactions stay empty.
-    expect(comments.map(c => c.reactions)).toEqual([[], [], []]);
+    expect(results[0]?.map(c => c.reactions)).toEqual([[], [], []]);
     expect(request).toHaveBeenCalledTimes(2);
 
     // GraphQL variables must be nested under `variables` (GitHub — and a
     // faithful mock — ignore top-level params), and the follow-up query must
     // reference only $threadId/$first/$after (no unused $owner/$name/$number).
-    const [, firstArgs] = request.mock.calls[0] as [string, Record<string, unknown>];
+    const [, firstArgs] = request.mock.calls[0] as [
+      string,
+      { query: string; variables: Record<string, unknown> },
+    ];
     expect(firstArgs.query).toBe(REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY_FOR_TEST);
     expect(firstArgs).toEqual({
       query: REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY_FOR_TEST,
       variables: { threadId: 'thread_1', first: 100, after: 'c1' },
+      request: { signal: expect.any(AbortSignal) },
     });
     expect(REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY_FOR_TEST).not.toMatch(/\$owner|\$name|\$number/);
 
@@ -131,113 +162,69 @@ describe('fetchAllThreadComments', () => {
     expect(secondArgs.variables.after).toBe('c2');
   });
 
-  // Production GraphQL contract for top-level PR conversation comments.
-  // `reactors` is a connection; GitHub rejects the query without first/last.
-  // The local stub harness cannot catch a bare `reactors` regression.
-  it('locks CONVERSATION_COMMENTS_QUERY load-bearing selection shape', () => {
-    expect(CONVERSATION_COMMENTS_QUERY_FOR_TEST).toMatch(/query\s+PrReviewConversationComments\b/);
-    // Operation must select PR conversation comments (not review threads).
-    expect(CONVERSATION_COMMENTS_QUERY_FOR_TEST).toMatch(
-      /pullRequest\s*\([^)]*\)\s*\{\s*comments\s*\(/
-    );
-    expect(CONVERSATION_COMMENTS_QUERY_FOR_TEST).toContain('reactors(first: 0)');
-    // Bare `reactors {` is invalid GraphQL against GitHub (connection needs first/last).
-    expect(CONVERSATION_COMMENTS_QUERY_FOR_TEST).not.toMatch(/reactors\s*\{/);
-  });
-
   it('keeps only reactionGroups with totalCount > 0 in the DTO shape', async () => {
-    const { comments } = await fetchAllThreadComments({
-      octokit: { request: jest.fn() } as never,
-      threadId: 'thread_1',
-      initialConnection: {
-        pageInfo: { hasNextPage: false, endCursor: null },
-        nodes: [
-          commentNode(1, [
-            {
-              content: 'THUMBS_UP',
-              viewerHasReacted: true,
-              reactors: { totalCount: 3 },
-            },
-            {
-              content: 'THUMBS_DOWN',
-              viewerHasReacted: false,
-              reactors: { totalCount: 0 },
-            },
-            {
-              content: 'LAUGH',
-              viewerHasReacted: false,
-              reactors: { totalCount: 0 },
-            },
-            {
-              content: 'HOORAY',
-              viewerHasReacted: false,
-              reactors: { totalCount: 0 },
-            },
-            {
-              content: 'CONFUSED',
-              viewerHasReacted: false,
-              reactors: { totalCount: 0 },
-            },
-            {
-              content: 'HEART',
-              viewerHasReacted: false,
-              reactors: { totalCount: 1 },
-            },
-            {
-              content: 'ROCKET',
-              viewerHasReacted: false,
-              reactors: { totalCount: 0 },
-            },
-            {
-              content: 'EYES',
-              viewerHasReacted: false,
-              reactors: { totalCount: 0 },
-            },
-          ]),
-        ],
-      },
+    const request = jest.fn();
+    const { commentsByThread: results } = await fetchAllThreadsComments({
+      octokit: { request } as never,
+      threads: [
+        {
+          id: 'thread_1',
+          comments: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [
+              commentNode(1, [
+                {
+                  content: 'THUMBS_UP',
+                  viewerHasReacted: true,
+                  reactors: { totalCount: 3 },
+                },
+                {
+                  content: 'THUMBS_DOWN',
+                  viewerHasReacted: false,
+                  reactors: { totalCount: 0 },
+                },
+                {
+                  content: 'LAUGH',
+                  viewerHasReacted: false,
+                  reactors: { totalCount: 0 },
+                },
+                {
+                  content: 'HOORAY',
+                  viewerHasReacted: false,
+                  reactors: { totalCount: 0 },
+                },
+                {
+                  content: 'CONFUSED',
+                  viewerHasReacted: false,
+                  reactors: { totalCount: 0 },
+                },
+                {
+                  content: 'HEART',
+                  viewerHasReacted: false,
+                  reactors: { totalCount: 1 },
+                },
+                {
+                  content: 'ROCKET',
+                  viewerHasReacted: false,
+                  reactors: { totalCount: 0 },
+                },
+                {
+                  content: 'EYES',
+                  viewerHasReacted: false,
+                  reactors: { totalCount: 0 },
+                },
+              ]),
+            ],
+          },
+        },
+      ],
     });
 
-    expect(comments[0]?.reactions).toEqual([
+    expect(request).not.toHaveBeenCalled();
+    expect(results[0]?.[0]?.reactions).toEqual([
       { content: 'THUMBS_UP', count: 3, viewerHasReacted: true },
       { content: 'HEART', count: 1, viewerHasReacted: false },
     ]);
-  });
-
-  it('caps follow-up pagination at REVIEW_THREAD_COMMENTS_MAX_PAGES total pages', async () => {
-    const request = jest.fn().mockImplementation(async () => {
-      const call = request.mock.calls.length;
-      return {
-        data: {
-          data: {
-            node: {
-              comments: {
-                pageInfo: {
-                  hasNextPage: call < 20,
-                  endCursor: `c${call + 1}`,
-                },
-                nodes: [commentNode(call)],
-              },
-            },
-          },
-        },
-      };
-    });
-
-    const { comments, truncated } = await fetchAllThreadComments({
-      octokit: { request } as never,
-      threadId: 'thread_1',
-      initialConnection: {
-        pageInfo: { hasNextPage: true, endCursor: 'c0' },
-        nodes: [commentNode(0)],
-      },
-    });
-
-    // 1 initial page + at most 4 follow-up pages = 5 pages / 500 comments max.
-    expect(request).toHaveBeenCalledTimes(4);
-    expect(comments.map(c => c.databaseId)).toEqual([0, 1, 2, 3, 4]);
-    // Hitting the cap while GitHub still reports another page must be visible.
-    expect(truncated).toBe(true);
   });
 
   it('stops on a non-advancing cursor and on a null node', async () => {
@@ -253,45 +240,41 @@ describe('fetchAllThreadComments', () => {
         },
       },
     });
-    const stuckResult = await fetchAllThreadComments({
+    const stuckResult = await fetchAllThreadsComments({
       octokit: { request: stuckRequest } as never,
-      threadId: 'thread_1',
-      initialConnection: {
-        pageInfo: { hasNextPage: true, endCursor: 'c1' },
-        nodes: [commentNode(1)],
-      },
+      threads: [
+        {
+          id: 'thread_1',
+          comments: {
+            pageInfo: { hasNextPage: true, endCursor: 'c1' },
+            nodes: [commentNode(1)],
+          },
+        },
+      ],
     });
     expect(stuckRequest).toHaveBeenCalledTimes(1);
     expect(stuckResult.truncated).toBe(false);
-    expect(stuckResult.comments.map(c => c.databaseId)).toEqual([1, 2]);
+    expect(stuckResult.commentsByThread[0]?.map(c => c.databaseId)).toEqual([1, 2]);
 
     const nullRequest = jest.fn().mockResolvedValue({
       data: { data: { node: null } },
     });
-    const nullResult = await fetchAllThreadComments({
+    const nullResult = await fetchAllThreadsComments({
       octokit: { request: nullRequest } as never,
-      threadId: 'thread_1',
-      initialConnection: {
-        pageInfo: { hasNextPage: true, endCursor: 'c1' },
-        nodes: [commentNode(1)],
-      },
+      threads: [
+        {
+          id: 'thread_1',
+          comments: {
+            pageInfo: { hasNextPage: true, endCursor: 'c1' },
+            nodes: [commentNode(1)],
+          },
+        },
+      ],
     });
     expect(nullRequest).toHaveBeenCalledTimes(1);
     expect(nullResult.truncated).toBe(false);
-    expect(nullResult.comments.map(c => c.databaseId)).toEqual([1]);
+    expect(nullResult.commentsByThread[0]?.map(c => c.databaseId)).toEqual([1]);
   });
-});
-
-describe('fetchAllThreadsComments', () => {
-  function overflowThread(index: number) {
-    return {
-      id: `thread_${index}`,
-      comments: {
-        pageInfo: { hasNextPage: true, endCursor: `c_${index}` },
-        nodes: [commentNode(index * 10)],
-      },
-    };
-  }
 
   it('batches overflow threads into aliased GraphQL requests of at most 5 per request', async () => {
     const request = jest
@@ -334,36 +317,6 @@ describe('fetchAllThreadsComments', () => {
       expect(comments).toHaveLength(2);
       expect(comments[0]?.databaseId).toBe(index * 10);
     });
-  });
-
-  it('uses the single-thread follow-up query for a one-thread overflow batch', async () => {
-    const request = jest.fn().mockResolvedValue({
-      data: {
-        data: {
-          node: {
-            comments: {
-              pageInfo: { hasNextPage: false, endCursor: null },
-              nodes: [commentNode(2)],
-            },
-          },
-        },
-      },
-    });
-
-    const { commentsByThread: results, truncated } = await fetchAllThreadsComments({
-      octokit: { request } as never,
-      threads: [overflowThread(0)],
-    });
-
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(truncated).toBe(false);
-    const [, args] = request.mock.calls[0] as [
-      string,
-      { query: string; variables: Record<string, unknown> },
-    ];
-    expect(args.query).toBe(REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY_FOR_TEST);
-    expect(args.variables).toEqual({ threadId: 'thread_0', first: 100, after: 'c_0' });
-    expect(results[0]?.map(c => c.databaseId)).toEqual([0, 2]);
   });
 
   it('caps each overflow thread at 5 total pages even when GitHub reports more', async () => {

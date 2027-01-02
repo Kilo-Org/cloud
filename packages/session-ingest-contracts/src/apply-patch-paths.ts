@@ -1,4 +1,6 @@
 const APPLY_PATCH_FILE_HEADER_RE = /^\*\*\* (Add|Update|Delete) File: (.+?)\r?$/;
+const APPLY_PATCH_HEADER_RE =
+  /^[^\S\r\n\u2028\u2029]*(?:\*\*\* (?:(?:Add|Update|Delete) File: (.+)|Move to: (.+))|\*\*\* (Begin Patch|End Patch)[^\S\r\n\u2028\u2029]*)\r?$/gm;
 export type ApplyPatchFileHeader = { operation: 'add' | 'update' | 'delete'; path: string };
 export type ReadApplyPatchPathsOptions = {
   limit?: number;
@@ -48,26 +50,24 @@ export function readApplyPatchPaths(
     paths.push(path);
     return paths.length >= limit;
   };
-  for (let pos = 0, inEnvelope = !requireEnvelope; ;) {
-    const markerIndex = patchText.indexOf('***', pos);
-    if (markerIndex === -1) return requireEnvelope ? [] : paths;
-    const lineStart = patchText.lastIndexOf('\n', markerIndex - 1) + 1;
-    const nextNewline = patchText.indexOf('\n', markerIndex);
-    const line = patchText.slice(lineStart, nextNewline === -1 ? patchText.length : nextNewline);
-    pos = nextNewline === -1 ? patchText.length + 1 : nextNewline + 1;
-    if (requireEnvelope) {
-      const marker = readApplyPatchEnvelopeMarker(line);
-      if (marker === 'begin') inEnvelope = true;
-      else if (inEnvelope) {
-        if (marker === 'end') return paths;
-        const headerPath = readApplyPatchFileHeader(line)?.path;
-        const path = headerPath ?? (includeMoveTo ? readApplyPatchMoveHeader(line) : null);
-        if (path && paths.length < limit) record(path);
-      }
+  let inEnvelope = false;
+  for (const match of patchText.matchAll(APPLY_PATCH_HEADER_RE)) {
+    const marker = match[3];
+    if (marker) {
+      if (!requireEnvelope) continue;
+      if (marker === 'Begin Patch') inEnvelope = true;
+      else if (inEnvelope) return paths;
       continue;
     }
-    const headerPath = readApplyPatchFileHeader(line)?.path;
-    const path = headerPath ?? (includeMoveTo ? readApplyPatchMoveHeader(line) : null);
-    if (path && record(path)) return paths;
+    if (requireEnvelope && !inEnvelope) continue;
+    if (match[2] !== undefined && !includeMoveTo) continue;
+    const path = match[1] ?? match[2] ?? '';
+    if (!path) continue;
+    if (requireEnvelope) {
+      if (paths.length < limit) record(path);
+    } else if (record(path)) {
+      return paths;
+    }
   }
+  return requireEnvelope ? [] : paths;
 }

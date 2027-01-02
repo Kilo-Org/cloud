@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  readApplyPatchPaths,
   readToolDetailMarker,
   TOOL_DETAIL_MARKER_FIELD,
   TOOL_DISPLAY_PROJECTION_VERSION,
@@ -236,6 +237,53 @@ describe('projectToolPartForDisplay', () => {
     expect(paths).toHaveLength(200);
     expect(paths?.[199]).toBe('src/last.ts');
     expect(paths).not.toContain(overlong);
+  });
+
+  it('stops reading apply_patch headers once the limit is reached', () => {
+    const paths = Array.from({ length: 500 }, (_, i) => `src/f${i}.ts`);
+    let headersRead = 0;
+    const patchText = {
+      matchAll() {
+        let index = 0;
+        return (function* () {
+          while (index < paths.length) {
+            const path = paths[index++]!;
+            headersRead++;
+            yield ['', path] as unknown as RegExpMatchArray;
+          }
+        })();
+      },
+    } as unknown as string;
+
+    expect(readApplyPatchPaths(patchText, { limit: 200 })).toEqual(paths.slice(0, 200));
+    expect(headersRead).toBe(200);
+  });
+
+  it('ignores envelope markers when the envelope is not required', () => {
+    const patchText = [
+      '*** Begin Patch',
+      '*** Add File: src/a.ts',
+      '*** End Patch',
+      '*** Add File: src/b.ts',
+    ].join('\n');
+    expect(readApplyPatchPaths(patchText)).toEqual(['src/a.ts', 'src/b.ts']);
+  });
+
+  it('accepts indented apply_patch headers, move-to lines, and envelope markers', () => {
+    const patchText = [
+      '  *** Begin Patch  ',
+      '    *** Add File: src/a.ts',
+      '*** Update File: src/b.ts',
+      '  *** Move to: src/c.ts',
+      '  *** End Patch  ',
+    ].join('\n');
+    expect(readApplyPatchPaths(patchText)).toEqual(['src/a.ts', 'src/b.ts', 'src/c.ts']);
+    expect(readApplyPatchPaths(patchText, { requireEnvelope: true, includeMoveTo: false })).toEqual(
+      ['src/a.ts', 'src/b.ts']
+    );
+    expect(readApplyPatchPaths('  *** Add File: src/d.ts')).toEqual(['src/d.ts']);
+    expect(readApplyPatchPaths('  *** Move to: ')).toEqual([]);
+    expect(readApplyPatchPaths('*** Move to:')).toEqual([]);
   });
 
   it('caps apply_patch summary paths at the summary limit', () => {

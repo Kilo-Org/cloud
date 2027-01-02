@@ -97,6 +97,7 @@ const STARTUP_FAILURE_RETRY_MIGRATION_AT = 1797065220349;
 const WORKSPACE_SCM_GRANT_MIGRATION_AT = 1797453917992;
 const SANDBOX_PROCESS_AND_ORPHAN_INDEXES_MIGRATION_AT = 1797638400000;
 const ORPHAN_SIZE_BYTES_MIGRATION_AT = 1797724800000;
+const ORPHAN_RESERVATION_EXPIRES_AT_MIGRATION_AT = 1797811200000;
 
 const OLD_FOUR_MIGRATIONS = {
   journal: {
@@ -246,6 +247,7 @@ describe('sandbox control V2 consolidated migrations', () => {
       expect(columnSignatures(db, 'workspace_artifact_orphans')).toEqual([
         { name: 'object_key', type: 'text', notnull: 1, dflt_value: null, pk: 1 },
         { name: 'queued_at', type: 'integer', notnull: 1, dflt_value: null, pk: 0 },
+        { name: 'reservation_expires_at', type: 'integer', notnull: 0, dflt_value: null, pk: 0 },
         { name: 'size_bytes', type: 'integer', notnull: 1, dflt_value: '0', pk: 0 },
       ]);
       expect(columnSignatures(db, 'network_secret_snapshots')).toEqual([
@@ -325,6 +327,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: WORKSPACE_SCM_GRANT_MIGRATION_AT },
         { hash: '', created_at: SANDBOX_PROCESS_AND_ORPHAN_INDEXES_MIGRATION_AT },
         { hash: '', created_at: ORPHAN_SIZE_BYTES_MIGRATION_AT },
+        { hash: '', created_at: ORPHAN_RESERVATION_EXPIRES_AT_MIGRATION_AT },
       ]);
       expect(db.all<{ name: string }>(sql`PRAGMA index_list(sandbox_processes)`)).toEqual(
         expect.arrayContaining([
@@ -341,6 +344,10 @@ describe('sandbox control V2 consolidated migrations', () => {
         expect.arrayContaining([
           expect.objectContaining({
             name: 'workspace_artifact_orphans_queued_at_object_key_idx',
+          }),
+          expect.objectContaining({
+            name: 'workspace_artifact_orphans_reservation_expires_at_idx',
+            partial: 1,
           }),
         ])
       );
@@ -393,6 +400,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: WORKSPACE_SCM_GRANT_MIGRATION_AT },
         { hash: '', created_at: SANDBOX_PROCESS_AND_ORPHAN_INDEXES_MIGRATION_AT },
         { hash: '', created_at: ORPHAN_SIZE_BYTES_MIGRATION_AT },
+        { hash: '', created_at: ORPHAN_RESERVATION_EXPIRES_AT_MIGRATION_AT },
       ]);
       expect(db.select().from(scopeGrants).all()).toEqual([]);
       expect(columnSignatures(db, 'allocation')).toEqual(EXPECTED_ALLOCATION_COLUMNS);

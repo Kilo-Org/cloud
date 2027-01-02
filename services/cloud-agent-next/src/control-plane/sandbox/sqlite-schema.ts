@@ -99,12 +99,17 @@ export const workspaceArtifactOrphans = sqliteTable(
     object_key: text('object_key').primaryKey(),
     size_bytes: integer('size_bytes').notNull().default(0),
     queued_at: integer('queued_at').notNull(),
+    /** Upload reservation expiry; null means a queued orphan without an in-flight upload. */
+    reservation_expires_at: integer('reservation_expires_at'),
   },
   table => [
     index('workspace_artifact_orphans_queued_at_object_key_idx').on(
       table.queued_at,
       table.object_key
     ),
+    index('workspace_artifact_orphans_reservation_expires_at_idx')
+      .on(table.reservation_expires_at)
+      .where(sql`${table.reservation_expires_at} IS NOT NULL`),
   ]
 );
 

@@ -6,14 +6,7 @@
  * carries a `kc-*` class that the dark palette below overrides.
  */
 
-export function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
+export { escapeHtml } from './auth/signin-page';
 
 // Transactional emails carry a light-mode design system with inline colors, so
 // clients that transform colors for dark mode would end up with unreadable

@@ -22,23 +22,45 @@ const FEATURE: FeatureValue = 'mobile-chat';
 
 /**
  * Yields the body as text, in the pieces it arrives in. The reader is released
- * whether the stream ended, failed, or the caller stopped listening: a lock
- * left behind holds the connection open for the life of the app.
+ * whether the stream ended, failed, or the caller stopped listening, and an
+ * abandoned body is cancelled so its connection is not held open for the life
+ * of the app.
  */
 async function* decoded(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
+  let finished = false;
+  let reading = false;
   try {
     for (;;) {
+      reading = true;
       // eslint-disable-next-line no-await-in-loop -- a stream is read one chunk after the previous one, which is the whole point
-      const { done, value } = await reader.read();
-      if (done) {
+      const result = await reader.read();
+      reading = false;
+      if (result.done) {
+        finished = true;
         return;
       }
-      yield decoder.decode(value, { stream: true });
+      yield decoder.decode(result.value, { stream: true });
     }
+  } catch (error) {
+    if (reading) {
+      finished = true;
+    }
+    throw error;
   } finally {
-    reader.releaseLock();
+    try {
+      if (!finished) {
+        try {
+          await reader.cancel();
+        } catch {
+          // The stream may already be errored or torn down. Cancellation is
+          // best-effort cleanup and must not replace the caller's outcome.
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
   }
 }
 
@@ -47,6 +69,7 @@ export const chatFetch: FetchLike = async (url, request) => {
     method: request.method,
     headers: { ...request.headers, [FEATURE_HEADER]: FEATURE },
     body: request.body,
+    ...(request.redirect === undefined ? {} : { redirect: request.redirect }),
     ...(request.credentials === undefined ? {} : { credentials: request.credentials }),
     // The runtime's own signal type. Dropping it would leave a stopped answer
     // still arriving, and still being paid for, at the provider.

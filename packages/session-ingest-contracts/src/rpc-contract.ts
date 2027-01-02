@@ -1066,10 +1066,7 @@ export type SessionDiffRead = z.infer<typeof sessionDiffReadSchema>;
 
 export const sessionDiffResponseSchema = z.object({
   success: z.literal(true),
-  // The web client historically accepted responses without the session id;
-  // keep the shared schema parseable for that shape. Mobile still requires the
-  // id to match the requested session.
-  kiloSessionId: z.string().optional(),
+  kiloSessionId: z.string(),
   diff: sessionDiffReadSchema,
 });
 export type SessionDiffResponse = z.infer<typeof sessionDiffResponseSchema>;

@@ -1591,6 +1591,42 @@ test('string literals containing comment markers do not hide later imports or re
   }
 });
 
+test('scanner handles regex literals and JSX text apostrophes before imports and requires', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-graph-literals-'));
+  const savedGuards = [...WEB_SOURCE_GUARD_TESTS];
+  try {
+    WEB_SOURCE_GUARD_TESTS.splice(
+      0,
+      WEB_SOURCE_GUARD_TESTS.length,
+      ...Array.from({ length: 28 }, (_, index) => `apps/web/src/guard-${index}.test.ts`)
+    );
+    buildRelatedWebRepo(root, {
+      'apps/web/src/lib/scanner-leaf.ts': 'export const scannerLeaf = 1;\n',
+      // An apostrophe in JSX text must terminate at the newline; otherwise a
+      // later `it's` closes the phantom string and the following `/*` is stripped.
+      'apps/web/src/lib/jsx-apostrophe.test.tsx':
+        "const view = <p>Don't</p>;\nconst marker = \"it's /*\";\nimport { scannerLeaf } from './scanner-leaf';\nexport const test = view ?? marker ?? scannerLeaf;\n",
+      // A quote in a regex literal must not open a string that exposes `/*`.
+      'apps/web/src/lib/regex-quote.test.ts':
+        'const pattern = /foo"bar/;\nconst marker = "/*";\nimport { scannerLeaf } from \'./scanner-leaf\';\nexport const test = pattern ?? marker ?? scannerLeaf;\n',
+      // Escaped regex tokens must not be treated as a block comment before a require.
+      'apps/web/src/lib/regex-comment-token.test.ts':
+        "const pattern = /\\/\\*/;\nconst loaded = require('./scanner-leaf');\nexport const test = pattern ?? loaded;\n",
+    });
+    const out = evaluateFilters({
+      changedFiles: ['apps/web/src/lib/scanner-leaf.ts'],
+      baseValid: true,
+      eventName: 'pull_request',
+      repoDir: root,
+    });
+    // 28 guards + all three literal-bearing tests = 31 -> 4; losing any drops to 2.
+    assert.equal(out.web_test_shard_count, '4');
+  } finally {
+    WEB_SOURCE_GUARD_TESTS.splice(0, WEB_SOURCE_GUARD_TESTS.length, ...savedGuards);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('reverse-import graph follows export stars, dynamic imports, requires, index barrels, Jest mappings, and cross-root edges', () => {
   const root = mkdtempSync(join(tmpdir(), 'related-web-graph-forms-'));
   const savedGuards = [...WEB_SOURCE_GUARD_TESTS];

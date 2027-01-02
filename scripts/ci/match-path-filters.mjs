@@ -110,15 +110,61 @@ const RELATED_WEB_HEAVY_TEST_WEIGHT = 3;
 // classified consistently as test files.
 const RELATED_WEB_TEST_FILE_RE = /\.test\.[cm]?[jt]sx?$/;
 
-// Strip real comments while skipping string and template literals so a `/*` or
-// `//` inside a literal cannot hide a later import. Template `${...}` expressions
-// are cleaned recursively; all non-comment text is preserved for extraction.
+// Strip real comments while skipping string, template, and regex literals so a
+// `/*` or `//` inside a literal cannot hide a later import. JSX text apostrophes
+// end their string scan at the newline; template `${...}` expressions are
+// cleaned recursively; all non-comment text is preserved for extraction.
 const stripRelatedWebComments = text => {
+  const identifierChar = code =>
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code === 36;
+  const regexPrefixKeywords = new Set([
+    'return',
+    'case',
+    'throw',
+    'yield',
+    'await',
+    'typeof',
+    'void',
+    'delete',
+    'in',
+    'of',
+    'else',
+    'do',
+  ]);
+  const regexPrefixTokens = new Set([
+    'start',
+    '=',
+    '(',
+    '[',
+    ',',
+    ':',
+    ';',
+    '!',
+    '&',
+    '|',
+    '?',
+    '{',
+    '}',
+    '~',
+    '^',
+    '+',
+    '-',
+    '*',
+    '%',
+    '<',
+    '>',
+  ]);
+  const canStartRegex = token => regexPrefixTokens.has(token) || regexPrefixKeywords.has(token);
   const clean = (start, stopAtBrace) => {
     let output = '';
     let segmentStart = start;
     let index = start;
     let braceDepth = 0;
+    let lastToken = 'start';
     while (index < text.length) {
       const char = text[index];
       if (stopAtBrace && char === '}' && braceDepth === 0) {
@@ -129,12 +175,21 @@ const stripRelatedWebComments = text => {
         const quote = char;
         index += 1;
         while (index < text.length) {
-          if (text[index] === '\\') index += 2;
-          else if (text[index] === quote) {
+          const inner = text[index];
+          if (inner === '\\') {
+            index += 2;
+            continue;
+          }
+          // Valid '...' / "..." strings cannot span an unescaped newline; a
+          // JSX text apostrophe stops here instead of swallowing later lines.
+          if (inner === '\n') break;
+          if (inner === quote) {
             index += 1;
             break;
-          } else index += 1;
+          }
+          index += 1;
         }
+        lastToken = 'value';
         continue;
       }
       if (char === '`') {
@@ -158,29 +213,82 @@ const stripRelatedWebComments = text => {
           }
           index += 1;
         }
+        lastToken = 'value';
         continue;
       }
-      if (char === '/' && text[index + 1] === '/') {
-        output += `${text.slice(segmentStart, index)} `;
-        index += 2;
-        while (index < text.length && text[index] !== '\n') index += 1;
-        segmentStart = index;
-        continue;
-      }
-      if (char === '/' && text[index + 1] === '*') {
-        output += `${text.slice(segmentStart, index)} `;
-        index += 2;
-        while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) {
-          index += 1;
+      if (char === '/') {
+        const next = text[index + 1];
+        if (next === '/') {
+          output += `${text.slice(segmentStart, index)} `;
+          index += 2;
+          while (index < text.length && text[index] !== '\n') index += 1;
+          segmentStart = index;
+          continue;
         }
-        index = Math.min(index + 2, text.length);
-        segmentStart = index;
+        if (next === '*') {
+          output += `${text.slice(segmentStart, index)} `;
+          index += 2;
+          while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) {
+            index += 1;
+          }
+          index = Math.min(index + 2, text.length);
+          segmentStart = index;
+          continue;
+        }
+        if (canStartRegex(lastToken)) {
+          let cursor = index + 1;
+          let inClass = false;
+          let closed = false;
+          while (cursor < text.length && text[cursor] !== '\n') {
+            const inner = text[cursor];
+            if (inner === '\\') {
+              if (text[cursor + 1] === '\n') break;
+              cursor += 2;
+              continue;
+            }
+            if (inner === '[') inClass = true;
+            else if (inner === ']') inClass = false;
+            else if (inner === '/' && !inClass) {
+              cursor += 1;
+              closed = true;
+              break;
+            }
+            cursor += 1;
+          }
+          if (closed) {
+            index = cursor;
+            lastToken = 'value';
+            continue;
+          }
+        }
+        index += 1;
+        lastToken = '/';
+        continue;
+      }
+      if (identifierChar(text.charCodeAt(index))) {
+        let cursor = index;
+        while (cursor < text.length && identifierChar(text.charCodeAt(cursor))) cursor += 1;
+        const word = text.slice(index, cursor);
+        lastToken = regexPrefixKeywords.has(word) ? word : 'value';
+        index = cursor;
+        continue;
+      }
+      if (
+        char === ' ' ||
+        char === '\n' ||
+        char === '\r' ||
+        char === '\t' ||
+        char === '\f' ||
+        char === '\v'
+      ) {
+        index += 1;
         continue;
       }
       if (stopAtBrace) {
         if (char === '{') braceDepth += 1;
         else if (char === '}') braceDepth -= 1;
       }
+      lastToken = char;
       index += 1;
     }
     output += text.slice(segmentStart, index);

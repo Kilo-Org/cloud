@@ -1542,8 +1542,8 @@ test('duration packing covers each part once within the cap and its family', () 
 
   assert.deepEqual([...CLOUD_AGENT_FULL_ROWS], fullRows);
   // The pairing target bounds multi-part rows; the longest single part
-  // (other, 50s) runs alone and sets the full-plan ceiling.
-  assert.equal(Math.max(...fullRows.map(row => cloudAgentRowSeconds(row))), 50);
+  // (wrapper-other-2, 42s) runs alone and sets the full-plan ceiling.
+  assert.equal(Math.max(...fullRows.map(row => cloudAgentRowSeconds(row))), 42);
   assert.ok(
     fullRows.every(row => {
       const members = row.split('+');

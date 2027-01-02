@@ -88,16 +88,10 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Record<string, string>;
   const pressMarker = {
     actionKey: COPY.widgetPressActionKey ?? 'pendingAction',
-    approvalKey: COPY.widgetPressApprovalKey ?? 'pendingApprovalKey',
     actionAtKey: COPY.widgetPressActionAtKey ?? 'pendingActionAt',
     approve: COPY.widgetApproveAction ?? 'approve',
     newAgent: COPY.widgetNewAgentAction ?? 'new-agent',
   };
-  const approvePress = (approvalKey?: string | null) => ({
-    [pressMarker.actionKey]: pressMarker.approve,
-    [pressMarker.approvalKey]: approvalKey ?? undefined,
-    [pressMarker.actionAtKey]: Date.now(),
-  });
   const createPress = () => ({
     [pressMarker.actionKey]: pressMarker.newAgent,
     [pressMarker.actionAtKey]: Date.now(),
@@ -477,8 +471,6 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
       ? props.actions?.newAgent === true
       : // eslint-disable-next-line typescript-eslint/no-unnecessary-boolean-literal-compare -- the widget process reads raw app-group JSON, not the typed props vitest renders
         (status === 'content' || status === 'empty') && home.canCreate === true;
-  const approvalKey = home === undefined ? null : safeText(home.approvalKey);
-  const canApprove = content && home?.canApprove === true && approvalKey !== null;
   const large = family === 'systemLarge';
   const wide = family === 'systemMedium';
   const WidgetButton = Button as (props: WidgetButtonProps) => React.JSX.Element;
@@ -609,44 +601,6 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
       ]}
     />
   );
-  const pill = (label: string, fill: string, color: string) => (
-    <Text
-      modifiers={[
-        scaledFont(12, 'semibold'),
-        lineLimit(1),
-        foregroundStyle(monochrome ? palette.fg : color),
-        fixedSize({ horizontal: true, vertical: false }),
-        padding({ horizontal: 14 }),
-        frame({ minWidth: 86 }),
-        frame({ height: 24 }),
-        background(monochrome ? monochromeFill : fill, shapes.capsule()),
-      ]}
-    >
-      {label}
-    </Text>
-  );
-  const approveButton = (child: React.JSX.Element) => (
-    <WidgetButton
-      openAppWhenRun
-      modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
-      onPress={() => approvePress(approvalKey)}
-    >
-      {child}
-    </WidgetButton>
-  );
-  let approveControl: React.JSX.Element | null = null;
-  if (feedback === 'approving') {
-    approveControl =
-      wide || large
-        ? pill(COPY.approving ?? 'Approving…', palette.secondary, palette.muted)
-        : circleGlyph('ellipsis', 13, palette.secondary, palette.muted);
-  } else if (canApprove) {
-    approveControl = approveButton(
-      wide || large
-        ? pill(COPY.approve ?? 'Approve', palette.primary, palette.primaryFg)
-        : circleGlyph('checkmark', 12, palette.primary, palette.primaryFg)
-    );
-  }
   const createButton = (child: React.JSX.Element) => (
     <WidgetButton
       openAppWhenRun
@@ -664,16 +618,14 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
     <HStack alignment="center" spacing={0} modifiers={[frame({ height: 24 })]}>
       {logo(24, monochrome)}
       <Spacer minLength={8} />
-      <HStack
-        spacing={0}
+      <Spacer
+        minLength={0}
         modifiers={[
           wide || large ? frame({ minWidth: 86 }) : frame({ width: 24 }),
           frame({ height: 24 }),
           padding({ trailing: 4 }),
         ]}
-      >
-        {approveControl}
-      </HStack>
+      />
       <HStack spacing={0} modifiers={[frame({ width: 24, height: 24 })]}>
         {headerCreate ? createButton(circleGlyph('plus', 14, palette.secondary, palette.fg)) : null}
       </HStack>

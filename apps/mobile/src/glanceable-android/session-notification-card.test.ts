@@ -4,6 +4,7 @@ import {
   SESSION_CARD_QUIET_AFTER_MS,
   type SessionLiveActivityContentState,
 } from '@kilocode/notifications/schemas';
+import { SESSION_LIVE_COMMAND_LIMIT } from '@kilocode/session-ingest-contracts/session-live-summary';
 
 import { i18n } from '@/i18n';
 import { lightColors } from '@/lib/hooks/theme-colors.generated';
@@ -100,6 +101,47 @@ describe('buildSessionNotificationCard', () => {
     const card = buildSessionNotificationCard(content({}), SCOPE);
 
     expect(card).toMatchObject({ text: i18n.t('common.working'), quietAtMs: 0, quietText: null });
+  });
+
+  it('offers Approve when the full permission command fits', () => {
+    const approvalKey = 'a'.repeat(64);
+    const card = buildSessionNotificationCard(
+      content({
+        statusKind: 'needsInput',
+        statusSince: '2026-10-12T10:16:00.000Z',
+        awaitingPermission: true,
+        approvalKey,
+        permissionCommand: 'pnpm test',
+      }),
+      SCOPE
+    );
+
+    expect(card.approveLabel).toBe(i18n.t('common.approve'));
+    expect(card.approvalKey).toBe(approvalKey);
+    expect(card.openUrl).toBe('kiloapp:///cloud/sessions/session-1');
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['blank', '   '],
+    ['ellipsis-truncated', `${'x'.repeat(SESSION_LIVE_COMMAND_LIMIT - 1)}\u2026`],
+    ['limit-length', 'x'.repeat(SESSION_LIVE_COMMAND_LIMIT)],
+  ])('offers no Approve when the permission command is %s', (_label, permissionCommand) => {
+    const approvalKey = 'a'.repeat(64);
+    const card = buildSessionNotificationCard(
+      content({
+        statusKind: 'needsInput',
+        statusSince: '2026-10-12T10:16:00.000Z',
+        awaitingPermission: true,
+        approvalKey,
+        permissionCommand,
+      }),
+      SCOPE
+    );
+
+    expect(card.approveLabel).toBeNull();
+    expect(card.approvalKey).toBe(approvalKey);
+    expect(card.openUrl).toBe('kiloapp:///cloud/sessions/session-1');
   });
 
   it('names the absolute wait time on a Needs input card and draws no system time', () => {

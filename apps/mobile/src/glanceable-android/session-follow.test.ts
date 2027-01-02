@@ -140,7 +140,7 @@ describe('followSession', () => {
     expect(isSessionFollowed('session-1')).toBe(true);
   });
 
-  it('shows Approve only for a permission wait that carries a key', async () => {
+  it('shows Approve only for a permission wait that carries a key and full command', async () => {
     followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
     expect(lastCard()).toMatchObject({ approveLabel: null });
 
@@ -154,7 +154,20 @@ describe('followSession', () => {
       approvalKey: 'b'.repeat(64),
       updatedAt: '2026-10-12T10:01:00.000Z',
     });
-    expect(lastCard()).toMatchObject({ approveLabel: 'Approve', approvalKey: 'b'.repeat(64) });
+    expect(lastCard()).toMatchObject({ approveLabel: null, approvalKey: 'b'.repeat(64) });
+
+    await applySessionLiveUpdate('update', {
+      sessionId: 'session-1',
+      title: 'Migrate the billing webhooks',
+      statusKind: 'needsInput',
+      statusSince: '2026-10-12T09:55:00.000Z',
+      scheduledAt: null,
+      awaitingPermission: true,
+      approvalKey: 'c'.repeat(64),
+      permissionCommand: 'pnpm test',
+      updatedAt: '2026-10-12T10:02:00.000Z',
+    });
+    expect(lastCard()).toMatchObject({ approveLabel: 'Approve', approvalKey: 'c'.repeat(64) });
   });
 
   it('second follow and a refusal change nothing', () => {
@@ -337,7 +350,7 @@ describe('syncFollowedSessionCards', () => {
     });
   });
 
-  it('preserves a restored card approval key while the tray row still waits', () => {
+  it('preserves a restored card approval key without offering a blind Approve', () => {
     mocks.getStoredSessionCards.mockReturnValue([
       {
         sessionId: 'session-1',
@@ -355,7 +368,7 @@ describe('syncFollowedSessionCards', () => {
     );
 
     expect(lastCard()).toMatchObject({
-      approveLabel: 'Approve',
+      approveLabel: null,
       approvalKey: 'f'.repeat(64),
     });
   });
@@ -387,7 +400,7 @@ describe('syncFollowedSessionCards', () => {
     expect(lastCard()).toMatchObject({ approveLabel: null, approvalKey: null });
   });
 
-  it('shows a distinct restored approval that arrives after an earlier one was answered', async () => {
+  it('keeps a distinct restored approval key without offering a blind Approve', async () => {
     const clearedKey = 'f'.repeat(64);
     const nextKey = 'a'.repeat(64);
     const stored = {
@@ -409,7 +422,7 @@ describe('syncFollowedSessionCards', () => {
       NOW + 60_000
     );
 
-    expect(lastCard()).toMatchObject({ approveLabel: 'Approve', approvalKey: nextKey });
+    expect(lastCard()).toMatchObject({ approveLabel: null, approvalKey: nextKey });
   });
 
   it('does not revive a cleared approval after a failed repost restores the old card', async () => {

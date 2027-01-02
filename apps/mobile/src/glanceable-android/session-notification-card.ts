@@ -3,6 +3,7 @@ import {
   SESSION_CARD_QUIET_AFTER_MS,
   type SessionLiveActivityContentState,
 } from '@kilocode/notifications/schemas';
+import { SESSION_LIVE_COMMAND_LIMIT } from '@kilocode/session-ingest-contracts/session-live-summary';
 
 import { formatSessionTotalCost } from '@/components/agents/session-list-helpers';
 import { i18n } from '@/i18n';
@@ -164,7 +165,13 @@ export function buildSessionNotificationCard(
       ? parseTimestamp(content.scheduledAt).getTime()
       : statusSince;
   const waiting = content.statusKind === 'needsInput';
-  const canApprove = waiting && content.awaitingPermission && content.approvalKey !== null;
+  const command = (content.permissionCommand ?? '').trim();
+  const hasFullCommand =
+    command.length > 0 &&
+    command.length < SESSION_LIVE_COMMAND_LIMIT &&
+    !command.endsWith('\u2026');
+  const canApprove =
+    waiting && content.awaitingPermission && content.approvalKey !== null && hasFullCommand;
   const timed = content.statusKind === 'running' && Number.isFinite(statusSince);
   return {
     sessionId: content.sessionId,

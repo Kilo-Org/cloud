@@ -54,7 +54,6 @@ export function cardFor(
         )
       : terminalNotificationContent(terminalText);
   const actions = buildNotificationActions(getWaitingAsk(), translate);
-  const offersApprove = terminalText === undefined && !action.approving;
   return {
     title: content.title,
     text: content.text,
@@ -63,12 +62,12 @@ export function cardFor(
     compactText: content.compactText,
     openLabel: actions.openLabel,
     openUrl: actions.openUrl,
-    // A terminal card has nothing to answer, even if a background delivery left
-    // an ask recorded, and an answer in flight cannot be sent twice. Open
-    // remains the route back; Approve disappears.
-    approveLabel: offersApprove ? actions.approveLabel : null,
-    approveSessionId: offersApprove ? actions.approveSessionId : null,
-    approvePermissionId: offersApprove ? actions.approvePermissionId : null,
+    // The aggregate card never displays the waiting session or permission, so
+    // Approve is never offered here. Open remains the route back to review and
+    // confirm the request in the app.
+    approveLabel: null,
+    approveSessionId: null,
+    approvePermissionId: null,
     newAgentLabel: content.offersNewAgent ? translate('glanceable.newAgent') : null,
     newAgentUrl: LAUNCHER_NEW_AGENT_URL,
   };

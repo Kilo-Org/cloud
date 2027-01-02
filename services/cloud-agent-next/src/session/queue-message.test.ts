@@ -990,6 +990,43 @@ describe('required runtime authorization without a caller credential', () => {
     expect(stub.send).toHaveBeenCalledOnce();
   });
 
+  it('forwards the confirmed active authorization id to model preflight', async () => {
+    const { env } = envWithAuthState({ state: 'active', id: 'authorization-1' });
+    await expect(
+      preflightAndQueuePromptMessage(
+        promptInput,
+        { env, userId: 'user_abc', requireRuntimeAuthorization: true },
+        'workspace_session_callback'
+      )
+    ).resolves.toMatchObject({ delivery: 'queued' });
+    expect(preflightExistingPromptModel).toHaveBeenCalledWith(
+      expect.objectContaining({ activeRuntimeAuthorizationId: 'authorization-1' })
+    );
+  });
+
+  it('omits the active authorization id for legacy and id-less statuses', async () => {
+    const legacy = envWithAuthState({ state: 'legacy' });
+    await preflightAndQueuePromptMessage(
+      promptInput,
+      { env: legacy.env, userId: 'user_abc', requireRuntimeAuthorization: true },
+      'workspace_session_callback'
+    );
+    expect(vi.mocked(preflightExistingPromptModel).mock.calls.at(-1)?.[0]).not.toHaveProperty(
+      'activeRuntimeAuthorizationId'
+    );
+
+    vi.mocked(preflightExistingPromptModel).mockClear();
+    const activeWithoutId = envWithAuthState({ state: 'active' });
+    await preflightAndQueuePromptMessage(
+      promptInput,
+      { env: activeWithoutId.env, userId: 'user_abc', requireRuntimeAuthorization: true },
+      'workspace_session_callback'
+    );
+    expect(vi.mocked(preflightExistingPromptModel).mock.calls.at(-1)?.[0]).not.toHaveProperty(
+      'activeRuntimeAuthorizationId'
+    );
+  });
+
   it('admits a legacy credential-compatibility authorization', async () => {
     const { env, stub } = envWithAuthState({ state: 'legacy' });
     await expect(

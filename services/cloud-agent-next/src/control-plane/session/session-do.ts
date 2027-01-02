@@ -3843,18 +3843,23 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     admittedIssuer?: 'legacy' | 'uts'
   ): Promise<string | null> {
     const target = RuntimeTokenDestinationSchema.optional().parse(destination);
-    const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
-      (error: unknown) => {
+    const loadSigningValue = async (): Promise<string> => {
+      const signingValue = await readCloudAgentNextSecret(
+        this.env,
+        'NEXTAUTH_SECRET',
+        this.ctx
+      ).catch((error: unknown) => {
         if (secretReadFailure(error)?.retryable) throw error;
         return null;
-      }
-    );
-    if (!secret) throw new Error('NEXTAUTH_SECRET is not configured on the worker');
-    return await this.getStoredRuntimeToken(secret, target, undefined, admittedIssuer);
+      });
+      if (!signingValue) throw new Error('NEXTAUTH_SECRET is not configured on the worker');
+      return signingValue;
+    };
+    return await this.getStoredRuntimeToken(loadSigningValue, target, undefined, admittedIssuer);
   }
 
   private async getStoredRuntimeToken(
-    secret: string,
+    signingValue: string | (() => Promise<string>),
     destination: RuntimeTokenDestination | undefined,
     beforeRenew?: () => Promise<boolean>,
     admittedIssuer?: 'legacy' | 'uts'
@@ -3919,10 +3924,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(updated));
         this.metadata = updated;
       },
-      renew: authorization =>
-        renewRuntimeAuthorization({
+      renew: async authorization => {
+        const resolvedSigningValue =
+          typeof signingValue === 'function' ? await signingValue() : signingValue;
+        return renewRuntimeAuthorization({
           authorization,
-          secret,
+          secret: resolvedSigningValue,
           connectionString: this.env.HYPERDRIVE.connectionString,
           audienceMode: 'per-destination',
           onBindingRejected: reason =>
@@ -3931,7 +3938,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
               'binding_check',
               reason
             ),
-        }),
+        });
+      },
     });
   }
 

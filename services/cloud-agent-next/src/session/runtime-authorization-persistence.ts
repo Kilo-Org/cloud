@@ -119,6 +119,42 @@ export function hasModernRuntimeAuthorization(metadata: SessionMetadata): boolea
   return tokenHasRuntimeAuthorizationClaim(metadata.auth.kilocodeToken);
 }
 
+/**
+ * The stored value for one destination when it can be reused without renewal:
+ * outside the renewal window, within an optional delegation deadline, and
+ * bound to the authorization and audience requested. Worker preflight and DO
+ * renewal share these rules so a skipped renewal is always the same decision.
+ */
+export function reusableStoredRuntimeToken(input: {
+  metadata: SessionMetadata;
+  authorizationId: string;
+  destination: RuntimeTokenDestination;
+  /** The stored delegation deadline, when the caller read it from the record. */
+  delegationExpiresAtMs?: number;
+  now?: number;
+}): string | null {
+  const now = input.now ?? Date.now();
+  const auth = input.metadata.auth;
+  // Metadata without `runtimeTokens` holds one value for every destination from
+  // before per-destination entries existed; it is reused only when its audience
+  // fits the requested destination.
+  const token = auth.runtimeTokens ? auth.runtimeTokens[input.destination] : auth.kilocodeToken;
+  const decoded = token ? jwt.decode(token) : null;
+  if (
+    typeof decoded === 'object' &&
+    decoded !== null &&
+    typeof decoded.exp === 'number' &&
+    decoded.exp * 1000 > now + RUNTIME_TOKEN_RENEWAL_WINDOW_MS &&
+    (input.delegationExpiresAtMs === undefined ||
+      decoded.exp * 1000 <= input.delegationExpiresAtMs) &&
+    runtimeAuthorizationId(decoded.runtimeAuthorization) === input.authorizationId &&
+    isRuntimeTokenAudience(decoded.aud, input.destination)
+  ) {
+    return token ?? null;
+  }
+  return null;
+}
+
 export type RuntimeAuthorizationRecoveryState = {
   state: 'legacy' | 'revoked' | 'active' | 'expired';
   id?: string;
@@ -220,23 +256,14 @@ export async function renewStoredRuntimeAuthorization(input: {
     );
     throw new RuntimeTokenDestinationRequiredError();
   }
-  const auth = metadata.auth;
-  // Metadata without `runtimeTokens` holds one token for every destination from
-  // before per-destination tokens existed; it is reused only when its audience
-  // fits the requested destination.
-  const token = auth.runtimeTokens ? auth.runtimeTokens[destination] : auth.kilocodeToken;
-  const decoded = token ? jwt.decode(token) : null;
-  if (
-    typeof decoded === 'object' &&
-    decoded !== null &&
-    typeof decoded.exp === 'number' &&
-    decoded.exp * 1000 > now + RUNTIME_TOKEN_RENEWAL_WINDOW_MS &&
-    decoded.exp * 1000 <= Date.parse(authorization.data.delegationExpiresAt) &&
-    runtimeAuthorizationId(decoded.runtimeAuthorization) === authorization.data.id &&
-    isRuntimeTokenAudience(decoded.aud, destination)
-  ) {
-    return token ?? null;
-  }
+  const token = reusableStoredRuntimeToken({
+    metadata,
+    authorizationId: authorization.data.id,
+    destination,
+    delegationExpiresAtMs: Date.parse(authorization.data.delegationExpiresAt),
+    now,
+  });
+  if (token !== null) return token;
   if (input.beforeRenew && !(await input.beforeRenew())) return null;
   let postRenewalStateChanged = false;
   try {

@@ -23,14 +23,14 @@ assert(/^[a-f0-9]{32}$/.test(manifest.secretsStoreID), 'Secrets store ID');
 const api = operatorAPI(memoizeCredentials(() => resolveOperatorToken(manifest.wrangler)));
 const account = `/accounts/${manifest.accountID}`;
 if (mode === 'absent') {
-  const workers = await listWorkerScripts(api);
-  const buckets = await inventory(api, `${account}/r2/buckets`, result => result.buckets);
-  const hyperdrives = await inventory(api, `${account}/hyperdrive/configs`);
-  const secrets = await inventory(
-    api,
-    `${account}/secrets_store/stores/${manifest.secretsStoreID}/secrets`,
-    result => (Array.isArray(result) ? result : result.secrets)
-  );
+  const [workers, buckets, hyperdrives, secrets] = await Promise.all([
+    listWorkerScripts(api),
+    inventory(api, `${account}/r2/buckets`, result => result.buckets),
+    inventory(api, `${account}/hyperdrive/configs`),
+    inventory(api, `${account}/secrets_store/stores/${manifest.secretsStoreID}/secrets`, result =>
+      Array.isArray(result) ? result : result.secrets
+    ),
+  ]);
   assert(!workers.some(row => row.id === manifest.workerName));
   assert(!buckets.some(row => row.name === manifest.r2Bucket));
   assert(!hyperdrives.some(row => row.name === manifest.workerName));

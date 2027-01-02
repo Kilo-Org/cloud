@@ -45,7 +45,7 @@ it('commits 20 native retries without changing capacity/default delay', () => {
       max_retries: QUEUE_MAX_RETRIES,
       retry_delay: 60,
       max_concurrency: 225,
-      max_batch_timeout: 0,
+      max_batch_timeout: 1,
       max_batch_size: MAX_LLM_USAGE_BATCH_SIZE,
       queue: USAGE_INGEST_QUEUES.eu.source,
       dead_letter_queue: USAGE_INGEST_QUEUES.eu.dlq,

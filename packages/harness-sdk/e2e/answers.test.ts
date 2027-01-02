@@ -31,7 +31,7 @@ describe('ask', () => {
   it('accumulates delta text in order and captures done usage', async () => {
     const seen: (AskOptions | undefined)[] = [];
     const answer = await Effect.runPromise(ask(sessionOf(events, seen), 'question'));
-    expect(answer).toEqual({ said: 'Hello', usage });
+    expect(answer).toEqual({ said: 'Hello', usage, prompted: 18 });
     expect(seen).toEqual([undefined]);
   });
 

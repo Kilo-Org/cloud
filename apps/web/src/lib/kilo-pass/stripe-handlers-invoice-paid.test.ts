@@ -3409,7 +3409,6 @@ describe('handleKiloPassInvoicePaid', () => {
         .where(eq(kilocode_users.id, user.id));
       await maybeIssueKiloPassBonusFromUsageThreshold({
         kiloUserId: user.id,
-        nowIso: '2026-11-10T00:00:00.000Z',
       });
       expect(await getBonusLikeItems(monthTwoInvoiceId)).toEqual([
         { kind: KiloPassIssuanceItemKind.Bonus, bonusPercentApplied: 0.5 },

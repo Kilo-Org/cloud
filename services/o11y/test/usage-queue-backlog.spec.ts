@@ -98,7 +98,14 @@ function harness() {
       },
     },
     O11Y_ALERT_STATE: {
-      get: async (key: string) => store.get(key) ?? null,
+      get: async (keyOrKeys: string | string[]) => {
+        if (Array.isArray(keyOrKeys)) {
+          const result = new Map<string, string | null>();
+          for (const key of keyOrKeys) result.set(key, store.get(key) ?? null);
+          return result;
+        }
+        return store.get(keyOrKeys) ?? null;
+      },
       put: async (key: string, value: string) => {
         store.set(key, value);
       },

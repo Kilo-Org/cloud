@@ -3,6 +3,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import {
   BodyTooLargeError,
+  classifyError,
   matchStsGithubAppTarget,
   type StsGithubAppRoute,
 } from './sts-github-app';
@@ -15,17 +16,6 @@ const HEADERS_TIMEOUT_MS = 10_000;
  * GitHub call (which UPSTREAM_TIMEOUT_MS in relay.ts bounds).
  */
 const REQUEST_TIMEOUT_MS = 30_000;
-
-const STANDARD_ERRORS = new Map<object, string>([
-  [Error, 'Error'],
-  [EvalError, 'EvalError'],
-  [RangeError, 'RangeError'],
-  [ReferenceError, 'ReferenceError'],
-  [SyntaxError, 'SyntaxError'],
-  [TypeError, 'TypeError'],
-  [URIError, 'URIError'],
-  [AggregateError, 'AggregateError'],
-]);
 
 /** One line per unexpected handler failure: never a message, stack, header, token or body. */
 export type RelayInternalErrorLog = {
@@ -42,11 +32,6 @@ export type RelayServerOptions = {
   onInternalError?: (line: RelayInternalErrorLog) => void;
   now?: () => number;
 };
-
-function classifyError(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return STANDARD_ERRORS.get(error.constructor) ?? 'UnknownError';
-}
 
 function webHeaders(incoming: IncomingHttpHeaders): Headers {
   const headers = new Headers();

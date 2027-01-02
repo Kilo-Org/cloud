@@ -1,15 +1,14 @@
 import { z } from 'zod';
-import { BoundedJsonTooLargeError } from '@/lib/auth/bounded-json';
-import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
-import { kfactorySafeErrorFields } from '@/lib/kfactory/database';
 import {
-  kfactoryBrowserWriteRefusal,
   kfactoryErrorResponse,
   kfactoryHeadNotAllowed,
   kfactoryJsonResponse,
-  readOptionalKFactoryJsonBody,
 } from '@/lib/kfactory/http';
-import { kfactoryIdempotencyKeySchema } from '@/lib/kfactory/idempotency';
+import {
+  admitKFactoryRoute,
+  kfactoryStorageUnavailable,
+  validateKFactoryWriteRequest,
+} from '@/lib/kfactory/route-handlers';
 import { createKFactoryTaskForOwner, listKFactoryTasksForOwner } from '@/lib/kfactory/runtime';
 import {
   createKFactoryTaskInputSchema,
@@ -25,8 +24,8 @@ export function HEAD(): Response {
 }
 
 export async function GET(request: Request): Promise<Response> {
-  const admission = await admitKFactoryApiRequest(request);
-  if (!admission.allowed) return admission.response;
+  const admitted = await admitKFactoryRoute(request);
+  if (!admitted.ok) return admitted.response;
 
   const url = new URL(request.url);
   let limit: number | undefined;
@@ -39,7 +38,7 @@ export async function GET(request: Request): Promise<Response> {
   const cursorParam = url.searchParams.get('cursor');
 
   try {
-    const page = await listKFactoryTasksForOwner(admission.ownerId, {
+    const page = await listKFactoryTasksForOwner(admitted.admission.ownerId, {
       ...(limit !== undefined ? { limit } : {}),
       ...(cursorParam !== null ? { cursor: cursorParam } : {}),
     });
@@ -48,46 +47,29 @@ export async function GET(request: Request): Promise<Response> {
     if (error instanceof KFactoryTaskCursorError) {
       return kfactoryErrorResponse(400, 'invalid_cursor');
     }
-    console.warn('KFactory tasks read unavailable', {
+    return kfactoryStorageUnavailable('KFactory tasks read unavailable', {
       route: '/api/kfactory/tasks',
       operation: 'read',
-      ...kfactorySafeErrorFields(error),
+      error,
     });
-    return kfactoryErrorResponse(503, 'unavailable');
   }
 }
 
 export async function POST(request: Request): Promise<Response> {
-  const admission = await admitKFactoryApiRequest(request);
-  if (!admission.allowed) return admission.response;
-
-  const writeRefusal = kfactoryBrowserWriteRefusal(request, admission.credential);
-  if (writeRefusal) return writeRefusal;
-
-  const idempotencyKey = kfactoryIdempotencyKeySchema.safeParse(
-    request.headers.get('idempotency-key')
-  );
-  if (!idempotencyKey.success) return kfactoryErrorResponse(400, 'invalid_idempotency_key');
-
-  let body;
-  try {
-    body = await readOptionalKFactoryJsonBody(request, MAX_KFACTORY_TASK_REQUEST_BYTES);
-  } catch (error) {
-    if (error instanceof BoundedJsonTooLargeError) {
-      return kfactoryErrorResponse(413, 'payload_too_large');
-    }
-    throw error;
-  }
-  if (body.status !== 'json') return kfactoryErrorResponse(400, 'invalid_request');
-  const parsed = createKFactoryTaskInputSchema.safeParse(body.value);
-  if (!parsed.success) return kfactoryErrorResponse(400, 'invalid_request');
+  const validated = await validateKFactoryWriteRequest({
+    request,
+    schema: createKFactoryTaskInputSchema,
+    maxBytes: MAX_KFACTORY_TASK_REQUEST_BYTES,
+    bodyMode: 'optional-json',
+  });
+  if (!validated.ok) return validated.response;
 
   try {
     const result = await createKFactoryTaskForOwner(
-      admission.ownerId,
-      admission.actorUserId,
-      idempotencyKey.data,
-      parsed.data
+      validated.admission.ownerId,
+      validated.admission.actorUserId,
+      validated.idempotencyKey,
+      validated.body
     );
     if (result.status === 'invalid_request') return kfactoryErrorResponse(400, 'invalid_request');
     if (result.status === 'conflict') return kfactoryErrorResponse(409, 'idempotency_conflict');
@@ -95,11 +77,10 @@ export async function POST(request: Request): Promise<Response> {
       status: result.status === 'applied' ? 201 : 200,
     });
   } catch (error) {
-    console.warn('KFactory task write unavailable', {
+    return kfactoryStorageUnavailable('KFactory task write unavailable', {
       route: '/api/kfactory/tasks',
       operation: 'write',
-      ...kfactorySafeErrorFields(error),
+      error,
     });
-    return kfactoryErrorResponse(503, 'unavailable');
   }
 }

@@ -1,4 +1,4 @@
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 
 import { formatIsoDateLabel } from './nextBonusCreditsLabels';
 import type { KiloPassSubscription } from './kiloPassSubscription';
@@ -91,7 +91,7 @@ export function getKiloPassSubscriptionStatusView(subscription: {
   status: string;
   cancelAtPeriodEnd: boolean;
 }): KiloPassSubscriptionStatusView {
-  const isEnded = isStripeSubscriptionEnded(subscription.status);
+  const isEnded = isKiloPassSubscriptionEndedStatus(subscription.status);
 
   if (subscription.cancelAtPeriodEnd) {
     return {

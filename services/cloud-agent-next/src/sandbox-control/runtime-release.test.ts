@@ -5,7 +5,9 @@ import { renderRuntimeBootstrap } from './runtime-bootstrap.js';
 import type * as StartupFailureModule from './startup-failure.js';
 import { RUNTIME_BUN_PATH } from '../shared/runtime-distribution.js';
 import {
+  encodeRuntimeRelease,
   RUNTIME_DESCRIPTOR_MAX_BYTES,
+  runtimeReleaseDescriptorSchema,
   serializeRuntimeRelease,
   type RuntimeInventoryEntry,
   type RuntimeReleaseDescriptor,
@@ -131,6 +133,44 @@ describe('runtime release descriptor', () => {
   it('serializes the compact descriptor within the 64 KiB launch cap', () => {
     const bytes = serializeRuntimeRelease(descriptor());
     expect(bytes.byteLength).toBeLessThanOrEqual(RUNTIME_DESCRIPTOR_MAX_BYTES);
+  });
+
+  it('encodes a validated descriptor without schema validation and enforces the byte cap', () => {
+    const value = descriptor();
+    const parse = vi.spyOn(runtimeReleaseDescriptorSchema, 'parse');
+    try {
+      const encoded = encodeRuntimeRelease(value);
+      expect(parse).not.toHaveBeenCalled();
+      expect(encoded).toEqual(serializeRuntimeRelease(value));
+      expect(parse).toHaveBeenCalledOnce();
+      const oversized = { ...value, cliExecutable: 'x'.repeat(RUNTIME_DESCRIPTOR_MAX_BYTES) };
+      expect(() => encodeRuntimeRelease(oversized)).toThrow(/byte cap/);
+      expect(parse).toHaveBeenCalledOnce();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('renders identical bootstrap commands for string and pre-validated descriptor inputs', () => {
+    const value = descriptor();
+    const args = {
+      artifactBaseUrl: 'https://runtime.example.com/artifacts',
+      reportUrl: 'https://runtime.example.com/startup',
+      allocationId: 'allocation_test',
+      grant: 'runtime-test-grant',
+      deadlineAt: Date.now() + 300_000,
+    };
+    const fromString = renderRuntimeBootstrap({ ...args, descriptor: JSON.stringify(value) });
+    const parse = vi.spyOn(runtimeReleaseDescriptorSchema, 'parse');
+    try {
+      const fromObject = renderRuntimeBootstrap({ ...args, descriptor: value });
+      expect(parse).not.toHaveBeenCalled();
+      expect(fromObject).toEqual(fromString);
+      renderRuntimeBootstrap({ ...args, descriptor: JSON.stringify(value) });
+      expect(parse).toHaveBeenCalledOnce();
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it('names the setup lock state and the failing stage in the startup-failure report', () => {

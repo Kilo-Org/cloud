@@ -109,6 +109,7 @@ import {
   syncPlatformRegistryRows,
   upsertCaseResult,
   type BenchmarkRunPurpose,
+  type CaseResultFinalizationRow,
   type CaseResultRow,
   type LaneCaseCount,
   type PaidCancellationIntent,
@@ -608,18 +609,7 @@ export async function sweepStaleRunsAndDrain(
     computeEngineIdentity('decider', router),
     10
   );
-  const recoveryMessages = recoveries.map(key => ({
-    body: {
-      runId: key.run_id,
-      kind: 'decider',
-      model: key.model,
-      variant: variantFromStorage(key.variant),
-      rep: key.rep,
-      caseIds: [key.case_id],
-      recoverOutput: true,
-    } satisfies BenchmarkJobMessage,
-  }));
-  if (recoveryMessages.length > 0) await env.BENCH_QUEUE.sendBatch(recoveryMessages);
+  await sendRecoveryMessages(env, recoveries);
   // Each platform drain reconciles the catalog before claiming entries.
   const drained = await drainQueues(env, 'both', undefined, router, { ctx });
   if (!options.skipSchedulerDispatch) await dispatchScheduler(env, ctx);
@@ -2202,18 +2192,7 @@ export async function dispatchScheduler(env: Env, ctx?: SecretsExecutionContext)
       const eligible = await listNeededPendingOutputRecoveryKeys(env.BENCH_DB, recoveryKeys);
       if (eligible.length > 0) {
         if (!(await keepLease())) return;
-        await sendRecoveryMessages(
-          env,
-          eligible.map(key => ({
-            runId: key.run_id,
-            kind: 'decider' as const,
-            model: key.model,
-            variant: variantFromStorage(key.variant),
-            rep: key.rep,
-            caseIds: [key.case_id],
-            recoverOutput: true,
-          }))
-        );
+        await sendRecoveryMessages(env, eligible);
       }
       const settledRunIds = new Set<string>();
       for (const runId of new Set(failed.map(claim => claim.run_id))) {
@@ -2653,15 +2632,7 @@ async function queueOutputRecovery(env: Env, execution: OutputRecoveryKey): Prom
     case_id: execution.caseId,
   };
   if (!(await needsPendingOutputRecovery(env.BENCH_DB, key))) return;
-  await env.BENCH_QUEUE.send({
-    runId: execution.runId,
-    kind: 'decider',
-    model: execution.model,
-    variant: variantFromStorage(execution.variant),
-    rep: execution.rep,
-    caseIds: [execution.caseId],
-    recoverOutput: true,
-  } satisfies BenchmarkJobMessage);
+  await sendRecoveryMessages(env, [key]);
 }
 
 /**
@@ -2671,9 +2642,21 @@ async function queueOutputRecovery(env: Env, execution: OutputRecoveryKey): Prom
  */
 async function sendRecoveryMessages(
   env: Env,
-  messages: readonly BenchmarkJobMessage[]
+  keys: readonly PendingDeciderOutputKey[]
 ): Promise<void> {
-  if (messages.length === 0) return;
+  if (keys.length === 0) return;
+  const messages = keys.map(
+    key =>
+      ({
+        runId: key.run_id,
+        kind: 'decider',
+        model: key.model,
+        variant: variantFromStorage(key.variant),
+        rep: key.rep,
+        caseIds: [key.case_id],
+        recoverOutput: true,
+      }) satisfies BenchmarkJobMessage
+  );
   const sendBatch = (env.BENCH_QUEUE as Partial<Pick<Queue<BenchmarkJobMessage>, 'sendBatch'>>)
     .sendBatch;
   if (typeof sendBatch === 'function') {
@@ -5625,7 +5608,7 @@ function settledEntryFailures(
   entries: readonly { model: string; variant: string }[],
   deadLanes: readonly Lane[],
   laneFailures: readonly RunLaneFailureRow[],
-  rows: readonly CaseResultRow[]
+  rows: readonly CaseResultFinalizationRow[]
 ): Array<{
   entry: { model: string; variant: string };
   failure: ProfileFailure;
@@ -5648,7 +5631,7 @@ function settledEntryFailures(
     if (classes) classes.push(failureClass);
     else laneClasses.set(key, [failureClass]);
   }
-  const rowsByEntry = new Map<string, CaseResultRow[]>();
+  const rowsByEntry = new Map<string, CaseResultFinalizationRow[]>();
   for (const row of rows) {
     const key = entryKey(row.model, row.variant);
     const entryRows = rowsByEntry.get(key);
@@ -5686,7 +5669,7 @@ function settledEntryFailures(
  */
 function eligibleAttemptHasValidRow(
   attempt: SettleProfileAttempt,
-  rows: readonly CaseResultRow[]
+  rows: readonly CaseResultFinalizationRow[]
 ): boolean {
   if (
     attempt.enqueued === false ||
@@ -6021,7 +6004,7 @@ export async function finalizeRunIfComplete(
   // read fails, fall back to the plain results with no copy history: the settle sites below
   // then record only the attempts that cannot own a copy, and the run must still publish,
   // release and complete.
-  let rows: CaseResultRow[];
+  let rows: CaseResultFinalizationRow[];
   let copiedSlots: ReadonlySet<string> | null = null;
   if (kind === 'decider') {
     try {
@@ -6391,10 +6374,13 @@ export async function finalizeRunIfComplete(
   );
 }
 
-export function summarize(rows: CaseResultRow[], kind: BenchmarkKind): BenchmarkModelSummary[] {
+export function summarize(
+  rows: CaseResultFinalizationRow[],
+  kind: BenchmarkKind
+): BenchmarkModelSummary[] {
   // Group by (model, variant, routeKey). Classifier rows use '*' because
   // classification has no decider taxonomy route. variant '' → null on emit.
-  const groups = new Map<string, { stats: SummaryGroup; rows: CaseResultRow[] }>();
+  const groups = new Map<string, { stats: SummaryGroup; rows: CaseResultFinalizationRow[] }>();
   for (const row of rows) {
     const routeKey = kind === 'classifier' ? '*' : (row.route_key ?? '*');
     const key = `${row.model}\0${row.variant ?? ''}\0${routeKey}`;

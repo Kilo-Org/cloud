@@ -48,7 +48,6 @@ const ALLOWED_NON_DISPLAY: Readonly<Record<string, string>> = {
   'lib/chat/remote-mcp-fetch.ts': 'HTTP method comparison',
   'lib/chat/backend-request.ts': 'HTTP header-name normalization',
   'lib/chat/backend-schema.ts': 'HTTP header-name comparison',
-  'lib/chat/backend-url.ts': 'hostname comparison',
   'lib/chat/gguf-catalog.ts': 'file-extension comparison',
   'lib/chat/hf-catalog.ts': 'SPDX id lookup key',
   'lib/chat/hf-quant-size.ts': 'quantization-family normalization for a size table',

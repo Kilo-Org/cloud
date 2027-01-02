@@ -131,6 +131,16 @@ async function assertStackTarget(
   }
 }
 
+const isVerifiedDirectChildMetadata = (
+  metadata: SessionMetadata | null,
+  authority: CloudAgentAuthority,
+  childSessionId: string
+): metadata is SessionMetadata =>
+  metadata?.identity.sessionId === childSessionId &&
+  metadata.identity.userId === authority.ownerId &&
+  sameOrganizationId(metadata.identity.orgId, authority.organizationId) &&
+  metadata.parentCloudAgentSessionId === authority.parentSessionId;
+
 async function verifyChildTarget(input: {
   env: Env;
   authority: CloudAgentAuthority;
@@ -154,13 +164,7 @@ async function verifyChildTarget(input: {
   if (sessionAccessResult.status === 'rejected') throw sessionAccessResult.reason;
   if (metadataResult.status === 'rejected') throw metadataResult.reason;
   const metadata = metadataResult.value;
-  if (
-    metadata === null ||
-    metadata.identity.sessionId !== input.childSessionId ||
-    metadata.identity.userId !== input.authority.ownerId ||
-    !sameOrganizationId(metadata.identity.orgId, input.authority.organizationId) ||
-    metadata.parentCloudAgentSessionId !== input.authority.parentSessionId
-  ) {
+  if (!isVerifiedDirectChildMetadata(metadata, input.authority, input.childSessionId)) {
     throw forbidden('Cloud Agent target is not a direct child of this parent');
   }
   if (
@@ -431,13 +435,7 @@ export async function listCloudAgentChildSessions(input: {
       throw error;
     }
     const metadata = metadataResult.value;
-    if (
-      metadata === null ||
-      metadata.identity.sessionId !== entry.cloudAgentSessionId ||
-      metadata.identity.userId !== input.authority.ownerId ||
-      !sameOrganizationId(metadata.identity.orgId, input.authority.organizationId) ||
-      metadata.parentCloudAgentSessionId !== input.authority.parentSessionId
-    ) {
+    if (!isVerifiedDirectChildMetadata(metadata, input.authority, entry.cloudAgentSessionId)) {
       continue;
     }
     const listed: ListedChildSession = {

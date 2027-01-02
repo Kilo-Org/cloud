@@ -26,7 +26,13 @@ import {
   type TtfbExceedRow,
 } from './query';
 import { serializeDimension } from './alert-keys';
-import { alertMarkerKey, readAlertMarkers, shouldSuppress, recordAlertFired } from './dedup';
+import {
+  alertMarkerKey,
+  readAlertMarkers,
+  readAlertSuppression,
+  shouldSuppress,
+  recordAlertFired,
+} from './dedup';
 import {
   alertEpisodeKey,
   readAlertEpisodeState,
@@ -159,7 +165,9 @@ function rememberEpisodeState(
 ): void {
   cache.set(
     episodeCacheKey(scope, provider, model, clientName),
-    Promise.resolve({ state, absent: false })
+    Promise.resolve(
+      state.active ? { state, absent: false, ttlRefreshedAt: Date.now() } : { state, absent: false }
+    )
   );
 }
 
@@ -941,26 +949,61 @@ async function fireWindowAlerts(
   }> = [];
   for (const [key, sample] of outcome) {
     if (sample.alert === null) continue;
+    // Only a confirmed page delivery suppresses the alternate ticket; an
+    // observed breach with no confirmed outcome keeps its cooldown check.
+    const pageGuard = `${alertType}:${key}`;
+    if (pageBreaches.has(key) && deliveredPages.has(pageGuard)) continue;
     eligible.push({ key, sample, alert: sample.alert });
+  }
+  if (eligible.length === 0) return;
+
+  // Prefetch cooldown markers in bounded KV multi-get batches instead of one
+  // or two single-key reads per dimension. A failed batch falls back to
+  // per-dimension checks without dropping or duplicating alerts.
+  const suppressedByKey = new Map<string, boolean>();
+  let batchFailed = false;
+  const severities = new Set(eligible.map(({ alert }) => alert.severity));
+  try {
+    for (const severity of severities) {
+      const dimensions = eligible
+        .filter(({ alert }) => alert.severity === severity)
+        .map(({ sample }) => ({
+          provider: sample.provider,
+          model: sample.model,
+          clientName: sample.clientName,
+        }));
+      const suppression = await withIoSlot(ioLimiter, () =>
+        readAlertSuppression(env.O11Y_ALERT_STATE, severity, alertType, dimensions)
+      );
+      for (const [key, suppressed] of suppression) suppressedByKey.set(key, suppressed);
+    }
+  } catch (err) {
+    batchFailed = true;
+    errors.push(new Error(`${alertType} ticket cooldown batch read`, { cause: err }));
   }
 
   await forEachWithConcurrency(
     eligible,
-    async ({ key, sample, alert }) => {
+    async ({ sample, alert }) => {
       try {
-        const pageGuard = `${alertType}:${key}`;
-        // Only a confirmed page delivery suppresses the alternate ticket; an
-        // observed breach with no confirmed outcome keeps its cooldown check.
-        if (pageBreaches.has(key) && deliveredPages.has(pageGuard)) return;
-
-        const suppressed = await shouldSuppress(
-          env.O11Y_ALERT_STATE,
-          alert.severity,
-          alertType,
-          sample.provider,
-          sample.model,
-          sample.clientName
-        );
+        const suppressed = batchFailed
+          ? await shouldSuppress(
+              env.O11Y_ALERT_STATE,
+              alert.severity,
+              alertType,
+              sample.provider,
+              sample.model,
+              sample.clientName
+            )
+          : suppressedByKey.get(
+              alertMarkerKey(
+                alert.severity,
+                alertType,
+                sample.provider,
+                sample.model,
+                sample.clientName
+              )
+            ) === true;
         if (suppressed) return;
 
         await sendAlertNotification(alert, env);

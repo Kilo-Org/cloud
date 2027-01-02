@@ -2,6 +2,7 @@ import {
   kilo2ConversationEventSchema,
   kilo2ConversationMessageSchema,
   kilo2PartId,
+  type Kilo2Message,
 } from '@kilocode/session-ingest-contracts';
 import { normalize, type NormalizedEvent } from './normalizer';
 import { setBounded, setBoundedExpiring } from './bounded-map';
@@ -13,11 +14,16 @@ import {
   type NativeTextReasoningEventType,
 } from './native-conversation-reducer';
 import {
+  classifyKilo2FileReferences,
+  parseKilo2ContentItemFileReferences,
+  prepareKilo2ContentItemProjection,
+  projectKilo2ContentItem,
   projectKilo2Message,
   readKilo2ContentLayout,
   isCompactionSummaryPart,
   kilo2ContentLayoutKey,
   kilo2PartPosition,
+  type Kilo2ContentItem,
   type Kilo2ContentLayout,
 } from './kilo2-source-messages';
 import { NATIVE_MESSAGE_MAX_PARTS } from './limits';
@@ -28,10 +34,24 @@ const MAX_TRACKED_MESSAGES = 2048;
 const EMISSION_CACHE_TTL_MS = 60_000;
 
 type ProjectedMessage = SessionSnapshot['messages'][number];
+type ProjectedPart = ProjectedMessage['parts'][number];
+type CachedContentItem = {
+  item: Kilo2ContentItem;
+  parts: ProjectedPart[];
+};
+type CachedContentItems = {
+  messageType: Kilo2Message['type'];
+  sessionID: string;
+  timeCreated: number;
+  offset: 0 | 1;
+  leadingPartIds: string[];
+  items: CachedContentItem[];
+};
 type EmittedMessage = {
   info: ProjectedMessage['info'];
-  parts: Map<string, ProjectedMessage['parts'][number]>;
+  parts: Map<string, ProjectedPart>;
   expiresAt: number;
+  contentItems?: CachedContentItems;
 };
 
 export type ConversationSource = { version: 'v1' } | { version: 'v2' };
@@ -131,28 +151,196 @@ export function createConversationSourceReader() {
       setBounded(layouts, message.id, readKilo2ContentLayout(message), MAX_TRACKED_MESSAGES);
       // A live event must never throw into the socket handler: omit only the message
       // that cannot display and keep the rest of the event batch.
-      const display = projectKilo2Message(source.session, message, parentID);
-      if (!display) return [];
-      observeReasoning(message.id, display.parts);
       const now = Date.now();
       const previous = emittedMessages.get(message.id);
       const cached = previous !== undefined && now < previous.expiresAt ? previous : undefined;
-      const events: NormalizedEvent[] = [];
-      if (!cached || !structurallyEqual(cached.info, display.info)) {
-        events.push({ type: 'message.updated', info: display.info });
+      const shell = prepareKilo2ContentItemProjection(source.session, message, parentID);
+      if (!shell) {
+        // Non-content-item shapes keep the full projection path.
+        const display = projectKilo2Message(source.session, message, parentID);
+        if (!display) return [];
+        observeReasoning(message.id, display.parts);
+        const events: NormalizedEvent[] = [];
+        if (!cached || !structurallyEqual(cached.info, display.info)) {
+          events.push({ type: 'message.updated', info: display.info });
+        }
+        const emittedParts = new Map<string, ProjectedPart>();
+        for (const part of display.parts) {
+          emittedParts.set(part.id, part);
+          const priorPart = cached?.parts.get(part.id);
+          if (!priorPart || !structurallyEqual(priorPart, part)) {
+            events.push({ type: 'message.part.updated', part });
+          }
+        }
+        setBoundedExpiring(
+          emittedMessages,
+          message.id,
+          { info: display.info, parts: emittedParts, expiresAt: now + EMISSION_CACHE_TTL_MS },
+          MAX_TRACKED_MESSAGES,
+          now
+        );
+        return events;
       }
-      const emittedParts = new Map<string, ProjectedMessage['parts'][number]>();
-      for (const part of display.parts) {
+      const incremental = cached?.contentItems;
+      const reusableCache =
+        cached !== undefined &&
+        incremental !== undefined &&
+        incremental.messageType === shell.message.type &&
+        incremental.offset === shell.offset &&
+        incremental.sessionID === source.session.id &&
+        incremental.timeCreated === shell.message.time.created
+          ? { cached, contentItems: incremental }
+          : undefined;
+      const cachedItems = reusableCache?.contentItems.items;
+      const contentItems = shell.message.content ?? [];
+      const nextItems = new Array<CachedContentItem>(contentItems.length);
+      const changed: {
+        index: number;
+        item: Kilo2ContentItem;
+        references: ReturnType<typeof parseKilo2ContentItemFileReferences>;
+      }[] = [];
+      for (const [index, item] of contentItems.entries()) {
+        const prior = cachedItems?.[index];
+        if (prior !== undefined && structurallyEqual(prior.item, item)) {
+          nextItems[index] = prior;
+          continue;
+        }
+        const references = parseKilo2ContentItemFileReferences(
+          message.id,
+          index,
+          item,
+          shell.offset
+        );
+        if (classifyKilo2FileReferences(references).unresolved) return [];
+        changed.push({ index, item, references });
+      }
+      if (changed.length > 0) {
+        try {
+          for (const change of changed) {
+            const parts = projectKilo2ContentItem(
+              shell.base,
+              shell.message,
+              change.item,
+              change.index,
+              shell.offset,
+              {},
+              change.references
+            );
+            nextItems[change.index] = { item: change.item, parts };
+          }
+        } catch (error) {
+          console.error(
+            `[ConversationSource] Native message ${message.id} projection failed:`,
+            error
+          );
+          return [];
+        }
+      }
+      const allParts: ProjectedPart[] = [...shell.leadingParts];
+      for (const nextItem of nextItems) allParts.push(...nextItem.parts);
+      observeReasoning(message.id, allParts);
+      const events: NormalizedEvent[] = [];
+      if (!cached || !structurallyEqual(cached.info, shell.info)) {
+        events.push({ type: 'message.updated', info: shell.info });
+      }
+      if (reusableCache !== undefined) {
+        const emittedParts = reusableCache.cached.parts;
+        const leadingPartIds: string[] = [];
+        for (const part of shell.leadingParts) {
+          leadingPartIds.push(part.id);
+          const priorPart = emittedParts.get(part.id);
+          if (!priorPart || !structurallyEqual(priorPart, part)) {
+            events.push({ type: 'message.part.updated', part });
+          }
+          emittedParts.set(part.id, part);
+        }
+        for (const id of reusableCache.contentItems.leadingPartIds) {
+          if (!leadingPartIds.includes(id)) emittedParts.delete(id);
+        }
+        for (const [index, nextItem] of nextItems.entries()) {
+          const priorItem = reusableCache.contentItems.items[index];
+          if (priorItem !== undefined && nextItem === priorItem) {
+            for (const part of nextItem.parts) {
+              if (!emittedParts.has(part.id)) {
+                events.push({ type: 'message.part.updated', part });
+              }
+              emittedParts.set(part.id, part);
+            }
+            continue;
+          }
+          for (const part of nextItem.parts) {
+            const priorPart = emittedParts.get(part.id);
+            if (!priorPart || !structurallyEqual(priorPart, part)) {
+              events.push({ type: 'message.part.updated', part });
+            }
+            emittedParts.set(part.id, part);
+          }
+          if (priorItem !== undefined) {
+            const currentIds = new Set(nextItem.parts.map(part => part.id));
+            for (const part of priorItem.parts)
+              if (!currentIds.has(part.id)) emittedParts.delete(part.id);
+          }
+        }
+        for (const [index, removed] of reusableCache.contentItems.items.entries()) {
+          if (index < nextItems.length) continue;
+          for (const part of removed.parts) emittedParts.delete(part.id);
+        }
+        setBoundedExpiring(
+          emittedMessages,
+          message.id,
+          {
+            info: shell.info,
+            parts: emittedParts,
+            expiresAt: now + EMISSION_CACHE_TTL_MS,
+            contentItems: {
+              messageType: shell.message.type,
+              sessionID: source.session.id,
+              timeCreated: shell.message.time.created,
+              offset: shell.offset,
+              leadingPartIds,
+              items: nextItems,
+            },
+          },
+          MAX_TRACKED_MESSAGES,
+          now
+        );
+        return events;
+      }
+      const emittedParts = new Map<string, ProjectedPart>();
+      const leadingPartIds: string[] = [];
+      for (const part of shell.leadingParts) {
+        leadingPartIds.push(part.id);
         emittedParts.set(part.id, part);
         const priorPart = cached?.parts.get(part.id);
         if (!priorPart || !structurallyEqual(priorPart, part)) {
           events.push({ type: 'message.part.updated', part });
         }
       }
+      for (const nextItem of nextItems) {
+        for (const part of nextItem.parts) {
+          emittedParts.set(part.id, part);
+          const priorPart = cached?.parts.get(part.id);
+          if (!priorPart || !structurallyEqual(priorPart, part)) {
+            events.push({ type: 'message.part.updated', part });
+          }
+        }
+      }
       setBoundedExpiring(
         emittedMessages,
         message.id,
-        { info: display.info, parts: emittedParts, expiresAt: now + EMISSION_CACHE_TTL_MS },
+        {
+          info: shell.info,
+          parts: emittedParts,
+          expiresAt: now + EMISSION_CACHE_TTL_MS,
+          contentItems: {
+            messageType: shell.message.type,
+            sessionID: source.session.id,
+            timeCreated: shell.message.time.created,
+            offset: shell.offset,
+            leadingPartIds,
+            items: nextItems,
+          },
+        },
         MAX_TRACKED_MESSAGES,
         now
       );

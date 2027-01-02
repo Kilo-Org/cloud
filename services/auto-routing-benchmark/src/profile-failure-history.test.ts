@@ -814,6 +814,57 @@ describe('profile failure history (production migrations and real SQLite)', () =
     expect(stored().failure_attempts).toBe(2);
   });
 
+  it('projects only the case result columns run finalization reads', async () => {
+    insertRun('projected', iso(T0));
+    insertResult('projected', { latency_ms: 7, retried: false, route_hit: true });
+
+    const probe = captureStatements();
+    db = probe.db;
+    const rows = await getCaseResults(db, 'projected');
+    const snapshot = await getCaseResultsWithCopiedSlots(db, {
+      runId: 'projected',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+    });
+
+    const projectedKeys = [
+      'cached_input_tokens',
+      'case_id',
+      'copied_from_prior',
+      'cost_usd',
+      'error',
+      'exit_code',
+      'input_tokens',
+      'latency_ms',
+      'model',
+      'output_tokens',
+      'reasoning_tokens',
+      'rep',
+      'route_hit',
+      'route_key',
+      'score',
+      'timed_out',
+      'variant',
+    ];
+    expect(Object.keys(rows[0] ?? {}).sort()).toEqual(projectedKeys);
+    expect(Object.keys(snapshot.rows[0] ?? {}).sort()).toEqual(projectedKeys);
+    expect(rows[0]).toMatchObject({ route_hit: true });
+    expect(snapshot.rows[0]).toMatchObject({ route_hit: true });
+    expect(rows[0]).not.toHaveProperty('retried');
+    expect(rows[0]).not.toHaveProperty('output_prefix');
+
+    const [resultsSql, snapshotResultsSql] = probe.statements;
+    for (const sql of [resultsSql, snapshotResultsSql]) {
+      expect(sql).not.toMatch(/\bselect\s+\*/i);
+      expect(sql).not.toContain('output_prefix');
+      expect(sql).not.toContain('last_event_types');
+      expect(sql).not.toContain('tool_names');
+      expect(sql).not.toContain('final_finish_reason');
+      expect(sql).not.toContain('fallback_reason');
+      expect(sql).not.toContain('retried');
+    }
+  });
+
   it('recognises a copied row from the same D1 snapshot as the results', async () => {
     insertRun('source', iso(T0), 'completed');
     insertResult('source', { latency_ms: 7, retried: false, route_hit: true });
@@ -832,10 +883,10 @@ describe('profile failure history (production migrations and real SQLite)', () =
       router: 'efficient',
       engineIdentity: ENGINE,
     });
-    // The batch decodes the two boolean columns exactly like the Drizzle path the rest of
-    // the run reads results with, so signatures and copy detection compare like for like.
+    // The batch decodes `route_hit` exactly like the Drizzle path the rest of the run reads
+    // results with, so signatures and copy detection compare like for like.
     expect(snapshot.rows).toEqual(await getCaseResults(db, 'copy'));
-    expect(snapshot.rows[0]).toMatchObject({ retried: false, route_hit: true });
+    expect(snapshot.rows[0]).toMatchObject({ route_hit: true });
     expect(snapshot.copiedSlots.size).toBe(1);
 
     const settled = await settleProfileRunAttempts(db, {

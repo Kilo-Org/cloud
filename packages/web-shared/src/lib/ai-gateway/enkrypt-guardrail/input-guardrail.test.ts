@@ -636,7 +636,7 @@ describe('startEnkryptInputGuardrail', () => {
     ]);
   });
 
-  it('writes and reports both entries of a tool definition sent twice', async () => {
+  it('scans, writes, and reports a tool definition sent twice once', async () => {
     mockedScanRequest.mockImplementation(async resolved => ({
       verdict: { action: 'allow' },
       report: { ...scanReport, part: partOf(resolved) },
@@ -647,20 +647,20 @@ describe('startEnkryptInputGuardrail', () => {
       ...partsScan,
       parts: { ...partsScan.parts, system: [], tools: [definition, definition] },
     };
-    // The second write of the same key is an NX no-op.
-    const written = new Set<string>();
-    mockedRedisSet.mockImplementation(async key => {
-      if (written.has(key)) return null;
-      written.add(key);
-      return 'OK';
-    });
+    mockedRedisSet.mockResolvedValue('OK');
 
     const guardrail = startEnkryptInputGuardrail(Promise.resolve(request), signal);
     const report = await guardrail.report();
 
     const key = toolKey(request, definition);
-    expect(mockedRedisSet.mock.calls.filter(([setKey]) => setKey === key)).toHaveLength(2);
-    expect(report?.scans.find(each => each.part === 'tools')?.verdict_cache_write).toBe('written');
+    expect(
+      mockedScanRequest.mock.calls.filter(([scan]) => scan.coverage.part === 'tools')
+    ).toHaveLength(1);
+    expect(mockedRedisSet.mock.calls.filter(([setKey]) => setKey === key)).toHaveLength(1);
+    expect(report?.scans.find(each => each.part === 'tools')).toMatchObject({
+      tools_total: 2,
+      verdict_cache_write: 'written',
+    });
   });
 
   it('keeps the function alive for the writes started before a scan threw', async () => {

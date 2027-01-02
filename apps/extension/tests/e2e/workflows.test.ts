@@ -207,6 +207,37 @@ const readStoredWorkflows = async (sidePanel: Page) => {
   );
 };
 
+const readStoredMemories = async (sidePanel: Page) => {
+  const subject = await readAccountSubject(sidePanel);
+  if (subject === undefined) {
+    return [];
+  }
+  const indexRaw = await readExtensionLocalStorage(sidePanel, `kiloAgentMemoriesIndex:${subject}`);
+  const revisionRaw = await readExtensionLocalStorage(
+    sidePanel,
+    `kiloAgentMemoriesIndexRevision:${subject}`
+  );
+  const index = z.object({ ids: z.array(z.string()), revision: z.string() }).safeParse(indexRaw);
+  if (index.success && revisionRaw === index.data.revision) {
+    const itemPrefix = `kiloAgentMemoryItem:${encodeURIComponent(subject)}::`;
+    const records: unknown[] = [];
+    for (const id of index.data.ids) {
+      // eslint-disable-next-line no-await-in-loop -- storage reads run against one page in index order.
+      const raw = await readExtensionLocalStorage(
+        sidePanel,
+        `${itemPrefix}${encodeURIComponent(id)}`
+      );
+      if (raw !== undefined && raw !== null) {
+        records.push(raw);
+      }
+    }
+    return normalizeAgentMemories(records);
+  }
+  return normalizeAgentMemories(
+    await readExtensionLocalStorage(sidePanel, `${AGENT_MEMORIES_KEY}:${subject}`)
+  );
+};
+
 /**
  * Seed a workflow directly into extension storage with an approved hash.
  * Returns the seeded workflow id.
@@ -897,9 +928,7 @@ test('memory and workflow can be used together', async () => {
       await expect(memoriesRegion).toBeVisible();
 
       // Verify the new memory in storage has the $42 price.
-      const memories = normalizeAgentMemories(
-        await readExtensionLocalStorage(sidePanel, memoriesKey)
-      );
+      const memories = await readStoredMemories(sidePanel);
       const newMemory = memories.find(m => m.text === '$42');
       expect(newMemory).toBeDefined();
     } finally {

@@ -50,10 +50,34 @@ export const EpisodeStateSchema = z.discriminatedUnion('active', [
 
 export type AlertEpisodeState = z.infer<typeof EpisodeStateSchema>;
 
+/**
+ * Active episode records expire after seven days without an observation. An
+ * ongoing episode refreshes its TTL at most once per day, so retired or churned
+ * dimensions cannot retain their KV keys forever while active episodes stay
+ * open across telemetry gaps shorter than the TTL.
+ */
+export const ACTIVE_EPISODE_TTL_SECONDS = 7 * 24 * 60 * 60;
+export const ACTIVE_EPISODE_TTL_REFRESH_SECONDS = 24 * 60 * 60;
+const ACTIVE_EPISODE_TTL_REFRESH_MS = ACTIVE_EPISODE_TTL_REFRESH_SECONDS * 1000;
+
+const StoredActiveEpisodeStateSchema = ActiveEpisodeStateSchema.extend({
+  ttlRefreshedAt: z.number().int().nonnegative().optional(),
+});
+
+const StoredEpisodeStateSchema = z.discriminatedUnion('active', [
+  InactiveEpisodeStateSchema,
+  StoredActiveEpisodeStateSchema,
+]);
+
 export type AlertEpisodeRead = {
   state: AlertEpisodeState;
   /** True when no value is stored: no episode has been recorded for this key. */
   absent: boolean;
+  /**
+   * Epoch milliseconds when the active episode's TTL was last refreshed.
+   * Omitted for inactive, absent, and legacy active records without it.
+   */
+  ttlRefreshedAt?: number;
 };
 
 export type AlertEpisodeDimension = {
@@ -134,15 +158,29 @@ function parseAlertEpisodeRaw(raw: string | null | undefined): AlertEpisodeRead 
   if (raw === null || raw === undefined) return { state: INACTIVE, absent: true };
 
   try {
-    const parsed = EpisodeStateSchema.safeParse(JSON.parse(raw));
+    const parsed = StoredEpisodeStateSchema.safeParse(JSON.parse(raw));
     // Unreadable state is treated as absent: there is no episode record to
     // trust, and an old page marker may still describe this dimension.
-    return parsed.success
-      ? { state: parsed.data, absent: false }
-      : { state: INACTIVE, absent: true };
+    if (!parsed.success) return { state: INACTIVE, absent: true };
+    if (!parsed.data.active) return { state: parsed.data, absent: false };
+
+    const { ttlRefreshedAt, ...state } = parsed.data;
+    return ttlRefreshedAt === undefined
+      ? { state, absent: false }
+      : { state, absent: false, ttlRefreshedAt };
   } catch {
     return { state: INACTIVE, absent: true };
   }
+}
+
+/**
+ * True when an ongoing active episode needs its KV TTL refreshed. Legacy active
+ * records without a refresh timestamp migrate on their next observation.
+ */
+export function shouldRefreshActiveEpisodeTtl(read: AlertEpisodeRead, nowMs: number): boolean {
+  if (!read.state.active) return false;
+  if (read.ttlRefreshedAt === undefined) return true;
+  return nowMs - read.ttlRefreshedAt >= ACTIVE_EPISODE_TTL_REFRESH_MS;
 }
 
 export async function readAlertEpisodeState(
@@ -185,16 +223,20 @@ export async function writeAlertEpisodeState(
   provider: string,
   model: string,
   clientName: string,
-  state: AlertEpisodeState
+  state: AlertEpisodeState,
+  nowMs = Date.now()
 ): Promise<void> {
   const { canonical, legacy } = alertEpisodeKeyVariants(scope, provider, model, clientName);
-  const serialized = JSON.stringify(state);
   if (!state.active) {
     // Keep the explicit closed record for the page cooldown so the next
     // crossing is not seeded from an old marker; it expires with that marker.
-    await kv.put(canonical, serialized, { expirationTtl: PAGE_COOLDOWN_SECONDS });
+    await kv.put(canonical, JSON.stringify(state), { expirationTtl: PAGE_COOLDOWN_SECONDS });
   } else {
-    await kv.put(canonical, serialized);
+    // Bound active key retention while recording when the TTL was last
+    // refreshed so ongoing observations only extend it periodically.
+    await kv.put(canonical, JSON.stringify({ ...state, ttlRefreshedAt: nowMs }), {
+      expirationTtl: ACTIVE_EPISODE_TTL_SECONDS,
+    });
   }
   if (legacy) {
     // Remove the unambiguous pre-migration fallback once canonical state

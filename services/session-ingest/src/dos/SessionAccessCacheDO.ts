@@ -225,31 +225,41 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     const expectedScope = scopeIdentity(access.cloudAgentSessionScopeId, access.organizationId);
     const existingScope = this.liveScopeIdentity(scopeKey, now);
     if (existingScope !== null && existingScope !== expectedScope) return;
+    if (this.scopedChildEntryConflictsWith(access, now)) return;
 
-    const key = scopedChildKey(access.sessionId);
-    const existing = this.ctx.storage.kv.get<unknown>(key);
-    if (existing !== undefined && isStoredScopedChildAccess(existing)) {
-      if (
-        existing.expiresAt > now &&
-        (existing.organizationId !== access.organizationId ||
-          existing.cloudAgentSessionScopeId !== access.cloudAgentSessionScopeId ||
-          existing.cloudAgentWorktreeId !== access.cloudAgentWorktreeId ||
-          existing.memberRootKiloSessionId !== access.memberRootKiloSessionId)
-      ) {
-        return;
-      }
-    }
-
-    this.pruneScopedChildEntries(now, key);
     this.writeScopeIdentity(scopeKey, expectedScope, now);
-    const stored: StoredScopedChildAccess = {
-      organizationId: access.organizationId,
-      cloudAgentSessionScopeId: access.cloudAgentSessionScopeId,
-      cloudAgentWorktreeId: access.cloudAgentWorktreeId,
-      memberRootKiloSessionId: access.memberRootKiloSessionId,
-      expiresAt: now + SESSION_ACCESS_CACHE_TTL_MS,
+    this.writeScopedChildEntry(access, now);
+  }
+
+  /**
+   * Warms both the access row and scoped-child resolution for a V2 scoped create in one RPC,
+   * sharing epoch, tombstone, fence, and conflict validation while writing the fence once.
+   */
+  async putScopedChildWithAccessValidated(
+    access: CachedScopedChildAccess,
+    expectedEpoch?: number
+  ): Promise<void> {
+    const startEpoch = this.currentInvalidationEpoch();
+    if (expectedEpoch !== undefined && expectedEpoch !== startEpoch) return;
+    if (this.tombstoneExpiresAt(access.sessionId) !== null) return;
+    const scopeKey = scopeIdentityKey(access.sessionId);
+    const expectedScope = scopeIdentity(access.cloudAgentSessionScopeId, access.organizationId);
+    const passesValidation = (now: number): boolean => {
+      const existingScope = this.liveScopeIdentity(scopeKey, now);
+      if (existingScope !== null && existingScope !== expectedScope) return false;
+      return !this.scopedChildEntryConflictsWith(access, now);
     };
-    this.ctx.storage.kv.put(key, stored);
+    if (!this.schemaReady) {
+      if (!passesValidation(Date.now())) return;
+      await this.ensureMigrated();
+      if (this.currentInvalidationEpoch() !== startEpoch) return;
+      if (this.tombstoneExpiresAt(access.sessionId) !== null) return;
+    }
+    const now = Date.now();
+    if (!passesValidation(now)) return;
+    this.writeScopeIdentity(scopeKey, expectedScope, now);
+    this.writeScopedChildEntry(access, now);
+    this.writeAccessRow(access, now);
   }
 
   async putValidated(access: CachedSessionAccess, expectedEpoch?: number): Promise<void> {
@@ -277,6 +287,10 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     if (access.cloudAgentSessionScopeId != null) {
       this.writeScopeIdentity(scopeKey, expectedScope, now);
     }
+    this.writeAccessRow(access, now);
+  }
+
+  private writeAccessRow(access: CachedSessionAccess, now: number): void {
     const authorizationExpiresAt = now + SESSION_ACCESS_CACHE_TTL_MS;
     // Expired rows are unreadable but would otherwise accumulate forever;
     // purging on write keeps per-user storage bounded without a schedule.
@@ -469,6 +483,32 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
       stored.cloudAgentSessionScopeId !== (access.cloudAgentSessionScopeId ?? null) ||
       stored.organizationId !== (access.organizationId ?? null)
     );
+  }
+
+  private scopedChildEntryConflictsWith(access: CachedScopedChildAccess, now: number): boolean {
+    const stored = this.ctx.storage.kv.get<unknown>(scopedChildKey(access.sessionId));
+    if (stored === undefined || !isStoredScopedChildAccess(stored) || stored.expiresAt <= now) {
+      return false;
+    }
+    return (
+      stored.organizationId !== access.organizationId ||
+      stored.cloudAgentSessionScopeId !== access.cloudAgentSessionScopeId ||
+      stored.cloudAgentWorktreeId !== access.cloudAgentWorktreeId ||
+      stored.memberRootKiloSessionId !== access.memberRootKiloSessionId
+    );
+  }
+
+  private writeScopedChildEntry(access: CachedScopedChildAccess, now: number): void {
+    const key = scopedChildKey(access.sessionId);
+    this.pruneScopedChildEntries(now, key);
+    const stored: StoredScopedChildAccess = {
+      organizationId: access.organizationId,
+      cloudAgentSessionScopeId: access.cloudAgentSessionScopeId,
+      cloudAgentWorktreeId: access.cloudAgentWorktreeId,
+      memberRootKiloSessionId: access.memberRootKiloSessionId,
+      expiresAt: now + SESSION_ACCESS_CACHE_TTL_MS,
+    };
+    this.ctx.storage.kv.put(key, stored);
   }
 
   /**

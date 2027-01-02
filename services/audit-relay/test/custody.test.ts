@@ -1362,7 +1362,8 @@ it('batch below-floor acks keep the standalone throttle and ignore invalid range
     receipts: [...(await state.storage.list({ prefix: `axiom_receipt:${stream}:` })).keys()].sort(),
   }));
   expect(stored.ack).toBeUndefined();
-  expect(stored.throttle).toMatchObject({ lastPruneAt: now + 1, acksSincePrune: 0 });
+  expect(stored.throttle).toMatchObject({ acksSincePrune: 0, oldestReceiptAt: now });
+  expect((stored.throttle as { lastPruneAt?: number }).lastPruneAt).toBeUndefined();
   expect(stored.receipts).toEqual([
     `axiom_receipt:${stream}:10:20`,
     `axiom_receipt:${stream}:11:21`,
@@ -1410,6 +1411,14 @@ it('prunes folded receipts older than the retention window on the next ack', asy
   const fresh = 'd'.repeat(64);
   await runInDurableObject(registry, async (_instance, state) => {
     await state.storage.put({
+      [`axiom_acked:${stream}`]: {
+        through: 0,
+        ahead: [],
+        baselineSeq: 0,
+        baselineAt: 0,
+        baselineSeeded: false,
+        oldestReceiptAt: 0,
+      },
       // Folded (toSeq 2) and older than the retention window at `now`: pruned.
       [`axiom_receipt:${stream}:1:2`]: { digest: old, key: 'old-key', ackedAt: 0 },
       // Folded but acked recently relative to `now`: kept.
@@ -1600,6 +1609,86 @@ it('triggers a receipt prune pass after enough new receipts without waiting for 
   });
 });
 
+it('skips receipt pruning until the oldest receipt passes the retention window', async () => {
+  const stream = uniqueStream('receipt-prune-fresh');
+  const registry = getRegistryDOStub(env);
+  const digest = '3'.repeat(64);
+  const start = 100_000;
+  const ackKey = `axiom_acked:${stream}`;
+  const observed = await runInDurableObject(registry, async (instance, state) => {
+    const counter = countKvLists(state.storage);
+    try {
+      for (let seq = 1; seq <= RECEIPT_PRUNE_ACK_INTERVAL; seq += 1) {
+        await instance.noteAxiomAcked(stream, seq, seq, {
+          digest,
+          key: `k${seq}`,
+          ackedAt: start,
+        });
+      }
+      const beforeExpiry = counter.calls();
+      // Exactly at the retention boundary pruning is still ineligible.
+      await instance.noteAxiomAcked(
+        stream,
+        RECEIPT_PRUNE_ACK_INTERVAL + 1,
+        RECEIPT_PRUNE_ACK_INTERVAL + 1,
+        {
+          digest,
+          key: 'k-boundary',
+          ackedAt: start + RECEIPT_RETENTION_MS,
+        }
+      );
+      const atBoundary = counter.calls();
+      await instance.noteAxiomAcked(
+        stream,
+        RECEIPT_PRUNE_ACK_INTERVAL + 2,
+        RECEIPT_PRUNE_ACK_INTERVAL + 2,
+        {
+          digest,
+          key: 'k-past',
+          ackedAt: start + RECEIPT_RETENTION_MS + 1,
+        }
+      );
+      return { beforeExpiry, atBoundary, afterExpiry: counter.calls() };
+    } finally {
+      counter.restore();
+    }
+  });
+  expect(observed).toEqual({ beforeExpiry: 0, atBoundary: 0, afterExpiry: 1 });
+  const stored = await runInDurableObject(registry, async (_instance, state) => ({
+    ack: await state.storage.get<{
+      lastPruneAt?: number;
+      acksSincePrune?: number;
+      oldestReceiptAt?: number | null;
+    }>(ackKey),
+    receipts: (await state.storage.list({ prefix: `axiom_receipt:${stream}:` })).size,
+  }));
+  expect(stored.ack).toMatchObject({
+    oldestReceiptAt: start,
+    acksSincePrune: 0,
+    lastPruneAt: start + RECEIPT_RETENTION_MS + 1,
+  });
+  expect(stored.receipts).toBe(2);
+});
+
+it('persists a null receipt anchor until a modern stream writes its first receipt', async () => {
+  const stream = uniqueStream('receipt-anchor-null');
+  const belowFloor = uniqueStream('receipt-anchor-throttle-null');
+  await runInDurableObject(getVerifierDOStub(env, belowFloor), (_instance, state) =>
+    state.storage.put('legacy_floor', 100)
+  );
+  const registry = getRegistryDOStub(env);
+  await registry.noteAxiomAcked(stream, 1, 1);
+  await registry.noteAxiomAcked(belowFloor, 10, 20);
+  const stored = await runInDurableObject(registry, async (_instance, state) => ({
+    row: await state.storage.get<{ oldestReceiptAt?: number | null }>(`axiom_acked:${stream}`),
+    throttle: await state.storage.get<{ oldestReceiptAt?: number | null }>(
+      `axiom_receipt_prune_throttle:${belowFloor}`
+    ),
+  }));
+  expect(stored.row?.oldestReceiptAt).toBeNull();
+  expect(stored.throttle?.oldestReceiptAt).toBeNull();
+});
+
 it('prunes folded receipts once the prune interval elapses', async () => {
   const stream = uniqueStream('receipt-prune-interval');
   const registry = getRegistryDOStub(env);
@@ -1657,7 +1746,10 @@ it('throttles receipt pruning for below-floor acks that never materialize an ack
   const now = RECEIPT_RETENTION_MS + 10_000;
   const prefix = `axiom_receipt:${stream}:`;
   await runInDurableObject(registry, (_instance, state) =>
-    state.storage.put(`${prefix}1:2`, { digest, key: 'old-key', ackedAt: 0 })
+    state.storage.put({
+      [`axiom_receipt_prune_throttle:${stream}`]: { oldestReceiptAt: 0 },
+      [`${prefix}1:2`]: { digest, key: 'old-key', ackedAt: 0 },
+    })
   );
   const calls = await runInDurableObject(registry, async (instance, state) => {
     const counter = countKvLists(state.storage);
@@ -1758,7 +1850,7 @@ it('does not materialize an ack row for a below-floor initial ack', async () => 
   const ack = await runInDurableObject(registry, (_instance, state) =>
     state.storage.get<{ through: number; ahead: [number, number][] }>(key)
   );
-  expect(ack).toMatchObject({ through: 105, ahead: [] });
+  expect(ack).toMatchObject({ through: 105, ahead: [], oldestReceiptAt: 100_000 });
 });
 
 it('refuses an ack it cannot keep instead of dropping it from the ahead buffer', async () => {
@@ -1946,13 +2038,22 @@ it('an ack row below the persisted verifier floor folds on the first sweep', asy
       baselineSeq: 10,
       baselineAt: 0,
       baselineSeeded: false,
+      lastPruneAt: 123,
+      acksSincePrune: 7,
+      oldestReceiptAt: 99,
     });
   });
   await registry.stsBundleCustody();
   const ack = await runInDurableObject(registry, async (_instance, state) =>
     state.storage.get<{ through: number; ahead: [number, number][] }>(`axiom_acked:${stream}`)
   );
-  expect(ack).toMatchObject({ through: 50920, ahead: [] });
+  expect(ack).toMatchObject({
+    through: 50920,
+    ahead: [],
+    lastPruneAt: 123,
+    acksSincePrune: 7,
+    oldestReceiptAt: 99,
+  });
 });
 
 it('a pre-existing stream stays pending until its 744h rollout warm-up expires', async () => {

@@ -1,6 +1,7 @@
 import { utf8ByteLength } from '@kilocode/app-shared/cloud-agent';
 import {
   admitOperation,
+  classifyExistingOperation,
   formatSandboxV1OperationKey,
   getOperation,
   MAX_CANONICAL_RESULT_BYTES,
@@ -176,17 +177,17 @@ function liveDuplicateFromSnapshot(
   nowMs: number
 ): ExistingAdmission | null {
   if (!row) return null;
-  if (Date.parse(row.expires_at) < nowMs) return null;
-  if (row.organization_id !== (request.orgId ?? null)) return null;
-  if (row.canonical_result?.requestSha256 !== requestSha256) return null;
-  const leaseExpiresAt = Date.parse(row.lease_expires_at);
-  switch (row.status) {
-    case 'completed':
-      return { admission: 'duplicate_settled', row };
-    case 'admitted':
-      return leaseExpiresAt >= nowMs ? { admission: 'duplicate_in_flight', row } : null;
-    case 'reconcile_pending':
-      return leaseExpiresAt >= nowMs ? { admission: 'duplicate_reconcile_in_progress', row } : null;
+  const classification = classifyExistingOperation(row, {
+    organizationId: request.orgId,
+    expectedCanonicalField: { key: 'requestSha256', value: requestSha256 },
+    retryFailed: true,
+    nowMs,
+  }).classification;
+  switch (classification) {
+    case 'duplicate_settled':
+    case 'duplicate_in_flight':
+    case 'duplicate_reconcile_in_progress':
+      return { admission: classification, row };
     default:
       return null;
   }

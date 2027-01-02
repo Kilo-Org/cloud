@@ -678,6 +678,16 @@ describe('UtsSessionProvider revalidation', () => {
     }
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    const auditReportKeys = [
+      [['securityAgent', 'getAuditReport'], { input: { startDate: '2026-06-01' }, type: 'query' }],
+      [
+        ['organizations', 'securityAgent', 'getAuditReport'],
+        { input: { organizationId: 'org-1', startDate: '2026-06-01' }, type: 'query' },
+      ],
+    ] as const;
+    for (const key of auditReportKeys) {
+      client?.setQueryData(key, { status: 'ok' });
+    }
 
     await act(async () => {
       dispatchStorage('nextauth.message', PEER_SIGN_OUT);
@@ -688,6 +698,9 @@ describe('UtsSessionProvider revalidation', () => {
     expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
     for (const key of keys) {
       expect(client?.getQueryState(key)?.isInvalidated).toBe(true);
+    }
+    for (const key of auditReportKeys) {
+      expect(client?.getQueryData(key)).toBeUndefined();
     }
 
     await act(async () => {
@@ -702,7 +715,7 @@ describe('UtsSessionProvider revalidation', () => {
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
   });
 
-  test('a back-forward cache restore drops cached device lists while no card is mounted', async () => {
+  test('a back-forward cache restore drops cached device lists and reports while no card is mounted', async () => {
     jest.useFakeTimers({ now: START });
     dom = installDom();
     answerInOrder(signedInAnswer);
@@ -714,6 +727,11 @@ describe('UtsSessionProvider revalidation', () => {
       { viewer: 'u1', reset: 0 },
     ] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    const auditReportKey = [
+      ['securityAgent', 'getAuditReport'],
+      { input: { startDate: '2026-06-01' }, type: 'query' },
+    ] as const;
+    client?.setQueryData(auditReportKey, { status: 'ok' });
     client?.setQueryData(profileKey, []);
     client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
     client?.setQueryData(ORGANIZATION_KILO_PASS_KEY, { usage: 1 });
@@ -722,6 +740,7 @@ describe('UtsSessionProvider revalidation', () => {
       dispatchPageShow(false);
     });
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expect(client?.getQueryData(auditReportKey)).toEqual({ status: 'ok' });
     expect(client?.getQueryData(profileKey)).toEqual([]);
     expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toEqual({ subscription: null });
 
@@ -729,6 +748,7 @@ describe('UtsSessionProvider revalidation', () => {
       dispatchPageShow(true);
     });
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(auditReportKey)).toBeUndefined();
     expect(client?.getQueryData(profileKey)).toBeUndefined();
     expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toBeUndefined();
     expect(client?.getQueryData(ORGANIZATION_KILO_PASS_KEY)).toEqual({ usage: 1 });

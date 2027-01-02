@@ -35,6 +35,7 @@ import {
   MAX_WORKTREE_FILE_BYTES,
   WORKTREE_FILE_SCHEMA_VERSION,
   jsonStringUtf8ByteLength,
+  jsonUtf8ByteLength,
   worktreeFileOmissionReasonSchema,
   worktreeFileRecordJsonByteLength,
   worktreeRecoverySchema,
@@ -46,7 +47,6 @@ export const WORKTREE_FILE_PREFIX = 'worktree_file:';
 export const WORKTREE_RECOVERY_KEY = 'worktree_recovery';
 export const WORKTREE_STATES_KEY = 'worktree_states';
 
-const worktreeTextEncoder = new TextEncoder();
 const worktreeOmissionReasons = new Set<string>(worktreeFileOmissionReasonSchema.options);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -598,14 +598,11 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
       path: file.path,
       status: file.status,
     }));
-    let remaining =
-      MAX_WORKTREE_CHANGES_BYTES - worktreeTextEncoder.encode(JSON.stringify({ files })).byteLength;
+    let remaining = MAX_WORKTREE_CHANGES_BYTES - jsonUtf8ByteLength({ files });
     for (const [index, file] of files.entries()) {
       const record = findRecord(snapshot.files[index], records);
       if (record?.diff.status === 'available') {
-        const extra = worktreeTextEncoder.encode(
-          `,"patch":${JSON.stringify(record.diff.patch)}`
-        ).byteLength;
+        const extra = 9 + jsonStringUtf8ByteLength(record.diff.patch);
         if (extra <= remaining) {
           file.patch = record.diff.patch;
           remaining -= extra;

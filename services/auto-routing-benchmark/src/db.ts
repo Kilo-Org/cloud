@@ -73,6 +73,7 @@ import {
 export { PARKED_REQUESTED_AT };
 import {
   deciderRunScopeSql,
+  invalidatedProfilesCteSql,
   minimumPromptRevisionFloorSql,
   minimumPromptRevisionsCteSql,
   pendingOutputUngradedSql,
@@ -122,6 +123,53 @@ import {
 } from './profile-failure-history';
 
 export type CaseResultRow = typeof caseResults.$inferSelect;
+
+/** The `case_results` columns every run-finalization consumer reads. */
+const CASE_RESULT_FINALIZATION_COLUMNS = [
+  'model',
+  'variant',
+  'case_id',
+  'rep',
+  'route_key',
+  'score',
+  'latency_ms',
+  'cost_usd',
+  'input_tokens',
+  'cached_input_tokens',
+  'output_tokens',
+  'reasoning_tokens',
+  'error',
+  'route_hit',
+  'exit_code',
+  'timed_out',
+  'copied_from_prior',
+] as const satisfies readonly (keyof CaseResultRow)[];
+
+export type CaseResultFinalizationRow = Pick<
+  CaseResultRow,
+  (typeof CASE_RESULT_FINALIZATION_COLUMNS)[number]
+>;
+
+/** Explicit projection so finalization never transfers or decodes wide diagnostic columns. */
+export const CASE_RESULT_FINALIZATION_PROJECTION = {
+  model: caseResults.model,
+  variant: caseResults.variant,
+  case_id: caseResults.case_id,
+  rep: caseResults.rep,
+  route_key: caseResults.route_key,
+  score: caseResults.score,
+  latency_ms: caseResults.latency_ms,
+  cost_usd: caseResults.cost_usd,
+  input_tokens: caseResults.input_tokens,
+  cached_input_tokens: caseResults.cached_input_tokens,
+  output_tokens: caseResults.output_tokens,
+  reasoning_tokens: caseResults.reasoning_tokens,
+  error: caseResults.error,
+  route_hit: caseResults.route_hit,
+  exit_code: caseResults.exit_code,
+  timed_out: caseResults.timed_out,
+  copied_from_prior: caseResults.copied_from_prior,
+} as const;
 export type RunRow = typeof benchmarkRuns.$inferSelect;
 export type RunModelRow = typeof runModels.$inferSelect;
 export type ConfigDeciderModelRow = Omit<typeof configDeciderModels.$inferSelect, 'router'> & {
@@ -861,20 +909,27 @@ export async function upsertCaseResult(
  * then seek each run's exact pair by its row primary-key index.
  */
 export const PRIOR_CASE_RESULTS_REUSE_SQL = `
-  WITH ${minimumPromptRevisionsCteSql()}
+  WITH ${minimumPromptRevisionsCteSql('?1')},
+  ${invalidatedProfilesCteSql({
+    routerSql: '?3',
+    engineIdentitySql: '?4',
+    modelSql: '?6',
+    variantSql: '?7',
+  })}
   INSERT INTO case_results (${CASE_RESULT_COLUMNS.join(', ')})
-  SELECT ${caseResultCopySelectSql('?', 'source')}
+  SELECT ${caseResultCopySelectSql('?2', 'source')}
   FROM benchmark_runs AS run
   CROSS JOIN case_results AS source INDEXED BY sqlite_autoindex_case_results_1
   WHERE run.id = source.run_id
-    AND ${deciderRunScopeSql({ routerSql: '?', engineIdentitySql: '?' })}
+    AND ${deciderRunScopeSql({ routerSql: '?3', engineIdentitySql: '?4' })}
     -- A prior run of any repetition count contributes only the repetitions it
     -- measured, and only the repetitions this run measures: repetition r fills
     -- repetition r, so one stored repetition is never copied to two.
-    AND source.rep < ?
-    AND source.model = ? AND source.variant = ?
+    AND source.rep < ?5
+    AND source.model = ?6 AND source.variant = ?7
     AND ${usableGradedResultSql('source')}
     AND ${profileInvalidationFenceSql({
+      profileTableSql: 'invalidated_profiles',
       routerSql: 'run.router',
       engineIdentitySql: 'run.engine_identity',
       sourceModelSql: 'source.model',
@@ -892,20 +947,27 @@ export const PRIOR_CASE_RESULTS_REUSE_SQL = `
 
 /** Pending-output twin of {@link PRIOR_CASE_RESULTS_REUSE_SQL}, with the same join order. */
 export const PRIOR_PENDING_OUTPUTS_REUSE_SQL = `
-  WITH ${minimumPromptRevisionsCteSql()}
+  WITH ${minimumPromptRevisionsCteSql('?1')},
+  ${invalidatedProfilesCteSql({
+    routerSql: '?3',
+    engineIdentitySql: '?4',
+    modelSql: '?6',
+    variantSql: '?7',
+  })}
   INSERT INTO pending_decider_outputs (run_id, model, variant, case_id, rep, payload,
     prompt_revision)
-  SELECT ?, source.model, source.variant, source.case_id, source.rep, source.payload,
+  SELECT ?2, source.model, source.variant, source.case_id, source.rep, source.payload,
     source.prompt_revision
   FROM benchmark_runs AS run
   CROSS JOIN pending_decider_outputs AS source
     INDEXED BY sqlite_autoindex_pending_decider_outputs_1
   WHERE run.id = source.run_id
-    AND ${deciderRunScopeSql({ routerSql: '?', engineIdentitySql: '?' })}
+    AND ${deciderRunScopeSql({ routerSql: '?3', engineIdentitySql: '?4' })}
     -- Same repetition rule as PRIOR_CASE_RESULTS_REUSE_SQL.
-    AND source.rep < ?
-    AND source.model = ? AND source.variant = ?
+    AND source.rep < ?5
+    AND source.model = ?6 AND source.variant = ?7
     AND ${profileInvalidationFenceSql({
+      profileTableSql: 'invalidated_profiles',
       routerSql: 'run.router',
       engineIdentitySql: 'run.engine_identity',
       sourceModelSql: 'source.model',
@@ -919,7 +981,7 @@ export const PRIOR_PENDING_OUTPUTS_REUSE_SQL = `
     AND ${pendingOutputUngradedSql('source')}
     AND NOT EXISTS (
       SELECT 1 FROM case_results AS destination
-      WHERE destination.run_id = ?
+      WHERE destination.run_id = ?8
         AND destination.model = source.model
         AND destination.variant = source.variant
         AND destination.case_id = source.case_id
@@ -1004,7 +1066,13 @@ export async function reuseDeciderCaseResults(
  * minimum revision, and not preceded by the profile's invalidation.
  */
 export const ADOPT_CASE_RESULT_SQL = `
-  WITH settled_candidate AS (
+  WITH ${invalidatedProfilesCteSql({
+    routerSql: '?2',
+    engineIdentitySql: '?3',
+    modelSql: '?4',
+    variantSql: '?5',
+  })},
+  settled_candidate AS (
     SELECT source.*, run.started_at AS candidate_started_at, run.id AS candidate_run_id
     -- Walk the settled-run index newest-first, seeking each run's exact slot by its
     -- primary-key index. ORDER BY matches the index, so LIMIT 1 stops at the first hit.
@@ -1017,6 +1085,7 @@ export const ADOPT_CASE_RESULT_SQL = `
       AND ${usableGradedResultSql('source')}
       AND source.prompt_revision >= ?8
       AND ${profileInvalidationFenceSql({
+        profileTableSql: 'invalidated_profiles',
         routerSql: 'run.router',
         engineIdentitySql: 'run.engine_identity',
         sourceModelSql: 'source.model',
@@ -1038,6 +1107,7 @@ export const ADOPT_CASE_RESULT_SQL = `
       AND ${usableGradedResultSql('source')}
       AND source.prompt_revision >= ?8
       AND ${profileInvalidationFenceSql({
+        profileTableSql: 'invalidated_profiles',
         routerSql: 'run.router',
         engineIdentitySql: 'run.engine_identity',
         sourceModelSql: 'source.model',
@@ -1086,7 +1156,13 @@ export const ADOPT_CASE_RESULT_SQL = `
 
 /** Pending-output twin of {@link ADOPT_CASE_RESULT_SQL}, for an ungraded durable output. */
 export const ADOPT_PENDING_OUTPUT_SQL = `
-  WITH settled_candidate AS (
+  WITH ${invalidatedProfilesCteSql({
+    routerSql: '?2',
+    engineIdentitySql: '?3',
+    modelSql: '?4',
+    variantSql: '?5',
+  })},
+  settled_candidate AS (
     SELECT source.*, run.started_at AS candidate_started_at, run.id AS candidate_run_id
     FROM benchmark_runs AS run
     CROSS JOIN pending_decider_outputs AS source
@@ -1096,6 +1172,7 @@ export const ADOPT_PENDING_OUTPUT_SQL = `
       AND source.model = ?4 AND source.variant = ?5 AND source.rep = ?6
       AND source.case_id = ?7
       AND ${profileInvalidationFenceSql({
+        profileTableSql: 'invalidated_profiles',
         routerSql: 'run.router',
         engineIdentitySql: 'run.engine_identity',
         sourceModelSql: 'source.model',
@@ -1118,6 +1195,7 @@ export const ADOPT_PENDING_OUTPUT_SQL = `
       AND source.model = ?4 AND source.variant = ?5 AND source.rep = ?6
       AND source.case_id = ?7
       AND ${profileInvalidationFenceSql({
+        profileTableSql: 'invalidated_profiles',
         routerSql: 'run.router',
         engineIdentitySql: 'run.engine_identity',
         sourceModelSql: 'source.model',
@@ -2335,14 +2413,19 @@ export async function readRunLaneAccounting(
   return { initialized, laneCounts, laneFailures, expectations, cancelled, missingScheduled };
 }
 
-export async function getCaseResults(db: D1Database, runId: string): Promise<CaseResultRow[]> {
-  return drizzle(db).select().from(caseResults).where(eq(caseResults.run_id, runId));
+export async function getCaseResults(
+  db: D1Database,
+  runId: string
+): Promise<CaseResultFinalizationRow[]> {
+  return drizzle(db)
+    .select(CASE_RESULT_FINALIZATION_PROJECTION)
+    .from(caseResults)
+    .where(eq(caseResults.run_id, runId));
 }
 
 /** `case_results` columns D1 stores as 0/1 and Drizzle decodes to booleans. */
-type RawCaseResultRow = Omit<CaseResultRow, 'route_hit' | 'retried'> & {
+type RawCaseResultRow = Omit<CaseResultFinalizationRow, 'route_hit'> & {
   route_hit: number | null;
-  retried: number | null;
 };
 
 /**
@@ -2356,9 +2439,9 @@ type RawCaseResultRow = Omit<CaseResultRow, 'route_hit' | 'retried'> & {
 export async function getCaseResultsWithCopiedSlots(
   db: D1Database,
   input: { runId: string; router: AutoRouter; engineIdentity: string }
-): Promise<{ rows: CaseResultRow[]; copiedSlots: Set<string> }> {
+): Promise<{ rows: CaseResultFinalizationRow[]; copiedSlots: Set<string> }> {
   const { sql: rowsSql, params } = drizzle(db)
-    .select()
+    .select(CASE_RESULT_FINALIZATION_PROJECTION)
     .from(caseResults)
     .where(eq(caseResults.run_id, input.runId))
     .toSQL();
@@ -2366,7 +2449,7 @@ export async function getCaseResultsWithCopiedSlots(
     db.prepare(rowsSql).bind(...params),
     copiedValidCaseSlotsStatement(db, input),
   ]);
-  const rows: CaseResultRow[] = [];
+  const rows: CaseResultFinalizationRow[] = [];
   const slotRows: CopiedCaseSlotRow[] = [];
   for (const result of results) {
     for (const row of result.results) {
@@ -2374,12 +2457,11 @@ export async function getCaseResultsWithCopiedSlots(
         slotRows.push(row);
         continue;
       }
-      // Match `getCaseResults`' Drizzle decoding exactly: only these two columns carry a
+      // Match `getCaseResults`' Drizzle decoding exactly: only `route_hit` carries a
       // boolean mode, and null stays null.
       rows.push({
         ...row,
         route_hit: row.route_hit === null ? null : Boolean(row.route_hit),
-        retried: row.retried === null ? null : Boolean(row.retried),
       });
     }
   }

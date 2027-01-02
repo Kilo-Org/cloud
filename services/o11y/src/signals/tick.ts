@@ -673,7 +673,13 @@ export async function evaluateSignals(
   }
 
   if (deploymentRows.status === 'ok') {
-    let releaseStatus = 'ok';
+    const dueDeployments: Array<{
+      project: (typeof SIGNAL_PROJECTS)[number];
+      deploymentId: string;
+      priorDeploymentId: string;
+      startedAtMs: number;
+      minutesSinceDeploy: number;
+    }> = [];
     for (const deployment of deployments.values()) {
       const { startedAtMs, priorDeploymentId, deploymentId } = deployment;
       if (startedAtMs === null || priorDeploymentId === null) continue;
@@ -681,11 +687,30 @@ export async function evaluateSignals(
       if (minutesSinceDeploy < 0 || minutesSinceDeploy > RELEASE_DELTA_WINDOW_MINUTES) continue;
       const project = SIGNAL_PROJECTS.find(candidate => candidate === deployment.project);
       if (project === undefined) continue;
-      const result = await readReleaseRoutes(client, {
-        window: { startMs: startedAtMs - RELEASE_PRIOR_WINDOW_MINUTES * MINUTE_MS, endMs: nowMs },
+      dueDeployments.push({
         project,
-        deploymentIds: [deploymentId, priorDeploymentId],
+        deploymentId,
+        priorDeploymentId,
+        startedAtMs,
+        minutesSinceDeploy,
       });
+    }
+    const releaseResults = await Promise.all(
+      dueDeployments.map(deployment =>
+        readReleaseRoutes(client, {
+          window: {
+            startMs: deployment.startedAtMs - RELEASE_PRIOR_WINDOW_MINUTES * MINUTE_MS,
+            endMs: nowMs,
+          },
+          project: deployment.project,
+          deploymentIds: [deployment.deploymentId, deployment.priorDeploymentId],
+        })
+      )
+    );
+    let releaseStatus = 'ok';
+    for (const [index, deployment] of dueDeployments.entries()) {
+      const result = releaseResults[index];
+      const { deploymentId, priorDeploymentId, minutesSinceDeploy } = deployment;
       if (result.status !== 'ok') {
         releaseStatus = statusOf(result);
         continue;

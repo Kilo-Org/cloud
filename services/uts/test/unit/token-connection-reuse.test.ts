@@ -434,7 +434,7 @@ function gateFor(
     settings: attestationSettings(e2e),
     decode,
     store,
-    inFlight: new Set(),
+    inFlight: new Map(),
     now: Date.now,
   };
   return { kind: 'verified', gate };

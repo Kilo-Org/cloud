@@ -193,15 +193,37 @@ it('uses the shared leased-status subset and lease-attempt limit in lifecycle qu
   expect(queries[3]?.sql).not.toContain('attempt_count < 5');
 });
 
-it('returns without querying when batch outbox or deletion inputs are empty', async () => {
+it('returns without querying when batch outbox, expiry, multipart or deletion inputs are empty', async () => {
   const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
 
   await state.completeOutboxClaims([]);
   await state.releaseOutboxClaims([]);
+  await state.markExportsExpired([]);
+  await state.clearMultipartUploads([]);
   await state.completeObjectDeletions([]);
   await state.recordObjectDeletionFailures([]);
 
   expect(execute).not.toHaveBeenCalled();
+});
+
+it('marks expired exports and clears multipart references with set-based ANY statements', async () => {
+  const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
+  const ids = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
+
+  await state.markExportsExpired(ids);
+  await state.clearMultipartUploads(ids);
+
+  const dialect = new PgDialect();
+  const expired = dialect.sqlToQuery(execute.mock.calls[0]?.[0] as SQL);
+  const cleared = dialect.sqlToQuery(execute.mock.calls[1]?.[0] as SQL);
+  expect(expired.sql).toContain('UPDATE user_data_exports');
+  expect(expired.sql).toContain('id = ANY($1::uuid[])');
+  expect(expired.sql).toContain("status = 'ready' AND expires_at <= now()");
+  expect(expired.params).toEqual([ids]);
+  expect(cleared.sql).toContain('UPDATE user_data_exports');
+  expect(cleared.sql).toContain('id = ANY($1::uuid[])');
+  expect(cleared.sql).toContain("status = 'failed'");
+  expect(cleared.params).toEqual([ids]);
 });
 
 it('deletes and backs off object tombstones with set-based ANY statements', async () => {

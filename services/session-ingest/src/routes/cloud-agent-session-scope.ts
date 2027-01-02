@@ -571,8 +571,7 @@ async function handleV2Create(
       kiloUserId,
       sessionId: body.sessionId,
       organizationId: result.row.organization_id,
-      accessScopeId: result.scopeId,
-      childScopeId: result.scopeId,
+      cloudAgentSessionScopeId: result.scopeId,
       cloudAgentWorktreeId: assertion.worktreeId,
       memberRootKiloSessionId: result.memberRootSessionId,
     },
@@ -632,39 +631,6 @@ async function writeScopedSessionAccessCache(
   }
 }
 
-async function writeScopedChildSessionCache(
-  cache: SessionAccessCacheStub,
-  params: {
-    kiloUserId: string;
-    sessionId: string;
-    organizationId: string | null;
-    cloudAgentSessionScopeId: string;
-    cloudAgentWorktreeId: string;
-    memberRootKiloSessionId: string;
-  },
-  expectedEpoch?: number
-): Promise<void> {
-  if (expectedEpoch === undefined) return;
-  try {
-    await cache.putScopedChildValidated(
-      {
-        sessionId: params.sessionId,
-        organizationId: params.organizationId,
-        cloudAgentSessionScopeId: params.cloudAgentSessionScopeId,
-        cloudAgentWorktreeId: params.cloudAgentWorktreeId,
-        memberRootKiloSessionId: params.memberRootKiloSessionId,
-      },
-      expectedEpoch
-    );
-  } catch (error) {
-    console.error('Failed to warm scoped child session cache after scoped session creation', {
-      kiloUserId: params.kiloUserId,
-      sessionId: params.sessionId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
-
 async function warmScopedSessionAccessCache(
   c: Context<ApiContext>,
   params: {
@@ -696,8 +662,7 @@ async function warmScopedCreateCaches(
     kiloUserId: string;
     sessionId: string;
     organizationId: string | null;
-    accessScopeId: string | null;
-    childScopeId: string;
+    cloudAgentSessionScopeId: string;
     cloudAgentWorktreeId: string;
     memberRootKiloSessionId: string;
   },
@@ -715,30 +680,26 @@ async function warmScopedCreateCaches(
     });
     return;
   }
-  const warm = Promise.all([
-    writeScopedSessionAccessCache(
-      cache,
-      {
+  const warm = (async () => {
+    try {
+      await cache.putScopedChildWithAccessValidated(
+        {
+          sessionId: params.sessionId,
+          organizationId: params.organizationId,
+          cloudAgentSessionScopeId: params.cloudAgentSessionScopeId,
+          cloudAgentWorktreeId: params.cloudAgentWorktreeId,
+          memberRootKiloSessionId: params.memberRootKiloSessionId,
+        },
+        expectedEpoch
+      );
+    } catch (error) {
+      console.error('Failed to warm scoped child session cache after scoped session creation', {
         kiloUserId: params.kiloUserId,
         sessionId: params.sessionId,
-        organizationId: params.organizationId,
-        cloudAgentSessionScopeId: params.accessScopeId,
-      },
-      expectedEpoch
-    ),
-    writeScopedChildSessionCache(
-      cache,
-      {
-        kiloUserId: params.kiloUserId,
-        sessionId: params.sessionId,
-        organizationId: params.organizationId,
-        cloudAgentSessionScopeId: params.childScopeId,
-        cloudAgentWorktreeId: params.cloudAgentWorktreeId,
-        memberRootKiloSessionId: params.memberRootKiloSessionId,
-      },
-      expectedEpoch
-    ),
-  ]).then(() => undefined);
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  })();
   const executionContext = getOptionalExecutionContext(c);
   if (executionContext) executionContext.waitUntil(warm);
   else await warm;
@@ -962,26 +923,62 @@ async function resolveV2ChildSessionAndSso(
   };
 }
 
+async function resolveV2ScopedRequestGate(
+  c: Context<ApiContext>,
+  params: { sessionId: string; scope: CloudAgentSessionScopeV2 }
+): Promise<
+  | { kind: 'refused'; response: Response }
+  | {
+      kind: 'ok';
+      kiloUserId: string;
+      legacyOrganizationId: string | undefined;
+      rootScopeId: string;
+    }
+> {
+  const assertedOrganizationRefusal = legacyOrganizationScopeRefusal(
+    c,
+    params.scope.organizationId
+  );
+  if (assertedOrganizationRefusal) {
+    return { kind: 'refused', response: assertedOrganizationRefusal };
+  }
+  const kiloUserId = c.get('user_id');
+  const legacyOrganizationId = c.get('legacyOrganizationId');
+  const gate = await resolveV2ChildSessionAndSso(c, {
+    kiloUserId,
+    sessionId: params.sessionId,
+    scope: params.scope,
+  });
+  if (gate.kind !== 'ok') {
+    return {
+      kind: 'refused',
+      response: c.json({ success: false, error: 'session_not_found' }, 404),
+    };
+  }
+  const ssoRefusal = legacyOrganizationSsoRefusal(c, gate.ssoOutcome);
+  if (ssoRefusal) {
+    return { kind: 'refused', response: ssoRefusal };
+  }
+  return {
+    kind: 'ok',
+    kiloUserId,
+    legacyOrganizationId,
+    rootScopeId: gate.rootScopeId,
+  };
+}
+
 async function handleV2Ingest(c: Context<ApiContext>, assertion: CloudAgentSessionScopeV2) {
   const sessionId = containedKiloSessionIdSchema.safeParse(c.req.param('sessionId'));
   if (!sessionId.success) {
     return c.json({ success: false, error: 'Invalid child sessionId' }, 400);
   }
 
-  const assertedOrganizationRefusal = legacyOrganizationScopeRefusal(c, assertion.organizationId);
-  if (assertedOrganizationRefusal) return assertedOrganizationRefusal;
-  const kiloUserId = c.get('user_id');
-  const legacyOrganizationId = c.get('legacyOrganizationId');
-  const gate = await resolveV2ChildSessionAndSso(c, {
-    kiloUserId,
+  const gate = await resolveV2ScopedRequestGate(c, {
     sessionId: sessionId.data,
     scope: assertion,
   });
-  if (gate.kind !== 'ok') {
-    return c.json({ success: false, error: 'session_not_found' }, 404);
-  }
-  const ssoRefusal = legacyOrganizationSsoRefusal(c, gate.ssoOutcome);
-  if (ssoRefusal) return ssoRefusal;
+  if (gate.kind !== 'ok') return gate.response;
+  const { kiloUserId, legacyOrganizationId } = gate;
 
   const result = await handleDirectIngestRequest(
     buildDirectIngestRequest(c, {
@@ -1027,23 +1024,12 @@ cloudAgentSessionScopeApi.get('/session/:sessionId/export', async c => {
     return c.json({ success: false, error: 'Invalid sessionId' }, 400);
   }
 
-  const assertedOrganizationRefusal = legacyOrganizationScopeRefusal(
-    c,
-    assertion.data.organizationId
-  );
-  if (assertedOrganizationRefusal) return assertedOrganizationRefusal;
-  const kiloUserId = c.get('user_id');
-  const legacyOrganizationId = c.get('legacyOrganizationId');
-  const gate = await resolveV2ChildSessionAndSso(c, {
-    kiloUserId,
+  const gate = await resolveV2ScopedRequestGate(c, {
     sessionId: sessionId.data,
     scope: assertion.data,
   });
-  if (gate.kind !== 'ok') {
-    return c.json({ success: false, error: 'session_not_found' }, 404);
-  }
-  const ssoRefusal = legacyOrganizationSsoRefusal(c, gate.ssoOutcome);
-  if (ssoRefusal) return ssoRefusal;
+  if (gate.kind !== 'ok') return gate.response;
+  const { kiloUserId, legacyOrganizationId } = gate;
 
   const exported = await getSessionExport(c.env, sessionId.data, kiloUserId, {
     executionContext: getOptionalExecutionContext(c),
@@ -1092,23 +1078,12 @@ cloudAgentSessionScopeApi.post(
       return c.json({ success: false, error: 'Invalid body', issues: bodyParse.error.issues }, 400);
     }
 
-    const assertedOrganizationRefusal = legacyOrganizationScopeRefusal(
-      c,
-      assertion.data.organizationId
-    );
-    if (assertedOrganizationRefusal) return assertedOrganizationRefusal;
-    const kiloUserId = c.get('user_id');
-    const legacyOrganizationId = c.get('legacyOrganizationId');
-    const gate = await resolveV2ChildSessionAndSso(c, {
-      kiloUserId,
+    const gate = await resolveV2ScopedRequestGate(c, {
       sessionId: sessionId.data,
       scope: assertion.data,
     });
-    if (gate.kind !== 'ok') {
-      return c.json({ success: false, error: 'session_not_found' }, 404);
-    }
-    const ssoRefusal = legacyOrganizationSsoRefusal(c, gate.ssoOutcome);
-    if (ssoRefusal) return ssoRefusal;
+    if (gate.kind !== 'ok') return gate.response;
+    const { kiloUserId, legacyOrganizationId } = gate;
     const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
 
     const scope = and(

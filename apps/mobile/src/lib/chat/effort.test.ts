@@ -1,6 +1,7 @@
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import { describe, expect, it } from 'vitest';
 
+import { EFFORTS as HARNESS_SDK_EFFORTS } from '../../../../../packages/harness-sdk/src/core/effort';
 import {
   catalogVariantEfforts,
   effortOfVariant,
@@ -10,7 +11,8 @@ import {
 } from './effort';
 
 describe('the reasoning effort list', () => {
-  it('stays aligned with the canonical app-shared efforts, including xhigh', () => {
+  it('stays aligned with the canonical harness-sdk and app-shared efforts, including xhigh', () => {
+    expect(HARNESS_SDK_EFFORTS).toBe(REASONING_EFFORTS);
     expect(EFFORTS).toBe(REASONING_EFFORTS);
     expect(EFFORTS).toEqual(REASONING_EFFORTS);
     expect(EFFORTS).toContain('xhigh');

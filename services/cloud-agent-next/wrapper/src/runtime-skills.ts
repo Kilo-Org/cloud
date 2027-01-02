@@ -55,8 +55,6 @@ export type RuntimeSkillInstallOptions = {
 type CacheRootState = {
   active: number;
   maintenance?: Promise<void>;
-  invalidation?: Promise<void>;
-  idleWaiters: Array<() => void>;
   blockedWaiters: Array<() => void>;
 };
 
@@ -99,22 +97,10 @@ function resolvePnpmCacheDir(home: string, options: RuntimeSkillInstallOptions):
 function cacheRootState(root: string): CacheRootState {
   let state = cacheRootStates.get(root);
   if (state === undefined) {
-    state = { active: 0, idleWaiters: [], blockedWaiters: [] };
+    state = { active: 0, blockedWaiters: [] };
     cacheRootStates.set(root, state);
   }
   return state;
-}
-
-function notifyIdleWaiters(state: CacheRootState): void {
-  if (state.active > 0) return;
-  const waiters = state.idleWaiters;
-  state.idleWaiters = [];
-  for (const waiter of waiters) waiter();
-}
-
-function waitForCacheIdle(state: CacheRootState): Promise<void> {
-  if (state.active === 0) return Promise.resolve();
-  return new Promise(resolve => state.idleWaiters.push(resolve));
 }
 
 function wakeBlockedWaiters(state: CacheRootState): void {
@@ -145,7 +131,7 @@ async function acquirePnpmCache(root: string, signal?: AbortSignal): Promise<voi
   for (;;) {
     signal?.throwIfAborted();
     const state = cacheRootState(root);
-    if (state.invalidation !== undefined || state.maintenance !== undefined) {
+    if (state.maintenance !== undefined) {
       await waitForUnblocked(state, signal);
       continue;
     }
@@ -424,12 +410,7 @@ async function removeCacheEntry(rootFd: number, entryPath: string): Promise<void
 
 function maybeReleaseCacheRootState(root: string, state: CacheRootState): void {
   if (cacheRootStates.get(root) !== state) return;
-  if (
-    state.active === 0 &&
-    state.maintenance === undefined &&
-    state.invalidation === undefined &&
-    state.blockedWaiters.length === 0
-  ) {
+  if (state.active === 0 && state.maintenance === undefined && state.blockedWaiters.length === 0) {
     cacheRootStates.delete(root);
   }
 }
@@ -474,8 +455,7 @@ function releasePnpmCache(root: string, maxBytes: number, ttlMs: number, rootFd?
   if (state === undefined) return;
   if (state.active > 0) state.active--;
   if (state.active > 0) return;
-  notifyIdleWaiters(state);
-  if (state.invalidation !== undefined || state.maintenance !== undefined) return;
+  if (state.maintenance !== undefined) return;
   let ownedFd: number | undefined;
   try {
     if (rootFd !== undefined) {
@@ -502,30 +482,6 @@ function releasePnpmCache(root: string, maxBytes: number, ttlMs: number, rootFd?
       maybeReleaseCacheRootState(root, state);
     });
   state.maintenance = maintenance;
-}
-
-/** Drop the shared pnpm dlx cache used by remote runtime skill installations. */
-export async function invalidateRuntimeSkillsPnpmCache(cacheDir: string): Promise<void> {
-  const root = path.resolve(cacheDir);
-  for (;;) {
-    const state = cacheRootState(root);
-    if (state.invalidation !== undefined || state.maintenance !== undefined) {
-      await waitForUnblocked(state, undefined);
-      continue;
-    }
-    const invalidation = Promise.withResolvers<void>();
-    state.invalidation = invalidation.promise;
-    try {
-      while (state.active > 0) await waitForCacheIdle(state);
-      await fs.rm(root, { recursive: true, force: true });
-    } finally {
-      state.invalidation = undefined;
-      wakeBlockedWaiters(state);
-      maybeReleaseCacheRootState(root, state);
-      invalidation.resolve();
-    }
-    return;
-  }
 }
 
 async function writeBundledSkill(

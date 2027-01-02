@@ -3,6 +3,7 @@ import { kilocode_users, organization_memberships, organizations } from '@kiloco
 import type { OrganizationRole } from '@kilocode/db/schema-types';
 import {
   admitsInteractiveOrganizationCredentialFromRow,
+  organizationSsoAuthorityRowsSql,
   organizationSsoDomainsSql,
 } from '@kilocode/worker-utils/organization-sso';
 import {
@@ -73,6 +74,14 @@ type AttributionIdentityRow = {
   organizationDeletedAt: string | null;
 };
 
+type AttributionIdentityAuthorityRow = {
+  id: string;
+  domain: string;
+  matchedDomain: string;
+  parentOrganizationId: string | null;
+  workosOrganizationId: string | null;
+};
+
 type AttributionIdentityWithSsoRow = AttributionIdentityRow & {
   id: string | null;
   domains: string[];
@@ -83,6 +92,7 @@ type AttributionIdentityWithSsoRow = AttributionIdentityRow & {
   parentParentOrganizationId: string | null;
   workosOrganizationId: string | null;
   parentWorkosOrganizationId: string | null;
+  domainAuthorities: AttributionIdentityAuthorityRow[];
 };
 
 function identityQuery<TProjection extends SelectedFields>(
@@ -155,6 +165,7 @@ async function loadIdentityWithSsoRow(
     parentParentOrganizationId: parentOrganizationsTable.parent_organization_id,
     workosOrganizationId: organizations.external_org_id,
     parentWorkosOrganizationId: parentOrganizationsTable.external_org_id,
+    domainAuthorities: organizationSsoAuthorityRowsSql(organizations.id),
   });
   return row;
 }
@@ -226,6 +237,7 @@ export async function findAttributionIdentityVerdict(
           parentParentOrganizationId: ssoRow.parentParentOrganizationId,
           workosOrganizationId: ssoRow.workosOrganizationId,
           parentWorkosOrganizationId: ssoRow.parentWorkosOrganizationId,
+          domainAuthorities: ssoRow.domainAuthorities,
         },
         amr: claims.amr,
         ...(claims.tokenOrganizationId !== undefined && {

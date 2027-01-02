@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- The gate owns grant matching, frame target resolution, sensitive classification and the post-navigate check; splitting it would scatter the pre-action contract. */
 import {
   ambiguousSelectorError,
-  looksLikeBrowserRef,
+  parseBrowserRef,
   STALE_REF_ERROR,
   hashStepTokenArguments,
   isOAuthConsentUrl,
@@ -1070,7 +1070,7 @@ const evaluateResolvedPreflight = async (
       };
     }
 
-    if (resolved === undefined && text !== undefined && looksLikeBrowserRef(text)) {
+    if (resolved === undefined && text !== undefined && parseBrowserRef(text) !== undefined) {
       return { failure: { error: STALE_REF_ERROR, kind: 'blocked' }, ok: false };
     }
   }

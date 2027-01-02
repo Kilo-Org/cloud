@@ -167,7 +167,10 @@ const weather: Tool = {
       required: ['city'],
     },
   },
-  run: call => Effect.succeed(`It is raining in ${String(JSON.parse(call.arguments).city)}.`),
+  run: call =>
+    Effect.succeed(
+      `It is raining in ${String((JSON.parse(call.arguments) as { city: unknown }).city)}.`
+    ),
 };
 
 export const withTools = Layer.merge(layers, Layer.succeed(ToolRegistry, { tools: [weather] }));

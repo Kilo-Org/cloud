@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { createStreamHandler, formatStreamEvent, type StreamHandler } from './stream.js';
 import { parseStreamFilters } from './filters.js';
-import { WORKTREE_CHANGES_READY_EVENT } from '../shared/worktree-changes-wire.js';
+import { WORKTREE_CHANGES_READY_EVENT } from '../shared/protocol.js';
 import type { StoredEvent, StreamFilters } from './types.js';
 import type { SessionId, EventId } from '../types/ids.js';
 import type { SessionEventQueries } from '../control-plane/session/event-queries.js';

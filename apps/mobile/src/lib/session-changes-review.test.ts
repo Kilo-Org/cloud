@@ -554,6 +554,66 @@ describe('verifySessionChangesComments', () => {
     expect(result).toEqual({ status: 'unapplied' });
   });
 
+  it('marks a comment unapplied when its quoted line text differs in whitespace', async () => {
+    const results = await Promise.all(
+      ['+three ', '+th ree', '+ three'].map(async replacement => {
+        const changed = BUMPED_PATCH.replace('+three', replacement);
+        const fetchFile = vi.fn().mockResolvedValue(fileResult(changed));
+        const [result] = await verify({
+          comments: [verifiedComment('one')],
+          snapshotValue: bumpedSnapshot(),
+          fetchFile,
+        });
+        return result;
+      })
+    );
+    for (const result of results) {
+      expect(result).toEqual({ status: 'unapplied' });
+    }
+  });
+
+  it('marks a comment unapplied when its quoted line changes diff kind', async () => {
+    const results = await Promise.all(
+      ['-three', ' three'].map(async replacement => {
+        const changed = BUMPED_PATCH.replace('+three', replacement);
+        const fetchFile = vi.fn().mockResolvedValue(fileResult(changed));
+        const [result] = await verify({
+          comments: [verifiedComment('one')],
+          snapshotValue: bumpedSnapshot(),
+          fetchFile,
+        });
+        return result;
+      })
+    );
+    for (const result of results) {
+      expect(result).toEqual({ status: 'unapplied' });
+    }
+  });
+
+  it('re-anchors an addition quote beside an opposite-side copy', async () => {
+    const bothSides = ['@@ -1,4 +1,5 @@', ' one', '+zero', '-three', '+three', ' four', ''].join(
+      '\n'
+    );
+    const fetchFile = vi.fn().mockResolvedValue(fileResult(bothSides));
+    const [result] = await verify({
+      comments: [verifiedComment('one')],
+      snapshotValue: bumpedSnapshot(),
+      fetchFile,
+    });
+    expect(result?.status).toBe('applied');
+    if (result?.status !== 'applied') {
+      return;
+    }
+    expect(result.comment.anchor.range).toEqual({
+      side: 'additions',
+      startLine: 3,
+      endLine: 3,
+    });
+    expect(result.comment.anchor.quote.lines).toEqual([
+      { lineNumber: 3, kind: 'addition', text: 'three\n' },
+    ]);
+  });
+
   it('re-anchors a deletion-side quote to its shifted deletion line', async () => {
     const anchored = sessionChangesAnchorForLine({
       capture: capture(),

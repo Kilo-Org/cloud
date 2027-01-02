@@ -30,9 +30,9 @@ import {
 } from './relay/stream-producer';
 
 /**
- * Messages one delivery decodes and writes at a time. Matching the main queues' `max_batch_size`
- * lets a full primary delivery finish in one processing wave, while dead-letter deliveries
- * (`max_batch_size: 100`) stay bounded to this many concurrent decompressions.
+ * Messages one delivery decodes and writes at a time. Primary (`kilo-audit`) and dead-letter
+ * deliveries (`max_batch_size: 100`) both run in bounded waves of this many concurrent
+ * decompressions, Zod parses, R2 PUTs, and Axiom POSTs per invocation.
  */
 export const MESSAGE_CONCURRENCY = 10;
 /**

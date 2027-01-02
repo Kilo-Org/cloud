@@ -50,7 +50,7 @@ import { rootRouter } from '@/routers/root-router';
 import { prefetchSignedInDevices } from '@/lib/auth/signed-in-devices-prefetch';
 import { prefetchAccountPats } from '@/lib/auth/account-pats-prefetch';
 import { currentUsageReadScope, withUsageReadScope } from '@/lib/usage-analytics/read-scope';
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
 
@@ -83,7 +83,7 @@ async function prefetchProfileQueries(
       .fetchQuery(trpc.kiloPass.getState.queryOptions())
       .then(async state => {
         const subscription = state.subscription;
-        if (subscription != null && !isStripeSubscriptionEnded(subscription.status)) {
+        if (subscription != null && !isKiloPassSubscriptionEndedStatus(subscription.status)) {
           return;
         }
         if (currentUsageReadScope()?.remainingTimeoutMs() === 0) {

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { checkoutLockPool, db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 import { getKiloPassPriceMetadataForId } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import type { CheckoutSessionLike } from '@kilocode/web-shared/lib/service-fees/checkout';
@@ -206,7 +206,7 @@ async function assertNoActiveSubscription(
   userId: string
 ): Promise<void> {
   const existing = await getKiloPassStateForUser(connection, userId);
-  if (existing && !isStripeSubscriptionEnded(existing.status)) {
+  if (existing && !isKiloPassSubscriptionEndedStatus(existing.status)) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message: subscriptionGuardMessage(existing.status),
@@ -352,7 +352,7 @@ async function createOrReuseKiloPassCheckoutSessionLocked(
       subscription =>
         subscription.metadata.type === 'kilo-pass' &&
         subscription.metadata.kiloUserId === params.userId &&
-        !isStripeSubscriptionEnded(subscription.status)
+        !isKiloPassSubscriptionEndedStatus(subscription.status)
     );
     liveStripeSubscriptionStatus = liveSubscription?.status ?? null;
     if (liveStripeSubscriptionStatus || !subscriptions.has_more) {

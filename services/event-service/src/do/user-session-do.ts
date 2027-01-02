@@ -383,7 +383,7 @@ export class UserSessionDO extends DurableObject<Env> {
           if (ws.readyState !== WebSocket.OPEN) return;
           const state = this.getState(ws);
           if (state.utsSid === undefined) return;
-          await this.revalidateUtsSocket(ws, state, { force: true, scheduleAlarm: false });
+          await this.revalidateUtsSocket(ws, state, { scheduleAlarm: false });
         })
       );
       await this.armUtsAlarm();

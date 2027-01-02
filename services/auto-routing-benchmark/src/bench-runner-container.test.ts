@@ -192,6 +192,42 @@ function fakeStorage(): FakeStorage {
   };
 }
 
+type StorageOperation = { op: 'get' | 'put' | 'delete' | 'list'; key?: string };
+
+function countingStorage(base: FakeStorage = fakeStorage()) {
+  const operations: StorageOperation[] = [];
+  const storage: FakeStorage = {
+    get: async key => {
+      operations.push({ op: 'get', key });
+      return base.get(key);
+    },
+    put: async (key, value) => {
+      operations.push({ op: 'put', key });
+      return base.put(key, value);
+    },
+    delete: async key => {
+      operations.push({ op: 'delete', key });
+      return base.delete(key);
+    },
+    list: async options => {
+      operations.push({ op: 'list' });
+      return base.list(options);
+    },
+  };
+  return {
+    base,
+    storage,
+    count(op: StorageOperation['op'], key?: string) {
+      return operations.filter(
+        operation => operation.op === op && (key === undefined || operation.key === key)
+      ).length;
+    },
+    clear() {
+      operations.length = 0;
+    },
+  };
+}
+
 function createContainer(
   options: {
     storage?: FakeStorage;
@@ -1701,6 +1737,185 @@ it('creates a fresh control token when a request starts during an in-flight clea
   expect(token).toBeDefined();
   expect(token).not.toBe(oldToken);
   expect(await base.get('container-control-token')).toBe(token);
+});
+
+it('reuses idle-stop generations and skips absent deadline deletes across settled runs', async () => {
+  const tracked = countingStorage();
+  let forwarded = 0;
+  vi.spyOn(Container.prototype, 'fetch').mockImplementation(async () => {
+    forwarded += 1;
+    return settledRunResponse();
+  });
+  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  const container = createContainer({ storage: tracked.storage });
+
+  const initial = await container.fetch(runRequest());
+  expect(initial.status).toBe(200);
+  await initial.text();
+  tracked.clear();
+  schedule.mockClear();
+
+  const settledRuns = 3;
+  for (let index = 0; index < settledRuns; index += 1) {
+    const response = await container.fetch(runRequest());
+    expect(response.status).toBe(200);
+    await response.text();
+  }
+
+  expect(forwarded).toBe(settledRuns + 1);
+  expect(schedule).toHaveBeenCalledTimes(settledRuns);
+  expect(new Set(schedule.mock.calls.map(call => call[2])).size).toBe(settledRuns);
+  expect(tracked.count('get', 'post-run-idle-stop-token')).toBe(settledRuns);
+  expect(tracked.count('put', 'post-run-idle-stop-token')).toBe(settledRuns);
+  expect(tracked.count('get', 'container-work-until')).toBe(0);
+  expect(tracked.count('put', 'container-work-until')).toBe(settledRuns);
+  expect(tracked.count('delete', 'container-work-until')).toBe(settledRuns);
+});
+
+it('persists a fresh idle-stop generation after cancellation reuse expires', async () => {
+  const tracked = countingStorage();
+  const startedAt = Date.now();
+  const now = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
+  const forwardStarted = Promise.withResolvers<void>();
+  const forwardGate = Promise.withResolvers<Response>();
+  vi.spyOn(Container.prototype, 'fetch').mockImplementation(() => {
+    forwardStarted.resolve();
+    return forwardGate.promise;
+  });
+  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  const container = createContainer({ storage: tracked.storage });
+
+  const running = container.fetch(runRequest());
+  await forwardStarted.promise;
+  now.mockReturnValue(
+    startedAt + DECIDER_CLI_TIMEOUT_MS + BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS + 1
+  );
+  forwardGate.resolve(settledRunResponse());
+  const response = await running;
+
+  expect(response.status).toBe(200);
+  await response.text();
+  expect(schedule).toHaveBeenCalledOnce();
+  const token = schedule.mock.calls[0][2];
+  expect(token).toBe(2);
+  expect(tracked.count('put', 'post-run-idle-stop-token')).toBe(2);
+  expect(await tracked.base.get('post-run-idle-stop-token')).toBe(token);
+});
+
+it('falls back to a fresh idle-stop generation when cancellation persistence fails', async () => {
+  const base = fakeStorage();
+  const idlePutValues: unknown[] = [];
+  let failFirstPut = true;
+  const storage: FakeStorage = {
+    get: base.get,
+    delete: base.delete,
+    list: base.list,
+    put: async (key, value) => {
+      if (key === 'post-run-idle-stop-token') {
+        idlePutValues.push(value);
+        if (failFirstPut) {
+          failFirstPut = false;
+          throw new Error('storage unavailable');
+        }
+      }
+      await base.put(key, value);
+    },
+  };
+  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
+  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  const container = createContainer({ storage });
+
+  const response = await container.fetch(runRequest());
+
+  expect(response.status).toBe(200);
+  await response.text();
+  expect(idlePutValues).toEqual([1, 1]);
+  expect(schedule).toHaveBeenCalledExactlyOnceWith(30, IDLE_STOP_CALLBACK, 1);
+  expect(await base.get('post-run-idle-stop-token')).toBe(1);
+});
+
+it('keeps distinct idle-stop generations for competing schedules', async () => {
+  const tracked = countingStorage();
+  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
+    status: 'healthy',
+    lastChange: 0,
+  });
+  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
+  const container = createContainer({ storage: tracked.storage });
+  const internals = container as unknown as {
+    cancelScheduledIdleStop: () => Promise<void>;
+    schedulePostRequestIdleStopIfEligible: (request: Request, response: Response) => Promise<void>;
+  };
+  const request = runRequest();
+  const response = settledRunResponse();
+
+  await internals.cancelScheduledIdleStop();
+  tracked.clear();
+  await Promise.all([
+    internals.schedulePostRequestIdleStopIfEligible(request, response),
+    internals.schedulePostRequestIdleStopIfEligible(request, response),
+  ]);
+
+  expect(schedule).toHaveBeenCalledTimes(2);
+  const tokens = schedule.mock.calls.map(call => call[2]);
+  expect(new Set(tokens).size).toBe(2);
+  expect(tracked.count('put', 'post-run-idle-stop-token')).toBe(1);
+  expect(tracked.count('get', 'post-run-idle-stop-token')).toBe(1);
+  expect(await tracked.base.get('post-run-idle-stop-token')).toBe(tokens[1]);
+  await container.postRunIdleStop(tokens[0]);
+  expect(stop).not.toHaveBeenCalled();
+  await container.postRunIdleStop(tokens[1]);
+  expect(stop).toHaveBeenCalledOnce();
+});
+
+it('persists a new idle-stop generation after the runner restarts', async () => {
+  const storage = fakeStorage();
+  vi.spyOn(Container.prototype, 'fetch').mockImplementation(async () => settledRunResponse());
+  const schedule = vi.spyOn(Container.prototype, 'schedule').mockResolvedValue(undefined as never);
+  vi.spyOn(Container.prototype, 'getState').mockResolvedValue({
+    status: 'healthy',
+    lastChange: 0,
+  });
+  const stop = vi.spyOn(Container.prototype, 'stop').mockResolvedValue(undefined);
+  const beforeRestart = createContainer({ storage });
+
+  const first = await beforeRestart.fetch(runRequest());
+  await first.text();
+  const firstToken = schedule.mock.calls[0][2] as number;
+  const afterRestart = createContainer({ storage });
+  const second = await afterRestart.fetch(runRequest());
+  await second.text();
+  const secondToken = schedule.mock.calls[1][2] as number;
+
+  expect(secondToken).toBeGreaterThan(firstToken);
+  await afterRestart.postRunIdleStop(firstToken);
+  expect(stop).not.toHaveBeenCalled();
+  await afterRestart.postRunIdleStop(secondToken);
+  expect(stop).toHaveBeenCalledOnce();
+});
+
+it('ignores an expired stored work deadline without blocking a recycle', async () => {
+  const storage = fakeStorage();
+  await storage.put('container-work-until', Date.now() - 1);
+  await storage.put(
+    'container-isolation-scope',
+    containerScopeKey({ runId: 'run-1', model: 'vendor/model', variant: 'high' })
+  );
+  vi.spyOn(Container.prototype, 'fetch').mockResolvedValue(settledRunResponse());
+  const destroy = vi.mocked(Container.prototype.destroy);
+  destroy.mockClear();
+  const container = createContainer({ storage });
+  const pending = await (
+    container as unknown as { containerWorkPending: () => Promise<boolean> }
+  ).containerWorkPending();
+
+  expect(pending).toBe(false);
+  expect(await storage.get('container-work-until')).toBeUndefined();
+  const response = await container.fetch(paidRunRequest({ runId: 'run-2' }));
+  expect(response.status).toBe(200);
+  await response.text();
+  expect(destroy).toHaveBeenCalledOnce();
 });
 
 it('counts a paid /run before awaiting admission so an idle callback cannot stop the container', async () => {

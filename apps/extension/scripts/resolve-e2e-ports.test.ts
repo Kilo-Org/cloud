@@ -18,7 +18,7 @@ const devStatus = (services: { name: string; port: unknown }[], portOffset = 0):
 const runScript = (input: string) =>
   spawnSync(process.execPath, [SCRIPT_PATH], { encoding: 'utf8', input });
 
-describe('loadDefaultPorts', () => {
+describe('default port loading', () => {
   it('reads worker ports from the canonical Wrangler configs', () => {
     const repoRoot = mkdtempSync(join(tmpdir(), 'resolve-e2e-ports-'));
     try {
@@ -45,7 +45,7 @@ describe('loadDefaultPorts', () => {
         uts: 9800,
       });
     } finally {
-      rmSync(repoRoot, { recursive: true, force: true });
+      rmSync(repoRoot, { force: true, recursive: true });
     }
   });
 

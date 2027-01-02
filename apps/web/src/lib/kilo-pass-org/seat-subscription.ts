@@ -13,6 +13,13 @@ import Stripe from 'stripe';
 export const ACTIVE_SEAT_SUBSCRIPTION_CACHE_MAX_ENTRIES = 500;
 export const ACTIVE_SEAT_SUBSCRIPTION_CACHE_TTL_MS = 60_000;
 
+export class OrganizationKiloPassSeatSubscriptionRequiredError extends Error {
+  constructor() {
+    super('An active organization seat subscription is required');
+    this.name = 'OrganizationKiloPassSeatSubscriptionRequiredError';
+  }
+}
+
 type ActiveKiloPassSeatSubscription = {
   purchase: {
     subscriptionId: string;

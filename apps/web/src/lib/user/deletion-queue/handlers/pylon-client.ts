@@ -142,6 +142,18 @@ export type PylonMessage = {
   emailInfo: Record<string, unknown> | null;
 };
 
+export function comparePylonMessageTimestamps(
+  a: Pick<PylonMessage, 'timestamp'>,
+  b: Pick<PylonMessage, 'timestamp'>
+): number {
+  const aTime = a.timestamp ? Date.parse(a.timestamp) : Number.NaN;
+  const bTime = b.timestamp ? Date.parse(b.timestamp) : Number.NaN;
+  if (Number.isNaN(aTime) && Number.isNaN(bTime)) return 0;
+  if (Number.isNaN(aTime)) return 1;
+  if (Number.isNaN(bTime)) return -1;
+  return aTime - bTime;
+}
+
 export type PylonIssueForPreflight = Pick<PylonIssue, 'id' | 'tags' | 'requesterEmail'>;
 
 export type PylonMessageForPreflight = Pick<
@@ -259,14 +271,7 @@ export async function fetchPylonIssueMessagesForPreflight(
     }
     cursor = page.nextCursor;
   } while (cursor);
-  messages.sort((a, b) => {
-    const aTime = a.timestamp ? Date.parse(a.timestamp) : Number.NaN;
-    const bTime = b.timestamp ? Date.parse(b.timestamp) : Number.NaN;
-    if (Number.isNaN(aTime) && Number.isNaN(bTime)) return 0;
-    if (Number.isNaN(aTime)) return 1;
-    if (Number.isNaN(bTime)) return -1;
-    return aTime - bTime;
-  });
+  messages.sort(comparePylonMessageTimestamps);
   return { kind: 'ok', value: messages };
 }
 

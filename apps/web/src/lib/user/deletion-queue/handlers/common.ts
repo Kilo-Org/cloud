@@ -11,6 +11,7 @@ import {
   USER_DELETION_RATE_LIMIT_FALLBACK_MS,
   USER_DELETION_STOP_STARTING_RESERVE_MS,
 } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import {
   classifyFetchFailure,
   classifyHttpStatus,
@@ -55,6 +56,26 @@ export function providerAbortSignal(
 
 export function configurationMissing(): DeletionHandlerOutcome {
   return { kind: 'needs_attention', errorCode: 'configuration_missing' };
+}
+
+/**
+ * Secret read failures that can clear without a configuration change. Every other
+ * reason describes a missing or unusable configuration and stays a fail-closed stop.
+ */
+const TRANSIENT_SECRET_READ_REASONS: ReadonlySet<string> = new Set([
+  'unavailable',
+  'transport',
+  'load',
+]);
+
+export function secretReadRetryOutcome(
+  error: unknown,
+  progress?: UserDeletionTaskProgress
+): DeletionHandlerOutcome | null {
+  if (!TRANSIENT_SECRET_READ_REASONS.has(stsSecretReadFailureReason(error))) return null;
+  return progress === undefined
+    ? { kind: 'retry', errorCode: 'secret_read_failed', httpStatusClass: 'error' }
+    : { kind: 'retry', errorCode: 'secret_read_failed', httpStatusClass: 'error', progress };
 }
 
 export function resourceHmac(id: string): Promise<string> {

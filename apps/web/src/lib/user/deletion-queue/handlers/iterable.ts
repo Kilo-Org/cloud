@@ -1,6 +1,5 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { USER_DELETION_DEFAULT_ITERABLE_API_BASE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import type { DeletionHandler } from '@/lib/user/deletion-queue/handlers/common';
@@ -10,6 +9,7 @@ import {
   continueIfLowTime,
   deletionFetch,
   requireTargetEmail,
+  secretReadRetryOutcome,
 } from '@/lib/user/deletion-queue/handlers/common';
 import type { DeletionHandlerOutcome } from '@/lib/user/deletion-queue/deletion-types';
 
@@ -19,16 +19,6 @@ const ITERABLE_FAILURE_EVENT = 'user_deletion.iterable_failure';
 const ITERABLE_API_HOSTS: ReadonlySet<string> = new Set([
   'api.iterable.com',
   'api.eu.iterable.com',
-]);
-
-/**
- * Secret read failures that can clear without a configuration change. Every other
- * reason describes a missing or unusable configuration and stays a fail-closed stop.
- */
-const TRANSIENT_SECRET_READ_REASONS: ReadonlySet<string> = new Set([
-  'unavailable',
-  'transport',
-  'load',
 ]);
 
 /**
@@ -86,10 +76,7 @@ async function readIterableApiKey(): Promise<string | DeletionHandlerOutcome> {
   try {
     return (await readServerSecret('ITERABLE_API_KEY')).trim();
   } catch (error) {
-    if (TRANSIENT_SECRET_READ_REASONS.has(stsSecretReadFailureReason(error))) {
-      return { kind: 'retry', errorCode: 'secret_read_failed', httpStatusClass: 'error' };
-    }
-    return configurationMissing();
+    return secretReadRetryOutcome(error) ?? configurationMissing();
   }
 }
 

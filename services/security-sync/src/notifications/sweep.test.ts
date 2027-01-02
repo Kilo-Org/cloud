@@ -112,12 +112,13 @@ function createStagedRecoveryDb(
           return { rows: supersededRows };
         },
         insert: () => ({
-          values: (values: Record<string, unknown>) => {
-            operations.push(`insert-audit:${String(values.action)}`);
-            auditValues.push(values);
+          values: (values: Record<string, unknown> | Array<Record<string, unknown>>) => {
+            const rows = Array.isArray(values) ? values : [values];
+            operations.push(`insert-audit:${String(rows[0]?.action)}`);
+            auditValues.push(...rows);
             return {
               onConflictDoNothing: () => ({
-                returning: async () => [{ id: 'audit-1' }],
+                returning: async () => rows.map((_, index) => ({ id: `audit-${index + 1}` })),
               }),
             };
           },
@@ -808,7 +809,7 @@ describe('runSecurityNotificationSweep', () => {
     expect(result).toMatchObject({ stagedRecovered: 2, cancelled: 0 });
     expect(operations.filter(op => op === 'canonicalize')).toHaveLength(1);
     const auditInserts = operations.filter(op => op === 'insert-audit:security.finding.superseded');
-    expect(auditInserts).toHaveLength(2);
+    expect(auditInserts).toHaveLength(1);
     expect(operations.filter(op => op === 'publish-staged')).toHaveLength(2);
   });
 

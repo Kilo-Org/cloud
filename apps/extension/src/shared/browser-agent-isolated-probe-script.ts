@@ -11,8 +11,8 @@
  * of the document inside it.
  *
  * The function is serialized on its own, so it reads nothing from module
- * scope; its sensitive-field rules match the page source the debugger probes in
- * `browser-agent-probes.ts` carry. It answers JSON text.
+ * scope; both the debugger probes and the Firefox scripting backend embed it,
+ * so its sensitive-field rules are the only copy. It answers JSON text.
  */
 /** One element's viewport box, the shape the screenshot mask reads. */
 interface ProbeBox {

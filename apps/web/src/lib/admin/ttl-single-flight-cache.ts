@@ -44,7 +44,8 @@ export function createTtlSingleFlightCache<TValue, TMeta = undefined>(
     });
     while (cache.size > options.maxEntries) {
       const oldestKey = cache.keys().next().value;
-      if (oldestKey !== undefined) cache.delete(oldestKey);
+      if (oldestKey === undefined) break;
+      cache.delete(oldestKey);
     }
   }
 

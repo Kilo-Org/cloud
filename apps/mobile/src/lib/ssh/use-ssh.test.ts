@@ -136,8 +136,61 @@ vi.mock('./backup-file', () => ({
 vi.mock('./backup-merge', () => ({
   mergeSshBackup: vi.fn(),
   planSshBackupMerge: () => ({
-    incoming: { hosts: [], keys: [], knownHosts: [], snippets: [], forwards: [] },
-    additions: { hosts: [], keys: [], knownHosts: [], snippets: [], forwards: [] },
+    incoming: {
+      format: 'kilo-ssh',
+      version: 1,
+      hosts: [
+        {
+          id: 'incoming-host',
+          label: 'incoming',
+          hostname: 'incoming.test',
+          port: 22,
+          username: 'incoming',
+          authMethod: 'password',
+          password: null,
+          keyId: null,
+          jumpHostId: null,
+          tmuxAttach: false,
+          tmuxSessionName: null,
+          sortOrder: 0,
+          lastConnectedAt: null,
+          createdAt: 1,
+          updatedAt: 2,
+        },
+      ],
+      keys: [],
+      knownHosts: [],
+      snippets: [],
+      forwards: [],
+    },
+    additions: {
+      format: 'kilo-ssh',
+      version: 1,
+      hosts: [
+        {
+          id: 'addition-host',
+          label: 'addition',
+          hostname: 'addition.test',
+          port: 2222,
+          username: 'addition',
+          authMethod: 'password',
+          password: null,
+          keyId: null,
+          jumpHostId: null,
+          tmuxAttach: true,
+          tmuxSessionName: null,
+          sortOrder: 1,
+          lastConnectedAt: null,
+          createdAt: 3,
+          updatedAt: 4,
+        },
+      ],
+      keys: [],
+      knownHosts: [],
+      snippets: [],
+      forwards: [],
+    },
+    conflicts: [],
   }),
 }));
 vi.mock('./backup-payload', () => ({
@@ -249,6 +302,8 @@ describe('SSH query invalidation scope', () => {
 
     await importBackup();
 
+    expect(shownPlan.incoming.hosts.map(host => host.id)).toEqual(['incoming-host']);
+    expect(shownPlan.additions.hosts.map(host => host.id)).toEqual(['addition-host']);
     expect(mergeSshBackup).toHaveBeenCalledWith(
       expect.anything(),
       shownPlan.incoming,

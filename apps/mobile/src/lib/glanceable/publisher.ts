@@ -20,6 +20,7 @@ import { getFollowedSessionIds, rememberSnapshotRows } from './followed-sessions
 import {
   getHomeWidgetDetails,
   hasSameHomeWidgetDetails,
+  sameHomeWidgetDetails,
   setHomeWidgetDetails,
 } from './home-widget-data';
 import { type NewestSessionRow, newestSessionTitle } from './newest-session';
@@ -231,24 +232,6 @@ function sameFollowedIds(current: readonly string[], cached: readonly string[]):
     }
   }
   return true;
-}
-
-function sameDeriveHomeDetails(a: HomeWidgetDetails, b: HomeWidgetDetails): boolean {
-  return (
-    (a.approvalKey ?? null) === (b.approvalKey ?? null) &&
-    (a.primaryKind ?? null) === (b.primaryKind ?? null) &&
-    a.primaryTitle === b.primaryTitle &&
-    a.waitingAgents.length === b.waitingAgents.length &&
-    a.waitingAgents.every((row, index) => {
-      const other = b.waitingAgents[index];
-      return row.title === other?.title && row.kind === other.kind;
-    }) &&
-    a.scheduledAgents.length === b.scheduledAgents.length &&
-    a.scheduledAgents.every((row, index) => {
-      const other = b.scheduledAgents[index];
-      return row.title === other?.title && row.scheduledAt === other.scheduledAt;
-    })
-  );
 }
 
 /** The latest cache event seen while the sign-out fence held the publisher. */
@@ -528,7 +511,7 @@ export class GlanceablePublisher {
     if (
       !sameDeriveRows(sessions, entry.rows) ||
       !sameFollowedIds(followedIds, entry.followedIds) ||
-      !sameDeriveHomeDetails(getHomeWidgetDetails(), entry.homeDetails)
+      !sameHomeWidgetDetails(getHomeWidgetDetails(), entry.homeDetails)
     ) {
       return false;
     }

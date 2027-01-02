@@ -134,6 +134,9 @@ export function LocalSessionsProvider({
   const mountedRef = useRef(true);
   const retiredRef = useRef(false);
   const initialViewerIdentityCheckedRef = useRef(false);
+  // While the viewer identity is unknown, stored sessions stay in storage unseen.
+  const preserveStoredSessionsRef = useRef(false);
+  const unseenStoredSessionsRef = useRef<readonly LocalSession[]>([]);
   const viewer = useBrowserViewer();
   const pendingRetriesRef = useRef(new Set<() => void>());
   // Resolves false when cleanup cancels the wait, so the caller stops retrying.
@@ -204,6 +207,8 @@ export function LocalSessionsProvider({
 
   const retireLocalSessions = useCallback(() => {
     retiredRef.current = true;
+    preserveStoredSessionsRef.current = false;
+    unseenStoredSessionsRef.current = [];
     for (const cancel of [...pendingRetriesRef.current]) cancel();
     pendingRetriesRef.current.clear();
     updateLocalSessions(() => []);
@@ -235,15 +240,21 @@ export function LocalSessionsProvider({
     }
     if (viewer.kiloUserId === undefined) {
       // The viewer settled without naming its account, so stored drafts stay off this
-      // page. The page still works for new sessions, and a later resolution checks
-      // the identity again.
+      // page without being discarded. The page still works for new sessions, and a
+      // later resolution checks the identity again.
       if (!restored) {
-        writeStoredLocalSessions(storageKey, []);
+        preserveStoredSessionsRef.current = true;
+        const visibleIds = new Set(localSessionsRef.current.map(session => session.kiloSessionId));
+        unseenStoredSessionsRef.current = readStoredLocalSessions(storageKey).filter(
+          session => !visibleIds.has(session.kiloSessionId)
+        );
         setRestored(true);
       }
       return;
     }
     initialViewerIdentityCheckedRef.current = true;
+    preserveStoredSessionsRef.current = false;
+    unseenStoredSessionsRef.current = [];
     const stored = readStoredLocalSessions(storageKey).filter(
       session => session.sync.state !== 'synced'
     );
@@ -278,7 +289,12 @@ export function LocalSessionsProvider({
   ]);
 
   useEffect(() => {
-    if (restored) writeStoredLocalSessions(storageKey, localSessions);
+    if (!restored) return;
+    if (preserveStoredSessionsRef.current) {
+      writeStoredLocalSessions(storageKey, [...unseenStoredSessionsRef.current, ...localSessions]);
+      return;
+    }
+    writeStoredLocalSessions(storageKey, localSessions);
   }, [localSessions, restored, storageKey]);
 
   useEffect(() => {

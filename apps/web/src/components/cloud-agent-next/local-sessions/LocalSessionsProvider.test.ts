@@ -12,7 +12,7 @@ import type {
   SendLocalSession,
   useLocalSessions as UseLocalSessions,
 } from './LocalSessionsProvider';
-import { writeStoredLocalSessions } from './local-session-storage';
+import { readStoredLocalSessions, writeStoredLocalSessions } from './local-session-storage';
 
 let mockBrowserViewer: {
   status: string;
@@ -304,7 +304,7 @@ describe('LocalSessionsProvider discard ownership', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
-  it('handles an unavailable viewer read without replaying stored sessions', async () => {
+  it('keeps stored sessions on an unavailable viewer read without replaying them', async () => {
     const storedId = generateKiloSessionId();
     writeStoredLocalSessions('test', [
       {
@@ -326,15 +326,71 @@ describe('LocalSessionsProvider discard ownership', () => {
 
     expect(sessions.restored).toBe(true);
     expect(sessions.localSessions).toEqual([]);
-    expect(window.sessionStorage.getItem('test')).toBeNull();
+    expect(readStoredLocalSessions('test').map(session => session.kiloSessionId)).toEqual([
+      storedId,
+    ]);
     expect(send).not.toHaveBeenCalled();
 
     const createdId = await create();
     expect(sessions.localSessions.map(session => session.kiloSessionId)).toEqual([createdId]);
-    expect(window.sessionStorage.getItem('test')).toContain(createdId);
+    expect(readStoredLocalSessions('test').map(session => session.kiloSessionId)).toEqual([
+      storedId,
+      createdId,
+    ]);
   });
 
-  it('keeps a session created during an unavailable read when the viewer later matches', async () => {
+  it('removes a session created and discarded during an unavailable viewer read', async () => {
+    const storedId = generateKiloSessionId();
+    writeStoredLocalSessions('test', [
+      {
+        ...draft,
+        kiloSessionId: storedId,
+        operationKey: '00000000-0000-4000-8000-000000000006',
+        createdAt: '2026-10-21T12:00:00.000Z',
+        sync: { state: 'syncing' },
+      },
+    ]);
+    mockBrowserViewer = {
+      status: 'authenticated',
+      kiloUserId: undefined,
+      identityUnavailable: true,
+    };
+    const send = jest.fn<SendLocalSession>(() => new Promise(() => {}));
+    mount(send);
+    await act(async () => {});
+    const createdId = await create();
+
+    await act(async () => {
+      sessions.discardLocalSession(createdId);
+    });
+
+    expect(sessions.localSessions).toEqual([]);
+    expect(readStoredLocalSessions('test').map(session => session.kiloSessionId)).toEqual([
+      storedId,
+    ]);
+
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: 'user-a' };
+    render(send);
+    await act(async () => {});
+
+    expect(sessions.localSessions.map(session => session.kiloSessionId)).toEqual([storedId]);
+    expect(readStoredLocalSessions('test').map(session => session.kiloSessionId)).toEqual([
+      storedId,
+    ]);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('restores stored sessions and keeps ones created during an unavailable read when the viewer later matches', async () => {
+    const storedId = generateKiloSessionId();
+    writeStoredLocalSessions('test', [
+      {
+        ...draft,
+        kiloSessionId: storedId,
+        operationKey: '00000000-0000-4000-8000-000000000005',
+        createdAt: '2026-10-21T12:00:00.000Z',
+        sync: { state: 'syncing' },
+      },
+    ]);
     mockBrowserViewer = {
       status: 'authenticated',
       kiloUserId: undefined,
@@ -349,9 +405,15 @@ describe('LocalSessionsProvider discard ownership', () => {
     render(send);
     await act(async () => {});
 
-    expect(sessions.localSessions.map(session => session.kiloSessionId)).toEqual([createdId]);
-    expect(window.sessionStorage.getItem('test')).toContain(createdId);
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(sessions.localSessions.map(session => session.kiloSessionId)).toEqual([
+      storedId,
+      createdId,
+    ]);
+    expect(readStoredLocalSessions('test').map(session => session.kiloSessionId)).toEqual([
+      storedId,
+      createdId,
+    ]);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   it('retires a session created during an unavailable read when the viewer later differs', async () => {

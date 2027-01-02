@@ -100,6 +100,25 @@ function countKvLists(storage: DurableObjectStorage): {
   return { calls: () => calls, restore };
 }
 
+/** Counts synchronous `storage.kv.get` calls for keys matching `match`. */
+function countKvGets(
+  storage: DurableObjectStorage,
+  match: (key: string) => boolean
+): { calls: () => number; restore: () => void } {
+  let calls = 0;
+  const restore = patchStorageMethod(
+    storage.kv,
+    'get',
+    originalGet =>
+      function (this: unknown, ...args: unknown[]) {
+        const key = args[0];
+        if (typeof key === 'string' && match(key)) calls += 1;
+        return originalGet.apply(this, args);
+      }
+  );
+  return { calls: () => calls, restore };
+}
+
 type StorageListOptions = { prefix?: string; limit?: number; startAfter?: string };
 
 /** Wraps the registry binding so tests can count or gate `noteCustodyStream` RPCs. */
@@ -886,6 +905,72 @@ it('sorts a hot batch by fromSeq so a gap-closing range folds before a higher on
   expect(ack).toMatchObject({ through: 3 });
   expect(ack?.ahead).toHaveLength(64);
   expect(ack?.ahead.at(-1)).toEqual([high, high]);
+});
+
+it('classifies repeated ack streams with one watermark read per stream', async () => {
+  const registry = getRegistryDOStub(env);
+  const streams = [
+    uniqueStream('batch-repeat-a'),
+    uniqueStream('batch-repeat-b'),
+    uniqueStream('batch-repeat-c'),
+  ];
+  const digest = '4'.repeat(64);
+  const otherDigest = '5'.repeat(64);
+  const now = 100_000;
+  const rows: Record<string, unknown> = {};
+  for (const stream of streams) {
+    rows[`axiom_acked:${stream}`] = {
+      through: 0,
+      ahead: [],
+      baselineSeq: 0,
+      baselineAt: 0,
+      baselineSeeded: false,
+      lastPruneAt: now,
+      acksSincePrune: 0,
+    };
+  }
+  await runInDurableObject(registry, async (_instance, state) => {
+    await state.storage.put(rows);
+  });
+  const entries = streams.flatMap(stream => [
+    { stream, fromSeq: 1, toSeq: 1, receipt: { digest, key: 'k1', ackedAt: now } },
+    { stream, fromSeq: 2, toSeq: 2, receipt: { digest, key: 'k2', ackedAt: now } },
+    { stream, fromSeq: 1, toSeq: 1, receipt: { digest, key: 'k1-dup', ackedAt: now + 1 } },
+    {
+      stream,
+      fromSeq: 2,
+      toSeq: 2,
+      receipt: { digest: otherDigest, key: 'k2-conflict', ackedAt: now },
+    },
+    { stream, fromSeq: 3, toSeq: 3, receipt: { digest, key: 'k3', ackedAt: now } },
+  ]);
+  const result = await runInDurableObject(registry, async (instance, state) => {
+    const counter = countKvGets(state.storage, key => key.startsWith('axiom_acked:'));
+    try {
+      const outcomes = await instance.noteAxiomAckedBatch(entries);
+      return { outcomes, reads: counter.calls() };
+    } finally {
+      counter.restore();
+    }
+  });
+  expect(result.outcomes).toEqual(
+    streams.flatMap(() => [
+      { outcome: 'ok' },
+      { outcome: 'ok' },
+      { outcome: 'ok' },
+      { outcome: 'conflict' },
+      { outcome: 'ok' },
+    ])
+  );
+  expect(result.reads).toBeLessThanOrEqual(streams.length * 2);
+  const stored = await runInDurableObject(registry, async (_instance, state) =>
+    Promise.all(
+      streams.map(stream =>
+        state.storage.get<{ through: number; ahead: [number, number][] }>(`axiom_acked:${stream}`)
+      )
+    )
+  );
+  for (const ack of stored) expect(ack).toMatchObject({ through: 3, ahead: [] });
 });
 
 it('isolates per-entry conflict and overflow outcomes in one ack batch', async () => {
@@ -1857,6 +1942,53 @@ it('a truncated first sweep does not seed the baseline; a complete one seeds the
   expect(await readAck()).toMatchObject({ baselineSeeded: true, baselineSeq: 1 });
 });
 
+it('folds an ack that arrives while a verifier check is pending', async () => {
+  const stream = uniqueStream('custody-ack-mid-check');
+  const registry = getRegistryDOStub(env);
+  const before = await registry.stsBundleCustody();
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 5, stream));
+  const verifier = getVerifierDOStub(env, stream);
+  await runInDurableObject(verifier, async (_instance, state) => {
+    const holes: HoleScanState = { legacyFloor: 0, highSeq: 5, holes: [], next: 'forward' };
+    await state.storage.put('sequence_holes', holes);
+  });
+  const result = await runInDurableObject(registry, async (instance, state) => {
+    const wrapped = {
+      ...env,
+      AUDIT_VERIFIER: {
+        ...env.AUDIT_VERIFIER,
+        getByName: (name: string) => {
+          const real = env.AUDIT_VERIFIER.getByName(name);
+          if (!name.endsWith(stream)) return real;
+          return {
+            legacyFloor: async () => 0,
+            check: async () => {
+              await instance.noteAxiomAcked(stream, 1, 5);
+              return { complete: true, unresolvedHoles: 0, highSeq: 5, legacyFloor: 0 };
+            },
+          };
+        },
+      },
+    };
+    Object.defineProperty(instance, 'env', { configurable: true, value: wrapped });
+    try {
+      const totals = await instance.stsBundleCustody();
+      const ack = await state.storage.get(`axiom_acked:${stream}`);
+      return { totals, ack };
+    } finally {
+      Object.defineProperty(instance, 'env', { value: env });
+    }
+  });
+  expect(result.totals.directAxiomPending).toBe(before.directAxiomPending);
+  expect(result.ack).toMatchObject({
+    through: 5,
+    ahead: [],
+    baselineSeq: 0,
+    baselineAt: 0,
+    baselineSeeded: true,
+  });
+});
+
 it('deliverBatch notes the Axiom ack only after ingestion succeeds', async () => {
   const stream = uniqueStream('custody-deliver-ack');
   vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
@@ -1923,15 +2055,140 @@ it('narrows and paginates STS custody storage listings across pages', async () =
     }
   });
   expect(result.totals.streamsChecked).toBe(2);
-  expect(result.calls.map(call => call.prefix)).toEqual([
-    'head:sts:',
-    'head:sts:',
-    'custody_stream:sts:',
+  expect(result.calls.map(call => call.prefix).sort()).toEqual([
     'axiom_acked:sts:',
+    'custody_stream:sts:',
+    'head:sts:',
+    'head:sts:',
   ]);
   expect(result.calls.every(call => call.limit === CUSTODY_LIST_PAGE_SIZE + 1)).toBe(true);
-  expect(result.calls[0]?.startAfter).toBeUndefined();
-  expect(result.calls[1]?.startAfter).toBe(cursorKey);
+  const headCalls = result.calls.filter(call => call.prefix === 'head:sts:');
+  expect(headCalls).toHaveLength(2);
+  expect(headCalls[0]?.startAfter).toBeUndefined();
+  expect(headCalls[1]?.startAfter).toBe(cursorKey);
+});
+
+it('overlaps the three custody prefix listings', async () => {
+  const registry = getRegistryDOStub(env);
+  const result = await runInDurableObject(registry, async (instance, state) => {
+    const prefixes = ['head:sts:', 'custody_stream:sts:', 'axiom_acked:sts:'];
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const calls: StorageListOptions[] = [];
+    const restore = patchStorageMethod(
+      state.storage,
+      'list',
+      originalList =>
+        function (this: unknown, ...args: unknown[]) {
+          const options = (args[0] ?? {}) as StorageListOptions;
+          if (options.prefix !== undefined && prefixes.includes(options.prefix)) {
+            calls.push(options);
+            return gate.then(() => new Map<string, unknown>());
+          }
+          return originalList.apply(this, args);
+        }
+    );
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: {
+        ...env,
+        AUDIT_ARCHIVE: {
+          list: async () => ({ delimitedPrefixes: [], objects: [], truncated: false }),
+        },
+      },
+    });
+    try {
+      const sweep = instance.stsBundleCustody();
+      for (let turn = 0; turn < 20 && calls.length < prefixes.length; turn += 1) {
+        await Promise.resolve();
+      }
+      const started = calls.map(call => call.prefix);
+      release?.();
+      const totals = await sweep;
+      return { started, totals, calls };
+    } finally {
+      restore();
+      Object.defineProperty(instance, 'env', { value: env });
+    }
+  });
+  expect([...result.started].sort()).toEqual([
+    'axiom_acked:sts:',
+    'custody_stream:sts:',
+    'head:sts:',
+  ]);
+  expect(result.totals.streamsChecked).toBe(0);
+  expect(result.calls).toHaveLength(3);
+});
+
+it('reconciles each custody wave in one transaction with bounded concurrency', async () => {
+  const registry = getRegistryDOStub(env);
+  const streams = Array.from({ length: 17 }, (_, index) => uniqueStream(`wave-${index}`));
+  const result = await runInDurableObject(registry, async (instance, state) => {
+    const headKeys = new Map(streams.map(stream => [`head:${stream}`, {}]));
+    const list = stubStorageList(state.storage, options => {
+      if (options.prefix === 'head:sts:') return headKeys;
+      if (options.prefix === 'custody_stream:sts:') return new Map();
+      if (options.prefix === 'axiom_acked:sts:') return new Map();
+      return undefined;
+    });
+    let transactions = 0;
+    const restoreTransactions = patchStorageMethod(
+      state.storage,
+      'transactionSync',
+      originalTransaction =>
+        function (this: unknown, ...args: unknown[]) {
+          transactions += 1;
+          return originalTransaction.apply(this, args);
+        }
+    );
+    let inflight = 0;
+    let maxInflight = 0;
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: {
+        ...env,
+        AUDIT_ARCHIVE: {
+          list: async () => ({ delimitedPrefixes: [], objects: [], truncated: false }),
+        },
+        AUDIT_VERIFIER: {
+          ...env.AUDIT_VERIFIER,
+          getByName: () => ({
+            check: async () => {
+              inflight += 1;
+              maxInflight = Math.max(maxInflight, inflight);
+              await Promise.resolve();
+              await Promise.resolve();
+              inflight -= 1;
+              return { complete: true, unresolvedHoles: 0, highSeq: 5, legacyFloor: 0 };
+            },
+            legacyFloor: async () => 0,
+          }),
+        },
+        AUDIT_STREAM: {
+          ...env.AUDIT_STREAM,
+          getByName: () => ({
+            custodyCounts: async () => ({ hotCopyParked: 0, axiomOwed: 0 }),
+          }),
+        },
+      },
+    });
+    try {
+      const totals = await instance.stsBundleCustody();
+      const sample = await state.storage.get(`axiom_acked:${streams[0]}`);
+      return { totals, transactions, maxInflight, sample };
+    } finally {
+      list.restore();
+      restoreTransactions();
+      Object.defineProperty(instance, 'env', { value: env });
+    }
+  });
+  expect(result.totals).toMatchObject({ streamsChecked: 17 });
+  expect(result.transactions).toBe(Math.ceil(streams.length / 8));
+  expect(result.maxInflight).toBeLessThanOrEqual(8);
+  expect(result.maxInflight).toBeGreaterThan(1);
+  expect(result.sample).toMatchObject({ baselineSeeded: true, baselineSeq: 5 });
 });
 
 it('accepts an exact-boundary STS custody storage listing page without an extra read', async () => {

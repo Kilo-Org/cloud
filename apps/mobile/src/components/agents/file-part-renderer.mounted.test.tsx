@@ -13,7 +13,7 @@ import { announceForA11y } from '@/lib/a11y/announce';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { __resetDocumentPreviewCacheForTests } from '@/lib/document-preview';
-import { FilePartRenderer } from './file-part-renderer';
+import { __writeDataUrlToCacheForTests, FilePartRenderer } from './file-part-renderer';
 import {
   __resetFilePartCacheForTests,
   cacheFilePart,
@@ -215,6 +215,29 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 }));
 vi.mock('./chat-markdown-text', () => ({ ChatMarkdownText: 'ChatMarkdownText' }));
 
+/** String-like `data:` URL with a declared length without allocating its body. */
+function stringLikeDataUrl(prefix: string, length: number): string {
+  const fake = {
+    length,
+    startsWith(search: string) {
+      return prefix.startsWith(search);
+    },
+    endsWith() {
+      return false;
+    },
+    slice(start: number, end?: number) {
+      if (start === 0 && end !== undefined) {
+        return prefix.slice(start, end);
+      }
+      return 'QUJD';
+    },
+    toString() {
+      return prefix;
+    },
+  };
+  return fake as unknown as string;
+}
+
 function makeFilePart(input: {
   id: string;
   mime: string;
@@ -403,6 +426,21 @@ async function selectActionSheetOption(label: string): Promise<void> {
   await selectActionSheet(index);
 }
 
+describe('writeDataUrlToCache inline data budget', () => {
+  it('refuses an oversized inline data URL before writing', async () => {
+    const oversized = stringLikeDataUrl('data:application/pdf;base64,', 300 * 1024 * 1024);
+
+    await expect(
+      __writeDataUrlToCacheForTests(oversized, {
+        id: 'part-oversized',
+        mime: 'application/pdf',
+        filename: 'big.pdf',
+      })
+    ).rejects.toThrow('data-url-too-large');
+    expect(fileInstances).toHaveLength(0);
+  });
+});
+
 describe('FilePartRenderer mounted', () => {
   it('shows a loading image instead of the inline payload while the cache write is pending', async () => {
     const write = Promise.withResolvers<undefined>();
@@ -447,7 +485,9 @@ describe('FilePartRenderer mounted', () => {
     });
 
     const image = first(findByType(renderer.root, 'Image'));
-    expect(image.props.source).toEqual({ uri: 'file:///cache/session-file-parts/part-1-shot.png' });
+    expect(image.props.source).toEqual({
+      uri: 'file:///cache/session-file-parts/part-1-w1-shot.png',
+    });
 
     await unmount(renderer);
   });
@@ -943,7 +983,7 @@ describe('FilePartRenderer mounted', () => {
 
     expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledTimes(1);
     expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledWith(
-      'file:///cache/session-file-parts/part-1-report.pdf',
+      'file:///cache/session-file-parts/part-1-w1-report.pdf',
       { mimeType: 'application/pdf' }
     );
 
@@ -990,7 +1030,7 @@ describe('FilePartRenderer mounted', () => {
 
     expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledTimes(1);
     expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledWith(
-      'file:///cache/session-file-parts/part-1-report.pdf',
+      'file:///cache/session-file-parts/part-1-w1-report.pdf',
       { mimeType: 'application/pdf' }
     );
     expect(shareRemoteFileMock.downloadRemoteFile).not.toHaveBeenCalled();
@@ -1148,7 +1188,7 @@ describe('FilePartRenderer mounted', () => {
 
     expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledTimes(1);
     expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledWith(
-      'file:///cache/session-file-parts/part-1-readme.md',
+      'file:///cache/session-file-parts/part-1-w1-readme.md',
       { mimeType: 'text/markdown' }
     );
 
@@ -1513,7 +1553,7 @@ describe('FilePartRenderer mounted', () => {
 
     expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledTimes(1);
     expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledWith(
-      'file:///cache/session-file-parts/part-1-shot.png',
+      'file:///cache/session-file-parts/part-1-w1-shot.png',
       { mimeType: 'image/png' }
     );
 
@@ -1547,7 +1587,7 @@ describe('FilePartRenderer mounted', () => {
 
     expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledTimes(1);
     expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledWith(
-      'file:///cache/session-file-parts/part-1-readme.md',
+      'file:///cache/session-file-parts/part-1-w1-readme.md',
       { mimeType: 'text/markdown' }
     );
 
@@ -2280,7 +2320,9 @@ describe('FilePartRenderer mounted', () => {
     if (!image) {
       throw new Error('image not found');
     }
-    expect(image.props.source).toEqual({ uri: 'file:///cache/session-file-parts/part-1-shot.png' });
+    expect(image.props.source).toEqual({
+      uri: 'file:///cache/session-file-parts/part-1-w1-shot.png',
+    });
 
     await act(async () => {
       await Promise.resolve();
@@ -2296,7 +2338,7 @@ describe('FilePartRenderer mounted', () => {
     expect(pressableByLabel(root, 'Image unavailable, retry loading')).toHaveLength(0);
     const reRendered = findByType(root, 'Image')[0];
     expect(reRendered?.props.source).toEqual({
-      uri: 'file:///cache/session-file-parts/part-1-shot.png',
+      uri: 'file:///cache/session-file-parts/part-1-w1-shot.png',
     });
 
     await unmount(renderer);

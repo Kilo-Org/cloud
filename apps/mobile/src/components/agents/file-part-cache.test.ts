@@ -46,8 +46,39 @@ const THIRD_PARTY_R2_URL = `https://${'0123'.repeat(8)}.r2.cloudflarestorage.com
 
 const fileInstances: FileInstance[] = [];
 
-function expectedCacheUri(partId: string, filename: string): string {
-  return `file:///cache/session-file-parts/${partId}-${filename}`;
+function expectedCacheUri(partId: string, filename: string, token = 1): string {
+  return `file:///cache/session-file-parts/${partId}-w${token}-${filename}`;
+}
+
+/** String-like base64 `data:` URL whose decoded byte weight is `decodedBytes`
+ *  without allocating its body. */
+function stringLikeBase64DataUrl(prefix: string, decodedBytes: number): string {
+  const bodyLength = Math.ceil((decodedBytes * 4) / 3);
+  const body = {
+    length: bodyLength,
+    endsWith() {
+      return false;
+    },
+  } as unknown as string;
+  const fake = {
+    length: prefix.length + bodyLength,
+    startsWith(search: string) {
+      return prefix.startsWith(search);
+    },
+    endsWith() {
+      return false;
+    },
+    slice(start: number, end?: number) {
+      if (start === 0 && end !== undefined) {
+        return prefix.slice(start, end);
+      }
+      return body;
+    },
+    toString() {
+      return prefix;
+    },
+  };
+  return fake as unknown as string;
 }
 
 /** String-like `data:` URL with a declared length without allocating its body. */
@@ -243,7 +274,7 @@ describe('cacheFilePart', () => {
     });
 
     const file = fileInstances[0];
-    expect(file?.filename).toBe('part-1-report.pdf');
+    expect(file?.filename).toBe('part-1-w1-report.pdf');
     await vi.waitFor(() => {
       expect(getFilePartCacheEntry('part-1')?.url).toBe(expectedCacheUri('part-1', 'report.pdf'));
     });
@@ -266,7 +297,7 @@ describe('cacheFilePart', () => {
 
     await vi.waitFor(() => {
       expect(getFilePartCacheEntry('part-strip-once-2')?.url).toBe(
-        expectedCacheUri('part-strip-once-2', 'part-strip-once-2.pdf')
+        expectedCacheUri('part-strip-once-2', 'part-strip-once-2.pdf', 3)
       );
     });
     expect(base64DataUrlMock.stripCalls).toBe(payloads.length);
@@ -393,15 +424,15 @@ describe('overwriteFilePartCacheEntry', () => {
     renderer.unmount();
   });
 
-  it('keeps the persisted file when overwriting a data: entry with the same filename', async () => {
+  it('publishes a distinct file when overwriting a data: entry with the same filename', async () => {
     cacheFilePart('part-data-same-name', {
       url: 'data:application/pdf;base64,QUJD',
       mime: 'application/pdf',
       filename: 'report.pdf',
     });
-    const cacheUri = expectedCacheUri('part-data-same-name', 'report.pdf');
+    const firstUri = expectedCacheUri('part-data-same-name', 'report.pdf');
     await vi.waitFor(() => {
-      expect(getFilePartCacheEntry('part-data-same-name')?.url).toBe(cacheUri);
+      expect(getFilePartCacheEntry('part-data-same-name')?.url).toBe(firstUri);
     });
 
     overwriteFilePartCacheEntry('part-data-same-name', {
@@ -409,12 +440,14 @@ describe('overwriteFilePartCacheEntry', () => {
       mime: 'application/pdf',
       filename: 'report.pdf',
     });
+    const secondUri = expectedCacheUri('part-data-same-name', 'report.pdf', 2);
     await drainCacheWrites();
 
     expect(fileInstances).toHaveLength(2);
     expect(fileInstances[1]?.written).toEqual({ content: 'REVG', encoding: 'base64' });
-    expect(expoFileSystemMock.deletedUris).not.toContain(cacheUri);
-    expect(getFilePartCacheEntry('part-data-same-name')?.url).toBe(cacheUri);
+    expect(secondUri).not.toBe(firstUri);
+    expect(expoFileSystemMock.deletedUris).toContain(firstUri);
+    expect(getFilePartCacheEntry('part-data-same-name')?.url).toBe(secondUri);
   });
 
   it('strips a base64 data: payload once when overwriting', async () => {
@@ -1143,8 +1176,8 @@ describe('cacheFilePart write lifetime', () => {
     await vi.waitFor(() => {
       expect(getFilePartCacheEntry('part-generation')?.url).toBe(newUri);
     });
-    expect(oldFile?.filename).toBe('part-generation-report.pdf');
-    expect(newFile?.filename).toBe('part-generation-g1-report.pdf');
+    expect(oldFile?.filename).toBe('part-generation-w1-report.pdf');
+    expect(newFile?.filename).toBe('part-generation-w2-g1-report.pdf');
 
     oldWrite.resolve(undefined);
     await drainCacheWrites();
@@ -1512,6 +1545,8 @@ describe('cache eviction bounds', () => {
         mime: 'application/pdf',
         filename: `large-${index}.pdf`,
       });
+      // eslint-disable-next-line no-await-in-loop -- each settled write exercises LRU eviction for the next
+      await drainCacheWrites();
     }
     await drainCacheWrites();
 
@@ -1523,10 +1558,10 @@ describe('cache eviction bounds', () => {
     expect(getFilePartCacheEntry('part-large-67')).toBeDefined();
     expect(listFilePartCacheEntries()).toHaveLength(68);
     expect(expoFileSystemMock.deletedUris).toContain(
-      expectedCacheUri('part-large-0', 'large-0.pdf')
+      expectedCacheUri('part-large-0', 'large-0.pdf', 1)
     );
     expect(expoFileSystemMock.deletedUris).toContain(
-      expectedCacheUri('part-large-1', 'large-1.pdf')
+      expectedCacheUri('part-large-1', 'large-1.pdf', 2)
     );
   });
 
@@ -1750,14 +1785,14 @@ describe('inline data: write bounds', () => {
     }
 
     expect(fileInstances).toHaveLength(8);
-    expect(fileInstances.some(file => file.filename === 'part-concurrent-8-concurrent-8.pdf')).toBe(
-      false
-    );
+    expect(
+      fileInstances.some(file => file.filename === 'part-concurrent-8-w9-concurrent-8.pdf')
+    ).toBe(false);
 
     pendingResolvers.shift()?.();
     await drainCacheWrites();
     expect(fileInstances).toHaveLength(9);
-    expect(fileInstances[8]?.filename).toBe('part-concurrent-8-concurrent-8.pdf');
+    expect(fileInstances[8]?.filename).toBe('part-concurrent-8-w9-concurrent-8.pdf');
 
     for (const resolve of pendingResolvers.splice(0)) {
       resolve();
@@ -1770,7 +1805,7 @@ describe('inline data: write bounds', () => {
     expect(fileInstances).toHaveLength(12);
   });
 
-  it('drops queued inline data: writes when pending bytes exceed the budget', async () => {
+  it('refuses new inline data: writes when pending bytes exceed the budget', async () => {
     for (let index = 0; index < 8; index += 1) {
       cacheFilePart(`part-small-${index}`, {
         url: 'data:application/pdf;base64,QUJD',
@@ -1790,16 +1825,16 @@ describe('inline data: write bounds', () => {
 
     await drainCacheWrites();
 
-    expect(getFilePartCacheEntry('part-large-0')).toBeUndefined();
-    expect(getFilePartCacheEntry('part-large-1')).toBeUndefined();
-    expect(getFilePartCacheEntry('part-large-2')).toBeDefined();
-    expect(getFilePartCacheEntry('part-large-67')).toBeDefined();
+    expect(getFilePartCacheEntry('part-large-0')).toBeDefined();
+    expect(getFilePartCacheEntry('part-large-65')).toBeDefined();
+    expect(getFilePartCacheEntry('part-large-66')).toBeUndefined();
+    expect(getFilePartCacheEntry('part-large-67')).toBeUndefined();
     const largeFiles = fileInstances
       .map(file => file.filename)
       .filter(filename => filename.startsWith('part-large-'));
-    expect(largeFiles).not.toContain('part-large-0-large-0.pdf');
-    expect(largeFiles).not.toContain('part-large-1-large-1.pdf');
-    expect(largeFiles).toContain('part-large-2-large-2.pdf');
+    expect(largeFiles).toContain('part-large-0-w9-large-0.pdf');
+    expect(largeFiles).toContain('part-large-65-w74-large-65.pdf');
+    expect(largeFiles).not.toContain('part-large-66-w75-large-66.pdf');
     expect(largeFiles).toHaveLength(66);
   });
 
@@ -1897,7 +1932,7 @@ describe('inline data: write bounds', () => {
     );
   });
 
-  it('evicts an unsettled pending entry when its overwrite is cancelled under byte pressure', async () => {
+  it('keeps an unsettled pending entry when an overwrite exceeds byte pressure', async () => {
     const baseDataUrl = `data:application/pdf;base64,${'A'.repeat(70 * 1024 * 1024)}`;
     cacheFilePart('part-pinned-a', {
       url: baseDataUrl,
@@ -1937,13 +1972,17 @@ describe('inline data: write bounds', () => {
       mime: 'image/png',
     });
 
-    expect(getFilePartCacheEntry('part-empty-pending')).toBeUndefined();
+    expect(getFilePartCacheEntry('part-empty-pending')).toHaveProperty('writePending', true);
     expect(getFilePartCacheEntry('part-pinned-a')).toBeDefined();
     expect(getFilePartCacheEntry('part-pinned-b')).toBeDefined();
 
     emptyWrite.resolve(undefined);
     overwriteWrite.resolve(undefined);
     await drainCacheWrites();
+    const bigUri = fileInstances.find(file => file.filename.endsWith('-big.pdf'))?.uri;
+    expect(bigUri).toBeDefined();
+    expect(getFilePartCacheEntry('part-empty-pending')?.url).toBe(bigUri);
+    expect(getFilePartCacheEntry('part-empty-pending')).not.toHaveProperty('writePending');
     await act(async () => {
       await Promise.resolve();
       rendererA.unmount();
@@ -1977,8 +2016,8 @@ describe('inline data: write bounds', () => {
     expect(expoFileSystemMock.deletedUris).toContain(oldUri);
   });
 
-  it('reserves overwrite bytes and drops pending overwrites for missing entries over budget', async () => {
-    const bigDataUrl = `data:application/pdf;base64,${'A'.repeat(134 * 1024 * 1024)}`;
+  it('refuses an overwrite rather than cancelling an in-flight unpublished write over budget', async () => {
+    const bigDataUrl = stringLikeBase64DataUrl('data:application/pdf;base64,', 105 * 1024 * 1024);
     const writeA = Promise.withResolvers<undefined>();
     const writeB = Promise.withResolvers<undefined>();
     expoFileSystemMock.File.mockImplementationOnce(pendingFileFactory(writeA.promise));
@@ -1996,15 +2035,308 @@ describe('inline data: write bounds', () => {
       filename: 'b.pdf',
     });
 
+    expect(uriA).toBeDefined();
+    expect(fileInstances).toHaveLength(1);
     writeA.resolve(undefined);
+    await drainCacheWrites();
+
+    expect(getFilePartCacheEntry('part-ghost-a')?.url).toBe(uriA);
+    expect(getFilePartCacheEntry('part-ghost-b')).toBeUndefined();
+
+    overwriteFilePartCacheEntry('part-ghost-b', {
+      url: bigDataUrl,
+      mime: 'application/pdf',
+      filename: 'b.pdf',
+    });
+    const uriB = fileInstances[1]?.uri;
+    expect(uriB).toBeDefined();
+    expect(expoFileSystemMock.deletedUris).toContain(uriA);
+
     writeB.resolve(undefined);
     await drainCacheWrites();
 
     expect(getFilePartCacheEntry('part-ghost-a')).toBeUndefined();
     expect(getFilePartCacheEntry('part-ghost-b')?.url).toBe(
-      expectedCacheUri('part-ghost-b', 'b.pdf')
+      expectedCacheUri('part-ghost-b', 'b.pdf', 2)
     );
+  });
+
+  it('keeps a mounted overwrite reservation from evicting unrelated settled entries', async () => {
+    cacheFilePart('part-mounted-overwrite', {
+      url: 'data:application/pdf;base64,QUJD',
+      mime: 'application/pdf',
+      filename: 'mounted.pdf',
+    });
+    await drainCacheWrites();
+    const renderer = await mountProbe('part-mounted-overwrite');
+
+    cacheFilePart('part-unpinned-big', {
+      url: stringLikeBase64DataUrl('data:application/pdf;base64,', 140 * 1024 * 1024),
+      mime: 'application/pdf',
+      filename: 'unpinned.pdf',
+    });
+    await drainCacheWrites();
+    expect(getFilePartCacheEntry('part-unpinned-big')).toBeDefined();
+
+    const overwriteWrite = Promise.withResolvers<undefined>();
+    expoFileSystemMock.File.mockImplementationOnce(pendingFileFactory(overwriteWrite.promise));
+    overwriteFilePartCacheEntry('part-mounted-overwrite', {
+      url: stringLikeBase64DataUrl('data:application/pdf;base64,', 110 * 1024 * 1024),
+      mime: 'application/pdf',
+      filename: 'overwrite.pdf',
+    });
+    expect(getFilePartCacheEntry('part-unpinned-big')).toBeDefined();
+
+    cacheFilePart('part-trigger-pressure', {
+      url: `${R2_URL}/part-trigger-pressure.png`,
+      mime: 'image/png',
+    });
+    expect(getFilePartCacheEntry('part-unpinned-big')).toBeDefined();
+
+    overwriteWrite.resolve(undefined);
+    await drainCacheWrites();
+    expect(getFilePartCacheEntry('part-mounted-overwrite')).not.toHaveProperty('writePending');
+    expect(getFilePartCacheEntry('part-mounted-overwrite')?.url).toContain('overwrite.pdf');
+    expect(getFilePartCacheEntry('part-unpinned-big')).toBeDefined();
+    await act(async () => {
+      await Promise.resolve();
+      renderer.unmount();
+    });
+  });
+
+  it('keeps a pending inline write protected when mounted entries exceed the byte budget', async () => {
+    const bigDataUrl = `data:application/pdf;base64,${'A'.repeat(134 * 1024 * 1024)}`;
+    cacheFilePart('part-mounted-big', {
+      url: bigDataUrl,
+      mime: 'application/pdf',
+      filename: 'mounted.pdf',
+    });
+    await drainCacheWrites();
+    const renderer = await mountProbe('part-mounted-big');
+    const pendingWrite = Promise.withResolvers<undefined>();
+    expoFileSystemMock.File.mockImplementationOnce(pendingFileFactory(pendingWrite.promise));
+
+    cacheFilePart('part-pending-big', {
+      url: bigDataUrl,
+      mime: 'application/pdf',
+      filename: 'pending.pdf',
+    });
+    await drainCacheWrites();
+    expect(getFilePartCacheEntry('part-pending-big')).toHaveProperty('writePending', true);
+
+    cacheFilePart('part-trigger-pressure', {
+      url: `${R2_URL}/part-trigger-pressure.png`,
+      mime: 'image/png',
+    });
+
+    expect(getFilePartCacheEntry('part-pending-big')).toHaveProperty('writePending', true);
+    pendingWrite.resolve(undefined);
+    await drainCacheWrites();
+    expect(getFilePartCacheEntry('part-pending-big')).not.toHaveProperty('writePending');
+    expect(getFilePartCacheEntry('part-pending-big')?.url).toContain('pending.pdf');
+    await act(async () => {
+      await Promise.resolve();
+      renderer.unmount();
+    });
+  });
+
+  it('uses distinct cache filenames for overlapping writes to one part', async () => {
+    const writeA = Promise.withResolvers<undefined>();
+    const writeB = Promise.withResolvers<undefined>();
+    expoFileSystemMock.File.mockImplementationOnce(pendingFileFactory(writeA.promise));
+    expoFileSystemMock.File.mockImplementationOnce(pendingFileFactory(writeB.promise));
+
+    cacheFilePart('part-overlap', {
+      url: 'data:application/pdf;base64,QUJD',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    const uriA = fileInstances[0]?.uri;
+    await drainCacheWrites();
+
+    overwriteFilePartCacheEntry('part-overlap', {
+      url: 'data:application/pdf;base64,REVG',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    const uriB = fileInstances[1]?.uri;
     expect(uriA).toBeDefined();
+    expect(uriB).toBeDefined();
+    expect(uriB).not.toBe(uriA);
+
+    writeA.resolve(undefined);
+    await drainCacheWrites();
+    expect(getFilePartCacheEntry('part-overlap')).toHaveProperty('writePending', true);
     expect(expoFileSystemMock.deletedUris).toContain(uriA);
+    expect(expoFileSystemMock.deletedUris).not.toContain(uriB);
+
+    writeB.resolve(undefined);
+    await drainCacheWrites();
+    expect(getFilePartCacheEntry('part-overlap')?.url).toBe(uriB);
+    expect(getFilePartCacheEntry('part-overlap')).not.toHaveProperty('writePending');
+    expect(expoFileSystemMock.deletedUris).not.toContain(uriB);
+  });
+
+  it('uses a distinct cache filename for an overwrite after the prior write settled', async () => {
+    cacheFilePart('part-sequential', {
+      url: 'data:application/pdf;base64,QUJD',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    await drainCacheWrites();
+    const firstUri = fileInstances[0]?.uri;
+    expect(firstUri).toBeDefined();
+
+    overwriteFilePartCacheEntry('part-sequential', {
+      url: 'data:application/pdf;base64,REVG',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    const secondUri = fileInstances[1]?.uri;
+    expect(secondUri).toBeDefined();
+    expect(secondUri).not.toBe(firstUri);
+
+    await drainCacheWrites();
+    expect(getFilePartCacheEntry('part-sequential')?.url).toBe(secondUri);
+    expect(expoFileSystemMock.deletedUris).toContain(firstUri);
+    expect(expoFileSystemMock.deletedUris).not.toContain(secondUri);
+  });
+
+  it('keeps write-id-scoped filenames distinct from a part id with a matching suffix', async () => {
+    const writeA = Promise.withResolvers<undefined>();
+    const writeB = Promise.withResolvers<undefined>();
+    const writeC = Promise.withResolvers<undefined>();
+    expoFileSystemMock.File.mockImplementationOnce(pendingFileFactory(writeA.promise));
+    expoFileSystemMock.File.mockImplementationOnce(pendingFileFactory(writeB.promise));
+    expoFileSystemMock.File.mockImplementationOnce(pendingFileFactory(writeC.promise));
+
+    cacheFilePart('part-scope', {
+      url: 'data:application/pdf;base64,QUJD',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    overwriteFilePartCacheEntry('part-scope', {
+      url: 'data:application/pdf;base64,REVG',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    cacheFilePart('part-scope-w2', {
+      url: 'data:application/pdf;base64,R0hJ',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+
+    expect(fileInstances).toHaveLength(3);
+    expect(new Set(fileInstances.map(file => file.uri)).size).toBe(3);
+
+    writeA.resolve(undefined);
+    writeB.resolve(undefined);
+    writeC.resolve(undefined);
+    await drainCacheWrites();
+  });
+
+  it('keeps the newer published bytes when a superseded write resolves later', async () => {
+    const writeA = Promise.withResolvers<undefined>();
+    const writeB = Promise.withResolvers<undefined>();
+    expoFileSystemMock.File.mockImplementationOnce(pendingFileFactory(writeA.promise));
+    expoFileSystemMock.File.mockImplementationOnce(pendingFileFactory(writeB.promise));
+
+    cacheFilePart('part-overlap-late', {
+      url: 'data:application/pdf;base64,QUJD',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    const uriA = fileInstances[0]?.uri;
+    await drainCacheWrites();
+
+    overwriteFilePartCacheEntry('part-overlap-late', {
+      url: 'data:application/pdf;base64,REVG',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    const uriB = fileInstances[1]?.uri;
+
+    writeB.resolve(undefined);
+    await drainCacheWrites();
+    expect(getFilePartCacheEntry('part-overlap-late')?.url).toBe(uriB);
+
+    writeA.resolve(undefined);
+    await drainCacheWrites();
+    expect(getFilePartCacheEntry('part-overlap-late')?.url).toBe(uriB);
+    expect(expoFileSystemMock.deletedUris).toContain(uriA);
+    expect(expoFileSystemMock.deletedUris).not.toContain(uriB);
+  });
+
+  it('preserves a settled entry when an overwrite fallback exceeds the budget', async () => {
+    cacheFilePart('part-overwrite-fallback', {
+      url: 'data:application/pdf;base64,QUJD',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    await drainCacheWrites();
+    const existing = getFilePartCacheEntry('part-overwrite-fallback');
+    const existingUri = existing?.url;
+    expect(existingUri).toBeDefined();
+
+    expoFileSystemMock.File.mockImplementationOnce(function FailingFile(
+      _directory: { name?: string },
+      filename: string
+    ) {
+      const instance = {
+        uri: `file:///cache/session-file-parts/${filename}`,
+        write: vi.fn(() => Promise.reject(new Error('disk full'))),
+        delete: () => {
+          expoFileSystemMock.markFileDeleted(instance.uri);
+        },
+        filename,
+      };
+      fileInstances.push(instance);
+      return instance;
+    });
+    const rawUrl = stringLikeDataUrl('data:application/pdf;base64,', 220 * 1024 * 1024);
+    overwriteFilePartCacheEntry('part-overwrite-fallback', {
+      url: rawUrl,
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    await drainCacheWrites();
+
+    expect(getFilePartCacheEntry('part-overwrite-fallback')).toEqual(existing);
+    expect(getFilePartCacheEntry('part-overwrite-fallback')?.url).toBe(existingUri);
+    expect(expoFileSystemMock.deletedUris).not.toContain(existingUri);
+  });
+
+  it('keeps old-generation writes counted against concurrency after a reset', async () => {
+    const oldWrites = Array.from({ length: 8 }, () => Promise.withResolvers<undefined>());
+    for (const oldWrite of oldWrites) {
+      expoFileSystemMock.File.mockImplementationOnce(pendingFileFactory(oldWrite.promise));
+    }
+    for (let index = 0; index < 8; index += 1) {
+      cacheFilePart(`part-old-gen-${index}`, {
+        url: 'data:application/pdf;base64,QUJD',
+        mime: 'application/pdf',
+        filename: `old-${index}.pdf`,
+      });
+    }
+    expect(fileInstances).toHaveLength(8);
+
+    clearFilePartCache();
+    cacheFilePart('part-new-gen', {
+      url: 'data:application/pdf;base64,REVG',
+      mime: 'application/pdf',
+      filename: 'new.pdf',
+    });
+    await drainCacheWrites();
+    expect(fileInstances).toHaveLength(8);
+
+    oldWrites[0]?.resolve(undefined);
+    await drainCacheWrites();
+    expect(fileInstances).toHaveLength(9);
+    expect(getFilePartCacheEntry('part-new-gen')?.url).toContain('new.pdf');
+
+    for (const oldWrite of oldWrites.slice(1)) {
+      oldWrite.resolve(undefined);
+    }
+    await drainCacheWrites();
   });
 });

@@ -808,6 +808,27 @@ describe('previewRemoteDocument', () => {
     expect(callsFor(copy.uri, 'preview')).toBe(2);
   });
 
+  it('refuses an oversized data URL preview without writing a cache file', async () => {
+    const oversized = {
+      length: 300 * 1024 * 1024,
+      startsWith: (search: string) => 'data:application/pdf;base64,'.startsWith(search),
+      endsWith: () => false,
+      slice: (start: number, end?: number) =>
+        start === 0 && end !== undefined ? 'data:application/pdf;base64,'.slice(start, end) : '',
+    } as unknown as string;
+
+    expect(
+      await previewRemoteDocument({
+        key: 'part-oversized-data',
+        url: oversized,
+        mimeType: 'application/pdf',
+        filename: 'big.pdf',
+      })
+    ).toBe('failed');
+    expect(fileSystem.instances).toHaveLength(0);
+    expect(digestStringAsync).not.toHaveBeenCalled();
+  });
+
   it('reuses a fresh data URL preview without rewriting the cache file', async () => {
     const uri = cacheUriFor('doc-private-part-data', 'report.pdf');
     const open = () =>

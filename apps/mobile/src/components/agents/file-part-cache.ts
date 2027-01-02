@@ -2,7 +2,11 @@
 import { type File } from 'expo-file-system';
 import { useCallback, useSyncExternalStore } from 'react';
 
-import { base64DecodedByteLength, stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
+import {
+  base64DecodedByteLength,
+  estimateDataUrlByteLength,
+  stripDataUrlBase64Prefix,
+} from '@/lib/base64-data-url';
 import { getSafeCacheFilename } from '@/lib/share-remote-file';
 import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
@@ -27,8 +31,6 @@ const MAX_FILE_PART_CACHE_ENTRIES = 300;
 const MAX_FILE_PART_CACHE_BYTES = 200 * 1024 * 1024;
 /** Maximum number of inline `data:` disk writes allowed in flight at once. */
 const MAX_CONCURRENT_DATA_WRITES = 8;
-/** Bounded header window inspected for a tolerant `data:<mime>;base64,` prefix. */
-const DATA_URL_HEADER_INSPECTION_LIMIT = 512;
 /** Inactivity window after which a cache entry is evicted. */
 const FILE_PART_CACHE_TTL_MS = 30 * 60 * 1000;
 /** Renewal window before a presigned URL's expiry. The renewal deadline index
@@ -109,6 +111,113 @@ function isSettled(record: CachedFilePart): boolean {
 
 function isPending(partId: string, record: CachedFilePart): boolean {
   return !isSettled(record) || pendingWritesByPartId.has(partId);
+}
+
+/** Cached bytes not held by a live subscriber, optionally excluding one part.
+ *  Pending overwrite reservations count beside settled records so anchored
+ *  entries can temporarily push the cache above the byte cap without blocking
+ *  other entries. */
+function nonPinnedCachedBytesExcept(partIdToExclude?: string): number {
+  let nonPinned = 0;
+  for (const [partId, record] of entriesByPartId) {
+    if (partId !== partIdToExclude && !subscriptions.hasSubscribers(partId)) {
+      nonPinned += record.bytes;
+    }
+  }
+  for (const [partId, pending] of pendingWritesByPartId) {
+    if (partId !== partIdToExclude && !subscriptions.hasSubscribers(partId)) {
+      nonPinned += pending.reservedBytes;
+    }
+  }
+  return nonPinned;
+}
+
+function nonPinnedCachedBytes(): number {
+  return nonPinnedCachedBytesExcept();
+}
+
+/** Make room for `additionalBytes` of new cache data by evicting settled,
+ *  unsubscribed records and, when allowed, cancelling reservations for writes
+ *  that have not published a record. Returns false without evicting when the
+ *  budget cannot fit. Pending records are never evicted. */
+function ensureByteBudget(
+  partId: string,
+  additionalBytes: number,
+  options?: { cancelUnpublishedWrites?: boolean }
+): boolean {
+  // A mounted part's own bytes are pinned and do not need room from other
+  // entries, matching how enforceCapacity skips subscribed records.
+  if (subscriptions.hasSubscribers(partId)) {
+    return true;
+  }
+  const baseBytes = nonPinnedCachedBytesExcept(partId);
+  if (baseBytes + additionalBytes <= MAX_FILE_PART_CACHE_BYTES) {
+    return true;
+  }
+  const evictionCandidates: { partId: string; record: CachedFilePart }[] = [];
+  let freedByEvictions = 0;
+  for (const [candidateId, record] of entriesByPartId) {
+    if (
+      candidateId !== partId &&
+      !subscriptions.hasSubscribers(candidateId) &&
+      !isPending(candidateId, record) &&
+      record.bytes > 0
+    ) {
+      evictionCandidates.push({ partId: candidateId, record });
+      freedByEvictions += record.bytes;
+    }
+  }
+  const unpublishedWriteIds: string[] = [];
+  let freedByUnpublishedWrites = 0;
+  if (options?.cancelUnpublishedWrites === true) {
+    for (const [candidateId, pending] of pendingWritesByPartId) {
+      if (
+        candidateId !== partId &&
+        !subscriptions.hasSubscribers(candidateId) &&
+        !entriesByPartId.has(candidateId) &&
+        pending.reservedBytes > 0 &&
+        isQueuedPendingWrite(candidateId, pending.token)
+      ) {
+        unpublishedWriteIds.push(candidateId);
+        freedByUnpublishedWrites += pending.reservedBytes;
+      }
+    }
+  }
+  if (
+    baseBytes - freedByEvictions - freedByUnpublishedWrites + additionalBytes >
+    MAX_FILE_PART_CACHE_BYTES
+  ) {
+    return false;
+  }
+  let remainingBytes = baseBytes + additionalBytes;
+  const evictedPartIds: string[] = [];
+  for (const candidate of evictionCandidates) {
+    if (remainingBytes <= MAX_FILE_PART_CACHE_BYTES) {
+      break;
+    }
+    evictRecord(candidate.partId, candidate.record);
+    remainingBytes -= candidate.record.bytes;
+    evictedPartIds.push(candidate.partId);
+  }
+  if (remainingBytes > MAX_FILE_PART_CACHE_BYTES) {
+    for (const candidateId of unpublishedWriteIds) {
+      if (remainingBytes <= MAX_FILE_PART_CACHE_BYTES) {
+        break;
+      }
+      const reservedBytes = pendingWritesByPartId.get(candidateId)?.reservedBytes ?? 0;
+      cancelPendingDataWrite(candidateId);
+      remainingBytes -= reservedBytes;
+    }
+  }
+  notifyEvictions(evictedPartIds.length > 0 ? evictedPartIds : undefined);
+  return remainingBytes <= MAX_FILE_PART_CACHE_BYTES;
+}
+
+/** True while the pending write is waiting for a concurrency slot rather than
+ *  already running native disk work. Only queued writes can be cancelled under
+ *  byte pressure without wasting an in-flight write. */
+function isQueuedPendingWrite(partId: string, token: number): boolean {
+  return pendingDataWriteQueue.get(partId)?.token === token;
 }
 
 /** Cancel a pending `data:` write for `partId`, dropping any queued job and its
@@ -229,13 +338,14 @@ function pruneExpired(now = Date.now()): void {
 }
 
 /** Evict least-recently-used settled entries until the entry and byte caps are
- *  respected. */
+ *  respected. Pending records are never evicted. */
 function enforceCapacity(now = Date.now(), protectedPartId?: string): void {
   const hotPartIds: string[] = [];
   let evictedPartIds: string[] | undefined = undefined;
+  let nonPinnedBytes = nonPinnedCachedBytes();
   for (const [partId, record] of entriesByPartId) {
     const overEntries = settledEntryCount > MAX_FILE_PART_CACHE_ENTRIES;
-    const overBytes = cachedBytes > MAX_FILE_PART_CACHE_BYTES;
+    const overBytes = nonPinnedBytes > MAX_FILE_PART_CACHE_BYTES;
     if (!overEntries && !overBytes) {
       break;
     }
@@ -243,29 +353,29 @@ function enforceCapacity(now = Date.now(), protectedPartId?: string): void {
       hotPartIds.push(partId);
     } else if (
       partId !== protectedPartId &&
-      ((overEntries && !isPending(partId, record)) || (overBytes && record.bytes > 0))
+      !isPending(partId, record) &&
+      (overEntries || record.bytes > 0)
     ) {
       evictRecord(partId, record);
+      nonPinnedBytes -= record.bytes;
       (evictedPartIds ??= []).push(partId);
     }
   }
-  if (cachedBytes > MAX_FILE_PART_CACHE_BYTES) {
+  if (nonPinnedBytes > MAX_FILE_PART_CACHE_BYTES) {
     for (const [partId, pending] of pendingWritesByPartId) {
-      if (cachedBytes <= MAX_FILE_PART_CACHE_BYTES) {
+      if (nonPinnedBytes <= MAX_FILE_PART_CACHE_BYTES) {
         break;
       }
-      const canCancel =
+      if (
         partId !== protectedPartId &&
         !subscriptions.hasSubscribers(partId) &&
-        !(entriesByPartId.has(partId) && pending.reservedBytes === 0);
-      if (canCancel) {
-        const record = entriesByPartId.get(partId);
-        if (record !== undefined && !isSettled(record)) {
-          evictRecord(partId, record);
-          (evictedPartIds ??= []).push(partId);
-        } else {
-          cancelPendingDataWrite(partId);
-        }
+        !entriesByPartId.has(partId) &&
+        pending.reservedBytes > 0 &&
+        isQueuedPendingWrite(partId, pending.token)
+      ) {
+        const reservedBytes = pending.reservedBytes;
+        cancelPendingDataWrite(partId);
+        nonPinnedBytes -= reservedBytes;
       }
     }
   }
@@ -327,46 +437,16 @@ function updateRecordEntry(
 
 type PersistedDataUrl = { url: string; diskFile?: File; bytes: number };
 
-type StrippedDataUrlPayload =
+type StrippedDataUrlContent =
   | { kind: 'base64'; base64: string; bytes: number }
   | { kind: 'raw'; bytes: number };
 
-function dataUrlPayloadStart(url: string, mime: string): number | undefined {
-  const prefixLength = 5 + mime.length + 8;
-  if (prefixLength <= DATA_URL_HEADER_INSPECTION_LIMIT) {
-    const prefix = `data:${mime};base64,`;
-    if (url.startsWith(prefix)) {
-      return prefix.length;
-    }
-  }
-  const header = url.slice(0, DATA_URL_HEADER_INSPECTION_LIMIT);
-  const match = /^data:[^;]+;base64,/.exec(header);
-  return match ? match[0].length : undefined;
-}
-
-function decodedBase64ByteLengthFrom(url: string, start: number): number {
-  const payloadLength = Math.max(0, url.length - start);
-  let padding = 0;
-  if (url.endsWith('==')) {
-    padding = 2;
-  } else if (url.endsWith('=')) {
-    padding = 1;
-  }
-  return Math.max(0, Math.floor((payloadLength * 3) / 4) - padding);
-}
-
-/** Size of a `data:` URL without slicing its base64 body. */
-function estimateDataUrlBytes(url: string, mime: string): number {
-  const start = dataUrlPayloadStart(url, mime);
-  return start === undefined ? url.length : decodedBase64ByteLengthFrom(url, start);
-}
-
-function stripDataUrlPayload(
-  payload: Readonly<{ url: string; mime: string }>
-): StrippedDataUrlPayload {
-  const stripped = stripDataUrlBase64Prefix(payload.url, payload.mime);
+function stripDataUrlContent(
+  part: Readonly<{ url: string; mime: string }>
+): StrippedDataUrlContent {
+  const stripped = stripDataUrlBase64Prefix(part.url, part.mime);
   if (stripped === undefined) {
-    return { kind: 'raw', bytes: payload.url.length };
+    return { kind: 'raw', bytes: part.url.length };
   }
   return {
     kind: 'base64',
@@ -379,23 +459,24 @@ function stripDataUrlPayload(
  * Write a `data:` URL's base64 body to the cache and resolve its `file://` URI.
  * `File.write` is the asynchronous API: the base64 decode and the disk write run
  * on the native side, so the JS thread keeps rendering the transcript while a
- * multi-megabyte attachment is persisted. Resolves the raw URL when the payload
+ * multi-megabyte attachment is persisted. Resolves the raw URL when the data
  * is not base64 or the write fails. Never throws.
  */
 type PersistedDataUrlOutcome = PersistedDataUrl & { stale?: boolean };
 
 type PersistDataUrlContext = {
   partId: string;
-  payload: Readonly<{ url: string; mime: string; filename?: string }>;
-  stripped: StrippedDataUrlPayload;
+  part: Readonly<{ url: string; mime: string; filename?: string }>;
+  stripped: StrippedDataUrlContent;
 };
 
 async function persistDataUrl(
-  { partId, payload, stripped }: PersistDataUrlContext,
-  fence: FilePartCacheWriteFence
+  { partId, part, stripped }: PersistDataUrlContext,
+  fence: FilePartCacheWriteFence,
+  token: number
 ): Promise<PersistedDataUrlOutcome> {
   if (stripped.kind === 'raw') {
-    return { url: payload.url, bytes: stripped.bytes };
+    return { url: part.url, bytes: stripped.bytes };
   }
   try {
     const result = await writeFilePartCacheData({
@@ -403,12 +484,14 @@ async function persistDataUrl(
       fence,
       cacheFilename: generation =>
         getSafeCacheFilename({
-          id: scopedFilePartCacheId(partId, generation),
-          filename: payload.filename ?? 'file',
+          // Every write owns a write-id-scoped filename so it can never overwrite
+          // a published record's file or another part's in-flight destination.
+          id: scopedFilePartCacheId(`${partId}-w${token}`, generation),
+          filename: part.filename ?? 'file',
         }),
     });
     if (result.status === 'stale') {
-      return { url: payload.url, bytes: payload.url.length, stale: true };
+      return { url: part.url, bytes: part.url.length, stale: true };
     }
     return {
       url: result.file.uri,
@@ -416,18 +499,18 @@ async function persistDataUrl(
       bytes: stripped.bytes,
     };
   } catch {
-    return { url: payload.url, bytes: payload.url.length };
+    return { url: part.url, bytes: part.url.length };
   }
 }
 
 function entryFor(
-  payload: Readonly<{ url: string; mime: string; filename?: string }>,
+  part: Readonly<{ url: string; mime: string; filename?: string }>,
   url: string
 ): FilePartCacheEntry {
   return {
     url,
-    mime: payload.mime,
-    ...(payload.filename ? { filename: payload.filename } : {}),
+    mime: part.mime,
+    ...(part.filename ? { filename: part.filename } : {}),
   };
 }
 
@@ -460,16 +543,13 @@ function persistAndPublish(
 ): void {
   const { partId } = context;
   const token = beginPendingWrite(partId, reservedBytes);
-  if (reservedBytes > 0) {
-    enforceCapacity(Date.now(), partId);
-  }
   const generation = cacheGeneration;
   const fence = captureFilePartCacheFence();
   const start = () => {
     inFlightDataWrites += 1;
     void (async () => {
       try {
-        const resolved = await persistDataUrl(context, fence);
+        const resolved = await persistDataUrl(context, fence, token);
         const isCurrentWrite = () =>
           generation === cacheGeneration && pendingWritesByPartId.get(partId)?.token === token;
         if (isCurrentWrite() && resolved.stale !== true && isFilePartCacheFenceCurrent(fence)) {
@@ -485,13 +565,11 @@ function persistAndPublish(
           }
         }
       } finally {
-        if (generation === cacheGeneration) {
-          inFlightDataWrites = Math.max(0, inFlightDataWrites - 1);
-          if (pendingWritesByPartId.get(partId)?.token === token) {
-            finishPendingWrite(partId, token);
-          }
-          drainDataWriteQueue();
+        inFlightDataWrites = Math.max(0, inFlightDataWrites - 1);
+        if (generation === cacheGeneration && pendingWritesByPartId.get(partId)?.token === token) {
+          finishPendingWrite(partId, token);
         }
+        drainDataWriteQueue();
       }
     })();
   };
@@ -504,7 +582,7 @@ function persistAndPublish(
 
 function dropOversizedResult(partId: string, diskFile: File | undefined): void {
   const record = entriesByPartId.get(partId);
-  if (record !== undefined) {
+  if (record !== undefined && !isSettled(record)) {
     evictRecord(partId, record);
     emitChange(partId);
   }
@@ -525,64 +603,67 @@ function dropOversizedResult(partId: string, diskFile: File | undefined): void {
  */
 export function cacheFilePart(
   partId: string,
-  payload: Readonly<{ url: string; mime: string; filename?: string }>
+  part: Readonly<{ url: string; mime: string; filename?: string }>
 ): void {
   pruneExpired();
   if (entriesByPartId.has(partId) || pendingWritesByPartId.has(partId)) {
     return;
   }
-  const ref = parseCloudAgentAttachmentUrl(payload.url);
+  const ref = parseCloudAgentAttachmentUrl(part.url);
   if (ref) {
     storeRecord(partId, {
-      mime: payload.mime,
-      ...(payload.filename ? { filename: payload.filename } : {}),
+      mime: part.mime,
+      ...(part.filename ? { filename: part.filename } : {}),
       attachmentRef: ref,
     });
     emitChange(partId);
     return;
   }
-  if (!isUsableFilePartUrl(payload.url)) {
+  if (!isUsableFilePartUrl(part.url)) {
     return;
   }
-  if (!payload.url.startsWith('data:')) {
-    storeRecord(partId, entryFor(payload, payload.url));
+  if (!part.url.startsWith('data:')) {
+    storeRecord(partId, entryFor(part, part.url));
     emitChange(partId);
     return;
   }
-  if (estimateDataUrlBytes(payload.url, payload.mime) > MAX_FILE_PART_CACHE_BYTES) {
+  if (estimateDataUrlByteLength(part.url, part.mime) > MAX_FILE_PART_CACHE_BYTES) {
     return;
   }
-  const stripped = stripDataUrlPayload(payload);
+  const stripped = stripDataUrlContent(part);
+  if (!ensureByteBudget(partId, stripped.bytes)) {
+    return;
+  }
   storeRecord(
     partId,
     {
-      mime: payload.mime,
-      ...(payload.filename ? { filename: payload.filename } : {}),
+      mime: part.mime,
+      ...(part.filename ? { filename: part.filename } : {}),
       writePending: true,
     },
     { bytes: stripped.bytes }
   );
   emitChange(partId);
   persistAndPublish(
-    { partId, payload, stripped },
+    { partId, part, stripped },
     {
       publish: ({ url, diskFile, bytes }) => {
         if (bytes > MAX_FILE_PART_CACHE_BYTES) {
           dropOversizedResult(partId, diskFile);
           return;
         }
-        storeRecord(partId, entryFor(payload, url), { diskFile, bytes });
+        storeRecord(partId, entryFor(part, url), { diskFile, bytes });
         emitChange(partId);
       },
       settlePending: () => {
         if (entriesByPartId.get(partId)?.entry.writePending !== true) {
           return;
         }
-        if (payload.url.length > MAX_FILE_PART_CACHE_BYTES) {
+        if (part.url.length > MAX_FILE_PART_CACHE_BYTES) {
           dropOversizedResult(partId, undefined);
           return;
         }
-        storeRecord(partId, entryFor(payload, payload.url), { bytes: payload.url.length });
+        storeRecord(partId, entryFor(part, part.url), { bytes: part.url.length });
         emitChange(partId);
       },
     }
@@ -592,12 +673,12 @@ export function cacheFilePart(
 /**
  * Replace a cached entry with a freshly resolved URL (e.g. a re-presigned
  * download URL). Preserves any attachment reference and clears the failed
- * mark. If the payload URL is unusable the entry is not written. A `data:`
- * payload is written off the caller's turn like {@link cacheFilePart}.
+ * mark. If the URL is unusable the entry is not written. A `data:` value
+ * is written off the caller's turn like {@link cacheFilePart}.
  */
 export function overwriteFilePartCacheEntry(
   partId: string,
-  payload: Readonly<{
+  part: Readonly<{
     url: string;
     mime: string;
     filename?: string;
@@ -606,38 +687,41 @@ export function overwriteFilePartCacheEntry(
   }>
 ): void {
   pruneExpired();
-  if (!isUsableFilePartUrl(payload.url)) {
+  if (!isUsableFilePartUrl(part.url)) {
     return;
   }
-  if (!payload.url.startsWith('data:')) {
+  if (!part.url.startsWith('data:')) {
     cancelPendingDataWrite(partId);
-    applyOverwrite(partId, payload);
+    applyOverwrite(partId, part);
     return;
   }
-  if (estimateDataUrlBytes(payload.url, payload.mime) > MAX_FILE_PART_CACHE_BYTES) {
+  if (estimateDataUrlByteLength(part.url, part.mime) > MAX_FILE_PART_CACHE_BYTES) {
     return;
   }
-  const stripped = stripDataUrlPayload(payload);
+  const stripped = stripDataUrlContent(part);
+  if (!ensureByteBudget(partId, stripped.bytes, { cancelUnpublishedWrites: true })) {
+    return;
+  }
   persistAndPublish(
-    { partId, payload, stripped },
+    { partId, part, stripped },
     {
       publish: ({ url, diskFile, bytes }) => {
         if (bytes > MAX_FILE_PART_CACHE_BYTES) {
           dropOversizedResult(partId, diskFile);
           return;
         }
-        applyOverwrite(partId, payload, { url, diskFile, bytes });
+        applyOverwrite(partId, part, { url, diskFile, bytes });
       },
       settlePending: () => {
         const record = entriesByPartId.get(partId);
         if (record === undefined || isSettled(record)) {
           return;
         }
-        if (payload.url.length > MAX_FILE_PART_CACHE_BYTES) {
+        if (part.url.length > MAX_FILE_PART_CACHE_BYTES) {
           dropOversizedResult(partId, undefined);
           return;
         }
-        applyOverwrite(partId, payload, { url: payload.url, bytes: payload.url.length });
+        applyOverwrite(partId, part, { url: part.url, bytes: part.url.length });
       },
     },
     stripped.bytes
@@ -665,7 +749,7 @@ function syncRenewableDeadline(partId: string, entry: FilePartCacheEntry): void 
 
 function applyOverwrite(
   partId: string,
-  payload: Readonly<{
+  part: Readonly<{
     url: string;
     mime: string;
     filename?: string;
@@ -674,12 +758,12 @@ function applyOverwrite(
   }>,
   resolved?: Readonly<{ url: string; diskFile?: File; bytes: number }>
 ): void {
-  const attachmentRef = payload.attachmentRef ?? entriesByPartId.get(partId)?.entry.attachmentRef;
+  const attachmentRef = part.attachmentRef ?? entriesByPartId.get(partId)?.entry.attachmentRef;
   const entry: FilePartCacheEntry = {
-    url: resolved?.url ?? payload.url,
-    mime: payload.mime,
-    ...(payload.filename ? { filename: payload.filename } : {}),
-    ...(payload.urlExpiresAt !== undefined ? { urlExpiresAt: payload.urlExpiresAt } : {}),
+    url: resolved?.url ?? part.url,
+    mime: part.mime,
+    ...(part.filename ? { filename: part.filename } : {}),
+    ...(part.urlExpiresAt !== undefined ? { urlExpiresAt: part.urlExpiresAt } : {}),
     attachmentRef,
   };
   storeRecord(partId, entry, { diskFile: resolved?.diskFile, bytes: resolved?.bytes ?? 0 });
@@ -924,7 +1008,6 @@ export function clearFilePartCache(): void {
   cacheGeneration += 1;
   pendingWritesByPartId.clear();
   pendingDataWriteQueue.clear();
-  inFlightDataWrites = 0;
   entriesByPartId.clear();
   settledEntryCount = 0;
   cachedBytes = 0;
@@ -939,10 +1022,10 @@ export function __resetFilePartCacheForTests(): void {
   cacheGeneration += 1;
   pendingWritesByPartId.clear();
   pendingDataWriteQueue.clear();
-  inFlightDataWrites = 0;
   entriesByPartId.clear();
   settledEntryCount = 0;
   cachedBytes = 0;
   renewableDeadlines.clear();
+  nextWriteToken = 0;
   subscriptions.notifyAll();
 }

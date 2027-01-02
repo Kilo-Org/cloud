@@ -100,10 +100,24 @@ describe('useTerminalPaste', () => {
     expect(sheet(renderer)).toBeUndefined();
   });
 
+  it('pastes tabs and printable Unicode without prompting', async () => {
+    const renderer = await mount();
+
+    await paste(renderer, 'echo\tπ 😀');
+
+    expect(state.pasteToShell).toHaveBeenCalledOnce();
+    expect(state.pasteToShell).toHaveBeenCalledWith(terminal, 'echo\tπ 😀');
+    expect(sheet(renderer)).toBeUndefined();
+  });
+
   it.each([
     ['line feed', 'echo one\necho two'],
     ['carriage return', 'echo hello\r'],
     ['carriage return and line feed', 'echo one\r\necho two'],
+    ['ctrl-o', 'echo hi\u000F'],
+    ['escape', '\u001B[31mecho hi'],
+    ['del', 'echo hi\u007F'],
+    ['c1 control', 'echo hi\u0085'],
   ])('holds clipboard text with a %s behind the confirmation sheet', async (_label, text) => {
     const renderer = await mount();
 

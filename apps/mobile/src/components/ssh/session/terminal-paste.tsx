@@ -17,11 +17,22 @@ type TerminalPaste = Readonly<{
   sheet: ReactNode;
 }>;
 
+function requiresPasteConfirmation(text: string): boolean {
+  for (let index = 0; index < text.length; index += 1) {
+    // eslint-disable-next-line unicorn/prefer-code-point -- Scan UTF-16 code units so surrogates stay above the control ranges.
+    const code = text.charCodeAt(index);
+    if ((code <= 31 && code !== 9) || (code >= 127 && code <= 159)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * The paste behaviour shared by the SSH and sandbox terminals, for both the
- * paste key and native paste actions: one line goes straight into the shell,
- * several lines ask first because a paste that spans lines is several commands
- * sent at once.
+ * paste key and native paste actions: a single printable line goes straight
+ * into the shell, while anything that could carry control input (several
+ * lines, command-active controls, DEL, or C1 controls) asks first.
  */
 export function useTerminalPaste(terminalRef: RefObject<TerminalViewHandle | null>): TerminalPaste {
   const { t } = useTranslation();
@@ -32,7 +43,7 @@ export function useTerminalPaste(terminalRef: RefObject<TerminalViewHandle | nul
     if (text.length === 0) {
       return;
     }
-    if (text.includes('\r') || text.includes('\n')) {
+    if (requiresPasteConfirmation(text)) {
       setPending(text);
       return;
     }

@@ -1,7 +1,7 @@
 enum TerminalPaste {
-  /// Sanitizes pasted text for the PTY: strips ESC and C1 controls, turns CRLF
-  /// and LF into CR, and wraps non-empty output in bracketed paste markers when
-  /// DECSET 2004 is active.
+  /// Sanitizes pasted text for the PTY: strips C0 controls except HT/LF/CR, plus
+  /// DEL and C1 controls, turns CRLF and LF into CR, and wraps non-empty output
+  /// in bracketed paste markers when DECSET 2004 is active.
   static func encode(_ text: String, bracketed: Bool) -> String {
     var scalars: [Unicode.Scalar] = []
     scalars.reserveCapacity(text.unicodeScalars.count)
@@ -9,7 +9,10 @@ enum TerminalPaste {
 
     for scalar in text.unicodeScalars {
       let value = scalar.value
-      if value == 0x1B || (value >= 0x80 && value <= 0x9F) {
+      if
+        (value <= 0x1F && value != 0x09 && value != 0x0A && value != 0x0D)
+        || (value >= 0x7F && value <= 0x9F)
+      {
         continue
       }
       if scalar == "\r" {

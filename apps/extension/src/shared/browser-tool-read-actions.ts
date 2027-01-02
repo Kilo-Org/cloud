@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- One module owns the read-only browser tools; the shared helpers keep their shapes consistent. */
+/* eslint-disable max-lines, import/max-dependencies -- One module owns the read-only browser tools; the shared helpers keep their shapes consistent. */
 import { z } from 'zod';
 import {
   MAX_BROWSER_TOOL_FIND_CONTEXT_LINES,

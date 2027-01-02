@@ -1,15 +1,22 @@
 import { TRPCError } from '@trpc/server';
-import { isTransientDurableObjectFailure } from '@kilocode/worker-utils';
+import {
+  isDurableObjectRetryDeadline,
+  isTransientDurableObjectFailure,
+  withCallScope,
+} from '@kilocode/worker-utils';
 import { assertKiloModelAvailable } from '../model-validation.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { modelValidationAudience } from '../model-validation-audience.js';
 import type { CloudAgentSessionState, PersistenceEnv } from '../persistence/types.js';
+import type { RuntimeTokenPreflightOutcome } from '../control-plane/session/session-do.js';
 import { fetchSessionMetadata } from './metadata.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { DOReplayBudget } from '../utils/do-replay-budget.js';
 import { hasModernRuntimeAuthorization } from './runtime-authorization-persistence.js';
 import { retiredRuntimeMessage } from '../persistence/session-metadata.js';
 import { secretReadFailure } from '../secrets.js';
+
+export const MODEL_PREFLIGHT_RPC_TIMEOUT_MS = 5_000;
 
 type StoredSessionPreflightInput = {
   env: PersistenceEnv;
@@ -19,9 +26,37 @@ type StoredSessionPreflightInput = {
   cloudAgentSessionId: string;
   procedure: string;
   replayBudget?: DOReplayBudget;
+  /** The request's cancellation signal, when the caller has one. */
+  signal?: AbortSignal;
   /** Already-fetched session metadata to reuse; null means the session is known to be missing. */
   metadata?: CloudAgentSessionState | null;
 };
+
+function modelAvailabilityUnavailable(cause?: unknown): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Could not check model availability for this session',
+    ...(cause === undefined ? {} : { cause }),
+  });
+}
+
+function preflightCallSignal(input: StoredSessionPreflightInput): {
+  signal?: AbortSignal;
+  deadlineAt: number;
+} {
+  const signals = [input.signal, input.replayBudget?.signal].filter(
+    (candidate): candidate is AbortSignal => candidate !== undefined
+  );
+  const signal =
+    signals.length === 0 ? undefined : signals.length === 1 ? signals[0] : AbortSignal.any(signals);
+  return {
+    ...(signal === undefined ? {} : { signal }),
+    deadlineAt: Math.min(
+      Date.now() + MODEL_PREFLIGHT_RPC_TIMEOUT_MS,
+      input.replayBudget?.deadlineAt ?? Number.POSITIVE_INFINITY
+    ),
+  };
+}
 
 type ExistingPromptModelPreflightInput = StoredSessionPreflightInput & {
   requestedModel?: string;
@@ -84,28 +119,27 @@ async function assertModelFromStoredContext(
   if (metadata.auth.factoryGrantId !== undefined || hasModernRuntimeAuthorization(metadata)) {
     // The owning DO renews short-lived backing tokens within the existing delegation.
     const destination = modelValidationAudience(input.env, metadata.identity.orgId);
-    const outcome = await getSandboxSessionStub(input.env, input.userId, input.cloudAgentSessionId)
-      .getRuntimeToken(destination, 'return-revoked')
-      .catch((error: unknown) => {
-        if (secretReadFailure(error)?.retryable) {
-          throw new TRPCError({
-            code: 'SERVICE_UNAVAILABLE',
-            message: 'Could not check model availability for this session',
-            cause: error,
-          });
-        }
-        if (!isTransientDurableObjectFailure(error)) throw error;
-        throw new TRPCError({
-          code: 'SERVICE_UNAVAILABLE',
-          message: 'Could not check model availability for this session',
-          cause: error,
-        });
-      });
+    const callScope = preflightCallSignal(input);
+    let outcome: RuntimeTokenPreflightOutcome;
+    try {
+      outcome = await withCallScope<RuntimeTokenPreflightOutcome>(callScope, async () =>
+        getSandboxSessionStub(input.env, input.userId, input.cloudAgentSessionId).getRuntimeToken(
+          destination,
+          'return-revoked'
+        )
+      );
+    } catch (error: unknown) {
+      if (callScope.signal?.aborted || isDurableObjectRetryDeadline(error)) {
+        throw modelAvailabilityUnavailable(error);
+      }
+      if (secretReadFailure(error)?.retryable) {
+        throw modelAvailabilityUnavailable(error);
+      }
+      if (!isTransientDurableObjectFailure(error)) throw error;
+      throw modelAvailabilityUnavailable(error);
+    }
     if (typeof outcome === 'object' && outcome?.type === 'unavailable') {
-      throw new TRPCError({
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Could not check model availability for this session',
-      });
+      throw modelAvailabilityUnavailable();
     }
     if (!outcome || typeof outcome !== 'string') {
       throw new TRPCError({

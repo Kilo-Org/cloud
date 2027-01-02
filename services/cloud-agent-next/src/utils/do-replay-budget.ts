@@ -4,6 +4,10 @@ const ADDED_WAIT_BUDGET_MS = 500;
 const TIMER_DISPATCH_RESERVE_MS = 25;
 
 export interface DOReplayBudget {
+  /** The caller's finite deadline, when it supplied one. */
+  readonly deadlineAt?: number;
+  /** The caller's cancellation signal, when it supplied one. */
+  readonly signal?: AbortSignal;
   replay<T>(operation: () => Promise<T>, rejectedAt: number): Promise<ReplayResult<T>>;
 }
 type ReplayResult<T> = { addedWaitMs: number } & (
@@ -24,6 +28,8 @@ export function createDOReplayBudget(
   let activeSince: number | undefined;
 
   return {
+    ...(Number.isFinite(callerDeadlineAt) ? { deadlineAt: callerDeadlineAt } : {}),
+    ...(signal === undefined ? {} : { signal }),
     async replay<T>(operation: () => Promise<T>, rejectedAt: number): Promise<ReplayResult<T>> {
       const now = Date.now();
       const activeElapsedMs = activeSince === undefined ? 0 : now - activeSince;

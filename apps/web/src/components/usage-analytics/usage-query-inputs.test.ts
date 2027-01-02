@@ -1,3 +1,4 @@
+import { USAGE_TABLE_ROW_LIMIT } from '@kilocode/app-shared/utils';
 import {
   AutoRoutingBreakdownInputSchema,
   AutoRoutingTableInputSchema,
@@ -252,7 +253,8 @@ describe('shared usage analytics limits and defaults', () => {
     expect(MAX_BREAKDOWN_LIMIT).toBe(100);
     expect(DEFAULT_BREAKDOWN_LIMIT).toBe(15);
     expect(MAX_TABLE_GROUP_BY).toBe(3);
-    expect(MAX_TABLE_LIMIT).toBe(10_000);
+    expect(USAGE_TABLE_ROW_LIMIT).toBe(10_000);
+    expect(MAX_TABLE_LIMIT).toBe(USAGE_TABLE_ROW_LIMIT);
     expect(DEFAULT_TABLE_LIMIT).toBe(1_000);
     expect(DEFAULT_DASHBOARD_BREAKDOWN_LIMITS).toEqual({
       feature: 20,

@@ -4,6 +4,7 @@ import {
   EMPTY_USAGE_FILTERS,
   USAGE_DIMENSION_FILTER_FIELDS,
   USAGE_FILTER_KEYS,
+  USAGE_TABLE_ROW_LIMIT,
   USAGE_UI_DIMENSIONS,
   createEmptyUsageFilters,
   pickUsageFiltersInput,
@@ -21,6 +22,12 @@ const ROUTER_DIMENSIONS = [
   'project',
   'user',
 ] as const;
+
+describe('usage table limits', () => {
+  it('exports the shared usage table row limit', () => {
+    expect(USAGE_TABLE_ROW_LIMIT).toBe(10_000);
+  });
+});
 
 describe('usage dimension filter fields', () => {
   it('maps every router dimension to its include and exclude filter keys', () => {

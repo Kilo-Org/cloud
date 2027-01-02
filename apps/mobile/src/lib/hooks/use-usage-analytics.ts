@@ -1,3 +1,4 @@
+import { USAGE_TABLE_ROW_LIMIT } from '@kilocode/app-shared/utils';
 import { useQuery } from '@tanstack/react-query';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -13,7 +14,6 @@ import {
   usageScopeCoverageInput,
   usageScopeQueryInput,
 } from '@/components/usage/usage-scope';
-import { USAGE_TABLE_ROW_LIMIT } from '@/components/usage/usage-table';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';

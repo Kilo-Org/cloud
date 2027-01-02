@@ -18,6 +18,9 @@ export const USAGE_UI_DIMENSIONS = [
 
 export type UsageUiDimension = (typeof USAGE_UI_DIMENSIONS)[number];
 
+/** Server row cap for one usage table read; reaching it means the result may be truncated. */
+export const USAGE_TABLE_ROW_LIMIT = 10_000;
+
 export type UsageFilterDirection = 'include' | 'exclude';
 
 export const USAGE_DIMENSION_FILTER_FIELDS = {

@@ -1301,8 +1301,8 @@ describe('observeServiceFeeChargeRefunded', () => {
       refundedGrossMinor: 0,
       refundedProductMinor: 0,
       refundedFeeMinor: 0,
-      metadata: {},
     });
+    expect(result.assessment?.metadata).toEqual({});
   });
 
   test('post-settlement voided credit note keeps remaining active ledger gross only', async () => {
@@ -1343,8 +1343,8 @@ describe('observeServiceFeeChargeRefunded', () => {
       refundedGrossMinor: 3_000,
       refundedProductMinor: 3_000,
       refundedFeeMinor: 0,
-      metadata: {},
     });
+    expect(result.assessment?.metadata).toEqual({});
   });
 
   test('captures non-integer pre-settlement credit-note amounts without dropping the ledger entry', async () => {

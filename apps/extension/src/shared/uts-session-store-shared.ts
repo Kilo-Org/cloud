@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+export const accountGrantSchema = z.object({ grantId: z.uuid(), subject: z.string().min(1) });
+export type AccountGrant = Readonly<z.infer<typeof accountGrantSchema>>;
+
 /** The non-extractable signing key and its public counterpart stored with an active grant. */
 export const utsKeysSchema = z.object({
   privateKey: z.instanceof(CryptoKey).refine(key => key.type === 'private' && !key.extractable),

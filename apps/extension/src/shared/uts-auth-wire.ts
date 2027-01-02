@@ -23,6 +23,7 @@ import {
 } from './uts-scopes';
 import type { UtsTarget } from './uts-target';
 import { acceptsCallback } from './uts-target';
+import type { AccountGrant } from './uts-session-store-shared';
 
 const encoder = new TextEncoder();
 const nonce = () => encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)));
@@ -63,10 +64,7 @@ export class UtsAuthError extends Error {
   }
 }
 
-export interface AccountIdentity {
-  subject: string;
-  grantId: string;
-}
+export type AccountIdentity = AccountGrant;
 export type DeviceKeys = CryptoKeyPair;
 
 /** One minted access token and the instant it expires. */

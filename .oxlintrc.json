@@ -1107,7 +1107,9 @@
       "files": [
         "packages/worker-utils/src/**/*.ts",
         "packages/web-shared/src/**/*.ts",
-        "services/audit-relay/src/**/*.ts"
+        "services/audit-relay/src/**/*.ts",
+        "packages/auto-routing-contracts/src/**/*.ts",
+        "apps/web/src/scripts/**/*.ts"
       ],
       "excludeFiles": [
         "**/*.test.ts",

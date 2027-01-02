@@ -444,7 +444,7 @@ async function sendSystemOne(
   // this decision, so the retry stays single and short. Failed HTTP calls are
   // not billed, so no cost is carried over.
   if (isTransientFailure(response)) {
-    if (response instanceof Response) await response.body?.cancel();
+    if (response instanceof Response) await response.body?.cancel().catch(() => undefined);
     const retryTimeoutMs = Math.floor(
       options.maxTotalMs === undefined
         ? timeoutMs
@@ -464,7 +464,7 @@ async function sendSystemOne(
 
   if (!response.ok) {
     // The body can echo the mirrored request; only the status is kept.
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     throw new ClassifierRunError(`System One returned HTTP ${response.status}`, {
       cost: null,
       classifierModel: model,

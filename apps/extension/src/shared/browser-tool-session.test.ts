@@ -4056,17 +4056,15 @@ describe('browser tool session scripting backend', () => {
     };
     const pending = Promise.withResolvers<WebMcpDiscoveryResult>();
     const refreshStarted = Promise.withResolvers<void>();
-    let calls = 0;
     const cache: WebMcpDiscoveryCache = {
-      discover: vi.fn<WebMcpDiscoveryCache['discover']>(async (_tabId, options) => {
-        if (options?.refresh === true) {
+      discover: vi
+        .fn<WebMcpDiscoveryCache['discover']>()
+        .mockResolvedValueOnce(initial)
+        .mockImplementationOnce(() => {
           refreshStarted.resolve();
           return pending.promise;
-        }
-
-        calls += 1;
-        return calls === 1 ? initial : refreshed;
-      }),
+        })
+        .mockResolvedValue(refreshed),
       invalidateDocument: vi.fn(),
       invalidateOnExecutionFailure: vi.fn(),
       invalidateTab: vi.fn(),
@@ -4088,6 +4086,7 @@ describe('browser tool session scripting backend', () => {
 
     const refreshCall = session.callTool('kilo_browser_webmcp_call', { name: 'new_tool' });
     await refreshStarted.promise;
+    expect(cache.discover).toHaveBeenNthCalledWith(2, 7, { refresh: true });
     for (const listener of listeners) {
       listener(7, { status: 'loading' });
     }

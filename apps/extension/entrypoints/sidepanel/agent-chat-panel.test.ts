@@ -268,6 +268,7 @@ vi.mock('./use-tab-debugger', async importOriginal => {
 });
 
 vi.mock('@/src/shared/agent-memories-storage', () => ({
+  AGENT_MEMORIES_INDEX_STORAGE_KEY: 'kiloAgentMemoriesIndex',
   AGENT_MEMORIES_STORAGE_KEY: 'kiloAgentMemories',
   PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY: 'kiloPendingAgentMemoryDraft',
   loadAgentMemories: vi.fn(async () => []),

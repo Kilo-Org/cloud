@@ -1,4 +1,3 @@
-import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
@@ -17,11 +16,6 @@ import {
   INVOICES_PAGE_PERIOD,
   useInvoiceEntriesPage,
 } from './invoice-page-query';
-
-type RouterOutputs = inferRouterOutputs<MobileRouter>;
-
-/** One personal invoice, the same shape the organization invoice screen reads. */
-export type PersonalInvoice = RouterOutputs['user']['invoicesPage']['entries'][number];
 
 /**
  * Build the deduction-history infinite-query options. The server pages by

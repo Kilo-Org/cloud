@@ -2,7 +2,7 @@
 import { chromium, expect } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 import { rmSync } from 'node:fs';
-import { access, cp, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { access, cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
@@ -242,45 +242,64 @@ export const launchExtensionContext = async (
   userDataDir: string;
 }> => {
   const userDataDir = await mkdtemp(join(tmpdir(), 'kilo-extension-e2e-'));
-  // The normal state is the optional permissions granted: the switch asks for them, and an agent page load without the guard is refused.
-  const loadedExtensionPath = await copyExtensionWithGrantedPermissions(
-    options.grantPermissions ?? ['downloads', 'webNavigation']
-  );
-  await access(join(loadedExtensionPath, 'manifest.json'));
-  const isHeaded = process.env['EXTENSION_E2E_HEADED'] === '1';
+  let context: BrowserContext | undefined;
+  try {
+    // The normal state is the optional permissions granted: the switch asks for them, and an agent page load without the guard is refused.
+    const loadedExtensionPath = await copyExtensionWithGrantedPermissions(
+      options.grantPermissions ?? ['downloads', 'webNavigation']
+    );
+    await access(join(loadedExtensionPath, 'manifest.json'));
+    const isHeaded = process.env['EXTENSION_E2E_HEADED'] === '1';
 
-  const executablePath = process.env['EXTENSION_E2E_EXECUTABLE_PATH'];
-  const channel = process.env['EXTENSION_E2E_CHANNEL'] === 'chrome' ? 'chrome' : 'chromium';
+    const executablePath = process.env['EXTENSION_E2E_EXECUTABLE_PATH'];
+    const channel = process.env['EXTENSION_E2E_CHANNEL'] === 'chrome' ? 'chrome' : 'chromium';
 
-  const context = await chromium.launchPersistentContext(userDataDir, {
-    args: [
-      `--disable-extensions-except=${loadedExtensionPath}`,
-      `--load-extension=${loadedExtensionPath}`,
-      ...EXTENSION_E2E_LAUNCH_ARGS,
-      ...(options.extraLaunchArgs ?? []),
-    ],
-    ...(options.downloadsPath === undefined ? {} : { downloadsPath: options.downloadsPath }),
-    ...(executablePath === undefined ? { channel } : { executablePath }),
-    headless: !isHeaded,
-    ignoreDefaultArgs: ['--enable-automation', ...(options.ignoreDefaultArgs ?? [])],
-    ...(options.realViewport === true ? { viewport: null } : {}),
-    userAgent: EXTENSION_E2E_USER_AGENT,
-  });
+    context = await chromium.launchPersistentContext(userDataDir, {
+      args: [
+        `--disable-extensions-except=${loadedExtensionPath}`,
+        `--load-extension=${loadedExtensionPath}`,
+        ...EXTENSION_E2E_LAUNCH_ARGS,
+        ...(options.extraLaunchArgs ?? []),
+      ],
+      ...(options.downloadsPath === undefined ? {} : { downloadsPath: options.downloadsPath }),
+      ...(executablePath === undefined ? { channel } : { executablePath }),
+      headless: !isHeaded,
+      ignoreDefaultArgs: ['--enable-automation', ...(options.ignoreDefaultArgs ?? [])],
+      ...(options.realViewport === true ? { viewport: null } : {}),
+      userAgent: EXTENSION_E2E_USER_AGENT,
+    });
 
-  await applyPosthogE2eBrowserWorkarounds(context);
-  const posthogRecorder = await installPosthogStub(context);
+    await applyPosthogE2eBrowserWorkarounds(context);
+    const posthogRecorder = await installPosthogStub(context);
 
-  const [existingServiceWorker] = context.serviceWorkers();
-  const serviceWorker = existingServiceWorker ?? (await context.waitForEvent('serviceworker'));
-  const extensionId = new URL(serviceWorker.url()).host;
+    const [existingServiceWorker] = context.serviceWorkers();
+    const serviceWorker = existingServiceWorker ?? (await context.waitForEvent('serviceworker'));
+    const extensionId = new URL(serviceWorker.url()).host;
 
-  return {
-    context,
-    extensionId,
-    posthogFlagsOrDecideHits: posthogRecorder.flagsOrDecideHits,
-    posthogRequests: posthogRecorder.events,
-    userDataDir,
-  };
+    return {
+      context,
+      extensionId,
+      posthogFlagsOrDecideHits: posthogRecorder.flagsOrDecideHits,
+      posthogRequests: posthogRecorder.events,
+      userDataDir,
+    };
+  } catch (error) {
+    if (context !== undefined) {
+      try {
+        await context.close();
+      } catch {
+        // The original setup failure is what the caller needs to see.
+      }
+    }
+
+    try {
+      await rm(userDataDir, { force: true, recursive: true });
+    } catch {
+      // The original setup failure is what the caller needs to see.
+    }
+
+    throw error;
+  }
 };
 
 const UTS_PRODUCTION_ORIGIN = 'https://uts.kiloapps.io';

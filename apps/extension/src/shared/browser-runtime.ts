@@ -6322,11 +6322,7 @@ export const createBrowserRuntime = ({
             toolName: runToolName,
           });
 
-          result = await Promise.race([
-            call,
-            takenAway.then(() => null),
-            dialogWatch.opened,
-          ]).finally(dialogWatch.stop);
+          result = await Promise.race([call, takenAway.then(() => null), dialogWatch.opened]);
 
           // A load the browser answered as a file: the attachment never became a document, and its item follows.
           navigatedToFile =
@@ -6336,6 +6332,8 @@ export const createBrowserRuntime = ({
             !result.ok &&
             result.error.includes('ERR_ABORTED');
         } finally {
+          dialogWatch.stop();
+
           // Every exit — a result, a take-over, a throw — disarms the guard, so no listener or interception outlives the call.
           // The renderer finishes the gesture before any guard reads it: a link click creates its navigation after the
           // Input command answered, and a loaded machine can deliver that request past the guard's start grace.

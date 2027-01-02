@@ -1179,6 +1179,76 @@ describe('stream consumption invariants', () => {
     expect(completion.content).toBe('x'.repeat(chunkCount));
   });
 
+  it('cancels the reader when the stream ends at [DONE] before EOF', async () => {
+    const encoder = new TextEncoder();
+    let cancels = 0;
+    const fetch: FetchLike = () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+            },
+            cancel() {
+              cancels += 1;
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+        )
+      );
+
+    await expect(
+      fetchKiloGatewayChatCompletionStream({
+        apiBaseUrl: 'https://gateway.test',
+        fetch,
+        messages: [],
+        model: 'test-model',
+        onContentDelta: () => {},
+        token: 'token',
+        tools: [],
+      })
+    ).resolves.toStrictEqual({ toolCalls: [] });
+    expect(cancels).toBe(1);
+  });
+
+  it('cancels the reader on a parse error and preserves that error when cancellation fails', async () => {
+    const encoder = new TextEncoder();
+    let cancels = 0;
+    const fetch: FetchLike = () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  'data: {"choices":[{"delta":{"tool_calls":[{"type":"function","function":{"name":"kilo_browser_snapshot","arguments":"{}"}}]}}]}\n\n'
+                )
+              );
+            },
+            cancel() {
+              cancels += 1;
+
+              return Promise.reject(new Error('cancel failed'));
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+        )
+      );
+
+    await expect(
+      fetchKiloGatewayChatCompletionStream({
+        apiBaseUrl: 'https://gateway.test',
+        fetch,
+        messages: [],
+        model: 'test-model',
+        onContentDelta: () => {},
+        token: 'token',
+        tools: [gatewayTool('kilo_browser_snapshot')],
+      })
+    ).rejects.toThrow('did not include an index');
+    expect(cancels).toBe(1);
+  });
+
   it('flushes a trailing SSE record at EOF when [DONE] is absent', async () => {
     const encoder = new TextEncoder();
     const fetch: FetchLike = () =>

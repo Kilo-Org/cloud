@@ -684,7 +684,7 @@ export const startLocalAgentsHost = (
         const wasConnected = lastState.kind === 'connected';
 
         if (wasConnected && next.kind !== 'connected') {
-          void forgetControllersOf(connection);
+          runTask(() => forgetControllersOf(connection));
         }
 
         if (next.kind === 'connected' && endpoint.transport === 'loopback') {
@@ -702,7 +702,7 @@ export const startLocalAgentsHost = (
         }
 
         lastState = next;
-        void publishStatus();
+        runTask(publishStatus);
       },
       timers,
     });

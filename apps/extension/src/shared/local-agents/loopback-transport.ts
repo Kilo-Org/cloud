@@ -191,28 +191,33 @@ export const createLoopbackDial =
 
     // The deadline covers the whole handshake, from dial start; a socket that never opens must fail.
     armHandshakeTimeout();
-    socket = connectSocket(endpoint.ws, {
-      onClose: () => {
-        fail({ kind: 'transport' });
-      },
-      onError: () => {
-        fail({ kind: 'transport' });
-      },
-      onOpen: () => {
-        /* The deadline is already running; nothing to re-arm. */
-      },
-      onText: text => {
-        const previous = pending;
-        pending = (async (): Promise<void> => {
-          try {
-            await previous;
-            await processFrame(text);
-          } catch {
-            fail({ kind: 'transport' });
-          }
-        })();
-      },
-    });
+    try {
+      socket = connectSocket(endpoint.ws, {
+        onClose: () => {
+          fail({ kind: 'transport' });
+        },
+        onError: () => {
+          fail({ kind: 'transport' });
+        },
+        onOpen: () => {
+          /* The deadline is already running; nothing to re-arm. */
+        },
+        onText: text => {
+          const previous = pending;
+          pending = (async (): Promise<void> => {
+            try {
+              await previous;
+              await processFrame(text);
+            } catch {
+              fail({ kind: 'transport' });
+            }
+          })();
+        },
+      });
+    } catch (error) {
+      clearHandshakeTimeout();
+      throw error;
+    }
 
     return {
       close: () => {

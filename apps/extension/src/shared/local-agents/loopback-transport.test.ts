@@ -121,6 +121,27 @@ describe('loopback transport deadlines', () => {
     expect(harness.closed).toHaveLength(1);
   });
 
+  it('clears the handshake deadline when socket construction throws synchronously', () => {
+    const timers = createTimers();
+    const dial = createLoopbackDial({
+      connectSocket: () => {
+        throw new Error('socket failed');
+      },
+      endpoint: { hubId: HUB_ID, key: KEY, ws: WS },
+      hello: HELLO,
+      timers,
+    });
+
+    expect(() =>
+      dial({
+        onClosed: () => {},
+        onEnvelope: () => {},
+        onReady: () => {},
+      })
+    ).toThrow('socket failed');
+    expect(timers.scheduled).toStrictEqual([]);
+  });
+
   it('verifies auth_ok before it reads hub.hello', async () => {
     const harness = createHarness();
     const keyBytes = decodePairingKey(KEY);

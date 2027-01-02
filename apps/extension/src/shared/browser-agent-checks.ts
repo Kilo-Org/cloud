@@ -958,25 +958,40 @@ export const createStepTokenStore = ({
 /** Replaces a sensitive field's value wherever it leaked into tool text. */
 export const MASKED_VALUE = '[masked]';
 
+/** Collapses whitespace runs to one space and trims, matching rendered snapshot names. */
+export const collapseWhitespace = (value: string): string => value.replaceAll(/\s+/gu, ' ').trim();
+
 const escapeRegExp = (value: string): string =>
   value.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`);
 
 /**
  * Builds one reusable masker for a set of values: the sorted, alternated
  * pattern is compiled once and can be applied to every field of a snapshot.
+ * Values are whitespace-normalized so collapsed snapshot text still matches,
+ * and whitespace runs in each branch match any run in the source text.
  */
 export const createSensitiveValueMasker = (
   values: readonly string[]
 ): ((text: string) => string) => {
-  const sortedValues = values
-    .filter(value => value !== '')
-    .toSorted((left, right) => right.length - left.length);
+  const sortedValues = [
+    ...new Set(values.map(collapseWhitespace).filter(value => value !== '')),
+  ].toSorted((left, right) => right.length - left.length);
 
   if (sortedValues.length === 0) {
     return text => text;
   }
 
-  const pattern = new RegExp(sortedValues.map(value => escapeRegExp(value)).join('|'), 'g');
+  const pattern = new RegExp(
+    sortedValues
+      .map(value =>
+        value
+          .split(' ')
+          .map(escapeRegExp)
+          .join(String.raw`\s+`)
+      )
+      .join('|'),
+    'g'
+  );
 
   return text => {
     if (text === '') {

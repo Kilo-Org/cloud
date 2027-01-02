@@ -20,6 +20,7 @@ import {
 } from './browser-agent-frames';
 import type { BrowserAgentFrame } from './browser-agent-frames';
 import type { BrowserConsoleMessage, BrowserToolRefEntry } from './browser-tool-session';
+import { MAX_BROWSER_TOOL_NAME_LENGTH } from './browser-tool-snapshot';
 
 type CdpHandler = (
   params: Record<string, unknown> | undefined,
@@ -502,6 +503,126 @@ describe('scoped snapshot', () => {
     expect(capture.text).toContain('- text: card marker-42');
     expect(capture.text).not.toContain('origin withheld');
     expect(capture.withheldFrames).toStrictEqual([]);
+  });
+
+  it('masks whitespace-normalized sensitive values in collapsed snapshot names', async () => {
+    const nodes = [
+      { childIds: ['2', '3'], nodeId: '1', role: { value: 'RootWebArea' } },
+      {
+        backendDOMNodeId: 31,
+        name: { value: 'hunter\tsecret\nvalue' },
+        nodeId: '2',
+        role: { value: 'StaticText' },
+      },
+      {
+        backendDOMNodeId: 32,
+        name: { value: 'Your code is hunter\tsecret\nvalue' },
+        nodeId: '3',
+        role: { value: 'StaticText' },
+      },
+    ];
+    const session = createFakeSession({
+      ...snapshotHandlers({ nodes: [] }),
+      'Accessibility.getFullAXTree': () => ({ nodes }),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Runtime.evaluate': () => ({
+        result: {
+          value: JSON.stringify({
+            hidden: [],
+            values: ['  hunter\tsecret\nvalue  ', '   '],
+          }),
+        },
+      }),
+    });
+
+    const view = await captureAgentSnapshotView(session, {
+      readableOrigins: ['https://app.example.com'],
+    });
+
+    expect(view.text).toContain('- text: [masked]');
+    expect(view.text).toContain('- text: Your code is [masked]');
+    expect(view.text).not.toMatch(/hunter|secret/u);
+  });
+
+  it('masks sensitive values longer than the snapshot name limit before truncating', async () => {
+    const longValue = `${'a'.repeat(290)}SECRET-TOKEN-12345`;
+    const nodes = [
+      { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+      {
+        backendDOMNodeId: 31,
+        name: { value: longValue },
+        nodeId: '2',
+        role: { value: 'StaticText' },
+      },
+    ];
+    const session = createFakeSession({
+      ...snapshotHandlers({ nodes: [] }),
+      'Accessibility.getFullAXTree': () => ({ nodes }),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Runtime.evaluate': () => ({
+        result: { value: JSON.stringify({ hidden: [], values: [longValue] }) },
+      }),
+    });
+
+    const snapshot = buildScopedSnapshot({
+      ownerFrameByBackendNodeId: new Map(),
+      readableTrees: new Map(),
+      topNodes: nodes,
+      withheld: new Map(),
+    });
+
+    expect(snapshot.lines[0]?.name).toBe(longValue.slice(0, MAX_BROWSER_TOOL_NAME_LENGTH));
+    expect(Object.hasOwn(snapshot, 'fullNames')).toBe(false);
+
+    const capture = await captureAgentAriaSnapshot(session, {
+      readableOrigins: ['https://app.example.com'],
+    });
+
+    expect(Object.hasOwn(capture, 'fullNames')).toBe(false);
+
+    const view = await captureAgentSnapshotView(session, {
+      readableOrigins: ['https://app.example.com'],
+    });
+
+    expect(view.lines[0]?.name).toBe('[masked]');
+    expect(view.text).not.toContain('SECRET');
+    expect(view.text).not.toContain('aaaa');
+    expect(Object.hasOwn(view, 'fullNames')).toBe(false);
+  });
+
+  it('keeps a mask token intact when a sensitive value straddles the name limit', async () => {
+    const secret = 'SECRET-VALUE';
+    const nodes = [
+      { childIds: ['2', '3'], nodeId: '1', role: { value: 'RootWebArea' } },
+      {
+        backendDOMNodeId: 31,
+        name: { value: `${'p'.repeat(295)}${secret}suffix` },
+        nodeId: '2',
+        role: { value: 'StaticText' },
+      },
+      {
+        backendDOMNodeId: 32,
+        name: { value: `${'q'.repeat(295)}"${secret}"` },
+        nodeId: '3',
+        role: { value: 'button' },
+      },
+    ];
+    const session = createFakeSession({
+      ...snapshotHandlers({ nodes: [] }),
+      'Accessibility.getFullAXTree': () => ({ nodes }),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Runtime.evaluate': () => ({
+        result: { value: JSON.stringify({ hidden: [], values: [secret] }) },
+      }),
+    });
+
+    const view = await captureAgentSnapshotView(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+
+    expect(view.lines.map(line => line.name)).toStrictEqual(['p'.repeat(295), 'q'.repeat(295)]);
+    expect(view.text).not.toContain('SECRET');
+    expect(view.text).not.toContain('[mas');
   });
 
   it('drops hidden text and masks password values before the text leaves', async () => {

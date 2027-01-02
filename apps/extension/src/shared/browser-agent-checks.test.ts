@@ -646,6 +646,25 @@ describe('hidden text and value masking', () => {
     ).toBe(`password=${MASKED_VALUE} longPassword=${MASKED_VALUE}`);
   });
 
+  it('normalizes whitespace in sensitive values and ignores whitespace-only ones', () => {
+    const mask = createSensitiveValueMasker(['  secret\t\nvalue  ', '   ', '\t']);
+
+    expect(mask('secret value')).toBe(MASKED_VALUE);
+    expect(mask('secret\tvalue')).toBe(MASKED_VALUE);
+    expect(mask('unchanged')).toBe('unchanged');
+    expect(maskSensitiveValues('unchanged text', ['   ', '\n\t'])).toBe('unchanged text');
+  });
+
+  it('deduplicates normalized values and sorts them longest-first', () => {
+    expect(
+      maskSensitiveValues('alpha beta gamma alpha beta', [
+        'alpha beta',
+        'alpha   beta',
+        'alpha beta gamma',
+      ])
+    ).toBe(`${MASKED_VALUE} ${MASKED_VALUE}`);
+  });
+
   it('ignores empty values and does not mutate the input array', () => {
     const values = ['111', '', '4111 1111 1111 1111'];
     const snapshot = [...values];

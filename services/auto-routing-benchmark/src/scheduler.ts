@@ -793,9 +793,7 @@ function selectScheduledChunks(input: {
   config: SchedulerConfig;
   live: readonly SchedulerLiveChunk[];
   heads: readonly SchedulerLaneHead[];
-  coolModels: ReadonlySet<string>;
   free: number;
-  now: number;
 }): { head: SchedulerLaneHead; slot: number }[] {
   const shareCounts = new Map<string, number>();
   const modelCounts = new Map<string, number>();
@@ -809,9 +807,7 @@ function selectScheduledChunks(input: {
   }
   const modelLimits: Readonly<Record<string, number>> = input.config.modelLimits;
   const shareWeights: Readonly<Record<string, number>> = input.config.shares;
-  const remaining = input.heads.filter(
-    head => head.available_at <= input.now && !input.coolModels.has(head.model)
-  );
+  const remaining = [...input.heads];
   const better = (candidate: SchedulerLaneHead, best: SchedulerLaneHead) => {
     const shareDelta =
       (shareCounts.get(candidate.share) ?? 0) * (shareWeights[best.share] ?? 1) -
@@ -979,16 +975,11 @@ export async function claimScheduledChunks(
     let remaining = config.slots - liveChunks.length;
     if (options.state) options.state.activeSlots = liveChunks.length;
     if (remaining > 0) {
-      const cooldowns = await db
-        .prepare(
-          "SELECT scope, key FROM scheduler_cooldowns WHERE scope IN ('model', 'catalog') AND until > ?"
-        )
+      const catalogCooldown = await db
+        .prepare("SELECT 1 FROM scheduler_cooldowns WHERE scope = 'catalog' AND until > ? LIMIT 1")
         .bind(now)
-        .all<{ scope: 'model' | 'catalog'; key: string }>();
-      const catalogCooled = cooldowns.results.some(row => row.scope === 'catalog');
-      const coolModels = new Set(
-        cooldowns.results.filter(row => row.scope === 'model').map(row => row.key)
-      );
+        .first();
+      const catalogCooled = catalogCooldown !== null;
       // A failed conditional update leaves its slot free for work the plan could not see
       // before the batch ran. Retry with fresh lane heads only when a planned claim did not
       // transition; a clean pass has already simulated every round it is allowed to claim.
@@ -1020,9 +1011,7 @@ export async function claimScheduledChunks(
             config,
             live: virtualLive,
             heads: active,
-            coolModels,
             free: capacity - planned.length,
-            now,
           });
           if (selection.length === 0) break;
           const consumed: SchedulerLaneHead[] = [];
@@ -1137,6 +1126,51 @@ export async function finishChunk(db: D1Database, id: string, token: string): Pr
     .run();
 }
 
+export type ModelCooldown = string | { model: string; until?: number };
+
+function resolveModelCooldown(
+  cooldown: ModelCooldown | undefined,
+  defaultUntil: number
+): { model: string; until: number } | undefined {
+  if (cooldown === undefined) return undefined;
+  return typeof cooldown === 'string'
+    ? { model: cooldown, until: defaultUntil }
+    : { model: cooldown.model, until: cooldown.until ?? defaultUntil };
+}
+
+function cooldownStatement(
+  db: D1Database,
+  scope: 'model' | 'catalog',
+  key: string,
+  until: number
+): D1PreparedStatement {
+  return db
+    .prepare(`INSERT INTO scheduler_cooldowns (scope, key, until) VALUES (?, ?, ?)
+      ON CONFLICT (scope, key) DO UPDATE SET until = MAX(until, excluded.until)`)
+    .bind(scope, key, until);
+}
+
+function chunkDeferralStatement(
+  db: D1Database,
+  id: string,
+  token: string,
+  availableAt: number,
+  options: { capSql?: string; extraSetSql?: string; onlyQueued?: boolean } = {}
+): D1PreparedStatement {
+  const statusSql = options.capSql
+    ? `CASE WHEN ${options.capSql} THEN 'failed' ELSE 'pending' END`
+    : `'pending'`;
+  const extraSetSql = options.extraSetSql ? `${options.extraSetSql},` : '';
+  const onlyQueuedFlag = options.onlyQueued ? 1 : 0;
+  return db
+    .prepare(`UPDATE scheduler_chunks SET
+    status = ${statusSql}, ${extraSetSql}
+    available_at = ?, slot = NULL, token = NULL, lease_until = 0
+    WHERE id = ? AND token = ? AND status ${LIVE_BENCHMARK_CHUNK_STATUS_SQL} AND (? = 0 OR status = 'queued')
+    RETURNING status`)
+    .bind(availableAt, id, token, onlyQueuedFlag);
+}
+
 /**
  * Returns a chunk to the queue, failing it instead once its block has spent every automatic
  * attempt. The budget comes from the owning run's purpose: a platform block stops after its
@@ -1152,9 +1186,19 @@ export async function deferChunk(
   token: string,
   availableAt: number,
   onlyQueued = false,
-  failureClass?: BenchmarkLaneFailureClass
+  failureClass?: BenchmarkLaneFailureClass,
+  modelCooldown?: ModelCooldown
 ): Promise<'deferred' | 'failed'> {
-  return deferChunkWithCap(db, id, token, availableAt, onlyQueued, failureClass, 'attempt');
+  return deferChunkWithCap(
+    db,
+    id,
+    token,
+    availableAt,
+    onlyQueued,
+    failureClass,
+    'attempt',
+    modelCooldown
+  );
 }
 
 /**
@@ -1190,7 +1234,8 @@ async function deferChunkWithCap(
   availableAt: number,
   onlyQueued: boolean,
   failureClass: BenchmarkLaneFailureClass | undefined,
-  mode: 'attempt' | 'no_model_call'
+  mode: 'attempt' | 'no_model_call',
+  modelCooldown?: ModelCooldown
 ): Promise<'deferred' | 'failed'> {
   const capSql =
     mode === 'no_model_call'
@@ -1198,25 +1243,29 @@ async function deferChunkWithCap(
       : `attempts >= ${chunkAttemptCapSql('scheduler_chunks')}`;
   const extraSetSql =
     mode === 'no_model_call'
-      ? 'attempts = MAX(attempts - 1, 0), lease_reclaims = lease_reclaims + 1,'
-      : '';
+      ? 'attempts = MAX(attempts - 1, 0), lease_reclaims = lease_reclaims + 1'
+      : undefined;
   const onlyQueuedFlag = onlyQueued ? 1 : 0;
-  const update = db
-    .prepare(`UPDATE scheduler_chunks SET
-    status = CASE WHEN ${capSql} THEN 'failed' ELSE 'pending' END, ${extraSetSql}
-    available_at = ?, slot = NULL, token = NULL, lease_until = 0
-    WHERE id = ? AND token = ? AND status ${LIVE_BENCHMARK_CHUNK_STATUS_SQL} AND (? = 0 OR status = 'queued')
-    RETURNING status`)
-    .bind(availableAt, id, token, onlyQueuedFlag);
-  if (failureClass === undefined) {
+  const update = chunkDeferralStatement(db, id, token, availableAt, {
+    capSql,
+    extraSetSql,
+    onlyQueued,
+  });
+  const cooldown = resolveModelCooldown(modelCooldown, availableAt);
+  const cooldownStatements = cooldown
+    ? [cooldownStatement(db, 'model', cooldown.model, cooldown.until)]
+    : [];
+  if (failureClass === undefined && cooldownStatements.length === 0) {
     const row = await update.first<{ status: string }>();
     return row?.status === 'failed' ? 'failed' : 'deferred';
   }
-  // The cause commits in the same batch as the terminal transition. A later writer cannot
-  // then observe the failed row first and record `unknown` against it.
-  const [, row] = await db.batch<{ status: string }>([
-    db
-      .prepare(`
+  // The cause and cooldown commit in the same batch as the terminal transition. A later writer
+  // cannot then observe the failed row first and record `unknown` against it.
+  const statements: D1PreparedStatement[] = [];
+  if (failureClass !== undefined) {
+    statements.push(
+      db
+        .prepare(`
         INSERT INTO run_lane_failures (run_id, model, variant, rep, chunk, shard, failed_at, failure_class)
         SELECT run_id, model, variant, rep, chunk, 0, ?, ?
         FROM scheduler_chunks
@@ -1225,9 +1274,12 @@ async function deferChunkWithCap(
           AND (${capSql})
         ON CONFLICT DO NOTHING
       `)
-      .bind(new Date().toISOString(), failureClass, id, token, onlyQueuedFlag),
-    update,
-  ]);
+        .bind(new Date().toISOString(), failureClass, id, token, onlyQueuedFlag)
+    );
+  }
+  statements.push(update, ...cooldownStatements);
+  const results = await db.batch<{ status: string }>(statements);
+  const row = results[failureClass === undefined ? 0 : 1];
   return row?.results?.[0]?.status === 'failed' ? 'failed' : 'deferred';
 }
 
@@ -1235,15 +1287,17 @@ export async function deferThrottledChunk(
   db: D1Database,
   id: string,
   token: string,
-  availableAt: number
+  availableAt: number,
+  model?: ModelCooldown
 ): Promise<void> {
-  await db
-    .prepare(`UPDATE scheduler_chunks SET status = 'pending', attempts = MAX(attempts - 1, 0),
-    throttle_deferrals = throttle_deferrals + 1, available_at = ?, slot = NULL, token = NULL,
-    lease_until = 0
-    WHERE id = ? AND token = ? AND status ${LIVE_BENCHMARK_CHUNK_STATUS_SQL}`)
-    .bind(availableAt, id, token)
-    .run();
+  const statements = [
+    chunkDeferralStatement(db, id, token, availableAt, {
+      extraSetSql: 'attempts = MAX(attempts - 1, 0), throttle_deferrals = throttle_deferrals + 1',
+    }),
+  ];
+  const cooldown = resolveModelCooldown(model, availableAt);
+  if (cooldown) statements.push(cooldownStatement(db, 'model', cooldown.model, cooldown.until));
+  await db.batch(statements);
 }
 
 export async function deferCatalogChunk(
@@ -1252,13 +1306,12 @@ export async function deferCatalogChunk(
   token: string,
   availableAt: number
 ): Promise<void> {
-  await db
-    .prepare(`UPDATE scheduler_chunks SET status = 'pending', attempts = MAX(attempts - 1, 0),
-    catalog_deferrals = catalog_deferrals + 1, available_at = ?, slot = NULL, token = NULL,
-    lease_until = 0
-    WHERE id = ? AND token = ? AND status ${LIVE_BENCHMARK_CHUNK_STATUS_SQL}`)
-    .bind(availableAt, id, token)
-    .run();
+  await db.batch([
+    chunkDeferralStatement(db, id, token, availableAt, {
+      extraSetSql: 'attempts = MAX(attempts - 1, 0), catalog_deferrals = catalog_deferrals + 1',
+    }),
+    cooldownStatement(db, 'catalog', 'catalog', availableAt),
+  ]);
 }
 
 /** Settle an owned chunk with its lane cause before recovery can see an unclassified failure. */
@@ -2157,18 +2210,10 @@ export async function clearUnbilledCase(
  * rewrites the whole backlog.
  */
 export async function cooldownModel(db: D1Database, model: string, until: number): Promise<void> {
-  await db
-    .prepare(`INSERT INTO scheduler_cooldowns (scope, key, until) VALUES ('model', ?, ?)
-      ON CONFLICT (scope, key) DO UPDATE SET until = MAX(until, excluded.until)`)
-    .bind(model, until)
-    .run();
+  await cooldownStatement(db, 'model', model, until).run();
 }
 
 /** Holds every dispatch until `until`: a catalog that cannot load fails every chunk alike. */
 export async function cooldownCatalog(db: D1Database, until: number): Promise<void> {
-  await db
-    .prepare(`INSERT INTO scheduler_cooldowns (scope, key, until) VALUES ('catalog', 'catalog', ?)
-      ON CONFLICT (scope, key) DO UPDATE SET until = MAX(until, excluded.until)`)
-    .bind(until)
-    .run();
+  await cooldownStatement(db, 'catalog', 'catalog', until).run();
 }

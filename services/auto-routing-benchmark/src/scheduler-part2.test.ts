@@ -89,12 +89,23 @@ describe('scheduler (production migrations and real SQLite)', () => {
     });
     const config = schedulerConfig('{"slots":1}');
     const throttles = SCHEDULER_MAX_PLATFORM_ATTEMPTS + 2;
+    const batches: D1PreparedStatement[][] = [];
+    const tracked = {
+      prepare: (sql: string) => db.prepare(sql),
+      batch: (list: D1PreparedStatement[]) => {
+        batches.push(list);
+        return db.batch(list);
+      },
+      exec: (sql: string) => db.exec(sql),
+    } as D1Database;
     for (let throttle = 1; throttle <= throttles; throttle++) {
       const [claim] = await claimMany(db, config, 1, `throttle-${throttle}`, NOW + throttle);
       if (!claim) throw new Error(`Expected throttled claim ${throttle}`);
       expect(claim.attempts).toBe(1);
-      await deferThrottledChunk(db, claim.id, claim.token, NOW + throttle + 1);
+      await deferThrottledChunk(tracked, claim.id, claim.token, NOW + throttle + 1, claim.model);
     }
+    expect(batches).toHaveLength(throttles);
+    expect(batches.every(batch => batch.length === 2)).toBe(true);
     const [stored] = storedChunks(sqlite);
     if (!stored) throw new Error('Expected the throttled chunk');
     expect(stored).toMatchObject({
@@ -104,8 +115,92 @@ describe('scheduler (production migrations and real SQLite)', () => {
       slot: null,
       token: null,
     });
-    await deferThrottledChunk(db, stored.id, 'stale-token', NOW);
+    expect(
+      sqlite
+        .prepare("SELECT until FROM scheduler_cooldowns WHERE scope = 'model' AND key = ?")
+        .get(stored.model)
+    ).toEqual({ until: NOW + throttles + 1 });
+    await deferThrottledChunk(tracked, stored.id, 'stale-token', NOW, stored.model);
     expect(storedChunks(sqlite)[0]).toEqual(stored);
+  });
+
+  it('batches a generic deferral with its model cooldown and failure cause atomically', async () => {
+    insertRun(sqlite, 'generic-cooldown');
+    await scheduleRunChunks(db, {
+      runId: 'generic-cooldown',
+      entries: independentEntries(1),
+      repetitions: 1,
+      caseIds: ['case'],
+      chunkSize: 1,
+    });
+    const config = schedulerConfig('{"slots":1}');
+    const batches: D1PreparedStatement[][] = [];
+    const tracked = {
+      prepare: (sql: string) => db.prepare(sql),
+      batch: (list: D1PreparedStatement[]) => {
+        batches.push(list);
+        return db.batch(list);
+      },
+      exec: (sql: string) => db.exec(sql),
+    } as D1Database;
+    const [first] = await claimMany(db, config, 1, 'first');
+    if (!first) throw new Error('Expected a claim');
+    expect(
+      await deferChunk(
+        tracked,
+        first.id,
+        first.token,
+        NOW + 500,
+        false,
+        'provider_unavailable',
+        first.model
+      )
+    ).toBe('deferred');
+    expect(batches).toHaveLength(1);
+    expect(batches[0]).toHaveLength(3);
+    expect(
+      sqlite
+        .prepare('SELECT COUNT(*) AS n FROM run_lane_failures WHERE model = ? AND rep = ?')
+        .get(first.model, first.rep)
+    ).toEqual({ n: 0 });
+    expect(storedChunk(sqlite, first.id)).toMatchObject({
+      status: 'pending',
+      available_at: NOW + 500,
+      token: null,
+    });
+    expect(
+      sqlite
+        .prepare("SELECT until FROM scheduler_cooldowns WHERE scope = 'model' AND key = ?")
+        .get(first.model)
+    ).toEqual({ until: NOW + 500 });
+    expect(await claimScheduledChunks(db, config, NOW + 499, 'cooling')).toEqual([]);
+
+    const [second] = await claimMany(db, config, 1, 'second', NOW + 500);
+    if (!second) throw new Error('Expected a claim after the cooldown');
+    expect(second.attempts).toBe(2);
+    expect(
+      await deferChunk(
+        tracked,
+        second.id,
+        second.token,
+        NOW + 1_000,
+        false,
+        'provider_unavailable',
+        second.model
+      )
+    ).toBe('failed');
+    expect(batches).toHaveLength(2);
+    expect(batches[1]).toHaveLength(3);
+    expect(
+      sqlite
+        .prepare('SELECT failure_class FROM run_lane_failures WHERE model = ? AND rep = ?')
+        .get(second.model, second.rep)
+    ).toEqual({ failure_class: 'provider_unavailable' });
+    expect(
+      sqlite
+        .prepare("SELECT until FROM scheduler_cooldowns WHERE scope = 'model' AND key = ?")
+        .get(second.model)
+    ).toEqual({ until: NOW + 1_000 });
   });
 
   it('fails a platform lease reclaim at the second attempt, never a third claim', async () => {
@@ -499,7 +594,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
     expect(recorded.filter(sql => sql === SCHEDULER_LIVE_SQL)).toHaveLength(1);
     expect(
       recorded.filter(sql =>
-        sql.includes("FROM scheduler_cooldowns WHERE scope IN ('model', 'catalog')")
+        sql.includes("FROM scheduler_cooldowns WHERE scope = 'catalog' AND until > ? LIMIT 1")
       )
     ).toHaveLength(1);
     expect(recorded.filter(sql => sql === SCHEDULER_LANE_HEADS_SQL)).toHaveLength(1);

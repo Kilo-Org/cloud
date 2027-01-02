@@ -143,10 +143,6 @@ vi.mock('./context-donut', () => ({
   ContextDonut: () => null,
 }));
 
-vi.mock('./conversation-history-button', () => ({
-  ConversationHistoryButton: () => null,
-}));
-
 vi.mock('./conversation-list', () => ({
   ConversationList: () => null,
 }));

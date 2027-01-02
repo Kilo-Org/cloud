@@ -82,6 +82,9 @@ export type Connection = {
    *  handshake is in flight, `open` when it is usable, `absent` for no socket
    *  and every closed or closing state. */
   socketPhase: () => SocketPhase;
+  /** The socket this connection currently owns, or `null` when none is open
+   *  or connecting. Consumers must read this instead of caching the socket. */
+  currentSocket?: () => WebSocket | null;
 };
 
 export const MAX_RECONNECT_ATTEMPTS = 8;
@@ -508,6 +511,11 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
     let establishedAt: number | null = null;
 
     newWs.onopen = () => {
+      // Ignore opens from replaced sockets: only the socket this connection
+      // currently owns may report its open lifecycle.
+      if (ws !== newWs) {
+        return;
+      }
       config.onOpen?.(newWs);
     };
 
@@ -862,6 +870,7 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
     recoverAfterSuccessfulMutation,
     destroy,
     socketPhase,
+    currentSocket: () => ws,
   };
 }
 

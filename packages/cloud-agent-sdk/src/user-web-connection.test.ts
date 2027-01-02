@@ -282,6 +282,33 @@ describe('createUserWebConnection', () => {
     }
   });
 
+  it('clears viewer liveness timers when retryConnection replaces the socket', () => {
+    jest.useFakeTimers();
+    try {
+      const getAuthToken = jest.fn(() => 'token');
+      const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken });
+      const release = client.retain();
+      open();
+
+      jest.advanceTimersByTime(VIEWER_PING_INTERVAL_MS);
+      expect(sockets[0].send).toHaveBeenCalledWith(VIEWER_PING_FRAME);
+
+      client.retryConnection();
+      expect(sockets).toHaveLength(2);
+      expect(sockets[0].close).toHaveBeenCalledTimes(1);
+
+      jest.advanceTimersByTime(VIEWER_PONG_TIMEOUT_MS);
+      expect(getAuthToken).toHaveBeenCalledTimes(2);
+      expect(sockets).toHaveLength(2);
+      expect(sockets[1].close).not.toHaveBeenCalled();
+
+      release();
+      client.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('replaces an unresponsive retained socket with refreshed auth and restores subscriptions', async () => {
     jest.useFakeTimers();
     try {

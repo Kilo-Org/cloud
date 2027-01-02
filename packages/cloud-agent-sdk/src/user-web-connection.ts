@@ -190,7 +190,6 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
   const connectionId = cloudAgentSdkRuntime.randomUUID();
   let token = '';
   let baseConnection: Connection | null = null;
-  let currentWs: WebSocket | null = null;
   let destroyed = false;
   let retainCount = 0;
   let commandRetainCount = 0;
@@ -243,9 +242,14 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
     return retainCount > 0;
   }
 
+  function getCurrentSocket(): WebSocket | null {
+    return baseConnection?.currentSocket?.() ?? null;
+  }
+
   function sendWire(value: unknown): void {
-    if (!currentWs || currentWs.readyState !== WebSocket.OPEN) return;
-    currentWs.send(JSON.stringify(value));
+    const ws = getCurrentSocket();
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify(value));
   }
 
   function sendSubscribe(sessionId: string): void {
@@ -342,7 +346,6 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
   function replaceUnresponsiveSocket(): void {
     if (destroyed || !hasLifetime()) return;
     clearLiveness();
-    currentWs = null;
     baseConnection?.reconnectWithRefreshedAuth?.();
   }
 
@@ -365,10 +368,11 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
 
   function sendPing(): void {
     if (destroyed || !hasLifetime() || outstandingPingNonce !== null) return;
-    if (!currentWs || currentWs.readyState !== WebSocket.OPEN) return;
+    const ws = getCurrentSocket();
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
 
     outstandingPingNonce = VIEWER_KEEPALIVE_NONCE;
-    currentWs.send(VIEWER_PING_FRAME);
+    ws.send(VIEWER_PING_FRAME);
     pongTimeout = setTimeout(replaceUnresponsiveSocket, VIEWER_PONG_TIMEOUT_MS);
   }
 
@@ -427,7 +431,8 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
 
   function waitForOpen(): Promise<WebSocket> {
     if (destroyed) return Promise.reject(new Error('Connection destroyed'));
-    if (currentWs && currentWs.readyState === WebSocket.OPEN) return Promise.resolve(currentWs);
+    const ws = getCurrentSocket();
+    if (ws && ws.readyState === WebSocket.OPEN) return Promise.resolve(ws);
     if (initialAuthFailed) return Promise.reject(new Error('Failed to get auth token'));
     return new Promise((resolve, reject) => {
       const waiter = {
@@ -533,7 +538,6 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
         hasEverOpened = true;
         initialAuthFailed = false;
         if (!hasLifetime()) return;
-        currentWs = ws;
         resolveOpenWaiters(ws);
         for (const sessionId of subscriptionCounts.keys()) sendSubscribe(sessionId);
         startLiveness();
@@ -547,14 +551,15 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
         for (const listener of reconnectListeners) listener();
       },
       onReplacingConnection: () => {
+        clearLiveness();
         rejectPending(CONNECTION_LOST_DURING_RECONNECT_ERROR);
       },
       onDisconnected: () => {
-        currentWs = null;
         clearLiveness();
         connectionSignal.set(false);
       },
       onUnexpectedDisconnect: () => {
+        clearLiveness();
         rejectPending(CONNECTION_LOST_DURING_RECONNECT_ERROR);
         connectionSignal.set(false);
       },
@@ -581,7 +586,6 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
     hasEverOpened = false;
     initialAuthFailed = false;
     token = '';
-    currentWs = null;
     clearLiveness();
     clearAuthDeadlines();
     rejectPending(message);

@@ -2338,6 +2338,43 @@ function createSharedSignalController() {
   };
 }
 
+// A detached child leads its own session. Some package managers (for example
+// pnpm lifecycle runners) start each script in a new process group while
+// staying in that session, so killing only the child's process group leaves
+// those scripts behind. Walk /proc to signal every process in the session.
+export function sessionMemberPids(sessionId, procRoot = '/proc', { excludePgrp = null } = {}) {
+  if (process.platform !== 'linux') return [];
+  let entries;
+  try {
+    entries = readdirSync(procRoot);
+  } catch {
+    return [];
+  }
+  const pids = [];
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    if (pid === process.pid) continue;
+    try {
+      const stat = readFileSync(join(procRoot, entry, 'stat'), 'utf8');
+      const close = stat.lastIndexOf(')');
+      if (close === -1) continue;
+      const fields = stat
+        .slice(close + 2)
+        .trim()
+        .split(/\s+/);
+      const pgrp = Number(fields[2]);
+      const session = Number(fields[3]);
+      if (session === sessionId && (excludePgrp === null || pgrp !== excludePgrp)) {
+        pids.push(pid);
+      }
+    } catch {
+      // The process may exit between listing and reading its stat entry.
+    }
+  }
+  return pids;
+}
+
 function runStep(
   command,
   args,
@@ -2468,18 +2505,33 @@ function runStep(
     };
     const killTree = signal => {
       if (!child?.pid) return;
+      let groupSignaled = false;
       if (process.platform !== 'win32') {
         try {
           process.kill(-child.pid, signal);
-          return;
+          groupSignaled = true;
         } catch {
-          // Fall back to the direct child below.
+          // Fall back to the direct child below; session members may remain.
         }
       }
-      try {
-        child.kill(signal);
-      } catch {
-        // The child may already be gone.
+      let childSignaled = groupSignaled;
+      const extraPids = sessionMemberPids(child.pid, '/proc', {
+        excludePgrp: groupSignaled ? child.pid : null,
+      });
+      for (const pid of extraPids) {
+        try {
+          process.kill(pid, signal);
+          if (pid === child.pid) childSignaled = true;
+        } catch {
+          // The process may already be gone.
+        }
+      }
+      if (!childSignaled) {
+        try {
+          child.kill(signal);
+        } catch {
+          // The child may already be gone.
+        }
       }
     };
     const settleExit = (fallbackCode = null) => {

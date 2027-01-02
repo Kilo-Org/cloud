@@ -659,6 +659,108 @@ describe('getModelCapabilities', () => {
     }
   });
 
+  it('caches legacy absence across slot misses for the in-memory TTL', async () => {
+    const { kv } = makeKv();
+    const env = makeEnv(kv);
+    dbWhere.mockImplementation(async (condition: unknown) =>
+      queriedModelIds(condition).map(id => dbRow(id, ['text'], 123))
+    );
+    const legacyReads = () =>
+      (kv.getWithMetadata as ReturnType<typeof vi.fn>).mock.calls.filter(
+        ([key]) => key === 'model_capabilities_v2'
+      ).length;
+
+    const first = await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/a'],
+    });
+    expect(first.get('pool/a')?.contextLength).toBe(123);
+    expect(legacyReads()).toBe(1);
+
+    const second = await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/b'],
+    });
+    expect(second.get('pool/b')?.contextLength).toBe(123);
+    expect(legacyReads()).toBe(1);
+    expect(dbWhere).toHaveBeenCalledTimes(2);
+  });
+
+  it('caches parsed legacy rows across slot misses for the in-memory TTL', async () => {
+    const { kv, store, metadata } = makeKv();
+    store.set(
+      'model_capabilities_v2',
+      JSON.stringify({
+        'legacy/a': { inputModalities: ['image'], contextLength: 111, isActive: true },
+        'legacy/b': { inputModalities: ['text'], contextLength: 222, isActive: true },
+      })
+    );
+    metadata.set('model_capabilities_v2', { writtenAt: Date.now() });
+    const env = makeEnv(kv);
+    dbWhere.mockRejectedValue(new Error('legacy rows should avoid DB'));
+    const legacyReads = () =>
+      (kv.getWithMetadata as ReturnType<typeof vi.fn>).mock.calls.filter(
+        ([key]) => key === 'model_capabilities_v2'
+      ).length;
+
+    const first = await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['legacy/a'],
+    });
+    expect(first.get('legacy/a')?.contextLength).toBe(111);
+    expect(legacyReads()).toBe(1);
+
+    const second = await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['legacy/b'],
+    });
+    expect(second.get('legacy/b')?.contextLength).toBe(222);
+    expect(legacyReads()).toBe(1);
+  });
+
+  it('expires local rows without dropping fresh entries', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = new Date('2026-08-12T00:00:00.000Z').getTime();
+      vi.setSystemTime(start);
+      const { kv, store, metadata } = makeKv();
+      seedSlot(store, metadata, 'pool/a', {
+        inputModalities: ['text'],
+        contextLength: 111,
+        isActive: true,
+      });
+      dbWhere.mockResolvedValue([dbRow('pool/b', ['text'], 222)]);
+      const env = makeEnv(kv);
+
+      const first = await getModelCapabilities(env, {
+        routingTable: EMPTY_ROUTING_TABLE,
+        additionalModelIds: ['pool/a'],
+      });
+      expect(first.get('pool/a')?.contextLength).toBe(111);
+
+      vi.setSystemTime(start + 30_000);
+      const second = await getModelCapabilities(env, {
+        routingTable: EMPTY_ROUTING_TABLE,
+        additionalModelIds: ['pool/b'],
+      });
+      expect(second.get('pool/b')?.contextLength).toBe(222);
+      expect(dbWhere).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(start + 61_000);
+      const third = await getModelCapabilities(env, {
+        routingTable: EMPTY_ROUTING_TABLE,
+        additionalModelIds: ['pool/a', 'pool/b'],
+      });
+      expect(third.get('pool/a')?.contextLength).toBe(111);
+      expect(third.get('pool/b')?.contextLength).toBe(222);
+      expect(dbWhere).toHaveBeenCalledTimes(1);
+      const getWithMetadata = kv.getWithMetadata as ReturnType<typeof vi.fn>;
+      expect(getWithMetadata.mock.calls.at(-1)?.[0]).toEqual([slotKeyFor('pool/a')]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not parse or rewrite the legacy union on ordinary reads once it is gone', async () => {
     const { kv, store, put } = makeKv();
     const env = makeEnv(kv);
@@ -1142,6 +1244,313 @@ describe('getModelCapabilities', () => {
       additionalModelIds: ['pool/a'],
     });
     expect(next.get('pool/a')?.contextLength).toBe(555);
+    expect(dbWhere).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores a stale slot written before invalidation while invalidation deletes it', async () => {
+    const staleWrittenAt = Date.now() - 10_000;
+    const deleteGate = deferred<void>();
+    const { kv, store, metadata, remove } = makeKv();
+    seedSlot(
+      store,
+      metadata,
+      'pool/a',
+      { inputModalities: ['text'], contextLength: 111, isActive: true },
+      staleWrittenAt
+    );
+    remove.mockImplementationOnce(async (key: string) => {
+      await deleteGate.promise;
+      store.delete(key);
+      metadata.delete(key);
+    });
+    dbWhere.mockResolvedValue([dbRow('pool/a', ['image'], 555)]);
+    const env = makeEnv(kv);
+
+    const invalidation = invalidateModelCapabilitiesCache(env, ['pool/a']);
+    await flushMicrotasks();
+    expect(remove).toHaveBeenCalledWith(slotKeyFor('pool/a'));
+
+    const fresh = await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/a'],
+    });
+    expect(fresh.get('pool/a')?.contextLength).toBe(555);
+    expect(fresh.get('pool/a')?.inputModalities.has('image')).toBe(true);
+    expect(dbWhere).toHaveBeenCalledTimes(1);
+
+    deleteGate.resolve();
+    await invalidation;
+    const next = await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/a'],
+    });
+    expect(next.get('pool/a')?.contextLength).toBe(555);
+    expect(dbWhere).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a slot written in the same millisecond as invalidation', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = new Date('2026-08-12T00:00:00.000Z').getTime();
+      vi.setSystemTime(start);
+      const deleteGate = deferred<void>();
+      const { kv, store, metadata, remove } = makeKv();
+      seedSlot(
+        store,
+        metadata,
+        'pool/a',
+        { inputModalities: ['text'], contextLength: 111, isActive: true },
+        start
+      );
+      remove.mockImplementationOnce(async (key: string) => {
+        await deleteGate.promise;
+        store.delete(key);
+        metadata.delete(key);
+      });
+      dbWhere.mockResolvedValue([dbRow('pool/a', ['image'], 555)]);
+      const env = makeEnv(kv);
+
+      const invalidation = invalidateModelCapabilitiesCache(env, ['pool/a']);
+      await flushMicrotasks();
+
+      const fresh = await getModelCapabilities(env, {
+        routingTable: EMPTY_ROUTING_TABLE,
+        additionalModelIds: ['pool/a'],
+      });
+      expect(fresh.get('pool/a')?.contextLength).toBe(555);
+      expect(fresh.get('pool/a')?.inputModalities.has('image')).toBe(true);
+      expect(dbWhere).toHaveBeenCalledTimes(1);
+
+      deleteGate.resolve();
+      await invalidation;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects slots without numeric writtenAt metadata after invalidation', async () => {
+    const { kv, store, metadata } = makeKv();
+    const env = makeEnv(kv);
+    await invalidateModelCapabilitiesCache(env, ['pool/a', 'pool/b']);
+
+    seedSlot(store, metadata, 'pool/a', {
+      inputModalities: ['text'],
+      contextLength: 111,
+      isActive: true,
+    });
+    seedSlot(store, metadata, 'pool/b', {
+      inputModalities: ['text'],
+      contextLength: 222,
+      isActive: true,
+    });
+    metadata.set(slotKeyFor('pool/b'), { writtenAt: 'not-a-number' });
+    dbWhere.mockResolvedValue([dbRow('pool/a', ['image'], 555), dbRow('pool/b', ['image'], 666)]);
+
+    const fresh = await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/a', 'pool/b'],
+    });
+    expect(fresh.get('pool/a')?.contextLength).toBe(555);
+    expect(fresh.get('pool/b')?.contextLength).toBe(666);
+    expect(dbWhere).toHaveBeenCalledTimes(1);
+  });
+
+  it('expires invalidated id tracking after the retention window', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = new Date('2026-08-12T00:00:00.000Z').getTime();
+      vi.setSystemTime(start);
+      const { kv, store } = makeKv();
+      const env = makeEnv(kv);
+      await invalidateModelCapabilitiesCache(env, ['pool/a']);
+
+      store.set(
+        'model_capabilities_v2',
+        JSON.stringify({
+          'pool/a': { inputModalities: ['text'], contextLength: 999, isActive: true },
+        })
+      );
+      dbWhere.mockRejectedValue(new Error('legacy row should be served after retention expires'));
+      vi.setSystemTime(start + 2 * 60 * 60 * 1_000 + 1);
+
+      const result = await getModelCapabilities(env, {
+        routingTable: EMPTY_ROUTING_TABLE,
+        additionalModelIds: ['pool/a'],
+      });
+      expect(result.get('pool/a')?.contextLength).toBe(999);
+      expect(dbWhere).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps earlier invalidated ids when another id is invalidated', async () => {
+    const { kv, store } = makeKv();
+    const env = makeEnv(kv);
+    await invalidateModelCapabilitiesCache(env, ['pool/a']);
+    await invalidateModelCapabilitiesCache(env, ['pool/b']);
+
+    store.set(
+      'model_capabilities_v2',
+      JSON.stringify({
+        'pool/a': { inputModalities: ['text'], contextLength: 999, isActive: true },
+      })
+    );
+    dbWhere.mockResolvedValue([dbRow('pool/a', ['image'], 333)]);
+    const fresh = await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/a'],
+    });
+    expect(fresh.get('pool/a')?.contextLength).toBe(333);
+    expect(dbWhere).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds the wait for an in-flight slot write during invalidation', async () => {
+    vi.useFakeTimers();
+    try {
+      const putGate = deferred<void>();
+      const { kv, remove } = makeKv();
+      const basePut = kv.put as ReturnType<typeof vi.fn>;
+      basePut.mockImplementationOnce(async () => {
+        await putGate.promise;
+      });
+      dbWhere.mockResolvedValue([dbRow('pool/a', ['image'], 444)]);
+      const env = makeEnv(kv);
+
+      const fill = getModelCapabilities(env, {
+        routingTable: EMPTY_ROUTING_TABLE,
+        additionalModelIds: ['pool/a'],
+      });
+      const fillFailure = expect(fill).rejects.toThrow('capability lookup budget exceeded');
+      await flushMicrotasks();
+      expect(basePut).toHaveBeenCalledTimes(1);
+
+      const invalidation = invalidateModelCapabilitiesCache(env, ['pool/a']);
+      await flushMicrotasks();
+      expect(remove).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_100);
+      await invalidation;
+      await fillFailure;
+      expect(remove).toHaveBeenCalledWith(slotKeyFor('pool/a'));
+
+      putGate.resolve();
+      await flushMicrotasks();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('prefers this request fresh row over an older concurrent fill that lands first', async () => {
+    const dbDeferred = [
+      deferred<Array<ReturnType<typeof dbRow>>>(),
+      deferred<Array<ReturnType<typeof dbRow>>>(),
+    ];
+    let dbCall = 0;
+    dbWhere.mockImplementation(() => dbDeferred[dbCall++].promise);
+    const putGates = [deferred<void>(), deferred<void>()];
+    let putCall = 0;
+    const { kv, store, metadata } = makeKv();
+    const basePut = kv.put as ReturnType<typeof vi.fn>;
+    basePut.mockImplementation(
+      async (key: string, value: string, options?: KVNamespacePutOptions) => {
+        const index = putCall++;
+        await putGates[index].promise;
+        store.set(key, value);
+        metadata.set(key, options?.metadata ?? null);
+      }
+    );
+    const env = makeEnv(kv);
+
+    const older = getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/a'],
+    });
+    await flushMicrotasks();
+    expect(dbWhere).toHaveBeenCalledTimes(1);
+    dbDeferred[0].resolve([dbRow('pool/a', ['text'], 111)]);
+    await flushMicrotasks();
+    expect(basePut).toHaveBeenCalledTimes(1);
+
+    const newer = getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/a'],
+    });
+    await flushMicrotasks();
+    expect(dbWhere).toHaveBeenCalledTimes(2);
+    dbDeferred[1].resolve([dbRow('pool/a', ['image'], 222)]);
+    await flushMicrotasks();
+    expect(basePut).toHaveBeenCalledTimes(2);
+
+    putGates[0].resolve();
+    await flushMicrotasks();
+    expect(JSON.parse(store.get(slotKeyFor('pool/a')) as string).row.contextLength).toBe(111);
+
+    putGates[1].resolve();
+    const [olderResult, newerResult] = await Promise.all([older, newer]);
+    expect(olderResult.get('pool/a')?.contextLength).toBe(111);
+    expect(newerResult.get('pool/a')?.contextLength).toBe(222);
+    expect(newerResult.get('pool/a')?.inputModalities.has('image')).toBe(true);
+
+    const next = await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/a'],
+    });
+    expect(next.get('pool/a')?.contextLength).toBe(222);
+    expect(dbWhere).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets a fresh tombstone hide a stale local row', async () => {
+    const dbDeferred = [
+      deferred<Array<ReturnType<typeof dbRow>>>(),
+      deferred<Array<ReturnType<typeof dbRow>>>(),
+    ];
+    let dbCall = 0;
+    dbWhere.mockImplementation(() => dbDeferred[dbCall++].promise);
+    const olderPutGate = deferred<void>();
+    let putCall = 0;
+    const { kv, store, metadata } = makeKv();
+    const basePut = kv.put as ReturnType<typeof vi.fn>;
+    basePut.mockImplementation(
+      async (key: string, value: string, options?: KVNamespacePutOptions) => {
+        const index = putCall++;
+        if (index === 0) await olderPutGate.promise;
+        store.set(key, value);
+        metadata.set(key, options?.metadata ?? null);
+      }
+    );
+    const env = makeEnv(kv);
+
+    const older = getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/a'],
+    });
+    await flushMicrotasks();
+    dbDeferred[0].resolve([dbRow('pool/a', ['text'], 111)]);
+    await flushMicrotasks();
+    expect(basePut).toHaveBeenCalledTimes(1);
+
+    const until: Promise<unknown>[] = [];
+    const newer = getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/a'],
+      waitUntil: promise => until.push(promise),
+    });
+    await flushMicrotasks();
+    expect(dbWhere).toHaveBeenCalledTimes(2);
+
+    olderPutGate.resolve();
+    await older;
+
+    dbDeferred[1].resolve([]);
+    const newerResult = await newer;
+    expect(newerResult.has('pool/a')).toBe(false);
+    await Promise.all(until);
+
+    const next = await getModelCapabilities(env, {
+      routingTable: EMPTY_ROUTING_TABLE,
+      additionalModelIds: ['pool/a'],
+    });
+    expect(next.has('pool/a')).toBe(false);
     expect(dbWhere).toHaveBeenCalledTimes(2);
   });
 

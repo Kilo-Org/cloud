@@ -84,6 +84,16 @@ const MODEL_CAPABILITIES_LOOKUP_BUDGET_MS = 500;
 // not written to a slot; it can still be served for this request.
 const KV_MINIMUM_TTL_SECONDS = 60;
 
+// Invalidation must not wait forever for a KV put that never settles. After
+// this bound the deletes still run; a pre-invalidation write that lands later
+// carries a `writtenAt` older than the invalidation timestamp and is ignored.
+const MODEL_CAPABILITIES_INVALIDATION_WRITE_TIMEOUT_MS = 1_000;
+
+// Remember invalidated ids long enough to cover the maximum lifetime of any
+// slot a stale writer could recreate (twice the KV TTL for clock skew).
+const MODEL_CAPABILITIES_INVALIDATION_RETENTION_MS = MODEL_CAPABILITIES_KV_TTL_SECONDS * 1_000 * 2;
+const MODEL_CAPABILITIES_INVALIDATED_IDS_MAX = 10_000;
+
 type ModelCapabilitiesEnv = Pick<Env, 'AUTO_ROUTING_CONFIG' | 'HYPERDRIVE' | 'BENCHMARK_SERVICE'>;
 
 const TOMBSTONE: ModelCapabilitiesCacheRow = {
@@ -102,7 +112,13 @@ type LocalRowEntry = {
   row: ModelCapabilitiesCacheRow;
   materialized: ModelCapabilities | null;
   expiresAt: number;
-  sequence: number;
+  fetchSequence: number;
+};
+
+type LegacyCacheEntry = {
+  expiresAt: number;
+  writtenAt: number;
+  parsed: Record<string, unknown> | null;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -141,26 +157,35 @@ function slotKeyForModelId(modelId: string): string {
 // rows it resolved. Previously returned maps are never mutated: any change to
 // the non-tombstone set builds a fresh Map and leaves older maps untouched.
 let localCacheEpoch = 0;
-let localMutationSequence = 0;
+let localFetchSequence = 0;
 let localMapRevision = 0;
+let localLastStoreTime = 0;
+let lastInvalidatedAt = 0;
 let localRows = new Map<string, LocalRowEntry>();
 let localMapCache: { revision: number; map: Map<string, ModelCapabilities> } | null = null;
-// Ids explicitly invalidated in this isolate. Deleting the legacy key is the
-// cross-isolate guard; this also prevents an in-isolate fallback from reading
-// a legacy value that another writer recreated.
-let invalidatedModelIds = new Set<string>();
+// Ids explicitly invalidated in this isolate, mapped to the invalidation
+// timestamp. Deleting the legacy key is the cross-isolate guard; this also
+// prevents an in-isolate fallback from reading a legacy value that another
+// writer recreated and lets slot reads ignore rows written before the
+// invalidation. Entries are time-pruned and bounded so repeated invalidations
+// do not grow the map without limit.
+let invalidatedModelIds = new Map<string, number>();
+let legacyCache: LegacyCacheEntry | null = null;
 const pendingKvWrites = new Set<Promise<unknown>>();
 
+// Rows are inserted with non-decreasing expiry so the oldest entry is always
+// at the front of the Map. Pruning only pops expired entries from the front
+// instead of scanning the whole cache on every warm hit.
 function pruneLocalRows(now: number): void {
-  let changed = false;
   let mapChanged = false;
-  for (const [id, entry] of localRows) {
-    if (entry.expiresAt > now) continue;
+  while (localRows.size > 0) {
+    const first = localRows.entries().next().value;
+    if (first === undefined) break;
+    const [id, entry] = first;
+    if (entry.expiresAt > now) break;
     if (entry.materialized !== null) mapChanged = true;
     localRows.delete(id);
-    changed = true;
   }
-  if (changed) localMutationSequence += 1;
   if (mapChanged) {
     localMapRevision += 1;
     localMapCache = null;
@@ -176,7 +201,6 @@ function hasFreshLocalRow(id: string, now: number): boolean {
     localMapCache = null;
   }
   localRows.delete(id);
-  localMutationSequence += 1;
   return false;
 }
 
@@ -185,17 +209,18 @@ function storeLocalRow(
   row: ModelCapabilitiesCacheRow,
   materialized: ModelCapabilities | null,
   now: number,
-  fetchStartSequence: number
+  fetchSequence: number
 ): void {
   const existing = localRows.get(id);
-  if (existing && existing.sequence > fetchStartSequence) return;
+  if (existing && existing.fetchSequence > fetchSequence) return;
   if (existing) localRows.delete(id);
-  localMutationSequence += 1;
+  const storeTime = Math.max(now, localLastStoreTime);
+  localLastStoreTime = storeTime;
   localRows.set(id, {
     row,
     materialized,
-    expiresAt: now + MODEL_CAPABILITIES_IN_MEMORY_TTL_MS,
-    sequence: localMutationSequence,
+    expiresAt: storeTime + MODEL_CAPABILITIES_IN_MEMORY_TTL_MS,
+    fetchSequence,
   });
   let mapChanged =
     materialized !== null || (existing !== undefined && existing.materialized !== null);
@@ -225,18 +250,58 @@ function getLocalMap(now: number): Map<string, ModelCapabilities> {
   return localMapCache.map;
 }
 
-function clearLocalState(): void {
+function clearLocalState(options: { preserveInvalidations?: boolean } = {}): void {
   localCacheEpoch += 1;
-  localMutationSequence += 1;
   localMapRevision += 1;
+  localLastStoreTime = 0;
   localRows = new Map();
   localMapCache = null;
-  invalidatedModelIds = new Set();
+  legacyCache = null;
   routingTableModelIdsCache.clear();
+  if (!options.preserveInvalidations) {
+    invalidatedModelIds = new Map();
+    lastInvalidatedAt = 0;
+  }
 }
 
 export function clearModelCapabilitiesCache(): void {
   clearLocalState();
+}
+
+function pruneInvalidatedModelIds(at: number): void {
+  const cutoff = at - MODEL_CAPABILITIES_INVALIDATION_RETENTION_MS;
+  for (const [id, timestamp] of invalidatedModelIds) {
+    if (timestamp < cutoff) invalidatedModelIds.delete(id);
+  }
+}
+
+// Check invalidation retention on read so an id invalidated once does not keep
+// skipping legacy/slot reads forever when no later invalidation prunes the map.
+function getInvalidatedModelIdTimestamp(id: string, at: number): number | undefined {
+  const timestamp = invalidatedModelIds.get(id);
+  if (timestamp === undefined) return undefined;
+  if (timestamp < at - MODEL_CAPABILITIES_INVALIDATION_RETENTION_MS) {
+    invalidatedModelIds.delete(id);
+    return undefined;
+  }
+  return timestamp;
+}
+
+// Invalidation timestamps only advance on invalidation, so they stay close to
+// wall-clock time while still ordering repeated same-millisecond invalidations.
+function nextInvalidatedAt(): number {
+  lastInvalidatedAt = Math.max(Date.now(), lastInvalidatedAt + 1);
+  return lastInvalidatedAt;
+}
+
+function recordInvalidatedModelId(id: string, at: number): void {
+  invalidatedModelIds.delete(id);
+  while (invalidatedModelIds.size >= MODEL_CAPABILITIES_INVALIDATED_IDS_MAX) {
+    const oldest = invalidatedModelIds.keys().next().value;
+    if (oldest === undefined) break;
+    invalidatedModelIds.delete(oldest);
+  }
+  invalidatedModelIds.set(id, at);
 }
 
 // Explicit invalidation clears local state and deletes the affected v3 slots.
@@ -246,14 +311,22 @@ export async function invalidateModelCapabilitiesCache(
   env: ModelCapabilitiesEnv,
   modelIds: ReadonlyArray<string>
 ): Promise<void> {
-  clearLocalState();
-  localCacheEpoch += 1;
-  for (const id of modelIds) invalidatedModelIds.add(id);
+  const invalidatedAt = nextInvalidatedAt();
+  clearLocalState({ preserveInvalidations: true });
+  pruneInvalidatedModelIds(invalidatedAt);
+  for (const id of modelIds) recordInvalidatedModelId(id, invalidatedAt);
 
-  // Let writes that started before invalidation settle first so the deletes
-  // below are the last operation on the affected keys.
-  while (pendingKvWrites.size > 0) {
-    await Promise.allSettled(Array.from(pendingKvWrites));
+  // Snapshot writes that started before invalidation so writes scheduled by
+  // later requests do not extend this wait. The wait is bounded so a stuck KV
+  // put cannot starve the deletes or hang the caller.
+  const inFlight = Array.from(pendingKvWrites);
+  if (inFlight.length > 0) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await new Promise<void>(resolve => {
+      timer = setTimeout(resolve, MODEL_CAPABILITIES_INVALIDATION_WRITE_TIMEOUT_MS);
+      void Promise.allSettled(inFlight).then(() => resolve());
+    });
+    if (timer !== undefined) clearTimeout(timer);
   }
 
   const keys = new Set<string>();
@@ -420,25 +493,32 @@ function parseSlotValue(raw: string, slot: number): SlotPayload | null {
   }
 }
 
-type KvEntry = { value: string | null };
+type KvEntry = { value: string | null; metadata?: unknown };
+type KvValue = { value: string | null; metadata: unknown };
 
 async function readKvValues(
   env: ModelCapabilitiesEnv,
   keys: ReadonlyArray<string>
-): Promise<Map<string, string | null>> {
-  const out = new Map<string, string | null>();
+): Promise<Map<string, KvValue>> {
+  const out = new Map<string, KvValue>();
   for (let start = 0; start < keys.length; start += KV_BULK_READ_LIMIT) {
     const chunk = keys.slice(start, start + KV_BULK_READ_LIMIT);
     const result: unknown = await env.AUTO_ROUTING_CONFIG.getWithMetadata(chunk);
     if (result instanceof Map) {
       for (const [key, entry] of result as Map<string, KvEntry | undefined>) {
-        out.set(key, typeof entry?.value === 'string' ? entry.value : null);
+        out.set(key, {
+          value: typeof entry?.value === 'string' ? entry.value : null,
+          metadata: entry?.metadata ?? null,
+        });
       }
     } else {
       // Some test doubles only model the single-key overload.
       for (const key of chunk) {
         const single = await env.AUTO_ROUTING_CONFIG.getWithMetadata(key);
-        out.set(key, single?.value ?? null);
+        out.set(key, {
+          value: typeof single?.value === 'string' ? single.value : null,
+          metadata: single?.metadata ?? null,
+        });
       }
     }
   }
@@ -456,30 +536,61 @@ function writtenAtFromMetadata(metadata: unknown): number {
   return Date.now();
 }
 
-async function readLegacyCapabilities(
+function slotWrittenAtFromMetadata(metadata: unknown): number | null {
+  if (
+    typeof metadata === 'object' &&
+    metadata !== null &&
+    typeof (metadata as { writtenAt?: unknown }).writtenAt === 'number'
+  ) {
+    return (metadata as { writtenAt: number }).writtenAt;
+  }
+  return null;
+}
+
+async function loadLegacyCacheEntry(
   env: ModelCapabilitiesEnv,
-  modelIds: ReadonlyArray<string>
-): Promise<{
-  rows: Map<string, ModelCapabilitiesCacheRow>;
-  writtenAt: number;
-} | null> {
+  now: number
+): Promise<LegacyCacheEntry> {
+  const expiresAt = now + MODEL_CAPABILITIES_IN_MEMORY_TTL_MS;
   const result = await env.AUTO_ROUTING_CONFIG.getWithMetadata(MODEL_CAPABILITIES_KV_KEY);
   const raw = result?.value ?? null;
-  if (raw === null) return null;
+  if (raw === null) {
+    return { expiresAt, writtenAt: now, parsed: null };
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
     console.warn(JSON.stringify({ event: 'kv_model_capabilities_corrupt', ...formatError(error) }));
-    return null;
+    return { expiresAt, writtenAt: now, parsed: null };
   }
   if (!isRecord(parsed)) {
     console.warn(JSON.stringify({ event: 'kv_model_capabilities_corrupt' }));
-    return null;
+    return { expiresAt, writtenAt: now, parsed: null };
   }
+  return { expiresAt, writtenAt: writtenAtFromMetadata(result?.metadata), parsed };
+}
+
+async function readLegacyCapabilities(
+  env: ModelCapabilitiesEnv,
+  modelIds: ReadonlyArray<string>,
+  epoch: number
+): Promise<{
+  rows: Map<string, ModelCapabilitiesCacheRow>;
+  writtenAt: number;
+} | null> {
+  const now = Date.now();
+  let cached = legacyCache;
+  if (!cached || cached.expiresAt <= now) {
+    const loaded = await loadLegacyCacheEntry(env, now);
+    if (epoch === localCacheEpoch) legacyCache = loaded;
+    cached = loaded;
+  }
+  if (cached.parsed === null) return null;
+  const parsed = cached.parsed;
   const rows = new Map<string, ModelCapabilitiesCacheRow>();
   for (const id of modelIds) {
-    if (invalidatedModelIds.has(id)) continue;
+    if (getInvalidatedModelIdTimestamp(id, Date.now()) !== undefined) continue;
     if (!Object.hasOwn(parsed, id)) continue;
     const row = ModelCapabilitiesCacheRowSchema.safeParse(parsed[id]);
     if (!row.success) {
@@ -488,7 +599,7 @@ async function readLegacyCapabilities(
     }
     rows.set(id, normalizeRow(row.data));
   }
-  return { rows, writtenAt: writtenAtFromMetadata(result?.metadata) };
+  return { rows, writtenAt: cached.writtenAt };
 }
 
 type SlotWrite = {
@@ -504,7 +615,7 @@ async function publishSlotWrites(
   env: ModelCapabilitiesEnv,
   writes: ReadonlyArray<SlotWrite>,
   epoch: number,
-  fetchStartSequence: number
+  fetchSequence: number
 ): Promise<void> {
   if (writes.length === 0 || epoch !== localCacheEpoch) return;
   await runWithConcurrency(writes, KV_OPERATION_CONCURRENCY, async write => {
@@ -529,7 +640,7 @@ async function publishSlotWrites(
     }
     if (epoch !== localCacheEpoch) return;
     if (write.cacheLocally) {
-      storeLocalRow(write.modelId, write.row, write.materialized, Date.now(), fetchStartSequence);
+      storeLocalRow(write.modelId, write.row, write.materialized, Date.now(), fetchSequence);
     }
   });
 }
@@ -538,11 +649,11 @@ function scheduleSlotWrites(
   env: ModelCapabilitiesEnv,
   writes: ReadonlyArray<SlotWrite>,
   epoch: number,
-  fetchStartSequence: number,
+  fetchSequence: number,
   waitUntil?: (promise: Promise<unknown>) => void
 ): Promise<void> | undefined {
   if (writes.length === 0 || epoch !== localCacheEpoch) return undefined;
-  const tracked = trackKvWrite(publishSlotWrites(env, writes, epoch, fetchStartSequence));
+  const tracked = trackKvWrite(publishSlotWrites(env, writes, epoch, fetchSequence));
   if (waitUntil) {
     waitUntil(tracked);
   }
@@ -579,7 +690,8 @@ export async function getModelCapabilities(
     }
 
     const requestEpoch = localCacheEpoch;
-    const fetchStartSequence = localMutationSequence;
+    localFetchSequence += 1;
+    const fetchSequence = localFetchSequence;
     const requestedIds = new Set<string>();
     if (routingTable) {
       for (const id of getRoutingTableModelIds(routingTable)) requestedIds.add(id);
@@ -600,19 +712,34 @@ export async function getModelCapabilities(
         if (!slots.has(slot)) slots.set(slot, slotKeyForSlot(slot));
       }
       const values = await readKvValues(env, Array.from(slots.values()));
-      const parsedSlots = new Map<number, SlotPayload | null>();
+      const parsedSlots = new Map<
+        number,
+        { payload: SlotPayload | null; writtenAt: number | null }
+      >();
       for (const slot of slots.keys()) {
-        const raw = values.get(slotKeyForSlot(slot));
-        parsedSlots.set(slot, raw === null || raw === undefined ? null : parseSlotValue(raw, slot));
+        const kvValue = values.get(slotKeyForSlot(slot));
+        const raw = kvValue?.value ?? null;
+        parsedSlots.set(slot, {
+          payload: raw === null ? null : parseSlotValue(raw, slot),
+          writtenAt: slotWrittenAtFromMetadata(kvValue?.metadata),
+        });
       }
       const now = Date.now();
       for (const id of pendingIds) {
-        const payload = parsedSlots.get(modelCapabilitySlot(id));
-        if (!payload || payload.modelId !== id) continue;
+        const slotEntry = parsedSlots.get(modelCapabilitySlot(id));
+        const payload = slotEntry?.payload;
+        if (!slotEntry || !payload || payload.modelId !== id) continue;
+        const invalidatedAt = getInvalidatedModelIdTimestamp(id, now);
+        if (
+          invalidatedAt !== undefined &&
+          (slotEntry.writtenAt === null || slotEntry.writtenAt <= invalidatedAt)
+        ) {
+          continue;
+        }
         const entry = materializeRows(payload.row);
         resolved.set(id, entry);
         if (requestEpoch === localCacheEpoch) {
-          storeLocalRow(id, entry.row, entry.materialized, now, fetchStartSequence);
+          storeLocalRow(id, entry.row, entry.materialized, now, fetchSequence);
         }
       }
       pendingIds = pendingIds.filter(id => !resolved.has(id) && !hasFreshLocalRow(id, Date.now()));
@@ -622,9 +749,12 @@ export async function getModelCapabilities(
     // requested ids are validated. Migrated rows keep the legacy key's
     // original expiry instead of getting a fresh hour.
     if (pendingIds.length > 0) {
-      const legacyTargets = pendingIds.filter(id => !invalidatedModelIds.has(id));
+      const legacyNow = Date.now();
+      const legacyTargets = pendingIds.filter(
+        id => getInvalidatedModelIdTimestamp(id, legacyNow) === undefined
+      );
       if (legacyTargets.length > 0) {
-        const legacy = await readLegacyCapabilities(env, legacyTargets);
+        const legacy = await readLegacyCapabilities(env, legacyTargets, requestEpoch);
         if (legacy) {
           const now = Date.now();
           const remainingSeconds = Math.floor(
@@ -635,7 +765,7 @@ export async function getModelCapabilities(
             const entry = materializeRows(row);
             resolved.set(id, entry);
             if (requestEpoch === localCacheEpoch) {
-              storeLocalRow(id, entry.row, entry.materialized, now, fetchStartSequence);
+              storeLocalRow(id, entry.row, entry.materialized, now, fetchSequence);
             }
             if (remainingSeconds >= KV_MINIMUM_TTL_SECONDS) {
               migrationWrites.push({
@@ -652,7 +782,7 @@ export async function getModelCapabilities(
             env,
             migrationWrites,
             requestEpoch,
-            fetchStartSequence,
+            fetchSequence,
             waitUntil
           );
           if (migrationDone && !waitUntil) await migrationDone;
@@ -674,30 +804,34 @@ export async function getModelCapabilities(
         const entry = materializeRows(row);
         resolved.set(id, entry);
         if (routingTable) {
+          const invalidatedAt = getInvalidatedModelIdTimestamp(id, now);
           writeSpecs.push({
             modelId: id,
             row: entry.row,
             materialized: entry.materialized,
             ttlSeconds: MODEL_CAPABILITIES_KV_TTL_SECONDS,
-            writtenAt: now,
+            // A write resolved after an invalidation in the same millisecond
+            // must sort strictly after it so slot reads accept it.
+            writtenAt: invalidatedAt === undefined ? now : Math.max(now, invalidatedAt + 1),
             cacheLocally: true,
           });
         }
       }
-      const writeDone = scheduleSlotWrites(
-        env,
-        writeSpecs,
-        requestEpoch,
-        fetchStartSequence,
-        waitUntil
-      );
+      const writeDone = scheduleSlotWrites(env, writeSpecs, requestEpoch, fetchSequence, waitUntil);
       if (writeDone && !waitUntil) await writeDone;
     }
 
     const base = getLocalMap(Date.now());
     let result: Map<string, ModelCapabilities> = base;
     for (const [id, entry] of resolved) {
-      if (entry.materialized === null || result.has(id)) continue;
+      if (entry.materialized === null) {
+        if (result.has(id)) {
+          if (result === base) result = new Map(base);
+          result.delete(id);
+        }
+        continue;
+      }
+      if (result.get(id) === entry.materialized) continue;
       if (result === base) result = new Map(base);
       result.set(id, entry.materialized);
     }

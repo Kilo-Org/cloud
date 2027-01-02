@@ -73,6 +73,13 @@ const jsonResponse = (body: unknown, status = 200): Response =>
 const favoritesResponse = (favorites: string[]): Response =>
   jsonResponse({ result: { data: { favorites } } });
 
+const parseJsonRequestBody = (body: RequestInit['body']): unknown => {
+  if (typeof body !== 'string') {
+    throw new TypeError('Expected a string request body');
+  }
+  return JSON.parse(body);
+};
+
 const mutationSuccessResponse = (): Response =>
   jsonResponse({ result: { data: { success: true } } });
 
@@ -299,7 +306,7 @@ describe('useModelPreferences hook', () => {
     let mutationBody: unknown;
     const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === 'POST') {
-        mutationBody = JSON.parse(String(init.body));
+        mutationBody = parseJsonRequestBody(init.body);
         return new Promise<Response>(resolve => {
           resolveMutation = resolve;
         });
@@ -347,7 +354,7 @@ describe('useModelPreferences hook', () => {
     let mutationBody: unknown;
     const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === 'POST') {
-        mutationBody = JSON.parse(String(init.body));
+        mutationBody = parseJsonRequestBody(init.body);
         return Promise.resolve(mutationSuccessResponse());
       }
 

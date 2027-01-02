@@ -129,6 +129,94 @@ type ComputedClientProfileRollup = {
   rollup: ClientProfileRollup;
 };
 
+const DIRTY_ROLLUP_CACHE_MAX_ENTRIES = 256;
+const DIRTY_ROLLUP_CACHE_TTL_MS = 30_000;
+type DirtyRollupCacheEntry = {
+  versionKey: string;
+  rollup: ClientProfileRollup;
+  expiresAt: number;
+};
+
+// Keyed by the D1 binding because one isolate can serve more than one database in tests and
+// workers. Cached entries are plain data computed from stored cases, never promises.
+let dirtyRollupCacheGeneration = 0;
+let dirtyRollupCaches = new WeakMap<D1Database, Map<string, DirtyRollupCacheEntry>>();
+
+/** Drops cached dirty rollups for one profile, one binding, or every binding. */
+export function invalidateClientProfileRollupCache(db?: D1Database, profileId?: string): void {
+  dirtyRollupCacheGeneration += 1;
+  if (!db) {
+    dirtyRollupCaches = new WeakMap();
+    return;
+  }
+  if (profileId === undefined) {
+    dirtyRollupCaches.delete(db);
+    return;
+  }
+  dirtyRollupCaches.get(db)?.delete(profileId);
+}
+
+function dirtyRollupCacheBucket(db: D1Database): Map<string, DirtyRollupCacheEntry> {
+  let bucket = dirtyRollupCaches.get(db);
+  if (!bucket) {
+    bucket = new Map();
+    dirtyRollupCaches.set(db, bucket);
+  }
+  return bucket;
+}
+
+function dirtyRollupVersionKey(profile: ClientProfileRow): string {
+  return JSON.stringify([
+    profile.upload_seq,
+    profile.updated_at,
+    profile.results,
+    profile.p50_latency_ms,
+    profile.router,
+    profile.entry_kind,
+    profile.provider,
+    profile.model,
+    profile.variant,
+    profile.repetitions,
+  ]);
+}
+
+function readCachedDirtyRollup(
+  db: D1Database,
+  profile: ClientProfileRow
+): ClientProfileRollup | undefined {
+  const bucket = dirtyRollupCaches.get(db);
+  const entry = bucket?.get(profile.id);
+  if (!bucket || !entry) return undefined;
+  if (entry.expiresAt <= Date.now() || entry.versionKey !== dirtyRollupVersionKey(profile)) {
+    bucket.delete(profile.id);
+    return undefined;
+  }
+  bucket.delete(profile.id);
+  bucket.set(profile.id, entry);
+  return entry.rollup;
+}
+
+function cacheDirtyRollup(
+  db: D1Database,
+  profile: ClientProfileRow,
+  rollup: ClientProfileRollup,
+  generation: number
+): void {
+  if (generation !== dirtyRollupCacheGeneration) return;
+  const bucket = dirtyRollupCacheBucket(db);
+  bucket.delete(profile.id);
+  bucket.set(profile.id, {
+    versionKey: dirtyRollupVersionKey(profile),
+    rollup,
+    expiresAt: Date.now() + DIRTY_ROLLUP_CACHE_TTL_MS,
+  });
+  while (bucket.size > DIRTY_ROLLUP_CACHE_MAX_ENTRIES) {
+    const oldest = bucket.keys().next().value;
+    if (oldest === undefined) break;
+    bucket.delete(oldest);
+  }
+}
+
 async function computeDirtyClientProfileRollups(
   db: D1Database,
   dirty: readonly ClientProfileRow[]
@@ -157,9 +245,9 @@ async function computeDirtyClientProfileRollups(
 
 function withComputedRollup(
   row: ClientProfileRow,
-  computed: ComputedClientProfileRollup | undefined
+  rollup: ClientProfileRollup | undefined
 ): ClientProfileRow {
-  return computed ? { ...row, ...computed.rollup } : row;
+  return rollup ? { ...row, ...rollup } : row;
 }
 
 /** Read-only listing whose returned rows include rollups for un-materialized profiles. */
@@ -168,10 +256,26 @@ export async function listOwnerClientProfilesWithRollups(
   owner: ClientProfileOwner,
   router: AutoRouter
 ): Promise<ClientProfileRow[]> {
+  const generation = dirtyRollupCacheGeneration;
   const { rows, dirty } = await listOwnerClientProfilesState(db, owner, router);
-  const computed = await computeDirtyClientProfileRollups(db, dirty);
-  if (computed.size === 0) return rows;
-  return rows.map(row => withComputedRollup(row, computed.get(row.id)));
+  if (dirty.length === 0) return rows;
+
+  const rollups = new Map<string, ClientProfileRollup>();
+  const uncached: ClientProfileRow[] = [];
+  for (const profile of dirty) {
+    const cached = readCachedDirtyRollup(db, profile);
+    if (cached) rollups.set(profile.id, cached);
+    else uncached.push(profile);
+  }
+  const computed = await computeDirtyClientProfileRollups(db, uncached);
+  for (const profile of uncached) {
+    const entry = computed.get(profile.id);
+    if (!entry) continue;
+    rollups.set(profile.id, entry.rollup);
+    cacheDirtyRollup(db, profile, entry.rollup, generation);
+  }
+  if (rollups.size === 0) return rows;
+  return rows.map(row => withComputedRollup(row, rollups.get(row.id)));
 }
 
 async function materializeClientProfiles(
@@ -180,7 +284,10 @@ async function materializeClientProfiles(
   dirty: readonly ClientProfileRow[]
 ): Promise<ClientProfileRow[]> {
   const computed = await computeDirtyClientProfileRollups(db, dirty);
-  if (computed.size === 0) return [...rows];
+  if (computed.size === 0) {
+    invalidateClientProfileRollupCache(db);
+    return [...rows];
+  }
 
   const orm = drizzle(db);
   const statements = dirty.flatMap(profile => {
@@ -191,7 +298,8 @@ async function materializeClientProfiles(
     const chunk = statements.slice(index, index + ROLLUP_UPDATE_BATCH_SIZE);
     await orm.batch(chunk as [(typeof chunk)[number], ...(typeof chunk)[number][]]);
   }
-  return rows.map(row => withComputedRollup(row, computed.get(row.id)));
+  invalidateClientProfileRollupCache(db);
+  return rows.map(row => withComputedRollup(row, computed.get(row.id)?.rollup));
 }
 
 /** Materialize every dirty profile of one owner/router and return the current rows. */
@@ -395,6 +503,7 @@ export async function saveClientCaseResult(
       })
       .returning({ revision: clientCaseResults.revision }),
   ]);
+  invalidateClientProfileRollupCache(db, row.profile_id);
   return stored[0]?.revision ?? null;
 }
 
@@ -544,6 +653,7 @@ export async function deleteClientCaseUpload(
       .where(and(eq(clientProfiles.id, key.profileId), matchingUpload)),
     orm.delete(clientCaseResults).where(clientCaseUploadWhere(key)),
   ]);
+  invalidateClientProfileRollupCache(db, key.profileId);
 }
 
 /** Mark one upload's grader usage as acknowledged by the usage writer. */
@@ -768,6 +878,7 @@ export async function refreshClientProfileRollup(
   const cases = await listGradedClientCases(db, [profile.id]);
   const rollup = rollUpClientCases(profile, cases, plannedResults);
   await rollupUpdateStatement(drizzle(db), profile, cases, rollup, { updatedAt: nowIso });
+  invalidateClientProfileRollupCache(db, profile.id);
 }
 
 export async function getClientRoutingCaseResults(

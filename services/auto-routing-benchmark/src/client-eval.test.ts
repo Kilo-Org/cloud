@@ -30,6 +30,7 @@ import {
   getClientCase,
   getClientRoutingCaseResults,
   listOwnerClientProfiles,
+  listOwnerClientProfilesWithRollups,
   materializeOwnerClientProfiles,
   refreshClientProfileRollup,
   rollUpClientCases,
@@ -451,6 +452,115 @@ describe('client eval (real SQLite)', () => {
     expect(counted.rowsRead()).toBe(1);
     expect(counted.queries()).toHaveLength(1);
     expect(counted.batchSizes()).toEqual([]);
+  });
+
+  it('reuses dirty profile rollups on read-only calls without rescanning case results', async () => {
+    const cases = DECIDER_CASES.slice(0, 5);
+    for (const [index, benchCase] of cases.entries()) {
+      await gradeClientEvalResult(
+        db,
+        CONFIG,
+        upload({ caseId: benchCase.id, exitCode: 1, output: 'down', durationMs: 1000 + index }),
+        deps
+      );
+    }
+    const counted = countingDb(db);
+    const first = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+    expect(first).toEqual([
+      expect.objectContaining({
+        status: 'pending',
+        results: cases.length,
+        errors: cases.length,
+      }),
+    ]);
+    expect(counted.rowsRead()).toBe(cases.length + 1);
+
+    counted.reset();
+    const second = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+    expect(second).toEqual(first);
+    expect(counted.rowsRead()).toBe(1);
+    expect(counted.queries()).toHaveLength(1);
+  });
+
+  it('invalidates cached dirty rollups when an upload is deleted', async () => {
+    await gradeClientEvalResult(
+      db,
+      CONFIG,
+      upload({ caseId: exactCase.id, exitCode: 1, output: 'down' }),
+      deps
+    );
+    await gradeClientEvalResult(
+      db,
+      CONFIG,
+      upload({ caseId: judgedCase.id, exitCode: 1, output: 'down' }),
+      deps
+    );
+    const counted = countingDb(db);
+    const [before] = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+    if (!before) throw new Error('profile missing');
+    expect(before.results).toBe(2);
+    const stored = await getClientCase(counted.db, {
+      profileId: before.id,
+      caseId: exactCase.id,
+      rep: 0,
+    });
+    if (!stored) throw new Error('case missing');
+
+    await deleteClientCaseUpload(counted.db, {
+      profileId: before.id,
+      caseId: exactCase.id,
+      rep: 0,
+      revision: stored.revision,
+    });
+    const [after] = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+    expect(after?.results).toBe(1);
+  });
+
+  it('invalidates cached dirty rollups when a new upload arrives', async () => {
+    await gradeClientEvalResult(
+      db,
+      CONFIG,
+      upload({ caseId: exactCase.id, exitCode: 1, output: 'down' }),
+      deps
+    );
+    const counted = countingDb(db);
+    const [before] = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+    expect(before?.results).toBe(1);
+
+    await gradeClientEvalResult(
+      counted.db,
+      CONFIG,
+      upload({ caseId: judgedCase.id, exitCode: 1, output: 'down' }),
+      deps
+    );
+    const [after] = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+    expect(after?.results).toBe(2);
+  });
+
+  it('expires cached dirty rollups after their TTL', async () => {
+    await gradeClientEvalResult(
+      db,
+      CONFIG,
+      upload({ caseId: exactCase.id, exitCode: 1, output: 'down' }),
+      deps
+    );
+    const counted = countingDb(db);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const first = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+      counted.reset();
+      const second = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+      expect(second).toEqual(first);
+      expect(counted.rowsRead()).toBe(1);
+
+      now.mockReturnValue(1_000_000 + 30_001);
+      counted.reset();
+      const third = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+      expect(third).toEqual(first);
+      expect(counted.rowsRead()).toBe(2);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('keeps a materialized zero-case profile clean after its only upload is deleted', async () => {

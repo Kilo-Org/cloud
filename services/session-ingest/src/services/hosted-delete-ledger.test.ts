@@ -37,7 +37,7 @@ const env = { HYPERDRIVE: { connectionString: 'postgres://unused' } } as unknown
 /** A Drizzle query builder stand-in: chainable and awaitable at any terminal method. */
 function thenable(run: () => Promise<unknown>): Record<string, unknown> {
   const chain: Record<string, unknown> = {};
-  for (const method of ['from', 'where', 'orderBy', 'limit', 'set']) {
+  for (const method of ['from', 'where', 'orderBy', 'limit', 'set', 'returning']) {
     chain[method] = () => chain;
   }
   chain.then = (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
@@ -45,7 +45,7 @@ function thenable(run: () => Promise<unknown>): Record<string, unknown> {
   return chain;
 }
 
-function queuedDb(selects: Array<unknown[] | Error>, updates: Array<null | Error> = []) {
+function queuedDb(selects: Array<unknown[] | Error>, updates: Array<unknown | Error> = []) {
   const selectQueue = [...selects];
   const updateQueue = [...updates];
   return {
@@ -60,7 +60,7 @@ function queuedDb(selects: Array<unknown[] | Error>, updates: Array<null | Error
       const next = updateQueue.shift() ?? null;
       return thenable(async () => {
         if (next instanceof Error) throw next;
-        return undefined;
+        return next;
       });
     },
   };
@@ -89,13 +89,15 @@ function conditionStrings(condition: unknown): string[] {
   return found;
 }
 
-/** A query-builder stand-in that keeps each select's `where` condition for inspection. */
-function capturingWhereDb(selects: Array<unknown[] | Error>, updates: Array<null | Error> = []) {
+/** A query-builder stand-in that keeps each select/update `where` condition for inspection. */
+function capturingWhereDb(selects: Array<unknown[] | Error>, updates: Array<unknown | Error> = []) {
   const selectQueue = [...selects];
   const updateQueue = [...updates];
   const whereConditions: unknown[][] = [];
+  const updateWhereConditions: unknown[][] = [];
   return {
     whereConditions,
+    updateWhereConditions,
     select: () => {
       const next = selectQueue.shift() ?? [];
       const conditions: unknown[] = [];
@@ -117,13 +119,19 @@ function capturingWhereDb(selects: Array<unknown[] | Error>, updates: Array<null
     },
     update: () => {
       const next = updateQueue.shift() ?? null;
+      const conditions: unknown[] = [];
+      updateWhereConditions.push(conditions);
       const chain: Record<string, unknown> = {};
-      for (const method of ['set', 'where']) chain[method] = () => chain;
+      for (const method of ['set', 'returning']) chain[method] = () => chain;
+      chain.where = (condition: unknown) => {
+        conditions.push(condition);
+        return chain;
+      };
       chain.then = (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
         Promise.resolve()
           .then(() => {
             if (next instanceof Error) throw next;
-            return undefined;
+            return next;
           })
           .then(resolve, reject);
       return chain;
@@ -189,14 +197,10 @@ describe('replayHostedDeletes diagnostics', () => {
   });
 
   it('replays a prefixed hosted-delete row using the parsed session id', async () => {
-    const binding = { kiloSessionId: sessionId, organizationId: null, cloudAgentSessionId };
+    const binding = { kiloSessionId: sessionId, organizationId: 'org-1', cloudAgentSessionId };
     const db = capturingWhereDb(
-      [
-        [{ kiloUserId: owner, operationKey: hostedDeleteOperationKey(sessionId) }],
-        [{ status: 'admitted', canonical_result: { hostedBindings: [binding] } }],
-        [],
-      ],
-      [null, null]
+      [[{ kiloUserId: owner, operationKey: hostedDeleteOperationKey(sessionId) }], []],
+      [[{ status: 'admitted', canonical_result: { hostedBindings: [binding] } }], null]
     );
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
 
@@ -205,18 +209,55 @@ describe('replayHostedDeletes diagnostics', () => {
     expect(lifecycle.tombstone).toHaveBeenCalledWith(
       expect.objectContaining({
         kiloUserId: owner,
+        organizationId: 'org-1',
         kiloSessionId: sessionId,
         cloudAgentSessionId,
       })
     );
-    const lookupWhere = db.whereConditions[1] ?? [];
-    const lookupValues = lookupWhere.flatMap(conditionStrings);
-    expect(lookupValues).toContain(hostedDeleteOperationKey(sessionId));
-    expect(lookupValues).not.toContain(
+    const claimWhere = db.updateWhereConditions[0] ?? [];
+    const claimValues = claimWhere.flatMap(conditionStrings);
+    expect(claimValues).toContain(owner);
+    expect(claimValues).toContain(hostedDeleteOperationKey(sessionId));
+    expect(claimValues).not.toContain(
       hostedDeleteOperationKey(hostedDeleteOperationKey(sessionId))
     );
     expect(parseHostedDeleteOperationKey(hostedDeleteOperationKey(sessionId))).toBe(sessionId);
     expect(parseHostedDeleteOperationKey(sessionId)).toBe(sessionId);
+    expect(db.whereConditions).toHaveLength(2);
+    expect(db.updateWhereConditions).toHaveLength(2);
+  });
+
+  it('skips a row that a concurrent sweep already claimed', async () => {
+    const db = queuedDb(
+      [[{ kiloUserId: owner, operationKey: hostedDeleteOperationKey(sessionId) }], []],
+      [[]]
+    );
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      await expect(replayHostedDeletes(env, Date.now() + 1_000)).resolves.toBeUndefined();
+
+      expect(lifecycle.tombstone).not.toHaveBeenCalled();
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('leaves a failed tombstone pending and replayable without settling', async () => {
+    const binding = { kiloSessionId: sessionId, organizationId: null, cloudAgentSessionId };
+    lifecycle.tombstone.mockResolvedValue('failed');
+    const db = capturingWhereDb(
+      [[{ kiloUserId: owner, operationKey: hostedDeleteOperationKey(sessionId) }], []],
+      [[{ status: 'admitted', canonical_result: { hostedBindings: [binding] } }]]
+    );
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await expect(replayHostedDeletes(env, Date.now() + 1_000)).resolves.toBeUndefined();
+
+    expect(lifecycle.tombstone).toHaveBeenCalledTimes(1);
+    expect(db.updateWhereConditions).toHaveLength(1);
   });
 
   it('does not let one failing record abort the rest of the batch', async () => {
@@ -235,10 +276,9 @@ describe('replayHostedDeletes diagnostics', () => {
           { kiloUserId: owner, operationKey: `delete_hosted:${sessionId}` },
           { kiloUserId: otherOwner, operationKey: `delete_hosted:${otherSessionId}` },
         ],
-        [{ status: 'admitted', canonical_result: { hostedBindings: [binding] } }],
-        [{ kiloUserId: owner, operationKey: `delete_hosted:${sessionId}` }],
+        [],
       ],
-      [failing, null, null]
+      [failing, [{ status: 'admitted', canonical_result: { hostedBindings: [binding] } }], null]
     );
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);

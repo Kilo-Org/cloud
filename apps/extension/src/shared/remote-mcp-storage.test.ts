@@ -646,6 +646,193 @@ describe('remote MCP storage', () => {
     expect(storage.values.get(savedServerToolsKey)).toBeNull();
   });
 
+  it('clears budget-truncated cached tools when their server is reconfigured', async () => {
+    const makeTools = () =>
+      Array.from({ length: 16 }, (_unused, index) => ({
+        description: 'tool',
+        inputSchema: { pad: 'x'.repeat(MAX_CACHED_TOOL_SCHEMA_BYTES - 100), type: 'object' },
+        name: `tool-${index}`,
+      }));
+    const servers = Array.from({ length: 5 }, (_unused, index) => ({
+      ...savedServer,
+      cachedTools: makeTools(),
+      id: `server-${index}`,
+      slug: `remote-${index}`,
+      url: `https://remote${index}.example/mcp`,
+    }));
+    const records = servers.map(({ cachedTools: _cachedTools, ...record }) => record);
+    const storage = createStorage({ servers: records });
+    servers.forEach(server => {
+      storage.values.set(remoteMcpToolsItemStoreKey(null, server.id), server.cachedTools);
+    });
+    const fifth = servers[4]!;
+    const fifthKey = remoteMcpToolsItemStoreKey(null, fifth.id);
+
+    const loaded = await loadRemoteMcpStore(storage);
+    expect(loaded.servers[4]?.cachedTools).toStrictEqual([]);
+
+    await updateRemoteMcpStore(storage, store => ({
+      result: undefined,
+      store: {
+        servers: store.servers.map(server =>
+          server.id === fifth.id ? { ...server, cachedTools: [] } : server
+        ),
+      },
+    }));
+    expect(storage.values.get(fifthKey)).toStrictEqual([]);
+
+    await updateRemoteMcpStore(storage, store => ({
+      result: undefined,
+      store: { servers: store.servers.filter(server => server.id === fifth.id) },
+    }));
+    await expect(loadRemoteMcpStore(storage)).resolves.toStrictEqual({
+      servers: [{ ...fifth, cachedTools: [] }],
+    });
+  });
+
+  it('clears budget-truncated legacy cached tools when their server is cleared', async () => {
+    const makeTools = () =>
+      Array.from({ length: 16 }, (_unused, index) => ({
+        description: 'tool',
+        inputSchema: { pad: 'x'.repeat(MAX_CACHED_TOOL_SCHEMA_BYTES - 100), type: 'object' },
+        name: `tool-${index}`,
+      }));
+    const servers = Array.from({ length: 5 }, (_unused, index) => ({
+      ...savedServer,
+      cachedTools: makeTools(),
+      id: `server-${index}`,
+      slug: `remote-${index}`,
+      url: `https://remote${index}.example/mcp`,
+    }));
+    const records = servers.map(({ cachedTools: _cachedTools, ...record }) => record);
+    const storage = createStorage({ servers: records });
+    storage.values.set(REMOTE_MCP_TOOLS_STORAGE_KEY, {
+      tools: Object.fromEntries(servers.map(server => [server.id, server.cachedTools])),
+    });
+    const fifth = servers[4]!;
+    const fifthKey = remoteMcpToolsItemStoreKey(null, fifth.id);
+
+    const loaded = await loadRemoteMcpStore(storage);
+    expect(loaded.servers[4]?.cachedTools).toStrictEqual([]);
+
+    await updateRemoteMcpStore(storage, store => ({
+      result: undefined,
+      store: {
+        servers: store.servers.map(server =>
+          server.id === fifth.id ? { ...server, cachedTools: [] } : server
+        ),
+      },
+    }));
+    expect(storage.values.get(fifthKey)).toStrictEqual([]);
+    const legacyTools = storage.values.get(REMOTE_MCP_TOOLS_STORAGE_KEY) as {
+      readonly tools: Readonly<Record<string, unknown>>;
+    };
+    expect(legacyTools.tools).not.toHaveProperty(fifth.id);
+
+    await updateRemoteMcpStore(storage, store => ({
+      result: undefined,
+      store: { servers: store.servers.filter(server => server.id === fifth.id) },
+    }));
+    expect(storage.values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toBeNull();
+    await expect(loadRemoteMcpStore(storage)).resolves.toStrictEqual({
+      servers: [{ ...fifth, cachedTools: [] }],
+    });
+  });
+
+  it('bounds all per-server tool writes to the aggregate budget', async () => {
+    const makeTools = () =>
+      Array.from({ length: 16 }, (_unused, index) => ({
+        description: 'tool',
+        inputSchema: { pad: 'x'.repeat(MAX_CACHED_TOOL_SCHEMA_BYTES - 100), type: 'object' },
+        name: `tool-${index}`,
+      }));
+    const servers = Array.from({ length: 5 }, (_unused, index) => ({
+      ...savedServer,
+      cachedTools: makeTools(),
+      id: `server-${index}`,
+      slug: `remote-${index}`,
+      url: `https://remote${index}.example/mcp`,
+    }));
+    const storage = createStorage();
+
+    await updateRemoteMcpStore(storage, () => ({
+      result: undefined,
+      store: { servers },
+    }));
+
+    let totalBytes = 0;
+    for (const server of servers) {
+      const stored = storage.values.get(remoteMcpToolsItemStoreKey(null, server.id)) as readonly {
+        readonly description?: string | undefined;
+        readonly inputSchema: unknown;
+        readonly name: string;
+      }[];
+      expect(Array.isArray(stored)).toBe(true);
+      totalBytes += stored.reduce(
+        (sum, tool) =>
+          sum +
+          JSON.stringify(tool.inputSchema).length +
+          (tool.description ?? '').length +
+          tool.name.length,
+        0
+      );
+    }
+    expect(totalBytes).toBeLessThanOrEqual(MAX_CACHED_TOOLS_TOTAL_BYTES);
+  });
+
+  it('prunes legacy tools for deleted and reconfigured servers after item migration', async () => {
+    const sibling = {
+      ...savedServer,
+      cachedTools: [{ inputSchema: { type: 'object' }, name: 'sibling-tool' }],
+      id: 'server-2',
+      slug: 'remote-2',
+      url: 'https://second.example/mcp',
+    };
+    const siblingToolsKey = remoteMcpToolsItemStoreKey(null, sibling.id);
+    const storage = createStorage({
+      servers: [
+        savedServerRecord,
+        { ...savedServerRecord, id: sibling.id, slug: sibling.slug, url: sibling.url },
+      ],
+    });
+    storage.values.set(savedServerToolsKey, savedServer.cachedTools);
+    storage.values.set(siblingToolsKey, sibling.cachedTools);
+    storage.values.set(REMOTE_MCP_TOOLS_STORAGE_KEY, {
+      tools: {
+        [savedServer.id]: savedServer.cachedTools,
+        [sibling.id]: sibling.cachedTools,
+      },
+    });
+
+    await updateRemoteMcpStore(storage, store => ({
+      result: undefined,
+      store: { servers: store.servers.filter(server => server.id !== savedServer.id) },
+    }));
+    expect(storage.values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({
+      tools: { [sibling.id]: sibling.cachedTools },
+    });
+
+    await updateRemoteMcpStore(storage, store => ({
+      result: undefined,
+      store: {
+        servers: store.servers.map(server => {
+          if (server.id !== sibling.id) {
+            return server;
+          }
+          return upsertRemoteMcpServer(
+            { servers: [server] },
+            {
+              ...server,
+              url: 'https://reconfigured.example/mcp',
+            }
+          ).servers[0]!;
+        }),
+      },
+    }));
+    expect(storage.values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toBeNull();
+    expect(storage.values.get(siblingToolsKey)).toStrictEqual([]);
+  });
+
   it('restores cached tools when the server write fails after the tools write', async () => {
     const values = new Map<string, unknown>([
       [REMOTE_MCP_STORAGE_KEY, { servers: [savedServerRecord] }],

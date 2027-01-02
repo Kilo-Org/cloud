@@ -66,12 +66,24 @@ interface ParsedServerCandidate {
   readonly inlineCachedTools: unknown;
   readonly record: RemoteMcpServerRecord;
 }
+interface ResolvedCandidateTools {
+  readonly cachedTools: NormalizedCachedTools | undefined;
+  readonly source: ToolSource;
+  readonly storedValue: unknown;
+}
+interface LegacyToolsState {
+  readonly loaded: boolean;
+  readonly present: boolean;
+  readonly value: unknown;
+}
 interface StoreSnapshot {
   readonly legacyTools: Readonly<Record<string, unknown>> | undefined;
+  readonly legacyToolsLoaded: boolean;
   readonly legacyToolsPresent: boolean;
   readonly legacyToolsValue: unknown;
   readonly perServerValues: ReadonlyMap<string, unknown>;
   readonly store: RemoteMcpStore;
+  readonly storedToolValues: ReadonlyMap<string, unknown>;
   readonly toolSources: ReadonlyMap<string, ToolSource>;
 }
 interface ToolMutation {
@@ -461,65 +473,98 @@ const parseServerCandidates = (serverValue: unknown): ParsedServerCandidate[] =>
 
   const urls = new Set<string>();
   const ids = new Set<string>();
-  const candidates: ParsedServerCandidate[] = [];
-  for (const rawServer of parsedStore.data.servers) {
+  return parsedStore.data.servers.flatMap(rawServer => {
     const parsedServer = legacyServerSchema.safeParse(rawServer);
     if (!parsedServer.success) {
-      continue;
+      return [];
     }
     const record = toRemoteMcpServerRecord(parsedServer.data);
     if (record === undefined || urls.has(record.url) || ids.has(record.id)) {
-      continue;
+      return [];
     }
     urls.add(record.url);
     ids.add(record.id);
-    candidates.push({ inlineCachedTools: parsedServer.data.cachedTools, record });
+    return [{ inlineCachedTools: parsedServer.data.cachedTools, record }];
+  });
+};
+
+const resolveCandidateTools = ({
+  budget,
+  candidate,
+  legacyTools,
+  perServerValue,
+}: {
+  readonly budget: number;
+  readonly candidate: ParsedServerCandidate;
+  readonly legacyTools: Readonly<Record<string, unknown>> | undefined;
+  readonly perServerValue: unknown;
+}): ResolvedCandidateTools => {
+  if (isMissingStorageValue(perServerValue)) {
+    if (legacyTools === undefined) {
+      return {
+        cachedTools:
+          candidate.inlineCachedTools === undefined
+            ? { bytes: 0, tools: emptyCachedTools() }
+            : normalizeCachedToolsInput(candidate.inlineCachedTools, budget),
+        source: 'inline',
+        storedValue: candidate.inlineCachedTools,
+      };
+    }
+    if (Object.hasOwn(legacyTools, candidate.record.id)) {
+      const storedValue = legacyTools[candidate.record.id];
+      return {
+        cachedTools: normalizeCachedToolsInput(storedValue, budget),
+        source: 'legacy',
+        storedValue,
+      };
+    }
+    return {
+      cachedTools: { bytes: 0, tools: emptyCachedTools() },
+      source: 'legacy',
+      storedValue: undefined,
+    };
   }
-  return candidates;
+  return {
+    cachedTools: normalizeCachedToolsInput(perServerValue, budget),
+    source: 'item',
+    storedValue: perServerValue,
+  };
 };
 
 const buildStoreSnapshot = (
   candidates: readonly ParsedServerCandidate[],
   perServerValues: ReadonlyMap<string, unknown>,
-  legacyToolsValue: unknown,
-  legacyToolsPresent: boolean
+  legacy: LegacyToolsState
 ): StoreSnapshot => {
-  const legacyTools = legacyToolsPresent ? parseSplitTools(legacyToolsValue) : undefined;
+  const legacyTools = legacy.present ? parseSplitTools(legacy.value) : undefined;
   const toolSources = new Map<string, ToolSource>();
+  const storedToolValues = new Map<string, unknown>();
   let remainingBytes = MAX_CACHED_TOOLS_TOTAL_BYTES;
   const servers = candidates.flatMap(candidate => {
     const budget = Math.max(0, Math.min(MAX_CACHED_TOOLS_BYTES_PER_SERVER, remainingBytes));
     const perServerValue = perServerValues.get(candidate.record.id);
-    let cachedTools: NormalizedCachedTools | undefined;
-    let source: ToolSource;
-    if (!isMissingStorageValue(perServerValue)) {
-      cachedTools = normalizeCachedToolsInput(perServerValue, budget);
-      source = 'item';
-    } else if (legacyTools !== undefined) {
-      cachedTools = Object.hasOwn(legacyTools, candidate.record.id)
-        ? normalizeCachedToolsInput(legacyTools[candidate.record.id], budget)
-        : { bytes: 0, tools: emptyCachedTools() };
-      source = 'legacy';
-    } else {
-      cachedTools =
-        candidate.inlineCachedTools === undefined
-          ? { bytes: 0, tools: emptyCachedTools() }
-          : normalizeCachedToolsInput(candidate.inlineCachedTools, budget);
-      source = 'inline';
-    }
-    if (cachedTools === undefined) {
+    const resolved = resolveCandidateTools({
+      budget,
+      candidate,
+      legacyTools,
+      perServerValue,
+    });
+    if (resolved.cachedTools === undefined) {
       return [];
     }
-    remainingBytes = Math.max(0, remainingBytes - cachedTools.bytes);
-    toolSources.set(candidate.record.id, source);
-    return [markNormalizedServer({ ...candidate.record, cachedTools: cachedTools.tools })];
+    remainingBytes = Math.max(0, remainingBytes - resolved.cachedTools.bytes);
+    toolSources.set(candidate.record.id, resolved.source);
+    storedToolValues.set(candidate.record.id, resolved.storedValue);
+    return [markNormalizedServer({ ...candidate.record, cachedTools: resolved.cachedTools.tools })];
   });
   return {
     legacyTools,
-    legacyToolsPresent,
-    legacyToolsValue,
+    legacyToolsLoaded: legacy.loaded,
+    legacyToolsPresent: legacy.present,
+    legacyToolsValue: legacy.value,
     perServerValues,
     store: markNormalizedStore({ servers }),
+    storedToolValues,
     toolSources,
   };
 };
@@ -643,15 +688,17 @@ const applyToolMutations = async (
   const applied: ToolMutation[] = [];
   try {
     for (const mutation of mutations) {
-      if (mutation.remove === true) {
-        await removeStorageEntry(storageArea, mutation.key);
-      } else {
-        await storageArea.setItem(mutation.key, mutation.value);
-      }
+      // Writes must stay sequential so a rollback restores them in reverse order.
+      // eslint-disable-next-line no-await-in-loop
+      await (mutation.remove === true
+        ? removeStorageEntry(storageArea, mutation.key)
+        : storageArea.setItem(mutation.key, mutation.value));
       applied.push(mutation);
     }
   } catch (error) {
     for (const mutation of applied.toReversed()) {
+      // Rollback restores entries in reverse write order.
+      // eslint-disable-next-line no-await-in-loop
       await restoreStorageEntry(storageArea, mutation.key, mutation.previous).catch(() => {});
     }
     throw error;
@@ -663,14 +710,23 @@ const restoreToolMutations = async (
   mutations: readonly ToolMutation[]
 ): Promise<void> => {
   for (const mutation of mutations.toReversed()) {
+    // Restore entries in reverse write order so overlapping keys end up at their original value.
+    // eslint-disable-next-line no-await-in-loop
     await restoreStorageEntry(storageArea, mutation.key, mutation.previous).catch(() => {});
   }
 };
 
+const hasStoredTools = (value: unknown): boolean => Array.isArray(value) && value.length > 0;
+
 const loadStoreSnapshot = async (
   storageArea: RemoteMcpStorageArea,
-  serverKey: `local:${string}`,
-  legacyToolsKey: `local:${string}`,
+  {
+    legacyToolsKey,
+    serverKey,
+  }: {
+    readonly legacyToolsKey: `local:${string}`;
+    readonly serverKey: `local:${string}`;
+  },
   account: string | null
 ): Promise<StoreSnapshot> => {
   const serverValue = await storageArea.getItem(serverKey);
@@ -687,7 +743,11 @@ const loadStoreSnapshot = async (
   );
   const legacyToolsValue = needsLegacyTools ? await storageArea.getItem(legacyToolsKey) : undefined;
   const legacyToolsPresent = needsLegacyTools && !isMissingStorageValue(legacyToolsValue);
-  return buildStoreSnapshot(candidates, perServerValues, legacyToolsValue, legacyToolsPresent);
+  return buildStoreSnapshot(candidates, perServerValues, {
+    loaded: needsLegacyTools,
+    present: legacyToolsPresent,
+    value: legacyToolsValue,
+  });
 };
 
 export const loadRemoteMcpStore = (storageArea: RemoteMcpStorageArea): Promise<RemoteMcpStore> => {
@@ -701,7 +761,7 @@ export const loadRemoteMcpStore = (storageArea: RemoteMcpStorageArea): Promise<R
     if (accountScopeGeneration() !== generation) {
       return { servers: [] };
     }
-    const snapshot = await loadStoreSnapshot(storageArea, serverKey, legacyToolsKey, account);
+    const snapshot = await loadStoreSnapshot(storageArea, { legacyToolsKey, serverKey }, account);
     return accountScopeGeneration() === generation ? snapshot.store : { servers: [] };
   });
 };
@@ -795,7 +855,7 @@ export const updateRemoteMcpStore = <Result>(
     if (accountScopeGeneration() !== generation) {
       return { status: 'superseded' };
     }
-    const snapshot = await loadStoreSnapshot(storageArea, serverKey, legacyToolsKey, account);
+    const snapshot = await loadStoreSnapshot(storageArea, { legacyToolsKey, serverKey }, account);
     if (accountScopeGeneration() !== generation) {
       return { status: 'superseded' };
     }
@@ -808,32 +868,46 @@ export const updateRemoteMcpStore = <Result>(
       }
       const previousById = new Map(store.servers.map(server => [server.id, server]));
       const nextIds = new Set<string>();
+      const resetIds = new Set<string>();
       const mutations: ToolMutation[] = [];
+      let remainingBytes = MAX_CACHED_TOOLS_TOTAL_BYTES;
       for (const server of normalizedNext.servers) {
         nextIds.add(server.id);
+        const budget = Math.max(0, Math.min(MAX_CACHED_TOOLS_BYTES_PER_SERVER, remainingBytes));
+        const boundedTools = boundCachedTools(server.cachedTools, budget);
+        remainingBytes = Math.max(0, remainingBytes - cachedToolsByteSize(boundedTools));
         const previous = previousById.get(server.id);
         const previousValue = snapshot.perServerValues.get(server.id);
-        const toolsChanged =
-          previous === undefined || !cachedToolValueEqual(previous.cachedTools, server.cachedTools);
-        const needsInlineMigration =
+        const source = snapshot.toolSources.get(server.id);
+        const storedValue = snapshot.storedToolValues.get(server.id);
+        const hadStoredTools =
+          (previous !== undefined && previous.cachedTools.length > 0) ||
+          hasStoredTools(storedValue);
+        if (
           previous !== undefined &&
-          snapshot.toolSources.get(server.id) === 'inline' &&
-          server.cachedTools.length > 0 &&
-          isMissingStorageValue(previousValue);
-        if (toolsChanged || needsInlineMigration) {
+          (previous.url !== server.url ||
+            !cachedToolValueEqual(previous.auth, server.auth) ||
+            (hadStoredTools && server.cachedTools.length === 0))
+        ) {
+          resetIds.add(server.id);
+        }
+        const toolsChanged = isMissingStorageValue(previousValue)
+          ? previous === undefined ||
+            !cachedToolValueEqual(previous.cachedTools, boundedTools) ||
+            (source === 'inline' && boundedTools.length > 0) ||
+            (source === 'legacy' && hadStoredTools && server.cachedTools.length === 0)
+          : !cachedToolValueEqual(previousValue, boundedTools);
+        if (toolsChanged) {
           mutations.push({
             key: remoteMcpToolsItemStoreKey(account, server.id),
             previous: previousValue,
-            value: server.cachedTools,
+            value: boundedTools,
           });
         }
       }
-      const removedIds: string[] = [];
-      for (const previous of store.servers) {
-        if (nextIds.has(previous.id)) {
-          continue;
-        }
-        removedIds.push(previous.id);
+      const removedServers = store.servers.filter(server => !nextIds.has(server.id));
+      const removedIds = removedServers.map(server => server.id);
+      for (const previous of removedServers) {
         const previousValue = snapshot.perServerValues.get(previous.id);
         if (!isMissingStorageValue(previousValue)) {
           mutations.push({
@@ -843,24 +917,35 @@ export const updateRemoteMcpStore = <Result>(
           });
         }
       }
-      const legacyTools = snapshot.legacyTools;
-      if (snapshot.legacyToolsPresent && legacyTools !== undefined) {
-        const legacyRemovedIds = removedIds.filter(id => Object.hasOwn(legacyTools, id));
-        if (legacyRemovedIds.length > 0) {
+      let { legacyTools, legacyToolsPresent, legacyToolsValue } = snapshot;
+      const legacyPruneCandidates = new Set<string>([...removedIds, ...resetIds]);
+      if (!snapshot.legacyToolsLoaded && legacyPruneCandidates.size > 0) {
+        legacyToolsValue = await storageArea.getItem(legacyToolsKey);
+        if (accountScopeGeneration() !== generation) {
+          return { status: 'superseded' };
+        }
+        legacyToolsPresent = !isMissingStorageValue(legacyToolsValue);
+        legacyTools = legacyToolsPresent ? parseSplitTools(legacyToolsValue) : undefined;
+      }
+      if (legacyToolsPresent && legacyTools !== undefined) {
+        const legacyPrunedIds = [...legacyPruneCandidates].filter(id =>
+          Object.hasOwn(legacyTools, id)
+        );
+        if (legacyPrunedIds.length > 0) {
           const remainingTools = { ...legacyTools };
-          for (const id of legacyRemovedIds) {
+          for (const id of legacyPrunedIds) {
             delete remainingTools[id];
           }
           if (Object.keys(remainingTools).length === 0) {
             mutations.push({
               key: legacyToolsKey,
-              previous: snapshot.legacyToolsValue,
+              previous: legacyToolsValue,
               remove: true,
             });
           } else {
             mutations.push({
               key: legacyToolsKey,
-              previous: snapshot.legacyToolsValue,
+              previous: legacyToolsValue,
               value: { tools: remainingTools },
             });
           }

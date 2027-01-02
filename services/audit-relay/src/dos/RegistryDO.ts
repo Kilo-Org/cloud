@@ -10,6 +10,18 @@ import { getVerifierDOStub, verifierName } from './VerifierDO';
 /** Singleton object name for `RegistryDO`, shared by stub helpers and capability binding. */
 export const REGISTRY_DO_NAME = 'registry';
 
+/** Maximum stream name length the custody inventory accepts (its storage key suffix). */
+export const CUSTODY_STREAM_MAX_LENGTH = 512;
+
+/**
+ * Whether `stream` is eligible for durable custody registration. Shared by `RegistryDO`, which
+ * silently ignores ineligible names, and `StreamDO`, which must not checkpoint a name the
+ * registry rejected.
+ */
+export function isEligibleCustodyStream(stream: unknown): stream is string {
+  return typeof stream === 'string' && stream !== '' && stream.length <= CUSTODY_STREAM_MAX_LENGTH;
+}
+
 /** One exact hourly part of a day, checkpointed before its Axiom forward. */
 export type DailyPartEntry = { key: string; digest: string; events: number; posted: boolean };
 
@@ -330,7 +342,11 @@ export class RegistryDO extends DurableObject<Env> {
     return this.#legacyFloor(stream);
   }
 
-  /** Adds `stream` to the durable custody inventory the delete-gate sweep enumerates. */
+  /**
+   * Adds `stream` to the durable custody inventory the delete-gate sweep enumerates. Entries
+   * are append-only: any future reset or deletion must also invalidate the corresponding
+   * `StreamDO` registration checkpoints before sweeps rely on this inventory.
+   */
   async noteCustodyStream(stream: string, capability?: string): Promise<void> {
     await assertDoCapability(
       this.env,
@@ -339,7 +355,7 @@ export class RegistryDO extends DurableObject<Env> {
       REGISTRY_DO_NAME,
       capability
     );
-    if (typeof stream !== 'string' || stream === '' || stream.length > 512) return;
+    if (!isEligibleCustodyStream(stream)) return;
     await this.ctx.storage.put(`custody_stream:${stream}`, true);
   }
 

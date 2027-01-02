@@ -1,5 +1,6 @@
 import { base64url, exportJWK, generateKeyPair, SignJWT, type JWTPayload } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
+import { PROVIDER_FETCH_TIMEOUT_MS } from '../../src/constants';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { loadPolicies } from '../../src/policy/load';
 import { createProvider, providerFetch, signToken } from './support';
@@ -223,6 +224,193 @@ describe('provider outages', () => {
         expect(await verifier.verify(token)).toMatchObject({ status: 'verified', workload });
       }
     );
+
+    it.each(['openid-configuration', 'jwks'] as const)(
+      'times out a stalled 200 %s body stream, cancels it, and does not cache the failure',
+      async endpoint => {
+        const { provider, local } = await fixture('production');
+        const token = await signToken(provider(FLY_ISSUER), FLY_CLAIMS);
+        const stalledUrl = `${FLY_ISSUER}/.well-known/${endpoint}`;
+        let stall = true;
+        let stalledRequests = 0;
+        let cancelled = 0;
+        const verifier = new IdentityVerifier({
+          policies: policies.all(),
+          environment: 'production',
+          audience: STS_ISSUER,
+          fetch: async (url, init) => {
+            const href = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+            if (stall && href === stalledUrl) {
+              stalledRequests += 1;
+              // A 200 body that never yields or closes and ignores the fetch abort signal.
+              return new Response(
+                new ReadableStream<Uint8Array>({
+                  start(controller) {
+                    controller.enqueue(new TextEncoder().encode('{'));
+                  },
+                  cancel() {
+                    cancelled += 1;
+                  },
+                }),
+                { status: 200, headers: { 'content-type': 'application/json' } }
+              );
+            }
+            return local.fetch(href, init);
+          },
+        });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          const pending = verifier.verify(token);
+          const settled = Promise.race([
+            pending.then(outcome => ({ outcome })),
+            new Promise<'stalled'>(resolve =>
+              setTimeout(() => resolve('stalled'), PROVIDER_FETCH_TIMEOUT_MS + 1)
+            ),
+          ]);
+          await vi.advanceTimersByTimeAsync(PROVIDER_FETCH_TIMEOUT_MS + 1);
+          expect(await settled).toEqual({
+            outcome: {
+              status: 'unavailable',
+              stage: endpoint === 'openid-configuration' ? 'discovery' : 'jwks',
+              outcome: 'timeout',
+            },
+          });
+          expect(stalledRequests).toBe(1);
+          expect(cancelled).toBe(1);
+          stall = false;
+          expect(await verifier.verify(token)).toMatchObject({
+            status: 'verified',
+            workload: 'fly-app',
+          });
+        } finally {
+          vi.useRealTimers();
+        }
+      }
+    );
+
+    it('cancels a stalled speculative canonical JWKS body read when discovery names another URI', async () => {
+      const { provider } = await fixture('production');
+      const token = await signToken(provider(FLY_ISSUER), FLY_CLAIMS);
+      const canonicalUrl = `${FLY_ISSUER}/.well-known/jwks`;
+      const customUrl = `${FLY_ISSUER}/.well-known/custom-jwks`;
+      let speculativeSignal: AbortSignal | null | undefined;
+      let cancelled = 0;
+      const verifier = new IdentityVerifier({
+        policies: policies.all(),
+        environment: 'production',
+        audience: STS_ISSUER,
+        fetch: async (input, init) => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          if (url === `${FLY_ISSUER}/.well-known/openid-configuration`) {
+            return Response.json({ issuer: FLY_ISSUER, jwks_uri: customUrl });
+          }
+          if (url === canonicalUrl) {
+            speculativeSignal = init?.signal;
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode('{'));
+                },
+                cancel() {
+                  cancelled += 1;
+                },
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } }
+            );
+          }
+          if (url === customUrl) return Response.json(provider(FLY_ISSUER).jwks);
+          return new Response('not found', { status: 404 });
+        },
+      });
+      expect(await verifier.verify(token)).toMatchObject({
+        status: 'verified',
+        workload: 'fly-app',
+      });
+      expect(speculativeSignal?.aborted).toBe(true);
+      await Promise.resolve();
+      expect(cancelled).toBe(1);
+    });
+
+    it('cancels a timed-out Vercel JWKS first-attempt body stream and retries cleanly', async () => {
+      const vercelIssuer = 'https://oidc.vercel.com/acme';
+      const vercelPolicies = loadPolicies({
+        'web.yaml': `
+workload: web
+environments: [production]
+identity:
+  kind: vercel-oidc
+  teamSlug: acme
+  teamId: team_Acme1
+  projectId: prj_Web1
+  projectName: acme-web
+  environments: [production]
+secrets: [APP_SECRET]
+`,
+      });
+      const provider = await createProvider(vercelIssuer, STS_ISSUER);
+      const token = await signToken(provider, {
+        sub: 'owner:acme:project:acme-web:environment:production',
+        owner: 'acme',
+        owner_id: 'team_Acme1',
+        project: 'acme-web',
+        project_id: 'prj_Web1',
+        environment: 'production',
+        act: { iat: Math.floor(Date.now() / 1000) - 60, aud: 'https://vercel.com/acme' },
+      });
+      const jwksUrl = `${vercelIssuer}/.well-known/jwks`;
+      let attempts = 0;
+      let cancelled = 0;
+      const verifier = new IdentityVerifier({
+        policies: vercelPolicies.all(),
+        environment: 'production',
+        audience: STS_ISSUER,
+        fetch: async input => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          expect(url).toBe(jwksUrl);
+          attempts += 1;
+          if (attempts === 1) {
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode('{'));
+                },
+                cancel() {
+                  cancelled += 1;
+                },
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } }
+            );
+          }
+          return Response.json(provider.jwks);
+        },
+      });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const pending = verifier.verify(token);
+        const settled = Promise.race([
+          pending.then(outcome => ({ outcome })),
+          new Promise<'stalled'>(resolve => setTimeout(() => resolve('stalled'), 5_000)),
+        ]);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await settled).toEqual({
+          outcome: {
+            status: 'verified',
+            workload: 'web',
+            provider: 'vercel',
+            attestationExp: expect.any(Number),
+            attestationIat: expect.any(Number),
+            run: null,
+          },
+        });
+        expect(attempts).toBe(2);
+        await Promise.resolve();
+        expect(cancelled).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });
 

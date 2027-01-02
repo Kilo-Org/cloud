@@ -1195,32 +1195,25 @@ export function detectRequiredInputModalities(body: unknown): MediaPartModality[
   if (!isRecord(body)) {
     return [];
   }
-  const found = new Set<MediaPartModality>();
-  walkModalityOnly(body, 0, 'body', found);
+  const metrics: MetricsCollector = { modalities: new Set<MediaPartModality>(), textChars: 0 };
+  walkBodyMetrics(body, 0, null, metrics);
 
-  if (found.size === 0) {
+  if (metrics.modalities.size === 0) {
     return [];
   }
 
-  return [...found].sort();
+  return [...metrics.modalities].sort();
 }
 
 // The role of a record in a request body. A key name means different things at
 // different levels, and the role picks the meaning.
-type ModalityRole = 'body' | 'message' | 'part';
+type ModalityRole = 'message' | 'part';
 
 type ModalityChildEntry = readonly [key: string, role: ModalityRole];
 
 // Child keys per role, with the role of the records each key holds. Stored as
 // fixed entries so each visited node does not allocate an Object.keys array.
 const MODALITY_CHILDREN: Record<ModalityRole, ReadonlyArray<ModalityChildEntry>> = {
-  body: [
-    ['messages', 'message'],
-    ['input', 'message'],
-    ['system', 'part'],
-    ['contents', 'message'],
-    ['systemInstruction', 'message'],
-  ],
   message: [
     ['content', 'part'],
     ['parts', 'part'],

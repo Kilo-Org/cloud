@@ -28,8 +28,11 @@ import type {
 import { mintApiToken, mintStreamTicket } from './auth.js';
 import { resolveFakeAdminToken } from './fake-llm-admin.js';
 import { createPredicateWaiterQueue } from './predicate-waiters.js';
-import { FAKE_SCOPE_MARKER_PREFIX, isFakeScopeToken } from './fake-llm-core.js';
-import type { FakeScenarioStatus } from './fake-llm-server.js';
+import {
+  FAKE_SCOPE_MARKER_PREFIX,
+  isFakeScopeToken,
+  type FakeScenarioStatus,
+} from './fake-llm-core.js';
 import { workerAccessHeaders } from './worker-access.js';
 import { localDriverToken, localFakeControlToken, usesLocalFixture } from './local-workload';
 import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';

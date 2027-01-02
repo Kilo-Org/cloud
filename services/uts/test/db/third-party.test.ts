@@ -2735,8 +2735,30 @@ describe('the broker exchange statement', () => {
       );
     };
 
-    const heldIntent = await seedHold('active');
+    // A prepared hold on an active account (not yet blocked) still fences every exchange.
+    const activeIntent = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+         batch_digest, state)
+       VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared')`,
+      [activeIntent, accountId]
+    );
     const deniedBefore = await deniedAudits();
+    for (const input of exchanges) {
+      await expect(grants.exchangeDelegated(input)).rejects.toMatchObject({
+        failure: 'retryable',
+        sqlState: '40001',
+      });
+    }
+    expect(await deniedAudits()).toBe(deniedBefore);
+    await abortHold(activeIntent);
+    for (const input of exchanges) {
+      await expect(
+        grants.exchangeDelegated({ ...input, subjectTokenId: randomUUID() })
+      ).resolves.toMatchObject({ outcome: 'issued' });
+    }
+
+    const heldIntent = await seedHold('active');
     for (const input of exchanges) {
       await expect(grants.exchangeDelegated(input)).rejects.toMatchObject({
         failure: 'retryable',

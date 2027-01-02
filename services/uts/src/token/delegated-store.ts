@@ -58,7 +58,8 @@ function accountLiveSql(authorityFenceChecked: boolean) {
 }
 
 function authorityHeldSql(input: DelegatedExchangeInput) {
-  if (input.orgId === null) return preparedHoldAccountMaskSql(account.status, account.id);
+  // A prepared hold fences every live row, including an active account whose removal has not
+  // blocked it yet; a row that began blocked is already non-live and stays terminally refused.
   return preparedHoldSql(input.accountId);
 }
 

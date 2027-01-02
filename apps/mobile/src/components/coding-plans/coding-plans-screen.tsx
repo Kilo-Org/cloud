@@ -59,9 +59,10 @@ function CodingPlanRow({
     subscription.billingPeriodDays === 30
       ? t('codingPlans.priceMonthly', { amount })
       : t('codingPlans.priceForDays', { amount, days: subscription.billingPeriodDays });
-  const formattedDate = formatDate(parseTimestamp(billingDate.date), locale, {
-    dateStyle: 'medium',
-  });
+  const billingDateTime = parseTimestamp(billingDate.date);
+  const formattedDate = Number.isFinite(billingDateTime.getTime())
+    ? formatDate(billingDateTime, locale, { dateStyle: 'medium' })
+    : '';
   const billingLabel = t(codingPlanBillingDateLabelKey(billingDate.kind));
   const attentionKey = codingPlanAttentionNoteKey(status);
   const attentionNote = attentionKey === null ? null : t(attentionKey, { date: formattedDate });

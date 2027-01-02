@@ -44,6 +44,10 @@
       "specifier": "../../tools/oxlint/no-date-parse/index.ts"
     },
     {
+      "name": "guarded-intl-date-format",
+      "specifier": "../../tools/oxlint/guarded-intl-date-format/index.ts"
+    },
+    {
       "name": "mobile-tap-target",
       "specifier": "../../tools/oxlint/mobile-tap-target/index.ts"
     },
@@ -447,6 +451,7 @@
     "validated-route-params/require-parsed-param": "error",
     "hermes-compat/no-es2023-array-methods": "error",
     "no-date-parse/no-date-parse": "error",
+    "guarded-intl-date-format/require-valid-date-guard": "error",
     "sheet-safe-area/require-bottom-inset": "error",
     "mobile-tap-target/no-subminimum-pressable-height": "error",
     "mobile-selectable-text/no-raw-selectable-text": "error",
@@ -619,6 +624,7 @@
         "anti-slop/no-unknown-returns": "off",
         "hermes-compat/no-es2023-array-methods": "off",
         "no-date-parse/no-date-parse": "off",
+        "guarded-intl-date-format/require-valid-date-guard": "off",
         "no-literal-copy/no-literal-copy": "off",
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",

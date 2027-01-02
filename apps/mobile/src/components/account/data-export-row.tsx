@@ -35,13 +35,15 @@ export function ExportRow({
   // other status and no retry here can move it along.
   const ready = dataExport.status === 'ready';
   const statusKey = lookup(STATUS_KEYS, dataExport.status) ?? 'common.failed';
+  const requestedAt = parseTimestamp(dataExport.requestedAt);
+  const requestedDate = Number.isFinite(requestedAt.getTime())
+    ? formatDate(requestedAt, i18n.language)
+    : '';
 
   return (
     <ConfigureRow
       icon={Archive}
-      title={t('profile.dataExport.requestedOn', {
-        date: formatDate(parseTimestamp(dataExport.requestedAt), i18n.language),
-      })}
+      title={t('profile.dataExport.requestedOn', { date: requestedDate })}
       subtitle={dataExport.failureMessage ?? t(statusKey)}
       subtitleNumberOfLines={2}
       trailing={

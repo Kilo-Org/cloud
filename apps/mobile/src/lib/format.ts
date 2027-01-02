@@ -106,6 +106,9 @@ export function formatDate(
   locale: string,
   options: Intl.DateTimeFormatOptions = {}
 ): string {
+  if (!Number.isFinite(date.getTime())) {
+    return '';
+  }
   return dateTimeFormat(locale, options).format(date);
 }
 
@@ -181,6 +184,9 @@ export function formatDeviceClock(
   locale: string,
   options: Intl.DateTimeFormatOptions
 ): string {
+  if (!Number.isFinite(date.getTime())) {
+    return '';
+  }
   const uses24hourClock = deviceUses24hourClock();
   const clockOptions: Intl.DateTimeFormatOptions =
     uses24hourClock === null ? options : { ...options, hourCycle: uses24hourClock ? 'h23' : 'h12' };
@@ -222,7 +228,11 @@ export function formatClockTime(date: Date, locale: string, timeZone?: string): 
 }
 
 export function formatCalendarDate(value: string, locale: string): string {
-  return dateTimeFormat(locale, { timeZone: 'UTC' }).format(new Date(`${value}T00:00:00Z`));
+  const date = new Date(`${value}T00:00:00Z`);
+  if (!Number.isFinite(date.getTime())) {
+    return '';
+  }
+  return dateTimeFormat(locale, { timeZone: 'UTC' }).format(date);
 }
 
 export function formatNumber(

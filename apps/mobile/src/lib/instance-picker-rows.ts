@@ -45,14 +45,15 @@ export function dedupeInstanceLabels(
     // eslint-disable-next-line typescript-eslint/no-misused-spread -- Preserve the existing code-point shortening boundary without splitting surrogate pairs.
     const branch = [...(sessionBranchLabel(instance.gitBranch) ?? '')];
     const displayBranch = branch.length > 20 ? `${branch.slice(0, 20).join('')}…` : branch.join('');
+    const startedAt = instance.startedAt === null ? null : parseTimestamp(instance.startedAt);
     const started =
-      instance.startedAt === null
-        ? ''
-        : `${i18n.t('codeReviewer.reviewDetail.started', { lng: locale })} ${formatDate(
-            parseTimestamp(instance.startedAt),
+      startedAt !== null && Number.isFinite(startedAt.getTime())
+        ? `${i18n.t('codeReviewer.reviewDetail.started', { lng: locale })} ${formatDate(
+            startedAt,
             locale,
             { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }
-          )}`;
+          )}`
+        : '';
     const displayFacts = [displayBranch, started].filter(Boolean).join(' · ');
     // Kind already has its own group. Compare only the facts the user can see,
     // including shortened branches and start times displayed to the minute.

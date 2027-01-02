@@ -173,20 +173,24 @@ export function FindingDetailsPanel({ finding, scope }: Readonly<FindingDetailsP
   // resolution date gets its own row and the SLA row stays with a finding that
   // still has a deadline.
   const dismissedAt = finding.status === 'ignored' ? parseTimestamp(finding.updated_at) : null;
+  const dismissedAtLabel =
+    dismissedAt !== null && Number.isFinite(dismissedAt.getTime())
+      ? formatDate(dismissedAt, i18n.language)
+      : null;
   const dateRows: FindingDateRow[] = [
     {
       key: 'detected',
       label: t('securityAgent.findingDetails.detected'),
       value: timeAgo(parseTimestamp(finding.first_detected_at), undefined, now),
     },
-    ...(dismissedAt
+    ...(dismissedAtLabel !== null
       ? [
           {
             key: 'dismissed',
             label: supersedingFindingId
               ? t('securityAgent.findingDetails.supersededOn')
               : t('securityAgent.findingDetails.dismissedOn'),
-            value: formatDate(dismissedAt, i18n.language),
+            value: dismissedAtLabel,
           },
         ]
       : [

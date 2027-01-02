@@ -125,6 +125,16 @@ function ChatDetailsSheetBody({
   const onDeviceOnly =
     usages.length === 0 ? onDevice : usages.every(one => chatTargetKind(one.model) === 'local');
   const variants = modelOptions.find(one => one.id === model)?.variants ?? [];
+  const createdAt = record.createdAt === null ? null : parseTimestamp(record.createdAt);
+  const createdAtLabel =
+    createdAt !== null && Number.isFinite(createdAt.getTime())
+      ? formatDate(createdAt, i18n.language, DATE_TIME)
+      : null;
+  const updatedAt = record.updatedAt === null ? null : parseTimestamp(record.updatedAt);
+  const updatedAtLabel =
+    updatedAt !== null && Number.isFinite(updatedAt.getTime())
+      ? formatDate(updatedAt, i18n.language, DATE_TIME)
+      : null;
 
   return (
     <SessionPageSheet visible={visible} onClose={onClose} onDismiss={onDismiss} dismissible>
@@ -285,18 +295,14 @@ function ChatDetailsSheetBody({
         />
 
         <View className="gap-4">
-          {record.createdAt === null ? null : (
+          {createdAtLabel === null ? null : (
             <Row label={t('codeReviewer.reviewDetail.created')}>
-              <Text className="text-base font-medium text-foreground">
-                {formatDate(parseTimestamp(record.createdAt), i18n.language, DATE_TIME)}
-              </Text>
+              <Text className="text-base font-medium text-foreground">{createdAtLabel}</Text>
             </Row>
           )}
-          {record.updatedAt === null ? null : (
+          {updatedAtLabel === null ? null : (
             <Row label={t('common.updated')}>
-              <Text className="text-base font-medium text-foreground">
-                {formatDate(parseTimestamp(record.updatedAt), i18n.language, DATE_TIME)}
-              </Text>
+              <Text className="text-base font-medium text-foreground">{updatedAtLabel}</Text>
             </Row>
           )}
         </View>

@@ -24,6 +24,10 @@ export function CreditExpiryNote({
   if (!nextExpiry) {
     return emptyMessage ? <Text variant="caption">{emptyMessage}</Text> : null;
   }
+  const expiryDate = parseTimestamp(nextExpiry.expiryDate);
+  const expiryLabel = Number.isFinite(expiryDate.getTime())
+    ? formatDate(expiryDate, i18n.language, { timeZone: 'UTC' })
+    : '';
 
   return (
     <Text variant="caption">
@@ -34,9 +38,7 @@ export function CreditExpiryNote({
             isolateLtrBidiText(
               formatPrefixedMoney(fromMicrodollars(nextExpiry.balanceMicrodollars), i18n.language)
             ),
-          date: formatDate(parseTimestamp(nextExpiry.expiryDate), i18n.language, {
-            timeZone: 'UTC',
-          }),
+          date: expiryLabel,
         })
       )}
     </Text>

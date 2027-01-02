@@ -281,15 +281,21 @@ export function SessionComputeSectionView({
 function ComputeRunRow({ run }: Readonly<{ run: SessionComputeRun }>) {
   const locale = i18n.language;
   const start = parseTimestamp(run.startedAt);
+  const startValid = Number.isFinite(start.getTime());
   const stopped = isComputeRunActive(run) ? null : parseTimestamp(run.stoppedAt);
   const end =
-    stopped === null ? i18n.t('cloudAgent.compute.now') : formatClockTime(stopped, locale);
+    stopped === null || !Number.isFinite(stopped.getTime())
+      ? i18n.t('cloudAgent.compute.now')
+      : formatClockTime(stopped, locale);
   const today = formatDate(new Date(), locale, { dateStyle: 'short' });
-  const startDay = formatDate(start, locale, { dateStyle: 'short' });
-  const startLabel =
-    startDay === today
-      ? formatClockTime(start, locale)
-      : `${formatDate(start, locale, { month: 'short', day: 'numeric' })} ${formatClockTime(start, locale)}`;
+  const startDay = startValid ? formatDate(start, locale, { dateStyle: 'short' }) : '';
+  let startLabel = '';
+  if (startValid) {
+    startLabel =
+      startDay === today
+        ? formatClockTime(start, locale)
+        : `${formatDate(start, locale, { month: 'short', day: 'numeric' })} ${formatClockTime(start, locale)}`;
+  }
 
   return (
     <View className="flex-row items-baseline justify-between gap-3">

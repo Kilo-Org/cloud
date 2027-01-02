@@ -140,6 +140,16 @@ export function KiloPassManagementSections({
     );
   };
 
+  const scheduledChangeDate =
+    scheduledChange === null ? null : parseTimestamp(scheduledChange.effectiveAt);
+  const scheduledChangeDateLabel =
+    scheduledChangeDate !== null && Number.isFinite(scheduledChangeDate.getTime())
+      ? formatDate(scheduledChangeDate, i18n.language, {
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+        })
+      : '';
   const confirmCancelScheduledChange = () => {
     Alert.alert(
       t('kiloPass.manage.cancelScheduledChange'),
@@ -190,11 +200,7 @@ export function KiloPassManagementSections({
           <Text variant="caption">
             {t('kiloPass.manage.scheduledChangeSummary', {
               plan: kiloPassPlanLabel(scheduledChange.toTier, scheduledChange.toCadence),
-              date: formatDate(parseTimestamp(scheduledChange.effectiveAt), i18n.language, {
-                year: 'numeric',
-                month: 'short',
-                day: 'numeric',
-              }),
+              date: scheduledChangeDateLabel,
             })}
           </Text>
           <Button

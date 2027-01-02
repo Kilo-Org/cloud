@@ -489,15 +489,17 @@ export const ModelPickerOptionRow = memo(function ModelPickerOptionRow({
   // selected-model label stays without it: the picker row is where the fact
   // matters.
   const name = autoModelLabel(option.displayId, option.name);
-  const retirementNote = option.retires_on
-    ? t('common.modelRetires', {
-        date: formatDate(new Date(`${option.retires_on}T00:00:00Z`), i18n.language, {
-          month: 'short',
-          day: 'numeric',
-          timeZone: 'UTC',
-        }),
-      })
-    : undefined;
+  const retirementDate = option.retires_on ? new Date(`${option.retires_on}T00:00:00Z`) : null;
+  const retirementNote =
+    retirementDate !== null && Number.isFinite(retirementDate.getTime())
+      ? t('common.modelRetires', {
+          date: formatDate(retirementDate, i18n.language, {
+            month: 'short',
+            day: 'numeric',
+            timeZone: 'UTC',
+          }),
+        })
+      : undefined;
   // The name may already state the fact ("… (free)", "Auto Free" in every
   // locale), so the badge and its accessibility phrase only render when it
   // does not. The free Auto model is decided by id too: nine catalogs name it

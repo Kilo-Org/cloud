@@ -12,11 +12,33 @@ export default {
     const activeGoals = new Set();
     const lifetime = new AbortController();
     const iterator = ctx.event.subscribe()[Symbol.asyncIterator]();
+    let cleaned = false;
+    let closed = false;
+    const closeIterator = () => {
+      if (closed) return;
+      closed = true;
+      try {
+        const closing = iterator.return?.();
+        if (closing && typeof closing.then === 'function') closing.catch(() => undefined);
+      } catch {
+        // Ignore iterator cleanup failures after the subscription ends.
+      }
+    };
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      lifetime.abort();
+      closeIterator();
+    };
     void (async () => {
       try {
         while (!lifetime.signal.aborted) {
           const next = await iterator.next();
-          if (lifetime.signal.aborted || next.done) break;
+          if (lifetime.signal.aborted) break;
+          if (next.done) {
+            console.error('Cloud wakeup event subscription failed.');
+            break;
+          }
           const event = next.value;
           if (event.type !== 'rpc.opencode.goal.changed') continue;
           const { sessionID, goal } = event.data;
@@ -24,7 +46,10 @@ export default {
           else activeGoals.delete(sessionID);
         }
       } catch {
-        if (!lifetime.signal.aborted) console.error('Cloud wakeup event subscription failed.');
+        if (!lifetime.signal.aborted) {
+          console.error('Cloud wakeup event subscription failed.');
+          closeIterator();
+        }
       }
     })();
 
@@ -89,17 +114,6 @@ export default {
         });
       }
     });
-    let cleaned = false;
-    return () => {
-      if (cleaned) return;
-      cleaned = true;
-      lifetime.abort();
-      try {
-        const closing = iterator.return?.();
-        if (closing && typeof closing.then === 'function') closing.catch(() => undefined);
-      } catch {
-        // Ignore iterator cleanup failures after intentional disposal.
-      }
-    };
+    return cleanup;
   },
 };

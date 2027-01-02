@@ -713,6 +713,71 @@ it('reports an unexpected wakeup event subscription failure without private payl
   }
 });
 
+it('closes the wakeup event subscription when a malformed event throws outside cleanup', async () => {
+  const errors: unknown[][] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => errors.push(args);
+  let returnCalls = 0;
+  let cleanup: (() => void) | undefined;
+  try {
+    cleanup = await setupPlugin({
+      [Symbol.asyncIterator]() {
+        let delivered = false;
+        return {
+          async next() {
+            if (!delivered) {
+              delivered = true;
+              return {
+                done: false,
+                value: { type: 'rpc.opencode.goal.changed', data: null },
+              };
+            }
+            return { done: true, value: undefined };
+          },
+          async return() {
+            returnCalls += 1;
+            return { done: true, value: undefined };
+          },
+        };
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(errors).toEqual([['Cloud wakeup event subscription failed.']]);
+    expect(returnCalls).toBe(1);
+    cleanup();
+    cleanup?.();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(returnCalls).toBe(1);
+    expect(errors).toEqual([['Cloud wakeup event subscription failed.']]);
+  } finally {
+    console.error = original;
+    cleanup?.();
+  }
+});
+
+it('reports an unexpected end of the wakeup event subscription stream', async () => {
+  const errors: unknown[][] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => errors.push(args);
+  let cleanup: (() => void) | undefined;
+  try {
+    cleanup = await setupPlugin({
+      [Symbol.asyncIterator]() {
+        return {
+          async next() {
+            return { done: true, value: undefined };
+          },
+        };
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(errors).toEqual([['Cloud wakeup event subscription failed.']]);
+  } finally {
+    console.error = original;
+    cleanup?.();
+  }
+});
+
 it('closes an idle wakeup event subscription promptly on cleanup and stays idempotent', async () => {
   const errors: unknown[][] = [];
   const original = console.error;

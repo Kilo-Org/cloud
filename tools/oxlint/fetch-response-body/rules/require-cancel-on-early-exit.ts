@@ -59,7 +59,7 @@ type ConsumeSummary = {
 
 type TypeDeclarationEnvironment = {
   declarations: Map<string, Node[]>;
-  classes: { start: number; end: number; members: Map<string, Node> }[];
+  classes: { start: number; end: number; node: Node; members: Map<string, Node> }[];
 };
 
 const typeEnvironments = new WeakMap<SourceCode, TypeDeclarationEnvironment>();
@@ -295,11 +295,15 @@ function isInjectedFetchTypeNode(node: Node): boolean {
   return false;
 }
 
-function typeAnnotationNode(identifier: ESTree.Identifier): Node | null {
-  const annotation = (identifier as { typeAnnotation?: unknown }).typeAnnotation;
+function nodeTypeAnnotation(node: Node): Node | null {
+  const annotation = (node as { typeAnnotation?: unknown }).typeAnnotation;
   if (!isNode(annotation)) return null;
   const typeNode = (annotation as { typeAnnotation?: unknown }).typeAnnotation;
   return isNode(typeNode) ? typeNode : null;
+}
+
+function typeAnnotationNode(identifier: ESTree.Identifier): Node | null {
+  return nodeTypeAnnotation(identifier);
 }
 
 function variableHasMatchingType(variable: Variable, matches: (node: Node) => boolean): boolean {
@@ -359,14 +363,43 @@ function variableDeclaredTypeNode(variable: Variable): Node | null {
 function parameterPropertyMember(parameter: Node): { name: string; type: Node } | null {
   if (parameter.type !== 'TSParameterProperty') return null;
   const inner = (parameter as { parameter?: unknown }).parameter;
-  if (!isNode(inner) || inner.type !== 'Identifier') return null;
-  const identifier = inner as ESTree.Identifier;
-  const typeNode = typeAnnotationNode(identifier);
+  if (!isNode(inner)) return null;
+  let target = inner;
+  if (target.type === 'AssignmentPattern') {
+    const left = (target as { left?: unknown }).left;
+    if (!isNode(left)) return null;
+    target = left;
+  }
+  if (target.type !== 'Identifier') return null;
+  const typeNode =
+    nodeTypeAnnotation(target) ?? (target === inner ? null : nodeTypeAnnotation(inner));
   if (typeNode === null) return null;
-  return { name: identifier.name, type: typeNode };
+  return { name: target.name, type: typeNode };
 }
 
-function classMemberTypeNode(classNode: Node, propertyName: string): Node | null {
+function classHeritageTypeName(superClass: Node): string | null {
+  if (superClass.type === 'Identifier') return superClass.name;
+  if (superClass.type === 'MemberExpression') {
+    return memberPropertyName(superClass as ESTree.MemberExpression);
+  }
+  const superClassType: string = superClass.type;
+  if (
+    superClassType === 'TSInstantiationExpression' ||
+    superClassType === 'TSExpressionWithTypeArguments'
+  ) {
+    const typed = superClass as { expression?: unknown; typeName?: unknown };
+    const expression = typed.expression ?? typed.typeName;
+    return isNode(expression) ? classHeritageTypeName(expression) : null;
+  }
+  return null;
+}
+
+function classMemberTypeNode(
+  classNode: Node,
+  propertyName: string,
+  sourceCode: SourceCode,
+  visited: ReadonlySet<string> = new Set()
+): Node | null {
   const body = (classNode as { body?: unknown }).body;
   if (!isNode(body) || body.type !== 'ClassBody') return null;
   const members = (body as { body?: unknown }).body;
@@ -403,6 +436,18 @@ function classMemberTypeNode(classNode: Node, propertyName: string): Node | null
       const memberInfo = parameterPropertyMember(param);
       if (memberInfo !== null && memberInfo.name === propertyName) return memberInfo.type;
     }
+  }
+  const superClass = (classNode as { superClass?: unknown }).superClass;
+  if (!isNode(superClass)) return null;
+  const name = classHeritageTypeName(superClass);
+  if (name === null || visited.has(name)) return null;
+  const declarations = typeEnvironments.get(sourceCode)?.declarations.get(name);
+  if (declarations === undefined) return null;
+  const nextVisited = new Set(visited);
+  nextVisited.add(name);
+  for (const declaration of declarations) {
+    const propertyType = typeNodePropertyType(declaration, propertyName, sourceCode, nextVisited);
+    if (propertyType !== null) return propertyType;
   }
   return null;
 }
@@ -474,7 +519,7 @@ function collectTypeEnvironment(program: Node): TypeDeclarationEnvironment {
           }
         }
       }
-      classes.push({ start: startOf(node), end: endOf(node), members });
+      classes.push({ start: startOf(node), end: endOf(node), node, members });
     }
     for (const child of childNodes(node)) visit(child);
   };
@@ -571,7 +616,7 @@ function typeNodeHasFetchProperty(
     });
   }
   if (typed.type === 'ClassDeclaration' || typed.type === 'ClassExpression') {
-    const memberType = classMemberTypeNode(node, propertyName);
+    const memberType = classMemberTypeNode(node, propertyName, sourceCode, visited);
     return memberType !== null && isInjectedFetchTypeNode(memberType);
   }
   if (typed.type === 'TSTypeReference') {
@@ -663,7 +708,7 @@ function typeNodePropertyType(
     return null;
   }
   if (typed.type === 'ClassDeclaration' || typed.type === 'ClassExpression') {
-    return classMemberTypeNode(node, propertyName);
+    return classMemberTypeNode(node, propertyName, sourceCode, visited);
   }
   if (typed.type === 'TSTypeReference') {
     const name = referenceTypeName(node);
@@ -706,6 +751,8 @@ function thisMemberTypeNode(
     if (position < classInfo.start || position >= classInfo.end) continue;
     const memberType = classInfo.members.get(propertyName);
     if (memberType !== undefined) return memberType;
+    const inheritedType = classMemberTypeNode(classInfo.node, propertyName, sourceCode);
+    if (inheritedType !== null) return inheritedType;
   }
   return null;
 }
@@ -1083,36 +1130,65 @@ function containsConsumeOrCancel(
 type FlowSummary = {
   normal: boolean;
   break: boolean;
+  breaks: ReadonlySet<string>;
   continue: boolean;
+  continues: ReadonlySet<string>;
 };
 
-const NORMAL_FLOW: FlowSummary = { normal: true, break: false, continue: false };
+const NORMAL_FLOW: FlowSummary = {
+  normal: true,
+  break: false,
+  breaks: new Set(),
+  continue: false,
+  continues: new Set(),
+};
+
+function mergeFlowLabels(
+  left: ReadonlySet<string>,
+  right: ReadonlySet<string>
+): ReadonlySet<string> {
+  if (left.size === 0) return new Set(right);
+  if (right.size === 0) return new Set(left);
+  return new Set([...left, ...right]);
+}
 
 function mergeFlows(left: FlowSummary, right: FlowSummary): FlowSummary {
   return {
     normal: left.normal || right.normal,
     break: left.break || right.break,
+    breaks: mergeFlowLabels(left.breaks, right.breaks),
     continue: left.continue || right.continue,
+    continues: mergeFlowLabels(left.continues, right.continues),
   };
 }
 
 function statementsFlow(statements: readonly Node[]): FlowSummary {
   let normal = true;
   let canBreak = false;
+  let breaks: ReadonlySet<string> = new Set();
   let canContinue = false;
+  let continues: ReadonlySet<string> = new Set();
   for (const statement of statements) {
     if (!normal) break;
     const summary = statementFlow(statement);
     canBreak ||= summary.break;
+    breaks = mergeFlowLabels(breaks, summary.breaks);
     canContinue ||= summary.continue;
+    continues = mergeFlowLabels(continues, summary.continues);
     normal = summary.normal;
   }
-  return { normal, break: canBreak, continue: canContinue };
+  return { normal, break: canBreak, breaks, continue: canContinue, continues };
 }
 
 function blockAlwaysExits(block: ESTree.BlockStatement): boolean {
   const flow = statementsFlow(block.body);
-  return !flow.normal && !flow.break && !flow.continue;
+  return (
+    !flow.normal &&
+    !flow.break &&
+    flow.breaks.size === 0 &&
+    !flow.continue &&
+    flow.continues.size === 0
+  );
 }
 
 function switchFlow(statement: ESTree.SwitchStatement): FlowSummary {
@@ -1121,17 +1197,21 @@ function switchFlow(statement: ESTree.SwitchStatement): FlowSummary {
   const hasDefault = cases.some(clause => clause.test === null);
   let normal = !hasDefault;
   let canContinue = false;
+  let breaks: ReadonlySet<string> = new Set();
+  let continues: ReadonlySet<string> = new Set();
   for (let index = 0; index < cases.length; index += 1) {
     let reachesNext = true;
     for (let cursor = index; cursor < cases.length && reachesNext; cursor += 1) {
       const summary = statementsFlow(cases[cursor]?.consequent ?? []);
       if (summary.break) normal = true;
       if (summary.continue) canContinue = true;
+      breaks = mergeFlowLabels(breaks, summary.breaks);
+      continues = mergeFlowLabels(continues, summary.continues);
       reachesNext = summary.normal;
     }
     if (reachesNext) normal = true;
   }
-  return { normal, break: false, continue: canContinue };
+  return { normal, break: false, breaks, continue: canContinue, continues };
 }
 
 function tryStatementFlow(statement: ESTree.TryStatement): FlowSummary {
@@ -1145,7 +1225,13 @@ function tryStatementFlow(statement: ESTree.TryStatement): FlowSummary {
   return {
     normal: beforeFinalizer.normal && finalizer.normal,
     break: finalizer.break || (beforeFinalizer.break && finalizer.normal),
+    breaks: finalizer.normal
+      ? mergeFlowLabels(beforeFinalizer.breaks, finalizer.breaks)
+      : finalizer.breaks,
     continue: finalizer.continue || (beforeFinalizer.continue && finalizer.normal),
+    continues: finalizer.normal
+      ? mergeFlowLabels(beforeFinalizer.continues, finalizer.continues)
+      : finalizer.continues,
   };
 }
 
@@ -1153,11 +1239,33 @@ function statementFlow(statement: Node): FlowSummary {
   switch (statement.type) {
     case 'ReturnStatement':
     case 'ThrowStatement':
-      return { normal: false, break: false, continue: false };
-    case 'BreakStatement':
-      return { normal: false, break: true, continue: false };
-    case 'ContinueStatement':
-      return { normal: false, break: false, continue: true };
+      return {
+        normal: false,
+        break: false,
+        breaks: new Set(),
+        continue: false,
+        continues: new Set(),
+      };
+    case 'BreakStatement': {
+      const label = statement.label?.name;
+      return {
+        normal: false,
+        break: label === undefined,
+        breaks: label === undefined ? new Set() : new Set([label]),
+        continue: false,
+        continues: new Set(),
+      };
+    }
+    case 'ContinueStatement': {
+      const label = statement.label?.name;
+      return {
+        normal: false,
+        break: false,
+        breaks: new Set(),
+        continue: label === undefined,
+        continues: label === undefined ? new Set() : new Set([label]),
+      };
+    }
     case 'BlockStatement':
       return statementsFlow(statement.body);
     case 'IfStatement':
@@ -1169,8 +1277,19 @@ function statementFlow(statement: Node): FlowSummary {
     case 'TryStatement':
       return tryStatementFlow(statement);
     case 'LabeledStatement': {
+      const label = statement.label.name;
       const body = statementFlow(statement.body);
-      return { normal: body.normal || body.break, break: false, continue: body.continue };
+      const breaks = new Set(body.breaks);
+      const absorbsBreak = breaks.delete(label);
+      const continues = new Set(body.continues);
+      const absorbsContinue = continues.delete(label);
+      return {
+        normal: body.normal || absorbsBreak,
+        break: body.break,
+        breaks,
+        continue: body.continue || absorbsContinue,
+        continues,
+      };
     }
     default:
       return NORMAL_FLOW;

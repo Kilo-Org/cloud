@@ -600,3 +600,57 @@ export async function interfaceExtendsFetchEarlyReturn() {
   if (flag) return { ok: false }; // reported
   return response;
 }
+
+function maybeWrapLabeledBreak(response: Response, mode: string): Response | undefined {
+  outer: {
+    switch (mode) {
+      case 'skip':
+        break outer;
+      default:
+        return new Response(response.body);
+    }
+    return new Response(response.body);
+  }
+}
+
+export async function labeledBreakWrappingHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (flag) return maybeWrapLabeledBreak(response, mode); // reported
+  return response;
+}
+
+class BaseFetchClient {
+  githubFetch: typeof fetch = fetch;
+}
+
+class ExtendedFetchClient extends BaseFetchClient {}
+
+export async function classExtendsFetchEarlyReturn(client: ExtendedFetchClient) {
+  const response = await client.githubFetch(url);
+  if (flag) return { ok: false }; // reported
+  return response;
+}
+
+class ExtendedThisFetchClient extends BaseFetchClient {
+  async request() {
+    const response = await this.githubFetch(url);
+    if (flag) return { ok: false }; // reported
+    return response;
+  }
+}
+
+class DefaultConstructorFetchClient {
+  constructor(private readonly githubFetch: typeof fetch = fetch) {}
+
+  async request() {
+    const response = await this.githubFetch(url);
+    if (flag) return { ok: false }; // reported
+    return response;
+  }
+}
+
+export async function defaultConstructorFetchEarlyReturn(client: DefaultConstructorFetchClient) {
+  const response = await client.githubFetch(url);
+  if (flag) return { ok: false }; // reported
+  return response;
+}

@@ -728,3 +728,49 @@ export async function interfaceExtendsFetchCancel() {
   }
   return response;
 }
+
+function wrapAfterLabeledBreak(response: Response, mode: string): Response {
+  outer: {
+    switch (mode) {
+      case 'skip':
+        break outer;
+      default:
+        return new Response(response.body);
+    }
+  }
+  return new Response(response.body);
+}
+
+export async function labeledBreakFallbackWrappingHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (flag) return wrapAfterLabeledBreak(response, mode);
+  return response;
+}
+
+class BaseCancelFetchClient {
+  githubFetch: typeof fetch = fetch;
+}
+
+class ExtendedCancelFetchClient extends BaseCancelFetchClient {}
+
+export async function classExtendsFetchCancel(client: ExtendedCancelFetchClient) {
+  const response = await client.githubFetch(url);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: false };
+  }
+  return response;
+}
+
+class DefaultConstructorCancelFetchClient {
+  constructor(private readonly githubFetch: typeof fetch = fetch) {}
+
+  async request() {
+    const response = await this.githubFetch(url);
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return { ok: false };
+    }
+    return response;
+  }
+}

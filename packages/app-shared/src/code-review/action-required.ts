@@ -60,6 +60,8 @@ export const REPOSITORY_CLONE_TIMEOUT_MESSAGE = 'Repository clone timed out';
 
 const GITLAB_CODE_REVIEW_PROJECT_ACCESS_TOKEN_FRAGMENT =
   'Cannot create Project Access Token for GitLab code review';
+const GITLAB_CODE_REVIEW_PROJECT_ACCESS_TOKEN_FAILURE_FRAGMENT =
+  'Failed to create Project Access Token for GitLab code review on';
 const GITLAB_INSUFFICIENT_PROJECT_ACCESS_TOKEN_FRAGMENT =
   'Insufficient permissions to create Project Access Token';
 // Legacy producer wording: kept as a prefix so older and in-flight payloads
@@ -124,6 +126,11 @@ export function isSelectedModelUnavailableMessage(message?: string | null): bool
   return message ? normalizedIncludes(message, SELECTED_MODEL_UNAVAILABLE_MESSAGE) : false;
 }
 
+// Matches only a structured JSON `error_type` field (optionally whitespace-padded
+// and with JSON-escaped quotes for nested payloads), never a bare substring.
+const PROVIDER_NOT_ALLOWED_ERROR_TYPE_PATTERN =
+  /(?:^|[{,\s])\\?"error_type\\?"\s*:\s*\\?"provider_not_allowed\\?"/;
+
 export function isSelectedModelActionRequiredMessage(message?: string | null): boolean {
   if (!message) return false;
 
@@ -132,7 +139,7 @@ export function isSelectedModelActionRequiredMessage(message?: string | null): b
     normalized.includes(SELECTED_MODEL_UNAVAILABLE_MESSAGE.toLowerCase()) ||
     normalized.includes(REQUESTED_MODEL_NOT_ALLOWED_FOR_TEAM_MESSAGE.toLowerCase()) ||
     normalized.includes(REQUESTED_MODEL_NOT_ALLOWED_FOR_TEAM_LEGACY_FRAGMENT) ||
-    normalized.includes('provider_not_allowed') ||
+    PROVIDER_NOT_ALLOWED_ERROR_TYPE_PATTERN.test(normalized) ||
     normalized.includes(NO_ELIGIBLE_PROVIDER_CAN_SERVE_SELECTED_MODEL_MESSAGE.toLowerCase()) ||
     normalized.includes('no allowed providers are specified.') ||
     normalized.includes('no allowed providers are available for the selected model.') ||
@@ -199,6 +206,13 @@ export function classifyCodeReviewActionRequiredFailure(
       isGitLabProjectAccessTokenGroupPlanRefusalMessage(stripped))
   ) {
     return 'gitlab_project_access_required';
+  }
+
+  if (
+    normalized.includes(GITLAB_CODE_REVIEW_PROJECT_ACCESS_TOKEN_FAILURE_FRAGMENT.toLowerCase()) ||
+    normalized.includes(GITLAB_CODE_REVIEW_PROJECT_ACCESS_TOKEN_FRAGMENT.toLowerCase())
+  ) {
+    return null;
   }
 
   if (

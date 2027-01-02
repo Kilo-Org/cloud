@@ -237,4 +237,58 @@ describe('action-required failure contract', () => {
       )
     ).toBe(true);
   });
+
+  it('matches provider_not_allowed only as a structured JSON error_type field', () => {
+    expect(
+      isSelectedModelActionRequiredMessage(
+        '{"error_type": "provider_not_allowed", "message": "Not allowed"}'
+      )
+    ).toBe(true);
+    expect(
+      isSelectedModelActionRequiredMessage(
+        'Not Found: {\\"error_type\\":\\"provider_not_allowed\\"}'
+      )
+    ).toBe(true);
+    expect(isSelectedModelActionRequiredMessage('gitlab/group/provider_not_allowed')).toBe(false);
+    expect(isSelectedModelActionRequiredMessage('"provider_not_allowed"')).toBe(false);
+    expect(isSelectedModelActionRequiredMessage('"error_type":"provider_not_allowed_extra"')).toBe(
+      false
+    );
+  });
+
+  it('keeps GitLab token failures with provider_not_allowed paths unclassified', () => {
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/provider_not_allowed. Error: 502 Bad Gateway'
+      )
+    ).toBeNull();
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/provider_not_allowed. Error: No eligible provider can serve the selected model.'
+      )
+    ).toBeNull();
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'GitLab code review requires platform_project_id. Review 1 for owner/provider_not_allowed is missing this field.'
+      )
+    ).toBeNull();
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        buildGitLabReviewProjectAccessTokenMaintainerRoleMessage(
+          'owner/provider_not_allowed',
+          'denied'
+        )
+      )
+    ).toBe('gitlab_project_access_required');
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        buildGitLabProjectAccessTokenGroupPlanMessage('owner/provider_not_allowed')
+      )
+    ).toBe('gitlab_project_access_required');
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        buildGitLabProjectAccessTokenDisabledMessage('owner/provider_not_allowed')
+      )
+    ).toBe('gitlab_project_access_required');
+  });
 });

@@ -93,6 +93,20 @@ function createMemoryRefundStore(): ServiceFeeRefundAssessmentStore {
       ) {
         throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
       }
+      if (
+        options?.expectedRefunds !== undefined &&
+        (existing.refundedProductMinor !== options.expectedRefunds.refundedProductMinor ||
+          existing.refundedFeeMinor !== options.expectedRefunds.refundedFeeMinor ||
+          existing.refundedGrossMinor !== options.expectedRefunds.refundedGrossMinor)
+      ) {
+        throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
+      }
+      if (
+        options?.expectedSettledAt !== undefined &&
+        existing.settledAt !== options.expectedSettledAt
+      ) {
+        throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
+      }
       const next = {
         ...existing,
         ...patch,
@@ -1252,9 +1266,11 @@ describe('observeServiceFeeChargeRefunded', () => {
       now: ACTIVATION,
     });
     expect(deferred).toMatchObject({
-      refundedProductMinor: 0,
-      refundedFeeMinor: 0,
+      refundedGrossMinor: 10_500,
+      refundedProductMinor: 10_000,
+      refundedFeeMinor: 500,
     });
+    expect(deferred.metadata).toEqual({});
   });
 
   test('captures non-integer pre-settlement credit-note amounts without dropping the ledger entry', async () => {
@@ -1880,5 +1896,131 @@ describe('isServiceFeeOnlyRefundedCharge', () => {
     expect(result.status).toBe('ignored');
     expect(result.refundedGrossMinor).toBe(100);
     expect(result.assessment?.refundedGrossMinor).toBe(100);
+  });
+
+  test('settled charge refund retries keep the larger persisted gross', async () => {
+    const store = createMemoryRefundStore();
+    await persistSettledAssessment(store);
+    await store.update(ASSESSMENT_KEY, { refundedGrossMinor: 3_000 });
+
+    const result = await observeServiceFeeChargeRefunded({
+      store,
+      charge: charge({
+        amount_refunded: 2_000,
+        refunds: { data: [], has_more: false },
+      }),
+      deps: { sendAlert: jest.fn(async () => undefined) },
+    });
+
+    expect(result.status).toBe('unresolved');
+    expect(result.assessment?.refundedGrossMinor).toBe(3_000);
+  });
+
+  test('pre-settlement credit-note overlap survives delayed complete updates and missing refund amounts', async () => {
+    const store = createMemoryRefundStore();
+    await persistChargedAssessment(store);
+    await expect(
+      observeServiceFeeChargeRefunded({
+        store,
+        charge: charge({
+          amount_refunded: 2_000,
+          refunds: { data: [], has_more: false },
+        }),
+      })
+    ).rejects.toBeInstanceOf(ServiceFeeObservationNotReadyError);
+
+    const note = creditNote({
+      id: 'cn_overlap',
+      lines: [creditNoteLine('cnli_overlap', PRODUCT_LINE_ID, 2_000)],
+    });
+    const noteWithLinkedRefund = {
+      ...note,
+      refunds: [{ amount_refunded: undefined }],
+    };
+    await expect(
+      observeServiceFeeCreditNote({ store, creditNote: noteWithLinkedRefund })
+    ).rejects.toBeInstanceOf(ServiceFeeObservationNotReadyError);
+    let record = await store.findByAssessmentKey(ASSESSMENT_KEY);
+    expect(record?.metadata.pre_settlement_credit_note_refunds?.cn_overlap).toMatchObject({
+      grossMinor: 2_000,
+      productMinor: 2_000,
+      chargeRefundedMinor: 2_000,
+    });
+
+    await expect(observeServiceFeeCreditNote({ store, creditNote: note })).rejects.toBeInstanceOf(
+      ServiceFeeObservationNotReadyError
+    );
+    record = await store.findByAssessmentKey(ASSESSMENT_KEY);
+    expect(record?.metadata.pre_settlement_credit_note_refunds?.cn_overlap).toMatchObject({
+      grossMinor: 2_000,
+      productMinor: 2_000,
+      chargeRefundedMinor: 2_000,
+    });
+
+    const result = await settleTrustedAutoTopUpInvoice({
+      invoice: {
+        id: INVOICE_ID,
+        amount_paid: 10_500,
+        created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+        metadata: {
+          serviceFeeAssessmentKey: ASSESSMENT_KEY,
+          serviceFeePrincipalMinor: '10000',
+        },
+        status_transitions: {
+          finalized_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          marked_uncollectible_at: null,
+          paid_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          voided_at: null,
+        },
+        customer: 'cus_1',
+      },
+      chargeId: CHARGE_ID,
+      kiloUserId: 'user_1',
+      flow: 'personal_auto_top_up',
+      deps: { store },
+    });
+    expect(result).toMatchObject({
+      shouldCredit: true,
+      principalMinor: 8_000,
+      chargedFeeMinor: 500,
+      grossPaidMinor: 10_500,
+    });
+  });
+
+  test('authoritative credit-note list preserves ledger entries committed after its snapshot', async () => {
+    const store = createMemoryRefundStore();
+    await persistChargedAssessment(store);
+    const first = creditNote({
+      id: 'cn_committed_first',
+      lines: [creditNoteLine('cnli_committed_first', PRODUCT_LINE_ID, 2_000)],
+    });
+    await expect(observeServiceFeeCreditNote({ store, creditNote: first })).rejects.toBeInstanceOf(
+      ServiceFeeObservationNotReadyError
+    );
+
+    const second = creditNote({
+      id: 'cn_snapshot_second',
+      lines: [creditNoteLine('cnli_snapshot_second', PRODUCT_LINE_ID, 3_000)],
+    });
+    const stripe = createStripeMock({ creditNotes: [second] });
+    await expect(
+      observeServiceFeeCreditNote({ store, creditNote: second, stripe })
+    ).rejects.toBeInstanceOf(ServiceFeeObservationNotReadyError);
+
+    const record = await store.findByAssessmentKey(ASSESSMENT_KEY);
+    expect(record?.metadata.pre_settlement_credit_note_refunds).toMatchObject({
+      cn_committed_first: {
+        grossMinor: 2_000,
+        productMinor: 2_000,
+        feeMinor: 0,
+        complete: true,
+      },
+      cn_snapshot_second: {
+        grossMinor: 3_000,
+        productMinor: 3_000,
+        feeMinor: 0,
+        complete: true,
+      },
+    });
   });
 });

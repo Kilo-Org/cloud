@@ -319,6 +319,11 @@ describe('paid seat coverage webhook dispatch', () => {
         data: { object: creditNote, previous_attributes: {} },
       } as Stripe.Event);
 
+      expect(observeServiceFeeCreditNote).toHaveBeenCalledWith({
+        store: expect.anything(),
+        creditNote,
+        stripe: expect.anything(),
+      });
       expect(handlePaidSeatCoverageCreditNoteEvent).toHaveBeenCalledWith({
         creditNote,
         eventCreated,
@@ -346,11 +351,43 @@ describe('paid seat coverage webhook dispatch', () => {
       data: { object: creditNote, previous_attributes: {} },
     } as Stripe.Event);
 
+    expect(observeServiceFeeCreditNote).toHaveBeenCalledWith({
+      store: expect.anything(),
+      creditNote,
+      stripe: expect.anything(),
+    });
     expect(handlePaidSeatCoverageCreditNoteEvent).toHaveBeenCalledWith({
       creditNote,
       eventCreated,
       stripe: expect.anything(),
     });
+  });
+
+  test('credit_note.voided observation errors other than not-ready propagate and skip the coverage handler', async () => {
+    const creditNote = {
+      id: 'cn_seat_voided_failure',
+      object: 'credit_note',
+      invoice: 'in_seat_webhook',
+      status: 'void',
+      amount: 1_000,
+      lines: { object: 'list', data: [], has_more: false, url: '' },
+    } as unknown as Stripe.CreditNote;
+    jest.mocked(observeServiceFeeCreditNote).mockRejectedValueOnce(new Error('stripe unavailable'));
+
+    await expect(
+      processStripePaymentEventHook({
+        ...organizationEventBase(),
+        type: 'credit_note.voided',
+        data: { object: creditNote, previous_attributes: {} },
+      } as Stripe.Event)
+    ).rejects.toThrow('stripe unavailable');
+
+    expect(observeServiceFeeCreditNote).toHaveBeenCalledWith({
+      store: expect.anything(),
+      creditNote,
+      stripe: expect.anything(),
+    });
+    expect(handlePaidSeatCoverageCreditNoteEvent).not.toHaveBeenCalled();
   });
 
   test.each(['charge.dispute.funds_withdrawn', 'charge.dispute.funds_reinstated'] as const)(

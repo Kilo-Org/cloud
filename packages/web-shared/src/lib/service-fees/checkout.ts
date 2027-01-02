@@ -14,6 +14,7 @@ import {
   markServiceFeeAssessmentMissed,
   prepareServiceFeeAssessmentDecision,
   sanitizeServiceFeeAssessmentMetadata,
+  ServiceFeeAssessmentWriteConflictError,
   settleLoadedServiceFeeAssessment,
   summarizeServiceFeePreSettlementRefunds,
   upsertServiceFeeAssessment,
@@ -1299,45 +1300,76 @@ function trustedObservedFeeMinor(assessment: ServiceFeeAssessmentRecord): number
       : 0;
 }
 
+const MAX_FULL_REFUND_RECONCILE_ATTEMPTS = 4;
+
 async function reconcileFullRefundAllocation(params: {
   store: ServiceFeeAssessmentStore;
   settled: ServiceFeeAssessmentRecord;
   now: Date;
 }): Promise<ServiceFeeAssessmentRecord> {
-  const { settled } = params;
-  const refundSummary = summarizeServiceFeePreSettlementRefunds(settled);
-  if (
-    !settled.settledAt ||
-    settled.grossPaidMinor <= 0 ||
-    refundSummary.effectiveGrossMinor < settled.grossPaidMinor
-  ) {
-    return settled;
+  let settled = params.settled;
+  for (let attempt = 0; ; attempt += 1) {
+    const refundSummary = summarizeServiceFeePreSettlementRefunds(settled);
+    if (
+      !settled.settledAt ||
+      settled.grossPaidMinor <= 0 ||
+      refundSummary.effectiveGrossMinor < settled.grossPaidMinor
+    ) {
+      return settled;
+    }
+    const unresolvedKey = SERVICE_FEE_ASSESSMENT_METADATA_KEYS.REFUND_ALLOCATION_UNRESOLVED;
+    const allocationChanged =
+      settled.refundedProductMinor !== settled.settledProductMinor ||
+      settled.refundedFeeMinor !== settled.chargedFeeMinor;
+    const metadataChanged =
+      refundSummary.hasPreSettlementSources ||
+      settled.metadata[unresolvedKey] === true ||
+      settled.metadata[
+        SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CHARGE_REFUNDED_GROSS
+      ] !== undefined ||
+      settled.metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS] !==
+        undefined;
+    if (!allocationChanged && !metadataChanged) {
+      return settled;
+    }
+    const nextMetadata = sanitizeServiceFeeAssessmentMetadata(settled.metadata);
+    delete nextMetadata[unresolvedKey];
+    delete nextMetadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CHARGE_REFUNDED_GROSS];
+    delete nextMetadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS];
+    try {
+      return await params.store.update(
+        settled.assessmentKey,
+        {
+          refundedGrossMinor: Math.max(
+            settled.refundedGrossMinor,
+            refundSummary.effectiveGrossMinor
+          ),
+          refundedProductMinor: settled.settledProductMinor,
+          refundedFeeMinor: settled.chargedFeeMinor,
+          ...(metadataChanged ? { metadata: nextMetadata } : {}),
+          updatedAt: toIsoTimestamp(params.now),
+        },
+        {
+          expectedMetadata: settled.metadata,
+          expectedRefunds: {
+            refundedProductMinor: settled.refundedProductMinor,
+            refundedFeeMinor: settled.refundedFeeMinor,
+            refundedGrossMinor: settled.refundedGrossMinor,
+          },
+        }
+      );
+    } catch (error) {
+      if (
+        !(error instanceof ServiceFeeAssessmentWriteConflictError) ||
+        attempt >= MAX_FULL_REFUND_RECONCILE_ATTEMPTS - 1
+      ) {
+        throw error;
+      }
+      const refreshed = await params.store.findByAssessmentKey(settled.assessmentKey);
+      if (!refreshed) throw error;
+      settled = refreshed;
+    }
   }
-  const unresolvedKey = SERVICE_FEE_ASSESSMENT_METADATA_KEYS.REFUND_ALLOCATION_UNRESOLVED;
-  const allocationChanged =
-    settled.refundedProductMinor !== settled.settledProductMinor ||
-    settled.refundedFeeMinor !== settled.chargedFeeMinor;
-  const metadataChanged =
-    refundSummary.hasPreSettlementSources ||
-    settled.metadata[unresolvedKey] === true ||
-    settled.metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CHARGE_REFUNDED_GROSS] !==
-      undefined ||
-    settled.metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS] !==
-      undefined;
-  if (!allocationChanged && !metadataChanged) {
-    return settled;
-  }
-  const nextMetadata = sanitizeServiceFeeAssessmentMetadata(settled.metadata);
-  delete nextMetadata[unresolvedKey];
-  delete nextMetadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CHARGE_REFUNDED_GROSS];
-  delete nextMetadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS];
-  return params.store.update(settled.assessmentKey, {
-    refundedGrossMinor: Math.max(settled.refundedGrossMinor, refundSummary.effectiveGrossMinor),
-    refundedProductMinor: settled.settledProductMinor,
-    refundedFeeMinor: settled.chargedFeeMinor,
-    ...(metadataChanged ? { metadata: nextMetadata } : {}),
-    updatedAt: toIsoTimestamp(params.now),
-  });
 }
 
 function withheldSettlementProductMinor(assessment: ServiceFeeAssessmentRecord): number {

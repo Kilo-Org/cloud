@@ -141,6 +141,15 @@ export type ServiceFeeAssessmentExecutor = {
   transaction: <T>(fn: (tx: ServiceFeeAssessmentExecutor) => Promise<T>) => Promise<T>;
 };
 
+export type ServiceFeeAssessmentUpdateOptions = {
+  expectedMetadata?: ServiceFeeAssessmentMetadata;
+  expectedRefunds?: Pick<
+    ServiceFeeAssessmentRecord,
+    'refundedProductMinor' | 'refundedFeeMinor' | 'refundedGrossMinor'
+  >;
+  expectedSettledAt?: string | null;
+};
+
 export type ServiceFeeAssessmentStore = {
   transact<T>(fn: (store: ServiceFeeAssessmentStore) => Promise<T>): Promise<T>;
   findByAssessmentKey(assessmentKey: string): Promise<ServiceFeeAssessmentRecord | null>;
@@ -148,7 +157,7 @@ export type ServiceFeeAssessmentStore = {
   update(
     assessmentKey: string,
     patch: Partial<ServiceFeeAssessmentRecord>,
-    options?: { expectedMetadata?: ServiceFeeAssessmentMetadata }
+    options?: ServiceFeeAssessmentUpdateOptions
   ): Promise<ServiceFeeAssessmentRecord>;
 };
 
@@ -305,7 +314,7 @@ export function summarizeServiceFeePreSettlementRefunds(
       effectiveGrossMinor: gross,
       knownProductMinor: product,
       knownFeeMinor: fee,
-      unresolvedGrossMinor: product === 0 && fee === 0 ? gross : 0,
+      unresolvedGrossMinor: Math.max(0, gross - Math.min(gross, product + fee)),
     };
   }
 
@@ -324,8 +333,12 @@ export function summarizeServiceFeePreSettlementRefunds(
   }
   const chargeGrossMinor = chargeGross ?? 0;
   const ledgerNonChargeGrossMinor = Math.max(0, ledgerGrossMinor - ledgerChargeRefundedMinor);
-  const effectiveGrossMinor =
+  const computedGrossMinor =
     Math.max(chargeGrossMinor, ledgerChargeRefundedMinor) + ledgerNonChargeGrossMinor;
+  const effectiveGrossMinor = Math.max(
+    Math.max(0, assessment.refundedGrossMinor),
+    computedGrossMinor
+  );
   const knownProductMinor = Math.max(assessment.refundedProductMinor, ledgerProductMinor);
   const knownFeeMinor = Math.max(assessment.refundedFeeMinor, ledgerFeeMinor);
   const knownAllocationMinor = Math.min(effectiveGrossMinor, knownProductMinor + knownFeeMinor);
@@ -1046,6 +1059,7 @@ export async function observeServiceFeeAssessmentRefunds(params: {
   refundedGrossMinor?: number | ((existing: ServiceFeeAssessmentRecord) => number);
   unresolved?: boolean;
   metadata?: ServiceFeeAssessmentMetadataUpdate;
+  expectedSettledAt?: string | null;
   now?: Date;
 }): Promise<ServiceFeeAssessmentRecord> {
   assertNonEmptyAssessmentKey(params.assessmentKey);
@@ -1146,7 +1160,16 @@ export async function observeServiceFeeAssessmentRefunds(params: {
           ...(nextMetadata === undefined ? {} : { metadata: nextMetadata }),
           updatedAt: nowIso,
         },
-        nextMetadata === undefined ? undefined : { expectedMetadata: existing.metadata }
+        {
+          ...(nextMetadata === undefined ? {} : { expectedMetadata: existing.metadata }),
+          expectedRefunds: {
+            refundedProductMinor: existing.refundedProductMinor,
+            refundedFeeMinor: existing.refundedFeeMinor,
+            refundedGrossMinor: existing.refundedGrossMinor,
+          },
+          expectedSettledAt:
+            params.expectedSettledAt !== undefined ? params.expectedSettledAt : existing.settledAt,
+        }
       );
     });
 

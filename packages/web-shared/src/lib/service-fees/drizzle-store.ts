@@ -125,15 +125,42 @@ export function createServiceFeeAssessmentStore(
       }
 
       const guard = assessmentUpdateGuard(assessmentKey, patch);
-      const updateGuard =
-        options?.expectedMetadata === undefined
-          ? guard
-          : and(
-              guard,
-              sql`${stripe_service_fee_assessments.metadata} = ${JSON.stringify(
-                sanitizeServiceFeeAssessmentMetadata(options.expectedMetadata)
-              )}::jsonb`
-            );
+      const guardedConditions = [guard];
+      if (options?.expectedMetadata !== undefined) {
+        guardedConditions.push(
+          sql`${stripe_service_fee_assessments.metadata} = ${JSON.stringify(
+            sanitizeServiceFeeAssessmentMetadata(options.expectedMetadata)
+          )}::jsonb`
+        );
+      }
+      if (options?.expectedRefunds !== undefined) {
+        guardedConditions.push(
+          eq(
+            stripe_service_fee_assessments.refunded_product_minor,
+            options.expectedRefunds.refundedProductMinor
+          ),
+          eq(
+            stripe_service_fee_assessments.refunded_fee_minor,
+            options.expectedRefunds.refundedFeeMinor
+          ),
+          eq(
+            stripe_service_fee_assessments.refunded_gross_minor,
+            options.expectedRefunds.refundedGrossMinor
+          )
+        );
+      }
+      if (options?.expectedSettledAt !== undefined) {
+        guardedConditions.push(
+          options.expectedSettledAt === null
+            ? isNull(stripe_service_fee_assessments.settled_at)
+            : eq(stripe_service_fee_assessments.settled_at, options.expectedSettledAt)
+        );
+      }
+      const updateGuard = guardedConditions.length === 1 ? guard : and(...guardedConditions);
+      const hasExpectedState =
+        options?.expectedMetadata !== undefined ||
+        options?.expectedRefunds !== undefined ||
+        options?.expectedSettledAt !== undefined;
       const [row] = await dbOrTx
         .update(stripe_service_fee_assessments)
         .set(set)
@@ -141,7 +168,7 @@ export function createServiceFeeAssessmentStore(
         .returning();
 
       if (!row) {
-        if (options?.expectedMetadata !== undefined) {
+        if (hasExpectedState) {
           throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
         }
         throw new Error(`service fee assessment ${assessmentKey} was not updated`);

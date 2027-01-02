@@ -2,6 +2,7 @@ import { describe, expect, test } from '@jest/globals';
 
 import {
   ServiceFeeAssessmentConflictError,
+  ServiceFeeAssessmentWriteConflictError,
   canTransitionServiceFeeOutcome,
   linkServiceFeeAssessmentStripeIds,
   markServiceFeeAssessmentCharged,
@@ -38,9 +39,30 @@ function createMemoryAssessmentStore(): ServiceFeeAssessmentStore {
       rows.set(record.assessmentKey, copy);
       return { ...copy };
     },
-    async update(assessmentKey, patch) {
+    async update(assessmentKey, patch, options) {
       const existing = rows.get(assessmentKey);
       if (!existing) throw new Error(`missing ${assessmentKey}`);
+      if (
+        options?.expectedMetadata !== undefined &&
+        JSON.stringify(sanitizeServiceFeeAssessmentMetadata(existing.metadata)) !==
+          JSON.stringify(sanitizeServiceFeeAssessmentMetadata(options.expectedMetadata))
+      ) {
+        throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
+      }
+      if (
+        options?.expectedRefunds !== undefined &&
+        (existing.refundedProductMinor !== options.expectedRefunds.refundedProductMinor ||
+          existing.refundedFeeMinor !== options.expectedRefunds.refundedFeeMinor ||
+          existing.refundedGrossMinor !== options.expectedRefunds.refundedGrossMinor)
+      ) {
+        throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
+      }
+      if (
+        options?.expectedSettledAt !== undefined &&
+        existing.settledAt !== options.expectedSettledAt
+      ) {
+        throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
+      }
       const next = {
         ...existing,
         ...patch,
@@ -721,6 +743,121 @@ describe('refunds and disputes', () => {
       disputedFeeMinor: 0,
       outcome: 'charged',
       refundedProductMinor: 4_000,
+    });
+  });
+
+  test('rejects stale concurrent refund updates instead of lowering refunded columns', async () => {
+    const base = createMemoryAssessmentStore();
+    const pending = await persistPending(base);
+    await markServiceFeeAssessmentCharged({
+      store: base,
+      assessmentKey: pending.assessmentKey,
+      chargedFeeMinor: 500,
+    });
+    await settleServiceFeeAssessment({
+      store: base,
+      assessmentKey: pending.assessmentKey,
+      settledAt: ACTIVATION,
+      settledProductMinor: 10_000,
+      grossPaidMinor: 10_500,
+      chargedFeeMinor: 500,
+    });
+
+    let readCount = 0;
+    let updateCount = 0;
+    let releaseSecondRead!: () => void;
+    const secondRead = new Promise<void>(resolve => {
+      releaseSecondRead = resolve;
+    });
+    let releaseFirstUpdate!: () => void;
+    const firstUpdated = new Promise<void>(resolve => {
+      releaseFirstUpdate = resolve;
+    });
+    const store: ServiceFeeAssessmentStore = {
+      async transact(fn) {
+        return fn(store);
+      },
+      insert: record => base.insert(record),
+      async findByAssessmentKey(key) {
+        const snapshot = await base.findByAssessmentKey(key);
+        if (++readCount === 2) {
+          releaseSecondRead();
+        }
+        return snapshot;
+      },
+      async update(key, patch, options) {
+        const call = ++updateCount;
+        if (call === 1) {
+          await secondRead;
+          const result = await base.update(key, patch, options);
+          releaseFirstUpdate();
+          return result;
+        }
+        await firstUpdated;
+        return base.update(key, patch, options);
+      },
+    };
+
+    const first = observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: pending.assessmentKey,
+      refundedProductMinor: 4_000,
+      refundedFeeMinor: 200,
+      refundedGrossMinor: 4_200,
+    });
+    const second = observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: pending.assessmentKey,
+      refundedProductMinor: 3_000,
+      refundedFeeMinor: 200,
+      refundedGrossMinor: 3_200,
+    });
+
+    await expect(second).rejects.toMatchObject({ reason: 'non_monotonic_refund' });
+    await expect(first).resolves.toMatchObject({
+      refundedProductMinor: 4_000,
+      refundedFeeMinor: 200,
+      refundedGrossMinor: 4_200,
+    });
+    expect(await base.findByAssessmentKey(pending.assessmentKey)).toMatchObject({
+      refundedProductMinor: 4_000,
+      refundedFeeMinor: 200,
+      refundedGrossMinor: 4_200,
+    });
+  });
+
+  test('rejects pre-settlement refund updates after the assessment has settled', async () => {
+    const store = createMemoryAssessmentStore();
+    const pending = await persistPending(store);
+    await markServiceFeeAssessmentCharged({
+      store,
+      assessmentKey: pending.assessmentKey,
+      chargedFeeMinor: 500,
+    });
+    await settleServiceFeeAssessment({
+      store,
+      assessmentKey: pending.assessmentKey,
+      settledAt: ACTIVATION,
+      settledProductMinor: 10_000,
+      grossPaidMinor: 10_500,
+      chargedFeeMinor: 500,
+    });
+
+    await expect(
+      observeServiceFeeAssessmentRefunds({
+        store,
+        assessmentKey: pending.assessmentKey,
+        refundedProductMinor: 0,
+        refundedFeeMinor: 0,
+        refundedGrossMinor: 2_000,
+        metadata: { pre_settlement_charge_refunded_gross_minor: 2_000 },
+        expectedSettledAt: null,
+      })
+    ).rejects.toBeInstanceOf(ServiceFeeAssessmentWriteConflictError);
+
+    expect(await store.findByAssessmentKey(pending.assessmentKey)).toMatchObject({
+      refundedGrossMinor: 0,
+      metadata: {},
     });
   });
 });

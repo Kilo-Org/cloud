@@ -82,7 +82,7 @@ export type ServiceFeeCreditNoteObservation = Pick<
   'id' | 'invoice' | 'status' | 'lines'
 > & {
   amount?: number;
-  refunds?: Array<{ amount_refunded?: number }> | null;
+  refunds?: Array<{ amount_refunded?: number | null }> | null;
 };
 
 export type ServiceFeeRefundStripeClient = {
@@ -305,7 +305,12 @@ export async function observeServiceFeeChargeRefunded(params: {
     const unresolved = await persistRefundObservation({
       store: params.store,
       assessment,
-      refundedGrossMinor,
+      refundedGrossMinor: existing =>
+        Math.max(
+          existing.refundedGrossMinor,
+          refundedGrossMinor,
+          summarizeServiceFeePreSettlementRefunds(existing).effectiveGrossMinor
+        ),
       refundedProductMinor: assessment.refundedProductMinor,
       refundedFeeMinor: assessment.refundedFeeMinor,
       unresolved: true,
@@ -326,10 +331,16 @@ export async function observeServiceFeeChargeRefunded(params: {
   const updated = await persistRefundObservation({
     store: params.store,
     assessment,
-    refundedGrossMinor,
+    refundedGrossMinor: existing =>
+      Math.max(
+        existing.refundedGrossMinor,
+        refundedGrossMinor,
+        summarizeServiceFeePreSettlementRefunds(existing).effectiveGrossMinor
+      ),
     refundedProductMinor: applied.productMinor,
     refundedFeeMinor: applied.feeMinor,
     unresolved: false,
+    metadata: clearPreSettlementRefundMetadata,
     now: params.now,
   });
 
@@ -416,9 +427,15 @@ export async function observeServiceFeeCreditNote(params: {
   const updated = await persistRefundObservation({
     store: params.store,
     assessment,
+    refundedGrossMinor: existing =>
+      Math.max(
+        existing.refundedGrossMinor,
+        summarizeServiceFeePreSettlementRefunds(existing).effectiveGrossMinor
+      ),
     refundedProductMinor: applied.productMinor,
     refundedFeeMinor: applied.feeMinor,
     unresolved: false,
+    metadata: clearPreSettlementRefundMetadata,
     now: params.now,
   });
 
@@ -488,6 +505,7 @@ export async function applyDeferredServiceFeeRefunds(params: {
     refundedProductMinor: assessment.settledProductMinor,
     refundedFeeMinor: assessment.chargedFeeMinor,
     unresolved: false,
+    metadata: clearPreSettlementRefundMetadata,
     now: params.now,
   });
 }
@@ -562,6 +580,7 @@ async function persistRefundObservation(params: {
       : { refundedGrossMinor: params.refundedGrossMinor }),
     ...(params.unresolved === undefined ? {} : { unresolved: params.unresolved }),
     ...(params.metadata === undefined ? {} : { metadata: params.metadata }),
+    expectedSettledAt: params.assessment.settledAt,
     now: params.now,
   });
 }
@@ -666,6 +685,15 @@ function buildPreSettlementBaseMetadata(
   return metadata;
 }
 
+function clearPreSettlementRefundMetadata(
+  existingMetadata: ServiceFeeAssessmentMetadata
+): ServiceFeeAssessmentMetadata {
+  const metadata = sanitizeServiceFeeAssessmentMetadata(existingMetadata);
+  delete metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CHARGE_REFUNDED_GROSS];
+  delete metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CREDIT_NOTE_REFUNDS];
+  return metadata;
+}
+
 function preSettlementEffectiveGrossMinor(metadata: ServiceFeeAssessmentMetadata): number {
   const chargeGross =
     metadata[SERVICE_FEE_ASSESSMENT_METADATA_KEYS.PRE_SETTLEMENT_CHARGE_REFUNDED_GROSS] ?? 0;
@@ -755,6 +783,8 @@ function creditNoteChargeRefundedMinor(
     const amount = refund && typeof refund === 'object' ? refund.amount_refunded : undefined;
     if (typeof amount === 'number' && Number.isSafeInteger(amount) && amount >= 0) {
       refundedMinor += amount;
+    } else {
+      return grossMinor;
     }
   }
   return Math.min(grossMinor, refundedMinor);
@@ -893,7 +923,7 @@ async function observePreSettlementCreditNoteRefund(params: {
         feeMinor,
         complete,
       },
-      chargeRefundedMinor
+      Math.min(grossMinor, Math.max(previous?.chargeRefundedMinor ?? 0, chargeRefundedMinor))
     );
   };
 
@@ -948,6 +978,12 @@ async function observePreSettlementCreditNoteRefund(params: {
 
     if (usedAuthoritativeList && authoritativeNotes) {
       const nextLedger: Record<string, ServiceFeePreSettlementCreditNoteRefund> = {};
+      const snapshotIds = new Set(authoritativeNotes.map(note => note.id));
+      for (const [id, entry] of Object.entries(previousLedger)) {
+        if (snapshotIds.has(id) || id === params.creditNote.id) continue;
+        if (!isSafePreSettlementCreditNoteId(id)) continue;
+        setCreditNoteLedgerEntry(nextLedger, id, entry);
+      }
       for (const note of authoritativeNotes) {
         if (note.id === params.creditNote.id) continue;
         if (note.status === 'void') continue;

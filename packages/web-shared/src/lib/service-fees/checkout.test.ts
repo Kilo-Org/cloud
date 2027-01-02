@@ -3,8 +3,10 @@ import type Stripe from 'stripe';
 
 import {
   ServiceFeeAssessmentConflictError,
+  ServiceFeeAssessmentWriteConflictError,
   observeServiceFeeAssessmentRefunds,
   prepareServiceFeeAssessmentDecision,
+  sanitizeServiceFeeAssessmentMetadata,
   upsertServiceFeeAssessment,
   type ServiceFeeAssessmentRecord,
   type ServiceFeeAssessmentStore,
@@ -65,13 +67,37 @@ function createMemoryAssessmentStore(): ServiceFeeAssessmentStore {
       rows.set(record.assessmentKey, copy);
       return { ...copy };
     },
-    async update(assessmentKey, patch) {
+    async update(assessmentKey, patch, options) {
       const existing = rows.get(assessmentKey);
       if (!existing) throw new Error(`missing ${assessmentKey}`);
+      if (
+        options?.expectedMetadata !== undefined &&
+        JSON.stringify(sanitizeServiceFeeAssessmentMetadata(existing.metadata)) !==
+          JSON.stringify(sanitizeServiceFeeAssessmentMetadata(options.expectedMetadata))
+      ) {
+        throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
+      }
+      if (
+        options?.expectedRefunds !== undefined &&
+        (existing.refundedProductMinor !== options.expectedRefunds.refundedProductMinor ||
+          existing.refundedFeeMinor !== options.expectedRefunds.refundedFeeMinor ||
+          existing.refundedGrossMinor !== options.expectedRefunds.refundedGrossMinor)
+      ) {
+        throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
+      }
+      if (
+        options?.expectedSettledAt !== undefined &&
+        existing.settledAt !== options.expectedSettledAt
+      ) {
+        throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
+      }
       const next = {
         ...existing,
         ...patch,
-        metadata: patch.metadata !== undefined ? { ...patch.metadata } : { ...existing.metadata },
+        metadata:
+          patch.metadata !== undefined
+            ? sanitizeServiceFeeAssessmentMetadata(patch.metadata)
+            : { ...existing.metadata },
       };
       rows.set(assessmentKey, next);
       return { ...next };
@@ -103,14 +129,14 @@ function createObservedAssessmentStore() {
       counts.insert++;
       return base.insert(record);
     },
-    async update(assessmentKey, patch) {
+    async update(assessmentKey, patch, options) {
       counts.update++;
       if (failNextUpdate) {
         failNextUpdate = false;
         throw new Error('update failed');
       }
       events.push('update');
-      return base.update(assessmentKey, patch);
+      return base.update(assessmentKey, patch, options);
     },
   };
   return {
@@ -1586,8 +1612,8 @@ describe('top-up settlement work boundaries', () => {
       refundedGrossMinor: 5_250,
       refundedProductMinor: 5_000,
       refundedFeeMinor: 250,
-      metadata: {},
     });
+    expect(first.assessment?.metadata).toEqual({});
     expect(observed.counts.transact).toBe(1);
     expect(observed.counts.update).toBe(2);
 
@@ -1609,6 +1635,91 @@ describe('top-up settlement work boundaries', () => {
       refundedFeeMinor: 250,
     });
     expect(observed.counts).toEqual({ transact: 1, find: 1, insert: 0, update: 0 });
+  });
+
+  test('full refund reconciliation retries when concurrent metadata changes the settled row', async () => {
+    const base = createMemoryAssessmentStore();
+    const prepared = await prepareAutoTopUpInvoiceFee({
+      flow: 'personal_auto_top_up',
+      invoiceId: 'in_reconcile_conflict',
+      principalMinor: 5_000,
+      kiloUserId: 'user_1',
+      stripeCustomerId: 'cus_1',
+      deps: deps(base, { resolveTaxInput: async () => approvedTax() }),
+    });
+    await attachPreparedAutoTopUpInvoiceFee({
+      prepared,
+      deps: deps(base, { createInvoiceItem: async () => ({ id: 'ii_reconcile_conflict' }) }),
+    });
+    await observeServiceFeeAssessmentRefunds({
+      store: base,
+      assessmentKey: prepared.assessmentKey,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 0,
+      refundedGrossMinor: 5_250,
+      unresolved: true,
+      now: ACTIVATION,
+    });
+
+    let injected = false;
+    const store: ServiceFeeAssessmentStore = {
+      transact: fn => base.transact(() => fn(store)),
+      findByAssessmentKey: key => base.findByAssessmentKey(key),
+      insert: record => base.insert(record),
+      async update(key, patch, options) {
+        if (!injected && options?.expectedMetadata !== undefined) {
+          injected = true;
+          const current = await base.findByAssessmentKey(key);
+          await base.update(key, {
+            metadata: {
+              ...(current?.metadata ?? {}),
+              service_fee_rate_deviation: true,
+            },
+          });
+        }
+        return base.update(key, patch, options);
+      },
+    };
+
+    const result = await settleTrustedAutoTopUpInvoice({
+      invoice: {
+        id: 'in_reconcile_conflict',
+        amount_paid: 5_250,
+        created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+        metadata: {
+          type: 'auto-topup',
+          serviceFeeAssessmentKey: prepared.assessmentKey,
+          serviceFeePrincipalMinor: '5000',
+        },
+        status_transitions: {
+          finalized_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          marked_uncollectible_at: null,
+          paid_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          voided_at: null,
+        },
+        customer: 'cus_1',
+      },
+      chargeId: 'ch_reconcile_conflict',
+      kiloUserId: 'user_1',
+      flow: 'personal_auto_top_up',
+      deps: deps(store),
+    });
+
+    expect(injected).toBe(true);
+    expect(result).toMatchObject({
+      shouldCredit: false,
+      principalMinor: 0,
+      chargedFeeMinor: 250,
+      grossPaidMinor: 5_250,
+    });
+    expect(result.assessment).toMatchObject({
+      refundedGrossMinor: 5_250,
+      refundedProductMinor: 5_000,
+      refundedFeeMinor: 250,
+      metadata: { service_fee_rate_deviation: true },
+    });
+    expect(result.assessment?.metadata.refund_allocation_unresolved).toBeUndefined();
+    expect(result.assessment?.metadata.pre_settlement_charge_refunded_gross_minor).toBeUndefined();
   });
 
   test('pre-settlement full credit note reconciles refunded gross on auto-top-up settlement', async () => {
@@ -1678,8 +1789,8 @@ describe('top-up settlement work boundaries', () => {
       refundedGrossMinor: 5_250,
       refundedProductMinor: 5_000,
       refundedFeeMinor: 250,
-      metadata: {},
     });
+    expect(result.assessment?.metadata).toEqual({});
   });
 
   test('full refund on an exempt assessment reconciles product refund and withholds credits', async () => {
@@ -1998,7 +2109,7 @@ describe('top-up settlement work boundaries', () => {
     });
   });
 
-  test('resolved fee-only refund above the charged fee does not withhold principal', async () => {
+  test('resolved fee-only refund above the charged fee withholds the unallocated excess', async () => {
     const store = createMemoryAssessmentStore();
     const prepared = await prepareAutoTopUpInvoiceFee({
       flow: 'personal_auto_top_up',
@@ -2048,7 +2159,7 @@ describe('top-up settlement work boundaries', () => {
 
     expect(result).toMatchObject({
       shouldCredit: true,
-      principalMinor: 5_000,
+      principalMinor: 4_250,
       chargedFeeMinor: 250,
       grossPaidMinor: 5_250,
     });
@@ -2152,6 +2263,12 @@ describe('top-up settlement work boundaries', () => {
       chargedFeeMinor: 500,
       grossPaidMinor: 10_500,
     });
+    expect(result.assessment).toMatchObject({
+      refundedGrossMinor: 10_500,
+      refundedProductMinor: 10_000,
+      refundedFeeMinor: 500,
+    });
+    expect(result.assessment?.metadata).toEqual({});
   });
 
   test('pre-settlement partial charge refund withholds the full refunded gross', async () => {

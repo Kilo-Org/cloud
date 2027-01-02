@@ -649,12 +649,71 @@ const defaultPortForProtocol = (protocol: string): string | undefined => {
   }
 };
 
+const urlCredentials = (url: URL): string => {
+  if (url.username === '' && url.password === '') {
+    return '';
+  }
+  return `${url.username}${url.password === '' ? '' : `:${url.password}`}@`;
+};
+
+const urlWithDefaultPort = (url: URL, defaultPort: string): string => {
+  const authority = `${url.hostname}:${defaultPort}`;
+  return `${url.protocol}//${urlCredentials(url)}${authority}${url.pathname}${url.search}${url.hash}`;
+};
+
+const splitUrlAuthority = (
+  value: string
+): { prefix: string; userinfo: string; host: string; rest: string } | undefined => {
+  const schemeEnd = value.indexOf('://');
+  if (schemeEnd <= 0) {
+    return undefined;
+  }
+  const scheme = value.slice(0, schemeEnd);
+  if (!/^[A-Za-z][A-Za-z0-9+.-]*$/.test(scheme)) {
+    return undefined;
+  }
+  const authorityStart = schemeEnd + 3;
+  const restMatch = /[/?#]/.exec(value.slice(authorityStart));
+  const authorityEnd = restMatch === null ? value.length : authorityStart + restMatch.index;
+  const authority = value.slice(authorityStart, authorityEnd);
+  const userinfoEnd = authority.lastIndexOf('@');
+  return {
+    host: userinfoEnd === -1 ? authority : authority.slice(userinfoEnd + 1),
+    prefix: value.slice(0, authorityStart),
+    rest: value.slice(authorityEnd),
+    userinfo: userinfoEnd === -1 ? '' : authority.slice(0, userinfoEnd + 1),
+  };
+};
+
+const escapeCaseInsensitive = (value: string): string =>
+  escapeRegExp(value).replace(
+    /[A-Za-z]/g,
+    character => `[${character.toLowerCase()}${character.toUpperCase()}]`
+  );
+
+const escapeUrlVariant = (value: string): string => {
+  const parts = splitUrlAuthority(value);
+  if (parts === undefined) {
+    return escapeRegExp(value);
+  }
+  // Scheme and host are case-insensitive per RFC 3986; userinfo, path, query and fragment are not.
+  return `${escapeCaseInsensitive(parts.prefix)}${escapeRegExp(parts.userinfo)}${escapeCaseInsensitive(parts.host)}${escapeRegExp(parts.rest)}`;
+};
+
+const urlLookupKey = (value: string): string => {
+  const parts = splitUrlAuthority(value);
+  if (parts === undefined) {
+    return value;
+  }
+  return `${parts.prefix.toLowerCase()}${parts.userinfo}${parts.host.toLowerCase()}${parts.rest}`;
+};
+
 const addUrlReplacements = (replacements: Map<string, string>, candidate: string): void => {
   if (candidate === '') {
     return;
   }
   const shortenedUrl = sanitizeTabContextUrl(candidate);
-  if (shortenedUrl === '' || shortenedUrl === '[invalid URL]' || shortenedUrl === candidate) {
+  if (shortenedUrl === '' || shortenedUrl === '[invalid URL]') {
     return;
   }
   const candidates = new Set([candidate]);
@@ -665,13 +724,7 @@ const addUrlReplacements = (replacements: Map<string, string>, candidate: string
     candidates.add(normalizedUrl.href);
     const defaultPort = defaultPortForProtocol(normalizedUrl.protocol);
     if (defaultPort !== undefined && normalizedUrl.port === '') {
-      const credentials =
-        normalizedUrl.username === '' && normalizedUrl.password === ''
-          ? ''
-          : `${normalizedUrl.username}${normalizedUrl.password === '' ? '' : `:${normalizedUrl.password}`}@`;
-      candidates.add(
-        `${normalizedUrl.protocol}//${credentials}${normalizedUrl.hostname}:${defaultPort}${normalizedUrl.pathname}${normalizedUrl.search}${normalizedUrl.hash}`
-      );
+      candidates.add(urlWithDefaultPort(normalizedUrl, defaultPort));
     }
   } catch {
     // A malformed URL only contributes its literal candidate.
@@ -700,12 +753,19 @@ export const shortenUrlInMessage = (
   if (replacements.size === 0) {
     return message;
   }
+  const lookups = new Map<string, string>();
+  for (const [variant, shortenedUrl] of replacements) {
+    lookups.set(urlLookupKey(variant), shortenedUrl);
+  }
   const variants = [...replacements.keys()].toSorted((left, right) => right.length - left.length);
   const pattern = new RegExp(
-    `(?:${variants.map(value => escapeRegExp(value)).join('|')})(?!${URL_CONTINUATION_CHARS})(?!${TRAILING_PUNCTUATION_WITH_CONTINUATION})`,
+    `(?:${variants.map(value => escapeUrlVariant(value)).join('|')})(?!${URL_CONTINUATION_CHARS})(?!${TRAILING_PUNCTUATION_WITH_CONTINUATION})`,
     'g'
   );
-  return message.replace(pattern, match => replacements.get(match) ?? match);
+  return message.replace(
+    pattern,
+    match => replacements.get(match) ?? lookups.get(urlLookupKey(match)) ?? match
+  );
 };
 
 /**
@@ -987,7 +1047,7 @@ export const runWorkflow = async (
           pagesVisited,
           result: {
             dryRun: true,
-            note: `Selectors before the first recorded action are verified. The script then stopped: ${envelope.data.error ?? 'a later selector was unreachable.'} That is expected in a dry run, because recorded clicks and fills never change the page. Ask the user to start a real run to verify the rest.`,
+            note: `Selectors before the first recorded action are verified. The script then stopped: ${shortenUrlInMessage(envelope.data.error ?? 'a later selector was unreachable.', url)} That is expected in a dry run, because recorded clicks and fills never change the page. Ask the user to start a real run to verify the rest.`,
           },
         };
       }

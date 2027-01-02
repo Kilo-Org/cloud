@@ -834,6 +834,19 @@ describe('runWorkflow function', () => {
     ).toBe('Could not read https://shop.example.com/page');
   });
 
+  it('does not shorten a URL whose host case matches but path, query, or fragment casing differs', () => {
+    const url = 'https://shop.example.com/Page?page=2#Frag';
+    const others = [
+      'https://shop.example.com/page?page=2#Frag',
+      'https://shop.example.com/Page?Page=2#Frag',
+      'https://shop.example.com/Page?page=2#frag',
+    ];
+
+    expect(shortenUrlInMessage(`Failed at ${others.join(' ')}`, url)).toBe(
+      `Failed at ${others.join(' ')}`
+    );
+  });
+
   it('shortens a default-port URL when the error omits the default port', () => {
     const url = 'https://shop.example.com:443/page?page=2#frag';
 
@@ -848,6 +861,49 @@ describe('runWorkflow function', () => {
     expect(
       shortenUrlInMessage('Could not read https://shop.example.com:443/page?page=2#frag', url)
     ).toBe('Could not read https://shop.example.com/page');
+  });
+
+  it('shortens a default-port URL when the tab URL has no query or fragment', () => {
+    const url = 'https://shop.example.com/page';
+
+    expect(shortenUrlInMessage('Could not read https://shop.example.com:443/page', url)).toBe(
+      'Could not read https://shop.example.com/page'
+    );
+    expect(
+      shortenUrlInMessage(
+        'Could not read http://shop.example.com:80/page',
+        'http://shop.example.com/page'
+      )
+    ).toBe('Could not read http://shop.example.com/page');
+  });
+
+  it('shortens a URL whose host differs only by letter case when the error uses uppercase', () => {
+    const url = 'https://shop.example.com/page?page=2#frag';
+
+    expect(
+      shortenUrlInMessage('Could not read https://SHOP.example.com/page?page=2#frag', url)
+    ).toBe('Could not read https://shop.example.com/page');
+  });
+
+  it('shortens a URL whose scheme and host differ only by letter case', () => {
+    const url = 'https://shop.example.com/page?page=2#frag';
+
+    expect(
+      shortenUrlInMessage('Could not read HTTPS://SHOP.example.com/page?page=2#frag', url)
+    ).toBe('Could not read https://shop.example.com/page');
+  });
+
+  it('does not shorten URLs whose path, query, or fragment differ in letter case', () => {
+    const url = 'https://shop.example.com/Path?page=2#Frag';
+    const others = [
+      'https://shop.example.com/path?page=2#Frag',
+      'https://shop.example.com/Path?Page=2#Frag',
+      'https://shop.example.com/Path?page=2#frag',
+    ];
+
+    expect(shortenUrlInMessage(`Failed at ${others.join(' ')}`, url)).toBe(
+      `Failed at ${others.join(' ')}`
+    );
   });
 
   it('shortens both the current page and navigation target in a navigation failure error', async () => {
@@ -1705,6 +1761,37 @@ describe('dry-run selector verification', () => {
 
     expect(result.ok).toBe(true);
     expect(result.dryRunActions).toStrictEqual([{ action: 'click', selector: '#search' }]);
+  });
+
+  it('shortens the page URL in a dry-run unverified note', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const deps = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: {
+            dryRunActions: [{ action: 'click', selector: '#search' }],
+            dryRunUnverified: true,
+            error: 'Selector not reachable at https://shop.example.com/page?page=2#frag',
+            ok: false,
+          },
+        },
+      ],
+      tabUrls: ['https://shop.example.com/page?page=2#frag'],
+    });
+
+    const result = await runWorkflow(deps, { dryRun: true, tabId: 1, workflow });
+
+    expect(result).toMatchObject({
+      dryRunActions: [{ action: 'click', selector: '#search' }],
+      ok: true,
+      pagesVisited: 1,
+    });
+    const serialized = JSON.stringify(result);
+    expect(serialized).toContain(
+      'Selector not reachable at https://shop.example.com/page That is expected in a dry run'
+    );
+    expect(serialized).not.toContain('page=2');
   });
 
   it('still fails a dry run when a selector is wrong before any action', async () => {

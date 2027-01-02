@@ -469,7 +469,7 @@ export async function tryCatchHelperEarlyReturn() {
 
 function cancelUnavailableBody(response: Response): void {
   const body = response.body;
-  if (body === null || response.bodyUsed || body.locked) return;
+  if (body === null || response.bodyUsed) return;
   try {
     void body.cancel();
   } catch {}
@@ -493,6 +493,128 @@ export async function nonIdentifierParameterHelperEarlyReturn() {
   const response = await fetch(url);
   if (!response.ok) {
     handleError(response, { code: 'failed' });
+    return { ok: false };
+  }
+  return response;
+}
+
+function cleanupResponseBySwitch(response: Response, mode: string): void {
+  switch (mode) {
+    case 'cancel':
+      void response.body?.cancel();
+      return;
+    default:
+      void response.body?.cancel();
+      return;
+  }
+}
+
+export async function switchHelperAllPathsConsumeEarlyReturn() {
+  const response = await fetch(url);
+  if (!response.ok) {
+    cleanupResponseBySwitch(response, flag ? 'cancel' : 'default');
+    return { ok: false };
+  }
+  return response;
+}
+
+function cancelWhenBodyPresent(response: Response): void {
+  if (response.body !== null) {
+    void response.body.cancel();
+  } else {
+    console.warn('empty body');
+  }
+}
+
+export async function bodyPresenceWithElseHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (!response.ok) {
+    cancelWhenBodyPresent(response);
+    return { ok: false };
+  }
+  return response;
+}
+
+interface NamedClient {
+  fetch: typeof fetch;
+}
+
+declare const namedClient: NamedClient;
+
+export async function namedInterfaceFetchCancel() {
+  const response = await namedClient.fetch(url);
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    return { ok: false };
+  }
+  return response;
+}
+
+type NamedRepository = { githubFetch: GitHubEgressFetch | null };
+
+declare const namedRepository: NamedRepository;
+
+export async function namedAliasFetchCancel() {
+  const response = await namedRepository.githubFetch!(url);
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    return { ok: false };
+  }
+  return response;
+}
+
+function wrapByStatus(response: Response): Response {
+  switch (response.status) {
+    case 200:
+      return new Response(response.body);
+    default:
+      return new Response(response.body);
+  }
+}
+
+export async function switchWrappingHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (flag) return wrapByStatus(response);
+  return response;
+}
+
+function wrapRecovering(response: Response): Response {
+  try {
+    if (flag) throw new Error('retry');
+  } catch {}
+  return new Response(response.body);
+}
+
+export async function tryCatchWrappingHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (flag) return wrapRecovering(response);
+  return response;
+}
+
+function wrapBothBranches(response: Response): Response {
+  try {
+    if (flag) return new Response(response.body);
+    throw new Error('retry');
+  } catch {
+    return new Response(response.body);
+  }
+}
+
+export async function tryCatchBothBranchesWrappingHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (flag) return wrapBothBranches(response);
+  return response;
+}
+
+function consumeResponseRecursively(response: Response, retries: number): Promise<void> | void {
+  if (retries === 0) return response.body?.cancel();
+  return consumeResponseRecursively(response, retries - 1);
+}
+
+export async function recursiveConsumingHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (!response.ok) {
+    consumeResponseRecursively(response, 2);
     return { ok: false };
   }
   return response;

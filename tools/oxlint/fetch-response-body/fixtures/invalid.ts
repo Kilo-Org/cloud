@@ -430,3 +430,84 @@ export async function nonIdentifierParameterHelperWrongArgumentEarlyReturn() {
   }
   return response;
 }
+
+function cleanupBySwitchMode(response: Response, mode: string): void {
+  switch (mode) {
+    case 'return':
+      return;
+    default:
+      break;
+  }
+  void response.body?.cancel();
+}
+
+export async function switchHelperLeakEarlyReturn() {
+  const response = await fetch(url);
+  if (!response.ok) {
+    cleanupBySwitchMode(response, flag ? 'return' : 'other');
+    return { ok: false }; // reported
+  }
+  return response;
+}
+
+interface NamedFetchClient {
+  fetch: typeof fetch;
+}
+
+declare const namedFetchClient: NamedFetchClient;
+
+export async function namedInterfaceFetchEarlyThrow() {
+  const response = await namedFetchClient.fetch(url);
+  if (flag) throw new Error('flagged'); // reported
+  return response;
+}
+
+type NamedFetchRepo = { githubFetch: GitHubEgressFetch | null };
+
+declare const namedFetchRepo: NamedFetchRepo;
+
+export async function namedAliasFetchEarlyReturn() {
+  const response = await namedFetchRepo.githubFetch!(url);
+  if (flag) return { ok: false }; // reported
+  return response;
+}
+
+declare const services: { egress: { githubFetch: typeof fetch } };
+
+export async function nestedMemberFetchEarlyThrow() {
+  const response = await services.egress.githubFetch(url);
+  if (flag) throw new Error('flagged'); // reported
+  return response;
+}
+
+class ThisFetchClient {
+  githubFetch: typeof fetch = fetch;
+
+  async request() {
+    const response = await this.githubFetch(url);
+    if (flag) return { ok: false }; // reported
+    return response;
+  }
+}
+
+export async function lockedBodyNotConsumedEarlyReturn() {
+  const response = await fetch(url);
+  void response.body?.getReader();
+  if (response.body?.locked) return { ok: false }; // reported
+  return response;
+}
+
+function recurseWithoutCanceling(response: Response, retries: number): void {
+  if (retries === 0) return;
+  recurseWithoutCanceling(response, retries - 1);
+  void response;
+}
+
+export async function recursiveNonConsumingHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (!response.ok) {
+    recurseWithoutCanceling(response, 2);
+    return { ok: false }; // reported
+  }
+  return response;
+}

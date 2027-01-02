@@ -458,10 +458,12 @@ describe('evaluateAlerts SLO page episodes', () => {
     expect(JSON.parse(kv.store.get(ERROR_EPISODE_KEY) ?? '')).toEqual({
       active: true,
       consecutiveBelowCount: 0,
+      ttlRefreshedAt: expect.any(Number) as number,
     });
     expect(JSON.parse(kv.store.get(TTFB_EPISODE_KEY) ?? '')).toEqual({
       active: true,
       consecutiveBelowCount: 0,
+      ttlRefreshedAt: expect.any(Number) as number,
     });
 
     for (const mode of ['above', 'above', 'empty', 'below-min', 'above'] as const) {
@@ -621,9 +623,11 @@ describe('evaluateAlerts SLO page episodes', () => {
       .map(message => JSON.stringify(message.body));
     expect(pages.some(body => body.includes('LLM Error Rate SLO Breach'))).toBe(false);
     expect(pages).toHaveLength(1);
-    expect(kv.store.get(ERROR_EPISODE_KEY)).toBe(
-      JSON.stringify({ active: true, consecutiveBelowCount: 0 })
-    );
+    expect(JSON.parse(kv.store.get(ERROR_EPISODE_KEY) ?? '')).toEqual({
+      active: true,
+      consecutiveBelowCount: 0,
+      ttlRefreshedAt: expect.any(Number) as number,
+    });
   });
 
   it('treats a valid short window below threshold as an observed non-breach', async () => {
@@ -795,17 +799,21 @@ describe('evaluateAlerts SLO page episodes', () => {
         .filter(message => message.webhook === PAGE_WEBHOOK)
         .map(message => JSON.stringify(message.body));
     await evaluateAlerts(env);
-    expect(kv.store.get(ERROR_EPISODE_KEY)).toBe(
-      JSON.stringify({ active: true, consecutiveBelowCount: 1 })
-    );
+    expect(JSON.parse(kv.store.get(ERROR_EPISODE_KEY) ?? '')).toEqual({
+      active: true,
+      consecutiveBelowCount: 1,
+      ttlRefreshedAt: expect.any(Number) as number,
+    });
     expect(pageBodies()).toHaveLength(0);
 
     // A recross before three clears resets the streak without paging.
     state.mode = 'above';
     await evaluateAlerts(env);
-    expect(kv.store.get(ERROR_EPISODE_KEY)).toBe(
-      JSON.stringify({ active: true, consecutiveBelowCount: 0 })
-    );
+    expect(JSON.parse(kv.store.get(ERROR_EPISODE_KEY) ?? '')).toEqual({
+      active: true,
+      consecutiveBelowCount: 0,
+      ttlRefreshedAt: expect.any(Number) as number,
+    });
     expect(pageBodies()).toHaveLength(0);
 
     // Three clears close the episode; the legacy page marker is still there.
@@ -949,6 +957,7 @@ describe('evaluateAlerts SLO page episodes', () => {
     expect(JSON.parse(kv.store.get(ERROR_EPISODE_KEY) ?? '')).toEqual({
       active: true,
       consecutiveBelowCount: 2,
+      ttlRefreshedAt: expect.any(Number) as number,
     });
 
     state.mode = 'invalid-numerator';
@@ -956,6 +965,7 @@ describe('evaluateAlerts SLO page episodes', () => {
     expect(JSON.parse(kv.store.get(ERROR_EPISODE_KEY) ?? '')).toEqual({
       active: true,
       consecutiveBelowCount: 2,
+      ttlRefreshedAt: expect.any(Number) as number,
     });
     expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(1);
   });
@@ -989,7 +999,11 @@ describe('evaluateAlerts SLO page episodes', () => {
     signal = 'invalid';
     await evaluateAlerts(env);
     for (const key of [ERROR_EPISODE_KEY, TTFB_EPISODE_KEY]) {
-      expect(kv.store.get(key)).toBe(JSON.stringify({ active: true, consecutiveBelowCount: 2 }));
+      expect(JSON.parse(kv.store.get(key) ?? '')).toEqual({
+        active: true,
+        consecutiveBelowCount: 2,
+        ttlRefreshedAt: expect.any(Number) as number,
+      });
     }
 
     signal = 'clear';
@@ -1228,7 +1242,11 @@ describe('evaluateAlerts SLO page episodes', () => {
     ).toEqual(episodeKeys.sort());
     expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(2);
     for (const key of episodeKeys) {
-      expect(kv.store.get(key)).toBe(JSON.stringify({ active: true, consecutiveBelowCount: 0 }));
+      expect(JSON.parse(kv.store.get(key) ?? '')).toEqual({
+        active: true,
+        consecutiveBelowCount: 0,
+        ttlRefreshedAt: expect.any(Number) as number,
+      });
     }
   });
 
@@ -1456,9 +1474,13 @@ describe('evaluateAlerts SLO page episodes', () => {
       kv.singleGetKeys.filter(key => key.startsWith('o11y:episode:page:error_rate:'))
     ).toHaveLength(0);
     for (const model of models) {
-      expect(kv.store.get(`o11y:episode:page:error_rate:openai:${model}:kilo-gateway`)).toBe(
-        JSON.stringify({ active: true, consecutiveBelowCount: 1 })
-      );
+      expect(
+        JSON.parse(kv.store.get(`o11y:episode:page:error_rate:openai:${model}:kilo-gateway`) ?? '')
+      ).toEqual({
+        active: true,
+        consecutiveBelowCount: 1,
+        ttlRefreshedAt: expect.any(Number) as number,
+      });
     }
   });
 
@@ -1520,9 +1542,13 @@ describe('evaluateAlerts SLO page episodes', () => {
       JSON.stringify({ active: false, consecutiveBelowCount: 0 })
     );
     for (const model of ['m1', 'm2']) {
-      expect(kv.store.get(`o11y:episode:page:error_rate:openai:${model}:kilo-gateway`)).toBe(
-        JSON.stringify({ active: true, consecutiveBelowCount: 1 })
-      );
+      expect(
+        JSON.parse(kv.store.get(`o11y:episode:page:error_rate:openai:${model}:kilo-gateway`) ?? '')
+      ).toEqual({
+        active: true,
+        consecutiveBelowCount: 1,
+        ttlRefreshedAt: expect.any(Number) as number,
+      });
     }
   });
 
@@ -1808,9 +1834,15 @@ describe('evaluateAlerts SLO page episodes', () => {
     expect(putTracker.peak).toBe(6);
     for (const model of models) {
       for (const alertType of ['error_rate', 'ttfb']) {
-        expect(kv.store.get(`o11y:episode:page:${alertType}:openai:${model}:kilo-gateway`)).toBe(
-          JSON.stringify({ active: true, consecutiveBelowCount: 1 })
-        );
+        expect(
+          JSON.parse(
+            kv.store.get(`o11y:episode:page:${alertType}:openai:${model}:kilo-gateway`) ?? ''
+          )
+        ).toEqual({
+          active: true,
+          consecutiveBelowCount: 1,
+          ttlRefreshedAt: expect.any(Number) as number,
+        });
       }
     }
   });
@@ -1836,9 +1868,11 @@ describe('evaluateAlerts SLO page episodes', () => {
     await expect(evaluateAlerts(env)).rejects.toThrow(/error_rate page episode/);
 
     expect(resetPuts).toBeGreaterThanOrEqual(2);
-    expect(kv.store.get(ERROR_EPISODE_KEY)).toBe(
-      JSON.stringify({ active: true, consecutiveBelowCount: 0 })
-    );
+    expect(JSON.parse(kv.store.get(ERROR_EPISODE_KEY) ?? '')).toEqual({
+      active: true,
+      consecutiveBelowCount: 0,
+      ttlRefreshedAt: expect.any(Number) as number,
+    });
     expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(0);
   });
 

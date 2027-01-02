@@ -159,7 +159,9 @@ function rememberEpisodeState(
 ): void {
   cache.set(
     episodeCacheKey(scope, provider, model, clientName),
-    Promise.resolve({ state, absent: false })
+    Promise.resolve(
+      state.active ? { state, absent: false, ttlRefreshedAt: Date.now() } : { state, absent: false }
+    )
   );
 }
 

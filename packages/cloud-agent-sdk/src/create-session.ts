@@ -14,9 +14,10 @@
  * `sessionID` — is rejected; the relay is the source of truth for this
  * envelope and any drift must fail closed.
  *
- * The parser returns a `KiloSessionId`-branded `sessionID` so downstream
- * consumers cannot accidentally pass a cloud-agent session ID into a
- * session-scoped transport.
+ * The parser returns `{ ok: true, kiloSessionId }`, where `kiloSessionId` is
+ * the wire `sessionID` branded as a `KiloSessionId` so downstream consumers
+ * cannot accidentally pass a cloud-agent session ID into a session-scoped
+ * transport.
  */
 import { createSessionResponseV1Schema } from './schemas';
 import type { CreateRemoteSessionInput } from './transport';

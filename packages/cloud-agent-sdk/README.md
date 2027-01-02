@@ -25,6 +25,6 @@ missing fields, the wrong protocol version, or a non-string `sessionID` — is
 rejected; the relay is the source of truth for this envelope and any drift must
 fail closed.
 
-The parser returns a `KiloSessionId`-branded `sessionID` so downstream consumers
-cannot accidentally pass a cloud-agent session ID into a session-scoped
-transport.
+The parser returns `{ ok: true, kiloSessionId }`, where `kiloSessionId` carries
+the wire `sessionID` as a branded `KiloSessionId` so downstream consumers cannot
+accidentally pass a cloud-agent session ID into a session-scoped transport.

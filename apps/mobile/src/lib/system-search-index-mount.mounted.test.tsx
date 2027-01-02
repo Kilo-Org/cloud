@@ -22,12 +22,14 @@ vi.mock('@/lib/app-unlock-context', () => ({
 
 const nativeSearch = vi.hoisted(() => ({
   applySystemSearchUpdate: vi.fn(async () => undefined),
+  clearSystemSearchIndex: vi.fn(async () => undefined),
   indexedSystemSearchFingerprints: vi.fn<() => Promise<Record<string, string>>>(async () => ({})),
 }));
 
 vi.mock('@/lib/native-system-search', () => ({
   isSystemSearchAvailable: true,
   applySystemSearchUpdate: nativeSearch.applySystemSearchUpdate,
+  clearSystemSearchIndex: nativeSearch.clearSystemSearchIndex,
   indexedSystemSearchFingerprints: nativeSearch.indexedSystemSearchFingerprints,
 }));
 
@@ -322,9 +324,7 @@ describe('the App Intents catalog and the privacy lock', () => {
       for (const listener of appState.listeners) {
         listener('active');
       }
-      await vi.waitFor(() => {
-        expect(nativeSearch.applySystemSearchUpdate).toHaveBeenCalled();
-      });
+      await Promise.resolve();
     });
     expect(nativeBridge.replaceNativeSessionCatalog).not.toHaveBeenCalled();
 
@@ -334,6 +334,8 @@ describe('the App Intents catalog and the privacy lock', () => {
     await vi.waitFor(() => {
       expect(nativeBridge.replaceNativeSessionCatalog).toHaveBeenCalledWith([]);
     });
+    // The locked run refused the OS index write as well as the catalog clear.
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
     mounted.unmount();
   });
 
@@ -414,6 +416,107 @@ describe('the App Intents catalog and the privacy lock', () => {
     await mounted.setLock(true);
 
     expect(nativeBridge.setNativeSessionCatalogLock).toHaveBeenLastCalledWith(true, 1_234);
+    mounted.unmount();
+  });
+
+  it('clears the OS index once the lock preference is known to be enabled', async () => {
+    unlock.status = 'preference-loading';
+    unlock.enabled = true;
+
+    const mounted = await mountSync();
+
+    // While the preference is loading the persisted switch is still the only
+    // safe owner of the index, so there is nothing to clear yet.
+    expect(nativeSearch.clearSystemSearchIndex).not.toHaveBeenCalled();
+
+    await mounted.update('unlocked');
+    await vi.waitFor(() => {
+      expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+    });
+
+    // Every lock transition with the switch on wipes the index again.
+    await mounted.update('locked');
+    await vi.waitFor(() => {
+      expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledTimes(2);
+    });
+    mounted.unmount();
+  });
+
+  it('reports a rejected OS index clear without leaving the clear tracked', async () => {
+    const failure = new Error('index unavailable');
+    nativeSearch.clearSystemSearchIndex.mockRejectedValueOnce(failure);
+    unlock.enabled = true;
+
+    const mounted = await mountSync();
+
+    await vi.waitFor(() => {
+      expect(telemetry.captureTelemetry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          error: failure,
+          tags: { 'error.subsystem': 'system-search', 'error.operation': 'clear' },
+        })
+      );
+    });
+    mounted.unmount();
+  });
+
+  it('refuses OS index writes while the lock switch is enabled even when unlocked', async () => {
+    seedSession('Before');
+    unlock.enabled = false;
+
+    const mounted = await mountSync();
+    await mounted.setLock(true);
+    nativeSearch.applySystemSearchUpdate.mockClear();
+    nativeBridge.replaceNativeSessionCatalog.mockClear();
+
+    seedSession('Changed while the lock is on');
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+      }
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(nativeBridge.replaceNativeSessionCatalog).toHaveBeenCalledWith([
+        { id: 'sess-1', title: 'Changed while the lock is on' },
+      ]);
+    });
+
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+
+  it('repopulates the OS index when the lock switch turns off while unlocked', async () => {
+    seedSession('Republish me');
+    unlock.enabled = true;
+
+    const mounted = await mountSync();
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalled();
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+
+    await mounted.setLock(false);
+    await vi.waitFor(() => {
+      expect(nativeSearch.applySystemSearchUpdate).toHaveBeenCalled();
+    });
+    mounted.unmount();
+  });
+
+  it('repopulates the OS index when the preference settles disabled after being enabled', async () => {
+    seedSession('Republish me');
+    unlock.status = 'preference-loading';
+    unlock.enabled = true;
+
+    const mounted = await mountSync();
+    expect(nativeSearch.clearSystemSearchIndex).not.toHaveBeenCalled();
+
+    // The switch reports off while the read is still pending; the effect must
+    // not forget that the last loaded preference was on.
+    unlock.enabled = false;
+    await mounted.setLock(false);
+    await mounted.update('unlocked');
+    await vi.waitFor(() => {
+      expect(nativeSearch.applySystemSearchUpdate).toHaveBeenCalled();
+    });
     mounted.unmount();
   });
 });

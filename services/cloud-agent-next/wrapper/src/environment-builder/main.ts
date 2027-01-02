@@ -8,7 +8,7 @@ import { SETUP_COMMAND_INACTIVITY_TIMEOUT_MS } from '../../../src/shared/setup-s
 import { createRepositoryPreparation } from '../control-plane/repository-preparation.js';
 import { createOwnedProcessScope } from '../control/owned-processes.js';
 import { writeWorkspaceStamp } from '../control-plane/workspace-stamp.js';
-import { git, type ProcessSpawn } from '../utils.js';
+import { abortableSleep, git, type ProcessSpawn } from '../utils.js';
 import { runSetupScript } from '../setup-script.js';
 import { BuilderRefusedError, createBuilderClient } from './client.js';
 import {
@@ -233,14 +233,7 @@ async function main(): Promise<void> {
         hardTimeoutMs: Math.max(1, deadlineAt - Date.now()),
         ...(onOutput ? { onOutput } : {}),
       }),
-    sleep: (ms, signal) =>
-      new Promise(resolve => {
-        const timer = setTimeout(resolve, ms);
-        signal.addEventListener('abort', () => {
-          clearTimeout(timer);
-          resolve(undefined);
-        });
-      }),
+    sleep: abortableSleep,
     mkdir: directory => fs.mkdir(directory, { recursive: true }).then(() => undefined),
     hasGit: directory =>
       fs.access(`${directory}/.git/HEAD`).then(

@@ -15,8 +15,8 @@ import {
 const NOW = Date.parse('2026-10-16T12:00:00.000Z');
 const CRON_PERIOD_MS = 60_000;
 const WORKER_WALL_MS = 15 * 60_000;
-// Each D1 call advances the simulated clock, so one 50-chunk batch (a status read and
-// a write) costs half a second and a 100k-chunk run cannot initialize in one Worker
+// Each D1 call advances the simulated clock, so one bounded chunk batch (a status read and
+// its writes) costs half a second and a 100k-chunk run cannot initialize in one Worker
 // invocation.
 const D1_CALL_MS = 250;
 
@@ -359,8 +359,8 @@ describe('scheduler initialization across dispatch ticks (production migrations 
     const entries = 58;
     const repetitions = 3;
     const total = entries * repetitions * DECIDER_CASES.length;
-    // A 20s budget at half a second per batch writes about 2,000 new chunks a tick,
-    // so ~50 ticks suffice; re-walking materialized lanes would shrink that every tick.
+    // A 20s budget at a quarter second per D1 call writes many bounded batches a tick, so
+    // the 100k-chunk run spans several ticks without exceeding the Worker wall limit.
     const maxTicks = 60;
     const minNewChunksPerTick = 1_500;
     await insertInitializedRun('steady');

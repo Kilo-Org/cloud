@@ -575,7 +575,7 @@
     {
       // An Error-only instanceof guard misses DOMException timeout and abort errors
       // where DOMException is not an Error subclass, so name checks must accept both.
-      "files": ["packages/web-shared/src/lib/ai-gateway/**/*.ts"],
+      "files": ["packages/web-shared/src/lib/ai-gateway/**/*.ts", "services/uts/src/**/*.ts"],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",

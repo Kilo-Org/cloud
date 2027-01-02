@@ -1,9 +1,12 @@
 /**
  * Canonical user-data-export lifecycle statuses and derived active-status helpers.
  *
- * Kept dependency-free so the database schema, UTS contracts, Worker, and web
- * app all consume the same ordered status lists without pulling in app logic.
+ * Kept free of external dependencies so the database schema, UTS contracts,
+ * Worker, and web app all consume the same ordered status lists without pulling
+ * in app logic.
  */
+import { timestampMs } from './utils';
+
 export const USER_DATA_EXPORT_STATUSES = [
   'queued',
   'processing',
@@ -79,8 +82,8 @@ export function getUserDataExportDisplayStatus(
   now: Date = new Date()
 ): UserDataExportDisplayStatus {
   if (record.status === 'ready' && record.expiresAt !== null) {
-    const expiresAtMs = Date.parse(record.expiresAt);
-    if (!Number.isNaN(expiresAtMs) && expiresAtMs <= now.getTime()) {
+    const expiresAtMs = timestampMs(record.expiresAt);
+    if (expiresAtMs !== null && expiresAtMs <= now.getTime()) {
       return 'expired';
     }
   }

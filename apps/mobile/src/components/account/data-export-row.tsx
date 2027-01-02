@@ -1,5 +1,7 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+import { timestampMs } from '@kilocode/app-shared/utils';
 import { getUserDataExportDisplayStatus } from '@kilocode/uts-contracts';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
@@ -12,6 +14,8 @@ import { lookup, parseTimestamp } from '@/lib/utils';
 import { i18n } from '@/i18n';
 
 type DataExport = inferRouterOutputs<MobileRouter>['userExports']['list']['exports'][number];
+
+const MAX_TIMEOUT_DELAY_MS = 2_147_483_647;
 
 const STATUS_KEYS = {
   queued: 'common.queued',
@@ -32,7 +36,36 @@ export function ExportRow({
   onRequestCode: () => void;
 }>) {
   const { t } = useTranslation();
-  const displayStatus = getUserDataExportDisplayStatus(dataExport);
+  // The row reads the clock through state so React Compiler treats it as an
+  // input, and re-renders when a ready export crosses its expiry while the
+  // list is open and no longer polling.
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const currentNowMs = Date.now();
+    const expiresAtMs =
+      dataExport.status === 'ready' && dataExport.expiresAt !== null
+        ? timestampMs(dataExport.expiresAt)
+        : null;
+    if (expiresAtMs === null) {
+      return undefined;
+    }
+    if (expiresAtMs <= currentNowMs) {
+      if (nowMs < expiresAtMs) {
+        setNowMs(currentNowMs);
+      }
+      return undefined;
+    }
+    const timer = setTimeout(
+      () => {
+        setNowMs(Date.now());
+      },
+      Math.min(MAX_TIMEOUT_DELAY_MS, expiresAtMs - currentNowMs)
+    );
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [dataExport.status, dataExport.expiresAt, nowMs]);
+  const displayStatus = getUserDataExportDisplayStatus(dataExport, new Date(nowMs));
   // Only a ready artifact has anything to fetch; the export worker owns every
   // other status and no retry here can move it along.
   const ready = displayStatus === 'ready';

@@ -1,7 +1,9 @@
+import { createElement, Profiler } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
-import { act } from '@/test/renderer';
+import { act, type ReactTestRenderer } from '@/test/renderer';
+import { renderWithProviders } from '@/test/render-with-providers';
 
 import {
   announcingToast,
@@ -15,6 +17,45 @@ import {
   unmount,
 } from './data-export-screen.mounted.test-helpers';
 import { ExportRow } from './data-export-row';
+
+type RowExport = Parameters<typeof ExportRow>[0]['dataExport'];
+
+function rowExport(overrides: Partial<RowExport>): RowExport {
+  const row: RowExport = {
+    id: 'export-6',
+    subjectType: 'user',
+    organizationId: null,
+    organizationName: null,
+    status: 'ready',
+    requestedAt: '2026-11-12T09:00:00Z',
+    startedAt: null,
+    completedAt: null,
+    expiresAt: null,
+    sizeBytes: null,
+    rowCount: null,
+    failureMessage: null,
+    ...overrides,
+  };
+  return row;
+}
+
+function mountRow(dataExport: RowExport) {
+  return renderWithProviders(
+    createElement(ExportRow, {
+      dataExport,
+      requestingCode: false,
+      onRequestCode: () => undefined,
+    })
+  );
+}
+
+function downloadButtons(root: ReactTestRenderer['root']) {
+  return root.findAll(
+    node =>
+      Object.is(node.type, BUTTON) &&
+      node.findAll(child => child.props.children === 'Get code').length > 0
+  );
+}
 
 /** The ready row every download test starts from. */
 function readyExport(): Export[] {
@@ -103,6 +144,179 @@ describe('DataExportScreen', () => {
           node.findAll(child => child.props.children === 'Get code').length > 0
       )
     ).toHaveLength(0);
+  });
+
+  it('expires a ready export when its deadline passes while the list stays open', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-12T10:00:00Z'));
+      state.exports = [
+        {
+          id: 'export-5',
+          status: 'ready',
+          requestedAt: '2026-11-12T09:00:00Z',
+          expiresAt: '2026-11-12T10:05:00Z',
+          failureMessage: null,
+        },
+      ];
+      const root = await mount();
+
+      expect(texts(root)).toContain('Ready to download');
+      expect(button(root, 'Get code')).toBeDefined();
+
+      act(() => {
+        vi.advanceTimersByTime(5 * 60_000);
+      });
+
+      expect(texts(root)).toContain('Download expired');
+      expect(
+        root.findAll(
+          node =>
+            Object.is(node.type, BUTTON) &&
+            node.findAll(child => child.props.children === 'Get code').length > 0
+        )
+      ).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('marks a row expired when it turns ready after its deadline has passed', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-12T10:00:00Z'));
+      const view = await mountRow(rowExport({ status: 'processing', expiresAt: null }));
+      try {
+        expect(texts(view.renderer.root)).toContain('Preparing');
+
+        vi.setSystemTime(new Date('2026-11-12T10:05:00Z'));
+        const ready = rowExport({ status: 'ready', expiresAt: '2026-11-12T10:02:00Z' });
+        act(() => {
+          view.renderer.update(
+            createElement(ExportRow, {
+              dataExport: ready,
+              requestingCode: false,
+              onRequestCode: () => undefined,
+            })
+          );
+        });
+
+        expect(texts(view.renderer.root)).toContain('Download expired');
+        expect(downloadButtons(view.renderer.root)).toHaveLength(0);
+      } finally {
+        view.unmount();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops updating once a ready row is expired even as the clock keeps moving', async () => {
+    vi.useFakeTimers();
+    const restoreClock = vi.spyOn(Date, 'now');
+    try {
+      const start = Date.parse('2026-11-12T10:00:00Z');
+      vi.setSystemTime(start);
+      let now = start;
+      let clockReads = 0;
+      restoreClock.mockImplementation(() => {
+        const value = now;
+        // Keep time moving between renders and effects without letting a broken
+        // effect loop forever; the cap only bounds a failing implementation.
+        if (clockReads < 100) {
+          now += 1;
+          clockReads += 1;
+        }
+        return value;
+      });
+
+      let commits = 0;
+      const view = await renderWithProviders(
+        createElement(
+          Profiler,
+          {
+            id: 'expired-export-row',
+            onRender: () => {
+              commits += 1;
+            },
+          },
+          createElement(ExportRow, {
+            dataExport: rowExport({
+              status: 'ready',
+              expiresAt: '2026-11-12T09:59:00Z',
+            }),
+            requestingCode: false,
+            onRequestCode: () => undefined,
+          })
+        )
+      );
+      try {
+        expect(texts(view.renderer.root)).toContain('Download expired');
+        expect(downloadButtons(view.renderer.root)).toHaveLength(0);
+        expect(commits).toBe(1);
+        expect(vi.getTimerCount()).toBe(0);
+
+        now += 60_000;
+        act(() => {
+          vi.advanceTimersByTime(60_000);
+        });
+
+        expect(commits).toBe(1);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        view.unmount();
+      }
+    } finally {
+      restoreClock.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('schedules a transitioning ready row from the current time', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-12T10:00:00Z'));
+      const view = await mountRow(rowExport({ status: 'processing', expiresAt: null }));
+      try {
+        vi.setSystemTime(new Date('2026-11-12T10:04:00Z'));
+        const ready = rowExport({ status: 'ready', expiresAt: '2026-11-12T10:05:00Z' });
+        act(() => {
+          view.renderer.update(
+            createElement(ExportRow, {
+              dataExport: ready,
+              requestingCode: false,
+              onRequestCode: () => undefined,
+            })
+          );
+        });
+        expect(downloadButtons(view.renderer.root)).toHaveLength(1);
+
+        act(() => {
+          vi.advanceTimersByTime(60_000);
+        });
+
+        expect(texts(view.renderer.root)).toContain('Download expired');
+        expect(downloadButtons(view.renderer.root)).toHaveLength(0);
+      } finally {
+        view.unmount();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['null', null],
+    ['an empty string', ''],
+    ['an unparseable date', 'not-a-date'],
+  ])('keeps a ready row downloadable when expiresAt is %s', async (_label, expiresAt) => {
+    const view = await mountRow(rowExport({ status: 'ready', expiresAt }));
+    try {
+      expect(texts(view.renderer.root)).toContain('Ready to download');
+      expect(downloadButtons(view.renderer.root)).toHaveLength(1);
+    } finally {
+      view.unmount();
+    }
   });
 
   it('shows a rejected code request under the list while no challenge is open', async () => {

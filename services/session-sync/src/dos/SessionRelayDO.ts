@@ -9,7 +9,12 @@ import { relayCommands, relayRates, relayState, relayWatches } from '../db/relay
 import type { Env } from '../env';
 import { encodeLiveEnvelope } from '@kilocode/session-ingest-contracts';
 import { withTimeout } from '@kilocode/worker-utils';
-import { commandFrame } from '../live/command-frame';
+import {
+  CommandFrameCache,
+  commandFrameBody,
+  commandFrameFromBody,
+  type CommandFrameRow,
+} from '../live/command-frame';
 import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
   LIVE_LIMITS,
@@ -126,6 +131,7 @@ export class SessionRelayDO extends DurableObject<Env> {
   private watchQueues = new Map<string, WatchQueue>();
   private watchPasses = new Set<Promise<void>>();
   private runnerRates = new Map<string, { window: number; count: number }>();
+  private commandFrames = new CommandFrameCache();
   private attachments = new Map<WebSocket, Attachment>();
   private socketsHydrated = false;
   // Bounded scalar deadline components mirror the SQLite rows and socket state. Undefined marks a
@@ -239,6 +245,7 @@ export class SessionRelayDO extends DurableObject<Env> {
     this.ring = [];
     this.ringBytes = 0;
     this.runnerRates.clear();
+    this.commandFrames.clear();
     this.nextCommandExpiryAt = null;
     this.nextReceiptExpiryAt = null;
     this.nextRateExpiryAt = null;
@@ -1141,22 +1148,20 @@ export class SessionRelayDO extends DurableObject<Env> {
     const bytes = encoder.encode(JSON.stringify(command)).byteLength;
     const now = Date.now();
     const ttl = command.ttlMs ?? LIVE_LIMITS.mailboxDefaultMs;
+    const expiresAt = now + ttl;
+    const liveOnly = command.liveOnly ?? false;
+    const frameRow: CommandFrameRow = {
+      commandID: command.commandID,
+      from: ticket.userID,
+      type: command.type,
+      payload,
+      expiresAt,
+      liveOnly,
+      createdAt: now,
+    };
     // Reserve envelope overhead too, so accepted payloads always fit the runner's wire bound.
-    const worstCase = encoder.encode(
-      commandFrame(
-        {
-          commandID: command.commandID,
-          from: ticket.userID,
-          type: command.type,
-          payload,
-          expiresAt: now + ttl,
-          liveOnly: command.liveOnly ?? false,
-          createdAt: now,
-        },
-        Number.MAX_SAFE_INTEGER
-      )
-    ).byteLength;
-    if (bytes > LIVE_LIMITS.messageBytes || worstCase > LIVE_LIMITS.messageBytes)
+    const frame = commandFrameBody(frameRow);
+    if (bytes > LIVE_LIMITS.messageBytes || frame.bytes > LIVE_LIMITS.messageBytes)
       return failure(413, 'message_too_large', 'Command exceeds the relay limit');
     const prior = this.db
       .select()
@@ -1178,8 +1183,6 @@ export class SessionRelayDO extends DurableObject<Env> {
     )
       return failure(503, 'service_overloaded', 'The command mailbox is full');
     this.makeReceiptRoom();
-    const expiresAt = now + ttl;
-    const liveOnly = command.liveOnly ?? false;
     const row = this.db
       .insert(relayCommands)
       .values({
@@ -1197,6 +1200,7 @@ export class SessionRelayDO extends DurableObject<Env> {
       })
       .returning()
       .get();
+    this.commandFrames.set(frameRow, frame);
     this.noteCommandInserted(expiresAt, liveOnly);
     const status =
       runner && row && row.payload !== null
@@ -1215,16 +1219,18 @@ export class SessionRelayDO extends DurableObject<Env> {
   }
 
   private commandText(row: CommandRow, payload: string): string {
-    return commandFrame(
-      {
-        commandID: row.command_id,
-        from: row.from,
-        type: row.type,
-        payload,
-        expiresAt: row.expires_at,
-        liveOnly: row.live_only,
-        createdAt: row.created_at,
-      },
+    const frame = this.commandFrames.get({
+      commandID: row.command_id,
+      from: row.from,
+      type: row.type,
+      payload,
+      expiresAt: row.expires_at,
+      liveOnly: row.live_only,
+      createdAt: row.created_at,
+    });
+    return commandFrameFromBody(
+      { from: row.from, type: row.type, createdAt: row.created_at },
+      frame.body,
       this.seq
     );
   }
@@ -1318,6 +1324,7 @@ export class SessionRelayDO extends DurableObject<Env> {
       .returning()
       .get();
     if (!row) return;
+    this.commandFrames.delete(commandID);
     this.nextCommandExpiryAt = undefined;
     this.noteReceiptFinished(now);
     if (row.live_only) this.hasLiveOnlyPayload = undefined;
@@ -1347,7 +1354,7 @@ export class SessionRelayDO extends DurableObject<Env> {
       .where(and(eq(relayCommands.status, 'queued'), eq(relayCommands.live_only, true)))
       .returning({ commandID: relayCommands.command_id })
       .all();
-    this.db
+    const cleared = this.db
       .update(relayCommands)
       .set({ payload: null, bytes: 0, finished_at: now })
       .where(
@@ -1357,7 +1364,10 @@ export class SessionRelayDO extends DurableObject<Env> {
           isNotNull(relayCommands.payload)
         )
       )
-      .run();
+      .returning({ commandID: relayCommands.command_id })
+      .all();
+    for (const row of expired) this.commandFrames.delete(row.commandID);
+    for (const row of cleared) this.commandFrames.delete(row.commandID);
     this.hasLiveOnlyPayload = false;
     this.nextCommandExpiryAt = undefined;
     this.noteReceiptFinished(now);
@@ -1438,7 +1448,8 @@ export class SessionRelayDO extends DurableObject<Env> {
             .returning({ commandID: relayCommands.command_id })
             .all();
           expired.push(...rows.map(row => row.commandID));
-          this.db
+          for (const row of rows) this.commandFrames.delete(row.commandID);
+          const cleared = this.db
             .update(relayCommands)
             .set({ payload: null, bytes: 0, finished_at: now })
             .where(
@@ -1448,7 +1459,9 @@ export class SessionRelayDO extends DurableObject<Env> {
                 lte(relayCommands.expires_at, now)
               )
             )
-            .run();
+            .returning({ commandID: relayCommands.command_id })
+            .all();
+          for (const row of cleared) this.commandFrames.delete(row.commandID);
         }
         if (receiptDue)
           this.db

@@ -831,6 +831,25 @@ def accounted_row_valid(db, row):
     return new == row and old["state"] == "unknown" and {**old, "state": "accounted_unknown"} == new
 
 
+def unaccounted_rows(db, rows, *, allow_reserved=False, accounted_ids=None):
+    allowed_states = {"settled", "reserved"} if allow_reserved else {"settled"}
+    historical = None
+    unaccounted = []
+    for row in rows:
+        if row["state"] in allowed_states:
+            continue
+        accounted = row["id"] in accounted_ids if accounted_ids is not None else accounted_row_valid(db, row)
+        if accounted:
+            continue
+        if historical is None:
+            grant = CAMPAIGN.prospective_grant(db)
+            historical = grant["historical_rows"] if grant is not None else []
+        if any(item == row for item in historical):
+            continue
+        unaccounted.append(row)
+    return unaccounted
+
+
 def receipt_generation(receipt):
     """Gateway request identity from a receipt, newest field first.
 
@@ -890,7 +909,7 @@ def clear_stop(out, reason, modules):
             db.execute("BEGIN IMMEDIATE")
             CAMPAIGN.accounting_tables(db)
             rows = modules["study"].request_rows(db)
-            if any(row["state"] != "settled" and not accounted_row_valid(db, row) and not CAMPAIGN.historical_commitment(db, row) for row in rows):
+            if unaccounted_rows(db, rows):
                 raise ValueError("Stop clearing requires all charges settled or append-audited at their full unknown bounds")
             rowids = [row["rowid"] for row in active_stops(db)]
             db.execute("INSERT INTO router_stop_cleared VALUES (?,?,?)", (json.dumps(rowids), reason, time.time()))
@@ -1006,7 +1025,7 @@ class Budget:
             rows = self.modules["study"].request_rows(db)
             if reason is None and active_stops(db, phase):
                 reason = "recorded_stop"
-            if reason is None and any(item["state"] not in {"settled", "reserved"} and not accounted_row_valid(db, item) and not CAMPAIGN.historical_commitment(db, item) for item in rows):
+            if reason is None and unaccounted_rows(db, rows, allow_reserved=True):
                 reason = "unknown_charge_stop"
             if grant is not None:
                 if self.financing is None or row["run"] not in self.financing_envelopes:
@@ -1067,7 +1086,7 @@ class Budget:
                 if db.execute("SELECT phase,state FROM router_runs WHERE run=?", (run,)).fetchone() != (phase, "active"):
                     raise RuntimeError("A paid request requires its active, never-retried frozen run")
                 rows = study.request_rows(db)
-                if any(row["state"] not in {"settled", "reserved"} and not accounted_row_valid(db, row) and not CAMPAIGN.historical_commitment(db, row) for row in rows):
+                if unaccounted_rows(db, rows, allow_reserved=True):
                     db.execute("INSERT INTO router_stop VALUES (?,?,?,?)", (uuid.uuid4().hex, None, "unknown_or_breached_charge", time.time()))
                     db.execute("COMMIT")
                     raise self.limited(out, run, "An unknown or breached charge stops all dispatch", {"caps": [CAP_UNKNOWN_CHARGE_STOP]})
@@ -1115,7 +1134,7 @@ class Budget:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT run,state,receipt FROM requests WHERE id=?", (request_id,)).fetchone()
             stopped = active_stops(db, cfg["router_phase"])
-            unknown = any(item["state"] not in {"settled", "reserved"} and not accounted_row_valid(db, item) and not CAMPAIGN.historical_commitment(db, item) for item in self.modules["study"].request_rows(db))
+            unknown = bool(unaccounted_rows(db, self.modules["study"].request_rows(db), allow_reserved=True))
             active = db.execute("SELECT state FROM router_runs WHERE run=?", (run,)).fetchone()
             if self.financing_sha is not None:
                 CAMPAIGN.require_current_financing(db, self.financing_sha)
@@ -1256,30 +1275,30 @@ def dispatch_provider_outage(out, run, pair):
     return {"model": pair[0], "effort": pair[1], "http_status": 404, "reason": f"HTTP404 gateway provider unavailable for model={pair[0]}, variant={pair[1]} before routable content: {message}"}
 
 
-class RoutedModel:
-    """Router arm: one live kilo-auto gateway model per mode. No local router."""
+class BasePaidModel:
+    """Shared deadline, stop, lazy solver construction and outage handling for paid arms."""
 
-    def __init__(self, out, run, row, deadline, cfg, budget, pricing, modules, pool):
+    dispatch_label = ""
+
+    def __init__(self, out, run, row, deadline, cfg, budget, modules):
         self.out, self.run, self.row, self.deadline, self.cfg = Path(out), run, row, deadline, cfg
         self.budget, self.modules = budget, modules
-        self.pricing = pricing
-        self.pool = [tuple(pair) for pair in pool]
-        self.pair = (GATEWAY_MODELS[row["router"]], "effort=")
         self.model = None
         self.formatter = modules["study"].paid_model(out, run, {"model": self.pair[0]}, deadline, cfg=cfg, ledger_out=out)
 
     def __getattr__(self, name):
         return getattr(self.formatter, name)
 
+    def _candidate(self):
+        raise NotImplementedError
+
     def query(self, messages, **kwargs):
         if self.deadline - time.monotonic() <= 0:
-            raise TimeoutError("WallTimeLimited before gateway router dispatch")
+            raise TimeoutError(f"WallTimeLimited before {self.dispatch_label} dispatch")
         if self.budget.stopped(self.cfg["router_phase"]):
-            raise self.budget.limited(self.out, self.run, "Global stop before gateway router dispatch", {"caps": [CAP_RECORDED_STOP]})
+            raise self.budget.limited(self.out, self.run, f"Global stop before {self.dispatch_label} dispatch", {"caps": [CAP_RECORDED_STOP]})
         if self.model is None:
-            candidate = gateway_router_candidate(self.pricing, self.pool, self.row["router"], self.cfg)
-            if candidate is None:
-                raise RuntimeError(f"Router arm requires a valid quote for every pool pair of its mode; {self.pair[0]} is not admissible")
+            candidate = self._candidate()
             self.model = self.modules["study"].paid_model(self.out, self.run, candidate, self.deadline, cfg=self.cfg, ledger_out=self.out, input_bounder=self.modules["census"].NativeInputBound(), reservation=self.budget.reserve, transport_admission=self.budget.admission, state_guard=self.budget.guard)
         try:
             return self.model.query(messages, **kwargs)
@@ -1291,43 +1310,44 @@ class RoutedModel:
             raise ProviderUnavailable(outage["reason"]) from error
 
 
-class FixedModel:
+class RoutedModel(BasePaidModel):
+    """Router arm: one live kilo-auto gateway model per mode. No local router."""
+
+    dispatch_label = "gateway router"
+
+    def __init__(self, out, run, row, deadline, cfg, budget, pricing, modules, pool):
+        self.pricing = pricing
+        self.pool = [tuple(pair) for pair in pool]
+        self.pair = (GATEWAY_MODELS[row["router"]], "effort=")
+        super().__init__(out, run, row, deadline, cfg, budget, modules)
+
+    def _candidate(self):
+        candidate = gateway_router_candidate(self.pricing, self.pool, self.row["router"], self.cfg)
+        if candidate is None:
+            raise RuntimeError(f"Router arm requires a valid quote for every pool pair of its mode; {self.pair[0]} is not admissible")
+        return candidate
+
+
+class FixedModel(BasePaidModel):
     """Fixed/control arm: paid solver factory only. No router, no classifier."""
 
+    dispatch_label = "fixed solver"
+
     def __init__(self, out, run, row, deadline, cfg, budget, pricing, modules):
-        self.out, self.run, self.row, self.deadline, self.cfg = Path(out), run, row, deadline, cfg
-        self.budget, self.modules = budget, modules
         self.pricing = {(item["model"], item["effort"]): item for item in pricing["models"]}
         self.unavailable = {(item["model"], item["effort"]) for item in pricing.get("unavailable_pairs", [])}
         self.pair = (row["model"], row["variant"])
-        self.model = None
-        self.formatter = modules["study"].paid_model(out, run, {"model": row["model"]}, deadline, cfg=cfg, ledger_out=out)
+        super().__init__(out, run, row, deadline, cfg, budget, modules)
 
-    def __getattr__(self, name):
-        return getattr(self.formatter, name)
-
-    def query(self, messages, **kwargs):
-        if self.deadline - time.monotonic() <= 0:
-            raise TimeoutError("WallTimeLimited before fixed solver dispatch")
-        if self.budget.stopped(self.cfg["router_phase"]):
-            raise self.budget.limited(self.out, self.run, "Global stop before fixed solver dispatch", {"caps": [CAP_RECORDED_STOP]})
-        if self.model is None:
-            candidate = self.pricing.get(self.pair)
-            if candidate is None:
-                if self.pair in self.unavailable:
-                    reason = f"Quoted provider unavailable for model={self.pair[0]}, variant={self.pair[1]}; no solver request dispatched for this selection"
-                    self.modules["study"].save(self.out / "rollouts" / self.run / "provider-unavailable.json", {"model": self.pair[0], "effort": self.pair[1], "reason": reason})
-                    raise ProviderUnavailable(reason)
-                raise RuntimeError(f"Frozen fixed/control pair is outside the quoted model variants: {self.pair}")
-            self.model = self.modules["study"].paid_model(self.out, self.run, candidate, self.deadline, cfg=self.cfg, ledger_out=self.out, input_bounder=self.modules["census"].NativeInputBound(), reservation=self.budget.reserve, transport_admission=self.budget.admission, state_guard=self.budget.guard)
-        try:
-            return self.model.query(messages, **kwargs)
-        except Exception as error:
-            outage = dispatch_provider_outage(self.out, self.run, self.pair)
-            if outage is None:
-                raise
-            self.modules["study"].save(self.out / "rollouts" / self.run / "provider-unavailable.json", outage)
-            raise ProviderUnavailable(outage["reason"]) from error
+    def _candidate(self):
+        candidate = self.pricing.get(self.pair)
+        if candidate is None:
+            if self.pair in self.unavailable:
+                reason = f"Quoted provider unavailable for model={self.pair[0]}, variant={self.pair[1]}; no solver request dispatched for this selection"
+                self.modules["study"].save(self.out / "rollouts" / self.run / "provider-unavailable.json", {"model": self.pair[0], "effort": self.pair[1], "reason": reason})
+                raise ProviderUnavailable(reason)
+            raise RuntimeError(f"Frozen fixed/control pair is outside the quoted model variants: {self.pair}")
+        return candidate
 
 
 def final_selection(out, manifest):
@@ -1353,13 +1373,13 @@ def selected_rows(out, manifest, plan, phase):
     return rows
 
 
-def run_approval(out, manifest, plan, phase, batch, runs, pricing, concurrency=1, auto_account_unknown=False, financing=None, authorization=None):
+def run_approval(out, manifest, plan, phase, batch, runs, pricing, concurrency=1, auto_account_unknown=False, financing=None, authorization=None, execution_identity=None):
     if phase not in {"pilot", "final"} or type(concurrency) is not int or not 1 <= concurrency <= (1 if phase == "pilot" else 2):
         raise ValueError("Pilot must be sequential; final concurrency must be at most2")
     eligible = [row["run"] for row in selected_rows(out, manifest, plan, phase)]
     if not isinstance(runs, list) or not runs or runs[0] not in eligible or runs != eligible[eligible.index(runs[0]):eligible.index(runs[0]) + len(runs)]:
         raise ValueError("Run approval must list a nonempty contiguous slice of the frozen phase order")
-    execution = helper("router-proof").execution_identity(manifest["spec"]["execution_manifest"])
+    execution = execution_identity if execution_identity is not None else helper("router-proof").execution_identity(manifest["spec"]["execution_manifest"])
     if execution != manifest["approval"]["execution_identity"]:
         raise ValueError("Frozen execution identity changed before run approval")
     if financing is None:
@@ -1465,7 +1485,7 @@ def concurrent_row(out, directory, manifest, row, task, approval, cfg, batch, pr
                 budget.recover_reservations(db, row["run"])
         with closing(budget.connect()) as db:
             db.execute("UPDATE router_runs SET state=? WHERE run=?", (result["state"], row["run"]))
-            unknown = any(item["state"] not in {"settled", "reserved"} and not accounted_row_valid(db, item) and not CAMPAIGN.historical_commitment(db, item) for item in budget.modules["study"].request_rows(db))
+            unknown = bool(unaccounted_rows(db, budget.modules["study"].request_rows(db), allow_reserved=True))
         if unknown:
             budget.stop("unknown_charge_after:" + row["run"])
         return result
@@ -1480,7 +1500,7 @@ def execute(out, panel_out, directory, modules, batch, phase, approval, lease_de
     financing = load_financing(out, batch, manifest)
     with CAMPAIGN.readonly(campaign_path(out)) as db:
         authorization = CAMPAIGN.authorization_summary(CAMPAIGN.effective_authorization(db, manifest["spec"]["prospective_grant_id"]))
-    if approval != run_approval(out, manifest, plan, phase, batch, approval.get("runs"), pricing, concurrency, auto_account_unknown, financing=financing, authorization=authorization):
+    if approval != run_approval(out, manifest, plan, phase, batch, approval.get("runs"), pricing, concurrency, auto_account_unknown, financing=financing, authorization=authorization, execution_identity=manifest["approval"]["execution_identity"]):
         raise ValueError("Exact parent approval for frozen phase, runs, quotes, cost forecast, authorization, gateway billing, source, concurrency and caps is required")
     try:
         modules["study"].require_gateway_credentials(solver_cfg(manifest, modules))
@@ -1663,7 +1683,7 @@ def analyze(out, manifest, plan, phase, modules):
         kinds = dict(db.execute("SELECT id,kind FROM router_requests"))
         accounted_ids = {row["id"] for row in ledger if accounted_row_valid(db, row)}
         stops = [row["reason"] for row in active_stops(db, phase)]
-        stops += ["unaccounted_request:" + row["id"] for row in ledger if row["state"] != "settled" and row["id"] not in accounted_ids and not CAMPAIGN.historical_commitment(db, row)]
+        stops += ["unaccounted_request:" + row["id"] for row in unaccounted_rows(db, ledger, accounted_ids=accounted_ids)]
         candidate_block = CAMPAIGN.admission_block(db)
         if candidate_block:
             stops.append(candidate_block)
@@ -1888,7 +1908,7 @@ def main():
             financing = load_financing(out, args.batch, manifest)
             with CAMPAIGN.readonly(campaign_path(out)) as db:
                 authorization = CAMPAIGN.authorization_summary(CAMPAIGN.effective_authorization(db, manifest["spec"]["prospective_grant_id"]))
-            result = run_approval(out, manifest, plan, args.phase, args.batch, load(args.runs), pricing, args.concurrency, args.auto_account_unknown, financing=financing, authorization=authorization)
+            result = run_approval(out, manifest, plan, args.phase, args.batch, load(args.runs), pricing, args.concurrency, args.auto_account_unknown, financing=financing, authorization=authorization, execution_identity=manifest["approval"]["execution_identity"])
         elif args.command == "select-final":
             result = select_final(out, manifest, plan, load(args.approval), modules, args.pilot_evidence)
         else:

@@ -1208,6 +1208,52 @@ describe('KFactory storage with real PostgreSQL', () => {
     ).toHaveLength(1);
   });
 
+  it('keeps instruction rows abandoned when blob deletion fails and retries later', async () => {
+    const { objects, store: baseStore } = memoryStore();
+    let failKey: string | undefined;
+    const store: KFactoryBlobStore = {
+      put: baseStore.put,
+      get: baseStore.get,
+      delete: async key => {
+        if (key === failKey) throw new Error('Blob delete failed');
+        await baseStore.delete(key);
+      },
+    };
+    const ownerId = `owner-${randomUUID()}`;
+    const id = randomUUID();
+    const key = `instructions/${id}`;
+    objects.set(key, 'stuck instruction');
+    await db.insert(instructionVersions).values({
+      id,
+      ownerId,
+      objectKey: key,
+      state: 'pending',
+      createdAt: new Date(0),
+    });
+    failKey = key;
+
+    await expect(cleanAbandonedKFactoryInstructions(db, store)).rejects.toThrow(
+      'Blob delete failed'
+    );
+    expect(
+      await db
+        .select({ id: instructionVersions.id, state: instructionVersions.state })
+        .from(instructionVersions)
+        .where(eq(instructionVersions.id, id))
+    ).toEqual([{ id, state: 'abandoned' }]);
+    expect(objects.has(key)).toBe(true);
+
+    failKey = undefined;
+    expect(await cleanAbandonedKFactoryInstructions(db, store)).toBe(1);
+    expect(
+      await db
+        .select({ id: instructionVersions.id })
+        .from(instructionVersions)
+        .where(eq(instructionVersions.id, id))
+    ).toEqual([]);
+    expect(objects.has(key)).toBe(false);
+  });
+
   it('pins an attempt idempotently and rejects a conflicting version without overwriting', async () => {
     const { store } = memoryStore();
     const ownerId = `owner-${randomUUID()}`;

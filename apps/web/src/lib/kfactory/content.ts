@@ -1,5 +1,6 @@
-import { and, eq, inArray, lt } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
+import { cleanAbandonedKFactoryRows } from './abandoned-cleanup';
 import type { KFactoryBlobStore } from './blob-store';
 import type { KFactoryDatabase, KFactoryTransaction } from './database';
 import { contentVersions } from './schema';
@@ -506,44 +507,12 @@ export async function cleanAbandonedKFactoryContent(
   db: KFactoryDatabase,
   store: KFactoryBlobStore
 ) {
-  const cutoff = new Date(Date.now() - 60 * 60 * 1_000);
-  const candidates = await db
-    .select({ id: contentVersions.id })
-    .from(contentVersions)
-    .where(
-      and(
-        lt(contentVersions.createdAt, cutoff),
-        inArray(contentVersions.state, ['pending', 'abandoned'])
-      )
-    )
-    .orderBy(contentVersions.createdAt, contentVersions.id)
-    .limit(25);
-  if (candidates.length === 0) return 0;
-
-  const abandoned = await db
-    .update(contentVersions)
-    .set({ state: 'abandoned' })
-    .where(
-      and(
-        inArray(
-          contentVersions.id,
-          candidates.map(candidate => candidate.id)
-        ),
-        inArray(contentVersions.state, ['pending', 'abandoned'])
-      )
-    )
-    .returning({
-      id: contentVersions.id,
-      ownerId: contentVersions.ownerId,
-      key: contentVersions.objectKey,
-    });
-
-  let deleted = 0;
-  for (const row of abandoned) {
-    invalidateKFactoryTaskContentReads({ store, ownerId: row.ownerId, objectKey: row.key });
-    await store.delete(row.key);
-    await db.delete(contentVersions).where(eq(contentVersions.id, row.id));
-    deleted++;
-  }
-  return deleted;
+  return cleanAbandonedKFactoryRows({
+    db,
+    store,
+    table: contentVersions,
+    beforeDelete: row => {
+      invalidateKFactoryTaskContentReads({ store, ownerId: row.ownerId, objectKey: row.key });
+    },
+  });
 }

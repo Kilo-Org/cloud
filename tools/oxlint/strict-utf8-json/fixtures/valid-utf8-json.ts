@@ -68,3 +68,32 @@ export const conditionalFatalParse = conditionallyParsedFatal;
 export const unknownAssertionFatal = JSON.parse(
   new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
 ) as unknown;
+
+let cachedFatalTextDecoder: TextDecoder | null = null;
+export function parseCachedFatalWrapper(message: ArrayBuffer): unknown {
+  const text = (cachedFatalTextDecoder ??= new TextDecoder('utf-8', {
+    fatal: true,
+  })).decode(message);
+  return JSON.parse(text);
+}
+
+let cachedFatalNullDecoder: TextDecoder | null = null;
+export const logicalAssignmentFatal = JSON.parse(
+  (cachedFatalNullDecoder ??= new TextDecoder('utf-8', { fatal: true })).decode(bytes)
+);
+
+const moduleFatalDecoder = new TextDecoder('utf-8', { fatal: true });
+export const moduleFatalJson = JSON.parse(moduleFatalDecoder.decode(bytes));
+
+let statementFatalDecoder: TextDecoder | null = null;
+statementFatalDecoder ??= new TextDecoder('utf-8', { fatal: true });
+const statementFatalText = statementFatalDecoder.decode(bytes);
+export const statementLogicalAssignmentFatal = JSON.parse(statementFatalText);
+
+declare function useLegacyDecoderAnd(): boolean;
+let cachedAndDecoder: TextDecoder | null = null;
+if (useLegacyDecoderAnd()) cachedAndDecoder = new TextDecoder();
+const cachedAndText = (cachedAndDecoder &&= new TextDecoder('utf-8', {
+  fatal: true,
+})).decode(bytes);
+export const logicalAssignmentAndFatal = JSON.parse(cachedAndText);

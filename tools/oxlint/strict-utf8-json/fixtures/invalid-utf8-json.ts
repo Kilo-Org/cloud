@@ -69,3 +69,45 @@ if (readStatus() === 404) {
 }
 export const conditionalParse = conditionallyParsed;
 export const unknownAssertion = JSON.parse(new TextDecoder().decode(bytes)) as unknown; // reported
+
+let cachedTextDecoder: TextDecoder | null = null;
+export function parseCachedWrapper(message: ArrayBuffer): unknown {
+  const text = (cachedTextDecoder ??= new TextDecoder()).decode(message);
+  return JSON.parse(text); // reported
+}
+
+declare function useLegacyDecoder(): boolean;
+let cachedNonFatalDecoder: TextDecoder | null = null;
+if (useLegacyDecoder()) cachedNonFatalDecoder = new TextDecoder();
+const cachedNonFatalText = (cachedNonFatalDecoder ??= new TextDecoder('utf-8', {
+  fatal: true,
+})).decode(bytes);
+export const logicalAssignmentCachedNonFatal = JSON.parse(cachedNonFatalText); // reported
+
+let cachedNonFatalOrDecoder: TextDecoder | null = new TextDecoder();
+const cachedNonFatalOrText = (cachedNonFatalOrDecoder ||= new TextDecoder('utf-8', {
+  fatal: true,
+})).decode(bytes);
+export const logicalAssignmentCachedOr = JSON.parse(cachedNonFatalOrText); // reported
+
+declare function readWrapperBytes(): Uint8Array;
+export const helperReturnedBytes = JSON.parse(new TextDecoder().decode(readWrapperBytes())); // reported
+
+declare function chooseWrapperBranch(): boolean;
+const conditionalDecodedText = chooseWrapperBranch()
+  ? new TextDecoder().decode(bytes)
+  : new TextDecoder().decode(bytes);
+export const conditionalDecodedResult = JSON.parse(conditionalDecodedText); // reported
+
+let statementCachedDecoder: TextDecoder | null = null;
+statementCachedDecoder ??= new TextDecoder();
+const statementCachedText = statementCachedDecoder.decode(bytes);
+export const statementLogicalAssignment = JSON.parse(statementCachedText); // reported
+
+declare function useLegacyDecoderAndNonFatal(): boolean;
+let cachedAndNonFatalDecoder: TextDecoder | null = null;
+if (useLegacyDecoderAndNonFatal()) {
+  cachedAndNonFatalDecoder = new TextDecoder('utf-8', { fatal: true });
+}
+const cachedAndNonFatalText = (cachedAndNonFatalDecoder &&= new TextDecoder()).decode(bytes);
+export const logicalAssignmentAndNonFatal = JSON.parse(cachedAndNonFatalText); // reported

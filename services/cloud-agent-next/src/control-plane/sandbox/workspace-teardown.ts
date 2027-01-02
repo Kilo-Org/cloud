@@ -329,6 +329,22 @@ export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
       if (readRetainedWorkspaceLifecycle(kv)?.phase !== 'deletion') return;
       clearLifecycle();
     },
+    /**
+     * Clears a matching lifecycle record once the disk it described is
+     * confirmed gone. A newer generation, or a different allocation when the
+     * caller is fenced by one, is left alone.
+     */
+    forgetLifecycleForDisk(generation: string, allocationId?: string | null): void {
+      const lifecycle = readRetainedWorkspaceLifecycle(kv);
+      if (lifecycle === undefined || lifecycle.generation !== generation) return;
+      if (
+        allocationId !== undefined &&
+        allocationId !== null &&
+        lifecycle.allocationId !== allocationId
+      )
+        return;
+      clearLifecycle();
+    },
     /** The unattended release of a retained disk, from the active release phase. */
     release: readRelease,
     /**
@@ -692,6 +708,7 @@ async function deleteWorktreeInternal(
     workspace: WorkspaceSpecRecord | null,
     routes: Awaited<ReturnType<typeof listRoutes>>,
     retainedGeneration?: string | null,
+    retainedAllocationId?: string | null,
     allocation?: AllocationState
   ) => {
     const { target, exclusive, retainedWorkspace } = targetAndRetained(
@@ -705,7 +722,12 @@ async function deleteWorktreeInternal(
       storage,
       allocation: state,
       hasConnection: owners.wrapper.bound(state) !== null,
-      ...(retainedWorkspace ? { retainedGeneration: retainedGeneration ?? null } : {}),
+      ...(retainedWorkspace
+        ? {
+            retainedGeneration: retainedGeneration ?? null,
+            retainedAllocationId: retainedAllocationId ?? null,
+          }
+        : {}),
     });
     // A create still waiting on preflight may reserve a generation after we
     // read its identity. Fence launch while we still own the allocation queue.
@@ -769,7 +791,12 @@ async function deleteWorktreeInternal(
     }
     // A pinned generation from an earlier attempt is passed through so a
     // retry never re-reads the target or drops the journal's generation.
-    const planned = await planDeletion(workspace, routes, previous?.retainedGeneration);
+    const planned = await planDeletion(
+      workspace,
+      routes,
+      previous?.retainedGeneration,
+      previous?.retainedAllocationId
+    );
     return { kind: 'planned' as const, ...planned };
   });
 
@@ -796,21 +823,21 @@ async function deleteWorktreeInternal(
     // read is bounded so a hung provider settles the flight as incomplete and
     // a retry can run instead of pinning this worktree deletion forever.
     let retainedGeneration: string | null = null;
+    let retainedAllocationId: string | null = null;
     const retainedWorkspace = owners.provider.adapter().retainedWorkspace;
     if (retainedWorkspace !== undefined) {
       let timedOut = false;
       try {
-        retainedGeneration =
-          (
-            await withTimeout(
-              retainedWorkspace.target(),
-              platform.timers().providerStopAttemptMs,
-              'Retained workspace target read timed out',
-              () => {
-                timedOut = true;
-              }
-            )
-          )?.generation ?? null;
+        const target = await withTimeout(
+          retainedWorkspace.target(),
+          platform.timers().providerStopAttemptMs,
+          'Retained workspace target read timed out',
+          () => {
+            timedOut = true;
+          }
+        );
+        retainedGeneration = target?.generation ?? null;
+        retainedAllocationId = target?.allocationId ?? null;
       } catch (error) {
         if (timedOut)
           throw new WorktreeDeletionIncompleteError(
@@ -830,7 +857,12 @@ async function deleteWorktreeInternal(
       if (retainedWorkspace) {
         const previous = await loadWorktreeDeletionJournal(storage, parsed.worktreeId);
         if (previous?.retainedGeneration !== undefined) {
-          const planned = await planDeletion(workspace, routes, previous.retainedGeneration);
+          const planned = await planDeletion(
+            workspace,
+            routes,
+            previous.retainedGeneration,
+            previous.retainedAllocationId
+          );
           return { kind: 'planned' as const, ...planned };
         }
         const state = await owners.allocation.read();
@@ -842,7 +874,13 @@ async function deleteWorktreeInternal(
           const fenced = await fenceCreatingLaunch(state);
           return { kind: 'read-target' as const, allocation: allocationIdentity(fenced) };
         }
-        const planned = await planDeletion(workspace, routes, retainedGeneration, state);
+        const planned = await planDeletion(
+          workspace,
+          routes,
+          retainedGeneration,
+          retainedAllocationId,
+          state
+        );
         return { kind: 'planned' as const, ...planned };
       }
       const planned = await planDeletion(workspace, routes);
@@ -911,6 +949,16 @@ async function deleteWorktreeInternal(
         handoff.plan,
         confirmedSessionIds
       );
+      if (
+        confirmation.kind === 'provider' &&
+        handoff.plan.action === 'destroy' &&
+        handoff.plan.journal.retainedGeneration
+      ) {
+        owners.teardown.forgetLifecycleForDisk?.(
+          handoff.plan.journal.retainedGeneration,
+          handoff.plan.journal.retainedAllocationId
+        );
+      }
       if (confirmation.kind === 'provider' && handoff.adoptedWorkspace && handoff.plan.exclusive) {
         owners.teardown.clearRetry();
         await platform.reschedule();
@@ -1072,16 +1120,16 @@ async function confirmWorktreeRemoval(
     const generation = plan.journal.retainedGeneration;
     const provider = owners.provider.adapter().retainedWorkspace;
     if (!generation || !provider) return false;
-    return await withTimeout(
-      provider.destroy({ generation }),
-      platform.timers().providerStopAttemptMs,
-      'Worktree provider deletion timed out'
-    ).then(
-      // The journal pins the generation. A refusal means a newer disk now owns
-      // it (or it is gone), which completes the deletion and leaves that disk.
-      result => result === 'destroyed' || result === 'refused',
-      () => false
-    );
+    try {
+      const outcome = await destroyRetainedWorkspaceDisk(
+        provider,
+        { generation, allocationId: plan.journal.retainedAllocationId ?? null },
+        platform.timers().providerStopAttemptMs
+      );
+      return outcome !== 'retryable';
+    } catch {
+      return false;
+    }
   }
   if (plan.action === 'stop') {
     return owners.provider.stopConfirmed(plan.providerRef, plan.allocationId);
@@ -1378,6 +1426,153 @@ export async function commitRetainedWorkspaceRelease(
   return true;
 }
 
+/** The workspace disk identity and allocation a release scheduling pass prepared against. */
+export type RetainedWorkspaceReleaseSchedulingPreparation = {
+  allocation: Pick<AllocationState, 'kind' | 'allocationId'>;
+  diskAllocationId: string | null;
+};
+
+/**
+ * Captures the state a release scheduling read must be committed against, or
+ * undefined when the lifecycle and policy currently forbid a release.
+ */
+export async function prepareRetainedWorkspaceReleaseScheduling(
+  db: TeardownDatabase,
+  owners: Pick<RetainedWorkspaceReleaseOwners, 'teardown' | 'provider'>,
+  state: AllocationState
+): Promise<RetainedWorkspaceReleaseSchedulingPreparation | undefined> {
+  if (!(await retainedWorkspaceReleaseScheduleReady(db, owners, state))) return undefined;
+  return {
+    allocation: { kind: state.kind, allocationId: state.allocationId },
+    diskAllocationId: retainedWorkspaceDiskAllocationId(db),
+  };
+}
+
+/** The attempt count a new release-scheduling retry marker should record. */
+function nextRetainedWorkspaceReleaseScheduleAttempts(
+  owners: Pick<RetainedWorkspaceReleaseOwners, 'teardown'>
+): number {
+  return (owners.teardown.releaseScheduleRetry?.()?.attempts ?? 0) + 1;
+}
+
+/**
+ * Applies one off-queue target read for a release schedule attempt. Runs on the
+ * serial queue (through `serialize`) so the lease, current allocation, readiness
+ * and disk ownership are checked against one state before writing anything.
+ */
+async function finalizeRetainedWorkspaceReleaseScheduling(
+  platform: Platform,
+  db: TeardownDatabase,
+  owners: RetainedWorkspaceReleaseOwners,
+  input: RetainedWorkspaceReleaseSchedulingPreparation & {
+    disk: RetainedWorkspaceTarget | undefined;
+    leaseRetryAt?: number;
+    reschedule?: boolean;
+  }
+): Promise<void> {
+  // A newer marker written while the target was read owns the next attempt;
+  // do not forget or overwrite it from this stale pass.
+  if (
+    input.leaseRetryAt !== undefined &&
+    !isSameWorkspaceScheduleRetry(owners.teardown.releaseScheduleRetry?.(), input.leaseRetryAt)
+  )
+    return;
+  const current = await owners.allocation.read();
+  if (!(await retainedWorkspaceReleaseScheduleReady(db, owners, current))) {
+    owners.teardown.forgetReleaseScheduleRetry?.();
+    if (input.reschedule) await platform.reschedule(current);
+    return;
+  }
+  const disk = input.disk;
+  // A disk belongs to the prepared allocation when that allocation is known.
+  const diskBelongsToAllocation =
+    input.allocation.allocationId === null || disk?.allocationId === input.allocation.allocationId;
+  const committed =
+    disk !== undefined &&
+    sameRetainedAllocation(input.allocation, current) &&
+    diskBelongsToAllocation
+      ? await commitRetainedWorkspaceRelease(
+          platform,
+          db,
+          owners,
+          current,
+          disk,
+          input.diskAllocationId
+        )
+      : false;
+  if (
+    !committed &&
+    disk !== undefined &&
+    (await retainedWorkspaceReleaseScheduleReady(db, owners, current))
+  ) {
+    await markRetainedWorkspaceReleaseScheduleRetry(
+      platform,
+      owners,
+      nextRetainedWorkspaceReleaseScheduleAttempts(owners)
+    );
+  } else {
+    owners.teardown.forgetReleaseScheduleRetry?.();
+  }
+  if (input.reschedule) await platform.reschedule(current);
+}
+
+/**
+ * Reads the provider target off-queue and commits or clears the release. All
+ * three scheduling flows (stop transition, alarm retry, last-route retirement)
+ * share this path so lease ownership, current allocation, disk ownership and
+ * retry-marker cleanup stay consistent.
+ */
+export async function completeRetainedWorkspaceReleaseScheduling(
+  platform: Platform,
+  db: TeardownDatabase,
+  owners: RetainedWorkspaceReleaseOwners,
+  prepared: RetainedWorkspaceReleaseSchedulingPreparation,
+  options: {
+    serialize: <T>(task: () => Promise<T>) => Promise<T>;
+    leaseRetryAt?: number;
+    reschedule?: boolean;
+    rescheduleOnReadError?: boolean;
+    rethrowReadError?: boolean;
+  }
+): Promise<void> {
+  let disk: RetainedWorkspaceTarget | undefined;
+  try {
+    disk = await readRetainedWorkspaceReleaseTarget(platform, owners);
+  } catch (error) {
+    await options.serialize(async () => {
+      if (
+        options.leaseRetryAt !== undefined &&
+        !isSameWorkspaceScheduleRetry(
+          owners.teardown.releaseScheduleRetry?.(),
+          options.leaseRetryAt
+        )
+      )
+        return;
+      const current = await owners.allocation.read();
+      if (await retainedWorkspaceReleaseScheduleReady(db, owners, current)) {
+        await markRetainedWorkspaceReleaseScheduleRetry(
+          platform,
+          owners,
+          nextRetainedWorkspaceReleaseScheduleAttempts(owners)
+        );
+      } else {
+        owners.teardown.forgetReleaseScheduleRetry?.();
+      }
+      if (options.rescheduleOnReadError) await platform.reschedule(current);
+    });
+    if (options.rethrowReadError ?? true) throw error;
+    return;
+  }
+  await options.serialize(() =>
+    finalizeRetainedWorkspaceReleaseScheduling(platform, db, owners, {
+      ...prepared,
+      disk,
+      ...(options.leaseRetryAt === undefined ? {} : { leaseRetryAt: options.leaseRetryAt }),
+      ...(options.reschedule === undefined ? {} : { reschedule: options.reschedule }),
+    })
+  );
+}
+
 /**
  * Schedules the unattended release after the grace period. This is the only
  * place that creates one: every caller reads the same policy, so a stale route
@@ -1389,43 +1584,14 @@ export async function scheduleRetainedWorkspaceRelease(
   owners: RetainedWorkspaceReleaseOwners,
   state: AllocationState
 ): Promise<void> {
-  if (!(await retainedWorkspaceReleaseScheduleReady(db, owners, state))) {
+  const prepared = await prepareRetainedWorkspaceReleaseScheduling(db, owners, state);
+  if (prepared === undefined) {
     owners.teardown.forgetReleaseScheduleRetry?.();
     return;
   }
-  const diskAllocationId = retainedWorkspaceDiskAllocationId(db);
-  let disk: RetainedWorkspaceTarget | undefined;
-  try {
-    disk = await readRetainedWorkspaceReleaseTarget(platform, owners);
-  } catch (error) {
-    await markRetainedWorkspaceReleaseScheduleRetry(
-      platform,
-      owners,
-      (owners.teardown.releaseScheduleRetry?.()?.attempts ?? 0) + 1
-    );
-    throw error;
-  }
-  if (disk === undefined) {
-    owners.teardown.forgetReleaseScheduleRetry?.();
-    return;
-  }
-  const committed = await commitRetainedWorkspaceRelease(
-    platform,
-    db,
-    owners,
-    state,
-    disk,
-    diskAllocationId
-  );
-  if (!committed && (await retainedWorkspaceReleaseScheduleReady(db, owners, state))) {
-    await markRetainedWorkspaceReleaseScheduleRetry(
-      platform,
-      owners,
-      (owners.teardown.releaseScheduleRetry?.()?.attempts ?? 0) + 1
-    );
-    return;
-  }
-  owners.teardown.forgetReleaseScheduleRetry?.();
+  await completeRetainedWorkspaceReleaseScheduling(platform, db, owners, prepared, {
+    serialize: task => task(),
+  });
 }
 
 /**
@@ -1446,7 +1612,8 @@ export async function retryRetainedWorkspaceReleaseSchedule(
     if (current === undefined || current.retryAt !== pending.retryAt) return undefined;
     if (current.retryAt > Date.now()) return undefined;
     const state = await owners.allocation.read();
-    if (!(await retainedWorkspaceReleaseScheduleReady(db, owners, state))) {
+    const prepared = await prepareRetainedWorkspaceReleaseScheduling(db, owners, state);
+    if (prepared === undefined) {
       owners.teardown.forgetReleaseScheduleRetry?.();
       return undefined;
     }
@@ -1456,61 +1623,13 @@ export async function retryRetainedWorkspaceReleaseSchedule(
       ...current,
       retryAt: leaseRetryAt,
     });
-    return {
-      attempts: current.attempts,
-      leaseRetryAt,
-      state,
-      diskAllocationId: retainedWorkspaceDiskAllocationId(db),
-    };
+    return { prepared, leaseRetryAt };
   });
   if (claimed === undefined) return;
-  let disk: RetainedWorkspaceTarget | undefined;
-  try {
-    disk = await readRetainedWorkspaceReleaseTarget(platform, owners);
-  } catch (error) {
-    await platform.enqueue(async () => {
-      if (
-        !isSameWorkspaceScheduleRetry(
-          owners.teardown.releaseScheduleRetry?.(),
-          claimed.leaseRetryAt
-        )
-      )
-        return;
-      await markRetainedWorkspaceReleaseScheduleRetry(platform, owners, claimed.attempts + 1);
-    });
-    throw error;
-  }
-  await platform.enqueue(async () => {
-    // A newer marker written while the target was read owns the next attempt;
-    // do not forget or overwrite it from this stale pass.
-    if (
-      !isSameWorkspaceScheduleRetry(owners.teardown.releaseScheduleRetry?.(), claimed.leaseRetryAt)
-    )
-      return;
-    const current = await owners.allocation.read();
-    if (disk === undefined) {
-      owners.teardown.forgetReleaseScheduleRetry?.();
-      await platform.reschedule(current);
-      return;
-    }
-    const committed = sameRetainedAllocation(claimed.state, current)
-      ? await commitRetainedWorkspaceRelease(
-          platform,
-          db,
-          owners,
-          current,
-          disk,
-          claimed.diskAllocationId
-        )
-      : false;
-    if (!committed) {
-      if (await retainedWorkspaceReleaseScheduleReady(db, owners, current)) {
-        await markRetainedWorkspaceReleaseScheduleRetry(platform, owners, claimed.attempts + 1);
-      } else {
-        owners.teardown.forgetReleaseScheduleRetry?.();
-      }
-    }
-    await platform.reschedule(current);
+  await completeRetainedWorkspaceReleaseScheduling(platform, db, owners, claimed.prepared, {
+    serialize: task => platform.enqueue(task),
+    leaseRetryAt: claimed.leaseRetryAt,
+    reschedule: true,
   });
 }
 
@@ -1794,13 +1913,10 @@ export async function reconcileRetainedWorkspaceRelease(
     claimed = committed.claimed;
   }
   try {
-    const destroyed = await withTimeout(
-      provider.destroy({
-        generation: claimed.generation,
-        allocationId: claimed.allocationId,
-      }),
-      timeoutMs,
-      'Retained workspace release timed out'
+    const destroyed = await destroyRetainedWorkspaceDisk(
+      provider,
+      { generation: claimed.generation, allocationId: claimed.allocationId },
+      timeoutMs
     );
     if (destroyed !== 'retryable') {
       await platform.enqueue(async () =>
@@ -1866,23 +1982,32 @@ function finishRetainedWorkspaceRelease(
 }
 
 /**
- * A fenced deletion refusal is retryable while the provider still names the
- * same disk and allocation: the provider also refuses before its workspace
- * reaches the retained phase (for example during the stop ladder). A missing
- * disk or a changed allocation/generation is a terminal refusal.
+ * Destroys one retained disk, fencing by allocation whenever it is known. A
+ * refusal is retryable while the provider still names the same generation and
+ * allocation (the provider also refuses before its workspace reaches the
+ * retained phase, for example during the stop ladder); a missing disk or a
+ * changed allocation/generation is a terminal refusal.
  */
-async function retainedDeletionRefusalIsRetryable(
+async function destroyRetainedWorkspaceDisk(
   provider: NonNullable<ProviderAdapter['retainedWorkspace']>,
-  claimed: RetainedWorkspaceDeletion,
+  disk: { generation: string; allocationId: string | null },
   timeoutMs: number
-): Promise<boolean> {
-  if (claimed.allocationId === null) return false;
-  const target = await boundedRetainedWorkspaceTarget(provider, timeoutMs);
-  return (
-    target !== undefined &&
-    target.generation === claimed.generation &&
-    target.allocationId === claimed.allocationId
+): Promise<'destroyed' | 'refused' | 'retryable'> {
+  const destroyed = await withTimeout(
+    provider.destroy({
+      generation: disk.generation,
+      ...(disk.allocationId === null ? {} : { allocationId: disk.allocationId }),
+    }),
+    timeoutMs,
+    'Retained workspace disk teardown timed out'
   );
+  if (destroyed !== 'refused' || disk.allocationId === null) return destroyed;
+  const target = await boundedRetainedWorkspaceTarget(provider, timeoutMs);
+  return target !== undefined &&
+    target.generation === disk.generation &&
+    target.allocationId === disk.allocationId
+    ? 'retryable'
+    : 'refused';
 }
 
 async function reconcileRetainedWorkspaceDeletion(
@@ -1911,21 +2036,12 @@ async function reconcileRetainedWorkspaceDeletion(
     return next;
   });
   if (claimed === undefined) return;
-  const destroyed = await withTimeout(
-    provider.destroy(
-      claimed.allocationId === null
-        ? { generation: claimed.generation }
-        : { generation: claimed.generation, allocationId: claimed.allocationId }
-    ),
-    timeoutMs,
-    'Retained workspace deletion timed out'
+  const destroyed = await destroyRetainedWorkspaceDisk(
+    provider,
+    { generation: claimed.generation, allocationId: claimed.allocationId },
+    timeoutMs
   );
   if (destroyed === 'retryable') return;
-  if (
-    destroyed === 'refused' &&
-    (await retainedDeletionRefusalIsRetryable(provider, claimed, timeoutMs))
-  )
-    return;
   await platform.enqueue(async () => {
     const current = owners.teardown.retained();
     // A stale completion must not clear a replacement record.

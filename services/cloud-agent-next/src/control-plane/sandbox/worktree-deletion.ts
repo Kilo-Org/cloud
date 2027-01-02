@@ -45,6 +45,7 @@ const journalSchema = z
     completed: z.boolean().default(false),
     exclusiveTeardown: z.boolean().default(false),
     retainedGeneration: z.string().nullable().optional(),
+    retainedAllocationId: z.string().nullable().optional(),
   })
   .strict();
 export type WorktreeRuntimeDeletionJournal = z.infer<typeof journalSchema>;
@@ -120,6 +121,7 @@ export type WorktreeDeletionBeginInput = {
   allocation: AllocationState;
   hasConnection: boolean;
   retainedGeneration?: string | null;
+  retainedAllocationId?: string | null;
 };
 
 /**
@@ -195,6 +197,12 @@ export async function beginWorktreeDeletion(
         ? previous.retainedGeneration
         : exclusive
           ? input.retainedGeneration
+          : undefined,
+    retainedAllocationId:
+      previous?.retainedAllocationId !== undefined
+        ? previous.retainedAllocationId
+        : exclusive
+          ? input.retainedAllocationId
           : undefined,
   };
   await storage.put(journalKey(request.worktreeId), journal);

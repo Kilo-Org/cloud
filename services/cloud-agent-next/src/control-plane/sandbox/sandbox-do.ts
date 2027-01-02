@@ -346,15 +346,13 @@ import {
 import { readWorkspacePrepareGrant } from './workspace-grant.js';
 import {
   canScheduleRetainedWorkspaceDeletion,
-  commitRetainedWorkspaceRelease,
+  completeRetainedWorkspaceReleaseScheduling,
   createWorkspaceTeardownState,
   deleteWorkspace,
   deleteWorktree,
-  markRetainedWorkspaceReleaseScheduleRetry,
-  readRetainedWorkspaceReleaseTarget,
+  prepareRetainedWorkspaceReleaseScheduling,
   readRetainedWorkspaceTarget,
   recordRetainedWorkspaceDeletion,
-  retainedWorkspaceReleaseScheduleReady,
   sameRetainedAllocation,
   scheduleRetainedWorkspaceDeletionCleanup,
 } from './workspace-teardown.js';
@@ -1328,14 +1326,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
             this.owners.teardown.markInteractive()
           );
           const current = await this.owners.allocation.read();
-          if (!(await retainedWorkspaceReleaseScheduleReady(this.db, this.allOwners, current))) {
+          const prepared = await prepareRetainedWorkspaceReleaseScheduling(
+            this.db,
+            this.allOwners,
+            current
+          );
+          if (prepared === undefined) {
             await this.platform.reschedule(current);
             return null;
           }
-          return {
-            allocation: { kind: current.kind, allocationId: current.allocationId },
-            diskAllocationId: readWorkspaceSnapshotAllocation(this.db)?.allocationId ?? null,
-          };
+          return prepared;
         } catch (error) {
           logControlDiagnostic(
             'retained_workspace_release_schedule_failed',
@@ -1349,10 +1349,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
         }
       });
       if (prepared === null) return;
-      let disk: RetainedWorkspaceTarget | undefined;
       try {
-        // Read the provider target off the serial queue, bounded by the stop timer.
-        disk = await readRetainedWorkspaceReleaseTarget(this.platform, this.allOwners);
+        await completeRetainedWorkspaceReleaseScheduling(
+          this.platform,
+          this.db,
+          this.allOwners,
+          prepared,
+          {
+            serialize: task => this.enqueue(task),
+            reschedule: true,
+            rescheduleOnReadError: true,
+          }
+        );
       } catch (error) {
         logControlDiagnostic(
           'retained_workspace_release_schedule_failed',
@@ -1362,81 +1370,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           },
           'warn'
         );
-        // The route is already retired, so persist a durable retry marker and
-        // rearm from the current state. A rearm failure must not fail a release
-        // whose route is gone.
-        try {
-          await this.enqueue(async () => {
-            const current = await this.owners.allocation.read();
-            if (await retainedWorkspaceReleaseScheduleReady(this.db, this.allOwners, current)) {
-              await markRetainedWorkspaceReleaseScheduleRetry(
-                this.platform,
-                this.allOwners,
-                (this.owners.teardown.releaseScheduleRetry()?.attempts ?? 0) + 1
-              );
-            }
-            await this.platform.reschedule(current);
-          });
-        } catch (rearmError) {
-          logControlDiagnostic(
-            'retained_workspace_release_schedule_failed',
-            {
-              sandboxId: this.sandboxId,
-              errorName: rearmError instanceof Error ? rearmError.name : 'unknown',
-              phase: 'rearm',
-            },
-            'warn'
-          );
-        }
-        return;
       }
-      await this.enqueue(async () => {
-        try {
-          const current = await this.owners.allocation.read();
-          const allocationUnchanged = sameRetainedAllocation(prepared.allocation, current);
-          // A wake or replacement allocation may have moved the state while the
-          // provider read ran. Only commit the release against the state that
-          // passed the readiness check, and only for a disk that belongs to the
-          // recorded allocation when that allocation is known.
-          const diskBelongsToAllocation =
-            prepared.allocation.allocationId === null ||
-            disk?.allocationId === prepared.allocation.allocationId;
-          const committed =
-            disk !== undefined && allocationUnchanged && diskBelongsToAllocation
-              ? await commitRetainedWorkspaceRelease(
-                  this.platform,
-                  this.db,
-                  this.allOwners,
-                  current,
-                  disk,
-                  prepared.diskAllocationId
-                )
-              : false;
-          if (
-            !committed &&
-            disk !== undefined &&
-            (await retainedWorkspaceReleaseScheduleReady(this.db, this.allOwners, current))
-          ) {
-            // A state change raced the target read; keep a durable retry so the
-            // release is scheduled from a fresh provider read.
-            await markRetainedWorkspaceReleaseScheduleRetry(
-              this.platform,
-              this.allOwners,
-              (this.owners.teardown.releaseScheduleRetry()?.attempts ?? 0) + 1
-            );
-          }
-          await this.platform.reschedule(current);
-        } catch (error) {
-          logControlDiagnostic(
-            'retained_workspace_release_schedule_failed',
-            {
-              sandboxId: this.sandboxId,
-              errorName: error instanceof Error ? error.name : 'unknown',
-            },
-            'warn'
-          );
-        }
-      });
       return;
     }
 

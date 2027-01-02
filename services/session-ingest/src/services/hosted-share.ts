@@ -442,7 +442,8 @@ export async function readHostedShareTranscript(
         // A public share never exposes the cumulative whole-session diff.
         sessionDiff: [],
       },
-      [projected.session.location, snapshot.session?.origin]
+      [projected.session.location, snapshot.session?.origin],
+      { ownedSnapshot: true }
     );
     return {
       kind: 'snapshot',

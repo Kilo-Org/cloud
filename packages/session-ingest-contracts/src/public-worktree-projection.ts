@@ -442,16 +442,84 @@ function createPrivateWorktreeMatcher(
   };
 }
 
-/** Projects one string: the path as written, then its URI-encoded and non-canonical spellings. */
-export function createPrivateWorkspaceTextProjector(
+export const PRIVATE_WORKSPACE_PROJECTOR_CACHE_TTL_MS = 60_000;
+export const PRIVATE_WORKSPACE_PROJECTOR_CACHE_MAX_ENTRIES = 32;
+export const PRIVATE_WORKSPACE_PROJECTOR_CACHE_MAX_INPUT_CHARS = 64 * 1024;
+
+type PrivateWorkspaceProjectorCacheEntry = {
+  projector: (text: string) => string;
+  inputChars: number;
+  createdAt: number;
+};
+
+export type PrivateWorkspaceProjectorCacheStats = {
+  entries: number;
+  retainedInputChars: number;
+  builds: number;
+  encodedBuilds: number;
+};
+
+const privateWorkspaceProjectorCache = new Map<string, PrivateWorkspaceProjectorCacheEntry>();
+let privateWorkspaceProjectorCacheChars = 0;
+let privateWorkspaceProjectorBuilds = 0;
+let privateWorkspaceProjectorEncodedBuilds = 0;
+
+export function getPrivateWorkspaceProjectorCacheStats(): PrivateWorkspaceProjectorCacheStats {
+  return {
+    entries: privateWorkspaceProjectorCache.size,
+    retainedInputChars: privateWorkspaceProjectorCacheChars,
+    builds: privateWorkspaceProjectorBuilds,
+    encodedBuilds: privateWorkspaceProjectorEncodedBuilds,
+  };
+}
+
+export function invalidatePrivateWorkspaceTextProjectorCache(): void {
+  privateWorkspaceProjectorCache.clear();
+  privateWorkspaceProjectorCacheChars = 0;
+}
+
+function sweepExpiredPrivateWorkspaceTextProjectors(now: number): void {
+  for (const [key, entry] of privateWorkspaceProjectorCache) {
+    if (now - entry.createdAt >= PRIVATE_WORKSPACE_PROJECTOR_CACHE_TTL_MS) {
+      privateWorkspaceProjectorCache.delete(key);
+      privateWorkspaceProjectorCacheChars -= entry.inputChars;
+    }
+  }
+}
+
+function evictPrivateWorkspaceTextProjectors(requiredChars: number): void {
+  while (
+    privateWorkspaceProjectorCache.size >= PRIVATE_WORKSPACE_PROJECTOR_CACHE_MAX_ENTRIES ||
+    privateWorkspaceProjectorCacheChars + requiredChars >
+      PRIVATE_WORKSPACE_PROJECTOR_CACHE_MAX_INPUT_CHARS
+  ) {
+    const oldestKey = privateWorkspaceProjectorCache.keys().next().value;
+    if (oldestKey === undefined) return;
+    const oldest = privateWorkspaceProjectorCache.get(oldestKey);
+    privateWorkspaceProjectorCache.delete(oldestKey);
+    if (oldest !== undefined) {
+      privateWorkspaceProjectorCacheChars -= oldest.inputChars;
+    }
+  }
+}
+
+function buildPrivateWorkspaceTextProjector(
   directories: readonly string[],
   publicDirectory: string
 ): (text: string) => string {
+  privateWorkspaceProjectorBuilds += 1;
   const replace = createPrivateWorktreeMatcher(directories, publicDirectory);
-  const replaceEncoded = createPrivateWorktreeMatcher(
-    directories.map(directory => directory.replaceAll('/', '%2F')),
-    publicDirectory.replaceAll('/', '%2F')
-  );
+  let replaceEncoded: ((text: string) => string) | undefined;
+  const getReplaceEncoded = (): ((text: string) => string) => {
+    if (replaceEncoded === undefined) {
+      privateWorkspaceProjectorEncodedBuilds += 1;
+      replaceEncoded = createPrivateWorktreeMatcher(
+        directories.map(directory => directory.replaceAll('/', '%2F')),
+        publicDirectory.replaceAll('/', '%2F')
+      );
+    }
+    return replaceEncoded;
+  };
   let minimumLength = Number.POSITIVE_INFINITY;
   let hasWorktree = false;
   let hasSession = false;
@@ -477,7 +545,7 @@ export function createPrivateWorkspaceTextProjector(
     // Every spelling is at least as long as the directory and names its workspace kind.
     if (text.length < minimumLength || !hasPrivateMarker(text, namePattern)) return text;
     let projected = markerPattern.test(text) ? replace(text) : text;
-    if (projected.includes('%')) projected = replaceEncoded(projected);
+    if (projected.includes('%')) projected = getReplaceEncoded()(projected);
     if (!hasPrivateMarker(projected, namePattern)) return projected;
     if (NON_CANONICAL_SEPARATOR_PATTERN.test(projected)) {
       projected = projected.replace(PATH_TOKEN_PATTERN, token =>
@@ -492,19 +560,54 @@ export function createPrivateWorkspaceTextProjector(
   };
 }
 
-/** Renames own keys in place, keeping their order. A name that is already taken gets a suffix. */
-function renameKeys(target: object, keys: readonly string[], replace: (text: string) => string) {
-  const entries = keys.map(key => ({
-    key,
-    name: replace(key),
-    value: Reflect.get(target, key) as unknown,
-  }));
-  if (entries.every(entry => entry.name === entry.key)) return;
+/** Projects one string: the path as written, then its URI-encoded and non-canonical spellings. */
+export function createPrivateWorkspaceTextProjector(
+  directories: readonly string[],
+  publicDirectory: string
+): (text: string) => string {
+  // Snapshot the caller's inputs so a retained projector never observes later array mutation.
+  const directorySnapshot = directories.slice();
+  const immutablePublicDirectory = publicDirectory;
+  const inputChars =
+    immutablePublicDirectory.length +
+    directorySnapshot.length +
+    directorySnapshot.reduce((total, directory) => total + directory.length, 0);
+  if (inputChars > PRIVATE_WORKSPACE_PROJECTOR_CACHE_MAX_INPUT_CHARS) {
+    return buildPrivateWorkspaceTextProjector(directorySnapshot, immutablePublicDirectory);
+  }
+
+  const now = Date.now();
+  sweepExpiredPrivateWorkspaceTextProjectors(now);
+  const key = JSON.stringify([immutablePublicDirectory, directorySnapshot]);
+  const cached = privateWorkspaceProjectorCache.get(key);
+  if (cached !== undefined) {
+    // Refresh recency without extending the fixed lifetime of the cached projector.
+    privateWorkspaceProjectorCache.delete(key);
+    privateWorkspaceProjectorCache.set(key, cached);
+    return cached.projector;
+  }
+
+  const projector = buildPrivateWorkspaceTextProjector(directorySnapshot, immutablePublicDirectory);
+  evictPrivateWorkspaceTextProjectors(inputChars);
+  privateWorkspaceProjectorCache.set(key, {
+    projector,
+    inputChars,
+    createdAt: now,
+  });
+  privateWorkspaceProjectorCacheChars += inputChars;
+  return projector;
+}
+
+/** Resolves projected own-key names, preserving order and suffixing collisions. */
+function resolveProjectedKeyNames(
+  entries: readonly { key: string; name: string }[]
+): string[] | undefined {
+  if (entries.every(entry => entry.name === entry.key)) return undefined;
   const taken = new Set<string>();
   for (const { key, name } of entries) if (key === name) taken.add(key);
   const suffixes = new Map<string, number>();
-  for (const key of keys) Reflect.deleteProperty(target, key);
-  for (const { key, name, value } of entries) {
+  const names: string[] = [];
+  for (const { key, name } of entries) {
     let unique = name;
     if (key !== name) {
       let suffix = suffixes.get(name) ?? 1;
@@ -515,9 +618,28 @@ function renameKeys(target: object, keys: readonly string[], replace: (text: str
       suffixes.set(name, suffix);
       taken.add(unique);
     }
+    names.push(unique);
+  }
+  return names;
+}
+
+/** Renames own keys in place, keeping their order. A name that is already taken gets a suffix. */
+function renameKeys(target: object, keys: readonly string[], replace: (text: string) => string) {
+  const entries = keys.map(key => ({
+    key,
+    name: replace(key),
+    value: Reflect.get(target, key) as unknown,
+  }));
+  const names = resolveProjectedKeyNames(entries);
+  if (names === undefined) return;
+  for (const key of keys) Reflect.deleteProperty(target, key);
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    const name = names[index];
+    if (entry === undefined || name === undefined) continue;
     // Defined, not assigned: `__proto__` can be an own key.
-    Object.defineProperty(target, unique, {
-      value,
+    Object.defineProperty(target, name, {
+      value: entry.value,
       writable: true,
       enumerable: true,
       configurable: true,
@@ -693,6 +815,83 @@ export function createPublicShareTextProjector(
   };
 }
 
+type JsonProjectionResult =
+  | { supported: true; value: unknown; changed: boolean }
+  | { supported: false };
+
+function projectJsonTree(value: unknown, replace: (text: string) => string): JsonProjectionResult {
+  if (typeof value === 'string') {
+    const next = replace(value);
+    return { supported: true, value: next, changed: next !== value };
+  }
+  if (value === null || typeof value === 'number' || typeof value === 'boolean') {
+    return { supported: true, value, changed: false };
+  }
+  if (typeof value !== 'object') return { supported: false };
+  if (Array.isArray(value)) {
+    if (Object.getOwnPropertySymbols(value).length > 0) return { supported: false };
+    const keys = Object.keys(value);
+    for (const key of keys) {
+      const index = Number(key);
+      if (!Number.isInteger(index) || String(index) !== key || index < 0 || index >= value.length) {
+        return { supported: false };
+      }
+    }
+    let next: unknown[] | undefined;
+    for (let index = 0; index < value.length; index += 1) {
+      if (!(index in value)) continue;
+      const item = projectJsonTree(value[index], replace);
+      if (!item.supported) return item;
+      if (item.changed) {
+        next ??= value.slice();
+        next[index] = item.value;
+      }
+    }
+    return { supported: true, value: next ?? value, changed: next !== undefined };
+  }
+  const prototype = Object.getPrototypeOf(value) as object | null;
+  if (
+    (prototype !== Object.prototype && prototype !== null) ||
+    Object.getOwnPropertySymbols(value).length > 0
+  ) {
+    return { supported: false };
+  }
+  const keys = Object.keys(value);
+  const entries: { key: string; name: string; value: unknown }[] = [];
+  let changed = false;
+  for (const key of keys) {
+    const child = projectJsonTree(Reflect.get(value, key) as unknown, replace);
+    if (!child.supported) return child;
+    const name = replace(key);
+    if (name !== key || child.changed) changed = true;
+    entries.push({ key, name, value: child.value });
+  }
+  if (!changed) return { supported: true, value, changed: false };
+  const names = resolveProjectedKeyNames(entries);
+  const projected: object = prototype === null ? (Object.create(null) as object) : {};
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    if (entry === undefined) continue;
+    const name = names === undefined ? entry.key : names[index];
+    if (name === undefined) continue;
+    Object.defineProperty(projected, name, {
+      value: entry.value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  return { supported: true, value: projected, changed: true };
+}
+
+export type ProjectPublicSharedSnapshotOptions = {
+  /**
+   * The caller owns the snapshot and will not read it again, so an unchanged
+   * JSON-tree branch may be shared with the return value instead of cloned.
+   */
+  ownedSnapshot?: boolean;
+};
+
 /**
  * A share is public, so private Cloud Agent workspace directories (both worktree
  * and per-session paths) are replaced with a fixed public path everywhere the
@@ -700,17 +899,26 @@ export function createPublicShareTextProjector(
  */
 export function projectPublicSharedSnapshot<
   T extends { info?: unknown; messages?: ReadonlyArray<{ info?: unknown }> },
->(snapshot: T, extraMetadata: readonly unknown[] = []): T {
+>(
+  snapshot: T,
+  extraMetadata: readonly unknown[] = [],
+  options?: ProjectPublicSharedSnapshotOptions
+): T {
   const metadata: unknown[] = [
     snapshot.info,
     ...extraMetadata,
     ...(snapshot.messages ?? []).map(message => message.info),
   ];
   const privateDirectories = collectPublicShareWorkspaceDirectories(metadata);
-  const projected = structuredClone(snapshot);
-  projectStrings(
-    projected,
-    createPublicShareTextProjector([...privateDirectories], PUBLIC_SHARED_WORKSPACE_DIRECTORY)
+  const replace = createPublicShareTextProjector(
+    [...privateDirectories],
+    PUBLIC_SHARED_WORKSPACE_DIRECTORY
   );
+  if (options?.ownedSnapshot === true) {
+    const projected = projectJsonTree(snapshot, replace);
+    if (projected.supported) return projected.value as T;
+  }
+  const projected = structuredClone(snapshot);
+  projectStrings(projected, replace);
   return projected;
 }

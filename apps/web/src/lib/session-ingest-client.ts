@@ -922,7 +922,7 @@ export async function fetchSharedSessionSnapshot(
     throw error;
   }
 
-  return projectPublicSharedSnapshot(parsed.data);
+  return projectPublicSharedSnapshot(parsed.data, [], { ownedSnapshot: true });
 }
 
 export type SharedSessionWithMetadata = {
@@ -1049,7 +1049,7 @@ export async function fetchSharedSessionWithMetadata(
     }
     return {
       metadata: toSharedSessionMetadata(parsed.data.metadata),
-      snapshot: projectPublicSharedSnapshot(parsed.data.snapshot),
+      snapshot: projectPublicSharedSnapshot(parsed.data.snapshot, [], { ownedSnapshot: true }),
       transcriptUnavailable: false,
     };
   }
@@ -1069,7 +1069,7 @@ export async function fetchSharedSessionWithMetadata(
   if (!metadata) return null;
   return {
     metadata,
-    snapshot: projectPublicSharedSnapshot(parsedSnapshot.data),
+    snapshot: projectPublicSharedSnapshot(parsedSnapshot.data, [], { ownedSnapshot: true }),
     transcriptUnavailable: false,
   };
 }

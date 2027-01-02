@@ -1,7 +1,13 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  PRIVATE_WORKSPACE_PROJECTOR_CACHE_MAX_ENTRIES,
+  PRIVATE_WORKSPACE_PROJECTOR_CACHE_MAX_INPUT_CHARS,
+  PRIVATE_WORKSPACE_PROJECTOR_CACHE_TTL_MS,
   PUBLIC_SHARED_WORKSPACE_DIRECTORY,
+  createPrivateWorkspaceTextProjector,
   createPublicShareTextProjector,
+  getPrivateWorkspaceProjectorCacheStats,
+  invalidatePrivateWorkspaceTextProjectorCache,
   projectKnownCloudAgentPath,
   projectPrivateWorktreePaths,
   projectPublicSharedSnapshot,
@@ -1266,5 +1272,279 @@ describe('projectPublicStoredMessage', () => {
         },
       },
     ]);
+  });
+});
+
+describe('private workspace projector cache and owned snapshot projection', () => {
+  const privateWorktree = `/workspace/private/worktrees/worktree_${generatedUuid(100)}`;
+  const publicDirectory = `/cloud-agent/sessions/${kiloSessionId}`;
+  const privateSession = '/workspace/acme/user/sessions/ses_projection_test';
+
+  beforeEach(() => {
+    invalidatePrivateWorkspaceTextProjectorCache();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    invalidatePrivateWorkspaceTextProjectorCache();
+  });
+
+  it('reuses a primed matcher and builds it once across repeated projections', () => {
+    const before = getPrivateWorkspaceProjectorCacheStats();
+    const first = createPrivateWorkspaceTextProjector([privateWorktree], publicDirectory);
+    const afterFirst = getPrivateWorkspaceProjectorCacheStats();
+    expect(afterFirst.builds - before.builds).toBe(1);
+    expect(afterFirst.entries).toBe(1);
+
+    const second = createPrivateWorkspaceTextProjector([privateWorktree], publicDirectory);
+    expect(second).toBe(first);
+    expect(getPrivateWorkspaceProjectorCacheStats().builds - before.builds).toBe(1);
+
+    const beforeLoop = getPrivateWorkspaceProjectorCacheStats().builds;
+    for (let index = 0; index < 25; index += 1) {
+      const projected = projectPrivateWorktreePaths(
+        { text: `Read ${privateWorktree}/file-${index}.ts` },
+        [{ directory: privateWorktree }],
+        publicDirectory
+      );
+      expect(projected.text).toBe(`Read ${publicDirectory}/file-${index}.ts`);
+    }
+    expect(getPrivateWorkspaceProjectorCacheStats().builds - beforeLoop).toBe(0);
+  });
+
+  it('keys cached matchers by directory order and public directory', () => {
+    const otherWorktree = `/workspace/other/worktrees/worktree_${generatedUuid(101)}`;
+    const before = getPrivateWorkspaceProjectorCacheStats().builds;
+
+    const forward = createPrivateWorkspaceTextProjector(
+      [privateWorktree, otherWorktree],
+      publicDirectory
+    );
+    const reversed = createPrivateWorkspaceTextProjector(
+      [otherWorktree, privateWorktree],
+      publicDirectory
+    );
+    const otherDestination = createPrivateWorkspaceTextProjector(
+      [privateWorktree, otherWorktree],
+      '/cloud-agent/other'
+    );
+
+    expect(reversed).not.toBe(forward);
+    expect(otherDestination).not.toBe(forward);
+    expect(getPrivateWorkspaceProjectorCacheStats().builds - before).toBe(3);
+  });
+
+  it('retains the original directory values when the caller later mutates its array', () => {
+    const directories = [privateWorktree];
+    const projector = createPrivateWorkspaceTextProjector(directories, publicDirectory);
+    directories[0] = '/workspace/changed/worktrees/worktree_' + generatedUuid(102);
+    directories.push('/workspace/extra/worktrees/worktree_' + generatedUuid(103));
+
+    expect(projector(`Read ${privateWorktree}/a.ts`)).toBe(`Read ${publicDirectory}/a.ts`);
+    const rebuilt = createPrivateWorkspaceTextProjector(directories, publicDirectory);
+    expect(rebuilt).not.toBe(projector);
+  });
+
+  it('builds the percent-encoded matcher only on its first actual use', () => {
+    const before = getPrivateWorkspaceProjectorCacheStats().encodedBuilds;
+    const projector = createPrivateWorkspaceTextProjector([privateWorktree], publicDirectory);
+    expect(getPrivateWorkspaceProjectorCacheStats().encodedBuilds - before).toBe(0);
+
+    expect(projector(`Read ${privateWorktree}/a.ts`)).toBe(`Read ${publicDirectory}/a.ts`);
+    expect(getPrivateWorkspaceProjectorCacheStats().encodedBuilds - before).toBe(0);
+
+    const encoded = encodeURIComponent(`${privateWorktree}/a b.ts`);
+    expect(projector(`?path=${encoded}`)).toBe(
+      `?path=${encodeURIComponent(`${publicDirectory}/a b.ts`)}`
+    );
+    expect(getPrivateWorkspaceProjectorCacheStats().encodedBuilds - before).toBe(1);
+
+    expect(projector(`?path=${encoded}`)).toBe(
+      `?path=${encodeURIComponent(`${publicDirectory}/a b.ts`)}`
+    );
+    expect(getPrivateWorkspaceProjectorCacheStats().encodedBuilds - before).toBe(1);
+  });
+
+  it('expires cached matchers after the configured TTL', () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    const before = getPrivateWorkspaceProjectorCacheStats().builds;
+    const first = createPrivateWorkspaceTextProjector([privateWorktree], publicDirectory);
+    expect(getPrivateWorkspaceProjectorCacheStats().builds - before).toBe(1);
+
+    vi.setSystemTime(start + PRIVATE_WORKSPACE_PROJECTOR_CACHE_TTL_MS - 1);
+    expect(createPrivateWorkspaceTextProjector([privateWorktree], publicDirectory)).toBe(first);
+    expect(getPrivateWorkspaceProjectorCacheStats().builds - before).toBe(1);
+
+    vi.setSystemTime(start + PRIVATE_WORKSPACE_PROJECTOR_CACHE_TTL_MS);
+    const expired = createPrivateWorkspaceTextProjector([privateWorktree], publicDirectory);
+    expect(expired).not.toBe(first);
+    expect(getPrivateWorkspaceProjectorCacheStats().builds - before).toBe(2);
+  });
+
+  it('evicts the oldest cached matchers when the entry limit is reached', () => {
+    const directoryAt = (index: number) =>
+      `/workspace/agent-${index}/worktrees/worktree_${generatedUuid(200 + index)}`;
+    const firstDirectories = [directoryAt(0)];
+    const first = createPrivateWorkspaceTextProjector(firstDirectories, publicDirectory);
+    for (let index = 1; index < PRIVATE_WORKSPACE_PROJECTOR_CACHE_MAX_ENTRIES; index += 1) {
+      createPrivateWorkspaceTextProjector([directoryAt(index)], publicDirectory);
+    }
+    expect(getPrivateWorkspaceProjectorCacheStats().entries).toBe(
+      PRIVATE_WORKSPACE_PROJECTOR_CACHE_MAX_ENTRIES
+    );
+
+    createPrivateWorkspaceTextProjector(
+      [directoryAt(PRIVATE_WORKSPACE_PROJECTOR_CACHE_MAX_ENTRIES)],
+      publicDirectory
+    );
+    expect(getPrivateWorkspaceProjectorCacheStats().entries).toBe(
+      PRIVATE_WORKSPACE_PROJECTOR_CACHE_MAX_ENTRIES
+    );
+    const beforeRebuild = getPrivateWorkspaceProjectorCacheStats().builds;
+    const evicted = createPrivateWorkspaceTextProjector(firstDirectories, publicDirectory);
+    expect(evicted).not.toBe(first);
+    expect(getPrivateWorkspaceProjectorCacheStats().builds - beforeRebuild).toBe(1);
+  });
+
+  it('bounds retained input size and bypasses oversized entries', () => {
+    const largeDirectory = `/${'a'.repeat(Math.floor(PRIVATE_WORKSPACE_PROJECTOR_CACHE_MAX_INPUT_CHARS / 2))}`;
+    const otherLargeDirectory = `/${'b'.repeat(Math.floor(PRIVATE_WORKSPACE_PROJECTOR_CACHE_MAX_INPUT_CHARS / 2))}`;
+    const first = createPrivateWorkspaceTextProjector([largeDirectory], publicDirectory);
+    const second = createPrivateWorkspaceTextProjector([otherLargeDirectory], publicDirectory);
+    expect(second).not.toBe(first);
+    expect(getPrivateWorkspaceProjectorCacheStats().retainedInputChars).toBeLessThanOrEqual(
+      PRIVATE_WORKSPACE_PROJECTOR_CACHE_MAX_INPUT_CHARS
+    );
+    const beforeEvicted = getPrivateWorkspaceProjectorCacheStats().builds;
+    expect(createPrivateWorkspaceTextProjector([largeDirectory], publicDirectory)).not.toBe(first);
+    expect(getPrivateWorkspaceProjectorCacheStats().builds - beforeEvicted).toBe(1);
+
+    invalidatePrivateWorkspaceTextProjectorCache();
+    const oversized = `/${'c'.repeat(PRIVATE_WORKSPACE_PROJECTOR_CACHE_MAX_INPUT_CHARS)}`;
+    const beforeOversized = getPrivateWorkspaceProjectorCacheStats().builds;
+    const oversizedFirst = createPrivateWorkspaceTextProjector([oversized], publicDirectory);
+    const oversizedSecond = createPrivateWorkspaceTextProjector([oversized], publicDirectory);
+    expect(oversizedSecond).not.toBe(oversizedFirst);
+    expect(getPrivateWorkspaceProjectorCacheStats().entries).toBe(0);
+    expect(getPrivateWorkspaceProjectorCacheStats().builds - beforeOversized).toBe(2);
+  });
+
+  it('drops cached matchers on explicit invalidation', () => {
+    const before = getPrivateWorkspaceProjectorCacheStats().builds;
+    const first = createPrivateWorkspaceTextProjector([privateWorktree], publicDirectory);
+    invalidatePrivateWorkspaceTextProjectorCache();
+    expect(getPrivateWorkspaceProjectorCacheStats().entries).toBe(0);
+    const second = createPrivateWorkspaceTextProjector([privateWorktree], publicDirectory);
+    expect(second).not.toBe(first);
+    expect(getPrivateWorkspaceProjectorCacheStats().builds - before).toBe(2);
+  });
+
+  it('reuses unchanged branches for owned JSON snapshots without cloning', () => {
+    const snapshot = {
+      info: { id: 'ses_owned' },
+      messages: [{ info: { role: 'user' }, parts: [{ text: 'plain text' }] }],
+      extra: { nested: [1, true, null, { label: 'plain' }] },
+    };
+    const cloneSpy = vi.spyOn(globalThis, 'structuredClone');
+    try {
+      const projected = projectPublicSharedSnapshot(snapshot, [], { ownedSnapshot: true });
+      expect(cloneSpy).not.toHaveBeenCalled();
+      expect(projected).toBe(snapshot);
+      expect(projected.extra).toBe(snapshot.extra);
+    } finally {
+      cloneSpy.mockRestore();
+    }
+  });
+
+  it('reuses unchanged branches while projecting changed owned snapshot branches', () => {
+    const input = {
+      info: { directory: privateSession },
+      messages: [
+        {
+          info: { role: 'assistant', path: { cwd: privateSession, root: privateSession } },
+          parts: [{ text: `Read ${privateSession}/src/a.ts` }],
+        },
+        { info: { role: 'user' }, parts: [{ text: 'plain text' }] },
+      ],
+      extra: { unchanged: ['a', 'b'], count: 2 },
+    };
+    const original = structuredClone(input);
+    const cloneSpy = vi.spyOn(globalThis, 'structuredClone');
+    try {
+      const projected = projectPublicSharedSnapshot(input, [], { ownedSnapshot: true });
+      expect(cloneSpy).not.toHaveBeenCalled();
+      expect(projected).not.toBe(input);
+      expect(projected.info).not.toBe(input.info);
+      expect(projected.info.directory).toBe(PUBLIC_SHARED_WORKSPACE_DIRECTORY);
+      expect(projected.messages[0]?.parts).toEqual([
+        { text: `Read ${PUBLIC_SHARED_WORKSPACE_DIRECTORY}/src/a.ts` },
+      ]);
+      expect(projected.messages[1]).toBe(input.messages[1]);
+      expect(projected.extra).toBe(input.extra);
+      expect(input).toEqual(original);
+    } finally {
+      cloneSpy.mockRestore();
+    }
+  });
+
+  it('preserves key order and collision suffixes in owned snapshot objects', () => {
+    const input = {
+      info: { id: 'ses_keys' },
+      messages: [],
+      files: {
+        [`${privateSession}/a.ts`]: 1,
+        [`${PUBLIC_SHARED_WORKSPACE_DIRECTORY}/a.ts`]: 2,
+        [`${privateSession.toUpperCase()}/a.ts`]: 3,
+        other: 4,
+      },
+    };
+    const projected = projectPublicSharedSnapshot(input, [{ directory: privateSession }], {
+      ownedSnapshot: true,
+    });
+    expect(Object.entries(projected.files)).toEqual([
+      [`${PUBLIC_SHARED_WORKSPACE_DIRECTORY}/a.ts#2`, 1],
+      [`${PUBLIC_SHARED_WORKSPACE_DIRECTORY}/a.ts`, 2],
+      [`${PUBLIC_SHARED_WORKSPACE_DIRECTORY}/a.ts#3`, 3],
+      ['other', 4],
+    ]);
+    expect(Object.keys(input.files)).toEqual([
+      `${privateSession}/a.ts`,
+      `${PUBLIC_SHARED_WORKSPACE_DIRECTORY}/a.ts`,
+      `${privateSession.toUpperCase()}/a.ts`,
+      'other',
+    ]);
+  });
+
+  it('keeps detached clone isolation as the default for shared snapshots', () => {
+    const snapshot = {
+      info: { id: 'ses_default' },
+      messages: [{ info: { role: 'user' }, parts: [{ text: 'plain text' }] }],
+      extra: { label: 'plain' },
+    };
+    const cloneSpy = vi.spyOn(globalThis, 'structuredClone');
+    try {
+      const projected = projectPublicSharedSnapshot(snapshot);
+      expect(cloneSpy).toHaveBeenCalledTimes(1);
+      expect(projected).not.toBe(snapshot);
+      expect(projected.messages).not.toBe(snapshot.messages);
+      expect(projected.extra).not.toBe(snapshot.extra);
+      projected.extra.label = 'changed';
+      expect(snapshot.extra.label).toBe('plain');
+    } finally {
+      cloneSpy.mockRestore();
+    }
+  });
+
+  it('falls back to clone semantics for owned snapshots outside the JSON tree shape', () => {
+    const when = new Date('2026-01-02T03:04:05.000Z');
+    const snapshot = { info: { id: 'ses_date' }, messages: [], when };
+    const projected = projectPublicSharedSnapshot(snapshot, [], { ownedSnapshot: true });
+    expect(projected).not.toBe(snapshot);
+    expect(projected.when).toBeInstanceOf(Date);
+    expect(projected.when).not.toBe(when);
+    expect(projected.when.getTime()).toBe(when.getTime());
+    expect(snapshot.when).toBe(when);
   });
 });

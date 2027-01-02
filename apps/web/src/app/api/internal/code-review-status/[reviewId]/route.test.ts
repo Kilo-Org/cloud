@@ -705,7 +705,6 @@ beforeEach(async () => {
     async (params: {
       codeReviewId: string;
       attemptId?: string;
-      verifiedAttempt?: unknown;
       status: string;
       sessionId?: string;
       cliSessionId?: string;
@@ -721,9 +720,6 @@ beforeEach(async () => {
       const attempt = await mockUpdateCodeReviewAttemptForCallback({
         codeReviewId: params.codeReviewId,
         attemptId: params.attemptId,
-        verifiedAttempt: params.verifiedAttempt as Parameters<
-          typeof mockUpdateCodeReviewAttemptForCallback
-        >[0]['verifiedAttempt'],
         status: params.status as Parameters<
           typeof mockUpdateCodeReviewAttemptForCallback
         >[0]['status'],
@@ -2467,7 +2463,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
-    it('passes the latest attempt read as the verified attempt for its explicit callback', async () => {
+    it('updates the latest attempt for its explicit callback', async () => {
       const verifiedAttemptId = '00000000-0000-4000-8000-000000000515';
       const latestAttempt = makeAttempt({ id: verifiedAttemptId, status: 'running' });
       mockGetCodeReviewById.mockResolvedValue(makeReview());
@@ -2497,12 +2493,11 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
         expect.objectContaining({
           attemptId: verifiedAttemptId,
-          verifiedAttempt: latestAttempt,
         })
       );
     });
 
-    it('passes the STS proof attempt as the verified attempt when a newer attempt is latest', async () => {
+    it('authorizes an STS proof attempt when a newer attempt is latest', async () => {
       const reviewId = '00000000-0000-4000-8000-000000000591';
       const verifiedAttemptId = '00000000-0000-4000-8000-000000000592';
       const proofAttempt = makeAttempt({
@@ -2545,7 +2540,6 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
         expect.objectContaining({
           attemptId: verifiedAttemptId,
-          verifiedAttempt: proofAttempt,
         })
       );
     });

@@ -1,4 +1,4 @@
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -28,35 +28,12 @@ import {
 } from './control-requests.js';
 import migrations from './drizzle/migrations.js';
 import type { Platform } from './platform.js';
+import { createSqliteStorage } from './sqlite-test-storage.js';
 
 async function createSqliteDb() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
-  const storage = {
-    sql: {
-      exec(query: string, ...params: SQLInputValue[]) {
-        const statement = sqlite.prepare(query);
-        const columns = statement.columns();
-        const rows = statement.all(...params);
-        return {
-          toArray: () => rows,
-          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
-          [Symbol.iterator]: () => rows[Symbol.iterator](),
-        };
-      },
-    },
-    transactionSync<T>(action: () => T): T {
-      sqlite.exec('BEGIN');
-      try {
-        const result = action();
-        sqlite.exec('COMMIT');
-        return result;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  } as unknown as DurableObjectStorage;
+  const storage = createSqliteStorage(sqlite);
   const db = drizzle(storage);
   await migrate(db, migrations);
   sqlite

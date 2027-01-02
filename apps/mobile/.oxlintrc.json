@@ -88,6 +88,10 @@
       "specifier": "../../tools/oxlint/mobile-toast-a11y/index.ts"
     },
     {
+      "name": "mobile-sync-external-store",
+      "specifier": "../../tools/oxlint/mobile-sync-external-store/index.ts"
+    },
+    {
       "name": "no-json-stringify-equality",
       "specifier": "../../tools/oxlint/no-json-stringify-equality/index.ts"
     },
@@ -452,6 +456,7 @@
     "mobile-mutation-invalidation/no-awaited-invalidation": "error",
     "mobile-optimistic-rollback/require-generation-guard": "error",
     "mobile-toast-a11y/require-announcing-toast": "error",
+    "mobile-sync-external-store/require-stable-subscribe": "error",
     "no-json-stringify-equality/no-json-stringify-equality": "error",
     "guarded-stream-cancel/require-rejection-handling": "error",
     // Prose lives in comments; code whitespace is still reported.
@@ -619,6 +624,7 @@
         "no-restricted-imports": "off",
         "mobile-trpc-error-envelope/require-envelope-helper": "off",
         "mobile-toast-a11y/require-announcing-toast": "off",
+        "mobile-sync-external-store/require-stable-subscribe": "off",
         "no-json-stringify-equality/no-json-stringify-equality": "off",
         "sheet-safe-area/require-bottom-inset": "off",
         "zod-utils/no-inline-zod-schema": "off"

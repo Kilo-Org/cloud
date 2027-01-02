@@ -1547,4 +1547,69 @@ describe('private workspace projector cache and owned snapshot projection', () =
     expect(projected.when.getTime()).toBe(when.getTime());
     expect(snapshot.when).toBe(when);
   });
+
+  it('falls back to clone semantics for hidden or accessor owned snapshot properties', () => {
+    const hidden = { info: { id: 'ses_hidden' }, messages: [], extra: { label: 'plain' } };
+    Object.defineProperty(hidden.extra, 'secret', {
+      value: `${privateSession}/hidden.ts`,
+      enumerable: false,
+    });
+    const hiddenProjected = projectPublicSharedSnapshot(hidden, [], { ownedSnapshot: true });
+    expect(hiddenProjected).not.toBe(hidden);
+    expect(hiddenProjected.extra).not.toBe(hidden.extra);
+    expect(Object.prototype.hasOwnProperty.call(hiddenProjected.extra, 'secret')).toBe(false);
+
+    const accessorInput = {
+      info: {
+        id: 'ses_accessor',
+        directory: privateSession,
+        get computed() {
+          return `${privateSession}/computed.ts`;
+        },
+      },
+      messages: [],
+    };
+    const accessorProjected = projectPublicSharedSnapshot(accessorInput, [], {
+      ownedSnapshot: true,
+    });
+    expect(accessorProjected).not.toBe(accessorInput);
+    expect(accessorProjected.info.directory).toBe(PUBLIC_SHARED_WORKSPACE_DIRECTORY);
+    expect(accessorProjected.info.computed).toBe(
+      `${PUBLIC_SHARED_WORKSPACE_DIRECTORY}/computed.ts`
+    );
+    expect(Object.getOwnPropertyDescriptor(accessorProjected.info, 'computed')).toMatchObject({
+      value: `${PUBLIC_SHARED_WORKSPACE_DIRECTORY}/computed.ts`,
+      enumerable: true,
+    });
+  });
+
+  it('keeps shared references intact in owned snapshots', () => {
+    const shared = { path: `${privateSession}/shared.ts` };
+    const input = {
+      info: { id: 'ses_shared' },
+      messages: [{ info: shared }, { info: shared }],
+    };
+    const projected = projectPublicSharedSnapshot(input, [{ directory: privateSession }], {
+      ownedSnapshot: true,
+    });
+    expect(projected).not.toBe(input);
+    expect(projected.messages[0]?.info).toBe(projected.messages[1]?.info);
+    expect(projected.messages[0]?.info.path).toBe(`${PUBLIC_SHARED_WORKSPACE_DIRECTORY}/shared.ts`);
+  });
+
+  it('handles cyclic owned snapshot graphs without recursing forever', () => {
+    const input: {
+      info: { id: string; directory: string };
+      messages: [];
+      self?: unknown;
+    } = {
+      info: { id: 'ses_cycle', directory: privateSession },
+      messages: [],
+    };
+    input.self = input;
+    const projected = projectPublicSharedSnapshot(input, [], { ownedSnapshot: true });
+    expect(projected).not.toBe(input);
+    expect(projected.info.directory).toBe(PUBLIC_SHARED_WORKSPACE_DIRECTORY);
+    expect(projected.self).toBe(projected);
+  });
 });

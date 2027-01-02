@@ -647,7 +647,13 @@ function renameKeys(target: object, keys: readonly string[], replace: (text: str
   }
 }
 
-function projectStrings(target: object, replace: (text: string) => string): void {
+function projectStrings(
+  target: object,
+  replace: (text: string) => string,
+  seen: WeakSet<object> = new WeakSet<object>()
+): void {
+  if (seen.has(target)) return;
+  seen.add(target);
   if (Array.isArray(target)) {
     const items: unknown[] = target;
     for (let index = 0; index < items.length; index += 1) {
@@ -656,7 +662,7 @@ function projectStrings(target: object, replace: (text: string) => string): void
         const replaced = replace(current);
         if (replaced !== current) items[index] = replaced;
       } else if (typeof current === 'object' && current !== null) {
-        projectStrings(current, replace);
+        projectStrings(current, replace, seen);
       }
     }
     return;
@@ -669,7 +675,7 @@ function projectStrings(target: object, replace: (text: string) => string): void
       const replaced = replace(current);
       if (replaced !== current) (target as Record<string, unknown>)[key] = replaced;
     } else if (typeof current === 'object' && current !== null) {
-      projectStrings(current, replace);
+      projectStrings(current, replace, seen);
     }
   }
   renameKeys(target, keys, replace);
@@ -819,7 +825,11 @@ type JsonProjectionResult =
   | { supported: true; value: unknown; changed: boolean }
   | { supported: false };
 
-function projectJsonTree(value: unknown, replace: (text: string) => string): JsonProjectionResult {
+function projectJsonTree(
+  value: unknown,
+  replace: (text: string) => string,
+  seen: WeakSet<object>
+): JsonProjectionResult {
   if (typeof value === 'string') {
     const next = replace(value);
     return { supported: true, value: next, changed: next !== value };
@@ -828,19 +838,27 @@ function projectJsonTree(value: unknown, replace: (text: string) => string): Jso
     return { supported: true, value, changed: false };
   }
   if (typeof value !== 'object') return { supported: false };
+  // Shared references and cycles are outside the JSON-tree shape this walk
+  // handles, so let the clone path preserve their identity.
+  if (seen.has(value)) return { supported: false };
+  seen.add(value);
   if (Array.isArray(value)) {
-    if (Object.getOwnPropertySymbols(value).length > 0) return { supported: false };
     const keys = Object.keys(value);
+    // Arrays also own the non-enumerable `length` property; any other hidden
+    // property or symbol changes clone semantics and belongs on the clone path.
+    if (Reflect.ownKeys(value).length !== keys.length + 1) return { supported: false };
     for (const key of keys) {
       const index = Number(key);
       if (!Number.isInteger(index) || String(index) !== key || index < 0 || index >= value.length) {
         return { supported: false };
       }
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (descriptor === undefined || !('value' in descriptor)) return { supported: false };
     }
     let next: unknown[] | undefined;
     for (let index = 0; index < value.length; index += 1) {
       if (!(index in value)) continue;
-      const item = projectJsonTree(value[index], replace);
+      const item = projectJsonTree(value[index], replace, seen);
       if (!item.supported) return item;
       if (item.changed) {
         next ??= value.slice();
@@ -850,17 +868,17 @@ function projectJsonTree(value: unknown, replace: (text: string) => string): Jso
     return { supported: true, value: next ?? value, changed: next !== undefined };
   }
   const prototype = Object.getPrototypeOf(value) as object | null;
-  if (
-    (prototype !== Object.prototype && prototype !== null) ||
-    Object.getOwnPropertySymbols(value).length > 0
-  ) {
+  if (prototype !== Object.prototype && prototype !== null) {
     return { supported: false };
   }
   const keys = Object.keys(value);
+  if (Reflect.ownKeys(value).length !== keys.length) return { supported: false };
   const entries: { key: string; name: string; value: unknown }[] = [];
   let changed = false;
   for (const key of keys) {
-    const child = projectJsonTree(Reflect.get(value, key) as unknown, replace);
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (descriptor === undefined || !('value' in descriptor)) return { supported: false };
+    const child = projectJsonTree(Reflect.get(value, key) as unknown, replace, seen);
     if (!child.supported) return child;
     const name = replace(key);
     if (name !== key || child.changed) changed = true;
@@ -915,7 +933,7 @@ export function projectPublicSharedSnapshot<
     PUBLIC_SHARED_WORKSPACE_DIRECTORY
   );
   if (options?.ownedSnapshot === true) {
-    const projected = projectJsonTree(snapshot, replace);
+    const projected = projectJsonTree(snapshot, replace, new WeakSet<object>());
     if (projected.supported) return projected.value as T;
   }
   const projected = structuredClone(snapshot);

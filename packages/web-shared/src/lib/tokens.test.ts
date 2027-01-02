@@ -1,4 +1,5 @@
 import { describe, test, expect } from '@jest/globals';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import jwt from 'jsonwebtoken';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 import {
@@ -10,6 +11,10 @@ import {
 } from './tokens';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import {
+  markStsTransportLoadFailure,
+  stsSecretReadFailureReason,
+} from '@kilocode/web-shared/lib/sts-secret-read-failure';
 
 test('uses the selected bearer key only for signed callers', async () => {
   const secret = 'fixture-selected-bearer-key';
@@ -103,6 +108,65 @@ test('the replacement read error keeps the STS failure code and drops its cause'
   } finally {
     globalThis.__kilocodeServerSecretRead = previousRead;
   }
+});
+
+describe('readNextAuthSecret failure reasons', () => {
+  const cases: [string, () => Promise<string>][] = [
+    ['unavailable', () => Promise.reject(new SecretUnavailableError('unavailable'))],
+    ['denied', () => Promise.reject(new SecretUnavailableError('denied'))],
+    ['missing', async () => '   '],
+    [
+      'load',
+      () => {
+        const failure = new Error('The STS secret transport did not load in time');
+        markStsTransportLoadFailure(failure);
+        return Promise.reject(failure);
+      },
+    ],
+    ['transport', () => Promise.reject(new Error('unclassified read failure'))],
+  ];
+
+  test.each(cases)('keeps the %s reason', async (reason, read) => {
+    const previousRead = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(Object.assign(() => read(), { fromSts: () => true }));
+    try {
+      const failure = await readNextAuthSecret().catch(error => error);
+      expect(stsSecretReadFailureReason(failure)).toBe(reason);
+      if (reason === 'unavailable' || reason === 'denied') {
+        expect(failure).toMatchObject({ name: 'SecretUnavailableError', reason });
+      }
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousRead;
+    }
+  });
+
+  test('keeps the replacement message of a refused or unclassified read', async () => {
+    const previousRead = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(
+      Object.assign(() => Promise.reject(new SecretUnavailableError('denied')), {
+        fromSts: () => true,
+      })
+    );
+    try {
+      await expect(readNextAuthSecret()).rejects.toMatchObject({
+        name: 'SecretUnavailableError',
+        reason: 'denied',
+      });
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousRead;
+    }
+
+    installServerSecretRead(
+      Object.assign(() => Promise.reject(new Error('raw read text')), { fromSts: () => true })
+    );
+    try {
+      await expect(readNextAuthSecret()).rejects.toThrow(
+        /^The Web token signer is not configured$/
+      );
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousRead;
+    }
+  });
 });
 
 describe('readDedicatedOrNextAuthSecret', () => {

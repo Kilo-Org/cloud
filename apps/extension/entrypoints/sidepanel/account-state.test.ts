@@ -47,7 +47,7 @@ vi.mock('#imports', () => ({
       local: {
         get getKeys() {
           if (!harness.control.hasGetKeys) {
-            return undefined;
+            return;
           }
           return () =>
             Promise.resolve([...harness.localStore.keys()].map(key => key.replace(/^local:/u, '')));

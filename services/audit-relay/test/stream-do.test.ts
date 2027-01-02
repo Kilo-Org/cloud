@@ -705,6 +705,7 @@ describe('StreamDO legacy drain', () => {
     expect(counts.get('pending_parked:')).toBe(1);
     expect(counts.get('dead_letter_backup:')).toBe(1);
     expect(counts.get('dead_letter_backup_conflict:')).toBe(1);
+    expect(counts.get('dead_letter_backup_expiry:')).toBe(1);
   });
 
   it('does not reuse a negative cold-wake snapshot after parked rows arrive', async () => {

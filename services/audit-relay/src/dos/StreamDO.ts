@@ -56,6 +56,8 @@ const CUSTODY_REGISTRATION_KEY = 'custody_registration';
 /** Retained pending rows inspected by one bounded expiry sweep per wake. */
 export const RETENTION_SWEEP_ROWS = 64;
 const PENDING_SWEEP_KEY = 'pending_sweep_cursor';
+/** Compact dead-letter expiry metadata prefix; populated once the backup expiry index is ready. */
+const BACKUP_EXPIRY_PREFIX = 'dead_letter_backup_expiry:';
 
 type PendingSweepCursor = {
   pending: string | null;
@@ -116,11 +118,15 @@ type LegacyCursor = { pending: string | null; hot: string | null; next: LegacyLa
 /** The durable drained marker: written and logged once, after legacy work reaches zero. */
 type LegacyDrained = { stream: string; at: number };
 
+/** One bounded retention scan per lane family, kept separate so the compact index can refresh. */
+type PendingExpiryScan = { next: number | null; truncated: boolean };
+type RetentionScan = { pending: PendingExpiryScan; backup: PendingExpiryScan };
+
 /** One cold-wake plan shared by the constructor watchdog and the following resume. */
 type WakeSnapshot = {
   version: number;
   probe: Promise<{ hasLegacyWork: boolean; pendingEmpty: boolean }>;
-  retentionWake: Promise<number | null> | null;
+  retention: Promise<RetentionScan> | null;
 };
 
 /**
@@ -200,7 +206,8 @@ export class StreamDO extends DurableObject<Env> {
           await this.ctx.storage.setAlarm(Date.now());
         }
       } else {
-        const expiryWake = await this.#snapshotRetentionWake(snapshot);
+        const scan = await this.#snapshotRetentionScan(snapshot);
+        const expiryWake = this.#mergeRetentionWake(scan.pending, scan.backup);
         if (expiryWake !== null) await this.#armAt(expiryWake);
         // A negative plan arms no wake, so caching it would hide work retained or parked
         // between the constructor and a later resume. Only a positive plan is reusable.
@@ -250,10 +257,28 @@ export class StreamDO extends DurableObject<Env> {
             });
             break;
           }
-          const expiryWake = await this.#snapshotRetentionWake(snapshot);
+          const hadRetention = snapshot.retention !== null;
+          const scan = await this.#snapshotRetentionScan(snapshot);
           if (snapshot.version !== this.wakeVersion) {
             snapshot = this.#newWakeSnapshot();
             continue;
+          }
+          let expiryWake = this.#mergeRetentionWake(scan.pending, scan.backup);
+          if (hadRetention) {
+            // A compact expiry index is one bounded metadata read; refresh it rather than
+            // reusing a snapshot deadline that may have moved. Raw legacy scans stay shared.
+            const indexedBackup = await this.#indexedBackupExpiry();
+            if (snapshot.version !== this.wakeVersion) {
+              snapshot = this.#newWakeSnapshot();
+              continue;
+            }
+            if (indexedBackup !== undefined) {
+              expiryWake = this.#mergeRetentionWake(scan.pending, indexedBackup);
+              if (snapshot.version !== this.wakeVersion) {
+                snapshot = this.#newWakeSnapshot();
+                continue;
+              }
+            }
           }
           if (expiryWake !== null) await this.#armAt(expiryWake);
           if (snapshot.version !== this.wakeVersion) {
@@ -447,10 +472,7 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /** Merges bounded expiry scans into one wake, keeping the immediate-wake truncation guard. */
-  #mergeRetentionWake(
-    pending: { next: number | null; truncated: boolean },
-    backupExpiry: { next: number | null; truncated: boolean }
-  ): number | null {
+  #mergeRetentionWake(pending: PendingExpiryScan, backupExpiry: PendingExpiryScan): number | null {
     if (pending.truncated || backupExpiry.truncated) return Date.now();
     const wakes = [pending.next, backupExpiry.next].filter((wake): wake is number => wake !== null);
     return wakes.length > 0 ? Math.min(...wakes) : null;
@@ -465,7 +487,7 @@ export class StreamDO extends DurableObject<Env> {
     return {
       version: this.wakeVersion,
       probe,
-      retentionWake: null,
+      retention: null,
     };
   }
 
@@ -482,18 +504,28 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /** Lazily shares one expiry scan within a wake snapshot, skipping a proved-empty pending lane. */
-  #snapshotRetentionWake(snapshot: WakeSnapshot): Promise<number | null> {
-    if (snapshot.retentionWake === null) {
-      snapshot.retentionWake = (async () => {
+  #snapshotRetentionScan(snapshot: WakeSnapshot): Promise<RetentionScan> {
+    if (snapshot.retention === null) {
+      snapshot.retention = (async () => {
         const { pendingEmpty } = await snapshot.probe;
         const [pending, backupExpiry] = await Promise.all([
           this.#earliestPendingExpiry(pendingEmpty),
           backup.earliestBackupExpiry(this.ctx.storage),
         ]);
-        return this.#mergeRetentionWake(pending, backupExpiry);
+        return { pending, backup: backupExpiry };
       })();
     }
-    return snapshot.retentionWake;
+    return snapshot.retention;
+  }
+
+  /**
+   * Re-reads the compact dead-letter expiry index when it is populated, so a reused cold-wake
+   * snapshot cannot arm a stale backup deadline. Raw legacy scans stay shared by the snapshot.
+   */
+  async #indexedBackupExpiry(): Promise<PendingExpiryScan | undefined> {
+    const listed = await this.ctx.storage.list({ prefix: BACKUP_EXPIRY_PREFIX, limit: 1 });
+    if (listed.size === 0) return undefined;
+    return backup.earliestBackupExpiry(this.ctx.storage);
   }
 
   /**

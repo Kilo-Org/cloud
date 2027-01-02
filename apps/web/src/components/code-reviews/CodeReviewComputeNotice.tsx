@@ -14,6 +14,7 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { reviewComputeOptionReason } from './review-compute-offers';
 
 export { reviewComputeRatePlan };
+export type { ReviewComputeRatePlan } from '@kilocode/app-shared/code-review';
 
 export type ReviewComputeNoticeKind = SharedReviewComputeNoticeKind;
 

@@ -1,18 +1,19 @@
 import {
-  formatSandboxCapacity,
-  formatSandboxProviderName,
   getSandboxAllocation,
   getSandboxAllocationProvider,
   getSandboxAllocationRequest,
   isSelectableSandboxAllocation,
   type SandboxAllocation,
-  sandboxDescriptorForDestination,
   type SelectableSandboxAllocation,
 } from '@kilocode/app-shared/cloud-agent';
-import { findReviewComputeOption } from '@kilocode/app-shared/code-review';
+import {
+  findReviewComputeOption,
+  reviewComputeAllocationLabel,
+  reviewComputeOptionLabel,
+} from '@kilocode/app-shared/code-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
-export { findReviewComputeOption };
+export { findReviewComputeOption, reviewComputeOptionLabel };
 
 type ReviewComputeAllocation = Extract<SelectableSandboxAllocation, `aws-ec2-${string}`>;
 
@@ -20,8 +21,6 @@ type RouterOutputs = inferRouterOutputs<MobileRouter>;
 
 export type ReviewComputeCapabilities =
   RouterOutputs['organizations']['cloudAgentNext']['getSandboxSelectionOptions'];
-
-type ReviewComputeOption = ReviewComputeCapabilities['options'][number];
 
 type ReviewComputeOptionReasonInput = Readonly<{
   allocation: {
@@ -61,26 +60,6 @@ export function isReviewComputeAllocation(
     getSandboxAllocationProvider(allocation) === 'aws-ec2' &&
     getSandboxAllocationRequest(allocation).provider.account === 'byoc'
   );
-}
-
-/** The provider and capacity label for a known allocation, without an offer. */
-function reviewComputeAllocationLabel(allocation: SandboxAllocation): string {
-  const request = getSandboxAllocationRequest(allocation);
-  const provider = formatSandboxProviderName(request.provider);
-  const descriptor = sandboxDescriptorForDestination(request);
-  const capacity = isSelectableSandboxAllocation(allocation)
-    ? formatSandboxCapacity(request)
-    : (descriptor?.label ?? formatSandboxCapacity(request));
-  return `${provider} · ${capacity}`;
-}
-
-/** The provider and capacity label shared by the picker and the saved choice. */
-export function reviewComputeOptionLabel(option: ReviewComputeOption): string {
-  const allocation = getSandboxAllocation(option.allocation);
-  if (allocation !== undefined) {
-    return reviewComputeAllocationLabel(allocation);
-  }
-  return `${formatSandboxProviderName(option.allocation.provider)} · ${option.allocation.instanceType}`;
 }
 
 /**

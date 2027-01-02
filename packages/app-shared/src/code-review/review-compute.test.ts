@@ -43,6 +43,27 @@ describe('reviewComputeNoticeKind', () => {
       })
     ).toEqual({ kind: 'fallback', reason: 'disabled' });
   });
+
+  it('keeps the legacy descriptor label for a retired known allocation', () => {
+    expect(
+      reviewComputeNoticeKind({
+        allocation: 'isolated-standard',
+        capabilities: {
+          enabled: true,
+          options: [
+            {
+              allocation: {
+                provider: { id: 'cloudflare', account: 'kilo' },
+                instanceType: 'isolated-standard',
+              },
+            },
+          ],
+        },
+        selectionDisabledReason: 'disabled',
+        optionReason: () => undefined,
+      })
+    ).toEqual({ kind: 'byoc', label: 'Cloudflare · Large' });
+  });
 });
 
 describe('reviewComputeRatePlan', () => {

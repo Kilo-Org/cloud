@@ -2,7 +2,10 @@ import {
   formatSandboxCapacity,
   formatSandboxProviderName,
   getSandboxAllocation,
+  getSandboxAllocationRequest,
+  isSelectableSandboxAllocation,
   sandboxAllocationSchema,
+  sandboxDescriptorForDestination,
   type SandboxAllocation,
 } from '../sandbox-presentation';
 
@@ -20,8 +23,23 @@ export type ReviewComputeNoticeKind<Reason = string> =
   | { kind: 'byoc'; label: string }
   | { kind: 'fallback'; reason?: Reason };
 
+/** The provider and capacity label for a known allocation, without an offer. */
+export function reviewComputeAllocationLabel(allocation: SandboxAllocation): string {
+  const request = getSandboxAllocationRequest(allocation);
+  const provider = formatSandboxProviderName(request.provider);
+  const descriptor = sandboxDescriptorForDestination(request);
+  const capacity = isSelectableSandboxAllocation(allocation)
+    ? formatSandboxCapacity(request)
+    : (descriptor?.label ?? formatSandboxCapacity(request));
+  return `${provider} · ${capacity}`;
+}
+
 export function reviewComputeOptionLabel(option: ReviewComputeOptionLike): string {
-  return `${formatSandboxProviderName(option.allocation.provider)} · ${formatSandboxCapacity(option.allocation)}`;
+  const allocation = getSandboxAllocation(option.allocation);
+  if (allocation !== undefined) {
+    return reviewComputeAllocationLabel(allocation);
+  }
+  return `${formatSandboxProviderName(option.allocation.provider)} · ${option.allocation.instanceType}`;
 }
 
 export function findReviewComputeOption<Option extends ReviewComputeOptionLike>(

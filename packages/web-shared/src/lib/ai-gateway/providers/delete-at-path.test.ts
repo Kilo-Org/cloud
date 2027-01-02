@@ -110,7 +110,9 @@ describe('deleteAtPath', () => {
     'refuses blocked path %s',
     path => {
       const body = JSON.parse('{"__proto__": {"polluted": 1}, "a": {}}');
-      deleteAtPath(body, path);
+      const snapshot = JSON.stringify(body);
+      expect(deleteAtPath(body, path)).toBe(0);
+      expect(JSON.stringify(body)).toBe(snapshot);
       expect(Object.getOwnPropertyNames(body)).toContain('__proto__');
       expect(({} as Record<string, unknown>).polluted).toBeUndefined();
       expect(Object.prototype.hasOwnProperty.call(Object.prototype, 'polluted')).toBe(false);

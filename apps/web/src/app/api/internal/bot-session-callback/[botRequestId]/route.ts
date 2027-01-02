@@ -159,6 +159,8 @@ async function postBotThreadMessage(params: {
 
 const REVOKED_ACCESS_MESSAGE =
   'Your Kilo account can no longer continue this request. Mention Kilo again to reconnect your account.';
+const ACCESS_LOOKUP_UNAVAILABLE_MESSAGE =
+  'Cloud Agent callback processing is temporarily unavailable. Please try again later.';
 
 async function continueBotAgentAfterCallback(params: {
   botRequestId: string;
@@ -699,15 +701,39 @@ export async function POST(
                 }
               }
               if (platformIntegration && thread) {
-                const authorization = await resolveAuthorizedCallbackUser({
-                  requestRow,
-                  platformIntegration,
-                  findUser: () => findUserById(requestRow.created_by),
-                  gitlabProjects: trackedCallbackSession?.gitlab_project
-                    ? [trackedCallbackSession.gitlab_project]
-                    : undefined,
-                }).catch(() => null);
-                if (!authorization) {
+                let authorization:
+                  | Awaited<ReturnType<typeof resolveAuthorizedCallbackUser>>
+                  | undefined;
+                try {
+                  authorization = await resolveAuthorizedCallbackUser({
+                    requestRow,
+                    platformIntegration,
+                    findUser: () => findUserById(requestRow.created_by),
+                    gitlabProjects: trackedCallbackSession?.gitlab_project
+                      ? [trackedCallbackSession.gitlab_project]
+                      : undefined,
+                  });
+                } catch (error) {
+                  const sanitizedError = sanitizeErrorForTelemetry(error, [
+                    payload.recentActivity ?? '',
+                    payload.lastAssistantMessageText ?? '',
+                  ]);
+                  captureException(
+                    new Error('Callback requester lookup failed.', { cause: sanitizedError }),
+                    {
+                      tags: {
+                        source: 'bot-session-callback-api',
+                        op: 'resolve-callback-requester',
+                      },
+                      extra: {
+                        botRequestId,
+                        cloudAgentSessionId: callbackSessionId,
+                      },
+                    }
+                  );
+                  authorization = undefined;
+                }
+                if (authorization === null) {
                   const updated = await failBotRequest({
                     botRequestId,
                     errorMessage: REVOKED_ACCESS_MESSAGE,
@@ -838,21 +864,51 @@ export async function POST(
         const botPlatform = await getBotPlatform(thread.adapter);
         const shouldPrefetchOriginalMessage =
           payload.status === 'completed' && completedStepCount < MAX_ITERATIONS;
-        const authorization = await resolveAuthorizedCallbackUser({
-          requestRow,
-          platformIntegration,
-          findUser: () => findUserById(requestRow.created_by),
-          gitlabProjects: trackedGroupSessions.map(session => session.gitlab_project),
-          startBackgroundLookup: shouldPrefetchOriginalMessage
-            ? () =>
-                startOriginalPlatformMessageLookup({
-                  platform: botPlatform,
-                  platformIntegration,
-                  thread,
-                  messageId: requestRow.platform_message_id,
-                })
-            : undefined,
-        });
+        let authorization: Awaited<ReturnType<typeof resolveAuthorizedCallbackUser>> | undefined;
+        try {
+          authorization = await resolveAuthorizedCallbackUser({
+            requestRow,
+            platformIntegration,
+            findUser: () => findUserById(requestRow.created_by),
+            gitlabProjects: trackedGroupSessions.map(session => session.gitlab_project),
+            startBackgroundLookup: shouldPrefetchOriginalMessage
+              ? () =>
+                  startOriginalPlatformMessageLookup({
+                    platform: botPlatform,
+                    platformIntegration,
+                    thread,
+                    messageId: requestRow.platform_message_id,
+                  })
+              : undefined,
+          });
+        } catch (error) {
+          const sanitizedError = sanitizeErrorForTelemetry(error, [
+            payload.recentActivity ?? '',
+            payload.lastAssistantMessageText ?? '',
+          ]);
+          captureException(
+            new Error('Callback requester lookup failed.', { cause: sanitizedError }),
+            {
+              tags: {
+                source: 'bot-session-callback-api',
+                op: 'resolve-callback-requester',
+              },
+              extra: {
+                botRequestId,
+                cloudAgentSessionId: callbackSessionId,
+              },
+            }
+          );
+          await failBotRequestForCallbackProcessingError({
+            botRequestId,
+            platformIntegration,
+            thread,
+            startedAt,
+            errorMessage: ACCESS_LOOKUP_UNAVAILABLE_MESSAGE,
+            logMessage: 'Failed bot request because requester lookup failed',
+          });
+          return;
+        }
         if (!authorization) {
           await failBotRequestForCallbackProcessingError({
             botRequestId,

@@ -615,6 +615,33 @@ describe('completed callback continuation', () => {
     }
   );
 
+  test('finalizes the request when the GitLab project lookup fails during continuation', async () => {
+    const session = addSession();
+    session.gitlab_project = 'group/project';
+    mockGetPlatformIntegration.mockResolvedValue({
+      id: platformIntegrationId,
+      platform: 'github',
+      owned_by_organization_id: 'org-1',
+    });
+    mockAuthorizeGitLabProject.mockRejectedValue(new Error('gitlab unavailable'));
+
+    await deliver({ lastAssistantMessageText: 'PRIVATE GITLAB SUMMARY' });
+
+    expect(runBotAgent).not.toHaveBeenCalled();
+    expect(mockUpdateValues).toContainEqual(
+      expect.objectContaining({
+        status: 'error',
+        error_message:
+          'Cloud Agent callback processing is temporarily unavailable. Please try again later.',
+      })
+    );
+    expect(mockPost).toHaveBeenCalledWith({
+      markdown:
+        'Cloud Agent callback processing is temporarily unavailable. Please try again later.',
+    });
+    expect(JSON.stringify(mockPost.mock.calls)).not.toContain('PRIVATE GITLAB SUMMARY');
+  });
+
   test('still publishes when organization GitLab project access is allowed', async () => {
     const session = addSession();
     session.gitlab_project = 'group/project';
@@ -661,6 +688,31 @@ describe('completed callback continuation', () => {
           'Your Kilo account can no longer continue this request. Mention Kilo again to reconnect your account.',
       })
     );
+  });
+
+  test('reports the persistence failure when the GitLab project lookup temporarily fails', async () => {
+    const session = addSession();
+    session.gitlab_project = 'group/project';
+    mockMarkTerminal.mockRejectedValueOnce(new Error('database failure'));
+    mockGetPlatformIntegration.mockResolvedValue({
+      id: platformIntegrationId,
+      platform: 'github',
+      owned_by_organization_id: 'org-1',
+    });
+    mockAuthorizeGitLabProject.mockRejectedValue(new Error('gitlab unavailable'));
+
+    await deliver({ lastAssistantMessageText: 'PRIVATE GITLAB SUMMARY' });
+
+    expect(mockPost).toHaveBeenCalledWith({
+      markdown: 'Cloud Agent callback processing failed while saving session state.',
+    });
+    expect(mockUpdateValues).toContainEqual(
+      expect.objectContaining({
+        status: 'error',
+        error_message: 'Cloud Agent callback processing failed while saving session state.',
+      })
+    );
+    expect(JSON.stringify(mockPost.mock.calls)).not.toContain('PRIVATE GITLAB SUMMARY');
   });
 
   test('does not publish failed sibling errors when access is revoked', async () => {

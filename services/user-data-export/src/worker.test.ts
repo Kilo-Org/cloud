@@ -727,14 +727,15 @@ describe('scheduled export maintenance isolation', () => {
     const abort = vi.fn();
     const sendBatch = vi.fn();
     const state = {
-      expiredObjects: vi
-        .fn()
-        .mockResolvedValue([{ id: 'expired-id', r2_object_key: 'exports/expired/file.gz' }]),
-      markExpired: vi.fn(),
+      expiredObjects: vi.fn().mockResolvedValue([
+        { id: 'expired-id-1', r2_object_key: 'exports/expired-1/file.gz' },
+        { id: 'expired-id-2', r2_object_key: 'exports/expired-2/file.gz' },
+      ]),
+      markExportsExpired: vi.fn(),
       failedMultipartUploads: vi
         .fn()
         .mockResolvedValue([{ id: 'failed-id', multipart_upload_id: 'upload-id' }]),
-      clearMultipartUpload: vi.fn(),
+      clearMultipartUploads: vi.fn(),
       claimPendingOutbox: vi.fn().mockResolvedValue([claimedRow]),
       completeOutboxClaims: vi.fn(),
       releaseOutboxClaims: vi.fn(),
@@ -749,9 +750,28 @@ describe('scheduled export maintenance isolation', () => {
 
     await processScheduledExportWork(env, state);
 
-    expect(state.markExpired).not.toHaveBeenCalled();
+    expect(env.EXPORT_BUCKET.delete).toHaveBeenCalledExactlyOnceWith([
+      'exports/expired-1/file.gz',
+      'exports/expired-2/file.gz',
+    ]);
+    expect(state.markExportsExpired).not.toHaveBeenCalled();
+    const events = warn.mock.calls.map(
+      call => JSON.parse(String(call[0])) as Record<string, unknown>
+    );
+    expect(events).toEqual([
+      expect.objectContaining({
+        event: 'export_expiry_cleanup_failed',
+        exportId: 'expired-id-1',
+        stage: 'r2_delete',
+      }),
+      expect.objectContaining({
+        event: 'export_expiry_cleanup_failed',
+        exportId: 'expired-id-2',
+        stage: 'r2_delete',
+      }),
+    ]);
     expect(abort).toHaveBeenCalledOnce();
-    expect(state.clearMultipartUpload).toHaveBeenCalledWith('failed-id');
+    expect(state.clearMultipartUploads).toHaveBeenCalledWith(['failed-id']);
     expect(sendBatch).toHaveBeenCalledWith([
       { body: expect.objectContaining({ exportId: 'export-id', generation: 2 }) },
     ]);
@@ -760,14 +780,91 @@ describe('scheduled export maintenance isolation', () => {
     warn.mockRestore();
   });
 
+  it('deletes expired objects and marks the whole batch expired in one call each', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const state = {
+      expiredObjects: vi.fn().mockResolvedValue([
+        { id: 'expired-id-1', r2_object_key: 'exports/expired-1/file.gz' },
+        { id: 'expired-id-2', r2_object_key: 'exports/expired-2/file.gz' },
+      ]),
+      markExportsExpired: vi.fn(),
+      failedMultipartUploads: vi.fn().mockResolvedValue([]),
+      clearMultipartUploads: vi.fn(),
+      claimPendingOutbox: vi.fn().mockResolvedValue([]),
+      completeOutboxClaims: vi.fn(),
+      releaseOutboxClaims: vi.fn(),
+    };
+    const env = {
+      EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
+      EXPORT_QUEUE: { sendBatch: vi.fn() },
+    };
+
+    await processScheduledExportWork(env, state);
+
+    expect(env.EXPORT_BUCKET.delete).toHaveBeenCalledExactlyOnceWith([
+      'exports/expired-1/file.gz',
+      'exports/expired-2/file.gz',
+    ]);
+    expect(state.markExportsExpired).toHaveBeenCalledExactlyOnceWith([
+      'expired-id-1',
+      'expired-id-2',
+    ]);
+    expect(log).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds failed multipart abort concurrency and clears only aborted references in one update', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const uploads = Array.from({ length: 20 }, (_, index) => ({
+      id: `failed-${index}`,
+      multipart_upload_id: `upload-${index}`,
+    }));
+    const failedId = 'failed-3';
+    let active = 0;
+    let maxActive = 0;
+    const state = {
+      expiredObjects: vi.fn().mockResolvedValue([]),
+      markExportsExpired: vi.fn(),
+      failedMultipartUploads: vi.fn().mockResolvedValue(uploads),
+      clearMultipartUploads: vi.fn(),
+      claimPendingOutbox: vi.fn().mockResolvedValue([claimedRow]),
+      completeOutboxClaims: vi.fn(),
+      releaseOutboxClaims: vi.fn(),
+    };
+    const env = {
+      EXPORT_BUCKET: {
+        delete: vi.fn(),
+        resumeMultipartUpload: vi.fn((objectPath: string) => ({
+          abort: vi.fn(async () => {
+            active++;
+            maxActive = Math.max(maxActive, active);
+            await new Promise(resolve => setTimeout(resolve, 1));
+            active--;
+            if (objectPath.includes(`/${failedId}/`)) throw new Error('abort failed');
+          }),
+        })) as unknown as R2Bucket['resumeMultipartUpload'],
+      },
+      EXPORT_QUEUE: { sendBatch: vi.fn() },
+    };
+
+    await processScheduledExportWork(env, state);
+
+    expect(maxActive).toBeLessThanOrEqual(8);
+    expect(maxActive).toBeGreaterThan(1);
+    expect(state.clearMultipartUploads).toHaveBeenCalledExactlyOnceWith(
+      uploads.filter(upload => upload.id !== failedId).map(upload => upload.id)
+    );
+    expect(state.completeOutboxClaims).toHaveBeenCalledWith([claim]);
+    warn.mockRestore();
+  });
+
   it('clears a failed multipart reference when the upload is already missing', async () => {
     const state = {
       expiredObjects: vi.fn().mockResolvedValue([]),
-      markExpired: vi.fn(),
+      markExportsExpired: vi.fn(),
       failedMultipartUploads: vi
         .fn()
         .mockResolvedValue([{ id: 'failed-id', multipart_upload_id: 'upload-id' }]),
-      clearMultipartUpload: vi.fn(),
+      clearMultipartUploads: vi.fn(),
       claimPendingOutbox: vi.fn().mockResolvedValue([]),
       completeOutboxClaims: vi.fn(),
       releaseOutboxClaims: vi.fn(),
@@ -784,7 +881,7 @@ describe('scheduled export maintenance isolation', () => {
 
     await processScheduledExportWork(env, state);
 
-    expect(state.clearMultipartUpload).toHaveBeenCalledWith('failed-id');
+    expect(state.clearMultipartUploads).toHaveBeenCalledWith(['failed-id']);
     expect(state.completeOutboxClaims).not.toHaveBeenCalled();
   });
 
@@ -793,11 +890,11 @@ describe('scheduled export maintenance isolation', () => {
     const sendBatch = vi.fn();
     const state = {
       expiredObjects: vi.fn().mockResolvedValue([]),
-      markExpired: vi.fn(),
+      markExportsExpired: vi.fn(),
       failedMultipartUploads: vi
         .fn()
         .mockResolvedValue([{ id: 'failed-id', multipart_upload_id: 'upload-id' }]),
-      clearMultipartUpload: vi.fn(),
+      clearMultipartUploads: vi.fn(),
       claimPendingOutbox: vi.fn().mockResolvedValue([claimedRow]),
       completeOutboxClaims: vi.fn(),
       releaseOutboxClaims: vi.fn(),
@@ -814,7 +911,7 @@ describe('scheduled export maintenance isolation', () => {
 
     await processScheduledExportWork(env, state);
 
-    expect(state.clearMultipartUpload).not.toHaveBeenCalled();
+    expect(state.clearMultipartUploads).not.toHaveBeenCalled();
     expect(sendBatch).toHaveBeenCalledWith([
       { body: expect.objectContaining({ exportId: 'export-id', generation: 2 }) },
     ]);
@@ -826,9 +923,9 @@ describe('scheduled export maintenance isolation', () => {
     const sendBatch = vi.fn();
     const state = {
       expiredObjects: vi.fn().mockResolvedValue([]),
-      markExpired: vi.fn(),
+      markExportsExpired: vi.fn(),
       failedMultipartUploads: vi.fn().mockResolvedValue([]),
-      clearMultipartUpload: vi.fn(),
+      clearMultipartUploads: vi.fn(),
       claimPendingOutbox: vi.fn().mockResolvedValue([
         { id: 'outbox-1', export_id: 'export-1', generation: 1, version: 'v1' },
         { id: 'outbox-2', export_id: 'export-2', generation: 2, version: 'v2' },
@@ -858,9 +955,9 @@ describe('scheduled export maintenance isolation', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const state = {
       expiredObjects: vi.fn().mockResolvedValue([]),
-      markExpired: vi.fn(),
+      markExportsExpired: vi.fn(),
       failedMultipartUploads: vi.fn().mockResolvedValue([]),
-      clearMultipartUpload: vi.fn(),
+      clearMultipartUploads: vi.fn(),
       claimPendingOutbox: vi.fn().mockResolvedValue([
         { id: 'outbox-1', export_id: 'export-1', generation: 1, version: 'v1' },
         { id: 'outbox-2', export_id: 'export-2', generation: 2, version: 'v2' },
@@ -889,9 +986,9 @@ describe('scheduled export maintenance isolation', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const state = {
       expiredObjects: vi.fn().mockResolvedValue([]),
-      markExpired: vi.fn(),
+      markExportsExpired: vi.fn(),
       failedMultipartUploads: vi.fn().mockResolvedValue([]),
-      clearMultipartUpload: vi.fn(),
+      clearMultipartUploads: vi.fn(),
       claimPendingOutbox: vi.fn().mockResolvedValue([
         { id: 'outbox-1', export_id: 'export-1', generation: 1, version: 'v1' },
         { id: 'outbox-2', export_id: 'export-2', generation: 2, version: 'v2' },
@@ -943,9 +1040,9 @@ describe('scheduled export maintenance isolation', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const state = {
       expiredObjects: vi.fn().mockResolvedValue([]),
-      markExpired: vi.fn(),
+      markExportsExpired: vi.fn(),
       failedMultipartUploads: vi.fn().mockResolvedValue([]),
-      clearMultipartUpload: vi.fn(),
+      clearMultipartUploads: vi.fn(),
       claimPendingOutbox: vi.fn().mockResolvedValue([
         { id: 'outbox-1', export_id: 'export-1', generation: 1, version: 'v1' },
         { id: 'outbox-2', export_id: 'export-2', generation: 2, version: 'v2' },
@@ -1758,6 +1855,49 @@ describe('dispatchReadyNotifications', () => {
     ).resolves.toBeUndefined();
 
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('bounds ready callback dispatch concurrency', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const manyPending = Array.from({ length: 20 }, (_, index) => ({ id: `export-${index}` }));
+    let active = 0;
+    let maxActive = 0;
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await new Promise(resolve => setTimeout(resolve, 1));
+      active--;
+      return new Response(null);
+    });
+
+    await dispatchReadyNotifications(
+      {
+        USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
+        STS_ISSUER: LOCAL_STS_ISSUER,
+        STS: sts([]),
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-proof',
+      },
+      { pendingNotifications: async () => manyPending }
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(20);
+    expect(maxActive).toBeLessThanOrEqual(8);
+    expect(maxActive).toBeGreaterThan(1);
+  });
+
+  it('stops starting further callbacks after a setup failure outside production', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const manyPending = Array.from({ length: 20 }, (_, index) => ({ id: `export-${index}` }));
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
+
+    await dispatchReadyNotifications(
+      { USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai' },
+      { pendingNotifications: async () => manyPending }
+    );
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(8);
+    expect(warn.mock.calls.length).toBeLessThan(manyPending.length);
   });
 });
 

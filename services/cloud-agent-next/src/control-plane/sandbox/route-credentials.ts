@@ -41,6 +41,9 @@ import {
   constantTimeEqual,
   digestRuntimeProxyHandle,
   loadAcceptedHandles,
+  readCanonicalHandle,
+  setCanonicalHandleSync,
+  validCanonicalHandlePointer,
   type AcceptedHandleView,
 } from './accepted-handles.js';
 import { markLastSentHandle, readLastSentHandleDigest } from './scope-handle-delivery.js';
@@ -189,6 +192,8 @@ function persistedHandleDeadline(handle: string): number | null {
 
 /** The adopted-handle state a scope is already serving, if any. */
 type CanonicalHandleState = CanonicalHandleMint & {
+  /** SHA-256 hex of the handle, used to persist the canonical pointer. */
+  handleDigest: string;
   /** The requesting member can be served this handle, by holding or by binding it. */
   usable: boolean;
 };
@@ -1165,7 +1170,15 @@ async function maintainAdoptedScopeHandle(
     // it, as admission already decided for the requestor that could not.
     const converged = canonical.usable ? setAllMemberHandles(grant, canonical.handle) : grant;
     if (converged !== grant) {
-      storage.transactionSync(() => writeScopeGrant(db, converged));
+      storage.transactionSync(() => {
+        writeScopeGrant(db, converged);
+        setCanonicalHandleSync(storage.kv, scopeKey, {
+          handle: canonical.handle,
+          handleDigest: canonical.handleDigest,
+          exp: canonical.exp,
+          fence,
+        });
+      });
       await fanoutCanonicalCredentials(platform, storage, db, owners, converged, state);
       logScopeHandleMaintenance(grant.scopeId, 'converged');
       return { grant: converged, adopted: true };
@@ -1292,6 +1305,12 @@ async function maintainAdoptedScopeHandle(
       return;
     }
     if (updated !== grant) writeScopeGrant(db, updated);
+    setCanonicalHandleSync(storage.kv, scopeKey, {
+      handle: minted.handle,
+      handleDigest: candidateDigest,
+      exp: minted.exp,
+      fence,
+    });
   });
   if (!committed) {
     logScopeHandleMaintenance(grant.scopeId, 'set_full');
@@ -2276,6 +2295,14 @@ function claimAdoptedScopeHandle(
         }
       }
       writeScopeGrant(db, updated);
+      if (entry !== null && adoptCandidate && replacingCanonical) {
+        setCanonicalHandleSync(storage.kv, scopeKey, {
+          handle: entry.handle,
+          handleDigest: entry.handleDigest,
+          exp: entry.exp,
+          fence,
+        });
+      }
     });
     if (!committed) return { kind: 'fail' };
     // The candidate replaced an existing canonical for every member: push it
@@ -2306,9 +2333,35 @@ async function selectCanonicalForScope(
 ): Promise<CanonicalHandleState | null> {
   const members = grant.kilo.runtimeProxy?.members ?? [];
   if (members.length === 0) return null;
+  const now = Date.now();
+  const scopeKey = scopeGrantId(grant);
   const handles = view ?? (await loadAcceptedHandles(storage));
-  const entries = handles.listForScope(scopeGrantId(grant), fence);
+  const entries = handles.listForScope(scopeKey, fence, now);
   if (entries.length === 0) return null;
+  const pointer = validCanonicalHandlePointer(
+    await readCanonicalHandle(storage, scopeKey),
+    fence,
+    entries,
+    now
+  );
+  if (pointer !== null) {
+    const claims = await verifyRouteRuntimeProxyHandle(platform, pointer.handle);
+    if (claims !== null && runtimeProxyClaimsMatchFence(claims, fence)) {
+      const requestorHolds =
+        requestorSessionId !== null &&
+        members.some(
+          member => member.sessionId === requestorSessionId && member.handle === pointer.handle
+        );
+      const issuerIsMember = grant.members.some(member => member.sessionId === claims.sessionId);
+      return {
+        handle: pointer.handle,
+        handleDigest: pointer.handleDigest,
+        exp: pointer.exp,
+        issuerSessionId: claims.sessionId,
+        usable: requestorHolds || issuerIsMember,
+      };
+    }
+  }
   const handlesByDigest = new Map<string, string>();
   for (const member of members) {
     handlesByDigest.set(await digestRuntimeProxyHandle(member.handle), member.handle);
@@ -2326,6 +2379,7 @@ async function selectCanonicalForScope(
     const issuerIsMember = grant.members.some(member => member.sessionId === claims.sessionId);
     const state: CanonicalHandleState = {
       handle,
+      handleDigest: entry.handleDigest,
       exp: entry.exp,
       issuerSessionId: claims.sessionId,
       usable: requestorHolds || issuerIsMember,

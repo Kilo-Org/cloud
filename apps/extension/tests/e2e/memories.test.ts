@@ -261,6 +261,25 @@ const findStoredMemoryByText = (
     .find(entry => entry.success && entry.data.text === text)?.data;
 };
 
+const readStoredMemories = async (sidePanel: Page): Promise<unknown[]> => {
+  const subject = await readAccountSubject(sidePanel);
+  const indexKey = `kiloAgentMemoriesIndex:${subject}`;
+  const stored = await readExtensionStorage(sidePanel, [indexKey]);
+  const index = z
+    .object({ ids: z.array(z.string()), revision: z.string() })
+    .safeParse(stored[indexKey]);
+  if (!index.success) {
+    return [];
+  }
+  const itemPrefix = `kiloAgentMemoryItem:${encodeURIComponent(subject)}::`;
+  const itemKeys = index.data.ids.map(id => `${itemPrefix}${encodeURIComponent(id)}`);
+  if (itemKeys.length === 0) {
+    return [];
+  }
+  const items = await readExtensionStorage(sidePanel, itemKeys);
+  return itemKeys.flatMap(key => (items[key] === undefined ? [] : [items[key]]));
+};
+
 const expandToolExchange = async (sidePanel: Page, toolName: string, index = 0): Promise<void> => {
   const summary = sidePanel.getByText(`${toolName} completed`).nth(index);
   await expect(summary).toBeVisible();
@@ -326,7 +345,6 @@ test('memories can be saved from a pending draft and listed in settings', async 
     });
 
     const draftKey = await readScopedStorageKey(sidePanel, PENDING_DRAFT_KEY);
-    const memoriesKey = await readScopedStorageKey(sidePanel, AGENT_MEMORIES_KEY);
     await setExtensionStorage(sidePanel, { [draftKey]: draft });
 
     const card = sidePanel.getByRole('dialog', { name: 'Add to memory' });
@@ -343,10 +361,10 @@ test('memories can be saved from a pending draft and listed in settings', async 
     await card.getByRole('button', { name: 'Save memory' }).click();
     await expect(card).toBeHidden();
 
-    const stored = await readExtensionStorage(sidePanel, [memoriesKey, draftKey]);
+    const stored = await readExtensionStorage(sidePanel, [draftKey]);
     expect(stored[draftKey]).toBeUndefined();
 
-    const saved = findStoredMemoryByText(stored[memoriesKey], draft.text);
+    const saved = findStoredMemoryByText(await readStoredMemories(sidePanel), draft.text);
     expect(saved).toMatchObject({
       note: 'Ops note',
       pageTitle: draft.pageTitle,

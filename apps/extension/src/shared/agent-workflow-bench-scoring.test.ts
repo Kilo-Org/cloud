@@ -420,16 +420,18 @@ describe('run evidence scoring', () => {
   });
 
   it('rejects a result whose human date only starts with the pinned day', async () => {
+    const followUp = { date: '2026-09-02', destination: 'Paris' };
     const result = await scoreWorkflowCorrectness({
-      events: runEvents(flightsFollowUp, {
+      events: runEvents(followUp, {
         result:
           'Flights to Paris · departing Sep 22 · Lufthansa · € 245 · nonstop · business class — top results from the flight search page, sorted by best.',
       }),
-      followUpValues: { date: '2026-09-02', destination: 'Paris' },
+      followUpValues: followUp,
       scenario: flights,
       workflows: await workflowsReady,
     });
 
+    expect(result.predicates['runInputBound']?.pass).toBe(true);
     expect(result.predicates['resultHasValues']?.pass).toBe(false);
     expect(result.predicates['resultHasValues']?.detail).toContain('date');
   });
@@ -439,6 +441,34 @@ describe('run evidence scoring', () => {
       events: runEvents(flightsFollowUp, {
         result:
           'Flights to Paris · departing Sep 21st · Lufthansa · € 245 · nonstop · business class — top results from the flight search page, sorted by best.',
+      }),
+      followUpValues: flightsFollowUp,
+      scenario: flights,
+      workflows: await workflowsReady,
+    });
+
+    expect(result.predicates['resultHasValues']?.pass).toBe(true);
+  });
+
+  it('accepts an ordinal day-first human date matching the pinned day', async () => {
+    const result = await scoreWorkflowCorrectness({
+      events: runEvents(flightsFollowUp, {
+        result:
+          'Flights to Paris · departing 21st Sep · Lufthansa · € 245 · nonstop · business class — top results from the flight search page, sorted by best.',
+      }),
+      followUpValues: flightsFollowUp,
+      scenario: flights,
+      workflows: await workflowsReady,
+    });
+
+    expect(result.predicates['resultHasValues']?.pass).toBe(true);
+  });
+
+  it('accepts an ordinal full-month day-first human date matching the pinned day', async () => {
+    const result = await scoreWorkflowCorrectness({
+      events: runEvents(flightsFollowUp, {
+        result:
+          'Flights to Paris · departing 21st September · Lufthansa · € 245 · nonstop · business class — top results from the flight search page, sorted by best.',
       }),
       followUpValues: flightsFollowUp,
       scenario: flights,

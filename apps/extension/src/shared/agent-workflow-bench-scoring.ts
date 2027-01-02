@@ -285,23 +285,43 @@ const scoreStoredWorkflowPredicates = async (
 };
 
 const ALPHANUMERIC_RE = /[\p{L}\p{N}]/u;
-const ORDINAL_SUFFIX_RE = /^(?:st|nd|rd|th)(?![\p{L}\p{N}])/u;
+const ORDINAL_SUFFIXES = ['st', 'nd', 'rd', 'th'] as const;
 
 const containsDateVariant = (text: string, variant: string): boolean => {
   let index = text.indexOf(variant);
   while (index !== -1) {
     const before = text[index - 1];
-    const after = text.slice(index + variant.length);
-    const next = after.at(0);
+    const next = text[index + variant.length];
     const beforeBoundary = before === undefined || !ALPHANUMERIC_RE.test(before);
-    const afterBoundary =
-      next === undefined || !ALPHANUMERIC_RE.test(next) || ORDINAL_SUFFIX_RE.test(after);
+    const afterBoundary = next === undefined || !ALPHANUMERIC_RE.test(next);
     if (beforeBoundary && afterBoundary) {
       return true;
     }
     index = text.indexOf(variant, index + 1);
   }
   return false;
+};
+
+const withOrdinalSuffixes = (variant: string, day: string): string[] => {
+  const matches = [variant];
+  let index = variant.indexOf(day);
+  while (index !== -1) {
+    const before = variant[index - 1];
+    const after = variant[index + day.length];
+    const standalone =
+      (before === undefined || !ALPHANUMERIC_RE.test(before)) &&
+      (after === undefined || !ALPHANUMERIC_RE.test(after));
+    if (standalone) {
+      const insertionPoint = index + day.length;
+      for (const suffix of ORDINAL_SUFFIXES) {
+        matches.push(
+          `${variant.slice(0, insertionPoint)}${suffix}${variant.slice(insertionPoint)}`
+        );
+      }
+    }
+    index = variant.indexOf(day, index + 1);
+  }
+  return matches;
 };
 
 /**
@@ -315,7 +335,10 @@ const containsDateVariant = (text: string, variant: string): boolean => {
  */
 const stringsContainValue = (strings: readonly string[], value: string): boolean => {
   if (ISO_DATE_RE.test(value)) {
-    const variants = isoDateVariants(value).map(variant => variant.toLowerCase());
+    const day = String(Number(value.split('-')[2]));
+    const variants = isoDateVariants(value).flatMap(variant =>
+      withOrdinalSuffixes(variant.toLowerCase(), day)
+    );
     return strings.some(entry => {
       const lower = entry.toLowerCase();
       return variants.some(variant => containsDateVariant(lower, variant));

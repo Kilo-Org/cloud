@@ -692,6 +692,86 @@ it('does not push back an alarm a mint schedules while an alarm is awaiting revo
   expect(observed.finalAlarm).toBe(mid + RELAY_DELAY_MS);
 });
 
+it('keeps the revoke budget continuation when a concurrent mint schedules a periodic check', async () => {
+  const start = 1_800_066_000_000;
+  const mid = start + RELAY_DELAY_MS;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const fakes = installFakes(keyPem);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await mintToken();
+  await replicateSealedRevocation(6);
+  const sealedRows = await runInDurableObject(stub(), async (_instance, state) => {
+    clearAuditRows(state);
+    const rows = state.storage.sql
+      .exec<{ slot: number; sealed_token: string }>(
+        'SELECT slot, sealed_token FROM github_app_token WHERE sealed_token IS NOT NULL ORDER BY slot'
+      )
+      .toArray();
+    // Hide the sealed work during object construction so the fresh alarm starts with no scheduled
+    // revocation check, and keep the hidden rows from seeding an earlier prune deadline. Their
+    // different workload also keeps them out of the concurrent mint's hourly limit while staying
+    // due for revocation; restore the sealed tokens before running the sweep so that mint seeds
+    // the first check.
+    state.storage.sql.exec(
+      "UPDATE github_app_token SET workload = 'revocation-fixture', sealed_token = NULL"
+    );
+    await state.storage.deleteAlarm();
+    return rows;
+  });
+  GithubAppTokenDO.policyIndexOverride = withoutGrant(policyIndex);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let deletes = 0;
+  fakes.onDelete = async () => {
+    deletes += 1;
+    if (deletes === 1) {
+      entered.resolve();
+      await release.promise;
+    }
+  };
+  vi.setSystemTime(mid);
+  await restart();
+  const observed = await runInDurableObject(stub(), async (instance, state) => {
+    for (const row of sealedRows) {
+      state.storage.sql.exec(
+        'UPDATE github_app_token SET sealed_token = ? WHERE slot = ?',
+        row.sealed_token,
+        row.slot
+      );
+    }
+    await state.storage.deleteAlarm();
+    const alarmPromise = instance.alarm();
+    await entered.promise;
+    // The concurrent mint finishes and schedules its periodic revocation check while the cold
+    // alarm's sweep is awaiting the fifth revocation, a budget continuation one second out.
+    GithubAppTokenDO.policyIndexOverride = policyIndex;
+    const minted = await instance.mint(await mintRequest());
+    GithubAppTokenDO.policyIndexOverride = withoutGrant(policyIndex);
+    release.resolve();
+    await alarmPromise;
+    return {
+      minted,
+      cursor: state.storage.kv.get('github-token-revoke-cursor'),
+      sealed: sealedCount(state),
+      alarm: await state.storage.getAlarm(),
+    };
+  });
+  expect(observed.minted.status).toBe('minted');
+  expect(observed.sealed).toBe(2);
+  expect(observed.cursor).toBeDefined();
+  expect(observed.alarm).toBe(mid + 1_000);
+
+  vi.setSystemTime(mid + 1_001);
+  await runDurableObjectAlarm(stub());
+  const recovered = await runInDurableObject(stub(), (_instance, state) => ({
+    cursor: state.storage.kv.get('github-token-revoke-cursor'),
+    sealed: sealedCount(state),
+  }));
+  expect(recovered).toEqual({ cursor: undefined, sealed: 0 });
+  expect(fakes.calls.filter(call => call.method === 'DELETE')).toHaveLength(7);
+});
+
 it('preserves a concurrent mint Retry-After backoff when the revocation sweep completes', async () => {
   const start = 1_800_068_000_000;
   const mid = start + RELAY_DELAY_MS;

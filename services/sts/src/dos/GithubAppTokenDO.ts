@@ -1894,13 +1894,28 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       const checkAtBeforeSweep = this.#nextRevokeCheckAt;
       const sweepCheckAt = await this.#revokeWithdrawnTokens(now);
       const currentCheckAt = this.#nextRevokeCheckAt;
-      // A concurrent mint may retain a token and schedule a later backoff wake while the sweep
-      // awaited GitHub; never replace that fresh wake with the sweep's earlier result.
+      // A concurrent mint may retain a token and record a fresh revocation backoff window while
+      // the sweep awaited GitHub; never replace that window with the sweep's earlier result.
+      const activeBackoff = this.#readRevocationBackoff();
       const concurrentCheckAt =
         currentCheckAt !== checkAtBeforeSweep && currentCheckAt !== sweepCheckAt
           ? currentCheckAt
           : null;
-      this.#nextRevokeCheckAt = concurrentCheckAt ?? sweepCheckAt;
+      const concurrentBackoffUntil =
+        concurrentCheckAt !== null &&
+        activeBackoff !== null &&
+        activeBackoff.until > now &&
+        concurrentCheckAt === activeBackoff.until
+          ? concurrentCheckAt
+          : null;
+      // Any other concurrent mint check (its periodic revalidation) must not delay an earlier
+      // sweep result, such as the cursor continuation after hitting the per-alarm revoke budget.
+      const checkCandidates = [concurrentCheckAt, sweepCheckAt].filter(
+        (at): at is number => at !== null
+      );
+      this.#nextRevokeCheckAt =
+        concurrentBackoffUntil ??
+        (checkCandidates.length === 0 ? null : Math.min(...checkCandidates));
       // A sealed token still within GitHub's lifetime keeps its row even past the hourly window;
       // only rows with no revocation material left are pruned.
       this.#db

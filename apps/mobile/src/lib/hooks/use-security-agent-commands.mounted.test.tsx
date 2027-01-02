@@ -48,6 +48,7 @@ const invalidationQueryKeys = [
   'getLastSyncTime',
   'getRepositories',
   'getRepositoryCount',
+  'getOrphanedRepositories',
   'getPermissionStatus',
   'getConfig',
 ] as const;

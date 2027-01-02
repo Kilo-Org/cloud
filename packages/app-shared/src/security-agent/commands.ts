@@ -10,11 +10,8 @@ export type SecurityCommandType = (typeof SECURITY_COMMAND_TYPES)[number];
 // in a single request (server Zod validation and client batch sizes).
 export const SECURITY_COMMAND_STATUS_BATCH_LIMIT = 100;
 
-// Web's full invalidation-scope superset (from
-// apps/web/src/components/security-agent/security-agent-command-invalidation.ts:6).
-// Mobile filters this down to the scopes it implements when it adopts this
-// module — it has no orphaned-repository cleanup, auto-dismiss, or config
-// surfaces yet, but the shared table stays authoritative for both.
+// Shared query invalidation scopes across web and mobile surfaces. Consumers
+// map every member exhaustively so a new scope cannot be silently omitted.
 export type SecurityQueryScope =
   | 'findings'
   | 'findingDetails'
@@ -27,6 +24,17 @@ export type SecurityQueryScope =
   | 'autoDismissEligible'
   | 'permissionStatus'
   | 'config';
+
+// Every query family affected when findings are deleted in bulk from a
+// repository (e.g. orphaned-repository cleanup).
+export const deletedSecurityAgentFindingsScopes = [
+  'findings',
+  'findingDetails',
+  'stats',
+  'dashboardStats',
+  'orphanedRepositories',
+  'autoDismissEligible',
+] as const satisfies readonly SecurityQueryScope[];
 
 // Ported from apps/web/src/components/security-agent/security-agent-command-invalidation.ts:19.
 const syncScopes = [

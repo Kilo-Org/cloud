@@ -5,6 +5,7 @@
 // the push invalidation target. The hook wiring (enabled gating, no
 // conditional hook call, reconnect defaults) is asserted in the mounted test.
 import {
+  deletedSecurityAgentFindingsScopes,
   getSecurityCommandInvalidationScopes,
   SECURITY_COMMAND_TYPES,
 } from '@kilocode/app-shared/security-agent';
@@ -60,6 +61,7 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       getLastSyncTime: { queryKey: makeKeyer('personal:getLastSyncTime') },
       getRepositories: { queryKey: makeKeyer('personal:getRepositories') },
       getRepositoryCount: { queryKey: makeKeyer('personal:getRepositoryCount') },
+      getOrphanedRepositories: { queryKey: makeKeyer('personal:getOrphanedRepositories') },
       getPermissionStatus: { queryKey: makeKeyer('personal:getPermissionStatus') },
       getConfig: { queryKey: makeKeyer('personal:getConfig') },
     };
@@ -73,6 +75,7 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       getLastSyncTime: { queryKey: makeKeyer('org:getLastSyncTime') },
       getRepositories: { queryKey: makeKeyer('org:getRepositories') },
       getRepositoryCount: { queryKey: makeKeyer('org:getRepositoryCount') },
+      getOrphanedRepositories: { queryKey: makeKeyer('org:getOrphanedRepositories') },
       getPermissionStatus: { queryKey: makeKeyer('org:getPermissionStatus') },
       getConfig: { queryKey: makeKeyer('org:getConfig') },
     };
@@ -229,6 +232,78 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
     await result;
     await observeSettlement;
     expect(settled).toBe(true);
+  });
+
+  it.each([
+    { scope: 'personal', key: ['personal:getOrphanedRepositories'] },
+    {
+      scope: 'org_1',
+      key: ['org:getOrphanedRepositories', { organizationId: 'org_1' }],
+    },
+  ])(
+    'invalidates orphaned repositories when the orphanedRepositories scope is requested for $scope',
+    async ({ scope, key }) => {
+      const invalidateQueries = vi.fn(() => Promise.resolve(undefined));
+      await invalidateSecurityQueryScopes(
+        {
+          trpc: asTrpcStub(makeScopeTrpcStub()),
+          queryClient: asQueryClient({ invalidateQueries }),
+        },
+        scope,
+        ['orphanedRepositories']
+      );
+
+      expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: key });
+    }
+  );
+
+  it('treats autoDismissEligible as an explicit no-op on mobile', async () => {
+    const invalidateQueries = vi.fn(() => Promise.resolve(undefined));
+    await invalidateSecurityQueryScopes(
+      {
+        trpc: asTrpcStub(makeScopeTrpcStub()),
+        queryClient: asQueryClient({ invalidateQueries }),
+      },
+      'personal',
+      ['autoDismissEligible']
+    );
+
+    expect(invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      scope: 'personal',
+      keys: [
+        ['personal:getFinding'],
+        ['personal:getStats'],
+        ['personal:getDashboardStats'],
+        ['personal:getOrphanedRepositories'],
+      ],
+    },
+    {
+      scope: 'org_1',
+      keys: [
+        ['org:getFinding', { organizationId: 'org_1' }],
+        ['org:getStats', { organizationId: 'org_1' }],
+        ['org:getDashboardStats', { organizationId: 'org_1' }],
+        ['org:getOrphanedRepositories', { organizationId: 'org_1' }],
+      ],
+    },
+  ])('invalidates every deleted-findings query family for $scope', async ({ scope, keys }) => {
+    const invalidateQueries = vi.fn(() => Promise.resolve(undefined));
+    await invalidateSecurityQueryScopes(
+      {
+        trpc: asTrpcStub(makeScopeTrpcStub()),
+        queryClient: asQueryClient({ invalidateQueries }),
+      },
+      scope,
+      deletedSecurityAgentFindingsScopes
+    );
+
+    for (const key of keys) {
+      expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: key });
+    }
   });
 
   it.each(SECURITY_COMMAND_TYPES)(

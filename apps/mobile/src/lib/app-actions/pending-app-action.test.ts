@@ -73,7 +73,7 @@ describe('pending app action store', () => {
 
   it('refuses to park requests while sign-out is active', () => {
     setSignOutActive(true);
-    setPendingAppAction(OPEN_SESSION);
+    expect(setPendingAppAction(OPEN_SESSION)).toBe(false);
     expect(getPendingAppAction()).toBeNull();
     expect(takePendingAppAction()).toBeNull();
   });

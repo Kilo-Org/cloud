@@ -596,6 +596,22 @@ describe('dispatchAppActionRequest', () => {
     });
     expect(getPendingAppAction()).toBeNull();
   });
+
+  it.each<AppActionRequest>([
+    { action: 'OpenNeedsInput' },
+    { action: 'OpenSession', sessionId: 'ses_1' },
+    { action: 'OpenPullRequest', pullRequest: 'https://github.com/o/r/pull/7' },
+  ])('reports $action as cancelled while sign-out is active without parking it', async request => {
+    setSignOutActive(true);
+    await expect(dispatchAppActionRequest(request)).resolves.toEqual({
+      ok: false,
+      action: request.action,
+      retryable: false,
+      code: 'cancelled',
+      message: i18n.t('common.cancelled'),
+    });
+    expect(getPendingAppAction()).toBeNull();
+  });
 });
 
 describe('unresolvedOpenActionRefusal', () => {

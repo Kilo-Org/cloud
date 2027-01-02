@@ -8,6 +8,7 @@ import {
   _setSecureStoreForTests,
   captureLaunchDeepLink,
   getPendingDeepLink,
+  getPendingDeepLinkSnapshot,
   setCurrentDeepLinkUserId,
 } from '@/lib/deep-link-launch';
 
@@ -174,9 +175,9 @@ describe('handleAppActionPath', () => {
         initial: true,
       })
     ).toBe(true);
-    expect(getPendingDeepLink()).toBe(`/(app)/agent-chat/${SESSION_ID}`);
+    expect(getPendingDeepLinkSnapshot()).toBe(`/(app)/agent-chat/${SESSION_ID}`);
     setCurrentDeepLinkUserId(null);
-    expect(getPendingDeepLink()).toBeNull();
+    expect(getPendingDeepLinkSnapshot()).toBeNull();
   });
 
   it('stashes session action URLs after a signed-in account is active', () => {

@@ -59,10 +59,11 @@ function isSlotStale(slot: PendingAppActionSlot): boolean {
  * Park a request for the tabs consumer. A newer request replaces the slot.
  * Requests arriving while sign-out teardown is active or the app is settled
  * signed out are refused so they can never open for a different account.
+ * Returns whether the request was parked.
  */
-export function setPendingAppAction(request: AppActionRequest): void {
+export function setPendingAppAction(request: AppActionRequest): boolean {
   if (isSignOutActive()) {
-    return;
+    return false;
   }
   pendingSlot = {
     request,
@@ -70,6 +71,7 @@ export function setPendingAppAction(request: AppActionRequest): void {
     userId: getActiveAccountUserId(),
   };
   notifyPendingAppActionListeners();
+  return true;
 }
 
 /** Current request without consuming it. Snapshot for `useSyncExternalStore`. */

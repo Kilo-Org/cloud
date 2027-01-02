@@ -8092,12 +8092,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async recheckUtsSocketLiveness(): Promise<void> {
     const check = this.utsSocketRevocationChecker();
     const streamSockets = this.ctx.getWebSockets('stream');
-    const closed = closeExpiredStreamViewers(streamSockets);
-    await Promise.all([
-      recheckUtsSockets(streamSockets, check),
-      recheckUtsSockets(this.ctx.getWebSockets('terminal'), check),
-    ]);
-    if (closed > 0) this.closeSandboxStatusSubscriptionIfIdle();
+    try {
+      closeExpiredStreamViewers(streamSockets);
+      await Promise.all([
+        recheckUtsSockets(streamSockets, check),
+        recheckUtsSockets(this.ctx.getWebSockets('terminal'), check),
+      ]);
+    } finally {
+      // A server-initiated close delivers no webSocketClose event, and sockets
+      // can also close lazily on send/replay checks outside this pass.
+      this.closeSandboxStatusSubscriptionIfIdle();
+    }
   }
 
   private utsSocketRevocationChecker(): UtsSocketRevocationChecker {

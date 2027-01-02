@@ -32,20 +32,24 @@ const STATUS_SOCKET = 'sandbox-status';
 
 const statusUtsRechecks = new WeakMap<WebSocket, Promise<unknown>>();
 
-/** The end of a viewer socket that has no UTS session to recheck, or null. */
+/**
+ * The end of a viewer socket that has no UTS session to recheck, or null.
+ * Non-finite values are returned as NaN so callers fail closed on them.
+ */
 function viewerExpiresAt(attachment: unknown): number | null {
-  return typeof attachment === 'object' &&
-    attachment !== null &&
-    'viewerExpiresAt' in attachment &&
-    typeof attachment.viewerExpiresAt === 'number'
-    ? attachment.viewerExpiresAt
-    : null;
+  if (typeof attachment !== 'object' || attachment === null || !('viewerExpiresAt' in attachment)) {
+    return null;
+  }
+  const value = (attachment as { viewerExpiresAt?: unknown }).viewerExpiresAt;
+  if (typeof value !== 'number') return null;
+  return Number.isFinite(value) ? value : Number.NaN;
 }
 
 /** Closes a viewer socket past its end, so the viewer reconnects and is authorized again. */
 function closeExpiredViewer(socket: WebSocket, attachment: unknown): boolean {
   const expiresAt = viewerExpiresAt(attachment);
-  if (expiresAt === null || expiresAt > Date.now()) return false;
+  if (expiresAt === null) return false;
+  if (expiresAt > Date.now()) return false;
   closeWebSocketQuietly(socket, UTS_SOCKET_RETRY_CLOSE_CODE, 'Session revalidation required');
   return true;
 }
@@ -171,12 +175,15 @@ export function createStatusSockets(
     /** When the next status socket owes a UTS recheck or expires, or null. */
     alarmAt(): number | null {
       const sockets = ctx.getWebSockets(STATUS_SOCKET);
-      const times = [
-        nextUtsSocketAlarm(sockets),
-        ...sockets
-          .filter(socket => socket.readyState === WebSocket.OPEN)
-          .map(socket => viewerExpiresAt(socket.deserializeAttachment())),
-      ].filter(at => at !== null);
+      const times: number[] = [];
+      const utsAlarm = nextUtsSocketAlarm(sockets);
+      if (utsAlarm !== null) times.push(utsAlarm);
+      for (const socket of sockets) {
+        if (socket.readyState !== WebSocket.OPEN) continue;
+        const expiresAt = viewerExpiresAt(socket.deserializeAttachment());
+        if (expiresAt === null) continue;
+        times.push(Number.isFinite(expiresAt) ? expiresAt : Date.now());
+      }
       return times.length === 0 ? null : Math.min(...times);
     },
     /** Rechecks every status socket whose UTS recheck is due and closes the expired ones. */

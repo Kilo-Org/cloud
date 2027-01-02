@@ -268,31 +268,39 @@ export type StreamHandlerOptions = {
   armUtsSocketAlarm?: () => Promise<void>;
 };
 
-/** The end of a viewer socket that has no UTS session to recheck, or null. */
+/**
+ * The end of a viewer socket that has no UTS session to recheck, or null.
+ * Non-finite values are returned as NaN so callers fail closed on them.
+ */
 function readStreamViewerExpiresAt(attachment: unknown): number | null {
-  return typeof attachment === 'object' &&
-    attachment !== null &&
-    'viewerExpiresAt' in attachment &&
-    typeof attachment.viewerExpiresAt === 'number'
-    ? attachment.viewerExpiresAt
-    : null;
+  if (typeof attachment !== 'object' || attachment === null || !('viewerExpiresAt' in attachment)) {
+    return null;
+  }
+  const value = (attachment as { viewerExpiresAt?: unknown }).viewerExpiresAt;
+  if (typeof value !== 'number') return null;
+  return Number.isFinite(value) ? value : Number.NaN;
 }
 
 /** Closes a viewer socket past its end, so the viewer reconnects and is authorized again. */
 function closeIfViewerExpired(ws: WebSocket, attachment: unknown): boolean {
   const expiresAt = readStreamViewerExpiresAt(attachment);
-  if (expiresAt === null || expiresAt > Date.now()) return false;
+  if (expiresAt === null) return false;
+  if (expiresAt > Date.now()) return false;
   closeWebSocketQuietly(ws, UTS_SOCKET_RETRY_CLOSE_CODE, 'Session revalidation required');
   return true;
 }
 
 /** When the next ticketed non-UTS stream viewer expires, or null. */
 export function nextStreamViewerAlarm(sockets: readonly WebSocket[]): number | null {
-  const times = sockets
-    .filter(socket => socket.readyState === WebSocket.OPEN)
-    .map(socket => readStreamViewerExpiresAt(socket.deserializeAttachment()))
-    .filter((at): at is number => at !== null && Number.isFinite(at));
-  return times.length === 0 ? null : Math.min(...times);
+  let next: number | null = null;
+  for (const socket of sockets) {
+    if (socket.readyState !== WebSocket.OPEN) continue;
+    const expiresAt = readStreamViewerExpiresAt(socket.deserializeAttachment());
+    if (expiresAt === null) continue;
+    const at = Number.isFinite(expiresAt) ? expiresAt : Date.now();
+    if (next === null || at < next) next = at;
+  }
+  return next;
 }
 
 /** Closes every open stream viewer past its end. Returns how many were closed. */

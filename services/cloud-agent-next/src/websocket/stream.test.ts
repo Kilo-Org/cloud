@@ -881,7 +881,7 @@ describe('stream viewer expiry', () => {
       expect(nextStreamViewerAlarm([expired, boundary, fresh, nonFinite, missing, closed])).toBe(
         now - 1
       );
-      expect(nextStreamViewerAlarm([make(Number.POSITIVE_INFINITY), missing, closed])).toBeNull();
+      expect(nextStreamViewerAlarm([make(Number.POSITIVE_INFINITY), missing, closed])).toBe(now);
       expect(
         closeExpiredStreamViewers([expired, boundary, fresh, nonFinite, missing, closed])
       ).toBe(3);
@@ -894,6 +894,9 @@ describe('stream viewer expiry', () => {
       expect(fresh.close).not.toHaveBeenCalled();
       expect(missing.close).not.toHaveBeenCalled();
       expect(closed.close).not.toHaveBeenCalled();
+      const infinite = make(Number.POSITIVE_INFINITY);
+      expect(closeExpiredStreamViewers([infinite])).toBe(1);
+      expect(infinite.close).toHaveBeenCalledExactlyOnceWith(1013, 'Session revalidation required');
     } finally {
       clock.mockRestore();
     }

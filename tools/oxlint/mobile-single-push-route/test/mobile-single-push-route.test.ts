@@ -44,7 +44,7 @@ const runOxlint = (fixture: string) => {
   return promise;
 };
 
-test('reports direct router.push calls inside onPress handlers', async () => {
+test('reports direct router.push calls inside onPress and custom press handlers', async () => {
   const fixture = 'invalid.tsx';
   const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
   const expected = source
@@ -66,11 +66,11 @@ test('reports direct router.push calls inside onPress handlers', async () => {
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 7);
+  assert.equal(expected.length, 12);
   assert.equal(exitCode, 1);
 });
 
-test('accepts guarded handlers, other router methods, array pushes, and pushes outside onPress', async () => {
+test('accepts guarded handlers, other router methods, array pushes, and pushes outside press handlers', async () => {
   const { exitCode, stdout } = await runOxlint('valid.tsx');
   const report = JSON.parse(stdout) as OxlintOutput;
 

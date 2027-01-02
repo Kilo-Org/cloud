@@ -5,12 +5,18 @@ declare function useRouter(): {
 };
 declare function useSinglePushRoute(): (href: string) => void;
 declare const Pressable: (props: { onPress?: () => void }) => unknown;
+declare const CustomRow: (props: {
+  onBrowse?: () => void;
+  onManageProfiles?: () => void;
+}) => unknown;
 declare const isActive: boolean;
 
 export function DirectPushScreen() {
   const router = useRouter();
   const pushOnce = useSinglePushRoute();
   const nav = useRouter();
+  const { push } = useRouter();
+  const { push: pushRoute } = useRouter();
   return (
     <>
       <Pressable onPress={() => router.push('/a')} /> // reported
@@ -35,6 +41,18 @@ export function DirectPushScreen() {
         }}
       />
       <Pressable onPress={() => isActive && router.push('/i')} /> // reported
+      <Pressable onPress={() => push('/destructured')} /> // reported
+      <Pressable onPress={() => pushRoute('/aliased')} /> // reported
+      <Pressable
+        onPress={() => {
+          void (async () => {
+            const { router: dynamicRouter } = await import('expo-router');
+            dynamicRouter.push('/dynamic'); // reported
+          })();
+        }}
+      />
+      <CustomRow onBrowse={() => router.push('/browse')} /> // reported
+      <CustomRow onManageProfiles={() => pushRoute('/profiles')} /> // reported
     </>
   );
 }

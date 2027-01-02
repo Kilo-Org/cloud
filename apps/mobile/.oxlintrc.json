@@ -1105,10 +1105,11 @@
     },
     {
       // Existing mobile screens still call `router.push` directly from JSX
-      // `onPress` handlers; they are grandfathered here so new press handlers
+      // press handlers; they are grandfathered here so new press handlers
       // route through useSinglePushRoute()/pushOnce instead and cannot stack the
       // same route twice on a fast double tap.
       "files": [
+        "src/app/(app)/agent-chat/profile-picker.tsx",
         "src/components/account-settings-screen.tsx",
         "src/components/account/provider-key-provider-picker-screen.tsx",
         "src/components/account/provider-keys-screen.tsx",
@@ -1118,11 +1119,14 @@
         "src/components/agent-briefing/briefing-session-list.tsx",
         "src/components/agent-briefing/briefing-source-row.tsx",
         "src/components/agents/model-picker-content.tsx",
+        "src/components/agents/session-context-sheet.tsx",
+        "src/components/chat/backend-settings-sheet.tsx",
         "src/components/chat/model-catalog-rows.tsx",
         "src/components/cloud-triggers/trigger-deliveries.tsx",
         "src/components/cloud-triggers/triggers-list-screen.tsx",
         "src/components/code-reviewer/council-refusal-screen.tsx",
         "src/components/credits/credits-links.tsx",
+        "src/components/home/home-agent-sessions-section.tsx",
         "src/components/home/product-choices.tsx",
         "src/components/kilo-pass/kilo-pass-subscription-screen.tsx",
         "src/components/moderation/report-receipts-screen.tsx",
@@ -1130,6 +1134,7 @@
         "src/components/organization/hub-screen.tsx",
         "src/components/organization/members-screen.tsx",
         "src/components/organization/organization-boundary.tsx",
+        "src/components/organization/spend-alerts-screen.tsx",
         "src/components/personal-invoices-screen.tsx",
         "src/components/pr-review/merge/pr-merge-section-provider.tsx",
         "src/components/pr-review/merge/pr-merge-section.tsx",
@@ -1142,11 +1147,14 @@
         "src/components/ssh/host-credential-fields.tsx",
         "src/components/ssh/hosts-actions.tsx",
         "src/components/ssh/hosts-screen.tsx",
+        "src/components/ssh/session/sandbox-terminal-screen.tsx",
         "src/components/ssh/session/ssh-terminal-screen.tsx",
         "src/components/todos/session-todo-link.tsx",
         "src/components/todos/todo-lists-screen.tsx",
         "src/components/todos/up-next-section.tsx",
-        "src/components/usage/feature-adoption-section.tsx"
+        "src/components/usage/feature-adoption-section.tsx",
+        "src/components/usage/organization-usage-screen.tsx",
+        "src/components/usage/personal-usage-screen.tsx"
       ],
       "rules": {
         "mobile-single-push-route/require-single-push-route": "off"

@@ -13,13 +13,20 @@ declare const Pressable: (props: {
   onLongPress?: () => void;
   onPressOut?: () => void;
 }) => unknown;
+declare const CustomRow: (props: {
+  onBrowse?: () => void;
+  onManageProfiles?: () => void;
+}) => unknown;
 declare const isActive: boolean;
 declare const items: string[];
 
 export function GuardedPushScreen() {
   const router = useRouter();
   const navigation = useNavigation();
+  const { push: pushFromUseRouter } = useRouter();
+  const { push: pushFromNavigation } = useNavigation();
   const pushOnce = useSinglePushRoute();
+  const pushFromHook = useSinglePushRoute();
   const pushAgentHrefOnce = (href: string) => {
     router.push(href);
   };
@@ -28,20 +35,28 @@ export function GuardedPushScreen() {
     router.push('/effect');
   });
 
+  const openDynamicRoute = async () => {
+    const { router: dynamicRouter } = await import('expo-router');
+    dynamicRouter.push('/dynamic-helper');
+  };
+  void openDynamicRoute;
+
   const goToDetail = () => {
+    pushFromUseRouter('/helper-destructured');
     router.push('/helper');
   };
 
   return (
     <>
       <Pressable onPress={() => pushOnce('/a')} />
-      <Pressable onPress={() => useSinglePushRoute()('/b')} />
+      <Pressable onPress={() => pushFromHook('/b')} />
       <Pressable onPress={() => pushAgentHrefOnce('/c')} />
       <Pressable onPress={() => pushAgentSessionOnce('session')} />
       <Pressable onPress={() => router.replace('/d')} />
       <Pressable onPress={() => router.back()} />
       <Pressable onPress={() => items.push('/e')} />
       <Pressable onPress={() => navigation.push('/f')} />
+      <Pressable onPress={() => pushFromNavigation('/f-nav')} />
       <Pressable onPress={isActive ? () => pushOnce('/g') : () => router.replace('/h')} />
       <Pressable
         onPress={() => {
@@ -50,6 +65,8 @@ export function GuardedPushScreen() {
         }}
       />
       <Pressable onPress={goToDetail} />
+      <CustomRow onBrowse={() => pushOnce('/browse')} />
+      <CustomRow onManageProfiles={() => router.replace('/profiles')} />
       <Pressable
         onPress={() => pushOnce('/k')}
         onLongPress={() => router.push('/long-press')}

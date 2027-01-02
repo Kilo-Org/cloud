@@ -2,6 +2,7 @@ import { SecureProxyUpstreamUrlSchema } from '@kilocode/ai-gateway-secure-proxy-
 import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
   COUNCIL_AGGREGATION_STRATEGIES,
+  COUNCIL_FINDING_SEVERITIES,
   COUNCIL_MAX_REQUIRED_LABELS,
   COUNCIL_MAX_SPECIALISTS,
   COUNCIL_REQUIRED_LABEL_MAX_LENGTH,
@@ -2755,16 +2756,9 @@ export {
 export const CouncilVoteSchema = z.enum(['pass', 'block']);
 export type CouncilVote = z.infer<typeof CouncilVoteSchema>;
 
-// Finding severity scale (v2). The LLM assigns one per finding — this is where its
-// judgment lives. `critical` is the only BLOCKING severity: any critical finding makes the
-// specialist's derived vote `block`; warning/suggestion/nitpick are informational.
-export const COUNCIL_FINDING_SEVERITIES = ['critical', 'warning', 'suggestion', 'nitpick'] as const;
+// Finding severity scale (v2), shared via @kilocode/app-shared/code-review so the web and
+// mobile surfaces use the same vocabulary.
 export const CouncilFindingSeveritySchema = z.enum(COUNCIL_FINDING_SEVERITIES);
-export type CouncilFindingSeverity = (typeof COUNCIL_FINDING_SEVERITIES)[number];
-
-// The single blocking severity: a finding at this level makes the specialist's derived vote
-// `block`. Referenced by `isBlockingSeverity` so the blocking rule lives in exactly one place.
-export const COUNCIL_BLOCKING_SEVERITY: CouncilFindingSeverity = 'critical';
 
 /**
  * Review type for a run. 'standard' is the existing single-reviewer scan; 'council'
@@ -2781,10 +2775,13 @@ export type CodeReviewTriggerSource = z.infer<typeof CodeReviewTriggerSourceSche
 
 export {
   COUNCIL_AGGREGATION_STRATEGIES,
+  COUNCIL_BLOCKING_SEVERITY,
+  COUNCIL_FINDING_SEVERITIES,
   COUNCIL_MAX_REQUIRED_LABELS,
   COUNCIL_MAX_SPECIALISTS,
   COUNCIL_REQUIRED_LABEL_MAX_LENGTH,
   type CouncilAggregationStrategy,
+  type CouncilFindingSeverity,
   DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
 } from '@kilocode/app-shared/code-review';
 

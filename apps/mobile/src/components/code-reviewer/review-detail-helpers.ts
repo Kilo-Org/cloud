@@ -5,6 +5,7 @@ import {
   classifyCodeReviewCancellation,
   CODE_REVIEW_DISPATCH_SERVICE_UNAVAILABLE_MESSAGE,
   type CodeReviewCancellationCause,
+  type CouncilFindingSeverity,
   isCodeReviewActionRequiredReason,
   isInFlightReviewStatus,
 } from '@kilocode/app-shared/code-review';
@@ -101,25 +102,35 @@ export function reviewFailureCopy(
   return { message: t('codeReviewer.reviewDetail.reviewFailed'), namesRecovery: false };
 }
 
-// The copy of a finding severity badge. Only these four labels need a key of
-// their own; the other three English words already exist elsewhere in the
-// catalog, and `pnpm check:i18n` allows one key per piece of copy.
-const SEVERITY_LABEL_KEY = {
-  critical: 'common.critical',
-  warning: 'codeReviewer.gateThreshold.warning',
-  suggestion: 'agentChat.suggestion.title',
-  nitpick: 'codeReviewer.reviewDetail.severityNitpick',
-} satisfies Record<string, string>;
+// The copy and badge styling for one council finding severity. Only these four
+// labels need a key of their own; the other three English words already exist
+// elsewhere in the catalog, and `pnpm check:i18n` allows one key per piece of
+// copy.
+export const SEVERITY_META = {
+  critical: { labelKey: 'common.critical', className: 'text-destructive' },
+  warning: { labelKey: 'codeReviewer.gateThreshold.warning', className: 'text-warn' },
+  suggestion: { labelKey: 'agentChat.suggestion.title', className: 'text-info' },
+  nitpick: {
+    labelKey: 'codeReviewer.reviewDetail.severityNitpick',
+    className: 'text-muted-foreground',
+  },
+} satisfies Record<CouncilFindingSeverity, { labelKey: string; className: string }>;
+
+const UNKNOWN_SEVERITY_META = {
+  labelKey: 'common.unknown',
+  className: 'text-muted-foreground',
+} as const;
 
 /**
- * The catalog key for one council severity. A severity the council did not
- * define yet reads as the generic "unknown" copy instead of its raw token, so a
- * future tier never leaks an English identifier into a translated screen.
+ * The catalog key and badge class for one council severity. A severity the
+ * council did not define yet reads as the generic "unknown" copy instead of its
+ * raw token, so a future tier never leaks an English identifier into a
+ * translated screen.
  */
-export function severityLabelKey(severity: string): string {
-  return Object.hasOwn(SEVERITY_LABEL_KEY, severity)
-    ? SEVERITY_LABEL_KEY[severity as keyof typeof SEVERITY_LABEL_KEY]
-    : 'common.unknown';
+export function severityMeta(severity: string): { labelKey: string; className: string } {
+  return Object.hasOwn(SEVERITY_META, severity)
+    ? SEVERITY_META[severity as CouncilFindingSeverity]
+    : UNKNOWN_SEVERITY_META;
 }
 
 /**

@@ -1,3 +1,7 @@
+import {
+  COUNCIL_FINDING_SEVERITIES,
+  type CouncilFindingSeverity,
+} from '@kilocode/app-shared/code-review';
 import { describe, expect, it } from 'vitest';
 import { i18n } from '@/i18n';
 
@@ -10,7 +14,7 @@ import {
   isRejectedGitLabCredentialError,
   reviewFailureCopy,
   selectRetryAction,
-  severityLabelKey,
+  severityMeta,
 } from './review-detail-helpers';
 
 type Finding = { path: string; severity: string };
@@ -154,19 +158,33 @@ describe('gateThresholdLabel', () => {
   });
 });
 
-describe('severityLabelKey', () => {
-  it.each([
-    ['critical', 'common.critical'],
-    ['warning', 'codeReviewer.gateThreshold.warning'],
-    ['suggestion', 'agentChat.suggestion.title'],
-    ['nitpick', 'codeReviewer.reviewDetail.severityNitpick'],
-  ] as const)('names the copy of %s', (severity, key) => {
-    expect(i18n.t(severityLabelKey(severity))).toBe(i18n.t(key));
+describe('severityMeta', () => {
+  const expected = {
+    critical: { labelKey: 'common.critical', className: 'text-destructive' },
+    warning: { labelKey: 'codeReviewer.gateThreshold.warning', className: 'text-warn' },
+    suggestion: { labelKey: 'agentChat.suggestion.title', className: 'text-info' },
+    nitpick: {
+      labelKey: 'codeReviewer.reviewDetail.severityNitpick',
+      className: 'text-muted-foreground',
+    },
+  } satisfies Record<CouncilFindingSeverity, { labelKey: string; className: string }>;
+
+  it('covers every canonical severity', () => {
+    for (const severity of COUNCIL_FINDING_SEVERITIES) {
+      expect(severityMeta(severity)).toEqual(expected[severity]);
+      expect(i18n.t(severityMeta(severity).labelKey)).toBe(i18n.t(expected[severity].labelKey));
+    }
   });
 
-  it.each(['future-tier', 'constructor', ''])('falls back for an unknown %s', severity => {
-    expect(i18n.t(severityLabelKey(severity))).toBe(i18n.t('common.unknown'));
-  });
+  it.each(['future-tier', 'constructor', '__proto__', 'toString', ''])(
+    'falls back for an unknown %s',
+    severity => {
+      expect(severityMeta(severity)).toEqual({
+        labelKey: 'common.unknown',
+        className: 'text-muted-foreground',
+      });
+    }
+  );
 });
 
 describe('selectRetryAction', () => {

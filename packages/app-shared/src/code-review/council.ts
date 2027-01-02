@@ -76,6 +76,16 @@ export type CouncilAggregationStrategy = (typeof COUNCIL_AGGREGATION_STRATEGIES)
 /** The safe default governance mode: report only, never gate a merge unasked. */
 export const DEFAULT_COUNCIL_AGGREGATION_STRATEGY: CouncilAggregationStrategy = 'advisory';
 
+// Finding severity scale. The LLM assigns one per finding. `critical` is the only
+// blocking severity: any critical finding makes the specialist's derived vote `block`;
+// warning/suggestion/nitpick are informational.
+export const COUNCIL_FINDING_SEVERITIES = ['critical', 'warning', 'suggestion', 'nitpick'] as const;
+export type CouncilFindingSeverity = (typeof COUNCIL_FINDING_SEVERITIES)[number];
+
+// The single blocking severity: a finding at this level makes the specialist's derived vote
+// `block`.
+export const COUNCIL_BLOCKING_SEVERITY: CouncilFindingSeverity = 'critical';
+
 /** Caps on the optional label gate; the config UI enforces the same bounds. */
 export const COUNCIL_MAX_REQUIRED_LABELS = 20;
 export const COUNCIL_REQUIRED_LABEL_MAX_LENGTH = 100;

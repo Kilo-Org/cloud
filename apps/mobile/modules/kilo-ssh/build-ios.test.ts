@@ -18,6 +18,20 @@ afterEach(() => {
 const DEFAULT_DEVICE_TARGET = 'aarch64-apple-ios';
 const DEFAULT_SIM_TARGETS = ['aarch64-apple-ios-sim', 'x86_64-apple-ios'];
 
+function readOutput(failure: unknown, field: 'stdout' | 'stderr'): string {
+  if (typeof failure !== 'object' || failure === null || !(field in failure)) {
+    return '';
+  }
+  const value = (failure as Record<string, unknown>)[field];
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (Buffer.isBuffer(value)) {
+    return value.toString('utf8');
+  }
+  return '';
+}
+
 function runBuild(options?: { deviceTarget?: string; simTargets?: string[] }): {
   log: string;
   root: string;
@@ -63,6 +77,7 @@ function runBuild(options?: { deviceTarget?: string; simTargets?: string[] }): {
     ].join('\n')
   );
 
+  let failure: unknown = null;
   try {
     execFileSync('bash', [join(scriptsDir, 'build-ios.sh')], {
       env: {
@@ -74,8 +89,19 @@ function runBuild(options?: { deviceTarget?: string; simTargets?: string[] }): {
       },
       stdio: 'pipe',
     });
-  } catch {
-    // The final PlistBuddy inspection requires macOS; the packaging commands run before it.
+  } catch (error) {
+    failure = error;
+  }
+  if (failure !== null) {
+    const stdout = readOutput(failure, 'stdout');
+    const stderr = readOutput(failure, 'stderr');
+    // Only tolerate the final PlistBuddy inspection failing: the script must
+    // have completed every packaging step after the `==> Slices` marker.
+    const isExpectedFailure =
+      stdout.includes('==> Slices') && stderr.includes('/usr/libexec/PlistBuddy');
+    if (!isExpectedFailure) {
+      throw new Error('build-ios.sh failed unexpectedly', { cause: failure });
+    }
   }
   return { log: readFileSync(logPath, 'utf8'), root };
 }

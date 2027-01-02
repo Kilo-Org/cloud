@@ -10,7 +10,7 @@ import {
   useState,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { I18nManager, Platform, ScrollView, View, type ViewStyle } from 'react-native';
+import { I18nManager, Platform, ScrollView, View } from 'react-native';
 
 import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
@@ -46,26 +46,25 @@ import {
   type UsageSuggestionIndexRow,
 } from './usage-filters';
 import { selectUsageErrorView } from './usage-error-view';
+import {
+  estimateStackedListHeight,
+  normalizeFontScale,
+  resolveStackedListStyle,
+  USAGE_ROW_MIN_HEIGHT,
+  USAGE_ROW_TITLE_LINE_HEIGHT,
+  USAGE_ROW_VERTICAL_PADDING,
+} from './usage-list-height';
 
 const SKELETON_ROWS = [0, 1, 2, 3, 4] as const;
 const EMPTY_USER_LABELS: ReadonlyMap<string, string> = new Map();
 const EMPTY_ROW_HEIGHTS: ReadonlyMap<string, number> = new Map();
-// A suggestion cell is a `ChoiceRow` in `RowGroupItem`: the frame's
-// `min-h-[48px]`, or its `py-3` (10.5pt a side at NativeWind's 14pt rem) around
-// one `text-sm` line box (17.5pt, scaling with Dynamic Type), plus the group's
-// 0.5pt hairline on every cell but the last. Rows that wrap are measured from
-// their layout instead of this single-line estimate.
-const SUGGESTION_ROW_MIN_HEIGHT = 48;
-const SUGGESTION_ROW_VERTICAL_PADDING = 21;
-const SUGGESTION_ROW_LINE_HEIGHT = 17.5;
-const SUGGESTION_ROW_SEPARATOR_HEIGHT = 0.5;
 const SUGGESTION_LIST_MAX_HEIGHT = 384;
 
 function suggestionRowHeight(fontScale: number): number {
-  const scale = Number.isFinite(fontScale) && fontScale > 0 ? fontScale : 1;
+  const scale = normalizeFontScale(fontScale);
   return Math.max(
-    SUGGESTION_ROW_MIN_HEIGHT,
-    SUGGESTION_ROW_VERTICAL_PADDING + SUGGESTION_ROW_LINE_HEIGHT * scale
+    USAGE_ROW_MIN_HEIGHT,
+    USAGE_ROW_VERTICAL_PADDING + USAGE_ROW_TITLE_LINE_HEIGHT * scale
   );
 }
 
@@ -75,18 +74,6 @@ function suggestionRowKey(
   key: string
 ): string {
   return `${dimension}-${direction}-${key}`;
-}
-
-function estimatedSuggestionContentHeight(count: number, fontScale: number): number {
-  if (count <= 0) {
-    return 0;
-  }
-  const rowHeight = suggestionRowHeight(fontScale);
-  return count * rowHeight + (count - 1) * SUGGESTION_ROW_SEPARATOR_HEIGHT;
-}
-
-function suggestionListStyle(height: number): ViewStyle {
-  return { height: Math.min(SUGGESTION_LIST_MAX_HEIGHT, height), flex: 0 };
 }
 
 type UsageFilterSuggestions = {
@@ -249,23 +236,20 @@ export function UsageFilterSheetView({
   // Rows only need measuring while the estimated content fits under the cap;
   // past that the viewport is full whatever the wrapped rows do, which also
   // keeps the height cache bounded to a viewport's worth of rows.
+  const rowHeight = suggestionRowHeight(fontScale);
   const needsRowMeasurement =
-    estimatedSuggestionContentHeight(rows.length, fontScale) < SUGGESTION_LIST_MAX_HEIGHT;
-  const suggestionListHeight = useMemo(() => {
-    const estimatedHeight = estimatedSuggestionContentHeight(rows.length, fontScale);
-    if (estimatedHeight >= SUGGESTION_LIST_MAX_HEIGHT) {
-      return suggestionListStyle(SUGGESTION_LIST_MAX_HEIGHT);
-    }
-    const estimatedRowHeight = suggestionRowHeight(fontScale);
-    let height = 0;
-    for (const [index, row] of rows.entries()) {
-      const measured = measuredRowHeights.get(suggestionRowKey(dimension, direction, row.key));
-      height +=
-        measured ??
-        estimatedRowHeight + (index === rows.length - 1 ? 0 : SUGGESTION_ROW_SEPARATOR_HEIGHT);
-    }
-    return suggestionListStyle(height);
-  }, [dimension, direction, fontScale, measuredRowHeights, rows]);
+    estimateStackedListHeight(rows.length, rowHeight) < SUGGESTION_LIST_MAX_HEIGHT;
+  const suggestionListHeight = useMemo(
+    () =>
+      resolveStackedListStyle({
+        rows,
+        rowHeight,
+        maxHeight: SUGGESTION_LIST_MAX_HEIGHT,
+        getRowKey: row => suggestionRowKey(dimension, direction, row.key),
+        measuredRowHeights,
+      }),
+    [dimension, direction, measuredRowHeights, rowHeight, rows]
+  );
   const renderSuggestion = useCallback(
     ({ item, index }: { item: UsageSuggestionIndexRow | undefined; index: number }) => {
       if (item === undefined) {

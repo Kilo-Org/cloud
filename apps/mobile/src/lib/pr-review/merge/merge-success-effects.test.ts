@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { applyMergeSuccessEffects } from './merge-success-effects';
+import { MergeNotCompletedError } from './merge-result-error';
 import {
   clearAllMergePartialSuccess,
   consumeMergePartialSuccess,
@@ -33,6 +34,13 @@ describe('applyMergeSuccessEffects', () => {
     const { celebrate } = applyMergeSuccessEffects(result, REF);
 
     expect(celebrate).toBe(true);
+    expect(consumeMergePartialSuccess(REF)).toBeNull();
+  });
+
+  it('incomplete result throws MergeNotCompletedError without writing a banner', () => {
+    const result = { merged: false, sha: 'sha', branchDeleted: false } as const;
+
+    expect(() => applyMergeSuccessEffects(result, REF)).toThrow(MergeNotCompletedError);
     expect(consumeMergePartialSuccess(REF)).toBeNull();
   });
 });

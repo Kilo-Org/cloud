@@ -169,21 +169,13 @@ function isScopedGithubRef(ref: ProviderPrRef | undefined): ref is GitHubPrRef {
 // query, so one shared generation key guards all rollbacks across
 // resolve/unresolve/reaction writes for that PR. Unscoped GitHub callers keep
 // the procedure-wide path filter fallback so they do not miss the cache.
-function useGithubDiscussionKeys(ref?: ProviderPrRef) {
-  const trpc = useTRPC();
-  // An explicit ref wins; without one, a live provider scope still names the
-  // PR the surface is showing. The empty fallback means no provider route is
-  // mounted, so unscoped GitHub callers keep the procedure-wide path filter.
-  const liveScope = useProviderPrScope({ owner: '', repo: '', number: 0 });
-  const scopedRef = ref ?? liveScope.ref;
-  if (isScopedGithubRef(scopedRef)) {
+function githubDiscussionKeys(trpc: ReturnType<typeof useTRPC>, ref: ProviderPrRef | undefined) {
+  if (isScopedGithubRef(ref)) {
     return {
       threadsFilter: {
-        queryKey: trpc.githubPrReview.listReviewThreads.infiniteQueryKey(
-          providerPrTriple(scopedRef)
-        ),
+        queryKey: trpc.githubPrReview.listReviewThreads.infiniteQueryKey(providerPrTriple(ref)),
       },
-      generationKey: githubReviewThreadsGenerationKey(scopedRef),
+      generationKey: githubReviewThreadsGenerationKey(ref),
     };
   }
   return {
@@ -192,23 +184,19 @@ function useGithubDiscussionKeys(ref?: ProviderPrRef) {
   };
 }
 
+function useGithubDiscussionKeys(ref?: ProviderPrRef) {
+  const trpc = useTRPC();
+  // An explicit ref wins; without one, a live provider scope still names the
+  // PR the surface is showing. The empty fallback means no provider route is
+  // mounted, so unscoped GitHub callers keep the procedure-wide path filter.
+  const liveScope = useProviderPrScope({ owner: '', repo: '', number: 0 });
+  return githubDiscussionKeys(trpc, ref ?? liveScope.ref);
+}
+
 function useDiscussionKeys(scope: ProviderPrScope) {
   const trpc = useTRPC();
   if (!isProviderPrWriteScope(scope)) {
-    if (isScopedGithubRef(scope.ref)) {
-      return {
-        threadsFilter: {
-          queryKey: trpc.githubPrReview.listReviewThreads.infiniteQueryKey(
-            providerPrTriple(scope.ref)
-          ),
-        },
-        generationKey: githubReviewThreadsGenerationKey(scope.ref),
-      };
-    }
-    return {
-      threadsFilter: trpc.githubPrReview.listReviewThreads.pathFilter(),
-      generationKey: 'githubPrReview.listReviewThreads',
-    };
+    return githubDiscussionKeys(trpc, scope.ref);
   }
   return {
     threadsFilter: {
@@ -723,11 +711,15 @@ export function useUnresolveThreadMutation(
 
 // ── Reactions (optimistic) ────────────────────────────────────────────
 
-// The reaction mutation DTO only carries `{commentNodeId, content}`. The
-// optimistic cache walk also needs the owning `threadId`, which is NOT a DTO
-// field — so the hook is constructed PER THREAD and closes over `threadId`
-// (the caller passes only the DTO fields to `.mutate`).
-export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
+function useReactionToggleMutation({
+  threadId,
+  ref,
+  viewerHasReacted,
+}: {
+  threadId: string;
+  ref: ProviderPrRef | undefined;
+  viewerHasReacted: boolean;
+}) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const keys = useGithubDiscussionKeys(ref);
@@ -735,7 +727,10 @@ export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
   // onError policy: roll back the onMutate snapshot (latest generation only)
   // and toast error.message.
   return useMutation(
-    trpc.githubPrReview.addReaction.mutationOptions({
+    (viewerHasReacted
+      ? trpc.githubPrReview.addReaction
+      : trpc.githubPrReview.removeReaction
+    ).mutationOptions({
       // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
       onMutate: async ({ commentNodeId, content }) => {
         await queryClient.cancelQueries(keys.threadsFilter);
@@ -791,7 +786,7 @@ export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
                 threadId,
                 commentNodeId,
                 content: content as ReviewReactionContent,
-                viewerHasReacted: true,
+                viewerHasReacted,
               })
             );
           },
@@ -805,80 +800,14 @@ export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
   );
 }
 
-export function useRemoveReactionMutation(threadId: string, ref?: ProviderPrRef) {
-  const trpc = useTRPC();
-  const queryClient = useQueryClient();
-  const keys = useGithubDiscussionKeys(ref);
+// The reaction mutation DTO only carries `{commentNodeId, content}`. The
+// optimistic cache walk also needs the owning `threadId`, which is NOT a DTO
+// field — so the hook is constructed PER THREAD and closes over `threadId`
+// (the caller passes only the DTO fields to `.mutate`).
+export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
+  return useReactionToggleMutation({ threadId, ref, viewerHasReacted: true });
+}
 
-  // onError policy: roll back the onMutate snapshot (latest generation only)
-  // and toast error.message.
-  return useMutation(
-    trpc.githubPrReview.removeReaction.mutationOptions({
-      // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
-      onMutate: async ({ commentNodeId, content }) => {
-        await queryClient.cancelQueries(keys.threadsFilter);
-        const generation = nextMutationGeneration(keys.generationKey);
-        const targetGeneration = nextMutationGeneration(
-          discussionTargetGenerationKey(
-            keys.generationKey,
-            'reaction',
-            threadId,
-            commentNodeId,
-            content
-          )
-        );
-        const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter);
-        queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
-          applyReactionToggle({
-            data: old,
-            threadId,
-            commentNodeId,
-            content: content as ReviewReactionContent,
-          })
-        );
-        return { previous, generation, targetGeneration };
-      },
-      onError: (error, _input, context) => {
-        if (
-          context?.previous &&
-          isLatestMutationGeneration(keys.generationKey, context.generation)
-        ) {
-          for (const [key, data] of context.previous) {
-            queryClient.setQueryData<ReviewThreadsInfiniteData>(key, data);
-          }
-        }
-        announcingToast.error(error.message);
-        reconcileDiscussionCaches(queryClient, keys);
-      },
-      onSuccess: async (_data, { commentNodeId, content }, context) => {
-        await settleOptimisticDiscussionSuccess({
-          queryClient,
-          keys,
-          targetKey: discussionTargetGenerationKey(
-            keys.generationKey,
-            'reaction',
-            threadId,
-            commentNodeId,
-            content
-          ),
-          targetGeneration: context.targetGeneration,
-          apply: () => {
-            queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
-              applyReactionState({
-                data: old,
-                threadId,
-                commentNodeId,
-                content: content as ReviewReactionContent,
-                viewerHasReacted: false,
-              })
-            );
-          },
-        });
-      },
-      // The reaction DTO carries only {commentNodeId, content}; the owning
-      // threadId comes from the hook closure, so scope.id serializes network
-      // calls per thread (rule 2).
-      scope: { id: `pr-thread:${threadId}` },
-    })
-  );
+export function useRemoveReactionMutation(threadId: string, ref?: ProviderPrRef) {
+  return useReactionToggleMutation({ threadId, ref, viewerHasReacted: false });
 }

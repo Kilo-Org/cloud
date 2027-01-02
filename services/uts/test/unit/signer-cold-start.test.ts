@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import type * as rpcAuth from '../../src/dos/rpc-auth';
 import type { Env } from '../../src/env';
 import { generateEs384OidcKey, generateSigningKey } from '../../src/keys/ed25519';
 import {
@@ -13,6 +14,18 @@ import {
 } from '../../src/keys/lifecycle';
 
 const retryableMarks = vi.hoisted(() => [] as unknown[]);
+const verifiedAuth = vi.hoisted(() => ({ enabled: false }));
+
+vi.mock('../../src/dos/rpc-auth', async importOriginal => {
+  const actual = await importOriginal<typeof rpcAuth>();
+  return {
+    ...actual,
+    verifyDoRpcAuth: (async (...args: Parameters<typeof actual.verifyDoRpcAuth>) =>
+      verifiedAuth.enabled
+        ? { mode: 'verified' as const }
+        : actual.verifyDoRpcAuth(...args)) as typeof actual.verifyDoRpcAuth,
+  };
+});
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class {
@@ -282,6 +295,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  verifiedAuth.enabled = false;
   vi.useRealTimers();
   fetchMock.mockRestore();
   errors.mockRestore();
@@ -1157,6 +1171,101 @@ describe('UtsSignerDO cold start', () => {
     expect(keyEvents).toHaveLength(1);
     expect(errors).not.toHaveBeenCalledWith(expect.stringContaining('uts.signer.load_failed'));
     await Promise.all(background);
+  });
+
+  it('keeps the post-commit phase and key-event audit log when the lease expires during a transition commit', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const seeded = await stateAt(now);
+    const dueAt = now + 60_000;
+    const soonDue: SignerState = {
+      ...seeded,
+      next: { ...seeded.next, activatesAt: dueAt },
+    };
+    const storage = new FakeStorage();
+    await seed(storage, soonDue);
+    storage.alarm = nextChangeAt(soonDue);
+    const instance = await start(storage);
+    verifiedAuth.enabled = true;
+    const transactionsBefore = storage.transactionCalls;
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    const gate = Promise.withResolvers<void>();
+    const committed = Promise.withResolvers<void>();
+    storage.afterTransaction = async () => {
+      storage.afterTransaction = null;
+      committed.resolve();
+      await gate.promise;
+    };
+    const read = instance.publicKeys();
+    await committed.promise;
+    expect(storage.transactionCalls).toBe(transactionsBefore + 1);
+
+    await vi.advanceTimersByTimeAsync(SIGNER_LOAD_LEASE_MS);
+    await expect(read).resolves.toEqual({ status: 'unavailable' });
+    gate.resolve();
+    for (let index = 0; index < 10; index += 1) await Promise.resolve();
+
+    const stored = SignerStateSchema.parse(storage.data.get(STATE_KEY));
+    expect(stored.current.kid).toBe(soonDue.next.kid);
+    expect(storage.transactionCalls).toBe(transactionsBefore + 1);
+    expect(
+      logs.mock.calls.filter(call => String(call[0]).includes('"event":"uts.signer.key_event"'))
+    ).toHaveLength(1);
+
+    const published = await instance.publicKeys();
+    expect(published.status).toBe('ok');
+    if (published.status !== 'ok') throw new Error('expected published keys');
+    expect(published.keys.map(key => key.kid)).toEqual([
+      stored.current.kid,
+      stored.next.kid,
+      ...stored.retired.map(key => key.kid),
+    ]);
+    expect(storage.transactionCalls).toBe(transactionsBefore + 1);
+    expect(
+      logs.mock.calls.filter(call => String(call[0]).includes('"event":"uts.signer.key_event"'))
+    ).toHaveLength(1);
+  });
+
+  it('keeps the scheduled alarm after the lease expires during a transition alarm write', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const state = await stateAt(now);
+    const due = nextChangeAt(state);
+    const storage = new FakeStorage();
+    await seed(storage, state);
+    storage.alarm = due;
+    const instance = await start(storage);
+    verifiedAuth.enabled = true;
+    await expect(instance.publicKeys()).resolves.toMatchObject({ status: 'ok' });
+    storage.alarm = 1_234;
+    const alarmsBefore = storage.getAlarmCalls;
+
+    const gate = Promise.withResolvers<void>();
+    const writeStarted = Promise.withResolvers<void>();
+    storage.beforeSetAlarm = async () => {
+      storage.beforeSetAlarm = null;
+      writeStarted.resolve();
+      await gate.promise;
+    };
+    const running = instance.alarm();
+    await writeStarted.promise;
+    expect(storage.alarm).toBe(1_234);
+
+    await vi.advanceTimersByTimeAsync(SIGNER_LOAD_LEASE_MS);
+    await expect(running).resolves.toBeUndefined();
+    gate.resolve();
+    for (let index = 0; index < 10; index += 1) await Promise.resolve();
+    expect(storage.alarm).toBe(due);
+
+    await expect(instance.publicKeys()).resolves.toEqual({
+      status: 'ok',
+      signer: state.signer,
+      keys: expect.any(Array),
+    });
+    expect(storage.getAlarmCalls).toBe(alarmsBefore + 1);
   });
 
   it('bounds coalesced waiters by their deadlines without releasing the active load lease', async () => {

@@ -8,7 +8,7 @@ import {
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
 import { environmentSetupClaimSchema } from '@kilocode/worker-utils/environment-setup-authority';
-import { egressModeSchema } from '@kilocode/worker-utils/egress-allowlist';
+import { egressModeSchema, egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   RuntimeAuthorizationSchema,
@@ -71,10 +71,9 @@ export function isWorkspaceAnchorMetadata(metadata: SessionMetadata | null): boo
   return workspaceSessionIdForMetadata(metadata) === metadata.identity.sessionId;
 }
 
-export const workspaceEgressSchema = z
-  .object({
+export const workspaceEgressSchema = egressPolicySchema
+  .safeExtend({
     egressMode: egressModeSchema,
-    egressAllowlist: z.array(z.string()).optional(),
     egressAudit: z.literal(true).optional(),
   })
   .strict();

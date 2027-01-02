@@ -13,6 +13,7 @@ import { i18n } from '@/i18n';
 import { type KiloPassCreditHistory } from '@/lib/hooks/use-kilo-pass-history';
 import { type KiloPassBillingEntry, type KiloPassCreditEntry } from '@/lib/kilo-pass/management';
 import { act, TestRenderer } from '@/test/renderer';
+import { collectText } from '@/test/mounted-tree.test-helpers';
 
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
@@ -143,23 +144,6 @@ function nodesOfType(
   return renderer.root.findAll(node => String(node.type) === type);
 }
 
-function allText(renderer: TestRenderer.ReactTestRenderer): string {
-  const texts: string[] = [];
-  const walk = (instance: TestRenderer.ReactTestInstance): void => {
-    for (const child of instance.children) {
-      if (typeof child === 'string') {
-        texts.push(child);
-      } else if (typeof child === 'number') {
-        texts.push(String(child));
-      } else {
-        walk(child);
-      }
-    }
-  };
-  walk(renderer.root);
-  return texts.join(' ');
-}
-
 /** The retry affordance: a control the screen reader names "Retry". */
 function retryControls(renderer: TestRenderer.ReactTestRenderer): TestRenderer.ReactTestInstance[] {
   return renderer.root.findAll(node => node.props.accessibilityLabel === 'Retry');
@@ -180,14 +164,14 @@ describe.each(SECTIONS)('$name history section', section => {
   it('shows a skeleton and no row while the first page is pending', async () => {
     const renderer = await section.render(ledgerQuery({ isPending: true }), 'none');
     expect(nodesOfType(renderer, 'Skeleton').length).toBeGreaterThan(0);
-    expect(allText(renderer)).not.toContain(section.entryText);
+    expect(collectText(renderer.root)).not.toContain(section.entryText);
     expect(retryControls(renderer)).toHaveLength(0);
     renderer.unmount();
   });
 
   it('says the ledger is empty when it has no entries', async () => {
     const renderer = await section.render(ledgerQuery(), 'none');
-    expect(allText(renderer)).toContain(section.emptyCopy);
+    expect(collectText(renderer.root)).toContain(section.emptyCopy);
     renderer.unmount();
   });
 
@@ -196,7 +180,7 @@ describe.each(SECTIONS)('$name history section', section => {
       ledgerQuery({ isError: true, error: RETRYABLE_ERROR }),
       'none'
     );
-    expect(allText(renderer)).toContain(section.errorCopy);
+    expect(collectText(renderer.root)).toContain(section.errorCopy);
     expect(nodesOfType(renderer, 'AlertCircle')).toHaveLength(1);
     expect(retryControls(renderer)).toHaveLength(1);
     renderer.unmount();
@@ -209,7 +193,7 @@ describe.each(SECTIONS)('$name history section', section => {
         ledgerQuery({ isError: true, error: { data: { code: permanent.code } } }),
         'none'
       );
-      expect(allText(renderer)).toContain(section.errorCopy);
+      expect(collectText(renderer.root)).toContain(section.errorCopy);
       expect(retryControls(renderer)).toHaveLength(0);
       // The terminal case renders no sort of Retry control: the success-path
       // affordance it replaces is itself an ordinary button, so the gate is
@@ -231,7 +215,7 @@ describe.each(SECTIONS)('$name history section', section => {
       'one',
       true
     );
-    expect(allText(renderer)).toContain("Couldn't load more");
+    expect(collectText(renderer.root)).toContain("Couldn't load more");
     // The failed page's own line owns the affordance; the button that started it
     // would only fail again.
     expect(loadMoreControls(renderer)).toHaveLength(0);
@@ -247,7 +231,7 @@ describe.each(SECTIONS)('$name history section', section => {
         'one',
         true
       );
-      expect(allText(renderer)).toContain("Couldn't load more");
+      expect(collectText(renderer.root)).toContain("Couldn't load more");
       expect(loadMoreControls(renderer)).toHaveLength(0);
       expect(retryControls(renderer)).toHaveLength(0);
       renderer.unmount();
@@ -256,7 +240,7 @@ describe.each(SECTIONS)('$name history section', section => {
 
   it('prints a loaded entry and no error copy', async () => {
     const renderer = await section.render(ledgerQuery(), 'one');
-    const text = allText(renderer);
+    const text = collectText(renderer.root);
     expect(text).toContain(section.entryText);
     expect(text).not.toContain(section.errorCopy);
     expect(retryControls(renderer)).toHaveLength(0);

@@ -32,6 +32,16 @@ function installDom() {
 const dom = installDom();
 
 let mockViewerEmail: string | undefined;
+type MockQueryResult = {
+  data?: unknown;
+  error?: { message?: string };
+  isError?: boolean;
+  isFetching?: boolean;
+  isPending?: boolean;
+  refetch: jest.Mock;
+};
+let mockTemplatesQuery: MockQueryResult;
+let mockPreviewQuery: MockQueryResult;
 
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
   useBrowserViewer: () => ({ email: mockViewerEmail }),
@@ -58,9 +68,9 @@ jest.mock('@/lib/trpc/utils', () => ({
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (options: { queryKey?: unknown[] }) => {
     if (Array.isArray(options?.queryKey) && options.queryKey[0] === 'templates') {
-      return { data: [{ name: 'orgSubscription' }] };
+      return mockTemplatesQuery;
     }
-    return { data: undefined, isPending: false };
+    return mockPreviewQuery;
   },
   useMutation: () => ({ mutate: jest.fn(), isPending: false }),
 }));
@@ -153,6 +163,19 @@ describe('EmailTestingPage recipient', () => {
 
   beforeEach(async () => {
     mockViewerEmail = 'viewer@example.com';
+    mockTemplatesQuery = {
+      data: [{ name: 'orgSubscription' }],
+      isError: false,
+      isFetching: false,
+      refetch: jest.fn(),
+    };
+    mockPreviewQuery = {
+      data: undefined,
+      isError: false,
+      isFetching: false,
+      isPending: false,
+      refetch: jest.fn(),
+    };
     const { createRoot } = await import('react-dom/client');
     const { default: EmailTestingPage } = await import('./page');
     Page = EmailTestingPage;
@@ -212,5 +235,108 @@ describe('EmailTestingPage recipient', () => {
     mockViewerEmail = 'viewer@example.com';
     await renderPage();
     expect(getInput().value).toBe('viewer@example.com');
+  });
+});
+
+describe('EmailTestingPage query errors', () => {
+  let Page: React.ComponentType;
+  let root: Root;
+
+  async function renderPage() {
+    await act(async () => {
+      root.render(createElement(Page));
+      await Promise.resolve();
+    });
+  }
+
+  beforeEach(async () => {
+    mockViewerEmail = 'viewer@example.com';
+    mockTemplatesQuery = {
+      data: [{ name: 'orgSubscription' }],
+      isError: false,
+      isFetching: false,
+      refetch: jest.fn(),
+    };
+    mockPreviewQuery = {
+      data: undefined,
+      isError: false,
+      isFetching: false,
+      isPending: false,
+      refetch: jest.fn(),
+    };
+    const { createRoot } = await import('react-dom/client');
+    const { default: EmailTestingPage } = await import('./page');
+    Page = EmailTestingPage;
+    root = createRoot(dom.container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+  });
+
+  it('surfaces the templates query error and retries on click', async () => {
+    const refetch = jest.fn();
+    mockTemplatesQuery = {
+      data: undefined,
+      isError: true,
+      error: { message: 'Templates unavailable' },
+      isFetching: false,
+      refetch,
+    };
+    await renderPage();
+    const alert = dom.container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('Templates unavailable');
+    const retry = alert?.querySelector('button');
+    await act(async () => {
+      retry?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses a fallback message when the templates query error has no message', async () => {
+    mockTemplatesQuery = {
+      data: undefined,
+      isError: true,
+      error: {},
+      isFetching: false,
+      refetch: jest.fn(),
+    };
+    await renderPage();
+    expect(dom.container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Failed to load email templates.'
+    );
+  });
+
+  it('surfaces the preview query error and retries on click', async () => {
+    const refetch = jest.fn();
+    mockPreviewQuery = {
+      data: undefined,
+      isError: true,
+      error: { message: 'Preview unavailable' },
+      isFetching: false,
+      refetch,
+    };
+    await renderPage();
+    const alert = dom.container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('Preview unavailable');
+    const retry = alert?.querySelector('button');
+    await act(async () => {
+      retry?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses a fallback message when the preview query error has no message', async () => {
+    mockPreviewQuery = {
+      data: undefined,
+      isError: true,
+      error: {},
+      isFetching: false,
+      refetch: jest.fn(),
+    };
+    await renderPage();
+    expect(dom.container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Failed to load email preview.'
+    );
   });
 });

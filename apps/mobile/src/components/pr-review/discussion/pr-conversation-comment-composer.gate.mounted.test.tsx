@@ -86,7 +86,6 @@ vi.mock('@/components/pr-review/pr-form-sheet-chrome', () => ({
 vi.mock('@/components/pr-review/pr-review-comment-composer-parts', () => ({
   CommentBodyField: 'CommentBodyField',
   ComposerFooter: 'ComposerFooter',
-  composerRangeLabel: () => 'L1',
   ContextPreview: 'ContextPreview',
 }));
 

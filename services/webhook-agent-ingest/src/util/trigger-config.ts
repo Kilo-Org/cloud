@@ -16,7 +16,7 @@ import {
   type TriggerUpdateCrossFieldInput,
   type TriggerUpdateExistingConfig,
 } from '@kilocode/worker-utils/webhook-trigger-target';
-import type { TriggerDO } from '../dos/TriggerDO';
+import type { TriggerDO, TriggerDeliveryContext } from '../dos/TriggerDO';
 import { createCron } from './cron';
 
 export {
@@ -34,6 +34,17 @@ export type {
   TriggerUpdateCrossFieldInput,
   TriggerUpdateExistingConfig,
 };
+
+/**
+ * Reads the delivery request and config through a Durable Object stub with their real types.
+ * Mirrors `readTriggerConfig` to restore the full result across the RPC boundary without a cast.
+ */
+export async function readTriggerDeliveryContext(
+  stub: DurableObjectStub<TriggerDO>,
+  requestId: string
+): Promise<TriggerDeliveryContext | null> {
+  return await stub.getDeliveryContext(requestId);
+}
 
 /**
  * Reads the trigger config through a Durable Object stub with its real type.

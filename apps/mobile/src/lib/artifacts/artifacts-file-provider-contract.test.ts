@@ -12,6 +12,8 @@ import { runInNewContext } from 'node:vm';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { swiftBlockBodyIn } from '@/test/swift-block-body';
+
 // Contract guard for the iOS File Provider extension.
 //
 // Prebuild, the extension target and the Files-app walkthrough all need Xcode,
@@ -1218,23 +1220,7 @@ describe('artifacts provider iOS module contract', () => {
 
 /** One `... {` header's body, matched by brace depth so a clause is read from the function it belongs to. */
 function swiftFunctionBodyIn(source: string, sourceName: string, signature: string): string {
-  const start = source.indexOf(signature);
-  if (start === -1) {
-    throw new Error(`${sourceName} declares no "${signature}"`);
-  }
-  let depth = 0;
-  for (let index = start + signature.length - 1; index < source.length; index += 1) {
-    const character = source[index];
-    if (character === '{') {
-      depth += 1;
-    } else if (character === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        return source.slice(start + signature.length, index);
-      }
-    }
-  }
-  throw new Error(`unterminated ${signature}`);
+  return swiftBlockBodyIn(source, sourceName, signature);
 }
 
 function swiftFunctionBody(signature: string): string {

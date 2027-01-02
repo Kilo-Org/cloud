@@ -18,6 +18,7 @@ import {
   desc,
   eq,
   gt,
+  ilike,
   inArray,
   isNull,
   lt,
@@ -40,7 +41,9 @@ import {
   TODO_NOTES_MAX_LENGTH,
   TODO_TITLE_MAX_LENGTH,
 } from '@kilocode/app-shared/utils';
+import { detectGitPlatform, formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
 import { getPostgresErrorCode } from '@/lib/db-errors';
+import { escapeLikePattern } from '@/lib/sql-like';
 import { sameGitProject } from '@/lib/todos/git-url-project';
 import { positionBetween } from '@/lib/todos/position';
 
@@ -518,6 +521,76 @@ async function selectOpenItemsWithList(
 }
 
 const CANDIDATES_LIMIT = 100;
+
+type SessionCandidate = { sessionId: string; title: string | null; gitUrl: string | null };
+
+const SESSION_CANDIDATE_BATCH_SIZE = CANDIDATES_LIMIT;
+const PERCENT_ENCODABLE_PATH_CHARACTER = /[^a-z0-9._~/-]/;
+
+/**
+ * A SQL predicate every repository-matching session satisfies, so the batched
+ * scan only loads plausible rows. The formatted project path is matched as a
+ * case-insensitive substring when it contains no characters a stored URL may
+ * percent-encode; otherwise only the non-null check can be applied safely.
+ */
+function sessionCandidateRepositoryPrefilter(repository: string): SQL {
+  const project = formatGitUrlProject(repository).trim().toLowerCase();
+  if (project.length === 0 || PERCENT_ENCODABLE_PATH_CHARACTER.test(project)) {
+    return sql`${cli_sessions_v2.git_url} IS NOT NULL`;
+  }
+  return ilike(cli_sessions_v2.git_url, `%${escapeLikePattern(project)}%`);
+}
+
+function sessionMatchesRepository(
+  gitUrl: string | null,
+  repository: string,
+  repositoryPlatform: ReturnType<typeof detectGitPlatform>
+): boolean {
+  if (gitUrl === null || !sameGitProject(gitUrl, repository)) {
+    return false;
+  }
+  if (repositoryPlatform === undefined) {
+    return true;
+  }
+  const sessionPlatform = detectGitPlatform(gitUrl);
+  return sessionPlatform === undefined || sessionPlatform === repositoryPlatform;
+}
+
+async function selectSessionCandidateBatch(
+  userId: string,
+  organizationId: string | null,
+  todoItemId: string,
+  repositoryPrefilter: SQL | undefined,
+  offset: number
+): Promise<SessionCandidate[]> {
+  const organizationCondition =
+    organizationId === null
+      ? isNull(cli_sessions_v2.organization_id)
+      : eq(cli_sessions_v2.organization_id, organizationId);
+  return db
+    .select({
+      sessionId: cli_sessions_v2.session_id,
+      title: cli_sessions_v2.title,
+      gitUrl: cli_sessions_v2.git_url,
+    })
+    .from(cli_sessions_v2)
+    .where(
+      and(
+        eq(cli_sessions_v2.kilo_user_id, userId),
+        organizationCondition,
+        sql`NOT EXISTS (
+          SELECT 1 FROM todo_item_sessions AS linked
+          WHERE linked.kilo_user_id = ${userId}
+            AND linked.todo_item_id = ${todoItemId}
+            AND linked.session_id = cli_sessions_v2.session_id
+        )`,
+        repositoryPrefilter
+      )
+    )
+    .orderBy(desc(cli_sessions_v2.updated_at), asc(cli_sessions_v2.session_id))
+    .limit(SESSION_CANDIDATE_BATCH_SIZE)
+    .offset(offset);
+}
 
 async function selectOpenItemCandidates(
   userId: string,
@@ -1014,6 +1087,45 @@ const itemsRouter = createTRPCRouter({
       return row
         ? { id: row.id, title: row.title, listId: row.listId, listName: row.listName }
         : null;
+    }),
+
+  sessionCandidates: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
+    .input(z.object({ todoId: idSchema }))
+    .query(async ({ ctx, input }) => {
+      const { item, list } = await requireItemWithList(db, ctx, input.todoId);
+      if (list.git_url === null) {
+        return selectSessionCandidateBatch(
+          ctx.user.id,
+          list.organization_id,
+          item.id,
+          undefined,
+          0
+        );
+      }
+      const repository = list.git_url;
+      const repositoryPrefilter = sessionCandidateRepositoryPrefilter(repository);
+      const repositoryPlatform = detectGitPlatform(repository);
+      const candidates: SessionCandidate[] = [];
+      let offset = 0;
+      while (candidates.length < CANDIDATES_LIMIT) {
+        const batch = await selectSessionCandidateBatch(
+          ctx.user.id,
+          list.organization_id,
+          item.id,
+          repositoryPrefilter,
+          offset
+        );
+        for (const row of batch) {
+          if (sessionMatchesRepository(row.gitUrl, repository, repositoryPlatform)) {
+            candidates.push(row);
+            if (candidates.length === CANDIDATES_LIMIT) break;
+          }
+        }
+        if (batch.length < SESSION_CANDIDATE_BATCH_SIZE) break;
+        offset += batch.length;
+      }
+      return candidates;
     }),
 
   candidatesForSession: baseProcedure

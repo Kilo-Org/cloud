@@ -590,6 +590,185 @@ describe('todos session links', () => {
     expect(await caller.items.forSession({ sessionId: organizationSession.session_id })).toBeNull();
   });
 
+  it('returns narrow linkable session candidates for the todo and excludes sessions linked to it', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Cloud', gitUrl: 'kilo-org/cloud' });
+    const item = await caller.items.create({ listId: list.id, title: 'Cloud task' });
+    const otherItem = await caller.items.create({ listId: list.id, title: 'Other task' });
+    const linkedToItem = await insertSession({
+      title: 'Already linked',
+      git_url: 'https://github.com/kilo-org/cloud.git',
+      updated_at: '2026-01-03 00:00:00+00',
+    });
+    const linkedToOther = await insertSession({
+      title: 'Linked elsewhere',
+      git_url: 'https://github.com/kilo-org/cloud.git',
+      updated_at: '2026-01-02 00:00:00+00',
+    });
+    const unlinked = await insertSession({
+      title: 'Available',
+      git_url: 'https://github.com/kilo-org/cloud.git',
+      updated_at: '2026-01-01 00:00:00+00',
+    });
+    await insertSession({
+      kilo_user_id: OTHER_USER_ID,
+      title: 'Other user session',
+      git_url: 'https://github.com/kilo-org/cloud.git',
+      updated_at: '2026-01-04 00:00:00+00',
+    });
+    await insertSession({
+      organization_id: ORGANIZATION_ID,
+      title: 'Other scope session',
+      git_url: 'https://github.com/kilo-org/cloud.git',
+      updated_at: '2026-01-04 00:00:00+00',
+    });
+    await db.insert(todo_item_sessions).values([
+      {
+        kilo_user_id: USER_ID,
+        todo_item_id: item.id,
+        session_id: linkedToItem.session_id,
+        origin: 'linked',
+      },
+      {
+        kilo_user_id: USER_ID,
+        todo_item_id: otherItem.id,
+        session_id: linkedToOther.session_id,
+        origin: 'linked',
+      },
+    ]);
+
+    const candidates = await caller.items.sessionCandidates({ todoId: item.id });
+
+    expect(candidates).toEqual([
+      {
+        sessionId: linkedToOther.session_id,
+        title: 'Linked elsewhere',
+        gitUrl: linkedToOther.git_url,
+      },
+      { sessionId: unlinked.session_id, title: 'Available', gitUrl: unlinked.git_url },
+    ]);
+    expect(Object.keys(candidates[0] ?? {}).sort()).toEqual(['gitUrl', 'sessionId', 'title']);
+    await expect(
+      callerFor(otherUser).items.sessionCandidates({ todoId: item.id })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('queries candidates directly from cli_sessions_v2 in bounded narrow order', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Cloud' });
+    const item = await caller.items.create({ listId: list.id, title: 'Cloud task' });
+    const tiedB = await insertSession({
+      session_id: 'ses_tie_b',
+      title: 'Tie B',
+      updated_at: '2026-01-02 00:00:00+00',
+    });
+    const tiedA = await insertSession({
+      session_id: 'ses_tie_a',
+      title: 'Tie A',
+      updated_at: '2026-01-02 00:00:00+00',
+    });
+    const newest = await insertSession({
+      title: 'Newest',
+      updated_at: '2026-01-03 00:00:00+00',
+    });
+
+    let candidates: Awaited<ReturnType<typeof caller.items.sessionCandidates>> = [];
+    const sqls = await captureSelectSql(async () => {
+      candidates = await caller.items.sessionCandidates({ todoId: item.id });
+    });
+
+    expect(candidates.map(candidate => candidate.sessionId)).toEqual([
+      newest.session_id,
+      tiedA.session_id,
+      tiedB.session_id,
+    ]);
+    const candidateSql = sqls.find(query => query.includes('cli_sessions_v2'));
+    expect(candidateSql).toBeDefined();
+    expect(candidateSql).toContain('NOT EXISTS');
+    expect(candidateSql).toContain('todo_item_sessions');
+    expect(candidateSql).not.toMatch(/\blateral\b/i);
+    expect(candidateSql).not.toMatch(/live_summary|briefing_excerpt|pr_url/i);
+    expect(candidateSql).toMatch(/order by .*updated_at.*desc.*session_id.*asc/i);
+    expect(candidateSql).toMatch(/limit /i);
+  });
+
+  it('caps candidates at 100 and preserves updated_at ordering', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Cloud' });
+    const item = await caller.items.create({ listId: list.id, title: 'Cloud task' });
+    await db.insert(cli_sessions_v2).values(
+      Array.from({ length: 101 }, (_, index) => ({
+        session_id: `ses_cap_${String(index).padStart(3, '0')}`,
+        kilo_user_id: USER_ID,
+        title: `Session ${index}`,
+        created_on_platform: 'cloud-agent-web',
+        updated_at: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+      }))
+    );
+
+    const candidates = await caller.items.sessionCandidates({ todoId: item.id });
+
+    expect(candidates).toHaveLength(100);
+    expect(candidates[0]?.title).toBe('Session 100');
+    expect(candidates[99]?.title).toBe('Session 1');
+    expect(candidates.some(candidate => candidate.title === 'Session 0')).toBe(false);
+  });
+
+  it('finds repository matches past the first batch without crossing providers', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({
+      name: 'Cloud',
+      gitUrl: 'https://github.com/kilo-org/cloud',
+    });
+    const item = await caller.items.create({ listId: list.id, title: 'Cloud task' });
+    const matching = await insertSession({
+      title: 'Older GitHub match',
+      git_url: 'git@github.com:Kilo-Org/cloud.git',
+      updated_at: '2026-01-01 00:00:00+00',
+    });
+    await db.insert(cli_sessions_v2).values(
+      Array.from({ length: 100 }, (_, index) => ({
+        session_id: `ses_gitlab_${String(index).padStart(3, '0')}`,
+        kilo_user_id: USER_ID,
+        title: `GitLab ${index}`,
+        created_on_platform: 'cloud-agent-web',
+        git_url: 'https://gitlab.com/kilo-org/cloud.git',
+        updated_at: new Date(Date.UTC(2026, 1, 1, 0, 0, index)).toISOString(),
+      }))
+    );
+
+    const candidates = await caller.items.sessionCandidates({ todoId: item.id });
+
+    expect(candidates).toEqual([
+      { sessionId: matching.session_id, title: 'Older GitHub match', gitUrl: matching.git_url },
+    ]);
+  });
+
+  it('matches percent-encoded repository paths when the prefilter falls back', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({
+      name: 'Encoded',
+      gitUrl: 'https://github.com/org/山田-API',
+    });
+    const item = await caller.items.create({ listId: list.id, title: 'Encoded task' });
+    const matching = await insertSession({
+      title: 'Encoded match',
+      git_url: 'https://github.com/org/%E5%B1%B1%E7%94%B0-API.git',
+      updated_at: '2026-01-01 00:00:00+00',
+    });
+    await insertSession({
+      title: 'Unrelated',
+      git_url: 'https://github.com/org/other.git',
+      updated_at: '2026-01-02 00:00:00+00',
+    });
+
+    const candidates = await caller.items.sessionCandidates({ todoId: item.id });
+
+    expect(candidates).toEqual([
+      { sessionId: matching.session_id, title: 'Encoded match', gitUrl: matching.git_url },
+    ]);
+  });
+
   it('ranks open to-dos from same-repository lists first', async () => {
     const caller = callerFor();
     const general = await caller.lists.create({ name: 'General' });

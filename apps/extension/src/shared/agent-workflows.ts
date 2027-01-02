@@ -198,10 +198,11 @@ const dotSegmentStem = (segment: string): string => {
 };
 
 const resolveDotSegments = (value: string): string => {
+  const compatibilityValue = normalizePathSeparators(value.normalize('NFKC'));
   const resolved: string[] = [];
   let lastWasDotSegment = false;
 
-  for (const segment of value.split('/')) {
+  for (const segment of compatibilityValue.split('/')) {
     if (segment !== '') {
       const stem = dotSegmentStem(segment);
       if (stem === '.') {
@@ -217,7 +218,7 @@ const resolveDotSegments = (value: string): string => {
   }
 
   const normalized = `/${resolved.join('/')}`;
-  if ((value.endsWith('/') || lastWasDotSegment) && !normalized.endsWith('/')) {
+  if ((compatibilityValue.endsWith('/') || lastWasDotSegment) && !normalized.endsWith('/')) {
     return `${normalized}/`;
   }
   return normalized;
@@ -352,7 +353,7 @@ const matchesNormalizedPath = (pathname: string, pathPrefix: string): boolean =>
     if (decoded === current) {
       return true;
     }
-    current = decoded;
+    current = normalized;
   }
   return false;
 };

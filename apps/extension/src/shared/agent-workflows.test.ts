@@ -309,6 +309,9 @@ describe('matchesWorkflowScope function', () => {
       'https://shop.example.com/products/..%c2%a0/admin',
       'https://shop.example.com/products/..%e2%80%8b/admin',
       'https://shop.example.com/products/%2e%2e%e3%80%80/admin',
+      'https://shop.example.com/products/%ef%bc%8e%ef%bc%8e/admin',
+      'https://shop.example.com/products%ef%bc%8f..%ef%bc%8fadmin',
+      'https://shop.example.com/products/%ef%bc%85%ef%bc%92%ef%bd%85%ef%bc%85%ef%bc%92%ef%bd%85%ef%bc%8fadmin',
       'https://shop.example.com/products/ .. /admin',
       'https://shop.example.com/products/discount-50%25/%252e%252e/%252e%252e/admin',
     ];

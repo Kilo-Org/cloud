@@ -933,10 +933,25 @@ describe('agent browser calls', () => {
     expect(String(result.value)).toContain('marker-42');
     expect(withheldFrames).toStrictEqual([]);
 
-    // A console entry sourced from another origin the agent may not read is dropped.
+    // The iframe's console entries are attributed to its frame via its execution
+    // context, so the withheld-origin entry is dropped while the main frame's
+    // readable entry is kept.
+    cdp.emit('Runtime.executionContextCreated', {
+      context: { auxData: { frameId: 'f1' }, id: 11 },
+    });
+    cdp.emit('Runtime.executionContextCreated', {
+      context: { auxData: { frameId: 'main' }, id: 12 },
+    });
     cdp.emit('Runtime.consoleAPICalled', {
       args: [{ value: 'secret from frame' }],
+      executionContextId: 11,
       timestamp: 1_000_000,
+      type: 'log',
+    });
+    cdp.emit('Runtime.consoleAPICalled', {
+      args: [{ value: 'readable page log' }],
+      executionContextId: 12,
+      timestamp: 1_000_001,
       type: 'log',
     });
 
@@ -953,6 +968,7 @@ describe('agent browser calls', () => {
       `expected console output: ${JSON.stringify(consoleOutcome)}`
     );
 
+    expect(String(consoleResult.value)).toContain('readable page log');
     expect(String(consoleResult.value)).not.toContain('secret from frame');
   });
 

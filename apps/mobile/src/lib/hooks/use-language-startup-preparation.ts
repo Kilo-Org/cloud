@@ -97,6 +97,9 @@ export function useLanguageStartupPreparation(options: {
       return undefined;
     }
     let cancelled = false;
+    // Function form keeps the boolean type: reading `cancelled` directly lets
+    // static analysis narrow it to `false` across awaits despite the cleanup.
+    const isCancelled = (): boolean => cancelled;
 
     const prepareLanguage = async () => {
       const resolved = getResolvedLanguage();
@@ -124,6 +127,9 @@ export function useLanguageStartupPreparation(options: {
           });
         }
       );
+      if (isCancelled()) {
+        return;
+      }
       if (direction === 'reloaded') {
         // The native reload tears down this JS context; nothing below runs.
         return;
@@ -164,6 +170,9 @@ export function useLanguageStartupPreparation(options: {
         readReturnTarget(),
         activateLanguage(resolved),
       ]);
+      if (isCancelled()) {
+        return;
+      }
       if (returnTarget !== null) {
         languageReturnTargetRef.current = returnTarget;
         setLanguageReturnEpoch(epoch => epoch + 1);
@@ -173,6 +182,9 @@ export function useLanguageStartupPreparation(options: {
       }
       if (activation === 'failed') {
         await activateLanguage('en');
+        if (isCancelled()) {
+          return;
+        }
         Sentry.captureException(new Error(`Language catalog failed: ${resolved}`), {
           tags: { 'error.subsystem': 'startup', 'error.operation': 'language_catalog' },
         });
@@ -183,7 +195,7 @@ export function useLanguageStartupPreparation(options: {
       // Approve / Reply / Open PR / Open session buttons in the applied
       // language (same localization pass as the channel rename above).
       void registerNeedsInputCategories();
-      if (!cancelled) {
+      if (!isCancelled()) {
         if (reloadFailed) {
           setLanguageReloadFailed(true);
         }

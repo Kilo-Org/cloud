@@ -138,6 +138,22 @@ describe('extension model picker rows', () => {
     expect(noMatches).toStrictEqual([]);
   });
 
+  it('treats the legacy remote:kilo alias as a favorite without duplicate rows', () => {
+    const models = [model('anthropic/claude', { isPreferred: true })];
+
+    const rows = buildExtensionModelPickerRows({
+      favoriteIds: new Set(['remote:kilo:anthropic/claude']),
+      models,
+      search: '',
+    });
+
+    const keys = rows.map(row => row.key);
+    expect(headerTitles(rows)).toStrictEqual(['FAVORITES']);
+    expect(modelIds(rows)).toStrictEqual(['anthropic/claude']);
+    expect(modelRows(rows)[0]).toMatchObject({ isFavorite: true, type: 'model' });
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
   it('marks isFavorite true only on rows under FAVORITES', () => {
     const models = [
       model('fav', { isPreferred: true, name: 'Favorite Preferred' }),

@@ -1,3 +1,4 @@
+import { isFavoriteOption } from '@kilocode/app-shared/model-variants';
 import { CLI_MODEL_ID } from '@kilocode/cloud-agent-sdk';
 import type { KiloGatewayModelOption } from './kilo-api-client';
 
@@ -44,7 +45,7 @@ export const buildExtensionModelPickerRows = ({
 
   for (const model of models) {
     if (matchesSearch(model, query)) {
-      if (favoriteIds.has(model.id)) {
+      if (isFavoriteOption(model, favoriteIds)) {
         favorites.push(model);
       } else if (model.isPreferred) {
         recommended.push(model);

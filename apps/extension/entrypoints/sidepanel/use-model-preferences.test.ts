@@ -80,9 +80,14 @@ const errorResponse = (status: number): Response =>
   jsonResponse({ error: { message: `model preferences error ${status}` } }, status);
 
 describe('favorite list toggle apply', () => {
-  it('adds a missing id and removes an existing id', () => {
-    expect(applyFavoriteToggle(['a'], 'b')).toStrictEqual(['a', 'b']);
-    expect(applyFavoriteToggle(['a', 'b'], 'a')).toStrictEqual(['b']);
+  it('adds a missing id and removes every matching stored key', () => {
+    expect(applyFavoriteToggle(['a'], { model: 'b', type: 'add' })).toStrictEqual(['a', 'b']);
+    expect(
+      applyFavoriteToggle(['a', 'remote:kilo:a', 'other'], {
+        models: ['a', 'remote:kilo:a'],
+        type: 'remove',
+      })
+    ).toStrictEqual(['other']);
   });
 });
 
@@ -287,6 +292,83 @@ describe('useModelPreferences hook', () => {
       expect(result.current.status).toBe('ready');
     });
     expect(result.current.lastSelected).toStrictEqual({ model: 'model-a', variant: 'high' });
+  });
+
+  it('removes a legacy alias favorite without adding the canonical duplicate', async () => {
+    let resolveMutation: ((response: Response) => void) | undefined;
+    let mutationBody: unknown;
+    const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        mutationBody = JSON.parse(String(init.body));
+        return new Promise<Response>(resolve => {
+          resolveMutation = resolve;
+        });
+      }
+
+      return Promise.resolve(favoritesResponse(['remote:kilo:model-a']));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const queryClient = createClient();
+    const wrapper = createWrapper(queryClient, createCredential());
+    const { result } = renderHook(
+      () => useModelPreferences({ auth: signedIn('grant-a'), organizationId: undefined }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+    });
+    act(() => {
+      result.current.toggleFavorite(favoriteModel);
+    });
+    await waitFor(() => {
+      expect(resolveMutation).toBeDefined();
+    });
+
+    expect(mutationBody).toStrictEqual({ model: 'remote:kilo:model-a' });
+    const hookData = queryClient.getQueryData<{ favorites: string[] }>([
+      'side-panel',
+      'model-preferences',
+      'grant-a',
+      'personal',
+    ]);
+    expect(hookData?.favorites).toStrictEqual([]);
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+
+    await act(async () => {
+      resolveMutation?.(mutationSuccessResponse());
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+  });
+
+  it('adds the canonical id when toggling an unstarred model', async () => {
+    let mutationBody: unknown;
+    const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        mutationBody = JSON.parse(String(init.body));
+        return Promise.resolve(mutationSuccessResponse());
+      }
+
+      return Promise.resolve(favoritesResponse([]));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const wrapper = createWrapper(createClient(), createCredential());
+    const { result } = renderHook(
+      () => useModelPreferences({ auth: signedIn('grant-a'), organizationId: undefined }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+    });
+    act(() => {
+      result.current.toggleFavorite(favoriteModel);
+    });
+    await waitFor(() => {
+      expect(mutationBody).toStrictEqual({ model: 'model-a' });
+    });
   });
 
   it('clears terminal query failures when the identity changes', async () => {
@@ -703,7 +785,7 @@ describe('optimistic favorite toggle helper', () => {
     };
 
     const result = await runOptimisticFavoriteToggle({
-      modelId: 'b',
+      action: { model: 'b', type: 'add' },
       mutate,
       queryClient,
       queryKey: [...queryKey],
@@ -721,7 +803,7 @@ describe('optimistic favorite toggle helper', () => {
     queryClient.setQueryData(queryKey, { favorites: ['a', 'b'] });
 
     await runOptimisticFavoriteToggle({
-      modelId: 'a',
+      action: { models: ['a'], type: 'remove' },
       mutate: () => Promise.resolve(),
       queryClient,
       queryKey: [...queryKey],
@@ -738,7 +820,7 @@ describe('optimistic favorite toggle helper', () => {
     let sawDuringMutate: unknown = null;
 
     const result = await runOptimisticFavoriteToggle({
-      modelId: 'b',
+      action: { model: 'b', type: 'add' },
       mutate: () => {
         sawDuringMutate = queryClient.getQueryData(queryKey);
         return Promise.reject(retryableError);
@@ -759,7 +841,7 @@ describe('optimistic favorite toggle helper', () => {
     queryClient.setQueryData(queryKey, { favorites: [] });
 
     const result = await runOptimisticFavoriteToggle({
-      modelId: 'a',
+      action: { models: ['a'], type: 'remove' },
       mutate: () => Promise.reject(terminalError),
       queryClient,
       queryKey: [...queryKey],
@@ -781,7 +863,7 @@ describe('optimistic favorite toggle helper', () => {
     let sawDuringMutate: unknown = null;
 
     const result = await runOptimisticFavoriteToggle({
-      modelId: 'b',
+      action: { model: 'b', type: 'add' },
       mutate: () => {
         sawDuringMutate = queryClient.getQueryData(queryKey);
         return Promise.reject(retryableError);

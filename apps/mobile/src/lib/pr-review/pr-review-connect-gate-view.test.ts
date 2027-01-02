@@ -230,68 +230,42 @@ describe('selectPrReviewGateView — Bitbucket', () => {
 
 describe('selectPrReviewConnectAction', () => {
   const base = {
-    platform: 'gitlab' as const,
-    view: 'connect' as const,
     organizationId: 'org_1',
     canManageOrganizationBilling: false,
   };
 
   it('a personal scope keeps the CTA for every role', () => {
-    for (const platform of ['gitlab', 'bitbucket'] as const) {
-      for (const view of ['connect', 'reconnect'] as const) {
-        expect(
-          selectPrReviewConnectAction({
-            ...base,
-            platform,
-            view,
-            organizationId: null,
-          })
-        ).toBe('connect');
-      }
-    }
+    expect(
+      selectPrReviewConnectAction({
+        ...base,
+        organizationId: null,
+      })
+    ).toBe('connect');
   });
 
-  it('an organization connect explains the role to a member on every provider and view', () => {
+  it('an organization connect explains the role to a member', () => {
     // Every organization GitLab and Bitbucket connect asks for a billing role,
     // first connect and re-authorization alike, so a member gets no CTA.
-    for (const platform of ['gitlab', 'bitbucket'] as const) {
-      for (const view of ['connect', 'reconnect'] as const) {
-        expect(selectPrReviewConnectAction({ ...base, platform, view })).toBe(
-          'organization-admin-only'
-        );
-      }
-    }
+    expect(selectPrReviewConnectAction(base)).toBe('organization-admin-only');
   });
 
   it('a billing role keeps the CTA wherever the server accepts it', () => {
-    for (const platform of ['gitlab', 'bitbucket'] as const) {
-      for (const view of ['connect', 'reconnect'] as const) {
-        expect(
-          selectPrReviewConnectAction({
-            ...base,
-            platform,
-            view,
-            canManageOrganizationBilling: true,
-          })
-        ).toBe('connect');
-      }
-    }
+    expect(
+      selectPrReviewConnectAction({
+        ...base,
+        canManageOrganizationBilling: true,
+      })
+    ).toBe('connect');
   });
 
   it('an unsettled role read keeps the CTA where a member would lose it', () => {
     // The provider procedures stay server-authorized, so neither a loading nor
     // a failed memberships read may strand the reader without an action.
-    for (const platform of ['gitlab', 'bitbucket'] as const) {
-      for (const view of ['connect', 'reconnect'] as const) {
-        expect(
-          selectPrReviewConnectAction({
-            ...base,
-            platform,
-            view,
-            canManageOrganizationBilling: null,
-          })
-        ).toBe('connect');
-      }
-    }
+    expect(
+      selectPrReviewConnectAction({
+        ...base,
+        canManageOrganizationBilling: null,
+      })
+    ).toBe('connect');
   });
 });

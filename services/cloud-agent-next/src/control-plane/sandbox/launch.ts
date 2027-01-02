@@ -75,6 +75,13 @@ import {
 } from './native-billing-admission.js';
 import type { Platform } from './platform.js';
 import { dispatchProviderPin, pinFromInput, type EnsureAllocationInput } from './provider-pin.js';
+import {
+  createRetryDemandDeadlineAt,
+  createRetryExpired,
+  createRetryExpiryAt,
+  createRetryWorkspaceDeadlineAt,
+  type CreateFailure,
+} from './factory-create-retry.js';
 import { reconcileProviderLaunch } from './provider-lifecycle.js';
 import type { ProviderRuntime } from './provider-runtime.js';
 import { safeGitRepositoryUrl } from './prepare-spec.js';
@@ -143,7 +150,6 @@ import {
   requiresExactWorkspaceStop,
   requireLiveWorkspace,
   requiresSandboxV1,
-  workspacePrepareDeadlineAt,
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
 import type { StoredProviderPin } from './provider-adapters.js';
@@ -1211,19 +1217,15 @@ export async function runCreate(
           ? requireLiveWorkspace(currentWorkspace)
           : null;
         if (freshOnly) clearWorkspaceSnapshotAllocation(db);
-        if (workspace?.spec.factoryGrantId !== undefined) {
-          const retry =
-            storage.kv.get<Extract<AllocationEvent, { type: 'create-failed' }>>(
-              FACTORY_CREATE_RETRY
-            );
+        if (requiresExactWorkspaceStop(workspace)) {
+          const retry = storage.kv.get<CreateFailure>(FACTORY_CREATE_RETRY);
           if (retry?.nextAllocationId === allocationId) {
-            const routeDeadline = await pendingRouteDeadlineAt(db);
-            const workspaceDeadline = owners.prepare.dispatching(workspace.prepareAttempt)
-              ? workspacePrepareDeadlineAt(workspace)
-              : null;
+            const demandDeadline = createRetryDemandDeadlineAt(
+              await pendingRouteDeadlineAt(db),
+              createRetryWorkspaceDeadlineAt(workspace, owners.prepare)
+            );
             const at = Date.now();
-            const demandDeadline = Math.max(routeDeadline ?? 0, workspaceDeadline ?? 0);
-            if (at >= Math.min(demandDeadline, retry.retryDeadlineAt ?? Infinity)) {
+            if (createRetryExpired(demandDeadline, retry.retryDeadlineAt, at)) {
               storage.kv.delete(FACTORY_CREATE_RETRY);
               await platform.dispatch({
                 type: 'create-failed',
@@ -1865,33 +1867,32 @@ async function dispatchCreateFailed(
   // A storage retry must not outlive the attempt the routes still have time
   // in, so its pause is capped at that deadline.
   const workspace = readWorkspaceSpec(db);
-  const factory = workspace?.spec.factoryGrantId !== undefined;
-  const routeDeadlineAt = transientStorage || factory ? await pendingRouteDeadlineAt(db) : null;
-  const workspaceDeadlineAt =
-    factory && owners.prepare.dispatching(workspace.prepareAttempt)
-      ? workspacePrepareDeadlineAt(workspace)
-      : null;
-  const demandDeadlineAt = Math.max(routeDeadlineAt ?? 0, workspaceDeadlineAt ?? 0) || undefined;
+  const exactStop = requiresExactWorkspaceStop(workspace);
+  const routeDeadlineAt = await pendingRouteDeadlineAt(db);
+  const workspaceDeadlineAt = createRetryWorkspaceDeadlineAt(workspace, owners.prepare);
+  const demandDeadlineAt = createRetryDemandDeadlineAt(routeDeadlineAt, workspaceDeadlineAt);
+  const pauseDemandDeadlineAt = createRetryDemandDeadlineAt(
+    transientStorage || exactStop ? routeDeadlineAt : null,
+    workspaceDeadlineAt
+  );
   const at = Date.now();
   const event = {
     type: 'create-failed' as const,
     at,
     allocationId,
     nextAllocationId,
-    retryAllowed:
-      (workspaceDeadlineAt ?? 0) > at ||
-      (await routeRetryAllowed(owners.routes.context(await owners.allocation.read()))),
+    retryAllowed: demandDeadlineAt > at,
     retryDeadlineAt:
-      retryDeadlineAt === undefined || !factory || demandDeadlineAt === undefined
-        ? (retryDeadlineAt ?? demandDeadlineAt)
-        : Math.min(retryDeadlineAt, demandDeadlineAt),
+      retryDeadlineAt === undefined || !exactStop
+        ? (retryDeadlineAt ?? (pauseDemandDeadlineAt || undefined))
+        : createRetryExpiryAt(demandDeadlineAt, retryDeadlineAt),
     launchFailure,
     transientStorage,
   };
   return platform.enqueue(async () => {
     const next = await platform.dispatch(event);
     if (next.kind === 'creating' && next.allocationId === nextAllocationId) return true;
-    if (!factory || next.kind !== 'stopping' || next.allocationId !== allocationId) return false;
+    if (!exactStop || next.kind !== 'stopping' || next.allocationId !== allocationId) return false;
     const retained = storage.kv.get<typeof event>(FACTORY_CREATE_RETRY);
     return (
       retained?.allocationId === allocationId && retained.nextAllocationId === nextAllocationId

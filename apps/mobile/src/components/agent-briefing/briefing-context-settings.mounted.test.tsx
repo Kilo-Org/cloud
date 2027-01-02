@@ -9,6 +9,7 @@ import { waitFor } from '@/test/render-with-providers';
 
 import { BriefingContextSettings } from './briefing-context-settings';
 import type * as AgentBriefingFormat from '@/lib/agent-briefing-format';
+import type * as AnnouncingToast from '@/lib/a11y/announcing-toast';
 import type * as Format from '@/lib/format';
 
 const COPY: Readonly<Record<string, string>> = {
@@ -38,6 +39,8 @@ const paid = vi.hoisted(() => ({
   fetchQuery: vi.fn(),
   alert: vi.fn(),
   announceForAccessibility: vi.fn(),
+  announceError: vi.fn(),
+  useAnnounceErrorMock: false,
   estimate: { value: undefined as unknown },
   estimateCalls: [] as { key: string; enabled: boolean; staleTime: number | undefined }[],
   read: { offline: false, isError: false, isFetching: false },
@@ -70,6 +73,7 @@ beforeEach(() => {
   paid.formatting.money.length = 0;
   paid.formatting.numbers.length = 0;
   paid.mutationOptions = undefined;
+  paid.useAnnounceErrorMock = false;
   paid.refetch.mockResolvedValue({
     data: {
       canGenerate: true,
@@ -104,6 +108,23 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/a11y/announcing-toast', async importOriginal => {
+  const actual = await importOriginal<typeof AnnouncingToast>();
+  return {
+    announcingToast: {
+      success: actual.announcingToast.success,
+      warning: actual.announcingToast.warning,
+      error: (title: string, options?: Parameters<typeof actual.announcingToast.error>[1]) => {
+        if (!paid.useAnnounceErrorMock) {
+          return actual.announcingToast.error(title, options);
+        }
+        return options === undefined
+          ? paid.announceError(title)
+          : paid.announceError(title, options);
+      },
+    },
+  };
+});
 vi.mock('@tanstack/react-query', () => ({
   // The component only hands this to the real hook, which the mock replaces. The
   // mock marks a placeholder as present so the query stub below can tell a call
@@ -592,17 +613,18 @@ it('settles the confirm flow when the dialog is dismissed', async () => {
   });
 });
 
-it('announces a failed save to screen readers while keeping the error toast', () => {
+it('routes a failed save through the announcing toast', () => {
   const mounted = mount(true);
   const onError = paid.mutationOptions?.onError;
   if (!onError) {
     throw new Error('missing mutation error handler');
   }
+  paid.useAnnounceErrorMock = true;
   act(() => {
     onError(new Error('save failed'), {}, undefined);
   });
-  expect(toast.error).toHaveBeenCalledWith('Could not save setting.', undefined);
-  expect(paid.announceForAccessibility).toHaveBeenCalledWith('Could not save setting.');
+  expect(paid.announceError).toHaveBeenCalledWith('Could not save setting.');
+  expect(toast.error).not.toHaveBeenCalled();
   act(() => {
     mounted.unmount();
   });

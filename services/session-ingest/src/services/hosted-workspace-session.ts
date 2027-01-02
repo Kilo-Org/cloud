@@ -76,27 +76,6 @@ export async function lockSessionWorkspaces(
     .for('update');
 }
 
-export async function removeWorkspaceSessionTabs(
-  tx: SessionTransaction,
-  kiloUserId: string,
-  row: Pick<SessionDeleteRow, 'session_id' | 'cloud_agent_worktree_id'>
-): Promise<void> {
-  if (row.cloud_agent_worktree_id == null) return;
-  await tx
-    .update(cloud_agent_worktrees)
-    .set({
-      closed_session_ids: sql`array_remove(${cloud_agent_worktrees.closed_session_ids}, ${row.session_id})`,
-      tab_order: sql`array_remove(${cloud_agent_worktrees.tab_order}, ${row.session_id})`,
-    })
-    .where(
-      and(
-        eq(cloud_agent_worktrees.worktree_id, row.cloud_agent_worktree_id),
-        eq(cloud_agent_worktrees.kilo_user_id, kiloUserId),
-        sql`${row.session_id} = ANY(${cloud_agent_worktrees.closed_session_ids} || ${cloud_agent_worktrees.tab_order})`
-      )
-    );
-}
-
 export async function removeWorkspaceSessionTabsBatch(
   tx: SessionTransaction,
   kiloUserId: string,

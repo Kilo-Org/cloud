@@ -15,6 +15,7 @@ import {
   readScopedTokens,
   requestUtsTicket,
   requestUtsTokens,
+  revokeMobileGrant,
 } from './uts-protocol';
 
 const mocks = vi.hoisted(() => ({
@@ -264,6 +265,22 @@ it('maps 400 invalid_grant with X-Kilo-Attestation-Refused to device_attestation
   );
   await expect(requestUtsTokens(JS_KEY, refreshForm())).rejects.toMatchObject({
     code: 'invalid_grant',
+  });
+});
+
+describe('revokeMobileGrant', () => {
+  it.each([true, false])('cancels the response body when ok is %s', async ok => {
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    mocks.fetch.mockResolvedValueOnce({
+      ok,
+      body: { cancel },
+    } as unknown as Response);
+    const request = revokeMobileGrant('refresh-grant');
+
+    await (ok
+      ? expect(request).resolves.toBeUndefined()
+      : expect(request).rejects.toMatchObject({ code: 'revoke_failed' }));
+    expect(cancel).toHaveBeenCalledOnce();
   });
 });
 

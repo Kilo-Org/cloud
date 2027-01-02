@@ -249,6 +249,7 @@ export async function revokeMobileGrant(refreshToken: string): Promise<void> {
       redirect: 'error',
       signal: controller.signal,
     });
+    await response.body?.cancel().catch(() => undefined);
     if (!response.ok) {
       throw new MobileUtsError('revoke_failed');
     }

@@ -85,6 +85,7 @@ async function requestChallenge(): Promise<{ challenge: string }> {
     });
 
     if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
       throw new Error(ADMISSION_CHALLENGE_FAILED);
     }
 

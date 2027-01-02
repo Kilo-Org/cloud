@@ -176,13 +176,15 @@ export async function fetchModels(
     ? await fetchOrganizationModels(organizationId, audience)
     : await fetchPersonalModels();
   if (!response.ok) {
-    throw new ModelCatalogFetchError({
+    const error = new ModelCatalogFetchError({
       endpoint: 'models',
       status: response.status,
       statusText: response.statusText,
       audience,
       message: `Failed to fetch models: ${response.status} ${response.statusText}`,
     });
+    await response.body?.cancel().catch(() => undefined);
+    throw error;
   }
 
   return parseCatalogResponse({
@@ -232,18 +234,21 @@ export async function fetchOrgDefaults(
     }
   );
   if (!response.ok) {
-    throw new ModelCatalogFetchError({
+    const error = new ModelCatalogFetchError({
       endpoint: 'org-defaults',
       status: response.status,
       statusText: response.statusText,
       message: `Failed to fetch org defaults: ${response.status} ${response.statusText}`,
     });
+    await response.body?.cancel().catch(() => undefined);
+    throw error;
   }
-  return parseCatalogResponse({
+  const defaults = await parseCatalogResponse({
     response,
     schema: OrganizationDefaultsResponseSchema,
     endpoint: 'org-defaults',
   });
+  return defaults;
 }
 
 // ── Gateway catalog ──────────────────────────────────────────────────

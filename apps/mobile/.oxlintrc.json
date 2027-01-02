@@ -100,6 +100,10 @@
       "specifier": "../../tools/oxlint/own-property-lookup/index.ts"
     },
     {
+      "name": "fetch-response-body",
+      "specifier": "../../tools/oxlint/fetch-response-body/index.ts"
+    },
+    {
       "name": "guarded-stream-cancel",
       "specifier": "../../tools/oxlint/guarded-stream-cancel/index.ts"
     },
@@ -971,6 +975,25 @@
       ],
       "rules": {
         "mobile-mutation-error-toast/require-refusal-copy": "off"
+      }
+    },
+    {
+      // Fetch response bodies in mobile library modules must be canceled,
+      // consumed, or returned before an early exit so unread response streams
+      // do not leak.
+      "files": ["src/lib/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.spec.ts",
+        "**/__tests__/**",
+        "**/__fixtures__/**",
+        "**/fixtures/**",
+        "**/*-fixture.ts",
+        "**/*test-helpers*",
+        "**/*test-utils*"
+      ],
+      "rules": {
+        "fetch-response-body/require-cancel-on-early-exit": "error"
       }
     },
     {

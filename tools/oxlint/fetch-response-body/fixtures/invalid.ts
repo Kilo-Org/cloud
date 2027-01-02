@@ -215,3 +215,10 @@ export async function injectedFetchImplEarlyThrow(fetchImpl: typeof fetch) {
   if (!response.ok) throw new Error('request failed'); // reported
   return response;
 }
+
+export async function mobileCatchNullEarlyReturn() {
+  const response = await fetch(url).catch(() => null);
+  if (response === null) return { ok: false };
+  if (!response.ok) return { ok: false }; // reported
+  return response;
+}

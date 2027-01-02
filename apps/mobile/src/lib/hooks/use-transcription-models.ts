@@ -96,7 +96,7 @@ export async function fetchTranscriptionModels(organizationId?: string): Promise
       },
     });
     if (!response.ok) {
-      throw new TranscriptionModelsFetchError(
+      const error = new TranscriptionModelsFetchError(
         `http.${response.status}`,
         `Failed to fetch transcription models: ${response.status} ${response.statusText}`,
         {
@@ -107,6 +107,8 @@ export async function fetchTranscriptionModels(organizationId?: string): Promise
           report: 'none',
         }
       );
+      await response.body?.cancel().catch(() => undefined);
+      throw error;
     }
 
     let body: unknown = undefined;

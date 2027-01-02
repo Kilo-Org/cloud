@@ -48,7 +48,7 @@ const BODY_STREAM_METHODS = new Set(['cancel']);
 
 const NON_CONSUMING_METHODS = new Set(['clone', 'getReader', 'pipeThrough', 'tee', 'values']);
 
-const CONSUMING_HELPER_PATTERN = /(cancel|consume|discard|drain|read|bytes)/iu;
+const CONSUMING_HELPER_PATTERN = /(cancel|consume|discard|drain|read|bytes|parse)/iu;
 
 const LOCAL_DEFINITION_TYPES = new Set([
   'Variable',
@@ -383,8 +383,14 @@ function argumentConsumesResponse(
   argument: ESTree.Expression | ESTree.SpreadElement,
   target: RefTarget
 ): boolean {
-  const expression = argument.type === 'SpreadElement' ? argument.argument : argument;
-  return isResponseRef(expression, target) || isResponseBodyRef(expression, target);
+  const expression = unwrap(argument.type === 'SpreadElement' ? argument.argument : argument);
+  if (isResponseRef(expression, target) || isResponseBodyRef(expression, target)) return true;
+  if (expression.type !== 'ObjectExpression') return false;
+  return expression.properties.some(property => {
+    if (property.type === 'SpreadElement') return false;
+    const value = property.value as ESTree.Expression;
+    return isResponseRef(value, target) || isResponseBodyRef(value, target);
+  });
 }
 
 function isConsumeOrCancelCall(call: ESTree.CallExpression, target: RefTarget): boolean {
@@ -585,10 +591,12 @@ function returnsResponse(
   if (value.type === 'ObjectExpression') {
     return value.properties.some(property => {
       if (property.type === 'SpreadElement') return false;
-      return (
-        isResponseRef(property.value as ESTree.Expression, target) ||
-        isResponseBodyRef(property.value as ESTree.Expression, target)
-      );
+      const propertyValue = property.value as ESTree.Expression;
+      if (isResponseRef(propertyValue, target) || isResponseBodyRef(propertyValue, target)) {
+        return true;
+      }
+      const propertyNode = unwrap(propertyValue);
+      return functionBoundary(propertyNode) && containsConsumeOrCancel(propertyNode, target);
     });
   }
   return false;
@@ -636,6 +644,19 @@ function isResponsePresenceCheck(expression: ESTree.Expression, target: RefTarge
   const value = unwrap(expression);
   if (value.type !== 'BinaryExpression') return false;
   if (value.operator !== '!==' && value.operator !== '!=') return false;
+  return (
+    (isResponseRef(value.left, target) && isNullishLiteral(value.right)) ||
+    (isNullishLiteral(value.left) && isResponseRef(value.right, target))
+  );
+}
+
+function isResponseNullCheck(expression: ESTree.Expression, target: RefTarget): boolean {
+  const value = unwrap(expression);
+  if (value.type === 'UnaryExpression' && value.operator === '!') {
+    return isResponseRef(value.argument as ESTree.Expression, target);
+  }
+  if (value.type !== 'BinaryExpression') return false;
+  if (value.operator !== '===' && value.operator !== '==') return false;
   return (
     (isResponseRef(value.left, target) && isNullishLiteral(value.right)) ||
     (isNullishLiteral(value.left) && isResponseRef(value.right, target))
@@ -693,6 +714,7 @@ function is204Exempt(record: FetchRecord, exitNode: Node, ancestors: readonly No
     if (node === undefined || child === undefined) continue;
     if (node.type === 'IfStatement' && child === node.consequent) {
       if (isStatus204Check(node.test, target)) return true;
+      if (isResponseNullCheck(node.test, target)) return true;
       if (isBodyNullCheck(node.test, target)) return true;
     }
     if (node.type === 'SwitchCase' && node.test !== null && isLiteral204(node.test) && index > 0) {

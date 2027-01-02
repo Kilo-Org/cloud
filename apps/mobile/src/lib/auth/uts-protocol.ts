@@ -250,6 +250,7 @@ export async function revokeMobileGrant(refreshToken: string): Promise<void> {
       signal: controller.signal,
     });
     if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
       throw new MobileUtsError('revoke_failed');
     }
   } finally {

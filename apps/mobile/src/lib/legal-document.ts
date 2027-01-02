@@ -59,10 +59,9 @@ export async function loadLegalDocument(
     }
 
     if (!response.ok) {
-      return {
-        kind: 'failed',
-        failure: response.status >= 500 ? 'retryable' : 'unavailable',
-      };
+      const failure = response.status >= 500 ? 'retryable' : 'unavailable';
+      await response.body?.cancel().catch(() => undefined);
+      return { kind: 'failed', failure };
     }
 
     const body = await response.json().catch(() => undefined);

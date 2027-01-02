@@ -77,10 +77,13 @@ export function fetchPersonalSessionDiff(
       }
       const response = await fetch(path, init);
       if (response.status === 404) {
+        await response.body?.cancel().catch(() => undefined);
         return { kind: 'unavailable' };
       }
       if (!response.ok) {
-        throw new Error(`Session diff read failed: ${response.status}`);
+        const status = response.status;
+        await response.body?.cancel().catch(() => undefined);
+        throw new Error(`Session diff read failed: ${status}`);
       }
       const parsed = sessionDiffResponseSchema.safeParse(await response.json());
       if (!parsed.success || parsed.data.kiloSessionId !== sessionId) {

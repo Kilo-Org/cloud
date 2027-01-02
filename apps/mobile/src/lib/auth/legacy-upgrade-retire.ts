@@ -69,6 +69,7 @@ async function readLegacyUserIdFromApi(legacyToken: string): Promise<string | nu
       signal: controller.signal,
     });
     if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
       return null;
     }
     const parsed = legacyGetMeResponseSchema.safeParse(await response.json());
@@ -104,7 +105,9 @@ async function unregisterPushTokenWithLegacyCredential(
       redirect: 'error',
       signal: controller.signal,
     });
-    return response.ok;
+    const ok = response.ok;
+    await response.body?.cancel().catch(() => undefined);
+    return ok;
   } catch {
     return false;
   } finally {

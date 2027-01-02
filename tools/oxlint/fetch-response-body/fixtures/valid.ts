@@ -4,6 +4,7 @@ declare function cancelUnreadResponseBody(response: Response): void;
 declare function readBoundedBody(body: ReadableStream, limit: number): Promise<Uint8Array>;
 declare function readBoundedJsonBody(body: ReadableStream, limit: number): Promise<unknown>;
 declare function readResponse(response: Response): Promise<string>;
+declare function parseCatalogResponse<T>(args: { response: Response }): Promise<T>;
 declare function risky(): Promise<void>;
 const fetchWithTimeout = async (url: string, init: RequestInit) => {
   void url;
@@ -284,4 +285,27 @@ export async function tryCancelFirstStatementFallsThrough() {
   } catch {}
   if (flag) return { ok: false };
   return response;
+}
+
+export async function mobileCatchNullCanceledEarlyReturn() {
+  const response = await fetch(url).catch(() => null);
+  if (response === null) return { ok: false };
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: false };
+  }
+  return response;
+}
+
+export async function returnsWrapperWithBodyConsumer() {
+  const response = await fetch(url);
+  return {
+    ok: response.ok,
+    text: async () => await response.text(),
+  };
+}
+
+export async function returnsParsedCatalogResponse() {
+  const response = await fetch(url);
+  return parseCatalogResponse({ response });
 }

@@ -197,3 +197,10 @@ export async function shadowedResponseOwnerDoesNotAliasOuterResponse() {
   if (flag) return { ok: false }; // reported
   return response;
 }
+
+export async function mobileCatchNullEarlyReturn() {
+  const response = await fetch(url).catch(() => null);
+  if (response === null) return { ok: false };
+  if (!response.ok) return { ok: false }; // reported
+  return response;
+}

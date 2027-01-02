@@ -386,6 +386,7 @@ describe('assertCloudAgentManagementRequest', () => {
     ],
     ['unrelated or sibling', metadata({ parentCloudAgentSessionId: PARENT_ID.replace('a', 'd') })],
     ['missing lineage', metadata({ parentCloudAgentSessionId: undefined })],
+    ['missing metadata', null],
     [
       'self identity',
       metadata({ identity: { sessionId: PARENT_ID, userId: USER_ID, orgId: null } }),

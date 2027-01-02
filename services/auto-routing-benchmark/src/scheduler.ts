@@ -210,39 +210,38 @@ function chunkAttemptCapSql(alias: string): string {
 }
 
 /**
- * Chunk-level dispatch eligibility, with availability, attempt cap, lane failure and model
- * cooldown checked in SQL so an unavailable or exhausted earlier chunk cannot hide a later
- * runnable chunk of the same lane.
+ * Chunk-level dispatch eligibility: pending, available now, and below its attempt cap
+ * checked in SQL so an unavailable or exhausted earlier chunk cannot hide a later runnable
+ * chunk of the same lane. Every other predicate is lane-level (see
+ * {@link laneStateEligibleSql}): SQLite cannot seek past a condition identical for every
+ * chunk of a lane, model or run, so embedding those here would turn each lane seek into a
+ * scan of the ineligible lane's whole pending backlog.
  */
 function laneChunkEligibleSql(alias: string, nowParam: string): string {
   return `${alias}.status = 'pending'
       AND ${alias}.available_at <= ${nowParam}
-      AND ${alias}.attempts < ${chunkAttemptCapSql(alias)}
-      AND NOT EXISTS (
+      AND ${alias}.attempts < ${chunkAttemptCapSql(alias)}`;
+}
+
+/**
+ * Lane-level dispatch eligibility: the lane has not dead-lettered, its model is not under
+ * a cooldown, and the owning run is running, admitted at the paid cutover, and scheduler
+ * initialized. Applied once per lane row outside the per-chunk seeks.
+ */
+function laneStateEligibleSql(alias: string, runAlias: string, nowParam: string): string {
+  return `NOT EXISTS (
         SELECT 1 FROM run_lane_failures AS failure
         WHERE failure.run_id = ${alias}.run_id AND failure.model = ${alias}.model
           AND failure.variant = ${alias}.variant AND failure.rep = ${alias}.rep)
       AND NOT EXISTS (
         SELECT 1 FROM scheduler_cooldowns AS cooldown
         WHERE cooldown.scope = 'model' AND cooldown.key = ${alias}.model
-          AND cooldown.until > ${nowParam})`;
-}
-
-/**
- * Run-level dispatch eligibility: running, admitted at the paid cutover, and scheduler
- * initialized. Checked through the run primary key for any candidate lane without walking
- * non-runnable chunks first.
- */
-function laneRunEligibleSql(alias: string): string {
-  return `EXISTS (
-        SELECT 1 FROM benchmark_runs AS lane_run
-        WHERE lane_run.id = ${alias}.run_id
-          AND lane_run.status = 'running'
-          AND lane_run.admission_marker IS NOT NULL
-          AND (SELECT cutover_at FROM benchmark_cutover WHERE id = 1) IS NOT NULL
-          AND EXISTS (
-            SELECT 1 FROM scheduler_runs WHERE scheduler_runs.run_id = lane_run.id)
-      )`;
+          AND cooldown.until > ${nowParam})
+      AND ${runAlias}.status = 'running'
+      AND ${runAlias}.admission_marker IS NOT NULL
+      AND (SELECT cutover_at FROM benchmark_cutover WHERE id = 1) IS NOT NULL
+      AND EXISTS (
+        SELECT 1 FROM scheduler_runs WHERE scheduler_runs.run_id = ${runAlias}.id)`;
 }
 
 /**
@@ -652,7 +651,9 @@ export const SCHEDULER_LIVE_SQL = `
  * all candidates: `c3` continues in the same lane, and `c2`/`c1`/`c0` are the next
  * lane of the same run at increasing scope. Those branches are disjoint and
  * already in index order, so the first non-null one is the next lane. Cost is one
- * seek per lane, independent of the backlog size.
+ * seek per lane, independent of the backlog size: the seeks evaluate only the
+ * per-chunk predicates (availability and attempt cap), and the lane/run/model
+ * predicates filter the streamed lane rows once.
  */
 export const SCHEDULER_LANE_HEADS_SQL = `
   WITH RECURSIVE lane(run_id, model, variant, rep, chunk, id, available_at) AS (
@@ -660,7 +661,6 @@ export const SCHEDULER_LANE_HEADS_SQL = `
       SELECT c.run_id, c.model, c.variant, c.rep, c.chunk, c.id, c.available_at
       FROM scheduler_chunks AS c INDEXED BY IX_scheduler_chunks_lane
       WHERE ${laneChunkEligibleSql('c', '?1')}
-        AND ${laneRunEligibleSql('c')}
       ORDER BY c.run_id, c.model, c.variant, c.rep, c.available_at, c.chunk
       LIMIT 1
     )
@@ -683,13 +683,13 @@ export const SCHEDULER_LANE_HEADS_SQL = `
         ORDER BY c1.model, c1.variant, c1.rep, c1.available_at, c1.chunk LIMIT 1),
       (SELECT c0.rowid FROM scheduler_chunks AS c0
         WHERE ${laneChunkEligibleSql('c0', '?1')}
-          AND ${laneRunEligibleSql('c0')}
           AND c0.run_id > lane.run_id
         ORDER BY c0.run_id, c0.model, c0.variant, c0.rep, c0.available_at, c0.chunk LIMIT 1))
   )
   SELECT lane.run_id, lane.model, lane.variant, lane.rep, lane.chunk, lane.id, lane.available_at,
     run.router || '/' || run.purpose AS share, run.started_at
   FROM lane JOIN benchmark_runs AS run ON run.id = lane.run_id
+  WHERE ${laneStateEligibleSql('lane', 'run', '?1')}
 `;
 
 /**
@@ -714,7 +714,6 @@ export const SCHEDULER_LANE_CANDIDATES_SQL = `
     JOIN scheduler_chunks AS c ON c.rowid = (
       SELECT c0.rowid FROM scheduler_chunks AS c0
       WHERE ${laneChunkEligibleSql('c0', '?2')}
-        AND ${laneRunEligibleSql('c0')}
         AND c0.run_id = cursor.run_id AND c0.model = cursor.model
         AND c0.variant = cursor.variant AND c0.rep = cursor.rep
         AND (c0.available_at > cursor.available_at
@@ -736,6 +735,7 @@ export const SCHEDULER_LANE_CANDIDATES_SQL = `
   SELECT candidate.run_id, candidate.model, candidate.variant, candidate.rep, candidate.chunk,
     candidate.id, candidate.available_at, run.router || '/' || run.purpose AS share, run.started_at
   FROM candidate JOIN benchmark_runs AS run ON run.id = candidate.run_id
+  WHERE ${laneStateEligibleSql('candidate', 'run', '?2')}
 `;
 
 /**

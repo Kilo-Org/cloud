@@ -17,6 +17,7 @@ import {
   startChunk,
   SCHEDULER_ACTIVE_LEASE_MS,
   SCHEDULER_DISPATCH_LEASE_MS,
+  SCHEDULER_LANE_CANDIDATES_SQL,
   SCHEDULER_LANE_HEADS_SQL,
   SCHEDULER_LIVE_SQL,
   SCHEDULER_QUEUE_LEASE_MS,
@@ -29,6 +30,7 @@ import {
   storedChunk,
   claimMany,
   recordingD1,
+  explainPlan,
   paidCase,
   independentEntries,
   useSchedulerSqliteLifecycle,
@@ -333,6 +335,25 @@ describe('scheduler (production migrations and real SQLite)', () => {
       'skipped-heads'
     );
     expect(claims.map(claim => claim.chunk)).toEqual([3]);
+  });
+
+  it('keeps lane, model and run eligibility out of the per-chunk lane seeks', () => {
+    for (const sql of [SCHEDULER_LANE_HEADS_SQL, SCHEDULER_LANE_CANDIDATES_SQL]) {
+      const plan = explainPlan(sqlite, sql);
+      expect(plan).not.toContain('SCAN scheduler_chunks');
+      const recursiveStep = plan.indexOf('RECURSIVE STEP');
+      const outerRunScan = plan.indexOf('SCAN run USING INDEX IX_benchmark_runs_running');
+      expect(recursiveStep).toBeGreaterThan(-1);
+      expect(outerRunScan).toBeGreaterThan(recursiveStep);
+      // Each lane-level probe runs once after the recursive walk instead of on every seek
+      // branch, so an ineligible lane/model/run cannot scan its pending backlog.
+      expect(plan.split('SEARCH failure USING')).toHaveLength(2);
+      expect(plan.split('SEARCH cooldown USING')).toHaveLength(2);
+      expect(plan.split('SEARCH scheduler_runs EXISTS')).toHaveLength(2);
+      expect(plan.indexOf('SEARCH failure USING')).toBeGreaterThan(outerRunScan);
+      expect(plan.indexOf('SEARCH cooldown USING')).toBeGreaterThan(outerRunScan);
+      expect(plan.indexOf('SEARCH scheduler_runs EXISTS')).toBeGreaterThan(outerRunScan);
+    }
   });
 
   it('filters model cooldowns at the boundary through the lane query', async () => {

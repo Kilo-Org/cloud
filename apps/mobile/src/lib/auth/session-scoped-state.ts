@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- canonical list of session-scoped clears plus their notification retry coordination */
 import * as Notifications from 'expo-notifications';
 
 import { clearFilePartCache } from '@/components/agents/file-part-cache';
@@ -29,6 +30,11 @@ import {
   waitForTrustedImageHostsClear,
 } from '@/lib/hooks/use-trusted-image-hosts';
 import { clearTrustedHosts, waitForTrustedHostsClear } from '@/lib/hooks/use-trusted-hosts';
+import {
+  addPendingClearKey,
+  readPendingClearRegistry,
+  removePendingClearKey,
+} from '@/lib/hooks/pending-clear-registry';
 import { clearLastOpenedSession, waitForLastOpenedSessionClear } from '@/lib/last-opened-session';
 import { clearLastRoute, waitForLastRouteClear } from '@/lib/last-route';
 import { noteLauncherSurfacesCleared } from '@/lib/launcher-surfaces-publish';
@@ -59,20 +65,246 @@ import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { reapTempFiles } from '@/lib/temp-file-registry';
 import { clearTodoStarts } from '@/lib/todos/todo-start-store';
 
+const PENDING_NOTIFICATION_DISMISSAL_KEY = 'delivered-notifications';
+
+let notificationDismissalPending = false;
+let notificationDismissalGeneration = 0;
+let notificationMarkerQueue: Promise<void> = Promise.resolve();
+
+class NotificationDismissalFailure extends Error {
+  readonly error: Error;
+
+  constructor(error: Error) {
+    super(error.message);
+    this.name = 'NotificationDismissalFailure';
+    this.error = error;
+  }
+}
+
+const notificationDismissalFailures = new WeakSet<Error>();
+
 /**
- * Dismiss every delivered OS notification. The call starts at once and never
- * rejects: a failure is reported through telemetry and retried on the next
- * signed-out launch.
+ * Whether a rejection came from a failed notification dismissal rather than a
+ * failed device-wide clear. Used by the sign-in guard to allow a reauthorization
+ * whose notification failure was already superseded by a newer dismissal.
  */
-async function dismissDeliveredNotificationsBestEffort(): Promise<void> {
+export function isNotificationDismissalFailure(error: unknown): boolean {
+  return error instanceof Error && notificationDismissalFailures.has(error);
+}
+
+/** Test-only reset for the in-memory pending-dismissal flag. */
+export function _resetNotificationDismissalStateForTests(): void {
+  notificationDismissalGeneration += 1;
+  notificationDismissalPending = false;
+  notificationMarkerQueue = Promise.resolve();
+}
+
+/**
+ * Serializes pending-marker writes so an older failed dismissal cannot persist
+ * its marker after a newer successful dismissal removed it.
+ */
+async function enqueueNotificationMarkerOperation(operation: () => Promise<void>): Promise<void> {
+  const previous = notificationMarkerQueue;
+  const run = (async () => {
+    await previous;
+    try {
+      await operation();
+    } catch {
+      // The operation reports its own failure.
+    }
+  })();
+  notificationMarkerQueue = run;
+  await run;
+}
+
+/**
+ * Removes the durable pending marker for the given dismissal attempt and
+ * reports any refusal to remove it. Resolves whether no marker remains.
+ */
+async function clearPendingNotificationMarker(generation: number): Promise<boolean> {
+  let cleared = true;
+  await enqueueNotificationMarkerOperation(async () => {
+    if (generation !== notificationDismissalGeneration) {
+      return;
+    }
+    try {
+      const registry = await readPendingClearRegistry();
+      if (generation !== notificationDismissalGeneration) {
+        return;
+      }
+      if (registry.status !== 'value') {
+        cleared = false;
+        captureTelemetry({
+          error: new Error('The pending notification dismissal marker could not be read.'),
+          level: 'warning',
+          tags: { 'error.subsystem': 'notifications', 'error.operation': 'clear-pending' },
+        });
+        return;
+      }
+      if (registry.keys.has(PENDING_NOTIFICATION_DISMISSAL_KEY)) {
+        const removed = await removePendingClearKey(PENDING_NOTIFICATION_DISMISSAL_KEY);
+        if (!removed) {
+          cleared = false;
+          captureTelemetry({
+            error: new Error('The pending notification dismissal marker was not removed.'),
+            level: 'warning',
+            tags: { 'error.subsystem': 'notifications', 'error.operation': 'clear-pending' },
+          });
+        }
+      }
+    } catch (cleanupError) {
+      cleared = false;
+      captureTelemetry({
+        error: cleanupError,
+        level: 'warning',
+        tags: { 'error.subsystem': 'notifications', 'error.operation': 'clear-pending' },
+      });
+    }
+  });
+  return cleared;
+}
+
+/**
+ * Completes a dismissal that cleared the notification tray: drops the
+ * in-memory pending flag and removes the durable marker. A marker that cannot
+ * be removed keeps the pending state recorded so the next retry tries again.
+ */
+async function finishNotificationDismissal(generation: number): Promise<void> {
+  if (generation !== notificationDismissalGeneration) {
+    return;
+  }
+  notificationDismissalPending = false;
+  const cleared = await clearPendingNotificationMarker(generation);
+  if (!cleared && generation === notificationDismissalGeneration) {
+    notificationDismissalPending = true;
+  }
+}
+
+/**
+ * Dismiss every delivered OS notification. The call starts at once, before any
+ * await, so a synchronous account boundary begins the clear in order. On
+ * failure the delivered notifications are dismissed one by one and a durable
+ * pending marker is written for a later retry. When that fallback dismisses
+ * every presented notification the tray is empty, so the dismissal completes
+ * and clears the marker; otherwise the original failure is rethrown so the
+ * account boundary can decide whether to proceed.
+ */
+async function dismissDeliveredNotifications(): Promise<void> {
+  const generation = (notificationDismissalGeneration += 1);
   try {
     await Notifications.dismissAllNotificationsAsync();
   } catch (error) {
+    const failure = error instanceof Error ? error : new Error(String(error));
+    const isCurrentAttempt = generation === notificationDismissalGeneration;
+    if (isCurrentAttempt) {
+      notificationDismissalPending = true;
+    }
     captureTelemetry({
-      error,
+      error: failure,
       level: 'warning',
       tags: { 'error.subsystem': 'notifications', 'error.operation': 'dismiss-all' },
     });
+    const markerWrite = isCurrentAttempt
+      ? enqueueNotificationMarkerOperation(async () => {
+          try {
+            const recorded = await addPendingClearKey(PENDING_NOTIFICATION_DISMISSAL_KEY);
+            if (!recorded) {
+              captureTelemetry({
+                error: new Error('The pending notification dismissal marker was not recorded.'),
+                level: 'warning',
+                tags: {
+                  'error.subsystem': 'notifications',
+                  'error.operation': 'persist-pending',
+                },
+              });
+            }
+          } catch (markerError) {
+            captureTelemetry({
+              error: markerError,
+              level: 'warning',
+              tags: { 'error.subsystem': 'notifications', 'error.operation': 'persist-pending' },
+            });
+          }
+        })
+      : Promise.resolve();
+    let fallbackCleared = false;
+    try {
+      const presented = await Notifications.getPresentedNotificationsAsync();
+      let fallbackFailed = false;
+      await Promise.all(
+        presented.map(async notification => {
+          try {
+            await Notifications.dismissNotificationAsync(notification.request.identifier);
+          } catch (fallbackError) {
+            fallbackFailed = true;
+            captureTelemetry({
+              error: fallbackError,
+              level: 'warning',
+              tags: { 'error.subsystem': 'notifications', 'error.operation': 'dismiss-fallback' },
+            });
+          }
+        })
+      );
+      fallbackCleared = !fallbackFailed;
+    } catch (fallbackError) {
+      captureTelemetry({
+        error: fallbackError,
+        level: 'warning',
+        tags: { 'error.subsystem': 'notifications', 'error.operation': 'get-presented' },
+      });
+    } finally {
+      await markerWrite;
+    }
+    if (fallbackCleared) {
+      await finishNotificationDismissal(generation);
+      return;
+    }
+    throw new NotificationDismissalFailure(failure);
+  }
+  await finishNotificationDismissal(generation);
+}
+
+/** Whether a previous notification-dismissal failure is still awaiting retry. */
+export async function hasPendingNotificationDismissal(): Promise<boolean> {
+  if (notificationDismissalPending) {
+    return true;
+  }
+  const state = { pending: false };
+  await enqueueNotificationMarkerOperation(async () => {
+    if (notificationDismissalPending) {
+      state.pending = true;
+      return;
+    }
+    const generation = notificationDismissalGeneration;
+    try {
+      const registry = await readPendingClearRegistry();
+      if (
+        generation === notificationDismissalGeneration &&
+        registry.status === 'value' &&
+        registry.keys.has(PENDING_NOTIFICATION_DISMISSAL_KEY)
+      ) {
+        state.pending = true;
+      }
+    } catch {
+      // An unreadable marker is treated as no pending dismissal.
+    }
+  });
+  return state.pending || notificationDismissalPending;
+}
+
+/**
+ * Retries a pending notification dismissal, if one was recorded by an earlier
+ * failed sign-out or account switch. Never rejects: a repeated failure is
+ * reported and leaves the marker for the next retry.
+ */
+export async function retryPendingNotificationDismissal(): Promise<void> {
+  try {
+    if (!(await hasPendingNotificationDismissal())) {
+      return;
+    }
+    await dismissDeliveredNotifications();
+  } catch {
+    // Already reported; the pending marker remains for the next retry.
   }
 }
 
@@ -107,7 +339,13 @@ async function clearSearchIndexAndReport(): Promise<void> {
  * rest of the boundary's in-process members start empty in a fresh process.
  */
 export function clearSystemSearchIndexOnSignedOutLaunch(): void {
-  void runClears(DURABLE_SESSION_CLEARS);
+  void (async () => {
+    try {
+      await runClears(DURABLE_SESSION_CLEARS);
+    } catch {
+      // The failure is already reported; a launch must not see an unhandled rejection.
+    }
+  })();
 }
 
 function clearPublishedLauncherSurfaces(): void {
@@ -143,7 +381,7 @@ function createDurableSessionClears(clearSearchIndexStep: ClearStep): readonly C
   return [
     // The OS notification shade is device-wide, so delivered notifications from
     // the previous account must be dismissed rather than left actionable.
-    dismissDeliveredNotificationsBestEffort,
+    dismissDeliveredNotifications,
     // The link allowlist and the separate image-host trust are both SecureStore
     // preferences. An account boundary must drop both, or a host trusted by the
     // previous account keeps auto-loading its images for the next one.
@@ -250,16 +488,17 @@ async function clearRecentPrsBestEffort(): Promise<void> {
  * period selection, the durable last-opened-session and last-route records, the
  * remembered Code Reviewer scope names, and live SSH sessions, port forwards,
  * SFTP transfers, key unlock state, and SSH session ownership. Every member is
- * best-effort except the OS search-index clear; one member's throw falls through
- * to the members after it, and to the caller's own sign-in/sign-out state reset.
- * Every in-memory member is cleared before the call returns, and the promise
- * resolves once the device-wide clears and the durable deletes settle, so a
- * boundary awaits it before the next grant is stored: a process killed around
- * the switch cannot restore the next session over the previous account's state.
- * A rejected search-index clear is reported through telemetry, the remaining
- * clears still run and settle, and the promise then rejects so an account switch
- * cannot treat the failed wipe as successful. The signed-out-launch re-clear
- * retries the device-wide and durable members.
+ * cleared even when an earlier one throws; every in-memory member is cleared
+ * before the call returns, and the promise settles once the device-wide clears
+ * and the durable deletes settle, so a boundary awaits it before the next grant
+ * is stored: a process killed around the switch cannot restore the next
+ * session over the previous account's state. A notification-dismissal failure
+ * is reported through telemetry, recorded for retry, and rethrown after the
+ * remaining clears settle; a rejected search-index clear is reported through
+ * telemetry, the remaining clears still run and settle, and the promise then
+ * rejects so an account switch cannot treat the failed wipe as successful.
+ * Other member failures are ignored after the remaining clears settle, and the
+ * signed-out-launch re-clear retries the device-wide and durable members.
  *
  * Both boundaries call this: the sign-out body and the account switch. A clear
  * that only the sign-out path ran would let a direct switch hand the next
@@ -274,9 +513,17 @@ export async function clearSessionScopedState(): Promise<void> {
       searchIndexErrors.push(error);
     }
   });
-  await runClears([...clears, ...IN_MEMORY_SESSION_CLEARS]);
+  let notificationFailure: Error | undefined = undefined;
+  try {
+    await runClears([...clears, ...IN_MEMORY_SESSION_CLEARS]);
+  } catch (error) {
+    notificationFailure = error instanceof Error ? error : new Error(String(error));
+  }
   if (searchIndexErrors.length > 0) {
     throw searchIndexErrors[0];
+  }
+  if (notificationFailure !== undefined) {
+    throw notificationFailure;
   }
 }
 
@@ -373,18 +620,29 @@ const IN_MEMORY_SESSION_CLEARS: readonly ClearStep[] = [
 
 /**
  * Starts every clear in order before the first await, then waits for the ones
- * that finish later.
+ * that finish later. One failed clear never stops the clears that follow it;
+ * after all settle, a notification-dismissal failure is rethrown with its
+ * original error and any other failure is ignored.
  */
 async function runClears(clears: readonly ClearStep[]): Promise<void> {
-  await Promise.all(
+  const results = await Promise.all(
     clears.map(async clear => {
       try {
         await clear();
-      } catch {
-        // One failed clear never stops the clears that follow it.
+        return undefined;
+      } catch (error: unknown) {
+        return { error };
       }
     })
   );
+  const failure = results.find(
+    result => result !== undefined && result.error instanceof NotificationDismissalFailure
+  );
+  if (failure !== undefined) {
+    const original = (failure.error as NotificationDismissalFailure).error;
+    notificationDismissalFailures.add(original);
+    throw original;
+  }
 }
 
 /** A clear that schedules its own durable delete, settling when that delete has. */

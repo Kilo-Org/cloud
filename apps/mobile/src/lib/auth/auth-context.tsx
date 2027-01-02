@@ -64,6 +64,9 @@ import { clearHideThinkingPreference } from '@/lib/hooks/use-hide-thinking-prefe
 import {
   clearSessionScopedState,
   clearSystemSearchIndexOnSignedOutLaunch,
+  hasPendingNotificationDismissal,
+  isNotificationDismissalFailure,
+  retryPendingNotificationDismissal,
 } from '@/lib/auth/session-scoped-state';
 import { takeAccountIndependentLaunchUrl } from '@/lib/native-launcher-surfaces';
 import { resetPurchaseErrorToastDedup } from '@/lib/credits/use-store-credit-purchase';
@@ -183,8 +186,10 @@ const BOUNDARY_CLEAR_TIMEOUT_MS = 5000;
  * Clears the session-scoped state and waits for its device-wide and durable
  * deletes, so the next account is published over an empty device. The wait is
  * bounded: a native clear that never answers must not hold the sign-in screen.
- * The late clear stays observed after a timeout wins the race, so a rejection
- * that arrives later is never unhandled.
+ * When the sign-in boundary asks to fail on timeout, an unanswered clear rejects
+ * the wait so the incomplete-clear guard applies without hanging. The late
+ * clear stays observed after a timeout wins the race, so a rejection that
+ * arrives later is never unhandled.
  */
 async function clearSessionScopedStateBounded(
   options: {
@@ -345,6 +350,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         markRestoredAuthenticatedOwner();
         restore.store.publishMobileGrant(session, restore.epoch);
         void restore.store.warmMobileGrantTokens(restore.epoch);
+        void retryPendingNotificationDismissal();
       } else {
         clearSystemSearchIndexOnSignedOutLaunch();
         // A process killed during sign-out can leave the previous account on the
@@ -518,7 +524,19 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           ]);
           const failedSessionClear = sessionClears[4];
           if (failedSessionClear.status === 'rejected') {
-            throw failedSessionClear.reason;
+            let shouldThrow = true;
+            if (isNotificationDismissalFailure(failedSessionClear.reason)) {
+              const crossAccountSwitch =
+                !previousSignOut &&
+                leavingSshAccountId !== null &&
+                leavingSshAccountId !== session.subject.userId;
+              if (!crossAccountSwitch && !(await hasPendingNotificationDismissal())) {
+                shouldThrow = false;
+              }
+            }
+            if (shouldThrow) {
+              throw failedSessionClear.reason;
+            }
           }
         });
         // Close admission before publishing the pending generation. The second bump

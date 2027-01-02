@@ -582,6 +582,61 @@ test('workspace-packed-bin preserves the extra workflow steps for standalone wor
   );
 });
 
+test('related mobile-test-shard runs vitest related with assert:all on shard 1', () => {
+  const makeTask = shard => ({
+    version: 1,
+    taskKey: `kilo-app-ci/mobile/mobile-test-related-${shard}/4`,
+    suite: 'kilo-app-ci',
+    profile: 'normal',
+    input: {
+      kind: 'mobile-test-shard',
+      mode: 'related',
+      files: [
+        'apps/mobile/src/components/agents/session-list.test.tsx',
+        'apps/mobile/src/components/agents/session-list.tsx',
+      ],
+      shard,
+      total: 4,
+    },
+  });
+  const options = { cwd: '/workspace/repo', runnerTemp: '/tmp' };
+  const first = resolveTaskCommand(makeTask(1), options);
+  assert.equal(first.supported, true);
+  assert.ok(
+    first.steps.some(
+      step => step.command === 'pnpm' && step.args.join(' ') === '--filter kilo-app run assert:all'
+    ),
+    'shard 1 runs assert:all'
+  );
+  assert.deepEqual(first.steps.at(-1).args, [
+    'scripts/ci/run-with-flake-telemetry.mjs',
+    '--runner',
+    'vitest',
+    '--root',
+    'apps/mobile',
+    '--',
+    'pnpm',
+    '--filter',
+    'kilo-app',
+    'exec',
+    'vitest',
+    'related',
+    '/workspace/repo/apps/mobile/src/components/agents/session-list.test.tsx',
+    '/workspace/repo/apps/mobile/src/components/agents/session-list.tsx',
+    '--passWithNoTests',
+    '--shard=1/4',
+  ]);
+  assert.equal(first.steps.at(-1).env.BLACKSMITH_TEST_SELECTION, '0');
+  assert.equal(first.steps.at(-1).env.VITEST_MAX_WORKERS, '4');
+  const second = resolveTaskCommand(makeTask(2), options);
+  assert.equal(second.supported, true);
+  assert.ok(
+    !second.steps.some(step => step.args.includes('assert:all')),
+    'shards other than 1 skip assert:all'
+  );
+  assert.ok(second.steps.at(-1).args.includes('--shard=2/4'));
+});
+
 test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard indices', () => {
   const base = { version: 1, taskKey: 'k', suite: 'ci', profile: 'normal' };
   const affected = {
@@ -631,6 +686,54 @@ test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard 
   rejects({ kind: 'ci-wiring-shard', shard: 1, total: 11 }, /total must be 12/);
   rejects({ kind: 'mobile-test-shard', shard: 25, total: 24 }, /out of range/);
   rejects({ kind: 'mobile-test-shard', shard: 1, total: 23 }, /total must be 24/);
+  rejects(
+    { kind: 'mobile-test-shard', mode: 'related', files: ['../etc/passwd'], shard: 1, total: 4 },
+    /safe relative path/
+  );
+  rejects(
+    {
+      kind: 'mobile-test-shard',
+      mode: 'related',
+      files: ['packages/trpc/src/index.ts'],
+      shard: 1,
+      total: 4,
+    },
+    /under apps\/mobile\/src\//
+  );
+  rejects(
+    {
+      kind: 'mobile-test-shard',
+      mode: 'related',
+      files: ['apps/mobile/src/components/a.tsx'],
+      shard: 1,
+      total: 24,
+    },
+    /total must be 4/
+  );
+  rejects(
+    { kind: 'mobile-test-shard', mode: 'related', files: [], shard: 1, total: 4 },
+    /needs 1\.\.20 files/
+  );
+  rejects(
+    {
+      kind: 'mobile-test-shard',
+      mode: 'related',
+      files: Array.from({ length: 21 }, (_, index) => `apps/mobile/src/file-${index}.ts`),
+      shard: 1,
+      total: 4,
+    },
+    /needs 1\.\.20 files/
+  );
+  rejects(
+    {
+      kind: 'mobile-test-shard',
+      mode: 'full',
+      files: ['apps/mobile/src/components/a.tsx'],
+      shard: 1,
+      total: 24,
+    },
+    /must not carry files/
+  );
   rejects({ kind: 'extension-e2e-shard', shard: 5, total: 4 }, /out of range/);
   rejects({ kind: 'web-test-shard', mode: 'full', shard: 97, shardTotal: 96 }, /1\.\.96/);
   rejects(

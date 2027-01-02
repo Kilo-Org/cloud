@@ -19,7 +19,11 @@ import {
   evaluateFilters,
   matchesFilterPattern,
 } from './match-path-filters.mjs';
-import { DB_SUITES } from './full-inventory.mjs';
+import {
+  DB_SUITES,
+  MOBILE_RELATED_MAX_FILES,
+  MOBILE_RELATED_SHARD_COUNT,
+} from './full-inventory.mjs';
 import { logicalId, packMatrix } from './pack-selected-tests.mjs';
 import { isValidCommit } from './resolve-base-sha.mjs';
 import { buildSelectedObligations, validateSelectedObligations } from './selected-obligations.mjs';
@@ -439,28 +443,62 @@ function selectExtension({ policyRoot, changedFiles, event, baseValid, effective
   };
 }
 
-function selectMobile({ policyRoot, changedFiles, affected, baseSha, event, effectiveFull }) {
+const MOBILE_RELATED_SOURCE_FILE_RE = /^apps\/mobile\/src\/.+\.(?:ts|tsx|js|jsx)$/;
+
+function relatedMobileTestFiles({ changedFiles, event, baseValid, effectiveFull }) {
+  if (effectiveFull || !baseValid) return null;
+  if (event !== 'pull_request' && event !== 'merge_group') return null;
+  if (changedFiles.length === 0 || changedFiles.length > MOBILE_RELATED_MAX_FILES) return null;
+  const valid = changedFiles.every(
+    file =>
+      MOBILE_RELATED_SOURCE_FILE_RE.test(file) &&
+      SAFE_PATH_RE.test(file) &&
+      !file.split('/').includes('..')
+  );
+  return valid ? [...changedFiles].sort() : null;
+}
+
+function withMobileRelatedTests(selection, relatedFiles) {
+  if (!selection.mobile || selection.lintOnly || selection.trpcOnly || selection.forceFull) {
+    return selection;
+  }
+  return relatedFiles ? { ...selection, testMode: 'related', testFiles: relatedFiles } : selection;
+}
+
+function selectMobile({
+  policyRoot,
+  changedFiles,
+  affected,
+  baseSha,
+  event,
+  baseValid,
+  effectiveFull,
+}) {
   if (effectiveFull) {
     return { mobile: true, lintOnly: false, trpcOnly: false, catalogs: true, forceFull: true };
   }
   if (event === 'push' && !baseSha) {
     return { mobile: true, lintOnly: false, trpcOnly: false, catalogs: false, forceFull: false };
   }
+  const relatedFiles = relatedMobileTestFiles({ changedFiles, event, baseValid, effectiveFull });
+  const selection = value => withMobileRelatedTests(value, relatedFiles);
   const patterns = parseMobilePatterns(policyRoot);
   const catalogs = changedFiles.some(file => patterns.catalogs.test(file));
   const lintOnly =
     changedFiles.length > 0 && changedFiles.every(file => patterns.lintOnly.test(file));
   if (changedFiles.some(file => patterns.oxlint.test(file))) {
-    return { mobile: true, lintOnly, trpcOnly: false, catalogs, forceFull: false };
+    return selection({ mobile: true, lintOnly, trpcOnly: false, catalogs, forceFull: false });
   }
   if (changedFiles.some(file => patterns.families.test(file) || patterns.installs.test(file))) {
-    return { mobile: true, lintOnly, trpcOnly: false, catalogs, forceFull: false };
+    return selection({ mobile: true, lintOnly, trpcOnly: false, catalogs, forceFull: false });
   }
   const selected =
     affected.full === true ||
     (affected.packages ?? []).includes('kilo-app') ||
     (affected.test_only_packages ?? []).includes('kilo-app');
-  if (!selected) return { mobile: false, lintOnly, trpcOnly: false, catalogs, forceFull: false };
+  if (!selected) {
+    return selection({ mobile: false, lintOnly, trpcOnly: false, catalogs, forceFull: false });
+  }
   const projected = affected.without_reader_edge;
   const projectedValid =
     typeof projected === 'object' &&
@@ -470,13 +508,13 @@ function selectMobile({ policyRoot, changedFiles, affected, baseSha, event, effe
     Array.isArray(projected.packages) &&
     Array.isArray(projected.test_only_packages);
   if (!projectedValid) {
-    return { mobile: true, lintOnly, trpcOnly: false, catalogs, forceFull: false };
+    return selection({ mobile: true, lintOnly, trpcOnly: false, catalogs, forceFull: false });
   }
   const trpcOnly =
     projected.full !== true &&
     !projected.packages.includes('kilo-app') &&
     !projected.test_only_packages.includes('kilo-app');
-  return { mobile: true, lintOnly, trpcOnly, catalogs, forceFull: false };
+  return selection({ mobile: true, lintOnly, trpcOnly, catalogs, forceFull: false });
 }
 
 function selectCatalog({
@@ -1041,6 +1079,41 @@ function makeMobileTask(row, addTask, mobile) {
     addTask({ ...base, input });
     return;
   }
+  const relatedMatch = /^mobile-test-related-(\d+)\/(\d+)$/.exec(suffix);
+  if (relatedMatch) {
+    const shard = Number(relatedMatch[1]);
+    const total = Number(relatedMatch[2]);
+    if (shard < 1 || total !== MOBILE_RELATED_SHARD_COUNT || shard > total) {
+      fail(`invalid related mobile test shard obligation ${id}`);
+    }
+    const files =
+      mobile?.testMode === 'related' && Array.isArray(mobile.testFiles) ? mobile.testFiles : [];
+    if (files.length === 0) {
+      fail(`related mobile test shard obligation ${id} has no related test files`);
+    }
+    for (const file of files) {
+      if (
+        typeof file !== 'string' ||
+        !MOBILE_RELATED_SOURCE_FILE_RE.test(file) ||
+        !SAFE_PATH_RE.test(file) ||
+        file.split('/').includes('..')
+      ) {
+        fail(`related mobile test file ${String(file)} is invalid`);
+      }
+    }
+    addTask({
+      ...base,
+      timeoutSeconds: TIMEOUT_SECONDS.mobileTest,
+      input: {
+        kind: 'mobile-test-shard',
+        mode: 'related',
+        files,
+        shard,
+        total,
+      },
+    });
+    return;
+  }
   const match = /^mobile-test-(\d+)\/(\d+)$/.exec(suffix);
   if (!match) fail(`unknown mobile obligation ${id}`);
   const shard = Number(match[1]);
@@ -1166,6 +1239,7 @@ export function buildNativePlan(rawInput, options = {}) {
     affected,
     baseSha: baseSha ?? '',
     event: input.event,
+    baseValid,
     effectiveFull,
   });
   const mobile =
@@ -1445,6 +1519,36 @@ export function validateNativePlan(plan) {
           (task.input.mode === 'related' && shardTotal > MAX_RELATED_WEB_SHARDS)
         ) {
           problems.push(`task ${task.key} has invalid web-test-shard shard ${shard}/${shardTotal}`);
+        }
+      }
+      if (task.input.kind === 'mobile-test-shard') {
+        const { shard, total, mode, files } = task.input;
+        const filesValid =
+          files === undefined ||
+          (Array.isArray(files) &&
+            files.length >= 1 &&
+            files.length <= MOBILE_RELATED_MAX_FILES &&
+            files.every(
+              file =>
+                typeof file === 'string' &&
+                MOBILE_RELATED_SOURCE_FILE_RE.test(file) &&
+                SAFE_PATH_RE.test(file) &&
+                !file.split('/').includes('..')
+            ));
+        if (
+          !Number.isInteger(shard) ||
+          !Number.isInteger(total) ||
+          total < 1 ||
+          shard < 1 ||
+          shard > total ||
+          !filesValid ||
+          (mode === 'related'
+            ? total !== MOBILE_RELATED_SHARD_COUNT || files === undefined
+            : mode === 'full'
+              ? files !== undefined
+              : mode !== undefined)
+        ) {
+          problems.push(`task ${task.key} has invalid mobile-test-shard shard ${shard}/${total}`);
         }
       }
     }

@@ -36,6 +36,8 @@ import {
   DB_SUITES,
   EXTENSION_IDENTITIES,
   MOBILE_IDENTITIES,
+  MOBILE_RELATED_MAX_FILES,
+  MOBILE_RELATED_SHARD_COUNT,
   SCRIPT_SHARDS,
 } from './full-inventory.mjs';
 import {
@@ -314,6 +316,8 @@ function validateWorkspaceRows(value, name = 'workspaceRows') {
   return value;
 }
 
+const MOBILE_RELATED_FILE_RE = /^apps\/mobile\/src\/.+\.(?:ts|tsx|js|jsx)$/;
+
 function validateMobile(value) {
   if (value === undefined) return null;
   const mobile = requireObject(value, 'mobile');
@@ -322,6 +326,25 @@ function validateMobile(value) {
   }
   if (mobile.typesChanged !== undefined) {
     requireBoolean(mobile.typesChanged, 'mobile.typesChanged');
+  }
+  if (mobile.testMode !== undefined) {
+    if (mobile.testMode !== 'related') {
+      fail('mobile.testMode must be "related" when supplied');
+    }
+    if (
+      !Array.isArray(mobile.testFiles) ||
+      mobile.testFiles.length === 0 ||
+      mobile.testFiles.length > MOBILE_RELATED_MAX_FILES
+    ) {
+      fail(`mobile.testFiles must hold 1..${MOBILE_RELATED_MAX_FILES} files`);
+    }
+    for (const [index, file] of mobile.testFiles.entries()) {
+      if (typeof file !== 'string' || !MOBILE_RELATED_FILE_RE.test(file)) {
+        fail(`mobile.testFiles[${index}] must be a source file under apps/mobile/src`);
+      }
+    }
+  } else if (mobile.testFiles !== undefined) {
+    fail('mobile.testFiles requires mobile.testMode="related"');
   }
   return mobile;
 }
@@ -620,8 +643,14 @@ function mobileRows({ mobile, full }) {
     if (!mobile.trpcOnly) add('i18n-leftover');
     add('check-unused');
     if (!mobile.lintOnly && !mobile.trpcOnly) {
-      for (const identity of MOBILE_IDENTITIES) {
-        if (identity.startsWith('mobile-test-')) add(identity);
+      if (!full && mobile.testMode === 'related') {
+        for (let shard = 1; shard <= MOBILE_RELATED_SHARD_COUNT; shard += 1) {
+          add(`mobile-test-related-${shard}/${MOBILE_RELATED_SHARD_COUNT}`);
+        }
+      } else {
+        for (const identity of MOBILE_IDENTITIES) {
+          if (identity.startsWith('mobile-test-')) add(identity);
+        }
       }
     }
   }

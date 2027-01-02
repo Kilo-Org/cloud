@@ -49,6 +49,10 @@ export const WIRING_SHARDS = Array.from(
 
 export const MOBILE_SHARDS = Array.from({ length: 24 }, (_value, index) => index + 1);
 
+export const MOBILE_RELATED_SHARD_COUNT = 4;
+
+export const MOBILE_RELATED_MAX_FILES = 20;
+
 export const EXTENSION_SHARDS = [1, 2, 3, 4];
 
 export const MOBILE_JOBS = [

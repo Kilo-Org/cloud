@@ -7,6 +7,19 @@
  */
 const SLAB_BYTES = 64 * 1024;
 
+export type CappedReadFailureReason = 'too_large' | 'invalid_chunk';
+
+/** A capped read failed because the body was too large or produced a non-byte chunk. */
+export class CappedReadError extends Error {
+  override name = 'CappedReadError';
+  readonly reason: CappedReadFailureReason;
+
+  constructor(reason: CappedReadFailureReason, message: string) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
 export async function readCapped(
   response: Response,
   limit: number,
@@ -27,18 +40,27 @@ export async function readCapped(
       const { done, value } = await reader.read();
       if (signal?.aborted) throw new Error('response body read aborted');
       if (done) break;
-      if (value.byteLength === 0) continue;
-      size += value.byteLength;
-      if (size > limit) throw new Error(`response body exceeds ${limit} bytes`);
+      const chunk: unknown = value;
+      if (!(chunk instanceof Uint8Array)) {
+        throw new CappedReadError(
+          'invalid_chunk',
+          'Stream produced a chunk that is not a Uint8Array'
+        );
+      }
+      if (chunk.byteLength === 0) continue;
+      size += chunk.byteLength;
+      if (size > limit) {
+        throw new CappedReadError('too_large', `response body exceeds ${limit} bytes`);
+      }
       let offset = 0;
-      while (offset < value.byteLength) {
+      while (offset < chunk.byteLength) {
         let slab = slabs[slabs.length - 1];
         if (slab === undefined || slab.used === slab.bytes.byteLength) {
           slab = { bytes: new Uint8Array(Math.min(SLAB_BYTES, limit)), used: 0 };
           slabs.push(slab);
         }
-        const count = Math.min(slab.bytes.byteLength - slab.used, value.byteLength - offset);
-        slab.bytes.set(value.subarray(offset, offset + count), slab.used);
+        const count = Math.min(slab.bytes.byteLength - slab.used, chunk.byteLength - offset);
+        slab.bytes.set(chunk.subarray(offset, offset + count), slab.used);
         slab.used += count;
         offset += count;
       }

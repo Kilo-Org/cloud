@@ -4,6 +4,7 @@ import {
   UTS_RUNTIME_DELEGATION_ACTOR,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
+import { CappedReadError, readCapped } from './read-capped';
 import { UtsScopeSchema } from './token';
 
 /**
@@ -83,3 +84,84 @@ export const TokenExchangeSlowDownSchema = z.strictObject({
   limit: z.enum(['subject', 'caller']),
 });
 export type TokenExchangeSlowDown = z.infer<typeof TokenExchangeSlowDownSchema>;
+
+/** Bound on a token-endpoint answer; a token response is far smaller. */
+export const UTS_TOKEN_RESPONSE_MAX_BYTES = 16_384;
+
+/** Used when a token-endpoint refusal carries no usable `Retry-After`. */
+export const UTS_TOKEN_DEFAULT_RETRY_AFTER_SECONDS = 5;
+
+/** The longest `Retry-After` a token-endpoint refusal may carry. */
+export const UTS_TOKEN_MAX_RETRY_AFTER_SECONDS = 3_600;
+
+/** The longest `Retry-After` a `429 slow_down` answer may carry: its limiter window. */
+export const UTS_TOKEN_SLOW_DOWN_MAX_RETRY_AFTER_SECONDS = 60;
+
+/** The RFC 6749 error codes of the contract; any other value is logged as `other`. */
+export const UTS_TOKEN_EXCHANGE_ERROR_CODES = [
+  'invalid_request',
+  'invalid_client',
+  'invalid_grant',
+  'invalid_scope',
+  'invalid_target',
+  'temporarily_unavailable',
+  'slow_down',
+] as const;
+export type UtsTokenExchangeErrorCode = (typeof UTS_TOKEN_EXCHANGE_ERROR_CODES)[number];
+
+/** The contract error code in a token-endpoint body, or `other` when absent or unrecognized. */
+export function utsTokenExchangeErrorCode(body: unknown): UtsTokenExchangeErrorCode | 'other' {
+  if (typeof body !== 'object' || body === null || !('error' in body)) return 'other';
+  const found = UTS_TOKEN_EXCHANGE_ERROR_CODES.find(code => code === body.error);
+  return found ?? 'other';
+}
+
+/**
+ * The bounded `Retry-After` wait in seconds: the default when the header is absent or invalid,
+ * otherwise the valid value clamped to `[1, max]`.
+ */
+export function utsTokenRetryAfterSeconds(
+  header: string | null,
+  max: number = UTS_TOKEN_MAX_RETRY_AFTER_SECONDS
+): number {
+  if (header === null || !/^\d{1,9}$/.test(header)) {
+    return UTS_TOKEN_DEFAULT_RETRY_AFTER_SECONDS;
+  }
+  return Math.min(Math.max(Number(header), 1), max);
+}
+
+export type UtsTokenResponseBody =
+  | { ok: true; body: unknown }
+  | { ok: false; reason: 'too_large' | 'invalid_chunk' | 'read_error' };
+
+/**
+ * The parsed body of a bounded token-endpoint answer. An oversized body is cancelled before
+ * reading (declared length) or as soon as it passes the cap, a non-byte chunk or broken stream is
+ * classified separately, and an empty or malformed JSON body becomes `null`. Never throws.
+ */
+export async function readUtsTokenResponseBody(
+  response: Response,
+  maxBytes: number = UTS_TOKEN_RESPONSE_MAX_BYTES
+): Promise<UtsTokenResponseBody> {
+  const declared = response.headers.get('content-length');
+  if (declared !== null) {
+    const declaredBytes = Number(declared);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      await response.body?.cancel().catch(() => undefined);
+      return { ok: false, reason: 'too_large' };
+    }
+  }
+  try {
+    const bytes = await readCapped(response, maxBytes);
+    const text = new TextDecoder().decode(bytes);
+    if (text.length === 0) return { ok: true, body: null };
+    try {
+      return { ok: true, body: JSON.parse(text) };
+    } catch {
+      return { ok: true, body: null };
+    }
+  } catch (error) {
+    if (error instanceof CappedReadError) return { ok: false, reason: error.reason };
+    return { ok: false, reason: 'read_error' };
+  }
+}

@@ -189,6 +189,31 @@ describe('createRuntimeDelegation', () => {
     expect(down).toEqual({ status: 'refused', reason: 'unavailable' });
   });
 
+  it('bounds a slow_down Retry-After to the limiter window and defaults invalid headers', async () => {
+    for (const [header, expected] of [
+      ['999999999', 60],
+      ['soon', 5],
+    ] as const) {
+      const result = await createRuntimeDelegation(
+        call(
+          vi.fn<typeof fetch>(async () =>
+            jsonResponse({ error: 'slow_down', limit: 'caller' }, 429, { 'retry-after': header })
+          )
+        ),
+        {
+          subjectToken: 'grant',
+          deadlineSeconds: 1_800_000_000,
+          signal: new AbortController().signal,
+        }
+      );
+      expect(result).toEqual({
+        status: 'refused',
+        reason: 'slow_down',
+        retryAfterSeconds: expected,
+      });
+    }
+  });
+
   it('never calls the issuer without a Worker caller token', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse(issued));
     const result = await createRuntimeDelegation(

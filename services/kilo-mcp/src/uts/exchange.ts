@@ -2,19 +2,20 @@ import {
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_ENDPOINTS,
   UTS_GRANT_TYPES,
+  UTS_TOKEN_DEFAULT_RETRY_AFTER_SECONDS,
   UTS_TOKEN_EXCHANGE_TARGET_PARAM,
   UTS_TOKEN_PATH,
+  UTS_TOKEN_SLOW_DOWN_MAX_RETRY_AFTER_SECONDS,
   TokenExchangeResponseSchema,
   TokenExchangeSlowDownSchema,
   UtsProcedureTargetSchema,
+  readUtsTokenResponseBody,
   resourceOriginOf,
+  utsTokenExchangeErrorCode,
+  utsTokenRetryAfterSeconds,
   type UtsEnvironment,
+  type UtsTokenExchangeErrorCode,
 } from '@kilocode/uts-contracts';
-import {
-  exceedsDeclaredContentLength,
-  NonByteStreamChunkError,
-  readBoundedReaderBytes,
-} from '../bounded-body';
 import {
   delegatedApiScope,
   type KiloApiDelegation,
@@ -23,11 +24,6 @@ import {
 
 // Only the deployment's UTS issuer gets the MCP subject token. The exchange uses a
 // separate STS caller token and lets UTS carry the subject's tenant into the result.
-/** Bound on an exchange answer; a token response is far smaller. */
-const EXCHANGE_RESPONSE_MAX_BYTES = 16_384;
-/** Used when a 503 carries no usable `Retry-After`. */
-const DEFAULT_RETRY_AFTER_SECONDS = 5;
-const MAX_RETRY_AFTER_SECONDS = 3_600;
 
 export type ExchangeCallerToken = (
   signal: AbortSignal
@@ -44,61 +40,10 @@ export type UtsTokenExchangeOptions = {
   fetch?: typeof fetch;
 };
 
-/** The RFC 6749 error codes of the contract; any other value is logged as `other`. */
-const CONTRACT_ERRORS = [
-  'invalid_request',
-  'invalid_client',
-  'invalid_grant',
-  'invalid_scope',
-  'invalid_target',
-  'temporarily_unavailable',
-  'slow_down',
-] as const;
-type ContractError = (typeof CONTRACT_ERRORS)[number];
-
-function contractError(body: unknown): ContractError | 'other' {
-  if (typeof body !== 'object' || body === null || !('error' in body)) return 'other';
-  const found = CONTRACT_ERRORS.find(code => code === body.error);
-  return found ?? 'other';
-}
-
-/** The body as text, or null when it is over `max` bytes (the rest is cancelled, never read). */
-async function boundedText(response: Response, max: number): Promise<string | null> {
-  if (exceedsDeclaredContentLength(response.headers, max)) {
-    await response.body?.cancel();
-    return null;
-  }
-  if (response.body === null) return '';
-  const reader = response.body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
-  const read = await readBoundedReaderBytes(reader, max);
-  if (!read.ok) {
-    if (read.reason === 'too_large') return null;
-    if (read.error instanceof NonByteStreamChunkError) return null;
-    throw read.error;
-  }
-  return new TextDecoder().decode(read.bytes);
-}
-
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-
-function retryAfterSeconds(header: string | null): number {
-  if (header === null || !/^\d{1,9}$/.test(header)) return DEFAULT_RETRY_AFTER_SECONDS;
-  return Math.min(Math.max(Number(header), 1), MAX_RETRY_AFTER_SECONDS);
-}
-
-/** The longest `Retry-After` a contract 429 carries: its limiter window. */
-const SLOW_DOWN_MAX_RETRY_AFTER_SECONDS = 60;
-
 /** Logs the status and the contract's error code only: never a token, a body or a description. */
 function failed(
   status: number | null,
-  error: ContractError | 'other' | 'caller_denied'
+  error: UtsTokenExchangeErrorCode | 'other' | 'caller_denied'
 ): KiloApiDelegationResult {
   console.error(JSON.stringify({ event: 'kilo_mcp.exchange.failed', status, error }));
   return { status: 'failed' };
@@ -146,9 +91,17 @@ export function createUtsTokenExchange(options: UtsTokenExchangeOptions): KiloAp
       signal,
     });
 
-    const text = await boundedText(response, EXCHANGE_RESPONSE_MAX_BYTES);
-    if (text === null) return failed(response.status, 'other');
-    const parsed = parseJson(text);
+    const read = await readUtsTokenResponseBody(response);
+    if (!read.ok) {
+      if (read.reason === 'read_error') {
+        return {
+          status: 'unavailable',
+          retryAfterSeconds: UTS_TOKEN_DEFAULT_RETRY_AFTER_SECONDS,
+        };
+      }
+      return failed(response.status, 'other');
+    }
+    const parsed = read.body;
 
     if (response.status === 200) {
       const success = TokenExchangeResponseSchema.safeParse(parsed);
@@ -164,16 +117,16 @@ export function createUtsTokenExchange(options: UtsTokenExchangeOptions): KiloAp
     if (response.status === 503) {
       return {
         status: 'unavailable',
-        retryAfterSeconds: retryAfterSeconds(response.headers.get('retry-after')),
+        retryAfterSeconds: utsTokenRetryAfterSeconds(response.headers.get('retry-after')),
       };
     }
-    const error = contractError(parsed);
+    const error = utsTokenExchangeErrorCode(parsed);
     // Only a valid slow-down response can pause a subject or the isolate.
     if (response.status === 429) {
       const limited = TokenExchangeSlowDownSchema.safeParse(parsed);
       const retryAfter = response.headers.get('retry-after');
       const wait = retryAfter !== null && /^\d{1,2}$/.test(retryAfter) ? Number(retryAfter) : 0;
-      if (!limited.success || wait < 1 || wait > SLOW_DOWN_MAX_RETRY_AFTER_SECONDS) {
+      if (!limited.success || wait < 1 || wait > UTS_TOKEN_SLOW_DOWN_MAX_RETRY_AFTER_SECONDS) {
         return failed(429, error);
       }
       return limited.data.limit === 'subject'

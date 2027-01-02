@@ -15,10 +15,15 @@ import {
   UTS_RUNTIME_DELEGATION_MAX_SECONDS,
   UTS_RUNTIME_DELEGATION_PATHS,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
+  UTS_TOKEN_DEFAULT_RETRY_AFTER_SECONDS,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UTS_TOKEN_PATH,
+  UTS_TOKEN_SLOW_DOWN_MAX_RETRY_AFTER_SECONDS,
   RuntimeDelegationRequestSchema,
+  readUtsTokenResponseBody,
   resourceOriginOf,
+  utsTokenExchangeErrorCode,
+  utsTokenRetryAfterSeconds,
   UtsEnvironmentSchema,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -93,10 +98,6 @@ export function runtimeDelegationCall(
 export function runtimeDelegationSignal(): AbortSignal {
   return AbortSignal.timeout(5_000);
 }
-
-/** A token answer is far smaller; anything larger is not the issuer's contract. */
-const DELEGATION_RESPONSE_MAX_BYTES = 16_384;
-const DEFAULT_RETRY_AFTER_SECONDS = 5;
 
 export type RuntimeDelegationEnv = StsBrokerEnv & {
   ENVIRONMENT?: string;
@@ -175,7 +176,10 @@ function workerCallerToken(
       }
       return {
         status: 'unavailable',
-        retryAfterSeconds: error instanceof ServiceTokenError ? (error.retryAfterSeconds ?? 5) : 5,
+        retryAfterSeconds:
+          error instanceof ServiceTokenError
+            ? (error.retryAfterSeconds ?? UTS_TOKEN_DEFAULT_RETRY_AFTER_SECONDS)
+            : UTS_TOKEN_DEFAULT_RETRY_AFTER_SECONDS,
       };
     }
   };
@@ -199,59 +203,13 @@ export function delegationCallerToken(
   return workerCallerToken(binding, UTS_RUNTIME_DELEGATION_STS_SCOPE, waitUntil, brokerProof);
 }
 
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-
 /**
  * The parsed body of a bounded answer: null when the body is larger than the delegation contract
  * allows, empty, or not JSON. Callers treat null as the contract's `invalid_response`.
  */
 export async function readBoundedJson(response: Response): Promise<unknown> {
-  const text = await boundedText(response);
-  return text === null ? null : parseJson(text);
-}
-
-async function boundedText(response: Response): Promise<string | null> {
-  const declared = Number(response.headers.get('content-length') ?? '0');
-  if (declared > DELEGATION_RESPONSE_MAX_BYTES) {
-    await response.body?.cancel().catch(() => undefined);
-    return null;
-  }
-  if (response.body === null) return '';
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let bytes = 0;
-  let text = '';
-  try {
-    for (;;) {
-      const read = await reader.read();
-      if (read.done) return text + decoder.decode();
-      const chunk: unknown = read.value;
-      if (
-        !(chunk instanceof Uint8Array) ||
-        (bytes += chunk.byteLength) > DELEGATION_RESPONSE_MAX_BYTES
-      ) {
-        await reader.cancel().catch(() => undefined);
-        return null;
-      }
-      text += decoder.decode(chunk, { stream: true });
-    }
-  } catch {
-    return null;
-  } finally {
-    reader.releaseLock();
-  }
-}
-
-function retryAfterSeconds(header: string | null): number {
-  return header !== null && /^\d{1,9}$/.test(header)
-    ? Math.max(Number(header), 1)
-    : DEFAULT_RETRY_AFTER_SECONDS;
+  const result = await readUtsTokenResponseBody(response);
+  return result.ok ? result.body : null;
 }
 
 /**
@@ -259,8 +217,7 @@ function retryAfterSeconds(header: string | null): number {
  * a 5xx, `invalid_response` otherwise. No body or description ever leaves this function.
  */
 function refusalFor(status: number, body: unknown): RuntimeDelegationResult {
-  const error =
-    typeof body === 'object' && body !== null && 'error' in body ? body.error : undefined;
+  const error = utsTokenExchangeErrorCode(body);
   if (status === 429 && error === 'slow_down') {
     return { status: 'refused', reason: 'slow_down' };
   }
@@ -278,7 +235,10 @@ function refusalForFailedCaller(caller: DelegationCallerTokenAnswer): RuntimeDel
     : {
         status: 'refused',
         reason: 'caller_unavailable',
-        retryAfterSeconds: caller.status === 'unavailable' ? caller.retryAfterSeconds : 5,
+        retryAfterSeconds:
+          caller.status === 'unavailable'
+            ? caller.retryAfterSeconds
+            : UTS_TOKEN_DEFAULT_RETRY_AFTER_SECONDS,
       };
 }
 
@@ -288,11 +248,11 @@ async function acquireCallerToken(
 ): Promise<DelegationCallerTokenAnswer> {
   const caller = await call.callerToken(signal).catch(() => ({
     status: 'unavailable' as const,
-    retryAfterSeconds: DEFAULT_RETRY_AFTER_SECONDS,
+    retryAfterSeconds: UTS_TOKEN_DEFAULT_RETRY_AFTER_SECONDS,
   }));
   if (caller.status !== 'ok') return caller;
   if (signal.aborted) {
-    return { status: 'unavailable', retryAfterSeconds: DEFAULT_RETRY_AFTER_SECONDS };
+    return { status: 'unavailable', retryAfterSeconds: UTS_TOKEN_DEFAULT_RETRY_AFTER_SECONDS };
   }
   return caller;
 }
@@ -338,12 +298,15 @@ async function settleDelegationAnswer(
     return {
       status: 'refused',
       reason: 'slow_down',
-      retryAfterSeconds: retryAfterSeconds(response.headers.get('retry-after')),
+      retryAfterSeconds: utsTokenRetryAfterSeconds(
+        response.headers.get('retry-after'),
+        UTS_TOKEN_SLOW_DOWN_MAX_RETRY_AFTER_SECONDS
+      ),
     };
   }
-  const text = await boundedText(response);
-  if (text === null) return { status: 'refused', reason: 'invalid_response' };
-  const body = parseJson(text);
+  const result = await readUtsTokenResponseBody(response);
+  if (!result.ok) return { status: 'refused', reason: 'invalid_response' };
+  const body = result.body;
   if (response.status !== 200) return refusalFor(response.status, body);
 
   const parsed = TokenExchangeResponseSchema.safeParse(body);
@@ -472,7 +435,10 @@ export async function revokeRuntimeDelegation(
   return response.status === 429
     ? {
         status: 'refused',
-        retryAfterSeconds: retryAfterSeconds(response.headers.get('retry-after')),
+        retryAfterSeconds: utsTokenRetryAfterSeconds(
+          response.headers.get('retry-after'),
+          UTS_TOKEN_SLOW_DOWN_MAX_RETRY_AFTER_SECONDS
+        ),
       }
     : { status: 'refused' };
 }

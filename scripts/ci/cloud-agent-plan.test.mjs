@@ -1206,7 +1206,7 @@ test('full expansion is unchanged', () => {
     'bun run build.ts --install-dir "$build_dir/bin"',
     "find src -name '*.test.ts' ! -name 'process.test.ts'",
     'awk -v shard="$SHARD" \'(NR - 1) % 8 == shard - 1\'',
-    'bun test --parallel=4 "${files[@]}"',
+    'TMPDIR="$file_tmp" bun test "$file"',
     '"$repo_root/scripts/ci/cloud-agent-plan.mjs" --validate-row "$row"',
   ]) {
     assert.ok(runnerScript.includes(command), `shared runner contains ${command}`);

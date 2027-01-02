@@ -213,6 +213,12 @@ export async function runCheckCi(options = {}) {
     platform = process.platform,
     spawnTaskkill = spawn,
   } = options;
+  if (!Number.isFinite(parallelism) || parallelism < 1) {
+    throw new RangeError(
+      `parallelism must be a positive finite number, got ${String(parallelism)}`
+    );
+  }
+  const limit = Math.max(1, Math.floor(parallelism));
   const state = createRunState({ graceMs, kill, platform, spawnTaskkill });
   const listeners = HANDLED_SIGNALS.map(signal => {
     const listener = () => state.abort({ kind: 'signal', signal });
@@ -230,18 +236,44 @@ export async function runCheckCi(options = {}) {
       name: task.name,
       dependsOn: [...(task.dependsOn ?? [])],
     }));
-    const order = new Map(plan.map((task, index) => [task.name, index]));
-    const dependents = new Map(plan.map(task => [task.name, []]));
-    for (const task of plan) {
-      if (order.size !== plan.length) {
+    const order = new Map();
+    for (const [index, task] of plan.entries()) {
+      if (order.has(task.name)) {
         throw new Error(`duplicate check task in plan: ${task.name}`);
+      }
+      order.set(task.name, index);
+    }
+    const dependents = new Map(plan.map(task => [task.name, []]));
+    const indegree = new Map();
+    for (const task of plan) {
+      if (new Set(task.dependsOn).size !== task.dependsOn.length) {
+        const duplicate = task.dependsOn.find(
+          (dependency, index) => task.dependsOn.indexOf(dependency) !== index
+        );
+        throw new Error(`duplicate dependency ${duplicate} for check task ${task.name}`);
       }
       for (const dependency of task.dependsOn) {
         if (!order.has(dependency)) {
           throw new Error(`unknown dependency ${dependency} for check task ${task.name}`);
         }
+        if (dependency === task.name) {
+          throw new Error(`check task ${task.name} cannot depend on itself`);
+        }
         dependents.get(dependency).push(task.name);
       }
+      indegree.set(task.name, task.dependsOn.length);
+    }
+    const topological = plan.filter(task => task.dependsOn.length === 0).map(task => task.name);
+    for (let index = 0; index < topological.length; index += 1) {
+      for (const dependent of dependents.get(topological[index])) {
+        const remaining = indegree.get(dependent) - 1;
+        indegree.set(dependent, remaining);
+        if (remaining === 0) topological.push(dependent);
+      }
+    }
+    if (topological.length !== plan.length) {
+      const cyclic = plan.filter(task => indegree.get(task.name) > 0).map(task => task.name);
+      throw new Error(`check plan has a dependency cycle: ${cyclic.join(', ')}`);
     }
     const completed = new Set();
     const priority = name => (plan[order.get(name)].dependsOn.length === 0 ? 1 : 0);
@@ -268,32 +300,55 @@ export async function runCheckCi(options = {}) {
       }
     };
     const spawnTask = taskRunner({ root, spawnProcess, state, platform });
+    const failure = (script, error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        script,
+        ok: false,
+        code: null,
+        signal: null,
+        error: message,
+        output: `${message}\n`,
+      };
+    };
+    const settleTask = (name, result) => {
+      running.delete(name);
+      try {
+        onResult(result);
+        if (!result.ok) {
+          if (failed === undefined) {
+            failed = result;
+            state.abort({ kind: 'failure', script: result.script });
+          }
+        } else {
+          completed.add(name);
+          for (const dependent of dependents.get(name)) {
+            const task = plan[order.get(dependent)];
+            if (task.dependsOn.every(dependency => completed.has(dependency))) {
+              ready.push(dependent);
+            }
+          }
+          ready.sort(byPriority);
+        }
+      } finally {
+        pump();
+      }
+    };
 
     const pump = () => {
-      while (!state.aborted && running.size < parallelism && ready.length > 0) {
+      while (!state.aborted && running.size < limit && ready.length > 0) {
         const name = ready.shift();
-        const promise = spawnTask(name);
+        let promise;
+        try {
+          promise = Promise.resolve(spawnTask(name));
+        } catch (error) {
+          promise = Promise.reject(error);
+        }
         running.set(name, promise);
-        promise.then(result => {
-          running.delete(name);
-          onResult(result);
-          if (!result.ok) {
-            if (failed === undefined) {
-              failed = result;
-              state.abort({ kind: 'failure', script: result.script });
-            }
-          } else {
-            completed.add(name);
-            for (const dependent of dependents.get(name)) {
-              const task = plan[order.get(dependent)];
-              if (task.dependsOn.every(dependency => completed.has(dependency))) {
-                ready.push(dependent);
-              }
-            }
-            ready.sort(byPriority);
-          }
-          pump();
-        });
+        promise.then(
+          result => settleTask(name, result),
+          error => settleTask(name, failure(name, error))
+        );
       }
       if (running.size === 0) {
         settleAll();

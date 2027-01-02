@@ -2709,7 +2709,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     '--shard="$SHARD/3"',
     "find src -name '*.test.ts' ! -name 'process.test.ts'",
     'awk -v shard="$SHARD" \'(NR - 1) % 8 == shard - 1\'',
-    'bun test --parallel=4 "${files[@]}"',
+    'TMPDIR="$file_tmp" bun test "$file"',
     'bun test ./src/control-plane/process.test.ts',
     'NODE_ENV=development pnpm drizzle migrate',
   ]) {
@@ -2806,6 +2806,9 @@ function writeCloudAgentStub(bin, name) {
     `#!/usr/bin/env bash
 set -u
 printf '%s\\t%s\\t%s\\n' "\${CLOUD_AGENT_LOGICAL_PART:-}" "$(basename "$0")" "$*" >> "$CLOUD_AGENT_CALLS"
+if [ -n "\${CLOUD_AGENT_TMPDIR_LOG:-}" ] && [ "$(basename "$0")" = "bun" ]; then
+  printf '%s\\t%s\\n' "\${CLOUD_AGENT_LOGICAL_PART:-}" "\${TMPDIR:-}" >> "$CLOUD_AGENT_TMPDIR_LOG"
+fi
 if [ -n "\${CLOUD_AGENT_FAIL_PART:-}" ] && [ "\${CLOUD_AGENT_LOGICAL_PART:-}" = "$CLOUD_AGENT_FAIL_PART" ]; then
   exit 3
 fi
@@ -2850,12 +2853,14 @@ function cloudAgentStepEnv(root, overrides = {}) {
   const started = join(root, 'started');
   const childPid = join(root, 'childpid');
   const grandchildPid = join(root, 'grandchildpid');
+  const tmpdirLog = join(root, 'tmpdirs');
   for (const [file, initial] of [
     [calls, ''],
     [summary, ''],
     [started, ''],
     [childPid, ''],
     [grandchildPid, ''],
+    [tmpdirLog, ''],
   ]) {
     if (!existsSync(file)) writeFileSync(file, initial);
   }
@@ -2865,6 +2870,7 @@ function cloudAgentStepEnv(root, overrides = {}) {
     started,
     childPid,
     grandchildPid,
+    tmpdirLog,
     env: {
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
@@ -2873,6 +2879,7 @@ function cloudAgentStepEnv(root, overrides = {}) {
       CLOUD_AGENT_HANG_STARTED: started,
       CLOUD_AGENT_CHILD_PID: childPid,
       CLOUD_AGENT_GRANDCHILD_PID: grandchildPid,
+      CLOUD_AGENT_TMPDIR_LOG: tmpdirLog,
       ...overrides,
     },
   };
@@ -2892,8 +2899,15 @@ function runCloudAgentStep({ row, root, env = {}, cwd = cloudAgentRepoRoot }) {
   const calls = existsSync(context.calls)
     ? readFileSync(context.calls, 'utf8').trim().split('\n').filter(Boolean)
     : [];
+  const tmpdirs = existsSync(context.tmpdirLog)
+    ? readFileSync(context.tmpdirLog, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => line.split('\t')[1] ?? '')
+    : [];
   const summary = existsSync(context.summary) ? readFileSync(context.summary, 'utf8') : '';
-  return { result, calls, summary, started: context.started };
+  return { result, calls, summary, started: context.started, tmpdirs };
 }
 
 function startCloudAgentRunnerStep(root, context) {
@@ -3045,12 +3059,19 @@ test('packed cloud-agent-next rows run every logical part with its original comm
       root,
     });
     assert.equal(run.result.status, 0, run.result.stderr);
-    assert.deepEqual(
-      run.calls,
-      [1, 3, 5].map(
-        shard => `wrapper-other-${shard}\tbun\ttest --parallel=4 ${shardFiles(shard).join(' ')}`
-      )
+    const expectedCalls = [1, 3, 5].flatMap(shard =>
+      shardFiles(shard).map(file => `wrapper-other-${shard}\tbun\ttest ${file}`)
     );
+    assert.deepEqual([...run.calls].sort(), [...expectedCalls].sort());
+    assert.equal(run.tmpdirs.length, expectedCalls.length);
+    assert.equal(
+      new Set(run.tmpdirs).size,
+      run.tmpdirs.length,
+      'each wrapper test file receives its own TMPDIR'
+    );
+    for (const dir of run.tmpdirs) {
+      assert.ok(dir !== '' && dir !== tmpdir(), `TMPDIR is a fresh directory, got ${dir}`);
+    }
     for (const shard of [1, 3, 5]) {
       assert.match(
         run.summary,
@@ -3297,8 +3318,10 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
       for (const call of run.calls) {
         const [logical, binary, rest] = call.split('\t');
         assert.equal(binary, 'bun');
-        assert.ok(rest.startsWith('test --parallel=4 '));
-        recordedByLogical.set(logical, rest.slice('test --parallel=4 '.length).split(' '));
+        assert.ok(rest.startsWith('test '));
+        const file = rest.slice('test '.length);
+        assert.ok(!file.includes(' '), `${file} runs alone`);
+        recordedByLogical.set(logical, [...(recordedByLogical.get(logical) ?? []), file]);
       }
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -3306,8 +3329,8 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
   }
   const seen = new Set();
   for (let shard = 1; shard <= 8; shard += 1) {
-    const files = recordedByLogical.get(`wrapper-other-${shard}`);
-    assert.deepEqual(files, expectedShards[shard - 1], `wrapper shard ${shard}`);
+    const files = [...(recordedByLogical.get(`wrapper-other-${shard}`) ?? [])].sort();
+    assert.deepEqual(files, [...expectedShards[shard - 1]].sort(), `wrapper shard ${shard}`);
     for (const file of files) {
       assert.equal(seen.has(file), false, `${file} appears in more than one shard`);
       seen.add(file);

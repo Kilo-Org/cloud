@@ -271,6 +271,85 @@ test('spawn errors report the error message instead of a null signal', async () 
   assert.match(out.read(), /--- broken: failed \(spawn pnpm ENOENT\) ---\nspawn pnpm ENOENT\n/);
 });
 
+test('synchronous spawn throws settle as a failed task', async () => {
+  const spawnProcess = () => {
+    throw new Error('spawn failed synchronously');
+  };
+  const out = writeCapture();
+  const result = await runCheckCi({
+    tasks: [{ name: 'broken', dependsOn: [] }],
+    parallelism: 1,
+    spawnProcess,
+    signalSource: signalSourceWith(),
+    write: out.write,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.failed.script, 'broken');
+  assert.equal(result.failed.error, 'spawn failed synchronously');
+  assert.match(
+    out.read(),
+    /--- broken: failed \(spawn failed synchronously\) ---\nspawn failed synchronously\n/
+  );
+});
+
+test('non-positive and non-finite parallelism is rejected before any task starts', async () => {
+  for (const parallelism of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    let spawned = 0;
+    const spawnProcess = () => {
+      spawned += 1;
+      throw new Error('must not spawn');
+    };
+    await assert.rejects(
+      runCheckCi({
+        tasks: [{ name: 'task', dependsOn: [] }],
+        parallelism,
+        spawnProcess,
+        signalSource: signalSourceWith(),
+        write: () => {},
+      }),
+      RangeError
+    );
+    assert.equal(spawned, 0);
+  }
+});
+
+test('check plan rejects duplicate dependencies, self-dependencies, and cycles', async () => {
+  const cases = [
+    {
+      tasks: [
+        { name: 'a', dependsOn: ['b', 'b'] },
+        { name: 'b', dependsOn: [] },
+      ],
+      message: /duplicate dependency b for check task a/,
+    },
+    {
+      tasks: [{ name: 'a', dependsOn: ['a'] }],
+      message: /check task a cannot depend on itself/,
+    },
+    {
+      tasks: [
+        { name: 'a', dependsOn: ['b'] },
+        { name: 'b', dependsOn: ['a'] },
+      ],
+      message: /dependency cycle: a, b/,
+    },
+  ];
+  for (const { tasks, message } of cases) {
+    await assert.rejects(
+      runCheckCi({
+        tasks,
+        parallelism: 1,
+        spawnProcess: () => {
+          throw new Error('must not spawn');
+        },
+        signalSource: signalSourceWith(),
+        write: () => {},
+      }),
+      message
+    );
+  }
+});
+
 test(
   'real detached child process group is killed on POSIX',
   { skip: process.platform === 'win32' },

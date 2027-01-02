@@ -1363,6 +1363,15 @@
       }
     },
     {
+      // Push catalogs load lazily through literal `require` calls so Metro,
+      // esbuild/Wrangler, and Node/Vitest resolve them without changing the
+      // public synchronous translation API.
+      "files": ["packages/notifications/src/i18n.ts"],
+      "rules": {
+        "@typescript-eslint/no-require-imports": "off"
+      }
+    },
+    {
       "files": ["**/*.test.ts", "**/*.test.tsx", "**/__tests__/**/*.ts", "**/__tests__/**/*.tsx"],
       // Tests assert on untyped fixtures, so this override turns off only the
       // checks that fixture typing trips: the `any` annotation and `any`-flow

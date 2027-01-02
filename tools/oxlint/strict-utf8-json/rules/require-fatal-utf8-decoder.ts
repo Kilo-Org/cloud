@@ -10,6 +10,15 @@ const UTF8_ENCODING_LABELS = new Set([
 ]);
 
 type DecoderStatus = 'nonfatal' | 'safe' | 'other';
+type TaintedJsonSource = 'text-decoder' | 'buffer' | null;
+
+const BUFFER_FACTORY_METHODS = new Set([
+  'from',
+  'concat',
+  'alloc',
+  'allocUnsafe',
+  'allocUnsafeSlow',
+]);
 
 function unwrap(expression: ESTree.Expression): ESTree.Expression {
   let current = expression;
@@ -71,18 +80,30 @@ function hasAnalyzableLocalDefinition(variable: Variable): boolean {
   );
 }
 
-function variableInitializers(variable: Variable): ESTree.Expression[] {
-  const initializers: ESTree.Expression[] = [];
+function variableValues(variable: Variable): ESTree.Expression[] {
+  const values: ESTree.Expression[] = [];
   for (const definition of variable.defs) {
     if (
       definition.type === 'Variable' &&
       definition.node.type === 'VariableDeclarator' &&
       definition.node.init !== null
     ) {
-      initializers.push(definition.node.init);
+      values.push(definition.node.init);
     }
   }
-  return initializers;
+  for (const reference of variable.references) {
+    if (!reference.isWrite() || reference.init) continue;
+    const identifier = reference.identifier as ESTree.Node;
+    const parent = identifier.parent;
+    if (
+      parent?.type === 'AssignmentExpression' &&
+      parent.operator === '=' &&
+      parent.left === identifier
+    ) {
+      values.push(parent.right);
+    }
+  }
+  return values;
 }
 
 function isTrueLiteral(expression: ESTree.Expression | ESTree.Pattern): boolean {
@@ -111,7 +132,7 @@ function encodingIsUtf8(
     if (variable === null || !hasAnalyzableLocalDefinition(variable)) return null;
     if (seen.has(variable)) return null;
     seen.add(variable);
-    const initializers = variableInitializers(variable);
+    const initializers = variableValues(variable);
     if (initializers.length === 0) return null;
     const results = initializers.map(initializer =>
       encodingIsUtf8(sourceCode, initializer, new Set(seen))
@@ -156,7 +177,7 @@ function optionsHaveFatalTrue(
     if (variable === null || !hasAnalyzableLocalDefinition(variable)) return false;
     if (seen.has(variable)) return false;
     seen.add(variable);
-    const initializers = variableInitializers(variable);
+    const initializers = variableValues(variable);
     return (
       initializers.length > 0 &&
       initializers.every(initializer =>
@@ -214,7 +235,7 @@ function decoderStatus(
     if (variable === null || !hasAnalyzableLocalDefinition(variable)) return 'other';
     if (seen.has(variable)) return 'other';
     seen.add(variable);
-    const initializers = variableInitializers(variable);
+    const initializers = variableValues(variable);
     if (initializers.length === 0) return 'other';
     const statuses = initializers.map(initializer =>
       decoderStatus(sourceCode, initializer, new Set(seen))
@@ -235,42 +256,178 @@ function isTaintedDecodeCall(
   return decoderStatus(sourceCode, callee.object as ESTree.Expression, seen) === 'nonfatal';
 }
 
-function taintedJsonText(
+function isBufferObject(expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'Identifier') return target.name === 'Buffer';
+  if (target.type !== 'MemberExpression') return false;
+  if (memberPropertyName(target) !== 'Buffer') return false;
+  const object = unwrap(target.object as ESTree.Expression);
+  return object.type === 'Identifier' && object.name === 'globalThis';
+}
+
+function isBufferFactoryCall(expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  if (target.type !== 'CallExpression') return false;
+  const callee = unwrap(target.callee);
+  if (callee.type !== 'MemberExpression') return false;
+  const method = memberPropertyName(callee);
+  if (method === null || !BUFFER_FACTORY_METHODS.has(method)) return false;
+  return isBufferObject(callee.object as ESTree.Expression);
+}
+
+function isBufferExpression(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
   seen: Set<Variable>
 ): boolean {
   const target = unwrap(expression);
   switch (target.type) {
+    case 'CallExpression': {
+      if (isBufferFactoryCall(target)) return true;
+      const callee = unwrap(target.callee);
+      if (callee.type !== 'MemberExpression') return false;
+      const method = memberPropertyName(callee);
+      if (method !== 'subarray' && method !== 'slice') return false;
+      return isBufferExpression(sourceCode, callee.object as ESTree.Expression, seen);
+    }
     case 'Identifier': {
       const variable = resolveVariable(sourceCode, target);
       if (variable === null || !hasAnalyzableLocalDefinition(variable)) return false;
       if (seen.has(variable)) return false;
       seen.add(variable);
-      return variableInitializers(variable).some(initializer =>
-        taintedJsonText(sourceCode, initializer, new Set(seen))
+      const values = variableValues(variable);
+      return (
+        values.length > 0 &&
+        values.every(value => isBufferExpression(sourceCode, value, new Set(seen)))
       );
     }
-    case 'CallExpression':
-      return isTaintedDecodeCall(sourceCode, target, seen);
     case 'ConditionalExpression':
       return (
-        taintedJsonText(sourceCode, target.consequent, new Set(seen)) ||
-        taintedJsonText(sourceCode, target.alternate, new Set(seen))
+        isBufferExpression(sourceCode, target.consequent, new Set(seen)) &&
+        isBufferExpression(sourceCode, target.alternate, new Set(seen))
       );
     case 'LogicalExpression':
       return (
-        taintedJsonText(sourceCode, target.left, new Set(seen)) ||
-        taintedJsonText(sourceCode, target.right, new Set(seen))
+        isBufferExpression(sourceCode, target.left, new Set(seen)) &&
+        isBufferExpression(sourceCode, target.right, new Set(seen))
       );
     case 'SequenceExpression': {
       const last = target.expressions[target.expressions.length - 1];
-      return last !== undefined && taintedJsonText(sourceCode, last, new Set(seen));
+      return last !== undefined && isBufferExpression(sourceCode, last, new Set(seen));
     }
     case 'AwaitExpression':
-      return taintedJsonText(sourceCode, target.argument, new Set(seen));
+      return isBufferExpression(sourceCode, target.argument, new Set(seen));
     default:
       return false;
+  }
+}
+
+function isExplicitUtf8Label(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  seen: Set<Variable>
+): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'Literal') {
+    return typeof target.value === 'string' && isUtf8Label(target.value);
+  }
+  if (target.type === 'UnaryExpression' && target.operator === 'void') return false;
+  if (target.type === 'Identifier') {
+    if (target.name === 'undefined') return false;
+    const variable = resolveVariable(sourceCode, target);
+    if (variable === null || !hasAnalyzableLocalDefinition(variable)) return false;
+    if (seen.has(variable)) return false;
+    seen.add(variable);
+    const values = variableValues(variable);
+    return (
+      values.length > 0 &&
+      values.every(value => isExplicitUtf8Label(sourceCode, value, new Set(seen)))
+    );
+  }
+  return false;
+}
+
+function isUndefinedEncoding(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  seen: Set<Variable>
+): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'Identifier') {
+    if (target.name === 'undefined') return true;
+    const variable = resolveVariable(sourceCode, target);
+    if (variable === null || !hasAnalyzableLocalDefinition(variable)) return false;
+    if (seen.has(variable)) return false;
+    seen.add(variable);
+    const values = variableValues(variable);
+    return (
+      values.length > 0 &&
+      values.every(value => isUndefinedEncoding(sourceCode, value, new Set(seen)))
+    );
+  }
+  return target.type === 'UnaryExpression' && target.operator === 'void';
+}
+
+function isTaintedBufferToStringCall(
+  sourceCode: SourceCode,
+  node: ESTree.CallExpression,
+  seen: Set<Variable>
+): boolean {
+  const callee = unwrap(node.callee);
+  if (callee.type !== 'MemberExpression') return false;
+  if (memberPropertyName(callee) !== 'toString') return false;
+  const encodingArgument = node.arguments[0];
+  if (encodingArgument === undefined) {
+    return isBufferExpression(sourceCode, callee.object as ESTree.Expression, seen);
+  }
+  if (encodingArgument.type === 'SpreadElement') return false;
+  if (isExplicitUtf8Label(sourceCode, encodingArgument, new Set())) return true;
+  if (isUndefinedEncoding(sourceCode, encodingArgument, new Set())) {
+    return isBufferExpression(sourceCode, callee.object as ESTree.Expression, seen);
+  }
+  return false;
+}
+
+function taintedJsonSource(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  seen: Set<Variable>
+): TaintedJsonSource {
+  const target = unwrap(expression);
+  switch (target.type) {
+    case 'Identifier': {
+      const variable = resolveVariable(sourceCode, target);
+      if (variable === null || !hasAnalyzableLocalDefinition(variable)) return null;
+      if (seen.has(variable)) return null;
+      seen.add(variable);
+      for (const value of variableValues(variable)) {
+        const source = taintedJsonSource(sourceCode, value, new Set(seen));
+        if (source !== null) return source;
+      }
+      return null;
+    }
+    case 'CallExpression':
+      if (isTaintedDecodeCall(sourceCode, target, seen)) return 'text-decoder';
+      if (isTaintedBufferToStringCall(sourceCode, target, seen)) return 'buffer';
+      return null;
+    case 'ConditionalExpression':
+      return (
+        taintedJsonSource(sourceCode, target.consequent, new Set(seen)) ??
+        taintedJsonSource(sourceCode, target.alternate, new Set(seen))
+      );
+    case 'LogicalExpression':
+      return (
+        taintedJsonSource(sourceCode, target.left, new Set(seen)) ??
+        taintedJsonSource(sourceCode, target.right, new Set(seen))
+      );
+    case 'SequenceExpression': {
+      const last = target.expressions[target.expressions.length - 1];
+      return last === undefined ? null : taintedJsonSource(sourceCode, last, new Set(seen));
+    }
+    case 'AwaitExpression':
+      return taintedJsonSource(sourceCode, target.argument, new Set(seen));
+    default:
+      return null;
   }
 }
 
@@ -293,20 +450,22 @@ function isJsonParseCallee(callee: ESTree.Expression): boolean {
 }
 
 /**
- * Require UTF-8 TextDecoder instances whose decoded output flows into JSON.parse()
- * to specify `{ fatal: true }` so malformed UTF-8 input is rejected instead of
- * silently parsed with U+FFFD replacement characters.
+ * Require UTF-8 TextDecoder instances and Buffer UTF-8 decoding whose output flows
+ * into JSON.parse() to reject malformed UTF-8 instead of silently replacing invalid
+ * bytes with U+FFFD.
  */
 export const requireFatalUtf8DecoderRule = defineRule({
   meta: {
     type: 'problem',
     docs: {
       description:
-        'Require UTF-8 TextDecoder instances that flow into JSON.parse() to specify { fatal: true } so invalid UTF-8 bytes are rejected instead of replaced with U+FFFD.',
+        'Require UTF-8 TextDecoder instances that flow into JSON.parse() to specify { fatal: true }, and reject Buffer UTF-8 toString() decoding before JSON.parse(), so invalid UTF-8 bytes are rejected instead of replaced with U+FFFD.',
     },
     messages: {
       requireFatalUtf8Decoder:
         'Decode UTF-8 bytes with new TextDecoder(..., { fatal: true }) before JSON.parse(); non-fatal decoding replaces invalid UTF-8 bytes with U+FFFD instead of rejecting malformed input.',
+      requireFatalBufferUtf8Decoder:
+        'Decode UTF-8 bytes with new TextDecoder(..., { fatal: true }).decode(...) or validate Buffer input before Buffer.prototype.toString() and JSON.parse(); Buffer.prototype.toString() replaces invalid UTF-8 bytes with U+FFFD instead of rejecting malformed input.',
     },
   },
   createOnce(context) {
@@ -315,8 +474,11 @@ export const requireFatalUtf8DecoderRule = defineRule({
         if (!isJsonParseCallee(node.callee)) return;
         const input = node.arguments[0];
         if (input === undefined || input.type === 'SpreadElement') return;
-        if (!taintedJsonText(context.sourceCode, input, new Set())) return;
-        context.report({ node, messageId: 'requireFatalUtf8Decoder' });
+        const source = taintedJsonSource(context.sourceCode, input, new Set());
+        if (source === null) return;
+        const messageId =
+          source === 'buffer' ? 'requireFatalBufferUtf8Decoder' : 'requireFatalUtf8Decoder';
+        context.report({ node, messageId });
       },
     };
   },

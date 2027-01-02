@@ -8,6 +8,7 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { mapWithConcurrency } from '@kilocode/web-shared/lib/map-with-concurrency';
 import {
   eq,
   and,
@@ -2382,25 +2383,6 @@ async function loadBatchFallbackCaches(
     rowsByKey.set(key, cacheRow as AssociatedPrCacheRow);
   }
   return rowsByKey;
-}
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  fn: (item: T, index: number) => Promise<R>
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-    while (true) {
-      const index = next++;
-      const item = items[index];
-      if (item === undefined) return;
-      results[index] = await fn(item, index);
-    }
-  });
-  await Promise.all(workers);
-  return results;
 }
 
 /**

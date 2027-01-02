@@ -20,6 +20,7 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq, gte, isNotNull, sql } from 'drizzle-orm';
 import * as z from 'zod';
+import { mapWithConcurrency } from '@kilocode/web-shared/lib/map-with-concurrency';
 import { grantCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
@@ -411,31 +412,6 @@ async function githubRequest(url: string, init?: RequestInit): Promise<Response>
   );
 }
 
-async function mapWithConcurrencyLimit<T, TResult>(
-  values: readonly T[],
-  limit: number,
-  mapper: (value: T) => Promise<TResult>
-): Promise<TResult[]> {
-  if (values.length === 0) return [];
-
-  const results: TResult[] = [];
-  let nextIndex = 0;
-
-  const workers = Array.from({ length: Math.min(limit, values.length) }, async () => {
-    for (;;) {
-      const currentIndex = nextIndex;
-      nextIndex += 1;
-      if (currentIndex >= values.length) return;
-      const value = values[currentIndex];
-      if (value === undefined) return;
-      results[currentIndex] = await mapper(value);
-    }
-  });
-
-  await Promise.all(workers);
-  return results;
-}
-
 async function getCurrentSyncCheckpoint(): Promise<string | null> {
   const row = await db.query.contributor_champion_sync_state.findFirst({
     where: eq(contributor_champion_sync_state.repo_full_name, REPO_FULL_NAME),
@@ -597,7 +573,7 @@ async function getPullRequestAuthorEmails(
     batches.push(pullRequests.slice(index, index + PR_COMMITS_GRAPHQL_BATCH_SIZE));
   }
 
-  const batchEmails = await mapWithConcurrencyLimit(batches, 4, batch =>
+  const batchEmails = await mapWithConcurrency(batches, 4, batch =>
     fetchPullRequestCommitAuthorBatch({ pullRequests: batch })
   );
   const emails = new Map<number, string | null>();

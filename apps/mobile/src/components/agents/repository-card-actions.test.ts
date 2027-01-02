@@ -94,7 +94,7 @@ describe('repositoryActionAccessibleLabel', () => {
           // A provider whose own connect phrase lost the brand would make the
           // name below skip it, so the phrase must name the provider itself.
           const phraseMentions =
-            phrase.toLocaleLowerCase().split(provider.toLocaleLowerCase()).length - 1;
+            phrase.toLocaleLowerCase('en').split(provider.toLocaleLowerCase('en')).length - 1;
           expect(phraseMentions, `${language} ${platform} connectTitle ${phrase}`).toBe(1);
           const label = repositoryActionAccessibleLabel({
             action,
@@ -104,7 +104,8 @@ describe('repositoryActionAccessibleLabel', () => {
           expect(label, where).not.toBe('');
           // The brands are not translated, so a case-insensitive count finds
           // every mention a screen reader would repeat.
-          const mentions = label.toLocaleLowerCase().split(provider.toLocaleLowerCase()).length - 1;
+          const mentions =
+            label.toLocaleLowerCase('en').split(provider.toLocaleLowerCase('en')).length - 1;
           expect(mentions, where).toBe(1);
         }
       }

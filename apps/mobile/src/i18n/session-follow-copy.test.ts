@@ -70,8 +70,10 @@ function trimEdges(value: string): string {
  * sentence does not already use.
  */
 function surfaceTerms(tag: SupportedLanguage): string[] {
-  const lockScreen = catalogValue(tag, 'notifications.liveActivitySubtitle')?.toLocaleLowerCase();
-  const notifications = catalogValue(tag, 'notifications.liveUpdateSubtitle')?.toLocaleLowerCase();
+  const lockScreenCopy = catalogValue(tag, 'notifications.liveActivitySubtitle');
+  const notificationsCopy = catalogValue(tag, 'notifications.liveUpdateSubtitle');
+  const lockScreen = lockScreenCopy?.toLocaleLowerCase(tag);
+  const notifications = notificationsCopy?.toLocaleLowerCase(tag);
   if (!lockScreen || !notifications) {
     return [];
   }
@@ -93,7 +95,7 @@ function surfaceTerms(tag: SupportedLanguage): string[] {
 function labelledSurfaces(tag: SupportedLanguage): string[] {
   const terms = surfaceTerms(tag);
   return FOLLOW_LABEL_KEYS.flatMap(key => {
-    const value = catalogValue(tag, key)?.toLocaleLowerCase();
+    const value = catalogValue(tag, key)?.toLocaleLowerCase(tag);
     const term =
       value === undefined ? undefined : terms.find(candidate => value.includes(candidate));
     return term === undefined ? [] : [`${key} repeats "${term}"`];

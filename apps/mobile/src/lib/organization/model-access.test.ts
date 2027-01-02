@@ -685,6 +685,13 @@ describe('matchesPreparedSearch', () => {
     }
   });
 
+  it('uses an explicit locale so stale memoized forms cannot survive a language switch', () => {
+    expect(prepareSearchQuery('I', 'tr').normalized).toBe('\u0131');
+    expect(prepareSearchFields(['\u0130stanbul'], 'tr')[0]?.lowered).toBe('istanbul');
+    expect(matchesSearch(['\u0130stanbul'], 'i', 'tr')).toBe(true);
+    expect(prepareSearchQuery('I', 'en').normalized).toBe('i');
+  });
+
   it('skips undefined fields but still matches everything for a blank query', () => {
     expect(prepareSearchFields([undefined])).toEqual([]);
     expect(matchesPreparedSearch(prepareSearchFields([undefined]), prepareSearchQuery('   '))).toBe(

@@ -117,7 +117,7 @@ function lowercaseForLocale(char: string, language: string): string {
       return 'i';
     }
   }
-  return language.length > 0 ? char.toLocaleLowerCase(language) : char.toLocaleLowerCase();
+  return language.length > 0 ? char.toLocaleLowerCase(language) : char.toLocaleLowerCase('en');
 }
 
 function transliterateSerbian(char: string): string {

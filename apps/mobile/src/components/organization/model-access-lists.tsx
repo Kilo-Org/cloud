@@ -292,11 +292,14 @@ export function ProviderAllowList({
     () =>
       providers.map(provider => ({
         provider,
-        fields: prepareSearchFields([provider, names[provider]]),
+        fields: prepareSearchFields([provider, names[provider]], activeI18n.language),
       })),
-    [names, providers]
+    [activeI18n.language, names, providers]
   );
-  const searchQuery = useMemo(() => prepareSearchQuery(search), [search]);
+  const searchQuery = useMemo(
+    () => prepareSearchQuery(search, activeI18n.language),
+    [activeI18n.language, search]
+  );
   const searchMatchedProviders = useMemo(
     () => searchableProviders.filter(row => matchesPreparedSearch(row.fields, searchQuery)),
     [searchQuery, searchableProviders]
@@ -586,16 +589,23 @@ export function ModelAllowList({
   onChange: (next: ModelAccessDraft) => void;
   disabled: boolean;
 }>) {
-  const { t } = useTranslation();
+  const { t, i18n: activeI18n } = useTranslation();
   const [search, setSearch] = useState('');
   const [deniedOnly, setDeniedOnly] = useState(false);
   const { frameStyle, measureFrame } = useTabScreenFrame();
   const enabled = useMemo(() => new Set(draft.modelAllowList), [draft.modelAllowList]);
   const searchableModels = useMemo(
-    () => models.map(model => ({ model, fields: prepareSearchFields([model.name, model.id]) })),
-    [models]
+    () =>
+      models.map(model => ({
+        model,
+        fields: prepareSearchFields([model.name, model.id], activeI18n.language),
+      })),
+    [activeI18n.language, models]
   );
-  const searchQuery = useMemo(() => prepareSearchQuery(search), [search]);
+  const searchQuery = useMemo(
+    () => prepareSearchQuery(search, activeI18n.language),
+    [activeI18n.language, search]
+  );
   const shown = useMemo(
     () =>
       searchableModels

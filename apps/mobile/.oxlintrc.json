@@ -104,6 +104,10 @@
       "specifier": "../../tools/oxlint/guarded-stream-cancel/index.ts"
     },
     {
+      "name": "mobile-locale-case",
+      "specifier": "../../tools/oxlint/mobile-locale-case/index.ts"
+    },
+    {
       "name": "mobile-single-push-route",
       "specifier": "../../tools/oxlint/mobile-single-push-route/index.ts"
     }
@@ -463,6 +467,7 @@
     "mobile-sync-external-store/require-stable-subscribe": "error",
     "no-json-stringify-equality/no-json-stringify-equality": "error",
     "guarded-stream-cancel/require-rejection-handling": "error",
+    "mobile-locale-case/require-explicit-locale": "error",
     "mobile-single-push-route/require-single-push-route": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],

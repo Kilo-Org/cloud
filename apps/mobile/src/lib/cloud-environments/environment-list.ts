@@ -34,7 +34,7 @@ function gitlabProjectPath(repoFullName: string, cloneUrl: string | null | undef
   }
   const segments = trimmed.split('/');
   const projectPath = segments.slice(-repoFullName.split('/').length).join('/');
-  return projectPath.toLocaleLowerCase() === repoFullName.toLocaleLowerCase()
+  return projectPath.toLocaleLowerCase('en') === repoFullName.toLocaleLowerCase('en')
     ? projectPath
     : repoFullName;
 }
@@ -49,14 +49,14 @@ function repositoryIdentity(
   } = {}
 ): RepositoryIdentity {
   if (platform === 'github') {
-    return { key: `github:${repoFullName.toLocaleLowerCase()}`, label: repoFullName };
+    return { key: `github:${repoFullName.toLocaleLowerCase('en')}`, label: repoFullName };
   }
   if (platform === 'gitlab') {
     const projectPath = gitlabProjectPath(repoFullName, options.gitlabCloneUrl);
-    return { key: `gitlab:${projectPath.toLocaleLowerCase()}`, label: projectPath };
+    return { key: `gitlab:${projectPath.toLocaleLowerCase('en')}`, label: projectPath };
   }
-  const workspaceUuid = (options.bitbucketWorkspaceUuid ?? '').toLocaleLowerCase();
-  const repositoryUuid = (options.bitbucketRepositoryUuid ?? '').toLocaleLowerCase();
+  const workspaceUuid = (options.bitbucketWorkspaceUuid ?? '').toLocaleLowerCase('en');
+  const repositoryUuid = (options.bitbucketRepositoryUuid ?? '').toLocaleLowerCase('en');
   return {
     key: `bitbucket:${workspaceUuid}:${repositoryUuid}`,
     label: repoFullName,
@@ -109,7 +109,7 @@ export function groupEnvironmentsByRepository(
     .map(([key, group]) => ({ key, label: group.label, environments: group.environments }))
     .sort(
       (left, right) =>
-        left.label.toLocaleLowerCase().localeCompare(right.label.toLocaleLowerCase()) ||
+        left.label.toLocaleLowerCase('en').localeCompare(right.label.toLocaleLowerCase('en')) ||
         left.key.localeCompare(right.key)
     );
 }

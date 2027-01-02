@@ -2277,52 +2277,6 @@ const malformedInputs = [
     /not valid Cloud Agent parts/,
   ],
   ['mobile flag as string', baseInput({ mobile: { mobile: 'true' } }), /mobile\.mobile/],
-  [
-    'mobile related traversal',
-    baseInput({
-      mobile: {
-        mobile: true,
-        lintOnly: false,
-        trpcOnly: false,
-        catalogs: false,
-        forceFull: false,
-        testMode: 'related',
-        testFiles: ['apps/mobile/src/../vitest.config.ts'],
-      },
-    }),
-    /safe source file/,
-  ],
-  [
-    'mobile related unsafe characters',
-    baseInput({
-      mobile: {
-        mobile: true,
-        lintOnly: false,
-        trpcOnly: false,
-        catalogs: false,
-        forceFull: false,
-        testMode: 'related',
-        testFiles: ['apps/mobile/src/a b.ts'],
-      },
-    }),
-    /safe source file/,
-  ],
-  [
-    'mobile related guard traversal',
-    baseInput({
-      mobile: {
-        mobile: true,
-        lintOnly: false,
-        trpcOnly: false,
-        catalogs: false,
-        forceFull: false,
-        testMode: 'related',
-        testFiles: ['apps/mobile/src/lib/case-guard.test.ts'],
-        testGuardFiles: ['apps/mobile/../packages/db/src/index.test.ts'],
-      },
-    }),
-    /safe test file/,
-  ],
   ['extension malformed', baseInput({ extension: { extension: 'true' } }), /extension\.extension/],
   ['priorObligations as string', baseInput({ priorObligations: 'x' }), /priorObligations/],
   [
@@ -2545,13 +2499,76 @@ const malformedInputs = [
     }),
     /uts_postgres_suites/,
   ],
+  [
+    'mobile related traversal',
+    baseInput({
+      mobile: {
+        mobile: true,
+        lintOnly: false,
+        trpcOnly: false,
+        catalogs: false,
+        forceFull: false,
+        testMode: 'related',
+        testFiles: ['apps/mobile/src/../vitest.config.ts'],
+        testGuardFiles: [],
+      },
+    }),
+    /safe source file/,
+  ],
+  [
+    'mobile related unsafe characters',
+    baseInput({
+      mobile: {
+        mobile: true,
+        lintOnly: false,
+        trpcOnly: false,
+        catalogs: false,
+        forceFull: false,
+        testMode: 'related',
+        testFiles: ['apps/mobile/src/a b.ts'],
+        testGuardFiles: [],
+      },
+    }),
+    /safe source file/,
+  ],
+  [
+    'mobile related missing guard files',
+    baseInput({
+      mobile: {
+        mobile: true,
+        lintOnly: false,
+        trpcOnly: false,
+        catalogs: false,
+        forceFull: false,
+        testMode: 'related',
+        testFiles: ['apps/mobile/src/lib/case-guard.test.ts'],
+      },
+    }),
+    /testGuardFiles is required/,
+  ],
+  [
+    'mobile related guard traversal',
+    baseInput({
+      mobile: {
+        mobile: true,
+        lintOnly: false,
+        trpcOnly: false,
+        catalogs: false,
+        forceFull: false,
+        testMode: 'related',
+        testFiles: ['apps/mobile/src/lib/case-guard.test.ts'],
+        testGuardFiles: ['apps/mobile/../packages/db/src/index.test.ts'],
+      },
+    }),
+    /safe test file/,
+  ],
 ];
 
 test('strict input corpus size', () => {
   assert.equal(
     malformedInputs.length,
-    54,
-    `expected 54 strict-input cases, defined ${malformedInputs.length}`
+    55,
+    `expected 55 strict-input cases, defined ${malformedInputs.length}`
   );
 });
 
@@ -2612,6 +2629,10 @@ test('strict inputs: targeted files with a numeric element throws', () => assert
 test('strict inputs: prior row without profile throws', () => assertStrictInput(48));
 test('strict inputs: prior row with duplicate id throws', () => assertStrictInput(49));
 test('strict inputs: UTS suites disagree with the uts gate throws', () => assertStrictInput(50));
+test('strict inputs: mobile related traversal throws', () => assertStrictInput(51));
+test('strict inputs: mobile related unsafe characters throws', () => assertStrictInput(52));
+test('strict inputs: mobile related missing guard files throws', () => assertStrictInput(53));
+test('strict inputs: mobile related guard traversal throws', () => assertStrictInput(54));
 
 test('strict inputs: affected.base_valid false widens even when baseValid is true', () => {
   const doc = buildSelectedObligations(

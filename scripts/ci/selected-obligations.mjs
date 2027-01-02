@@ -343,17 +343,18 @@ function validateMobile(value) {
         fail(`mobile.testFiles[${index}] must be a safe source file under apps/mobile/src`);
       }
     }
-    if (mobile.testGuardFiles !== undefined) {
-      if (
-        !Array.isArray(mobile.testGuardFiles) ||
-        mobile.testGuardFiles.length > MOBILE_RELATED_MAX_GUARD_FILES
-      ) {
-        fail(`mobile.testGuardFiles must hold 0..${MOBILE_RELATED_MAX_GUARD_FILES} test files`);
-      }
-      for (const [index, file] of mobile.testGuardFiles.entries()) {
-        if (!isMobileRelatedGuardFile(file)) {
-          fail(`mobile.testGuardFiles[${index}] must be a safe test file under apps/mobile`);
-        }
+    if (mobile.testGuardFiles === undefined) {
+      fail('mobile.testGuardFiles is required when mobile.testMode="related"');
+    }
+    if (
+      !Array.isArray(mobile.testGuardFiles) ||
+      mobile.testGuardFiles.length > MOBILE_RELATED_MAX_GUARD_FILES
+    ) {
+      fail(`mobile.testGuardFiles must hold 0..${MOBILE_RELATED_MAX_GUARD_FILES} test files`);
+    }
+    for (const [index, file] of mobile.testGuardFiles.entries()) {
+      if (!isMobileRelatedGuardFile(file)) {
+        fail(`mobile.testGuardFiles[${index}] must be a safe test file under apps/mobile`);
       }
     }
   } else if (mobile.testFiles !== undefined) {

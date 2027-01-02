@@ -1118,10 +1118,10 @@ function makeMobileTask(row, addTask, mobile) {
     if (!isMobileRelatedSourceFileList(files, MOBILE_RELATED_MAX_FILES)) {
       fail(`related mobile test shard obligation ${id} has invalid related test files`);
     }
-    const guardFiles =
-      mobile?.testMode === 'related' && Array.isArray(mobile.testGuardFiles)
-        ? mobile.testGuardFiles
-        : [];
+    if (mobile?.testMode !== 'related' || !Array.isArray(mobile.testGuardFiles)) {
+      fail(`related mobile test shard obligation ${id} has no related guard test files`);
+    }
+    const guardFiles = mobile.testGuardFiles;
     if (!isMobileRelatedGuardFileList(guardFiles, MOBILE_RELATED_MAX_GUARD_FILES)) {
       fail(`related mobile test shard obligation ${id} has invalid related guard test files`);
     }

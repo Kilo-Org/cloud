@@ -1095,6 +1095,10 @@ test('scoped apps/mobile/src pull request emits four related mobile test shards 
         (_, index) => `apps/mobile/scripts/guard-${index}.test.ts`
       );
     assert.equal(validateNativePlan(tooManyGuards).ok, false);
+    const missingGuards = structuredClone(plan);
+    delete missingGuards.tasks.find(task => task.input.kind === 'mobile-test-shard').input
+      .guardFiles;
+    assert.equal(validateNativePlan(missingGuards).ok, false);
 
     const twentyFiles = Object.fromEntries(
       Array.from({ length: 20 }, (_, index) => [

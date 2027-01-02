@@ -16,3 +16,5 @@ value.normalize();
 locales.toLocaleString();
 const method = value.toLocaleLowerCase;
 void method;
+value[`toLocaleLowerCase`]('en');
+value['toLocaleUpperCase' as const]('tr');

@@ -67,7 +67,7 @@ test('reports locale-aware case folding without an explicit locale', async () =>
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 8);
+  assert.equal(expected.length, 11);
   assert.equal(exitCode, 1);
 });
 

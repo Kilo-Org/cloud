@@ -200,6 +200,36 @@ describe('environmentRepositoriesSchema', () => {
     ]);
   });
 
+  it('rejects a GitLab duplicate with different host case, path case and stale names', () => {
+    const first = {
+      platform: 'gitlab' as const,
+      repoFullName: 'group/first',
+      gitlabCloneUrl: 'https://gitlab.com/Group/Project.git',
+    };
+    const second = {
+      platform: 'gitlab' as const,
+      repoFullName: 'group/second',
+      gitlabCloneUrl: 'https://GitLab.com/group/project.git',
+    };
+    expect(errorMessages([first, second])).toEqual([
+      'Repository group/second is listed more than once',
+    ]);
+
+    const staleFirst = {
+      platform: 'gitlab' as const,
+      repoFullName: 'group/old-name',
+      gitlabCloneUrl: 'https://gitlab.com/group/sub/project.git',
+    };
+    const staleSecond = {
+      platform: 'gitlab' as const,
+      repoFullName: 'team/stale-name',
+      gitlabCloneUrl: 'https://gitlab.com/group/sub/project.git',
+    };
+    expect(errorMessages([staleFirst, staleSecond])).toEqual([
+      'Repository team/stale-name is listed more than once',
+    ]);
+  });
+
   it('rejects a Bitbucket duplicate with a different name and names the second', () => {
     const bitbucket = (repoFullName: string) => ({
       platform: 'bitbucket' as const,

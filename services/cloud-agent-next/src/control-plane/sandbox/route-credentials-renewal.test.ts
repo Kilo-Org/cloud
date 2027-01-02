@@ -1,4 +1,4 @@
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -28,6 +28,7 @@ import {
 } from './routes.js';
 import type { OrganizationMembershipReader } from './organization-membership.js';
 import { writeScopeGrant } from './scope-grants.js';
+import { createSqliteStorage } from './sqlite-test-storage.js';
 
 const SANDBOX_ID = 'ses-abcdef';
 const SESSION_ID = 'workspace_11111111-1111-4111-8111-111111111111';
@@ -135,56 +136,7 @@ async function sqliteFixture() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
   const kvStore = new Map<string, unknown>();
-  const storage = {
-    kv: {
-      get<T>(key: string): T | undefined {
-        return kvStore.get(key) as T | undefined;
-      },
-      put(key: string, value: unknown): void {
-        kvStore.set(key, value);
-      },
-      delete(key: string): boolean {
-        return kvStore.delete(key);
-      },
-      list({ prefix }: { prefix?: string } = {}): Iterable<[string, unknown]> {
-        return [...kvStore.entries()].filter(
-          ([key]) => prefix === undefined || key.startsWith(prefix)
-        );
-      },
-    },
-    sql: {
-      exec(query: string, ...params: SQLInputValue[]) {
-        const statement = sqlite.prepare(query);
-        const columns = statement.columns();
-        const rows = statement.all(...params);
-        return {
-          toArray: () => rows,
-          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
-          [Symbol.iterator]: () => rows[Symbol.iterator](),
-        };
-      },
-    },
-    transactionSync<T>(action: () => T): T {
-      sqlite.exec('BEGIN');
-      try {
-        const result = action();
-        sqlite.exec('COMMIT');
-        return result;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
-    },
-    async get(key: string): Promise<unknown> {
-      return kvStore.get(key);
-    },
-    async put(key: string, value: unknown): Promise<void> {
-      kvStore.set(key, value);
-    },
-    async delete(key: string): Promise<boolean> {
-      return kvStore.delete(key);
-    },
-  } as unknown as DurableObjectStorage;
+  const storage = createSqliteStorage(sqlite, { kvStore });
   const db = drizzle(storage);
   await migrate(db, migrations);
   return { sqlite, storage, db, kvStore };

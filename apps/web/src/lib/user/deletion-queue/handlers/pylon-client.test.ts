@@ -7,6 +7,7 @@ import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { USER_DELETION_PYLON_API_BASE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import type { DeletionHandlerContext } from '@/lib/user/deletion-queue/deletion-types';
 import {
+  extractPylonExternalEmail,
   fetchPylonIssueForPreflight,
   fetchPylonIssueMessagesForPreflight,
   parsePylonIssue,
@@ -117,6 +118,103 @@ describe('fetchPylonIssueMessagesForPreflight', () => {
     });
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(readServerSecret).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('extractPylonExternalEmail', () => {
+  const internalDomain = 'kilocode.ai';
+  const pylonRelayDomain = 'service.usepylon.com';
+  const internalEmail = (local: string) => `${local}@${internalDomain}`;
+  const pylonRelayEmail = (local: string) => `${local}@${pylonRelayDomain}`;
+  const normalizeTolerant = (value: unknown): string | null => {
+    if (typeof value !== 'string') return null;
+    const normalized = value.trim().toLowerCase();
+    return normalized || null;
+  };
+  const normalizeBare = (value: unknown): string | undefined => {
+    if (typeof value !== 'string') return undefined;
+    const normalized = value.trim().toLowerCase();
+    return normalized && !/\s/.test(normalized) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)
+      ? normalized
+      : undefined;
+  };
+
+  it('returns the first external relay recipient and falls back tolerantly for the reply policy', () => {
+    const message = {
+      fromEmail: internalEmail('relay'),
+      toEmails: [' First@Example.com ', 'second@example.com'],
+      contactEmail: null,
+      authorUserEmail: null,
+    };
+    expect(
+      extractPylonExternalEmail(message, {
+        normalizeEmail: normalizeTolerant,
+        relayRecipients: 'first',
+      })
+    ).toEqual({ kind: 'resolved', email: 'first@example.com' });
+
+    expect(
+      extractPylonExternalEmail(
+        {
+          fromEmail: internalEmail('relay'),
+          toEmails: [internalEmail('internal')],
+          contactEmail: null,
+          authorUserEmail: ' Author@Example.com ',
+        },
+        { normalizeEmail: normalizeTolerant, relayRecipients: 'first' }
+      )
+    ).toEqual({ kind: 'resolved', email: 'author@example.com' });
+
+    expect(
+      extractPylonExternalEmail(
+        {
+          fromEmail: internalEmail('relay'),
+          toEmails: [],
+          contactEmail: '   ',
+          authorUserEmail: null,
+        },
+        { normalizeEmail: normalizeTolerant, relayRecipients: 'first' }
+      )
+    ).toEqual({ kind: 'absent' });
+  });
+
+  it('fails closed for ambiguous or invalid relay recipients and allows duplicate external addresses uniquely', () => {
+    const options = { normalizeEmail: normalizeBare, relayRecipients: 'unique' as const };
+    const base = {
+      fromEmail: pylonRelayEmail('relay'),
+      contactEmail: null,
+      authorUserEmail: null,
+    };
+    expect(
+      extractPylonExternalEmail(
+        { ...base, toEmails: ['one@example.com', 'Two@Example.com'] },
+        options
+      )
+    ).toEqual({ kind: 'unresolved' });
+    expect(
+      extractPylonExternalEmail(
+        { ...base, toEmails: ['one@example.com', 'ONE@example.com'] },
+        options
+      )
+    ).toEqual({ kind: 'resolved', email: 'one@example.com' });
+    expect(
+      extractPylonExternalEmail(
+        { ...base, toEmails: ['one@example.com', 'invalid-recipient'] },
+        options
+      )
+    ).toEqual({ kind: 'unresolved' });
+    expect(
+      extractPylonExternalEmail({ ...base, toEmails: ['invalid-recipient'] }, options)
+    ).toEqual({ kind: 'unresolved' });
+    expect(extractPylonExternalEmail({ ...base, toEmails: 'one@example.com' }, options)).toEqual({
+      kind: 'unresolved',
+    });
+    expect(
+      extractPylonExternalEmail({ ...base, toEmails: [internalEmail('internal')] }, options)
+    ).toEqual({ kind: 'absent' });
+    expect(extractPylonExternalEmail({ ...base, toEmails: null }, options)).toEqual({
+      kind: 'absent',
+    });
   });
 });
 

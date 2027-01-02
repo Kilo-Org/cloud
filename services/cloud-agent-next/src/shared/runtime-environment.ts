@@ -363,3 +363,15 @@ export const LEGACY_CONTROL_HOME_DIR_NAME = 'kilo-worktrees';
 /** Runtime-owned Git credentials never belong in prepared environment archives. */
 export const CONTROL_GIT_CREDENTIAL_RECORD_PATH = '.local/share/kilo/cloud-agent/git-credentials';
 export const HOME_CREDENTIAL_FILES = ['.git-credentials', '.config/git/credentials'] as const;
+
+/** Canonical Basic credential username per managed Git provider. */
+export const GIT_CREDENTIAL_USERNAMES = {
+  github: 'x-access-token',
+  gitlab: 'oauth2',
+  bitbucket: 'x-token-auth',
+} as const;
+export type GitCredentialPlatform = keyof typeof GIT_CREDENTIAL_USERNAMES;
+
+export function gitCredentialUsername(platform: GitCredentialPlatform | undefined): string {
+  return GIT_CREDENTIAL_USERNAMES[platform ?? 'github'];
+}

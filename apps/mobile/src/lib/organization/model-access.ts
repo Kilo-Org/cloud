@@ -470,22 +470,26 @@ export type PreparedSearchQuery = Readonly<{ normalized: string; folded: string 
 export type PreparedSearchField = Readonly<{ lowered: string; folded: string }>;
 
 /** Folds a query once so every row in a list can reuse it. */
-export function prepareSearchQuery(query: string): PreparedSearchQuery {
+export function prepareSearchQuery(
+  query: string,
+  locale: string = i18n.language
+): PreparedSearchQuery {
   return {
-    normalized: query.trim().toLocaleLowerCase(i18n.language),
+    normalized: query.trim().toLocaleLowerCase(locale),
     folded: foldForSearch(query).trim(),
   };
 }
 
 /** Precomputes the lowercase and folded forms of a row's defined search fields. */
 export function prepareSearchFields(
-  fields: readonly (string | undefined)[]
+  fields: readonly (string | undefined)[],
+  locale: string = i18n.language
 ): PreparedSearchField[] {
   const prepared: PreparedSearchField[] = [];
   for (const field of fields) {
     if (field !== undefined) {
       prepared.push({
-        lowered: field.toLocaleLowerCase(i18n.language),
+        lowered: field.toLocaleLowerCase(locale),
         folded: foldForSearch(field),
       });
     }
@@ -511,6 +515,13 @@ export function matchesPreparedSearch(
 }
 
 /** Whether any of a row's searchable fields contains the query, case-insensitively. */
-export function matchesSearch(fields: readonly (string | undefined)[], query: string): boolean {
-  return matchesPreparedSearch(prepareSearchFields(fields), prepareSearchQuery(query));
+export function matchesSearch(
+  fields: readonly (string | undefined)[],
+  query: string,
+  locale: string = i18n.language
+): boolean {
+  return matchesPreparedSearch(
+    prepareSearchFields(fields, locale),
+    prepareSearchQuery(query, locale)
+  );
 }

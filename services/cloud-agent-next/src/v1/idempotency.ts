@@ -13,9 +13,9 @@ import { getPgDb } from '../db/pg.js';
 import type { Env } from '../types.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import { V1Failure, conflict } from './errors.js';
+import { IDEMPOTENCY_WINDOW_MS } from '../constants.js';
 
-/** The published replay window: one key answers replays for 24 hours. */
-export const IDEMPOTENCY_WINDOW_MS = 24 * 60 * 60 * 1000;
+export { IDEMPOTENCY_WINDOW_MS };
 
 const STALE_CLAIM_MS = 2 * 60_000;
 const KEY_PATTERN = /^[\x20-\x7e]{1,255}$/;

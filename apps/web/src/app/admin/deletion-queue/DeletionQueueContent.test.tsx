@@ -101,6 +101,7 @@ const mockMutationControls = new Map<string, MutationControl>();
 const mockMutationOptions = new Map<string, Record<string, unknown>>();
 const mockQueryOptions: Array<{ queryKey?: unknown[]; enabled?: boolean; gcTime?: number }> = [];
 let mockSubstackQueryData: unknown = undefined;
+let mockSubstackQueryError = false;
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush, replace: mockReplace }),
@@ -240,7 +241,7 @@ jest.mock('@tanstack/react-query', () => ({
         data: mockSubstackQueryData,
         isLoading: false,
         isFetching: false,
-        isError: false,
+        isError: mockSubstackQueryError,
         refetch: jest.fn(),
       };
     }
@@ -605,6 +606,7 @@ describe('DeletionQueueContent email filter', () => {
     mockMutationControls.clear();
     mockMutationOptions.clear();
     mockSubstackQueryData = undefined;
+    mockSubstackQueryError = false;
     mockQueryClient.invalidateQueries.mockReset();
     mockQueryClient.cancelQueries.mockReset();
     mockQueryClient.removeQueries.mockReset();
@@ -1441,6 +1443,25 @@ describe('DeletionQueueContent email filter', () => {
     const { toast } = jest.requireMock('sonner') as { toast: { success: jest.Mock } };
     expect(toast.success).not.toHaveBeenCalled();
     expect(mockQueryClient.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('shows metadata load failures instead of the empty state and blocks overwriting', async () => {
+    mockSubstackQueryError = true;
+    await renderWithSearchParams();
+    await openCredentialDialog();
+
+    expect(dom.container.textContent).toContain('Could not load stored credential metadata');
+    expect(dom.container.textContent).not.toContain('No credential stored');
+
+    await typeMaterial('connect.sid=synthetic-cookie');
+    const storeButton = [...dom.container.querySelectorAll('button')].find(
+      candidate => candidate.textContent?.trim() === 'Store credential'
+    );
+    expect(storeButton?.disabled).toBe(true);
+    const disconnectButton = [...dom.container.querySelectorAll('button')].find(
+      candidate => candidate.textContent?.trim() === 'Disconnect'
+    );
+    expect(disconnectButton).toBeUndefined();
   });
 
   it('ignores late test completion after retirement', async () => {

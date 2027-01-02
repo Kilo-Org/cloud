@@ -97,10 +97,6 @@ jest.mock('@/lib/cloud-agent/environment-setup/secret-references', () => ({
   verifySecretReferences: jest.fn(),
 }));
 
-jest.mock('@/lib/cloud-agent/environment-setup/egress-evidence', () => ({
-  readEgressHosts: jest.fn(),
-}));
-
 jest.mock('@/lib/cloud-agent/environment-setup/verification-prompt', () => ({
   buildVerificationPrompt: jest.fn(),
 }));

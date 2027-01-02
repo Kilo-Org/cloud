@@ -278,9 +278,10 @@ function request(path: string, init: RequestInit = {}) {
   return app.request(`https://bench.example.com${path}`, init, env, executionCtx);
 }
 
-async function waitFor(predicate: () => boolean, maxTicks = 500): Promise<void> {
-  for (let i = 0; i < maxTicks && !predicate(); i += 1) {
-    await new Promise(resolve => setImmediate(resolve));
+async function waitFor(predicate: () => boolean, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate() && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
   }
 }
 

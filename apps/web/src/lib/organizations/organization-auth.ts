@@ -575,7 +575,8 @@ export async function getAuthorizedOrgContext(
     options.supportKey === undefined &&
     options.requiredActionClass === undefined &&
     options.membershipOnly === undefined &&
-    options.includeMembershipSso === undefined;
+    options.includeMembershipSso === undefined &&
+    options.includePayerFamily === undefined;
   if (canShareAcrossRequest && resolvedAuth !== undefined) {
     return getCachedServerComponentAuthorizedOrgContext(
       id,

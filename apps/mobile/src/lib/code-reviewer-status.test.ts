@@ -125,6 +125,14 @@ describe('classifyProviderState', () => {
     });
   });
 
+  it('classifies a deadline abort as a retryable timeout', () => {
+    expect(state({ isError: true, error: new RequestDeadlineError(15_000) })).toMatchObject({
+      status: 'error',
+      permanent: false,
+      variant: 'timeout',
+    });
+  });
+
   it('regression: a query error never renders Connect (never disconnected)', () => {
     // A failed connect-state query must surface as an error, not fall through
     // to `disconnected`, which is the state that renders the Connect card.

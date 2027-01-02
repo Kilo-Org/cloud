@@ -55,8 +55,8 @@ import {
 } from '@/lib/pr-review/build-submit-review-input';
 import { PrReviewReconnectNotice } from '@/components/pr-review/pr-review-reconnect-notice';
 import { providerPrNounKey } from '@/components/pr-review/pr-review-provider-noun';
-import { ensureTermsAcceptedOutcome } from '@/components/pr-review/discussion/reply-input';
 import { i18n } from '@/i18n';
+import { ensureTermsAcceptedOutcome } from '@/lib/pr-review/ugc-terms-gate';
 import { formatNumber } from '@/lib/format';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import {

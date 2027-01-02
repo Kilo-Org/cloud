@@ -73,7 +73,7 @@ describe('authorizeWorkspaceSidebar', () => {
   });
 
   it('translates authority-denied stub errors to FORBIDDEN', async () => {
-    authorizeSidebarMock.mockRejectedValue(new Error('Workspace authority denied'));
+    authorizeSidebarMock.mockRejectedValue(new Error(CLOUD_AGENT_PARENT_AUTHORITY_DENIED));
     const caller = router({ authorizeWorkspaceSidebar }).createCaller(context());
     await expect(caller.authorizeWorkspaceSidebar(listInput)).rejects.toMatchObject({
       code: 'FORBIDDEN',
@@ -82,7 +82,7 @@ describe('authorizeWorkspaceSidebar', () => {
   });
 
   it('translates transient stub failures to SERVICE_UNAVAILABLE', async () => {
-    authorizeSidebarMock.mockRejectedValue(new Error('network down'));
+    authorizeSidebarMock.mockRejectedValue(new Error('Workspace authority denied'));
     const caller = router({ authorizeWorkspaceSidebar }).createCaller(context());
     await expect(caller.authorizeWorkspaceSidebar(listInput)).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',

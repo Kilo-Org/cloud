@@ -47,15 +47,25 @@ export function profileInvalidationFenceSql(input: {
       )`;
 }
 
+/**
+ * Statement-scope CTE materializing the case minimum-revision map once. Every statement that
+ * uses {@link minimumPromptRevisionFloorSql} must prepend this to its WITH clause and bind the
+ * JSON revision map at this placeholder.
+ */
+export function minimumPromptRevisionsCteSql(): string {
+  return `minimum_prompt_revisions AS MATERIALIZED (
+    SELECT key, value FROM json_each(?)
+  )`;
+}
+
 /** A case result below its case's minimum prompt revision may never be reused. */
 export function minimumPromptRevisionFloorSql(input: {
   sourceCaseIdSql: string;
   sourcePromptRevisionSql: string;
-  minimumRevisionsSql: string;
   minimumAlias?: string;
 }): string {
   const minimum = input.minimumAlias ?? 'minimum';
-  return `NOT EXISTS (SELECT 1 FROM json_each(${input.minimumRevisionsSql}) AS ${minimum}
+  return `NOT EXISTS (SELECT 1 FROM minimum_prompt_revisions AS ${minimum}
         WHERE ${minimum}.key = ${input.sourceCaseIdSql}
           AND ${input.sourcePromptRevisionSql} < ${minimum}.value)`;
 }
@@ -77,10 +87,8 @@ export function isUsableGradedResult(row: {
 /** A durable pending output is reusable only when it holds a clean, successful result. */
 export function reusablePendingOutputPayloadSql(alias: string): string {
   return `CASE WHEN json_valid(${alias}.payload) THEN
-        json_type(${alias}.payload, '$.result.exitCode') = 'integer'
-        AND json_extract(${alias}.payload, '$.result.exitCode') = 0
-        AND json_type(${alias}.payload, '$.result.timedOut') = 'false'
-        AND json_extract(${alias}.payload, '$.result.unavailableModelId') IS NULL
+        json_extract(${alias}.payload, '$.result.exitCode', '$.result.timedOut',
+          '$.result.unavailableModelId') IN ('[0,false,null]', '[-0,false,null]')
       ELSE 0 END`;
 }
 

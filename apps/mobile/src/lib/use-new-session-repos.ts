@@ -21,7 +21,6 @@ import {
 } from '@/components/agents/new-session-repository-state';
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { isExpectedAuthFailure } from '@/lib/auth/trpc-unauthorized';
@@ -37,13 +36,11 @@ import {
 import { useRecentAgentRepositories } from '@/lib/hooks/use-agent-sessions';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { bitbucketConnectHref } from '@/lib/bitbucket-connect-navigation';
-import {
-  openAuthorizationAndWaitForReturn,
-  reportLateLaunchFailure,
-} from '@/lib/pr-review/connect-gate-platform';
+import { runProviderConnectFlow } from '@/lib/provider-connect-flow';
 import { toRepositoryLookupKey } from '@/lib/repo-key';
 import { classifyProviderErrorCode } from '@/lib/code-reviewer-status';
 import { useGitHubReposRefresh } from '@/lib/use-github-repos-refresh';
+import { readTrpcErrorField } from '@/lib/trpc-error';
 import { shouldToastRepositoryRefreshFailure } from '@/lib/use-github-repos-refresh-helpers';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
@@ -344,49 +341,18 @@ export function useNewSessionRepos({
   const connectingProviderRef = useRef<RepositoryPlatform | null>(null);
 
   const openGitLabIntegration = useCallback(async () => {
-    const epoch = currentAuthEpoch();
-    if (isSignOutActive()) {
-      return;
-    }
     const scope = repositoryScopeOrganizationId(organizationId);
-    try {
-      const url = await appShellHandoffUrl({
+    await runProviderConnectFlow({
+      target: {
         page: 'integration',
         platform: 'gitlab',
         ...(scope === null ? {} : { organizationId: scope }),
-      });
-      if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
-        return;
-      }
-      const wait = await openAuthorizationAndWaitForReturn(url);
-      if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
-        return;
-      }
-      reportLateLaunchFailure(wait, {
-        onFailure: () => {
-          if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
-            return;
-          }
-          announcingToast.error(i18n.t('codeReviewer.providerConnect.gitlabError'));
-        },
-      });
-    } catch (error: unknown) {
-      // An ended session shows its own toast over the login screen.
-      if (isCurrentAuthEpoch(epoch) && !isSignOutActive() && !isExpectedAuthFailure(error)) {
-        announcingToast.error(i18n.t('codeReviewer.providerConnect.gitlabError'));
-      }
-      return;
-    }
-    if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
-      return;
-    }
-    try {
-      await forceFreshGitLab(epoch);
-    } catch (error: unknown) {
-      if (isCurrentAuthEpoch(epoch) && !isSignOutActive() && !isExpectedAuthFailure(error)) {
-        announcingToast.error(i18n.t('codeReviewer.providerConnect.gitlabError'));
-      }
-    }
+      },
+      launchFailureMessageKey: 'codeReviewer.providerConnect.gitlabError',
+      refresh: forceFreshGitLab,
+      refreshFailureMessageKey: error =>
+        isExpectedAuthFailure(error) ? null : 'codeReviewer.providerConnect.gitlabError',
+    });
   }, [organizationId, forceFreshGitLab]);
 
   const openBitbucketIntegration = useCallback(() => {
@@ -575,10 +541,7 @@ export function useRepositoryBranches(
     staleTime: REPOSITORY_QUERY_STALE_TIME_MS,
   });
 
-  const errorCode = branchQuery.isError
-    ? // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- the query fn calls tRPC directly, so the error is a TRPCClientError carrying `data.code`
-      (branchQuery.error as { data?: { code?: string } } | null)?.data?.code
-    : undefined;
+  const errorCode = branchQuery.isError ? readTrpcErrorField(branchQuery.error, 'code') : undefined;
   const { permanent } = classifyProviderErrorCode(errorCode);
   // The reconnect state (PRECONDITION_FAILED) is a refused provider
   // connection: this selector has no reconnect control, so it takes the same

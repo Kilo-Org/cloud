@@ -218,6 +218,58 @@ describe('parseReadOutputFallback', () => {
       'not numbered\n\n(End of file - total 1 lines)\n</content>';
     expect(parseReadOutputFallback(bad)).toBeUndefined();
   });
+
+  it('strips only the final trailer when trailer-like prefixes repeat', () => {
+    const repeated =
+      '<path>/repo/R.md</path>\n<type>file</type>\n<content>\n' +
+      '1: alpha\n\n(End of file prefix\n2: beta\n\n(End of file - total 2 lines)\n</content>';
+    expect(parseReadOutputFallback(repeated)).toEqual({
+      path: '/repo/R.md',
+      text: 'alpha\n\n(End of file prefix\nbeta',
+      lineStart: 1,
+      lineEnd: 2,
+      totalLines: 2,
+      truncated: false,
+    });
+  });
+
+  it('does not strip a trailer prefix spanning multiple lines', () => {
+    const multiLine =
+      '<path>/repo/M.md</path>\n<type>file</type>\n<content>\n' +
+      '1: a\n\n(End of file\n2: b)\n</content>';
+    expect(parseReadOutputFallback(multiLine)).toEqual({
+      path: '/repo/M.md',
+      text: 'a\n\n(End of file\nb)',
+      lineStart: 1,
+      lineEnd: 2,
+      totalLines: 2,
+      truncated: false,
+    });
+  });
+
+  it('does not strip an oversized trailer beyond the bounded tail', () => {
+    const oversized =
+      '<path>/repo/O.md</path>\n<type>file</type>\n<content>\n' +
+      `1: a\n\n(End of file - total 1 lines${' '.repeat(600)})\n</content>`;
+    const result = parseReadOutputFallback(oversized);
+    expect(result?.text).toContain('(End of file - total 1 lines');
+    expect(result?.totalLines).toBe(1);
+    expect(result?.truncated).toBe(false);
+  });
+
+  it('handles repeated unterminated trailer prefixes without stripping content', () => {
+    const unterminated =
+      '<path>/repo/U.md</path>\n<type>file</type>\n<content>\n' +
+      '1: a\n\n(End of file\n\n(Showing lines\n\n(Output capped\n2: b\n</content>';
+    expect(parseReadOutputFallback(unterminated)).toEqual({
+      path: '/repo/U.md',
+      text: 'a\n\n(End of file\n\n(Showing lines\n\n(Output capped\nb',
+      lineStart: 1,
+      lineEnd: 2,
+      totalLines: 2,
+      truncated: false,
+    });
+  });
 });
 
 describe('balanceCodeFences', () => {

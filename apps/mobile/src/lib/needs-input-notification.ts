@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- the plan, apply, and reconcile halves of app-owned needs-input notifications share the posted-row and identifier contracts */
+/* eslint-disable max-lines -- the plan and apply halves of app-owned needs-input notifications share the posted-row and identifier contracts */
 /**
  * App-owned needs-input notifications.
  *
@@ -651,55 +651,4 @@ export async function applyNeedsInputNotifications(
   discardUnpublishedStaged(new Set(published), dismissedIdentifiers);
   settleDeferredClears(new Set(published.map(row => row.sessionId)));
   return { published, dismissed };
-}
-
-/** What the caller committed optimistically, paired with the applier's result. */
-export type NeedsInputApplyCorrection = {
-  /**
-   * The plan the applier ran, minus `updates`: a correction undoes posts and
-   * dismissals, and never needs to know which posts replaced a raise.
-   */
-  plan: Pick<NeedsInputNotificationPlan, 'publish' | 'dismiss'>;
-  /** Every row the optimistic commit removed from the notified set. */
-  dropped: readonly NeedsInputNotificationRow[];
-  result: NeedsInputNotificationApplyResult;
-};
-
-/**
- * Correct the caller's optimistically committed notified set with what the
- * native layer actually did. The caller commits the whole plan before the
- * native calls resolve, so an immediate re-plan does not re-post what is
- * already on its way; this undoes the operations that failed so the next plan
- * retries them.
- *
- * A failed dismissal is put back: its notification is still on screen. A failed
- * post is dropped, and — because a re-publish replaces its previous row under the
- * same identifier — the previous row comes back instead when the post never
- * landed: the old notification is still on screen, and the memory has to keep
- * the row so a later plan where the raise clears can dismiss it. A failed
- * brand-new raise had no previous row, so nothing is restored. A later plan's
- * row for the same session is matched by identity, never dropped here.
- */
-export function reconcileNotifiedAfterApply(
-  notified: readonly NeedsInputNotificationRow[],
-  correction: NeedsInputApplyCorrection
-): NeedsInputNotificationRow[] {
-  const { plan, dropped, result } = correction;
-  const dismissed = new Set(result.dismissed);
-  const published = new Set(result.published);
-  // The exact rows this plan posted that never reached the OS.
-  const failedPosts = new Set(plan.publish.filter(row => !published.has(row)));
-  const failedPublishSessionIds = new Set([...failedPosts].map(row => row.sessionId));
-  const kept = notified.filter(row => !failedPosts.has(row));
-  const restored = dropped.filter(row => {
-    const identifier = notificationIdentifierForSession(row.sessionId);
-    if (dismissed.has(identifier)) {
-      return false;
-    }
-    if (kept.some(current => current.sessionId === row.sessionId)) {
-      return false;
-    }
-    return plan.dismiss.includes(identifier) || failedPublishSessionIds.has(row.sessionId);
-  });
-  return [...restored, ...kept];
 }

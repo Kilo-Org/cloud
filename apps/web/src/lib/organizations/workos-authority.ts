@@ -1,7 +1,7 @@
-import { OrganizationDomainState, type WorkOS } from '@workos-inc/node';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import { type WorkOS } from '@workos-inc/node';
 import { getWorkOsClient } from '@/lib/workos';
 import { resolveRequestSsoPolicy } from '@/lib/organizations/request-sso-policy';
+import { verifiedDomainsOf } from '@/lib/scim/directory-verified-domains';
 
 export type WorkosAuthority = { id: string; connectionIds: string[]; verifiedDomains: string[] };
 
@@ -68,15 +68,6 @@ async function workosOrganization(workos: WorkOS, appOrganizationId: string) {
   if (organization.externalId !== appOrganizationId)
     throw new Error('WorkOS organization mapping changed');
   return organization;
-}
-
-function verifiedDomainsOf(organization: {
-  domains?: readonly { state: string; domain: string }[];
-}): string[] {
-  return (organization.domains ?? [])
-    .filter(item => item.state === OrganizationDomainState.Verified)
-    .map(item => normalizeSsoDomain(item.domain) ?? item.domain.trim().toLowerCase())
-    .filter(domain => domain !== '');
 }
 
 /** A provider organization's authority read, without its mapping or absence. */

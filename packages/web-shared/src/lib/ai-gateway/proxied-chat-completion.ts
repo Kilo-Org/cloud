@@ -45,6 +45,7 @@ export async function sendProxiedChatCompletion<T>(
     method: 'POST',
     headers,
     redirect: 'error',
+    signal: AbortSignal.timeout(30_000),
     body: JSON.stringify({
       ...request.body,
       stream: false,

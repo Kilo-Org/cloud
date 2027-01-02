@@ -589,26 +589,6 @@ export const clearAgentConversationCache = (): void => {
 };
 
 /**
- * Map stored agent messages to the shared conversation items the browser
- * renderer consumes. Parts keep their stored order within each message.
- * Unchanged messages and parts are served from WeakMap caches so streaming
- * frames only convert the parts that changed.
- */
-export const toAgentConversationItems = (messages: StoredMessage[]): GroupedConversationItem[] => {
-  const items: GroupedConversationItem[] = [];
-  const toolImagesRevision = getToolImagesRevision();
-
-  for (const message of messages) {
-    const messageItems = getMessageItems(message, toolImagesRevision);
-    for (const item of messageItems) {
-      items.push(item);
-    }
-  }
-
-  return items;
-};
-
-/**
  * Id of the last text part of the last message still streaming. Feeds
  * `ConversationList`'s `streamingMessageId`, which force-expands code blocks
  * while they stream. `undefined` when no assistant message is live.

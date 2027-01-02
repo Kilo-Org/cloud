@@ -109,6 +109,31 @@ test('reports unstable guards, non-identifier keys, and destructuring or loop ta
   }
 });
 
+test('reports bracket-key copies from Object.keys and Object.entries into plain objects', async () => {
+  const fixture = 'invalid.ts';
+  const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
+  const lines = source.split('\n');
+  const { stdout } = await runOxlint(fixture);
+  const report = JSON.parse(stdout) as OxlintOutput;
+  const reportedLines = report.diagnostics.map(
+    diagnostic => source.slice(0, diagnostic.labels[0]?.span.offset).split('\n').length
+  );
+
+  for (const marker of [
+    'export function assignObjectKeysCopy',
+    'export function assignObjectEntriesCopy',
+  ]) {
+    const start = lines.findIndex(line => line.startsWith(marker));
+    assert.notEqual(start, -1, `missing fixture case: ${marker}`);
+    const end = lines.findIndex((line, index) => index > start && line.startsWith('}'));
+    assert.ok(end > start, `missing end of fixture case: ${marker}`);
+    assert.ok(
+      reportedLines.some(lineNumber => lineNumber > start && lineNumber <= end),
+      `expected a diagnostic for ${marker} between lines ${start + 1} and ${end + 1}`
+    );
+  }
+});
+
 test('accepts safe keys, guarded writes, and non-plain targets', async () => {
   const { exitCode, stdout } = await runOxlint('valid.ts');
   const report = JSON.parse(stdout) as OxlintOutput;

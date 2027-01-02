@@ -17,7 +17,7 @@ import { createDeciderJudge } from '../decider-judge';
 import { gradeDeciderOutput } from '../grading';
 import { BenchmarkModelCatalogSchema, fetchBenchmarkModelCatalog } from '../platform-models';
 import { OfflineSweepSchema, type OfflineSweep } from './schema';
-import { createScreenCheckpoint } from './screen-runtime';
+import { createScreenCheckpoint, runScreenWorkerPool } from './screen-runtime';
 import {
   SWEEP_ERRORS,
   caseSplitForId,
@@ -195,157 +195,146 @@ export async function runOfflineSweep(
   });
   await checkpoint();
   let completed = 0;
-  let stopping = false;
-  const worker = async (pool: typeof jobs) => {
-    while (!stopping && pool.length > 0) {
-      if (!budgetAvailable()) return;
-      const job = pool.pop();
-      if (!job) return;
-      const { pairIndex, benchCase, rep } = job;
-      const pair = sweep.pairs[pairIndex];
-      let ttftMs: number | null = null;
-      let directLatencyMs: number | null = null;
-      let modelCostUsd: number | null = null;
-      let graderCostUsd = 0;
-      let score: number | null = null;
-      let error: string | null = null;
-      let output: string | null = null;
-      const prompts = benchCase.longContext ? materializeLongContext(benchCase) : benchCase;
-      const agentic = benchCase.taskType === 'agentic_execution';
-      const promptCase = benchCase.longContext
-        ? { ...benchCase, ...prompts, longContext: undefined }
-        : benchCase;
-      const started = performance.now();
-      const startedWall = Date.now();
-      if (!agentic) {
-        const result = await requestDirectSweepCompletion({
-          model: pair.model,
-          fragment: fragments[pairIndex],
-          systemPrompt: prompts.systemPrompt,
-          userPrompt: prompts.userPrompt,
-          apiKey,
-          attributionHeaders: openRouterClient.attributionHeaders,
-          budgetAvailable,
-        });
-        modelCostUsd = result.costUsd;
-        ttftMs = result.ttftMs;
-        directLatencyMs = result.latencyMs;
-        output = result.output;
-        error = result.error;
-        if (modelCostUsd !== null) sweep.costUsd += modelCostUsd;
-        if (output === '') {
-          score = 0;
-          output = null;
-        }
+  const runJob = async (job: (typeof jobs)[number]) => {
+    if (!budgetAvailable()) return;
+    const { pairIndex, benchCase, rep } = job;
+    const pair = sweep.pairs[pairIndex];
+    let ttftMs: number | null = null;
+    let directLatencyMs: number | null = null;
+    let modelCostUsd: number | null = null;
+    let graderCostUsd = 0;
+    let score: number | null = null;
+    let error: string | null = null;
+    let output: string | null = null;
+    const prompts = benchCase.longContext ? materializeLongContext(benchCase) : benchCase;
+    const agentic = benchCase.taskType === 'agentic_execution';
+    const promptCase = benchCase.longContext
+      ? { ...benchCase, ...prompts, longContext: undefined }
+      : benchCase;
+    const started = performance.now();
+    const startedWall = Date.now();
+    if (!agentic) {
+      const result = await requestDirectSweepCompletion({
+        model: pair.model,
+        fragment: fragments[pairIndex],
+        systemPrompt: prompts.systemPrompt,
+        userPrompt: prompts.userPrompt,
+        apiKey,
+        attributionHeaders: openRouterClient.attributionHeaders,
+        budgetAvailable,
+      });
+      modelCostUsd = result.costUsd;
+      ttftMs = result.ttftMs;
+      directLatencyMs = result.latencyMs;
+      output = result.output;
+      error = result.error;
+      if (modelCostUsd !== null) sweep.costUsd += modelCostUsd;
+      if (output === '') {
+        score = 0;
+        output = null;
       }
-      if (agentic) {
-        if (!budgetAvailable()) {
-          error = SWEEP_ERRORS.budgetExhaustedBeforeRequest;
-        } else {
-          try {
-            if (!containerUrl || !controlToken || !cliApiUrl || !kiloToken) {
-              throw new Error(
-                'Agentic cases require a container URL, KILO_CLI_API_URL, KILO_TOKEN, and KILO_BENCHMARK_CONTROL_TOKEN'
-              );
-            }
-            const body = JSON.stringify(
-              containerRunBody({
-                model: pair.model,
-                benchCase: promptCase,
-                kiloToken,
-                kiloApiUrl: cliApiUrl,
-                orgId: env.KILO_ORG_ID ?? null,
-                variant: pair.variant,
-              })
+    }
+    if (agentic) {
+      if (!budgetAvailable()) {
+        error = SWEEP_ERRORS.budgetExhaustedBeforeRequest;
+      } else {
+        try {
+          if (!containerUrl || !controlToken || !cliApiUrl || !kiloToken) {
+            throw new Error(
+              'Agentic cases require a container URL, KILO_CLI_API_URL, KILO_TOKEN, and KILO_BENCHMARK_CONTROL_TOKEN'
             );
-            const response = await fetch(new URL('/run', containerUrl), {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                [BENCHMARK_CONTROL_TOKEN_HEADER]: controlToken,
-              },
-              body,
-              redirect: 'manual',
-              signal: AbortSignal.timeout(195_000 * agenticConcurrency),
-            });
-            if (!response.ok) {
-              await response.body?.cancel();
-              error = `Container returned HTTP ${response.status}`;
+          }
+          const body = JSON.stringify(
+            containerRunBody({
+              model: pair.model,
+              benchCase: promptCase,
+              kiloToken,
+              kiloApiUrl: cliApiUrl,
+              orgId: env.KILO_ORG_ID ?? null,
+              variant: pair.variant,
+            })
+          );
+          const response = await fetch(new URL('/run', containerUrl), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              [BENCHMARK_CONTROL_TOKEN_HEADER]: controlToken,
+            },
+            body,
+            redirect: 'manual',
+            signal: AbortSignal.timeout(195_000 * agenticConcurrency),
+          });
+          if (!response.ok) {
+            await response.body?.cancel();
+            error = `Container returned HTTP ${response.status}`;
+          } else {
+            const result = ContainerRunResponseSchema.parse(await response.json());
+            const parsed = parseKiloRunEvents(result.stdoutLines);
+            modelCostUsd = parsed.costUsd;
+            ttftMs = containerTtftMs(result.stdoutLines, startedWall);
+            if (modelCostUsd !== null) sweep.costUsd += modelCostUsd;
+            if (result.timedOut || result.exitCode !== 0) {
+              error = result.timedOut
+                ? 'Container CLI timed out'
+                : `Container CLI exited ${result.exitCode}`;
             } else {
-              const result = ContainerRunResponseSchema.parse(await response.json());
-              const parsed = parseKiloRunEvents(result.stdoutLines);
-              modelCostUsd = parsed.costUsd;
-              ttftMs = containerTtftMs(result.stdoutLines, startedWall);
-              if (modelCostUsd !== null) sweep.costUsd += modelCostUsd;
-              if (result.timedOut || result.exitCode !== 0) {
-                error = result.timedOut
-                  ? 'Container CLI timed out'
-                  : `Container CLI exited ${result.exitCode}`;
-              } else {
-                output = parsed.text;
-                error = modelCostUsd === null ? SWEEP_ERRORS.usageMissing : null;
-                if (output.length === 0) {
-                  score = 0;
-                  error = SWEEP_ERRORS.containerMissingAnswer;
-                  output = null;
-                }
+              output = parsed.text;
+              error = modelCostUsd === null ? SWEEP_ERRORS.usageMissing : null;
+              if (output.length === 0) {
+                score = 0;
+                error = SWEEP_ERRORS.containerMissingAnswer;
+                output = null;
               }
             }
-          } catch {
-            error = SWEEP_ERRORS.containerTransportFailed;
           }
-        }
-      }
-      if (error === SWEEP_ERRORS.budgetExhaustedBeforeRequest) {
-        sweep.truncated = true;
-        return;
-      }
-      if (modelCostUsd === null) {
-        unknownCost = true;
-        sweep.truncated = true;
-      }
-      const latencyMs = directLatencyMs ?? performance.now() - started;
-      if (output !== null) {
-        const grade = await gradeDeciderOutput(benchCase.check, {
-          userPrompt: prompts.userPrompt,
-          output,
-          judge,
-        });
-        score = grade.score;
-        graderCostUsd = grade.costUsd;
-        error = grade.score === null ? SWEEP_ERRORS.graderFailed : (grade.graderError ?? error);
-      }
-      pair.results.push({
-        caseId: benchCase.id,
-        rep,
-        routeKey: taxonomyRouteKey(benchCase),
-        split: caseSplitForId(benchCase.id),
-        score,
-        costUsd: modelCostUsd,
-        graderCostUsd,
-        latencyMs,
-        ttftMs,
-        error,
-        output,
-      });
-      completed++;
-      if (completed % 200 === 0) {
-        try {
-          await checkpoint();
-        } catch (writeError) {
-          stopping = true;
-          throw writeError;
+        } catch {
+          error = SWEEP_ERRORS.containerTransportFailed;
         }
       }
     }
+    if (error === SWEEP_ERRORS.budgetExhaustedBeforeRequest) {
+      sweep.truncated = true;
+      return;
+    }
+    if (modelCostUsd === null) {
+      unknownCost = true;
+      sweep.truncated = true;
+    }
+    const latencyMs = directLatencyMs ?? performance.now() - started;
+    if (output !== null) {
+      const grade = await gradeDeciderOutput(benchCase.check, {
+        userPrompt: prompts.userPrompt,
+        output,
+        judge,
+      });
+      score = grade.score;
+      graderCostUsd = grade.costUsd;
+      error = grade.score === null ? SWEEP_ERRORS.graderFailed : (grade.graderError ?? error);
+    }
+    pair.results.push({
+      caseId: benchCase.id,
+      rep,
+      routeKey: taxonomyRouteKey(benchCase),
+      split: caseSplitForId(benchCase.id),
+      score,
+      costUsd: modelCostUsd,
+      graderCostUsd,
+      latencyMs,
+      ttftMs,
+      error,
+      output,
+    });
+    completed++;
+    if (completed % 200 === 0) {
+      await checkpoint();
+    }
   };
-  const directJobs = jobs.filter(job => job.benchCase.taskType !== 'agentic_execution').reverse();
-  const agenticJobs = jobs.filter(job => job.benchCase.taskType === 'agentic_execution').reverse();
+  const directJobs = jobs.filter(job => job.benchCase.taskType !== 'agentic_execution');
+  const agenticJobs = jobs.filter(job => job.benchCase.taskType === 'agentic_execution');
+  const stop = { stopped: false };
   const results = await Promise.allSettled([
-    ...Array.from({ length: Math.min(concurrency, directJobs.length) }, () => worker(directJobs)),
-    ...Array.from({ length: Math.min(agenticConcurrency, agenticJobs.length) }, () =>
-      worker(agenticJobs)
-    ),
+    runScreenWorkerPool(directJobs, concurrency, runJob, stop),
+    runScreenWorkerPool(agenticJobs, agenticConcurrency, runJob, stop),
   ]);
   await checkpoint();
   for (const result of results) {

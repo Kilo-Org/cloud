@@ -26,6 +26,7 @@ import {
   ARTIFACT_APP_GROUP_ID,
   ARTIFACT_MIRROR_DIR_NAME,
 } from '@/lib/artifacts/artifact-mirror-paths';
+import { swiftBlockBodyIn } from '@/test/swift-block-body';
 
 // Browse proof for the iOS Files app location, at the boundary the two
 // processes share: the app writes an app-group mirror and registers the
@@ -96,29 +97,8 @@ function swiftNumberConstant(name: string): number {
   return Number(value);
 }
 
-/**
- * The body one Swift `... {` header opens, matched by brace depth so a struct
- * nested inside another (`File` inside `Session` inside `ArtifactManifest`) or
- * a closure inside a function ends at its own closing brace.
- */
 function swiftBlockBody(header: string): string {
-  const start = swiftSource.indexOf(header);
-  if (start === -1) {
-    throw new Error(`${TARGET_NAME}Extension.swift declares no "${header}"`);
-  }
-  let depth = 0;
-  for (let index = start + header.length - 1; index < swiftSource.length; index += 1) {
-    const character = swiftSource[index];
-    if (character === '{') {
-      depth += 1;
-    } else if (character === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        return swiftSource.slice(start + header.length, index);
-      }
-    }
-  }
-  throw new Error(`unterminated ${header}`);
+  return swiftBlockBodyIn(swiftSource, `${TARGET_NAME}Extension.swift`, header);
 }
 
 /** The `struct <name>: Decodable { ... }` body. */

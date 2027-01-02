@@ -69,12 +69,19 @@ function createFakeStorage() {
 }
 
 function createInstance(storage = createFakeStorage()) {
-  const ctx = { storage } as unknown;
+  const pending: Promise<unknown>[] = [];
+  const waitUntil = vi.fn((promise: Promise<unknown>) => {
+    pending.push(promise);
+  });
+  const ctx = { storage, waitUntil } as unknown;
   const instance = new GmailPushIdempotency(
     ctx as ConstructorParameters<typeof GmailPushIdempotency>[0],
     {} as ConstructorParameters<typeof GmailPushIdempotency>[1]
   );
-  return { instance, storage };
+  const flush = async () => {
+    await Promise.all(pending.splice(0));
+  };
+  return { instance, storage, waitUntil, flush };
 }
 
 describe('GmailPushIdempotency', () => {
@@ -108,10 +115,43 @@ describe('GmailPushIdempotency', () => {
       expect(stored).toBeLessThanOrEqual(Date.now());
     });
 
-    it('sets alarm on first mark', async () => {
-      const { instance, storage } = createInstance();
-      await instance.checkAndMark('msg-6');
-      expect(storage.setAlarm).toHaveBeenCalled();
+    it('sets alarm on first mark at the entry expiry', async () => {
+      vi.useFakeTimers();
+      try {
+        const now = 1_700_000_000_000;
+        vi.setSystemTime(now);
+        const { instance, storage, flush } = createInstance();
+        await instance.checkAndMark('msg-6');
+        await flush();
+        expect(storage.setAlarm).toHaveBeenCalledWith(now + 86_400_000);
+        expect(storage._alarm).toBe(now + 86_400_000);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('resolves before background alarm scheduling finishes', async () => {
+      const storage = createFakeStorage();
+      let releaseGetAlarm!: () => void;
+      storage.getAlarm.mockImplementationOnce(
+        () =>
+          new Promise<number | null>(resolve => {
+            releaseGetAlarm = () => resolve(null);
+          })
+      );
+      const { instance, waitUntil, flush } = createInstance(storage);
+
+      const result = await instance.checkAndMark('msg-background');
+
+      expect(result).toBe(false);
+      expect(storage._store.has('msg:msg-background')).toBe(true);
+      expect(waitUntil).toHaveBeenCalledTimes(1);
+      expect(storage.getAlarm).toHaveBeenCalledTimes(1);
+      expect(storage.setAlarm).not.toHaveBeenCalled();
+
+      releaseGetAlarm();
+      await flush();
+      expect(storage.setAlarm).toHaveBeenCalledTimes(1);
     });
 
     it('does not schedule a new alarm when one is already armed', async () => {
@@ -120,9 +160,10 @@ describe('GmailPushIdempotency', () => {
         vi.setSystemTime(1_700_000_000_000);
         const storage = createFakeStorage();
         storage._alarm = 1_700_003_600_000;
-        const { instance } = createInstance(storage);
+        const { instance, flush } = createInstance(storage);
 
         await instance.checkAndMark('msg-existing-alarm');
+        await flush();
 
         expect(storage.getAlarm).toHaveBeenCalledTimes(1);
         expect(storage.setAlarm).not.toHaveBeenCalled();
@@ -140,9 +181,10 @@ describe('GmailPushIdempotency', () => {
         for (const alarmTime of [now + 3_600_000, now - 1_000]) {
           const storage = createFakeStorage();
           storage._alarm = alarmTime;
-          const { instance } = createInstance(storage);
+          const { instance, flush } = createInstance(storage);
 
           await instance.checkAndMark('msg-preserve');
+          await flush();
 
           expect(storage.setAlarm).not.toHaveBeenCalled();
           expect(storage._alarm).toBe(alarmTime);
@@ -152,17 +194,98 @@ describe('GmailPushIdempotency', () => {
       }
     });
 
+    it('moves a later existing alarm earlier to the entry expiry', async () => {
+      vi.useFakeTimers();
+      try {
+        const now = 1_700_000_000_000;
+        vi.setSystemTime(now);
+        const storage = createFakeStorage();
+        storage._alarm = now + 200_000_000;
+        const { instance, flush } = createInstance(storage);
+
+        await instance.checkAndMark('msg-pull-earlier');
+        await flush();
+
+        expect(storage.setAlarm).toHaveBeenCalledWith(now + 86_400_000);
+        expect(storage._alarm).toBe(now + 86_400_000);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('coalesces concurrent marks into a single alarm read and write', async () => {
       const storage = createFakeStorage();
-      const { instance } = createInstance(storage);
+      const { instance, flush } = createInstance(storage);
 
       const results = await Promise.all(
         Array.from({ length: 20 }, (_, i) => instance.checkAndMark(`msg-burst-${i}`))
       );
+      await flush();
 
       expect(results.every(r => r === false)).toBe(true);
       expect(storage.getAlarm).toHaveBeenCalledTimes(1);
       expect(storage.setAlarm).toHaveBeenCalledTimes(1);
+    });
+
+    it('pulls an in-flight later alarm earlier when cleanup finds an earlier expiry', async () => {
+      vi.useFakeTimers();
+      try {
+        const now = 1_700_000_000_000;
+        vi.setSystemTime(now);
+        const storage = createFakeStorage();
+        const recent = now - 1000;
+        storage._store.set('meta:legacy-msg-migrated-v1', 1);
+        storage._store.set('msg:recent', recent);
+        storage._store.set(`exp:${String(recent).padStart(16, '0')}:recent`, 'msg:recent');
+
+        let releaseGetAlarm!: () => void;
+        storage.getAlarm.mockImplementationOnce(
+          () =>
+            new Promise<number | null>(resolve => {
+              releaseGetAlarm = () => resolve(null);
+            })
+        );
+
+        const { instance, flush } = createInstance(storage);
+        await instance.checkAndMark('msg-concurrent');
+
+        // Hold the limit-1 remaining probe so the alarm is known to reach its
+        // in-flight alarm check before checkAndMark's getAlarm resolves.
+        const listImpl = storage.list.getMockImplementation();
+        if (!listImpl) throw new Error('missing list mock implementation');
+        let signalRemainingProbe!: () => void;
+        const remainingProbeStarted = new Promise<void>(resolve => {
+          signalRemainingProbe = resolve;
+        });
+        let releaseRemainingProbe!: () => void;
+        let heldProbe = false;
+        storage.list.mockImplementation(opts => {
+          if (!heldProbe && opts?.prefix === 'exp:' && opts.limit === 1 && !opts.end) {
+            heldProbe = true;
+            signalRemainingProbe();
+            return new Promise(resolve => {
+              releaseRemainingProbe = () => resolve(listImpl(opts));
+            });
+          }
+          return listImpl(opts);
+        });
+
+        const alarmPromise = instance.alarm();
+        await remainingProbeStarted;
+        releaseRemainingProbe();
+        // Let alarm() resume past the remaining probe and await the in-flight check.
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+        expect(storage.setAlarm).not.toHaveBeenCalled();
+
+        releaseGetAlarm();
+        await flush();
+        await alarmPromise;
+
+        expect(storage._alarm).toBe(recent + 86_400_000);
+        expect(storage.setAlarm).toHaveBeenLastCalledWith(recent + 86_400_000);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('schedules only one alarm across sequential marks', async () => {
@@ -170,11 +293,12 @@ describe('GmailPushIdempotency', () => {
       try {
         vi.setSystemTime(1_700_000_000_000);
         const storage = createFakeStorage();
-        const { instance } = createInstance(storage);
+        const { instance, flush } = createInstance(storage);
 
         await instance.checkAndMark('msg-seq-0');
         await instance.checkAndMark('msg-seq-1');
         await instance.checkAndMark('msg-seq-2');
+        await flush();
 
         expect(storage.setAlarm).toHaveBeenCalledTimes(1);
       } finally {
@@ -184,8 +308,9 @@ describe('GmailPushIdempotency', () => {
 
     it('does not touch alarm state for duplicate messageIds', async () => {
       const storage = createFakeStorage();
-      const { instance } = createInstance(storage);
+      const { instance, flush } = createInstance(storage);
       await instance.checkAndMark('msg-dup');
+      await flush();
 
       storage.setAlarm.mockClear();
       storage.getAlarm.mockClear();
@@ -207,13 +332,15 @@ describe('GmailPushIdempotency', () => {
         for (const [index, fail] of failModes.entries()) {
           const storage = createFakeStorage();
           fail(storage);
-          const { instance } = createInstance(storage);
+          const { instance, flush } = createInstance(storage);
 
           expect(await instance.checkAndMark(`msg-alarm-fail-${index}`)).toBe(false);
           expect(storage._store.has(`msg:msg-alarm-fail-${index}`)).toBe(true);
+          await flush();
 
           // The in-flight state is cleared so the next mark retries scheduling.
           expect(await instance.checkAndMark(`msg-alarm-retry-${index}`)).toBe(false);
+          await flush();
           expect(storage._alarm).not.toBeNull();
         }
 
@@ -246,15 +373,102 @@ describe('GmailPushIdempotency', () => {
       expect(storage._store.has('msg:old-2')).toBe(false);
     });
 
-    it('re-arms alarm if entries remain after cleanup', async () => {
-      const storage = createFakeStorage();
-      const { instance } = createInstance(storage);
-      storage._store.set('msg:old', Date.now() - 86_400_000 - 1000);
-      storage._store.set('msg:recent', Date.now());
+    it('re-arms alarm at the earliest remaining entry expiry after cleanup', async () => {
+      vi.useFakeTimers();
+      try {
+        const now = 1_700_000_000_000;
+        vi.setSystemTime(now);
+        const storage = createFakeStorage();
+        const { instance } = createInstance(storage);
+        storage._store.set('meta:legacy-msg-migrated-v1', 1);
+        const old = now - 86_400_000 - 1000;
+        const recent = now - 1000;
+        storage._store.set('msg:old', old);
+        storage._store.set(`exp:${String(old).padStart(16, '0')}:old`, 'msg:old');
+        storage._store.set('msg:recent', recent);
+        storage._store.set(`exp:${String(recent).padStart(16, '0')}:recent`, 'msg:recent');
 
-      await instance.alarm();
+        storage.list.mockClear();
+        await instance.alarm();
 
-      expect(storage.setAlarm).toHaveBeenCalled();
+        expect(storage.setAlarm).toHaveBeenCalledTimes(1);
+        expect(storage.setAlarm).toHaveBeenCalledWith(recent + 86_400_000);
+        expect(storage._alarm).toBe(recent + 86_400_000);
+        // No additional storage read is issued beyond the bounded remaining probe.
+        const probes = storage.list.mock.calls.filter(
+          ([c]) => c?.prefix === 'exp:' && c?.limit === 1 && !c?.end
+        );
+        expect(probes).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('floors the next cleanup alarm at now + 1 for a due remaining entry', async () => {
+      vi.useFakeTimers();
+      try {
+        const now = 1_700_000_000_000;
+        const cutoff = now - 86_400_000;
+        vi.setSystemTime(now);
+        const storage = createFakeStorage();
+        const { instance } = createInstance(storage);
+        storage._store.set('meta:legacy-msg-migrated-v1', 1);
+        // Exact TTL boundary is retained by the sweep, so its expiry equals now.
+        storage._store.set('msg:boundary', cutoff);
+        storage._store.set(`exp:${String(cutoff).padStart(16, '0')}:boundary`, 'msg:boundary');
+
+        await instance.alarm();
+
+        expect(storage._store.has('msg:boundary')).toBe(true);
+        expect(storage.setAlarm).toHaveBeenCalledWith(now + 1);
+        expect(storage._alarm).toBe(now + 1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('deletes malformed exp keys so they cannot re-arm the alarm in a loop', async () => {
+      vi.useFakeTimers();
+      try {
+        const now = 1_700_000_000_000;
+        vi.setSystemTime(now);
+        const storage = createFakeStorage();
+        const { instance } = createInstance(storage);
+        storage._store.set('meta:legacy-msg-migrated-v1', 1);
+        storage._store.set('msg:malformed', now);
+        storage._store.set('exp:not-a-timestamp:malformed', 'msg:malformed');
+
+        await instance.alarm();
+
+        expect(storage._store.has('exp:not-a-timestamp:malformed')).toBe(false);
+        expect(storage._store.has('msg:malformed')).toBe(true);
+        expect(storage.setAlarm).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('skips and deletes malformed exp keys to arm at the next valid expiry', async () => {
+      vi.useFakeTimers();
+      try {
+        const now = 1_700_000_000_000;
+        vi.setSystemTime(now);
+        const storage = createFakeStorage();
+        const { instance } = createInstance(storage);
+        storage._store.set('meta:legacy-msg-migrated-v1', 1);
+        const recent = now - 1000;
+        storage._store.set('msg:recent', recent);
+        storage._store.set(`exp:${String(recent).padStart(16, '0')}:recent`, 'msg:recent');
+        storage._store.set('exp:000169991360000x:malformed', 'msg:malformed');
+
+        await instance.alarm();
+
+        expect(storage._store.has('exp:000169991360000x:malformed')).toBe(false);
+        expect(storage.setAlarm).toHaveBeenCalledWith(recent + 86_400_000);
+        expect(storage._alarm).toBe(recent + 86_400_000);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('does not re-arm alarm if all entries deleted', async () => {
@@ -269,12 +483,13 @@ describe('GmailPushIdempotency', () => {
 
     it('re-arms the alarm on the next mark after an empty sweep', async () => {
       const storage = createFakeStorage();
-      const { instance } = createInstance(storage);
+      const { instance, flush } = createInstance(storage);
       storage._store.set('msg:old', Date.now() - 86_400_000 - 1000);
       await instance.alarm();
       expect(storage.setAlarm).not.toHaveBeenCalled();
 
       await instance.checkAndMark('msg-fresh');
+      await flush();
 
       expect(storage.setAlarm).toHaveBeenCalledTimes(1);
     });
@@ -285,9 +500,10 @@ describe('GmailPushIdempotency', () => {
         const now = 1_700_000_000_000;
         vi.setSystemTime(now);
         const storage = createFakeStorage();
-        const { instance } = createInstance(storage);
+        const { instance, flush } = createInstance(storage);
 
         await instance.checkAndMark('id:with:colons');
+        await flush();
 
         expect(storage._store.get('msg:id:with:colons')).toBe(now);
         expect(storage._store.get(`exp:${String(now).padStart(16, '0')}:id:with:colons`)).toBe(
@@ -377,7 +593,7 @@ describe('GmailPushIdempotency', () => {
         const expiredTs = cutoff - 1;
         vi.setSystemTime(now);
         const storage = createFakeStorage();
-        const { instance } = createInstance(storage);
+        const { instance, flush } = createInstance(storage);
 
         // New-version entry that expired before the first alarm ran, with no
         // migration marker yet.
@@ -391,6 +607,7 @@ describe('GmailPushIdempotency', () => {
 
         // A duplicate arriving after expiry is re-marked with a fresh expiry index.
         expect(await instance.checkAndMark('reused')).toBe(false);
+        await flush();
         expect(storage._store.has('msg:reused')).toBe(true);
 
         await instance.alarm();
@@ -433,16 +650,17 @@ describe('GmailPushIdempotency', () => {
       }
     });
 
-    it('fires hourly cleanup under steady traffic instead of starving it', async () => {
+    it('fires cleanup at expiry under steady traffic instead of starving it', async () => {
       vi.useFakeTimers();
       try {
         const start = 1_700_000_000_000;
         vi.setSystemTime(start);
         const storage = createFakeStorage();
-        const { instance } = createInstance(storage);
+        const { instance, flush } = createInstance(storage);
 
         await instance.checkAndMark('first');
-        expect(storage._alarm).toBe(start + 3_600_000);
+        await flush();
+        expect(storage._alarm).toBe(start + 86_400_000);
 
         // One message every 30 minutes for 25 hours.
         for (let i = 1; i <= 50; i++) {
@@ -453,6 +671,7 @@ describe('GmailPushIdempotency', () => {
             await instance.alarm();
           }
           await instance.checkAndMark(`steady-${i}`);
+          await flush();
         }
 
         expect(storage._store.has('msg:first')).toBe(false);

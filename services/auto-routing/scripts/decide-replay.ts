@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
   AUTO_ROUTING_PRODUCTION_ORIGIN,
+  buildRoutingConstraints,
   detectRequiredInputModalities,
   estimateRoutingTokens,
   MirrorPayloadSchema,
@@ -84,6 +85,7 @@ export function decidePayload(
   if (!input) throw new Error('Could not normalize the synthetic request');
   const requiredInputModalities = detectRequiredInputModalities(body);
   const promptTokensEstimate = estimateRoutingTokens(body);
+  const constraints = buildRoutingConstraints({ requiredInputModalities, promptTokensEstimate });
   return MirrorPayloadSchema.parse({
     input,
     ...identity,
@@ -92,14 +94,7 @@ export function decidePayload(
     mode: null,
     userAgent: 'auto-routing-decide-replay',
     bodyBytes: Buffer.byteLength(JSON.stringify(body)),
-    ...(requiredInputModalities.length > 0 || promptTokensEstimate > 0
-      ? {
-          constraints: {
-            ...(requiredInputModalities.length > 0 ? { requiredInputModalities } : {}),
-            ...(promptTokensEstimate > 0 ? { promptTokensEstimate } : {}),
-          },
-        }
-      : {}),
+    ...(constraints ? { constraints } : {}),
   });
 }
 

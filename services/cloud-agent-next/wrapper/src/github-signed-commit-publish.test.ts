@@ -60,7 +60,10 @@ const git = async (args, options) => {
   }
   if (args.includes('merge-base')) return ok();
   if (args.includes('diff-tree'))
-    return raw(':100644 100644 ' + oldBlobSha + ' ' + blobSha + ' M\\0file.ts\\0');
+    return {
+      ...raw(':100644 100644 ' + oldBlobSha + ' ' + blobSha + ' M\\0file.ts\\0'),
+      ...(scenario === 'truncated-diff' ? { stdoutTruncated: true } : {}),
+    };
   if (args.includes('cat-file') && args.includes('commit'))
     return raw(
       'tree ' +
@@ -158,6 +161,11 @@ const reconciledTreeMismatch = await run({
   origin: 'https://github.com/acme/other.git',
   scenario: 'reconcile-tree-mismatch',
 });
+const truncatedDiff = await run({
+  remoteUrl: 'https://github.com/kilo-org/truncated-diff.git',
+  origin: 'https://github.com/acme/other.git',
+  scenario: 'truncated-diff',
+});
 console.log(
   JSON.stringify({
     supplied,
@@ -167,6 +175,7 @@ console.log(
     reconciledMissingOid,
     reconciledInvalidOid,
     reconciledTreeMismatch,
+    truncatedDiff,
   })
 );
 `;
@@ -198,6 +207,7 @@ let result: {
   reconciledMissingOid: PublishRun;
   reconciledInvalidOid: PublishRun;
   reconciledTreeMismatch: PublishRun;
+  truncatedDiff: PublishRun;
 };
 let homeDirectory = '';
 
@@ -357,5 +367,16 @@ describe('publishSignedCommit reconciliation', () => {
     expect(published.calls.some(args => args[0] === 'update-ref' || args[0] === 'branch')).toBe(
       false
     );
+  });
+});
+
+describe('publishSignedCommit diff guard', () => {
+  it('rejects truncated diff output without publishing', () => {
+    const published = result.truncatedDiff;
+    expect(published.outcome).toMatchObject({
+      kind: 'unavailable',
+      reason: 'the changed paths could not be read',
+    });
+    expect(published.requests).toEqual([]);
   });
 });

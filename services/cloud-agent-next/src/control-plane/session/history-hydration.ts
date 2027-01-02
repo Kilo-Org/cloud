@@ -228,7 +228,7 @@ export async function readHistoryExport(
       throw new Error('Incomplete session history archive');
     return false;
   } finally {
-    await reader.cancel();
+    await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
 }

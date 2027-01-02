@@ -18,12 +18,16 @@ jest.mock('next/server', () => {
   };
 });
 
+jest.mock('@kilocode/app-shared/support', () => ({
+  SUPPORT_VSCODE_INSTALL_URL: 'https://support-sentinel.example/vscode-marketplace',
+}));
+
 jest.mock('@kilocode/web-shared/lib/posthog', () => ({
   __esModule: true,
   capturePostHogBatch: (...args: unknown[]) => mockCapturePostHogBatch(...args),
 }));
 
-const REDIRECT_URL = 'https://marketplace.visualstudio.com/items?itemName=kilocode.kilo-code';
+const REDIRECT_URL = 'https://support-sentinel.example/vscode-marketplace';
 
 function makeRequest(cookie?: string): NextRequest {
   return new NextRequest('https://example.test/vscode-marketplace', {

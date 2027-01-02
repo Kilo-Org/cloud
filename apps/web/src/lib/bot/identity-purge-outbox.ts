@@ -17,6 +17,12 @@ import { getBotState } from '@/lib/bot/state';
 const DEFAULT_CLAIM_LIMIT = 100;
 const DEFAULT_DEADLINE_MS = 30_000;
 
+function isBotIdentityLinkPurgePayload(value: unknown): value is BotIdentityLinkPurgeOutboxPayload {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record.userId === 'string' && record.userId.length > 0;
+}
+
 export type BotIdentityLinkPurgeSummary = {
   reclaimed: number;
   claimed: number;
@@ -61,8 +67,8 @@ export async function dispatchQueuedBotIdentityLinkPurges(
     const claims: Array<{ id: string; claimedAt: string; userId: string }> = [];
     for (const row of rows) {
       const claimedAt = row.claimed_at;
-      const payload = row.payload as BotIdentityLinkPurgeOutboxPayload;
-      if (!claimedAt || !payload.userId) {
+      const payload = row.payload;
+      if (!claimedAt || !isBotIdentityLinkPurgePayload(payload)) {
         if (claimedAt) {
           const failed = await markInviteEmailFailed(db, {
             id: row.id,

@@ -1003,8 +1003,11 @@ export type CleanupVacuumAttempt = {
  * qualified-name form. A partitioned table has no pages of its own: its leaves hold every row, so
  * each requested relation is followed through `pg_inherits` to the physical heaps.
  */
-async function untruncatedHeaps(tables: readonly string[]): Promise<string[]> {
-  const { rows } = await primaryDb.execute<{ name: string }>(drizzleSql`
+async function untruncatedHeaps(
+  database: DrizzleDatabase,
+  tables: readonly string[]
+): Promise<string[]> {
+  const { rows } = await database.execute<{ name: string }>(drizzleSql`
     WITH RECURSIVE requested AS (
       SELECT c.oid, format('%I.%I', n.nspname, c.relname) AS name
       FROM pg_class c
@@ -1037,6 +1040,7 @@ async function untruncatedHeaps(tables: readonly string[]): Promise<string[]> {
  * while it finishes.
  */
 async function vacuumEmptyHeaps(
+  database: DrizzleDatabase,
   tables: readonly string[],
   onVacuumAttempt?: (attempt: CleanupVacuumAttempt) => void | Promise<void>
 ): Promise<void> {
@@ -1046,7 +1050,7 @@ async function vacuumEmptyHeaps(
   // of files. Pages left behind are harmless: the next cleanup selects tables by
   // pg_relation_size, never by emptiness alone. Passing onVacuumAttempt opts into the retries.
   if (process.env.CI === 'true' && onVacuumAttempt === undefined) {
-    await primaryDb.execute(drizzleSql.raw(`VACUUM ${tables.join(', ')}`));
+    await database.execute(drizzleSql.raw(`VACUUM ${tables.join(', ')}`));
     return;
   }
   // The seeded tables keep a restored row, so their pages are expected and cannot reach zero.
@@ -1060,39 +1064,26 @@ async function vacuumEmptyHeaps(
       setTimeout(resolve, VACUUM_TRUNCATE_RETRY_MS);
       await promise;
     }
-    await primaryDb.execute(drizzleSql.raw(`VACUUM ${pending.join(', ')}`));
-    pending = (await untruncatedHeaps(pending)).filter(name => !seeded.has(name));
+    await database.execute(drizzleSql.raw(`VACUUM ${pending.join(', ')}`));
+    pending = (await untruncatedHeaps(database, pending)).filter(name => !seeded.has(name));
     await onVacuumAttempt?.({ attempt, untruncated: pending });
     if (pending.length === 0) return;
   }
 }
 
-/**
- * Leaves the database as `TRUNCATE <every application table> RESTART IDENTITY CASCADE`
- * would: every application table and partition empty, every owned identity/serial sequence
- * restarted. Sequence restarts roll back with the deletes if cleanup fails.
- * Migration-seeded runtime controls are restored to their initial state.
- * TRUNCATE recreates the files of all ~250 tables and their indexes on every
- * call; this only deletes from tables whose heap has pages. A table without
- * pages holds no tuples, so the set never misses rows.
- * Like TRUNCATE RESTART IDENTITY, sequence restarts wait for transactions using
- * those sequences to finish. Each Jest worker has its own database.
- *
- * `session_replication_role = replica` skips FK checks and ON DELETE actions,
- * which is safe because every table holding rows is emptied in the same
- * transaction. It needs a superuser, as the test and dev Postgres roles are.
- */
-export async function cleanupDbForTest({
-  onVacuumAttempt,
-}: {
+export type CleanupDbForTestOptions = {
   /**
    * Observes each truncation attempt. A reader that holds an older snapshot can release it here,
    * so the retry path runs without a timing race.
    */
   onVacuumAttempt?: (attempt: CleanupVacuumAttempt) => void | Promise<void>;
-} = {}): Promise<void> {
-  // Use primary for test cleanup to ensure consistency
-  const emptied = await primaryDb.transaction(async tx => {
+};
+
+async function cleanupDatabaseForTest(
+  database: DrizzleDatabase,
+  { onVacuumAttempt }: CleanupDbForTestOptions = {}
+): Promise<void> {
+  const emptied = await database.transaction(async tx => {
     const { rows: roots } = await tx.execute<{ name: string }>(drizzleSql`
       WITH ${cleanupRoots}
       SELECT format('%I.%I', nspname, relname) AS name FROM roots ORDER BY nspname, relname
@@ -1153,5 +1144,45 @@ export async function cleanupDbForTest({
 
   // Shrinks the emptied heaps back to zero pages, as TRUNCATE leaves them, so the
   // next file inserts into a fresh heap and the next cleanup skips these tables.
-  await vacuumEmptyHeaps(emptied, onVacuumAttempt);
+  await vacuumEmptyHeaps(database, emptied, onVacuumAttempt);
+}
+
+/**
+ * Leaves the database as `TRUNCATE <every application table> RESTART IDENTITY CASCADE`
+ * would: every application table and partition empty, every owned identity/serial sequence
+ * restarted. Sequence restarts roll back with the deletes if cleanup fails.
+ * Migration-seeded runtime controls are restored to their initial state.
+ * TRUNCATE recreates the files of all ~250 tables and their indexes on every
+ * call; this only deletes from tables whose heap has pages. A table without
+ * pages holds no tuples, so the set never misses rows.
+ * Like TRUNCATE RESTART IDENTITY, sequence restarts wait for transactions using
+ * those sequences to finish. Each Jest worker has its own database.
+ *
+ * `session_replication_role = replica` skips FK checks and ON DELETE actions,
+ * which is safe because every table holding rows is emptied in the same
+ * transaction. It needs a superuser, as the test and dev Postgres roles are.
+ */
+export async function cleanupDbForTest(options: CleanupDbForTestOptions = {}): Promise<void> {
+  await cleanupDatabaseForTest(primaryDb, options);
+}
+
+/**
+ * Runs the cleanup over a fresh single-use pool after the caller closed all suite connections.
+ * A leaked suite connection could otherwise keep holding snapshots or transactions against it.
+ */
+export async function cleanupDbForTestWithFreshConnection(
+  connectionString: string,
+  options: CleanupDbForTestOptions = {}
+): Promise<void> {
+  const client = createDrizzleClient({
+    connectionString,
+    poolConfig: primaryPoolConfig,
+    logger: queryLogger,
+    onPoolError: POOL_ERROR_LISTENERS.primary,
+  });
+  try {
+    await cleanupDatabaseForTest(client.db, options);
+  } finally {
+    await client.pool.end();
+  }
 }

@@ -758,6 +758,25 @@ const readFirefoxStorage = async (
   return result;
 };
 
+const readFirefoxMemories = async (driver: WebDriver): Promise<unknown[]> => {
+  const subject = await readFirefoxAccountSubject(driver);
+  const indexKey = `kiloAgentMemoriesIndex:${subject}`;
+  const stored = await readFirefoxStorage(driver, [indexKey]);
+  const index = z
+    .object({ ids: z.array(z.string()), revision: z.string() })
+    .safeParse(stored[indexKey]);
+  if (!index.success) {
+    return [];
+  }
+  const itemPrefix = `kiloAgentMemoryItem:${encodeURIComponent(subject)}::`;
+  const itemKeys = index.data.ids.map(id => `${itemPrefix}${encodeURIComponent(id)}`);
+  if (itemKeys.length === 0) {
+    return [];
+  }
+  const items = await readFirefoxStorage(driver, itemKeys);
+  return itemKeys.flatMap(key => (items[key] === undefined ? [] : [items[key]]));
+};
+
 const readFirefoxWorkflows = async (driver: WebDriver): Promise<unknown[]> => {
   const subject = 'user-1';
   const indexKey = `kiloAgentWorkflowsIndex:${subject}`;
@@ -2707,7 +2726,6 @@ const scenarios: FirefoxScenario[] = [
           text: 'Remember to rotate the staging API key monthly.',
         };
         const draftKey = await readFirefoxScopedKey(session.driver, PENDING_DRAFT_KEY);
-        const memoriesKey = await readFirefoxScopedKey(session.driver, AGENT_MEMORIES_KEY);
         await seedFirefoxStorage(session.driver, draftKey, draft);
         await waitForText(session.driver, draft.text);
         await waitForText(session.driver, 'Save memory');
@@ -2720,9 +2738,9 @@ const scenarios: FirefoxScenario[] = [
         await clickButtonByText(session.driver, 'Save memory');
         await waitForTextGone(session.driver, 'Save memory');
 
-        const stored = await readFirefoxStorage(session.driver, [memoriesKey, draftKey]);
+        const stored = await readFirefoxStorage(session.driver, [draftKey]);
         assert.equal(stored[draftKey], undefined);
-        const saved = findStoredMemoryByText(stored[memoriesKey], draft.text);
+        const saved = findStoredMemoryByText(await readFirefoxMemories(session.driver), draft.text);
         assert.ok(saved !== undefined);
         assert.equal(saved.note, 'Ops note');
         assert.equal(saved.pageUrl, 'https://docs.example.com/guide');

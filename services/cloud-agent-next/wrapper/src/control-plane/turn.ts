@@ -54,6 +54,7 @@ import { createTurnCompletion, type TurnCompletion } from './turn-completion.js'
 import { materializeMessageAttachments } from '../session-bootstrap.js';
 import { isUnresponsiveRestart, type KiloRestartInfo } from './kilo-runtime.js';
 import { runtimeHarnessKind } from './runtime-harness.js';
+import type { KiloRuntimeConfig } from '../../../src/shared/runtime-environment.js';
 import type {
   SessionSupervisor,
   ExecutionIdentity,
@@ -122,6 +123,7 @@ export type TurnKiloRuntime = {
   readonly nativeRuntimeId: string;
   readonly directory: string;
   readonly env: Record<string, string>;
+  readonly config?: KiloRuntimeConfig;
   readonly client: Harness;
   ensure(): Promise<Harness>;
   isSuspected(): boolean;
@@ -1716,6 +1718,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
           messageId: turn.assistantMessageId ?? lastReceivedMessageId(turn),
           userMessageId: lastReceivedMessageId(turn),
           env: runtime.env,
+          config: runtime.config,
           ...(deps.wrapperNetwork === undefined ? {} : { wrapperNetwork: deps.wrapperNetwork }),
           ...(deps.workload === undefined ? {} : { workload: deps.workload }),
           ...(turn.route.secretEnvKeys === undefined

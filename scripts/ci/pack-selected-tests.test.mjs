@@ -33,7 +33,6 @@ const row = (name, dir, suite, runner = MED, extra = {}) => ({
 function broad() {
   const rows = [];
   const plain = [
-    '@kilocode/db:packages/db',
     '@kilocode/cloud-agent-profile:packages/cloud-agent-profile',
     'event-service:services/event-service',
     'cloudflare-ai-attribution:services/ai-attribution',
@@ -73,7 +72,8 @@ function broad() {
   for (let i = 1; i <= 2; i++)
     rows.push(row('cloudflare-internal-read-proxy', 'services/internal-read-proxy', `shard-${i}`));
   for (let i = 1; i <= 24; i++) rows.push(row('cloudflare-uts', 'services/uts', `shard-${i}`));
-  for (let i = 1; i <= 4; i++) rows.push(row('cloudflare-uts', 'services/uts', `repo-script-${i}`));
+  for (let i = 1; i <= 8; i++) rows.push(row('cloudflare-uts', 'services/uts', `repo-script-${i}`));
+  for (let i = 1; i <= 2; i++) rows.push(row('@kilocode/db', 'packages/db', `shard-${i}`, MED));
   for (let i = 1; i <= 8; i++)
     rows.push(row('auto-routing-benchmark', 'services/auto-routing-benchmark', `vitest-${i}`));
   for (const suite of ['deploy-1', 'deploy-2', 'legacy-cancel-1', 'legacy-cancel-2'])
@@ -108,7 +108,7 @@ const commands = list =>
 
 test('broad selection preserves every logical workspace and suite exactly once', () => {
   const rows = broad();
-  assert.equal(rows.length, 126);
+  assert.equal(rows.length, 131);
   const { matrix, expected } = packMatrix(rows, {
     enabled: true,
     runnerMedium: MED,
@@ -126,7 +126,7 @@ test('broad selection preserves every logical workspace and suite exactly once',
   const packed = matrix.filter(r => r.bin);
   assert.ok(packed.length > 48, 'the broad selection exceeds the old 48-bin ceiling');
   assert.ok(packed.length <= MAX_BINS);
-  assert.equal(matrix.filter(r => !r.bin).length, 4);
+  assert.equal(matrix.filter(r => !r.bin).length, 12);
   assert.equal(Object.keys(expected).length, packed.length);
   // Shard denominators are logical identity: /24 must survive.
   assert.ok(commands(flat(matrix)).some(c => c.includes('--shard=24/24')));
@@ -245,7 +245,12 @@ test('repository-only STS and UTS selections never widen', () => {
     row('cloudflare-uts', 'services/uts', 'repo-script-2'),
     row('cloudflare-uts', 'services/uts', 'repo-script-3'),
     row('cloudflare-uts', 'services/uts', 'repo-script-4'),
-    row('@kilocode/db', 'packages/db', null, DEF),
+    row('cloudflare-uts', 'services/uts', 'repo-script-5'),
+    row('cloudflare-uts', 'services/uts', 'repo-script-6'),
+    row('cloudflare-uts', 'services/uts', 'repo-script-7'),
+    row('cloudflare-uts', 'services/uts', 'repo-script-8'),
+    row('@kilocode/db', 'packages/db', 'shard-1', DEF),
+    row('@kilocode/db', 'packages/db', 'shard-2', DEF),
   ];
   const { matrix } = packMatrix(rows, { enabled: true, runnerMedium: MED, runnerDefault: DEF });
   assert.deepEqual(ids(flat(matrix)), ids(rows));
@@ -256,7 +261,6 @@ test('cloudflare-latency-ingest is isolated by name without fast metadata', () =
   assert.equal(isPackable(latency, { runnerMedium: MED, runnerDefault: DEF }), false);
   const packable = [
     'kiloclaw',
-    '@kilocode/db',
     '@kilocode/cloud-agent-profile',
     'event-service',
     'cloudflare-ai-attribution',
@@ -300,6 +304,14 @@ test('isolated profiles retain their original runner and suite', () => {
   assert.deepEqual(ids(iso), [
     'auto-routing-benchmark#python',
     'cloudflare-latency-ingest',
+    'cloudflare-uts#repo-script-1',
+    'cloudflare-uts#repo-script-2',
+    'cloudflare-uts#repo-script-3',
+    'cloudflare-uts#repo-script-4',
+    'cloudflare-uts#repo-script-5',
+    'cloudflare-uts#repo-script-6',
+    'cloudflare-uts#repo-script-7',
+    'cloudflare-uts#repo-script-8',
     'kilo-extension#shard-1',
     'kilo-extension#shard-2',
   ]);
@@ -563,8 +575,8 @@ test('same-workspace heavy rows each get their own empty solo bin', () => {
     row('notifications', 'services/notifications', 'workers-2'),
     row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy-1'),
     row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy-2'),
-    row('cloudflare-uts', 'services/uts', 'repo-script-1'),
-    row('cloudflare-uts', 'services/uts', 'repo-script-2'),
+    row('cloudflare-internal-read-proxy', 'services/internal-read-proxy', 'shard-1'),
+    row('cloudflare-internal-read-proxy', 'services/internal-read-proxy', 'shard-2'),
   ];
   const weights = Object.fromEntries(rows.map(member => [logicalId(member), 40]));
   const { matrix, bins } = packMatrix(rows, {
@@ -788,20 +800,25 @@ test('missing duplicate and malformed members fail planning', () => {
   assert.throws(() => packMatrix('nope', { enabled: true }), /not an array/);
 });
 
-test('repo-script shards carry Node commands, solo bins, and no legacy suite', () => {
+test('repo-script shards carry Node commands and run as isolated jobs', () => {
   assert.deepEqual(SPECIAL_SUITES['cloudflare-uts'], [
     ...Array.from({ length: 24 }, (_, index) => `shard-${index + 1}`),
     'repo-script-1',
     'repo-script-2',
     'repo-script-3',
     'repo-script-4',
+    'repo-script-5',
+    'repo-script-6',
+    'repo-script-7',
+    'repo-script-8',
   ]);
-  const rows = Array.from({ length: 4 }, (_, index) =>
+  const rows = Array.from({ length: 8 }, (_, index) =>
     row('cloudflare-uts', 'services/uts', `repo-script-${index + 1}`)
   );
-  for (let shard = 1; shard <= 4; shard++) {
+  for (let shard = 1; shard <= 8; shard++) {
     const member = rows[shard - 1];
-    assert.equal(weightFor(member), 30);
+    assert.equal(weightFor(member), 29);
+    assert.equal(isPackable(member, { runnerMedium: MED, runnerDefault: DEF }), false);
     assert.deepEqual(commandFor(member), [
       'pnpm',
       '--filter',
@@ -817,7 +834,7 @@ test('repo-script shards carry Node commands, solo bins, and no legacy suite', (
       'repo',
       '--project',
       'script',
-      `--shard=${shard}/4`,
+      `--shard=${shard}/8`,
     ]);
   }
   assert.equal(Object.hasOwn(WEIGHTS, 'cloudflare-uts#repo-script'), false);
@@ -831,12 +848,8 @@ test('repo-script shards carry Node commands, solo bins, and no legacy suite', (
     runnerDefault: DEF,
     minPackedRows: 1,
   });
-  const packed = matrix.filter(r => r.bin);
-  assert.equal(packed.length, 4);
-  for (const bin of packed) {
-    assert.equal(bin.members.length, 1);
-    assert.ok(bin.members[0].suite.startsWith('repo-script-'));
-  }
+  assert.equal(matrix.length, 8);
+  assert.equal(matrix.filter(r => r.bin).length, 0);
   const broadBins = packMatrix(broad(), {
     enabled: true,
     runnerMedium: MED,
@@ -845,19 +858,7 @@ test('repo-script shards carry Node commands, solo bins, and no legacy suite', (
   const repoScriptBins = broadBins.filter(bin =>
     bin.members.some(m => m.name === 'cloudflare-uts' && m.suite?.startsWith('repo-script-'))
   );
-  assert.equal(repoScriptBins.length, 4);
-  for (const bin of repoScriptBins) {
-    const repoScript = bin.members.filter(
-      m => m.name === 'cloudflare-uts' && m.suite?.startsWith('repo-script-')
-    );
-    assert.equal(repoScript.length, 1);
-    assert.notEqual(repoScript[0].lane, undefined);
-    assert.equal(
-      bin.members.filter(m => m.lane === repoScript[0].lane).length,
-      1,
-      'repo-script shard occupies its heavy lane alone'
-    );
-  }
+  assert.equal(repoScriptBins.length, 0);
   const root = fileURLToPath(new URL('../..', import.meta.url));
   for (const rel of [
     'scripts/ci/pack-selected-tests.mjs',

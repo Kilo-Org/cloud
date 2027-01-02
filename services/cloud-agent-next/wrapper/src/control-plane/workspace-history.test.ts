@@ -1,5 +1,6 @@
 import { describe, expect, it, mock, spyOn } from 'bun:test';
 import type { ControlPlaneRouteSpec } from '../../../src/shared/control-plane-protocol.js';
+import { InvalidKiloConfigurationError } from '../kilo-server-auth.js';
 import type { Harness } from './harness.js';
 import {
   createWorkspaceHistoryPreloader,
@@ -40,6 +41,7 @@ function setup(
 }
 
 describe('workspace history preload', () => {
+  const runtime = { env: { HOME: '/workspace/home' }, config: { permission: { bash: 'deny' } } };
   it('imports recent siblings in parallel, once per live runtime, without restoring files', async () => {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -51,8 +53,8 @@ describe('workspace history preload', () => {
     });
     const h = setup(open);
     const signal = new AbortController().signal;
-    const first = h.preloader.preload(h.client, spec, { HOME: '/workspace/home' }, signal);
-    const sibling = h.preloader.preload(h.client, { ...spec, ...sessions[1] }, {}, signal);
+    const first = h.preloader.preload(h.client, spec, runtime, signal);
+    const sibling = h.preloader.preload(h.client, { ...spec, ...sessions[1] }, runtime, signal);
     await started.promise;
     expect(h.readRecent).toHaveBeenCalledTimes(1);
     expect(open.mock.calls.map(([input]) => input.sessionId)).toEqual(
@@ -62,6 +64,7 @@ describe('workspace history preload', () => {
       expect(input.restoreFiles).toBe(false);
       expect(input.directory).toBe(spec.directory);
       expect(input.env.HOME).toBe('/workspace/home');
+      expect(input.config).toBe(runtime.config);
     }
     expect(h.readPage.mock.calls).toHaveLength(4);
     expect(h.readPage.mock.calls[0][0]).toMatchObject({
@@ -71,12 +74,12 @@ describe('workspace history preload', () => {
     });
     release.resolve();
     await Promise.all([first, sibling]);
-    await h.preloader.preload(h.client, spec, {}, signal);
+    await h.preloader.preload(h.client, spec, runtime, signal);
     expect(h.readRecent).toHaveBeenCalledTimes(1);
     await h.preloader.preload(
       { open, supportsHistoryPreload: true } as unknown as Harness,
       spec,
-      {},
+      runtime,
       signal
     );
     expect(h.readRecent).toHaveBeenCalledTimes(2);
@@ -91,12 +94,14 @@ describe('workspace history preload', () => {
         if (input.sessionId === sessions[1].kiloSessionId && attempt === 1)
           throw new Error('transient');
         if (input.sessionId === sessions[2].kiloSessionId) throw new Error('permanent');
+        if (input.sessionId === sessions[3].kiloSessionId)
+          throw new InvalidKiloConfigurationError('Kilo configuration is too large');
         return true;
       })
     );
-    await h.preloader.preload(h.client, spec, {}, new AbortController().signal);
+    await h.preloader.preload(h.client, spec, runtime, new AbortController().signal);
     expect([...attempts.values()]).toEqual([2, 2, 1, 1]);
-    expect(h.log).toHaveBeenCalledWith('workspace history preload sessions=4 failures=1');
+    expect(h.log).toHaveBeenCalledWith('workspace history preload sessions=4 failures=2');
   });
 
   it('does not turn discovery failure or cancellation into a preparation failure', async () => {
@@ -104,7 +109,7 @@ describe('workspace history preload', () => {
     h.readRecent.mockImplementation(async () => {
       throw new Error('unavailable');
     });
-    await h.preloader.preload(h.client, spec, {}, new AbortController().signal);
+    await h.preloader.preload(h.client, spec, runtime, new AbortController().signal);
     expect(h.open).not.toHaveBeenCalled();
     expect(h.log).toHaveBeenCalledWith(
       'workspace history preload incomplete; continuing session preparation'
@@ -117,7 +122,7 @@ describe('workspace history preload', () => {
       return new Promise(() => {});
     });
     const controller = new AbortController();
-    const waiting = hung.preloader.preload(hung.client, spec, {}, controller.signal);
+    const waiting = hung.preloader.preload(hung.client, spec, runtime, controller.signal);
     await started.promise;
     controller.abort();
     await waiting;
@@ -136,7 +141,7 @@ describe('workspace history preload', () => {
         return true;
       })
     );
-    const preload = h.preloader.preload(h.client, spec, {}, new AbortController().signal);
+    const preload = h.preloader.preload(h.client, spec, runtime, new AbortController().signal);
     await started.promise;
     const input: Parameters<Harness['open']>[0] = {
       sessionId: sessions[1].kiloSessionId,
@@ -181,7 +186,7 @@ describe('workspace history preload', () => {
         })
       );
       const controller = new AbortController();
-      const preload = h.preloader.preload(h.client, spec, {}, controller.signal);
+      const preload = h.preloader.preload(h.client, spec, runtime, controller.signal);
       await started.promise;
       const signal = new AbortController().signal;
       const onDemand = h.preloader.open(h.client, {
@@ -230,7 +235,7 @@ describe('workspace history preload', () => {
         return true;
       })
     );
-    const preload = h.preloader.preload(h.client, spec, {}, new AbortController().signal);
+    const preload = h.preloader.preload(h.client, spec, runtime, new AbortController().signal);
     await started.promise;
     const controller = new AbortController();
     const input: Parameters<Harness['open']>[0] = {
@@ -261,7 +266,7 @@ describe('workspace history preload', () => {
   it('leaves legacy session-ingest file restoration on demand', async () => {
     const h = setup();
     h.client.supportsHistoryPreload = undefined;
-    await h.preloader.preload(h.client, spec, {}, new AbortController().signal);
+    await h.preloader.preload(h.client, spec, runtime, new AbortController().signal);
     expect(h.readRecent).not.toHaveBeenCalled();
     expect(h.open).not.toHaveBeenCalled();
     await h.preloader.open(h.client, {
@@ -287,7 +292,7 @@ describe('workspace history preload', () => {
       })
     );
     const controller = new AbortController();
-    const preload = h.preloader.preload(h.client, spec, {}, controller.signal);
+    const preload = h.preloader.preload(h.client, spec, runtime, controller.signal);
     await started.promise;
     controller.abort();
     await preload;
@@ -326,7 +331,7 @@ describe('workspace history preload', () => {
     { ...spec, kilo: { ...spec.kilo!, scopeId: 'session-scope' } },
   ])('skips snapshot restores and non-shared runtimes (%j)', async route => {
     const h = setup();
-    await h.preloader.preload(h.client, route, {}, new AbortController().signal);
+    await h.preloader.preload(h.client, route, runtime, new AbortController().signal);
     expect(h.readRecent).not.toHaveBeenCalled();
   });
 
@@ -389,7 +394,7 @@ describe('workspace history preload', () => {
         }),
         log() {},
       });
-      const preload = preloader.preload(client, spec, {}, new AbortController().signal);
+      const preload = preloader.preload(client, spec, runtime, new AbortController().signal);
       await importsStarted.promise;
       const onRestore = mock(() => {});
       const onDemand = preloader.open(client, {
@@ -430,7 +435,7 @@ describe('workspace history preload', () => {
     const timeout = spyOn(globalThis, 'setTimeout');
     try {
       const h = setup();
-      await h.preloader.preload(h.client, spec, {}, new AbortController().signal);
+      await h.preloader.preload(h.client, spec, runtime, new AbortController().signal);
       expect(WORKSPACE_HISTORY_PRELOAD_TIMEOUT_MS).toBe(10_000);
       expect(timeout.mock.calls.some(([, ms]) => ms === WORKSPACE_HISTORY_PRELOAD_TIMEOUT_MS)).toBe(
         true
@@ -455,7 +460,7 @@ describe('workspace history preload', () => {
       { timeoutMs: 50 }
     );
     const startedAt = Date.now();
-    const preload = h.preloader.preload(h.client, spec, {}, new AbortController().signal);
+    const preload = h.preloader.preload(h.client, spec, runtime, new AbortController().signal);
     await started.promise;
     const signal = new AbortController().signal;
     const onDemand = h.preloader.open(h.client, {

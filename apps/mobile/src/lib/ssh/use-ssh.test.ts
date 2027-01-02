@@ -116,9 +116,7 @@ vi.mock('./forwards', () => ({
 }));
 
 vi.mock('./forwards-runtime', () => ({
-  forwardsSnapshot: () => new Map(),
   stopForwardEverywhere: vi.fn(),
-  subscribeForwards: () => () => undefined,
 }));
 
 vi.mock('expo-document-picker', () => ({ getDocumentAsync: vi.fn() }));

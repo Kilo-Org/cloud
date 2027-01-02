@@ -1,8 +1,6 @@
 import {
   worktreeChangesSnapshotSchema,
   worktreeFileIdentity,
-  worktreeFileQuerySchema,
-  selectWorktreeChangesFile,
   worktreeFileRecordSchema,
   type GetWorktreeFileOutput,
   type WorktreeChangesSnapshot,
@@ -12,8 +10,12 @@ import {
 import {
   createWorktreeChanges,
   createWorktreeSnapshotCache,
+  parseWorktreeFileQuery,
+  parseWorktreeFileRecord,
   projectWorktreeChangesRefreshResult,
   readWorktreeChangeStatesProjection,
+  resolveWorktreeFileListing,
+  worktreeFileOutput,
   WORKTREE_CHANGES_KEY,
   WORKTREE_FILE_PREFIX,
   WORKTREE_RECOVERY_KEY,
@@ -225,43 +227,19 @@ export function createSharedWorktreeChanges(deps: {
     recovery: (input: SharedWorktreeChangesInput) => manager(input).recovery(),
     getSavedSnapshot: (worktreeId: string) => readSavedSnapshot(worktreeId),
     getSavedFile: (worktreeId: string, query: unknown): GetWorktreeFileOutput => {
-      const parsed = worktreeFileQuerySchema.safeParse(query);
-      if (!parsed.success) throw new Error('Invalid worktree file query');
+      const parsed = parseWorktreeFileQuery(query);
       const prefix = savedPrefix(worktreeId);
       return deps.storage.transactionSync((): GetWorktreeFileOutput => {
         const snapshot = readSavedSnapshot(worktreeId);
         if (!snapshot) return { status: 'not_captured' };
-        const listed =
-          parsed.data.expectedRevision !== undefined
-            ? snapshot.files.find(
-                file => worktreeFileIdentity(file) === worktreeFileIdentity(parsed.data)
-              )
-            : selectWorktreeChangesFile(snapshot, parsed.data.path, parsed.data.scope);
-        if (!listed) return { status: 'no_longer_listed', currentRevision: snapshot.revision };
-        if (
-          parsed.data.expectedRevision !== undefined &&
-          listed.revision !== parsed.data.expectedRevision
-        )
-          return { status: 'stale', currentRevision: listed.revision };
-        const identity = worktreeFileIdentity(listed);
+        const listed = resolveWorktreeFileListing(snapshot, parsed);
+        if (!('listed' in listed)) return listed;
+        const identity = worktreeFileIdentity(listed.listed);
         const stored = deps.storage.kv.get(`${prefix}${WORKTREE_FILE_PREFIX}${identity}`);
         if (stored === undefined) return { status: 'not_captured' };
-        const record = worktreeFileRecordSchema.safeParse(stored);
-        if (!record.success) return { status: 'not_captured' };
-        const matches =
-          record.data.revision === listed.revision &&
-          record.data.path === listed.path &&
-          record.data.scope === listed.scope &&
-          (record.data.content.status !== 'available' ||
-            record.data.content.source ===
-              (listed.status === 'deleted' ? 'deleted-original' : 'current'));
-        if (!matches) return { status: 'not_captured' };
-        return {
-          status: record.data.diff.status,
-          file: record.data,
-          capturedAt: snapshot.capturedAt,
-          comparison: snapshot.comparison,
-        };
+        const record = parseWorktreeFileRecord(stored, listed.listed);
+        if (!record) return { status: 'not_captured' };
+        return worktreeFileOutput(snapshot, record);
       });
     },
     async refresh(input: SharedWorktreeChangesInput, request?: WorktreeChangesRefreshRequest) {

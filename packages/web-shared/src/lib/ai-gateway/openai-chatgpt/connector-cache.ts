@@ -10,6 +10,8 @@
  * after it.
  */
 
+import { createBoundedTtlCache } from './bounded-ttl-cache';
+
 /** How long one connector check stays fresh. */
 export const OPENAI_CHATGPT_CONNECTOR_CACHE_TTL_MS = 30_000;
 
@@ -21,11 +23,12 @@ const ORGANIZATION_SCOPE_SEPARATOR = '\u0000';
 type CacheEntry = {
   connectorId: string;
   gone: boolean;
-  expiresAt: number;
 };
 
-const entries = new Map<string, CacheEntry>();
-let invalidationGeneration = 0;
+const cache = createBoundedTtlCache<CacheEntry>({
+  ttlMs: OPENAI_CHATGPT_CONNECTOR_CACHE_TTL_MS,
+  maxEntries: OPENAI_CHATGPT_CONNECTOR_CACHE_MAX_ENTRIES,
+});
 
 /**
  * The cache key for one connector check. When an organization is provided the
@@ -52,7 +55,7 @@ function connectorIdFromCacheKey(cacheKey: string): string {
  * invalidation during the read discards the stale write.
  */
 export function openAiChatGptConnectorCacheGeneration(): number {
-  return invalidationGeneration;
+  return cache.generation();
 }
 
 /**
@@ -63,15 +66,7 @@ export function readOpenAiChatGptConnectorCache(
   connectorId: string,
   now: number = Date.now()
 ): boolean | null {
-  const entry = entries.get(connectorId);
-  if (!entry) return null;
-  if (entry.expiresAt <= now) {
-    entries.delete(connectorId);
-    return null;
-  }
-  entries.delete(connectorId);
-  entries.set(connectorId, entry);
-  return entry.gone;
+  return cache.read(connectorId, now)?.gone ?? null;
 }
 
 /**
@@ -84,18 +79,12 @@ export function writeOpenAiChatGptConnectorCache(
   generation: number,
   now: number = Date.now()
 ): void {
-  if (generation !== invalidationGeneration) return;
-  entries.delete(connectorId);
-  entries.set(connectorId, {
-    connectorId: connectorIdFromCacheKey(connectorId),
-    gone,
-    expiresAt: now + OPENAI_CHATGPT_CONNECTOR_CACHE_TTL_MS,
-  });
-  while (entries.size > OPENAI_CHATGPT_CONNECTOR_CACHE_MAX_ENTRIES) {
-    const oldest = entries.keys().next().value;
-    if (oldest === undefined) break;
-    entries.delete(oldest);
-  }
+  cache.write(
+    connectorId,
+    { connectorId: connectorIdFromCacheKey(connectorId), gone },
+    generation,
+    now
+  );
 }
 
 /**
@@ -104,14 +93,10 @@ export function writeOpenAiChatGptConnectorCache(
  * stale result.
  */
 export function invalidateOpenAiChatGptConnectorCache(connectorId: string): void {
-  invalidationGeneration += 1;
-  for (const [cacheKey, entry] of entries) {
-    if (entry.connectorId === connectorId) entries.delete(cacheKey);
-  }
+  cache.invalidateWhere(entry => entry.connectorId === connectorId);
 }
 
 /** Clears all cache state between tests. */
 export function resetOpenAiChatGptConnectorCacheForTest(): void {
-  invalidationGeneration += 1;
-  entries.clear();
+  cache.reset();
 }

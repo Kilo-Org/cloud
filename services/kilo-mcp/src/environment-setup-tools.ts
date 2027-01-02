@@ -2,11 +2,7 @@ import {
   cloudAgentAuthorityInputSchema,
   type CloudAgentAuthority,
 } from '../../../packages/worker-utils/src/cloud-agent-authority';
-import { z } from 'zod';
-import {
-  environmentSetupAgentOperations,
-  environmentSetupProcedure,
-} from '../../../packages/worker-utils/src/environment-setup-authority';
+import { environmentSetupProcedure } from '../../../packages/worker-utils/src/environment-setup-authority';
 import { SETUP_SCRIPT_LIMITS } from '../../../packages/worker-utils/src/setup-script';
 import { assertInputMatchesSchema, callCatalogEndpoint, MAX_RESULT_BYTES } from './call';
 import {
@@ -88,11 +84,6 @@ const environmentSetupOperationByName = new Map<
   (typeof environmentSetupOperations)[number]
 >(environmentSetupOperations.map(operation => [operation.name, operation]));
 
-const environmentSetupUpdateDraftToolSchema =
-  environmentSetupAgentOperations.updateDraft.schema.omit({
-    runId: true,
-  });
-
 const environmentSetupToolSchemaCache = createToolSchemaCache({
   maxEntries: 32,
   ttlMs: 5 * 60 * 1000,
@@ -111,9 +102,7 @@ function setupToolInputSchema(
     throw new Error('Cloud Agent authority does not permit this procedure');
   }
   return environmentSetupToolSchemaCache.getOrBuild(procedure, () =>
-    procedure === 'updateDraft'
-      ? z.toJSONSchema(environmentSetupUpdateDraftToolSchema, { io: 'input' })
-      : cloudAgentAuthorityInputSchema(authority, environmentSetupProcedure(procedure))
+    cloudAgentAuthorityInputSchema(authority, environmentSetupProcedure(procedure))
   );
 }
 

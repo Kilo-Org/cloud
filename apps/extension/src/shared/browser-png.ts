@@ -8,12 +8,18 @@
  * the compression changes.
  */
 
-const SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10] as const;
+export const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10] as const;
+export const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
+const PNG_IHDR_TYPE = [73, 72, 68, 82] as const;
 /** A chunk's length and type before its data, and its CRC after. */
 const CHUNK_HEADER = 8;
 const CHUNK_OVERHEAD = 12;
 /** The four bytes "IDAT" read as a big-endian 32-bit integer. */
 const IDAT_TYPE = 0x49_44_41_54;
+const PNG_HEADER_BYTES = 24;
+const PNG_HEADER_BASE64_CHARS = 32;
+/** How far into a base64 payload to look for the header, allowing inline whitespace. */
+const PNG_HEADER_SCAN_CHARS = 64;
 
 /**
  * The zlib header's FLEVEL field (RFC 1950): 0 and 1 mark the fastest and fast
@@ -111,6 +117,12 @@ const recompressIdat = async (
   return compressed;
 };
 
+/** A PNG's IHDR dimensions. */
+export interface PngDimensions {
+  readonly height: number;
+  readonly width: number;
+}
+
 /** Where a PNG's image data sits: the bytes before its IDAT chunks, its IDAT payloads, and the bytes after. */
 interface PngImageData {
   readonly after: Uint8Array;
@@ -118,21 +130,30 @@ interface PngImageData {
   readonly idat: readonly Uint8Array<ArrayBuffer>[];
 }
 
+/** One validated PNG chunk: its payload view and full byte range inside the image. */
+export interface PngChunk {
+  readonly data: Uint8Array;
+  readonly end: number;
+  readonly length: number;
+  readonly start: number;
+  readonly type: string;
+}
+
 /**
- * Splits a PNG around its image data. `undefined` for bytes that are not a
- * complete PNG, or whose IDAT chunks are missing or not consecutive (the PNG
- * specification requires them to be).
+ * Walks and validates a PNG's chunks. `undefined` for bytes that are not a
+ * complete PNG, or whose chunk lengths run past the end of the image.
  */
-const readImageData = (png: Uint8Array<ArrayBuffer>): PngImageData | undefined => {
-  if (png.length < SIGNATURE.length || SIGNATURE.some((byte, index) => png[index] !== byte)) {
+export const readPngChunks = (png: Uint8Array): PngChunk[] | undefined => {
+  if (
+    png.length < PNG_SIGNATURE.length ||
+    PNG_SIGNATURE.some((byte, index) => png[index] !== byte)
+  ) {
     return undefined;
   }
 
   const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
-  const data: Uint8Array<ArrayBuffer>[] = [];
-  let firstStart = -1;
-  let lastEnd = -1;
-  let offset: number = SIGNATURE.length;
+  const chunks: PngChunk[] = [];
+  let offset: number = PNG_SIGNATURE.length;
 
   while (offset < png.length) {
     if (offset + CHUNK_OVERHEAD > png.length) {
@@ -146,17 +167,52 @@ const readImageData = (png: Uint8Array<ArrayBuffer>): PngImageData | undefined =
       return undefined;
     }
 
-    if (view.getUint32(offset + 4) === IDAT_TYPE) {
-      if (firstStart !== -1 && lastEnd !== offset) {
+    chunks.push({
+      data: png.subarray(offset + CHUNK_HEADER, offset + CHUNK_HEADER + length),
+      end,
+      length,
+      start: offset,
+      type: String.fromCodePoint(
+        png[offset + 4] ?? 0,
+        png[offset + 5] ?? 0,
+        png[offset + 6] ?? 0,
+        png[offset + 7] ?? 0
+      ),
+    });
+    offset = end;
+  }
+
+  return chunks;
+};
+
+/**
+ * Splits a PNG around its image data. `undefined` for bytes that are not a
+ * complete PNG, or whose IDAT chunks are missing or not consecutive (the PNG
+ * specification requires them to be).
+ */
+const readImageData = (png: Uint8Array<ArrayBuffer>): PngImageData | undefined => {
+  const chunks = readPngChunks(png);
+
+  if (chunks === undefined) {
+    return undefined;
+  }
+
+  const data: Uint8Array<ArrayBuffer>[] = [];
+  let firstStart = -1;
+  let lastEnd = -1;
+
+  for (const chunk of chunks) {
+    if (chunk.type === 'IDAT') {
+      if (firstStart !== -1 && lastEnd !== chunk.start) {
         return undefined;
       }
 
-      firstStart = firstStart === -1 ? offset : firstStart;
-      lastEnd = end;
-      data.push(png.subarray(offset + CHUNK_HEADER, offset + CHUNK_HEADER + length));
+      firstStart = firstStart === -1 ? chunk.start : firstStart;
+      lastEnd = chunk.end;
+      data.push(
+        png.subarray(chunk.start + CHUNK_HEADER, chunk.start + CHUNK_HEADER + chunk.length)
+      );
     }
-
-    offset = end;
   }
 
   return data.length === 0
@@ -169,7 +225,7 @@ const readImageData = (png: Uint8Array<ArrayBuffer>): PngImageData | undefined =
 };
 
 /** The zlib FLEVEL of the IDAT stream: the top two bits of its second byte, across split chunks. */
-const idatFlevel = (chunks: readonly Uint8Array<ArrayBuffer>[]): number => {
+const idatFlevel = (chunks: readonly Uint8Array[]): number => {
   let firstByte: number | undefined = undefined;
 
   for (const chunk of chunks) {
@@ -187,6 +243,17 @@ const idatFlevel = (chunks: readonly Uint8Array<ArrayBuffer>[]): number => {
   }
 
   return 0;
+};
+
+/** A PNG's zlib FLEVEL (0 fastest … 3 slowest), read from its IDAT stream only. */
+export const pngCompressionLevelOf = (png: Uint8Array): number => {
+  const chunks = readPngChunks(png);
+
+  if (chunks === undefined) {
+    return 0;
+  }
+
+  return idatFlevel(chunks.filter(chunk => chunk.type === 'IDAT').map(chunk => chunk.data));
 };
 
 /**
@@ -243,7 +310,7 @@ export const recompressPng = async (
   }
 };
 
-const encodeBase64 = (bytes: Uint8Array): string => {
+export const encodeBase64 = (bytes: Uint8Array): string => {
   const encoded = new Uint8Array(Math.ceil(bytes.length / 3) * 4);
   let output = 0;
   let index = 0;
@@ -280,7 +347,7 @@ const encodeBase64 = (bytes: Uint8Array): string => {
   return TEXT_DECODER.decode(encoded);
 };
 
-const decodeBase64 = (base64: string): Uint8Array<ArrayBuffer> => {
+export const decodeBase64 = (base64: string): Uint8Array<ArrayBuffer> => {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
 
@@ -291,8 +358,64 @@ const decodeBase64 = (base64: string): Uint8Array<ArrayBuffer> => {
   return bytes;
 };
 
+export const encodePngDataUrl = (bytes: Uint8Array): string =>
+  `${PNG_DATA_URL_PREFIX}${encodeBase64(bytes)}`;
+
 const isBase64Whitespace = (code: number): boolean =>
   code === 9 || code === 10 || code === 12 || code === 13 || code === 32;
+
+const parsePngHeader = (header: Uint8Array): PngDimensions | undefined => {
+  if (
+    header.length < PNG_HEADER_BYTES ||
+    PNG_SIGNATURE.some((byte, index) => header[index] !== byte) ||
+    PNG_IHDR_TYPE.some((byte, index) => header[12 + index] !== byte)
+  ) {
+    return undefined;
+  }
+
+  const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
+  const width = view.getUint32(16);
+  const height = view.getUint32(20);
+
+  return width === 0 || height === 0 ? undefined : { height, width };
+};
+
+/** IHDR dimensions from a base64 PNG payload, inspecting only its leading header characters. */
+export const parsePngDimensionsFromBase64 = (
+  base64: string,
+  start = 0
+): PngDimensions | undefined => {
+  const scanEnd = Math.min(base64.length, start + PNG_HEADER_SCAN_CHARS);
+  let headerBase64 = '';
+
+  for (
+    let index = start;
+    index < scanEnd && headerBase64.length < PNG_HEADER_BASE64_CHARS;
+    index += 1
+  ) {
+    const code = base64.codePointAt(index) ?? 0;
+
+    if (!isBase64Whitespace(code)) {
+      headerBase64 += base64[index] ?? '';
+    }
+  }
+
+  if (headerBase64.length < PNG_HEADER_BASE64_CHARS) {
+    return undefined;
+  }
+
+  try {
+    return parsePngHeader(decodeBase64(headerBase64));
+  } catch {
+    return undefined;
+  }
+};
+
+/** IHDR dimensions from a PNG data URL, `undefined` for malformed or non-PNG inputs. */
+export const parsePngDimensionsFromDataUrl = (dataUrl: string): PngDimensions | undefined =>
+  dataUrl.startsWith(PNG_DATA_URL_PREFIX)
+    ? parsePngDimensionsFromBase64(dataUrl, PNG_DATA_URL_PREFIX.length)
+    : undefined;
 
 /** Reads decoded bytes lazily from the start of a base64 string, without allocating the image. */
 const createBase64Reader = (base64: string) => {
@@ -374,19 +497,19 @@ const isSpeedCompressedBase64Png = (base64: string): boolean => {
   // Any valid base64 decodes to at most this many bytes; whitespace and padding only make it smaller.
   const maxBytes = Math.floor((base64.length * 3) / 4);
 
-  if (maxBytes < SIGNATURE.length) {
+  if (maxBytes < PNG_SIGNATURE.length) {
     return false;
   }
 
   const reader = createBase64Reader(base64);
 
-  for (const expected of SIGNATURE) {
+  for (const expected of PNG_SIGNATURE) {
     if (reader.readByte() !== expected) {
       return false;
     }
   }
 
-  let offset: number = SIGNATURE.length;
+  let offset: number = PNG_SIGNATURE.length;
   let firstByte: number | undefined = undefined;
 
   while (offset < maxBytes) {

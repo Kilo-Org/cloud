@@ -200,7 +200,7 @@ export const ArchivedBatchSchema = z.strictObject({
 export type ArchivedBatch = z.infer<typeof ArchivedBatchSchema>;
 
 const utf8Encoder = new TextEncoder();
-const utf8Decoder = new TextDecoder();
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 
 /** The producer splits a batch that throws this: it is above the compressed or the decompressed limit. */
 export class AuditBatchTooLargeError extends Error {

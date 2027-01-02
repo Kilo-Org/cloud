@@ -3,13 +3,13 @@ import { type ReactNode, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ActivityIndicator, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { toast } from 'sonner-native';
 
 import { SheetHeader } from '@/components/sheet-header';
 import { RowChevron } from '@/components/ui/row-chevron';
 import { SectionHeader } from '@/components/ui/section-header';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { openExternalUrl } from '@/lib/external-link';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -135,14 +135,14 @@ function SessionPreviewSheet({
   const personalPreview = useMutation(
     trpc.cloudAgentNext.createPreview.mutationOptions({
       onError: error => {
-        toast.error(previewOpenErrorMessage(error));
+        announcingToast.error(previewOpenErrorMessage(error));
       },
     })
   );
   const organizationPreview = useMutation(
     trpc.organizations.cloudAgentNext.createPreview.mutationOptions({
       onError: error => {
-        toast.error(previewOpenErrorMessage(error));
+        announcingToast.error(previewOpenErrorMessage(error));
       },
     })
   );

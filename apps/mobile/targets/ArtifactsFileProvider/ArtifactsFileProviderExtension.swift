@@ -423,6 +423,11 @@ enum ArtifactLockState {
     else {
       return true
     }
+    // A failed clear fences the mirror regardless of the lock switch or
+    // visibility until a complete snapshot replaces it.
+    guard !defaults.bool(forKey: ArtifactLockTerms.clearFencedKey) else {
+      return true
+    }
     // An absent switch is unsettled, not disabled: withhold until the app has
     // pushed its settled terms.
     guard defaults.object(forKey: ArtifactLockTerms.lockEnabledKey) != nil else {

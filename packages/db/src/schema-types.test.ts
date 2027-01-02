@@ -1,6 +1,10 @@
 import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
   COUNCIL_MAX_SPECIALISTS,
+  ExcludedBaseBranchNameSchema as APP_SHARED_EXCLUDED_BASE_BRANCH_NAME_SCHEMA,
+  MAX_EXCLUDED_BASE_BRANCHES as APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY as APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES as APP_SHARED_MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
 } from '@kilocode/app-shared/code-review';
 import {
   KiloPassOrgAgreementState as APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE,
@@ -95,6 +99,10 @@ import {
   ModelsSchema,
   VercelModelsSchema,
   OpenCodePromptSchema,
+  ExcludedBaseBranchNameSchema,
+  MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
   OpenRouterPricing,
   OpenRouterProvider,
   NormalizedProvider,
@@ -2057,6 +2065,19 @@ describe('OpenCodePromptSchema', () => {
       'ling',
       'gpt55',
     ]);
+  });
+});
+
+describe('excluded base branch contract', () => {
+  it('re-exports the canonical app-shared schema and caps by reference', () => {
+    expect(ExcludedBaseBranchNameSchema).toBe(APP_SHARED_EXCLUDED_BASE_BRANCH_NAME_SCHEMA);
+    expect(MAX_EXCLUDED_BASE_BRANCHES).toBe(APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES);
+    expect(MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY).toBe(
+      APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY
+    );
+    expect(MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES).toBe(
+      APP_SHARED_MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES
+    );
   });
 });
 

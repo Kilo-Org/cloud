@@ -1,51 +1,19 @@
 import type { Part, StoredMessage, ToolPart } from './types';
 import { getTodoPresentation, invalidateTodoPresentationCache } from './tool-todos';
+import {
+  arrayItemsMatch,
+  createBoundedCache,
+  isTodoCacheMiss,
+  TODO_CACHE_MAX_ENTRIES,
+  TODO_CACHE_TTL_MS,
+} from './todo-cache';
 
 export type CurrentTodos = ReturnType<typeof getTodoPresentation> & {
   sourcePartId: string;
 };
 
-export const CURRENT_TODOS_CACHE_MAX_ENTRIES = 256;
-export const CURRENT_TODOS_CACHE_TTL_MS = 30_000;
-
-const CACHE_MISS = Symbol('current-todos-cache-miss');
-
-type CacheEntry<T> = { value: T; expiresAt: number };
-
-function createBoundedCache<K, T>() {
-  const entries = new Map<K, CacheEntry<T>>();
-  const pruneExpired = (now: number): void => {
-    for (const [key, entry] of entries) {
-      if (entry.expiresAt <= now) entries.delete(key);
-    }
-  };
-  return {
-    read(key: K, now: number): T | typeof CACHE_MISS {
-      pruneExpired(now);
-      const entry = entries.get(key);
-      if (!entry) return CACHE_MISS;
-      entries.delete(key);
-      entries.set(key, entry);
-      return entry.value;
-    },
-    write(key: K, value: T, now: number): void {
-      pruneExpired(now);
-      entries.delete(key);
-      entries.set(key, { value, expiresAt: now + CURRENT_TODOS_CACHE_TTL_MS });
-      while (entries.size > CURRENT_TODOS_CACHE_MAX_ENTRIES) {
-        const oldestKey = entries.keys().next().value;
-        if (oldestKey === undefined) break;
-        entries.delete(oldestKey);
-      }
-    },
-    delete(key: K): void {
-      entries.delete(key);
-    },
-    clear(): void {
-      entries.clear();
-    },
-  };
-}
+export const CURRENT_TODOS_CACHE_MAX_ENTRIES = TODO_CACHE_MAX_ENTRIES;
+export const CURRENT_TODOS_CACHE_TTL_MS = TODO_CACHE_TTL_MS;
 
 type PartSourceSnapshot = {
   tool: string;
@@ -129,15 +97,6 @@ function hasTodoSource(part: ToolPart): boolean {
   return todoSourceMetadata(part) !== undefined || Array.isArray(toolStateInputTodos(part.state));
 }
 
-function arrayItemsMatch(value: unknown, snapshot: unknown[] | null): boolean {
-  if (!Array.isArray(value)) return snapshot === null;
-  if (snapshot === null || snapshot.length !== value.length) return false;
-  for (let index = 0; index < snapshot.length; index++) {
-    if (value[index] !== snapshot[index]) return false;
-  }
-  return true;
-}
-
 function capturePartSourceSnapshot(part: ToolPart): PartSourceSnapshot {
   const state = part.state;
   const inputTodos = toolStateInputTodos(state);
@@ -217,7 +176,7 @@ function resolvePartWithSource(
   if (knownSource !== undefined) {
     if (state.status === 'error' || !input) return { value: null, source: knownSource };
     const cached = partCache.read(part, now);
-    if (cached !== CACHE_MISS) {
+    if (!isTodoCacheMiss(cached)) {
       if (cached.source === knownSource) return { value: cached.value, source: knownSource };
       if (matchesPartSource(part, cached.source)) {
         return { value: cached.value, source: cached.source };
@@ -237,7 +196,7 @@ function resolvePartWithSource(
   }
   const cached = partCache.read(part, now);
   if (
-    cached !== CACHE_MISS &&
+    !isTodoCacheMiss(cached) &&
     cached.source !== mismatchedSource &&
     matchesPartSource(part, cached.source)
   ) {
@@ -511,18 +470,18 @@ export function getCurrentTodos(messages: readonly StoredMessage[]): CurrentTodo
   const now = Date.now();
   let cached = transcriptCache.read(anchor, now);
   let fromContinuation = false;
-  if (cached === CACHE_MISS) {
+  if (isTodoCacheMiss(cached)) {
     const continuationKey = transcriptContinuationKey(anchor);
     if (continuationKey) {
       const continuation = transcriptContinuationCache.read(continuationKey, now);
-      if (continuation !== CACHE_MISS) {
+      if (!isTodoCacheMiss(continuation)) {
         cached = continuation;
         fromContinuation = true;
       }
     }
   }
 
-  const cachedState = cached === CACHE_MISS ? undefined : cached;
+  const cachedState = isTodoCacheMiss(cached) ? undefined : cached;
   let state: CachedTranscript | undefined;
   let hints: (CachedMessage | undefined)[] | undefined;
   let rebindFrom: StoredMessage | undefined;
@@ -573,7 +532,7 @@ export function getCurrentTodos(messages: readonly StoredMessage[]): CurrentTodo
       return resolved.snapshot;
     }
     const cachedMessage = messageCache.read(message, now);
-    if (cachedMessage !== CACHE_MISS) {
+    if (!isTodoCacheMiss(cachedMessage)) {
       const resolved = resolveMessage(message, cachedMessage, now, cachedMessage);
       snapshots[index] = resolved.snapshot;
       if (resolved.changed) messageCache.write(message, resolved.snapshot, now);

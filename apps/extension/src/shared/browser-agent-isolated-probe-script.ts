@@ -14,6 +14,12 @@
  * scope; its sensitive-field rules match the page source the debugger probes in
  * `browser-agent-probes.ts` carry. It answers JSON text.
  */
+/** Rules supplied by the caller because the serialized probe reads no module scope. */
+export interface IsolatedAgentProbeRules {
+  readonly maxHiddenTextNodes?: number | undefined;
+  readonly shadowHostableHtmlTags?: readonly string[] | undefined;
+}
+
 /** One element's viewport box, the shape the screenshot mask reads. */
 interface ProbeBox {
   readonly height: number;
@@ -22,11 +28,28 @@ interface ProbeBox {
   readonly width: number;
 }
 
+// eslint-disable-next-line max-params -- serialized probe takes kind, selector, optional target, and optional serialized rules
 export const runIsolatedAgentProbe = (
   kind: string,
   selector: string,
-  target?: unknown
+  target?: unknown,
+  rules?: string
 ): string | Element | null => {
+  // eslint-disable-next-line init-declarations -- absent or invalid rules leave the probe rules undefined
+  let probeRules: IsolatedAgentProbeRules | undefined;
+
+  if (rules !== undefined && rules !== '') {
+    try {
+      const parsed: unknown = JSON.parse(rules);
+      // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected probe rules at the world boundary
+      if (typeof parsed === 'object' && parsed !== null) {
+        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- each rule is validated where it is read
+        probeRules = parsed as IsolatedAgentProbeRules;
+      }
+    } catch {
+      probeRules = undefined;
+    }
+  }
   const frameIdOf = (frameNode: unknown): number | null => {
     try {
       const runtime = (
@@ -487,26 +510,17 @@ export const runIsolatedAgentProbe = (
   }
 
   if (kind === 'focused') {
-    const shadowHostableNames = new Set([
-      'article',
-      'aside',
-      'blockquote',
-      'body',
-      'div',
-      'footer',
-      'h1',
-      'h2',
-      'h3',
-      'h4',
-      'h5',
-      'h6',
-      'header',
-      'main',
-      'nav',
-      'p',
-      'section',
-      'span',
-    ]);
+    const shadowHostableTags = probeRules?.shadowHostableHtmlTags;
+
+    if (
+      !Array.isArray(shadowHostableTags) ||
+      // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected probe rules at the world boundary
+      !shadowHostableTags.every(tag => typeof tag === 'string')
+    ) {
+      return JSON.stringify({});
+    }
+
+    const shadowHostableNames = new Set(shadowHostableTags);
     let current: Document = document;
     let element: Element | null = current.activeElement;
 
@@ -562,8 +576,9 @@ export const runIsolatedAgentProbe = (
     return JSON.stringify({});
   }
 
-  if (kind === 'hidden-text') {
+  if (kind === 'hidden-text' || kind === 'snapshot') {
     // Mirrors `hiddenTextProbeExpression` in `browser-agent-probes.ts`: only the printed names the snapshot is about to show are checked, and a node walk past the cap fails closed by hiding every candidate neither seen visible nor hidden.
+    const snapshot = kind === 'snapshot';
     let candidates: string[] = [];
 
     try {
@@ -581,9 +596,35 @@ export const runIsolatedAgentProbe = (
     }
 
     const candidateSet = new Set(candidates);
-    const MAX_TEXT_NODES = 5000;
+    const maxHiddenTextNodes = probeRules?.maxHiddenTextNodes;
+
+    if (
+      // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected probe rules at the world boundary
+      typeof maxHiddenTextNodes !== 'number' ||
+      !Number.isInteger(maxHiddenTextNodes) ||
+      maxHiddenTextNodes < 0
+    ) {
+      return JSON.stringify({ hidden: [...candidateSet].filter(candidate => candidate !== '') });
+    }
+
+    const MAX_TEXT_NODES = maxHiddenTextNodes;
     const HIDDEN: string[] = [];
     const seen = new Set<string>();
+    const values: string[] = [];
+    const seenValues = new Set<string>();
+    const collectValues = (element: Element): void => {
+      if (!snapshot || !isSensitiveField(element)) {
+        return;
+      }
+
+      // eslint-disable-next-line typescript/no-unsafe-type-assertion -- input, textarea and select all carry value
+      const value = String((element as HTMLInputElement).value);
+
+      if (value !== '' && !seenValues.has(value)) {
+        seenValues.add(value);
+        values.push(value);
+      }
+    };
     const WHITESPACE = /\s/u;
     const boundedCollapse = (value: string, maxLength: number): string | null => {
       let out = '';
@@ -836,8 +877,8 @@ export const runIsolatedAgentProbe = (
     };
     const root: Element | null = document.body ?? document.documentElement;
 
-    if (root === null || candidateSet.size === 0) {
-      return JSON.stringify({ hidden: [] });
+    if (root === null) {
+      return JSON.stringify(snapshot ? { hidden: [], values } : { hidden: [] });
     }
 
     let candidateCount = 0;
@@ -863,7 +904,7 @@ export const runIsolatedAgentProbe = (
       }
     }
 
-    if (candidateCount === 0) {
+    if (!snapshot && candidateCount === 0) {
       return JSON.stringify({ hidden: [] });
     }
 
@@ -874,6 +915,8 @@ export const runIsolatedAgentProbe = (
     const roots: Node[] = [root];
     // An attribute names an element without painting text, so only the element's own visibility decides it, never its colour.
     const visitElement = (element: Element): void => {
+      collectValues(element);
+
       const shadow = shadowRootOf(element);
 
       if (shadow !== null) {
@@ -955,13 +998,16 @@ export const runIsolatedAgentProbe = (
     // The walk appends each shadow root it meets, so a component's content is read after the document that hosts it.
     for (const walkRoot of roots) {
       const walker = document.createTreeWalker(walkRoot, 5, filter);
-      let node: Node | null = done ? null : walker.nextNode();
+      let node: Node | null = !snapshot && done ? null : walker.nextNode();
 
-      while (node !== null && !done) {
+      while (node !== null) {
         const raw: string | null = node.nodeType === 3 ? (node.textContent ?? '') : null;
 
-        done = raw !== null && visitTextNode(raw, renderedParentOf(node));
-        node = done ? null : walker.nextNode();
+        if (!done && raw !== null) {
+          done = visitTextNode(raw, renderedParentOf(node));
+        }
+
+        node = snapshot || !done ? walker.nextNode() : null;
       }
     }
 
@@ -982,7 +1028,7 @@ export const runIsolatedAgentProbe = (
       }
     }
 
-    return JSON.stringify({ hidden: HIDDEN });
+    return JSON.stringify(snapshot ? { hidden: HIDDEN, values } : { hidden: HIDDEN });
   }
 
   if (kind === 'values') {

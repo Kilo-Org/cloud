@@ -65,13 +65,10 @@ type StackApiResult =
   | { kind: 'error'; error: unknown };
 
 type VerifiedSession = {
-  sessionId: string;
   worktreeId: string;
   prNumber: number;
   prHeadRef: string | null;
   gitBranch: string | null;
-  kiloUserId: string;
-  organizationId: string | null;
 };
 
 type CacheRow = {
@@ -86,8 +83,6 @@ type CacheRow = {
 
 type WorktreeRow = {
   worktreeId: string;
-  kiloUserId: string;
-  organizationId: string | null;
   parentWorktreeId: string | null;
   baseBranch: string | null;
 };
@@ -281,13 +276,10 @@ async function readVerifiedSessionsByWorktrees(args: {
   if (uniqueWorktreeIds.length === 0) return byWorktree;
   const ranked = db
     .select({
-      sessionId: cli_sessions_v2.session_id,
       worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
       prNumber: cli_sessions_v2.pr_number,
       prHeadRef: cli_sessions_v2.pr_head_ref,
       gitBranch: cli_sessions_v2.git_branch,
-      kiloUserId: cli_sessions_v2.kilo_user_id,
-      organizationId: cli_sessions_v2.organization_id,
       updatedAt: cli_sessions_v2.updated_at,
       rank: sql<number>`row_number() over (partition by ${cli_sessions_v2.cloud_agent_worktree_id} order by ${cli_sessions_v2.updated_at} desc)`.as(
         'rank'
@@ -307,13 +299,10 @@ async function readVerifiedSessionsByWorktrees(args: {
     .as('ranked_sessions');
   const rows = await db
     .select({
-      sessionId: ranked.sessionId,
       worktreeId: ranked.worktreeId,
       prNumber: ranked.prNumber,
       prHeadRef: ranked.prHeadRef,
       gitBranch: ranked.gitBranch,
-      kiloUserId: ranked.kiloUserId,
-      organizationId: ranked.organizationId,
     })
     .from(ranked)
     .where(lte(ranked.rank, 8))
@@ -321,13 +310,10 @@ async function readVerifiedSessionsByWorktrees(args: {
   for (const row of rows) {
     if (row.worktreeId === null || row.prNumber === null) continue;
     const session: VerifiedSession = {
-      sessionId: row.sessionId,
       worktreeId: row.worktreeId,
       prNumber: row.prNumber,
       prHeadRef: row.prHeadRef,
       gitBranch: row.gitBranch,
-      kiloUserId: row.kiloUserId,
-      organizationId: row.organizationId,
     };
     const sessions = byWorktree.get(row.worktreeId);
     if (sessions) sessions.push(session);
@@ -343,8 +329,6 @@ async function readWorktree(
   const [row] = await db
     .select({
       worktreeId: cloud_agent_worktrees.worktree_id,
-      kiloUserId: cloud_agent_worktrees.kilo_user_id,
-      organizationId: cloud_agent_worktrees.organization_id,
       parentWorktreeId: cloud_agent_worktrees.parent_worktree_id,
       baseBranch: cloud_agent_worktrees.base_branch,
     })
@@ -368,8 +352,6 @@ async function eligibleChildren(
   return db
     .select({
       worktreeId: cloud_agent_worktrees.worktree_id,
-      kiloUserId: cloud_agent_worktrees.kilo_user_id,
-      organizationId: cloud_agent_worktrees.organization_id,
       parentWorktreeId: cloud_agent_worktrees.parent_worktree_id,
       baseBranch: cloud_agent_worktrees.base_branch,
     })
@@ -519,7 +501,15 @@ async function attemptPair(args: PairArgs): Promise<PairOutcome> {
     });
     if (current.kind === 'ok') {
       const parsed = parseStackData(current.data);
-      if (parsed === null) return 'soft';
+      if (parsed === null) {
+        logExceptInTest('stack link: response carried no pull_requests array', {
+          repo: args.gitUrl,
+          parent_pr: parentPr,
+          child_pr: childPr,
+          operation: 'get',
+        });
+        return 'soft';
+      }
       const index = parsed.pullRequests.findIndex(pr => pr.number === parentPr);
       if (index < 0) return 'skipped';
       // Only the current top of the stack can be extended. A parent that has a
@@ -530,6 +520,19 @@ async function attemptPair(args: PairArgs): Promise<PairOutcome> {
     } else if (current.kind === 'missing') {
       // The stack was dissolved or the cache is stale: create a fresh one.
       createStack = true;
+    } else if (current.kind === 'error') {
+      logExceptInTest('stack link: request failed', {
+        repo: args.gitUrl,
+        parent_pr: parentPr,
+        child_pr: childPr,
+        operation: 'get',
+        error: current.error instanceof Error ? current.error.message : String(current.error),
+      });
+      captureException(current.error, {
+        tags: { source: 'stack_linking' },
+        extra: { repo: args.gitUrl, parentPr, childPr, operation: 'get' },
+      });
+      return 'soft';
     } else {
       return 'soft';
     }
@@ -635,7 +638,6 @@ export async function linkStackedPullRequestsFromWebhook(
     const [sessionRow] = await db
       .select({
         worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
-        prNumber: cli_sessions_v2.pr_number,
       })
       .from(cli_sessions_v2)
       .where(

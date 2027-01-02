@@ -9,6 +9,7 @@
 import { recordAlertFired, shouldSuppress } from './dedup';
 import {
   readAlertEpisodeState,
+  shouldRefreshActiveEpisodeTtl,
   transitionAlertEpisode,
   writeAlertEpisodeState,
   type AlertEpisodeDimension,
@@ -103,7 +104,11 @@ export async function observePageEpisode(
   }
 
   options.onPageDelivered?.();
-  if (transition.stateChanged) {
+  // Unchanged ongoing episodes still refresh their bounded TTL periodically,
+  // and legacy active records without a refresh timestamp migrate on the next
+  // observation without re-paging or closing the episode.
+  const refreshTtl = !transition.stateChanged && shouldRefreshActiveEpisodeTtl(current, Date.now());
+  if (transition.stateChanged || refreshTtl) {
     await writeAlertEpisodeState(kv, scope, provider, model, clientName, transition.state);
     options.onStateWritten?.(transition.state);
   }

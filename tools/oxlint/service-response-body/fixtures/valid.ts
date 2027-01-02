@@ -159,6 +159,29 @@ async function unDefaultedFetcherParameter(url: string, fetcher: typeof fetch): 
   return response.json();
 }
 
+async function namedInjectedFetchDefaultedToLocalStub(
+  url: string,
+  githubFetch: typeof fetch = localStubFetch
+): Promise<unknown> {
+  const response = await githubFetch(url);
+  return response.json();
+}
+
+async function forwardingInjectedFetch(
+  url: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<Response> {
+  return fetchImpl(url);
+}
+
+async function boundedNamedInjectedFetchRead(
+  url: string,
+  githubFetch: typeof fetch = fetch
+): Promise<unknown> {
+  const response = await githubFetch(url);
+  return readBoundedJsonBody(response.body!, 64 * 1024);
+}
+
 export {
   boundedReads,
   cancellationAndStreams,
@@ -176,6 +199,9 @@ export {
   destructuredDefaultToLocalStub,
   injectedNonFetchCallback,
   unDefaultedFetcherParameter,
+  namedInjectedFetchDefaultedToLocalStub,
+  forwardingInjectedFetch,
+  boundedNamedInjectedFetchRead,
   thenCallbackOfNonFetchPromise,
   thenNullAndCatchOfNonFetchPromise,
   thenPassThroughOfNonFetchPromise,

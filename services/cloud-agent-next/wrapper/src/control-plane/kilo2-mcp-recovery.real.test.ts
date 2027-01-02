@@ -140,12 +140,12 @@ suite('real Kilo v2 workspace MCP recovery', () => {
       { PATH: `${path.dirname(binary)}:${process.env.PATH ?? ''}` }
     );
     const env: Record<string, string> = {
-      ...baseEnv,
+      ...baseEnv.env,
       KILO_DISABLE_MODELS_FETCH: '1',
       KILO_DISABLE_FFF: '1',
     };
-    const config = JSON.stringify({
-      ...JSON.parse(env.KILO_CONFIG_CONTENT),
+    const config = {
+      ...baseEnv.config,
       mcp: {
         'kilo-cloud-agent': {
           type: 'remote',
@@ -154,12 +154,13 @@ suite('real Kilo v2 workspace MCP recovery', () => {
           headers: { Authorization: `Bearer ${grant.token}` },
         },
       },
-    });
+    };
     const events: KiloFeedEvent[] = [];
     let server: KiloServer | undefined;
     const runtime = createKiloRuntime({
       directory,
       env,
+      config: baseEnv.config,
       timers: CONTROL_PLANE_TIMERS,
       pidfileDirectory: path.join(root, 'pids'),
       onEvent: event => events.push(event),
@@ -180,10 +181,7 @@ suite('real Kilo v2 workspace MCP recovery', () => {
         restoreFiles: false,
         onRestore() {},
       });
-      await runtime.installCredentials(
-        { ...env, KILO_CONFIG_CONTENT: config, OPENCODE_CONFIG_CONTENT: config },
-        grant
-      );
+      await runtime.installCredentials(env, grant, config);
       expect(mcpRequests).toBeGreaterThan(0);
       expect(await runtime.applyPendingCredentials(() => false)).toBe(false);
       mcpAvailable = true;

@@ -9,14 +9,8 @@ import {
   type GlanceableAgentsSnapshot,
   isEligibleGlanceableWork,
   isStartableGlanceableWork,
-  isTerminalGlanceableStatus,
-  shouldDiscardGlanceableRevision,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import {
-  buildHomeWidgetDetails,
-  emptyHomeWidgetDetails,
-  type HomeWidgetDetails,
-} from '@kilocode/app-shared/home-widget';
+import { buildHomeWidgetDetails, type HomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 import { epochMsToIso, parseTimestamp } from '@kilocode/app-shared/utils';
 
 import { isSignOutActive, subscribeSignOutActive } from '@/lib/auth/sign-out-state';
@@ -719,36 +713,6 @@ export class GlanceablePublisher {
       this.publish(snapshot);
     }
     this.current = snapshot;
-  }
-
-  /**
-   * Apply an incoming snapshot (future background delivery). Older revisions
-   * are discarded; the local account epoch is applied by the caller.
-   */
-  applySnapshot(incoming: GlanceableAgentsSnapshot, ctx: GlanceablePublisherContext): void {
-    this.clearDeriveCache();
-    if (this.isGated()) {
-      return;
-    }
-    if (this.current !== null && shouldDiscardGlanceableRevision(incoming, this.current)) {
-      return;
-    }
-    if (!isTerminalGlanceableStatus(incoming.status)) {
-      getGlanceableDelivery().registerScopeTokens(ctx.organizationId, ctx.userId);
-    }
-    setHomeWidgetDetails(emptyHomeWidgetDetails());
-    // A late background delivery supersedes a pending coalesced emit and any
-    // pending 8 s terminal, so neither can fire after the newer snapshot.
-    this.cancelCoalesce();
-    this.cancelTerminal();
-    if (isEligibleGlanceableWork(incoming)) {
-      this.emit(incoming, ctx);
-      this.activityStarted = true;
-    } else {
-      this.publish(incoming);
-      this.activityStarted = false;
-    }
-    this.current = incoming;
   }
 
   dispose(): void {

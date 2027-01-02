@@ -1892,6 +1892,64 @@ describe('useAgentProfileInstructionMutations', () => {
       mutation.mockReset().mockResolvedValue({ success: true });
     }
     mocks.toastError.mockReset();
+    mocks.announceForAccessibility.mockReset();
+  });
+
+  it.each([
+    {
+      mutation: 'createInstruction' as const,
+      run: (mutations: InstructionMutationsResult) =>
+        mutations.createInstruction.mutateAsync({
+          profileId: 'profile-1',
+          name: 'rules',
+          content: '# Rules',
+        }),
+    },
+    {
+      mutation: 'updateInstruction' as const,
+      run: (mutations: InstructionMutationsResult) =>
+        mutations.updateInstruction.mutateAsync({
+          profileId: 'profile-1',
+          instructionId: 'inst-1',
+          name: 'renamed',
+          content: '# Updated',
+        }),
+    },
+    {
+      mutation: 'deleteInstruction' as const,
+      run: (mutations: InstructionMutationsResult) =>
+        mutations.deleteInstruction.mutateAsync({
+          profileId: 'profile-1',
+          instructionId: 'inst-1',
+        }),
+    },
+    {
+      mutation: 'setInstructionEnabled' as const,
+      run: (mutations: InstructionMutationsResult) =>
+        mutations.setInstructionEnabled.mutateAsync({
+          profileId: 'profile-1',
+          instructionId: 'inst-1',
+          enabled: false,
+        }),
+    },
+  ])('announces $mutation errors to assistive technologies', async ({ mutation, run }) => {
+    const message = `Could not save ${mutation}`;
+    mocks.mutations[mutation].mockRejectedValueOnce(new Error(message));
+    const holder: { current: InstructionMutationsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(InstructionMutationsProbe, { holder, organizationId: 'org-1' })
+    );
+
+    await act(async () => {
+      await expect(run(current(holder))).rejects.toThrow(message);
+    });
+
+    await waitFor(() => mocks.announceForAccessibility.mock.calls.length > 0);
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+    expect(mocks.toastError).toHaveBeenCalledWith(message, undefined);
+    expect(mocks.announceForAccessibility).toHaveBeenCalledTimes(1);
+    expect(mocks.announceForAccessibility).toHaveBeenCalledWith(message);
+    unmount();
   });
 
   it('setInstructionEnabled updates metadata, full rows, and the single-instruction cache without invalidating', async () => {
@@ -2037,7 +2095,7 @@ describe('useAgentProfileInstructionMutations', () => {
     expect(queryClient.getQueryData(metadataKey)).toEqual(metadataRows);
     expect(queryClient.getQueryData(instructionsKey)).toEqual(fullRows);
     expect(queryClient.getQueryData(detailKey)).toEqual(detailRow);
-    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction');
+    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction', undefined);
     unmount();
   });
 
@@ -2107,7 +2165,7 @@ describe('useAgentProfileInstructionMutations', () => {
       ['inst-2', false],
     ]);
     expect(invalidateSpy).not.toHaveBeenCalled();
-    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction');
+    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction', undefined);
     unmount();
   });
 
@@ -2196,7 +2254,7 @@ describe('useAgentProfileInstructionMutations', () => {
         { profileId: 'profile-1', instructionId: 'inst-1', organizationId: 'org-1' },
       ],
     ]);
-    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction');
+    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction', undefined);
     unmount();
   });
 

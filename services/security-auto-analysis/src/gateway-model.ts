@@ -9,10 +9,14 @@ import { logger } from './logger.js';
 const CATALOG_TIMEOUT_MS = 10_000;
 const CATALOG_ATTEMPTS = 2;
 const MAX_MESSAGES_OUTPUT_TOKENS = 16_000;
+export const CATALOG_CACHE_TTL_MS = 30_000;
+export const CATALOG_FAILURE_CACHE_TTL_MS = 5_000;
+export const CATALOG_CACHE_MAX_ENTRIES = 64;
+export const CATALOG_IN_FLIGHT_MAX_ENTRIES = 64;
 
 export { DEFAULT_SECURITY_MODEL };
 
-const CatalogSchema = z.object({ data: z.array(z.looseObject({ id: z.string() })) });
+const CatalogEnvelopeSchema = z.object({ data: z.array(z.unknown()) });
 
 const CatalogModelSchema = z.object({
   opencode: z
@@ -29,6 +33,99 @@ const CatalogEntrySchema = CatalogModelSchema.extend({ id: z.string() });
 
 type CatalogEntry = z.infer<typeof CatalogEntrySchema>;
 
+type CachedCatalog = {
+  entries: CatalogEntry[];
+  expiresAt: number;
+};
+
+type CachedCatalogFailure = {
+  expiresAt: number;
+};
+
+const catalogCache = new Map<string, CachedCatalog>();
+const catalogFailureCache = new Map<string, CachedCatalogFailure>();
+const inFlightCatalogFetches = new Map<string, Promise<CatalogEntry[] | null>>();
+let catalogCacheGeneration = 0;
+
+/** Clears cached catalogs and prevents in-flight fetches from repopulating them. */
+export function invalidateGatewayCatalogCache(): void {
+  catalogCache.clear();
+  catalogFailureCache.clear();
+  inFlightCatalogFetches.clear();
+  catalogCacheGeneration += 1;
+}
+
+const ORGANIZATION_ID_HEADER = 'x-kilocode-organizationid';
+
+function readOrganizationId(headers: Record<string, string>): string | null {
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.toLowerCase() === ORGANIZATION_ID_HEADER) return value ? value.toLowerCase() : null;
+  }
+  return null;
+}
+
+function getCatalogCacheKey(connection: GatewayConnection): string | null {
+  if (!connection.payerUserId) return null;
+  return JSON.stringify([
+    connection.backendBaseUrl,
+    connection.payerUserId,
+    readOrganizationId(connection.headers),
+  ]);
+}
+
+/** Returns `undefined` on a miss, `null` for a cached transient failure, or the entries. */
+function readCachedCatalog(key: string, now: number): CatalogEntry[] | null | undefined {
+  const failure = catalogFailureCache.get(key);
+  if (failure) {
+    if (failure.expiresAt <= now) {
+      catalogFailureCache.delete(key);
+    } else {
+      // Refresh insertion order so the least recently used entry is evicted first.
+      catalogFailureCache.delete(key);
+      catalogFailureCache.set(key, failure);
+      return null;
+    }
+  }
+  const cached = catalogCache.get(key);
+  if (!cached) return undefined;
+  if (cached.expiresAt <= now) {
+    catalogCache.delete(key);
+    return undefined;
+  }
+  // Refresh insertion order so the least recently used entry is evicted first.
+  catalogCache.delete(key);
+  catalogCache.set(key, cached);
+  return cached.entries;
+}
+
+function pruneCache<T extends { expiresAt: number }>(cache: Map<string, T>, now: number): void {
+  for (const [cachedKey, cached] of cache) {
+    if (cached.expiresAt <= now) cache.delete(cachedKey);
+  }
+  while (cache.size > CATALOG_CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+function writeCachedCatalog(
+  key: string,
+  entries: CatalogEntry[] | null,
+  now: number,
+  ttlMs: number
+): void {
+  catalogCache.delete(key);
+  catalogFailureCache.delete(key);
+  if (entries === null) {
+    catalogFailureCache.set(key, { expiresAt: now + ttlMs });
+    pruneCache(catalogFailureCache, now);
+    return;
+  }
+  catalogCache.set(key, { entries, expiresAt: now + ttlMs });
+  pruneCache(catalogCache, now);
+}
+
 export type GatewayCatalog = readonly CatalogEntry[];
 
 export type GatewayApi = 'chat_completions' | 'messages' | 'responses';
@@ -38,6 +135,8 @@ export type GatewayConnection = {
   authToken: string;
   /** Sent with the catalog and the model request, so both resolve the same payer. */
   headers: Record<string, string>;
+  /** Stable payer identity used to scope cached catalogs; omitted callers do not use the cache. */
+  payerUserId?: string;
 };
 
 export type GatewayModel = {
@@ -64,21 +163,33 @@ async function fetchCatalog(connection: GatewayConnection): Promise<CatalogEntry
     await response.body?.cancel();
     throw new CatalogStatusError(response.status);
   }
-  const catalog = CatalogSchema.parse(await response.json());
-  return catalog.data.flatMap(candidate => {
+  const envelope = CatalogEnvelopeSchema.parse(await response.json());
+  const entries: CatalogEntry[] = [];
+  for (const candidate of envelope.data) {
     const parsed = CatalogEntrySchema.safeParse(candidate);
-    return parsed.success ? [parsed.data] : [];
-  });
+    if (parsed.success) {
+      entries.push(parsed.data);
+      continue;
+    }
+    const candidateId =
+      typeof candidate === 'object' && candidate !== null
+        ? (candidate as { id?: unknown }).id
+        : undefined;
+    if (typeof candidateId !== 'string') throw parsed.error;
+    // Optional metadata in CatalogModelSchema uses `.catch(undefined)`, so this branch is only
+    // reached when the id is missing or not a string, which rejects the catalog like before.
+  }
+  return entries;
 }
 
-/** The caller's catalog entries, or null when the catalog cannot be read. */
-async function readCatalog(
+async function fetchCatalogWithRetries(
   model: string,
   connection: GatewayConnection
-): Promise<CatalogEntry[] | null> {
+): Promise<{ entries: CatalogEntry[] | null; transientFailure: boolean }> {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await fetchCatalog(connection);
+      const entries = await fetchCatalog(connection);
+      return { entries, transientFailure: false };
     } catch (error) {
       const isRefusal =
         error instanceof CatalogStatusError && error.status < 500 && error.status !== 429;
@@ -88,9 +199,58 @@ async function readCatalog(
         attempts: attempt,
         error: error instanceof Error ? error.message : String(error),
       });
-      return null;
+      return { entries: null, transientFailure: !isRefusal };
     }
   }
+}
+
+/** The caller's catalog entries, or null when the catalog cannot be read. */
+async function readCatalog(
+  model: string,
+  connection: GatewayConnection
+): Promise<CatalogEntry[] | null> {
+  const cacheKey = getCatalogCacheKey(connection);
+  if (cacheKey !== null) {
+    const cached = readCachedCatalog(cacheKey, Date.now());
+    if (cached !== undefined) return cached;
+  }
+
+  const generation = catalogCacheGeneration;
+  const inFlightKey = cacheKey !== null ? `${generation}:${cacheKey}` : null;
+
+  const fetchAndStore = async (): Promise<CatalogEntry[] | null> => {
+    const { entries, transientFailure } = await fetchCatalogWithRetries(model, connection);
+    if (cacheKey !== null && catalogCacheGeneration === generation) {
+      if (entries !== null) {
+        writeCachedCatalog(cacheKey, entries, Date.now(), CATALOG_CACHE_TTL_MS);
+      } else if (transientFailure) {
+        writeCachedCatalog(cacheKey, null, Date.now(), CATALOG_FAILURE_CACHE_TTL_MS);
+      }
+    }
+    return entries;
+  };
+
+  if (inFlightKey === null) return fetchAndStore();
+
+  const existing = inFlightCatalogFetches.get(inFlightKey);
+  if (existing) return existing;
+
+  if (inFlightCatalogFetches.size >= CATALOG_IN_FLIGHT_MAX_ENTRIES) {
+    return fetchAndStore();
+  }
+
+  const promise = fetchAndStore();
+  // `fetchCatalog` runs synchronously until its first await, so an invalidation triggered during
+  // that call must prevent this promise from joining the new generation's in-flight entries.
+  if (catalogCacheGeneration === generation) {
+    inFlightCatalogFetches.set(inFlightKey, promise);
+    void promise.finally(() => {
+      if (inFlightCatalogFetches.get(inFlightKey) === promise) {
+        inFlightCatalogFetches.delete(inFlightKey);
+      }
+    });
+  }
+  return promise;
 }
 
 type ResolvedCatalogModel = {

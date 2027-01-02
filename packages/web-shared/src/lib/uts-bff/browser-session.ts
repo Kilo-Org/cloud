@@ -21,6 +21,7 @@ import {
   audienceOfScope,
   firstPartyClient,
   isKiloWebLoopbackRedirect,
+  utsAppReturnPath,
   utsScopeEntry,
   type UtsAccessTokenClaims,
   type UtsEnvironment,
@@ -97,32 +98,13 @@ const PepperBindingSchema = z.union([z.literal('none'), RandomValueSchema]);
 /** A UTS authorization code is opaque; this bounds what the callback forwards. */
 const CODE_PATTERN = /^[\x21-\x7e]{1,1024}$/;
 const MAX_RETURN_PATH_LENGTH = 2048;
-/**
- * One `/`, then unencoded RFC 3986 path characters not starting with `/`, then an optional query
- * whose every `%` starts a valid escape. A `%` in the path, a backslash, `//`, a fragment and
- * whitespace are refused rather than decoded, because browsers and servers decode them differently.
- */
-const RETURN_PATH_PATTERN =
-  /^\/(?:[\w\-.~!$&'()*+,;=:@][\w\-.~!$&'()*+,;=:@/]*)?(?:\?(?:[\w\-.~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*)?$/;
-const RETURN_PATH_BASE = 'https://return-path.invalid';
 
 /**
  * `candidate` when it is a canonical page path on the app origin, else null. Dot segments and
  * `/api` paths in any case are refused: a GET that follows a sign-in must not reach an API route.
  */
 export function safeReturnPath(candidate: string): string | null {
-  if (candidate.length > MAX_RETURN_PATH_LENGTH || !RETURN_PATH_PATTERN.test(candidate)) {
-    return null;
-  }
-  const queryStart = candidate.indexOf('?');
-  const path = queryStart === -1 ? candidate : candidate.slice(0, queryStart);
-  if (path.split('/').some(segment => segment === '.' || segment === '..')) return null;
-  const lowerPath = path.toLowerCase();
-  if (lowerPath === '/api' || lowerPath.startsWith('/api/')) return null;
-  const url = new URL(candidate, RETURN_PATH_BASE);
-  return url.origin === RETURN_PATH_BASE && url.pathname + url.search === candidate
-    ? candidate
-    : null;
+  return utsAppReturnPath(candidate, MAX_RETURN_PATH_LENGTH);
 }
 
 /** Where this deployment's browser sessions live; null when they are off here. */

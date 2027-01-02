@@ -5,6 +5,7 @@ import { toBody } from './completions-body.js';
 import {
   type ChatCounts,
   type ChatFrame,
+  type ChatToolCallFragment,
   isChatCall,
   isChatDelta,
   isChatFrame,
@@ -32,6 +33,13 @@ const readUsage = (usage: ChatCounts): Partial<ModelUsage> => ({
   ...costOf(usage),
 });
 
+const reasoningPart = (
+  fields: { reasoning?: string | null; reasoning_content?: string | null } | undefined
+): WirePart | undefined => {
+  const text = fields?.reasoning ?? fields?.reasoning_content ?? undefined;
+  return text === undefined ? undefined : { kind: 'reasoning', text };
+};
+
 /**
  * The empty-choices frame is filtered here rather than in the type. A tuple
  * with a rest element expresses it, but typia then copies the rest on every
@@ -42,21 +50,17 @@ const readUsage = (usage: ChatCounts): Partial<ModelUsage> => ({
  * Reading the empty string as an answer would shadow the thinking beside it.
  */
 const toDelta = (event: unknown): WirePart | undefined => {
-  const said = isChatDelta(event) ? (event.choices[0]?.delta.content ?? undefined) : undefined;
+  const said = (isChatDelta(event) ? event.choices[0]?.delta.content : undefined) ?? undefined;
   if (said !== undefined && said.length > 0) {
     return { kind: 'delta', text: said };
   }
   if (!isChatReasoning(event)) {
     return toCall(event);
   }
-  const thought = event.choices[0]?.delta;
-  const text = thought?.reasoning ?? thought?.reasoning_content ?? undefined;
-  return text === undefined ? toCall(event) : { kind: 'reasoning', text };
+  return reasoningPart(event.choices[0]?.delta) ?? toCall(event);
 };
 
-/** The pieces of a call, kept apart from the per-token path above. */
-const toCall = (event: unknown): WirePart | undefined => {
-  const call = isChatCall(event) ? event.choices[0]?.delta.tool_calls[0] : undefined;
+const callPart = (call: ChatToolCallFragment | undefined): WirePart | undefined => {
   if (call === undefined) {
     return undefined;
   }
@@ -72,6 +76,12 @@ const toCall = (event: unknown): WirePart | undefined => {
   };
 };
 
+/** The pieces of a call, kept apart from the per-token path above. */
+const toCall = (event: unknown): WirePart | undefined => {
+  const call = isChatCall(event) ? event.choices[0]?.delta.tool_calls[0] : undefined;
+  return callPart(call);
+};
+
 const toUsage = (event: unknown): Partial<ModelUsage> | undefined =>
   isChatUsage(event) ? readUsage(event.usage) : undefined;
 
@@ -81,13 +91,6 @@ const toStop = (event: unknown): StopReason | undefined =>
 const toModel = (event: unknown): string | undefined =>
   isChatModel(event) && event.model.length > 0 ? event.model : undefined;
 
-const callStartPart = (id: string, name: string, text: string | undefined): WirePart => ({
-  kind: 'callStart',
-  id,
-  name,
-  ...(text === undefined || text.length === 0 ? {} : { text }),
-});
-
 const chatCall = (
   choices: ChatFrame['choices'],
   delta: ChatFrame['choices'][number]['delta']
@@ -96,28 +99,20 @@ const chatCall = (
   if (calls === undefined || choices.some(choice => choice.delta.tool_calls === undefined)) {
     return;
   }
-  const { 0: call } = calls;
-  if (call === undefined) {
-    return;
-  }
-  const text = call.function?.arguments ?? undefined;
-  if (call.id === undefined || call.id === null) {
-    return text === undefined ? undefined : { kind: 'callArguments', text };
-  }
-  return callStartPart(call.id, call.function?.name ?? '', text);
+  return callPart(calls[0]);
 };
 
 const framePart = (
   choices: ChatFrame['choices'],
   delta: ChatFrame['choices'][number]['delta'] | undefined
 ): WirePart | undefined => {
-  const content = delta?.content ?? undefined;
-  if (content !== undefined && content.length > 0) {
-    return { kind: 'delta', text: content };
+  const said = delta?.content ?? undefined;
+  if (said !== undefined && said.length > 0) {
+    return { kind: 'delta', text: said };
   }
-  const thought = delta?.reasoning ?? delta?.reasoning_content ?? undefined;
+  const thought = reasoningPart(delta);
   if (thought !== undefined) {
-    return { kind: 'reasoning', text: thought };
+    return thought;
   }
   return delta === undefined ? undefined : chatCall(choices, delta);
 };
@@ -151,19 +146,15 @@ const readValidatedFrame = (event: ChatFrame, frame: WireFrame): void => {
   frame.model = model !== undefined && model.length > 0 ? model : undefined;
 };
 
-const readFallback = (event: unknown, frame: WireFrame): void => {
-  frame.part = toDelta(event);
-  frame.usage = toUsage(event);
-  frame.stop = toStop(event);
-  frame.model = toModel(event);
-};
-
 const readFrame = (event: unknown, frame: WireFrame): void => {
   if (isChatFrame(event)) {
     readValidatedFrame(event, frame);
     return;
   }
-  readFallback(event, frame);
+  frame.part = toDelta(event);
+  frame.usage = toUsage(event);
+  frame.stop = toStop(event);
+  frame.model = toModel(event);
 };
 
 const completionsWire: Wire = {

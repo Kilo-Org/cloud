@@ -23,6 +23,7 @@ import {
 import type { KFactoryDatabase, KFactoryTransaction } from './database';
 import { eraseKFactoryOwnerData } from './erasure';
 import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
+import { memoryStore } from '@/tests/helpers/kfactory.helper';
 import { contentVersions } from './schema';
 
 type OperationCounts = {
@@ -73,54 +74,6 @@ async function pendingRows(db: KFactoryDatabase, ownerId: string) {
     .where(eq(contentVersions.ownerId, ownerId));
 }
 
-function memoryStore() {
-  const objects = new Map<string, string>();
-  let puts = 0;
-  const store: KFactoryBlobStore = {
-    put: async (key, text) => {
-      puts += 1;
-      objects.set(key, text);
-    },
-    get: async key => {
-      const text = objects.get(key);
-      return text === undefined ? null : new Response(text).body;
-    },
-    delete: async key => {
-      objects.delete(key);
-    },
-  };
-  return { objects, store, puts: () => puts };
-}
-
-function createMemoryStore(options?: {
-  beforeGet?: (key: string, call: number) => Promise<void> | void;
-}) {
-  const objects = new Map<string, string>();
-  const stats = { gets: 0, puts: 0, inFlight: 0, maxInFlight: 0 };
-  const store: KFactoryBlobStore = {
-    put: async (key, text) => {
-      stats.puts += 1;
-      objects.set(key, text);
-    },
-    get: async key => {
-      stats.gets += 1;
-      stats.inFlight += 1;
-      stats.maxInFlight = Math.max(stats.maxInFlight, stats.inFlight);
-      try {
-        await options?.beforeGet?.(key, stats.gets);
-        const text = objects.get(key);
-        return text === undefined ? null : new Response(text).body;
-      } finally {
-        stats.inFlight -= 1;
-      }
-    },
-    delete: async key => {
-      objects.delete(key);
-    },
-  };
-  return { objects, store, stats };
-}
-
 describe('KFactory content text cache, reads, and staging with real PostgreSQL', () => {
   let testDatabase: KFactoryTestDatabase | undefined;
   let db: KFactoryDatabase;
@@ -159,7 +112,7 @@ describe('KFactory content text cache, reads, and staging with real PostgreSQL',
 
   it('serves warm cached text without blob GETs and always re-verifies DB readiness', async () => {
     const ownerId = nextOwner();
-    const { store, objects, stats } = createMemoryStore();
+    const { store, objects, stats } = memoryStore();
     const row = await insertReadyContent(db, ownerId, 'cached prompt', objects);
 
     const first = await readKFactoryContentTexts(db, store, ownerId, [row.id]);
@@ -185,7 +138,7 @@ describe('KFactory content text cache, reads, and staging with real PostgreSQL',
   it('does not repopulate the cache when invalidation happens during an in-flight read', async () => {
     const ownerId = nextOwner();
     let invalidated = false;
-    const { store, objects, stats } = createMemoryStore({
+    const { store, objects, stats } = memoryStore({
       beforeGet: () => {
         if (invalidated) return;
         invalidated = true;
@@ -205,7 +158,7 @@ describe('KFactory content text cache, reads, and staging with real PostgreSQL',
   it('prunes expired entries during unrelated cache activity', async () => {
     const ownerId = nextOwner();
     const otherOwner = nextOwner();
-    const { store, objects, stats } = createMemoryStore();
+    const { store, objects, stats } = memoryStore();
     const row = await insertReadyContent(db, ownerId, 'expiring text', objects);
     const other = await insertReadyContent(db, otherOwner, 'other text', objects);
 
@@ -229,7 +182,7 @@ describe('KFactory content text cache, reads, and staging with real PostgreSQL',
 
   it('expires cached entries after the TTL', async () => {
     const ownerId = nextOwner();
-    const { store, objects, stats } = createMemoryStore();
+    const { store, objects, stats } = memoryStore();
     const row = await insertReadyContent(db, ownerId, 'ttl text', objects);
 
     await readKFactoryContentTexts(db, store, ownerId, [row.id]);
@@ -250,7 +203,7 @@ describe('KFactory content text cache, reads, and staging with real PostgreSQL',
 
   it('invalidates cached text on explicit invalidation and owner erasure', async () => {
     const ownerId = nextOwner();
-    const { store, objects, stats } = createMemoryStore();
+    const { store, objects, stats } = memoryStore();
     const row = await insertReadyContent(db, ownerId, 'erased text', objects);
 
     await readKFactoryContentTexts(db, store, ownerId, [row.id]);
@@ -272,7 +225,7 @@ describe('KFactory content text cache, reads, and staging with real PostgreSQL',
 
   it('requires a matching object key on cache hits', async () => {
     const ownerId = nextOwner();
-    const { store, objects, stats } = createMemoryStore();
+    const { store, objects, stats } = memoryStore();
     const row = await insertReadyContent(db, ownerId, 'original text', objects);
     const alternateKey = `content/${randomUUID()}`;
     objects.set(alternateKey, 'alternate text');
@@ -294,7 +247,7 @@ describe('KFactory content text cache, reads, and staging with real PostgreSQL',
 
   it('bounds entry count with LRU eviction', async () => {
     const ownerId = nextOwner();
-    const { store, objects, stats } = createMemoryStore();
+    const { store, objects, stats } = memoryStore();
     const total = KFACTORY_CONTENT_TEXT_CACHE_MAX_ENTRIES + 1;
     const rows: Array<{ id: string; objectKey: string }> = [];
     for (let index = 0; index < total; index += 1) {
@@ -343,7 +296,7 @@ describe('KFactory content text cache, reads, and staging with real PostgreSQL',
 
   it('bounds total cached chars and skips oversized entries', async () => {
     const ownerId = nextOwner();
-    const { store, objects, stats } = createMemoryStore();
+    const { store, objects, stats } = memoryStore();
     const maxEntryChars = KFACTORY_CONTENT_TEXT_CACHE_MAX_ENTRY_CHARS;
     const maxTotalChars = KFACTORY_CONTENT_TEXT_CACHE_MAX_TOTAL_CHARS;
     const entriesWithinTotal = Math.floor(maxTotalChars / maxEntryChars);
@@ -388,7 +341,7 @@ describe('KFactory content text cache, reads, and staging with real PostgreSQL',
     const ownerId = nextOwner();
     let active = 0;
     let maxActive = 0;
-    const { store, objects } = createMemoryStore({
+    const { store, objects } = memoryStore({
       beforeGet: async () => {
         active += 1;
         maxActive = Math.max(maxActive, active);
@@ -423,7 +376,7 @@ describe('KFactory content text cache, reads, and staging with real PostgreSQL',
     expect(maxActive).toBeGreaterThan(1);
 
     const failingOwner = nextOwner();
-    const failing = createMemoryStore({
+    const failing = memoryStore({
       beforeGet: (_key, call) => {
         if (call === 1) throw new Error('blob read failed');
       },

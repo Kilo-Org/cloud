@@ -71,7 +71,6 @@ vi.mock('./glanceable/approve-front-agent', () => ({
 // whole module graph resolves.
 vi.mock('@/lib/needs-input-reply-draft', () => ({
   rememberNeedsInputReplyDraft: mocks.rememberNeedsInputReplyDraft,
-  takeNeedsInputReplyDraft: vi.fn(() => null),
   clearNeedsInputReplyDraft: vi.fn(),
   _resetNeedsInputReplyDraftForTests: vi.fn(),
 }));

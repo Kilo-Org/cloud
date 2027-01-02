@@ -886,7 +886,12 @@ export async function publishSignedCommit(
       ['diff-tree', '-r', '-z', '--no-renames', '--raw', '--no-commit-id', baseCommit, localHead],
       { maxOutputBytes: MAX_DIFF_BYTES }
     );
-    if (diff.exitCode !== 0 || diff.terminationReason !== undefined || !diff.stdoutBytes)
+    if (
+      diff.exitCode !== 0 ||
+      diff.terminationReason !== undefined ||
+      !diff.stdoutBytes ||
+      diff.stdoutTruncated === true
+    )
       return unavailable('the changed paths could not be read');
     const changes = parseRawTreeDiff(diff.stdoutBytes);
     if (changes === null) return unavailable('the changed paths could not be read');

@@ -17,4 +17,5 @@ export * from './low-balance-alert';
 export * from './organization-defaults';
 export * from './request-logs';
 export * from './organization-id';
+export * from './membership-list';
 export * from './support-access';

@@ -245,7 +245,7 @@ vi.mock('@/src/shared/web-mcp-settings', () => ({
   loadWebMcpSettings: () => fixture.loadWebMcpSettings(),
 }));
 
-import { compactingConversationIdsAtom, runningConversationIdsAtom } from './agent-chat-atoms';
+import { activeConversationRunsAtom, compactingConversationIdsAtom } from './agent-chat-atoms';
 import { AgentChatPanel } from './agent-chat-panel';
 import { workflowRunRequestAtom } from './workflow-settings-state';
 
@@ -317,7 +317,7 @@ describe('panel workflow runs', () => {
 
     const store = getDefaultStore();
     store.set(workflowRunRequestAtom, undefined);
-    store.set(runningConversationIdsAtom, []);
+    store.set(activeConversationRunsAtom, new Map());
     store.set(compactingConversationIdsAtom, []);
   });
 

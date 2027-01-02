@@ -1984,6 +1984,85 @@ describe('createUserWebConnection', () => {
     client.destroy();
   });
 
+  it('rejects a non-serializable command payload promptly and releases standalone ownership', async () => {
+    const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
+    const circular: { self?: unknown } = {};
+    circular.self = circular;
+
+    const promise = client.sendCommand('ses-1', 'send_message', circular);
+    const outcome = promise.then(
+      value => ({ status: 'resolved' as const, value }),
+      error => ({ status: 'rejected' as const, error })
+    );
+    open();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const settled = await Promise.race([outcome, Promise.resolve(null)]);
+    expect(settled).toMatchObject({ status: 'rejected' });
+    if (settled && settled.status === 'rejected') {
+      expect(settled.error).toBeInstanceOf(TypeError);
+    }
+    expect(sockets[0].send).not.toHaveBeenCalled();
+    expect(sockets[0].close).toHaveBeenCalledTimes(1);
+    client.destroy();
+  });
+
+  it('rejects promptly and releases standalone ownership when socket send throws', async () => {
+    const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
+    const sendError = new Error('socket send failed');
+
+    const promise = client.sendCommand('ses-1', 'send_message', { ok: true });
+    const outcome = promise.then(
+      value => ({ status: 'resolved' as const, value }),
+      error => ({ status: 'rejected' as const, error })
+    );
+    sockets[0].send.mockImplementationOnce(() => {
+      throw sendError;
+    });
+    open();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const settled = await Promise.race([outcome, Promise.resolve(null)]);
+    expect(settled).toMatchObject({
+      status: 'rejected',
+      error: expect.objectContaining({ message: 'socket send failed' }),
+    });
+    expect(sockets[0].close).toHaveBeenCalledTimes(1);
+    client.destroy();
+  });
+
+  it('keeps owner-retained connections open when socket send throws', async () => {
+    const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
+    const release = client.retain();
+    open();
+    sockets[0].send.mockImplementationOnce(() => {
+      throw new Error('socket send failed');
+    });
+
+    const promise = client.sendCommand('ses-1', 'send_message', { ok: true });
+    const outcome = promise.then(
+      value => ({ status: 'resolved' as const, value }),
+      error => ({ status: 'rejected' as const, error })
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const settled = await Promise.race([outcome, Promise.resolve(null)]);
+    expect(settled).toMatchObject({
+      status: 'rejected',
+      error: expect.objectContaining({ message: 'socket send failed' }),
+    });
+    expect(sockets[0].close).not.toHaveBeenCalled();
+    release();
+    expect(sockets[0].close).toHaveBeenCalledTimes(1);
+    client.destroy();
+  });
+
   it('sends the expected owner connection id when provided', async () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
     client.retain();

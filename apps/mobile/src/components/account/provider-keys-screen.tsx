@@ -423,29 +423,47 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
     return false;
   };
 
-  const setEnabledOptions = trpc.byok.setEnabled.mutationOptions({
-    onMutate: async input => {
-      const authEpoch = ensureMutationEpoch(input);
+  /**
+   * Shared preamble for provider key mutations: capture and validate the auth
+   * epoch, sample the list's reconciliation state, cancel the list read unless
+   * another mutation owns a reconciliation, recheck the epoch after cancelling,
+   * and mark stale lists for reconciliation. Returns undefined when the epoch
+   * becomes stale before or during cancellation.
+   */
+  const prepareListMutation = async (
+    input: Parameters<typeof ensureMutationEpoch>[0]
+  ): Promise<{ authEpoch: number; stale: boolean } | undefined> => {
+    const authEpoch = ensureMutationEpoch(input);
+    if (!isCurrentMutationEpoch(authEpoch)) {
+      return undefined;
+    }
+    const reconciling = isListReconciling(queryClient, listHash);
+    const stale = reconciling || isListStale();
+    if (stale) {
+      markListNeedsReconcile(queryClient, listHash);
+    }
+    // Cancelling when another mutation owns a reconciliation read would
+    // abort it; this mutation is already on the reconciliation path.
+    if (!reconciling) {
+      await queryClient.cancelQueries({ queryKey: listKey });
       if (!isCurrentMutationEpoch(authEpoch)) {
         return undefined;
       }
-      const reconciling = isListReconciling(queryClient, listHash);
-      const stale = reconciling || isListStale();
-      if (stale) {
-        markListNeedsReconcile(queryClient, listHash);
+    }
+    const staleAfter = stale || isListStale() || isListReconciling(queryClient, listHash);
+    if (staleAfter) {
+      markListNeedsReconcile(queryClient, listHash);
+    }
+    return { authEpoch, stale: staleAfter };
+  };
+
+  const setEnabledOptions = trpc.byok.setEnabled.mutationOptions({
+    onMutate: async input => {
+      const prepared = await prepareListMutation(input);
+      if (!prepared) {
+        return undefined;
       }
-      // Cancelling when another mutation owns a reconciliation read would
-      // abort it; this mutation is already on the reconciliation path.
-      if (!reconciling) {
-        await queryClient.cancelQueries({ queryKey: listKey });
-        if (!isCurrentMutationEpoch(authEpoch)) {
-          return undefined;
-        }
-      }
-      const staleAfter = stale || isListStale() || isListReconciling(queryClient, listHash);
-      if (staleAfter) {
-        markListNeedsReconcile(queryClient, listHash);
-      }
+      const { authEpoch, stale: staleAfter } = prepared;
       const generation = nextMutationGeneration(rowMutationKey(input.id));
       const trackKey = toggleTrackKey(input.id, authEpoch);
       const currentRows = queryClient.getQueryData<ProviderKey[]>(listKey);
@@ -533,28 +551,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
   });
 
   const setCatalogModeOptions = trpc.byok.setCatalogMode.mutationOptions({
-    onMutate: async input => {
-      const authEpoch = ensureMutationEpoch(input);
-      if (!isCurrentMutationEpoch(authEpoch)) {
-        return undefined;
-      }
-      const reconciling = isListReconciling(queryClient, listHash);
-      const stale = reconciling || isListStale();
-      if (stale) {
-        markListNeedsReconcile(queryClient, listHash);
-      }
-      if (!reconciling) {
-        await queryClient.cancelQueries({ queryKey: listKey });
-        if (!isCurrentMutationEpoch(authEpoch)) {
-          return undefined;
-        }
-      }
-      const staleAfter = stale || isListStale() || isListReconciling(queryClient, listHash);
-      if (staleAfter) {
-        markListNeedsReconcile(queryClient, listHash);
-      }
-      return { authEpoch, stale: staleAfter };
-    },
+    onMutate: input => prepareListMutation(input),
     onSuccess: async (updated, input, context) => {
       if (!context || !isCurrentMutationEpoch(context.authEpoch)) {
         return;
@@ -604,25 +601,11 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
   const reorderGenerationKey = `${listHash}:reorder`;
   const reorderOptions = trpc.byok.reorder.mutationOptions({
     onMutate: async input => {
-      const authEpoch = ensureMutationEpoch(input);
-      if (!isCurrentMutationEpoch(authEpoch)) {
+      const prepared = await prepareListMutation(input);
+      if (!prepared) {
         return undefined;
       }
-      const reconciling = isListReconciling(queryClient, listHash);
-      const stale = reconciling || isListStale();
-      if (stale) {
-        markListNeedsReconcile(queryClient, listHash);
-      }
-      if (!reconciling) {
-        await queryClient.cancelQueries({ queryKey: listKey });
-        if (!isCurrentMutationEpoch(authEpoch)) {
-          return undefined;
-        }
-      }
-      const staleAfter = stale || isListStale() || isListReconciling(queryClient, listHash);
-      if (staleAfter) {
-        markListNeedsReconcile(queryClient, listHash);
-      }
+      const { authEpoch, stale: staleAfter } = prepared;
       const previousKeys = queryClient.getQueryData<ProviderKey[]>(listKey);
       const generation = nextMutationGeneration(reorderGenerationKey);
       if (!staleAfter) {
@@ -714,28 +697,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
   );
 
   const removeOptions = trpc.byok.delete.mutationOptions({
-    onMutate: async input => {
-      const authEpoch = ensureMutationEpoch(input);
-      if (!isCurrentMutationEpoch(authEpoch)) {
-        return undefined;
-      }
-      const reconciling = isListReconciling(queryClient, listHash);
-      const stale = reconciling || isListStale();
-      if (stale) {
-        markListNeedsReconcile(queryClient, listHash);
-      }
-      if (!reconciling) {
-        await queryClient.cancelQueries({ queryKey: listKey });
-        if (!isCurrentMutationEpoch(authEpoch)) {
-          return undefined;
-        }
-      }
-      const staleAfter = stale || isListStale() || isListReconciling(queryClient, listHash);
-      if (staleAfter) {
-        markListNeedsReconcile(queryClient, listHash);
-      }
-      return { authEpoch, stale: staleAfter };
-    },
+    onMutate: input => prepareListMutation(input),
     onSuccess: async (_result, input, context) => {
       if (context && isCurrentMutationEpoch(context.authEpoch)) {
         const needsReconcile =

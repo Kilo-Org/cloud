@@ -36,8 +36,3 @@ export const AUTH_ERROR_CODES = [
 ] as const;
 
 export type AuthErrorType = (typeof AUTH_ERROR_CODES)[number];
-
-/** Whether `value` is one of the canonical shared auth error codes. */
-export function isAuthErrorCode(value: unknown): value is AuthErrorType {
-  return typeof value === 'string' && AUTH_ERROR_CODES.some(code => code === value);
-}

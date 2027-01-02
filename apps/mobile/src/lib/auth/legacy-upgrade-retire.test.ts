@@ -95,6 +95,7 @@ vi.mock('@/lib/glanceable/live-activity-switch', () => ({
 vi.mock('@/lib/glanceable/scope', () => ({
   getActiveUserId: () => null,
   getSelectedOrganizationId: () => null,
+  readSignedInScope: () => Promise.resolve({ status: 'absent' }),
 }));
 vi.mock('@/lib/glanceable/sink-registry', () => ({
   getGlanceableDelivery: () => ({

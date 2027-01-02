@@ -812,8 +812,8 @@ async function main(
       wakeups.environment(spec, runtimeKey(spec), runtimeEnv),
     runtimes: {
       ensure: input => runtimes.ensure(input),
-      installCredentials: async (key, nextEnv, cloudAgentMcp) => {
-        await runtimes.get(key)?.installCredentials(nextEnv, cloudAgentMcp);
+      installCredentials: async (key, nextEnv, cloudAgentMcp, config) => {
+        await runtimes.get(key)?.installCredentials(nextEnv, cloudAgentMcp, config);
         turnsRef.current?.credentialsInstalled(key);
       },
       isUnavailable: key => {

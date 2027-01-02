@@ -110,7 +110,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function createSecretRedactor(
   environment: Record<string, string | undefined>,
   additionalEnvironments: readonly Record<string, string | undefined>[] = [],
-  secretEnvKeys: readonly string[] = []
+  secretEnvKeys: readonly string[] = [],
+  config?: Record<string, unknown>
 ): (text: string) => string {
   const sources = [environment, ...additionalEnvironments];
   const secrets = new Set<string>();
@@ -141,6 +142,7 @@ export function createSecretRedactor(
       }
     }
   };
+  collect(config);
   for (const source of sources) {
     for (const [name, value] of Object.entries(source)) {
       if (!value) continue;

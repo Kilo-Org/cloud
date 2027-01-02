@@ -19,6 +19,20 @@ describe('readBoundedJson', () => {
       readBoundedJson(new Response(`{"a":"${'x'.repeat(64)}"}`), 16, 'bundle')
     ).rejects.toMatchObject({ code: 'malformed_response' });
   });
+
+  it('refuses invalid UTF-8 as a malformed response', async () => {
+    // Invalid UTF-8 inside a JSON string would parse with U+FFFD under non-fatal decoding.
+    const invalid = new Uint8Array([0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d]);
+    await expect(readBoundedJson(new Response(invalid), 16, 'bundle')).rejects.toMatchObject({
+      code: 'malformed_response',
+    });
+    await expect(
+      readBoundedJson(new Response(invalid, { status: 500 }), 16, 'bundle')
+    ).rejects.toMatchObject({ code: 'upstream_unavailable' });
+    await expect(
+      readBoundedJson(new Response(invalid, { status: 408 }), 16, 'bundle')
+    ).rejects.toMatchObject({ code: 'timeout' });
+  });
 });
 
 describe('BundleResultSchema bounds', () => {

@@ -56,8 +56,6 @@ import {
   OrganizationIdInputSchema,
   organizationAccessRole,
   ensureOrganizationAccess,
-  getOrganizationsAccessRoles,
-  assertOrganizationSso,
   requireLiveOrganizationForPlatformAdmin,
   organizationMemberProcedure,
   organizationAdminMutationProcedure,
@@ -123,7 +121,10 @@ import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/or
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { readOrganizationEntitlementClassification } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
-import { buildOrganizationTrialStatus } from '@/lib/organizations/organization-trial-status';
+import {
+  buildOrganizationTrialStatus,
+  canCheckoutOrganizationTrial,
+} from '@/lib/organizations/organization-trial-status';
 import { runAfterResponse } from '@/lib/after-response';
 import {
   isGitForgeAutoEnrollCandidate,
@@ -292,22 +293,15 @@ function organizationTrialStatusProcedure({
     if (!billingOrganization) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Billing organization unavailable' });
     }
-    const isParentManaged = billingOrganization.id !== input.organizationId.toLowerCase();
     let canCheckout = false;
-    if (includeCheckoutTarget && ctx.organizationAccess.kind === 'member') {
-      if (!isParentManaged) {
-        canCheckout = canManageOrganizationBilling(ctx.organizationAccess.role);
-      } else if (entitlement.displayStatus !== 'subscribed') {
-        try {
-          const roles = await getOrganizationsAccessRoles(ctx, [billingOrganization.id]);
-          if (canManageOrganizationBilling(roles.get(billingOrganization.id))) {
-            await assertOrganizationSso(ctx, billingOrganization.id);
-            canCheckout = true;
-          }
-        } catch (error) {
-          if (!(error instanceof TRPCError) || error.code !== 'FORBIDDEN') throw error;
-        }
-      }
+    if (includeCheckoutTarget) {
+      canCheckout = await canCheckoutOrganizationTrial({
+        organizationId: input.organizationId,
+        billingOrganization,
+        classification: entitlement,
+        access: ctx.organizationAccess,
+        context: ctx,
+      });
     }
 
     return buildOrganizationTrialStatus({

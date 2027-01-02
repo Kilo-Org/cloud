@@ -21,8 +21,7 @@
  * driver, the deploy script and the local render agree on those rules. The
  * renderer adds one local-only rule the deployed paths deliberately do not: the
  * `[A-Za-z0-9._~-]` dotenv alphabet, which guards the `.dev.vars` line rather
- * than the secret, and lives next to that write. `resolveE2eInternalSecret` is
- * the one place the local side chooses the value.
+ * than the secret, and lives next to that write.
  */
 
 /**
@@ -33,18 +32,6 @@ export const LOCAL_E2E_INTERNAL_API_SECRET = 'local-e2e-internal-secret';
 
 /** The shortest accepted e2e internal secret, shared by every provisioning path. */
 export const E2E_INTERNAL_SECRET_MIN_LENGTH = 16;
-
-/** The environment shape the resolver reads. `process.env` fits. */
-export type E2eInternalSecretEnv = Record<string, string | undefined>;
-
-/**
- * The one place the local-facing e2e internal secret is chosen: the operator's
- * `E2E_INTERNAL_API_SECRET` when set, otherwise the insecure development
- * default, which every provisioning path rejects.
- */
-export function resolveE2eInternalSecret(env: E2eInternalSecretEnv = process.env): string {
-  return env.E2E_INTERNAL_API_SECRET ?? LOCAL_E2E_INTERNAL_API_SECRET;
-}
 
 /**
  * The one owner of the shared e2e internal secret rules. `source` names where

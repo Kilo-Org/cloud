@@ -466,7 +466,7 @@
       {
         "grant": "db-migration-lease",
         "target": "app",
-        "ttlSeconds": 900,
+        "ttlSeconds": 1800,
         "maxPerRun": 2,
         "maxPerHour": 60
       }

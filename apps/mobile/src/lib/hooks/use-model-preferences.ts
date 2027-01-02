@@ -1,5 +1,4 @@
 import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useCallback, useMemo, useState } from 'react';
 
 import { i18n } from '@/i18n';
@@ -9,9 +8,7 @@ import {
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
 import {
-  FAVORITES_GENERATION_KEY,
   type FavoritesContext,
-  sameFavorites,
   useFavoritesController,
 } from '@/lib/hooks/model-preferences-favorite-save';
 import {
@@ -19,15 +16,10 @@ import {
   chainAccountSave,
   coalesceAccountSave,
 } from '@/lib/hooks/account-save-chain';
-import {
-  clearLastSelectedPreference,
-  saveLastSelectedPreference,
-} from '@/lib/hooks/model-preference-sync';
+import { saveLastSelectedPreference } from '@/lib/hooks/model-preference-sync';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { knownServerErrorMessage } from '@/lib/server-error-copy';
 import { trpcClient, useTRPC } from '@/lib/trpc';
-
-type ModelPreferences = inferRouterOutputs<MobileRouter>['modelPreferences']['get'];
 
 const onError = (error: unknown) => {
   announcingToast.error(knownServerErrorMessage(error) ?? i18n.t('common.somethingWentWrong'));
@@ -75,7 +67,6 @@ export function useModelPreferences(
 
   const {
     applyOptimisticFavorites,
-    revertFavorites,
     rollbackFavorites,
     settleFavorites,
     readSeededFavorites,
@@ -131,18 +122,6 @@ export function useModelPreferences(
       // and the model resolves from that cache first, so a failed sync must
       // not silently switch the form back to the older model. The local
       // preference already holds this pick; the toast reports the failure.
-      if (!(error instanceof AccountChangedError)) {
-        onError(error);
-      }
-    },
-  });
-
-  const clearLastSelected = useMutation({
-    ...trpc.modelPreferences.clearLastSelected.mutationOptions(),
-    mutationFn: () =>
-      clearLastSelectedPreference(hashKey(trpc.modelPreferences.get.queryKey(input))),
-    onSuccess: invalidate,
-    onError: error => {
       if (!(error instanceof AccountChangedError)) {
         onError(error);
       }
@@ -224,41 +203,6 @@ export function useModelPreferences(
     onSettled: settleFavorites,
   });
 
-  const setFavorites = useMutation(
-    trpc.modelPreferences.setFavorites.mutationOptions({
-      onMutate: ({ models }: { models: string[] }) => {
-        const favorites = [...new Set(models)];
-        return applyOptimisticFavorites(
-          current => (sameFavorites(current, favorites) ? current : favorites),
-          { cancelInFlight: false }
-        );
-      },
-      onSuccess: async (_data, { models }: { models: string[] }, context) => {
-        if (!isLatestMutationGeneration(FAVORITES_GENERATION_KEY, context.generation)) {
-          return;
-        }
-        const queryKey = trpc.modelPreferences.get.queryKey();
-        await queryClient.cancelQueries({ queryKey });
-        const favorites = [...new Set(models)];
-        queryClient.setQueriesData<ModelPreferences>({ queryKey }, data => {
-          if (!data || sameFavorites(data.favorites, favorites)) {
-            return data;
-          }
-          return { ...data, favorites };
-        });
-      },
-      onError: (error, { models }: { models: string[] }, context) => {
-        if (error instanceof AccountChangedError) {
-          return;
-        }
-        const favorites = [...new Set(models)];
-        revertFavorites(error, context, favorites);
-        onError(error);
-      },
-      onSettled: settleFavorites,
-    })
-  );
-
   return {
     favorites: query.data?.favorites ?? [],
     favoritesError,
@@ -266,9 +210,7 @@ export function useModelPreferences(
     isLoading: query.isLoading,
     isSuccess: query.isSuccess || query.data !== undefined,
     setLastSelected: setLastSelected.mutate,
-    clearLastSelected: clearLastSelected.mutate,
     addFavorite: addFavorite.mutate,
     removeFavorite: removeFavorite.mutate,
-    setFavorites: setFavorites.mutate,
   };
 }

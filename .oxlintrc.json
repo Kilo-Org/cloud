@@ -107,6 +107,10 @@
       "specifier": "./tools/oxlint/guarded-request-json/index.ts"
     },
     {
+      "name": "guarded-route-json",
+      "specifier": "./tools/oxlint/guarded-route-json/index.ts"
+    },
+    {
       "name": "http-status-408",
       "specifier": "./tools/oxlint/http-status-408/index.ts"
     },
@@ -121,6 +125,14 @@
     {
       "name": "own-property-lookup",
       "specifier": "./tools/oxlint/own-property-lookup/index.ts"
+    },
+    {
+      "name": "no-json-stringify-equality",
+      "specifier": "./tools/oxlint/no-json-stringify-equality/index.ts"
+    },
+    {
+      "name": "mobile-mutation-invalidation",
+      "specifier": "./tools/oxlint/mobile-mutation-invalidation/index.ts"
     }
   ],
   "options": {
@@ -153,7 +165,14 @@
     "**/dist/**",
     "**/.wrangler/**",
     "supabase/functions/**",
-    "**/opencode.gen.ts"
+    "**/opencode.gen.ts",
+    // Machine-image packages and non-source configs are outside the workspace
+    // lint scope (scripts/lint-all.sh only lints workspace src trees).
+    "services/kiloclaw/controller/**",
+    "services/kiloclaw/plugins/**",
+    "services/kiloclaw/scripts/**",
+    "services/*/worker-configuration.d.ts",
+    "services/*/vitest.*.config.ts"
   ],
   // Category defaults are off, so this block lists the checks that apply to every file.
   // The overrides below may add scoped checks as well as relax them: the **/*.ts and
@@ -287,6 +306,7 @@
         "packages/harness-sdk/src/plugins/gateway/wire/messages-body.ts",
         "packages/harness-sdk/src/plugins/gateway/wire/usage.ts",
         "packages/web-shared/src/lib/admin/admin-action-audit.ts",
+        "packages/web-shared/src/lib/ai-gateway/generate-content-body.ts",
         "packages/worker-utils/src/webhook-body-validation.ts"
       ],
       "excludeFiles": [
@@ -338,7 +358,6 @@
         // Pre-existing production classifiers deferred for separate review.
         "services/internal-read-proxy/src/upstream.ts",
         "services/security-auto-analysis/src/gateway-model.ts",
-        "services/cloud-agent-next/scripts/runtime-publish-store.ts",
         "apps/web/src/lib/integrations/platforms/gitlab/credential-broker-client.ts",
         "apps/web/src/lib/integrations/platforms/gitlab/project-token-handles.ts",
         "**/*.test.ts",
@@ -359,12 +378,22 @@
       }
     },
     {
-      // Verification parsers and web library decoders read protocol bytes with
-      // TextDecoder or Buffer.toString() before JSON.parse, so invalid UTF-8 must
-      // fail closed instead of being replaced with U+FFFD. The apps/web/src/lib
-      // production sites below are pre-existing violations deferred for separate
-      // review; keep this exclusion list limited to those verified sites.
-      "files": ["packages/verify/src/**/*.ts", "apps/web/src/lib/**/*.ts"],
+      // Verification parsers, shared contract parsers, web library decoders, and
+      // worker service parsers read protocol bytes with TextDecoder or
+      // Buffer.toString() before JSON.parse, so invalid UTF-8 must fail closed
+      // instead of being replaced with U+FFFD. The pre-existing production sites
+      // below are deferred for separate review; keep this exclusion list limited
+      // to those verified sites.
+      "files": [
+        "packages/verify/src/**/*.ts",
+        "packages/*-contracts/src/**/*.ts",
+        "packages/worker-utils/src/**/*.ts",
+        "services/user-data-export/src/**/*.ts",
+        "services/cloud-agent-next/src/**/*.ts",
+        "services/sts/src/**/*.ts",
+        "services/session-ingest/src/**/*.ts",
+        "apps/web/src/lib/**/*.ts"
+      ],
       "excludeFiles": [
         "**/*.test.ts",
         "**/__tests__/**/*.ts",
@@ -372,6 +401,26 @@
         "**/tests/**/*.ts",
         "**/fixtures/**/*.ts",
         "**/*-fixture.ts",
+        "packages/worker-utils/src/factory-dev-inventory.ts",
+        "services/user-data-export/src/index.ts",
+        "services/user-data-export/src/worker.ts",
+        "services/cloud-agent-next/src/v1/factory-workflow.ts",
+        "services/cloud-agent-next/src/session-ingest-runtime-token.ts",
+        "services/cloud-agent-next/src/control-plane/sandbox/control-requests.ts",
+        "services/cloud-agent-next/src/environment-build/routes.ts",
+        "services/cloud-agent-next/src/kilo-facade/native-routes.ts",
+        "services/cloud-agent-next/src/kilo-facade/user-kilo-facade.ts",
+        "services/cloud-agent-next/src/sandbox-control/startup-failure.ts",
+        "services/cloud-agent-next/src/sandbox-control/runtime-release.ts",
+        "services/cloud-agent-next/src/uts-local-credentials.ts",
+        "services/cloud-agent-next/src/e2e-surface/callbacks.ts",
+        "services/sts/src/http-json.ts",
+        "services/sts/src/jwks-snapshot.ts",
+        "services/sts/src/github/app-tokens.ts",
+        "services/sts/src/secret-crud/axiom.ts",
+        "services/sts/src/crypto/aes.ts",
+        "services/session-ingest/src/ingest/item-extractor.ts",
+        "services/session-ingest/src/dos/UserConnectionDO.ts",
         "apps/web/src/lib/kfactory-identity.ts",
         "apps/web/src/lib/admin-secrets/sts-secret-crud-client.ts",
         "apps/web/src/lib/auth/apple-jwks.ts",
@@ -422,7 +471,11 @@
         "apps/web/src/routers/custom-router-benchmarks-router.ts",
         "apps/web/src/app/api/cloud-agent-next/write-admission/route.ts",
         "apps/web/src/lib/cloud-agent/workspace-tab-state.ts",
-        "packages/web-shared/src/routers/organizations/utils.ts"
+        "packages/web-shared/src/routers/organizations/utils.ts",
+        "packages/worker-utils/src/security-auto-analysis-contracts.ts",
+        "packages/worker-utils/src/aws-onboarding.ts",
+        "packages/worker-utils/src/github-authorization.ts",
+        "packages/worker-utils/src/user-data-export-transcript-contract.ts"
       ],
       "rules": {
         "canonical-org-uuid/require-lowercase-org-uuid": "error"
@@ -445,9 +498,9 @@
     },
     {
       // Incoming request bodies are parsed with request.json(), which rejects on
-      // malformed JSON. Every API route handler must handle that rejection via
-      // .catch(...) or await inside try { ... } catch so invalid bodies return a
-      // controlled 4xx response instead of an unhandled error.
+      // malformed JSON. Route handlers must handle request and response .json()
+      // rejections and wrap JSON.parse() in try/catch so invalid bodies return a
+      // controlled 4xx/5xx response instead of an unhandled error.
       "files": ["apps/web/src/app/**/route.ts"],
       "excludeFiles": [
         "**/*.test.ts",
@@ -464,7 +517,8 @@
         "**/*-fixture.tsx"
       ],
       "rules": {
-        "guarded-request-json/require-guarded-request-json": "error"
+        "guarded-request-json/require-guarded-request-json": "error",
+        "guarded-route-json/require-guarded-route-json": "error"
       }
     },
     {
@@ -531,7 +585,7 @@
     {
       // An Error-only instanceof guard misses DOMException timeout and abort errors
       // where DOMException is not an Error subclass, so name checks must accept both.
-      "files": ["packages/web-shared/src/lib/ai-gateway/**/*.ts"],
+      "files": ["packages/web-shared/src/lib/ai-gateway/**/*.ts", "services/uts/src/**/*.ts"],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",
@@ -808,9 +862,17 @@
       }
     },
     {
-      // Outbound fetch calls in the git-token-service must carry an unconditional
-      // abort deadline signal so an unresponsive upstream cannot hang the Worker.
-      "files": ["services/git-token-service/src/**/*.ts"],
+      // Outbound fetch calls in covered services, shared web code, web scripts,
+      // and web routers must carry an unconditional abort deadline signal so an
+      // unresponsive upstream cannot hang the request.
+      "files": [
+        "services/git-token-service/src/**/*.ts",
+        "apps/web/src/lib/integrations/**/*.ts",
+        "packages/web-shared/src/**/*.ts",
+        "services/o11y/src/**/*.ts",
+        "apps/web/src/scripts/**/*.ts",
+        "apps/web/src/routers/**/*.ts"
+      ],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",
@@ -819,7 +881,27 @@
         "**/test/**/*.ts",
         "**/tests/**/*.ts",
         "**/fixtures/**/*.ts",
-        "**/*-fixture.ts"
+        "**/*-fixture.ts",
+        // Pre-existing production call sites below are deferred for separate
+        // review; keep this exclusion list limited to those verified sites.
+        "packages/web-shared/src/lib/ai-gateway/auto-routing-decision.ts",
+        "packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/detect.ts",
+        "packages/web-shared/src/lib/ai-gateway/o11y/api-metrics.server.ts",
+        "packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.ts",
+        "packages/web-shared/src/lib/ai-gateway/providers/direct-byok/index.ts",
+        "packages/web-shared/src/lib/ai-gateway/worker-admin-fetch.ts",
+        "packages/web-shared/src/lib/auth/claude/http.ts",
+        "packages/web-shared/src/lib/user/uts-environment-transport.ts",
+        "packages/web-shared/src/lib/user/uts-pat-lookup.ts",
+        "packages/web-shared/src/lib/uts-bff/grant-liveness.ts",
+        "services/o11y/src/alerting/query.ts",
+        "apps/web/src/routers/admin-router.ts",
+        "apps/web/src/routers/byok-router.ts",
+        "apps/web/src/routers/cloud-agent-next-feedback-router.ts",
+        "apps/web/src/scripts/ai-attribution/test-admin-attributions.ts",
+        "apps/web/src/scripts/managed-indexing/test.ts",
+        "apps/web/src/scripts/openrouter/test-inference.ts",
+        "apps/web/src/scripts/posthog/fetch-event-definitions.ts"
       ],
       "rules": {
         "service-fetch-deadline/require-abort-deadline": "error"
@@ -833,6 +915,7 @@
         "services/auto-routing-benchmark/src/**/*.ts",
         "services/cloud-agent-next/src/**/*.ts",
         "services/git-token-service/src/**/*.ts",
+        "services/security-sync/src/**/*.ts",
         "services/uts/src/**/*.ts",
         "apps/web/src/lib/organizations/guardrails/catalog/**/*.ts",
         "apps/web/src/lib/active-sessions-list.ts",
@@ -854,6 +937,9 @@
         "services/auto-routing-benchmark/src/system-optimal.ts",
         "services/auto-routing-benchmark/src/probe/executor.ts",
         "services/auto-routing-benchmark/src/scoreboard/offline-sweep.ts",
+        // Deferred to separate bounded-body review.
+        "services/security-sync/src/notifications/sweep.ts",
+        "services/security-sync/src/sync.ts",
         "**/*.test.ts",
         "**/*.test.tsx",
         "**/__tests__/**/*.ts",
@@ -868,12 +954,36 @@
       }
     },
     {
-      // Incoming HTTP request bodies in cloud-agent-next and web route handlers
-      // and helpers must be read through bounded stream helpers. Existing
-      // production handlers and helpers below are deferred to separate
+      // Incoming HTTP request bodies in cloud-agent-next, additional backend
+      // services, and web route handlers and helpers must be read through
+      // bounded stream helpers. Existing production handlers and helpers below
+      // are deferred to separate
       // bounded-body review.
       "files": [
         "services/cloud-agent-next/src/**/*.ts",
+        "services/ai-attribution/src/**/*.ts",
+        "services/audit-relay/src/**/*.ts",
+        "services/container-usage-meter/src/**/*.ts",
+        "services/git-token-service/src/**/*.ts",
+        "services/github-app-relay/src/**/*.ts",
+        "services/github-egress/src/**/*.ts",
+        "services/gmail-push/src/**/*.ts",
+        "services/internal-read-proxy/src/**/*.ts",
+        "services/kiloclaw-billing/src/**/*.ts",
+        "services/kiloclaw-inbound-email/src/**/*.ts",
+        "services/latency-ingest/src/**/*.ts",
+        "services/model-eval-ingest/src/**/*.ts",
+        "services/models-health-check/src/**/*.ts",
+        "services/notifications/src/**/*.ts",
+        "services/o11y/src/**/*.ts",
+        "services/sandbox-egress/src/**/*.ts",
+        "services/scim-sync/src/**/*.ts",
+        "services/session-sync/src/**/*.ts",
+        "services/sts/src/**/*.ts",
+        "services/usage-ingest/src/**/*.ts",
+        "services/user-data-export/src/**/*.ts",
+        "services/uts-feed/src/**/*.ts",
+        "services/web-health-check/src/**/*.ts",
         "apps/web/src/app/**/*.ts",
         "apps/web/src/app/**/*.tsx",
         "apps/web/src/lib/**/*.ts",
@@ -942,7 +1052,12 @@
       // hono/body-limit bodyLimit middleware so a request cannot buffer an
       // unbounded body. Tests and fixtures exercise invalid shapes and stay
       // outside this rule.
-      "files": ["services/session-ingest/src/**/*.ts"],
+      "files": [
+        "services/session-ingest/src/**/*.ts",
+        "services/webhook-agent-ingest/src/**/*.ts",
+        "services/code-review-infra/src/**/*.ts",
+        "services/cloud-agent-next/src/**/*.ts"
+      ],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",
@@ -955,7 +1070,10 @@
         "**/fixtures/**/*.ts",
         "**/fixtures/**/*.tsx",
         "**/*-fixture.ts",
-        "**/*-fixture.tsx"
+        "**/*-fixture.tsx",
+        "services/code-review-infra/src/index.ts",
+        "services/cloud-agent-next/src/server.ts",
+        "services/cloud-agent-next/src/aws-stack-proxy/release-health.ts"
       ],
       "rules": {
         "hono-body-limit/require-body-limit": "error"
@@ -991,10 +1109,11 @@
     },
     {
       // Fetch response bodies in cloud-agent-next, encryption, git-token-service,
-      // and UTS must be canceled, consumed, or returned before an early exit so
-      // unread response streams do not leak.
+      // UTS, and the AI gateway must be canceled, consumed, or returned before an
+      // early exit so unread response streams do not leak.
       "files": [
         "packages/encryption/src/**/*.ts",
+        "packages/web-shared/src/lib/ai-gateway/**/*.ts",
         "services/cloud-agent-next/src/**/*.ts",
         "services/git-token-service/src/**/*.ts",
         "services/uts/src/**/*.ts"
@@ -1017,7 +1136,9 @@
       // AbortSignal.timeout timers cannot be cancelled in workerd, so they stay
       // pinned open after the bounded work settles. Use fetchWithTimeout or
       // withTimeoutSignal from worker-utils instead.
-      "files": ["packages/worker-utils/src/**/*.ts"],
+      "files": ["packages/worker-utils/src/**/*.ts", "services/*/src/**/*.ts"],
+      // Pre-existing production call sites below are deferred for separate
+      // review; keep this exclusion list limited to those verified sites.
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",
@@ -1026,7 +1147,79 @@
         "**/test/**/*.ts",
         "**/tests/**/*.ts",
         "**/fixtures/**/*.ts",
-        "**/*-fixture.ts"
+        "**/*-fixture.ts",
+        "services/auto-routing-benchmark/src/benchmark-token.ts",
+        "services/auto-routing-benchmark/src/executable-models.ts",
+        "services/auto-routing-benchmark/src/paid-benchmark.ts",
+        "services/auto-routing-benchmark/src/paid-billing.ts",
+        "services/auto-routing-benchmark/src/platform-models.ts",
+        "services/auto-routing-benchmark/src/probe/executor.ts",
+        "services/auto-routing-benchmark/src/scoreboard/offline-sweep.ts",
+        "services/auto-routing-benchmark/src/scoreboard/sweep.ts",
+        "services/auto-routing-benchmark/src/system-optimal.ts",
+        "services/auto-routing/src/internal-authorization.ts",
+        "services/auto-routing/src/organization-policy.ts",
+        "services/cloud-agent-next/src/bot-work-grant.ts",
+        "services/cloud-agent-next/src/byoc/aws-credential-resolver.ts",
+        "services/cloud-agent-next/src/byoc/aws-ec2-runtime.ts",
+        "services/cloud-agent-next/src/byoc/aws-ec2-setup.ts",
+        "services/cloud-agent-next/src/byoc/aws-ec2-stack.ts",
+        "services/cloud-agent-next/src/control-plane/session/history-hydration.ts",
+        "services/cloud-agent-next/src/kilo/isolated-repository-gateway.ts",
+        "services/cloud-agent-next/src/router/handlers/hosted-workspace-pull-request-refresh.ts",
+        "services/cloud-agent-next/src/router/handlers/hosted-workspace-pull-request.ts",
+        "services/cloud-agent-next/src/sandbox-control/runtime-bootstrap.ts",
+        "services/cloud-agent-next/src/session-ingest-runtime-token.ts",
+        "services/cloud-agent-next/src/uts-entry-ticket.ts",
+        "services/cloud-agent-next/src/uts/runtime-delegation.ts",
+        "services/cloud-agent-next/src/v1/environments.ts",
+        "services/cloud-agent-next/src/v1/factory-workflow.ts",
+        "services/cloud-agent-next/src/v1/workspaces.ts",
+        "services/container-usage-meter/src/balance-alert.ts",
+        "services/git-token-service/src/bitbucket-api.ts",
+        "services/git-token-service/src/bitbucket-authorization-service.ts",
+        "services/git-token-service/src/bitbucket-code-review-service.ts",
+        "services/git-token-service/src/factory-repositories.ts",
+        "services/git-token-service/src/github-app-credential-lifecycle.ts",
+        "services/git-token-service/src/github-legacy-authorization.ts",
+        "services/git-token-service/src/github-task-resources.ts",
+        "services/git-token-service/src/github-token-service.ts",
+        "services/git-token-service/src/github-user-authorization-service.ts",
+        "services/git-token-service/src/gitlab-oauth-credential-refresher.ts",
+        "services/git-token-service/src/gitlab-runtime-token-resolver.ts",
+        "services/git-token-service/src/hosted-workspace-github-repositories.ts",
+        "services/kilo-mcp/src/analytics.ts",
+        "services/kilo-mcp/src/auth.ts",
+        "services/kiloclaw-billing/src/lifecycle.ts",
+        "services/kiloclaw/src/durable-objects/kiloclaw-instance/gateway.ts",
+        "services/kiloclaw/src/lib/posthog.ts",
+        "services/kiloclaw/src/scheduled/scheduled-action-notices.ts",
+        "services/models-health-check/src/worker.ts",
+        "services/o11y/src/alerting/container-allocations.ts",
+        "services/o11y/src/alerting/notify.ts",
+        "services/o11y/src/alerting/pages-health.ts",
+        "services/o11y/src/alerting/queue-api.ts",
+        "services/sandbox-egress/src/connect-admission.ts",
+        "services/sandbox-egress/src/https-transport.ts",
+        "services/sandbox-egress/src/proxy-aws.ts",
+        "services/sandbox-egress/src/proxy-updater.ts",
+        "services/sandbox-egress/src/resolver.ts",
+        "services/sandbox-egress/src/transparent-tls.ts",
+        "services/scim-sync/src/dispatch/app-client.ts",
+        "services/security-auto-analysis/src/credit-admission.ts",
+        "services/security-auto-analysis/src/extraction.ts",
+        "services/security-auto-analysis/src/gateway-model.ts",
+        "services/security-auto-analysis/src/posthog.ts",
+        "services/security-auto-analysis/src/remediation.ts",
+        "services/security-auto-analysis/src/session-interrupt.ts",
+        "services/security-auto-analysis/src/session-result.ts",
+        "services/security-auto-analysis/src/triage.ts",
+        "services/security-sync/src/notifications/sweep.ts",
+        "services/security-sync/src/sync.ts",
+        "services/session-ingest/src/services/hosted-share.ts",
+        "services/session-sync/src/app.ts",
+        "services/session-sync/src/live/ticket.ts",
+        "services/user-data-export/src/worker.ts"
       ],
       "rules": {
         "no-abort-signal-timeout/no-abort-signal-timeout": "error"
@@ -1036,7 +1229,12 @@
       // Awaited stream and response body cancellations can reject when the
       // stream is already closed, cancelled or errored, so they must handle
       // rejection without masking the caller's domain error.
-      "files": ["packages/worker-utils/src/**/*.ts"],
+      "files": [
+        "packages/worker-utils/src/**/*.ts",
+        "packages/web-shared/src/**/*.ts",
+        "services/audit-relay/src/**/*.ts",
+        "services/cloud-agent-next/src/**/*.ts"
+      ],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",
@@ -1087,6 +1285,24 @@
       "rules": {
         "git-url-normalization/require-case-insensitive-git-suffix": "error",
         "git-url-normalization/require-lowercase-git-host": "error"
+      }
+    },
+    {
+      // Cloud agent next parses and strips `.git` suffixes from repository URLs.
+      // Keep that suffix handling case-insensitive so `.GIT` clone URLs work.
+      "files": ["services/cloud-agent-next/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "git-url-normalization/require-case-insensitive-git-suffix": "error"
       }
     },
     {
@@ -1182,6 +1398,15 @@
       }
     },
     {
+      // Push catalogs load lazily through literal `require` calls so Metro,
+      // esbuild/Wrangler, and Node/Vitest resolve them without changing the
+      // public synchronous translation API.
+      "files": ["packages/notifications/src/i18n.ts"],
+      "rules": {
+        "@typescript-eslint/no-require-imports": "off"
+      }
+    },
+    {
       "files": ["**/*.test.ts", "**/*.test.tsx", "**/__tests__/**/*.ts", "**/__tests__/**/*.tsx"],
       // Tests assert on untyped fixtures, so this override turns off only the
       // checks that fixture typing trips: the `any` annotation and `any`-flow
@@ -1209,6 +1434,75 @@
       }
     },
     {
+      // Equality checks built from two JSON.stringify() calls (including
+      // single-assignment aliases of serialized snapshots) depend on object key
+      // order and drop undefined values. Tests and fixtures cover the rule, and
+      // the pre-existing production sites below are deferred for separate review.
+      "files": ["apps/web/src/lib/**/*.ts", "apps/web/src/lib/**/*.tsx", "services/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx",
+        "apps/web/src/lib/bot/linear-link-authorization.ts",
+        "apps/web/src/lib/cloud-agent/watch-pr-events.ts",
+        "apps/web/src/lib/cloud-agent/watch-pr.ts",
+        "apps/web/src/lib/kfactory/m0-smoke/local/local-agent.ts",
+        "services/auto-routing-benchmark/src/grading.ts",
+        "services/auto-routing-benchmark/src/subscriptions.ts",
+        "services/cloud-agent-next/scripts/check-duplication.ts",
+        "services/cloud-agent-next/scripts/runtime-handoff.ts",
+        "services/cloud-agent-next/src/aws-stack-proxy/aws-stack-proxy-do.ts",
+        "services/cloud-agent-next/src/control-plane/sandbox/network-secret-snapshot.ts",
+        "services/cloud-agent-next/src/control-plane/sandbox/route-credentials.ts",
+        "services/cloud-agent-next/src/control-plane/sandbox/routes.ts",
+        "services/cloud-agent-next/src/control-plane/sandbox/runtime-contract.ts",
+        "services/cloud-agent-next/src/control-plane/sandbox/snapshot-start.ts",
+        "services/cloud-agent-next/src/control-plane/sandbox/workspace-placement.ts",
+        "services/cloud-agent-next/src/control-plane/sandbox/workspace-prepare.ts",
+        "services/cloud-agent-next/src/control-plane/sandbox/workspace-scm-grant.ts",
+        "services/cloud-agent-next/src/control-plane/sandbox/workspace-scm.ts",
+        "services/cloud-agent-next/src/control-plane/session/registration.ts",
+        "services/cloud-agent-next/src/control-plane/session/session-do.ts",
+        "services/cloud-agent-next/src/environment-build/build-scm.ts",
+        "services/cloud-agent-next/src/environment-build/coordinator.ts",
+        "services/cloud-agent-next/src/network-secrets/admission.ts",
+        "services/cloud-agent-next/src/persistence/hosted-github-repositories.ts",
+        "services/cloud-agent-next/src/router/handlers/session-worktree.ts",
+        "services/cloud-agent-next/src/runtime-credential-proxy-rpc.ts",
+        "services/cloud-agent-next/src/sandbox-containers/SandboxContainers.ts",
+        "services/cloud-agent-next/src/sandbox-control/aws-ec2-snapshot.ts",
+        "services/cloud-agent-next/src/sandbox-control/egress-policy.ts",
+        "services/cloud-agent-next/src/sandbox-control/session-credentials.ts",
+        "services/cloud-agent-next/src/sandbox-session/report-outbox.ts",
+        "services/cloud-agent-next/src/sandbox-session/worktree-changes.ts",
+        "services/cloud-agent-next/src/scm-broker/scoped-admission.ts",
+        "services/cloud-agent-next/src/session/session-registration.ts",
+        "services/cloud-agent-next/src/v1/workspaces.ts",
+        "services/git-token-service/src/index.ts",
+        "services/kiloclaw/controller/src/config-writer.ts",
+        "services/kiloclaw/src/routes/controller.ts",
+        "services/notifications/src/lib/session-card-delivery.ts",
+        "services/o11y/src/signals/replay-client.ts",
+        "services/uts/scripts/attest-e2e.ts",
+        "services/uts/scripts/clients-e2e.ts",
+        "services/uts/scripts/keyset-e2e.ts",
+        "services/uts/scripts/notices-e2e.ts",
+        "services/uts/scripts/pat-e2e.ts",
+        "services/uts/scripts/relay-e2e.ts",
+        "services/uts/scripts/rotation-e2e.ts"
+      ],
+      "rules": {
+        "no-json-stringify-equality/no-json-stringify-equality": "error"
+      }
+    },
+    {
       // Model and alias metadata are plain-object dictionaries keyed by upstream
       // model ids, so dynamic reads must prove the key is an own property.
       "files": [
@@ -1220,6 +1514,14 @@
       ],
       "rules": {
         "own-property-lookup/require-own-property-guard": "error"
+      }
+    },
+    {
+      // Mutation settlement must not wait for query refetches in the alerting
+      // hooks, matching the fire-and-forget delete hooks in the same module.
+      "files": ["apps/web/src/app/admin/api/alerting/hooks.ts"],
+      "rules": {
+        "mobile-mutation-invalidation/no-awaited-invalidation": "error"
       }
     },
     {

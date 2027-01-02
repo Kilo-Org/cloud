@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { after, NextResponse, type NextRequest } from 'next/server';
+import { SUPPORT_VSCODE_INSTALL_URL } from '@kilocode/app-shared/support';
 import { capturePostHogBatch } from '@kilocode/web-shared/lib/posthog';
 
-const REDIRECT_URL = 'https://marketplace.visualstudio.com/items?itemName=kilocode.kilo-code';
+const REDIRECT_URL = SUPPORT_VSCODE_INSTALL_URL;
 const POSTHOG_COOKIE_PATTERN = /^ph_.*_posthog$/;
 
 export const dynamic = 'force-dynamic';

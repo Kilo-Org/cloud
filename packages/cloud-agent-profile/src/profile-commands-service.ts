@@ -101,20 +101,3 @@ export async function listCommands(
 
   return commands;
 }
-
-/**
- * Get commands for a profile for session preparation.
- * Returns just the command strings in order.
- * This is an internal function - no ownership check.
- */
-export async function getCommandsForSession(db: WorkerDb, profileId: string): Promise<string[]> {
-  const commands = await db
-    .select({
-      command: agent_environment_profile_commands.command,
-    })
-    .from(agent_environment_profile_commands)
-    .where(eq(agent_environment_profile_commands.profile_id, profileId))
-    .orderBy(agent_environment_profile_commands.sequence);
-
-  return commands.map(c => c.command);
-}

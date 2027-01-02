@@ -18,7 +18,6 @@ import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
-import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type * as OrganizationEntitlementCache from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import type * as Organizations from '@kilocode/web-shared/lib/organizations/organizations';
 import type * as OrganizationSeatPurchases from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
@@ -27,6 +26,7 @@ import type * as OrganizationUtils from '@kilocode/web-shared/routers/organizati
 import { TRPCError } from '@trpc/server';
 import type { AuthorizedOrgData } from './organization-auth';
 import {
+  canCheckoutOrganizationTrial,
   organizationTrialStatusQueryKey,
   resolveOrganizationTrialStatus,
 } from './organization-trial-status';
@@ -60,7 +60,9 @@ const CHILD_ID = '00000000-0000-4000-8000-000000000002';
 const USER_ID = '00000000-0000-4000-8000-000000000003';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
-const accessContext = { mockedAccessContext: true } as unknown as TRPCContext;
+const accessContext = {
+  mockedAccessContext: true,
+} as unknown as ReturnType<typeof OrganizationUtils.organizationRestAccessContext>;
 const requestAuth = {
   user: { id: USER_ID },
   authFailedResponse: null,
@@ -117,9 +119,7 @@ const blockedEntitlement = {
 describe('organization trial status SSR resolution', () => {
   beforeEach(() => {
     jest.resetAllMocks();
-    mockOrganizationRestAccessContext.mockReturnValue(
-      accessContext as unknown as ReturnType<typeof OrganizationUtils.organizationRestAccessContext>
-    );
+    mockOrganizationRestAccessContext.mockReturnValue(accessContext);
     mockAssertOrganizationSso.mockResolvedValue(undefined);
   });
 
@@ -452,5 +452,52 @@ describe('organization trial status SSR resolution', () => {
       ['organizations', 'trialStatus'],
       { input: { organizationId: PARENT_ID }, type: 'query' },
     ]);
+  });
+});
+
+describe('canCheckoutOrganizationTrial', () => {
+  const parent = makeOrganization({ id: PARENT_ID, name: 'Billing Parent' });
+
+  beforeEach(() => {
+    jest.resetAllMocks();
+    mockAssertOrganizationSso.mockResolvedValue(undefined);
+  });
+
+  it('swallows a FORBIDDEN error from the parent SSO check', async () => {
+    mockGetOrganizationsAccessRoles.mockResolvedValue(
+      new Map<string, OrganizationRole>([[PARENT_ID, 'owner']])
+    );
+    mockAssertOrganizationSso.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    await expect(
+      canCheckoutOrganizationTrial({
+        organizationId: CHILD_ID,
+        billingOrganization: parent,
+        classification: { displayStatus: 'trial_expired_hard' },
+        access: memberAccess,
+        context: accessContext,
+      })
+    ).resolves.toBe(false);
+  });
+
+  it('rethrows non-FORBIDDEN errors from the parent checks', async () => {
+    mockGetOrganizationsAccessRoles.mockResolvedValue(
+      new Map<string, OrganizationRole>([[PARENT_ID, 'owner']])
+    );
+    mockAssertOrganizationSso.mockRejectedValue(
+      new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'SSO lookup failed' })
+    );
+
+    await expect(
+      canCheckoutOrganizationTrial({
+        organizationId: CHILD_ID,
+        billingOrganization: parent,
+        classification: { displayStatus: 'trial_expired_hard' },
+        access: memberAccess,
+        context: accessContext,
+      })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
   });
 });

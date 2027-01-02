@@ -15,8 +15,6 @@ const toastSuccess = vi.hoisted(() => vi.fn());
 const toastError = vi.hoisted(() => vi.fn());
 const announceForAccessibility = vi.hoisted(() => vi.fn());
 const authToken = vi.hoisted(() => ({ value: 'token-1' as string | null }));
-const providersQueryFn = vi.hoisted(() => vi.fn());
-const organizationsQueryFn = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -35,17 +33,6 @@ vi.mock('@/lib/trpc', () => ({
           mutationKey: ['delete-account-execute'],
         }),
       },
-      getAuthProviders: {
-        queryOptions: () => ({ queryKey: ['user', 'getAuthProviders'], queryFn: providersQueryFn }),
-      },
-    },
-    organizations: {
-      list: {
-        queryOptions: () => ({
-          queryKey: ['organizations', 'list'],
-          queryFn: organizationsQueryFn,
-        }),
-      },
     },
   }),
 }));
@@ -60,82 +47,7 @@ vi.mock('sonner-native', () => ({
 
 vi.mock('react-native', () => ({
   AccessibilityInfo: { announceForAccessibility },
-  Alert: { alert: vi.fn() },
-  View: 'View',
 }));
-vi.mock('react-native-reanimated', () => ({
-  default: { View: 'Animated.View' },
-  FadeIn: { duration: vi.fn() },
-  FadeOut: { duration: vi.fn() },
-  LinearTransition: {},
-}));
-vi.mock('expo-router', () => ({
-  useRouter: () => ({ push: vi.fn() }),
-}));
-vi.mock('expo-application', () => ({
-  nativeApplicationVersion: '1.0.0',
-  nativeBuildVersion: '1',
-}));
-vi.mock('@/lib/organization-context', () => ({
-  useOrganization: () => ({ organizationId: 'org-1', isLoaded: true }),
-}));
-vi.mock('@/lib/hooks/use-current-user-id', () => ({
-  useCurrentUserId: () => ({ userId: 'user-1' }),
-}));
-vi.mock('@/lib/hooks/use-language-preference', () => ({
-  getResolvedLanguage: () => 'en',
-  useLanguagePreference: () => ({ preference: 'device', hasLoaded: true }),
-}));
-vi.mock('@/lib/auth/push-registration-reconciliation', () => ({
-  attemptPushRegistrationReconciliation: vi.fn(),
-}));
-vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ mutedForeground: '#000000' }),
-}));
-vi.mock('@/lib/profile-agent-navigation', () => ({
-  getCodeReviewerProfilePath: () => '/code-reviewer',
-  getProfileAgentScope: () => 'personal',
-  getPrReviewEntryPath: () => '/pr-review',
-}));
-vi.mock('@/lib/security-agent', () => ({
-  getSecurityAgentPath: () => '/security-agent',
-}));
-vi.mock('@/lib/feedback', () => ({
-  showFeedbackPrompt: vi.fn(),
-}));
-vi.mock('@/components/ui/icons', () => ({
-  Building2: 'Building2',
-  FolderGit2: 'FolderGit2',
-  GitMerge: 'GitMerge',
-  GitPullRequest: 'GitPullRequest',
-  Globe: 'Globe',
-  KeyRound: 'KeyRound',
-  Lock: 'Lock',
-  MessageSquare: 'MessageSquare',
-  Plug: 'Plug',
-  ShieldCheck: 'ShieldCheck',
-  SlidersHorizontal: 'SlidersHorizontal',
-  Smartphone: 'Smartphone',
-  Trash2: 'Trash2',
-  Users: 'Users',
-  Workflow: 'Workflow',
-}));
-vi.mock('@/components/profile-credits-card', () => ({ CreditsCard: 'CreditsCard' }));
-vi.mock('@/components/language-picker-sheet', () => ({
-  LanguagePickerSheet: 'LanguagePickerSheet',
-}));
-vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
-vi.mock('@/components/screen-header', () => ({ ScreenHeader: () => null }));
-vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'ScrollView' }));
-vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
-vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
-vi.mock('@/components/ui/directional-icons', () => ({
-  DirectionalLogOut: 'DirectionalLogOut',
-  DirectionalLogs: 'DirectionalLogs',
-}));
-vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
-vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
-vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 

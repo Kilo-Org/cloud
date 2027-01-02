@@ -1,4 +1,4 @@
-import { inArray, isNotNull } from 'drizzle-orm';
+import { inArray } from 'drizzle-orm';
 
 import { blobs, entities, receipts, sessionStatus } from '../../db/sqlite-schema';
 import type { SessionNotification } from '../../notifications/protocol';
@@ -55,10 +55,14 @@ export function tombstone(
     return { state: toState(db, meta), meta, created: false };
   }
 
-  // Primary key columns are never null, so these predicates select every row.
-  db.delete(entities).where(isNotNull(entities.kind)).run();
-  db.delete(receipts).where(isNotNull(receipts.batch_id)).run();
-  db.delete(sessionStatus).where(isNotNull(sessionStatus.key)).run();
+  // Unqualified deletes let SQLite clear each trigger-free table without row-by-row
+  // deletion or secondary-index maintenance.
+  // eslint-disable-next-line drizzle/enforce-delete-with-where
+  db.delete(entities).run();
+  // eslint-disable-next-line drizzle/enforce-delete-with-where
+  db.delete(receipts).run();
+  // eslint-disable-next-line drizzle/enforce-delete-with-where
+  db.delete(sessionStatus).run();
   // Preserve every physical key until cleanup completes. A committed upload
   // has finished its PUT, so its object is eligible for immediate cleanup.
   db.update(blobs)

@@ -122,10 +122,6 @@ export function selectPrReviewGateView(args: SelectPrReviewGateViewInput): PrRev
 export type PrReviewConnectAction = 'connect' | 'organization-admin-only';
 
 export type SelectPrReviewConnectActionInput = {
-  /** Which provider's connection this mount checks. */
-  readonly platform: Exclude<ProviderPrPlatform, 'github'>;
-  /** The connect state the gate selected; only these two offer the CTA. */
-  readonly view: 'connect' | 'reconnect';
   /** The selected organization, or null for the personal scope. */
   readonly organizationId: string | null;
   /**
@@ -141,9 +137,8 @@ export type SelectPrReviewConnectActionInput = {
  * The CTA opens the web integration page. In an organization that page asks for
  * `ORGANIZATION_BILLING_ROLES` on every GitLab and Bitbucket connect and on
  * every reconnect, because the server binds the organization's shared token.
- * Both platforms and both views follow that one rule. A narrower role that
- * presses the CTA reaches a page that refuses it, with no action of its own, so
- * the gate names who can act instead.
+ * A narrower role that presses the CTA reaches a page that refuses it, with no
+ * action of its own, so the gate names who can act instead.
  *
  * A personal scope acts on the caller's own token, so it keeps the CTA. An
  * unsettled role read (`null`) keeps the CTA too: the provider procedures stay

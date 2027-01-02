@@ -1,41 +1,13 @@
 name: Warm main caches
 
+# Manual cache warmer only. Pull requests, merge groups, and main pushes build
+# and save the same caches on a miss in ci.yml, extension CI, kilo-app CI, and
+# mobile-native-build, so no automatic push run is needed.
 on:
-  push:
-    branches: [main]
-    paths:
-      # Every input of the two build cache keys: each build program's listed
-      # repository files, the key scripts and their helpers, the build actions,
-      # the lockfile and patches, and the toolchain selection.
-      - '.nvmrc'
-      - '.github/actions/ci-tools/**'
-      - '.github/actions/harness-sdk-build/**'
-      - '.github/actions/pnpm-store/**'
-      - '.github/actions/trpc-declarations/**'
-      - '.github/actions/ttsc-plugin-cache/**'
-      - '.github/workflows/warm-main-caches.yml'
-      - 'apps/web/src/**'
-      - 'package.json'
-      - 'packages/**'
-      - 'patches/**'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - 'scripts/build-key-inputs.mjs'
-      - 'scripts/changed-dependencies.mjs'
-      - 'scripts/harness-sdk-build-key.mjs'
-      - 'scripts/trpc-declaration-key.mjs'
-      - 'scripts/ttsc-plugin-key.mjs'
-      - 'scripts/validate.mjs'
-      - 'services/cloud-agent-next/src/shared/**'
-      - 'tsconfig*.json'
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: warm-main-caches
-  cancel-in-progress: true
 
 jobs:
   warm-shared-caches:
@@ -44,8 +16,8 @@ jobs:
     timeout-minutes: 10
     steps:
       # The build actions restore content-addressed caches scoped to the ref
-      # that saved them; a main push writes the entries pull requests and merge
-      # groups can read.
+      # that saved them; a manual main dispatch writes the entries pull
+      # requests and merge groups can read.
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false

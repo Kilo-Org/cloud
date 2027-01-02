@@ -25,10 +25,10 @@ import { getPaidCreditTerms } from './paidCreditPolicy.server';
 import { recordRefundDebtRepayment } from '@kilocode/db/credit-refund-repayments';
 import { adminAuditErrorCode } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
-  isPromoRedemptionErrorCode,
   PROMO_REDEMPTION_ERROR_CODES,
   type PromoRedemptionErrorCode,
 } from '@kilocode/web-shared/lib/promo-redemption-error-codes';
+import { mapWithConcurrency } from '@kilocode/web-shared/lib/concurrency';
 
 export type CreditEntity = { user: User; organization: Organization | null };
 
@@ -175,52 +175,20 @@ type SelfServiceRedemptionResult = CustomResult<
   { message: string; errorCode?: PromoRedemptionErrorCode }
 >;
 
-/**
- * Kill switch for every user-typed promo code. While false, a redeem attempt
- * fails before any credit is granted or counted. Set to true to restore
- * redemption.
- */
-const selfServicePromoRedemptionEnabled: boolean = false;
-
 export const SELF_SERVICE_PROMO_REDEMPTION_DISABLED_MESSAGE =
   'Promotional code redemption is temporarily unavailable. Please try again later.';
 
+/**
+ * Self-service promo code redemption is currently disabled.
+ */
 export async function redeemSelfServicePromoCode(
-  user: User,
-  credit_category: string
+  _user: User,
+  _credit_category: string
 ): Promise<SelfServiceRedemptionResult> {
-  if (!selfServicePromoRedemptionEnabled) {
-    return {
-      success: false,
-      message: SELF_SERVICE_PROMO_REDEMPTION_DISABLED_MESSAGE,
-      errorCode: PROMO_REDEMPTION_ERROR_CODES.disabled,
-    };
-  }
-  const promotion = await getPromoCreditCategory(credit_category);
-  if (!promotion) {
-    return {
-      success: false,
-      message: `Category ${credit_category} not found`,
-      errorCode: PROMO_REDEMPTION_ERROR_CODES.not_found,
-    };
-  }
-  const result = await grantCreditForCategoryConfig(
-    { user, organization: null },
-    { credit_category, counts_as_selfservice: true },
-    promotion
-  );
-  if (!result.success) {
-    return {
-      success: false,
-      message: result.message,
-      errorCode: isPromoRedemptionErrorCode(result.errorCode) ? result.errorCode : undefined,
-    };
-  }
   return {
-    success: true,
-    message: result.message,
-    creditAmount: result.amount_usd,
-    expiryDate: promotion.credit_expiry_date?.toISOString(),
+    success: false,
+    message: SELF_SERVICE_PROMO_REDEMPTION_DISABLED_MESSAGE,
+    errorCode: PROMO_REDEMPTION_ERROR_CODES.disabled,
   };
 }
 
@@ -247,25 +215,36 @@ export async function grantEntityCreditForCategory(
   return await grantCreditForCategoryConfig(entity, options, promotion);
 }
 
-export async function grantCreditForCategoryConfig(
-  entity: CreditEntity,
+type PromoGrantValidation =
+  | { success: true; amount_usd: number; promoCap: number | undefined }
+  | {
+      success: false;
+      result: { success: false; message: string; errorCode: PromoRedemptionErrorCode };
+    };
+
+function validatePromoGrant(
   options: GrantCreditOptions,
   promotion: PromoCreditCategoryConfig
-): Promise<GrantCreditResult> {
-  const user = entity.user;
+): PromoGrantValidation {
   if (options.counts_as_selfservice && !promotion.is_user_selfservicable) {
     return {
       success: false,
-      message: 'Invalid promotional code',
-      errorCode: PROMO_REDEMPTION_ERROR_CODES.invalid,
+      result: {
+        success: false,
+        message: 'Invalid promotional code',
+        errorCode: PROMO_REDEMPTION_ERROR_CODES.invalid,
+      },
     };
   }
 
   if (promotion.promotion_ends_at && new Date() > promotion.promotion_ends_at) {
     return {
       success: false,
-      message: 'This promotional code has expired',
-      errorCode: PROMO_REDEMPTION_ERROR_CODES.expired,
+      result: {
+        success: false,
+        message: 'This promotional code has expired',
+        errorCode: PROMO_REDEMPTION_ERROR_CODES.expired,
+      },
     };
   }
 
@@ -273,20 +252,41 @@ export async function grantCreditForCategoryConfig(
   if (amount_usd === undefined) {
     return {
       success: false,
-      message: `Missing required amount_usd for credit category ${promotion.credit_category}`,
-      errorCode: PROMO_REDEMPTION_ERROR_CODES.missing_amount,
+      result: {
+        success: false,
+        message: `Missing required amount_usd for credit category ${promotion.credit_category}`,
+        errorCode: PROMO_REDEMPTION_ERROR_CODES.missing_amount,
+      },
     };
   }
 
   const promoCap = promotion.total_redemptions_allowed;
-  const capped = typeof promoCap === 'number';
-  if (capped && promoCap <= 0) {
+  if (typeof promoCap === 'number' && promoCap <= 0) {
     return {
       success: false,
-      message: `This promotional code ${GRANT_MSG_CAP_REACHED}`,
-      errorCode: PROMO_REDEMPTION_ERROR_CODES.cap_reached,
+      result: {
+        success: false,
+        message: `This promotional code ${GRANT_MSG_CAP_REACHED}`,
+        errorCode: PROMO_REDEMPTION_ERROR_CODES.cap_reached,
+      },
     };
   }
+
+  return { success: true, amount_usd, promoCap };
+}
+
+export async function grantCreditForCategoryConfig(
+  entity: CreditEntity,
+  options: GrantCreditOptions,
+  promotion: PromoCreditCategoryConfig
+): Promise<GrantCreditResult> {
+  const user = entity.user;
+  const validation = validatePromoGrant(options, promotion);
+  if (!validation.success) {
+    return validation.result;
+  }
+  const { amount_usd, promoCap } = validation;
+  const capped = typeof promoCap === 'number';
   const useCapCache = !options.dbOrTx;
   if (capped && useCapCache && isPromoCapCachedExhausted(promotion.credit_category, promoCap)) {
     return {
@@ -381,26 +381,6 @@ const BULK_PROMO_GRANT_FALLBACK_CONCURRENCY = 5;
 
 export type BulkPromoGrantUser = Pick<User, 'id' | 'google_user_email'>;
 
-async function mapWithConcurrency<T, R>(
-  items: T[],
-  concurrency: number,
-  fn: (item: T, index: number) => Promise<R>
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next;
-      next += 1;
-      const item = items[index];
-      if (item === undefined) continue;
-      results[index] = await fn(item, index);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
-  return results;
-}
-
 /**
  * Grants one promotional category to many personal accounts. Simple, uncapped,
  * non-idempotent categories are processed in chunked multi-user transactions,
@@ -417,26 +397,11 @@ export async function grantBulkPersonalCreditsForCategoryConfig(
 ): Promise<GrantCreditResult[]> {
   if (users.length === 0) return [];
 
-  if (options.counts_as_selfservice && !promotion.is_user_selfservicable) {
-    return users.map(() => ({ success: false, message: 'Invalid promotional code' }));
+  const validation = validatePromoGrant(options, promotion);
+  if (!validation.success) {
+    return users.map(() => ({ ...validation.result }));
   }
-  if (promotion.promotion_ends_at && new Date() > promotion.promotion_ends_at) {
-    return users.map(() => ({ success: false, message: 'This promotional code has expired' }));
-  }
-  const amount_usd = options.amount_usd ?? promotion.amount_usd;
-  if (amount_usd === undefined) {
-    return users.map(() => ({
-      success: false,
-      message: `Missing required amount_usd for credit category ${promotion.credit_category}`,
-    }));
-  }
-  const promoCap = promotion.total_redemptions_allowed;
-  if (typeof promoCap === 'number' && promoCap <= 0) {
-    return users.map(() => ({
-      success: false,
-      message: `This promotional code ${GRANT_MSG_CAP_REACHED}`,
-    }));
-  }
+  const { amount_usd, promoCap } = validation;
 
   const requiresPerUserFlow =
     typeof promoCap === 'number' ||
@@ -446,8 +411,20 @@ export async function grantBulkPersonalCreditsForCategoryConfig(
 
   const grantOne = async (user: BulkPromoGrantUser): Promise<GrantCreditResult> => {
     try {
+      const [fullUser] = await db
+        .select()
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, user.id))
+        .limit(1);
+      if (!fullUser) {
+        return {
+          success: false,
+          message: `User ${user.id} not found`,
+          errorCode: 'user_not_found',
+        };
+      }
       return await grantCreditForCategoryConfig(
-        { user: user as User, organization: null },
+        { user: fullUser, organization: null },
         options,
         promotion
       );

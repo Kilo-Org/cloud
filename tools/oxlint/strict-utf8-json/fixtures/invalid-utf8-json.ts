@@ -21,7 +21,23 @@ export const fromBinding = JSON.parse(decodedFromBinding); // reported
 export const globalParse = globalThis.JSON.parse(new TextDecoder().decode(bytes)); // reported
 export const bracketParse = JSON['parse'](new TextDecoder().decode(bytes)); // reported
 
-declare function readBody(): Promise<string>;
+declare function readBody(): Promise<Uint8Array>;
+declare function readTextBody(): Promise<string>;
+declare const schema: { safeParse(value: unknown): unknown };
+const moduleDecoder = new TextDecoder();
+
+export async function awaitedDecodeJson() {
+  return JSON.parse(new TextDecoder().decode(await readBody())); // reported
+}
+
+export function moduleDecoderJson(input: Uint8Array) {
+  return JSON.parse(moduleDecoder.decode(input)); // reported
+}
+
+export function rawBindingJson(input: Uint8Array) {
+  const raw = new TextDecoder().decode(input);
+  return schema.safeParse(JSON.parse(raw)); // reported
+}
 
 let reassignedDecoder: TextDecoder;
 reassignedDecoder = new TextDecoder('utf-8');
@@ -56,5 +72,16 @@ async function parseLabelBinding() {
   return JSON.parse((await readBody()).toString(encLabel)); // reported-buffer
 }
 async function parseAwaitedBody() {
-  return JSON.parse((await readBody()).toString('utf8')); // reported-buffer
+  return JSON.parse((await readTextBody()).toString('utf8')); // reported-buffer
 }
+
+declare function parseSchema(value: unknown): unknown;
+declare function readStatus(): number;
+export const schemaWrapped = parseSchema(JSON.parse(new TextDecoder().decode(bytes))); // reported
+const branchText = new TextDecoder().decode(bytes);
+let conditionallyParsed: unknown;
+if (readStatus() === 404) {
+  conditionallyParsed = JSON.parse(branchText); // reported
+}
+export const conditionalParse = conditionallyParsed;
+export const unknownAssertion = JSON.parse(new TextDecoder().decode(bytes)) as unknown; // reported

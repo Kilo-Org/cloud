@@ -901,6 +901,23 @@ describe('environment build run', () => {
     ).toBe('build Git credential record could not be removed');
   });
 
+  it('reports a wrapper log that cannot be truncated', async () => {
+    const home = directoryHome(directory, homeRoot);
+    const logPath = path.join(root, 'log-directory');
+    await fs.mkdir(logPath, { recursive: true });
+
+    expect(
+      await removeBuildCredentials({
+        git: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+        directory,
+        home,
+        bareUrl: 'https://github.com/acme/widgets.git',
+        canaries: [],
+        logPath,
+      })
+    ).toBe('builder log could not be truncated');
+  });
+
   it('reports a failing or timed-out setup command with its step', async () => {
     const h = harness();
     expect(await h.run(buildInput({ commands: ['exit 3'] }))).toEqual({

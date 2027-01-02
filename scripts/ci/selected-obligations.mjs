@@ -36,8 +36,12 @@ import {
   DB_SUITES,
   EXTENSION_IDENTITIES,
   MOBILE_IDENTITIES,
+  MOBILE_RELATED_MAX_FILES,
+  MOBILE_RELATED_MAX_GUARD_FILES,
+  MOBILE_RELATED_SHARD_COUNT,
   SCRIPT_SHARDS,
 } from './full-inventory.mjs';
+import { isMobileRelatedGuardFile, isMobileRelatedSourceFile } from './mobile-related-input.mjs';
 import {
   FULL_WEB_SHARDS,
   WEB_SOURCE_GUARD_TESTS,
@@ -323,6 +327,41 @@ function validateMobile(value) {
   if (mobile.typesChanged !== undefined) {
     requireBoolean(mobile.typesChanged, 'mobile.typesChanged');
   }
+  if (mobile.testMode !== undefined) {
+    if (mobile.testMode !== 'related') {
+      fail('mobile.testMode must be "related" when supplied');
+    }
+    if (
+      !Array.isArray(mobile.testFiles) ||
+      mobile.testFiles.length === 0 ||
+      mobile.testFiles.length > MOBILE_RELATED_MAX_FILES
+    ) {
+      fail(`mobile.testFiles must hold 1..${MOBILE_RELATED_MAX_FILES} files`);
+    }
+    for (const [index, file] of mobile.testFiles.entries()) {
+      if (!isMobileRelatedSourceFile(file)) {
+        fail(`mobile.testFiles[${index}] must be a safe source file under apps/mobile/src`);
+      }
+    }
+    if (mobile.testGuardFiles === undefined) {
+      fail('mobile.testGuardFiles is required when mobile.testMode="related"');
+    }
+    if (
+      !Array.isArray(mobile.testGuardFiles) ||
+      mobile.testGuardFiles.length > MOBILE_RELATED_MAX_GUARD_FILES
+    ) {
+      fail(`mobile.testGuardFiles must hold 0..${MOBILE_RELATED_MAX_GUARD_FILES} test files`);
+    }
+    for (const [index, file] of mobile.testGuardFiles.entries()) {
+      if (!isMobileRelatedGuardFile(file)) {
+        fail(`mobile.testGuardFiles[${index}] must be a safe test file under apps/mobile`);
+      }
+    }
+  } else if (mobile.testFiles !== undefined) {
+    fail('mobile.testFiles requires mobile.testMode="related"');
+  } else if (mobile.testGuardFiles !== undefined) {
+    fail('mobile.testGuardFiles requires mobile.testMode="related"');
+  }
   return mobile;
 }
 
@@ -607,25 +646,32 @@ function dedicatedRows({
   return rows;
 }
 
-function mobileRows({ mobile, full }) {
+function mobileRows({ mobile, broad }) {
   if (mobile == null) return [];
   const selected = mobile.mobile === true;
+  const forceFull = mobile.forceFull === true;
   const rows = [];
   const add = id =>
-    rows.push(makeRow('mobile', `mobile/${id}`, full ? 'broad-fallback' : 'dependent'));
-  if (!selected && !mobile.forceFull && !mobile.catalogs) return rows;
+    rows.push(makeRow('mobile', `mobile/${id}`, broad ? 'broad-fallback' : 'dependent'));
+  if (!selected && !forceFull && !mobile.catalogs) return rows;
   if (selected) {
     if (!mobile.lintOnly) add('mobile-typecheck');
     add('mobile-lint');
     if (!mobile.trpcOnly) add('i18n-leftover');
     add('check-unused');
     if (!mobile.lintOnly && !mobile.trpcOnly) {
-      for (const identity of MOBILE_IDENTITIES) {
-        if (identity.startsWith('mobile-test-')) add(identity);
+      if (!broad && !forceFull && mobile.testMode === 'related') {
+        for (let shard = 1; shard <= MOBILE_RELATED_SHARD_COUNT; shard += 1) {
+          add(`mobile-test-related-${shard}/${MOBILE_RELATED_SHARD_COUNT}`);
+        }
+      } else {
+        for (const identity of MOBILE_IDENTITIES) {
+          if (identity.startsWith('mobile-test-')) add(identity);
+        }
       }
     }
   }
-  if (mobile.forceFull || (mobile.catalogs && (!selected || mobile.trpcOnly))) add('i18n-catalogs');
+  if (forceFull || (mobile.catalogs && (!selected || mobile.trpcOnly))) add('i18n-catalogs');
   return rows;
 }
 
@@ -662,9 +708,13 @@ function extensionRows({ extension, full }) {
  * omitted and are then derived with the same exported planners the workflow
  * calls; on a full run, an invalid base, an unknown event or a reused tree
  * the caller-supplied narrow plans are ignored. In full mode the mobile
- * and extension selections and the KWF scopes are ignored too and every
- * identity is emitted; an invalid base alone does not do that, because
- * each companion workflow resolves its own base. workspaceRows is required
+ * selections and the KWF scopes are ignored too and every identity is
+ * emitted; an invalid base alone does not do that, because
+ * each companion workflow resolves its own base. `extensionFull: false`
+ * keeps the extension selection narrow on a full CI/mobile run; the native
+ * planner uses it for policy changes that do not touch extension inputs, so
+ * hosted Chrome e2e shards are not selected on unrelated pull requests.
+ * workspaceRows is required
  * unless the tree was reused (ci.yml publishes an empty matrix then) and
  * must not be empty in full mode. mobile and extension selections may be
  * omitted; all of their identities
@@ -712,6 +762,8 @@ export function buildSelectedObligations(input = {}) {
   }
   const mainReusedInput = optionalBoolean(input.mainReused, 'mainReused', false);
   const kwfReceiptReused = optionalBoolean(input.kwfReceiptReused, 'kwfReceiptReused', false);
+  const extensionFullInput =
+    input.extensionFull === undefined ? null : requireBoolean(input.extensionFull, 'extensionFull');
   const mobileInput = validateMobile(input.mobile);
   const extensionInput = validateExtension(input.extension);
   const { obligations: priorRows, changedFiles: priorChangedFiles } = validatePriorObligations(
@@ -720,6 +772,7 @@ export function buildSelectedObligations(input = {}) {
 
   const unknownEvent = !SUPPORTED_EVENTS.has(eventName);
   const full = input.full === true || unknownEvent;
+  const extensionFull = unknownEvent || (extensionFullInput ?? full);
   const mainReused = mainReusedInput && !full;
   const kwfReceiptEffective = kwfReceiptReused && !full;
   const reuse = mainReused || kwfReceiptEffective;
@@ -960,12 +1013,15 @@ export function buildSelectedObligations(input = {}) {
     add(row);
   }
 
-  // Mobile and extension: a supplied selection is projected exactly,
-  // except in full mode, which emits every identity and ignores narrow
-  // companion selections. When no selection is supplied, emit every
-  // identity (a superset). Companion reuse is verified per workflow, so
-  // ci.yml's reuse state alone never proves a companion published nothing;
-  // a reused companion is reflected in its supplied selection.
+  // Mobile and extension: a supplied selection is projected exactly. Mobile
+  // emits every identity in full mode (ignoring narrow companion selections).
+  // Extension emits every identity on an unknown event, or when extensionFull
+  // is supplied explicitly (otherwise it defaults to full mode); an explicit
+  // `extensionFull: false` keeps it narrow on a full run. When no selection is
+  // supplied, emit every identity (a superset). Companion reuse
+  // is verified per workflow, so ci.yml's reuse state alone never proves a
+  // companion published nothing; a reused companion is reflected in its
+  // supplied selection.
   if (mobileInput == null || full) {
     for (const id of MOBILE_IDENTITIES) {
       add(
@@ -981,9 +1037,9 @@ export function buildSelectedObligations(input = {}) {
       );
     }
   } else {
-    for (const row of mobileRows({ mobile: mobileInput, full: broad })) add(row);
+    for (const row of mobileRows({ mobile: mobileInput, broad })) add(row);
   }
-  if (extensionInput == null || full) {
+  if (extensionInput == null || extensionFull) {
     for (const id of EXTENSION_IDENTITIES) {
       add(
         makeRow(
@@ -1057,6 +1113,12 @@ export function buildSelectedObligations(input = {}) {
   }
   if (CLOUD_AGENT_FULL_PARTS.every(part => present.has(`cloud-agent-next/${part}`))) {
     for (const part of CLOUD_AGENT_TARGETED_PARTS) byId.delete(`cloud-agent-next/${part}`);
+  }
+  const fullMobileIdentities = MOBILE_IDENTITIES.filter(id => id.startsWith('mobile-test-'));
+  if (fullMobileIdentities.every(id => present.has(`mobile/${id}`))) {
+    for (const id of [...present]) {
+      if (id.startsWith('mobile/mobile-test-related-')) byId.delete(id);
+    }
   }
   const merged = [...byId.values()].sort((a, b) =>
     a.family === b.family

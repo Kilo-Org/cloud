@@ -61,16 +61,19 @@ describe('local Blob substitute', () => {
         publicUrl: url,
       });
       const restartedUrl = `http://127.0.0.1:${persisted.port}`;
-      process.env.VERCEL_BLOB_API_URL = restartedUrl;
-      const afterRestart = await get(`${restartedUrl}/factory/check.txt`, {
-        access: 'private',
-        storeId,
-        oidcToken: token,
-        useCache: false,
-      });
-      expect(afterRestart?.statusCode).toBe(200);
-      expect(await new Response(afterRestart?.stream).text()).toBe('exact sentinel bytes');
-      await persisted.close();
+      try {
+        process.env.VERCEL_BLOB_API_URL = restartedUrl;
+        const afterRestart = await get(`${restartedUrl}/factory/check.txt`, {
+          access: 'private',
+          storeId,
+          oidcToken: token,
+          useCache: false,
+        });
+        expect(afterRestart?.statusCode).toBe(200);
+        expect(await new Response(afterRestart?.stream).text()).toBe('exact sentinel bytes');
+      } finally {
+        await persisted.close();
+      }
       process.env.VERCEL_BLOB_API_URL = url;
 
       await del('factory/check.txt', { storeId, oidcToken: token });

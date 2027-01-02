@@ -1,6 +1,7 @@
-const APPLY_PATCH_HEADER_SOURCE = String.raw`^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)\r?$`;
-const APPLY_PATCH_FILE_HEADER_RE = /^\*\*\* (Add|Update|Delete) File: (.+?)\r?$/;
-const APPLY_PATCH_HEADER_RE = new RegExp(APPLY_PATCH_HEADER_SOURCE, 'gm');
+const APPLY_PATCH_FILE_HEADER_RE = /^\*\*\* (Add|Update|Delete) File: ([^\r\n\u2028\u2029]+)\r?$/;
+const APPLY_PATCH_MOVE_HEADER_RE = /^\*\*\* Move to: ([^\r\n\u2028\u2029]+)\r?$/;
+const APPLY_PATCH_HEADER_RE =
+  /(?:^|\n)(?:\*\*\* (?:(?:Add|Update|Delete) File: ([^\r\n\u2028\u2029]+)|Move to: ([^\r\n\u2028\u2029]+))|[^\S\r\n]*\*\*\* (Begin Patch|End Patch)[^\S\r\n]*)\r?(?=\n|$)/g;
 export type ApplyPatchFileHeader = { operation: 'add' | 'update' | 'delete'; path: string };
 export type ReadApplyPatchPathsOptions = {
   limit?: number;
@@ -27,7 +28,8 @@ export function readApplyPatchFileHeader(line: string): ApplyPatchFileHeader | n
   return operation && path ? { operation, path } : null;
 }
 export function readApplyPatchMoveHeader(line: string): string | null {
-  return line.startsWith('*** Move to:') ? line.slice('*** Move to:'.length).trim() : null;
+  const match = APPLY_PATCH_MOVE_HEADER_RE.exec(line);
+  return match?.[1]?.trim() || null;
 }
 export function readApplyPatchPaths(
   patchText: string,
@@ -50,27 +52,24 @@ export function readApplyPatchPaths(
     paths.push(path);
     return paths.length >= limit;
   };
-  if (!requireEnvelope) {
-    for (const match of patchText.matchAll(APPLY_PATCH_HEADER_RE)) {
-      if (!includeMoveTo && match[0]?.startsWith('*** Move to:')) continue;
-      if (record(match[1] ?? '')) break;
+  let inEnvelope = false;
+  for (const match of patchText.matchAll(APPLY_PATCH_HEADER_RE)) {
+    const marker = match[3];
+    if (marker) {
+      if (!requireEnvelope) continue;
+      if (marker === 'Begin Patch') inEnvelope = true;
+      else if (inEnvelope) return paths;
+      continue;
     }
-    return paths;
-  }
-  for (let pos = 0, inEnvelope = false; ;) {
-    const markerIndex = patchText.indexOf('***', pos);
-    if (markerIndex === -1) return [];
-    const lineStart = patchText.lastIndexOf('\n', markerIndex - 1) + 1;
-    const nextNewline = patchText.indexOf('\n', markerIndex);
-    const line = patchText.slice(lineStart, nextNewline === -1 ? patchText.length : nextNewline);
-    pos = nextNewline === -1 ? patchText.length + 1 : nextNewline + 1;
-    const marker = readApplyPatchEnvelopeMarker(line);
-    if (marker === 'begin') inEnvelope = true;
-    else if (inEnvelope) {
-      if (marker === 'end') return paths;
-      const headerPath = readApplyPatchFileHeader(line)?.path;
-      const path = headerPath ?? (includeMoveTo ? readApplyPatchMoveHeader(line) : null);
-      if (path && paths.length < limit) record(path);
+    if (requireEnvelope && !inEnvelope) continue;
+    if (match[2] !== undefined && !includeMoveTo) continue;
+    const path = match[1] ?? match[2] ?? '';
+    if (!path) continue;
+    if (requireEnvelope) {
+      if (paths.length < limit) record(path);
+    } else if (record(path)) {
+      return paths;
     }
   }
+  return requireEnvelope ? [] : paths;
 }

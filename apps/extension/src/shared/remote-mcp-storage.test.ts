@@ -9,6 +9,7 @@ import {
   REMOTE_MCP_STORAGE_KEY,
   REMOTE_MCP_TOOLS_STORAGE_KEY,
   loadRemoteMcpOAuthState,
+  loadRemoteMcpServer,
   loadRemoteMcpStore,
   normalizeRemoteMcpStore,
   remoteMcpStoreMutationVersion,
@@ -124,6 +125,46 @@ describe('remote MCP URL policy', () => {
 });
 
 describe('remote MCP storage', () => {
+  it('loads one server record without reading the cached tools key', async () => {
+    const keys: string[] = [];
+    const values = new Map<string, unknown>([
+      [
+        REMOTE_MCP_STORAGE_KEY,
+        { servers: [{ ...savedServerRecord, cachedTools: [{ inputSchema: 42, name: 7 }] }] },
+      ],
+    ]);
+    const storage: RemoteMcpStorageArea = {
+      getItem: key => {
+        keys.push(key);
+        return values.get(key);
+      },
+      setItem: () => Promise.resolve(),
+    };
+
+    await expect(loadRemoteMcpServer(storage, savedServer.id)).resolves.toStrictEqual({
+      ...savedServerRecord,
+      cachedTools: [],
+    });
+    expect(keys).toStrictEqual([REMOTE_MCP_STORAGE_KEY]);
+  });
+
+  it('returns no server when a server-only read resolves after an account switch', async () => {
+    const load = Promise.withResolvers<unknown>();
+    const storage: RemoteMcpStorageArea = {
+      getItem: () => load.promise,
+      setItem: () => Promise.resolve(),
+    };
+    setAccountScope('account-a');
+    try {
+      const pending = loadRemoteMcpServer(storage, savedServer.id);
+      setAccountScope('account-b');
+      load.resolve({ servers: [savedServerRecord] });
+      await expect(pending).resolves.toBeUndefined();
+    } finally {
+      setAccountScope(null);
+    }
+  });
+
   it('returns an empty store for missing and malformed storage', async () => {
     await expect(loadRemoteMcpStore(createStorage())).resolves.toStrictEqual({ servers: [] });
     expect(normalizeRemoteMcpStore({ servers: [{ ...savedServer, id: '' }] })).toStrictEqual({
@@ -208,9 +249,16 @@ describe('remote MCP storage', () => {
       ...savedServer,
       auth: {
         oauth: {
-          clientInformation: { client_id: 'client-abc' },
+          clientInformation: {
+            client_id: 'client-abc',
+            issuer: 'https://auth.example',
+          },
           codeVerifier: 'verifier-xyz',
-          tokens: { access_token: 'access-123', token_type: 'Bearer' },
+          tokens: {
+            access_token: 'access-123',
+            issuer: 'https://auth.example',
+            token_type: 'Bearer',
+          },
         },
         type: 'oauth',
       } as const,

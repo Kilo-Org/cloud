@@ -24,17 +24,31 @@ type StoredState = { baseline: number; cooldownUntil: number | null };
 function makeKv() {
   const store = new Map<string, string>();
   const puts: Array<{ key: string; value: string }> = [];
+  const gets: string[] = [];
   return {
-    get: async (key: string) => store.get(key) ?? null,
+    get: async (keyOrKeys: string | string[]) => {
+      if (Array.isArray(keyOrKeys)) {
+        const result = new Map<string, string | null>();
+        for (const key of keyOrKeys) {
+          gets.push(key);
+          result.set(key, store.get(key) ?? null);
+        }
+        return result;
+      }
+      gets.push(keyOrKeys);
+      return store.get(keyOrKeys) ?? null;
+    },
     put: async (key: string, value: string) => {
       puts.push({ key, value });
       store.set(key, value);
     },
     store,
     puts,
+    gets,
   } as unknown as KVNamespace & {
     store: Map<string, string>;
     puts: Array<{ key: string; value: string }>;
+    gets: string[];
   };
 }
 
@@ -233,12 +247,20 @@ describe('evaluateDeadLetterQueueAlert', () => {
     return { kv, sent, tick, expireCooldown };
   }
 
-  it('stays silent while the DLQ is empty', async () => {
+  it('stays silent while the DLQ is empty and persists canonical state for single-read ticks', async () => {
     const { kv, sent, tick } = harness();
     await tick(0);
+    expect(sent).toEqual([]);
+    expect(kv.puts).toHaveLength(1);
+    expect(kv.puts[0]?.key).toBe(STATE_KEY);
+    expect(storedState(kv)).toEqual({ baseline: 0, cooldownUntil: null });
+
+    const getsAfterFirstTick = kv.gets.length;
     await tick(0);
     expect(sent).toEqual([]);
-    expect(kv.store.size).toBe(0);
+    expect(kv.puts).toHaveLength(1);
+    expect(kv.gets.slice(getsAfterFirstTick)).toEqual([STATE_KEY]);
+    expect(storedState(kv)).toEqual({ baseline: 0, cooldownUntil: null });
   });
 
   it('alerts once when a message arrives and atomically records the baseline and cooldown', async () => {

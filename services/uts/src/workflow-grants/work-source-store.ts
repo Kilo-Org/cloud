@@ -61,6 +61,7 @@ import {
   membershipAdmits,
   membershipAuthorityFenced,
   orgAuthorityIsMember,
+  orgAuthorityUnavailable,
   orgAuthorityRole,
   originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
@@ -310,7 +311,7 @@ async function liveSource(
   if (current === undefined) return null;
   const versions = new Map<string, number>();
   addFenceVersion(versions, current.authorizer, sourceFenceVersion(current.orgId, authority));
-  if (await subjectsAuthorityFenced(tx, [current.authorizer], versions)) return null;
+  if (await subjectsAuthorityFenced(tx, [current.authorizer], versions)) orgAuthorityUnavailable();
   if (!liveSourceAllows(current, authority, input.rule, false, input.grantId, undefined))
     return null;
   return { ...current, root: null };
@@ -379,7 +380,7 @@ async function lockExchangeSource(
     subjects.push(effectiveFence.subject);
     addFenceVersion(versions, effectiveFence.subject, effectiveFence.authorityVersion);
   }
-  if (await subjectsAuthorityFenced(tx, subjects, versions)) return null;
+  if (await subjectsAuthorityFenced(tx, subjects, versions)) orgAuthorityUnavailable();
   if (
     parent !== undefined &&
     ancestorAuthority !== undefined &&

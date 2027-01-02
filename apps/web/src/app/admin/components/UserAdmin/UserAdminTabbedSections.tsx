@@ -1,10 +1,11 @@
 'use client';
 
-import { useSearchParams, useRouter, usePathname } from 'next/navigation';
+import { useSearchParams, usePathname } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import type { UserDetailProps } from '@/types/admin';
 import type { GuiCreditCategory } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
+import { buildUrlWithParams, useUrlTableState } from '../useUrlTableState';
 import { UserAdminCreditGrant } from './UserAdminCreditGrant';
 import { UserAdminCreditTransactions } from './UserAdminCreditTransactions';
 import { UserAdminPaymentMethods } from './UserAdminPaymentMethods';
@@ -32,11 +33,12 @@ export function UserAdminTabbedSections(
   user: UserDetailProps & { promoCreditCategories: readonly GuiCreditCategory[] }
 ) {
   const searchParams = useSearchParams();
-  const router = useRouter();
   const pathname = usePathname();
 
+  const searchParamsString = searchParams.toString();
   const tabParam = searchParams.get('tab');
-  const activeTab: Tab = isValidTab(tabParam) ? tabParam : 'billing';
+  const parsedTab: Tab = isValidTab(tabParam) ? tabParam : 'billing';
+  const { tableState: activeTab, commitState } = useUrlTableState(parsedTab, searchParamsString);
   const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<Tab>>(() => new Set([activeTab]));
 
   useEffect(() => {
@@ -50,16 +52,13 @@ export function UserAdminTabbedSections(
 
   const onTabChange = useCallback(
     (value: string) => {
-      const params = new URLSearchParams(searchParams.toString());
-      if (value === 'billing') {
-        params.delete('tab');
-      } else {
-        params.set('tab', value);
-      }
-      const qs = params.toString();
-      router.replace(`${pathname}${qs ? `?${qs}` : ''}`, { scroll: false });
+      if (!isValidTab(value)) return;
+      const nextUrl = buildUrlWithParams(pathname, {
+        tab: value === 'billing' ? '' : value,
+      });
+      commitState(value, nextUrl);
     },
-    [searchParams, router, pathname]
+    [commitState, pathname]
   );
 
   return (

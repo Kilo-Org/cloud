@@ -205,13 +205,14 @@ export async function cleanupOwned(manifest, api, cli, proof, save) {
     }
   });
   const secretPath = `${account}/secrets_store/stores/${manifest.secretsStoreID}/secrets`;
+  const listSecrets = () =>
+    inventory(api, secretPath, result => (Array.isArray(result) ? result : result.secrets));
+  let deleteSecretRows;
   for (const secret of manifest.secrets) {
     await operation('delete_staging_secret', async () => {
       assert(manifest.secretNames.includes(secret.name));
-      const rows = await inventory(api, secretPath, result =>
-        Array.isArray(result) ? result : result.secrets
-      );
-      const current = rows.find(item => item.id === secret.id);
+      deleteSecretRows ??= listSecrets();
+      const current = (await deleteSecretRows).find(item => item.id === secret.id);
       if (current) {
         assert.equal(current.name, secret.name);
         await api('DELETE', `${secretPath}/${secret.id}`);
@@ -249,9 +250,7 @@ export async function cleanupOwned(manifest, api, cli, proof, save) {
       assert.equal(proof.remaining[name].length, 0);
     });
   await operation('verify_secrets_absent', async () => {
-    const rows = await inventory(api, secretPath, result =>
-      Array.isArray(result) ? result : result.secrets
-    );
+    const rows = await listSecrets();
     proof.remaining.secrets = rows
       .filter(
         secret =>

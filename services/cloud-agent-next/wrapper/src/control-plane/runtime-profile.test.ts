@@ -236,18 +236,16 @@ describe('runtime profile materialization', () => {
         {},
         {}
       );
-      await prepareKiloFilesystem(v1, path.join(home, 'workspace'));
-      expect(JSON.parse(v1.KILO_CONFIG_CONTENT).instructions).toBeUndefined();
+      await prepareKiloFilesystem(v1.env, path.join(home, 'workspace'));
+      expect(v1.config.instructions).toBeUndefined();
       const v2 = kilo2RuntimeEnvironment(v1);
-      expect(JSON.parse(v2.KILO_CONFIG_CONTENT).instructions).toEqual([
-        path.join(home, '.kilocode/rules/*.md'),
-      ]);
+      expect(v2.config.instructions).toEqual([path.join(home, '.kilocode/rules/*.md')]);
       expect(await fs.readFile(file, 'utf8')).toBe(profile.runtimeInstructions[0].content);
       expect((await fs.readdir(path.dirname(file))).sort()).toEqual([
         'cloud-agent.md',
         'profile-proof.md',
       ]);
-      expect(v2.KILO_CONFIG).toBeUndefined();
+      expect(v2.env.KILO_CONFIG).toBeUndefined();
       await createRuntimeProfileMaterializer().materialize(home, {});
       expect((await fs.readdir(path.dirname(file))).sort()).toEqual(['cloud-agent.md']);
     } finally {
@@ -259,11 +257,8 @@ describe('runtime profile materialization', () => {
     try {
       const profile = { kiloCommands: [{ name: 'long-review', template: 'x'.repeat(100_000) }] };
       await materializeRuntimeProfile(home, profile);
-      const env = withRuntimeProfileEnvironment(
-        { HOME: home, KILO_CONFIG_CONTENT: '{"provider":{}}' },
-        profile
-      );
-      expect(env.KILO_CONFIG_CONTENT).toBe('{"provider":{}}');
+      const env = withRuntimeProfileEnvironment({ HOME: home }, profile);
+      expect(env.KILO_CONFIG_CONTENT).toBeUndefined();
       expect(env.KILO_CONFIG).toBe(profileConfigPath(home));
       expect(
         JSON.parse(await fs.readFile(env.KILO_CONFIG, 'utf8')).command['long-review'].template

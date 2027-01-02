@@ -115,6 +115,19 @@ jest.mock('@/components/ui/confirm', () => ({
   useConfirm: () => jest.fn(),
 }));
 
+jest.mock('@/components/ui/dialog', () => {
+  const mockReact = jest.requireActual('react') as typeof React;
+  const Box = ({ children }: { children?: React.ReactNode }) =>
+    mockReact.createElement('div', null, children);
+  return {
+    Dialog: Box,
+    DialogContent: Box,
+    DialogFooter: Box,
+    DialogHeader: Box,
+    DialogTitle: Box,
+  };
+});
+
 const mockUseOrganizationWithMembers = jest.fn((..._args: unknown[]) => {
   throw new Error('useOrganizationWithMembers must not be called');
 });
@@ -191,6 +204,13 @@ describe('SeatsDetail', () => {
 
     expect(html).toContain('Subscription details');
     expect(html).not.toContain('Loading subscription...');
+  });
+
+  test('labels the seat count input in the change seat count dialog', () => {
+    const html = render();
+
+    expect(html).toContain('Change seat count');
+    expect(html).toMatch(/<input[^>]*aria-label="Seat count"/);
   });
 
   test('renders organization name and plan from props without loading organization members', () => {

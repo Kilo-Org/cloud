@@ -501,6 +501,37 @@ describe('kilo server spawn environment', () => {
     }
   });
 
+  it.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)(
+    'uses the fixed non-root Linux directory for both startup scripts and config despite TMPDIR',
+    () => {
+      const root = mkdtempSync(join(tmpdir(), 'kilo-untrusted-tmp-'));
+      try {
+        const script = `
+          import { readlinkSync } from 'node:fs';
+          import { prepareKiloServerSpawnEnv, withKiloConfig } from ${JSON.stringify(join(import.meta.dir, 'kilo-server-auth.ts'))};
+          const prepared = prepareKiloServerSpawnEnv({}, {owner:{uid:process.getuid(),gid:process.getgid()}});
+          try {
+            console.log(prepared.env.BASH_ENV);
+            withKiloConfig({},true,(_,fd)=>console.log(readlinkSync('/proc/self/fd/'+fd)));
+          } finally {
+            prepared.cleanup();
+          }
+        `;
+        const result = spawnSync(process.execPath, ['-e', script], {
+          env: { ...baseEnv, TMPDIR: root },
+          encoding: 'utf8',
+        });
+        expect(result.status, result.stderr).toBe(0);
+        const [scriptPath, configPath] = result.stdout.trim().split('\n');
+        expect(scriptPath).toStartWith('/tmp/kilo-wrapper-env/kilo-server-env-');
+        expect(configPath).toStartWith('/tmp/kilo-wrapper-env/config-');
+        expect(configPath).toEndWith(' (deleted)');
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
+
   it('places startup scripts in a wrapper-owned parent directory outside workload XDG_RUNTIME_DIR when owner is set', () => {
     const root = mkdtempSync(join(tmpdir(), 'kilo-server-isolated-'));
     try {

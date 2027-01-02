@@ -148,3 +148,19 @@ export function assignForOfTargetAfterGuardReassignment(
   }
   return record;
 }
+
+export function assignObjectKeysCopy(source: Record<string, unknown>, value: unknown) {
+  const record: Record<string, unknown> = {};
+  for (const key of Object.keys(source)) {
+    record[key] = value; // reported
+  }
+  return record;
+}
+
+export function assignObjectEntriesCopy(source: Record<string, unknown>) {
+  const record: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(source)) {
+    record[key] = value; // reported
+  }
+  return record;
+}

@@ -107,16 +107,13 @@ const inspectScript = String.raw`
     reconnected = { disconnect, connect, status: entry ? (entry.status?.status ?? entry.status) : 'absent' };
   }
   const config = await read('/config') ?? await read('/api/config');
-  let authorization = config?.mcp?.[input.name]?.headers?.Authorization;
-  if (!authorization && env.KILO_CONFIG_CONTENT) {
-    try { authorization = JSON.parse(env.KILO_CONFIG_CONTENT).mcp?.[input.name]?.headers?.Authorization; } catch {}
-  }
+  const authorization = config?.mcp?.[input.name]?.headers?.Authorization;
   console.log(JSON.stringify({
     servers: list.map(item => item.name),
     status: entry ? (entry.status?.status ?? entry.status ?? 'present') : 'absent',
     authorization: authorization ?? null,
     reconnected,
-    envHasEntry: Boolean(env.KILO_CONFIG_CONTENT && env.KILO_CONFIG_CONTENT.includes('"'+input.name+'"')),
+
   }));
 `;
 

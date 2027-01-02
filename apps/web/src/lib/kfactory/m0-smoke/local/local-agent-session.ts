@@ -47,14 +47,15 @@ function stripAnsi(input: string): string {
   return input.replace(ANSI_PATTERN, '').replace(/\r/g, '');
 }
 
-function listFilesRecursive(root: string): string[] {
+export function listFilesRecursive(root: string): string[] {
   const files: string[] = [];
   function walk(current: string): void {
     let entries: string[];
     try {
       entries = readdirSync(current);
-    } catch {
-      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
     }
     for (const entry of entries) {
       const full = path.join(current, entry);

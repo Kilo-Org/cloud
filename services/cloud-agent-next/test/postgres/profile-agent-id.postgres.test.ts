@@ -7,7 +7,7 @@ import {
   agent_environment_profiles,
   kilocode_users,
 } from '@kilocode/db/schema';
-import { getAgentsForSession, listAgentsForProfile } from '@kilocode/cloud-agent-profile';
+import { listAgentsForProfile, mergeProfileConfiguration } from '@kilocode/cloud-agent-profile';
 
 it('materializes only the profile agents that carry an id of their own', async () => {
   const connectionString = process.env.POSTGRES_URL;
@@ -53,8 +53,13 @@ it('materializes only the profile agents that carry an id of their own', async (
     { slug: 'general' },
     { slug: 'reviewer' },
   ]);
-  await expect(getAgentsForSession(client.db, profile.id)).resolves.toEqual({
+  await expect(
+    mergeProfileConfiguration(client.db, {
+      profileId: profile.id,
+      owner: { type: 'user', id: userId },
+    })
+  ).resolves.toMatchObject({
     agents: [{ slug: 'reviewer', name: 'Reviewer', config: { prompt: 'Review.' } }],
-    skippedSlugs: ['explore', 'general'],
+    skippedAgentSlugs: ['explore', 'general'],
   });
 });

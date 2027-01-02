@@ -138,3 +138,70 @@ test('enforces the rule on services sources through the repository config', asyn
     rmSync(temporaryDirectory, { recursive: true, force: true });
   }
 });
+
+test('enforces the rule on web component sources through the repository config', async () => {
+  const runRootOxlint = (files: readonly string[]) => {
+    const { promise, resolve } = Promise.withResolvers<{
+      exitCode: number | undefined;
+      stdout: string;
+    }>();
+    execFile(
+      oxlintBinary,
+      ['--config', '.oxlintrc.json', '--format', 'json', ...files],
+      { cwd: repositoryRoot },
+      (error, stdout) => {
+        resolve({
+          exitCode: error === null ? 0 : typeof error.code === 'number' ? error.code : undefined,
+          stdout,
+        });
+      }
+    );
+    return promise;
+  };
+  const invalidSource = [
+    'declare const left: unknown;',
+    'declare const right: unknown;',
+    'export const equal = JSON.stringify(left) === JSON.stringify(right);',
+    '',
+  ].join('\n');
+  const validSource = [
+    'declare const value: unknown;',
+    'export const serialized = JSON.stringify(value);',
+    '',
+  ].join('\n');
+  const temporaryDirectory = mkdtempSync(
+    path.join(repositoryRoot, 'apps', 'web', 'src', 'components', '.json-stringify-equality-probe-')
+  );
+  try {
+    const tsProbe = path.join(temporaryDirectory, 'probe.ts');
+    const tsxProbe = path.join(temporaryDirectory, 'probe.tsx');
+    const validTsxProbe = path.join(temporaryDirectory, 'valid.tsx');
+    writeFileSync(tsProbe, invalidSource);
+    writeFileSync(tsxProbe, invalidSource);
+    writeFileSync(validTsxProbe, validSource);
+
+    for (const probe of [tsProbe, tsxProbe]) {
+      const invalid = await runRootOxlint([path.relative(repositoryRoot, probe)]);
+      const invalidReport = JSON.parse(invalid.stdout) as OxlintOutput;
+      assert.deepEqual(
+        invalidReport.diagnostics
+          .filter(diagnostic => diagnostic.code.startsWith('no-json-stringify-equality('))
+          .map(diagnostic => diagnostic.code),
+        ['no-json-stringify-equality(no-json-stringify-equality)']
+      );
+      assert.equal(invalid.exitCode, 1);
+    }
+
+    const valid = await runRootOxlint([path.relative(repositoryRoot, validTsxProbe)]);
+    const validReport = JSON.parse(valid.stdout) as OxlintOutput;
+    assert.deepEqual(
+      validReport.diagnostics.filter(diagnostic =>
+        diagnostic.code.startsWith('no-json-stringify-equality(')
+      ),
+      []
+    );
+    assert.equal(valid.exitCode, 0);
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+});

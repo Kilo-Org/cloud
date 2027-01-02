@@ -29,6 +29,7 @@ interface CapturedRunOptions {
 }
 
 const panelFixture = vi.hoisted(() => ({
+  compactEvents: vi.fn<(options: unknown) => Promise<AgentConversationEvent[] | undefined>>(),
   composer: undefined as { readonly onStop: () => void; readonly onSubmit: () => void } | undefined,
   conversationHookEnabled: false,
   conversationStore: undefined as StoredAgentConversationStore | undefined,
@@ -40,8 +41,10 @@ const panelFixture = vi.hoisted(() => ({
   footerRenders: 0,
   inspectableTabs: [] as InspectableTab[],
   listRenders: 0,
+  onCompact: undefined as (() => void) | undefined,
   runAgentHandler: undefined as ((options: CapturedRunOptions) => Promise<void> | void) | undefined,
   runAgentOptions: undefined as CapturedRunOptions | undefined,
+  tokenFor: vi.fn<(scope: string) => Promise<string>>(async () => 'token'),
   hydrateStoredDrafts: vi.fn(async () => ({})),
   loadRemoteMcpStore: vi.fn(async () => ({ servers: [] })),
   refreshRemoteMcpServersOnMount: vi.fn<
@@ -71,7 +74,7 @@ vi.mock('./account-credential-context', () => ({
   useAccountCredential: () => ({
     apiBaseUrl: 'https://api.example.test',
     identity: 'identity-1',
-    tokenFor: async () => 'token',
+    tokenFor: (scope: string) => panelFixture.tokenFor(scope),
   }),
 }));
 
@@ -200,8 +203,11 @@ vi.mock('./message-composer', () => ({
 }));
 
 vi.mock('./agent-footer-controls', () => ({
-  AgentFooterControls: () => {
+  AgentFooterControls: (props: {
+    readonly contextDonut?: { readonly props?: { readonly onCompact?: () => void } };
+  }) => {
     panelFixture.footerRenders += 1;
+    panelFixture.onCompact = props.contextDonut?.props?.onCompact;
     return null;
   },
 }));
@@ -300,11 +306,24 @@ vi.mock('@/src/shared/web-mcp-settings', () => ({
   loadWebMcpSettings: async () => ({ allowWebMcpInSafeMode: false }),
 }));
 
+vi.mock('@/src/shared/agent-context-compaction', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/src/shared/agent-context-compaction')>();
+  return {
+    ...actual,
+    compactConversationEvents: (...args: Parameters<typeof actual.compactConversationEvents>) =>
+      panelFixture.compactEvents(...args),
+  };
+});
+
 // eslint-disable-next-line import/first
 import { LIST_INSPECTABLE_TABS_MESSAGE } from '@/src/shared/tab-debugger';
 // eslint-disable-next-line import/first
+import { setAccountScope } from '@/src/shared/account-scope';
+// eslint-disable-next-line import/first
 import {
   clearPerConversationAtoms,
+  compactingConversationIdsAtom,
+  contextUsageAtomFamily,
   conversationHistoryActionsAtom,
   conversationStoreAtom,
   draftAtomFamily,
@@ -1254,6 +1273,305 @@ describe('streamed conversation updates', () => {
     expect(finalizedDetails?.querySelector('.agent-message-markdown p')).toBe(paragraph);
     expect(finalizedDetails?.open).toBe(true);
     expect(paragraph?.textContent).toBe('final thought');
+  });
+});
+
+describe('conversation compaction lifecycle', () => {
+  const store = getDefaultStore();
+  const compactedEvents: AgentConversationEvent[] = [
+    { id: 'summary-1', text: 'Compacted summary', type: 'compaction-summary' },
+  ];
+  const initialEvents: AgentConversationEvent[] = [
+    { id: 'user-1', role: 'user', text: 'hello', type: 'message' },
+    { id: 'assistant-1', role: 'assistant', text: 'hi', type: 'message' },
+  ];
+
+  beforeEach(() => {
+    clearPerConversationAtoms();
+    panelFixture.compactEvents.mockReset();
+    panelFixture.composer = undefined;
+    panelFixture.conversationStore = createPanelConversationStore(initialEvents);
+    panelFixture.conversationStoreLoaded = true;
+    panelFixture.conversationStoreSettled = false;
+    panelFixture.gatewayModelsLoaded = true;
+    panelFixture.inspectableTabs = [{ id: 2, title: 'Tab', url: 'https://example.test/' }];
+    panelFixture.onCompact = undefined;
+    panelFixture.tokenFor.mockReset().mockResolvedValue('token');
+    setAccountScope('account-1');
+  });
+
+  afterEach(() => {
+    cleanup();
+    setAccountScope(null);
+  });
+
+  const renderCompactionPanel = async () => {
+    const view = renderPanel();
+    await waitFor(() => {
+      expect(panelFixture.onCompact).toBeDefined();
+    });
+    return view;
+  };
+
+  const startCompaction = async () => {
+    const deferred = Promise.withResolvers<AgentConversationEvent[] | undefined>();
+    panelFixture.compactEvents.mockReturnValueOnce(deferred.promise);
+    act(() => {
+      panelFixture.onCompact?.();
+    });
+    await waitFor(() => {
+      expect(panelFixture.compactEvents).toHaveBeenCalledOnce();
+    });
+    return deferred;
+  };
+
+  const installNextAccountState = (switchScope: boolean) => {
+    const newStore = createPanelConversationStore([
+      { id: 'new-user', role: 'user', text: 'new account', type: 'message' },
+    ]);
+    const newUsage = { promptTokens: 99 };
+    if (switchScope) {
+      setAccountScope('account-2');
+    }
+    clearPerConversationAtoms();
+    panelFixture.conversationStore = newStore;
+    store.set(conversationStoreAtom, newStore);
+    store.set(contextUsageAtomFamily('conversation-1'), newUsage);
+    store.set(compactingConversationIdsAtom, ['conversation-1']);
+    return { newStore, newUsage };
+  };
+
+  it('ignores late compaction success after unmount', async () => {
+    const view = await renderCompactionPanel();
+    const oldStore = panelFixture.conversationStore;
+    const deferred = await startCompaction();
+
+    view.unmount();
+    const { newStore, newUsage } = installNextAccountState(false);
+    await act(async () => {
+      deferred.resolve(compactedEvents);
+      for (let turn = 0; turn < 4; turn += 1) {
+        // eslint-disable-next-line no-await-in-loop -- drain one microtask turn of the stale compaction continuation.
+        await Promise.resolve();
+      }
+    });
+
+    expect({
+      atom: store.get(conversationStoreAtom),
+      compacting: store.get(compactingConversationIdsAtom),
+      nextStore: panelFixture.conversationStore,
+      usage: store.get(contextUsageAtomFamily('conversation-1')),
+    }).toStrictEqual({
+      atom: newStore,
+      compacting: ['conversation-1'],
+      nextStore: newStore,
+      usage: newUsage,
+    });
+    expect(oldStore?.conversations[0]?.events).toStrictEqual(initialEvents);
+  });
+
+  it('ignores late compaction rejection after unmount', async () => {
+    const view = await renderCompactionPanel();
+    const deferred = await startCompaction();
+
+    view.unmount();
+    const { newStore, newUsage } = installNextAccountState(false);
+    await act(async () => {
+      deferred.reject(new Error('gateway down'));
+      for (let turn = 0; turn < 4; turn += 1) {
+        // eslint-disable-next-line no-await-in-loop -- drain one microtask turn of the stale compaction continuation.
+        await Promise.resolve();
+      }
+    });
+
+    expect({
+      atom: store.get(conversationStoreAtom),
+      compacting: store.get(compactingConversationIdsAtom),
+      nextStore: panelFixture.conversationStore,
+      usage: store.get(contextUsageAtomFamily('conversation-1')),
+    }).toStrictEqual({
+      atom: newStore,
+      compacting: ['conversation-1'],
+      nextStore: newStore,
+      usage: newUsage,
+    });
+    expect(newStore.conversations[0]?.events).toStrictEqual([
+      { id: 'new-user', role: 'user', text: 'new account', type: 'message' },
+    ]);
+  });
+
+  it('ignores late compaction success after an account scope change while mounted', async () => {
+    await renderCompactionPanel();
+    const deferred = await startCompaction();
+
+    const { newStore, newUsage } = installNextAccountState(true);
+    await act(async () => {
+      deferred.resolve(compactedEvents);
+      for (let turn = 0; turn < 4; turn += 1) {
+        // eslint-disable-next-line no-await-in-loop -- drain one microtask turn of the stale compaction continuation.
+        await Promise.resolve();
+      }
+    });
+
+    expect({
+      atom: store.get(conversationStoreAtom),
+      compacting: store.get(compactingConversationIdsAtom),
+      nextStore: panelFixture.conversationStore,
+      usage: store.get(contextUsageAtomFamily('conversation-1')),
+    }).toStrictEqual({
+      atom: newStore,
+      compacting: ['conversation-1'],
+      nextStore: newStore,
+      usage: newUsage,
+    });
+  });
+
+  it('ignores late compaction rejection after an account scope change while mounted', async () => {
+    await renderCompactionPanel();
+    const deferred = await startCompaction();
+
+    const { newStore, newUsage } = installNextAccountState(true);
+    await act(async () => {
+      deferred.reject(new Error('gateway down'));
+      for (let turn = 0; turn < 4; turn += 1) {
+        // eslint-disable-next-line no-await-in-loop -- drain one microtask turn of the stale compaction continuation.
+        await Promise.resolve();
+      }
+    });
+
+    expect({
+      atom: store.get(conversationStoreAtom),
+      compacting: store.get(compactingConversationIdsAtom),
+      nextStore: panelFixture.conversationStore,
+      usage: store.get(contextUsageAtomFamily('conversation-1')),
+    }).toStrictEqual({
+      atom: newStore,
+      compacting: ['conversation-1'],
+      nextStore: newStore,
+      usage: newUsage,
+    });
+    expect(newStore.conversations[0]?.events).toStrictEqual([
+      { id: 'new-user', role: 'user', text: 'new account', type: 'message' },
+    ]);
+  });
+
+  it('does not start gateway compaction when the panel unmounts while awaiting a token', async () => {
+    const view = await renderCompactionPanel();
+    const token = Promise.withResolvers<string>();
+    panelFixture.tokenFor.mockReturnValueOnce(token.promise);
+    act(() => {
+      panelFixture.onCompact?.();
+    });
+    await waitFor(() => {
+      expect(panelFixture.tokenFor).toHaveBeenCalledOnce();
+    });
+
+    view.unmount();
+    const { newStore, newUsage } = installNextAccountState(false);
+    await act(async () => {
+      token.resolve('late-token');
+      for (let turn = 0; turn < 4; turn += 1) {
+        // eslint-disable-next-line no-await-in-loop -- drain one microtask turn of the stale token continuation.
+        await Promise.resolve();
+      }
+    });
+
+    expect(panelFixture.compactEvents).not.toHaveBeenCalled();
+    expect({
+      atom: store.get(conversationStoreAtom),
+      compacting: store.get(compactingConversationIdsAtom),
+      usage: store.get(contextUsageAtomFamily('conversation-1')),
+    }).toStrictEqual({
+      atom: newStore,
+      compacting: ['conversation-1'],
+      usage: newUsage,
+    });
+  });
+
+  it('does not start gateway compaction when the account scope changes while awaiting a token', async () => {
+    await renderCompactionPanel();
+    const token = Promise.withResolvers<string>();
+    panelFixture.tokenFor.mockReturnValueOnce(token.promise);
+    act(() => {
+      panelFixture.onCompact?.();
+    });
+    await waitFor(() => {
+      expect(panelFixture.tokenFor).toHaveBeenCalledOnce();
+    });
+
+    const { newStore, newUsage } = installNextAccountState(true);
+    await act(async () => {
+      token.resolve('late-token');
+      for (let turn = 0; turn < 4; turn += 1) {
+        // eslint-disable-next-line no-await-in-loop -- drain one microtask turn of the stale token continuation.
+        await Promise.resolve();
+      }
+    });
+
+    expect(panelFixture.compactEvents).not.toHaveBeenCalled();
+    expect({
+      atom: store.get(conversationStoreAtom),
+      compacting: store.get(compactingConversationIdsAtom),
+      usage: store.get(contextUsageAtomFamily('conversation-1')),
+    }).toStrictEqual({
+      atom: newStore,
+      compacting: ['conversation-1'],
+      usage: newUsage,
+    });
+  });
+
+  it('replaces transcript events and clears usage and compaction state on normal completion', async () => {
+    await renderCompactionPanel();
+    panelFixture.compactEvents.mockResolvedValueOnce(compactedEvents);
+    store.set(contextUsageAtomFamily('conversation-1'), { promptTokens: 10 });
+
+    await act(async () => {
+      panelFixture.onCompact?.();
+    });
+    await waitFor(() => {
+      expect(panelFixture.conversationStore?.conversations[0]?.events).toStrictEqual(
+        compactedEvents
+      );
+    });
+
+    expect({
+      atom: store.get(conversationStoreAtom),
+      compacting: store.get(compactingConversationIdsAtom),
+      events: panelFixture.conversationStore?.conversations[0]?.events,
+      usage: store.get(contextUsageAtomFamily('conversation-1')),
+    }).toStrictEqual({
+      atom: panelFixture.conversationStore,
+      compacting: [],
+      events: compactedEvents,
+      usage: undefined,
+    });
+    expect(panelFixture.tokenFor).toHaveBeenCalledOnce();
+  });
+
+  it('appends a compaction error event and clears compaction state on normal failure', async () => {
+    await renderCompactionPanel();
+    panelFixture.compactEvents.mockRejectedValueOnce(new Error('gateway down'));
+    store.set(contextUsageAtomFamily('conversation-1'), { promptTokens: 10 });
+
+    await act(async () => {
+      panelFixture.onCompact?.();
+    });
+    await waitFor(() => {
+      expect(panelFixture.conversationStore?.conversations[0]?.events).toHaveLength(
+        initialEvents.length + 1
+      );
+    });
+
+    const events = panelFixture.conversationStore?.conversations[0]?.events;
+    expect(events?.slice(0, initialEvents.length)).toStrictEqual(initialEvents);
+    expect(events?.at(-1)?.type).toBe('error');
+    expect({
+      compacting: store.get(compactingConversationIdsAtom),
+      usage: store.get(contextUsageAtomFamily('conversation-1')),
+    }).toStrictEqual({
+      compacting: [],
+      usage: { promptTokens: 10 },
+    });
   });
 });
 

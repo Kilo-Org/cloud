@@ -54,6 +54,7 @@ import {
 } from '@/src/shared/analytics';
 import type { SignedInAccount } from '@/src/shared/account-credential';
 import { EXTENSION_UTS_SCOPES } from '@/src/shared/uts-scopes';
+import { accountScopeGeneration } from '@/src/shared/account-scope';
 import {
   closeStoredConversationTab,
   createNextStoredConversation,
@@ -446,6 +447,7 @@ export const AgentChatPanel = ({
   const conversationStoreRef = useRef(conversationStore);
   const memoriesRef = useRef(memories);
   const workflowsRef = useRef(workflows);
+  const isMountedRef = useRef(true);
   const runStatesRef = useRef(new Map<string, ConversationRunState>());
   const runTokenRef = useRef(0);
   const draftsHydratedRef = useRef(false);
@@ -520,6 +522,14 @@ export const AgentChatPanel = ({
       conversationId: string,
       keepRecentExchanges: number = KEEP_RECENT_EXCHANGES
     ): Promise<void> => {
+      if (!isMountedRef.current) {
+        return;
+      }
+
+      const generation = accountScopeGeneration();
+      const isCurrentCompaction = (): boolean =>
+        isMountedRef.current && accountScopeGeneration() === generation;
+
       if (
         !isConversationStoreLoaded ||
         store.get(runningConversationIdsAtom).includes(conversationId) ||
@@ -544,6 +554,12 @@ export const AgentChatPanel = ({
       setCompactingConversationIds(current => [...current, conversationId]);
 
       try {
+        const token = await credential.tokenFor(EXTENSION_UTS_SCOPES.gatewayInference);
+
+        if (!isCurrentCompaction()) {
+          return;
+        }
+
         const compacted = await compactConversationEvents({
           apiBaseUrl: credential.apiBaseUrl,
           events: conversation.events,
@@ -551,8 +567,12 @@ export const AgentChatPanel = ({
           keepRecentExchanges,
           model: runModel,
           organizationId,
-          token: await credential.tokenFor(EXTENSION_UTS_SCOPES.gatewayInference),
+          token,
         });
+
+        if (!isCurrentCompaction()) {
+          return;
+        }
 
         if (compacted !== undefined) {
           // Wholesale replace is safe only because the conversation can't receive new events while compacting (guarded above + send disabled). Reconcile against currentEvents if that ever changes.
@@ -562,6 +582,9 @@ export const AgentChatPanel = ({
           store.set(contextUsageAtomFamily(conversationId), undefined);
         }
       } catch (error) {
+        if (!isCurrentCompaction()) {
+          return;
+        }
         setConversationStore(currentStore =>
           updateStoredConversationEvents(currentStore, conversationId, currentEvents => [
             ...currentEvents,
@@ -569,7 +592,9 @@ export const AgentChatPanel = ({
           ])
         );
       } finally {
-        setCompactingConversationIds(current => current.filter(id => id !== conversationId));
+        if (isCurrentCompaction()) {
+          setCompactingConversationIds(current => current.filter(id => id !== conversationId));
+        }
       }
     },
     // Compaction is a single short gateway call; no abort wiring until it proves slow.
@@ -649,6 +674,7 @@ export const AgentChatPanel = ({
   workflowsRef.current = workflows;
 
   useEffect(() => {
+    isMountedRef.current = true;
     const runStates = runStatesRef.current;
     const commitStreamingFor = (conversationIds: Iterable<string>): boolean => {
       let committed = false;
@@ -664,6 +690,7 @@ export const AgentChatPanel = ({
         ...runStates.keys(),
       ]);
     return () => {
+      isMountedRef.current = false;
       const runConversationIds = new Set(runStates.keys());
       for (const runState of runStates.values()) {
         runState.abort.abort();

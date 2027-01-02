@@ -56,6 +56,36 @@ export const GITHUB_EGRESS_CALLER_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 export const GITHUB_EGRESS_UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * Bound on the time from sending the request to receiving the egress response headers, not a
+ * streamed body. It must cover the egress setup/upload wait, its upstream response deadline and a
+ * response margin so the service's own typed answer wins over this client's timeout.
+ */
+export const GITHUB_EGRESS_TIMEOUT_MS = 40_000;
+
+/** Reserved for transport between the caller and the egress and writing the response headers. */
+export const GITHUB_EGRESS_TIMEOUT_MARGIN_MS = 1_000;
+
+/**
+ * The service's default connect budget: DNS, setup (queueing, connect, TLS) and the complete
+ * upload share it.
+ */
+export const GITHUB_EGRESS_DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
+
+/**
+ * The largest upstream response deadline that still lets the egress answer before the client times
+ * out, for a given connect budget. DNS, setup and the upload can consume the connect timeout
+ * before the upstream deadline starts.
+ */
+export function githubEgressMaxUpstreamTimeoutMs(connectTimeoutMs: number): number {
+  return GITHUB_EGRESS_TIMEOUT_MS - GITHUB_EGRESS_TIMEOUT_MARGIN_MS - connectTimeoutMs;
+}
+
+/** The largest upstream deadline with the default connect budget. */
+export const GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS = githubEgressMaxUpstreamTimeoutMs(
+  GITHUB_EGRESS_DEFAULT_CONNECT_TIMEOUT_MS
+);
+
 /** Carries the STS service token; `Authorization` carries the GitHub credential. */
 export const GITHUB_EGRESS_AUTHORIZATION_HEADER = 'kilo-egress-authorization';
 /**

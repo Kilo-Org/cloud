@@ -14,6 +14,7 @@ jest.mock('@/lib/bot-identity', () => {
   };
 });
 jest.mock('@kilocode/db/external-side-effect-outbox', () => ({
+  ...jest.requireActual<typeof OutboxModule>('@kilocode/db/external-side-effect-outbox'),
   claimDueBotIdentityLinkPurges: jest.fn(),
   deleteBotIdentityLinkPurge: jest.fn(),
   markInviteEmailFailed: jest.fn(),
@@ -23,6 +24,9 @@ jest.mock('@kilocode/db/external-side-effect-outbox', () => ({
   releaseBotIdentityLinkPurgeClaim: jest.fn(),
 }));
 
+const { BOT_IDENTITY_PURGE_MALFORMED_ERROR } = jest.requireMock<typeof OutboxModule>(
+  '@kilocode/db/external-side-effect-outbox'
+);
 const {
   claimDueBotIdentityLinkPurges,
   deleteBotIdentityLinkPurge,
@@ -148,6 +152,37 @@ describe('dispatchQueuedBotIdentityLinkPurges', () => {
     expect(markRetry).not.toHaveBeenCalled();
     expect(deleteMarker).not.toHaveBeenCalled();
   });
+
+  test.each([
+    ['null', null],
+    ['a primitive', 'synthetic-payload'],
+    ['a missing userId', {}],
+    ['a non-string userId', { userId: 42 }],
+    ['an empty userId', { userId: '' }],
+  ])(
+    'marks a marker with %s payload failed without calling the cleanup',
+    async (_label, payload) => {
+      const row = makeRow(1);
+      row.payload = payload as unknown as ExternalSideEffectOutboxRow['payload'];
+      claim.mockResolvedValueOnce([row]);
+      markFailed.mockResolvedValueOnce(row);
+
+      await expect(dispatchQueuedBotIdentityLinkPurges({ limit: 1 })).resolves.toEqual({
+        reclaimed: 0,
+        claimed: 1,
+        delivered: 0,
+        retried: 0,
+        failed: 1,
+      });
+
+      expect(markFailed).toHaveBeenCalledWith(expect.anything(), {
+        id: row.id,
+        claimedAt: row.claimed_at!,
+        error: BOT_IDENTITY_PURGE_MALFORMED_ERROR,
+      });
+      expect(purge).not.toHaveBeenCalled();
+    }
+  );
 
   test('re-arms terminal failed purge rows before claiming work', async () => {
     rearm.mockResolvedValueOnce([makeRow(1)]);

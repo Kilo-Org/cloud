@@ -79,6 +79,16 @@ export const EXTERNAL_SIDE_EFFECT_OUTBOX_PENDING_RETENTION_DAYS = 30;
 /** Maximum rows deleted per retention branch in one maintenance pass. */
 export const EXTERNAL_SIDE_EFFECT_OUTBOX_PURGE_LIMIT = DEFAULT_OUTBOX_PURGE_LIMIT;
 
+/**
+ * Persisted `last_error` markers for erasure outbox rows whose persisted payload
+ * cannot be drained. Shared by retention purge SQL, failed-row re-arm guards,
+ * and web drainers so malformed rows are handled consistently.
+ */
+export const BOT_IDENTITY_PURGE_MALFORMED_ERROR = 'bot_identity_purge_malformed';
+export const WEBHOOK_TRIGGER_ERASURE_MALFORMED_ERROR = 'webhook_trigger_erasure_malformed';
+export const KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR =
+  'kfactory_organization_erasure_malformed';
+
 // ----- connection types ------------------------------------------------------
 
 export type SideEffectOutboxTransaction = PgTransaction<
@@ -562,15 +572,15 @@ export async function purgeExpiredExternalSideEffectOutbox(
             )
             OR (
               ${external_side_effect_outbox.operation} = 'purge_bot_identity_links'
-              AND ${external_side_effect_outbox.last_error} = 'bot_identity_purge_malformed'
+              AND ${external_side_effect_outbox.last_error} = ${sql.raw(`'${BOT_IDENTITY_PURGE_MALFORMED_ERROR}'`)}
             )
             OR (
               ${external_side_effect_outbox.operation} = 'purge_webhook_triggers'
-              AND ${external_side_effect_outbox.last_error} = 'webhook_trigger_erasure_malformed'
+              AND ${external_side_effect_outbox.last_error} = ${sql.raw(`'${WEBHOOK_TRIGGER_ERASURE_MALFORMED_ERROR}'`)}
             )
             OR (
               ${external_side_effect_outbox.operation} = 'purge_kfactory_organization'
-              AND ${external_side_effect_outbox.last_error} = 'kfactory_organization_erasure_malformed'
+              AND ${external_side_effect_outbox.last_error} = ${sql.raw(`'${KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR}'`)}
             )
           )
         ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
@@ -653,6 +663,12 @@ async function reclaimStaleErasureRows(
       )
     )
     .returning();
+}
+
+function kfactoryErasurePayloadCursorSql(cursor: string | null) {
+  return cursor === null
+    ? sql`${external_side_effect_outbox.payload} - 'cursor'`
+    : sql`jsonb_build_object('organizationId', ${external_side_effect_outbox.payload}->>'organizationId', 'cursor', ${cursor}::text)`;
 }
 
 async function releaseErasureClaim(
@@ -781,7 +797,7 @@ export async function rearmFailedBotIdentityLinkPurges(
   return rearmFailedErasureRows(
     database,
     BOT_IDENTITY_PURGE_OPERATION,
-    'bot_identity_purge_malformed'
+    BOT_IDENTITY_PURGE_MALFORMED_ERROR
   );
 }
 
@@ -1003,7 +1019,7 @@ export async function rearmFailedWebhookTriggerErasures(
   return rearmFailedErasureRows(
     database,
     WEBHOOK_TRIGGER_ERASURE_OPERATION,
-    'webhook_trigger_erasure_malformed'
+    WEBHOOK_TRIGGER_ERASURE_MALFORMED_ERROR
   );
 }
 
@@ -1081,11 +1097,46 @@ export async function reclaimStaleKFactoryOrganizationErasures(
   return reclaimStaleErasureRows(database, KFACTORY_ORGANIZATION_ERASURE_OPERATION);
 }
 
+export async function saveKFactoryOrganizationErasureCursor(
+  database: SideEffectOutboxDatabase,
+  input: { id: string; claimedAt: string; cursor: string | null }
+): Promise<ExternalSideEffectOutboxRow | null> {
+  const [updated] = await database
+    .update(external_side_effect_outbox)
+    .set({ payload: kfactoryErasurePayloadCursorSql(input.cursor) })
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, KFACTORY_ORGANIZATION_ERASURE_OPERATION),
+        outboxClaimFence(external_side_effect_outbox, input)
+      )
+    )
+    .returning();
+  return updated ?? null;
+}
+
 export async function releaseKFactoryOrganizationErasureClaim(
   database: SideEffectOutboxDatabase,
-  input: { id: string; claimedAt: string }
+  input: { id: string; claimedAt: string; cursor?: string | null }
 ): Promise<ExternalSideEffectOutboxRow | null> {
-  return releaseErasureClaim(database, KFACTORY_ORGANIZATION_ERASURE_OPERATION, input);
+  if (input.cursor === undefined) {
+    return releaseErasureClaim(database, KFACTORY_ORGANIZATION_ERASURE_OPERATION, input);
+  }
+  const [updated] = await database
+    .update(external_side_effect_outbox)
+    .set({
+      status: 'pending',
+      next_attempt_at: sql`now()`,
+      claimed_at: null,
+      payload: kfactoryErasurePayloadCursorSql(input.cursor),
+    })
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, KFACTORY_ORGANIZATION_ERASURE_OPERATION),
+        outboxClaimFence(external_side_effect_outbox, input)
+      )
+    )
+    .returning();
+  return updated ?? null;
 }
 
 export async function rearmFailedKFactoryOrganizationErasures(
@@ -1094,6 +1145,6 @@ export async function rearmFailedKFactoryOrganizationErasures(
   return rearmFailedErasureRows(
     database,
     KFACTORY_ORGANIZATION_ERASURE_OPERATION,
-    'kfactory_organization_erasure_malformed'
+    KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR
   );
 }

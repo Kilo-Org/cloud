@@ -208,7 +208,6 @@ function createRouteHarness(
   const configure = vi.fn(async () => ({ success: true }));
   const getConfig = vi.fn(async () => config);
   const exists = vi.fn(async () => config !== null);
-  const isActive = vi.fn(async () => config?.isActive ?? false);
   const listRequests = vi.fn(async (_limit: number): Promise<{ requests: CapturedRequest[] }> => ({
     requests: [],
   }));
@@ -245,7 +244,6 @@ function createRouteHarness(
     configure,
     getConfig,
     exists,
-    isActive,
     listRequests,
     listRequestSummaries,
     listAdminRequestSummaries,
@@ -294,7 +292,6 @@ function createRouteHarness(
     getRequest,
     idFromName,
     invokeScheduled,
-    isActive,
     listRequests,
     listRequestSummaries,
     listAdminRequestSummaries,
@@ -1049,14 +1046,13 @@ describe('request routes for paused triggers', () => {
 
   it('lists captured requests for a paused trigger', async () => {
     const pausedConfig = existingConfig('cloud_agent', 'webhook', undefined, false);
-    const { env, exists, isActive, listRequests } = createRouteHarness(pausedConfig);
+    const { env, exists, listRequests } = createRouteHarness(pausedConfig);
     listRequests.mockResolvedValueOnce({ requests: [capturedRequest] });
 
     const response = await apiRequest(requestsPath, {}, env);
 
     expect(response.status).toBe(200);
     expect(exists).toHaveBeenCalledOnce();
-    expect(isActive).not.toHaveBeenCalled();
     expect(listRequests).toHaveBeenCalledOnce();
     expect(await response.json()).toMatchObject({
       success: true,
@@ -1118,20 +1114,19 @@ describe('request routes for paused triggers', () => {
 
   it('gets a captured request for a paused trigger', async () => {
     const pausedConfig = existingConfig('cloud_agent', 'webhook', undefined, false);
-    const { env, exists, getRequest, isActive } = createRouteHarness(pausedConfig);
+    const { env, exists, getRequest } = createRouteHarness(pausedConfig);
     getRequest.mockResolvedValueOnce(capturedRequest);
 
     const response = await apiRequest(requestPath, {}, env);
 
     expect(response.status).toBe(200);
     expect(exists).toHaveBeenCalledOnce();
-    expect(isActive).not.toHaveBeenCalled();
     expect(getRequest).toHaveBeenCalledOnce();
   });
 
   it('deletes a paused trigger so its Durable Object config is not orphaned', async () => {
     const pausedConfig = existingConfig('cloud_agent', 'webhook', undefined, false);
-    const { env, deleteTrigger, exists, isActive } = createRouteHarness(pausedConfig);
+    const { env, deleteTrigger, exists } = createRouteHarness(pausedConfig);
 
     const response = await apiRequest(
       `/triggers/user/user-1/${TRIGGER_ID}`,
@@ -1143,7 +1138,6 @@ describe('request routes for paused triggers', () => {
 
     expect(response.status).toBe(200);
     expect(exists).not.toHaveBeenCalled();
-    expect(isActive).not.toHaveBeenCalled();
     expect(deleteTrigger).toHaveBeenCalledOnce();
   });
 

@@ -16,6 +16,7 @@ import {
   kiloCommandUpdateInputSchema,
   BUILTIN_COMMAND_NAMES,
   reorderKiloCommands,
+  getProfileKiloCommands,
   createKiloCommand,
   updateKiloCommand,
   deleteKiloCommand,
@@ -561,5 +562,126 @@ describe('createKiloCommand cap enforcement', () => {
     expect(results.map(result => result.status)).toEqual(['fulfilled', 'rejected']);
     expect(state.rowCount).toBe(MAX_PROFILE_KILO_COMMANDS);
     expect(state.lockCalls).toBe(2);
+  });
+});
+
+describe('getProfileKiloCommands ownership', () => {
+  function commandRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: commandId(1),
+      profile_id: PROFILE_ID,
+      name: 'deploy',
+      description: null,
+      template: 'Deploy $ARGUMENTS',
+      agent: null,
+      model: null,
+      subtask: false,
+      enabled: true,
+      sort_order: 0,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-02T00:00:00.000Z',
+      ...overrides,
+    };
+  }
+
+  function createGetCommandsDb(options: {
+    profileExists?: boolean;
+    rows?: ReturnType<typeof commandRow>[];
+  }) {
+    const profileExists = options.profileExists ?? true;
+    const rows = options.rows ?? [];
+    const queries: Array<{
+      table?: unknown;
+      joinTable?: unknown;
+      where?: unknown;
+      orderBy?: unknown[];
+    }> = [];
+    const db = {
+      select() {
+        const entry: (typeof queries)[number] = {};
+        const query = {
+          from(table: unknown) {
+            entry.table = table;
+            return query;
+          },
+          leftJoin(table: unknown) {
+            entry.joinTable = table;
+            return query;
+          },
+          where(condition: unknown) {
+            entry.where = condition;
+            return query;
+          },
+          orderBy(...columns: unknown[]) {
+            entry.orderBy = columns;
+            queries.push(entry);
+            if (!profileExists) return Promise.resolve([]);
+            const profile = { id: PROFILE_ID, owned_by_user_id: OWNER.id };
+            if (rows.length === 0) {
+              return Promise.resolve([
+                {
+                  agent_environment_profiles: profile,
+                  agent_environment_profile_kilo_commands: null,
+                },
+              ]);
+            }
+            return Promise.resolve(
+              rows.map(row => ({
+                agent_environment_profiles: profile,
+                agent_environment_profile_kilo_commands: row,
+              }))
+            );
+          },
+        };
+        return query;
+      },
+    } as unknown as WorkerDb;
+    return { db, queries };
+  }
+
+  test('resolves ownership and commands in one LEFT JOIN query', async () => {
+    const { db, queries } = createGetCommandsDb({ rows: [commandRow()] });
+
+    await expect(getProfileKiloCommands(db, PROFILE_ID, OWNER)).resolves.toEqual([
+      {
+        id: commandId(1),
+        name: 'deploy',
+        description: null,
+        template: 'Deploy $ARGUMENTS',
+        agent: null,
+        model: null,
+        subtask: false,
+        enabled: true,
+        sortOrder: 0,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+      },
+    ]);
+    expect(queries).toHaveLength(1);
+    expect(queries[0].table).toBe(agent_environment_profiles);
+    expect(queries[0].joinTable).toBe(agent_environment_profile_kilo_commands);
+    expect(queries[0].orderBy).toHaveLength(2);
+    const where = new PgDialect().sqlToQuery(queries[0].where as SQL);
+    expect(where.sql.toLowerCase()).toContain('"owned_by_user_id" =');
+    expect(where.params).toEqual(expect.arrayContaining([PROFILE_ID, OWNER.id]));
+  });
+
+  test('returns an empty list for an owned profile with no commands', async () => {
+    const { db } = createGetCommandsDb({});
+
+    await expect(getProfileKiloCommands(db, PROFILE_ID, OWNER)).resolves.toEqual([]);
+  });
+
+  test('rejects a missing or unowned profile with NOT_FOUND', async () => {
+    const { db, queries } = createGetCommandsDb({
+      profileExists: false,
+      rows: [commandRow()],
+    });
+
+    await expect(getProfileKiloCommands(db, PROFILE_ID, OWNER)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+    expect(queries).toHaveLength(1);
   });
 });

@@ -1,6 +1,5 @@
 let currentHeaders = new Headers();
 const mockHeaders = jest.fn(() => currentHeaders);
-const mockGetServerSession = jest.fn();
 const mockUtsTransport = jest.fn<UtsEnvironmentTransportConfig, []>();
 const mockPatLookup = jest.fn<Promise<unknown>, Parameters<PatLookupBinding['lookup']>>();
 let mockReplicaSelectOverride: (() => never) | undefined;
@@ -289,7 +288,6 @@ describe('gateway models audience authentication', () => {
     delete process.env.VERCEL_ENV;
     currentHeaders = new Headers();
     mockHeaders.mockImplementation(() => currentHeaders);
-    mockGetServerSession.mockResolvedValue(null);
     getEnhancedOpenRouterModels.mockResolvedValue(publicCatalog);
     getDirectByokModels.mockResolvedValue([{ id: 'private/byok' }]);
     getDirectByokModelsForUser.mockResolvedValue([{ id: 'private/byok' }]);
@@ -467,46 +465,35 @@ describe('gateway models audience authentication', () => {
       Authorization: `Bearer ${token}`,
       Cookie: 'next-auth.session-token=valid-cookie',
     });
-    mockGetServerSession.mockResolvedValue({
-      kiloUserId: user.id,
-      webSessionPepper: user.web_session_pepper,
-    });
-
     const response = await models(
       new NextRequest('http://localhost/api/v1/models', { headers: currentHeaders })
     );
 
     expect(await response.json()).toEqual(publicCatalog);
-    expect(mockGetServerSession).not.toHaveBeenCalled();
+
     expect(getDirectByokModels).not.toHaveBeenCalled();
     expect(getEnabledByokProviders).not.toHaveBeenCalled();
     expect(getAvailableModelsForOrganization).not.toHaveBeenCalled();
   });
 
   describe('session cookie without a bearer', () => {
-    async function signedInCookieHeaders() {
-      const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
-      mockGetServerSession.mockResolvedValue({
-        kiloUserId: user.id,
-        webSessionPepper: user.web_session_pepper,
-      });
+    function signedInCookieHeaders() {
       currentHeaders = new Headers({ Cookie: 'next-auth.session-token=valid-cookie' });
       return currentHeaders;
     }
 
     test('gets the public catalog', async () => {
-      const headers = await signedInCookieHeaders();
+      const headers = signedInCookieHeaders();
 
       const response = await models(new NextRequest('http://localhost/api/v1/models', { headers }));
 
       expect(await response.json()).toEqual(publicCatalog);
-      expect(mockGetServerSession).not.toHaveBeenCalled();
       expect(getDirectByokModels).not.toHaveBeenCalled();
       expect(getEnabledByokProviders).not.toHaveBeenCalled();
     });
 
     test('is refused by an authenticated-only route', async () => {
-      const headers = await signedInCookieHeaders();
+      const headers = signedInCookieHeaders();
       const organizationId = crypto.randomUUID();
 
       const response = await organizationModels(
@@ -517,7 +504,6 @@ describe('gateway models audience authentication', () => {
       );
 
       expect(response.status).toBe(401);
-      expect(mockGetServerSession).not.toHaveBeenCalled();
       expect(getAvailableModelsForOrganization).not.toHaveBeenCalled();
     });
   });
@@ -529,7 +515,6 @@ describe('gateway models audience authentication', () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual(publicCatalog);
       expect(mockUtsTransport).not.toHaveBeenCalled();
-      expect(mockGetServerSession).not.toHaveBeenCalled();
     }
   );
 
@@ -846,7 +831,6 @@ describe('gateway models audience authentication', () => {
     expect(wrongOrg.status).toBe(403);
     expect(getEnhancedOpenRouterModels).toHaveBeenCalledTimes(3);
     expect(getEnabledByokProviders).toHaveBeenCalledTimes(3);
-    expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
   test('accepts a PAT of the inference scope alone, and answers 503 when the lookup is down', async () => {
@@ -1410,7 +1394,6 @@ describe('gateway models audience authentication', () => {
     expect((await modelsRequest(gatewayBot)).status).toBe(403);
     expect(replicaSelect).not.toHaveBeenCalled();
     expect(getAvailableModelsForOrganization).toHaveBeenCalledTimes(3);
-    expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
   test('keeps Watch catalog and inference credentials on their exact operations and payer', async () => {
@@ -1489,7 +1472,6 @@ describe('gateway models audience authentication', () => {
     await expect(
       resolveGatewayBearer(new Headers({ authorization: `Bearer ${catalog}` }), 'ci-chat')
     ).resolves.toMatchObject({ kind: 'refused' });
-    expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
   test('admits the signed benchmark inference grant only on chat for its bot and organization', async () => {

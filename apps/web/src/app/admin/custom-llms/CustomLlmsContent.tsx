@@ -62,6 +62,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { JsonConfigEditor } from '@/app/admin/components/JsonConfigEditor';
+import { useRetireSecretDrafts } from '@/components/auth/useRetireSecretDrafts';
 import { checkDraftProviders } from './draft-providers';
 
 const StrictCustomLlmDefinitionSchema = deepStrict(CustomLlmDefinitionSchema);
@@ -223,6 +224,13 @@ export function CustomLlmsContent() {
         : EMPTY_DRAFT_PROVIDERS,
     [editor.open, editor.definitionJson, providerSlugs]
   );
+
+  useRetireSecretDrafts(() => {
+    setEditor(initialEditorState);
+    setPendingChange(null);
+    setCopy(null);
+    upsertMutation.reset();
+  });
 
   const openCreate = useCallback(() => {
     setEditor({

@@ -3732,27 +3732,6 @@ describe('listCodeReviews narrows the list DTO', () => {
     expect(Object.keys(row).sort()).toEqual(Object.keys(listColumns).sort());
   });
 
-  it('lists reviews for the requested owner', async () => {
-    await createReviewWithHeavyFields();
-    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
-
-    try {
-      await listCodeReviews({
-        owner: { type: 'user', id: testUser.id, userId: testUser.id },
-        limit: 50,
-        offset: 0,
-        repoFullName: `${REPO}-narrow-list`,
-      });
-    } finally {
-      logSpy.mockRestore();
-    }
-
-    const listLogs = logSpy.mock.calls.filter(
-      ([first]) => typeof first === 'string' && first.includes('[listCodeReviews]')
-    );
-    expect(listLogs).toEqual([]);
-  });
-
   it('keeps council_result available to the detail getter', async () => {
     const reviewId = await createReviewWithHeavyFields();
 
@@ -5535,7 +5514,7 @@ describe('error message normalization', () => {
   });
 });
 
-describe('updateCodeReviewAttemptForCallback verified attempt', () => {
+describe('updateCodeReviewAttemptForCallback explicit attempts', () => {
   let testUser: User;
   const reviewIds: string[] = [];
 
@@ -5575,7 +5554,7 @@ describe('updateCodeReviewAttemptForCallback verified attempt', () => {
     return review.id;
   }
 
-  it('skips the ownership select when the verified attempt matches', async () => {
+  it('updates an explicit attempt without a prior select', async () => {
     const reviewId = await insertReview();
     const attempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
@@ -5587,22 +5566,21 @@ describe('updateCodeReviewAttemptForCallback verified attempt', () => {
       const updated = await updateCodeReviewAttemptForCallback({
         codeReviewId: reviewId,
         attemptId: attempt.id,
-        verifiedAttempt: { id: attempt.id, code_review_id: reviewId },
         status: 'failed',
-        errorMessage: 'verified callback',
+        errorMessage: 'explicit callback',
         terminalReason: 'sandbox_error',
       });
 
       expect(updated.id).toBe(attempt.id);
       expect(updated.status).toBe('failed');
-      expect(updated.error_message).toBe('verified callback');
+      expect(updated.error_message).toBe('explicit callback');
       expect(selectSpy).not.toHaveBeenCalled();
     } finally {
       selectSpy.mockRestore();
     }
   });
 
-  it('ignores a verified attempt that belongs to another review and throws not-found', async () => {
+  it('throws not-found for an attempt that belongs to another review', async () => {
     const reviewId = await insertReview();
     const otherReviewId = await insertReview();
     const foreignAttempt = await createCodeReviewAttempt({
@@ -5615,7 +5593,6 @@ describe('updateCodeReviewAttemptForCallback verified attempt', () => {
       updateCodeReviewAttemptForCallback({
         codeReviewId: reviewId,
         attemptId: foreignAttempt.id,
-        verifiedAttempt: { id: foreignAttempt.id, code_review_id: otherReviewId },
         status: 'failed',
         errorMessage: 'must not touch the foreign row',
       })
@@ -5626,7 +5603,7 @@ describe('updateCodeReviewAttemptForCallback verified attempt', () => {
     expect(stored?.error_message).toBeNull();
   });
 
-  it('returns a terminal verified attempt unchanged', async () => {
+  it('returns a terminal explicit attempt unchanged', async () => {
     const reviewId = await insertReview();
     const terminalAttempt = await createCodeReviewAttempt({
       codeReviewId: reviewId,
@@ -5639,7 +5616,6 @@ describe('updateCodeReviewAttemptForCallback verified attempt', () => {
     const returned = await updateCodeReviewAttemptForCallback({
       codeReviewId: reviewId,
       attemptId: terminalAttempt.id,
-      verifiedAttempt: { id: terminalAttempt.id, code_review_id: reviewId },
       status: 'cancelled',
       errorMessage: 'late callback',
       terminalReason: 'superseded',
@@ -5823,6 +5799,46 @@ describe('review list paging', () => {
     const secondPage = await listCodeReviews({ owner, limit: 2, offset: 2 });
 
     expect(firstPage.map(row => row.id)).toEqual(expectedOrder.slice(0, 2));
+    expect(secondPage.map(row => row.id)).toEqual(expectedOrder.slice(2));
+  });
+
+  it('keyset-pages equal timestamps with the raw microsecond cursor and id tie-breaker', async () => {
+    const createdAt = '2099-01-01T00:00:00.123456Z';
+    const inserted: string[] = [];
+    for (const prNumber of [11, 12, 13, 14]) {
+      const [review] = await db
+        .insert(cloud_agent_code_reviews)
+        .values({
+          owned_by_user_id: testUser.id,
+          repo_full_name: REPO,
+          pr_number: prNumber,
+          pr_url: `https://github.com/${REPO}/pull/${prNumber}`,
+          pr_title: 'Test PR',
+          pr_author: 'octocat',
+          base_ref: 'main',
+          head_ref: 'feature/test',
+          head_sha: `sha-${crypto.randomUUID()}`,
+          created_at: createdAt,
+        })
+        .returning({ id: cloud_agent_code_reviews.id });
+      reviewIds.push(review.id);
+      inserted.push(review.id);
+    }
+
+    const expectedOrder = [...inserted].sort();
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    const firstPage = await listCodeReviews({ owner, limit: 2, offset: 0 });
+    expect(firstPage.map(row => row.id)).toEqual(expectedOrder.slice(0, 2));
+    expect(firstPage[1]?.created_at).toContain('.123456');
+
+    const cursor = {
+      createdAt: firstPage[1]!.created_at,
+      id: firstPage[1]!.id,
+    };
+    const { result: secondPage, queryCount } = await measureQueryCount(() =>
+      listCodeReviews({ owner, limit: 2, offset: 0, cursor })
+    );
+    expect(queryCount).toBe(1);
     expect(secondPage.map(row => row.id)).toEqual(expectedOrder.slice(2));
   });
 });

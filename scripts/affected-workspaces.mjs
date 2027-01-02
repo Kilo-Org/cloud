@@ -1699,10 +1699,12 @@ export const PACKAGE_TYPECHECK_GROUPS = ['packages-1', 'packages-2', 'packages-3
 const scriptRoot = posix.dirname(posix.dirname(fileURLToPath(import.meta.url)));
 
 // Every workspace package name from the repository manifests, without asking
-// pnpm to resolve the workspace graph.
+// pnpm to resolve the workspace graph. A sparse policy checkout can omit
+// pnpm-workspace.yaml; read the manifests from the tested checkout cwd then.
 function workspacePackageNames() {
-  return workspaceDirs(scriptRoot)
-    .map(dir => JSON.parse(readFileSync(`${scriptRoot}/${dir}/package.json`, 'utf8')).name)
+  const root = existsSync(join(scriptRoot, 'pnpm-workspace.yaml')) ? scriptRoot : process.cwd();
+  return workspaceDirs(root)
+    .map(dir => JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8')).name)
     .filter(Boolean);
 }
 

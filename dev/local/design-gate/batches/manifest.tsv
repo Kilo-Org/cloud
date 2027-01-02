@@ -161,7 +161,7 @@ T2-G17b	T2	signed-in	base	android,ios	happy	-	kiloapp:///dev/credits-pack-prices
 T2-G17b	T2	signed-in	base	android,ios	happy	-	kiloapp:///dev/credits-pack-prices-fixture/unresolved	screen	(app)/credits-pack-prices-fixture
 T2-G17c	T2	signed-in	base	android,ios	retryable-error	-	kiloapp:///dev/credits-pack-prices-fixture/failed	screen	(app)/credits-pack-prices-fixture
 T2-G17c	T2	signed-in	base	android,ios	non-retryable-error	-	kiloapp:///dev/render-recovery-fixture/payload	screen	(app)/render-recovery-fixture
-T2-G17c	T2	signed-in	base	android,ios	long-content	-	kiloapp:///dev/instance-picker-fixture/instance?name=dev-vm&project=ux	clean	-
+T2-G17c	T2	signed-in	base	android,ios	long-content	-	kiloapp:///dev/instance-picker-fixture/instance?connectionId=fixture-stale-connection&name=dev-vm&project=ux	clean	-
 T2-G18	T2	signed-in	base	android,ios	happy	-	kiloapp:///(app)/voice-language-picker	screen	(app)/voice-language-picker
 T2-G18	T2	signed-in	base	android,ios	non-retryable-error	-	kiloapp:///(app)/share-gate?shareId=not-a-seeded-share	not-found	(app)/share-gate
 T2-G18	T2	signed-in	base	android,ios	non-retryable-error	-	kiloapp:///(app)/todos/item/not-a-seeded-item	not-found	(app)/todos/item/[item-id]

@@ -19,7 +19,6 @@ import {
 import {
   getWorkerTrigger,
   listWorkerAdminRequestSummaries,
-  buildInboundUrl,
 } from '@/lib/webhook-agent/webhook-agent-client';
 import {
   summarizeRequestForAdmin,
@@ -87,11 +86,6 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
       ...trigger,
       activationMode:
         trigger.activationMode === 'scheduled' ? ('scheduled' as const) : ('webhook' as const),
-      inboundUrl: buildInboundUrl(
-        scope === 'user' ? id : undefined,
-        scope === 'org' ? id : undefined,
-        trigger.triggerId
-      ),
     }));
   }),
 
@@ -115,15 +109,8 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
       });
     }
 
-    const inboundUrl = buildInboundUrl(
-      scope === 'user' ? id : undefined,
-      scope === 'org' ? id : undefined,
-      input.triggerId
-    );
-
     return {
       ...workerResult.config,
-      inboundUrl,
       canEdit: true,
       canEditReason: null as WebhookTriggerEditRestriction,
       canRun: true,

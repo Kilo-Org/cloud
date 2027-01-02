@@ -5,47 +5,23 @@
  */
 import { describe, expect, it } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
-import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
-import * as fs from 'fs';
-import * as path from 'path';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   BOUNCER_USAGE_EVENT_OUTBOX_DELIVERED_RETENTION_DAYS,
   BOUNCER_USAGE_EVENT_OUTBOX_FAILED_RETENTION_DAYS,
   purgeExpiredBouncerUsageEvents,
   type BouncerUsageEventOutboxDatabase,
 } from './bouncer-usage-event-outbox';
+import {
+  indexDefinitions,
+  readMigrationJournal,
+  readMigrationSql,
+  readSnapshot,
+  type WhereQuery,
+} from './__tests__/migration-test-helpers';
 import * as schema from './schema';
 
 const MIGRATION_TAG = '0491_bouncer_usage_event_outbox_retention_indexes';
-const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
-
-type WhereQuery = { sql: string; params: unknown[] };
-
-function indexDefinitions(table: PgTable) {
-  const config = getTableConfig(table);
-  const dialect = new PgDialect();
-  return new Map(
-    config.indexes.map(index => {
-      const where = index.config.where;
-      return [
-        index.config.name,
-        {
-          columns: index.config.columns.map(column => {
-            const name = (column as { name?: unknown }).name;
-            return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
-          }),
-          unique: index.config.unique,
-          concurrently: index.config.concurrently,
-          where: where ? (dialect.sqlToQuery(where) as WhereQuery) : null,
-        },
-      ];
-    })
-  );
-}
-
-function readMigrationSql(): string {
-  return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
-}
 
 function recordingPurgeDb(rowCounts: (number | null)[]) {
   const dialect = new PgDialect();
@@ -84,22 +60,6 @@ function recordingPurgeDb(rowCounts: (number | null)[]) {
       return returningCalls;
     },
   };
-}
-
-/**
- * Deterministic model of the delivered retention purge: an ordered index scan
- * visits expired entries in delivered_at order and stops at `limit`, while a
- * heap scan must read every retained delivered row and sort them.
- */
-function deliveredPurgeWork(
-  indexed: boolean,
-  retainedDeliveredRows: number,
-  expiredDeliveredRows: number,
-  limit: number
-): number {
-  const expired = Math.min(expiredDeliveredRows, limit);
-  if (indexed) return expired;
-  return retainedDeliveredRows + expired + Math.ceil((retainedDeliveredRows + expired) * 2);
 }
 
 describe('bouncer_usage_event_outbox retention indexes', () => {
@@ -149,10 +109,7 @@ describe('bouncer_usage_event_outbox retention indexes', () => {
   });
 
   it('links the generated snapshot to the previous migration and records the indexes', () => {
-    const migrationsDir = path.join(__dirname, 'migrations');
-    const journal = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
-    ) as { entries: { idx: number; when: number; tag: string }[] };
+    const journal = readMigrationJournal();
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
@@ -161,25 +118,8 @@ describe('bouncer_usage_event_outbox retention indexes', () => {
     expect(entry.idx).toBe(491);
     expect(entry.when).toBeGreaterThan(previous.when);
 
-    const previousSnapshot = JSON.parse(
-      fs.readFileSync(
-        path.join(
-          migrationsDir,
-          'meta',
-          `${previous.idx.toString().padStart(4, '0')}_snapshot.json`
-        ),
-        'utf-8'
-      )
-    ) as { id: string };
-    const currentSnapshot = JSON.parse(
-      fs.readFileSync(
-        path.join(migrationsDir, 'meta', `${entry.idx.toString().padStart(4, '0')}_snapshot.json`),
-        'utf-8'
-      )
-    ) as {
-      prevId: string;
-      tables: Record<string, { indexes: Record<string, unknown> }>;
-    };
+    const previousSnapshot = readSnapshot(previous.idx);
+    const currentSnapshot = readSnapshot<Record<string, unknown>>(entry.idx);
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
     const outboxIndexes = Object.keys(
       currentSnapshot.tables['public.bouncer_usage_event_outbox']?.indexes ?? {}
@@ -196,15 +136,12 @@ describe('bouncer_usage_event_outbox retention indexes', () => {
   });
 
   it('records the migration in the migration journal', () => {
-    const migrationsDir = path.join(__dirname, 'migrations');
-    const journal = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
-    ) as { entries: { idx: number; tag: string }[] };
+    const journal = readMigrationJournal();
     expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);
   });
 
   it('breaks out retry-safe concurrent index builds with no blocking DDL', () => {
-    const sql = readMigrationSql();
+    const sql = readMigrationSql(MIGRATION_TAG);
     const tokens = sql.split('--> statement-breakpoint').map(token => token.trim());
     expect(tokens).toEqual([
       'COMMIT;',
@@ -228,7 +165,7 @@ describe('bouncer_usage_event_outbox retention indexes', () => {
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX(?! CONCURRENTLY)/);
   });
 
-  it('matches the retention query predicates and bounds ordered index scan work', async () => {
+  it('matches the retention query predicates', async () => {
     const recorder = recordingPurgeDb([5, 2]);
     await expect(purgeExpiredBouncerUsageEvents(recorder.db, 75)).resolves.toEqual({
       deliveredPurged: 5,
@@ -267,19 +204,7 @@ describe('bouncer_usage_event_outbox retention indexes', () => {
       failedIndex.columns[0] === 'created_at' &&
       failedIndex.where?.sql === `"bouncer_usage_event_outbox"."status" = 'failed'`;
 
-    const retainedRows = 50_000;
-    const expiredRows = 100;
-    const limit = 100;
-
-    const indexedWork = deliveredPurgeWork(true, retainedRows, expiredRows, limit);
-    const unindexedWork = deliveredPurgeWork(false, retainedRows, expiredRows, limit);
     expect(deliveredIndexed).toBe(true);
     expect(failedIndexed).toBe(true);
-    expect(indexedWork).toBe(limit);
-    expect(indexedWork).toBeLessThan(unindexedWork / 100);
-
-    const actualWork = deliveredPurgeWork(deliveredIndexed, retainedRows, expiredRows, limit);
-    expect(actualWork).toBe(limit);
-    expect(actualWork).toBeLessThan(unindexedWork / 100);
   });
 });

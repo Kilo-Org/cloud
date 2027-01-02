@@ -74,7 +74,7 @@ type MaterializedProfile = {
   configKey: string;
   controller: AbortController;
   waiters: Set<ProfileWaiter>;
-  state: 'installing' | 'ready' | 'aborting' | 'idle';
+  state: 'installing' | 'ready' | 'idle';
   promise: Promise<void>;
 };
 
@@ -167,7 +167,6 @@ export function createRuntimeProfileMaterializer(): RuntimeProfileMaterializer {
       const profile = applySessionPermissionPolicy(offered);
       const configKey = runtimeProfileConfigKey(profile);
       let entry = profiles.get(home);
-      if (entry?.state === 'aborting') entry = undefined;
       if (entry?.state === 'idle') {
         if (entry.configKey === configKey) {
           entry.state = 'ready';
@@ -200,9 +199,7 @@ export function createRuntimeProfileMaterializer(): RuntimeProfileMaterializer {
         };
         created.promise = materializeRuntimeProfile(home, profile, sharedOptions).then(
           () => {
-            if (profiles.get(home) !== created) return;
-            if (created.state === 'installing') created.state = 'ready';
-            else profiles.delete(home);
+            if (profiles.get(home) === created) created.state = 'ready';
           },
           error => {
             if (profiles.get(home) === created) profiles.delete(home);
@@ -224,7 +221,7 @@ export function createRuntimeProfileMaterializer(): RuntimeProfileMaterializer {
           options?.signal?.removeEventListener('abort', onAbort);
           target.waiters.delete(waiter);
           if (target.waiters.size === 0 && target.state === 'installing') {
-            target.state = 'aborting';
+            if (profiles.get(home) === target) profiles.delete(home);
             target.controller.abort();
           }
           if (error === undefined) resolve();
@@ -459,11 +456,11 @@ function assertTrustedHomeSkillsIfPresent(homePin: TrustedDirectoryPin, allowedU
   }
 }
 
-function removeHomeSkills(homePin: TrustedDirectoryPin, allowedUid?: number): void {
+async function removeHomeSkills(homePin: TrustedDirectoryPin, allowedUid?: number): Promise<void> {
   const kilocodeFd = openTrustedSubdirectory(homePin.fd, homePin.path, ['.kilocode'], allowedUid);
   if (kilocodeFd === null) return;
   try {
-    removeTrustedEntryAt(kilocodeFd, 'skills');
+    await removeTrustedEntryAt(kilocodeFd, 'skills');
   } finally {
     closePinnedDescriptor(kilocodeFd);
   }
@@ -525,8 +522,11 @@ function swapStagedSkills(
   }
 }
 
-function removeStagingDirectory(homePin: TrustedDirectoryPin, staging: StagingPin): void {
-  removeTrustedEntryAt(homePin.fd, path.basename(staging.path));
+async function removeStagingDirectory(
+  homePin: TrustedDirectoryPin,
+  staging: StagingPin
+): Promise<void> {
+  await removeTrustedEntryAt(homePin.fd, path.basename(staging.path));
 }
 
 async function stageRuntimeProfile(
@@ -637,7 +637,7 @@ async function stageRuntimeProfile(
       if (copiedSkills) {
         verifyStaging(homePin, staging, allowedUid);
         assertTrustedHomeSkillsIfPresent(homePin, allowedUid);
-        removeHomeSkills(homePin, allowedUid);
+        await removeHomeSkills(homePin, allowedUid);
       }
       verifyStaging(homePin, staging, allowedUid);
       assertTrustedHomeSkillsIfPresent(homePin, allowedUid);
@@ -648,7 +648,7 @@ async function stageRuntimeProfile(
       try {
         verifyStaging(homePin, staging, allowedUid);
         assertTrustedHomeSkillsIfPresent(homePin, allowedUid);
-        removeHomeSkills(homePin, allowedUid);
+        await removeHomeSkills(homePin, allowedUid);
         if (hadSkills) {
           verifyStaging(homePin, staging, allowedUid);
           assertTrustedHomeSkillsIfPresent(homePin, allowedUid);
@@ -673,7 +673,7 @@ async function stageRuntimeProfile(
       if (staging !== null && !preserveBackup) {
         try {
           verifyStaging(homePin, staging, allowedUid);
-          removeStagingDirectory(homePin, staging);
+          await removeStagingDirectory(homePin, staging);
         } catch (cleanupError) {
           // A replaced HOME or staging directory must not mask the failure that
           // is already propagating from the body.

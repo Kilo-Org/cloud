@@ -15,6 +15,16 @@ export function deriveWorkerSecretPolicyGrants(
   policyDocuments: Readonly<Record<string, unknown>>
 ): Readonly<Record<string, WorkerSecretPolicyGrants>>;
 
+export interface AppPolicyGrants {
+  readonly webProductionSecretNames: readonly string[];
+  readonly bouncerScopes: Readonly<Record<string, readonly string[]>>;
+}
+
+export function deriveAppPolicyGrants(
+  policyDocuments: Readonly<Record<string, unknown>>
+): AppPolicyGrants;
+
 export function renderWorkerSecretsModule(
-  grants: Readonly<Record<string, WorkerSecretPolicyGrants>>
+  grants: Readonly<Record<string, WorkerSecretPolicyGrants>>,
+  appGrants: AppPolicyGrants
 ): string;

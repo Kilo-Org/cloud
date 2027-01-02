@@ -29,11 +29,7 @@ import {
   type SignedOrganizationScopeCredential,
 } from '@/lib/integrations/oauth/common';
 import type { InteractiveOrganizationSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import {
-  APP_SHELL_FLOW_COOKIE,
-  appShellFlowCookieOptions,
-  createAppShellFlowToken,
-} from '@/lib/integrations/oauth/app-shell-flow';
+import { attachAppShellFlowCookie } from '@/lib/integrations/oauth/app-shell-flow';
 import { APP_SHELL_PREFIX, buildAppShellIntegrationPath } from '@/lib/app-shell/shell-paths';
 import { appShellRedirect } from '@/lib/app-shell/redirect';
 import type { AppShellSession } from '@/lib/app-shell/session';
@@ -143,14 +139,7 @@ export async function startGitLabOAuthConnect(
 
   const response = NextResponse.redirect(url);
   if (shellSession) {
-    response.cookies.set(
-      APP_SHELL_FLOW_COOKIE,
-      await createAppShellFlowToken({
-        session: shellSession,
-        state,
-      }),
-      appShellFlowCookieOptions()
-    );
+    await attachAppShellFlowCookie(response, { session: shellSession, state });
   }
   return response;
 }
@@ -254,14 +243,7 @@ export async function startGitLabOAuthConnectPost(
 
     const response = NextResponse.json({ url });
     if (shellSession) {
-      response.cookies.set(
-        APP_SHELL_FLOW_COOKIE,
-        await createAppShellFlowToken({
-          session: shellSession,
-          state,
-        }),
-        appShellFlowCookieOptions()
-      );
+      await attachAppShellFlowCookie(response, { session: shellSession, state });
     }
     return response;
   } catch (error) {

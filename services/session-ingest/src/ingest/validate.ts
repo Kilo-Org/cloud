@@ -157,7 +157,10 @@ export function validateAndParseIngestPayload(bytes: Uint8Array): IngestPayloadV
     skippedItemReasons.add('non_object_item');
   }
 
-  for (const rawItem of extractor.pending) {
+  const rawItemByteLengths = extractor.pendingItemByteLengths;
+  const rawSpansAligned = rawItemByteLengths.length === extractor.pending.length;
+  for (let index = 0; index < extractor.pending.length; index += 1) {
+    const rawItem = extractor.pending[index];
     const parsed = SessionItemSchema.safeParse(rawItem);
     if (!parsed.success) {
       skippedItemCount += 1;
@@ -169,7 +172,10 @@ export function validateAndParseIngestPayload(bytes: Uint8Array): IngestPayloadV
       continue;
     }
 
-    const itemBytes = serializedJsonUtf8ByteLength(parsed.data.data);
+    let itemBytes = rawSpansAligned ? rawItemByteLengths[index] : undefined;
+    if (itemBytes === undefined) {
+      itemBytes = serializedJsonUtf8ByteLength(parsed.data.data);
+    }
     items.push(parsed.data);
     totalValidItemBytes += itemBytes;
     maxValidItemBytes = Math.max(maxValidItemBytes, itemBytes);

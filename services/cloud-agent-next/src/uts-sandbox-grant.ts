@@ -97,6 +97,58 @@ async function readState(storage: Storage): Promise<State> {
   return parsed.success ? parsed.data : EMPTY;
 }
 
+export const SANDBOX_TOKEN_CACHE_MAX_ENTRIES = 16;
+export const SANDBOX_TOKEN_RENEW_BEFORE_MS = 60_000;
+export const RETIRE_CONCURRENCY = 4;
+
+type CachedSandboxToken = {
+  token: string;
+  grantId: string;
+  authorizationId: string;
+  allocationId: string;
+  scope: string;
+  renewAt: number;
+};
+
+type SandboxTokenCache = {
+  generation: number;
+  entries: Map<string, CachedSandboxToken>;
+};
+
+/**
+ * Minted tokens live only in memory per Durable Object storage instance. A WeakMap keeps the
+ * cache scoped to the storage that owns the grant, never persisting a token to Durable Object
+ * storage. Invalidation bumps `generation` so a mint that was already in flight cannot repopulate
+ * a stale token after a denial, grant replacement, or stop.
+ */
+const sandboxTokenCaches = new WeakMap<Storage, SandboxTokenCache>();
+
+function tokenCache(storage: Storage): SandboxTokenCache {
+  let cache = sandboxTokenCaches.get(storage);
+  if (cache === undefined) {
+    cache = { generation: 0, entries: new Map() };
+    sandboxTokenCaches.set(storage, cache);
+  }
+  return cache;
+}
+
+function invalidateCachedTokens(storage: Storage): void {
+  const cache = tokenCache(storage);
+  cache.generation += 1;
+  cache.entries.clear();
+}
+
+function cacheToken(storage: Storage, key: string, entry: CachedSandboxToken): void {
+  const cache = tokenCache(storage);
+  cache.entries.delete(key);
+  cache.entries.set(key, entry);
+  while (cache.entries.size > SANDBOX_TOKEN_CACHE_MAX_ENTRIES) {
+    const oldest = cache.entries.keys().next().value;
+    if (oldest === undefined) break;
+    cache.entries.delete(oldest);
+  }
+}
+
 const GRANT_DENIALS: ReadonlySet<string> = new Set(SANDBOX_GRANT_DENIALS);
 function isGrantDenial(description: string | null): boolean {
   return description !== null && GRANT_DENIALS.has(description);
@@ -214,6 +266,7 @@ export async function admitSandboxGrant(input: {
       grantId: null,
       expiresAt: null,
     };
+    invalidateCachedTokens(input.storage);
     state = {
       ...state,
       generation: state.generation + 1,
@@ -228,6 +281,7 @@ export async function admitSandboxGrant(input: {
   if (outcome === 'unavailable') return 'unavailable';
   if (outcome === 'refused') {
     // The key serves no more, but only a confirmed end lets go of it.
+    invalidateCachedTokens(input.storage);
     await input.storage.put(UTS_SANDBOX_GRANT_KEY, {
       ...state,
       current: null,
@@ -271,17 +325,53 @@ export async function mintSandboxGrantToken(input: {
     held.expiresAt <= now
   )
     return null;
+  const grantId = held.grantId;
+  const expiresAt = held.expiresAt;
+  const delegationExpiresAt = Date.parse(authorization.delegationExpiresAt);
+  const cache = tokenCache(input.storage);
+  const cacheKey = `${grantId}:${input.scope}`;
+  const cached = cache.entries.get(cacheKey);
+  if (
+    cached !== undefined &&
+    cached.grantId === grantId &&
+    cached.authorizationId === authorization.id &&
+    cached.allocationId === input.allocationId &&
+    cached.scope === input.scope
+  ) {
+    if (cached.renewAt > now) return cached.token;
+    cache.entries.delete(cacheKey);
+  }
+  const generation = cache.generation;
   const answer = await requestUtsLocalCredential(
     input.env,
     UTS_SANDBOX_TOKEN_PATH,
     UTS_SANDBOX_TOKEN_MINT_SCOPE,
-    { grant_id: held.grantId, scope: input.scope },
+    { grant_id: grantId, scope: input.scope },
     input.ctx
   );
-  if (answer.status === 'denied') return null;
+  if (answer.status === 'denied') {
+    invalidateCachedTokens(input.storage);
+    return null;
+  }
   if (answer.status !== 'ok') throw new Error('Sandbox grant mint unavailable');
   const minted = SandboxTokenResponseSchema.safeParse(answer.body);
-  if (!minted.success || minted.data.scope !== input.scope) return null;
+  if (!minted.success || minted.data.scope !== input.scope) {
+    invalidateCachedTokens(input.storage);
+    return null;
+  }
+  const renewAt =
+    Math.min(now + minted.data.expires_in * 1000, expiresAt, delegationExpiresAt) -
+    SANDBOX_TOKEN_RENEW_BEFORE_MS;
+  if (generation === cache.generation && renewAt > now) {
+    cacheToken(input.storage, cacheKey, {
+      token: minted.data.access_token,
+      grantId,
+      authorizationId: authorization.id,
+      allocationId: input.allocationId,
+      scope: input.scope,
+      renewAt,
+    });
+  }
   return minted.data.access_token;
 }
 
@@ -300,6 +390,7 @@ export async function retireSandboxGrants(input: {
   const now = input.now ?? Date.now();
   let state = await readState(input.storage);
   if (input.all && state.current !== null) {
+    invalidateCachedTokens(input.storage);
     state = { ...state, current: null, retiring: [...state.retiring, state.current], retryAt: now };
     await input.storage.put(UTS_SANDBOX_GRANT_KEY, state);
   }
@@ -326,57 +417,103 @@ export async function retireSandboxGrants(input: {
       ? Math.ceil(Math.min(Math.max(retryAfterMs, 0), MAX_RETRY_MS))
       : 0;
   const scheduledRetryAt = (delayMs: number) => now + Math.max(delayMs, boundedRetryAfterMs());
+  const persist = async (value: State) => {
+    await input.storage.put(UTS_SANDBOX_GRANT_KEY, value);
+    state = value;
+  };
+  const sameEnds = (a: readonly Binding[], b: readonly Binding[]) =>
+    a.length === b.length && a.every((binding, index) => binding === b[index]);
   try {
-    for (let index = 0; index < queued.length; index++) {
+    let index = 0;
+    while (index < queued.length) {
       if (budget.signal.aborted) {
         left.push(...queued.slice(index));
         break;
       }
-      const binding = queued[index];
+      const batch = queued.slice(index, index + RETIRE_CONCURRENCY);
+      index += batch.length;
       // The end names the reserved key and binding, so it also retires a key whose issue answer was
       // lost or never written: UTS refuses any later issue for it.
-      const answer = await requestUtsLocalCredential(
-        input.env,
-        UTS_SANDBOX_GRANT_PATH,
-        UTS_SANDBOX_GRANT_ISSUE_SCOPE,
-        {
-          session_id: binding.sessionKey,
-          authorization_id: binding.authorizationId,
-          allocation_id: binding.allocationId,
-        } satisfies SandboxGrantEndRequest,
-        input.ctx,
-        'DELETE',
-        { signal: budget.signal }
+      const outcomes = await Promise.allSettled(
+        batch.map(binding =>
+          requestUtsLocalCredential(
+            input.env,
+            UTS_SANDBOX_GRANT_PATH,
+            UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+            {
+              session_id: binding.sessionKey,
+              authorization_id: binding.authorizationId,
+              allocation_id: binding.allocationId,
+            } satisfies SandboxGrantEndRequest,
+            input.ctx,
+            'DELETE',
+            { signal: budget.signal }
+          )
+        )
       );
-      if (answer.status === 'ok') {
-        progress = true;
-        const remaining = [...left, ...queued.slice(index + 1)];
+      const failed: Binding[] = [];
+      const rejections: unknown[] = [];
+      let batchProgress = false;
+      let batchUnavailable = false;
+      for (let position = 0; position < batch.length; position++) {
+        const binding = batch[position];
+        const outcome = outcomes[position];
+        if (outcome.status === 'rejected') {
+          failed.push(binding);
+          rejections.push(outcome.reason);
+          continue;
+        }
+        const answer = outcome.value;
+        if (answer.status === 'ok') {
+          // Only 204 confirms the key is retired. Every refusal, the caller's or the issuer's,
+          // keeps the end queued for a retry.
+          batchProgress = true;
+          progress = true;
+          continue;
+        }
+        if (answer.retryAfterMs !== undefined) {
+          retryAfterMs =
+            retryAfterMs === undefined
+              ? answer.retryAfterMs
+              : Math.max(retryAfterMs, answer.retryAfterMs);
+        }
+        failed.push(binding);
+        if (answer.status === 'unavailable') batchUnavailable = true;
+      }
+      left.push(...failed);
+      if (batchUnavailable || rejections.length > 0) left.push(...queued.slice(index));
+
+      if (rejections.length > 0) {
+        // A rejected binding in a batch where another end was confirmed must persist the confirmed
+        // progress before propagating the failure, so a replay never re-ends it.
+        if (batchProgress) {
+          await persist({
+            ...state,
+            retiring: left,
+            retryAt: left.length === 0 ? null : scheduledRetryAt(RETRY_MS),
+            retryFailures: 0,
+          });
+        }
+        throw rejections[0];
+      }
+      // An unavailable upstream cannot answer the rest of the backlog either: stop dispatching
+      // further batches, keep every unconfirmed end, and schedule the retry once at the end.
+      if (batchUnavailable) break;
+      if (batchProgress) {
+        const remaining = [...left, ...queued.slice(index)];
+        if (remaining.length === 0) {
+          await persist({ ...state, retiring: [], retryAt: null, retryFailures: 0 });
+          return null;
+        }
         const checkpoint: State = {
           ...state,
           retiring: remaining,
-          retryAt: remaining.length === 0 ? null : scheduledRetryAt(RETRY_MS),
+          retryAt: scheduledRetryAt(RETRY_MS),
           retryFailures: 0,
         };
-        await input.storage.put(UTS_SANDBOX_GRANT_KEY, checkpoint);
-        state = checkpoint;
-        if (remaining.length === 0) return null;
-        continue;
+        await persist(checkpoint);
+        if (index >= queued.length) return checkpoint.retryAt;
       }
-      if (answer.retryAfterMs !== undefined) {
-        retryAfterMs =
-          retryAfterMs === undefined
-            ? answer.retryAfterMs
-            : Math.max(retryAfterMs, answer.retryAfterMs);
-      }
-      // An unavailable upstream cannot answer the rest of the backlog either: stop the pass at
-      // once and keep the failed binding plus every unattempted one for the next retry.
-      if (answer.status === 'unavailable') {
-        left.push(binding, ...queued.slice(index + 1));
-        break;
-      }
-      // Only 204 confirms the key is retired. Every refusal, the caller's or the issuer's, keeps the
-      // end queued for a retry.
-      left.push(binding);
     }
   } finally {
     if (timer !== undefined) clearTimeout(timer);
@@ -384,12 +521,17 @@ export async function retireSandboxGrants(input: {
   const failures = progress ? 0 : (state.retryFailures ?? 0) + 1;
   const backoffMs = progress ? RETRY_MS : retryDelayMs(failures);
   const retryAt = scheduledRetryAt(backoffMs);
-  await input.storage.put(UTS_SANDBOX_GRANT_KEY, {
+  const finalState: State = {
     ...state,
     retiring: left,
     retryAt,
     retryFailures: failures,
-  });
+  };
+  const alreadyPersisted =
+    state.retryAt === retryAt &&
+    (state.retryFailures ?? 0) === failures &&
+    sameEnds(state.retiring, left);
+  if (!alreadyPersisted) await input.storage.put(UTS_SANDBOX_GRANT_KEY, finalState);
   return retryAt;
 }
 
@@ -449,6 +591,7 @@ export async function sandboxStateAfterStop(
     retires = state.current?.attemptId === namedAttemptId;
   }
   if (!closes && !retires) return null;
+  if (retires) invalidateCachedTokens(storage);
   return {
     key: UTS_SANDBOX_GRANT_KEY,
     value: {

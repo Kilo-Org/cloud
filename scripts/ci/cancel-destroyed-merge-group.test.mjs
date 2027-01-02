@@ -60,7 +60,7 @@ test('cancel-destroyed-merge-group workflow contract and ci-wiring registration'
   assert.equal(job['timeout-minutes'], 5);
   assert.equal(
     job['runs-on'],
-    "${{ github.event_name == 'merge_group' && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}"
+    "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}"
   );
   assert.equal(job.steps.length, 1);
   const step = job.steps[0];

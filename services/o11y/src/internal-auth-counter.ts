@@ -2,6 +2,7 @@ import * as auth from '@kilocode/worker-utils/internal-auth-observation';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 import { readO11yAnalyticsToken, type O11ySecretsEnv } from './secrets';
+import { safeErrorClass } from './error-class';
 
 /**
  * Item 9 of the secrets design (section 9.4), read side. `notifications` and `usage-ingest` also
@@ -77,29 +78,6 @@ function log(event: string, fields: Record<string, unknown>): void {
 }
 
 /**
- * Error names known to come from the runtime, the platform and this Worker's secret readers.
- * Any other name is replaced: a caught error can carry request data in an invented name.
- */
-const SAFE_ERROR_CLASSES = [
-  'Error',
-  'TypeError',
-  'RangeError',
-  'SyntaxError',
-  'ReferenceError',
-  'AbortError',
-  'TimeoutError',
-  'SecretNotConfiguredError',
-  'SecretUnavailableError',
-] as const;
-
-/** A fixed label for a caught value; a message, stack or name can quote request data. */
-function errorClassName(error: unknown): string {
-  if (!(error instanceof Error)) return 'non_error';
-  const safeClass = SAFE_ERROR_CLASSES.find(className => className === error.name);
-  return safeClass ?? 'Error';
-}
-
-/**
  * Reads one closed window from Analytics Engine and writes one `kilo_internal_auth` line per row.
  * Never throws: a failure is reported as one fixed line and the cron continues.
  */
@@ -115,7 +93,7 @@ export async function summarizeInternalAuthCounter(
   } catch (error) {
     log('o11y_internal_auth_summary_failed', {
       reason: 'token',
-      errorClass: errorClassName(error),
+      errorClass: safeErrorClass(error, 'non_error'),
     });
     return;
   }
@@ -128,7 +106,7 @@ export async function summarizeInternalAuthCounter(
   } catch (error) {
     log('o11y_internal_auth_summary_failed', {
       reason: 'fetch',
-      errorClass: errorClassName(error),
+      errorClass: safeErrorClass(error, 'non_error'),
     });
     return;
   }
@@ -147,7 +125,7 @@ export async function summarizeInternalAuthCounter(
   } catch (error) {
     log('o11y_internal_auth_summary_failed', {
       reason: error instanceof SyntaxError ? 'shape' : 'fetch',
-      errorClass: errorClassName(error),
+      errorClass: safeErrorClass(error, 'non_error'),
     });
     return;
   }

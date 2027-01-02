@@ -189,7 +189,7 @@ retries instead of discarding usage.
 
 The shared helper makes one attempt with a 160-second timeout. HTTP 200
 `not_recorded`, malformed or mismatched acknowledgements, redirects, and transport
-failures are unavailable outcomes. Responses are limited to 4 KiB; helper logs
+failures are unavailable outcomes. Responses are limited to 16 KiB; helper logs
 contain only the usage ID, the usage kind for tagged writes, categorical outcome or
 HTTP status, and for a caught transport, parse or stream failure its error name
 (never its message). An unread error body is released; if that release fails, the
@@ -448,7 +448,7 @@ the invocation after all sibling processing and dispositions settle; other
 unavailable/configuration failures do not newly trigger that feedback.
 
 Fast retry requires a positively recognized admission 429. Under the existing
-160-second HTTP timeout, the shared writer client reads at most 4096 bytes and
+160-second HTTP timeout, the shared writer client reads at most 16,384 bytes and
 requires valid UTF-8/JSON with exactly `error: 'Usage writer overloaded'` and reason
 `queue_limit`, `pool_waiting`, or `pool_busy`. Unknown fields/reasons, generic 429,
 HTML, malformed/oversized/truncated bodies and body timeouts remain generic 429
@@ -1080,8 +1080,9 @@ explicit `jurisdiction: "eu"`, and verifies/reuses existing EU resources. It kee
 the selected DLQ at maximum message retention ([Retention](#retention)).
 Unknown jurisdiction or lookup/API errors stop deployment. Both consumer upload
 attempts disable Wrangler's global auto-provisioning for EU selections. Production uses its
-direct Frankfurt writer. The preparation step also detaches the obsolete
-environment consumer before Wrangler attaches the selected source; it preserves both queue pairs.
+direct Frankfurt writer. When the config does not declare the hedge queue, the
+preparation step also detaches the obsolete environment consumer before Wrangler attaches the
+selected source; it preserves both queue pairs.
 See [deployment-driven cutover and routing rollback](eu-queues.md).
 Production uses its EU pair with batch32/parallelism2/cap225 and the existing retry policy.
 Historical global production revisions retain normal provisioning; see the helper capability notes in [EU setup](eu-queues.md).

@@ -137,6 +137,92 @@ describe('passkey sign-in', () => {
     ]);
   });
 
+  it.each([
+    ['omitted', undefined],
+    ['null', null],
+    ['empty', ''],
+  ] as const)(
+    'signs in a discoverable assertion when userHandle is %s',
+    async (_name, userHandle) => {
+      const assertion = await assertionOf();
+      const response = {
+        ...assertion.response,
+        response: { ...assertion.response.response } as {
+          clientDataJSON: string;
+          authenticatorData: string;
+          signature: string;
+          userHandle?: unknown;
+        },
+      };
+      if (userHandle === undefined) {
+        delete response.response.userHandle;
+      } else {
+        response.response.userHandle = userHandle;
+      }
+      const store = fakeSignIn({
+        readAssertion: async () => ({
+          outcome: 'ok',
+          passkeyId: crypto.randomUUID(),
+          accountId: 'account-1',
+          publicKey: assertion.publicKey,
+          signCount: 0n,
+          userHandle: assertion.userHandle,
+          transports: [],
+          backupEligible: true,
+        }),
+        completeSignIn: async () => ({
+          outcome: 'signed_in',
+          session: {
+            sessionId: crypto.randomUUID(),
+            accountId: 'account-1',
+            authTime: new Date(),
+            amr: ['passkey'],
+          },
+        }),
+      });
+      const result = await handlePasskeyVerify(
+        pageJson('/signin/passkey/verify', { ceremony: 'sign_in', response }),
+        store.deps
+      );
+      expect(result.status).toBe(200);
+      expect(await result.json()).toEqual({ outcome: 'signed_in' });
+      expect(result.headers.get('Set-Cookie') ?? '').toContain('__Host-uts_session=');
+      expect(store.calls.map(call => call.method)).toEqual(['readAssertion', 'completeSignIn']);
+    }
+  );
+
+  it('refuses a valid assertion naming a different non-empty user handle', async () => {
+    const assertion = await assertionOf();
+    const response = {
+      ...assertion.response,
+      response: { ...assertion.response.response, userHandle: 'b3RoZXItdXNlcg' },
+    };
+    const store = fakeSignIn({
+      readAssertion: async () => ({
+        outcome: 'ok',
+        passkeyId: crypto.randomUUID(),
+        accountId: 'account-1',
+        publicKey: assertion.publicKey,
+        signCount: 0n,
+        userHandle: assertion.userHandle,
+        transports: [],
+        backupEligible: true,
+      }),
+      recordPasskeyFailure: async () => undefined,
+      completeSignIn: async () => {
+        throw new Error('completeSignIn must not be called for a mismatched user handle');
+      },
+    });
+    const result = await handlePasskeyVerify(
+      pageJson('/signin/passkey/verify', { ceremony: 'sign_in', response }),
+      store.deps
+    );
+    expect(result.status).toBe(400);
+    expect(await result.json()).toEqual({ error: 'passkey_refused' });
+    expect(result.headers.get('Set-Cookie')).toBeNull();
+    expect(store.calls.map(call => call.method)).toEqual(['readAssertion', 'recordPasskeyFailure']);
+  });
+
   it('names the verified address when the account requires SSO, and sets no session', async () => {
     const assertion = await assertionOf();
     const email = 'member@corp.example';

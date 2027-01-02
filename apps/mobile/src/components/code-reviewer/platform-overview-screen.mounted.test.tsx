@@ -14,6 +14,7 @@ import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 
 import { i18n } from '@/i18n';
 
+import { ACTION_REQUIRED_KEYS } from './action-required-keys';
 import { PlatformOverviewScreen } from './platform-overview-screen';
 import { ProviderConnectState } from './provider-connect-state';
 import { ReviewerPreferencesSection } from './reviewer-preferences-section';
@@ -77,10 +78,14 @@ const handoffUrl = vi.hoisted(() =>
     Promise.resolve('https://app.kilo.ai/app-shell/handoff?token=handoff-token')
   )
 );
+type LaunchHandlers = {
+  signal?: AbortSignal;
+  onReturn: () => Promise<void>;
+  onOpenFailure: () => void;
+};
 const launchBrowser = vi.hoisted(() =>
-  vi.fn((_url: string, _signal?: AbortSignal): Promise<unknown> => Promise.resolve())
+  vi.fn((_url: string, _handlers: LaunchHandlers): Promise<unknown> => Promise.resolve())
 );
-const lateLaunchFailure = vi.hoisted(() => vi.fn());
 const toastError = vi.hoisted(() => vi.fn());
 const announceForA11y = vi.hoisted(() => vi.fn());
 const routerPush = vi.hoisted(() => vi.fn());
@@ -176,8 +181,7 @@ vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://app.kilo.ai' }));
 vi.mock('@/lib/app-shell-handoff', () => ({ appShellHandoffUrl: handoffUrl }));
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: openExternal }));
 vi.mock('@/lib/pr-review/connect-gate-platform', () => ({
-  openAuthorizationAndWaitForReturn: launchBrowser,
-  reportLateLaunchFailure: lateLaunchFailure,
+  launchConnectGateBrowser: launchBrowser,
 }));
 vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
 vi.mock('@/lib/a11y/announce', () => ({ announceForA11y }));
@@ -476,8 +480,9 @@ beforeEach(() => {
   scrollView.mockClear();
   handoffUrl.mockClear();
   launchBrowser.mockReset();
-  launchBrowser.mockImplementation(() => Promise.resolve());
-  lateLaunchFailure.mockReset();
+  launchBrowser.mockImplementation(async (_url, handlers) => {
+    await handlers.onReturn();
+  });
   toastError.mockReset();
   announceForA11y.mockReset();
   routerPush.mockClear();
@@ -744,6 +749,28 @@ describe('PlatformOverviewScreen actionRequired banner', () => {
       expect(texts).toContain('Code Reviewer needs attention');
     }
   });
+
+  it.each(['future_reason', 'constructor', '__proto__', ''])(
+    'renders a safe attention fallback for unknown reason %s',
+    async reason => {
+      config.data = makeConfig({
+        actionRequired: { ...makeActionRequired(reason), additiveServerField: true },
+      });
+
+      const renderer = await render();
+      const texts = collectText(renderer.toJSON());
+
+      expect(texts).toContain('Code Reviewer needs attention');
+      expect(texts).toContain('Contact support');
+      if (reason !== '') {
+        expect(texts).not.toContain(reason);
+      }
+      for (const knownReason of CODE_REVIEW_ACTION_REQUIRED_REASONS) {
+        expect(texts).not.toContain(i18n.t(ACTION_REQUIRED_KEYS[knownReason].description));
+      }
+      expect(recoveryControls(renderer, 'Contact support')).toHaveLength(1);
+    }
+  );
 });
 
 describe('PlatformOverviewScreen actionRequired recovery', () => {
@@ -768,7 +795,11 @@ describe('PlatformOverviewScreen actionRequired recovery', () => {
 
     expect(handoffUrl).toHaveBeenCalledWith({ page: 'github-app' });
     expect(launchBrowser).toHaveBeenCalledWith(
-      'https://app.kilo.ai/app-shell/handoff?token=handoff-token'
+      expect.stringContaining('/app-shell/handoff'),
+      expect.objectContaining({
+        onReturn: expect.any(Function),
+        onOpenFailure: expect.any(Function),
+      })
     );
     // Returning from the browser re-reads the config, so a fixed reviewer clears the banner.
     expect(config.refetch).toHaveBeenCalledTimes(1);
@@ -783,7 +814,11 @@ describe('PlatformOverviewScreen actionRequired recovery', () => {
 
     expect(handoffUrl).toHaveBeenCalledWith({ page: 'github-app', organizationId: 'org-1' });
     expect(launchBrowser).toHaveBeenCalledWith(
-      'https://app.kilo.ai/app-shell/handoff?token=handoff-token'
+      expect.stringContaining('/app-shell/handoff'),
+      expect.objectContaining({
+        onReturn: expect.any(Function),
+        onOpenFailure: expect.any(Function),
+      })
     );
   });
 
@@ -800,9 +835,32 @@ describe('PlatformOverviewScreen actionRequired recovery', () => {
       organizationId: 'org-1',
     });
     expect(launchBrowser).toHaveBeenCalledWith(
-      'https://app.kilo.ai/app-shell/handoff?token=handoff-token'
+      expect.stringContaining('/app-shell/handoff'),
+      expect.objectContaining({
+        onReturn: expect.any(Function),
+        onOpenFailure: expect.any(Function),
+      })
     );
     expect(config.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-reads the config when the browser reports completion late', async () => {
+    config.data = makeConfig({
+      actionRequired: makeActionRequired('github_installation_required'),
+    });
+    let handlers: { onReturn: () => Promise<void> } | undefined = undefined;
+    launchBrowser.mockImplementationOnce(async (_url, given) => {
+      handlers = given;
+      await given.onReturn();
+    });
+
+    await pressRecovery('Update GitHub App');
+    expect(config.refetch).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await handlers?.onReturn();
+    });
+    expect(config.refetch).toHaveBeenCalledTimes(2);
   });
 
   it('opens the app provider-keys screen for an invalid key, without a browser', async () => {
@@ -869,6 +927,30 @@ describe('PlatformOverviewScreen actionRequired recovery', () => {
       expect(launchBrowser).not.toHaveBeenCalled();
     }
   );
+
+  it('opens support recovery without a browser for an unknown reason', async () => {
+    config.data = makeConfig({ actionRequired: makeActionRequired('future_reason') });
+
+    await pressRecovery('Contact support');
+
+    expect(openExternal).toHaveBeenCalledWith(`mailto:${SUPPORT_EMAIL}`, {
+      label: SUPPORT_EMAIL,
+    });
+    expect(launchBrowser).not.toHaveBeenCalled();
+    expect(handoffUrl).not.toHaveBeenCalled();
+  });
+
+  it('keeps the unknown-reason fallback as plain text for a member who cannot edit', async () => {
+    permission.canEdit = false;
+    config.data = makeConfig({ actionRequired: makeActionRequired('future_reason') });
+
+    const renderer = await render();
+    const texts = collectText(renderer.toJSON());
+
+    expect(texts).toContain('Code Reviewer needs attention');
+    expect(texts).toContain('Contact support');
+    expect(recoveryControls(renderer, 'Contact support')).toHaveLength(0);
+  });
 
   it('keeps the label as plain text for a member who cannot edit the config', async () => {
     permission.canEdit = false;
@@ -1117,10 +1199,10 @@ async function flushPromises(): Promise<void> {
 
 describe('ProviderConnectState lifecycle', () => {
   it('aborts the connect wait and ignores its result after unmount', async () => {
-    let resolveLaunch: ((value: unknown) => void) | undefined = undefined;
+    let resolveLaunch: (() => void) | undefined = undefined;
     launchBrowser.mockImplementationOnce(
       () =>
-        new Promise(resolve => {
+        new Promise<void>(resolve => {
           resolveLaunch = resolve;
         })
     );
@@ -1133,10 +1215,15 @@ describe('ProviderConnectState lifecycle', () => {
       await flushPromises();
     });
 
-    const signal = launchBrowser.mock.calls[0]?.[1];
+    const handlers = launchBrowser.mock.calls[0]?.[1];
+    const signal = handlers?.signal;
     expect(launchBrowser).toHaveBeenCalledWith(
-      'https://app.kilo.ai/app-shell/handoff?token=handoff-token',
-      signal
+      expect.stringContaining('/app-shell/handoff'),
+      expect.objectContaining({
+        signal,
+        onReturn: expect.any(Function),
+        onOpenFailure: expect.any(Function),
+      })
     );
     expect(signal).toBeInstanceOf(AbortSignal);
     expect(signal?.aborted).toBe(false);
@@ -1145,22 +1232,24 @@ describe('ProviderConnectState lifecycle', () => {
     expect(signal?.aborted).toBe(true);
 
     await act(async () => {
-      resolveLaunch?.({ reported: Promise.resolve(undefined), settledByLaunch: false });
+      resolveLaunch?.();
       await flushPromises();
     });
 
-    expect(lateLaunchFailure).not.toHaveBeenCalled();
     expect(onConnected).not.toHaveBeenCalled();
     expect(toastError).not.toHaveBeenCalled();
     expect(announceForA11y).not.toHaveBeenCalled();
   });
 
   it('aborts the prior attempt when a retry starts a new wait', async () => {
-    const pending: { signal: AbortSignal | undefined; resolve: (value: unknown) => void }[] = [];
+    const pending: {
+      signal: AbortSignal | undefined;
+      resolve: (value: undefined) => void;
+    }[] = [];
     launchBrowser.mockImplementation(
-      (_url, signal) =>
+      (_url, handlers) =>
         new Promise(resolve => {
-          pending.push({ signal, resolve });
+          pending.push({ signal: handlers.signal, resolve });
         })
     );
     const onConnected = vi.fn(() => Promise.resolve());
@@ -1186,20 +1275,22 @@ describe('ProviderConnectState lifecycle', () => {
     expect(secondSignal?.aborted).toBe(false);
 
     await act(async () => {
-      pending[0]?.resolve({ reported: Promise.resolve(undefined), settledByLaunch: false });
+      pending[0]?.resolve(undefined);
       await flushPromises();
     });
 
-    expect(lateLaunchFailure).not.toHaveBeenCalled();
     expect(onConnected).not.toHaveBeenCalled();
 
     renderer.unmount();
     expect(secondSignal?.aborted).toBe(true);
   });
 
-  it('passes the attempt signal to the late-launch failure report', async () => {
-    const wait = { reported: Promise.resolve(undefined), settledByLaunch: false };
-    launchBrowser.mockImplementationOnce(() => Promise.resolve(wait));
+  it('refreshes the connection again when the browser reports completion late', async () => {
+    let handlers: { onReturn: () => Promise<void> } | undefined = undefined;
+    launchBrowser.mockImplementationOnce(async (_url, given) => {
+      handlers = given;
+      await given.onReturn();
+    });
     const onConnected = vi.fn(() => Promise.resolve());
     const renderer = await renderProviderConnect(onConnected);
     const triggerConnect = connectButtonPress(renderer);
@@ -1209,9 +1300,14 @@ describe('ProviderConnectState lifecycle', () => {
       await flushPromises();
     });
 
-    const signal = launchBrowser.mock.calls[0]?.[1];
-    expect(lateLaunchFailure).toHaveBeenCalledWith(wait, expect.objectContaining({ signal }));
     expect(onConnected).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await handlers?.onReturn();
+      await flushPromises();
+    });
+
+    expect(onConnected).toHaveBeenCalledTimes(2);
     renderer.unmount();
   });
 
@@ -1235,15 +1331,12 @@ describe('ProviderConnectState lifecycle', () => {
     renderer.unmount();
   });
 
-  it('shows and announces the translated error reported after the launch wait ended', async () => {
-    const wait = { reported: Promise.resolve(undefined), settledByLaunch: false };
-    const failure: { onFailure?: () => void } = {};
-    lateLaunchFailure.mockImplementationOnce(
-      (_wait: unknown, options: { onFailure: () => void }) => {
-        failure.onFailure = options.onFailure;
-      }
-    );
-    launchBrowser.mockImplementationOnce(() => Promise.resolve(wait));
+  it('shows and announces the translated error when the browser fails to open', async () => {
+    const handlers: { current?: { onOpenFailure: () => void } } = {};
+    launchBrowser.mockImplementationOnce(async (_url, given) => {
+      handlers.current = given;
+      await given.onReturn();
+    });
     const onConnected = vi.fn(() => Promise.resolve());
     const renderer = await renderProviderConnect(onConnected);
     const triggerConnect = connectButtonPress(renderer);
@@ -1253,9 +1346,8 @@ describe('ProviderConnectState lifecycle', () => {
       await flushPromises();
     });
 
-    expect(lateLaunchFailure).toHaveBeenCalledTimes(1);
     expect(onConnected).toHaveBeenCalledTimes(1);
-    failure.onFailure?.();
+    handlers.current?.onOpenFailure();
 
     const message = i18n.t('codeReviewer.providerConnect.githubError');
     expect(toastError).toHaveBeenCalledTimes(1);

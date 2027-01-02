@@ -98,8 +98,9 @@ not a terminal outcome.
   non-terminal ledger rows as `failed` (`expired_unsettled`, no outbox event).
 - User deletion: `softDeleteUser` in `apps/web/src/lib/user/index.ts` deletes
   `operation_ledgers` rows by `kilo_user_id` and `analytics_event_outbox`
-  rows by `distinct_id` **before** email anonymization (the server outbox
-  `distinct_id` is the email).
+  rows whose `distinct_id` is either the user's original email or the user's
+  ID **before** email anonymization. Outbox writers use the email, falling
+  back to the user ID when the email lookup is unavailable.
 - Events delivered directly by client SDKs (accepted-phase) follow the
   PostHog project retention policy; they carry no PII by schema.
 

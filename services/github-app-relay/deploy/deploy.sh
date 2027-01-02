@@ -482,7 +482,7 @@ REMOTE_STAGE="github-app-relay-deploy-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 ARCHIVE_NAME="${REMOTE_STAGE}.tar.gz"
 ARCHIVE_FILE="$TMP_DIR/${ARCHIVE_NAME}"
 cleanup_remote_stage() {
-  gcloud_ssh "rm -rf -- \"\$HOME/${REMOTE_STAGE}\" \"\$HOME/${ARCHIVE_NAME}\"" 1 < /dev/null || true
+  gcloud_ssh "sudo rm -rf -- \"\$HOME/${REMOTE_STAGE}\" \"\$HOME/${ARCHIVE_NAME}\"" 1 < /dev/null || true
 }
 mkdir -p "$TMP_DIR/package"
 cp "$SERVER_FILE" "$TMP_DIR/package/server.mjs"
@@ -507,6 +507,8 @@ restore_caddy() {
   if sudo test -f "$OPT_DIR/Caddyfile.previous"; then
     sudo install -m 0644 "$OPT_DIR/Caddyfile.previous" "$CADDY_DIR/Caddyfile.rollback" || return 1
     sudo mv -f "$CADDY_DIR/Caddyfile.rollback" "$CADDY_DIR/Caddyfile" || return 1
+  elif sudo test -f "$OPT_DIR/Caddyfile.was-absent"; then
+    sudo rm -f "$CADDY_DIR/Caddyfile" || return 1
   fi
   if sudo test -f "$OPT_DIR/caddy.service.previous"; then
     sudo install -m 0644 "$OPT_DIR/caddy.service.previous" "$SYSTEMD_DIR/caddy.service" || return 1
@@ -588,6 +590,12 @@ rollback_relay() {
     fi
     sudo systemctl daemon-reload || true
     sudo systemctl enable --now github-relay || true
+  elif sudo test -f "${OPT_DIR}/server.mjs.was-absent" && sudo test -f "${OPT_DIR}/github-app-relay.service.was-absent"; then
+    ROLLBACK_KIND="absent"
+    sudo systemctl disable --now github-app-relay || true
+    sudo rm -f "${SYSTEMD_DIR}/github-app-relay.service" "${OPT_DIR}/server.mjs" || true
+    sudo systemctl daemon-reload || true
+    return 0
   else
     return 1
   fi
@@ -596,31 +604,19 @@ rollback_relay() {
 EOF
 )
 
-REMOTE_APPLY_SCRIPT=$(cat <<EOF
-set -euo pipefail
-STAGE_DIR="\$HOME/${REMOTE_STAGE}"
-STAGE_ARCHIVE="\$HOME/${ARCHIVE_NAME}"
+REMOTE_COMMON_PREAMBLE=$(cat <<EOF
+STAGE_DIR="\$1"
+STAGE_ARCHIVE="\$2"
 DEPLOY_ID="${REMOTE_STAGE}"
-ATTEMPTS=${RELAY_HEALTH_ATTEMPTS}
-SLEEP_SEC=${RELAY_HEALTH_SLEEP_SECONDS}
-CURL_CONNECT_TIMEOUT=${RELAY_CURL_CONNECT_TIMEOUT}
-OPT_DIR=${RELAY_OPT_DIR}
-SYSTEMD_DIR=${RELAY_SYSTEMD_DIR}
-CADDY_DIR=${RELAY_CADDY_DIR}
+OPT_DIR="\$3"
+SYSTEMD_DIR="\$4"
+CADDY_DIR="\$5"
+ATTEMPTS="\$6"
+SLEEP_SEC="\$7"
+CURL_CONNECT_TIMEOUT="\$8"
 LEGACY_UNIT="\${SYSTEMD_DIR}/github-relay.service"
 LEGACY_BACKUP="\${OPT_DIR}/legacy-github-relay.service.backup"
 SNAPSHOT_MARKER="\${OPT_DIR}/.deploy-snapshot-id"
-
-preserve_stage=false
-cleanup_stage_on_exit() {
-  local rc=\$?
-  if [[ "\$preserve_stage" == "true" || "\$rc" -eq 255 ]]; then
-    return 0
-  fi
-  rm -rf -- "\$STAGE_DIR" "\$STAGE_ARCHIVE"
-}
-trap cleanup_stage_on_exit EXIT
-trap 'preserve_stage=true; exit 255' HUP INT TERM
 
 cleanup_stage() {
   rm -rf -- "\$STAGE_DIR" "\$STAGE_ARCHIVE"
@@ -638,10 +634,40 @@ cleanup_terminal() {
     sudo rm -f "\$SNAPSHOT_MARKER"
   fi
 }
+EOF
+)
+
+REMOTE_PRESERVE_STAGE_TRAP=$(cat <<'EOF'
+preserve_stage=false
+cleanup_stage_on_exit() {
+  local rc=$?
+  if [[ "$preserve_stage" == "true" || "$rc" -eq 255 ]]; then
+    return 0
+  fi
+  rm -rf -- "$STAGE_DIR" "$STAGE_ARCHIVE"
+}
+trap cleanup_stage_on_exit EXIT
+trap 'preserve_stage=true; exit 255' HUP INT TERM
+EOF
+)
+
+REMOTE_APPLY_SCRIPT=$(cat <<EOF
+set -euo pipefail
+remote_user="\$(id -un)"
+outer_home="\$HOME"
+outer_stage_dir="\$outer_home/${REMOTE_STAGE}"
+outer_stage_archive="\$outer_home/${ARCHIVE_NAME}"
+sudo install -d -m 0755 "${RELAY_OPT_DIR}"
+locked_script="\$(mktemp "\${TMPDIR:-/tmp}/github-app-relay-locked.XXXXXX")"
+trap 'rm -f -- "\$locked_script"' EXIT
+cat > "\$locked_script" <<'DEPLOY_LOCKED'
+set -euo pipefail
+$REMOTE_COMMON_PREAMBLE
+$REMOTE_PRESERVE_STAGE_TRAP
 
 rm -rf -- "\$STAGE_DIR"
 mkdir -m 0700 -- "\$STAGE_DIR"
-tar -xzf "\$STAGE_ARCHIVE" -C "\$STAGE_DIR"
+tar --no-same-owner -xzf "\$STAGE_ARCHIVE" -C "\$STAGE_DIR"
 cd "\$STAGE_DIR"
 sha256sum --check --strict - <<'SHA256SUMS'
 ${SUMS}
@@ -666,6 +692,8 @@ rollback() {
   if rollback_relay; then
     if [[ "\$ROLLBACK_KIND" == "legacy" ]]; then
       echo "Cutover rollback succeeded: legacy github-relay restored on \$(unit_loopback_health_url github-relay)." >&2
+    elif [[ "\$ROLLBACK_KIND" == "absent" ]]; then
+      echo "Rollback succeeded: removed first-deploy github-app-relay artifacts." >&2
     else
       echo "Rollback succeeded: previous github-app-relay is healthy on \$(unit_loopback_health_url github-app-relay)." >&2
     fi
@@ -688,12 +716,160 @@ install_atomic() {
 caddy_unit="\${SYSTEMD_DIR}/caddy.service"
 caddy_backup="\${OPT_DIR}/caddy.service.previous"
 absent="\${OPT_DIR}/caddy.service.was-absent"
+caddyfile_backup="\${OPT_DIR}/Caddyfile.previous"
+caddyfile_absent="\${OPT_DIR}/Caddyfile.was-absent"
+server_backup="\${OPT_DIR}/server.mjs.previous"
+server_absent="\${OPT_DIR}/server.mjs.was-absent"
+relay_unit_backup="\${OPT_DIR}/github-app-relay.service.previous"
+relay_unit_absent="\${OPT_DIR}/github-app-relay.service.was-absent"
+snapshot_adoption="\${OPT_DIR}/.deploy-snapshot-legacy-adoption"
+write_snapshot_marker() {
+  printf '%s\n' "\$DEPLOY_ID" | sudo tee "\${SNAPSHOT_MARKER}.tmp" >/dev/null
+  sudo mv -f "\${SNAPSHOT_MARKER}.tmp" "\$SNAPSHOT_MARKER"
+}
+write_snapshot_adoption_intent() {
+  printf '%s\n%s\n%s\n' "\$snapshot_id" "\$1" "\$2" | sudo tee "\${snapshot_adoption}.tmp" >/dev/null
+  sudo mv -f "\${snapshot_adoption}.tmp" "\$snapshot_adoption"
+}
+snapshot_marker_present=false
 snapshot_id=""
 if sudo test -f "\$SNAPSHOT_MARKER"; then
+  snapshot_marker_present=true
   snapshot_id="\$(sudo cat "\$SNAPSHOT_MARKER" 2>/dev/null || true)"
 fi
 resumed_snapshot=false
 if [[ "\$snapshot_id" == "\$DEPLOY_ID" ]]; then
+  resumed_snapshot=true
+elif [[ "\$snapshot_marker_present" == "true" ]]; then
+  # A marker from a different deploy (including an empty or truncated marker
+  # left by a crash) means live files may be half-applied. Only adopt the
+  # snapshot after confirming it contains a complete, self-consistent rollback
+  # backup set; never overwrite known-good backups with half-applied artifacts.
+  caddy_prev=false
+  caddy_absent=false
+  sudo test -f "\$caddy_backup" && caddy_prev=true
+  sudo test -f "\$absent" && caddy_absent=true
+  caddyfile_prev=false
+  caddyfile_absent_marker=false
+  sudo test -f "\$caddyfile_backup" && caddyfile_prev=true
+  sudo test -f "\$caddyfile_absent" && caddyfile_absent_marker=true
+  server_prev=false
+  sudo test -f "\$server_backup" && server_prev=true
+  server_absent_marker=false
+  sudo test -f "\$server_absent" && server_absent_marker=true
+  relay_unit_prev=false
+  sudo test -f "\$relay_unit_backup" && relay_unit_prev=true
+  relay_unit_absent_marker=false
+  sudo test -f "\$relay_unit_absent" && relay_unit_absent_marker=true
+  legacy_backup=false
+  sudo test -f "\$LEGACY_BACKUP" && legacy_backup=true
+  app_legacy_absent=false
+  if [[ "\$server_prev" != "true" && "\$relay_unit_prev" != "true" && "\$server_absent_marker" != "true" && "\$relay_unit_absent_marker" != "true" ]]; then
+    app_legacy_absent=true
+  fi
+  caddyfile_legacy_absent=false
+  if [[ "\$caddyfile_prev" != "true" && "\$caddyfile_absent_marker" != "true" ]]; then
+    caddyfile_legacy_absent=true
+  fi
+  # A legacy adoption writes its intent marker before materializing absence
+  # markers, then removes it before updating the snapshot marker. If the
+  # session was interrupted mid-adoption, the marker lets the next deploy
+  # finish the same migration instead of rejecting the partial state.
+  snapshot_adoption_resume=false
+  adoption_caddyfile_absent=false
+  adoption_app_absent=false
+  if sudo test -f "\$snapshot_adoption"; then
+    adoption_id="\$(sudo sed -n '1p' "\$snapshot_adoption" 2>/dev/null || true)"
+    adoption_caddyfile_raw="\$(sudo sed -n '2p' "\$snapshot_adoption" 2>/dev/null || true)"
+    adoption_app_raw="\$(sudo sed -n '3p' "\$snapshot_adoption" 2>/dev/null || true)"
+    if [[ "\$adoption_id" == "\$snapshot_id" &&
+      ("\$adoption_caddyfile_raw" == "true" || "\$adoption_caddyfile_raw" == "false") &&
+      ("\$adoption_app_raw" == "true" || "\$adoption_app_raw" == "false") ]]; then
+      snapshot_adoption_resume=true
+      adoption_caddyfile_absent="\$adoption_caddyfile_raw"
+      adoption_app_absent="\$adoption_app_raw"
+      caddyfile_legacy_absent="\$adoption_caddyfile_absent"
+      app_legacy_absent="\$adoption_app_absent"
+    fi
+  fi
+  app_state_valid=true
+  if [[ "\$server_prev" == "true" && "\$server_absent_marker" == "true" ]]; then
+    app_state_valid=false
+  fi
+  if [[ "\$relay_unit_prev" == "true" && "\$relay_unit_absent_marker" == "true" ]]; then
+    app_state_valid=false
+  fi
+  if [[ "\$server_prev" != "\$relay_unit_prev" || "\$server_absent_marker" != "\$relay_unit_absent_marker" ]]; then
+    app_state_valid=false
+  fi
+  if [[ "\$snapshot_adoption_resume" == "true" && "\$adoption_app_absent" == "true" ]]; then
+    # Partial app absence markers are expected while resuming adoption.
+    app_state_valid=true
+    if [[ "\$server_prev" == "true" || "\$relay_unit_prev" == "true" ]]; then
+      app_state_valid=false
+    fi
+  fi
+  new_format_markers=false
+  if [[ "\$caddyfile_absent_marker" == "true" || "\$server_absent_marker" == "true" || "\$relay_unit_absent_marker" == "true" ]]; then
+    new_format_markers=true
+  fi
+  foreign_snapshot_valid=true
+  if [[ "\$caddy_prev" == "\$caddy_absent" ]]; then
+    foreign_snapshot_valid=false
+  fi
+  if [[ "\$caddyfile_prev" == "true" && "\$caddyfile_absent_marker" == "true" ]]; then
+    foreign_snapshot_valid=false
+  fi
+  if [[ "\$snapshot_adoption_resume" == "true" && "\$adoption_caddyfile_absent" == "true" && "\$caddyfile_prev" == "true" ]]; then
+    foreign_snapshot_valid=false
+  fi
+  if [[ "\$app_state_valid" != "true" ]]; then
+    foreign_snapshot_valid=false
+  fi
+  # New-format snapshots record Caddyfile and app absence explicitly. Any
+  # new-only absence marker therefore requires the rest of the snapshot to be
+  # explicit too; a missing app/Caddyfile state is an incomplete capture.
+  if [[ "\$new_format_markers" == "true" ]]; then
+    if [[ "\$snapshot_adoption_resume" != "true" && ("\$caddyfile_legacy_absent" == "true" || "\$app_legacy_absent" == "true") ]]; then
+      foreign_snapshot_valid=false
+    fi
+  else
+    # Legacy snapshots from the previous deploy script only marked absent
+    # Caddy units. An absent /etc/caddy/Caddyfile had no marker, and an absent
+    # relay app had neither .previous nor a marker. Accept those absence states
+    # only when self-consistent with a genuine legacy snapshot:
+    # - A legacy app absence requires either a legacy github-relay backup
+    #   (first cutover) or an absent Caddyfile (blank host); otherwise it is
+    #   an incomplete capture of an existing installation.
+    # - A legacy absent Caddyfile is accepted even with app backups present
+    #   (the previous script left no marker); rollback then removes the newly
+    #   installed Caddyfile. This is intentionally indistinguishable from a
+    #   corrupt snapshot that deleted Caddyfile.previous, because the previous
+    #   script wrote no format marker.
+    if [[ "\$app_legacy_absent" == "true" && "\$legacy_backup" != "true" && "\$caddyfile_legacy_absent" != "true" ]]; then
+      foreign_snapshot_valid=false
+    fi
+  fi
+  if [[ "\$foreign_snapshot_valid" != "true" ]]; then
+    echo "::error::Existing deploy snapshot '\${snapshot_id:-<empty>}' on VM is incomplete or inconsistent; refusing to overwrite live artifacts or backups." >&2
+    cleanup_stage
+    exit 1
+  fi
+  if [[ "\$caddyfile_legacy_absent" == "true" || "\$app_legacy_absent" == "true" ]]; then
+    if [[ "\$snapshot_adoption_resume" != "true" ]]; then
+      write_snapshot_adoption_intent "\$caddyfile_legacy_absent" "\$app_legacy_absent"
+    fi
+  fi
+  if [[ "\$caddyfile_legacy_absent" == "true" ]]; then
+    sudo touch "\$caddyfile_absent"
+  fi
+  if [[ "\$app_legacy_absent" == "true" ]]; then
+    sudo touch "\$server_absent" "\$relay_unit_absent"
+  fi
+  if sudo test -f "\$snapshot_adoption"; then
+    sudo rm -f "\$snapshot_adoption"
+  fi
+  write_snapshot_marker
   resumed_snapshot=true
 fi
 # Only capture pre-deploy rollback backups once per deploy. A retry after a
@@ -707,15 +883,33 @@ if [[ "\$resumed_snapshot" != "true" ]]; then
     sudo rm -f "\$caddy_backup"
     sudo touch "\$absent"
   fi
-  backup_if_present "\${CADDY_DIR}/Caddyfile" "\${OPT_DIR}/Caddyfile.previous"
-  backup_if_present "\${OPT_DIR}/server.mjs" "\${OPT_DIR}/server.mjs.previous"
-  backup_if_present "\${SYSTEMD_DIR}/github-app-relay.service" "\${OPT_DIR}/github-app-relay.service.previous"
+  if sudo test -f "\${CADDY_DIR}/Caddyfile"; then
+    backup_if_present "\${CADDY_DIR}/Caddyfile" "\$caddyfile_backup"
+    sudo rm -f "\$caddyfile_absent"
+  else
+    sudo rm -f "\$caddyfile_backup"
+    sudo touch "\$caddyfile_absent"
+  fi
+  if sudo test -f "\${OPT_DIR}/server.mjs"; then
+    backup_if_present "\${OPT_DIR}/server.mjs" "\$server_backup"
+    sudo rm -f "\$server_absent"
+  else
+    sudo rm -f "\$server_backup"
+    sudo touch "\$server_absent"
+  fi
+  if sudo test -f "\${SYSTEMD_DIR}/github-app-relay.service"; then
+    backup_if_present "\${SYSTEMD_DIR}/github-app-relay.service" "\$relay_unit_backup"
+    sudo rm -f "\$relay_unit_absent"
+  else
+    sudo rm -f "\$relay_unit_backup"
+    sudo touch "\$relay_unit_absent"
+  fi
   if sudo test -f "\$LEGACY_UNIT"; then
     backup_if_present "\$LEGACY_UNIT" "\$LEGACY_BACKUP"
   fi
-  printf '%s\n' "\$DEPLOY_ID" | sudo tee "\$SNAPSHOT_MARKER" >/dev/null
+  write_snapshot_marker
 fi
-if ! sudo bash startup.sh --prepare-caddy || ! caddy validate --config Caddyfile --adapter caddyfile >/dev/null; then
+if ! sudo bash startup.sh --prepare-caddy < /dev/null || ! caddy validate --config Caddyfile --adapter caddyfile >/dev/null; then
   if [[ "\$resumed_snapshot" == "true" ]] && snapshot_marker_owned; then
     set +e
     rollback
@@ -730,7 +924,7 @@ fi
 # Reload cannot apply unit settings, replace the binary or evict a cached leaf.
 caddy_action=restart
 if sudo cmp -s "\$caddy_unit" "\$caddy_backup" &&
-  sudo cmp -s Caddyfile "\${OPT_DIR}/Caddyfile.previous" &&
+  sudo cmp -s Caddyfile "\$caddyfile_backup" &&
   pid="\$(systemctl show -p MainPID --value caddy)" &&
   sudo test "/proc/\$pid/exe" -ef /usr/local/bin/caddy; then
   caddy_action=reload
@@ -755,48 +949,36 @@ if ! {
 fi
 
 echo "Loopback health check passed on ${RELAY_GCP_INSTANCE}."
+DEPLOY_LOCKED
+lock_rc=0
+sudo flock -n -E 75 "${RELAY_OPT_DIR}/.deploy.lock" \
+  sudo -H -u "\$remote_user" bash "\$locked_script" "\$outer_stage_dir" "\$outer_stage_archive" \
+  "${RELAY_OPT_DIR}" "${RELAY_SYSTEMD_DIR}" "${RELAY_CADDY_DIR}" \
+  "${RELAY_HEALTH_ATTEMPTS}" "${RELAY_HEALTH_SLEEP_SECONDS}" "${RELAY_CURL_CONNECT_TIMEOUT}" \
+  < /dev/null || lock_rc=\$?
+if [[ "\$lock_rc" -eq 75 ]]; then
+  if [[ ! -e "\$outer_stage_dir" ]]; then
+    rm -f -- "\$outer_stage_archive"
+  fi
+  echo "::error::VM deploy lock is held by another deploy; no changes applied (exit 75)." >&2
+fi
+exit "\$lock_rc"
 EOF
 )
 
 REMOTE_ROLLBACK_SCRIPT=$(cat <<EOF
 set -euo pipefail
-STAGE_DIR="\$HOME/${REMOTE_STAGE}"
-STAGE_ARCHIVE="\$HOME/${ARCHIVE_NAME}"
-DEPLOY_ID="${REMOTE_STAGE}"
-ATTEMPTS=${RELAY_HEALTH_ATTEMPTS}
-SLEEP_SEC=${RELAY_HEALTH_SLEEP_SECONDS}
-CURL_CONNECT_TIMEOUT=${RELAY_CURL_CONNECT_TIMEOUT}
-OPT_DIR=${RELAY_OPT_DIR}
-SYSTEMD_DIR=${RELAY_SYSTEMD_DIR}
-CADDY_DIR=${RELAY_CADDY_DIR}
-LEGACY_UNIT="\${SYSTEMD_DIR}/github-relay.service"
-LEGACY_BACKUP="\${OPT_DIR}/legacy-github-relay.service.backup"
-SNAPSHOT_MARKER="\${OPT_DIR}/.deploy-snapshot-id"
-
-preserve_stage=false
-cleanup_stage_on_exit() {
-  local rc=\$?
-  if [[ "\$preserve_stage" == "true" || "\$rc" -eq 255 ]]; then
-    return 0
-  fi
-  rm -rf -- "\$STAGE_DIR" "\$STAGE_ARCHIVE"
-}
-trap cleanup_stage_on_exit EXIT
-trap 'preserve_stage=true; exit 255' HUP INT TERM
-
-snapshot_marker_owned() {
-  local current=""
-  if sudo test -f "\$SNAPSHOT_MARKER"; then
-    current="\$(sudo cat "\$SNAPSHOT_MARKER" 2>/dev/null || true)"
-  fi
-  [[ "\$current" == "\$DEPLOY_ID" ]]
-}
-cleanup_rollback() {
-  rm -rf -- "\$STAGE_DIR" "\$STAGE_ARCHIVE"
-  if snapshot_marker_owned; then
-    sudo rm -f "\$SNAPSHOT_MARKER"
-  fi
-}
+remote_user="\$(id -un)"
+outer_home="\$HOME"
+outer_stage_dir="\$outer_home/${REMOTE_STAGE}"
+outer_stage_archive="\$outer_home/${ARCHIVE_NAME}"
+sudo install -d -m 0755 "${RELAY_OPT_DIR}"
+locked_script="\$(mktemp "\${TMPDIR:-/tmp}/github-app-relay-locked.XXXXXX")"
+trap 'rm -f -- "\$locked_script"' EXIT
+cat > "\$locked_script" <<'DEPLOY_LOCKED'
+set -euo pipefail
+$REMOTE_COMMON_PREAMBLE
+$REMOTE_PRESERVE_STAGE_TRAP
 
 $REMOTE_ROLLBACK_HELPERS
 
@@ -806,13 +988,17 @@ if sudo test -f "\$SNAPSHOT_MARKER"; then
 fi
 if [[ "\$snapshot_id" != "\$DEPLOY_ID" ]]; then
   echo "No matching deploy snapshot (\$DEPLOY_ID) on VM; skipping rollback." >&2
-  rm -rf -- "\$STAGE_DIR" "\$STAGE_ARCHIVE"
+  cleanup_stage
   exit 0
 fi
 
 if rollback_relay; then
-  echo "External-check rollback restored healthy loopback /healthz (\$ROLLBACK_TARGET)." >&2
-  cleanup_rollback
+  if [[ "\$ROLLBACK_KIND" == "absent" ]]; then
+    echo "External-check rollback removed first-deploy github-app-relay artifacts." >&2
+  else
+    echo "External-check rollback restored healthy loopback /healthz (\$ROLLBACK_TARGET)." >&2
+  fi
+  cleanup_terminal
   exit 0
 fi
 if [[ -z "\$ROLLBACK_KIND" ]]; then
@@ -820,32 +1006,38 @@ if [[ -z "\$ROLLBACK_KIND" ]]; then
 else
   echo "::error::External-check rollback failed to restore a healthy loopback /healthz." >&2
 fi
-cleanup_rollback
+cleanup_terminal
 exit 1
+DEPLOY_LOCKED
+lock_rc=0
+sudo flock -n -E 75 "${RELAY_OPT_DIR}/.deploy.lock" \
+  sudo -H -u "\$remote_user" bash "\$locked_script" "\$outer_stage_dir" "\$outer_stage_archive" \
+  "${RELAY_OPT_DIR}" "${RELAY_SYSTEMD_DIR}" "${RELAY_CADDY_DIR}" \
+  "${RELAY_HEALTH_ATTEMPTS}" "${RELAY_HEALTH_SLEEP_SECONDS}" "${RELAY_CURL_CONNECT_TIMEOUT}" \
+  < /dev/null || lock_rc=\$?
+if [[ "\$lock_rc" -eq 75 ]]; then
+  if [[ ! -e "\$outer_stage_dir" ]]; then
+    rm -f -- "\$outer_stage_archive"
+  fi
+  echo "::error::VM deploy lock is held by another deploy; rollback not run (exit 75)." >&2
+fi
+exit "\$lock_rc"
 EOF
 )
 
 REMOTE_FINALIZE_LEGACY_SCRIPT=$(cat <<EOF
 set -euo pipefail
-STAGE_DIR="\$HOME/${REMOTE_STAGE}"
-STAGE_ARCHIVE="\$HOME/${ARCHIVE_NAME}"
-DEPLOY_ID="${REMOTE_STAGE}"
-OPT_DIR=${RELAY_OPT_DIR}
-LEGACY_UNIT="${RELAY_SYSTEMD_DIR}/github-relay.service"
-LEGACY_BACKUP="${RELAY_OPT_DIR}/legacy-github-relay.service.backup"
-SNAPSHOT_MARKER="\${OPT_DIR}/.deploy-snapshot-id"
-cleanup_stage() {
-  rm -rf -- "\$STAGE_DIR" "\$STAGE_ARCHIVE"
-}
+remote_user="\$(id -un)"
+outer_home="\$HOME"
+outer_stage_dir="\$outer_home/${REMOTE_STAGE}"
+outer_stage_archive="\$outer_home/${ARCHIVE_NAME}"
+sudo install -d -m 0755 "${RELAY_OPT_DIR}"
+locked_script="\$(mktemp "\${TMPDIR:-/tmp}/github-app-relay-locked.XXXXXX")"
+trap 'rm -f -- "\$locked_script"' EXIT
+cat > "\$locked_script" <<'DEPLOY_LOCKED'
+set -euo pipefail
+$REMOTE_COMMON_PREAMBLE
 trap cleanup_stage EXIT
-
-snapshot_marker_owned() {
-  local current=""
-  if sudo test -f "\$SNAPSHOT_MARKER"; then
-    current="\$(sudo cat "\$SNAPSHOT_MARKER" 2>/dev/null || true)"
-  fi
-  [[ "\$current" == "\$DEPLOY_ID" ]]
-}
 
 if ! snapshot_marker_owned; then
   echo "Deploy snapshot marker no longer matches (\$DEPLOY_ID); skipping legacy unit cleanup." >&2
@@ -859,6 +1051,9 @@ if sudo test -f "\$LEGACY_UNIT"; then
   sudo rm -f "\$LEGACY_UNIT"
   removed=true
 fi
+if snapshot_marker_owned; then
+  sudo rm -f "\$SNAPSHOT_MARKER"
+fi
 if sudo test -f "\$LEGACY_BACKUP"; then
   sudo rm -f "\$LEGACY_BACKUP"
 fi
@@ -866,10 +1061,21 @@ if [[ "\$removed" == "true" ]]; then
   sudo systemctl daemon-reload
   echo "Removed retired legacy github-relay.service unit."
 fi
-if snapshot_marker_owned; then
-  sudo rm -f "\$SNAPSHOT_MARKER"
-fi
 cleanup_stage
+DEPLOY_LOCKED
+lock_rc=0
+sudo flock -n -E 75 "${RELAY_OPT_DIR}/.deploy.lock" \
+  sudo -H -u "\$remote_user" bash "\$locked_script" "\$outer_stage_dir" "\$outer_stage_archive" \
+  "${RELAY_OPT_DIR}" "${RELAY_SYSTEMD_DIR}" "${RELAY_CADDY_DIR}" \
+  "${RELAY_HEALTH_ATTEMPTS}" "${RELAY_HEALTH_SLEEP_SECONDS}" "${RELAY_CURL_CONNECT_TIMEOUT}" \
+  < /dev/null || lock_rc=\$?
+if [[ "\$lock_rc" -eq 75 ]]; then
+  if [[ ! -e "\$outer_stage_dir" ]]; then
+    rm -f -- "\$outer_stage_archive"
+  fi
+  echo "::error::VM deploy lock is held by another deploy; legacy cleanup skipped (exit 75)." >&2
+fi
+exit "\$lock_rc"
 EOF
 )
 
@@ -878,12 +1084,14 @@ apply_rc=0
 gcloud_ssh "$REMOTE_APPLY_SCRIPT" < /dev/null || apply_rc=$?
 if [[ "$apply_rc" -eq 255 ]]; then
   echo "::error::SSH transport failed during apply on ${RELAY_GCP_INSTANCE} (exit 255); attempting guarded rollback..." >&2
-  gcloud_ssh "$REMOTE_ROLLBACK_SCRIPT" < /dev/null || true
-  cleanup_remote_stage
+  rollback_rc=0
+  gcloud_ssh "$REMOTE_ROLLBACK_SCRIPT" < /dev/null || rollback_rc=$?
+  if [[ "$rollback_rc" -eq 255 ]]; then
+    cleanup_remote_stage
+  fi
   exit 1
 fi
 if [[ "$apply_rc" -ne 0 ]]; then
-  cleanup_remote_stage
   exit "$apply_rc"
 fi
 
@@ -903,14 +1111,21 @@ done
 
 if [[ "$external_ok" != "true" ]]; then
   echo "::error::External verification failed (healthz='${health_body:-}', refusal_code='${refusal_code:-}'); rolling back..." >&2
-  gcloud_ssh "$REMOTE_ROLLBACK_SCRIPT" < /dev/null || true
-  cleanup_remote_stage
+  rollback_rc=0
+  gcloud_ssh "$REMOTE_ROLLBACK_SCRIPT" < /dev/null || rollback_rc=$?
+  if [[ "$rollback_rc" -eq 255 ]]; then
+    cleanup_remote_stage
+  fi
   exit 1
 fi
 
 # Only remove the retired legacy github-relay unit after external HTTPS is verified.
-if ! gcloud_ssh "$REMOTE_FINALIZE_LEGACY_SCRIPT" < /dev/null; then
-  cleanup_remote_stage
+finalize_rc=0
+gcloud_ssh "$REMOTE_FINALIZE_LEGACY_SCRIPT" < /dev/null || finalize_rc=$?
+if [[ "$finalize_rc" -ne 0 ]]; then
+  if [[ "$finalize_rc" -eq 255 ]]; then
+    cleanup_remote_stage
+  fi
   exit 1
 fi
 

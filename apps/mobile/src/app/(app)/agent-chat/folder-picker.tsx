@@ -42,8 +42,9 @@ export default function FolderPickerScreen() {
   // Build the drill stack from the bridge so a reopen at a child shows the
   // child's name as the title and Back returns to its parent, while a reopen
   // at launch stays a single frame (Back hidden). The CLI returns each entry's
-  // `path` as a POSIX-relative path whose last segment is its `name`, so the
-  // segment is the correct frame title.
+  // `path` relative to the launch directory, whose last segment is its `name`;
+  // a Windows CLI may use `\` separators, so the SDK accepts `/` or `\`. The
+  // last segment is the correct frame title.
   const [stack, setStack] = useState<NavFrame[]>(() => {
     if (!bridge) {
       return [];
@@ -59,14 +60,33 @@ export default function FolderPickerScreen() {
     return frames;
   });
   const { state, list } = useListDirectories(bridge?.connectionId ?? null);
+  // Mirrors the stack synchronously so rapid Back presses each pop one frame.
+  const stackRef = useRef(stack);
+  stackRef.current = stack;
+  const currentPath = stack.at(-1)?.path;
 
-  // List the launch (or last confirmed) path once on mount. `bridge` and
-  // `list` are both stable for this screen's lifetime, so this runs once.
+  // The drill stack's top frame is the single source of truth for the listed
+  // path. Mount lists the initial frame once; navigation lists the new top
+  // frame in the same batch as the stack so a cached parent renders ready on
+  // the first commit instead of flashing a skeleton frame.
   useEffect(() => {
-    if (bridge) {
-      list(bridge.currentPath);
+    const path = stackRef.current.at(-1)?.path;
+    if (path !== undefined) {
+      list(path);
     }
-  }, [bridge, list]);
+  }, [list]);
+
+  const showPath = useCallback(
+    (next: NavFrame[]) => {
+      stackRef.current = next;
+      setStack(next);
+      const path = next.at(-1)?.path;
+      if (path !== undefined) {
+        list(path);
+      }
+    },
+    [list]
+  );
 
   const closePicker = useCallback(() => {
     router.back();
@@ -86,26 +106,21 @@ export default function FolderPickerScreen() {
 
   const openChild = useCallback(
     (child: DirectoryEntry) => {
-      setStack(prev => [...prev, { path: child.path, title: child.name }]);
-      list(child.path);
+      showPath([...stackRef.current, { path: child.path, title: child.name }]);
     },
-    [list]
+    [showPath]
   );
 
   // One drill step shared by the in-sheet Back control and the hardware Back
   // listener: pops the deepest frame and restores the cached parent listing.
   // Returns whether a frame was popped (the sheet stays open).
   const goBack = useCallback((): boolean => {
-    const parent = stack.at(-2);
-    setStack(prev => (prev.length > 1 ? prev.slice(0, -1) : prev));
-    if (parent) {
-      // Restores the cached parent in-sheet and advances the generation so
-      // any in-flight child listing is ignored. Never `router.back`.
-      list(parent.path);
-      return true;
+    if (stackRef.current.length <= 1) {
+      return false;
     }
-    return false;
-  }, [list, stack]);
+    showPath(stackRef.current.slice(0, -1));
+    return true;
+  }, [showPath]);
 
   if (!bridge) {
     return (
@@ -122,7 +137,7 @@ export default function FolderPickerScreen() {
   const current = stack.at(-1);
   const isNested = stack.length > 1;
   const title = current?.title ?? bridge.projectName;
-  const currentState = state?.path === current?.path ? state : null;
+  const currentState = state?.path === currentPath ? state : null;
 
   const data = currentState?.phase === 'ready' ? currentState.directories : [];
   const listContentStyle = { flexGrow: 1, paddingBottom: bottom } satisfies ViewStyle;

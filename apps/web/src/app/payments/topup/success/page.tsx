@@ -39,5 +39,5 @@ export default async function TopUpSuccessPage({
     redirect(getRedirectUrl(undefined, null));
   }
 
-  return <TopUpSuccessClient returnUrl={returnUrl} initialAttempt={1} />;
+  return <TopUpSuccessClient initialAttempt={1} />;
 }

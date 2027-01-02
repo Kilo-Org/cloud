@@ -1,10 +1,25 @@
 import type { QueryClient } from '@tanstack/react-query';
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+export function readSidebarQueryRecords(
+  queryKey: readonly unknown[]
+): { options: Record<string, unknown>; input: Record<string, unknown> } | null {
+  const options = asRecord(queryKey[1]);
+  if (!options) return null;
+  const input = asRecord(options.input);
+  if (!input) return null;
+  return { options, input };
+}
+
 export function sidebarQueryInput(queryKey: readonly unknown[]) {
-  const options = queryKey[1];
-  if (!options || typeof options !== 'object' || !('input' in options)) return null;
-  const input = options.input;
-  if (!input || typeof input !== 'object') return null;
+  const records = readSidebarQueryRecords(queryKey);
+  if (!records) return null;
+  const { options, input } = records;
   return {
     organizationId: 'organizationId' in input ? input.organizationId : undefined,
     worktreeIds: 'worktreeIds' in input ? input.worktreeIds : undefined,
@@ -20,23 +35,11 @@ export type SidebarQueryScope = {
 };
 
 export function sidebarQueryScope(queryKey: readonly unknown[]): SidebarQueryScope {
-  const options = queryKey[1];
-  const optionRecord =
-    options && typeof options === 'object' && !Array.isArray(options)
-      ? (options as Record<string, unknown>)
-      : null;
-  const input = optionRecord && 'input' in optionRecord ? optionRecord.input : undefined;
-  const inputRecord =
-    input && typeof input === 'object' && !Array.isArray(input)
-      ? (input as Record<string, unknown>)
-      : null;
+  const options = asRecord(queryKey[1]);
+  const input = readSidebarQueryRecords(queryKey)?.input;
   return {
-    organizationId:
-      inputRecord && typeof inputRecord.organizationId === 'string'
-        ? inputRecord.organizationId
-        : null,
-    userId:
-      optionRecord && typeof optionRecord.userId === 'string' ? optionRecord.userId : undefined,
+    organizationId: input && typeof input.organizationId === 'string' ? input.organizationId : null,
+    userId: options && typeof options.userId === 'string' ? options.userId : undefined,
   };
 }
 

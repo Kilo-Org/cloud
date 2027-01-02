@@ -35,6 +35,7 @@ import { hashToken, verifyAnalysisCallbackAttempt } from './callback-attempt.js'
 import {
   errorChain,
   firstBoundedErrorCode,
+  firstBoundedHttpStatus,
   logger,
   sanitizedExceptionName,
   SQLSTATE_PATTERN,
@@ -228,25 +229,6 @@ function sqlstateCandidate(chain: Array<Record<string, unknown>>): string | unde
   return undefined;
 }
 
-function httpStatusFromEntry(entry: Record<string, unknown>): number | undefined {
-  const candidates = [entry.httpStatus, entry.status, entry.statusCode];
-  const response = entry.response;
-  if (response && typeof response === 'object') {
-    candidates.push((response as Record<string, unknown>).status);
-  }
-  for (const candidate of candidates) {
-    if (
-      typeof candidate === 'number' &&
-      Number.isInteger(candidate) &&
-      candidate >= 400 &&
-      candidate <= 599
-    ) {
-      return candidate;
-    }
-  }
-  return undefined;
-}
-
 function isConfigurationErrorMessage(message: unknown): boolean {
   return typeof message === 'string' && CONFIGURATION_ERROR_MESSAGES.has(message);
 }
@@ -321,10 +303,7 @@ export function classifyAnalysisCallbackError(
     return { ...classified, reason: 'timeout', retryable: true };
   }
 
-  let httpStatus: number | undefined;
-  for (const entry of chain) {
-    httpStatus ??= httpStatusFromEntry(entry);
-  }
+  const httpStatus = firstBoundedHttpStatus(chain);
   if (httpStatus !== undefined) {
     const withStatus = { ...classified, httpStatus };
     return isRetryableHttpStatus(httpStatus)

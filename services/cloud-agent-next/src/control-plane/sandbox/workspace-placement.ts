@@ -1,3 +1,4 @@
+import { withAwsSetupOwner } from '@kilocode/worker-utils/aws-onboarding';
 import {
   getAwsEc2AllocationInstanceType,
   getSandboxAllocationInstance,
@@ -5,7 +6,7 @@ import {
   normalizeSandboxAllocation,
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import type { ByocSource } from '../../byoc/owner.js';
+import { z } from 'zod';
 import {
   buildWorkspaceSandboxBillingInput,
   type SandboxBillingInput,
@@ -13,6 +14,11 @@ import {
 import type { SessionEnvironmentReference } from '../../environment-build/reference.js';
 import { sandboxProviderConfigurationSchema } from '../../sandbox-control/provider.js';
 import { SandboxProviderBindingSchema } from '../../sandbox-provider-binding.js';
+import {
+  SANDBOX_FILE_PATH_MAX_DEPTH,
+  WORKSPACE_ROOT_ALIAS,
+  parseWorkspacePath,
+} from '../../shared/control-plane-protocol.js';
 import { isRetiredSandboxProvider } from '../../shared/sandbox-provider.js';
 import {
   environmentWorkspaceDirectory,
@@ -57,25 +63,22 @@ export function workspaceDirectory(
 export function workspaceCwd(input: string | undefined, directory: string): string | undefined {
   if (input === undefined) return undefined;
   const root = directory.replace(/\/+$/, '');
-  if (input === root || input === '/workspace' || input === '/') return undefined;
+  if (input === root || input === WORKSPACE_ROOT_ALIAS || input === '/') return undefined;
   const relative =
     input.startsWith(`${root}/`) && root !== ''
       ? input.slice(root.length + 1)
-      : input.startsWith('/workspace/')
-        ? input.slice('/workspace/'.length)
+      : input.startsWith(`${WORKSPACE_ROOT_ALIAS}/`)
+        ? input.slice(WORKSPACE_ROOT_ALIAS.length + 1)
         : input;
-  const segments = relative.split('/').filter(Boolean);
-  if (
-    relative.startsWith('/') ||
-    relative.includes('\0') ||
-    relative.includes('\\') ||
-    relative.length > 1024 ||
-    segments.length > 64 ||
-    segments.some(segment => segment === '.' || segment === '..')
-  )
+  if (relative.startsWith('/')) {
     throw new Error('The working directory is outside the workspace');
-  return segments.length === 0 ? undefined : segments.join('/');
+  }
+  const parsed = parseWorkspacePath(relative, SANDBOX_FILE_PATH_MAX_DEPTH);
+  if (!parsed.ok) throw new Error('The working directory is outside the workspace');
+  return parsed.value.segments.length === 0 ? undefined : parsed.value.relative;
 }
+const legacyByocSchema = withAwsSetupOwner({ credentialId: z.uuid() });
+
 /**
  * The placement the workspace owns. Every launch path (adopt, prepare, wake,
  * status, chat) resolves it from this record and ignores a caller's selection,
@@ -128,7 +131,9 @@ export function workspacePlacementInput(
       JSON.stringify(derivedConfiguration)
   )
     throw new Error('The workspace placement configuration conflicts with its allocation');
-  const byoc = source ?? placement.byoc;
+  const legacyByoc =
+    placement.byoc === undefined ? undefined : legacyByocSchema.parse(placement.byoc);
+  const byoc = source ?? legacyByoc;
   const isolatedRepository =
     workspace.spec.repositoryPolicy === 'isolated-read-only'
       ? workspace.spec.repositories[0]
@@ -139,7 +144,7 @@ export function workspacePlacementInput(
     provider,
     ...(allocationName === undefined ? {} : { allocationName }),
     ...(sandboxKind === undefined ? {} : { sandboxKind }),
-    ...(byoc === undefined ? {} : { byoc: byoc as ByocSource }),
+    ...(byoc === undefined ? {} : { byoc }),
     configuration: derivedConfiguration,
     ...(placement.egressMode === undefined ? {} : { egressMode: placement.egressMode }),
     ...(placement.egressAllowlist === undefined

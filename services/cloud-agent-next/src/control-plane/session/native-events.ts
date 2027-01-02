@@ -1,3 +1,4 @@
+import { utf8ByteLength } from '@kilocode/app-shared/cloud-agent';
 import { autoCommitRecordSchema } from '@kilocode/worker-utils/cloud-agent-commits';
 import { getMessageItemIdentity } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
@@ -11,7 +12,6 @@ import {
   jsonStringAppendByteLength,
   MAX_INGEST_EVENT_BYTES,
   slimPersistedKilocodeEvent,
-  utf8ByteLength,
 } from '../../shared/ingest-frame.js';
 import type { StoredEvent } from '../../websocket/types.js';
 import type { SessionEventQueries } from './event-queries.js';

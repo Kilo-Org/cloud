@@ -1,6 +1,7 @@
 import { expandPlatformFilter } from '@kilocode/app-shared/platforms';
 import type { TRPCQueryKey } from '@trpc/tanstack-react-query';
 import { WORKSPACE_LIST_SEARCH_MAX_LENGTH } from '@/lib/cloud-agent/workspace-folders';
+import { readSidebarQueryRecords } from './sidebar-query-scope';
 
 export const SIDEBAR_LIST_LIMIT = 200;
 export const SIDEBAR_WORKSPACE_PAGE_LIMIT = 200;
@@ -84,10 +85,9 @@ export function sidebarScopeKey(filters: SidebarFilters, userId?: string | null)
 }
 
 export function sidebarQueryScopeKey(queryKey: readonly unknown[]): string | null {
-  const options = queryKey[1];
-  if (!options || typeof options !== 'object' || !('input' in options)) return null;
-  const input = options.input;
-  if (!input || typeof input !== 'object') return null;
+  const records = readSidebarQueryRecords(queryKey);
+  if (!records) return null;
+  const { options, input } = records;
   return JSON.stringify([
     'organizationId' in input ? (input.organizationId ?? null) : null,
     'createdOnPlatform' in input ? input.createdOnPlatform : undefined,

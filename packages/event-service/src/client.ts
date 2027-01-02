@@ -194,6 +194,7 @@ export class EventServiceClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    this.stopPing();
   }
 
   private async connectOnce(): Promise<void> {
@@ -206,6 +207,7 @@ export class EventServiceClient {
     if (this.ws) {
       const oldWs = this.ws;
       this.ws = null;
+      this.stopPing();
       oldWs.close();
     }
 

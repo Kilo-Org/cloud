@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useRef, type ComponentProps } from 'react';
+import { useMemo, type ComponentProps } from 'react';
 import type { OpenRouterPricing } from '@kilocode/db/schema-types';
 import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { getUndiscountedDisplayRates } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
@@ -19,6 +19,7 @@ import { List } from 'lucide-react';
 import { LoadingCard } from '@/components/LoadingCard';
 import { ErrorCard } from '@/components/ErrorCard';
 import { formatModelPrices } from '@/components/models/util';
+import { useDialogFocusRestoration } from '@/hooks/useDialogFocusRestoration';
 
 type AvailableModelsDialogProps = {
   open: boolean;
@@ -33,7 +34,8 @@ export function AvailableModelsDialog({
   onCloseAutoFocus,
   organizationId,
 }: AvailableModelsDialogProps) {
-  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const { onOpenAutoFocus, onCloseAutoFocus: handleCloseAutoFocus } =
+    useDialogFocusRestoration(onCloseAutoFocus);
   const {
     data: modelsData,
     isLoading,
@@ -65,20 +67,8 @@ export function AvailableModelsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className="sm:max-w-2xl"
-        onOpenAutoFocus={() => {
-          const activeElement = document.activeElement;
-          previouslyFocusedRef.current =
-            activeElement instanceof HTMLElement ? activeElement : null;
-        }}
-        onCloseAutoFocus={event => {
-          onCloseAutoFocus?.(event);
-          const previouslyFocused = previouslyFocusedRef.current;
-          previouslyFocusedRef.current = null;
-          if (event.defaultPrevented) return;
-          if (!previouslyFocused?.isConnected) return;
-          event.preventDefault();
-          previouslyFocused.focus();
-        }}
+        onOpenAutoFocus={onOpenAutoFocus}
+        onCloseAutoFocus={handleCloseAutoFocus}
       >
         <DialogHeader>
           <DialogTitle className="flex items-center space-x-2">

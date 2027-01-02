@@ -44,7 +44,7 @@ import { logger } from '../logger.js';
 import type { Env } from '../types.js';
 import type { UtsSocketRecord, UtsSocketRevocationOutcome } from '../uts-socket-revocation.js';
 import { setPreviewParentMarkers } from './socket-auth.js';
-import { gateResponseBody, previewSocketGate, relaySockets } from './websocket-bridge.js';
+import { gatePreviewResponse, previewSocketGate } from './websocket-bridge.js';
 import {
   isPreviewEnabled,
   matchPreviewHost,
@@ -59,7 +59,7 @@ import {
   PREVIEW_UNAVAILABLE_TEXT,
 } from './container-port-fetch.js';
 import { isPreviewReservedPath, previewReturnPath } from './return-path.js';
-import { previewUpstreamHost, previewUpstreamUrl } from './upstream.js';
+import { applyPreviewUpstreamHeaders, previewUpstreamUrl } from '../shared/preview-headers.js';
 import { fetchPreviewUpstream } from './upstreams.js';
 import { resolveWorkspacePreviewTarget } from './workspace-target.js';
 import {
@@ -94,24 +94,48 @@ const PREVIEW_SECRET_READ_FAILED_LOG_TAG = 'cloud_agent_preview_secret_read_fail
 
 type PreviewSecretRoute = 'entry' | 'proxy';
 
+function logPreviewSecretReadFailure(route: PreviewSecretRoute, error: unknown): void {
+  const failure = secretReadFailure(error);
+  logger
+    .withFields({
+      logTag: PREVIEW_SECRET_READ_FAILED_LOG_TAG,
+      route,
+      stage: 'secret_read',
+      secretReason: failure?.reason ?? 'unclassified',
+      retryable: failure?.retryable ?? false,
+    })
+    .error('Preview signing secret read failed');
+}
+
 function readRequiredPreviewSessionSecret(
   route: PreviewSecretRoute,
   env: Env,
   ctx?: SecretsExecutionContext
 ): Promise<string | null> {
   return readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch((error: unknown) => {
-    const failure = secretReadFailure(error);
-    logger
-      .withFields({
-        logTag: PREVIEW_SECRET_READ_FAILED_LOG_TAG,
-        route,
-        stage: 'secret_read',
-        secretReason: failure?.reason ?? 'unclassified',
-        retryable: failure?.retryable ?? false,
-      })
-      .error('Preview signing secret read failed');
+    logPreviewSecretReadFailure(route, error);
     return null;
   });
+}
+
+async function readDedicatedPreviewSessionSecret(
+  route: PreviewSecretRoute,
+  env: Env,
+  ctx?: SecretsExecutionContext
+): Promise<{ ok: true; secret: string | undefined } | { ok: false }> {
+  try {
+    return {
+      ok: true,
+      secret: await readOptionalCloudAgentNextSecret(
+        env,
+        'CLOUD_AGENT_PREVIEW_SESSION_SECRET',
+        ctx
+      ),
+    };
+  } catch (error) {
+    logPreviewSecretReadFailure(route, error);
+    return { ok: false };
+  }
 }
 
 // Bound the per-request header work before the access query and the DO calls.
@@ -733,8 +757,16 @@ async function handleEntry(
     if (!ticket.success || !claimsMatchHost(ticket.claims, match)) {
       return entryResponse(401, 'Preview ticket is missing or invalid');
     }
+    const dedicatedPreviewSessionSecret = await readDedicatedPreviewSessionSecret(
+      'entry',
+      env,
+      ctx
+    );
+    if (!dedicatedPreviewSessionSecret.ok) {
+      return entryResponse(401, 'Preview ticket is missing or invalid');
+    }
     const previewSessionSecret =
-      (await readOptionalCloudAgentNextSecret(env, 'CLOUD_AGENT_PREVIEW_SESSION_SECRET', ctx)) ??
+      dedicatedPreviewSessionSecret.secret ??
       (await readRequiredPreviewSessionSecret('entry', env, ctx));
     if (!previewSessionSecret) {
       return entryResponse(401, 'Preview ticket is missing or invalid');
@@ -841,9 +873,7 @@ function upstreamRequest(
   for (const { name, value } of forwarded) {
     headers.append(name, value);
   }
-  headers.delete('Origin');
-  headers.set('Origin', `http://localhost:${port}`);
-  headers.set('Host', previewUpstreamHost(port));
+  applyPreviewUpstreamHeaders(headers, port, 'always');
   // Every upstream reads or strips the markers before the request leaves the Worker.
   headers.set(PREVIEW_MARKER_PORT_HEADER, String(port));
   headers.set(PREVIEW_MARKER_ALLOCATION_HEADER, coordinates.allocationRef);
@@ -1014,11 +1044,17 @@ async function handleProxy(
       return 'live';
     };
   } else {
-    const [secret, previewSessionSecret] = await Promise.all([
+    const [secret, dedicatedPreviewSessionSecret] = await Promise.all([
       readRequiredPreviewSessionSecret('proxy', env, ctx),
-      readOptionalCloudAgentNextSecret(env, 'CLOUD_AGENT_PREVIEW_SESSION_SECRET', ctx),
+      readDedicatedPreviewSessionSecret('proxy', env, ctx),
     ]);
-    const session = validatePreviewSessionToken(credential, [previewSessionSecret, secret]);
+    if (!dedicatedPreviewSessionSecret.ok) {
+      return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+    }
+    const session = validatePreviewSessionToken(credential, [
+      dedicatedPreviewSessionSecret.secret,
+      secret,
+    ]);
     if (!session.success || !claimsMatchHost(session.claims, match)) {
       return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
     }
@@ -1133,41 +1169,18 @@ async function handleProxy(
     invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
   }
   const sanitized = sanitizedResponse(response, claims.port, url.origin, secure);
-  if (sanitized.webSocket === null || sanitized.webSocket === undefined) {
-    const body: ReadableStream<Uint8Array> | null = sanitized.body;
-    if (body === null || (expiresAtMs === undefined && socketCheck === undefined)) {
-      return sanitized;
-    }
-    return new Response(
-      gateResponseBody(body, {
-        expiresAtMs,
-        ...(socketCheck === undefined
-          ? {}
-          : { gate: previewSocketGate({ check: socketCheck, expiresAtMs }) }),
-      }),
-      { status: sanitized.status, headers: sanitized.headers }
-    );
-  }
-  if (socketCheck === undefined || sanitized.status !== 101) {
+  if (
+    sanitized.webSocket !== null &&
+    sanitized.webSocket !== undefined &&
+    (socketCheck === undefined || sanitized.status !== 101)
+  ) {
     return sanitized;
   }
-  const pair = new WebSocketPair();
-  relaySockets(pair[1], sanitized.webSocket, {
-    gate: previewSocketGate({ check: socketCheck, expiresAtMs }),
-    ...(expiresAtMs === undefined
+  return gatePreviewResponse(sanitized, {
+    ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
+    ...(socketCheck === undefined
       ? {}
-      : {
-          deadline: {
-            atMs: expiresAtMs,
-            closeCode: 1008,
-            reason: 'Preview session expired',
-          },
-        }),
-  });
-  return new Response(null, {
-    status: sanitized.status,
-    headers: sanitized.headers,
-    webSocket: pair[0],
+      : { gate: previewSocketGate({ check: socketCheck, expiresAtMs }) }),
   });
 }
 

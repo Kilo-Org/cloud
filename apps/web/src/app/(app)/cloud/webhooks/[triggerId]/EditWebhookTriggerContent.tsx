@@ -29,6 +29,10 @@ type EditWebhookTriggerContentProps = {
 
 const EMPTY_REPOSITORIES: RepositoryOption[] = [];
 
+function normalizeWebhookAuthHeader(header: string | undefined): string {
+  return (header ?? '').trim().toLowerCase();
+}
+
 export function EditWebhookTriggerContent({
   params,
   organizationId,
@@ -150,6 +154,9 @@ export function EditWebhookTriggerContent({
         void refetchTrigger();
       },
       onError: err => {
+        if ((err as { data?: { code?: string } }).data?.code === 'CONFLICT') {
+          void refetchTrigger();
+        }
         toast.error(`Failed to update trigger: ${err.message}`);
       },
     })
@@ -171,9 +178,30 @@ export function EditWebhookTriggerContent({
     })
   );
 
+  const triggerIsScheduled = triggerData?.activationMode === 'scheduled';
+  const triggerWebhookAuthConfigured = triggerData?.webhookAuthConfigured === true;
+  const triggerWebhookAuthHeader = triggerData?.webhookAuthHeader ?? '';
+
   // Handle form submission
   const handleSubmit = useCallback(
     async (formData: TriggerFormData) => {
+      const formWebhookAuth = formData.webhookAuth;
+      let webhookAuth: { header?: string | null; secret?: string | null } | undefined;
+      if (formWebhookAuth && !triggerIsScheduled) {
+        if (formWebhookAuth.enabled) {
+          const headerChanged =
+            normalizeWebhookAuthHeader(formWebhookAuth.header) !==
+            normalizeWebhookAuthHeader(triggerWebhookAuthHeader);
+          if (!triggerWebhookAuthConfigured || headerChanged || formWebhookAuth.secret) {
+            webhookAuth = {
+              header: formWebhookAuth.header,
+              ...(formWebhookAuth.secret ? { secret: formWebhookAuth.secret } : {}),
+            };
+          }
+        } else if (triggerWebhookAuthConfigured) {
+          webhookAuth = { header: null, secret: null };
+        }
+      }
       await updateTrigger({
         triggerId: formData.triggerId,
         cronExpression: formData.cronExpression,
@@ -190,16 +218,21 @@ export function EditWebhookTriggerContent({
         condenseOnComplete: formData.condenseOnComplete ?? null,
         skipIfRunning: formData.skipIfRunning,
         isActive: formData.isActive,
-        webhookAuth: formData.webhookAuth.enabled
-          ? {
-              header: formData.webhookAuth.header,
-              ...(formData.webhookAuth.secret ? { secret: formData.webhookAuth.secret } : {}),
-            }
-          : { header: null, secret: null },
+        expectedUpdatedAt: triggerData?.updatedAt,
+        expectedIsActive: triggerData?.isActive,
+        ...(webhookAuth !== undefined ? { webhookAuth } : {}),
         organizationId: organizationId ?? undefined,
       });
     },
-    [updateTrigger, organizationId]
+    [
+      updateTrigger,
+      organizationId,
+      triggerData?.updatedAt,
+      triggerData?.isActive,
+      triggerIsScheduled,
+      triggerWebhookAuthConfigured,
+      triggerWebhookAuthHeader,
+    ]
   );
 
   const handleSaveAndInvoke = useCallback(

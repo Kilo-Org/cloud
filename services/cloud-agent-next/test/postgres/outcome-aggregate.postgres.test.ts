@@ -1,13 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createDrizzleClient, getWorkerDb, type WorkerDb } from '@kilocode/db/client';
+import type { WorkerDb } from '@kilocode/db/client';
 import { eq } from 'drizzle-orm';
-import {
-  cli_sessions_v2,
-  cloud_agent_session_runs,
-  cloud_agent_sessions,
-  kilocode_users,
-} from '@kilocode/db/schema';
+import { cloud_agent_session_runs, cloud_agent_sessions } from '@kilocode/db/schema';
 import type { CloudAgentRunStateReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { logger } from '../../src/logger.js';
 import { createCloudAgentReportStore } from '../../src/telemetry/report-store.js';
@@ -28,6 +23,13 @@ import {
   type RuntimeHarnessBucket,
 } from '../../src/telemetry/outcome-aggregate.js';
 import { isControlSession } from '../../src/session-identity.js';
+import {
+  createTelemetryFixture,
+  uniqueKiloSessionId,
+  uniqueMessageId,
+  uniqueSessionId,
+  type TelemetryFixture,
+} from './telemetry-fixture.js';
 
 const { getPgDbMock } = vi.hoisted(() => ({ getPgDbMock: vi.fn() }));
 
@@ -37,29 +39,17 @@ const AGGREGATE_RETENTION_CUTOFF = '2026-01-01T00:00:00.000Z';
 const WINDOW_BASE = Date.UTC(2026, 1, 1, 0, 0, 0, 0);
 
 let windowOffsetMinutes = 0;
-let connectionString: string;
-let reader: WorkerDb;
-let writer: ReturnType<typeof createDrizzleClient>;
+const fixture = createTelemetryFixture();
+let reader: TelemetryFixture['reader'];
+let writer: TelemetryFixture['writer'];
 let store: ReturnType<typeof createCloudAgentReportStore>;
 let writerStore: ReturnType<typeof createCloudAgentReportStore>;
-let originUserId: string;
-const trackedSessionIds: string[] = [];
-
-function requirePostgresUrl(): string {
-  const url = process.env.POSTGRES_URL;
-  if (!url) throw new Error('Set POSTGRES_URL to a migrated test database');
-  return url;
-}
 
 function nextWindow(): OutcomeWindow {
   const start = new Date(WINDOW_BASE + windowOffsetMinutes * 60_000).toISOString();
   windowOffsetMinutes += 30;
   return { start, end: new Date(Date.parse(start) + 10 * 60_000).toISOString() };
 }
-
-const uniqueKiloSessionId = () => `ses_${randomUUID().replace(/-/g, '').slice(0, 26)}`;
-const uniqueMessageId = () => `msg_${randomUUID().replace(/-/g, '')}`;
-const uniqueSessionId = (plane: 'agent' | 'workspace') => `${plane}_${randomUUID()}`;
 
 function report(
   sessionId: string,
@@ -106,26 +96,13 @@ function unclassifiedFailedRun(
   };
 }
 
-async function insertOrigin(
-  cloudAgentSessionId: string,
-  kiloSessionId: string,
-  createdOnPlatform: string
-): Promise<void> {
-  await writer.db.insert(cli_sessions_v2).values({
-    session_id: kiloSessionId,
-    kilo_user_id: originUserId,
-    cloud_agent_session_id: cloudAgentSessionId,
-    created_on_platform: createdOnPlatform,
-  });
-}
-
 async function createSession(
   sessionId: string,
   occurredAt: string,
   initialMessageId = uniqueMessageId(),
   createdOnPlatform?: string
 ): Promise<string> {
-  trackedSessionIds.push(sessionId);
+  fixture.trackSession(sessionId);
   const kiloSessionId = uniqueKiloSessionId();
   await store.createSessionReport({
     cloudAgentSessionId: sessionId,
@@ -134,7 +111,7 @@ async function createSession(
     occurredAt,
   });
   if (createdOnPlatform !== undefined) {
-    await insertOrigin(sessionId, kiloSessionId, createdOnPlatform);
+    await fixture.insertOrigin(sessionId, kiloSessionId, createdOnPlatform);
   }
   return initialMessageId;
 }
@@ -145,29 +122,11 @@ async function saveReport(
   now: string,
   anchor?: { kiloSessionId: string; initialMessageId: string; reportingCreatedAt: string }
 ): Promise<void> {
-  trackedSessionIds.push(sessionId);
+  fixture.trackSession(sessionId);
   await store.saveReport(report(sessionId, run, anchor), now);
 }
 
-async function insertSession(
-  sessionId: string,
-  createdAt: string,
-  createdOnPlatform?: string
-): Promise<string> {
-  trackedSessionIds.push(sessionId);
-  const initialMessageId = uniqueMessageId();
-  const kiloSessionId = uniqueKiloSessionId();
-  await writer.db.insert(cloud_agent_sessions).values({
-    cloud_agent_session_id: sessionId,
-    kilo_session_id: kiloSessionId,
-    initial_message_id: initialMessageId,
-    created_at: createdAt,
-  });
-  if (createdOnPlatform !== undefined) {
-    await insertOrigin(sessionId, kiloSessionId, createdOnPlatform);
-  }
-  return initialMessageId;
-}
+const insertSession = fixture.insertSession;
 
 async function insertRun(values: {
   cloudAgentSessionId: string;
@@ -334,38 +293,19 @@ function failAtQuery(
 }
 
 beforeAll(async () => {
-  connectionString = requirePostgresUrl();
-  reader = getWorkerDb(connectionString);
-  writer = createDrizzleClient({ connectionString, ssl: false });
+  await fixture.setup();
+  reader = fixture.reader;
+  writer = fixture.writer;
   store = createCloudAgentReportStore(reader);
   writerStore = createCloudAgentReportStore(writer.db);
-  originUserId = `oauth/test-origin-${randomUUID()}`;
-  await writer.db.insert(kilocode_users).values({
-    id: originUserId,
-    google_user_email: `origin-${randomUUID()}@example.test`,
-    google_user_name: 'Origin fixture',
-    google_user_image_url: '',
-    stripe_customer_id: '',
-    api_token_pepper: null,
-  });
 });
 
 afterEach(async () => {
-  const ids = trackedSessionIds.splice(0);
-  if (ids.length === 0) return;
-  for (const id of ids) {
-    await writer.db
-      .delete(cloud_agent_sessions)
-      .where(eq(cloud_agent_sessions.cloud_agent_session_id, id));
-  }
+  await fixture.cleanupTrackedSessions();
 });
 
 afterAll(async () => {
-  await writer.db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, originUserId));
-  await writer.db.delete(kilocode_users).where(eq(kilocode_users.id, originUserId));
-  await writer.pool.end();
-  const readerPool = (reader as unknown as { $client?: { end: () => Promise<void> } }).$client;
-  await readerPool?.end();
+  await fixture.teardown();
 });
 
 describe('cloud agent outcome aggregate against PostgreSQL', () => {

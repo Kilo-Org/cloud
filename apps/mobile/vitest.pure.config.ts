@@ -42,6 +42,7 @@ export default defineProject({
     // class down to the workers so the suite prints no warnings.
     execArgv: ['--disable-warning=ExperimentalWarning'],
     include: [
+      'vitest-timing-sequencer.test.ts',
       'plugins/**/*.test.ts',
       // Node-environment contract tests for the app scripts and E2E stubs.
       'e2e/**/*.test.ts',

@@ -3,7 +3,6 @@
 import { Badge } from '@/components/ui/badge';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { Settings, Lock } from 'lucide-react';
-import { providerDisplayNames } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/provider-display-names';
 import type { ProviderSummary } from '@/lib/organizations/providers-and-models-summary';
 
 interface CondensedProviderAndModelsListProps {
@@ -12,17 +11,6 @@ interface CondensedProviderAndModelsListProps {
   onDefaultModelClick: () => void;
   readonly?: boolean;
   isLoading?: boolean;
-}
-
-/**
- * The gateway snapshot's display names, keyed by the canonical provider slug
- * that a provider selection carries. The slug rule and the first-name-wins
- * dedupe live in `providerDisplayNames`.
- */
-export function displayNamesBySlug(
-  providers: ReadonlyArray<{ slug: string; displayName: string }>
-): Map<string, string> {
-  return new Map(providerDisplayNames({ providers }).map(name => [name.slug, name.displayName]));
 }
 
 export function CondensedProviderAndModelsList({

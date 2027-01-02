@@ -90,7 +90,7 @@ vi.mock('@/components/pr-review/pr-form-sheet-chrome', () => ({
 vi.mock('@/components/pr-review/pr-review-comment-composer-parts', () => ({
   CommentBodyField: 'CommentBodyField',
 }));
-vi.mock('@/components/pr-review/discussion/reply-input', () => ({
+vi.mock('@/lib/pr-review/ugc-terms-gate', () => ({
   ensureTermsAcceptedOutcome: gate.ensureTermsAcceptedOutcome,
 }));
 vi.mock('@/lib/pr-review/discussion/use-review-discussion-mutations', () => ({
@@ -154,14 +154,14 @@ describe('PR-review screen links', () => {
   it('navigates the GitHub shape with the triple the route parses', () => {
     expect(handlePrReviewCopyFixturePath('dev/pr-review-copy-fixture/screen-merge')).toBe(true);
     expect(replace).toHaveBeenCalledWith(
-      '/(auth)/pr-review-copy-fixture?surface=screen-merge&owner=sample&repo=review-copy&number=1'
+      '/(auth)/pr-review-copy-fixture?surface=screen-merge&owner=sample&repo=review-copy&number=1&expectedHeadSha=0123456789abcdef0123456789abcdef01234567'
     );
   });
 
   it('navigates the provider shape with the identity segments the route parses', () => {
     handlePrReviewCopyFixturePath('dev/pr-review-copy-fixture/screen-merge?shape=gitlab');
     expect(replace).toHaveBeenCalledWith(
-      '/(auth)/pr-review-copy-fixture?surface=screen-merge&platform=gitlab&identity=acme&identity=review-copy&identity=7&shape=gitlab'
+      '/(auth)/pr-review-copy-fixture?surface=screen-merge&platform=gitlab&identity=acme&identity=review-copy&identity=7&expectedHeadSha=0123456789abcdef0123456789abcdef01234567&shape=gitlab'
     );
   });
 

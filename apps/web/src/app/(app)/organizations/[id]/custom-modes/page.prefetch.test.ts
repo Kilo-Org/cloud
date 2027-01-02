@@ -1,4 +1,5 @@
 import React, { Suspense } from 'react';
+import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { collectElements, hydratedQueryData } from '@/tests/helpers/react-tree.helper';
 
@@ -136,6 +137,20 @@ describe('OrganizationCustomModesPage prefetch', () => {
         settings: { default_model: 'org-auto' },
       },
     });
+  });
+
+  it('disables query GC timers and clears the request client after hydrating', async () => {
+    const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+    const clearSpy = jest.spyOn(QueryClient.prototype, 'clear');
+    try {
+      await resolvePage();
+
+      expect(setTimeoutSpy.mock.calls.some(([, delay]) => delay === 300000)).toBe(false);
+      expect(clearSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearSpy.mockRestore();
+    }
   });
 
   it('renders the client content without hydration when the prefetch query fails', async () => {

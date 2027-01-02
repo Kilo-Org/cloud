@@ -457,7 +457,14 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       await assertWorkspaceEntitled(c.env, auth.principal, workspace);
       return json(
         changesCaptureSchema.parse(
-          await readChangesCapture(c.env, auth, handle.control, handle.row.worktreeId, workspace)
+          await readChangesCapture(
+            c.env,
+            auth,
+            handle.control,
+            handle.row.worktreeId,
+            workspace,
+            c.req.raw.signal
+          )
         )
       );
     },
@@ -476,7 +483,8 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         handle.row.worktreeId,
         workspace,
         query,
-        c.req.header('if-none-match')
+        c.req.header('if-none-match'),
+        c.req.raw.signal
       );
     },
 
@@ -500,7 +508,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
           'Isolated repository sandboxes do not support previews'
         );
       }
-      return json(await createPreview(c.env, auth, handle, body), 201);
+      return json(await createPreview(c.env, auth, handle, body, c.req.raw.signal), 201);
     },
 
     'POST /v1/sandboxes/:id/processes': async (c, auth) => {

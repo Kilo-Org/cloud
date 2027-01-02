@@ -947,7 +947,7 @@ describe('Analytics Engine data plane', () => {
   it('does not disclose upstream errors or redirects', async () => {
     const fetchImpl = vi.fn<typeof fetch>(
       async () =>
-        new Response('private backend details', {
+        new Response(JSON.stringify({ meta: [{ name: 'value', type: 'String' }], data: [] }), {
           status: 302,
           headers: { location: 'https://redirect.example.test' },
         })
@@ -1187,7 +1187,7 @@ describe('Analytics Engine data plane', () => {
         )
     );
     const result = await query({ sql: VALID_SQL }, fetchImpl);
-    expect(result.status).toBe(413);
+    expect(result.status).toBe(502);
     expect(result.body).toEqual({ status: 'response_too_large' });
     expect(cancel).toHaveBeenCalledTimes(1);
   });
@@ -1200,7 +1200,7 @@ describe('Analytics Engine data plane', () => {
       })
     );
     const result = await query({ sql: VALID_SQL }, fetchImpl);
-    expect(result.status).toBe(413);
+    expect(result.status).toBe(502);
     expect(result.body).toEqual({ status: 'response_too_large' });
   });
 

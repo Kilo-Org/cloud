@@ -8,9 +8,9 @@
 // and reuses its outcome, exactly as the deleted classification effects did.
 
 import { i18n } from '@/i18n';
-import { ensureTermsAcceptedOutcome } from '@/components/pr-review/discussion/reply-input';
 import { providerPrNounKey } from '@/components/pr-review/pr-review-provider-noun';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
+import { ensureTermsAcceptedOutcome } from '@/lib/pr-review/ugc-terms-gate';
 import {
   isPrOperationAmbiguous,
   isPrOperationPersistenceFailed,

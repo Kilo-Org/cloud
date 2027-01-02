@@ -8,6 +8,7 @@ import {
   abortAllDurableObjects,
   reset,
   runInDurableObject,
+  SELF,
 } from 'cloudflare:test';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
@@ -31,7 +32,10 @@ import type { HonoContext } from '../../src/hono-context.js';
 import type { Env } from '../../src/types.js';
 import { RUNTIME_BASE_ABI } from '../../src/sandbox-control/runtime-release.js';
 import { downloadedStartup } from '../../src/sandbox-control/downloaded-startup.js';
-import { runtimeArtifactReleaseKey } from '../../src/sandbox-control/runtime-artifact-keys.js';
+import {
+  runtimeArtifactObjectKey,
+  runtimeArtifactReleaseKey,
+} from '../../src/sandbox-control/runtime-artifact-keys.js';
 import { FakeSessionPeer, createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import {
@@ -120,6 +124,53 @@ it('loads a hash-selected descriptor through a real R2 binding before rendering 
     expect(command.argv.some(value => value.includes('https://worker.test'))).toBe(true);
   } finally {
     await bucket.delete([key, ...payloadKeys]);
+  }
+});
+
+it('runtime_release_cache coalesces concurrent cold loads across Workers request contexts over R2', async () => {
+  const bucket = env.RUNTIME_RELEASE_BUCKET;
+  if (!bucket) throw new Error('Missing local runtime R2 binding');
+  const releaseDescriptor = JSON.stringify({
+    ...JSON.parse(descriptor),
+    protocol: 'cache-probe',
+  });
+  const bytes = new TextEncoder().encode(releaseDescriptor);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const hash = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+  const releaseKey = runtimeArtifactReleaseKey(hash);
+  const payloadKeys = ['a', 'b'].map(value => runtimeArtifactObjectKey(value.repeat(64)));
+  const post = (path: string, body?: unknown) =>
+    SELF.fetch(`http://worker.test${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  const stats = async () => {
+    const response = await SELF.fetch('http://worker.test/test/runtime-release-cache/stats');
+    return (await response.json()) as { requests: number; gets: number; heads: number };
+  };
+  try {
+    await bucket.put(releaseKey, bytes);
+    for (const key of payloadKeys) await bucket.put(key, new Uint8Array([1]));
+    await post('/test/runtime-release-cache/reset');
+    const first = post('/test/runtime-release-cache/load', { descriptor: hash });
+    await waitFor(async () => expect((await stats()).requests).toBe(1));
+    const second = post('/test/runtime-release-cache/load', { descriptor: hash });
+    await waitFor(async () => expect((await stats()).requests).toBe(2));
+    await post('/test/runtime-release-cache/release');
+    const responses = await Promise.all([first, second]);
+    expect(responses.map(response => response.status)).toEqual([200, 200]);
+    for (const response of responses) {
+      expect(await response.json()).toEqual({ ok: true, format: 1 });
+    }
+    expect(await stats()).toEqual({ requests: 2, gets: 1, heads: 2 });
+    const warm = await post('/test/runtime-release-cache/load', { descriptor: hash });
+    expect(warm.status).toBe(200);
+    expect(await stats()).toEqual({ requests: 3, gets: 1, heads: 2 });
+  } finally {
+    await post('/test/runtime-release-cache/release').catch(() => {});
+    await bucket.delete([releaseKey, ...payloadKeys]);
+    await post('/test/runtime-release-cache/reset').catch(() => {});
   }
 });
 

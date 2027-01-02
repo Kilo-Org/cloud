@@ -1,4 +1,4 @@
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -16,6 +16,7 @@ import {
 } from '@kilocode/app-shared/cloud-agent-error';
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import {
+  MAX_WRAPPER_FRAME_BYTES,
   createPendingRequests,
   decodeWrapperMessage,
   requestKilo,
@@ -27,35 +28,12 @@ import {
 } from './control-requests.js';
 import migrations from './drizzle/migrations.js';
 import type { Platform } from './platform.js';
+import { createSqliteStorage } from './sqlite-test-storage.js';
 
 async function createSqliteDb() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
-  const storage = {
-    sql: {
-      exec(query: string, ...params: SQLInputValue[]) {
-        const statement = sqlite.prepare(query);
-        const columns = statement.columns();
-        const rows = statement.all(...params);
-        return {
-          toArray: () => rows,
-          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
-          [Symbol.iterator]: () => rows[Symbol.iterator](),
-        };
-      },
-    },
-    transactionSync<T>(action: () => T): T {
-      sqlite.exec('BEGIN');
-      try {
-        const result = action();
-        sqlite.exec('COMMIT');
-        return result;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  } as unknown as DurableObjectStorage;
+  const storage = createSqliteStorage(sqlite);
   const db = drizzle(storage);
   await migrate(db, migrations);
   sqlite
@@ -626,6 +604,64 @@ describe('wrapper frame decode and validation reuse', () => {
 
     expect(validateWrapperFrame(decoded)).toEqual({ ok: false });
     expect(validateSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects oversized string frames before parsing without invoking JSON.parse', () => {
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    onTestFinished(() => parseSpy.mockRestore());
+
+    const oversizedAscii = `"${'a'.repeat(MAX_WRAPPER_FRAME_BYTES)}"`;
+    expect(decodeWrapperMessage(oversizedAscii)).toEqual({ ok: false });
+
+    const oversizedMultiByte = `"${'é'.repeat(MAX_WRAPPER_FRAME_BYTES / 2)}"`;
+    expect(oversizedMultiByte.length).toBeLessThanOrEqual(MAX_WRAPPER_FRAME_BYTES);
+    expect(Buffer.byteLength(oversizedMultiByte, 'utf8')).toBeGreaterThan(MAX_WRAPPER_FRAME_BYTES);
+    expect(decodeWrapperMessage(oversizedMultiByte)).toEqual({ ok: false });
+
+    expect(parseSpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects oversized ArrayBuffer frames before decoding or parsing', () => {
+    const decodeSpy = vi.spyOn(TextDecoder.prototype, 'decode');
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    onTestFinished(() => {
+      decodeSpy.mockRestore();
+      parseSpy.mockRestore();
+    });
+
+    const oversized = new ArrayBuffer(MAX_WRAPPER_FRAME_BYTES + 1);
+    expect(decodeWrapperMessage(oversized)).toEqual({ ok: false });
+
+    expect(decodeSpy).not.toHaveBeenCalled();
+    expect(parseSpy).not.toHaveBeenCalled();
+  });
+
+  it('accepts frames at the exact byte limit for string and ArrayBuffer inputs', () => {
+    const asciiJson = `"${'a'.repeat(MAX_WRAPPER_FRAME_BYTES - 2)}"`;
+    expect(Buffer.byteLength(asciiJson, 'utf8')).toBe(MAX_WRAPPER_FRAME_BYTES);
+    expect(decodeWrapperMessage(asciiJson)).toEqual({
+      ok: true,
+      value: 'a'.repeat(MAX_WRAPPER_FRAME_BYTES - 2),
+    });
+
+    const multiByteJson = `"${'é'.repeat(MAX_WRAPPER_FRAME_BYTES / 2 - 1)}"`;
+    expect(Buffer.byteLength(multiByteJson, 'utf8')).toBe(MAX_WRAPPER_FRAME_BYTES);
+    expect(multiByteJson.length).toBeLessThan(MAX_WRAPPER_FRAME_BYTES);
+    expect(decodeWrapperMessage(multiByteJson)).toEqual({
+      ok: true,
+      value: 'é'.repeat(MAX_WRAPPER_FRAME_BYTES / 2 - 1),
+    });
+
+    const binaryJson = new TextEncoder().encode(asciiJson);
+    expect(binaryJson.byteLength).toBe(MAX_WRAPPER_FRAME_BYTES);
+    const binaryBuffer = binaryJson.buffer.slice(
+      binaryJson.byteOffset,
+      binaryJson.byteOffset + binaryJson.byteLength
+    ) as ArrayBuffer;
+    expect(decodeWrapperMessage(binaryBuffer)).toEqual({
+      ok: true,
+      value: 'a'.repeat(MAX_WRAPPER_FRAME_BYTES - 2),
+    });
   });
 });
 

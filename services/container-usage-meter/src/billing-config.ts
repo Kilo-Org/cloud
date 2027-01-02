@@ -18,8 +18,6 @@ export type BillingConfig = {
   orgIds: ReadonlySet<string>;
   cloudAgentOrgIds: ReadonlySet<string>;
   cloudAgentExemptOrgIds: ReadonlySet<string>;
-  cloudAgentShadowUserIds: ReadonlySet<string>;
-  cloudAgentShadowOrgIds: ReadonlySet<string>;
   cloudAgentConfigValid: boolean;
   warnRemainingMicrodollars: number;
   enabled: boolean;
@@ -31,8 +29,6 @@ export const SHADOW_ONLY_BILLING_CONFIG: BillingConfig = {
   orgIds: new Set(),
   cloudAgentOrgIds: new Set(),
   cloudAgentExemptOrgIds: new Set(),
-  cloudAgentShadowUserIds: new Set(),
-  cloudAgentShadowOrgIds: new Set(),
   cloudAgentConfigValid: true,
   warnRemainingMicrodollars: DEFAULT_WARN_REMAINING_MICRODOLLARS,
   enabled: false,
@@ -45,8 +41,6 @@ type BillingEnvironment = {
   CONTAINER_BILLING_ORG_IDS?: string;
   CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS?: string;
   CONTAINER_BILLING_CLOUD_AGENT_EXEMPT_ORG_IDS?: string;
-  CONTAINER_BILLING_CLOUD_AGENT_SHADOW_USER_IDS?: string;
-  CONTAINER_BILLING_CLOUD_AGENT_SHADOW_ORG_IDS?: string;
   CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS?: string;
 };
 
@@ -76,51 +70,35 @@ function parsePayerAllowlist(value: string | undefined): ReadonlySet<string> | n
 type ParsedCloudAgentIdList = {
   values: ReadonlySet<string>;
   invalid: boolean;
-  acceptedWildcard: boolean;
 };
 
 function parseCloudAgentIdAllowlist(
   value: string | undefined,
   options: {
-    idType: 'org' | 'user';
-    wildcard: 'global' | 'nonproduction' | 'never';
-    environment: string | undefined;
+    wildcard: 'global' | 'never';
   }
 ): ParsedCloudAgentIdList {
   if (value === undefined || value === '') {
-    return { values: new Set(), invalid: false, acceptedWildcard: false };
+    return { values: new Set(), invalid: false };
   }
   const values = new Set<string>();
-  let wildcard = false;
   for (const item of value.split(',').map(entry => entry.trim())) {
     if (item.length === 0 || WHITESPACE_PATTERN.test(item)) {
-      return { values: new Set(), invalid: true, acceptedWildcard: false };
+      return { values: new Set(), invalid: true };
     }
     if (WILDCARD_PATTERN.test(item)) {
       if (item !== '*' || options.wildcard === 'never') {
-        return { values: new Set(), invalid: true, acceptedWildcard: false };
+        return { values: new Set(), invalid: true };
       }
-      wildcard = true;
       values.add('*');
       continue;
     }
-    if (options.idType === 'org') {
-      if (!UUID_PATTERN.test(item)) {
-        return { values: new Set(), invalid: true, acceptedWildcard: false };
-      }
-      values.add(item.toLowerCase());
-      continue;
+    if (!UUID_PATTERN.test(item)) {
+      return { values: new Set(), invalid: true };
     }
-    values.add(item);
+    values.add(item.toLowerCase());
   }
-  if (wildcard && options.wildcard === 'nonproduction' && !allowsWildcard(options.environment)) {
-    return { values: new Set(), invalid: true, acceptedWildcard: false };
-  }
-  return { values, invalid: false, acceptedWildcard: wildcard };
-}
-
-function allowsWildcard(environment: string | undefined): boolean {
-  return environment === 'development';
+  return { values, invalid: false };
 }
 
 export function billingConfigFromEnv(env: BillingEnvironment): BillingConfig {
@@ -128,21 +106,11 @@ export function billingConfigFromEnv(env: BillingEnvironment): BillingConfig {
   const userIds = parsePayerAllowlist(env.CONTAINER_BILLING_USER_IDS);
   const orgIds = parsePayerAllowlist(env.CONTAINER_BILLING_ORG_IDS);
   const enrollment = parseCloudAgentIdAllowlist(env.CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS, {
-    idType: 'org',
     wildcard: 'global',
-    environment: env.WORKER_ENV,
   });
   const cloudAgentExemptOrgIds = parseCloudAgentIdAllowlist(
     env.CONTAINER_BILLING_CLOUD_AGENT_EXEMPT_ORG_IDS,
-    { idType: 'org', wildcard: 'never', environment: env.WORKER_ENV }
-  );
-  const cloudAgentShadowUserIds = parseCloudAgentIdAllowlist(
-    env.CONTAINER_BILLING_CLOUD_AGENT_SHADOW_USER_IDS,
-    { idType: 'user', wildcard: 'nonproduction', environment: env.WORKER_ENV }
-  );
-  const cloudAgentShadowOrgIds = parseCloudAgentIdAllowlist(
-    env.CONTAINER_BILLING_CLOUD_AGENT_SHADOW_ORG_IDS,
-    { idType: 'org', wildcard: 'nonproduction', environment: env.WORKER_ENV }
+    { wildcard: 'never' }
   );
   const warnRemainingMicrodollars = Number(env.CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS);
   const validThreshold =
@@ -159,9 +127,7 @@ export function billingConfigFromEnv(env: BillingEnvironment): BillingConfig {
     validThreshold &&
     env.CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS !== undefined &&
     !enrollment.invalid &&
-    !cloudAgentExemptOrgIds.invalid &&
-    !cloudAgentShadowUserIds.invalid &&
-    !cloudAgentShadowOrgIds.invalid;
+    !cloudAgentExemptOrgIds.invalid;
   const cloudAgentEnabled =
     cloudAgentConfigValid &&
     services?.has(CLOUD_AGENT_SERVICE) === true &&
@@ -172,8 +138,6 @@ export function billingConfigFromEnv(env: BillingEnvironment): BillingConfig {
     orgIds: orgIds ?? SHADOW_ONLY_BILLING_CONFIG.orgIds,
     cloudAgentOrgIds: enrollment.values,
     cloudAgentExemptOrgIds: cloudAgentExemptOrgIds.values,
-    cloudAgentShadowUserIds: cloudAgentShadowUserIds.values,
-    cloudAgentShadowOrgIds: cloudAgentShadowOrgIds.values,
     cloudAgentConfigValid,
     warnRemainingMicrodollars: validThreshold
       ? warnRemainingMicrodollars
@@ -192,8 +156,6 @@ export function billingConfigFromEnv(env: BillingEnvironment): BillingConfig {
         ? ['CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS']
         : []),
       ...(cloudAgentExemptOrgIds.invalid ? ['CONTAINER_BILLING_CLOUD_AGENT_EXEMPT_ORG_IDS'] : []),
-      ...(cloudAgentShadowUserIds.invalid ? ['CONTAINER_BILLING_CLOUD_AGENT_SHADOW_USER_IDS'] : []),
-      ...(cloudAgentShadowOrgIds.invalid ? ['CONTAINER_BILLING_CLOUD_AGENT_SHADOW_ORG_IDS'] : []),
     ];
     console.log(
       JSON.stringify({
@@ -212,23 +174,6 @@ export function billingConfigFromEnv(env: BillingEnvironment): BillingConfig {
           message: 'Invalid container billing configuration leaves affected payers in shadow mode',
           invalidFields,
           configEnabled: config.enabled,
-        })
-      );
-    }
-    const wildcardFields = [
-      ...(cloudAgentShadowUserIds.acceptedWildcard
-        ? ['CONTAINER_BILLING_CLOUD_AGENT_SHADOW_USER_IDS']
-        : []),
-      ...(cloudAgentShadowOrgIds.acceptedWildcard
-        ? ['CONTAINER_BILLING_CLOUD_AGENT_SHADOW_ORG_IDS']
-        : []),
-    ];
-    if (wildcardFields.length > 0) {
-      console.warn(
-        JSON.stringify({
-          event: 'container_billing_configuration_wildcard',
-          message: 'Wildcard Cloud Agent allowlist entries are accepted in development',
-          fields: wildcardFields,
         })
       );
     }

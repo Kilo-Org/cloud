@@ -208,9 +208,22 @@ export function referenceRepositoryOf(
   };
 }
 
+/** The environment columns a session reference is built from. */
+export type EnvironmentReferenceSource = Pick<
+  CloudAgentEnvironment,
+  | 'id'
+  | 'configuration_revision'
+  | 'repositories'
+  | 'platform'
+  | 'repo_full_name'
+  | 'gitlab_clone_url'
+  | 'bitbucket_workspace_uuid'
+  | 'bitbucket_repository_uuid'
+>;
+
 /** The V1 or V2 repositories of a row, as a session reference. */
 export function referenceOf(
-  environment: CloudAgentEnvironment,
+  environment: EnvironmentReferenceSource,
   owner: EnvironmentOwner
 ): EnvironmentReference {
   const base = {

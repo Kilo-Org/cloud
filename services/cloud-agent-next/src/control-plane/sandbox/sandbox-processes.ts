@@ -586,6 +586,27 @@ export function recordSandboxProcessStart(
   };
 }
 
+function runningTransitionPredicate(allocationId?: string) {
+  return allocationId === undefined
+    ? eq(sandboxProcessesTable.status, 'starting')
+    : or(
+        eq(sandboxProcessesTable.status, 'starting'),
+        and(
+          eq(sandboxProcessesTable.status, 'lost'),
+          eq(sandboxProcessesTable.allocation_generation, allocationId)
+        )
+      );
+}
+
+function runningProcessPatch(now: number) {
+  return {
+    status: 'running' as const,
+    started_at: sql<number | null>`coalesce(${sandboxProcessesTable.started_at}, ${now})`,
+    ended_at: null,
+    updated_at: now,
+  };
+}
+
 export function markSandboxProcessRunning(
   db: SandboxProcessDatabase,
   pid: string,
@@ -593,24 +614,9 @@ export function markSandboxProcessRunning(
 ): void {
   flushSandboxProcessOutputs(db);
   const now = Date.now();
-  const transitionable =
-    allocationId === undefined
-      ? eq(sandboxProcessesTable.status, 'starting')
-      : or(
-          eq(sandboxProcessesTable.status, 'starting'),
-          and(
-            eq(sandboxProcessesTable.status, 'lost'),
-            eq(sandboxProcessesTable.allocation_generation, allocationId)
-          )
-        );
   db.update(sandboxProcessesTable)
-    .set({
-      status: 'running',
-      started_at: sql<number | null>`coalesce(${sandboxProcessesTable.started_at}, ${now})`,
-      ended_at: null,
-      updated_at: now,
-    })
-    .where(and(eq(sandboxProcessesTable.pid, pid), transitionable))
+    .set(runningProcessPatch(now))
+    .where(and(eq(sandboxProcessesTable.pid, pid), runningTransitionPredicate(allocationId)))
     .run();
 }
 
@@ -658,9 +664,10 @@ function scheduleOutputFlush(
 }
 
 /**
- * Resolves after the next flush attempt covers every pending mark. The Sandbox
- * DO holds this with waitUntil so hibernation cannot evict a pending mark
- * before its bounded coalescing interval writes it.
+ * Resolves once every pending mark is flushed or invalidated. The Sandbox DO
+ * holds this with waitUntil so hibernation cannot evict a pending mark before
+ * its bounded coalescing interval writes it, including across retry backoff
+ * after a failed flush.
  */
 export function waitForSandboxProcessOutputFlush(db: SandboxProcessDatabase): Promise<void> {
   const state = pendingOutputSequences.get(outputSequenceKey(db));
@@ -740,8 +747,8 @@ export function flushSandboxProcessOutputs(db: SandboxProcessDatabase): boolean 
     scheduleOutputFlush(db, state, failed ? state.retryDelayMs : OUTPUT_SEQ_FLUSH_INTERVAL_MS);
   } else {
     resetOutputRetry(state);
+    settleOutputFlushWaiters(state);
   }
-  settleOutputFlushWaiters(state);
   return !failed;
 }
 
@@ -964,27 +971,12 @@ export function reconcileSandboxProcesses(
     return { adopted, lost, exited };
 
   const runningNow = Date.now();
-  const runningCondition =
-    allocationId === undefined
-      ? eq(sandboxProcessesTable.status, 'starting')
-      : or(
-          eq(sandboxProcessesTable.status, 'starting'),
-          and(
-            eq(sandboxProcessesTable.status, 'lost'),
-            eq(sandboxProcessesTable.allocation_generation, allocationId)
-          )
-        );
+  const runningCondition = runningTransitionPredicate(allocationId);
+  const runningPatch = runningProcessPatch(runningNow);
   db.transaction(tx => {
     for (const chunk of chunks(running, RECONCILE_UPDATE_CHUNK_SIZE)) {
       tx.update(sandboxProcessesTable)
-        .set({
-          status: 'running',
-          started_at: sql<
-            number | null
-          >`coalesce(${sandboxProcessesTable.started_at}, ${runningNow})`,
-          ended_at: null,
-          updated_at: runningNow,
-        })
+        .set(runningPatch)
         .where(and(inArray(sandboxProcessesTable.pid, chunk), runningCondition))
         .run();
     }

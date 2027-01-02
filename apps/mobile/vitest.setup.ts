@@ -545,93 +545,42 @@ vi.mock('@react-native-community/netinfo', () => ({
 // does, so the real module cannot be imported at all here.
 //
 // This stub keeps the primitive's contract so the app's own dialog stays under
-// test: `Portal` renders only while `Root` is open, `Close` closes the dialog
-// and then runs the caller's handler, and both support `asChild`. A test that
-// wants to assert the app's dialog renders `@/components/ui/dialog`, not this
-// module.
+// test: `Portal` renders only while `Root` is open and `Content` renders the
+// `DialogContent` host with its props and children. A test that wants to assert
+// the app's dialog renders `@/components/ui/dialog`, not this module.
 vi.mock('@rn-primitives/dialog', async () => {
   // `vi.mock` factories are hoisted above the file's static imports, so `react`
   // cannot be a static import here — it is not initialised when the factory
   // runs.
   const React = await import('react');
 
-  type RootValue = { open: boolean; onOpenChange: (open: boolean) => void };
+  type RootProps = {
+    children?: ReactNode;
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
+  };
   type StubProps = {
     children?: ReactNode;
-    asChild?: boolean;
-    onPress?: () => void;
     [key: string]: unknown;
   };
 
-  const RootContext = React.createContext<RootValue | null>(null);
+  const OpenContext = React.createContext(false);
 
-  function useRoot(): RootValue {
-    const value = React.useContext(RootContext);
-    if (value === null) {
-      throw new Error('the dialog stub was rendered outside its Root');
-    }
-    return value;
-  }
-
-  function Root({
-    open = false,
-    onOpenChange,
-    children,
-  }: StubProps & { open?: boolean; onOpenChange?: (open: boolean) => void }) {
-    const value = React.useMemo(
-      () => ({ open, onOpenChange: onOpenChange ?? (() => undefined) }),
-      [open, onOpenChange]
-    );
-    return React.createElement(RootContext.Provider, { value }, children);
+  function Root({ open = false, children }: RootProps) {
+    return React.createElement(OpenContext.Provider, { value: open }, children);
   }
 
   function Portal({ children }: StubProps) {
-    return useRoot().open ? React.createElement(React.Fragment, null, children) : null;
+    return React.useContext(OpenContext)
+      ? React.createElement(React.Fragment, null, children)
+      : null;
   }
 
-  function passThrough(host: string) {
-    return function Stub({ children, ...props }: StubProps) {
-      return React.createElement(host, props, children);
-    };
+  function Content({ children, ...props }: StubProps) {
+    return React.createElement('DialogContent', props, children);
   }
 
-  function closing(host: string) {
-    return function Stub({ asChild, onPress, children, ...props }: StubProps) {
-      const { onOpenChange } = useRoot();
-      const handlePress = () => {
-        onOpenChange(false);
-        onPress?.();
-      };
-      if (asChild && React.isValidElement<StubProps>(children)) {
-        return React.cloneElement(children, { onPress: handlePress });
-      }
-      return React.createElement(host, { ...props, onPress: handlePress }, children);
-    };
-  }
-
-  function Trigger({ asChild, onPress, children, ...props }: StubProps) {
-    const { open, onOpenChange } = useRoot();
-    const handlePress = () => {
-      onOpenChange(!open);
-      onPress?.();
-    };
-    if (asChild && React.isValidElement<StubProps>(children)) {
-      return React.cloneElement(children, { onPress: handlePress });
-    }
-    return React.createElement('DialogTrigger', { ...props, onPress: handlePress }, children);
-  }
-
-  return {
-    Close: closing('DialogClose'),
-    Content: passThrough('DialogContent'),
-    Description: passThrough('DialogDescription'),
-    Overlay: passThrough('DialogOverlay'),
-    Portal,
-    Root,
-    Title: passThrough('DialogTitle'),
-    Trigger,
-    useRootContext: useRoot,
-  };
+  return { Content, Portal, Root };
 });
 
 // `@rn-primitives/portal` ships untranspiled JSX in `dist/*.mjs` too, so the

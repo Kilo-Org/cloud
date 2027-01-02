@@ -64,9 +64,12 @@ export {
 
 // Utilities
 export {
+  buildEffectiveDefaultLookup,
   buildOwnershipCondition,
   profileExistsForOwner,
   verifyProfileOwnership,
+  type EffectiveDefaultLookup,
+  type EffectiveDefaultLookupOptions,
 } from './profile-utils';
 
 // Profile response contracts (single source of truth for API schemas)
@@ -147,7 +150,6 @@ export {
   applyDefaultProfile,
   clearDefaultProfile,
   getDefaultProfile,
-  getEffectiveDefaultProfileId,
   resolveEffectiveDefaultProfileId,
   type EffectiveDefaultProfileInput,
 } from './profile-service';
@@ -168,7 +170,6 @@ export {
   type ProfileVarSetInput,
   deleteVar,
   listVars,
-  getVarsForSession,
   type ProfileNetworkSecretPolicy,
   type VarForSession,
 } from './profile-vars-service';
@@ -180,10 +181,10 @@ export type { CloudAgentSecretSealer, SecretEncryption } from './secret-sealing'
 export {
   MAX_PROFILE_COMMANDS,
   MAX_PROFILE_COMMAND_LENGTH,
+  filterWritableCommands,
   writableCommands,
   setCommands,
   listCommands,
-  getCommandsForSession,
 } from './profile-commands-service';
 
 // MCP server CRUD + session helpers
@@ -257,7 +258,6 @@ export {
   createAgent,
   updateAgent,
   deleteAgent,
-  getAgentsForSession,
   type SessionAgents,
   type AgentCreateInput,
   type AgentUpdateInput,
@@ -315,8 +315,8 @@ export {
   bindProfileToRepo,
   unbindRepo,
   removeRepoBinding,
-  getBindingForRepo,
   listBindings,
+  type RepoBinding,
 } from './repo-binding-service';
 
 // Combined repository settings (profile binding + allocation override)
@@ -386,7 +386,6 @@ export {
   DEFAULT_AUTO_GIT_SETTINGS,
   autoGitSettingsSchema,
   autoGitSettingsUpdateSchema,
-  getAutoGitSettings,
   parseAutoGitSettings,
   setAutoGitSettings,
   type AutoGitSettings,
@@ -429,10 +428,13 @@ export {
   environmentRepositoryMemberOf,
   environmentRepositoryMembers,
   bitbucketCloneUrl,
+  environmentRepositoryKey,
+  gitlabProjectPath,
   repositoryLeaf,
   isSafeRepositoryLeaf,
   normalizeRepoFullName,
   sameRepositoryIdentity,
+  type EnvironmentRepositoryKeyInput,
   type EnvironmentOwner,
   type EnvironmentPlatform,
   type EnvironmentRepositoryIdentity,

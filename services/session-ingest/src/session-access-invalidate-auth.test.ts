@@ -501,12 +501,19 @@ describe('invalidation while the UTS user receiver is active', () => {
 
   it('still admits a valid STS bearer', async () => {
     stubFetch();
-    const { env, reads } = makeEnv({
+    const { env: vars, reads } = makeEnv({
+      WORKER_ENV: 'production',
       STS_ENVIRONMENT: 'production',
     });
+    const fixture = await createUtsFixture('production');
+    const env = {
+      ...vars,
+      UTS_FEED: fixture.feed,
+    };
     const response = await call(env, { Authorization: `Bearer ${await token()}` });
     expect(response.status).toBe(204);
     expect(reads()).toBe(0);
     expect(invalidateOrganization).toHaveBeenCalledOnce();
+    expect(fixture.calls).toEqual({ bootstrap: 0, jwks: 0, head: 0, list: 0 });
   });
 });

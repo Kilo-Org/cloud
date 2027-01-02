@@ -17,6 +17,7 @@ import { getSurfaceExtras, setSurfaceExtras } from '@/lib/glanceable/surface-ext
 import { type UserInteractionEvent } from 'expo-widgets';
 
 import { WIDGET_NAME } from './active-agents-widget';
+import { _resetIosSinkForTests, publishWidgetSnapshot } from './ios-sink';
 import {
   PENDING_ACTION_TTL_MS,
   pendingActionForEvent,
@@ -122,12 +123,55 @@ const mocks = vi.hoisted(() => ({
   lastSnapshot: null as GlanceableAgentsSnapshot | null,
 }));
 
+const clearRefresh = vi.hoisted(() => {
+  let releasePending: (() => void) | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    calls: 0,
+    hold: false,
+    listeners,
+    release(): void {
+      releasePending?.();
+      releasePending = null;
+    },
+    finish(): void {
+      for (const listener of listeners) {
+        listener();
+      }
+    },
+    awaitPending(): Promise<void> {
+      return new Promise<void>(resolve => {
+        releasePending = resolve;
+      });
+    },
+  };
+});
+
 vi.mock('@/lib/glanceable/widget-actions', () => ({
   runWidgetApprove: mocks.runWidgetApprove,
+}));
+vi.mock('@/lib/glanceable/home-widget-refresh', () => ({
+  clearHomeWidgetRefresh: async () => {
+    clearRefresh.calls += 1;
+    if (clearRefresh.hold) {
+      await clearRefresh.awaitPending();
+    }
+    clearRefresh.finish();
+  },
+  subscribeHomeWidgetRefreshCleared: (listener: () => void) => {
+    clearRefresh.listeners.add(listener);
+    return () => {
+      clearRefresh.listeners.delete(listener);
+    };
+  },
 }));
 vi.mock('@/lib/glanceable/persist', () => ({
   getLastGlanceableSnapshot: () => mocks.lastSnapshot,
   getGlanceableSnapshotForSignedInScope: () => mocks.lastSnapshot,
+  isGlanceableRestoreSettled: () => true,
+  isGlanceableRestoreUnavailable: () => false,
+  restorePersistedGlanceable: () => Promise.resolve(undefined),
+  whenGlanceableRestoresSettle: () => Promise.resolve(undefined),
   _resetGlanceablePersistForTests: () => {
     mocks.lastSnapshot = null;
   },
@@ -241,6 +285,9 @@ describe('runPendingWidgetActions', () => {
     mocks.runWidgetApprove.mockReset();
     mocks.linkingOpenURL.mockReset();
     mocks.lastSnapshot = null;
+    clearRefresh.calls = 0;
+    clearRefresh.hold = false;
+    _resetIosSinkForTests();
     setSurfaceExtras({ newestSessionTitle: null, actionFeedback: null });
   });
 
@@ -635,6 +682,61 @@ describe('runPendingWidgetActions', () => {
     expect(widgetState.timeline[1]?.props.statusLine).toBe('glanceable.stale');
     expect(widgetState.timeline[2]?.date.getTime()).toBe(Date.parse(snapshot.expiresAt));
     expect(widgetState.timeline[2]?.props).toMatchObject({ statusLine: 'glanceable.expired' });
+  });
+
+  it('schedules the terminal clear and restores the terminal frame on failure republish', async () => {
+    widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
+    mocks.runWidgetApprove.mockResolvedValue({ kind: 'failed' });
+    mocks.lastSnapshot = buildGlanceableSnapshot({
+      sessions: [],
+      userId: 'u1',
+      organizationId: null,
+      now: Date.now(),
+      status: 'signed_out',
+    });
+    clearRefresh.hold = true;
+
+    await runPendingWidgetActions();
+    expect(clearRefresh.calls).toBe(1);
+    expect(widgetState.snapshots).toHaveLength(1);
+    expect(widgetState.snapshots[0]).toMatchObject({ home: { status: 'signed_out' } });
+
+    clearRefresh.hold = false;
+    clearRefresh.release();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // The native clear removed the terminal frame, so the sink rewrites it.
+    expect(widgetState.snapshots).toHaveLength(2);
+    expect(widgetState.snapshots.at(-1)).toMatchObject({ home: { status: 'signed_out' } });
+  });
+
+  it('does not restore a terminal frame superseded while the failure clear is pending', async () => {
+    widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
+    mocks.runWidgetApprove.mockResolvedValue({ kind: 'failed' });
+    mocks.lastSnapshot = buildGlanceableSnapshot({
+      sessions: [],
+      userId: 'u1',
+      organizationId: null,
+      now: Date.now(),
+      status: 'signed_out',
+    });
+    clearRefresh.hold = true;
+
+    await runPendingWidgetActions();
+    expect(clearRefresh.calls).toBe(1);
+    publishWidgetSnapshot(snapshotFor([{ status: 'busy' }], Date.now()));
+    expect(widgetState.snapshots).toHaveLength(2);
+
+    clearRefresh.hold = false;
+    clearRefresh.release();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // A newer publish bumped the epoch, so the late clear cannot put the old
+    // terminal frame back over the content frame.
+    expect(widgetState.snapshots).toHaveLength(2);
+    expect(widgetState.snapshots.at(-1)).toMatchObject({ home: { status: 'content' } });
   });
 
   it('writes one frame when the last snapshot already lapsed', async () => {

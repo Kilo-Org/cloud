@@ -28,7 +28,9 @@ import {
   inArray,
   notInArray,
   sql,
+  gt,
   gte,
+  lt,
   lte,
   isNull,
   getTableColumns,
@@ -1225,12 +1227,6 @@ export async function createInfraRetryAttemptIfMissing(params: {
   }
 }
 
-type AttemptCallbackParams = AttemptCallbackFields & {
-  verifiedAttempt?: Pick<CloudAgentCodeReviewAttempt, 'id' | 'code_review_id'> & {
-    session_id?: string | null;
-  };
-};
-
 type AttemptResolution = {
   attempt: CloudAgentCodeReviewAttempt;
   claimed: boolean;
@@ -1349,7 +1345,7 @@ async function insertAttemptForCallbackOn(
 
 async function claimAttemptForCallbackOn(
   tx: DrizzleTransaction,
-  params: AttemptCallbackParams,
+  params: AttemptCallbackFields,
   options: { deferInfraRetryAttempt?: boolean } = {}
 ): Promise<AttemptResolution> {
   if (params.attemptId) {
@@ -1632,7 +1628,7 @@ export async function ensureCodeReviewAttemptForRunningCallback(params: {
 }
 
 export async function updateCodeReviewAttemptForCallback(
-  params: AttemptCallbackParams,
+  params: AttemptCallbackFields,
   captureOperation?: string
 ): Promise<CloudAgentCodeReviewAttempt> {
   try {
@@ -1711,7 +1707,7 @@ class CodeReviewDryRunRollbackError extends Error {
  * not claimed; a losing parent claim rolls the attempt write back too.
  */
 export async function transitionCodeReviewCallback(
-  params: AttemptCallbackParams & {
+  params: AttemptCallbackFields & {
     parent?: {
       updates: CodeReviewStatusUpdates;
       dispatchReservationId?: string;
@@ -2996,6 +2992,7 @@ export async function listCodeReviews(params: ListReviewsParams): Promise<CodeRe
       owner,
       limit = DEFAULT_LIST_LIMIT,
       offset = DEFAULT_LIST_OFFSET,
+      cursor,
       status,
       repoFullName,
       platform,
@@ -3018,6 +3015,18 @@ export async function listCodeReviews(params: ListReviewsParams): Promise<CodeRe
     if (platform) {
       conditions.push(eq(cloud_agent_code_reviews.platform, platform));
     }
+    if (cursor) {
+      const cursorCondition = or(
+        lt(cloud_agent_code_reviews.created_at, cursor.createdAt),
+        and(
+          eq(cloud_agent_code_reviews.created_at, cursor.createdAt),
+          gt(cloud_agent_code_reviews.id, cursor.id)
+        )
+      );
+      if (cursorCondition) {
+        conditions.push(cursorCondition);
+      }
+    }
 
     // Select every column except the heavy JSONB/text fields no list UI reads
     // (council_result, manual_config, previous_summary_body,
@@ -3030,13 +3039,13 @@ export async function listCodeReviews(params: ListReviewsParams): Promise<CodeRe
       repository_review_instructions_imports: _repositoryReviewInstructionsImports,
       ...listColumns
     } = getTableColumns(cloud_agent_code_reviews);
-    const reviews = await db
+    const query = db
       .select(listColumns)
       .from(cloud_agent_code_reviews)
       .where(and(...conditions))
       .orderBy(desc(cloud_agent_code_reviews.created_at), asc(cloud_agent_code_reviews.id))
-      .limit(limit)
-      .offset(offset);
+      .limit(limit);
+    const reviews = cursor ? await query : await query.offset(offset);
 
     return reviews;
   } catch (error) {
@@ -3047,6 +3056,7 @@ export async function listCodeReviews(params: ListReviewsParams): Promise<CodeRe
         hasRepositoryFilter: Boolean(params.repoFullName),
         limit: params.limit ?? DEFAULT_LIST_LIMIT,
         offset: params.offset ?? DEFAULT_LIST_OFFSET,
+        hasCursor: params.cursor !== undefined,
       },
     });
     throw error;

@@ -20,6 +20,97 @@ export const timestampCursorSchema = z.union([
   z.string().regex(COMPOSITE_TIMESTAMP_CURSOR_PATTERN, 'Invalid pagination cursor'),
 ]);
 
+const TIMESTAMPTZ_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(?:Z|([+-])(\d{2})(?::?(\d{2}))?)?)?$/;
+
+/**
+ * Whether `value` is a PostgreSQL timestamptz text rendering accepted by the
+ * server (raw `+00` offset or `Z`) without a date/time range error on cast.
+ */
+export function isValidTimestamptz(value: string): boolean {
+  const match = TIMESTAMPTZ_PATTERN.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = match[4] === undefined ? 0 : Number(match[4]);
+  const minute = match[5] === undefined ? 0 : Number(match[5]);
+  const second = match[6] === undefined ? 0 : Number(match[6]);
+  const tzHour = match[9] === undefined ? 0 : Number(match[9]);
+  const tzMinute = match[10] === undefined ? 0 : Number(match[10]);
+  if (
+    year < 1 ||
+    month < 1 ||
+    month > 12 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59 ||
+    tzHour > 15 ||
+    tzMinute > 59
+  ) {
+    return false;
+  }
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return day >= 1 && day <= daysInMonth;
+}
+
+const FULL_TIMESTAMPTZ_PATTERN =
+  /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}(?::?\d{2})?)$/;
+const TIMESTAMP_ID_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+export interface TimestampIdCursor {
+  createdAt: string;
+  id: string;
+}
+
+export function encodeTimestampIdCursor(cursor: TimestampIdCursor): string {
+  return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
+}
+
+export function decodeTimestampIdCursor(
+  raw: string,
+  options: { maxLength: number }
+): TimestampIdCursor | null {
+  if (raw.length === 0 || raw.length > options.maxLength || !BASE64URL_PATTERN.test(raw)) {
+    return null;
+  }
+  const decoded = Buffer.from(raw, 'base64url');
+  if (decoded.toString('base64url') !== raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(decoded.toString('utf8'));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+    const entries = Object.entries(parsed);
+    if (entries.length !== 2) return null;
+    const record = parsed as Record<string, unknown>;
+    if (
+      !Object.prototype.hasOwnProperty.call(record, 'createdAt') ||
+      !Object.prototype.hasOwnProperty.call(record, 'id')
+    ) {
+      return null;
+    }
+    const { createdAt, id } = record;
+    if (typeof createdAt !== 'string' || typeof id !== 'string') return null;
+    if (!FULL_TIMESTAMPTZ_PATTERN.test(createdAt) || !isValidTimestamptz(createdAt)) return null;
+    if (!TIMESTAMP_ID_UUID_PATTERN.test(id)) return null;
+    return { createdAt, id };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a cursor timestamp's trailing `±HH:MM` / `±HHMM` / `±HH` offset is
+ * within the range PostgreSQL accepts when casting to `timestamptz`.
+ */
+export function isPostgresSupportedOffset(value: string): boolean {
+  const match = /([+-])(\d{2}):?(\d{2})?$/.exec(value);
+  if (!match) return true;
+  const hours = Number(match[2]);
+  const minutes = Number(match[3] ?? '0');
+  return hours < 15 || (hours === 15 && minutes <= 59);
+}
+
 export interface FormatPgTimestampOptions {
   minFractionDigits?: number;
 }

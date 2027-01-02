@@ -48,7 +48,7 @@ vi.mock('../../logger.js', () => ({
       descriptor,
 }));
 
-const { authMiddleware } = await import('../../middleware/auth.js');
+const { authMiddleware, clearScopedAdmissionCaches } = await import('../../middleware/auth.js');
 const { appRouter } = await import('../../router.js');
 
 const fixture = createUtsFixture();
@@ -114,6 +114,7 @@ async function env(overrides: Partial<Env> = {}) {
 }
 
 beforeEach(() => {
+  clearScopedAdmissionCaches();
   vi.clearAllMocks();
   logger.withFields.mockReturnValue(logger);
   admitsOrganizationCredential.mockReset().mockResolvedValue(true);

@@ -217,6 +217,30 @@ test('serves /.well-known/atproto-did as text/plain', async () => {
   assert.equal(contentType?.value, 'text/plain; charset=utf-8');
 });
 
+test('overrides the global same-origin CORP header for cross-origin .well-known routes', async () => {
+  const nextConfig = await loadConfig({ NODE_ENV: 'production' });
+  const rules = await nextConfig.headers();
+  const globalRule = rules.find(entry => entry.source === '/(.*)');
+  const globalCorp = globalRule?.headers.find(
+    header => header.key.toLowerCase() === 'cross-origin-resource-policy'
+  );
+  assert.equal(globalCorp?.value, 'same-origin');
+
+  for (const source of [
+    '/.well-known/api-catalog',
+    '/.well-known/webauthn',
+    '/.well-known/oauth-protected-resource',
+    '/.well-known/passkey-endpoints',
+  ]) {
+    const rule = rules.find(entry => entry.source === source);
+    assert.ok(rule, `missing header rule for ${source}`);
+    const corp = rule.headers.find(
+      header => header.key.toLowerCase() === 'cross-origin-resource-policy'
+    );
+    assert.equal(corp?.value, 'cross-origin', `expected cross-origin CORP for ${source}`);
+  }
+});
+
 test('rewrites foreign RSC requests to /api/foreign-rsc after gateway rewrites', async () => {
   const env = { NODE_ENV: 'production' };
   const nextConfig = await loadConfig(env);

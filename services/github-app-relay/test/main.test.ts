@@ -8,91 +8,26 @@ import {
   type ServerResponse,
 } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import {
-  STS_GITHUB_APP_RELAY,
-  STS_GITHUB_APP_RELAY_STS_MINT,
-  STS_INTERNAL_WORKLOAD,
-} from '@kilocode/sts-contracts';
-import { createVerifier, type JwksSource } from '@kilocode/verify';
-import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
+import { STS_GITHUB_APP_RELAY } from '@kilocode/sts-contracts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RELAY_DEFAULTS, startRelay, type RunningRelay } from '../src/main';
-import { RELAY_AUTHORIZATION_HEADER, type StsVerifier } from '../src/relay';
+import { RELAY_AUTHORIZATION_HEADER } from '../src/relay';
+import {
+  PRODUCTION_ISSUER,
+  createIssuer,
+  stsAppAssertion,
+  stsToken,
+  verifierOf,
+  type Issuer,
+} from './sts-fixture';
 
-const PRODUCTION_ISSUER = 'https://sts.test';
 const MINT_UPSTREAM_PATH = `/app/installations/${STS_GITHUB_APP_RELAY.installationId}/access_tokens`;
 const MINT_PATH = `${STS_GITHUB_APP_RELAY.prefix}/app/installations/${STS_GITHUB_APP_RELAY.installationId}/access_tokens`;
 
-type Issuer = {
-  issuer: string;
-  environment: 'production';
-  kid: string;
-  key: CryptoKey;
-  jwks: JwksSource;
-};
-
-async function makeIssuer(): Promise<Issuer> {
-  const { privateKey, publicKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  const kid = await calculateJwkThumbprint(jwk);
-  const body = { keys: [{ ...jwk, kid, alg: 'EdDSA', use: 'sig' }] };
-  return {
-    issuer: PRODUCTION_ISSUER,
-    environment: 'production',
-    kid,
-    key: privateKey,
-    jwks: async () => ({ body, age: 0, oldestAge: 0 }),
-  };
-}
-
 let production: Issuer;
 beforeAll(async () => {
-  production = await makeIssuer();
+  production = await createIssuer(PRODUCTION_ISSUER, 'production');
 });
-
-function verifierOf(from: Issuer): StsVerifier {
-  return {
-    issuer: from.issuer,
-    environment: from.environment,
-    verifier: createVerifier({
-      audience: STS_GITHUB_APP_RELAY_STS_MINT.audience,
-      environment: from.environment,
-      resourceMetadataUrl: 'https://github-app-relay.test/.well-known/oauth-protected-resource',
-      sts: { issuer: from.issuer, jwks: from.jwks },
-    }),
-  };
-}
-
-async function stsToken(): Promise<string> {
-  const now = Math.floor(Date.now() / 1000);
-  return await new SignJWT({
-    iss: production.issuer,
-    exp: now + 300,
-    aud: STS_GITHUB_APP_RELAY_STS_MINT.audience,
-    sub: `service:${STS_INTERNAL_WORKLOAD}`,
-    client_id: STS_INTERNAL_WORKLOAD,
-    iat: now,
-    jti: crypto.randomUUID(),
-    scope: STS_GITHUB_APP_RELAY_STS_MINT.scope,
-    req: STS_INTERNAL_WORKLOAD,
-    env: production.environment,
-  })
-    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: production.kid })
-    .sign(production.key);
-}
-
-function stsAppAssertion(nowMs: number): string {
-  const nowSeconds = Math.floor(nowMs / 1000);
-  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
-  const payload = Buffer.from(
-    JSON.stringify({
-      iss: STS_GITHUB_APP_RELAY.clientId,
-      iat: nowSeconds - 60,
-      exp: nowSeconds + 540,
-    })
-  ).toString('base64url');
-  return `Bearer ${header}.${payload}.synthetic_signature`;
-}
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -240,7 +175,7 @@ async function startTestRelay(options: {
 type RelayAnswer = { status: number; headers: IncomingHttpHeaders; body: string };
 
 async function sendMint(port: number): Promise<RelayAnswer> {
-  const auth = await stsToken();
+  const auth = await stsToken(production);
   const body = JSON.stringify({
     repositories: ['kilocode'],
     permissions: { contents: 'read' },

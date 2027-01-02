@@ -2,6 +2,12 @@ import { DEFAULT_BACKEND_URL } from '../constants.js';
 
 const DEFAULT_SESSION_INGEST_URL = 'https://ingest.kilosessions.ai';
 const LOCAL_SANDBOX_HOSTNAME = 'host.docker.internal';
+const LOCAL_FACADE_HOSTNAMES = new Set(['localhost', '127.0.0.1', LOCAL_SANDBOX_HOSTNAME]);
+
+export function isLocalFacadeUrl(url: URL): boolean {
+  return LOCAL_FACADE_HOSTNAMES.has(url.hostname);
+}
+
 const TOKEN_PROVIDER_URL = /^(https?:\/\/[^:]+(?::\d+)?(?:\/[^:]*)?):/;
 
 export type KiloTargetEnv = {
@@ -46,7 +52,7 @@ export function backendUrlForSandbox(workerBackendUrl: string): string {
   }
 }
 
-function hasUnsafeTargetEncoding(value: string): boolean {
+export function hasUnsafeTargetEncoding(value: string): boolean {
   let decoded = value;
   for (let depth = 0; depth < 8; depth++) {
     if (
@@ -92,9 +98,8 @@ function isValidHttpsSandboxTarget(value: string): boolean {
     url.search ||
     url.hash ||
     url.pathname.includes('//') ||
-    url.hostname === 'localhost' ||
-    url.hostname.endsWith('.localhost') ||
-    url.hostname === LOCAL_SANDBOX_HOSTNAME
+    isLocalFacadeUrl(url) ||
+    url.hostname.endsWith('.localhost')
   ) {
     return false;
   }
@@ -118,9 +123,7 @@ function normalizeSandboxTarget(value: string, requireHttps = false): string | n
     return null;
   }
   if (url.username || url.password || url.search || url.hash) return null;
-  const localHttp =
-    url.protocol === 'http:' &&
-    ['localhost', '127.0.0.1', LOCAL_SANDBOX_HOSTNAME].includes(url.hostname);
+  const localHttp = url.protocol === 'http:' && isLocalFacadeUrl(url);
   if (url.protocol !== 'https:' && !localHttp) return null;
   url.pathname = url.pathname === '/' ? '' : url.pathname.replace(/\/+$/, '');
   return url.toString().replace(/\/+$/, '');
@@ -166,14 +169,20 @@ export function deriveKiloSandboxTargets(
   };
 }
 
-const LOOPBACK_FACADE_TARGET =
-  /^http:\/\/(?:localhost|127\.0\.0\.1|host\.docker\.internal)(?::\d+)?(?:\/|$)/;
+function isLoopbackFacadeTarget(target: string): boolean {
+  try {
+    const url = new URL(target);
+    return url.protocol === 'http:' && isLocalFacadeUrl(url);
+  } catch {
+    return false;
+  }
+}
 
 export function deriveLoopbackFacadeTargets(env: KiloTargetEnv): KiloSandboxTargets | null {
   const derived = deriveKiloSandboxTargets(env, '', { requireHttps: false });
   if (!derived.success) return null;
   const targets = Object.values(derived.targets);
-  if (!targets.every(target => LOOPBACK_FACADE_TARGET.test(target))) return null;
+  if (!targets.every(isLoopbackFacadeTarget)) return null;
   const hostFetchable = (target: string) =>
     target.replace(`://${LOCAL_SANDBOX_HOSTNAME}`, '://127.0.0.1');
   return {

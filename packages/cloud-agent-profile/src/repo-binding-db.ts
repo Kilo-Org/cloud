@@ -9,8 +9,9 @@ import type {
   ProfileTransaction,
   RepositoryPlatform,
 } from './types';
+import { lockOwnerScope } from './profile-utils';
 
-function buildBindingOwnerCondition(owner: ProfileOwner) {
+export function buildBindingOwnerCondition(owner: ProfileOwner) {
   return owner.type === 'user'
     ? and(
         eq(agent_environment_profile_repo_bindings.owned_by_user_id, owner.id),
@@ -80,11 +81,7 @@ export async function lockOwnerBindings(
   db: ProfileTransaction,
   owner: ProfileOwner
 ): Promise<void> {
-  const ownerId = owner.type === 'organization' ? owner.id.toLowerCase() : owner.id;
-  const key = `agent-environment-profile-repo-bindings:${owner.type}:${ownerId}`;
-  await db.execute(
-    sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`
-  );
+  await lockOwnerScope(db, 'agent-environment-profile-repo-bindings', owner);
 }
 
 export async function countBindings(db: ProfileDatabase, owner: ProfileOwner): Promise<number> {

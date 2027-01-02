@@ -6,6 +6,7 @@ import {
   cloud_agent_worktrees,
   github_branch_pull_requests,
   kilocode_users,
+  organization_memberships,
   organizations,
 } from '@kilocode/db/schema';
 import { inArray } from 'drizzle-orm';
@@ -40,9 +41,13 @@ const worktrees = {
   verifiedDraftOutranksClosed: `worktree_${randomUUID()}`,
   verifiedOpenOutranksClosed: `worktree_${randomUUID()}`,
   preManifestNullSession: `worktree_${randomUUID()}`,
+  removedMember: `worktree_${randomUUID()}`,
+  softDeletedOrganization: `worktree_${randomUUID()}`,
 };
 const organizationA = randomUUID();
 const organizationB = randomUUID();
+const organizationRemovedMember = randomUUID();
+const organizationSoftDeleted = randomUUID();
 const personal = (workspaceId: string) =>
   workspacePullRequestKey({ workspaceId, organizationId: null });
 const sessionIds: string[] = [];
@@ -117,6 +122,16 @@ beforeAll(async () => {
   await client.db.insert(organizations).values([
     { id: organizationA, name: 'Workspace PR fixture A' },
     { id: organizationB, name: 'Workspace PR fixture B' },
+    { id: organizationRemovedMember, name: 'Workspace PR fixture removed member' },
+    {
+      id: organizationSoftDeleted,
+      name: 'Workspace PR fixture soft deleted',
+      deleted_at: new Date().toISOString(),
+    },
+  ]);
+  await client.db.insert(organization_memberships).values([
+    { organization_id: organizationA, kilo_user_id: owner, role: 'owner' },
+    { organization_id: organizationSoftDeleted, kilo_user_id: owner, role: 'owner' },
   ]);
   await client.db.insert(cloud_agent_worktrees).values([
     {
@@ -227,6 +242,20 @@ beforeAll(async () => {
       kilo_user_id: owner,
       git_url: gitUrl,
       git_branch: 'feature/rank-pre-manifest-null',
+    },
+    {
+      worktree_id: worktrees.removedMember,
+      kilo_user_id: owner,
+      organization_id: organizationRemovedMember,
+      git_url: gitUrl,
+      git_branch: 'feature/removed-member',
+    },
+    {
+      worktree_id: worktrees.softDeletedOrganization,
+      kilo_user_id: owner,
+      organization_id: organizationSoftDeleted,
+      git_url: gitUrl,
+      git_branch: 'feature/soft-deleted-org',
     },
   ]);
 
@@ -532,6 +561,32 @@ beforeAll(async () => {
       review_decision_pending: false,
       pr_last_synced_at: '2026-10-21T12:00:00Z',
     },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/removed-member',
+      owned_by_organization_id: organizationRemovedMember,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/401',
+      pr_number: 401,
+      pr_state: 'open',
+      pr_title: 'Removed member organization PR',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/soft-deleted-org',
+      owned_by_organization_id: organizationSoftDeleted,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/402',
+      pr_number: 402,
+      pr_state: 'open',
+      pr_title: 'Soft-deleted organization PR',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
   ]);
 
   await insertSession({
@@ -669,6 +724,18 @@ beforeAll(async () => {
     prLinkVerifiedAt: '2026-10-21T12:00:00Z',
     cloudAgentSessionId: null,
   });
+  await insertSession({
+    worktreeId: worktrees.removedMember,
+    userId: owner,
+    gitBranch: 'feature/removed-member',
+    organizationId: organizationRemovedMember,
+  });
+  await insertSession({
+    worktreeId: worktrees.softDeletedOrganization,
+    userId: owner,
+    gitBranch: 'feature/soft-deleted-org',
+    organizationId: organizationSoftDeleted,
+  });
 });
 
 afterAll(async () => {
@@ -684,11 +751,33 @@ afterAll(async () => {
   await client.db
     .delete(github_branch_pull_requests)
     .where(
-      inArray(github_branch_pull_requests.owned_by_organization_id, [organizationA, organizationB])
+      inArray(github_branch_pull_requests.owned_by_organization_id, [
+        organizationA,
+        organizationB,
+        organizationRemovedMember,
+        organizationSoftDeleted,
+      ])
+    );
+  await client.db
+    .delete(organization_memberships)
+    .where(
+      inArray(organization_memberships.organization_id, [
+        organizationA,
+        organizationB,
+        organizationRemovedMember,
+        organizationSoftDeleted,
+      ])
     );
   await client.db
     .delete(organizations)
-    .where(inArray(organizations.id, [organizationA, organizationB]));
+    .where(
+      inArray(organizations.id, [
+        organizationA,
+        organizationB,
+        organizationRemovedMember,
+        organizationSoftDeleted,
+      ])
+    );
   await client.db.delete(kilocode_users).where(inArray(kilocode_users.id, [owner, otherUser]));
   await client.pool.end();
 });
@@ -805,6 +894,17 @@ describe('workspace PR projection against PostgreSQL', () => {
         })
       )
     ).toMatchObject({ number: 321, title: 'Organization A PR' });
+  });
+
+  it('does not return organization PR metadata without active organization access', async () => {
+    const read = (workspaceId: string, organizationId: string) =>
+      readWorkspacePullRequestSummaries(
+        { HYPERDRIVE: { connectionString } as Hyperdrive },
+        { userId: owner, workspaces: [{ workspaceId, organizationId }] }
+      );
+
+    expect((await read(worktrees.removedMember, organizationRemovedMember)).size).toBe(0);
+    expect((await read(worktrees.softDeletedOrganization, organizationSoftDeleted)).size).toBe(0);
   });
 
   it('ranks open and draft PRs over closed ones and branch PRs over verified links', async () => {

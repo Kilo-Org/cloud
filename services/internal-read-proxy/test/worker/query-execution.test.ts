@@ -33,6 +33,7 @@ const config: ProxyConfig = {
   doJurisdiction: 'eu',
   stsIssuer: 'http://localhost:8825',
   webOrigin: 'http://localhost:3000',
+  r2GrantsV2Enabled: false,
 };
 const TOKEN_ID = crypto.randomUUID();
 const REQUEST_ATTRIBUTES = {
@@ -1130,6 +1131,99 @@ describe('post-query teardown scheduling', () => {
       rollback.resolve();
       end.resolve();
     }
+  });
+
+  describe('per-query deadline timer cleanup', () => {
+    const connectionString = 'postgres://localhost/db';
+    const timeoutMs = 5_000;
+
+    async function withDispatchPg<T>(
+      queryImpl: (query: unknown) => unknown,
+      run: (state: { destroyed: boolean }) => Promise<T>
+    ): Promise<T> {
+      const origClient = pg.Client;
+      const state = { destroyed: false };
+      class FakeClient {
+        connection = {
+          stream: {
+            destroy: () => {
+              state.destroyed = true;
+            },
+          },
+        };
+        on() {
+          return this;
+        }
+        async connect() {
+          return undefined;
+        }
+        async end() {
+          return undefined;
+        }
+        query(...args: unknown[]) {
+          const query = args[0];
+          if (query instanceof pg.Query) {
+            return queryImpl(query);
+          }
+          return Promise.resolve({ rows: [], fields: [] });
+        }
+      }
+      pg.Client = FakeClient as unknown as typeof pg.Client;
+      try {
+        return await run(state);
+      } finally {
+        pg.Client = origClient;
+      }
+    }
+
+    it('clears the deadline timer when client.query throws synchronously', async () => {
+      vi.useFakeTimers();
+      try {
+        await withDispatchPg(
+          () => {
+            throw new Error('sync dispatch failed');
+          },
+          async state => {
+            const result = await executeReadOnlyQuery(connectionString, {
+              sql: 'SELECT 1',
+              timeoutMs,
+            });
+            expect(result.status).toBe('unavailable');
+            expect(vi.getTimerCount()).toBe(0);
+            await vi.advanceTimersByTimeAsync(timeoutMs + 60_000);
+            expect(state.destroyed).toBe(false);
+          }
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('never arms the deadline timer when query setup throws synchronously', async () => {
+      vi.useFakeTimers();
+      try {
+        await withDispatchPg(
+          () => Promise.resolve({ rows: [], fields: [] }),
+          async state => {
+            const result = await executeReadOnlyQuery(connectionString, {
+              sql: 'SELECT 1',
+              timeoutMs,
+              params: {
+                [Symbol.iterator]() {
+                  throw new Error('sync setup failed');
+                },
+              } as unknown as (string | number | boolean | null)[],
+            });
+            expect(result.status).toBe('unavailable');
+            expect(vi.getTimerCount()).toBe(0);
+            await vi.advanceTimersByTimeAsync(timeoutMs + 60_000);
+            expect(state.destroyed).toBe(false);
+          }
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it('forwards request waitUntil into DB route execution options', async () => {

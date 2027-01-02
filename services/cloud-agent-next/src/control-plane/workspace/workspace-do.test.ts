@@ -58,6 +58,13 @@ vi.mock('@kilocode/worker-utils/runtime-authorization', async importActual => ({
   },
 }));
 
+const resolveCurrentSessionsAccessMock = vi.hoisted(() => vi.fn());
+vi.mock('../../session-access.js', () => ({
+  resolveCurrentSessionsAccess: resolveCurrentSessionsAccessMock,
+  requireCurrentSessionAccess: vi.fn(),
+}));
+const { listCloudAgentChildSessions } = await import('../../cloud-agent-child-management.js');
+
 const { CloudAgentWorkspaceDO, STACK_TARGET_PROBE_CONCURRENCY } = await import('./workspace-do.js');
 
 const secret = 'workspace-authority-fixture-secret';
@@ -116,7 +123,10 @@ class MemoryStorage {
       this.values.delete(key);
     },
   };
-  async get(key: string): Promise<unknown> {
+  async get(key: string | string[]): Promise<unknown> {
+    if (Array.isArray(key)) {
+      return new Map(key.map(entry => [entry, structuredClone(this.values.get(entry))]));
+    }
     return structuredClone(this.values.get(key));
   }
   async put(key: string | Record<string, unknown>, value?: unknown): Promise<void> {
@@ -1154,6 +1164,25 @@ describe('workspace delegation and child registry', () => {
     ).rejects.toThrow();
   });
 
+  it('validates an optional authority while listing children', async () => {
+    const { workspace } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    await expect(workspace.listChildren({ authority, limit: 5 })).resolves.toEqual({
+      sessions: [{ cloudAgentSessionId: childSessionId, initialMessageId: 'msg_initial' }],
+    });
+    await expect(
+      workspace.listChildren({
+        authority: { ...authority, authorizationId: crypto.randomUUID() },
+        limit: 5,
+      })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
+    renew.mockRejectedValueOnce(new RuntimeAuthorizationRevokedError());
+    await expect(workspace.listChildren({ authority, limit: 5 })).rejects.toThrow(
+      'Cloud Agent parent authority denied'
+    );
+  });
+
   it('persists verified lineage in a batch and lists it as lineage verified', async () => {
     const { workspace, storage } = fixture();
     const issued = await workspace.issueMcpGrant(binding);
@@ -1205,6 +1234,135 @@ describe('workspace delegation and child registry', () => {
           lineageVerified: true,
         },
       ],
+    });
+  });
+
+  it('records a freshly registered child as verified and lists it without child metadata RPCs', async () => {
+    const { workspace, env } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    await workspace.forgetChild(childSessionId);
+    const children = Array.from({ length: 50 }, (_, index) => {
+      const hex = index.toString(16).padStart(12, '0');
+      return {
+        cloudAgentSessionId: `workspace_bbbbbbbb-bbbb-4bbb-8bbb-${hex}`,
+        initialMessageId: `msg_${String(index).padStart(26, '0')}`,
+        worktreeId: `worktree_bbbbbbbb-bbbb-4bbb-8bbb-${hex}`,
+      };
+    });
+    for (const child of children) {
+      await workspace.recordChild({ ...child, authority });
+    }
+
+    const childMetadata = vi.fn().mockRejectedValue(new Error('unexpected child metadata RPC'));
+    const listEnv = {
+      ...env,
+      CLOUD_AGENT_WORKSPACE: {
+        idFromName: (name: string) => name,
+        get: () => workspace,
+      },
+      SANDBOX_SESSION: {
+        idFromName: (name: string) => name,
+        get: () => ({ getMetadata: childMetadata }),
+      },
+    } as unknown as Env;
+    resolveCurrentSessionsAccessMock.mockResolvedValue(
+      new Map(
+        children.map(child => [
+          child.cloudAgentSessionId,
+          { kiloSessionId: `kilo_${child.cloudAgentSessionId}`, organizationId: null },
+        ])
+      )
+    );
+
+    await expect(
+      listCloudAgentChildSessions({ env: listEnv, authority, limit: 50 })
+    ).resolves.toEqual({ sessions: children });
+    expect(childMetadata).not.toHaveBeenCalled();
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledExactlyOnceWith({
+      env: listEnv,
+      kiloUserId: ownerId,
+      cloudAgentSessionIds: children.map(child => child.cloudAgentSessionId),
+      expectedOrganizationId: null,
+    });
+    const listed = await workspace.listChildren({ limit: 50 });
+    expect(listed.sessions).toContainEqual(
+      expect.objectContaining({
+        cloudAgentSessionId: children[0]?.cloudAgentSessionId,
+        initialMessageId: children[0]?.initialMessageId,
+        worktreeId: children[0]?.worktreeId,
+        lineageVerified: true,
+      })
+    );
+  });
+
+  it('rejects a mismatched verified child authority without writing or indexing it', async () => {
+    for (const mismatch of [
+      { ownerId: 'other-user' },
+      { parentSessionId: siblingSessionId },
+      { organizationId: 'other-organization' },
+      { authorizationId: '33333333-3333-4333-8333-333333333333' },
+    ]) {
+      const { workspace, storage } = fixture();
+      const issued = await workspace.issueMcpGrant(binding);
+      const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+      await expect(
+        workspace.recordChild({
+          cloudAgentSessionId: childChatSessionId,
+          worktreeId: childWorktreeId,
+          authority: { ...authority, ...mismatch },
+        })
+      ).rejects.toThrow('Cloud Agent parent authority denied');
+      expect(await storage.get(`child:${childChatSessionId}`)).toBeUndefined();
+      expect(
+        await storage.get(`child_worktree:${childWorktreeId}:${childChatSessionId}`)
+      ).toBeUndefined();
+    }
+  });
+
+  it('upgrades an unverified hint once, while replays never overwrite canonical verified data', async () => {
+    const { workspace, storage } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    const staleWorktreeId = 'worktree_32345678-1234-4234-8234-123456789abc';
+    await workspace.recordChild({
+      cloudAgentSessionId: childChatSessionId,
+      initialMessageId: 'msg_hint',
+      worktreeId: staleWorktreeId,
+    });
+    await workspace.recordChild({
+      cloudAgentSessionId: childChatSessionId,
+      initialMessageId: 'msg_created',
+      worktreeId: childWorktreeId,
+      authority,
+    });
+    expect(
+      await storage.get(`child_worktree:${staleWorktreeId}:${childChatSessionId}`)
+    ).toBeUndefined();
+    expect(
+      await storage.get(`child_worktree:${childWorktreeId}:${childChatSessionId}`)
+    ).toMatchObject({
+      initialMessageId: 'msg_created',
+      worktreeId: childWorktreeId,
+    });
+
+    await workspace.recordChild({
+      cloudAgentSessionId: childChatSessionId,
+      initialMessageId: 'msg_conflict',
+      worktreeId: staleWorktreeId,
+    });
+    await workspace.recordChild({
+      cloudAgentSessionId: childChatSessionId,
+      initialMessageId: 'msg_conflict',
+      worktreeId: staleWorktreeId,
+      authority,
+    });
+    const listed = await workspace.listChildren({ limit: 5 });
+    expect(listed.sessions).toContainEqual({
+      cloudAgentSessionId: childChatSessionId,
+      initialMessageId: 'msg_created',
+      worktreeId: childWorktreeId,
+      lineageVerified: true,
     });
   });
 
@@ -1388,5 +1546,266 @@ describe('workspace-first establishment', () => {
     expect(await storage.get('deleted')).toEqual(tombstone);
     expect(await storage.get('authority')).toBeUndefined();
     expect(await storage.get('identity')).toBeUndefined();
+  });
+});
+
+describe('workspace authority read batching and caching', () => {
+  it('batches multi-key authority reads into a single storage get', async () => {
+    const { workspace, storage } = fixture();
+    const get = vi.spyOn(storage, 'get');
+
+    await expect(
+      workspace.establishFromWorkspace({ ownerId, organizationId: null, worktreeId })
+    ).resolves.toBe('established');
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith(['deleted', 'identity', 'authority']);
+
+    get.mockClear();
+    await workspace.markDeleted();
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith(['deleted', 'identity', 'authority']);
+  });
+
+  it('serves warm authority reads from cache and batches renewal checks', async () => {
+    const { workspace, storage } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    const get = vi.spyOn(storage, 'get');
+
+    await workspace.describe();
+    expect(get).not.toHaveBeenCalled();
+
+    await workspace.assertAuthority(authority);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith(['authority', 'deleted']);
+  });
+
+  it('keeps expiration checks live while the authority record is cached', async () => {
+    const { workspace, seed, storage } = fixture();
+    seed.current!.authorization = authorization({
+      delegationExpiresAt: new Date(now.getTime() + 1000).toISOString(),
+    });
+    await workspace.issueMcpGrant(binding);
+    vi.setSystemTime(now.getTime() + 2000);
+
+    const get = vi.spyOn(storage, 'get');
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'expired' });
+    expect(get).not.toHaveBeenCalled();
+
+    await expect(
+      workspace.reauthorize({
+        expectedAuthorizationId: authorizationId,
+        runtimeAuthorizationSeal: await freshSeal(),
+      })
+    ).resolves.toEqual({ status: 'renewed' });
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenNthCalledWith(1, ['authority', 'deleted']);
+    expect(get).toHaveBeenNthCalledWith(2, ['authority', 'deleted']);
+
+    get.mockClear();
+    await expect(workspace.describe()).resolves.toMatchObject({
+      state: 'active',
+      authorizationId: '32345678-1234-4234-8234-123456789abc',
+    });
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('invalidates the memoized authority when a binding check revokes it', async () => {
+    const { workspace, storage } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    renew.mockRejectedValueOnce(new RuntimeAuthorizationRevokedError());
+
+    await expect(workspace.assertAuthority(scopeOf(issued?.token))).rejects.toThrow(
+      'Cloud Agent parent authority denied'
+    );
+    const get = vi.spyOn(storage, 'get');
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'revoked' });
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('invalidates the memoized authority synchronously on deletion', async () => {
+    const { workspace, storage } = fixture();
+    await workspace.issueMcpGrant(binding);
+    await workspace.markDeleted();
+
+    const get = vi.spyOn(storage, 'get');
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'deleted' });
+    await expect(workspace.issueMcpGrant(binding)).resolves.toBeUndefined();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('rereads storage after the authority cache TTL expires', async () => {
+    const { workspace, storage } = fixture();
+    await workspace.issueMcpGrant(binding);
+    const get = vi.spyOn(storage, 'get');
+
+    await workspace.describe();
+    expect(get).not.toHaveBeenCalled();
+
+    vi.setSystemTime(now.getTime() + 60_000 + 1);
+    await storage.put('deleted', { deletedAt: Date.now() });
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'deleted' });
+    expect(get).toHaveBeenCalledWith(['deleted', 'authority', 'unadoptable_until']);
+  });
+
+  it('memoizes child worktree index readiness after the first observation', async () => {
+    const { workspace, storage, getMetadata } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    await workspace.recordChild({
+      cloudAgentSessionId: childChatSessionId,
+      worktreeId: childWorktreeId,
+    });
+    getMetadata.mockImplementation(async id =>
+      id === childChatSessionId ? childMetadata(id) : null
+    );
+    const get = vi.spyOn(storage, 'get');
+
+    await expect(workspace.assertStackTarget(authority, childWorktreeId)).resolves.toBeUndefined();
+    await expect(workspace.assertStackTarget(authority, childWorktreeId)).resolves.toBeUndefined();
+    const flagReads = get.mock.calls.filter(([key]) => key === 'child_worktree_index_ready');
+    expect(flagReads).toHaveLength(1);
+  });
+
+  it('rechecks the tombstone after a batched authorization read', async () => {
+    const { workspace, storage } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    const read = storage.get.bind(storage);
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let pausing = true;
+    vi.spyOn(storage, 'get').mockImplementation(async key => {
+      const value = await read(key);
+      if (pausing && Array.isArray(key) && key.join(',') === 'authority,deleted') {
+        pausing = false;
+        paused.resolve();
+        await resume.promise;
+      }
+      return value;
+    });
+
+    const checking = workspace.assertAuthority(authority);
+    await paused.promise;
+    await workspace.markDeleted();
+    resume.resolve();
+    await expect(checking).rejects.toThrow('Cloud Agent parent authority denied');
+  });
+
+  it('does not cache a batched authority read that raced with deletion', async () => {
+    const { workspace, storage } = fixture();
+    await workspace.issueMcpGrant(binding);
+    vi.setSystemTime(now.getTime() + 60_000 + 1);
+    const read = storage.get.bind(storage);
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let pausing = true;
+    const readSpy = vi.spyOn(storage, 'get').mockImplementation(async key => {
+      const value = await read(key);
+      if (
+        pausing &&
+        Array.isArray(key) &&
+        key.join(',') === 'deleted,authority,unadoptable_until'
+      ) {
+        pausing = false;
+        paused.resolve();
+        await resume.promise;
+      }
+      return value;
+    });
+
+    const describing = workspace.describe();
+    await paused.promise;
+    await workspace.markDeleted();
+    resume.resolve();
+    await expect(describing).resolves.toMatchObject({ state: 'deleted' });
+    readSpy.mockRestore();
+
+    const get = vi.spyOn(storage, 'get');
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'deleted' });
+    await expect(workspace.issueMcpGrant(binding)).resolves.toBeUndefined();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('does not cache an adoption read that raced with deletion', async () => {
+    const { workspace, storage } = fixture();
+    const read = storage.get.bind(storage);
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let pausing = true;
+    const readSpy = vi.spyOn(storage, 'get').mockImplementation(async key => {
+      const value = await read(key);
+      if (pausing && Array.isArray(key) && key.join(',') === 'deleted,authority,identity') {
+        pausing = false;
+        paused.resolve();
+        await resume.promise;
+      }
+      return value;
+    });
+
+    const describing = workspace.describe();
+    await paused.promise;
+    await workspace.markDeleted();
+    resume.resolve();
+    await expect(describing).resolves.toMatchObject({ state: 'deleted' });
+    readSpy.mockRestore();
+
+    const get = vi.spyOn(storage, 'get');
+    await expect(workspace.issueMcpGrant(binding)).resolves.toBeUndefined();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('does not overwrite an invalidation queued after the batch snapshot is produced', async () => {
+    const { workspace, storage } = fixture();
+    await workspace.issueMcpGrant(binding);
+    vi.setSystemTime(now.getTime() + 60_000 + 1);
+
+    const read = storage.get.bind(storage);
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const markDeletedDone = Promise.withResolvers<void>();
+    let pauseDeletionRead = false;
+    const getSpy = vi.spyOn(storage, 'get').mockImplementation(async key => {
+      if (
+        pauseDeletionRead &&
+        Array.isArray(key) &&
+        key.join(',') === 'deleted,identity,authority'
+      ) {
+        pauseDeletionRead = false;
+        paused.resolve();
+        await resume.promise;
+      }
+      return read(key);
+    });
+
+    const readKey = storage.kv.get;
+    let armed = true;
+    const kvGet = vi.spyOn(storage.kv, 'get').mockImplementation((key: string) => {
+      const value = readKey(key);
+      if (armed && key === 'deleted') {
+        armed = false;
+        pauseDeletionRead = true;
+        void Promise.resolve().then(() =>
+          workspace.markDeleted().then(() => markDeletedDone.resolve())
+        );
+      }
+      return value;
+    });
+
+    const describing = workspace.describe();
+    await paused.promise;
+    await describing;
+
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'deleted' });
+    await expect(workspace.issueMcpGrant(binding)).resolves.toBeUndefined();
+
+    resume.resolve();
+    await markDeletedDone.promise;
+    kvGet.mockRestore();
+    getSpy.mockRestore();
+
+    const get = vi.spyOn(storage, 'get');
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'deleted' });
+    expect(get).not.toHaveBeenCalled();
   });
 });

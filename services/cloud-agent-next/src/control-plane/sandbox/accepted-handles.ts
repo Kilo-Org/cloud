@@ -5,6 +5,7 @@ import {
   type RuntimeProxyFence,
 } from '../../runtime-credential-proxy.js';
 import type { ScopeGrantView } from './scope-view.js';
+import { StorageValueCache } from './storage-cache.js';
 
 /**
  * The Sandbox-DO-owned set of accepted runtime-credential-proxy handles for a
@@ -21,64 +22,42 @@ import type { ScopeGrantView } from './scope-view.js';
  */
 export const ACCEPTED_HANDLES_MAX = 4;
 const ACCEPTED_HANDLES_KEY = 'runtime_proxy_accepted_handles';
+export const CANONICAL_HANDLES_KEY = 'runtime_proxy_canonical_handles';
 export const ACCEPTED_HANDLES_CACHE_MAX_ENTRIES = 64;
 export const ACCEPTED_HANDLES_CACHE_TTL_MS = 60_000;
 
 type AcceptedHandleStore = Record<string, AcceptedRuntimeProxyHandle[]>;
-type AcceptedHandleCacheEntry = { data: AcceptedHandleStore; expiresAt: number };
+type CanonicalHandleStore = Record<string, CanonicalHandlePointer>;
 
-const acceptedHandleCache = new WeakMap<object, AcceptedHandleCacheEntry>();
-const acceptedHandleVersions = new WeakMap<object, number>();
-const acceptedHandleCacheOrder: WeakRef<object>[] = [];
+const acceptedHandleCache = new StorageValueCache<AcceptedHandleStore>(
+  ACCEPTED_HANDLES_CACHE_MAX_ENTRIES,
+  ACCEPTED_HANDLES_CACHE_TTL_MS
+);
+const canonicalHandleCache = new StorageValueCache<CanonicalHandleStore>(
+  ACCEPTED_HANDLES_CACHE_MAX_ENTRIES,
+  ACCEPTED_HANDLES_CACHE_TTL_MS
+);
 
-function acceptedHandleCacheKey(storage: object): object {
-  return (storage as unknown as { kv?: object }).kv ?? storage;
-}
-
-function acceptedHandleCacheVersion(key: object): number {
-  return acceptedHandleVersions.get(key) ?? 0;
-}
-
-function touchAcceptedHandleCacheOrder(key: object): void {
-  for (let index = acceptedHandleCacheOrder.length - 1; index >= 0; index -= 1) {
-    const target = acceptedHandleCacheOrder[index].deref();
-    if (target === undefined || target === key) acceptedHandleCacheOrder.splice(index, 1);
-  }
-  acceptedHandleCacheOrder.push(new WeakRef(key));
-  while (acceptedHandleCacheOrder.length > ACCEPTED_HANDLES_CACHE_MAX_ENTRIES) {
-    const evicted = acceptedHandleCacheOrder.shift()?.deref();
-    if (evicted !== undefined) acceptedHandleCache.delete(evicted);
-  }
-}
-
-function readCachedAcceptedHandles(key: object): AcceptedHandleStore | undefined {
-  const entry = acceptedHandleCache.get(key);
-  if (entry === undefined) return undefined;
-  if (entry.expiresAt <= Date.now()) {
-    acceptedHandleCache.delete(key);
-    return undefined;
-  }
-  touchAcceptedHandleCacheOrder(key);
-  return entry.data;
-}
-
-function writeCachedAcceptedHandles(key: object, data: AcceptedHandleStore): void {
-  acceptedHandleCache.set(key, {
-    data,
-    expiresAt: Date.now() + ACCEPTED_HANDLES_CACHE_TTL_MS,
-  });
-  touchAcceptedHandleCacheOrder(key);
-}
-
-/** Drops cached accepted handles for a DO storage and defends against stale in-flight reads. */
+/** Drops cached accepted and canonical handles for a DO storage and defends against stale in-flight reads. */
 export function invalidateAcceptedHandlesCache(storage: object): void {
-  const key = acceptedHandleCacheKey(storage);
-  acceptedHandleCache.delete(key);
-  acceptedHandleVersions.set(key, acceptedHandleCacheVersion(key) + 1);
+  acceptedHandleCache.invalidate(storage);
+  canonicalHandleCache.invalidate(storage);
 }
 
 /** The physical control binding a handle was accepted under. */
 export type AcceptedHandleFence = RuntimeProxyFence;
+
+/** The DO KV canonical handle pointer for one scope, validated against the accepted set on read. */
+export type CanonicalHandlePointer = {
+  /** The raw canonical handle string retained for the authoritative pointer. */
+  handle: string;
+  /** SHA-256 hex of {@link handle}, matched against the accepted-handle store. */
+  handleDigest: string;
+  /** Handle JWT `exp` in milliseconds. */
+  exp: number;
+  /** The allocation/wrapper fence the handle was accepted under. */
+  fence: AcceptedHandleFence;
+};
 
 export type AcceptedRuntimeProxyHandle = {
   /** SHA-256 hex of the handle string; the constant-time lookup key. */
@@ -166,6 +145,17 @@ const entrySchema = z
 
 const storeSchema = z.record(z.string().min(1), z.array(entrySchema));
 
+const canonicalEntrySchema = z
+  .object({
+    handle: z.string().min(1).max(4096),
+    handleDigest: z.string().regex(/^[0-9a-f]{64}$/),
+    exp: z.number().int().positive(),
+    fence: runtimeProxyFenceSchema,
+  })
+  .strict();
+
+const canonicalStoreSchema = z.record(z.string().min(1), canonicalEntrySchema);
+
 /**
  * A loaded view of the accepted-handle store for one serialized turn. The
  * store is read and schema-validated once when the view is loaded; every read
@@ -215,16 +205,70 @@ export function constantTimeEqual(left: string, right: string): boolean {
 async function readStore(
   storage: AcceptedHandleStorage
 ): Promise<Record<string, AcceptedRuntimeProxyHandle[]>> {
-  const key = acceptedHandleCacheKey(storage);
-  const cached = readCachedAcceptedHandles(key);
-  if (cached !== undefined) return cached;
-  const version = acceptedHandleCacheVersion(key);
+  const key = acceptedHandleCache.keyFor(storage);
+  const cached = acceptedHandleCache.read(key);
+  if (cached !== undefined) return cached.data;
+  const version = acceptedHandleCache.version(key);
   const raw = await storage.get<unknown>(ACCEPTED_HANDLES_KEY);
   const parsed = raw === undefined ? undefined : storeSchema.safeParse(raw);
   if (raw !== undefined && !parsed?.success) return {};
   const data: AcceptedHandleStore = parsed?.success ? parsed.data : {};
-  if (acceptedHandleCacheVersion(key) === version) writeCachedAcceptedHandles(key, data);
+  if (acceptedHandleCache.version(key) === version) acceptedHandleCache.write(key, data);
   return data;
+}
+
+async function readCanonicalStore(storage: AcceptedHandleStorage): Promise<CanonicalHandleStore> {
+  const key = canonicalHandleCache.keyFor(storage);
+  const cached = canonicalHandleCache.read(key);
+  if (cached !== undefined) return cached.data;
+  const version = canonicalHandleCache.version(key);
+  const raw = await storage.get<unknown>(CANONICAL_HANDLES_KEY);
+  const parsed = raw === undefined ? undefined : canonicalStoreSchema.safeParse(raw);
+  if (raw !== undefined && !parsed?.success) return {};
+  const data: CanonicalHandleStore = parsed?.success ? parsed.data : {};
+  if (canonicalHandleCache.version(key) === version) canonicalHandleCache.write(key, data);
+  return data;
+}
+
+/** Reads the canonical handle pointer for one scope, or null when absent or malformed. */
+export async function readCanonicalHandle(
+  storage: AcceptedHandleStorage,
+  scopeGrantId: string
+): Promise<CanonicalHandlePointer | null> {
+  return (await readCanonicalStore(storage))[scopeGrantId] ?? null;
+}
+
+/** Writes the canonical handle pointer inside a `transactionSync` shared with the accepted set. */
+export function setCanonicalHandleSync(
+  store: SyncAcceptedHandleStorage,
+  scopeGrantId: string,
+  pointer: CanonicalHandlePointer
+): void {
+  const raw = store.get<unknown>(CANONICAL_HANDLES_KEY);
+  const parsed = raw === undefined ? undefined : canonicalStoreSchema.safeParse(raw);
+  const data: CanonicalHandleStore = parsed?.success ? parsed.data : {};
+  data[scopeGrantId] = pointer;
+  store.put(CANONICAL_HANDLES_KEY, data);
+  invalidateAcceptedHandlesCache(store);
+}
+
+/**
+ * A canonical pointer is usable only while its fence matches the live control
+ * binding, its exp is in the future, and its digest is still present in the
+ * accepted set. Otherwise callers fall back to scanning member rows.
+ */
+export function validCanonicalHandlePointer(
+  pointer: CanonicalHandlePointer | null,
+  fence: AcceptedHandleFence,
+  entries: readonly AcceptedRuntimeProxyHandle[],
+  now = Date.now()
+): CanonicalHandlePointer | null {
+  if (pointer === null || pointer.exp <= now) return null;
+  if (!sameRuntimeProxyControlBinding(pointer.fence, fence)) return null;
+  if (!entries.some(entry => constantTimeEqual(entry.handleDigest, pointer.handleDigest))) {
+    return null;
+  }
+  return pointer;
 }
 
 /** Reads and validates the accepted-handle store once for reuse within a turn. */
@@ -282,35 +326,6 @@ function pruneForAdd(
   const [first, ...rest] = entries;
   if (first === undefined) return [];
   return [rest.reduce((best, entry) => (entry.exp > best.exp ? entry : best), first)];
-}
-
-/**
- * Whether a scope has adopted a shared canonical handle under `fence`. True when
- * at least one accepted entry is stored for the scope under the fence, INCLUDING
- * an entry whose JWT `exp` has passed: that expired entry is the adoption marker
- * until {@link pruneForAdd} actually removes it, so an adopted scope whose
- * canonical just expired is still recovered rather than treated as per-session.
- */
-export async function hasAcceptedScopeHandle(
-  storage: AcceptedHandleStorage,
-  scopeGrantId: string,
-  fence: AcceptedHandleFence
-): Promise<boolean> {
-  return (await loadAcceptedHandles(storage)).hasForScope(scopeGrantId, fence);
-}
-
-/**
- * The unexpired accepted entries for one scope under the current fence. Used by
- * adoption to find the canonical handle a scope is already serving; returns an
- * empty list when the scope has none.
- */
-export async function listAcceptedHandlesForScope(
-  storage: AcceptedHandleStorage,
-  scopeGrantId: string,
-  fence: AcceptedHandleFence,
-  now = Date.now()
-): Promise<AcceptedRuntimeProxyHandle[]> {
-  return (await loadAcceptedHandles(storage)).listForScope(scopeGrantId, fence, now);
 }
 
 /**
@@ -454,21 +469,37 @@ export function retireAcceptedHandlesSync(
 ): void {
   if (scopeGrantId === undefined) {
     store.delete(ACCEPTED_HANDLES_KEY);
+    store.delete(CANONICAL_HANDLES_KEY);
     invalidateAcceptedHandlesCache(store);
     return;
   }
   const raw = store.get<unknown>(ACCEPTED_HANDLES_KEY);
-  if (raw === undefined) return;
-  const parsed = storeSchema.safeParse(raw);
-  if (!parsed.success) {
-    store.delete(ACCEPTED_HANDLES_KEY);
-    invalidateAcceptedHandlesCache(store);
-    return;
+  if (raw !== undefined) {
+    const parsed = storeSchema.safeParse(raw);
+    if (!parsed.success) {
+      store.delete(ACCEPTED_HANDLES_KEY);
+    } else {
+      const current = parsed.data;
+      if (current[scopeGrantId] !== undefined) {
+        delete current[scopeGrantId];
+        if (Object.keys(current).length === 0) store.delete(ACCEPTED_HANDLES_KEY);
+        else store.put(ACCEPTED_HANDLES_KEY, current);
+      }
+    }
   }
-  const current = parsed.data;
-  if (current[scopeGrantId] === undefined) return;
-  delete current[scopeGrantId];
-  if (Object.keys(current).length === 0) store.delete(ACCEPTED_HANDLES_KEY);
-  else store.put(ACCEPTED_HANDLES_KEY, current);
+  const rawCanonical = store.get<unknown>(CANONICAL_HANDLES_KEY);
+  if (rawCanonical !== undefined) {
+    const parsed = canonicalStoreSchema.safeParse(rawCanonical);
+    if (!parsed.success) {
+      store.delete(CANONICAL_HANDLES_KEY);
+    } else {
+      const current = parsed.data;
+      if (current[scopeGrantId] !== undefined) {
+        delete current[scopeGrantId];
+        if (Object.keys(current).length === 0) store.delete(CANONICAL_HANDLES_KEY);
+        else store.put(CANONICAL_HANDLES_KEY, current);
+      }
+    }
+  }
   invalidateAcceptedHandlesCache(store);
 }

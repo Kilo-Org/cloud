@@ -9,6 +9,7 @@ import {
 } from '../../shared/control-plane-protocol.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import migrations from './drizzle/migrations.js';
+import { createSqliteStorage } from './sqlite-test-storage.js';
 import {
   abandonSandboxProcesses,
   acknowledgeSandboxProcessSignal,
@@ -72,33 +73,12 @@ async function sqliteFixture() {
   onTestFinished(() => sqlite.close());
   const statements: Array<{ sql: string; params: SQLInputValue[] }> = [];
   const transactions = { count: 0 };
-  const storage = {
-    sql: {
-      exec(query: string, ...params: SQLInputValue[]) {
-        statements.push({ sql: query, params });
-        const statement = sqlite.prepare(query);
-        const columns = statement.columns();
-        const rows = statement.all(...params);
-        return {
-          toArray: () => rows,
-          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
-          [Symbol.iterator]: () => rows[Symbol.iterator](),
-        };
-      },
-    },
-    transactionSync<T>(action: () => T): T {
+  const storage = createSqliteStorage(sqlite, {
+    onExec: (query, params) => statements.push({ sql: query, params }),
+    onTransaction: () => {
       transactions.count += 1;
-      sqlite.exec('BEGIN');
-      try {
-        const result = action();
-        sqlite.exec('COMMIT');
-        return result;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
     },
-  } as unknown as DurableObjectStorage;
+  });
   const db = drizzle(storage);
   await migrate(db, migrations);
   statements.length = 0;
@@ -1224,6 +1204,35 @@ describe('sandbox process output sequence coalescing', () => {
       .prepare('SELECT COUNT(*) AS count FROM sandbox_processes WHERE last_seq > 0')
       .get() as { count: number };
     expect(persisted.count).toBe(64);
+  });
+
+  it('keeps the output flush waiter pending across failed flushes until pending marks persist', async () => {
+    const { db, sqlite, addProcess } = await sqliteFixture();
+    addProcess({ pid: 'p-waiter-fail', status: 'running', startedAt: 1 });
+    sqlite.exec(
+      `CREATE TRIGGER fail_waiter_seq BEFORE UPDATE OF last_seq ON sandbox_processes WHEN NEW.pid = 'p-waiter-fail' BEGIN SELECT RAISE(ABORT, 'injected write failure'); END`
+    );
+    try {
+      vi.useFakeTimers();
+      recordSandboxProcessOutput(db, { pid: 'p-waiter-fail', seq: 4 });
+      let settled = false;
+      const pending = waitForSandboxProcessOutputFlush(db).then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(settled).toBe(false);
+      expect(flushSandboxProcessOutputs(db)).toBe(false);
+      expect(settled).toBe(false);
+      sqlite.exec('DROP TRIGGER fail_waiter_seq');
+      expect(flushSandboxProcessOutputs(db)).toBe(true);
+      await pending;
+      expect(settled).toBe(true);
+      expect(readSandboxProcessStatus(db, 'p-waiter-fail')?.lastSeq).toBe(5);
+    } finally {
+      sqlite.exec('DROP TRIGGER IF EXISTS fail_waiter_seq');
+      vi.useRealTimers();
+      flushSandboxProcessOutputs(db);
+    }
   });
 
   it('flushes before abandonment and reconciliation and invalidates deleted or reused processes', async () => {

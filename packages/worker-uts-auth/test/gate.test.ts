@@ -74,6 +74,10 @@ async function setup() {
   return { fixture, gate, env, decide };
 }
 
+function decideFor(gate: ReturnType<typeof createUtsUserGate>, env: UserBearerEnv, token: string) {
+  return gate.decide(token, env, 'read', () => {});
+}
+
 async function refusal(decision: Promise<UserBearerDecision>) {
   const settled = await decision;
   if (settled.kind !== 'refused') throw new Error(`expected a refusal, got ${settled.kind}`);
@@ -708,6 +712,55 @@ describe('protected-resource metadata', () => {
       resource: 'https://chat.kiloapps.io',
       authorization_servers: ['https://uts.kiloapps.io'],
     });
+  });
+
+  it.each([
+    [
+      'an origin with a trailing slash',
+      'https://example.kiloapps.io/',
+      'https://example.kiloapps.io/.well-known/oauth-protected-resource',
+    ],
+    [
+      'a path-bearing resource',
+      'https://mcp.kiloapps.io/mcp',
+      'https://mcp.kiloapps.io/.well-known/oauth-protected-resource/mcp',
+    ],
+    [
+      'a multi-segment path with a trailing slash',
+      'https://example.kiloapps.io/v1/mcp/',
+      'https://example.kiloapps.io/.well-known/oauth-protected-resource/v1/mcp/',
+    ],
+    [
+      'a port and a path',
+      'https://example.test:8815/mcp',
+      'https://example.test:8815/.well-known/oauth-protected-resource/mcp',
+    ],
+  ])('builds the RFC 9728 metadata URL for %s', async (_name, resource, expected) => {
+    const fixture = await createUtsFixture();
+    const gate = createUtsUserGate({
+      audience: AUDIENCE,
+      resourceOriginOf: () => resource,
+      routes: { read: { scope: READ, requiresSession: true, org: 'forbidden' } },
+      scopeRegistry: fixtureScopeRegistry({ [READ]: { allowedClients: [FIXTURE_CLIENT] } }),
+    });
+    const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
+
+    const verifierRefusal = await refusal(decideFor(gate, env, `kilo_pat_${'A'.repeat(49)}`));
+    expect([verifierRefusal.status, verifierRefusal.reason]).toEqual([401, 'pat_not_accepted']);
+    expect(verifierRefusal.headers.get('www-authenticate')).toBe(
+      `Bearer error="invalid_token", resource_metadata="${expected}"`
+    );
+
+    const token = await fixture.mint({
+      aud: AUDIENCE,
+      scope: READ,
+      client_id: 'kilo-mobile',
+    });
+    const gateRefusal = await refusal(decideFor(gate, env, token));
+    expect([gateRefusal.status, gateRefusal.reason]).toEqual([403, 'client_not_allowed']);
+    expect(gateRefusal.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="${READ}", resource_metadata="${expected}"`
+    );
   });
 });
 

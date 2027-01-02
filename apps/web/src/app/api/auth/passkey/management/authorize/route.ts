@@ -19,6 +19,7 @@ import { kilocode_users } from '@kilocode/db/schema';
 import { findUserBySignInCodeEmail } from '@/lib/user';
 import { consumeSignInTicket, readSignInTicket } from '@/lib/auth/passkey';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import { domainSignInEligibilityResponse } from '@/lib/auth/email-signin-eligibility-response';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
   persistVerifiedNativeAdmission,
@@ -162,15 +163,7 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
   // only. The grant is as sensitive as a sign-in, so it follows the same rule.
   const eligibility = await checkDomainSignInEligibility(user.google_user_email);
   if (!eligibility.ok) {
-    return NextResponse.json(
-      {
-        error: eligibility.errorCode,
-        ...(eligibility.ssoOrganizationId
-          ? { ssoOrganizationId: eligibility.ssoOrganizationId }
-          : {}),
-      },
-      { status: eligibility.status }
-    );
+    return domainSignInEligibilityResponse(eligibility);
   }
 
   let emailCodePurpose: EmailCodePurpose = MAGIC_LINK_TOKEN_PURPOSE.passkeyManagement;

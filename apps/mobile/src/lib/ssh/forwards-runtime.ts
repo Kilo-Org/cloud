@@ -47,6 +47,10 @@ let aggregateSnapshot: ReadonlyMap<string, ReadonlyMap<string, ForwardStatus>> =
 let aggregateVersion = -1;
 let clearGeneration = 0;
 const pendingStops = new Set<Promise<void>>();
+type PendingAutoStart = {
+  readonly invalidated: Set<string>;
+};
+const pendingAutoStarts = new Map<string, PendingAutoStart>();
 
 let queuedSessions = new Set<string>();
 let queuedGlobal = false;
@@ -286,6 +290,9 @@ export async function stopForward(sessionId: string, forwardId: string): Promise
 }
 
 export async function stopForwardEverywhere(forwardId: string): Promise<void> {
+  for (const pending of pendingAutoStarts.values()) {
+    pending.invalidated.add(forwardId);
+  }
   await Promise.all([...sessions.keys()].map(sessionId => stopForward(sessionId, forwardId)));
 }
 
@@ -299,36 +306,44 @@ export async function autoStartForwards(
   forwards: readonly SshForward[]
 ): Promise<void> {
   const generation = clearGeneration;
-  await resetSessionForwards(sessionId);
-  if (generation !== clearGeneration) {
-    return;
-  }
-  const entry = entryFor(sessionId);
-  entry.nativeSessionId = nativeSessionId;
-  const candidates: { forward: SshForward; starting: ForwardRecord }[] = [];
-  for (const forward of forwards) {
-    if (forward.autoStart) {
-      const current = entry.records.get(forward.id) ?? STOPPED;
-      if (current.kind !== 'starting' && current.kind !== 'listening') {
-        const starting: ForwardRecord = { kind: 'starting' };
-        entry.records.set(forward.id, starting);
-        candidates.push({ forward, starting });
+  const pending: PendingAutoStart = { invalidated: new Set() };
+  pendingAutoStarts.set(sessionId, pending);
+  try {
+    await resetSessionForwards(sessionId);
+    if (generation !== clearGeneration || pendingAutoStarts.get(sessionId) !== pending) {
+      return;
+    }
+    const entry = entryFor(sessionId);
+    entry.nativeSessionId = nativeSessionId;
+    const candidates: { forward: SshForward; starting: ForwardRecord }[] = [];
+    for (const forward of forwards) {
+      if (forward.autoStart && !pending.invalidated.has(forward.id)) {
+        const current = entry.records.get(forward.id) ?? STOPPED;
+        if (current.kind !== 'starting' && current.kind !== 'listening') {
+          const starting: ForwardRecord = { kind: 'starting' };
+          entry.records.set(forward.id, starting);
+          candidates.push({ forward, starting });
+        }
       }
     }
+    if (candidates.length > 0) {
+      refreshSession(entry);
+      notifyNow([sessionId]);
+    }
+    const context: StartContext = {
+      sessionId,
+      entry,
+      nativeSessionId,
+      generation,
+    };
+    await Promise.all(
+      candidates.map(({ forward, starting }) => completeStart(forward, starting, context))
+    );
+  } finally {
+    if (pendingAutoStarts.get(sessionId) === pending) {
+      pendingAutoStarts.delete(sessionId);
+    }
   }
-  if (candidates.length > 0) {
-    refreshSession(entry);
-    notifyNow([sessionId]);
-  }
-  const context: StartContext = {
-    sessionId,
-    entry,
-    nativeSessionId,
-    generation,
-  };
-  await Promise.all(
-    candidates.map(({ forward, starting }) => completeStart(forward, starting, context))
-  );
 }
 
 /**
@@ -440,6 +455,7 @@ export async function resetSessionForwards(sessionId: string): Promise<void> {
  */
 export async function clearAllSessionForwards(): Promise<void> {
   clearGeneration += 1;
+  pendingAutoStarts.clear();
   const handles: Forward[] = [];
   for (const entry of sessions.values()) {
     for (const handle of listeningHandles(entry)) {

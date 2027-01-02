@@ -1058,14 +1058,7 @@ async function runModelGroups(executor, runId) {
  * read an unbounded range.
  */
 export function leanRunCeilingSql(runId, cap = LEAN_MAX_SPLIT_ROWS) {
-  const where = { runIds: [runId] };
-  return `SELECT
-  ${probe('cancelled_case_results', `case_results AS row WHERE ${segmentWhere(where, 'row')}`, cap)} AS cancelled_case_results,
-  ${probe('cancelled_summaries', `model_summaries AS row WHERE ${segmentWhere(where, 'row')}`, cap)} AS cancelled_summaries,
-  ${probe('cancelled_chunks', `scheduler_chunks AS chunk WHERE ${segmentWhere(where, 'chunk')}`, cap)} AS cancelled_chunks,
-  ${probe('cancelled_lane_failures', `run_lane_failures AS failure WHERE ${segmentWhere(where, 'failure')}`, cap)} AS cancelled_lane_failures,
-  ${probe('cancelled_executions', `scheduler_executions AS execution WHERE ${segmentWhere(where, 'execution')}`, cap)} AS cancelled_executions,
-  ${probe('cancelled_pending_outputs', `pending_decider_outputs AS pending WHERE ${segmentWhere(where, 'pending')}`, cap)} AS cancelled_pending_outputs`;
+  return leanBatchSizeSql([{ runIds: [runId] }], cap);
 }
 
 /**

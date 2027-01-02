@@ -8,10 +8,7 @@ import {
   type ControlLogIdentity,
   type SandboxTransferScope,
 } from '../shared/control-diagnostics.js';
-import {
-  validateControlLogUploadGrant,
-  validateSandboxTransferGrant,
-} from './sandbox-transfer-grant.js';
+import { validateSandboxTransferAuthorization } from './sandbox-transfer-grant.js';
 
 export type SandboxTransferAuthorization = {
   identity: ControlLogIdentity;
@@ -206,21 +203,15 @@ export async function authorizeTransfer(
     reportSecretReadFailure(scope, failure?.reason ?? 'unclassified', failure?.retryable ?? false);
     secret = null;
   }
-  const grant = validateSandboxTransferGrant(authorization, secret);
-  if (grant) {
-    if (!matchesIdentity(grant.identity, identity.data)) {
-      return c.text('Transfer identity mismatch', 403);
-    }
-    if (!grant.scopes.includes(scope)) return c.text('Transfer scope mismatch', 403);
-    return { identity: identity.data, scopes: grant.scopes };
+  const grant = validateSandboxTransferAuthorization(authorization, secret, {
+    allowLegacyControlLogGrant: scope === 'logs' && options.allowLegacyControlLogGrant === true,
+  });
+  if (!grant) return c.text('Unauthorized', 401);
+  if (!matchesIdentity(grant.identity, identity.data)) {
+    return c.text('Transfer identity mismatch', 403);
   }
-  if (scope === 'logs' && options.allowLegacyControlLogGrant) {
-    const legacy = validateControlLogUploadGrant(authorization, secret);
-    if (!legacy) return c.text('Unauthorized', 401);
-    if (!matchesIdentity(legacy, identity.data)) return c.text('Transfer identity mismatch', 403);
-    return { identity: identity.data, scopes: ['logs'] };
-  }
-  return c.text('Unauthorized', 401);
+  if (!grant.scopes.includes(scope)) return c.text('Transfer scope mismatch', 403);
+  return { identity: identity.data, scopes: grant.scopes };
 }
 
 export type StreamToBucketOptions = {

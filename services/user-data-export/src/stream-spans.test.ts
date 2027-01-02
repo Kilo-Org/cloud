@@ -65,7 +65,6 @@ afterEach(() => {
 });
 
 const subject = { type: 'user' as const, kiloUserId: 'user-1' };
-const snapshotAt = '2026-01-01T00:00:00.000000Z';
 
 describe('streamExportSources spans', () => {
   it('keeps page spans sequential while the next page read runs in lookahead', async () => {
@@ -118,7 +117,6 @@ describe('streamExportSources spans', () => {
       adapters: [adapter],
       initialAdapter: adapter,
       subject,
-      snapshotAt,
       writer,
       encoder: new TextEncoder(),
       processingStartedAt: Date.now(),
@@ -180,7 +178,6 @@ describe('streamExportSources spans', () => {
         adapters: [adapter],
         initialAdapter: adapter,
         subject,
-        snapshotAt,
         writer,
         encoder: new TextEncoder(),
         processingStartedAt: Date.now(),

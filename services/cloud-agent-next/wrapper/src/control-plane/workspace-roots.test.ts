@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'bun:test';
 import type { ControlPlaneRouteSpec } from '../../../src/shared/control-plane-protocol.js';
+import { WrapperBootstrapError } from '../bootstrap-error.js';
 import {
   RECONCILE_ROOT_CONCURRENCY,
+  nameRepository,
   prepareRoots,
   reconcileRoots,
   routeRoots,
@@ -141,7 +143,6 @@ describe('reconcileRoots', () => {
         adoptActive -= 1;
         adoptCompleted += 1;
       },
-      hasGit: async () => false,
       clone: async root => {
         if (adoptCompleted < 2) cloneBeforeAdopt = true;
         cloned.push(root.directory);
@@ -180,7 +181,6 @@ describe('reconcileRoots', () => {
     const pending = reconcileRoots(cloneRoots, {
       inspect: async () => 'empty',
       adopt: async () => undefined,
-      hasGit: async () => false,
       clone: async root => {
         started.push(root.directory);
         active += 1;
@@ -211,24 +211,48 @@ describe('reconcileRoots', () => {
     expect(result).toMatchObject({ kind: 'prepared', adopted: false, cloning: true });
   });
 
-  it('does not clone a root whose hasGit probe resolves after a sibling fails', async () => {
-    const probeGate = Promise.withResolvers<void>();
-    const siblingFailed = Promise.withResolvers<void>();
-    let delayedCloneCalls = 0;
-    const pending = reconcileRoots(roots.slice(0, 2), {
+  it('checks out an unstamped root without reporting a clone', async () => {
+    const checkedOut: string[] = [];
+    const result = await reconcileRoots(roots.slice(0, 1), {
+      inspect: async () => 'unstamped',
+      adopt: async () => undefined,
+      clone: async root => {
+        checkedOut.push(root.directory);
+      },
+      log: () => undefined,
+    });
+
+    expect(checkedOut).toEqual(['/workspace/a']);
+    expect(result).toMatchObject({ kind: 'prepared', adopted: false, cloning: false });
+  });
+
+  it('does not start a queued clone after a sibling fails', async () => {
+    const cloneNames = ['a', 'b', 'c', 'd', 'e'] as const;
+    const cloneRoots = prepareRoots(
+      spec({
+        roots: cloneNames.map(name => ({
+          directory: `/workspace/${name}`,
+          repoFullName: `acme/${name}`,
+          git: { url: `https://github.com/acme/${name}.git`, platform: 'github' },
+          branch: 'main',
+        })),
+      }),
+      undefined
+    );
+    const started: string[] = [];
+    const failure = await reconcileRoots(cloneRoots, {
       inspect: async () => 'empty',
       adopt: async () => undefined,
-      hasGit: async directory => {
-        if (directory === '/workspace/b') await probeGate.promise;
-        return false;
-      },
-      clone: async root => {
-        if (root.directory === '/workspace/b') {
-          delayedCloneCalls += 1;
-          return;
-        }
-        siblingFailed.resolve();
-        throw new Error('clone failed');
+      clone: async (root, rootSignal) => {
+        started.push(root.directory);
+        if (root.directory === '/workspace/a') throw new Error('clone failed');
+        await new Promise<void>(resolve => {
+          if (rootSignal.aborted) {
+            resolve();
+            return;
+          }
+          rootSignal.addEventListener('abort', () => resolve(), { once: true });
+        });
       },
       log: () => undefined,
     }).then(
@@ -236,15 +260,9 @@ describe('reconcileRoots', () => {
       (error: unknown) => error
     );
 
-    await siblingFailed.promise;
-    // Let the failure propagate through mapWithConcurrency and abort the batch.
-    await new Promise<void>(resolve => setTimeout(resolve, 5));
-    probeGate.resolve();
-    const failure = await pending;
-
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).message).toBe('acme/a: clone failed');
-    expect(delayedCloneCalls).toBe(0);
+    expect(started).toEqual(['/workspace/a', '/workspace/b', '/workspace/c', '/workspace/d']);
   });
 
   it('returns inspections in order and short-circuits when all roots match', async () => {
@@ -255,7 +273,6 @@ describe('reconcileRoots', () => {
         return 'same';
       },
       adopt: async () => undefined,
-      hasGit: async () => true,
       clone: async () => undefined,
       log: () => undefined,
     });
@@ -265,6 +282,46 @@ describe('reconcileRoots', () => {
       inspections: ['same', 'same', 'same', 'same'],
     });
     expect(calls).toBe(4);
+  });
+
+  it('keeps the bootstrap error fields when naming its repository', () => {
+    const root = roots[0]!;
+    const original = new WrapperBootstrapError({
+      code: 'WORKSPACE_SETUP_FAILED',
+      subtype: 'git_branch_missing',
+      message: 'branch missing',
+      detail: 'detail',
+      gitFailure: 'matcher=missing',
+      gitFailureEvidence: {
+        matcher: 'unmatched',
+        operation: 'checkout',
+        route: 'managed',
+        termination: 'nonzero_exit',
+      },
+      remoteBranchRefCount: 2,
+      retryable: false,
+    });
+
+    const named = nameRepository(root, original);
+
+    expect(named).toBeInstanceOf(WrapperBootstrapError);
+    expect(named).not.toBe(original);
+    expect(named).toMatchObject({
+      code: 'WORKSPACE_SETUP_FAILED',
+      subtype: 'git_branch_missing',
+      message: 'acme/a: branch missing',
+      detail: 'detail',
+      gitFailure: 'matcher=missing',
+      gitFailureEvidence: {
+        matcher: 'unmatched',
+        operation: 'checkout',
+        route: 'managed',
+        termination: 'nonzero_exit',
+      },
+      remoteBranchRefCount: 2,
+      retryable: false,
+    });
+    expect(original.message).toBe('branch missing');
   });
 
   it('aborts in-flight roots and waits for them to settle before failing', async () => {
@@ -297,7 +354,6 @@ describe('reconcileRoots', () => {
         return 'empty';
       },
       adopt: async () => undefined,
-      hasGit: async () => false,
       clone: async () => undefined,
       log: () => undefined,
     }).then(

@@ -43,6 +43,7 @@ const profile = {
 const access = vi.fn();
 const capabilities = vi.fn();
 const claimIdempotency = vi.fn();
+const getOperation = vi.fn();
 const admitOperation = vi.fn();
 const settleOperation = vi.fn();
 const publicKey = vi.fn(async () => 'public-key-base64');
@@ -54,6 +55,7 @@ vi.mock('@kilocode/cloud-agent-profile', async importOriginal => ({
 }));
 vi.mock('@kilocode/db/operation-ledger', async importOriginal => ({
   ...(await importOriginal<typeof OperationLedgerModule>()),
+  getOperation: (...args: unknown[]) => getOperation(...args),
   admitOperation: (...args: unknown[]) => admitOperation(...args),
   settleOperation: (...args: unknown[]) => settleOperation(...args),
 }));
@@ -208,6 +210,7 @@ type RaceLedgerRow = {
 
 function installRaceLedger() {
   let row: RaceLedgerRow | null = null;
+  getOperation.mockReset().mockResolvedValue(null);
   admitOperation.mockReset();
   settleOperation.mockReset();
   admitOperation.mockImplementation(
@@ -347,6 +350,7 @@ beforeEach(() => {
   getPgDb.mockReturnValue(db);
   db.transaction.mockImplementation(async (write: (tx: unknown) => Promise<unknown>) => write({}));
   access.mockResolvedValue('manage');
+  getOperation.mockResolvedValue(null);
   profile.getEnvironment.mockResolvedValue(undefined);
   profile.getEnvironmentAllocation.mockResolvedValue(null);
   profile.getProfile.mockResolvedValue(undefined);
@@ -471,6 +475,43 @@ describe('POST /v1/environments', () => {
         },
       ],
     });
+  });
+
+  it('reuses the handler database client for repository lookup and the create transaction', async () => {
+    profile.readEnvironmentReference.mockResolvedValue(null);
+    profile.createEnvironment.mockResolvedValue({ id: environmentResponse.id });
+    const accessDb = { select: vi.fn(), transaction: vi.fn() };
+    const handlerDb = {
+      select: vi.fn().mockReturnValue({
+        from: () => ({
+          where: () => ({
+            limit: async () => [{ metadata: { gitlab_instance_url: 'https://gitlab.example' } }],
+          }),
+        }),
+      }),
+      transaction: vi.fn(async (write: (tx: unknown) => Promise<unknown>) => write({})),
+    };
+    getPgDb.mockReset();
+    getPgDb.mockReturnValueOnce(accessDb).mockReturnValueOnce(handlerDb);
+    const response = await create(
+      context(
+        'https://x.test/v1/environments',
+        {},
+        personal,
+        {
+          name: 'prod',
+          repository: { platform: 'gitlab', projectPath: 'group/one' },
+        },
+        {},
+        { 'idempotency-key': 'k1' }
+      )
+    );
+    expect(response.status).toBe(201);
+    expect(getPgDb).toHaveBeenCalledTimes(2);
+    expect(handlerDb.select).toHaveBeenCalledTimes(1);
+    expect(handlerDb.transaction).toHaveBeenCalledTimes(1);
+    expect(accessDb.select).not.toHaveBeenCalled();
+    expect(accessDb.transaction).not.toHaveBeenCalled();
   });
 
   it('answers a duplicate repository with 409, not an internal error', async () => {

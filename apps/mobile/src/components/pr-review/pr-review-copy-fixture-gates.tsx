@@ -1,11 +1,11 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createTRPCClient, httpLink } from '@trpc/client';
 import { useState } from 'react';
 import { View } from 'react-native';
 
 import { PrReviewConnectGate } from '@/components/pr-review/pr-review-connect-gate';
 import {
+  createFixtureTrpcClient,
   fixtureErrorResponse,
   fixtureResponse,
 } from '@/components/pr-review/pr-review-fixture-http';
@@ -77,38 +77,30 @@ function gateReadFailure(path: string): Response {
 }
 
 function createFixtureClient(surface: PrReviewGateFixtureSurface) {
-  return createTRPCClient<MobileRouter>({
-    links: [
-      httpLink({
-        // The fixture never reaches the network: the fetch below answers every
-        // read, so this marker only names which client answered it.
-        url: 'review-gate-fixture-trpc',
-        fetch: async (input, init) => {
-          await Promise.resolve();
-          const url = input instanceof Request ? input.url : input.toString();
-          if (init?.method !== 'GET') {
-            throw new Error('Review gate fixture does not allow writes');
-          }
-          if (url.includes('/githubApps.getUserAuthorization')) {
-            return surface === 'gate-github-error'
-              ? gateReadFailure('githubApps.getUserAuthorization')
-              : fixtureResponse({ connected: true, revoked: false });
-          }
-          if (url.includes('/organizations.reviewAgent.getGitLabStatus')) {
-            return surface === 'gate-gitlab-error'
-              ? gateReadFailure('organizations.reviewAgent.getGitLabStatus')
-              : fixtureResponse(gitlabReconnectStatus);
-          }
-          if (url.includes('/organizations.reviewAgent.getBitbucketReadiness')) {
-            return gateReadFailure('organizations.reviewAgent.getBitbucketReadiness');
-          }
-          if (url.includes('/organizations.list')) {
-            return fixtureResponse(memberships);
-          }
-          throw new Error('Read not provided by the review gate fixture');
-        },
-      }),
-    ],
+  return createFixtureTrpcClient({
+    // The fixture never reaches the network: the responder below answers every
+    // read, so this marker only names which client answered it.
+    url: 'review-gate-fixture-trpc',
+    writeError: 'Review gate fixture does not allow writes',
+    respond: url => {
+      if (url.includes('/githubApps.getUserAuthorization')) {
+        return surface === 'gate-github-error'
+          ? gateReadFailure('githubApps.getUserAuthorization')
+          : fixtureResponse({ connected: true, revoked: false });
+      }
+      if (url.includes('/organizations.reviewAgent.getGitLabStatus')) {
+        return surface === 'gate-gitlab-error'
+          ? gateReadFailure('organizations.reviewAgent.getGitLabStatus')
+          : fixtureResponse(gitlabReconnectStatus);
+      }
+      if (url.includes('/organizations.reviewAgent.getBitbucketReadiness')) {
+        return gateReadFailure('organizations.reviewAgent.getBitbucketReadiness');
+      }
+      if (url.includes('/organizations.list')) {
+        return fixtureResponse(memberships);
+      }
+      throw new Error('Read not provided by the review gate fixture');
+    },
   });
 }
 

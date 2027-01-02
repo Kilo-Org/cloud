@@ -87,40 +87,27 @@ export function withInteractiveSessionSso<T>(
   return interactiveSso.run(state, run);
 }
 
-/**
- * The live policy decision for a session the handler resolved: an interactive user credential
- * acting for an organization answers to that organization's SSO policy unless the request's own
- * admission already did. A personal session names no organization and is left to its ownership
- * check; a non-interactive credential carries no facts and keeps its grant-based admission. A
- * failed policy read is a retryable refusal, never open.
- */
-export async function requireInteractiveSessionSso(
-  source: Pick<Env, 'HYPERDRIVE'> | InteractiveSsoPolicyDb,
-  organizationId: string | null | undefined
-): Promise<void> {
-  const state = interactiveSso.getStore();
-  if (state === undefined || organizationId === null || organizationId === undefined) return;
+function isInteractiveOrganizationAdmitted(
+  state: InteractiveSsoRequestState,
+  canonicalOrganizationId: string
+): boolean {
   const { sso } = state;
-  const canonicalOrganizationId = organizationId.toLowerCase();
-  if (
-    sso.admittedOrganizationId !== undefined &&
-    sso.admittedOrganizationId.toLowerCase() === canonicalOrganizationId
-  ) {
-    return;
-  }
-  if (state.admittedOrganizationIds.has(canonicalOrganizationId)) return;
-  const inFlight = state.inFlightChecks.get(canonicalOrganizationId);
-  if (inFlight !== undefined) {
-    await inFlight;
-    return;
-  }
+  return (
+    (sso.admittedOrganizationId !== undefined &&
+      sso.admittedOrganizationId.toLowerCase() === canonicalOrganizationId) ||
+    state.admittedOrganizationIds.has(canonicalOrganizationId)
+  );
+}
+
+function registerInteractiveSsoCheck(
+  state: InteractiveSsoRequestState,
+  canonicalOrganizationId: string,
+  evaluate: () => Promise<boolean>
+): Promise<void> {
   const check = (async () => {
     let admitted: boolean;
     try {
-      admitted = await admitsInteractiveOrganizationCredential(interactiveSsoPolicyDb(source), {
-        organizationId,
-        ...interactiveOrganizationSsoProof(sso),
-      });
+      admitted = await evaluate();
     } catch (error) {
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
@@ -137,71 +124,44 @@ export async function requireInteractiveSessionSso(
     state.admittedOrganizationIds.add(canonicalOrganizationId);
   })();
   state.inFlightChecks.set(canonicalOrganizationId, check);
-  try {
-    await check;
-  } finally {
+  const cleanup = () => {
     if (state.inFlightChecks.get(canonicalOrganizationId) === check) {
       state.inFlightChecks.delete(canonicalOrganizationId);
     }
+  };
+  void check.then(cleanup, cleanup);
+  return check;
+}
+
+/**
+ * The live policy decision for a session the handler resolved: an interactive user credential
+ * acting for an organization answers to that organization's SSO policy unless the request's own
+ * admission already did. A personal session names no organization and is left to its ownership
+ * check; a non-interactive credential carries no facts and keeps its grant-based admission. A
+ * failed policy read is a retryable refusal, never open.
+ */
+export async function requireInteractiveSessionSso(
+  source: Pick<Env, 'HYPERDRIVE'> | InteractiveSsoPolicyDb,
+  organizationId: string | null | undefined
+): Promise<void> {
+  const state = interactiveSso.getStore();
+  if (state === undefined || organizationId === null || organizationId === undefined) return;
+  const canonicalOrganizationId = organizationId.toLowerCase();
+  if (isInteractiveOrganizationAdmitted(state, canonicalOrganizationId)) return;
+  const inFlight = state.inFlightChecks.get(canonicalOrganizationId);
+  if (inFlight !== undefined) {
+    await inFlight;
+    return;
   }
+  await registerInteractiveSsoCheck(state, canonicalOrganizationId, () =>
+    admitsInteractiveOrganizationCredential(interactiveSsoPolicyDb(source), {
+      organizationId,
+      ...interactiveOrganizationSsoProof(state.sso),
+    })
+  );
 }
 
 type BatchedInteractiveSsoCheck = { organizationId: string; check: Promise<void> };
-
-/**
- * Evaluates several uncached organizations in one batched read, registering each organization's
- * check as in flight so concurrent callers coalesce on it. Each entry is deregistered as soon as
- * its own check settles so a retry re-reads the live policy instead of observing a settled result.
- */
-function createBatchedInteractiveSsoChecks(
-  source: Pick<Env, 'HYPERDRIVE'> | InteractiveSsoPolicyDb,
-  state: InteractiveSsoRequestState,
-  organizationIds: readonly string[]
-): BatchedInteractiveSsoCheck[] {
-  const batch = (async () => {
-    try {
-      const admitted = await admitsInteractiveOrganizationCredentials(
-        interactiveSsoPolicyDb(source),
-        {
-          organizationIds,
-          amr: state.sso.amr,
-          tokenOrganizationId: state.sso.tokenOrganizationId,
-          ssoOrganizationId: state.sso.ssoOrganizationId,
-        }
-      );
-      return { admitted, error: null as unknown };
-    } catch (error) {
-      return { admitted: new Map<string, boolean>(), error };
-    }
-  })();
-
-  return organizationIds.map(organizationId => {
-    const check = batch.then(result => {
-      if (result.error !== null) {
-        throw new TRPCError({
-          code: 'SERVICE_UNAVAILABLE',
-          message: 'Organization SSO policy is unavailable',
-          cause: result.error,
-        });
-      }
-      if (result.admitted.get(organizationId) !== true) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'This organization requires SSO sign-in',
-        });
-      }
-      state.admittedOrganizationIds.add(organizationId);
-    });
-    state.inFlightChecks.set(organizationId, check);
-    const cleanup = () => {
-      if (state.inFlightChecks.get(organizationId) === check) {
-        state.inFlightChecks.delete(organizationId);
-      }
-    };
-    void check.then(cleanup, cleanup);
-    return { organizationId, check };
-  });
-}
 
 /**
  * Keeps the items whose organization the request's interactive credential may act for. An item
@@ -226,17 +186,10 @@ export async function filterInteractiveSessionSso<T>(
   ];
   if (organizationIds.length === 0) return items;
 
-  const { sso } = state;
   const pendingOrganizationIds: string[] = [];
   const checks: BatchedInteractiveSsoCheck[] = [];
   for (const organizationId of organizationIds) {
-    if (
-      (sso.admittedOrganizationId !== undefined &&
-        sso.admittedOrganizationId.toLowerCase() === organizationId) ||
-      state.admittedOrganizationIds.has(organizationId)
-    ) {
-      continue;
-    }
+    if (isInteractiveOrganizationAdmitted(state, organizationId)) continue;
     const inFlight = state.inFlightChecks.get(organizationId);
     if (inFlight !== undefined) {
       checks.push({ organizationId, check: inFlight });
@@ -253,7 +206,28 @@ export async function filterInteractiveSessionSso<T>(
       check: requireInteractiveSessionSso(source, organizationId),
     });
   } else if (pendingOrganizationIds.length > 1) {
-    checks.push(...createBatchedInteractiveSsoChecks(source, state, pendingOrganizationIds));
+    const batch = (async () => {
+      try {
+        const admitted = await admitsInteractiveOrganizationCredentials(
+          interactiveSsoPolicyDb(source),
+          {
+            organizationIds: pendingOrganizationIds,
+            ...interactiveOrganizationSsoProof(state.sso),
+          }
+        );
+        return { admitted, error: null as unknown };
+      } catch (error) {
+        return { admitted: new Map<string, boolean>(), error };
+      }
+    })();
+    for (const organizationId of pendingOrganizationIds) {
+      const check = registerInteractiveSsoCheck(state, organizationId, async () => {
+        const result = await batch;
+        if (result.error !== null) throw result.error;
+        return result.admitted.get(organizationId) === true;
+      });
+      checks.push({ organizationId, check });
+    }
   }
 
   const results = await Promise.allSettled(checks.map(entry => entry.check));

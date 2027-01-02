@@ -7,16 +7,18 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import sentinelContract from '../apps/mobile/plugins/android-shrink-sentinel.json' with { type: 'json' };
 import {
   assertFileSha256,
   checkResourceShrinking,
   INSPECT_JS_NEEDLES,
+  SHRINK_SENTINEL,
   bundleBufferContains,
   bundleBufferHasDebugId,
   inspectJsBundles,
 } from './inspect-mobile-artifacts.mjs';
 
-const SENTINEL_ENTRY = 'base/res/raw/zz_unused_shrink_sentinel';
+const SENTINEL_ENTRY = `base/res/raw/${sentinelContract.name}`;
 // Independent of both the inspector and permission-prompt-copy.json so a
 // dropped required usage description fails this test instead of shrinking with it.
 const REQUIRED_USAGE_DESCRIPTIONS = [
@@ -265,6 +267,10 @@ test('inspection reports unavailable tooling', () => {
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /cannot verify bundletool:.*ENOENT/);
   assert.equal(result.javaCalled, false);
+});
+
+test('inspector sentinel matches the shrink sentinel contract', () => {
+  assert.equal(SHRINK_SENTINEL, sentinelContract.name);
 });
 
 test('checkResourceShrinking returns false when the sentinel is present', () => {

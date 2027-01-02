@@ -6,6 +6,8 @@ export WRANGLER_WRITE_LOGS=false
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SERVICE_DIR=$(cd "$SCRIPT_DIR/../../.." && pwd)
+# shellcheck source=test/e2e/deploy/deploy-helpers.sh
+source "$SCRIPT_DIR/deploy-helpers.sh"
 # Rendered from test/e2e/wrangler.fake-llm.jsonc with the one Access custom domain.
 CONFIG_PATH="test/e2e/.wrangler/wrangler.fake-llm.jsonc"
 RENDER_SCRIPT="test/e2e/deploy/render-e2e-worker-config.mjs"
@@ -15,22 +17,6 @@ WORKER_URL=""
 ADMIN_TOKEN_VAR="FAKE_LLM_ADMIN_TOKEN"
 ADMIN_TOKEN=""
 CONTROL_ROUTE="test/requests"
-
-print_command() {
-  local arg
-  local sep=""
-  printf '+ ' >&2
-  for arg in "$@"; do
-    printf '%s%q' "$sep" "$arg" >&2
-    sep=" "
-  done
-  printf '\n' >&2
-}
-
-run_service_command() {
-  print_command cd "$SERVICE_DIR" '&&' "$@"
-  (cd "$SERVICE_DIR" && "$@")
-}
 
 usage() {
   cat <<USAGE
@@ -87,33 +73,6 @@ admin_token_source_hint() {
     "$ADMIN_TOKEN_VAR" >&2
 }
 
-read_auth_file_admin_token() {
-  node -e '
-const fs = require("node:fs");
-const file = process.argv[1];
-let text;
-try {
-  text = fs.readFileSync(file, "utf8");
-} catch (error) {
-  process.stderr.write(`Cannot read ${file}: ${error.message}\n`);
-  process.exit(1);
-}
-let document;
-try {
-  document = JSON.parse(text);
-} catch {
-  process.stderr.write(`${file} is not valid JSON.\n`);
-  process.exit(1);
-}
-const token = document && typeof document === "object" ? document.fakeLlmAdminToken : undefined;
-if (typeof token !== "string" || token.length === 0) {
-  process.stderr.write(`${file} must contain a non-empty string "fakeLlmAdminToken".\n`);
-  process.exit(1);
-}
-process.stdout.write(`${token}\u0001`);
-' "$1"
-}
-
 # Resolve the admin token. This is the single owner of the resolution order.
 resolve_admin_token() {
   if [[ -n "${FAKE_LLM_ADMIN_TOKEN:-}" ]]; then
@@ -128,7 +87,7 @@ resolve_admin_token() {
   fi
 
   local token
-  if ! token=$(read_auth_file_admin_token "$E2E_AUTH_FILE"); then
+  if ! token=$(read_auth_file_secret "$E2E_AUTH_FILE" fakeLlmAdminToken); then
     printf 'Refusing to continue: could not read fakeLlmAdminToken from E2E_AUTH_FILE=%s.\n' \
       "$E2E_AUTH_FILE" >&2
     exit 1

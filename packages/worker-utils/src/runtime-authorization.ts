@@ -135,9 +135,18 @@ async function digest(value: string | null): Promise<string> {
 
 type PrincipalLookup = Pick<CommonInput, 'connectionString' | 'adapters'>;
 
+type WorkerDb = ReturnType<typeof getWorkerDb>;
+type LazyWorkerDb = () => WorkerDb;
+
+function lazyWorkerDb(input: Pick<CommonInput, 'connectionString'>): LazyWorkerDb {
+  let db: WorkerDb | undefined;
+  return () => (db ??= getWorkerDb(input.connectionString));
+}
+
 async function getPrincipal(
   input: PrincipalLookup,
-  userId: string
+  userId: string,
+  getDb: LazyWorkerDb = lazyWorkerDb(input)
 ): Promise<RuntimeAuthorizationPrincipal | null> {
   if (input.adapters?.getPrincipal) {
     const principal = await input.adapters.getPrincipal({
@@ -146,7 +155,7 @@ async function getPrincipal(
     });
     return principal === null ? null : principalSchema.parse(principal);
   }
-  const db = getWorkerDb(input.connectionString);
+  const db = getDb();
   const [row] = await db
     .select({
       id: kilocode_users.id,
@@ -163,7 +172,8 @@ async function getPrincipal(
 async function getMembership(
   input: CommonInput,
   userId: string,
-  organizationId: string
+  organizationId: string,
+  getDb: LazyWorkerDb = lazyWorkerDb(input)
 ): Promise<RuntimeAuthorizationMembership | null> {
   if (input.adapters?.getMembership) {
     const membership = await input.adapters.getMembership({
@@ -173,7 +183,7 @@ async function getMembership(
     });
     return membership === null ? null : membershipSchema.parse(membership);
   }
-  const db = getWorkerDb(input.connectionString);
+  const db = getDb();
   // The lookup is deliberately the direct membership row only: an inherited
   // parent-organization role authorizes reads and organization-scoped session
   // creation on the Discord bot surface, not runtime delegation.
@@ -206,7 +216,8 @@ const deviceSessionIdShape = z.string().uuid();
 async function readDeviceSessionActive(
   input: CommonInput,
   deviceSessionId: string,
-  userId: string
+  userId: string,
+  getDb: LazyWorkerDb = lazyWorkerDb(input)
 ): Promise<boolean> {
   if (!deviceSessionIdShape.safeParse(deviceSessionId).success) return false;
   if (input.adapters?.isDeviceSessionActive) {
@@ -216,7 +227,7 @@ async function readDeviceSessionActive(
       userId,
     });
   }
-  const db = getWorkerDb(input.connectionString);
+  const db = getDb();
   const [row] = await db
     .select({ id: device_sessions.id })
     .from(device_sessions)
@@ -243,11 +254,12 @@ async function requireBindings(
   user: RuntimeAuthorizationPrincipal;
   authorizationUser: RuntimeAuthorizationPrincipal;
 }> {
-  const user = await getPrincipal(input, record.userId);
+  const getDb = lazyWorkerDb(input);
+  const user = await getPrincipal(input, record.userId, getDb);
   const authorizationUser =
     record.userId === record.authorizationUserId
       ? user
-      : await getPrincipal(input, record.authorizationUserId);
+      : await getPrincipal(input, record.authorizationUserId, getDb);
   if (user === null || authorizationUser === null) return rejectBinding(input, 'principal_missing');
   if (isBlockedAccount(user) || isBlockedAccount(authorizationUser))
     return rejectBinding(input, 'principal_blocked');
@@ -257,11 +269,11 @@ async function requireBindings(
   )
     return rejectBinding(input, 'pepper_changed');
   if (record.organizationId) {
-    const userMembership = await getMembership(input, user.id, record.organizationId);
+    const userMembership = await getMembership(input, user.id, record.organizationId, getDb);
     const authorizationMembership =
       user.id === authorizationUser.id
         ? userMembership
-        : await getMembership(input, authorizationUser.id, record.organizationId);
+        : await getMembership(input, authorizationUser.id, record.organizationId, getDb);
     if (userMembership === null || authorizationMembership === null)
       return rejectBinding(input, 'membership_missing');
     if (
@@ -287,7 +299,8 @@ async function requireBindings(
     const active = await readDeviceSessionActive(
       input,
       record.bindings.deviceSessionId,
-      record.userId
+      record.userId,
+      getDb
     );
     if (!active) return rejectBinding(input, 'device_session_inactive');
   }
@@ -361,11 +374,12 @@ export async function createRuntimeAuthorization(
     }
     throw new Error('Invalid runtime admission');
   }
-  const user = await getPrincipal(input, claims.kiloUserId);
+  const getDb = lazyWorkerDb(input);
+  const user = await getPrincipal(input, claims.kiloUserId, getDb);
   const authorizationUser =
     claims.kiloUserId === admission.authorizationUserId
       ? user
-      : await getPrincipal(input, admission.authorizationUserId);
+      : await getPrincipal(input, admission.authorizationUserId, getDb);
   if (
     user === null ||
     authorizationUser === null ||
@@ -384,25 +398,28 @@ export async function createRuntimeAuthorization(
   if (claims.tokenPurpose === 'device-access' && claims.deviceSessionId === undefined)
     throw new Error('Invalid runtime admission');
   if (claims.deviceSessionId !== undefined) {
-    const active = await readDeviceSessionActive(input, claims.deviceSessionId, user.id);
+    const active = await readDeviceSessionActive(input, claims.deviceSessionId, user.id, getDb);
     if (!active) rejectBinding(input, 'device_session_inactive');
   }
-  return await assembleRuntimeAuthorization({
-    ...input,
-    user,
-    authorizationUser,
-    admissionSource: admission.source,
-    factoryGrantId: admission.factoryGrantId,
-    deviceSessionId: claims.deviceSessionId,
-    tokenSource: claims.tokenSource,
-    botId: claims.botId,
-    createdOnPlatform: claims.createdOnPlatform,
-    resourceKind,
-    resourceId,
-    environment,
-    lifetimeMs,
-    now: currentDate(input.now),
-  });
+  return await assembleRuntimeAuthorization(
+    {
+      ...input,
+      user,
+      authorizationUser,
+      admissionSource: admission.source,
+      factoryGrantId: admission.factoryGrantId,
+      deviceSessionId: claims.deviceSessionId,
+      tokenSource: claims.tokenSource,
+      botId: claims.botId,
+      createdOnPlatform: claims.createdOnPlatform,
+      resourceKind,
+      resourceId,
+      environment,
+      lifetimeMs,
+      now: currentDate(input.now),
+    },
+    getDb
+  );
 }
 
 /** The caller-verified browser session a runtime authorization is sealed from: no bearer. */
@@ -415,42 +432,97 @@ export type VerifiedRuntimeAdmission = {
   createdOnPlatform?: string;
 };
 
-async function requireAdmittedPrincipal(
-  input: PrincipalLookup & { admission: VerifiedRuntimeAdmission }
-): Promise<RuntimeAuthorizationPrincipal> {
-  const user = await getPrincipal(input, input.admission.userId);
+function validateAdmittedPrincipal(
+  admission: VerifiedRuntimeAdmission,
+  user: RuntimeAuthorizationPrincipal | null
+): RuntimeAuthorizationPrincipal {
   if (
     user === null ||
+    user.id !== admission.userId ||
     isBlockedAccount(user) ||
-    input.admission.pepper === null ||
-    user.apiTokenPepper !== input.admission.pepper
+    admission.pepper === null ||
+    user.apiTokenPepper !== admission.pepper
   ) {
     throw new Error('Invalid runtime admission');
   }
   return user;
 }
 
+async function requireAdmittedPrincipal(
+  input: PrincipalLookup & { admission: VerifiedRuntimeAdmission },
+  getDb?: LazyWorkerDb
+): Promise<RuntimeAuthorizationPrincipal> {
+  const user = await getPrincipal(input, input.admission.userId, getDb);
+  return validateAdmittedPrincipal(input.admission, user);
+}
+
+const runtimeAdmissionSnapshotMaximumAgeMs = 60_000;
+
+declare const runtimeAdmissionSnapshotBrand: unique symbol;
+
 /**
- * Re-read the account behind a verified admission before the first side effect of a create.
- * A block or pepper rotation between admission and the write refuses the call there instead of
- * after a session or ownership row already exists.
+ * An opaque, single-use principal snapshot minted only by `assertRuntimeAdmissionActive`.
+ * Callers pass it back to `createRuntimeAuthorizationForAdmission` instead of re-reading the
+ * account; a plain principal object is refused.
  */
-export async function assertRuntimeAdmissionActive(
-  input: PrincipalLookup & { admission: VerifiedRuntimeAdmission }
-): Promise<void> {
-  await requireAdmittedPrincipal(input);
+export type RuntimeAdmissionSnapshot = {
+  readonly [runtimeAdmissionSnapshotBrand]: true;
+};
+
+type StoredRuntimeAdmissionSnapshot = {
+  principal: RuntimeAuthorizationPrincipal;
+  admission: VerifiedRuntimeAdmission;
+  expiresAt: number;
+};
+
+const runtimeAdmissionSnapshots = new WeakMap<object, StoredRuntimeAdmissionSnapshot>();
+
+function sameAdmission(a: VerifiedRuntimeAdmission, b: VerifiedRuntimeAdmission): boolean {
+  return (
+    a.userId === b.userId &&
+    a.pepper === b.pepper &&
+    (a.organizationId ?? undefined) === (b.organizationId ?? undefined) &&
+    (a.tokenSource ?? undefined) === (b.tokenSource ?? undefined) &&
+    (a.createdOnPlatform ?? undefined) === (b.createdOnPlatform ?? undefined)
+  );
 }
 
 /**
- * Seal a destination runtime authorization from a caller-verified admission instead of a bearer.
- * The principal is re-read so a block or pepper change between verification and sealing refuses,
- * and the named organization must be the one the admission proved. Nothing here is a credential:
- * a captured admission string cannot be replayed against any other procedure.
+ * Re-read the account behind a verified admission before the first side effect of a create.
+ * A block or pepper rotation between admission and the write refuses the call there instead of
+ * after a session or ownership row already exists. The returned opaque snapshot records that
+ * verification for one matching seal, bounded to 60 seconds; sealing from it does not re-read
+ * the account, and a block or pepper rotation after this check is rejected at token use.
+ */
+export async function assertRuntimeAdmissionActive(
+  input: PrincipalLookup & { admission: VerifiedRuntimeAdmission }
+): Promise<RuntimeAdmissionSnapshot> {
+  const principal = await requireAdmittedPrincipal(input);
+  const snapshot = Object.freeze({}) as unknown as RuntimeAdmissionSnapshot;
+  runtimeAdmissionSnapshots.set(snapshot, {
+    principal: { ...principal },
+    admission: { ...input.admission },
+    expiresAt: Date.now() + runtimeAdmissionSnapshotMaximumAgeMs,
+  });
+  return snapshot;
+}
+
+/**
+ * Seal a destination runtime authorization from a caller-verified admission instead of a bearer,
+ * and the named organization must be the one the admission proved. Without a snapshot the
+ * principal is re-read so a block or pepper change between verification and sealing refuses.
+ * With the single-use snapshot returned by `assertRuntimeAdmissionActive` for this exact
+ * admission, the principal is revalidated against the admission but not re-read, so a block or
+ * pepper rotation after that assertion is instead refused when the destination token is verified
+ * or renewed. Nothing here is a credential: a captured admission string cannot be replayed
+ * against any other procedure.
  */
 export async function createRuntimeAuthorizationForAdmission(
   input: CommonInput &
     BindingDiagnostics & {
       admission: VerifiedRuntimeAdmission;
+      /** The opaque single-use snapshot from `assertRuntimeAdmissionActive`; consumed on use. */
+      verifiedPrincipal?: RuntimeAdmissionSnapshot;
       resourceKind: RuntimeAuthorization['resourceKind'];
       resourceId: string;
       environment: RuntimeEnvironment;
@@ -473,20 +545,44 @@ export async function createRuntimeAuthorizationForAdmission(
   if ((input.organizationId ?? undefined) !== (input.admission.organizationId ?? undefined)) {
     throw new Error('Invalid runtime admission');
   }
-  const user = await requireAdmittedPrincipal(input);
-  return await assembleRuntimeAuthorization({
-    ...input,
-    user,
-    authorizationUser: user,
-    admissionSource: 'user',
-    tokenSource: input.admission.tokenSource,
-    createdOnPlatform: input.admission.createdOnPlatform,
-    resourceKind,
-    resourceId,
-    environment,
-    lifetimeMs,
-    now: currentDate(input.now),
-  });
+  const { verifiedPrincipal, ...rest } = input;
+  const getDb = lazyWorkerDb(input);
+  let user: RuntimeAuthorizationPrincipal;
+  if (verifiedPrincipal === undefined) {
+    user = await requireAdmittedPrincipal(input, getDb);
+  } else {
+    const snapshot =
+      typeof verifiedPrincipal === 'object' && verifiedPrincipal !== null
+        ? runtimeAdmissionSnapshots.get(verifiedPrincipal)
+        : undefined;
+    if (typeof verifiedPrincipal === 'object' && verifiedPrincipal !== null) {
+      runtimeAdmissionSnapshots.delete(verifiedPrincipal);
+    }
+    if (
+      snapshot === undefined ||
+      snapshot.expiresAt <= Date.now() ||
+      !sameAdmission(snapshot.admission, input.admission)
+    ) {
+      throw new Error('Invalid runtime admission');
+    }
+    user = validateAdmittedPrincipal(input.admission, snapshot.principal);
+  }
+  return await assembleRuntimeAuthorization(
+    {
+      ...rest,
+      user,
+      authorizationUser: user,
+      admissionSource: 'user',
+      tokenSource: input.admission.tokenSource,
+      createdOnPlatform: input.admission.createdOnPlatform,
+      resourceKind,
+      resourceId,
+      environment,
+      lifetimeMs,
+      now: currentDate(input.now),
+    },
+    getDb
+  );
 }
 
 type AssembleRuntimeAuthorizationInput = CommonInput &
@@ -509,17 +605,18 @@ type AssembleRuntimeAuthorizationInput = CommonInput &
 
 /** The builder both admissions share: membership rows, the sealed digests, the destination tokens. */
 async function assembleRuntimeAuthorization(
-  input: AssembleRuntimeAuthorizationInput
+  input: AssembleRuntimeAuthorizationInput,
+  getDb: LazyWorkerDb = lazyWorkerDb(input)
 ): Promise<{ authorization: RuntimeAuthorization } & RuntimeTokenSet> {
   const { user, authorizationUser } = input;
   let userMembershipId: string | undefined;
   let authorizationUserMembershipId: string | undefined;
   if (input.organizationId) {
-    const userMembership = await getMembership(input, user.id, input.organizationId);
+    const userMembership = await getMembership(input, user.id, input.organizationId, getDb);
     const authorizationMembership =
       user.id === authorizationUser.id
         ? userMembership
-        : await getMembership(input, authorizationUser.id, input.organizationId);
+        : await getMembership(input, authorizationUser.id, input.organizationId, getDb);
     if (
       userMembership === null ||
       authorizationMembership === null ||

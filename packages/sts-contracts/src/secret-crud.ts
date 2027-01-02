@@ -51,11 +51,11 @@ export const UTS_STAFF_AUTHORIZATION_HEADER = 'X-Uts-Staff-Authorization';
 /** Opt-in header (`1`) asking STS to include `rejectedBySub` in secret-CRUD views; absent keeps legacy strict-object views. */
 export const STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER = 'x-sts-secret-crud-include-rejected-by';
 /**
- * Opt-in (`1`) asking STS to include `requesterSub`, `reasonCode` and `ticketRef` in a
- * secret-CRUD challenge view; absent keeps the legacy six-field view. The challenge lookup
- * travels over the broker RPC, so an RPC caller sends the equivalent `{ includeContext: true }`
- * option instead of this header; either way an older consumer never receives fields its
- * strict-object schema would reject.
+ * Reserved header name (`x-sts-challenge-context`) kept for contract export compatibility.
+ * STS never reads this header over HTTP. Challenge-context opt-in (`requesterSub`,
+ * `reasonCode`, `ticketRef`) is controlled solely by passing `{ includeContext: true }` as
+ * the second argument to `SecretsBroker.secretCrudChallenge`; omitting the option keeps the
+ * legacy six-field view.
  */
 export const STS_SECRET_CRUD_CHALLENGE_CONTEXT_HEADER = 'x-sts-challenge-context';
 
@@ -470,10 +470,10 @@ export const SecretCrudChallengeLookupResultSchema = z.nullable(
     folder: SecretFolderSchema,
     key: SecretKeySchema,
     approverSub: z.string().min(1),
-    // Opt-in only (`STS_SECRET_CRUD_CHALLENGE_CONTEXT_HEADER`): STS surfaces requester/reason/
-    // ticket for the passkey confirmation page solely when the caller opts in, so a consumer
-    // on the legacy strict-object schema never sees keys it would reject. Older producers omit
-    // all three and the page renders unchanged.
+    // Opt-in only (`{ includeContext: true }` on the `SecretsBroker.secretCrudChallenge` broker
+    // RPC option): STS surfaces requester/reason/ticket for the passkey confirmation page solely
+    // when the caller opts in, so a consumer on the legacy strict-object schema never sees keys
+    // it would reject. Older producers omit all three and the page renders unchanged.
     requesterSub: z.string().min(1).optional(),
     reasonCode: SecretChangeReasonCodeSchema.optional(),
     ticketRef: TicketRefSchema.optional(),

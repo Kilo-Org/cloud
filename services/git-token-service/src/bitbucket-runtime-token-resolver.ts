@@ -109,8 +109,7 @@ export type BitbucketRuntimeTokenResolverDependencies = {
 };
 
 // Parse and project one cached repository entry, returning repository_not_found
-// when the entry is absent or fails the strict cache schema. Shared by the
-// array-scanning selector and the SQL-projected lookup path.
+// when the entry is absent or fails the strict cache schema.
 export function parseCachedBitbucketRepository(
   repositoryValue: unknown,
   workspaceUuid: string
@@ -129,30 +128,6 @@ export function parseCachedBitbucketRepository(
       ...(repository.default_branch ? { defaultBranch: repository.default_branch } : {}),
     },
   };
-}
-
-// Select a single repository from the cached workspace repository list by UUID.
-// The resolver only ever needs the one repository under review, so we look it up
-// directly and validate just that entry. Validating the whole array (and capping
-// its length) would reject the cache for any workspace larger than the cap even
-// though the target repository is present and well-formed. One length check
-// still runs first, so a stored row always has a known maximum scan cost.
-export function selectCachedBitbucketRepository(
-  repositoriesValue: unknown,
-  input: { workspaceUuid: string; repositoryUuid: string }
-): CachedRepositoryLookupResult {
-  if (!Array.isArray(repositoriesValue)) return { status: 'temporarily_unavailable' };
-  if (repositoriesValue.length > BITBUCKET_MAX_REPOSITORY_ITEMS) {
-    return { status: 'temporarily_unavailable' };
-  }
-  const entries = repositoriesValue as unknown[];
-  const match = entries.find(
-    candidate =>
-      typeof candidate === 'object' &&
-      candidate !== null &&
-      (candidate as { id?: unknown }).id === input.repositoryUuid
-  );
-  return parseCachedBitbucketRepository(match, input.workspaceUuid);
 }
 
 function cachedBitbucketRepositoryProjection(repositoryUuid: string) {

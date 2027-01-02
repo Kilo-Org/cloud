@@ -166,6 +166,7 @@ export type OrganizationAccessContext = Pick<
   | 'adminAdmission'
   | 'stepUpClaims'
   | 'userBearerFamily'
+  | 'cloudAgentRuntimeProxied'
   | 'organizationId'
   | 'signedOrganizationId'
   | 'utsSignedOrganizationId'
@@ -220,6 +221,7 @@ export function organizationRestAccessContext(
     ...(auth.signedOrganizationId !== undefined && {
       signedOrganizationId: auth.signedOrganizationId,
     }),
+    ...(auth.cloudAgentRuntimeProxied === true && { cloudAgentRuntimeProxied: true as const }),
     ...(auth.utsPersonalScopeOnly === true && { utsPersonalScopeOnly: true as const }),
     ...(auth.userBearerFamily === 'uts' && {
       userBearerFamily: 'uts' as const,
@@ -1065,6 +1067,12 @@ export function assertSignedOrganizationScope(
   assertSignedOrganizationTarget(ctx, organizationId);
 }
 
+/** A personal procedure: an organization-bound credential is refused before input parsing. */
+export const personalProcedure = baseProcedure.use(({ ctx, next }) => {
+  assertSignedOrganizationScope(ctx, undefined);
+  return next();
+});
+
 export { assertOrganizationSso };
 
 /**
@@ -1126,17 +1134,16 @@ type OrganizationProcedureOptions = {
   fetchOrganization?: boolean;
 };
 
-function createStandardOrganizationProcedure(options: OrganizationProcedureOptions) {
+function buildOrganizationProcedure<TContext extends { organizationAccess: OrganizationAccess }>(
+  options: OrganizationProcedureOptions,
+  resolve: (ctx: OrganizationAccessContext, organizationId: string) => Promise<TContext>
+) {
   return baseProcedure
     .input(OrganizationIdInputSchema)
     .use(async ({ ctx, next, input, type, path }) => {
       assertSignedOrganizationTarget(ctx, input.organizationId);
-      const organizationAccess = await resolveOrganizationAccess(
-        ctx,
-        input.organizationId,
-        options.roles === undefined ? undefined : { roles: options.roles }
-      );
-      const nextCtx: { organizationAccess: OrganizationAccess } = { organizationAccess };
+      const nextCtx = await resolve(ctx, input.organizationId);
+      const organizationAccess = nextCtx.organizationAccess;
       const proceed = async () => {
         if (options.subscriptionGuard) {
           await requireActiveSubscriptionOrTrial(input.organizationId);
@@ -1156,42 +1163,29 @@ function createStandardOrganizationProcedure(options: OrganizationProcedureOptio
     });
 }
 
+function createStandardOrganizationProcedure(options: OrganizationProcedureOptions) {
+  return buildOrganizationProcedure(options, async (ctx, organizationId) => ({
+    organizationAccess: await resolveOrganizationAccess(
+      ctx,
+      organizationId,
+      options.roles === undefined ? undefined : { roles: options.roles }
+    ),
+  }));
+}
+
 function createOrganizationProcedureWithOrganization(options: OrganizationProcedureOptions) {
-  return baseProcedure
-    .input(OrganizationIdInputSchema)
-    .use(async ({ ctx, next, input, type, path }) => {
-      assertSignedOrganizationTarget(ctx, input.organizationId);
-      const resolved = await resolveAccess(
-        ctx,
-        input.organizationId,
-        options.roles === undefined ? {} : { roles: options.roles },
-        true
-      );
-      if (!resolved.organization) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-      }
-      const organizationAccess = resolved.access;
-      const nextCtx: { organizationAccess: OrganizationAccess; organization: Organization } = {
-        organizationAccess,
-        organization: resolved.organization,
-      };
-      const proceed = async () => {
-        if (options.subscriptionGuard) {
-          await requireActiveSubscriptionOrTrial(input.organizationId);
-        }
-        return next({ ctx: nextCtx });
-      };
-      const shouldAudit =
-        organizationAccess.kind !== 'member' && (options.subscriptionGuard || type === 'mutation');
-      if (!shouldAudit) {
-        return proceed();
-      }
-      return runOrganizationMutationAudit(
-        ctx,
-        { organizationId: input.organizationId, path, access: organizationAccess },
-        proceed
-      );
-    });
+  return buildOrganizationProcedure(options, async (ctx, organizationId) => {
+    const resolved = await resolveAccess(
+      ctx,
+      organizationId,
+      options.roles === undefined ? {} : { roles: options.roles },
+      true
+    );
+    if (!resolved.organization) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+    }
+    return { organizationAccess: resolved.access, organization: resolved.organization };
+  });
 }
 
 function createOrganizationProcedure(

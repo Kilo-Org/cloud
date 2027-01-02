@@ -159,6 +159,20 @@ describe('SuggestionCard action interaction', () => {
       buttons()[0]?.click();
     });
     expect(container.textContent).toContain('session offline');
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toBe('session offline');
+    expect(buttons().every(button => !button.disabled)).toBe(true);
+  });
+
+  it('announces a dismiss error in an alert and re-enables actions when dismissal fails', async () => {
+    const acceptSuggestion = jest.fn().mockResolvedValue(undefined);
+    const dismissSuggestion = jest.fn().mockRejectedValue(new Error('dismiss offline'));
+    renderWithHandlers(acceptSuggestion, dismissSuggestion);
+
+    await act(async () => {
+      buttons()[2]?.click();
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('dismiss offline');
     expect(buttons().every(button => !button.disabled)).toBe(true);
   });
 });

@@ -11,7 +11,11 @@ import { createElement, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { GuardrailsForm } from './guardrails-form';
-import { payload, pressLabelledButton, statusText } from './guardrails-form.mounted.test-helpers';
+import {
+  pressLabelledButton,
+  serverGuardrails,
+  statusText,
+} from './guardrails-form.mounted.test-helpers';
 import { i18n } from '@/i18n';
 import { resetLeaveSettle } from '@/lib/navigation/leave-settle';
 import { act } from '@/test/renderer';
@@ -168,7 +172,7 @@ async function mountForm() {
   // delivers the mutation's cache write. The holder lets a test feed the new
   // payload after a save, so the form sees the same prop a refetch would.
   function Harness() {
-    const [data, setData] = useState(() => payload());
+    const [data, setData] = useState(() => serverGuardrails());
     h.setData = (next: OrgGuardrails) => {
       act(() => {
         setData(next);
@@ -286,7 +290,7 @@ describe('GuardrailsForm leave guard', () => {
   });
 
   it('disarms the guard once a save settles, so Back leaves without asking', async () => {
-    const saved = { ...payload(), enabled: false };
+    const saved = { ...serverGuardrails(), enabled: false };
     h.mutateAsync.mockResolvedValue(saved);
     const renderer = await mountForm();
 
@@ -322,7 +326,7 @@ describe('GuardrailsForm leave guard', () => {
     if (!h.setData) {
       throw new Error('the harness did not mount');
     }
-    const rebased = { ...payload(), enabled: false };
+    const rebased = { ...serverGuardrails(), enabled: false };
     h.setData(rebased);
     await act(async () => {
       await Promise.resolve();
@@ -351,7 +355,7 @@ describe('GuardrailsForm leave guard', () => {
       throw new Error('the harness did not mount');
     }
     h.setData({
-      ...payload(),
+      ...serverGuardrails(),
       enabled: false,
       group_id: '11111111-1111-4111-8111-111111111111',
     });

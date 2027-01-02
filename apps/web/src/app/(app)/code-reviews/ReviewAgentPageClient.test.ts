@@ -308,13 +308,7 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     cleanup = dom.cleanup;
     root = createRoot(container);
     await act(async () => {
-      root?.render(
-        createElement(ReviewAgentPageClient, {
-          userId: 'user-1',
-          userName: 'Test User',
-          ...props,
-        })
-      );
+      root?.render(createElement(ReviewAgentPageClient, { ...props }));
     });
     await flush();
   }

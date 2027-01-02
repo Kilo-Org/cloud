@@ -8,9 +8,9 @@ Code-review readiness is separate from production readiness. Verify the deployme
 
 | Setting | Effect |
 |---|---|
-| `ENKRYPT_API_KEY` | Server-side authentication for the public leaderboard endpoint. Never include its value in reports or logs. |
+| `ENKRYPT_API_KEY` | Server-side authentication for the public leaderboard endpoint (score ingestion in `web`) and opt-in `POST /guardrails/detect` scans in `ai-gateway`. Never include its value in reports or logs. |
 
-`ENKRYPT_API_KEY` is STS-backed in production: add or rotate it in Infisical under `/workloads/web` (else `/shared`) and grant the `web` STS workload read (the runtime enrolls it for production). See [DEVELOPMENT.md](../DEVELOPMENT.md#b-add-or-rotate-a-production-secret). Apply the single consolidated Enkrypt migration, and run the protected catalog bootstrap before the first score sync. Redeploy after changing the key; existing instances retain their previous configuration.
+`ENKRYPT_API_KEY` is STS-backed in production and granted to both the `web` and `ai-gateway` STS workloads: `web` uses it for score ingestion and `ai-gateway` uses it for opt-in `POST /guardrails/detect` scans, and both runtimes enroll it for production. Add or rotate the value in Infisical under `/shared`, or in matching rows under both `/workloads/web` and `/workloads/ai-gateway`, noting that a workload's own folder takes precedence over `/shared`. See [DEVELOPMENT.md](../DEVELOPMENT.md#b-add-or-rotate-a-production-secret). Apply the single consolidated Enkrypt migration, and run the protected catalog bootstrap before the first score sync. No redeploy is required: STS refreshes bundles every 4 minutes (sooner after a signed Infisical webhook) and clients revalidate every 4 minutes, so running instances pick up the new value within about 10 minutes.
 
 Ingestion and publication are always enabled. Stopping ingestion or suppressing already-stored scores requires a code change and redeploy. Suppression does not delete snapshots or recall responses already delivered to clients.
 

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { WaitUntil } from '../db/client';
 import type { OrgBinding } from '../sso-authority/prefetch';
 import {
+  AUTHORITY_CALL_DEADLINE_MS,
   browserSessionProofMatches,
   proofMatches,
   requiresSsoAuthority,
@@ -107,8 +108,11 @@ export async function resolvePersonalGrantSso(
   return { mode, sessionSso, domainSso };
 }
 
-/** Bounds background `observe`-mode domain-SSO telemetry probes so degraded Web lookups do not hold `waitUntil` or fallback callers for 18 s. */
+/** Bounds direct `observe`-mode domain-SSO telemetry probes so slow Web lookups never exhaust synchronous fallback callers. */
 export const OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS = 500;
+
+/** Bounds detached `waitUntil` `observe`-mode probes across cold authority phases within one authority call deadline. */
+export const OBSERVE_PERSONAL_DOMAIN_SSO_BACKGROUND_TIMEOUT_MS = AUTHORITY_CALL_DEADLINE_MS;
 
 /** How long a resolved observe-mode domain authority is reused for telemetry. */
 export const OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_TTL_MS = 60_000;
@@ -269,7 +273,11 @@ export async function observePersonalDomainSso(
     waitUntil?: WaitUntil;
   }
 ): Promise<void> {
-  const timeoutMs = input.timeoutMs ?? OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS;
+  const timeoutMs =
+    input.timeoutMs ??
+    (input.waitUntil !== undefined
+      ? OBSERVE_PERSONAL_DOMAIN_SSO_BACKGROUND_TIMEOUT_MS
+      : OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS);
   const domain = mailboxDomain(input.primaryEmail).toLowerCase();
   const now = Date.now();
 
@@ -362,7 +370,8 @@ export async function observePersonalDomainSso(
       if (raced === OBSERVE_TIMEOUT || didTimeOut) {
         if (ownsInFlight()) {
           const previous = observeDomainBackoff.get(domain);
-          const shouldReportTimeout = previous?.timeoutReported !== true;
+          const shouldReportTimeout =
+            previous?.timeoutReported !== true && observeGlobalBackoff?.timeoutReported !== true;
           recordObserveDomainFailure(domain, Date.now(), { timeoutReported: true });
           if (shouldReportTimeout) reportObservePersonalDomainSsoTimeout(input, timeoutMs);
         }
@@ -385,6 +394,7 @@ export async function observePersonalDomainSso(
           expiresAt: Date.now() + OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_TTL_MS,
         });
         observeDomainBackoff.delete(domain);
+        for (const entry of observeDomainBackoff.values()) entry.timeoutReported = false;
         observeGlobalBackoff = undefined;
       }
       if (runObservePersonalDomainSsoCheck(domainSso, input) && failureEntry !== undefined) {

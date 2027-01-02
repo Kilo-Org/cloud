@@ -8,6 +8,7 @@ After=network-online.target kilo-role.service kilo-proxy-resolver.service kilo-p
 [Service]
 EnvironmentFile=/etc/kilo/proxy.env
 ExecStart=/opt/kilo/proxy/run-proxy
+ExecStopPost=/bin/sh -c 'rm -f "$${KILO_READY_FILE:-/run/kilo-proxy/ready}"'
 Restart=always
 RestartSec=2
 UMask=0077

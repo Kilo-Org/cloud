@@ -1,5 +1,7 @@
 import { describe, test, expect } from 'vitest';
 import type { WorkerDb } from '@kilocode/db';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   agent_environment_profile_instructions,
   agent_environment_profiles,
@@ -9,6 +11,7 @@ import {
   instructionCreateInputSchema,
   instructionUpdateInputSchema,
   listInstructionMetadataForProfile,
+  getProfileInstructions,
   getProfileInstructionMetadata,
   getProfileInstruction,
   createInstruction,
@@ -94,7 +97,7 @@ function createInstructionServiceDb(options: {
     inserted: [] as Array<{ name: string; content: string }>,
     lockCalls: 0,
     updateSets: [] as Array<Record<string, unknown>>,
-    selections: [] as Array<{ table: unknown; fields: unknown }>,
+    selections: [] as Array<{ table: unknown; fields: unknown; condition: unknown }>,
     instructions: new Map<string, InstructionRow>([
       ...Object.entries(options.instructions ?? {}).map(
         ([id, profileId]) =>
@@ -123,9 +126,62 @@ function createInstructionServiceDb(options: {
     );
   }
 
-  function buildSelect(table: unknown, fields: unknown, condition: unknown) {
-    state.selections.push({ table, fields });
+  function projectInstructionRows(rows: InstructionRow[], fields: unknown) {
+    if (fields === undefined) {
+      return rows;
+    }
+    if (typeof fields !== 'object' || fields === null) {
+      return rows;
+    }
+    const keys = Object.keys(fields);
+    return rows.map(row => {
+      const projected: Record<string, unknown> = {};
+      for (const key of keys) {
+        if (key === 'createdAt') {
+          projected[key] = row.created_at;
+        } else if (key === 'updatedAt') {
+          projected[key] = row.updated_at;
+        } else {
+          projected[key] = row[key as keyof InstructionRow];
+        }
+      }
+      return projected;
+    });
+  }
+
+  function buildSelect(table: unknown, fields: unknown, condition: unknown, joinedTable?: unknown) {
+    state.selections.push({ table, fields, condition });
     const resolveRows = () => {
+      if (joinedTable !== undefined) {
+        if (
+          table !== agent_environment_profiles ||
+          joinedTable !== agent_environment_profile_instructions
+        ) {
+          throw new Error('Instruction service test db: unexpected join');
+        }
+        if (!profileExists) {
+          return [];
+        }
+        const rows = [...state.instructions.values()].filter(row => row.profile_id === PROFILE_ID);
+        if (fields === undefined) {
+          return rows.length > 0
+            ? rows.map(row => ({
+                agent_environment_profiles: { id: PROFILE_ID },
+                agent_environment_profile_instructions: row,
+              }))
+            : [
+                {
+                  agent_environment_profiles: { id: PROFILE_ID },
+                  agent_environment_profile_instructions: null,
+                },
+              ];
+        }
+        if (rows.length === 0) {
+          const keys = Object.keys(fields as object);
+          return [Object.fromEntries(keys.map(key => [key, null]))];
+        }
+        return projectInstructionRows(rows, fields);
+      }
       if (table === agent_environment_profiles) {
         return profileExists ? [{ id: PROFILE_ID }] : [];
       }
@@ -134,26 +190,7 @@ function createInstructionServiceDb(options: {
           return [{ n: state.instructionCount }];
         }
         const rows = matchingInstructions(condition);
-        if (fields === undefined) {
-          return rows;
-        }
-        if (typeof fields !== 'object' || fields === null) {
-          return rows;
-        }
-        const keys = Object.keys(fields);
-        return rows.map(row => {
-          const projected: Record<string, unknown> = {};
-          for (const key of keys) {
-            if (key === 'createdAt') {
-              projected[key] = row.created_at;
-            } else if (key === 'updatedAt') {
-              projected[key] = row.updated_at;
-            } else {
-              projected[key] = row[key as keyof InstructionRow];
-            }
-          }
-          return projected;
-        });
+        return projectInstructionRows(rows, fields);
       }
       throw new Error('Instruction service test db: unexpected table');
     };
@@ -172,9 +209,17 @@ function createInstructionServiceDb(options: {
   }
 
   const select = (fields?: unknown) => ({
-    from: (table: unknown) => ({
-      where: (condition: unknown) => buildSelect(table, fields, condition),
-    }),
+    from: (table: unknown) => {
+      let joinedTable: unknown;
+      const query = {
+        leftJoin(nextTable: unknown) {
+          joinedTable = nextTable;
+          return query;
+        },
+        where: (condition: unknown) => buildSelect(table, fields, condition, joinedTable),
+      };
+      return query;
+    },
   });
   const insert = () => ({
     values: (row: { name: string; content: string }) => ({
@@ -585,9 +630,50 @@ describe('listInstructionMetadataForProfile projection', () => {
   });
 });
 
+describe('getProfileInstructions ownership', () => {
+  test('resolves ownership and instructions in one LEFT JOIN query', async () => {
+    const { db, state } = createInstructionServiceDb({ instructionRows: [INSTRUCTION_ROW] });
+
+    await expect(getProfileInstructions(db, PROFILE_ID, OWNER)).resolves.toEqual([
+      {
+        id: 'instruction-1',
+        name: 'repo-rules',
+        content: '# Rules',
+        enabled: true,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+      },
+    ]);
+    expect(state.selections).toHaveLength(1);
+    expect(state.selections[0].table).toBe(agent_environment_profiles);
+    const where = new PgDialect().sqlToQuery(state.selections[0].condition as SQL);
+    expect(where.sql.toLowerCase()).toContain('"owned_by_user_id" =');
+    expect(where.params).toEqual(expect.arrayContaining([PROFILE_ID, OWNER.id]));
+  });
+
+  test('returns an empty list for an owned profile with no instructions', async () => {
+    const { db } = createInstructionServiceDb({});
+
+    await expect(getProfileInstructions(db, PROFILE_ID, OWNER)).resolves.toEqual([]);
+  });
+
+  test('rejects a missing or unowned profile with NOT_FOUND', async () => {
+    const { db, state } = createInstructionServiceDb({
+      profileExists: false,
+      instructionRows: [INSTRUCTION_ROW],
+    });
+
+    await expect(getProfileInstructions(db, PROFILE_ID, OWNER)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+    expect(state.selections).toHaveLength(1);
+  });
+});
+
 describe('getProfileInstructionMetadata ownership', () => {
-  test('returns the metadata projection for a caller who owns the profile', async () => {
-    const { db } = createInstructionServiceDb({ instructionRows: [INSTRUCTION_ROW] });
+  test('returns metadata for an owner in one query', async () => {
+    const { db, state } = createInstructionServiceDb({ instructionRows: [INSTRUCTION_ROW] });
 
     await expect(getProfileInstructionMetadata(db, PROFILE_ID, OWNER)).resolves.toEqual([
       {
@@ -598,10 +684,27 @@ describe('getProfileInstructionMetadata ownership', () => {
         updatedAt: '2026-01-02T00:00:00.000Z',
       },
     ]);
+    expect(state.selections).toHaveLength(1);
+    expect(Object.keys(state.selections[0].fields as object)).toEqual([
+      'id',
+      'name',
+      'enabled',
+      'createdAt',
+      'updatedAt',
+    ]);
+    const where = new PgDialect().sqlToQuery(state.selections[0].condition as SQL);
+    expect(where.sql.toLowerCase()).toContain('"owned_by_user_id" =');
+    expect(where.params).toEqual(expect.arrayContaining([PROFILE_ID, OWNER.id]));
+  });
+
+  test('returns an empty list for an owned profile with no instructions', async () => {
+    const { db } = createInstructionServiceDb({});
+
+    await expect(getProfileInstructionMetadata(db, PROFILE_ID, OWNER)).resolves.toEqual([]);
   });
 
   test('rejects a caller who does not own the profile', async () => {
-    const { db } = createInstructionServiceDb({
+    const { db, state } = createInstructionServiceDb({
       profileExists: false,
       instructionRows: [INSTRUCTION_ROW],
     });
@@ -610,6 +713,7 @@ describe('getProfileInstructionMetadata ownership', () => {
       code: 'NOT_FOUND',
       message: 'Profile not found',
     });
+    expect(state.selections).toHaveLength(1);
   });
 });
 

@@ -1,5 +1,6 @@
 import { authorizeUsageRecordRequest } from '@/lib/usage-record-auth';
 import { acquireQueueUsageAdmission, readUsageWriteSource } from '@/lib/usage-record-admission';
+import { parseUsageRecordBody } from '@/lib/usage-record-request';
 import { SpanStatusCode, context, propagation, trace, type Span } from '@opentelemetry/api';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
@@ -15,7 +16,6 @@ import {
   UsageRecordRequestSchema,
   isUsageWriteSource,
   type UsageRecordBatchResponse,
-  type UsageRecordRequest,
   type UsageRecordResponse,
 } from '@kilocode/usage-contracts';
 import { queueWriterAdmission } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
@@ -131,61 +131,18 @@ async function handleUsageRecordRequest(
     }
   };
 
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch (error) {
-    // A body that cannot be read as JSON is a distinct failure from a valid-JSON
-    // payload that fails schema validation. A body-read error message can quote the
-    // request body or carry credentials, so only a bounded name/category is logged.
-    console.error('usage record request body could not be read as JSON', {
-      error_name: error instanceof Error ? error.name : typeof error,
-      ...(traceId === undefined ? {} : { trace_id: traceId }),
-    });
-    span.setAttribute('http.response.status_code', 400);
-    return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
-  }
-
-  const isBatch =
-    typeof rawBody === 'object' && rawBody !== null && Object.hasOwn(rawBody, 'records');
-  span.setAttribute('usage.batch', isBatch);
-  let records: UsageRecordRequest[];
-  let batch: boolean;
-  if (isBatch) {
-    const parsed = UsageRecordBatchRequestSchema.safeParse(rawBody);
-    timer.mark('validate');
-    if (!parsed.success) {
-      console.error('usage record request failed validation', {
-        issues: parsed.error.issues.map(issue => ({
-          path: issue.path.join('.'),
-          code: issue.code,
-        })),
-        ...(traceId === undefined ? {} : { trace_id: traceId }),
-      });
-      span.setAttribute('http.response.status_code', 400);
-      return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
-    }
-    records = parsed.data.records;
-    batch = true;
-  } else {
-    const parsed = UsageRecordRequestSchema.safeParse(rawBody);
-    timer.mark('validate');
-    if (!parsed.success) {
-      // Deliberately a 400: the client must not retry a payload we cannot accept,
-      // and a schema failure here means a lost billing row that needs a human.
-      console.error('usage record request failed validation', {
-        issues: parsed.error.issues.map(issue => ({
-          path: issue.path.join('.'),
-          code: issue.code,
-        })),
-        ...(traceId === undefined ? {} : { trace_id: traceId }),
-      });
-      span.setAttribute('http.response.status_code', 400);
-      return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
-    }
-    records = [parsed.data];
-    batch = false;
-  }
+  const parsedBody = await parseUsageRecordBody(request, {
+    singleSchema: UsageRecordRequestSchema,
+    batchSchema: UsageRecordBatchRequestSchema,
+    readLogMessage: 'usage record request body could not be read as JSON',
+    validationLogMessage: 'usage record request failed validation',
+    extraLogFields: () => (traceId === undefined ? {} : { trace_id: traceId }),
+    onBatchDetected: isBatch => span.setAttribute('usage.batch', isBatch),
+    onValidated: () => timer.mark('validate'),
+    onInvalid: () => span.setAttribute('http.response.status_code', 400),
+  });
+  if (!parsedBody.ok) return parsedBody.response;
+  const { records, batch } = parsedBody;
 
   const first = records[0];
   const { core, metadata, prior_microdollar_usage, posthog_distinct_id, bouncer_usage_event } =

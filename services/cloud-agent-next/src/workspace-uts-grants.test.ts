@@ -5,6 +5,7 @@ import {
   SIDEBAR_GRANT_PATH,
   WorkspaceParentBindingSchema,
 } from '@kilocode/worker-utils/workspace-sidebar-grant';
+import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from './cloud-agent-authority.js';
 import type { SessionMetadata } from './persistence/session-metadata.js';
 import type { Env } from './types.js';
 import {
@@ -271,6 +272,9 @@ describe('workspace grant deadlines and response bodies', () => {
     expect(outcome.status).toBe('rejected');
     if (outcome.status === 'rejected') {
       expect(outcome.reason).toMatchObject({ code });
+      if (status === 403) {
+        expect(outcome.reason).toMatchObject({ message: CLOUD_AGENT_PARENT_AUTHORITY_DENIED });
+      }
     }
     expect(cancelCalls()).toBe(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);

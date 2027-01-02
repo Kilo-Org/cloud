@@ -193,9 +193,7 @@ export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string })
         </CardContent>
       </Card>
 
-      {subscription.canQueryUsage ? (
-        <CodingPlanUsage subscriptionId={subscription.id} variant="full" query={usageQuery} />
-      ) : null}
+      {subscription.canQueryUsage ? <CodingPlanUsage variant="full" query={usageQuery} /> : null}
 
       <Card>
         <CardHeader className="pb-4">

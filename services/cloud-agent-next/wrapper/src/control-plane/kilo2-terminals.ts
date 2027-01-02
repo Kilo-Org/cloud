@@ -11,7 +11,7 @@ import {
   persistentPtySizeSchema,
   type PersistentPtySnapshotMessage,
 } from '../../../src/shared/persistent-pty-protocol.js';
-import { terminalPtyStatusSchema } from '../../../src/shared/sandbox-control-protocol.js';
+import { terminalPtySchema } from '../../../src/shared/sandbox-control-protocol.js';
 import type { HarnessTerminal, HarnessTerminals } from './harness.js';
 import { Kilo2HttpError, type Kilo2Api } from './kilo2-api.js';
 import { mapWithConcurrency } from '../utils.js';
@@ -22,14 +22,7 @@ type TrackedTerminal = Pick<HarnessTerminal, 'cwd' | 'status'>;
 
 export type { PersistentPtySnapshotMessage } from '../../../src/shared/persistent-pty-protocol.js';
 
-const persistentPtySchema = z.object({
-  id: z.string(),
-  title: z.string(),
-  command: z.string(),
-  args: z.array(z.string()),
-  cwd: z.string(),
-  status: terminalPtyStatusSchema,
-  pid: z.number(),
+const persistentPtySchema = terminalPtySchema.extend({
   sessionID: z.string(),
   size: persistentPtySizeSchema,
   output: z.object({ head: z.number().int().nonnegative(), tail: z.number().int().nonnegative() }),

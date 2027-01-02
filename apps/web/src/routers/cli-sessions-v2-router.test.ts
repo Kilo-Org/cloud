@@ -6617,4 +6617,22 @@ describe('cli-sessions-v2-router', () => {
       expect(mockedNotifyCliSessionRenamed).not.toHaveBeenCalled();
     });
   });
+
+  describe('getByCloudAgentSessionId input bounds', () => {
+    it('accepts a 256-character cloud agent session id and rejects a 257-character one', async () => {
+      const caller = await createCallerForRouter(testRouter, regularUser.id);
+
+      await expect(
+        caller.cliSessionsV2.getByCloudAgentSessionId({
+          cloud_agent_session_id: 'a'.repeat(257),
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      await expect(
+        caller.cliSessionsV2.getByCloudAgentSessionId({
+          cloud_agent_session_id: 'a'.repeat(256),
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    });
+  });
 });

@@ -201,7 +201,7 @@ export async function lockOrganizationInvites(
  * The caller must hold {@link lockOrganizationInvites} until the write commits.
  *
  * Adding a membership directly — SCIM directory
- * sync (`directory-sync.ts`), SSO sign-in (`user/sso.ts`), the admin add-member
+ * sync (`directory-sync.ts`), SSO sign-in (`app/api/internal/uts/sign-in/resolve/route.ts`), the admin add-member
  * route, a sales-demo seed, or the subscription's owner grant — has never
  * enforced a seat limit and still does not, so those paths can take the last
  * seat without this lock. Widening that is a separate behaviour change.

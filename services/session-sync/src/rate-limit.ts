@@ -35,7 +35,7 @@ export type LimiterFailureKind =
   | 'invalid_success'
   | 'outcome_read_error';
 
-const LIMITER_TIMEOUT = new Error('Rate limiter timed out');
+export type LimiterDecision = 'allowed' | 'denied' | 'failed';
 
 export function limiterFailure(kind: LimiterFailureKind): void {
   console.warn({ event: 'session_sync_rate_limiter_failure', kind });
@@ -61,23 +61,32 @@ function deniedResponse(): Response {
   );
 }
 
-/** Workers limiters do not expose the remaining window, so wait one full period. */
-export async function rateLimit(
-  limiter: RateLimit | undefined,
-  key: string
-): Promise<Response | undefined> {
-  if (!limiter) return;
-  let outcome: unknown;
+export async function invokeRateLimiter(
+  limiter: RateLimit,
+  key: string,
+  timeoutMs: number
+): Promise<LimiterDecision> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  let outcome: unknown;
   try {
-    const call = limiter.limit({ key });
     outcome = await new Promise<unknown>((resolve, reject) => {
       let done = false;
       timer = setTimeout(() => {
         if (done) return;
         done = true;
-        reject(LIMITER_TIMEOUT);
-      }, RATE_LIMIT_TIMEOUT_MS);
+        timedOut = true;
+        reject(undefined);
+      }, timeoutMs);
+      let call: unknown;
+      try {
+        call = limiter.limit({ key });
+      } catch (error) {
+        if (done) return;
+        done = true;
+        reject(error);
+        return;
+      }
       // Attach handlers even after a timeout so late settlements are consumed silently.
       Promise.resolve(call).then(
         value => {
@@ -94,27 +103,37 @@ export async function rateLimit(
         }
       );
     });
-  } catch (error) {
-    limiterFailure(error === LIMITER_TIMEOUT ? 'timeout' : 'error');
-    return overloadedResponse();
+  } catch {
+    limiterFailure(timedOut ? 'timeout' : 'error');
+    return 'failed';
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
   if (outcome === null || typeof outcome !== 'object') {
     limiterFailure('malformed_outcome');
-    return overloadedResponse();
+    return 'failed';
   }
   let success: unknown;
   try {
     success = (outcome as { success?: unknown }).success;
   } catch {
     limiterFailure('outcome_read_error');
-    return overloadedResponse();
+    return 'failed';
   }
   if (typeof success !== 'boolean') {
     limiterFailure('invalid_success');
-    return overloadedResponse();
+    return 'failed';
   }
-  if (success) return;
-  return deniedResponse();
+  return success ? 'allowed' : 'denied';
+}
+
+/** Workers limiters do not expose the remaining window, so wait one full period. */
+export async function rateLimit(
+  limiter: RateLimit | undefined,
+  key: string
+): Promise<Response | undefined> {
+  if (!limiter) return;
+  const decision = await invokeRateLimiter(limiter, key, RATE_LIMIT_TIMEOUT_MS);
+  if (decision === 'allowed') return;
+  return decision === 'denied' ? deniedResponse() : overloadedResponse();
 }

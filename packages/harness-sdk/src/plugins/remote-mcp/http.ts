@@ -3,10 +3,12 @@ import {
   destinationPolicyFor,
   discard,
   redirected,
+  validateDestination,
   validatedDestinationUrl,
   type RemoteMcpFetch,
   type RemoteMcpFetchHost,
   type RemoteMcpRequest,
+  type ValidatedDestination,
 } from './request.js';
 import type { DestinationPolicy } from './url.js';
 
@@ -154,6 +156,22 @@ interface RequestTarget {
   readonly init: RemoteMcpRequest | undefined;
 }
 
+const sendToDestination = async (
+  host: RemoteMcpFetchHost,
+  destination: ValidatedDestination,
+  init: RemoteMcpRequest
+): Promise<Response> => {
+  const { addresses, url: asked } = destination;
+  if (addresses === undefined) {
+    return host.fetch(asked.href, init);
+  }
+  const { fetchPinned } = host;
+  if (fetchPinned === undefined) {
+    throw new Error('remote MCP host resolved addresses without pinned fetch support');
+  }
+  return fetchPinned.call(host, asked.href, addresses, init);
+};
+
 const checkedFetch = async (
   host: RemoteMcpFetchHost,
   target: RequestTarget,
@@ -161,14 +179,14 @@ const checkedFetch = async (
 ): Promise<Response> => {
   const { policy, signal } = context;
   const { init, url } = target;
-  const asked = await validatedDestinationUrl(url, policy);
-  const response = await host.fetch(asked.href, {
+  const destination = await validateDestination(url, policy);
+  const response = await sendToDestination(host, destination, {
     ...init,
     signal,
     redirect: 'manual',
     credentials: 'omit',
   });
-  if (redirected(response, asked.href)) {
+  if (redirected(response, destination.url.href)) {
     discard(response);
     throw new Error(`remote MCP request was redirected (${String(response.status)})`);
   }
@@ -208,7 +226,7 @@ const bounded = (
 };
 
 export type { Deadline, RemoteMcpAbort, RemoteMcpFetch, RemoteMcpFetchHost, RemoteMcpRequest };
-export type { RemoteMcpHostResolver } from './request.js';
+export type { RemoteMcpHostResolver, RemoteMcpPinnedFetch } from './request.js';
 export { defaultCallTimeoutMs, defaultTimeoutMs, headersFor } from './request.js';
 export {
   bounded,

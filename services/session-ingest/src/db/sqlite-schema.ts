@@ -12,8 +12,13 @@ export const ingestItems = sqliteTable(
     ingested_at: integer('ingested_at'),
     /**
      * A message row's contribution to the session's running assistant cost in USD,
-     * decided once from the body this row stores. NULL on rows that predate the
-     * column, or that are not messages: their contribution comes from the body.
+     * decided once from the body this row stores.
+     *
+     * - Non-message rows store NULL and do not contribute to running assistant cost.
+     * - Message rows with a non-NULL `item_data_r2_key` store 0; offloaded bodies are
+     *   not read for running assistant cost.
+     * - Only message rows that predate the column have NULL `cost_usd`; their
+     *   contribution is read from `item_data` when `item_data_r2_key` is NULL.
      */
     cost_usd: real('cost_usd'),
   },

@@ -132,13 +132,10 @@ export async function awsEc2SetupEnrollment(
     return { enrolled: false, available: false };
   }
   try {
-    await readAwsEc2Release(env, ctx);
-    const configuration = await readAwsBootstrapConfiguration(env, ctx);
+    await Promise.all([readAwsEc2Release(env, ctx), readAwsBootstrapConfiguration(env, ctx)]);
     return {
       enrolled: true,
-      available: Boolean(
-        configuration && (requiresCloudAgentKms(env) ? env.KMS_GCP : env.AGENT_ENV_VARS_PRIVATE_KEY)
-      ),
+      available: Boolean(requiresCloudAgentKms(env) ? env.KMS_GCP : env.AGENT_ENV_VARS_PRIVATE_KEY),
     };
   } catch {
     return { enrolled: true, available: false };
@@ -156,8 +153,10 @@ export async function createAwsEc2SetupIntent(
   ctx?: SecretsExecutionContext
 ) {
   requireAwsSetupEnrollment(env, binding.owner);
-  const selected = await readAwsEc2Release(env, ctx);
-  const roleArn = await readAwsKiloRoleArn(env, ctx);
+  const [selected, roleArn] = await Promise.all([
+    readAwsEc2Release(env, ctx),
+    readAwsKiloRoleArn(env, ctx),
+  ]);
   return awsEc2SetupIntentSchema.parse({
     format: 1,
     provider: 'aws-ec2',

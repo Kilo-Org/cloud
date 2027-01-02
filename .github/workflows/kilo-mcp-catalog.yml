@@ -11,7 +11,7 @@ name: Kilo MCP catalog
 #   Vectorize or the embedding script.
 #   `catalog (PR)` is a REQUIRED check on main, so this workflow runs on every
 #   PR (no pull_request path filter). The single PR job detects catalog and
-#   tooling changes itself after a warm checkout and exits in seconds with no
+#   tooling changes itself after the checkout and exits in seconds with no
 #   install or dump when nothing catalog-relevant changed, so an unrelated PR
 #   gets a fast, green check instead of "Expected". `Check catalog workflow
 #   wiring` runs on every catalog-relevant PR (`catalog == 'true'`): the
@@ -69,7 +69,7 @@ jobs:
   # added here that reads another path must widen the cone.
   catalog-detect:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -306,90 +306,21 @@ jobs:
 
   # The single depth-1 PR job and the required `catalog (PR)` context. It
   # detects catalog/tooling changes itself, so an unrelated PR pays only a
-  # warm checkout and a tree diff. Same-repo PRs run on the warm pool; forks
-  # fall back to GitHub-hosted ubuntu-latest and never touch warm caches with
-  # PR-controlled code beyond the checkout the dump already required.
+  # checkout and a tree diff.
   catalog-pr:
     name: catalog (PR)
     if: github.event_name == 'pull_request'
-    # Always the normal PR warm lane (21 GiB, full host pnpm seed store):
-    # the fast lane's 8 GiB cap and small store cannot hold the web/tRPC
-    # install and root-router dump. Forks and cold runs fall back to
-    # GitHub-hosted ubuntu-latest.
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}
+    # The large Blacksmith runner holds the web/tRPC install and root-router
+    # dump.
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 20
     permissions:
       contents: read
     steps:
-      # Fast warm checkout (depth 2 carries HEAD^1 and HEAD^2 for PR merge
-      # commits). Mirrors the extension-ci `changes` job. Forks and cold
-      # runners take the checkout action below at fetch-depth 2, with no
-      # blob filter: this job writes the whole tree when the dump runs, and a
+      # Depth 2 carries HEAD^1 and HEAD^2 for PR merge commits, with no blob
+      # filter: this job writes the whole tree when the dump runs, and a
       # blobless fetch makes the checkout download every file afterwards.
-      - name: Fast warm checkout
-        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
-        env:
-          REPO: ${{ github.repository }}
-          REF: ${{ github.ref }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
-          MIRROR="/run/kwf-warm/cloud.git"
-          URL="https://github.com/${REPO}.git"
-          mkdir -p "$CACHE/objects/info"
-          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
-          if [ -d "$MIRROR/objects" ] && mhead="$(git -c safe.directory="$MIRROR" -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
-            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
-            git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
-          else
-            MIRROR=""
-            rm -f "$CACHE/objects/info/alternates"
-          fi
-          have_depth2() {
-            if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then return 1; fi
-            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1 || return 1
-            for p in $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do
-              git -C "$CACHE" rev-list --objects --no-walk "$p" >/dev/null 2>&1 || return 1
-            done
-          }
-          if ! have_depth2; then
-            if [ -n "$MIRROR" ] && [ ! -f "$MIRROR/shallow" ] && git -C "$CACHE" rev-parse --verify refs/heads/kwf-mirror >/dev/null 2>&1; then
-              git -C "$CACHE" update-ref -d refs/heads/kwf-cache 2>/dev/null || true
-              rm -f "$CACHE/shallow"
-              git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$SHA" 2>/dev/null || \
-                git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$REF" 2>/dev/null || true
-            else
-              git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$SHA" 2>/dev/null || \
-                git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$REF" 2>/dev/null || true
-            fi
-            if ! have_depth2; then
-              MIRROR=""
-              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-              git init --bare -q "$CACHE"
-              git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$SHA" 2>/dev/null || \
-                git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$REF"
-            fi
-            have_depth2
-          fi
-          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
-          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-          git init -q "$GITHUB_WORKSPACE"
-          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
-            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
-          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
-          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
-          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
-          if [ -f "$CACHE/shallow" ]; then
-            for p in "$SHA" $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do
-              if grep -qxF "$p" "$CACHE/shallow"; then printf '%s\n' "$p" >> "$GITHUB_WORKSPACE/.git/shallow"; fi
-            done
-          fi
-          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
-          touch "$CACHE/.ready"
-
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         env:
           BLACKSMITH_VM_ID: ''
         with:
@@ -447,8 +378,6 @@ jobs:
       - name: Setup pnpm
         if: steps.catalog_changes.outputs.catalog == 'true'
         uses: ./.github/actions/ci-tools
-        with:
-          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         if: steps.catalog_changes.outputs.catalog == 'true'
@@ -606,7 +535,7 @@ jobs:
     # This job installs packages and the CLI but cannot read the STS bundle.
     needs: catalog-detect
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.catalog-detect.outputs.catalog == 'true'
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -775,7 +704,7 @@ jobs:
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       needs.catalog-detect.result == 'success' && needs.catalog-prepare.result == 'success' &&
       needs.catalog-prepare.outputs.catalog == 'true'
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 20
     environment:
       name: production-catalog-merge
@@ -863,7 +792,7 @@ jobs:
     name: catalog + Vectorize (main)
     needs: [catalog-detect, catalog-prepare, catalog-verify]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 5
     permissions: {}
     outputs:
@@ -886,8 +815,8 @@ jobs:
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       needs.catalog-merge.outputs.gate == 'on' && needs.catalog-merge.outputs.upsert == 'true' &&
       needs.catalog-merge.outputs.catalog == 'true'
-    # Non-preemptible KWF runner covers the 100m poll that exceeds the 60m spot maxRunDuration.
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && 'kwf-gcp-standard-4vcpu' || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
+    # The job polls for up to 100 minutes.
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 100
     outputs:
       admitted: ${{ steps.poll.outputs.admitted }}
@@ -979,7 +908,7 @@ jobs:
       ((needs.catalog-merge.outputs.gate == 'legacy' && needs.catalog-index-admission.result == 'skipped') ||
       (needs.catalog-merge.outputs.gate == 'on' && needs.catalog-index-admission.result == 'success' &&
       needs.catalog-index-admission.outputs.admitted == 'true'))
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404-arm' }}
     concurrency:
       group: ${{ github.workflow }}-index-${{ github.ref }}
       cancel-in-progress: false

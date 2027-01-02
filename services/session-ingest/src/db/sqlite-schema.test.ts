@@ -12,7 +12,7 @@ import {
   unboundedMessagePageWhere,
 } from '../dos/kilo-sdk-materialization';
 import {
-  readStoredRunningAssistantCostUsd,
+  advanceRunningCostSeed,
   seedStoredRunningAssistantCostUsd,
 } from '../dos/running-cost-seed';
 import { exportMessagePageWhere, ingestOrderCursor } from '../dos/export-cursor';
@@ -224,7 +224,7 @@ describe('running cost seed', () => {
       });
 
       const probes: Probe[] = [];
-      const total = readStoredRunningAssistantCostUsd(sqliteDrizzle(sqlite, probes));
+      const total = seedStoredRunningAssistantCostUsd(sqliteDrizzle(sqlite, probes)).totalCostUsd;
 
       expect(total).toBe(2.625);
       const pageProbes = probes.filter(probe => probe.sql.includes('ORDER BY'));
@@ -300,6 +300,107 @@ describe('running cost seed', () => {
         complete: true,
         totalCostUsd: 1,
       });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('resumes a bounded advance from its cursor and completes exactly at the row budget', () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      applyMigrations(sqlite);
+      for (let index = 0; index < 4; index++) {
+        insertItem(sqlite, {
+          itemId: `message/m_${index}`,
+          itemType: 'message',
+          itemData: '{}',
+          costUsd: 0.25,
+        });
+      }
+      const db = sqliteDrizzle(sqlite, []);
+
+      const first = advanceRunningCostSeed(db, {
+        cursor: null,
+        initialTotalCostUsd: 0,
+        budget: { maxRows: 2, maxBodyBytes: 1024 },
+      });
+      expect(first).toEqual({ complete: false, totalCostUsd: 0.5, nextCursor: 2 });
+
+      const second = advanceRunningCostSeed(db, {
+        cursor: first.nextCursor,
+        initialTotalCostUsd: first.totalCostUsd,
+        budget: { maxRows: 2, maxBodyBytes: 1024 },
+      });
+      expect(second).toEqual({ complete: true, totalCostUsd: 1, nextCursor: 4 });
+
+      expect(
+        advanceRunningCostSeed(db, {
+          cursor: null,
+          initialTotalCostUsd: 0,
+          budget: { maxRows: 4, maxBodyBytes: 1024 },
+        })
+      ).toEqual({ complete: true, totalCostUsd: 1, nextCursor: 4 });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('advances past an oversized legacy row when resuming without changing close-path stops', () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      applyMigrations(sqlite);
+      const legacyBody = JSON.stringify({
+        role: 'assistant',
+        time: { created: 1 },
+        tokens: {
+          input: 0,
+          output: 0,
+          reasoning: 0,
+          cache: { read: 0, write: 0 },
+        },
+        cost: 0.5,
+      });
+      insertItem(sqlite, {
+        itemId: 'message/legacy',
+        itemType: 'message',
+        itemData: legacyBody,
+        costUsd: null,
+      });
+      insertItem(sqlite, {
+        itemId: 'message/stored',
+        itemType: 'message',
+        itemData: '{}',
+        costUsd: 0.25,
+      });
+      const db = sqliteDrizzle(sqlite, []);
+
+      expect(seedStoredRunningAssistantCostUsd(db, { maxRows: 10, maxBodyBytes: 1 })).toEqual({
+        complete: false,
+        totalCostUsd: 0,
+      });
+
+      const first = advanceRunningCostSeed(db, {
+        cursor: null,
+        initialTotalCostUsd: 0,
+        budget: { maxRows: 1, maxBodyBytes: 1 },
+      });
+      expect(first).toEqual({ complete: false, totalCostUsd: 0.5, nextCursor: 1 });
+
+      const second = advanceRunningCostSeed(db, {
+        cursor: first.nextCursor,
+        initialTotalCostUsd: first.totalCostUsd,
+        budget: { maxRows: 10, maxBodyBytes: 1024 },
+      });
+      expect(second).toEqual({ complete: true, totalCostUsd: 0.75, nextCursor: 2 });
+
+      // An oversized first row still advances past the stored-cost row that follows it.
+      expect(
+        advanceRunningCostSeed(db, {
+          cursor: null,
+          initialTotalCostUsd: 0,
+          budget: { maxRows: 10, maxBodyBytes: 1 },
+        })
+      ).toEqual({ complete: true, totalCostUsd: 0.75, nextCursor: 2 });
     } finally {
       sqlite.close();
     }

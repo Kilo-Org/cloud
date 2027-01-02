@@ -12,6 +12,11 @@ import { clampAssistantCostUsd, storedMessageCostUsd } from './session-metrics';
 export const RUNNING_COST_SEED_BATCH_ROWS = 16;
 export const RUNNING_COST_SEED_BATCH_BYTES = 4 * 1024 * 1024;
 
+/** Meta key holding the last inline message row id summed by an incomplete seed. */
+export const RUNNING_COST_SEED_CURSOR_META_KEY = 'runningCostSeedCursor';
+/** Meta key holding the partial running total accumulated by an incomplete seed. */
+export const RUNNING_COST_SEED_TOTAL_META_KEY = 'runningCostSeedTotalUsd';
+
 export type RunningCostSeedBudget = {
   maxRows: number;
   maxBodyBytes: number;
@@ -20,6 +25,16 @@ export type RunningCostSeedBudget = {
 export type RunningCostSeedResult = {
   totalCostUsd: number;
   complete: boolean;
+};
+
+export type RunningCostSeedProgress = RunningCostSeedResult & {
+  nextCursor: number | null;
+};
+
+export type RunningCostSeedAdvanceOptions = {
+  cursor: number | null;
+  initialTotalCostUsd?: number;
+  budget: RunningCostSeedBudget;
 };
 
 type SeedRow = { id: number; cost_usd: number | null; body_bytes: number };
@@ -70,31 +85,30 @@ function seedPageColumns() {
   };
 }
 
-/**
- * The session's assistant cost summed over its inline message rows, read in row-id order in
- * bounded batches. Every row is summed exactly once and in the same order, so the total equals
- * a single-pass recomputation of the stored rows.
- */
-export function readStoredRunningAssistantCostUsd(db: DrizzleSqliteDODatabase): number {
-  return seedStoredRunningAssistantCostUsd(db).totalCostUsd;
-}
+type SeedLoopOptions = {
+  cursor: number | null;
+  initialTotal: number;
+  budget?: RunningCostSeedBudget;
+  /**
+   * Cursor-resuming seeds must move past a single row whose body exceeds the total byte
+   * budget, or the same row would stop every request forever.
+   */
+  allowOversizedResumeRow: boolean;
+};
 
-/**
- * Same recomputation as `readStoredRunningAssistantCostUsd`, capped at a total row and body-byte
- * budget. When the cap stops the scan with rows or bytes left, `complete` is false and the
- * caller must not treat the partial sum as the session's running total.
- */
-export function seedStoredRunningAssistantCostUsd(
+function runRunningCostSeed(
   db: DrizzleSqliteDODatabase,
-  budget?: RunningCostSeedBudget
-): RunningCostSeedResult {
-  let total = 0;
-  let cursor: number | null = null;
+  options: SeedLoopOptions
+): RunningCostSeedProgress {
+  const { budget, allowOversizedResumeRow } = options;
+  let total = options.initialTotal;
+  let cursor = options.cursor;
   let rowsFetched = 0;
   let bodyBytesFetched = 0;
-  const result = (complete: boolean): RunningCostSeedResult => ({
+  const result = (complete: boolean): RunningCostSeedProgress => ({
     totalCostUsd: Math.max(0, total),
     complete,
+    nextCursor: cursor,
   });
   for (;;) {
     const pageLimit =
@@ -131,7 +145,14 @@ export function seedStoredRunningAssistantCostUsd(
     }
 
     if (budget !== undefined && bodyBytesFetched + batchBodyBytes > budget.maxBodyBytes) {
-      return result(false);
+      const firstRow = batch[0];
+      const singleResumedRow =
+        allowOversizedResumeRow &&
+        bodyBytesFetched === 0 &&
+        firstRow !== undefined &&
+        firstRow.cost_usd === null &&
+        firstRow.body_bytes > budget.maxBodyBytes;
+      if (!singleResumedRow) return result(false);
     }
     bodyBytesFetched += batchBodyBytes;
 
@@ -160,4 +181,44 @@ export function seedStoredRunningAssistantCostUsd(
     // ends is not: its remaining rows follow the cursor in the next batch.
     if (batch.length === page.length && page.length < pageLimit) return result(true);
   }
+}
+
+/**
+ * The session's assistant cost summed over its inline message rows, read in row-id order in
+ * bounded batches. Every row is summed exactly once and in the same order, so the total equals
+ * a single-pass recomputation of the stored rows. When the cap stops the scan with rows or bytes
+ * left, `complete` is false and the caller must not treat the partial sum as the session's
+ * running total.
+ */
+export function seedStoredRunningAssistantCostUsd(
+  db: DrizzleSqliteDODatabase,
+  budget?: RunningCostSeedBudget
+): RunningCostSeedResult {
+  const progress = runRunningCostSeed(db, {
+    cursor: null,
+    initialTotal: 0,
+    budget,
+    allowOversizedResumeRow: false,
+  });
+  return { totalCostUsd: progress.totalCostUsd, complete: progress.complete };
+}
+
+/**
+ * Resumes a bounded seed from a previously stored cursor and partial total, accumulating rows in
+ * row-id order. Returns the cursor of the last summed row so an incomplete scan can persist its
+ * progress and continue in a later request.
+ */
+export function advanceRunningCostSeed(
+  db: DrizzleSqliteDODatabase,
+  options: RunningCostSeedAdvanceOptions
+): RunningCostSeedProgress {
+  const initialTotal = Number.isFinite(options.initialTotalCostUsd)
+    ? Math.max(0, options.initialTotalCostUsd ?? 0)
+    : 0;
+  return runRunningCostSeed(db, {
+    cursor: options.cursor,
+    initialTotal,
+    budget: options.budget,
+    allowOversizedResumeRow: true,
+  });
 }

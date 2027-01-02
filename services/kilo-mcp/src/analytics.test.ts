@@ -769,7 +769,7 @@ describe('createMcpAnalytics transport and gating', () => {
     const [event] = body.batch;
     expect(event?.event).toBe('kilo_mcp_search_performed');
     expect(event?.distinct_id).toBe(identity.kiloUserId);
-    expect(() => new Date(event?.timestamp ?? '')).not.toThrow();
+    expect(event?.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
     expect(Number.isNaN(Date.parse(event?.timestamp ?? ''))).toBe(false);
     const properties = event?.properties ?? {};
     expect(properties['feature']).toBe('kilo-mcp');
@@ -1128,6 +1128,19 @@ describe('diagnostic helpers: hashSessionId and extractSchemaLocationsFromError'
     expect(cryptoState.createHashCalls).toBe(callsAfterFailure + 1);
     expect(hashSessionIdSync('mcp-session-1')).toBe(recovered);
     expect(cryptoState.createHashCalls).toBe(callsAfterFailure + 1);
+  });
+
+  it('keys the cache by a non-reversible digest instead of the raw session id', () => {
+    const setSpy = vi.spyOn(Map.prototype, 'set');
+    try {
+      const raw = 'raw-session-secret-token';
+      hashSessionIdSync(raw);
+      const keys = setSpy.mock.calls.map(call => call[0]);
+      expect(keys.some(key => typeof key === 'string' && key.includes(raw))).toBe(false);
+      expect(keys.some(key => typeof key === 'string' && /^[0-9a-f]{64}$/.test(key))).toBe(true);
+    } finally {
+      setSpy.mockRestore();
+    }
   });
 
   it('reuses cached hashes within the TTL and expires them after the finite window', () => {

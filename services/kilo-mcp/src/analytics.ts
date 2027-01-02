@@ -17,6 +17,7 @@
  */
 import { createHash } from 'node:crypto';
 import { tokenize } from './search';
+import { sha256Hex } from './sha256';
 import { JSON_RPC_ERROR_CODES, JsonRpcFailure } from './types';
 
 const POSTHOG_CAPTURE_URL = 'https://us.i.posthog.com/i/v0/e/';
@@ -165,7 +166,7 @@ const SESSION_HASH_DOMAIN = 'kilo-mcp-session-v1:';
 /** Bounded cross-request cache for session correlation hashes. */
 export const SESSION_HASH_CACHE_MAX_ENTRIES = 256;
 export const SESSION_HASH_CACHE_TTL_MS = 60_000;
-/** Identifiers longer than this are hashed normally but never retained as cache keys. */
+/** Identifiers longer than this are hashed normally but never retained in the cache. */
 export const SESSION_HASH_MAX_CACHE_KEY_LENGTH = 256;
 
 type CachedSessionHash = { hash: string; expiresAtMs: number };
@@ -198,27 +199,30 @@ export function hashSessionIdSync(raw: string | null | undefined): string | unde
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (trimmed.length === 0) return undefined;
-  const cacheable = trimmed.length <= SESSION_HASH_MAX_CACHE_KEY_LENGTH;
   const nowMs = Date.now();
-  if (cacheable) {
-    const cached = sessionHashCache.get(trimmed);
-    if (cached) {
-      if (cached.expiresAtMs > nowMs) {
-        sessionHashCache.delete(trimmed);
-        sessionHashCache.set(trimmed, cached);
-        return cached.hash;
-      }
-      sessionHashCache.delete(trimmed);
-    }
-  }
   try {
+    // Hash the identifier before keying the cache so raw session IDs never sit
+    // in module-level state across requests.
+    const cacheKey =
+      trimmed.length <= SESSION_HASH_MAX_CACHE_KEY_LENGTH ? sha256Hex(trimmed) : undefined;
+    if (cacheKey !== undefined) {
+      const cached = sessionHashCache.get(cacheKey);
+      if (cached) {
+        if (cached.expiresAtMs > nowMs) {
+          sessionHashCache.delete(cacheKey);
+          sessionHashCache.set(cacheKey, cached);
+          return cached.hash;
+        }
+        sessionHashCache.delete(cacheKey);
+      }
+    }
     const hex = createHash('sha256')
       .update(`${SESSION_HASH_DOMAIN}${trimmed}`, 'utf8')
       .digest('hex')
       .slice(0, SESSION_HASH_HEX_LENGTH);
-    if (cacheable) {
-      sessionHashCache.delete(trimmed);
-      sessionHashCache.set(trimmed, { hash: hex, expiresAtMs: nowMs + SESSION_HASH_CACHE_TTL_MS });
+    if (cacheKey !== undefined) {
+      sessionHashCache.delete(cacheKey);
+      sessionHashCache.set(cacheKey, { hash: hex, expiresAtMs: nowMs + SESSION_HASH_CACHE_TTL_MS });
       while (sessionHashCache.size > SESSION_HASH_CACHE_MAX_ENTRIES) {
         const oldest = sessionHashCache.keys().next().value;
         if (oldest === undefined) break;

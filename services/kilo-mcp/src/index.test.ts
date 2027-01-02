@@ -14,6 +14,7 @@ import {
   ANONYMOUS_DISTINCT_ID,
   clearSessionHashCache,
   createMcpAnalytics,
+  SESSION_HASH_MAX_CACHE_KEY_LENGTH,
   type McpAnalytics,
 } from './analytics';
 import { ORGANIZATION_ID_HEADER } from './auth';
@@ -3138,7 +3139,10 @@ describe('analytics wiring (s2)', () => {
     clearSessionHashCache();
     hashState.createHashCalls = 0;
     const { promises, handler } = createHarness();
-    const authWithSession: ForwardedAuth = { ...AUTH, sessionId: 'lazy-session-id' };
+    // Oversized ids bypass the module cache, so only the per-request memo keeps
+    // this at one hash when a request emits multiple events.
+    const uncachedSessionId = `lazy-session-id-${'x'.repeat(SESSION_HASH_MAX_CACHE_KEY_LENGTH)}`;
+    const authWithSession: ForwardedAuth = { ...AUTH, sessionId: uncachedSessionId };
 
     await post(handler, { jsonrpc: '2.0', id: 40, method: 'tools/list' }, authWithSession);
     await settle(promises);

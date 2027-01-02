@@ -1,5 +1,11 @@
 import { BLANK_FILLER_CODE_POINTS, isBlankFiller, isUnpairedSurrogate } from './blank-code-points';
 
+export {
+  clearNormalizeTerminalOutputCache,
+  normalizeTerminalOutput,
+  stripAnsi,
+} from './terminal-output';
+
 /**
  * Display text for a value a person approves: a command, a path pattern, or a
  * tool id. The printed text names every code point that draws nothing of its

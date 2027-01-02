@@ -7,7 +7,7 @@
 // and an unresolved preference query renders a skeleton with no control.
 
 import { createElement, type ReactNode } from 'react';
-import { onlineManager } from '@tanstack/react-query';
+import { hashKey, onlineManager } from '@tanstack/react-query';
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -18,6 +18,9 @@ import ar from '@/i18n/locales/ar.json';
 import en from '@/i18n/locales/en.json';
 import ur from '@/i18n/locales/ur.json';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { chainAccountSave } from '@/lib/hooks/account-save-chain';
+import { nextMutationGeneration } from '@/lib/hooks/mutation-generations';
+import { NOTIFICATION_PREFERENCES_CHAIN_KEY } from '@/lib/hooks/notification-preferences-write';
 import {
   NOTIFICATION_CATEGORY_SETTINGS,
   NOTIFICATION_DEVICE_SETTING,
@@ -238,6 +241,11 @@ vi.mock('@/lib/auth/logout-reconciliation', () => ({
   hasPendingPushUnregister: () => Promise.resolve(false),
 }));
 vi.mock('@/lib/trpc', () => ({
+  trpcClient: {
+    user: {
+      setNotificationPreferences: { mutate: setPreferenceMutationFn },
+    },
+  },
   useTRPC: () => ({
     user: {
       getMyPushTokens: {
@@ -257,11 +265,12 @@ vi.mock('@/lib/trpc', () => ({
         },
       },
       setNotificationPreferences: {
-        mutationOptions: (opts: object) => {
+        mutationOptions: (opts: { mutationFn?: unknown }) => {
           setPreferenceOptions(opts);
           return {
             ...opts,
-            mutationFn: setPreferenceMutationFn,
+            mutationFn:
+              typeof opts.mutationFn === 'function' ? opts.mutationFn : setPreferenceMutationFn,
             mutationKey: ['setNotificationPreferences'],
           };
         },
@@ -610,35 +619,59 @@ describe('NotificationsScreen mutation serialization (scope.id + generation guar
 
   it('a stale category success does not overwrite a newer optimistic toggle', async () => {
     prefsQueryFn.mockResolvedValue(fullPrefs({ agentUpdates: true, agentAttention: true }));
+    const deferred = Promise.withResolvers<Record<string, unknown>>();
+    setPreferenceMutationFn.mockReturnValueOnce(deferred.promise);
     const { renderer, queryClient } = await renderScreen();
     await waitForEnabledSwitch(renderer, 'Agent updates');
 
+    act(() => {
+      switchOnValueChange(renderer.root, 'Agent updates')?.(false);
+    });
+    await waitFor(() => setPreferenceMutationFn.mock.calls.length === 1);
+
     const opts = setPreferenceOptions.mock.calls[0]?.[0] as
-      | {
-          onMutate?: (vars: Record<string, unknown>) => Promise<unknown>;
-          onSuccess?: (
-            data: Record<string, unknown>,
-            vars: Record<string, unknown>,
-            context: unknown
-          ) => void;
-        }
+      | { onMutate?: (vars: Record<string, unknown>) => Promise<unknown> }
       | undefined;
-    if (!opts?.onMutate || !opts.onSuccess) {
+    if (!opts?.onMutate) {
       throw new Error('setNotificationPreferences options not captured');
     }
-
-    const older = await opts.onMutate({ agentUpdates: false });
     await opts.onMutate({ agentAttention: false });
+    nextMutationGeneration(hashKey(['getNotificationPreferences']));
 
-    opts.onSuccess(
-      prefPayload({ agentUpdates: false, agentAttention: true }),
-      { agentUpdates: false },
-      older
-    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined);
+    await act(async () => {
+      deferred.resolve({});
+      await deferred.promise;
+    });
+    await waitFor(() => invalidateSpy.mock.calls.length > 0);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['getNotificationPreferences'] });
     const cached = queryClient.getQueryData<Record<string, unknown>>([
       'getNotificationPreferences',
     ]);
     expect(cached?.agentAttention).toBe(false);
+    invalidateSpy.mockRestore();
+  });
+
+  it('queues screen preference writes behind other writers on the shared preferences chain', async () => {
+    prefsQueryFn.mockResolvedValue(fullPrefs({ notificationPreviews: 'generic' }));
+    const { renderer } = await renderScreen();
+    await waitForEnabledSwitch(renderer, 'Show full previews');
+    const release = Promise.withResolvers<undefined>();
+    const held = chainAccountSave(NOTIFICATION_PREFERENCES_CHAIN_KEY, () => release.promise);
+
+    try {
+      act(() => {
+        switchOnValueChange(renderer.root, 'Show full previews')?.(true);
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(setPreferenceMutationFn).not.toHaveBeenCalled();
+    } finally {
+      release.resolve(undefined);
+      await held;
+    }
+    await waitFor(() => setPreferenceMutationFn.mock.calls.length === 1);
+    expect(setPreferenceMutationFn.mock.calls[0]?.[0]).toEqual({ notificationPreviews: 'full' });
   });
 
   it('a preview success keeps a concurrent optimistic category flip', async () => {

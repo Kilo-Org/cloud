@@ -5,16 +5,14 @@ import { hashKey } from '@tanstack/react-query';
 import { Effect } from 'effect';
 import { z } from 'zod';
 
-import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   type NotificationCategoryKey,
   type NotificationPreferences,
 } from '@/lib/hooks/agent-push-preference';
-import {
-  isLatestMutationGeneration,
-  nextMutationGeneration,
-} from '@/lib/hooks/mutation-generations';
+import { isLatestMutationGeneration } from '@/lib/hooks/mutation-generations';
+import { runNotificationPreferencesWrite } from '@/lib/hooks/notification-preferences-write';
 import { queryClient } from '@/lib/query-client';
 import { trpcClient } from '@/lib/trpc';
 
@@ -52,28 +50,34 @@ export async function updateNotificationPreferences(
   // Fence cache publication to the account and write that started this call:
   // the shared query cache outlives sign-out/account switches, and a slower
   // older response must not overwrite a newer preference write.
-  const authEpoch = currentAuthEpoch();
   const generationKey = hashKey(NOTIFICATION_PREFERENCES_QUERY_KEY);
-  const generation = nextMutationGeneration(generationKey);
-  const updated = await trpcClient.user.setNotificationPreferences.mutate(patch);
-  if (
-    !isCurrentAuthEpoch(authEpoch) ||
-    isSignOutActive() ||
-    !isLatestMutationGeneration(generationKey, generation)
-  ) {
-    return;
-  }
-  const cached = queryClient.getQueryData<CachedNotificationPreferences>(
-    NOTIFICATION_PREFERENCES_QUERY_KEY
+  await runNotificationPreferencesWrite(
+    NOTIFICATION_PREFERENCES_QUERY_KEY,
+    async ({ generation, authEpoch }) => {
+      const updated = await trpcClient.user.setNotificationPreferences.mutate(patch);
+      if (!isCurrentAuthEpoch(authEpoch) || isSignOutActive()) {
+        return;
+      }
+      if (!isLatestMutationGeneration(generationKey, generation)) {
+        // Another writer advanced the generation while this call was in flight.
+        // Refetch so the cache converges to authoritative server state instead
+        // of overwriting that newer write or discarding this committed response.
+        await queryClient.invalidateQueries({ queryKey: NOTIFICATION_PREFERENCES_QUERY_KEY });
+        return;
+      }
+      const cached = queryClient.getQueryData<CachedNotificationPreferences>(
+        NOTIFICATION_PREFERENCES_QUERY_KEY
+      );
+      if (cached === undefined) {
+        await queryClient.invalidateQueries({ queryKey: NOTIFICATION_PREFERENCES_QUERY_KEY });
+        return;
+      }
+      queryClient.setQueryData<CachedNotificationPreferences>(NOTIFICATION_PREFERENCES_QUERY_KEY, {
+        ...cached,
+        ...updated,
+      });
+    }
   );
-  if (cached === undefined) {
-    await queryClient.invalidateQueries({ queryKey: NOTIFICATION_PREFERENCES_QUERY_KEY });
-    return;
-  }
-  queryClient.setQueryData<CachedNotificationPreferences>(NOTIFICATION_PREFERENCES_QUERY_KEY, {
-    ...cached,
-    ...updated,
-  });
 }
 
 /** A missing cache entry is not the user's preference; fetch the server's value. */

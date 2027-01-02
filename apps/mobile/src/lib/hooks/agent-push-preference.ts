@@ -2,7 +2,7 @@ import {
   NOTIFICATION_PREFERENCE_DEFAULTS,
   type NotificationPreviews,
 } from '@kilocode/notifications';
-import { hashKey, type QueryClient } from '@tanstack/react-query';
+import { type QueryClient } from '@tanstack/react-query';
 
 import {
   NOTIFICATION_CATEGORY_KEYS as CANONICAL_NOTIFICATION_CATEGORY_KEYS,
@@ -11,7 +11,6 @@ import {
 
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
-import { nextMutationGeneration } from '@/lib/hooks/mutation-generations';
 
 /**
  * Pure logic for the per-user notification-preference settings (S3 — the
@@ -205,9 +204,6 @@ type OptimisticArgs = Readonly<{
 
 type OptimisticContext = Readonly<{
   previous: NotificationPreferencesSnapshot;
-  // Generation stamped atomically with the optimistic write, so a later
-  // rollback only fires when this write is still the latest one.
-  generation: number;
   // Auth epoch that made the write. A rollback settling after sign-out or an
   // account switch must not write the previous account's snapshot into the
   // next account's cache.
@@ -226,10 +222,6 @@ type OptimisticContext = Readonly<{
 /** Apply the optimistic flip for a single category. */
 export async function applyAgentPushOptimistic(args: OptimisticArgs): Promise<OptimisticContext> {
   await args.queryClient.cancelQueries({ queryKey: args.queryKey });
-  // Stamp after the last await, in the same synchronous block as the cache
-  // write below. Stamping before the await lets a second mutation take the
-  // newer generation while this one still owns the newer cache write.
-  const generation = nextMutationGeneration(hashKey(args.queryKey));
   const epoch = currentAuthEpoch();
   const rawPrevious = args.queryClient.getQueryData(
     args.queryKey
@@ -243,7 +235,6 @@ export async function applyAgentPushOptimistic(args: OptimisticArgs): Promise<Op
   return {
     previous: rawPrevious,
     previousWasLegacy,
-    generation,
     epoch,
     category: args.category,
     optimistic,

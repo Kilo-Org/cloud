@@ -206,43 +206,68 @@ run_wrapper_other_file() {
   return "$status"
 }
 
+run_wrapper_other_worker() {
+  local wrapper_dir="$1"
+  local pool_root="$2"
+  local worker="$3"
+  local failed=0
+  local index file
+  while IFS=$'\t' read -r index file; do
+    if [ -z "$index" ]; then continue; fi
+    if ! run_wrapper_other_file "$wrapper_dir" "$pool_root" "$index" "$file"; then
+      failed=1
+    fi
+  done < "$pool_root/worker-$worker.list"
+  return "$failed"
+}
+
 wrapper_other_pool() {
   local wrapper_dir="$1"
   shift
   local -a files=("$@")
   local pool_root
   pool_root=$(mktemp -d "${RUNNER_TEMP:-/tmp}/wrapper-other-pool-XXXXXX") || return 1
-  local -a active_pids=()
+  local -a worker_pids=()
   cleanup() { rm -rf "$pool_root"; }
   stop() {
     local code="$2"
     local pid
     trap - EXIT INT TERM
-    for pid in "${active_pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
-    for pid in "${active_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+    for pid in "${worker_pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+    for pid in "${worker_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
     cleanup
     exit "$code"
   }
   trap cleanup EXIT
   trap 'stop INT 130' INT
   trap 'stop TERM 143' TERM
-  local active=0
-  local failed=0
+  local workers=4
+  if [ "$workers" -gt "${#files[@]}" ]; then workers="${#files[@]}"; fi
+  local worker
+  for ((worker = 1; worker <= workers; worker += 1)); do
+    : > "$pool_root/worker-$worker.list"
+  done
   local index
   for index in "${!files[@]}"; do
-    while [ "$active" -ge 4 ]; do
-      if wait -n; then :; else failed=1; fi
-      active=$((active - 1))
-    done
-    run_wrapper_other_file "$wrapper_dir" "$pool_root" "$index" "${files[$index]}" &
-    active_pids+=($!)
-    active=$((active + 1))
+    printf '%s\t%s\t%s\n' "$(wc -c < "$wrapper_dir/${files[$index]}")" "$index" "${files[$index]}"
+  done | sort -t $'\t' -k1,1nr -k2,2n | awk -F '\t' -v w="$workers" -v dir="$pool_root" '
+    {
+      best = 1
+      for (j = 2; j <= w; j += 1) if (load[j] < load[best]) best = j
+      load[best] += $1
+      print $2 "\t" $3 >> (dir "/worker-" best ".list")
+    }
+  '
+  local failed=0
+  for ((worker = 1; worker <= workers; worker += 1)); do
+    run_wrapper_other_worker "$wrapper_dir" "$pool_root" "$worker" &
+    worker_pids+=($!)
   done
-  while [ "$active" -gt 0 ]; do
-    if wait -n; then :; else failed=1; fi
-    active=$((active - 1))
+  local pid
+  for pid in "${worker_pids[@]}"; do
+    if ! wait "$pid"; then failed=1; fi
   done
-  active_pids=()
+  worker_pids=()
   for index in "${!files[@]}"; do
     if [ -s "$pool_root/$index.log" ]; then cat "$pool_root/$index.log"; fi
   done
@@ -264,7 +289,7 @@ run_wrapper_other_part() {
   # os.tmpdir() never see a sibling file's temporary entries, bounded to four
   # concurrent processes with buffered per-file output.
   local pool_script
-  pool_script="$(declare -f run_wrapper_other_file wrapper_other_pool)
+  pool_script="$(declare -f run_wrapper_other_file run_wrapper_other_worker wrapper_other_pool)
 wrapper_other_pool \"\$@\""
   run_cloud_agent_child_in "$wrapper_dir" "$logical" bash -c "$pool_script" wrapper_other "$wrapper_dir" "${files[@]}"
 }

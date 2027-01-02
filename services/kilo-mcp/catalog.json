@@ -46669,7 +46669,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9_.-]+(?:\\/[A-Za-z0-9_.-]+)+$"
             },
             "mrIid": {
               "type": "integer",
@@ -46854,7 +46855,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9_.-]+(?:\\/[A-Za-z0-9_.-]+)+$"
             },
             "mrIid": {
               "type": "integer",
@@ -46970,7 +46972,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9_.-]+(?:\\/[A-Za-z0-9_.-]+)+$"
             },
             "mrIid": {
               "type": "integer",
@@ -47148,7 +47151,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9_.-]+(?:\\/[A-Za-z0-9_.-]+)+$"
             },
             "mrIid": {
               "type": "integer",
@@ -47294,7 +47298,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9_.-]+(?:\\/[A-Za-z0-9_.-]+)+$"
             },
             "mrIid": {
               "type": "integer",
@@ -47388,7 +47393,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9_.-]+(?:\\/[A-Za-z0-9_.-]+)+$"
             },
             "mrIid": {
               "type": "integer",
@@ -47482,7 +47488,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9_.-]+(?:\\/[A-Za-z0-9_.-]+)+$"
             },
             "mrIid": {
               "type": "integer",
@@ -47576,7 +47583,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9_.-]+(?:\\/[A-Za-z0-9_.-]+)+$"
             },
             "mrIid": {
               "type": "integer",
@@ -47696,7 +47704,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9_.-]+(?:\\/[A-Za-z0-9_.-]+)+$"
             },
             "mrIid": {
               "type": "integer",
@@ -47902,7 +47911,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9_.-]+(?:\\/[A-Za-z0-9_.-]+)+$"
             },
             "mrIid": {
               "type": "integer",
@@ -48048,7 +48058,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9_.-]+(?:\\/[A-Za-z0-9_.-]+)+$"
             },
             "mrIid": {
               "type": "integer",
@@ -48180,7 +48191,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9_.-]+(?:\\/[A-Za-z0-9_.-]+)+$"
             },
             "mrIid": {
               "type": "integer",
@@ -48299,7 +48311,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9_.-]+(?:\\/[A-Za-z0-9_.-]+)+$"
             },
             "mrIid": {
               "type": "integer",
@@ -48532,7 +48545,8 @@
             },
             "projectPath": {
               "type": "string",
-              "maxLength": 1024
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9_.-]+(?:\\/[A-Za-z0-9_.-]+)+$"
             },
             "mrIid": {
               "type": "integer",

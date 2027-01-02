@@ -58,6 +58,7 @@ export const BITBUCKET_SLUG_MAX_LENGTH = 255;
 export const PROVIDER_INSTANCE_HINT_MAX_LENGTH = 2048;
 
 const GITLAB_PROJECT_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.-]+$/;
+const GITLAB_PROJECT_PATH_PATTERN = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/;
 // Canonical Bitbucket workspace/repository slug: lowercase only, matching the
 // stored `BitbucketWorkspaceSlugSchema`, so refs and persistence keys stay
 // canonical with what the server returns.
@@ -92,6 +93,7 @@ export function isBitbucketSlug(slug: string): boolean {
 const gitlabProjectPathSchema = z
   .string()
   .max(GITLAB_PROJECT_PATH_MAX_LENGTH)
+  .regex(GITLAB_PROJECT_PATH_PATTERN)
   .refine(isGitLabProjectPath, { message: 'Invalid GitLab project path' });
 const bitbucketSlugSchema = z.string().regex(BITBUCKET_SLUG_PATTERN).max(BITBUCKET_SLUG_MAX_LENGTH);
 const instanceHintSchema = z.string().min(1).max(PROVIDER_INSTANCE_HINT_MAX_LENGTH);

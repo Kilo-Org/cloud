@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  ARTIFACT_STORAGE_HOSTNAME,
-  ARTIFACT_STORAGE_ORIGIN,
   epochMsToIso,
   formatCents,
   formatDollars,
@@ -161,16 +159,5 @@ describe('formatDollars', () => {
     expect(formatDollars(123.45)).toBe('$123.45');
     expect(formatDollars(0.5)).toBe('$0.50');
     expect(formatDollars(123.456)).toBe('$123.46');
-  });
-});
-
-describe('artifact storage origin', () => {
-  it('pins the Cloudflare R2 artifact hostname and https origin', () => {
-    expect(ARTIFACT_STORAGE_HOSTNAME).toBe(
-      'e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com'
-    );
-    expect(ARTIFACT_STORAGE_ORIGIN).toBe(
-      'https://e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com'
-    );
   });
 });

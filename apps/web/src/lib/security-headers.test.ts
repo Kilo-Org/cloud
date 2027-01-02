@@ -52,8 +52,8 @@ describe('security headers', () => {
     const r2Origin = 'https://e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com';
     const policy = buildContentSecurityPolicy();
 
-    expect(getPolicyDirective(policy, 'connect-src')).toContain(r2Origin);
-    expect(getPolicyDirective(policy, 'img-src')).toContain(r2Origin);
+    expect(getPolicyDirective(policy, 'connect-src').split(' ')).toContain(r2Origin);
+    expect(getPolicyDirective(policy, 'img-src').split(' ')).toContain(r2Origin);
   });
 
   it('permits same-origin WASM without adding data URLs to connect-src', () => {

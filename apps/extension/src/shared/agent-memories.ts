@@ -151,6 +151,15 @@ export const invalidateMemorySearchTokenCache = (memoryId?: string): void => {
   searchTokensCache.clear();
 };
 
+export const pruneMemorySearchTokenCache = (retainedMemoryIds: readonly string[]): void => {
+  const retained = new Set(retainedMemoryIds);
+  for (const memoryId of searchTokensCache.keys()) {
+    if (!retained.has(memoryId)) {
+      searchTokensCache.delete(memoryId);
+    }
+  }
+};
+
 const sharedPrefixLength = (left: string, right: string): number => {
   const limit = Math.min(left.length, right.length);
   let index = 0;

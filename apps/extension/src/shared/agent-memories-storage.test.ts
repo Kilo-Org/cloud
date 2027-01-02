@@ -407,6 +407,9 @@ describe('agent memories storage', () => {
       extractMemorySearchTokens(first);
       extractMemorySearchTokens(second);
       expect(toLowerCase).not.toHaveBeenCalled();
+      extractMemorySearchTokens(added);
+      // eslint-disable-next-line vitest/prefer-called-once -- Deleting a memory evicts only its tokens.
+      expect(toLowerCase).toHaveBeenCalledTimes(1);
       await expect(loadAgentMemoryById(storage, added.id)).resolves.toBeUndefined();
 
       const changedFirst: AgentMemory = { ...first, text: 'delta changed' };
@@ -430,6 +433,9 @@ describe('agent memories storage', () => {
       ]);
       // eslint-disable-next-line vitest/prefer-called-times -- Both incoming memories are re-tokenized once.
       expect(toLowerCase).toHaveBeenCalledTimes(2);
+      extractMemorySearchTokens(added);
+      // eslint-disable-next-line vitest/prefer-called-times -- Replacing the list evicts removed memories' tokens.
+      expect(toLowerCase).toHaveBeenCalledTimes(3);
     } finally {
       toLowerCase.mockRestore();
       invalidateMemorySearchTokenCache();

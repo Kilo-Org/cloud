@@ -6,6 +6,7 @@ import {
   agentMemorySchema,
   invalidateMemorySearchTokenCache,
   pendingAgentMemoryDraftSchema,
+  pruneMemorySearchTokenCache,
   storedAgentMemoriesSchema,
 } from './agent-memories';
 import type { AgentMemory, AgentMemoryInput, PendingAgentMemoryDraft } from './agent-memories';
@@ -302,8 +303,10 @@ export const saveAgentMemories = async (
     return;
   }
   const memoryIds = normalized.map(memory => memory.id);
+  pruneMemorySearchTokenCache(memoryIds);
   invalidateAgentMemoriesCache(storageArea, memoryIds);
   await storageArea.setItem(scope.memoriesKey, normalized);
+  pruneMemorySearchTokenCache(memoryIds);
   invalidateAgentMemoriesCache(storageArea, memoryIds);
 };
 

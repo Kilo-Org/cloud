@@ -646,11 +646,11 @@ describe('hidden text and value masking', () => {
     ).toBe(`password=${MASKED_VALUE} longPassword=${MASKED_VALUE}`);
   });
 
-  it('normalizes whitespace in sensitive values and ignores whitespace-only ones', () => {
-    const mask = createSensitiveValueMasker(['  secret\t\nvalue  ', '   ', '\t']);
+  it('normalizes whitespace in masked values and ignores whitespace-only ones', () => {
+    const mask = createSensitiveValueMasker(['  alpha\t\nbeta  ', '   ', '\t']);
 
-    expect(mask('secret value')).toBe(MASKED_VALUE);
-    expect(mask('secret\tvalue')).toBe(MASKED_VALUE);
+    expect(mask('alpha beta')).toBe(MASKED_VALUE);
+    expect(mask('alpha\tbeta')).toBe(MASKED_VALUE);
     expect(mask('unchanged')).toBe('unchanged');
     expect(maskSensitiveValues('unchanged text', ['   ', '\n\t'])).toBe('unchanged text');
   });

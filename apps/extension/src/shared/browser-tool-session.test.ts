@@ -3950,8 +3950,8 @@ describe('browser tool session scripting backend', () => {
     });
   });
 
-  it('masks sensitive values longer than the scripting name limit before truncating', async () => {
-    const longValue = `${'a'.repeat(290)}SECRET-TOKEN-12345`;
+  it('masks values longer than the scripting name limit before truncating', async () => {
+    const longValue = `${'a'.repeat(290)}tail-marker-12345`;
     const { session } = createRedactingScriptingSession({
       html: `<body><p>${longValue}</p></body>`,
       sensitiveValues: [longValue],
@@ -3964,15 +3964,15 @@ describe('browser tool session scripting backend', () => {
     );
 
     expect(result).toStrictEqual({ ok: true, value: '- paragraph "[masked]"' });
-    expect(JSON.stringify(result)).not.toContain('SECRET');
+    expect(JSON.stringify(result)).not.toContain('tail-marker');
     expect(JSON.stringify(result)).not.toContain('aaaa');
   });
 
-  it('keeps a mask token intact when a sensitive value straddles the scripting name limit', async () => {
-    const secret = 'SECRET-VALUE';
+  it('keeps a mask token intact when a value straddles the scripting name limit', async () => {
+    const boundaryValue = 'edge-value';
     const { session } = createRedactingScriptingSession({
-      html: `<body><p>${'p'.repeat(295)}${secret}suffix</p></body>`,
-      sensitiveValues: [secret],
+      html: `<body><p>${'p'.repeat(295)}${boundaryValue}suffix</p></body>`,
+      sensitiveValues: [boundaryValue],
     });
 
     const result = await session.callTool(
@@ -3985,7 +3985,7 @@ describe('browser tool session scripting backend', () => {
       ok: true,
       value: `- paragraph "${'p'.repeat(295)}"`,
     });
-    expect(JSON.stringify(result)).not.toContain('SECRET');
+    expect(JSON.stringify(result)).not.toContain('edge-value');
     expect(JSON.stringify(result)).not.toContain('[mas');
   });
 

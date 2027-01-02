@@ -505,18 +505,18 @@ describe('scoped snapshot', () => {
     expect(capture.withheldFrames).toStrictEqual([]);
   });
 
-  it('masks whitespace-normalized sensitive values in collapsed snapshot names', async () => {
+  it('masks whitespace-normalized values in collapsed snapshot names', async () => {
     const nodes = [
       { childIds: ['2', '3'], nodeId: '1', role: { value: 'RootWebArea' } },
       {
         backendDOMNodeId: 31,
-        name: { value: 'hunter\tsecret\nvalue' },
+        name: { value: 'alpha\tbeta\ngamma' },
         nodeId: '2',
         role: { value: 'StaticText' },
       },
       {
         backendDOMNodeId: 32,
-        name: { value: 'Your code is hunter\tsecret\nvalue' },
+        name: { value: 'Your code is alpha\tbeta\ngamma' },
         nodeId: '3',
         role: { value: 'StaticText' },
       },
@@ -529,7 +529,7 @@ describe('scoped snapshot', () => {
         result: {
           value: JSON.stringify({
             hidden: [],
-            values: ['  hunter\tsecret\nvalue  ', '   '],
+            values: ['  alpha\tbeta\ngamma  ', '   '],
           }),
         },
       }),
@@ -541,11 +541,11 @@ describe('scoped snapshot', () => {
 
     expect(view.text).toContain('- text: [masked]');
     expect(view.text).toContain('- text: Your code is [masked]');
-    expect(view.text).not.toMatch(/hunter|secret/u);
+    expect(view.text).not.toMatch(/alpha|beta/u);
   });
 
-  it('masks sensitive values longer than the snapshot name limit before truncating', async () => {
-    const longValue = `${'a'.repeat(290)}SECRET-TOKEN-12345`;
+  it('masks values longer than the snapshot name limit before truncating', async () => {
+    const longValue = `${'a'.repeat(290)}tail-marker-12345`;
     const nodes = [
       { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
       {
@@ -587,22 +587,22 @@ describe('scoped snapshot', () => {
       Object.hasOwn(view, 'fullNames'),
     ]).toStrictEqual([false, false, false]);
     expect(view.lines[0]?.name).toBe('[masked]');
-    expect(view.text).not.toMatch(/SECRET|aaaa/u);
+    expect(view.text).not.toMatch(/tail-marker|aaaa/u);
   });
 
-  it('keeps a mask token intact when a sensitive value straddles the name limit', async () => {
-    const secret = 'SECRET-VALUE';
+  it('keeps a mask token intact when a value straddles the name limit', async () => {
+    const boundaryValue = 'edge-value';
     const nodes = [
       { childIds: ['2', '3'], nodeId: '1', role: { value: 'RootWebArea' } },
       {
         backendDOMNodeId: 31,
-        name: { value: `${'p'.repeat(295)}${secret}suffix` },
+        name: { value: `${'p'.repeat(295)}${boundaryValue}suffix` },
         nodeId: '2',
         role: { value: 'StaticText' },
       },
       {
         backendDOMNodeId: 32,
-        name: { value: `${'q'.repeat(295)}"${secret}"` },
+        name: { value: `${'q'.repeat(295)}"${boundaryValue}"` },
         nodeId: '3',
         role: { value: 'button' },
       },
@@ -612,7 +612,7 @@ describe('scoped snapshot', () => {
       'Accessibility.getFullAXTree': () => ({ nodes }),
       'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
       'Runtime.evaluate': () => ({
-        result: { value: JSON.stringify({ hidden: [], values: [secret] }) },
+        result: { value: JSON.stringify({ hidden: [], values: [boundaryValue] }) },
       }),
     });
 
@@ -621,7 +621,7 @@ describe('scoped snapshot', () => {
     });
 
     expect(view.lines.map(line => line.name)).toStrictEqual(['p'.repeat(295), 'q'.repeat(295)]);
-    expect(view.text).not.toContain('SECRET');
+    expect(view.text).not.toContain('edge-value');
     expect(view.text).not.toContain('[mas');
   });
 

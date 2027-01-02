@@ -63,6 +63,7 @@ const SUITES = [
   ['ci-wiring-inventory', ['node', '--test', 'scripts/ci-wiring-inventory.test.mjs']],
   ['test:validate', ['pnpm', 'run', 'test:validate']],
   ['main-module-guard', ['node', '--test', 'scripts/main-module-guard.test.mjs']],
+  ['credentialed-fetch-guard', ['node', '--test', 'scripts/credentialed-fetch-guard.test.mjs']],
   ['android-prefs-commit-guard', ['node', '--test', 'scripts/android-prefs-commit-guard.test.mjs']],
   ['android-prefs-json-guard', ['node', '--test', 'scripts/android-prefs-json-guard.test.mjs']],
   ['execution-record-jest', ['node', '--test', 'scripts/ci/execution-record-jest.test.mjs']],

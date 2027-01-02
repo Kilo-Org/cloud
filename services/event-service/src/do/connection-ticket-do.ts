@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   CONNECTION_TICKET_KEY_PREFIX,
   CONNECTION_TICKET_SHARD_MARKER_KEY,
+  CONNECTION_TICKET_SWEEP_BUCKET_MS,
   STALE_ALARM_GRACE_MS,
   connectionTicketStorageKey,
   connectionTicketSweepTarget,
@@ -36,6 +37,8 @@ const encoder = new TextEncoder();
 
 const legacyTicketKey = 'ticket';
 const ticketKeyPrefix = CONNECTION_TICKET_KEY_PREFIX;
+const expiryKeyPrefix = 'expiry:';
+const expiryBucketDigits = 15;
 const shardMarkerKey = CONNECTION_TICKET_SHARD_MARKER_KEY;
 const STORAGE_LIST_PAGE_SIZE = 128;
 const SWEEP_ALARM_CACHE_TTL_MS = 10_000;
@@ -53,6 +56,27 @@ interface InFlightSweepAlarm {
 
 function ticketStorageKey(secret: string): Promise<string> {
   return connectionTicketStorageKey(secret);
+}
+
+function formatExpiryBucket(bucket: number): string {
+  return String(bucket).padStart(expiryBucketDigits, '0');
+}
+
+function expiryStorageKey(ticketKey: string, expiresAt: number): string {
+  const hash = ticketKey.slice(ticketKeyPrefix.length);
+  return `${expiryKeyPrefix}${formatExpiryBucket(connectionTicketSweepTarget(expiresAt))}:${hash}`;
+}
+
+function parseExpiryStorageKey(key: string): { bucket: number; hash: string } | null {
+  if (!key.startsWith(expiryKeyPrefix)) return null;
+  const rest = key.slice(expiryKeyPrefix.length);
+  const separator = rest.indexOf(':');
+  if (separator !== expiryBucketDigits) return null;
+  const bucketText = rest.slice(0, separator);
+  const hash = rest.slice(separator + 1);
+  if (!/^\d{15}$/.test(bucketText) || !/^[0-9a-f]{64}$/.test(hash)) return null;
+  const bucket = Number(bucketText);
+  return Number.isSafeInteger(bucket) ? { bucket, hash } : null;
 }
 
 function secretsMatch(stored: string, presented: string): boolean {
@@ -191,9 +215,12 @@ export class ConnectionTicketDO extends DurableObject<Env> {
   async mint(input: TicketMintRequest, options?: { sharded?: boolean }): Promise<void> {
     if (options?.sharded === true) {
       const key = await ticketStorageKey(input.secret);
+      const expiryKey = expiryStorageKey(key, input.expiresAt);
       const firstWrite = !this.isShardCached;
       await this.ctx.storage.put<TicketState | boolean>(
-        firstWrite ? { [shardMarkerKey]: true, [key]: input } : { [key]: input }
+        firstWrite
+          ? { [shardMarkerKey]: true, [key]: input, [expiryKey]: true }
+          : { [key]: input, [expiryKey]: true }
       );
       this.isShardCached = true;
       this.mintGeneration += 1;
@@ -229,7 +256,13 @@ export class ConnectionTicketDO extends DurableObject<Env> {
         // A shard holds many tickets at once: burn only the matching key and leave the
         // marker, alarm, and every sibling ticket untouched.
         const stored = await txn.get<TicketState>(key);
-        if (stored !== undefined) await txn.delete(key);
+        if (stored !== undefined) {
+          await txn.delete(key);
+          const parsed = ticketStateSchema.safeParse(stored);
+          if (parsed.success) {
+            await txn.delete(expiryStorageKey(key, parsed.data.expiresAt));
+          }
+        }
         return {
           isShard: true,
           value: stored === undefined ? null : this.consumeResponse(stored, secret),
@@ -294,9 +327,51 @@ export class ConnectionTicketDO extends DurableObject<Env> {
   private async sweepShard(): Promise<void> {
     const now = Date.now();
     const genBefore = this.mintGeneration;
-    let nextExpiry: number | null = null;
+    const currentBucket =
+      Math.floor(now / CONNECTION_TICKET_SWEEP_BUCKET_MS) * CONNECTION_TICKET_SWEEP_BUCKET_MS;
+    const expiredEnd = `${expiryKeyPrefix}${formatExpiryBucket(
+      currentBucket + CONNECTION_TICKET_SWEEP_BUCKET_MS
+    )}`;
     let startAfter: string | undefined;
 
+    while (true) {
+      const page = await this.ctx.storage.list<boolean>({
+        prefix: expiryKeyPrefix,
+        end: expiredEnd,
+        limit: STORAGE_LIST_PAGE_SIZE,
+        ...(startAfter !== undefined ? { startAfter } : {}),
+      });
+      const pageDeleteKeys = new Set<string>();
+      let lastKey: string | undefined;
+      for (const [key] of page) {
+        lastKey = key;
+        pageDeleteKeys.add(key);
+        const parsed = parseExpiryStorageKey(key);
+        if (parsed !== null) pageDeleteKeys.add(`${ticketKeyPrefix}${parsed.hash}`);
+      }
+      if (pageDeleteKeys.size > 0) {
+        await deleteConnectionTicketStorageKeysInBatches(this.ctx.storage, [...pageDeleteKeys]);
+      }
+      if (page.size < STORAGE_LIST_PAGE_SIZE) break;
+      startAfter = lastKey;
+    }
+
+    const nextIndex = await this.ctx.storage.list<boolean>({
+      prefix: expiryKeyPrefix,
+      limit: 1,
+    });
+    const nextIndexKey = nextIndex.keys().next().value;
+    if (nextIndexKey !== undefined) {
+      const parsed = parseExpiryStorageKey(nextIndexKey);
+      if (parsed !== null) {
+        await this.armAlarm(parsed.bucket);
+        return;
+      }
+    }
+
+    // No indexed tickets remain: drain any pre-cutover unindexed `ticket:` entries.
+    let nextExpiry: number | null = null;
+    startAfter = undefined;
     while (true) {
       const page = await this.ctx.storage.list<TicketState>({
         prefix: ticketKeyPrefix,

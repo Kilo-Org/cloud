@@ -1,3 +1,4 @@
+import { TRPCError } from '@trpc/server';
 import { stubRetryForDeadline } from '@kilocode/worker-utils';
 import { logger } from '../logger.js';
 import { parseSessionMetadata } from '../persistence/session-metadata.js';
@@ -6,6 +7,17 @@ import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { Env } from '../types.js';
 import type { DOReplayBudget } from '../utils/do-replay-budget.js';
 import { readSessionDO } from './session-read-rpc.js';
+
+export function assertPrefetchedMetadataIdentity(
+  prefetched: CloudAgentSessionState | null | undefined,
+  userId: string,
+  sessionId: string
+): void {
+  if (prefetched == null) return;
+  if (prefetched.identity.userId !== userId || prefetched.identity.sessionId !== sessionId) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session metadata identity mismatch' });
+  }
+}
 
 export class InvalidSessionMetadataError extends Error {
   constructor(

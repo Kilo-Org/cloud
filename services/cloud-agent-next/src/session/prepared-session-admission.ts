@@ -1,4 +1,3 @@
-import { TRPCError } from '@trpc/server';
 import type { QueueAckResponse } from '../router/schemas.js';
 import type { Env } from '../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -9,7 +8,7 @@ import {
   buildControlPlaneMessagePayload,
   ControlPlaneMessageInputError,
 } from './control-plane-session-input.js';
-import { fetchSessionMetadata } from './metadata.js';
+import { assertPrefetchedMetadataIdentity, fetchSessionMetadata } from './metadata.js';
 import { classifyStoredInitialTurn, initialTurnTerminalFailure } from './initial-turn-outcome.js';
 import type {} from '../control-plane/session/session-do.js';
 import type { MessageResultRPCResponse } from './message-result.js';
@@ -41,13 +40,7 @@ async function resolvePreparedMetadata(
 ): Promise<SessionMetadata | null> {
   const prefetched = ctx.prefetchedMetadata;
   if (prefetched !== undefined) {
-    if (
-      prefetched !== null &&
-      (prefetched.identity.userId !== ctx.userId ||
-        prefetched.identity.sessionId !== input.cloudAgentSessionId)
-    ) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session metadata identity mismatch' });
-    }
+    assertPrefetchedMetadataIdentity(prefetched, ctx.userId, input.cloudAgentSessionId);
     return prefetched;
   }
   return fetchSessionMetadata(ctx.env, ctx.userId, input.cloudAgentSessionId, ctx.replayBudget);

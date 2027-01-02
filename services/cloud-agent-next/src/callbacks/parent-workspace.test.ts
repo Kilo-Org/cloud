@@ -2,6 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from '../cloud-agent-authority.js';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
+import type * as MetadataModule from '../session/metadata.js';
 import { createMessageId } from '../session/message-id.js';
 import type { Env } from '../types.js';
 import {
@@ -17,7 +18,10 @@ const { getMetadata, describeWorkspace, authorizeChat, createSession } = vi.hois
   authorizeChat: vi.fn(),
   createSession: vi.fn(),
 }));
-vi.mock('../session/metadata.js', () => ({ fetchSessionMetadata: getMetadata }));
+vi.mock('../session/metadata.js', async importOriginal => ({
+  ...(await importOriginal<typeof MetadataModule>()),
+  fetchSessionMetadata: getMetadata,
+}));
 vi.mock('../control-plane/workspace/workspace-stub.js', () => ({
   getWorkspaceStub: (_env: unknown, owner: string, workspaceSessionId: string) =>
     owner === userId && workspaceSessionId === parentId

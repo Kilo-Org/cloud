@@ -28,6 +28,7 @@ import type { SessionIngestBinding } from '../session-ingest-binding.js';
 import { createMessageId } from '../session/message-id.js';
 import type * as WorkspacesModule from './workspaces.js';
 import { loadChat, requireSandbox, type SandboxHandle } from './workspaces.js';
+import type * as MetadataModule from '../session/metadata.js';
 import { fetchSessionMetadata } from '../session/metadata.js';
 import { CurrentSessionMetadataSchema } from '../persistence/session-metadata.js';
 import type * as QueueMessageModule from '../session/queue-message.js';
@@ -56,7 +57,10 @@ vi.mock('./workspaces.js', async importOriginal => ({
   loadChat: vi.fn(),
   requireSandbox: vi.fn(),
 }));
-vi.mock('../session/metadata.js', () => ({ fetchSessionMetadata: vi.fn() }));
+vi.mock('../session/metadata.js', async importOriginal => ({
+  ...(await importOriginal<typeof MetadataModule>()),
+  fetchSessionMetadata: vi.fn(),
+}));
 const registerSessionFromMetadata = vi.hoisted(() => vi.fn());
 vi.mock('../sandbox-session/session-stub.js', () => ({
   getSandboxSessionStub: () => ({ registerSessionFromMetadata }),

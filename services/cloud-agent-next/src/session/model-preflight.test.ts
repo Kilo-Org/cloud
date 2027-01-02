@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { getSandboxSessionStub, type SessionStub } from '../sandbox-session/session-stub.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as MetadataModule from './metadata.js';
 import { fetchSessionMetadata } from './metadata.js';
 import { assertKiloModelAvailable } from '../model-validation.js';
 import type { PersistenceEnv, CloudAgentSessionState } from '../persistence/types.js';
@@ -18,7 +19,10 @@ import { SecretUnavailableError } from '@kilocode/secrets-client';
 vi.mock('../sandbox-session/session-stub.js', () => ({
   getSandboxSessionStub: vi.fn(),
 }));
-vi.mock('./metadata.js', () => ({ fetchSessionMetadata: vi.fn() }));
+vi.mock('./metadata.js', async importOriginal => ({
+  ...(await importOriginal<typeof MetadataModule>()),
+  fetchSessionMetadata: vi.fn(),
+}));
 vi.mock('../model-validation.js', () => ({ assertKiloModelAvailable: vi.fn() }));
 
 const metadata: CloudAgentSessionState = {

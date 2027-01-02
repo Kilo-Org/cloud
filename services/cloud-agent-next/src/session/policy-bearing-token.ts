@@ -7,11 +7,14 @@ import jwt from 'jsonwebtoken';
  * `authMiddleware` has already verified the bearer against its audience and
  * current pepper; decoding here only selects the compatibility path.
  */
-export function isPolicyBearingAuthToken(token: string): boolean {
-  const claims = jwt.decode(token);
+export function hasPolicyBearingClaims(claims: unknown): boolean {
   return (
     claims !== null &&
     typeof claims === 'object' &&
     ('aud' in claims || 'tokenPurpose' in claims || 'credentialExchange' in claims)
   );
+}
+
+export function isPolicyBearingAuthToken(token: string): boolean {
+  return hasPolicyBearingClaims(jwt.decode(token));
 }

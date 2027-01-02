@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SessionMetadata } from '../persistence/session-metadata.js';
+import type * as MetadataModule from './metadata.js';
 import { createDOReplayBudget } from '../utils/do-replay-budget.js';
 
 const send = vi.fn();
@@ -25,7 +26,10 @@ const storedMetadata = {
 
 const fetchSessionMetadata = vi.hoisted(() => vi.fn());
 
-vi.mock('./metadata.js', () => ({ fetchSessionMetadata }));
+vi.mock('./metadata.js', async importOriginal => ({
+  ...(await importOriginal<typeof MetadataModule>()),
+  fetchSessionMetadata,
+}));
 
 fetchSessionMetadata.mockResolvedValue(storedMetadata);
 

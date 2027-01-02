@@ -49,15 +49,16 @@ function pidGone(pid) {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
     const closeParen = stat.lastIndexOf(')');
-    if (closeParen !== -1 && stat[closeParen + 2] === 'Z') return true;
+    const state = closeParen === -1 ? null : stat[closeParen + 2];
+    if (state === 'Z' || state === 'X' || state === 'x') return true;
   } catch {
     // /proc is unavailable or the process is gone.
   }
   try {
     process.kill(pid, 0);
     return false;
-  } catch {
-    return true;
+  } catch (error) {
+    return error?.code === 'ESRCH';
   }
 }
 

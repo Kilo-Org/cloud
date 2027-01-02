@@ -81,7 +81,7 @@ function normalizePathnameForMatch(path: string): string {
   }
 }
 
-function isSensitivePath(path: string): boolean {
+export function isSensitivePath(path: string): boolean {
   return SENSITIVE_PATHS.has(normalizePathnameForMatch(path));
 }
 
@@ -99,23 +99,51 @@ export function sanitizeAnalyticsText(value: string): string {
   return redactCapabilityPaths(value);
 }
 
+export function hasSensitiveFragment(fragment: string): boolean {
+  if (!fragment.includes('=')) return false;
+  for (const [key] of new URLSearchParams(fragment)) {
+    if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) return true;
+  }
+  return false;
+}
+
 /**
  * A fragment carrying key-value pairs (the UTS confirmation returns its one-time code as
  * `#confirm_code=...`) gets the same sensitive-key policy as a query string. A plain
  * anchor fragment (`#top`) carries no pairs and is kept.
  */
 export function sanitizeAnalyticsFragment(fragment: string): string {
-  if (!fragment.includes('=')) return fragment;
+  if (!hasSensitiveFragment(fragment)) return fragment;
   const sanitized = new URLSearchParams();
-  let removedSensitive = false;
   new URLSearchParams(fragment).forEach((value, key) => {
-    if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) {
-      removedSensitive = true;
-      return;
-    }
+    if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) return;
     sanitized.append(key, value);
   });
-  return removedSensitive ? sanitized.toString() : fragment;
+  return sanitized.toString();
+}
+
+export function hasSensitiveNestedPath(value: string, depth: number): boolean {
+  if (depth >= MAX_NESTED_PATH_DEPTH) return true;
+  if (redactCapabilityPaths(value) !== value) return true;
+  const fragmentStart = value.indexOf('#');
+  const beforeFragment = fragmentStart === -1 ? value : value.slice(0, fragmentStart);
+  const fragment = fragmentStart === -1 ? '' : value.slice(fragmentStart + 1);
+  const queryStart = beforeFragment.indexOf('?');
+  const path = queryStart === -1 ? beforeFragment : beforeFragment.slice(0, queryStart);
+  const query = queryStart === -1 ? '' : beforeFragment.slice(queryStart + 1);
+
+  if (isSensitivePath(path)) return true;
+  if (query && hasSensitiveQuery(query, depth + 1)) return true;
+  return fragment !== '' && hasSensitiveFragment(fragment);
+}
+
+export function hasSensitiveQuery(searchParams: string, depth: number): boolean {
+  for (const [key, value] of new URLSearchParams(searchParams)) {
+    const name = key.toLowerCase();
+    if (SENSITIVE_QUERY_PARAMS.has(name)) return true;
+    if (NESTED_PATH_QUERY_PARAMS.has(name) && hasSensitiveNestedPath(value, depth)) return true;
+  }
+  return false;
 }
 
 /** A path with its own query and fragment sanitized. */

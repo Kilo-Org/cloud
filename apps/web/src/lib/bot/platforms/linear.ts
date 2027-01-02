@@ -1,5 +1,10 @@
 import { createLinearLinkToken } from '@/lib/bot/linear-link-token';
-import { PROMPT_CONTEXT_TAGS, sanitizeForDelimiters, truncate } from '@/lib/bot/platforms/shared';
+import {
+  PROMPT_CONTEXT_TAGS,
+  formatPromptContextComment,
+  sanitizeForDelimiters,
+  truncate,
+} from '@/lib/bot/platforms/shared';
 import type { BotPlatform, RequesterInfo } from '@/lib/bot/platforms/types';
 import { BOT_CONTEXT_MESSAGE_LIMIT } from '@/lib/bot/constants';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
@@ -124,12 +129,14 @@ async function fetchLinearIssueContext(
 }
 
 function formatLinearComment(comment: LinearIssueComment): string {
-  const author = sanitizeForDelimiters(comment.authorName);
-  const body = sanitizeForDelimiters(
-    truncate(comment.body.trim() || '(empty comment)', MAX_COMMENT_BODY_LENGTH)
-  );
-  const tag = PROMPT_CONTEXT_TAGS.linearComment;
-  return `<${tag} id="${comment.id}" author="${author}" time="${comment.createdAt}">${body}</${tag}>`;
+  return formatPromptContextComment({
+    tag: PROMPT_CONTEXT_TAGS.linearComment,
+    id: comment.id,
+    author: comment.authorName,
+    time: comment.createdAt,
+    body: comment.body,
+    maxBodyLength: MAX_COMMENT_BODY_LENGTH,
+  });
 }
 
 async function getLinearConversationContext(

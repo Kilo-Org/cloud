@@ -17,11 +17,13 @@ import {
   KILO_SDK_HISTORY_BOUNDED_MESSAGE_SCAN_ROW_WORK_CAP,
   MAX_KILO_SDK_HISTORY_MATERIALIZATION_BYTES,
   MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES,
+  PERSONAL_DIFF_VERIFICATION_CACHE_TTL_MS,
 } from '../../src/dos/kilo-sdk-materialization';
 import { cloneSessionIntoDestination } from '../../src/clone/session-clone';
 import type { Env } from '../../src/env';
 import { BRIEFING_MAX_EXCERPT_SOURCE_ROWS } from '../../src/ingest/briefing-excerpt';
 import {
+  SESSION_METRICS_WINDOW_MAX_BYTES,
   SESSION_METRICS_WINDOW_MAX_ROW_BYTES,
   SESSION_METRICS_WINDOW_MAX_ROWS,
 } from '../../src/dos/session-metrics-window';
@@ -2110,6 +2112,10 @@ describe('SessionIngestDO integration', () => {
 
       await runInDurableObject(stub, async instance => {
         const digest = crypto.subtle.digest.bind(crypto.subtle);
+        const now = Date.now();
+        const clock = vi
+          .spyOn(Date, 'now')
+          .mockReturnValue(now + PERSONAL_DIFF_VERIFICATION_CACHE_TTL_MS + 1);
         const delayedRead = vi
           .spyOn(crypto.subtle, 'digest')
           .mockImplementationOnce(async (...args) => {
@@ -2131,6 +2137,7 @@ describe('SessionIngestDO integration', () => {
           expect(await instance.readPersonalSessionDiff()).toBeNull();
         } finally {
           delayedRead.mockRestore();
+          clock.mockRestore();
         }
       });
       expect(await stub.readPersonalSessionDiff()).toBeNull();
@@ -2152,6 +2159,10 @@ describe('SessionIngestDO integration', () => {
 
       await runInDurableObject(stub, async instance => {
         const digest = crypto.subtle.digest.bind(crypto.subtle);
+        const now = Date.now();
+        const clock = vi
+          .spyOn(Date, 'now')
+          .mockReturnValue(now + PERSONAL_DIFF_VERIFICATION_CACHE_TTL_MS + 1);
         const delayedRead = vi
           .spyOn(crypto.subtle, 'digest')
           .mockImplementationOnce(async (...args) => {
@@ -2170,6 +2181,7 @@ describe('SessionIngestDO integration', () => {
           expect(await instance.readPersonalSessionDiff()).toEqual({ kind: 'retryable_failure' });
         } finally {
           delayedRead.mockRestore();
+          clock.mockRestore();
         }
       });
       expect(await stub.readPersonalSessionDiff()).toEqual({
@@ -6223,6 +6235,59 @@ describe('SessionIngestDO integration', () => {
 
       expect(observed.emitted).toHaveLength(1);
       expect(observed.emitted[0]).toMatchObject({ metricsBounded: true, totalTurns: 1 });
+
+      await stub.clear();
+    });
+
+    it('stops before a multibyte row that would cross the total byte ceiling', async () => {
+      const sessionId = 'ses_metrics_budget_byte_ceiling_0001';
+      const stub = getStub(kiloUserId, sessionId);
+      const multibyteBody = '界'.repeat(280_000);
+      const rowData = (index: number) =>
+        JSON.stringify({ ...userMessage(`m${index}`, 1000), text: multibyteBody });
+      const rowBytes = encoder.encode(rowData(0)).byteLength;
+      expect(rowBytes).toBeLessThan(SESSION_METRICS_WINDOW_MAX_ROW_BYTES);
+      expect(rowBytes * 9).toBeLessThanOrEqual(SESSION_METRICS_WINDOW_MAX_BYTES);
+      expect(rowBytes * 10).toBeGreaterThan(SESSION_METRICS_WINDOW_MAX_BYTES);
+
+      await stub.ingest(
+        [
+          { type: 'kilo_meta', data: { platform: 'cli', orgId: 'org_metrics_bytes' } },
+          { type: 'session', data: { time: { created: 1000, updated: 61_000 } } },
+        ],
+        kiloUserId,
+        sessionId,
+        1
+      );
+      await runInDurableObject(stub, async (_instance, state) => {
+        state.storage.sql.exec(
+          "INSERT INTO ingest_meta (key, value) VALUES ('runningAssistantCostUsd', '0') " +
+            'ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+        );
+        state.storage.sql.exec(
+          "INSERT INTO ingest_meta (key, value) VALUES ('metricsAlarmAt', ?) " +
+            'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+          String(Date.now() - 1)
+        );
+        for (let index = 0; index < 10; index += 1) {
+          state.storage.sql.exec(
+            'INSERT INTO ingest_items (item_id, item_type, item_data, ingested_at) ' +
+              'VALUES (?, ?, ?, ?)',
+            `message/m${index}`,
+            'message',
+            rowData(index),
+            index
+          );
+        }
+      });
+
+      const observed = await runAlarmCountingRows(stub);
+
+      expect(observed.emitted).toHaveLength(1);
+      expect(observed.emitted[0]).toMatchObject({
+        metricsBounded: true,
+        totalTurns: 9,
+      });
 
       await stub.clear();
     });

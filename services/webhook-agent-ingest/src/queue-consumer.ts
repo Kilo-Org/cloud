@@ -1,11 +1,11 @@
 import type { WebhookDeliveryMessage } from './util/queue';
 import type { TriggerConfig, TriggerDO } from './dos/TriggerDO';
 import { renderPromptTemplate } from './util/prompt-template';
-import { readTriggerConfig } from './util/trigger-config';
+import { readTriggerDeliveryContext } from './util/trigger-config';
 import { getTriggerDOStubForTrigger } from './util/trigger-do';
 import { logger } from './util/logger';
 import { CreatorExecutionAuthorizationError } from './services/token-minting-service.js';
-import { getOrMintToken } from './services/token-cache';
+import { getOrMintToken, type WaitUntilContext } from './services/token-cache';
 import { classifyInitiateResponse, InitiateSuccessBodyReadError } from './initiate-response';
 import { findActiveSandboxIdForInstance, getWorkerDb } from './db/queries';
 import { getKiloChat } from './kilo-chat-binding';
@@ -48,9 +48,6 @@ import {
   cloudAgentServiceBearer,
 } from './cloud-agent-service-token';
 import { isActiveWebhookProcessStatus } from '@kilocode/worker-utils/webhook-trigger-target';
-
-/** The queue invocation's keep-alive: a token renewal runs under it. */
-type WaitUntilContext = { waitUntil(promise: Promise<unknown>): void };
 
 async function rejectCloudAgentRedirect(response: Response): Promise<void> {
   if (response.status < 300 || response.status >= 400) return;
@@ -322,10 +319,9 @@ async function processWebhookMessage(
   try {
     const stub = getTriggerDOStubForTrigger(env, webhook.namespace, webhook.triggerId);
 
-    const [request, triggerConfig] = await Promise.all([
-      stub.getRequest(webhook.requestId),
-      readTriggerConfig(stub),
-    ]);
+    const delivery = await readTriggerDeliveryContext(stub, webhook.requestId);
+    const request = delivery?.request ?? null;
+    const triggerConfig = delivery?.config ?? null;
     requestRead = true;
 
     if (!request) {
@@ -364,7 +360,7 @@ async function processWebhookMessage(
       isExistingChatDelivery = true;
       awaitingClaim = false;
       if (isActiveWebhookProcessStatus(request.processStatus)) {
-        await deliverExistingChatMessage(env, stub, request, triggerConfig);
+        await deliverExistingChatMessage(env, stub, request, triggerConfig, ctx);
       }
       message.ack();
       return;
@@ -416,7 +412,7 @@ async function processWebhookMessage(
       return;
     }
 
-    const { token } = await getOrMintToken(env, triggerConfig);
+    const { token } = await getOrMintToken(env, triggerConfig, ctx);
 
     if (cloudAgentSessionId === null) {
       const callbackUrl = `${env.WEBHOOK_AGENT_URL}/api/callbacks/execution`;

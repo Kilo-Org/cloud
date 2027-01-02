@@ -1,7 +1,11 @@
 const SUMMARY_COMMENT_ENDPOINTS = ['repos/*/issues/*/comments', 'repos/*/issues/comments/*'];
+// The leading repository segments are not needed once a rule already requires
+// `gh api` and a flag; keeping only the issue/comment suffix preserves the
+// slash boundaries while shortening every generated key.
+const SUMMARY_COMMENT_TOKEN_ENDPOINTS = ['/issues/*/comments', '/issues/comments/*'];
 
 export const GH_API_SHORT_WRITE_FLAGS = ['X', 'f', 'F'] as const;
-export const GH_API_SHORT_BUNDLE_PREFIXES = ['i', 's'] as const;
+export const GH_API_SHORT_BUNDLE_PREFIXES = ['i', 's', 'v'] as const;
 
 export const GH_API_GLOBAL_FLAG_TOKENS = [
   ...GH_API_SHORT_WRITE_FLAGS.map(flag => `-${flag}*`),
@@ -12,10 +16,9 @@ export const GH_API_GLOBAL_FLAG_TOKENS = [
     `-${prefix}{*`,
     ...GH_API_SHORT_WRITE_FLAGS.map(flag => `-${prefix}${flag}*`),
   ]),
-  '-ii*',
-  '-ss*',
-  '-is*',
-  '-si*',
+  ...GH_API_SHORT_BUNDLE_PREFIXES.flatMap(first =>
+    GH_API_SHORT_BUNDLE_PREFIXES.map(second => `-${first}${second}*`)
+  ),
   '-{*',
   '{,-*',
   '{-*',
@@ -85,7 +88,7 @@ const COMMENT_SUBCOMMANDS = ['gh issue comment', 'gh pr comment'];
  */
 export function buildGitHubReviewBashRules(): Record<string, 'deny'> {
   const denies: Record<string, 'deny'> = {};
-  for (const endpoint of SUMMARY_COMMENT_ENDPOINTS) {
+  for (const endpoint of SUMMARY_COMMENT_TOKEN_ENDPOINTS) {
     for (const flag of SUMMARY_WRITE_FLAG_TOKENS) {
       for (const separator of FLAG_SEPARATORS) {
         // Matched anywhere in the command text (a leading wildcard allows a
@@ -93,10 +96,14 @@ export function buildGitHubReviewBashRules(): Record<string, 'deny'> {
         // move out of reach. The flag keeps its argument boundary: it is
         // written after a separator run, in either argument order. Both
         // orders are needed because a flag can precede or follow the endpoint.
-        denies[`*gh api*${separator}${flag}*${endpoint}*`] = 'deny';
-        denies[`*gh api*${endpoint}*${separator}${flag}*`] = 'deny';
+        // Every flag token already ends in `*`, which absorbs any trailing
+        // argument text.
+        denies[`*gh api*${separator}${flag}${endpoint}*`] = 'deny';
+        denies[`*gh api*${endpoint}*${separator}${flag}`] = 'deny';
       }
     }
+  }
+  for (const endpoint of SUMMARY_COMMENT_ENDPOINTS) {
     // A shell line continuation reads as `/` before a newline after the
     // matcher normalizes backslashes, and any `$` or backtick expansion can
     // hide a flag at its boundary.

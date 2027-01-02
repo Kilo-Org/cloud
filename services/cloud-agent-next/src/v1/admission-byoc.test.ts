@@ -178,6 +178,19 @@ describe('managed workspace admission', () => {
     }
   );
 
+  it('refuses an unknown persisted allocation without a billing lookup', async () => {
+    const getBillingPolicy = vi.fn();
+    await expect(
+      admitWorkspaceCompute({
+        env: managedEnv(getBillingPolicy),
+        owner: { userId: 'user-invalid-allocation', orgId: null },
+        providerBinding: binding,
+        allocation: 'not-a-real-allocation',
+      })
+    ).resolves.toEqual({ ok: false, reason: 'workspace_binding_invalid' });
+    expect(getBillingPolicy).not.toHaveBeenCalled();
+  });
+
   it('reuses a recorded admission without re-evaluating policy but keeps live checks', async () => {
     const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false });
     const input = {

@@ -337,7 +337,7 @@ function identityKey(identity: EnvironmentRepositoryIdentity): string | null {
 
 /** The `owner/name` path a clone URL names. */
 function repositoryPath(url: string): string {
-  return new URL(url).pathname.slice(1).replace(/\.git$/, '');
+  return new URL(url).pathname.slice(1).replace(/\.git$/i, '');
 }
 
 /** The part of a caller's preparation credentials the Sandbox DO keeps: its network secrets. */

@@ -58,10 +58,6 @@ export function bindingFromLegacyProvider(provider: AgentSandboxProvider): Sandb
     : { kind: provider };
 }
 
-export function providerKindFromBinding(binding: SandboxProviderBinding): AgentSandboxProvider {
-  return binding.kind;
-}
-
 export function sameSandboxProviderBinding(
   left: SandboxProviderBinding,
   right: SandboxProviderBinding

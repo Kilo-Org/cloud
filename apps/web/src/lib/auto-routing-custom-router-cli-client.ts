@@ -27,20 +27,9 @@ import { RetryAfterError } from '@kilocode/web-shared/lib/trpc/transport';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { TRPCError } from '@trpc/server';
 import type * as z from 'zod';
+import { CUSTOM_ROUTER_ERROR_TRPC_CODES } from './auto-routing-custom-router-errors';
 
 const REQUEST_TIMEOUT_MS = 30_000;
-
-const ERROR_CODE_TRPC_CODES: Record<CustomRouterErrorCode, TRPCError['code']> = {
-  unauthorized: 'UNAUTHORIZED',
-  forbidden: 'FORBIDDEN',
-  router_not_found: 'NOT_FOUND',
-  invalid_request: 'BAD_REQUEST',
-  insufficient_balance: 'PRECONDITION_FAILED',
-  quota_exceeded: 'TOO_MANY_REQUESTS',
-  custom_router_unavailable: 'PRECONDITION_FAILED',
-  stale_engine_identity: 'CONFLICT',
-  internal_error: 'INTERNAL_SERVER_ERROR',
-};
 
 const STATUS_TRPC_CODES: Record<number, TRPCError['code']> = {
   400: 'BAD_REQUEST',
@@ -70,7 +59,7 @@ function trpcCodeForWorkerError(
 ): TRPCError['code'] {
   if (status === 408 || status === 504) return 'TIMEOUT';
   if (status === 502 || status === 503) return 'SERVICE_UNAVAILABLE';
-  if (code !== undefined) return ERROR_CODE_TRPC_CODES[code];
+  if (code !== undefined) return CUSTOM_ROUTER_ERROR_TRPC_CODES[code];
   return STATUS_TRPC_CODES[status] ?? 'INTERNAL_SERVER_ERROR';
 }
 

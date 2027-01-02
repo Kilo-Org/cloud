@@ -127,11 +127,3 @@ export function mintControlLogUploadGrant(identity: ControlLogIdentity, secret: 
     }
   );
 }
-
-export function validateControlLogUploadGrant(
-  authorization: string | null,
-  secret: string | null
-): ControlLogIdentity | undefined {
-  const grant = verifyGrant(authorization, secret);
-  return grant?.type === 'control_log_upload' ? grant.identity : undefined;
-}

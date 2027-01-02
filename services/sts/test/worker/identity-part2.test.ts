@@ -1,5 +1,6 @@
 import { base64url, exportJWK, generateKeyPair, SignJWT, type JWTPayload } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
+import { PROVIDER_FETCH_TIMEOUT_MS } from '../../src/constants';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { loadPolicies } from '../../src/policy/load';
 import { createProvider, providerFetch, signToken } from './support';
@@ -224,6 +225,72 @@ describe('provider outages', () => {
       }
     );
   });
+
+  describe.each([
+    { provider: 'Fly', issuer: FLY_ISSUER, claims: FLY_CLAIMS, workload: 'fly-app' },
+    { provider: 'GitHub', issuer: GITHUB_ISSUER, claims: GITHUB_CLAIMS, workload: 'ci-release' },
+  ])('$provider stalled body streams', ({ issuer, claims, workload }) => {
+    it.each(['openid-configuration', 'jwks'] as const)(
+      'times out a stalled 200 %s body without retrying and recovers on the next request',
+      async endpoint => {
+        const provider = await createProvider(issuer, STS_ISSUER);
+        const token = await signToken(provider, claims);
+        const local = providerFetch([provider]);
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          const stalledUrl = `${issuer}/.well-known/${endpoint}`;
+          let stall = true;
+          let stalledRequests = 0;
+          let stream: ReadableStream<Uint8Array> | undefined;
+          let cancelledReason: unknown;
+          const started = Promise.withResolvers<void>();
+          const verifier = new IdentityVerifier({
+            policies: policies.all(),
+            environment: 'production',
+            audience: STS_ISSUER,
+            fetch: async (url, init) => {
+              const href = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+              if (!stall || href !== stalledUrl) return local.fetch(href, init);
+              stalledRequests += 1;
+              stream = new ReadableStream<Uint8Array>({
+                cancel(reason) {
+                  cancelledReason = reason;
+                },
+              });
+              started.resolve();
+              return new Response(stream, {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+              });
+            },
+          });
+          let outcome: VerifyOutcome | undefined;
+          void verifier.verify(token).then(value => {
+            outcome = value;
+          });
+          await started.promise;
+          for (let attempt = 0; attempt < 10 && stream?.locked !== true; attempt += 1) {
+            await Promise.resolve();
+          }
+          expect(stream?.locked).toBe(true);
+          await vi.advanceTimersByTimeAsync(PROVIDER_FETCH_TIMEOUT_MS);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(outcome).toEqual({
+            status: 'unavailable',
+            stage: endpoint === 'openid-configuration' ? 'discovery' : 'jwks',
+            outcome: 'timeout',
+          });
+          expect(stalledRequests).toBe(1);
+          expect(cancelledReason).toBeDefined();
+          expect(stream?.locked).toBe(false);
+          stall = false;
+          expect(await verifier.verify(token)).toMatchObject({ status: 'verified', workload });
+        } finally {
+          vi.useRealTimers();
+        }
+      }
+    );
+  });
 });
 
 describe('key set caching', () => {
@@ -353,6 +420,65 @@ describe('key set caching', () => {
     });
     expect(canonicalCalls).toBe(1);
     expect(customCalls).toBe(1);
+  });
+
+  it('cancels and unlocks a stalled speculative canonical JWKS body when discovery selects another URI', async () => {
+    const { provider } = await fixture('production');
+    const token = await signToken(provider(FLY_ISSUER), FLY_CLAIMS);
+    const canonicalUrl = `${FLY_ISSUER}/.well-known/jwks`;
+    const customUrl = `${FLY_ISSUER}/.well-known/custom-jwks`;
+    const discoveryGate = Promise.withResolvers<void>();
+    const canonicalStarted = Promise.withResolvers<void>();
+    let stream: ReadableStream<Uint8Array> | undefined;
+    let cancelledReason: unknown;
+    let customCalls = 0;
+    const verifier = new IdentityVerifier({
+      policies: policies.all(),
+      environment: 'production',
+      audience: STS_ISSUER,
+      fetch: async input => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url === `${FLY_ISSUER}/.well-known/openid-configuration`) {
+          await discoveryGate.promise;
+          return Response.json({ issuer: FLY_ISSUER, jwks_uri: customUrl });
+        }
+        if (url === canonicalUrl) {
+          stream = new ReadableStream<Uint8Array>({
+            cancel(reason) {
+              cancelledReason = reason;
+            },
+          });
+          canonicalStarted.resolve();
+          return new Response(stream, {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url === customUrl) {
+          customCalls += 1;
+          return Response.json(provider(FLY_ISSUER).jwks);
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pending = verifier.verify(token);
+      await canonicalStarted.promise;
+      for (let attempt = 0; attempt < 10 && stream?.locked !== true; attempt += 1) {
+        await Promise.resolve();
+      }
+      expect(stream?.locked).toBe(true);
+      discoveryGate.resolve();
+      expect(await pending).toMatchObject({ status: 'verified', workload: 'fly-app' });
+      await Promise.resolve();
+      expect(customCalls).toBe(1);
+      expect(cancelledReason).toBeDefined();
+      expect(stream?.locked).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('aborts the speculative JWKS when discovery fails and reports the discovery stage', async () => {

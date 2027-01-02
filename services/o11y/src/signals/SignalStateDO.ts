@@ -9,7 +9,7 @@
  */
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
-import { and, count, eq, lt } from 'drizzle-orm';
+import { and, count, eq, inArray, lt, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 
@@ -30,6 +30,8 @@ import {
   planServedRouteSightings,
   refusalKeyRetentionCutoffMs,
   servedRouteRetentionCutoffMs,
+  type StoredRefusalKey,
+  type StoredServedRoute,
 } from './state-history';
 import {
   EXTRA_REFUSAL_SOURCE_IDS,
@@ -37,8 +39,10 @@ import {
   REFUSAL_SOURCE_BASELINE_ROW_IDS,
   type DeploymentRecord,
   type RefusalBaselineRecord,
+  type RefusalKeyRecord,
   type RefusalKeySighting,
   type RefusalSourceId,
+  type ServedRouteRecord,
   type ServedRouteSighting,
   type SignalBaselineRecord,
   type SignalStateSnapshot,
@@ -71,6 +75,37 @@ export {
 export const SIGNAL_RUN_LEASE_MS = 4 * 60 * 1000;
 const BASELINE_ROW_ID = REFUSAL_SOURCE_BASELINE_ROW_IDS[PRIMARY_REFUSAL_SOURCE_ID];
 const LEASE_ROW_ID = 1;
+
+/** Cloudflare Durable Object SQLite allows at most 100 bound parameters per statement. */
+const MAX_SQLITE_BOUND_PARAMS = 99;
+/** One bound key per history lookup. */
+export const HISTORY_READ_CHUNK_SIZE = MAX_SQLITE_BOUND_PARAMS;
+/** Four bound columns per served-route upsert row. */
+export const SERVED_ROUTE_WRITE_CHUNK_SIZE = Math.floor(MAX_SQLITE_BOUND_PARAMS / 4);
+/** Three bound columns per refusal-key upsert row. */
+export const REFUSAL_KEY_WRITE_CHUNK_SIZE = Math.floor(MAX_SQLITE_BOUND_PARAMS / 3);
+
+function chunked<T>(items: readonly T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < items.length; index += size) {
+    chunks.push(items.slice(index, index + size));
+  }
+  return chunks;
+}
+
+function distinctKeys(keys: readonly string[]): string[] {
+  return [...new Set(keys)];
+}
+
+export type SignalHistoryQuery = {
+  routeKeys?: readonly string[];
+  refusalKeys?: readonly string[];
+};
+
+export type SignalHistory = {
+  servedRoutes: ServedRouteRecord[];
+  refusalKeys: RefusalKeyRecord[];
+};
 
 export type SignalRunLease =
   | { status: 'acquired'; runId: string; expiresAtMs: number }
@@ -118,7 +153,7 @@ export class SignalStateDO extends DurableObject<Env> {
   static {
     // A pure read: it selects rows and writes nothing, so a replay returns the same snapshot.
     // The lease and commit methods stay unmarked: each replay would act on the lease again.
-    retryable(this.prototype.loadSignalState);
+    retryable(this.prototype.loadSignalState, this.prototype.loadSignalHistory);
   }
   /* oxlint-enable typescript/unbound-method */
 
@@ -160,7 +195,13 @@ export class SignalStateDO extends DurableObject<Env> {
       .run();
   }
 
-  loadSignalState(): SignalStateSnapshot {
+  /**
+   * Load the state snapshot. Callers that need route/refusal history pass no options (the full
+   * snapshot); a tick can skip the history tables and then fetch only the keys it needs once
+   * telemetry is available.
+   */
+  loadSignalState(options: { includeHistory?: boolean } = {}): SignalStateSnapshot {
+    const includeHistory = options.includeHistory !== false;
     const baselineRows = this.db.select().from(signalBaseline).all();
     const baseline = baselineRows.find(row => row.id === BASELINE_ROW_ID);
     const sourceBaselines: Partial<Record<RefusalSourceId, RefusalBaselineRecord>> = {};
@@ -199,20 +240,24 @@ export class SignalStateDO extends DurableObject<Env> {
             },
       ...(Object.keys(sourceBaselines).length === 0 ? {} : { sourceBaselines }),
       episodes,
-      servedRoutes: this.db
-        .select()
-        .from(signalServedRoutes)
-        .all()
-        .map(row => ({
-          routeKey: row.route_key,
-          firstSeenAtMs: row.first_seen_at_ms,
-          lastOkAtMs: row.last_ok_at_ms,
-        })),
-      refusalKeys: this.db
-        .select()
-        .from(signalRefusalKeys)
-        .all()
-        .map(row => ({ refusalKey: row.refusal_key, firstSeenAtMs: row.first_seen_at_ms })),
+      servedRoutes: includeHistory
+        ? this.db
+            .select()
+            .from(signalServedRoutes)
+            .all()
+            .map(row => ({
+              routeKey: row.route_key,
+              firstSeenAtMs: row.first_seen_at_ms,
+              lastOkAtMs: row.last_ok_at_ms,
+            }))
+        : [],
+      refusalKeys: includeHistory
+        ? this.db
+            .select()
+            .from(signalRefusalKeys)
+            .all()
+            .map(row => ({ refusalKey: row.refusal_key, firstSeenAtMs: row.first_seen_at_ms }))
+        : [],
       deployments: this.db
         .select()
         .from(signalDeployments)
@@ -224,6 +269,41 @@ export class SignalStateDO extends DurableObject<Env> {
           priorDeploymentId: row.prior_deployment_id,
         })),
     };
+  }
+
+  /**
+   * Fetch stored history rows only for the distinct keys telemetry actually needs, in bounded
+   * IN-query chunks. Empty key lists issue no query at all.
+   */
+  loadSignalHistory(query: SignalHistoryQuery = {}): SignalHistory {
+    const servedRoutes: ServedRouteRecord[] = [];
+    for (const keys of chunked(distinctKeys(query.routeKeys ?? []), HISTORY_READ_CHUNK_SIZE)) {
+      const rows = this.db
+        .select({
+          routeKey: signalServedRoutes.route_key,
+          firstSeenAtMs: signalServedRoutes.first_seen_at_ms,
+          lastOkAtMs: signalServedRoutes.last_ok_at_ms,
+        })
+        .from(signalServedRoutes)
+        .where(inArray(signalServedRoutes.route_key, keys))
+        .all();
+      servedRoutes.push(...rows);
+    }
+
+    const refusalKeys: RefusalKeyRecord[] = [];
+    for (const keys of chunked(distinctKeys(query.refusalKeys ?? []), HISTORY_READ_CHUNK_SIZE)) {
+      const rows = this.db
+        .select({
+          refusalKey: signalRefusalKeys.refusal_key,
+          firstSeenAtMs: signalRefusalKeys.first_seen_at_ms,
+        })
+        .from(signalRefusalKeys)
+        .where(inArray(signalRefusalKeys.refusal_key, keys))
+        .all();
+      refusalKeys.push(...rows);
+    }
+
+    return { servedRoutes, refusalKeys };
   }
 
   /**
@@ -350,88 +430,104 @@ export class SignalStateDO extends DurableObject<Env> {
     console.warn(JSON.stringify({ event: 'o11y.signal.history_keys_dropped', history, dropped }));
   }
 
+  private loadStoredServedRoutes(keys: readonly string[]): Map<string, StoredServedRoute> {
+    const stored = new Map<string, StoredServedRoute>();
+    for (const chunk of chunked(keys, HISTORY_READ_CHUNK_SIZE)) {
+      const rows = this.db
+        .select()
+        .from(signalServedRoutes)
+        .where(inArray(signalServedRoutes.route_key, chunk))
+        .all();
+      for (const row of rows) {
+        stored.set(row.route_key, {
+          firstSeenAtMs: row.first_seen_at_ms,
+          lastSeenAtMs: row.last_seen_at_ms,
+          lastOkAtMs: row.last_ok_at_ms,
+        });
+      }
+    }
+    return stored;
+  }
+
+  private loadStoredRefusalKeys(keys: readonly string[]): Map<string, StoredRefusalKey> {
+    const stored = new Map<string, StoredRefusalKey>();
+    for (const chunk of chunked(keys, HISTORY_READ_CHUNK_SIZE)) {
+      const rows = this.db
+        .select()
+        .from(signalRefusalKeys)
+        .where(inArray(signalRefusalKeys.refusal_key, chunk))
+        .all();
+      for (const row of rows) {
+        stored.set(row.refusal_key, {
+          firstSeenAtMs: row.first_seen_at_ms,
+          lastSeenAtMs: row.last_seen_at_ms,
+        });
+      }
+    }
+    return stored;
+  }
+
   private applyServedSightings(sightings: readonly ServedRouteSighting[]): void {
+    if (sightings.length === 0) return;
+    const stored = this.loadStoredServedRoutes(
+      distinctKeys(sightings.map(sighting => sighting.routeKey))
+    );
     const { writes, dropped } = planServedRouteSightings({
       sightings,
       storedCount: this.historyKeyCount(signalServedRoutes),
-      getStored: routeKey => {
-        const stored = this.db
-          .select()
-          .from(signalServedRoutes)
-          .where(eq(signalServedRoutes.route_key, routeKey))
-          .get();
-        return stored === undefined
-          ? undefined
-          : {
-              firstSeenAtMs: stored.first_seen_at_ms,
-              lastSeenAtMs: stored.last_seen_at_ms,
-              lastOkAtMs: stored.last_ok_at_ms,
-            };
-      },
+      getStored: routeKey => stored.get(routeKey),
     });
-    for (const write of writes) {
-      if (write.action === 'insert') {
-        this.db
-          .insert(signalServedRoutes)
-          .values({
+    for (const chunk of chunked(writes, SERVED_ROUTE_WRITE_CHUNK_SIZE)) {
+      this.db
+        .insert(signalServedRoutes)
+        .values(
+          chunk.map(write => ({
             route_key: write.routeKey,
             first_seen_at_ms: write.firstSeenAtMs,
             last_seen_at_ms: write.lastSeenAtMs,
             last_ok_at_ms: write.lastOkAtMs,
-          })
-          .run();
-        continue;
-      }
-      this.db
-        .update(signalServedRoutes)
-        .set({
-          first_seen_at_ms: write.firstSeenAtMs,
-          last_seen_at_ms: write.lastSeenAtMs,
-          last_ok_at_ms: write.lastOkAtMs,
+          }))
+        )
+        .onConflictDoUpdate({
+          target: signalServedRoutes.route_key,
+          set: {
+            first_seen_at_ms: sql`excluded.first_seen_at_ms`,
+            last_seen_at_ms: sql`excluded.last_seen_at_ms`,
+            last_ok_at_ms: sql`excluded.last_ok_at_ms`,
+          },
         })
-        .where(eq(signalServedRoutes.route_key, write.routeKey))
         .run();
     }
     this.logDroppedKeys('served_routes', dropped);
   }
 
   private applyRefusalSightings(sightings: readonly RefusalKeySighting[]): void {
+    if (sightings.length === 0) return;
+    const stored = this.loadStoredRefusalKeys(
+      distinctKeys(sightings.map(sighting => sighting.refusalKey))
+    );
     const { writes, dropped } = planRefusalKeySightings({
       sightings,
       storedCount: this.historyKeyCount(signalRefusalKeys),
-      getStored: refusalKey => {
-        const stored = this.db
-          .select()
-          .from(signalRefusalKeys)
-          .where(eq(signalRefusalKeys.refusal_key, refusalKey))
-          .get();
-        return stored === undefined
-          ? undefined
-          : {
-              firstSeenAtMs: stored.first_seen_at_ms,
-              lastSeenAtMs: stored.last_seen_at_ms,
-            };
-      },
+      getStored: refusalKey => stored.get(refusalKey),
     });
-    for (const write of writes) {
-      if (write.action === 'insert') {
-        this.db
-          .insert(signalRefusalKeys)
-          .values({
+    for (const chunk of chunked(writes, REFUSAL_KEY_WRITE_CHUNK_SIZE)) {
+      this.db
+        .insert(signalRefusalKeys)
+        .values(
+          chunk.map(write => ({
             refusal_key: write.refusalKey,
             first_seen_at_ms: write.firstSeenAtMs,
             last_seen_at_ms: write.lastSeenAtMs,
-          })
-          .run();
-        continue;
-      }
-      this.db
-        .update(signalRefusalKeys)
-        .set({
-          first_seen_at_ms: write.firstSeenAtMs,
-          last_seen_at_ms: write.lastSeenAtMs,
+          }))
+        )
+        .onConflictDoUpdate({
+          target: signalRefusalKeys.refusal_key,
+          set: {
+            first_seen_at_ms: sql`excluded.first_seen_at_ms`,
+            last_seen_at_ms: sql`excluded.last_seen_at_ms`,
+          },
         })
-        .where(eq(signalRefusalKeys.refusal_key, write.refusalKey))
         .run();
     }
     this.logDroppedKeys('refusal_keys', dropped);

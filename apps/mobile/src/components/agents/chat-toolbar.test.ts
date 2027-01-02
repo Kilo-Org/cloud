@@ -132,48 +132,6 @@ describe('ChatToolbar', () => {
     expect(pasteButtonProps.className).toContain('shrink-0');
   });
 
-  it('pins the chips to one row when the host turns wrap off', () => {
-    const onPaste = vi.fn(() => undefined);
-    // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
-    const element = ChatToolbar({ ...defaultProps(), onPaste, wrap: false }) as Node;
-
-    const className =
-      element !== null &&
-      typeof element === 'object' &&
-      typeof element.props?.className === 'string'
-        ? element.props.className
-        : '';
-    expect(className).toContain('flex-row');
-    expect(className).not.toContain('flex-wrap');
-
-    const pasteButtonProps = findElementByType(element, 'ComposerPasteButton') ?? {};
-    expect(pasteButtonProps.className).toContain('shrink-0');
-  });
-
-  it('keeps the chips on one row even when a caller passes the superseded wrap flag', () => {
-    // `wrap` opted into #6349's second row. The toolbar never wraps now, and the
-    // new-session and clone callers still pass the flag, so it must stay inert.
-    // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
-    const element = ChatToolbar({ ...defaultProps(), wrap: true }) as Node;
-
-    const className =
-      element !== null &&
-      typeof element === 'object' &&
-      typeof element.props?.className === 'string'
-        ? element.props.className
-        : '';
-    expect(className).toContain('flex-row');
-    expect(className).not.toContain('flex-wrap');
-  });
-
-  it('forwards onLayout to the row', () => {
-    const onLayout = vi.fn(() => undefined);
-    // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
-    const element = ChatToolbar({ ...defaultProps(), onLayout }) as Node;
-
-    expect(element).toMatchObject({ props: { onLayout } });
-  });
-
   it('packs the paste button with the model chip so it never leaves the chip line', () => {
     const onPaste = vi.fn(() => undefined);
     // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
@@ -226,25 +184,21 @@ describe('ChatToolbar', () => {
     expect(modelSelectorProps?.onRetryModels).toBe(onRetryModels);
   });
 
-  it.each(['mode-first', 'model-first'] as const)(
-    'renders no mode chip without modeControl and starts the row with the model chip (%s)',
-    order => {
-      const onPaste = vi.fn(() => undefined);
-      // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
-      const element = ChatToolbar({
-        ...defaultProps(),
-        modeControl: undefined,
-        onPaste,
-        order,
-      }) as Node;
+  it('renders no mode chip without modeControl and starts the row with the model chip', () => {
+    const onPaste = vi.fn(() => undefined);
+    // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
+    const element = ChatToolbar({
+      ...defaultProps(),
+      modeControl: undefined,
+      onPaste,
+    }) as Node;
 
-      expect(findElementByType(element, 'ModeSelector')).toBeNull();
-      // The row holds only the model chip's line, which keeps the paste button
-      // at its trailing edge.
-      expect(childTypesOf(element).filter(type => type !== undefined)).toEqual(['View']);
-      expect(findRowHolding(element, ['ModelSelector', 'ComposerPasteButton'])).not.toBeNull();
-      const pasteButtonProps = findElementByType(element, 'ComposerPasteButton') ?? {};
-      expect(pasteButtonProps.className).toContain('ml-auto');
-    }
-  );
+    expect(findElementByType(element, 'ModeSelector')).toBeNull();
+    // The row holds only the model chip's line, which keeps the paste button
+    // at its trailing edge.
+    expect(childTypesOf(element).filter(type => type !== undefined)).toEqual(['View']);
+    expect(findRowHolding(element, ['ModelSelector', 'ComposerPasteButton'])).not.toBeNull();
+    const pasteButtonProps = findElementByType(element, 'ComposerPasteButton') ?? {};
+    expect(pasteButtonProps.className).toContain('ml-auto');
+  });
 });

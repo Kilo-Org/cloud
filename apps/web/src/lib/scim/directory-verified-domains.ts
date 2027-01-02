@@ -72,7 +72,9 @@ export function dnsVerifiedDomains(organization: Organization): string[] {
  * `?? []` because the SDK types `domains` as present but other readers in this
  * repo do not trust that (`organization-sso-router.ts:150,158,182`).
  */
-export function verifiedDomainsOf(organization: Organization): string[] {
+export function verifiedDomainsOf(organization: {
+  domains?: readonly { state: string; domain: string }[];
+}): string[] {
   return (organization.domains ?? [])
     .filter(domain => domain.state === 'verified')
     .map(domain => canonicalVerifiedDomain(domain.domain))

@@ -58,3 +58,14 @@ async function parseLabelBinding() {
 async function parseAwaitedBody() {
   return JSON.parse((await readBody()).toString('utf8')); // reported-buffer
 }
+
+declare function parseSchema(value: unknown): unknown;
+declare function readStatus(): number;
+export const schemaWrapped = parseSchema(JSON.parse(new TextDecoder().decode(bytes))); // reported
+const branchText = new TextDecoder().decode(bytes);
+let conditionallyParsed: unknown;
+if (readStatus() === 404) {
+  conditionallyParsed = JSON.parse(branchText); // reported
+}
+export const conditionalParse = conditionallyParsed;
+export const unknownAssertion = JSON.parse(new TextDecoder().decode(bytes)) as unknown; // reported

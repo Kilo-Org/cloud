@@ -27,6 +27,7 @@ import { modelValidationAudience } from './model-validation-audience.js';
 import { currentTraceContext, traceHeaders, traceLogFields } from './trace.js';
 import { dispatchedKilocodeModelId } from './persistence/model-utils.js';
 import type { PersistenceEnv } from './persistence/types.js';
+import { providerBaseUrlEncodedInToken } from './kilo/kilo-targets.js';
 
 const MODEL_VALIDATION_TIMEOUT_MS = 5_000;
 const MODEL_VALIDATION_DEADLINE_MS = MODEL_VALIDATION_TIMEOUT_MS;
@@ -594,19 +595,8 @@ export function buildKiloOverrideValidationUrl(
   return `${modelsBaseUrl}/models/validate`;
 }
 
-function catalogBaseUrlEncodedInToken(token: string | undefined): string | undefined {
-  if (!token) return undefined;
-  const match = token.match(/^(https?:\/\/[^:]+(?::\d+)?(?:\/[^:]*)?):/);
-  if (!match) return undefined;
-  try {
-    return new URL(match[1]).toString().replace(/\/+$/, '');
-  } catch {
-    return undefined;
-  }
-}
-
 function tokenWithoutCatalogBase(token: string): string {
-  const encodedBase = catalogBaseUrlEncodedInToken(token);
+  const encodedBase = providerBaseUrlEncodedInToken(token);
   return encodedBase ? token.slice(token.lastIndexOf(':') + 1) : token;
 }
 
@@ -619,10 +609,8 @@ async function attestCatalogContext(
   ctx?: SecretsExecutionContext
 ): Promise<void> {
   if (!context.token) return;
-  const encodedBase = catalogBaseUrlEncodedInToken(context.token);
-  const token = encodedBase
-    ? context.token.slice(context.token.lastIndexOf(':') + 1)
-    : context.token;
+  const encodedBase = providerBaseUrlEncodedInToken(context.token);
+  const token = tokenWithoutCatalogBase(context.token);
   if (!hasRuntimeAuthorizationClaim(jwt.decode(token))) return;
   context.runtimeCredential = true;
   const deny = () =>
@@ -667,7 +655,7 @@ export async function assertKiloModelAvailable(
   const publicOfficialUrl = context.organizationId
     ? officialValidationUrl(input.env, undefined)
     : officialUrl;
-  const tokenSelectedBaseUrl = catalogBaseUrlEncodedInToken(context.token);
+  const tokenSelectedBaseUrl = providerBaseUrlEncodedInToken(context.token);
   let source: 'official' | 'override' = 'official';
   let selectedUrl = officialUrl;
   if (tokenSelectedBaseUrl) {

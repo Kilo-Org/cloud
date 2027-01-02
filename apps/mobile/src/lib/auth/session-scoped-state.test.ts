@@ -194,7 +194,7 @@ import {
   writeSession,
 } from '@/lib/ssh/session/session-store';
 import { trackInFlightConnect, waitForSshClear } from '@/lib/ssh/session/native-teardown';
-import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
+import { SSH_SESSION_OWNER_KEY, SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY } from '@/lib/storage-keys';
 import {
   clearSessionScopedState,
   clearSystemSearchIndexOnSignedOutLaunch,
@@ -315,6 +315,8 @@ const mocks = vi.hoisted(() => ({
   clearLastRoute: vi.fn(),
   waitForLastRouteClear: vi.fn<() => Promise<void>>(),
   notifyArtifactsChanged: vi.fn(),
+  setArtifactsProviderFenced: vi.fn(),
+  isArtifactsProviderFenced: vi.fn<() => boolean>(),
   reapTempFiles: vi.fn(),
   resetArtifactMirrorSyncState: vi.fn(),
 }));
@@ -405,6 +407,8 @@ vi.mock('@/lib/last-route', () => ({
 }));
 vi.mock('@/lib/artifacts/artifact-provider-native', () => ({
   notifyArtifactsChanged: mocks.notifyArtifactsChanged,
+  setArtifactsProviderFenced: mocks.setArtifactsProviderFenced,
+  isArtifactsProviderFenced: mocks.isArtifactsProviderFenced,
 }));
 // The engine's memo reset is observed through this spy; its own suite covers
 // what the reset does to a later run.
@@ -465,6 +469,7 @@ beforeEach(async () => {
   mocks.waitForTrustedImageHostsClear.mockResolvedValue(undefined);
   mocks.waitForLastOpenedSessionClear.mockResolvedValue(undefined);
   mocks.waitForLastRouteClear.mockResolvedValue(undefined);
+  mocks.isArtifactsProviderFenced.mockReturnValue(false);
   fakeFs.deleted.length = 0;
   fakeFs.state.rootExists = true;
   fakeFs.state.cacheDirs.clear();
@@ -782,6 +787,17 @@ describe('clearSessionScopedState', () => {
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
   });
 
+  it('drops the stored system search organization evidence', async () => {
+    secureStoreMock.items.set(
+      SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY,
+      JSON.stringify({ version: 1, organizations: ['org-1'] })
+    );
+
+    await clearSessionScopedState();
+
+    expect(secureStoreMock.items.has(SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY)).toBe(false);
+  });
+
   it('drops the OS launcher surfaces and the durable last-session records', () => {
     // The shortcuts/tile labels and the two records belong to the account that
     // wrote them, and both boundaries drop them with the other account-scoped
@@ -953,6 +969,19 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     // Siri for the whole signed-out window.
     clearSystemSearchIndexOnSignedOutLaunch();
     expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-runs the stored system search organization evidence delete for the signed-out launch', async () => {
+    secureStoreMock.items.set(
+      SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY,
+      JSON.stringify({ version: 1, organizations: ['org-1'] })
+    );
+
+    clearSystemSearchIndexOnSignedOutLaunch();
+
+    await vi.waitFor(() => {
+      expect(secureStoreMock.items.has(SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY)).toBe(false);
+    });
   });
 
   it('re-runs the OS launcher-surface clear for the signed-out launch', () => {

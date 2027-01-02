@@ -1155,6 +1155,336 @@ describe('bounded blob cleanup', () => {
     cache.invalidate();
     expect(cache.read(2_010)).toBeUndefined();
   });
+
+  it('batches a full cleanup page into one blob update and one delete returning', async () => {
+    const { stub } = await fixture();
+    const now = 1_000_000_000;
+    const cutoff = now - blobOps.SWEEP_MARGIN_MS;
+    const expired = Array.from({ length: blobOps.CLEANUP_ITEMS }, (_, index) => ({
+      hash: (index + 1).toString(16).padStart(64, '0'),
+      attempt: `attempt-${index}`,
+      bytes: index % 5 === 0 ? 0 : index + 1,
+      state: (index % 3 === 0 ? 'pending' : index % 3 === 1 ? 'unreferenced' : 'cleaning') as
+        | 'pending'
+        | 'unreferenced'
+        | 'cleaning',
+      deadline: index === blobOps.CLEANUP_ITEMS - 1 ? cutoff : cutoff - 1000 + index,
+      created_at: 0,
+    }));
+    const readyExpired = {
+      hash: `${'f'.repeat(63)}1`,
+      attempt: 'ready-expired',
+      bytes: 999,
+      state: 'ready' as const,
+      deadline: cutoff - 5000,
+      created_at: 0,
+    };
+    const futurePending = {
+      hash: `${'f'.repeat(63)}2`,
+      attempt: 'future-pending',
+      bytes: 888,
+      state: 'pending' as const,
+      deadline: cutoff + 1,
+      created_at: 0,
+    };
+    const totalBytes = expired.reduce((sum, row) => sum + row.bytes, 0);
+    const cache = new blobOps.BlobCountCache();
+    cache.seed(expired.length + 2, now);
+    const outcome = await runInDurableObject(stub, (_instance, state) => {
+      const db = drizzle(state.storage);
+      const mutations: { query: string; bindings: unknown[] }[] = [];
+      const originalExec = state.storage.sql.exec.bind(state.storage.sql);
+      const execSpy = vi.spyOn(state.storage.sql, 'exec').mockImplementation(((
+        query: string,
+        ...bindings: unknown[]
+      ) => {
+        if (/\b(?:update|delete)\s+(?:from\s+)?"?blobs"?\b/i.test(query)) {
+          mutations.push({ query, bindings });
+        }
+        return originalExec(query, ...bindings);
+      }) as typeof state.storage.sql.exec);
+      try {
+        const empty = state.storage.transactionSync(() => {
+          const meta = sessionOps.load(db)!;
+          const claimed = blobOps.claim(db, meta, now);
+          blobOps.finish(db, claimed, now, cache);
+          return claimed;
+        });
+        expect(empty).toEqual([]);
+        expect(mutations).toEqual([]);
+        state.storage.transactionSync(() => {
+          for (const row of [...expired, readyExpired, futurePending]) {
+            db.insert(blobs).values(row).run();
+          }
+          db.update(session)
+            .set({ blob_bytes: totalBytes })
+            .where(eq(session.key, sessionOps.KEY))
+            .run();
+        });
+        const claimed = state.storage.transactionSync(() => {
+          const meta = sessionOps.load(db)!;
+          const claims = blobOps.claim(db, meta, now);
+          blobOps.finish(db, claims, now, cache);
+          return claims;
+        });
+        return {
+          claimed: claimed.map(({ hash, attempt }) => ({ hash, attempt })),
+          remaining: db
+            .select()
+            .from(blobs)
+            .all()
+            .map(row => ({ hash: row.hash, attempt: row.attempt, state: row.state }))
+            .sort((left, right) => left.hash.localeCompare(right.hash)),
+          blobBytes: sessionOps.load(db)!.blob_bytes,
+          cached: cache.read(now),
+          mutations,
+        };
+      } finally {
+        execSpy.mockRestore();
+      }
+    });
+
+    expect(outcome.claimed).toEqual(expired.map(({ hash, attempt }) => ({ hash, attempt })));
+    expect(outcome.remaining).toEqual(
+      [readyExpired, futurePending]
+        .map(({ hash, attempt, state }) => ({ hash, attempt, state }))
+        .sort((left, right) => left.hash.localeCompare(right.hash))
+    );
+    expect(outcome.blobBytes).toBe(0);
+    expect(outcome.cached).toBe(2);
+    const updates = outcome.mutations.filter(mutation =>
+      mutation.query.trimStart().toLowerCase().startsWith('update')
+    );
+    const deletes = outcome.mutations.filter(mutation =>
+      mutation.query.trimStart().toLowerCase().startsWith('delete')
+    );
+    expect(updates).toHaveLength(1);
+    expect(deletes).toHaveLength(1);
+    expect(outcome.mutations).toHaveLength(2);
+    for (const mutation of outcome.mutations) {
+      expect(mutation.bindings.length).toBeGreaterThan(0);
+      expect(mutation.bindings.length).toBeLessThanOrEqual(100);
+    }
+  });
+
+  it('drains single and multi-page cleanup with one update and delete per nonempty page', async () => {
+    const { stub } = await fixture();
+    const now = 2_000_000_000;
+    const cutoff = now - blobOps.SWEEP_MARGIN_MS;
+    const total = blobOps.CLEANUP_ITEMS + 1;
+    const rows = Array.from({ length: total }, (_, index) => ({
+      hash: (index + 1).toString(16).padStart(64, '0'),
+      attempt: `page-${index}`,
+      bytes: index % 4 === 0 ? 0 : index + 1,
+      state: 'pending' as const,
+      deadline: cutoff - index,
+      created_at: 0,
+    }));
+    const totalBytes = rows.reduce((sum, row) => sum + row.bytes, 0);
+    const cache = new blobOps.BlobCountCache();
+    cache.seed(total, now);
+    const outcome = await runInDurableObject(stub, (_instance, state) => {
+      const db = drizzle(state.storage);
+      const mutations: { query: string; bindings: unknown[] }[] = [];
+      const originalExec = state.storage.sql.exec.bind(state.storage.sql);
+      const execSpy = vi.spyOn(state.storage.sql, 'exec').mockImplementation(((
+        query: string,
+        ...bindings: unknown[]
+      ) => {
+        if (/\b(?:update|delete)\s+(?:from\s+)?"?blobs"?\b/i.test(query)) {
+          mutations.push({ query, bindings });
+        }
+        return originalExec(query, ...bindings);
+      }) as typeof state.storage.sql.exec);
+      try {
+        state.storage.transactionSync(() => {
+          for (const row of rows) db.insert(blobs).values(row).run();
+          db.update(session)
+            .set({ blob_bytes: totalBytes })
+            .where(eq(session.key, sessionOps.KEY))
+            .run();
+        });
+        const pages: number[] = [];
+        for (;;) {
+          const claimed = state.storage.transactionSync(() => {
+            const meta = sessionOps.load(db)!;
+            return blobOps.claim(db, meta, now);
+          });
+          pages.push(claimed.length);
+          if (claimed.length === 0) break;
+          state.storage.transactionSync(() => blobOps.finish(db, claimed, now, cache));
+        }
+        return {
+          pages,
+          remaining: db.select().from(blobs).all().length,
+          blobBytes: sessionOps.load(db)!.blob_bytes,
+          cached: cache.read(now),
+          mutations,
+        };
+      } finally {
+        execSpy.mockRestore();
+      }
+    });
+
+    expect(outcome.pages).toEqual([blobOps.CLEANUP_ITEMS, 1, 0]);
+    expect(outcome.remaining).toBe(0);
+    expect(outcome.blobBytes).toBe(0);
+    expect(outcome.cached).toBe(0);
+    expect(outcome.mutations).toHaveLength(4);
+    expect(
+      outcome.mutations.filter(mutation =>
+        mutation.query.trimStart().toLowerCase().startsWith('update')
+      )
+    ).toHaveLength(2);
+    expect(
+      outcome.mutations.filter(mutation =>
+        mutation.query.trimStart().toLowerCase().startsWith('delete')
+      )
+    ).toHaveLength(2);
+    for (const mutation of outcome.mutations) {
+      expect(mutation.bindings.length).toBeGreaterThan(0);
+      expect(mutation.bindings.length).toBeLessThanOrEqual(100);
+    }
+  });
+
+  it('finishes only exact cleaning attempt pairs and keeps tombstoned session counters', async () => {
+    const { stub } = await fixture();
+    const now = 3_000_000_000;
+    const rows = [
+      {
+        hash: 'a'.repeat(64),
+        attempt: 'a1',
+        bytes: 5,
+        state: 'cleaning' as const,
+        deadline: 0,
+        created_at: 0,
+      },
+      {
+        hash: 'a'.repeat(64),
+        attempt: 'a2',
+        bytes: 7,
+        state: 'cleaning' as const,
+        deadline: 0,
+        created_at: 0,
+      },
+      {
+        hash: 'b'.repeat(64),
+        attempt: 'b1',
+        bytes: 11,
+        state: 'cleaning' as const,
+        deadline: 0,
+        created_at: 0,
+      },
+      {
+        hash: 'b'.repeat(64),
+        attempt: 'b2',
+        bytes: 13,
+        state: 'pending' as const,
+        deadline: 0,
+        created_at: 0,
+      },
+      {
+        hash: 'c'.repeat(64),
+        attempt: 'c1',
+        bytes: 17,
+        state: 'ready' as const,
+        deadline: 0,
+        created_at: 0,
+      },
+    ];
+    const cache = new blobOps.BlobCountCache();
+    cache.seed(5, now);
+    const outcome = await runInDurableObject(stub, (_instance, state) => {
+      const db = drizzle(state.storage);
+      return state.storage.transactionSync(() => {
+        db.insert(blobs).values(rows).run();
+        db.update(session).set({ blob_bytes: 23 }).where(eq(session.key, sessionOps.KEY)).run();
+        blobOps.finish(
+          db,
+          [
+            { hash: rows[0].hash, attempt: rows[2].attempt, key: 'cross-a' },
+            { hash: rows[2].hash, attempt: rows[0].attempt, key: 'cross-b' },
+            { hash: rows[3].hash, attempt: rows[3].attempt, key: 'non-cleaning-pending' },
+            { hash: rows[4].hash, attempt: rows[4].attempt, key: 'non-cleaning-ready' },
+            { hash: rows[0].hash, attempt: 'stale-attempt', key: 'stale' },
+          ],
+          now,
+          cache
+        );
+        const afterRejected = {
+          rows: db.select().from(blobs).all().length,
+          blobBytes: sessionOps.load(db)!.blob_bytes,
+          cached: cache.read(now),
+        };
+        blobOps.finish(
+          db,
+          [
+            { hash: rows[0].hash, attempt: rows[0].attempt, key: 'a1' },
+            { hash: rows[0].hash, attempt: rows[0].attempt, key: 'a1-duplicate' },
+            { hash: rows[0].hash, attempt: rows[1].attempt, key: 'a2' },
+            { hash: rows[2].hash, attempt: rows[2].attempt, key: 'b1' },
+            { hash: rows[2].hash, attempt: rows[2].attempt, key: 'b1-duplicate' },
+          ],
+          now,
+          cache
+        );
+        const afterFinish = {
+          remaining: db
+            .select()
+            .from(blobs)
+            .all()
+            .map(row => ({ hash: row.hash, attempt: row.attempt, state: row.state }))
+            .sort((left, right) =>
+              `${left.hash}/${left.attempt}`.localeCompare(`${right.hash}/${right.attempt}`)
+            ),
+          blobBytes: sessionOps.load(db)!.blob_bytes,
+          cached: cache.read(now),
+        };
+        const deleted = {
+          hash: 'd'.repeat(64),
+          attempt: 'd1',
+          bytes: 19,
+          state: 'cleaning' as const,
+          deadline: 0,
+          created_at: 0,
+        };
+        db.insert(blobs).values(deleted).run();
+        db.update(session)
+          .set({ blob_bytes: 19, deleted_at: now })
+          .where(eq(session.key, sessionOps.KEY))
+          .run();
+        cache.seed(3, now);
+        blobOps.finish(
+          db,
+          [{ hash: deleted.hash, attempt: deleted.attempt, key: 'd1' }],
+          now,
+          cache
+        );
+        return {
+          afterRejected,
+          afterFinish,
+          tombstoned: {
+            rows: db.select().from(blobs).all().length,
+            blobBytes: sessionOps.load(db)!.blob_bytes,
+            cached: cache.read(now),
+          },
+        };
+      });
+    });
+
+    expect(outcome.afterRejected).toEqual({ rows: 5, blobBytes: 23, cached: 5 });
+    expect(outcome.afterFinish).toEqual({
+      remaining: [
+        { hash: rows[3].hash, attempt: rows[3].attempt, state: 'pending' },
+        { hash: rows[4].hash, attempt: rows[4].attempt, state: 'ready' },
+      ].sort((left, right) =>
+        `${left.hash}/${left.attempt}`.localeCompare(`${right.hash}/${right.attempt}`)
+      ),
+      blobBytes: 0,
+      cached: 2,
+    });
+    expect(outcome.tombstoned).toEqual({ rows: 2, blobBytes: 19, cached: 2 });
+  });
 });
 
 describe('unreferenced blob grace period', () => {
@@ -1370,6 +1700,11 @@ it('retains R2 cleanup backoff across mutations and early alarm invocations', as
     };
   });
   expect(await runDurableObjectAlarm(stub)).toBe(true);
+  await runInDurableObject(stub, (_instance, state) => {
+    const db = drizzle(state.storage);
+    expect(db.select().from(blobs).get()?.state).toBe('cleaning');
+    expect(sessionOps.load(db)!.blob_bytes).toBe(upload.bytes.byteLength);
+  });
   const retryAt = await runInDurableObject(stub, (_instance, state) =>
     state.storage.get<number>('purgeRetryAt')
   );

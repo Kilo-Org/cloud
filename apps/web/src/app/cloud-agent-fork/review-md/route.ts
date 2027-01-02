@@ -232,19 +232,13 @@ export async function POST(request: NextRequest) {
           : caller.personalReviewAgent.listGitHubRepositories({ forceRefresh });
 
     const cachedRepositoryList = await listRepositories(false);
-    let allowedRepoFullNames = buildAllowedRepositoryFullNames(
-      cachedRepositoryList.repositories,
-      []
-    );
+    let allowedRepoFullNames = buildAllowedRepositoryFullNames(cachedRepositoryList.repositories);
     if (!allowedRepoFullNames.has(repo)) {
       if (!cachedRepositoryList.integrationInstalled) {
         return redirectToError(organizationId, 'repository_not_allowed', 303);
       }
       const refreshedRepositoryList = await listRepositories(true);
-      allowedRepoFullNames = buildAllowedRepositoryFullNames(
-        refreshedRepositoryList.repositories,
-        []
-      );
+      allowedRepoFullNames = buildAllowedRepositoryFullNames(refreshedRepositoryList.repositories);
       if (!allowedRepoFullNames.has(repo)) {
         return redirectToError(organizationId, 'repository_not_allowed', 303);
       }

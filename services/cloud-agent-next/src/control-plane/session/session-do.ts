@@ -429,6 +429,7 @@ import {
   parseMessageSettlement,
   serializeMessageSettlement,
   withMessageSettlements,
+  type ControlPlaneReportFacts,
   type MessageSettlement,
 } from './message-settlement.js';
 import { setupCommandLabel } from './setup-command-label.js';
@@ -473,11 +474,7 @@ import type {
 import { isTerminalSessionEligible } from '../../terminal/access.js';
 import type { ListPreviewServicesOutput } from '../../shared/preview-services.js';
 import { readWorktreeChildSessions } from './worktree-child-sessions.js';
-import {
-  buildControlPlaneMessageReport,
-  reportAnchorForQueue,
-  type ControlPlaneReportFacts,
-} from './reports.js';
+import { buildControlPlaneMessageReport, reportAnchorForQueue } from './reports.js';
 import { computeAccountLimitCodeEnabled } from '../../telemetry/control-plane-failure.js';
 import {
   logOrganizationUnavailableCause,
@@ -1217,6 +1214,18 @@ function unavailableStatusSnapshot(): SandboxStatusSnapshot {
     estimatedSleepAt: null,
   };
 }
+
+export type SessionRuntimeAuthorizationStatus = {
+  state: 'legacy' | 'active' | 'expired' | 'revoked';
+  id?: string;
+  /** The workspace whose Cloud Agent authority a user send in this chat may renew. */
+  workspaceSessionId?: string;
+};
+
+export type ContinuationPreflight = {
+  metadata: SessionMetadata | null;
+  runtimeAuthorization: SessionRuntimeAuthorizationStatus;
+};
 
 export class SandboxSessionV2 extends DurableObject<Env> {
   static {
@@ -6966,19 +6975,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return { type: 'found', result };
   }
 
-  /**
-   * Stored runtime-authorization status (legacy `getRuntimeAuthorizationStatus`
-   * plus the recovery-state read). One authoritative 4-state read over the
-   * persisted authorization: `legacy`/`active` need no recovery, `expired`
-   * carries the id the Worker needs to mint a replacement, `revoked` is denied.
-   */
-  async getRuntimeAuthorizationStatus(): Promise<{
-    state: 'legacy' | 'active' | 'expired' | 'revoked';
-    id?: string;
-    /** The workspace whose Cloud Agent authority a user send in this chat may renew. */
-    workspaceSessionId?: string;
-  }> {
-    await this.initialized;
+  private async readRuntimeAuthorizationStatus(): Promise<SessionRuntimeAuthorizationStatus> {
     const custody = await this.readUtsRuntimeDelegation();
     if (custody) {
       return {
@@ -7005,6 +7002,28 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         ? workspaceSessionIdForMetadata(this.metadata)
         : undefined;
     return workspaceSessionId === undefined ? status : { ...status, workspaceSessionId };
+  }
+
+  /**
+   * Stored runtime-authorization status (legacy `getRuntimeAuthorizationStatus`
+   * plus the recovery-state read). One authoritative 4-state read over the
+   * persisted authorization: `legacy`/`active` need no recovery, `expired`
+   * carries the id the Worker needs to mint a replacement, `revoked` is denied.
+   */
+  async getRuntimeAuthorizationStatus(): Promise<SessionRuntimeAuthorizationStatus> {
+    await this.initialized;
+    return await this.readRuntimeAuthorizationStatus();
+  }
+
+  /**
+   * One read-only RPC returning both the grouped metadata and the stored
+   * runtime-authorization status for continuation preflight.
+   */
+  async getContinuationPreflight(): Promise<ContinuationPreflight> {
+    await this.initialized;
+    const metadata = this.metadataSnapshot();
+    const runtimeAuthorization = await this.readRuntimeAuthorizationStatus();
+    return { metadata, runtimeAuthorization };
   }
 
   /**

@@ -23,6 +23,7 @@ import { RenameModal } from '@/components/rename-modal';
 import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
 import { requestA11yFocus } from '@/lib/a11y/announce';
+import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { SESSION_TRANSCRIPT_STALE_TIME_MS } from '@/lib/agent-session-cache';
 import { useModalSurfaceHold } from '@/lib/modal-surface-veil';
 import { useTRPC } from '@/lib/trpc';
@@ -30,6 +31,7 @@ import { useTRPC } from '@/lib/trpc';
 import { SessionPreviewActionPanel } from './session-preview-action-panel';
 import { SessionPreviewHeaderMeta } from './session-preview-header';
 import {
+  clearSessionPreviewStore,
   closeSessionPreviewStore,
   getSessionPreviewOpenEpoch,
   getSessionPreviewSnapshot,
@@ -76,8 +78,14 @@ const EMPTY_MESSAGES: readonly StoredMessage[] = [];
  * screen the way the owner's reference shows.
  */
 export function SessionPreviewOverlay() {
+  const appUnlocked = useAppUnlocked();
   const { target, visible } = useSessionPreview();
-  if (!target) {
+  useEffect(() => {
+    if (!appUnlocked) {
+      clearSessionPreviewStore();
+    }
+  }, [appUnlocked, target]);
+  if (!appUnlocked || !target) {
     return null;
   }
   // Keyed on the session: a preview opened over another one starts from a

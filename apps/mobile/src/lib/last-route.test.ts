@@ -353,8 +353,12 @@ describe('subscribeLastRoute (the restart read)', () => {
 
 describe('clearLastRoute', () => {
   it('drops the in-memory record and the mirror', async () => {
-    recordLastRoute('/(app)/a', 'u1');
+    consumeLastRouteForRepair('u1');
+    expect(recordLastRoute('/(app)/a', 'u1')).toBe(true);
     await flushMirror();
+
+    expect(getLastRoute('u1')).toBe('/(app)/a');
+    expect(mirroredRecord().href).toBe('/(app)/a');
 
     clearLastRoute();
     await flushMirror();

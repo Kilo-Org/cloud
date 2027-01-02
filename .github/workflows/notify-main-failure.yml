@@ -15,7 +15,6 @@ on:
       - SBOM
       - Secret Scanning
       - Sync Non-Secret Env Vars
-      - Warm main caches
     types: [completed]
     branches: [main]
 

@@ -381,6 +381,7 @@ describe('live query presentation and refresh contracts', () => {
           id: 'ses_1',
           title: 'Fix the bug',
           status: 'question',
+          statusUpdatedAt: '2026-09-18T21:00:00.000Z',
           organizationId: null,
         }),
       ],
@@ -407,6 +408,7 @@ describe('live query presentation and refresh contracts', () => {
             id: 'ses_1',
             title: 'Fix the bug',
             status: 'question',
+            statusUpdatedAt: '2026-09-18T21:00:00.000Z',
             organizationId: null,
           }),
           makeCached({ id: 'ses_2', status: 'running', organizationId: null }),
@@ -935,6 +937,54 @@ describe('live query presentation and refresh contracts', () => {
     });
     expect(live().hasAcceptedSuccess).toBe(true);
     expect(live().activeSessions).toEqual([]);
+  });
+
+  it('drops the previous account live rows immediately on an auth epoch bump and cache clear', async () => {
+    client.setQueryData(QUERY_KEY, {
+      sessions: [makeCached({ id: 'account-a', organizationId: null })],
+    });
+    await render();
+    expect(live().activeSessions.map((row: { id: string }) => row.id)).toEqual(['account-a']);
+
+    await act(async () => {
+      client.clear();
+      bumpAuthEpoch();
+      state.auth.authEpoch = currentAuthEpoch();
+      await flush();
+    });
+
+    expect(live().activeSessions).toEqual([]);
+  });
+
+  it('does not retain confirmed rows from the previous account across an auth epoch bump', async () => {
+    const initial = deferred<CachedActiveSessionsData>();
+    state.request.mockReturnValue(initial.promise);
+    await render();
+    await act(async () => {
+      initial.resolve({ sessions: [makeCached({ id: 'account-a', organizationId: null })] });
+      await flush();
+    });
+    expect(live().activeSessions.map((row: { id: string }) => row.id)).toEqual(['account-a']);
+
+    // A manual empty write leaves the accepted session set populated, so the
+    // surface would rely on the retained rows until a server answer confirms
+    // it; the same batch bumps the auth epoch to switch accounts.
+    const confirmation = deferred<CachedActiveSessionsData>();
+    state.request.mockReturnValue(confirmation.promise);
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, { sessions: [] });
+      bumpAuthEpoch();
+      state.auth.authEpoch = currentAuthEpoch();
+      await flush();
+    });
+    expect(live().activeSessions).toEqual([]);
+
+    await act(async () => {
+      confirmation.resolve({ sessions: [] });
+      await flush();
+    });
+    expect(live().activeSessions).toEqual([]);
+    expect(live().hasAcceptedSuccess).toBe(true);
   });
 
   it.each(['token', 'bootstrap', 'sign-out', 'organization'] as const)(

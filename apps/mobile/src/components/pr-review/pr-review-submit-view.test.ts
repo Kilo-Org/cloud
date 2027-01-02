@@ -29,6 +29,25 @@ describe('selectReviewEventOptions', () => {
     expect(selectReviewEventOptions([])).toEqual([]);
   });
 
+  it('replays an N-1 GitHub capability payload through the HEAD selector', () => {
+    const nMinusOnePayload = {
+      reviewEvents: ['approve', 'request_changes', 'comment'],
+    } as const;
+    expect(
+      selectReviewEventOptions(nMinusOnePayload.reviewEvents).map(option => option.event)
+    ).toEqual(['APPROVE', 'REQUEST_CHANGES', 'COMMENT']);
+  });
+
+  it('replays a newer capability payload containing an unknown event through the N-1-compatible reader', () => {
+    const newerPayload = {
+      reviewEvents: ['approve', 'request_changes', 'future_event', 'comment'],
+    } as const;
+    expect(selectReviewEventOptions(newerPayload.reviewEvents).map(option => option.event)).toEqual(
+      ['APPROVE', 'REQUEST_CHANGES', 'COMMENT']
+    );
+    expect(selectReviewEventOptions(['future_event'])).toEqual([]);
+  });
+
   it('maps every ReviewEvent to its provider submit event', () => {
     expect(selectProviderReviewEvent('APPROVE')).toBe('approve');
     expect(selectProviderReviewEvent('REQUEST_CHANGES')).toBe('request_changes');

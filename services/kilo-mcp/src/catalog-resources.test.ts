@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { createMcpHandler } from './index';
-import { CATALOG_AREA_TEMPLATE_URI, CATALOG_ENDPOINT_TEMPLATE_URI } from './catalog-resources';
+import {
+  CATALOG_AREA_TEMPLATE_URI,
+  CATALOG_ENDPOINT_TEMPLATE_URI,
+  completeCatalogResourceArgument,
+  filterCompletions,
+  listCatalogAreas,
+  readCatalogResource,
+} from './catalog-resources';
 import {
   META_CLIENT_CAPABILITIES,
   META_CLIENT_INFO,
@@ -198,5 +205,184 @@ describe('MCP Resource Templates (kilo://catalog/...) and Argument Completions',
       )
     ).json()) as { result: { completion: { values: string[] } } };
     expect(pathComp.result.completion.values).toEqual(['models.list', 'models.preferred']);
+  });
+
+  it('caches derived views per visibility mode without re-enumerating the catalog', () => {
+    let enumerations = 0;
+    const catalog = new Proxy(CATALOG, {
+      ownKeys(target) {
+        enumerations += 1;
+        return Reflect.ownKeys(target);
+      },
+    });
+
+    expect(readCatalogResource('kilo://catalog/models', catalog, false)).not.toBeNull();
+    const afterFirstBuild = enumerations;
+    expect(afterFirstBuild).toBe(1);
+
+    for (let i = 0; i < 3; i++) {
+      readCatalogResource('kilo://catalog/models', catalog, false);
+      listCatalogAreas(catalog, false);
+      completeCatalogResourceArgument({
+        uriTemplate: CATALOG_AREA_TEMPLATE_URI,
+        argumentName: 'area',
+        value: 'mo',
+        catalog,
+        includeGuarded: false,
+      });
+      completeCatalogResourceArgument({
+        uriTemplate: CATALOG_ENDPOINT_TEMPLATE_URI,
+        argumentName: 'path',
+        value: 'models.',
+        catalog,
+        includeGuarded: false,
+      });
+    }
+    expect(enumerations).toBe(afterFirstBuild);
+
+    const adminArea = readCatalogResource('kilo://catalog/admin', catalog, true);
+    expect(adminArea).not.toBeNull();
+    const afterAdminBuild = enumerations;
+    expect(afterAdminBuild).toBe(afterFirstBuild + 1);
+    expect(readCatalogResource('kilo://catalog/admin', catalog, false)).toBeNull();
+    expect(listCatalogAreas(catalog, false)).toEqual(['models', 'organizations']);
+    expect(listCatalogAreas(catalog, true)).toEqual(['admin', 'models', 'organizations']);
+    expect(enumerations).toBe(afterAdminBuild);
+  });
+
+  it('preserves ordering, nested area matching, and completion ranking', () => {
+    const catalog: Catalog = {
+      'Zeta.one': {
+        path: 'Zeta.one',
+        kind: 'query',
+        summary: 'Zeta.',
+        inputSchema: {},
+        tags: [],
+        searchBlob: 'zeta one',
+      },
+      'alpha.one': {
+        path: 'alpha.one',
+        kind: 'query',
+        summary: 'Alpha.',
+        inputSchema: {},
+        tags: [],
+        searchBlob: 'alpha one',
+      },
+      'beta.one': {
+        path: 'beta.one',
+        kind: 'query',
+        summary: 'Beta.',
+        inputSchema: {},
+        tags: [],
+        searchBlob: 'beta one',
+      },
+      'models.Zeta': {
+        path: 'models.Zeta',
+        kind: 'query',
+        summary: 'Models Zeta.',
+        inputSchema: {},
+        tags: ['models'],
+        searchBlob: 'models zeta',
+      },
+      'models.admin': {
+        path: 'models.admin',
+        kind: 'query',
+        summary: 'Models admin.',
+        inputSchema: {},
+        tags: ['models'],
+        searchBlob: 'models admin',
+      },
+      'models.admin.list': {
+        path: 'models.admin.list',
+        kind: 'query',
+        summary: 'List models admin.',
+        inputSchema: {},
+        tags: ['models', 'admin'],
+        searchBlob: 'models admin list',
+        admin: true,
+      },
+    };
+
+    const alphaArea = readCatalogResource('kilo://catalog/alpha', catalog, false);
+    expect(alphaArea).not.toBeNull();
+    const alphaData = JSON.parse(alphaArea?.text ?? '{}') as {
+      area: string;
+      count: number;
+      endpoints: Array<{ path: string }>;
+    };
+    expect(alphaData.area).toBe('alpha');
+    expect(alphaData.count).toBe(1);
+
+    const pathsCompletion = completeCatalogResourceArgument({
+      uriTemplate: CATALOG_ENDPOINT_TEMPLATE_URI,
+      argumentName: 'path',
+      value: '',
+      catalog,
+      includeGuarded: true,
+    });
+    expect(pathsCompletion?.completion.values).toEqual([
+      'Zeta.one',
+      'alpha.one',
+      'beta.one',
+      'models.Zeta',
+      'models.admin',
+      'models.admin.list',
+    ]);
+
+    const modelsArea = readCatalogResource('kilo://catalog/models', catalog, true);
+    expect(modelsArea).not.toBeNull();
+    const modelsData = JSON.parse(modelsArea?.text ?? '{}') as {
+      endpoints: Array<{ path: string }>;
+    };
+    expect(modelsData.endpoints.map(endpoint => endpoint.path)).toEqual([
+      'models.admin',
+      'models.admin.list',
+      'models.Zeta',
+    ]);
+
+    const areasCompletion = completeCatalogResourceArgument({
+      uriTemplate: CATALOG_AREA_TEMPLATE_URI,
+      argumentName: 'area',
+      value: '',
+      catalog,
+      includeGuarded: false,
+    });
+    expect(areasCompletion?.completion.values).toEqual(['Zeta', 'alpha', 'beta', 'models']);
+
+    const nestedArea = readCatalogResource('kilo://catalog/models.admin', catalog, true);
+    expect(nestedArea).not.toBeNull();
+    const nestedData = JSON.parse(nestedArea?.text ?? '{}') as {
+      area: string;
+      count: number;
+      endpoints: Array<{ path: string; requiresApproval?: boolean }>;
+    };
+    expect(nestedData.area).toBe('models.admin');
+    expect(nestedData.count).toBe(2);
+    expect(nestedData.endpoints.map(endpoint => endpoint.path)).toEqual([
+      'models.admin',
+      'models.admin.list',
+    ]);
+    expect(nestedData.endpoints[1]?.requiresApproval).toBe(true);
+    expect(readCatalogResource('kilo://catalog/models.admin', catalog, false)?.text).toContain(
+      'models.admin'
+    );
+    expect(readCatalogResource('kilo://catalog/models.admin', catalog, false)?.text).not.toContain(
+      'models.admin.list'
+    );
+
+    const many = Array.from({ length: 120 }, (_, index) => `item-${index}`);
+    const capped = filterCompletions(many, '');
+    expect(capped.completion.values).toHaveLength(100);
+    expect(capped.completion.total).toBe(120);
+    expect(capped.completion.hasMore).toBe(true);
+
+    const ranked = filterCompletions(['xbc', 'abc', 'zzz', 'b1', 'b2'], 'b');
+    expect(ranked.completion).toEqual({
+      values: ['b1', 'b2', 'xbc', 'abc'],
+      total: 4,
+      hasMore: false,
+    });
+
+    expect(readCatalogResource('kilo://catalog/', catalog, true)).toBeNull();
   });
 });

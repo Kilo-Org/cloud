@@ -18,7 +18,7 @@ const { gate } = vi.hoisted(() => ({
   gate: { ensureTermsAcceptedOutcome: vi.fn<() => Promise<{ kind: string }>>() },
 }));
 
-vi.mock('@/components/pr-review/discussion/reply-input', () => ({
+vi.mock('@/lib/pr-review/ugc-terms-gate', () => ({
   ensureTermsAcceptedOutcome: gate.ensureTermsAcceptedOutcome,
 }));
 

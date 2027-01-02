@@ -12,11 +12,12 @@ import {
   SECURITY_FINDING_SUPERSEDED_REASON_PREFIX,
   SecuritySeveritySchema,
   deriveSecurityFindingAuditEventKey,
-  insertSecurityFindingAuditEvent,
+  insertSecurityFindingAuditEvents,
   securityFindingAuditOwnerKeyPart,
   toSecurityFindingAuditOwner,
+  type SecurityFindingAuditBatchWriterDb,
   type SecurityFindingAuditEventFinding,
-  type SecurityFindingAuditWriterDb,
+  type SecurityFindingAuditEventInput,
 } from '@kilocode/worker-utils/security-finding-audit';
 import {
   isOrgSecurityOwner,
@@ -24,6 +25,8 @@ import {
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
 
 export type SecurityFindingSupersessionOwner = SecurityReviewOwner;
+
+export const SUPERSEDED_AUDIT_EVENT_BATCH_SIZE = 500;
 
 const securityFindingStatusSchema = z.enum(SECURITY_FINDING_DB_STATUSES);
 export const securitySeveritySchema = SecuritySeveritySchema;
@@ -196,16 +199,13 @@ export function buildSupersedeDuplicateFindingsQuery(
     `;
 }
 
-async function writeSupersededFindingAuditEvent(
-  db: SecurityFindingAuditWriterDb,
-  params: {
-    owner: SecurityFindingSupersessionOwner;
-    finding: SupersededSecurityFindingResult;
-    occurredAt: string;
-  }
-): Promise<void> {
+function buildSupersededFindingAuditEvent(params: {
+  owner: SecurityFindingSupersessionOwner;
+  finding: SupersededSecurityFindingResult;
+  occurredAt: string;
+}): SecurityFindingAuditEventInput {
   const { owner, finding, occurredAt } = params;
-  await insertSecurityFindingAuditEvent(db, {
+  return {
     owner: toSecurityFindingAuditOwner(owner),
     finding: toAuditEventFinding(finding),
     actor: SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
@@ -229,11 +229,11 @@ async function writeSupersededFindingAuditEvent(
       repo_full_name: finding.repoFullName,
       source_alert_number: finding.sourceId,
     },
-  });
+  };
 }
 
 export async function supersedeDuplicateFindingsInRepositories(
-  db: Pick<WorkerDb, 'execute'> & SecurityFindingAuditWriterDb,
+  db: Pick<WorkerDb, 'execute'> & SecurityFindingAuditBatchWriterDb,
   params: {
     owner: SecurityFindingSupersessionOwner;
     repoFullNames: string[];
@@ -243,9 +243,16 @@ export async function supersedeDuplicateFindingsInRepositories(
     buildSupersedeDuplicateFindingsQuery(params.repoFullNames, params.owner)
   );
   const superseded = result.rows.map(row => supersededSecurityFindingResultSchema.parse(row));
+  if (superseded.length === 0) return superseded;
   const occurredAt = new Date().toISOString();
-  for (const finding of superseded) {
-    await writeSupersededFindingAuditEvent(db, { owner: params.owner, finding, occurredAt });
+  for (let index = 0; index < superseded.length; index += SUPERSEDED_AUDIT_EVENT_BATCH_SIZE) {
+    const batch = superseded.slice(index, index + SUPERSEDED_AUDIT_EVENT_BATCH_SIZE);
+    await insertSecurityFindingAuditEvents(
+      db,
+      batch.map(finding =>
+        buildSupersededFindingAuditEvent({ owner: params.owner, finding, occurredAt })
+      )
+    );
   }
   return superseded;
 }

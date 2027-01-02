@@ -1,9 +1,10 @@
 import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import migrations from './drizzle/migrations.js';
+import { createSqliteStorage } from './sqlite-test-storage.js';
 import { workspacePlacementInput } from './workspace-placement.js';
 import {
   WORKSPACE_IDLE_TIMEOUT_MAX_MS,
@@ -39,32 +40,7 @@ async function createWorkspaceDb() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
   const statements: string[] = [];
-  const storage = {
-    sql: {
-      exec(query: string, ...params: SQLInputValue[]) {
-        statements.push(query);
-        const statement = sqlite.prepare(query);
-        const columns = statement.columns();
-        const rows = statement.all(...params);
-        return {
-          toArray: () => rows,
-          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
-          [Symbol.iterator]: () => rows[Symbol.iterator](),
-        };
-      },
-    },
-    transactionSync<T>(action: () => T): T {
-      sqlite.exec('BEGIN');
-      try {
-        const result = action();
-        sqlite.exec('COMMIT');
-        return result;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  } as unknown as DurableObjectStorage;
+  const storage = createSqliteStorage(sqlite, { onExec: query => statements.push(query) });
   const db = drizzle(storage);
   await migrate(db, migrations);
   return { db, sqlite, statements };

@@ -31,7 +31,7 @@ import {
   cancelMissingCodeProviderOAuthAttempt,
   assertOAuthOrganizationSso,
   oauthCallbackActorSsoContext,
-  organizationAccessDenialErrorCode,
+  handleOAuthCallbackFailure,
   signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
 import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
@@ -323,40 +323,6 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
       return response;
     });
   } catch (error) {
-    const searchParams = request.nextUrl.searchParams;
-    const state = searchParams.get('state');
-
-    const denialCode = organizationAccessDenialErrorCode(error);
-    if (denialCode) {
-      return NextResponse.redirect(
-        new URL(
-          await buildIntegrationOAuthRedirectPathFromState(
-            PLATFORM.SLACK,
-            state,
-            `error=${denialCode}`
-          ),
-          APP_URL
-        )
-      );
-    }
-
-    captureException(error, {
-      tags: {
-        endpoint: 'slack/callback',
-        source: 'slack_oauth',
-      },
-      extra: safeCallbackContext(searchParams),
-    });
-
-    return NextResponse.redirect(
-      new URL(
-        await buildIntegrationOAuthRedirectPathFromState(
-          PLATFORM.SLACK,
-          state,
-          'error=installation_failed'
-        ),
-        APP_URL
-      )
-    );
+    return handleOAuthCallbackFailure(request, PLATFORM.SLACK, error, 'slack_oauth');
   }
 }

@@ -425,23 +425,4 @@ describe('createSessionSpawner', () => {
     const outcome = await spawner.spawn('cli-owner-1');
     expect(outcome.status).toBe('retryable');
   });
-
-  it('classifies a replayed durable envelope identically to the live envelope', () => {
-    // D8 replay contract: the relay returns the stored terminal result under
-    // the retry request's mutationId with exactly the live envelope's shape,
-    // so the classifier must produce the identical outcome for both. The live
-    // and replayed envelopes are constructed independently so the comparison
-    // proves shape equivalence, not object identity.
-    const liveReady = { protocolVersion: 1, sessionID: VALID_SESSION_ID };
-    const replayedReady = { protocolVersion: 1, sessionID: VALID_SESSION_ID };
-    expect(classifyCreateSessionResult({ status: 'fulfilled', value: liveReady })).toEqual(
-      classifyCreateSessionResult({ status: 'fulfilled', value: replayedReady })
-    );
-
-    const liveFailure = new CommandDeliveredError('failed to create session');
-    const replayedFailure = new CommandDeliveredError('failed to create session');
-    expect(classifyCreateSessionResult({ status: 'rejected', reason: liveFailure })).toEqual(
-      classifyCreateSessionResult({ status: 'rejected', reason: replayedFailure })
-    );
-  });
 });

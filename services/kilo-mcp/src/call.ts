@@ -1173,6 +1173,429 @@ export async function fetchCatalogCall(options: {
   return fetchCatalogCallAfterAuthority(options);
 }
 
+export type CatalogBatchCallItem = {
+  row: CatalogRow;
+  input: unknown;
+};
+
+export type CatalogBatchCallOutcome = { ok: true; data: unknown } | { ok: false; error: unknown };
+
+/** Upper bounds for one tRPC HTTP batch and its shared upstream fan-out. */
+export const CATALOG_BATCH_MAX_SIZE = 20;
+export const CATALOG_BATCH_MAX_URL_BYTES = 6_000;
+export const CATALOG_BATCH_MAX_CONCURRENCY = 4;
+
+type IndexedCatalogBatchItem = {
+  index: number;
+  item: CatalogBatchCallItem;
+};
+
+function batchTransportIsPost(item: CatalogBatchCallItem): boolean {
+  return item.row.kind === 'mutation' || isMcpPostQuery(item.row.path);
+}
+
+function batchItemInput(item: CatalogBatchCallItem): unknown {
+  const { input, row } = item;
+  if (input !== undefined && input !== null) return input;
+  if (
+    !isNoInputSchema(row.inputSchema) &&
+    row.inputSchema['type'] === 'object' &&
+    validatorFor(row.inputSchema).validate({}).valid
+  ) {
+    return {};
+  }
+  return undefined;
+}
+
+function buildBatchInputMap(
+  indexed: ReadonlyArray<IndexedCatalogBatchItem>
+): Record<string, unknown> {
+  const inputMap: Record<string, unknown> = {};
+  indexed.forEach((entry, index) => {
+    const input = batchItemInput(entry.item);
+    if (input !== undefined) inputMap[String(index)] = input;
+  });
+  return inputMap;
+}
+
+function buildBatchUrl(
+  webBaseUrl: string,
+  indexed: ReadonlyArray<IndexedCatalogBatchItem>,
+  post: boolean
+): URL {
+  const paths = indexed.map(entry => entry.item.row.path).join(',');
+  const url = new URL(`/api/trpc/${paths}`, webBaseUrl);
+  url.searchParams.set('batch', '1');
+  if (!post) {
+    const inputMap = buildBatchInputMap(indexed);
+    if (Object.keys(inputMap).length > 0) {
+      url.searchParams.set('input', JSON.stringify(inputMap));
+    }
+  }
+  return url;
+}
+
+function chunkCatalogBatchItems(
+  options: { auth: ForwardedAuth; webBaseUrl: string },
+  indexed: ReadonlyArray<IndexedCatalogBatchItem>
+): IndexedCatalogBatchItem[][] {
+  const chunks: IndexedCatalogBatchItem[][] = [];
+  let current: IndexedCatalogBatchItem[] = [];
+  const utsInvoke =
+    options.auth.credential === 'uts' &&
+    options.auth.catalogScope === KILO_MCP_CATALOG_INVOKE_SCOPE;
+  const flush = () => {
+    if (current.length > 0) {
+      chunks.push(current);
+      current = [];
+    }
+  };
+  for (const entry of indexed) {
+    const first = current[0];
+    if (first) {
+      const post = batchTransportIsPost(first.item);
+      const compatible =
+        current.length < CATALOG_BATCH_MAX_SIZE &&
+        batchTransportIsPost(entry.item) === post &&
+        (!utsInvoke || first.item.row.path === entry.item.row.path);
+      if (compatible) {
+        const url = buildBatchUrl(options.webBaseUrl, [...current, entry], post);
+        if (utf8ByteLength(url.toString()) > CATALOG_BATCH_MAX_URL_BYTES) {
+          flush();
+        }
+      } else {
+        flush();
+      }
+    }
+    current.push(entry);
+  }
+  flush();
+  return chunks;
+}
+
+function mapBatchItemOutcome(
+  raw: unknown,
+  responseStatus: number,
+  responseOk: boolean,
+  item: CatalogBatchCallItem
+): CatalogBatchCallOutcome {
+  if (isTrpcSuccessBody(raw)) {
+    return {
+      ok: true,
+      data: Object.prototype.hasOwnProperty.call(raw.result, 'data') ? raw.result.data : null,
+    };
+  }
+  const row = item.row;
+  const errBody =
+    typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as TrpcErrorBody) : null;
+  if (!hasTrpcErrorMessage(errBody)) {
+    if (row.kind === 'mutation') {
+      return { ok: false, error: ambiguousMutationFailure(row.path) };
+    }
+    if (responseOk) {
+      return {
+        ok: false,
+        error: new JsonRpcFailure(
+          INTERNAL_ERROR,
+          `The Kilo API replied to "${row.path}" without a tRPC result body.`,
+          { path: row.path }
+        ),
+      };
+    }
+    return { ok: false, error: toTrpcFailure(responseStatus, errBody, row.path) };
+  }
+  const data = errBody?.error?.data;
+  const itemStatus = typeof data?.httpStatus === 'number' ? data.httpStatus : responseStatus;
+  if (row.kind === 'mutation' && itemStatus >= 500) {
+    return { ok: false, error: ambiguousMutationAppError(row.path, itemStatus) };
+  }
+  return { ok: false, error: toTrpcFailure(itemStatus, errBody, row.path) };
+}
+
+async function executeCatalogBatchChunk(
+  options: {
+    auth: ForwardedAuth;
+    webBaseUrl: string;
+    fetchImpl?: typeof fetch;
+    maxResponseBytes?: number;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    trace?: TraceContext;
+  },
+  indexed: ReadonlyArray<IndexedCatalogBatchItem>
+): Promise<CatalogBatchCallOutcome[]> {
+  if (indexed.length === 0) return [];
+  const first = indexed[0];
+  if (!first) return [];
+  const firstRow = first.item.row;
+  const firstPath = firstRow.path;
+  const post = batchTransportIsPost(first.item);
+  const url = buildBatchUrl(options.webBaseUrl, indexed, post);
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    Authorization:
+      options.auth.credential === 'uts'
+        ? await options.auth.kiloApiAuthorization(
+            options.auth.catalogScope === KILO_MCP_CATALOG_INVOKE_SCOPE ? firstPath : undefined
+          )
+        : options.auth.authorization,
+    ...traceHeaders(options.trace),
+  };
+  if (options.auth.organizationId) {
+    headers[ORGANIZATION_ID_HEADER] = options.auth.organizationId;
+  }
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? CATALOG_FETCH_TIMEOUT_MS;
+  const maxResponseBytes = options.maxResponseBytes ?? MAX_CATALOG_RESPONSE_BYTES;
+  const controller = new AbortController();
+  const onCallerAbort = () => {
+    controller.abort(options.signal?.reason);
+  };
+  if (options.signal?.aborted) {
+    controller.abort(options.signal.reason);
+  } else if (options.signal) {
+    options.signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('Upstream catalog fetch timed out', 'TimeoutError'));
+  }, timeoutMs);
+
+  const init: RequestInit = post
+    ? {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        redirect: 'manual',
+        signal: controller.signal,
+        body: JSON.stringify(buildBatchInputMap(indexed)),
+      }
+    : {
+        method: 'GET',
+        headers,
+        redirect: 'manual',
+        signal: controller.signal,
+      };
+
+  let response: Response | undefined;
+  let bodyRead: BoundedResponseRead | undefined;
+  let splitNeeded = false;
+  try {
+    try {
+      response = await fetchImpl(url.toString(), init);
+    } catch (error) {
+      if (
+        options.signal?.aborted &&
+        (error === options.signal.reason || diagnosticErrorName(error) === 'AbortError')
+      ) {
+        throw error;
+      }
+      throwUpstreamFetchFailure({
+        path: firstPath,
+        row: firstRow,
+        method: post ? 'POST' : 'GET',
+        aborted:
+          controller.signal.aborted === true ||
+          options.signal?.aborted === true ||
+          diagnosticErrorName(error) === 'AbortError' ||
+          diagnosticErrorName(error) === 'TimeoutError',
+        error,
+        trace: options.trace,
+      });
+    }
+
+    if (
+      String(response.type) === 'opaqueredirect' ||
+      (response.status >= 300 && response.status < 400)
+    ) {
+      await response.body?.cancel().catch(() => {});
+      if (firstRow.kind === 'mutation') {
+        throw ambiguousMutationFailure(firstPath);
+      }
+      throw new JsonRpcFailure(
+        INTERNAL_ERROR,
+        `The Kilo API redirected "${firstPath}" (HTTP ${response.status}); redirects are not followed.`,
+        { path: firstPath, httpStatus: response.status }
+      );
+    }
+
+    if ((response.status === 414 || response.status === 413) && indexed.length > 1) {
+      await response.body?.cancel().catch(() => {});
+      splitNeeded = true;
+    } else {
+      bodyRead = await readBoundedResponseJson(response, maxResponseBytes, controller.signal);
+    }
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onCallerAbort);
+  }
+
+  if (splitNeeded) {
+    const mid = Math.floor(indexed.length / 2);
+    const left = await executeCatalogBatchChunk(options, indexed.slice(0, mid));
+    const right = await executeCatalogBatchChunk(options, indexed.slice(mid));
+    return [...left, ...right];
+  }
+  if (!response || !bodyRead) {
+    throw new JsonRpcFailure(
+      INTERNAL_ERROR,
+      `The Kilo API returned no response for "${firstPath}".`,
+      { path: firstPath }
+    );
+  }
+
+  const resolvedResponse = response;
+  const resolvedRead = bodyRead;
+  if (!resolvedRead.ok) {
+    if (resolvedRead.reason === 'read_error') {
+      if (options.signal?.aborted) {
+        throw resolvedRead.error;
+      }
+      throwUpstreamFetchFailure({
+        path: firstPath,
+        row: firstRow,
+        method: post ? 'POST' : 'GET',
+        aborted:
+          controller.signal.aborted === true ||
+          options.signal?.aborted === true ||
+          diagnosticErrorName(resolvedRead.error) === 'AbortError' ||
+          diagnosticErrorName(resolvedRead.error) === 'TimeoutError',
+        error: resolvedRead.error,
+        trace: options.trace,
+      });
+    }
+    if (indexed.length > 1) {
+      const mid = Math.floor(indexed.length / 2);
+      const left = await executeCatalogBatchChunk(options, indexed.slice(0, mid));
+      const right = await executeCatalogBatchChunk(options, indexed.slice(mid));
+      return [...left, ...right];
+    }
+    return [
+      {
+        ok: false,
+        error: new JsonRpcFailure(
+          INTERNAL_ERROR,
+          `The Kilo API response for "${firstPath}" exceeded the maximum allowed size.`,
+          {
+            path: firstPath,
+            ...(resolvedResponse.ok ? {} : { httpStatus: resolvedResponse.status }),
+          }
+        ),
+      },
+    ];
+  }
+
+  const body: unknown = resolvedRead.body;
+  if (
+    options.auth.credential === 'uts' &&
+    resolvedResponse.status === 503 &&
+    PreDispatchUnavailableSchema.safeParse(body).success
+  ) {
+    const retryAfterSeconds = Number(resolvedResponse.headers.get('retry-after'));
+    if (Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds > 0) {
+      throw new JsonRpcFailure(
+        INTERNAL_ERROR,
+        `The Kilo API could not authorize "${firstPath}" before dispatch. Retry after ${retryAfterSeconds} seconds.`,
+        { path: firstPath, httpStatus: 503, retryable: true, retryAfterSeconds }
+      );
+    }
+  }
+
+  if (Array.isArray(body)) {
+    if (body.length !== indexed.length) {
+      if (!resolvedResponse.ok) {
+        throw toTrpcFailure(resolvedResponse.status, body as TrpcErrorBody, firstPath);
+      }
+      throw new JsonRpcFailure(
+        INTERNAL_ERROR,
+        `The Kilo API replied to "${firstPath}" without a tRPC batch result body.`,
+        { path: firstPath }
+      );
+    }
+    return indexed.map((entry, index) =>
+      mapBatchItemOutcome(body[index], resolvedResponse.status, resolvedResponse.ok, entry.item)
+    );
+  }
+
+  if (!resolvedResponse.ok) {
+    if (firstRow.kind === 'mutation') {
+      if (hasTrpcErrorMessage(body as TrpcErrorBody | null)) {
+        if (resolvedResponse.status >= 500) {
+          throw ambiguousMutationAppError(firstPath, resolvedResponse.status);
+        }
+        throw toTrpcFailure(resolvedResponse.status, body as TrpcErrorBody, firstPath);
+      }
+      throw ambiguousMutationFailure(firstPath);
+    }
+    throw toTrpcFailure(resolvedResponse.status, body as TrpcErrorBody, firstPath);
+  }
+
+  if (indexed.length === 1 && isTrpcSuccessBody(body)) {
+    return [
+      {
+        ok: true,
+        data: Object.prototype.hasOwnProperty.call(body.result, 'data') ? body.result.data : null,
+      },
+    ];
+  }
+
+  if (firstRow.kind === 'mutation') {
+    throw ambiguousMutationFailure(firstPath);
+  }
+  throw new JsonRpcFailure(
+    INTERNAL_ERROR,
+    `The Kilo API replied to "${firstPath}" without a tRPC result body.`,
+    { path: firstPath }
+  );
+}
+
+/**
+ * Forward several already-authorized-by-caller procedure calls through tRPC's
+ * HTTP batch transport. Every item is checked against the caller's scoped
+ * authority before any request is made; items are chunked by batch size, URL
+ * size and concurrent requests. Each returned outcome aligns with `items`.
+ */
+export async function fetchCatalogCallsBatch(options: {
+  items: ReadonlyArray<CatalogBatchCallItem>;
+  auth: ForwardedAuth;
+  webBaseUrl: string;
+  fetchImpl?: typeof fetch;
+  maxResponseBytes?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  trace?: TraceContext;
+}): Promise<CatalogBatchCallOutcome[]> {
+  if (options.items.length === 0) return [];
+  for (const item of options.items) {
+    assertScopedCall(options.auth, item.row.path, item.input, item.row.kind);
+    if (options.auth.credential === 'uts') {
+      const refusal = utsAuthorityRefusal(item.row, item.input, options.auth);
+      if (refusal !== null) {
+        throw new JsonRpcFailure(JSON_RPC_ERROR_CODES.UNAUTHORIZED, refusal);
+      }
+    }
+  }
+  const indexed = options.items.map((item, index) => ({ index, item }));
+  const chunks = chunkCatalogBatchItems(options, indexed);
+  const outcomes = new Array<CatalogBatchCallOutcome>(options.items.length);
+  let nextChunk = 0;
+  const worker = async () => {
+    while (nextChunk < chunks.length) {
+      const chunk = chunks[nextChunk];
+      nextChunk += 1;
+      if (!chunk) continue;
+      const chunkOutcomes = await executeCatalogBatchChunk(options, chunk);
+      chunk.forEach((entry, index) => {
+        const outcome = chunkOutcomes[index];
+        if (outcome) outcomes[entry.index] = outcome;
+      });
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(CATALOG_BATCH_MAX_CONCURRENCY, chunks.length) }, () => worker())
+  );
+  return outcomes;
+}
+
 function utsAuthorityRefusal(
   row: CatalogRow,
   input: unknown,

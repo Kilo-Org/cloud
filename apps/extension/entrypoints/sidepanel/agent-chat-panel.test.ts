@@ -855,9 +855,10 @@ describe('streamed conversation updates', () => {
       conversation => conversation.id === 'conversation-2'
     );
     expect(conversation1After?.events).toHaveLength(0);
-    expect(
-      conversation2After?.events.find(event => event.type === 'message' && event.role === 'user')
-    ).toMatchObject({ text: 'canonical message' });
+    expect(conversation2After?.events.find(event => event.type === 'message')).toMatchObject({
+      role: 'user',
+      text: 'canonical message',
+    });
   });
 
   it('checkpoints streamed text on appendEvents and at run completion', async () => {
@@ -1719,9 +1720,10 @@ describe('hidden panel idle work', () => {
       conversation => conversation.id === 'conversation-2'
     );
     expect(conversation1After?.events).toHaveLength(0);
-    expect(
-      conversation2After?.events.find(event => event.type === 'message' && event.role === 'user')
-    ).toMatchObject({ text: 'Run the workflow "workflow".' });
+    expect(conversation2After?.events.find(event => event.type === 'message')).toMatchObject({
+      role: 'user',
+      text: 'Run the workflow "workflow".',
+    });
 
     finishRun.resolve();
     await act(async () => {

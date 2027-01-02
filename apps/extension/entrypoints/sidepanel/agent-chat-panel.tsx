@@ -1425,9 +1425,9 @@ export const AgentChatPanel = ({
 
     void (async (): Promise<void> => {
       try {
-        const currentConversationStore = readConversationStore(store, conversationStore);
-        const initialConversation = currentConversationStore.conversations.find(
-          candidate => candidate.id === currentConversationStore.activeConversationId
+        const initialConversationStore = readConversationStore(store, conversationStore);
+        const initialConversation = initialConversationStore.conversations.find(
+          candidate => candidate.id === initialConversationStore.activeConversationId
         );
         if (
           initialConversation === undefined ||
@@ -1669,7 +1669,7 @@ export const AgentChatPanel = ({
 
     captureEvent(CONVERSATION_CREATED_EVENT);
 
-    let createdConversationId: string | undefined;
+    let createdConversationId: string | undefined = undefined;
     setConversationStore(currentStore => {
       const nextStore = createNextStoredConversation(currentStore, {
         mode,
@@ -1781,7 +1781,13 @@ export const AgentChatPanel = ({
         persistDraft(id, '');
       }
     },
-    [abortConversationRun, conversationStore, isConversationStoreLoaded, setConversationStore]
+    [
+      abortConversationRun,
+      conversationStore,
+      isConversationStoreLoaded,
+      setConversationStore,
+      store,
+    ]
   );
 
   const deleteConversation = useCallback(
@@ -1805,7 +1811,13 @@ export const AgentChatPanel = ({
       evictConversationAtoms(conversationId);
       persistDraft(conversationId, '');
     },
-    [abortConversationRun, conversationStore, isConversationStoreLoaded, setConversationStore]
+    [
+      abortConversationRun,
+      conversationStore,
+      isConversationStoreLoaded,
+      setConversationStore,
+      store,
+    ]
   );
 
   const openConversationFromHistory = useCallback(

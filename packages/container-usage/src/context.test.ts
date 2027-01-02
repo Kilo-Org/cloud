@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { stopDetailsSchema, usageContextSchema } from './contracts';
 import {
@@ -6,6 +6,7 @@ import {
   setBillingContext,
   updateBillingContext,
   usageContextFromBillingContext,
+  writeBillingContext,
   type BillingContext,
   type BillingContextStorage,
 } from './context';
@@ -243,6 +244,21 @@ describe('billing context', () => {
     } as BillingContext);
     const afterGenerationChange = await storage.get<Record<string, unknown>>(BILLING_CONTEXT_KEY);
     expect(afterGenerationChange).not.toHaveProperty('futureTopLevel');
+  });
+
+  it('writes an already-loaded context without re-reading storage', async () => {
+    const storage = memoryStorage();
+    const created = await setBillingContext(storage, input);
+    const loaded = (await getBillingContext(storage))!;
+    const get = vi.spyOn(storage, 'get');
+
+    await writeBillingContext(storage, { ...loaded, nextSeq: 2 });
+
+    expect(get).not.toHaveBeenCalled();
+    expect(await getBillingContext(storage)).toMatchObject({
+      generation: created.generation,
+      nextSeq: 2,
+    });
   });
 
   it('writes standard v1 records that remain parseable by an N-1 strict reader', async () => {

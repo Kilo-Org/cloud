@@ -2258,17 +2258,53 @@ function addsFamilyPlaceholderOnly(english, key, actualTokens, expectedTokens) {
   return true;
 }
 
+/** Strip TypeScript and parenthesis wrappers from one expression node. */
+function unwrapExpression(node) {
+  let current = unwrap(node);
+  while (current.type === 'ParenthesizedExpression') {
+    current = unwrap(current.expression);
+  }
+  return current;
+}
+
+/**
+ * The tag a literal catalog call loads, or null when the call does not name a
+ * catalog file through the expected callee.
+ */
+function catalogCallTag(node, importPrefix, calleeName) {
+  const call = unwrapExpression(node);
+  if (call.type !== 'CallExpression' || call.arguments.length !== 1) {
+    return null;
+  }
+  const callee = unwrapExpression(call.callee);
+  if (callee.type !== 'Identifier' || callee.name !== calleeName) {
+    return null;
+  }
+  const argument = call.arguments[0];
+  if (argument.type === 'SpreadElement') {
+    return null;
+  }
+  const source = stringLiteralValue(argument);
+  if (source === null || !source.startsWith(importPrefix) || !source.endsWith('.json')) {
+    return null;
+  }
+  return source.slice(importPrefix.length, -'.json'.length);
+}
+
 /**
  * The tag a lazy catalog loader requires when its body is a literal
- * `require('./locales/<tag>.json')`, or null when the expression is not a
- * loader. A concise arrow and a block body with one return both count, read
- * through TypeScript assertions.
+ * `require('./locales/<tag>.json')`, or a conditional that resolves the same
+ * catalog through the module's own resolver and the bundler-visible `require`
+ * fallback, or null when the expression is not a loader. A concise arrow and a
+ * block body with one return both count, read through TypeScript assertions.
  */
 function loaderCatalogTag(node, importPrefix) {
   const loader = unwrap(node);
   if (
     (loader.type !== 'ArrowFunctionExpression' && loader.type !== 'FunctionExpression') ||
-    loader.params.length !== 0
+    loader.params.length !== 0 ||
+    loader.async ||
+    loader.generator
   ) {
     return null;
   }
@@ -2282,23 +2318,17 @@ function loaderCatalogTag(node, importPrefix) {
       return null;
     }
   }
-  const call = unwrap(body);
-  if (call.type !== 'CallExpression' || call.arguments.length !== 1) {
-    return null;
+  const expression = unwrapExpression(body);
+  if (expression.type === 'ConditionalExpression') {
+    const test = unwrapExpression(expression.test);
+    if (test.type !== 'Identifier') {
+      return null;
+    }
+    const resolved = catalogCallTag(expression.consequent, importPrefix, test.name);
+    const bundled = catalogCallTag(expression.alternate, importPrefix, 'require');
+    return resolved !== null && resolved === bundled ? resolved : null;
   }
-  const callee = unwrap(call.callee);
-  if (callee.type !== 'Identifier' || callee.name !== 'require') {
-    return null;
-  }
-  const argument = call.arguments[0];
-  if (argument.type === 'SpreadElement') {
-    return null;
-  }
-  const source = stringLiteralValue(argument);
-  if (source === null || !source.startsWith(importPrefix) || !source.endsWith('.json')) {
-    return null;
-  }
-  return source.slice(importPrefix.length, -'.json'.length);
+  return catalogCallTag(expression, importPrefix, 'require');
 }
 
 /**
@@ -2342,6 +2372,7 @@ function checkPushLocaleRegistry({ root, catalog, present, supported }) {
   const loaded = new Set();
   const registered = new Map();
   const registeredLoaders = new Map();
+  const registryEntries = new Set();
   let registryFound = false;
   walk(entry.program, node => {
     if (node.type === 'ImportDeclaration') {
@@ -2408,6 +2439,7 @@ function checkPushLocaleRegistry({ root, catalog, present, supported }) {
         );
         continue;
       }
+      registryEntries.add(tag);
       const value = unwrap(property.value);
       if (value.type === 'Identifier') {
         registered.set(tag, value.name);
@@ -2432,12 +2464,12 @@ function checkPushLocaleRegistry({ root, catalog, present, supported }) {
     if (supported !== null && !supported.has(tag)) {
       continue;
     }
-    if (!imported.has(tag) && !loaded.has(tag)) {
+    if (!imported.has(tag) && !loaded.has(tag) && !registryEntries.has(tag)) {
       problems.push(
         `${catalog.name}: catalog "${tag}.json" has no import in ${relativeModule} and no lazy loader`
       );
     }
-    if (!registered.has(tag) && !registeredLoaders.has(tag)) {
+    if (!registered.has(tag) && !registeredLoaders.has(tag) && !registryEntries.has(tag)) {
       problems.push(`${catalog.name}: catalog "${tag}.json" has no push locale registry entry`);
     }
   }

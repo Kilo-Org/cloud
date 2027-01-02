@@ -191,6 +191,28 @@ describe('resolvePushLocale', () => {
 });
 
 describe('lazy catalog loading', () => {
+  it('ignores a global require installed by another module', async () => {
+    const globalWithRequire = globalThis as { require?: unknown };
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'require');
+    globalWithRequire.require = () => ({ generic: { body: { lowBalance: 'Wrong catalog' } } });
+
+    try {
+      vi.resetModules();
+      const loaded = await import('./i18n');
+
+      expect(loaded.translatePush('es', 'generic.body.lowBalance', undefined, 'fallback')).toBe(
+        'Tu saldo necesita atención'
+      );
+    } finally {
+      if (previous) {
+        Object.defineProperty(globalThis, 'require', previous);
+      } else {
+        delete globalWithRequire.require;
+      }
+      vi.resetModules();
+    }
+  });
+
   it('evaluates no non-English catalog when the module loads and only the resolved locale on translation', async () => {
     const staticallyEvaluated = new Set<string>();
     const required = new Set<string>();

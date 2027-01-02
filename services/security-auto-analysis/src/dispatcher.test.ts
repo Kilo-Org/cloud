@@ -307,10 +307,12 @@ describe('dispatchDueOwners telemetry', () => {
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
-  const promise = new Promise<T>(res => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 async function flushMicrotasks(): Promise<void> {
@@ -485,10 +487,48 @@ describe('dispatchDueOwners overlapped failure handling', () => {
     remediationSend.resolve();
     await rejectionAssertion;
   });
+
+  it('rethrows the database stage failure when a pending queue send also rejects', async () => {
+    const ownerSend = deferred<void>();
+    ownerQueueSend.mockReturnValueOnce(ownerSend.promise);
+    const dbError = stageError('database failure');
+    const ownerError = stageError('queue failure');
+    vi.mocked(deleteRetainedSecurityAgentCommands).mockRejectedValueOnce(dbError);
+
+    const dispatchPromise = dispatchDueOwners(env(), 'dispatch-123');
+    const rejectionAssertion = expect(dispatchPromise).rejects.toThrow(dbError.message);
+    let settled = false;
+    void dispatchPromise.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+
+    await vi.waitFor(() => {
+      const failureTags = loggerMock.withTags.mock.calls
+        .map(([tags]) => tags as Record<string, unknown>)
+        .find(
+          tags =>
+            tags.event_name === 'security_auto_analysis.dispatcher_failed' &&
+            tags.dispatcher_stage === 'retained_command_deletion'
+        );
+      expect(failureTags).toBeDefined();
+    });
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+
+    ownerSend.reject(ownerError);
+    await rejectionAssertion;
+  });
 });
 
-function stageError(): Error {
-  const error = new Error('secret-token SELECT * FROM users WHERE owner_id=sensitive-owner-id');
+function stageError(
+  message = 'secret-token SELECT * FROM users WHERE owner_id=sensitive-owner-id'
+): Error {
+  const error = new Error(message);
   error.name = 'SensitiveDatabaseError';
   return error;
 }

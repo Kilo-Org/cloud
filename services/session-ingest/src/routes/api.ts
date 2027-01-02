@@ -37,6 +37,8 @@ import {
   storedSessionIdSchema,
   SESSION_DELETE_RETRY,
   WORKSPACE_IDENTITY_CONFLICT,
+  LIVE_TICKET_SUBPROTOCOL_PREFIX,
+  USER_WEB_WEBSOCKET_PROTOCOL,
   type KiloSdkMessageHistory,
   type ProducedConnectedInstancesResponse,
   type ScopedRosterResponse,
@@ -3082,7 +3084,46 @@ api.get(WEB_WEBSOCKET_ROUTE, async c => {
     }
   }
 
-  return stub.fetch(new Request(wsUrl.toString(), c.req.raw));
+  const protocolHeader = c.req.header('Sec-WebSocket-Protocol');
+  const offeredProtocols = protocolHeader
+    ? protocolHeader
+        .split(',')
+        .map(value => value.trim())
+        .filter(value => value.length > 0)
+    : [];
+  const shouldEchoProtocol = offeredProtocols.includes(USER_WEB_WEBSOCKET_PROTOCOL);
+  const forwardHeaders = new Headers(c.req.raw.headers);
+  if (protocolHeader !== undefined) {
+    const forwardedProtocols = offeredProtocols.filter(
+      value => !value.startsWith(LIVE_TICKET_SUBPROTOCOL_PREFIX)
+    );
+    if (forwardedProtocols.length > 0) {
+      forwardHeaders.set('Sec-WebSocket-Protocol', forwardedProtocols.join(', '));
+    } else {
+      forwardHeaders.delete('Sec-WebSocket-Protocol');
+    }
+  }
+  const response = await stub.fetch(
+    new Request(wsUrl.toString(), { method: c.req.raw.method, headers: forwardHeaders })
+  );
+  const responseHeaders = new Headers(response.headers);
+  if (response.status === 101) {
+    if (shouldEchoProtocol) {
+      responseHeaders.set('Sec-WebSocket-Protocol', USER_WEB_WEBSOCKET_PROTOCOL);
+    } else {
+      responseHeaders.delete('Sec-WebSocket-Protocol');
+    }
+  } else if (
+    responseHeaders.get('Sec-WebSocket-Protocol')?.includes(LIVE_TICKET_SUBPROTOCOL_PREFIX)
+  ) {
+    responseHeaders.delete('Sec-WebSocket-Protocol');
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: responseHeaders,
+    webSocket: response.webSocket,
+  });
 });
 
 // Web UI mints a one-use ticket before opening /api/user/web. The ticket is

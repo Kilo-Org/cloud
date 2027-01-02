@@ -1,4 +1,9 @@
-import { VIEWER_KEEPALIVE_NONCE, VIEWER_PING_FRAME } from '@kilocode/session-ingest-contracts';
+import {
+  liveTicketSubprotocol,
+  USER_WEB_WEBSOCKET_PROTOCOL,
+  VIEWER_KEEPALIVE_NONCE,
+  VIEWER_PING_FRAME,
+} from '@kilocode/session-ingest-contracts';
 import { createCliLiveTransport } from './cli-live-transport';
 import { kiloSessionIdSchema } from './schemas';
 import { stubTextPart, stubUserMessage } from './test-helpers';
@@ -13,6 +18,10 @@ import {
 } from './user-web-connection';
 
 const WS_URL = 'wss://localhost:9999/api/user/web';
+
+function webSocketArgs(url: string, ticket: string) {
+  return [url, [USER_WEB_WEBSOCKET_PROTOCOL, liveTicketSubprotocol(ticket)]] as const;
+}
 
 type MockWebSocket = {
   onopen: ((ev: Event) => void) | null;
@@ -182,26 +191,26 @@ describe('createUserWebConnection', () => {
 
   it('uses one stable logical viewer id per instance and safely appends query parameters', () => {
     const client = createUserWebConnection({
-      websocketUrl: `${WS_URL}?source=web`,
+      websocketUrl: `${WS_URL}?source=web&ticket=stale-ticket`,
       getAuthToken: () => 'token with spaces',
     });
     const release = client.retain();
 
     expect(webSocketConstructor).toHaveBeenCalledWith(
-      `${WS_URL}?source=web&ticket=token+with+spaces&connectionId=uuid-1`
+      ...webSocketArgs(`${WS_URL}?source=web&connectionId=uuid-1`, 'token with spaces')
     );
     release();
 
     const secondRelease = client.retain();
     expect(webSocketConstructor).toHaveBeenLastCalledWith(
-      `${WS_URL}?source=web&ticket=token+with+spaces&connectionId=uuid-1`
+      ...webSocketArgs(`${WS_URL}?source=web&connectionId=uuid-1`, 'token with spaces')
     );
     secondRelease();
 
     const other = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
     const otherRelease = other.retain();
     expect(webSocketConstructor).toHaveBeenLastCalledWith(
-      `${WS_URL}?ticket=token&connectionId=uuid-2`
+      ...webSocketArgs(`${WS_URL}?connectionId=uuid-2`, 'token')
     );
     otherRelease();
     client.destroy();
@@ -303,7 +312,7 @@ describe('createUserWebConnection', () => {
       expect(sockets[0].close).toHaveBeenCalledTimes(1);
       expect(getAuthToken).toHaveBeenCalledTimes(2);
       expect(webSocketConstructor).toHaveBeenLastCalledWith(
-        `${WS_URL}?ticket=new-token&connectionId=uuid-1`
+        ...webSocketArgs(`${WS_URL}?connectionId=uuid-1`, 'new-token')
       );
       open(sockets[1]);
       expect(sockets[1].send).toHaveBeenCalledWith(
@@ -620,7 +629,9 @@ describe('createUserWebConnection', () => {
     client.retain();
 
     expect(webSocketConstructor).toHaveBeenCalledTimes(1);
-    expect(webSocketConstructor).toHaveBeenCalledWith(`${WS_URL}?ticket=token&connectionId=uuid-1`);
+    expect(webSocketConstructor).toHaveBeenCalledWith(
+      ...webSocketArgs(`${WS_URL}?connectionId=uuid-1`, 'token')
+    );
     client.destroy();
   });
 
@@ -642,7 +653,7 @@ describe('createUserWebConnection', () => {
 
     expect(webSocketConstructor).toHaveBeenCalledTimes(1);
     expect(webSocketConstructor).toHaveBeenCalledWith(
-      `${WS_URL}?ticket=async-token&connectionId=uuid-1`
+      ...webSocketArgs(`${WS_URL}?connectionId=uuid-1`, 'async-token')
     );
     client.destroy();
   });
@@ -709,7 +720,7 @@ describe('createUserWebConnection', () => {
 
       expect(getAuthToken).toHaveBeenCalledTimes(2);
       expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=recovered-token&connectionId=uuid-1`
+        ...webSocketArgs(`${WS_URL}?connectionId=uuid-1`, 'recovered-token')
       );
       release();
       client.destroy();
@@ -749,7 +760,7 @@ describe('createUserWebConnection', () => {
       expect(getAuthToken).toHaveBeenCalledTimes(8);
       expect(client.isReconnectExhausted()).toBe(false);
       expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=eventual-token&connectionId=uuid-1`
+        ...webSocketArgs(`${WS_URL}?connectionId=uuid-1`, 'eventual-token')
       );
       release();
       client.destroy();
@@ -931,7 +942,7 @@ describe('createUserWebConnection', () => {
 
       expect(getAuthToken).toHaveBeenCalledTimes(2);
       expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=recovered-token&connectionId=uuid-1`
+        ...webSocketArgs(`${WS_URL}?connectionId=uuid-1`, 'recovered-token')
       );
 
       release();
@@ -1044,7 +1055,7 @@ describe('createUserWebConnection', () => {
       expect(client.isReconnectExhausted()).toBe(false);
       expect(listener).toHaveBeenLastCalledWith(false);
       expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=recovered-token&connectionId=uuid-1`
+        ...webSocketArgs(`${WS_URL}?connectionId=uuid-1`, 'recovered-token')
       );
 
       release();
@@ -1115,7 +1126,7 @@ describe('createUserWebConnection', () => {
       expect(client.isReconnectExhausted()).toBe(false);
       expect(listener).toHaveBeenLastCalledWith(false);
       expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=online-token&connectionId=uuid-1`
+        ...webSocketArgs(`${WS_URL}?connectionId=uuid-1`, 'online-token')
       );
 
       release();
@@ -1299,7 +1310,7 @@ describe('createUserWebConnection', () => {
       await Promise.resolve();
       await Promise.resolve();
       expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=fresh-token&connectionId=uuid-1`
+        ...webSocketArgs(`${WS_URL}?connectionId=uuid-1`, 'fresh-token')
       );
       open();
       await Promise.resolve();
@@ -1338,7 +1349,7 @@ describe('createUserWebConnection', () => {
 
       expect(webSocketConstructor).not.toHaveBeenCalled();
       expect(webSocketConstructor).not.toHaveBeenCalledWith(
-        `${WS_URL}?ticket=stale-token&connectionId=uuid-1`
+        ...webSocketArgs(`${WS_URL}?connectionId=uuid-1`, 'stale-token')
       );
 
       second.resolve('fresh-token');
@@ -1346,7 +1357,7 @@ describe('createUserWebConnection', () => {
       await Promise.resolve();
 
       expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=fresh-token&connectionId=uuid-1`
+        ...webSocketArgs(`${WS_URL}?connectionId=uuid-1`, 'fresh-token')
       );
 
       release();
@@ -1499,7 +1510,7 @@ describe('createUserWebConnection', () => {
 
       expect(getAuthToken).toHaveBeenCalledTimes(2);
       expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=online-token&connectionId=uuid-1`
+        ...webSocketArgs(`${WS_URL}?connectionId=uuid-1`, 'online-token')
       );
       expect(removeOnline).not.toHaveBeenCalled();
       open();
@@ -1548,7 +1559,7 @@ describe('createUserWebConnection', () => {
 
       expect(getAuthToken).toHaveBeenCalledTimes(2);
       expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=restored-token&connectionId=uuid-1`
+        ...webSocketArgs(`${WS_URL}?connectionId=uuid-1`, 'restored-token')
       );
       release();
       client.destroy();
@@ -1588,7 +1599,7 @@ describe('createUserWebConnection', () => {
 
       expect(getAuthToken).toHaveBeenCalledTimes(2);
       expect(webSocketConstructor).toHaveBeenCalledWith(
-        `${WS_URL}?ticket=foreground-token&connectionId=uuid-1`
+        ...webSocketArgs(`${WS_URL}?connectionId=uuid-1`, 'foreground-token')
       );
       release();
       client.destroy();
@@ -1868,7 +1879,7 @@ describe('createUserWebConnection', () => {
       inbound({ type: 'system', event: 'sessions.list', data: { sessions: [] } });
       expect(getAuthToken).toHaveBeenCalledTimes(1);
       expect(webSocketConstructor).toHaveBeenLastCalledWith(
-        `${WS_URL}?ticket=old-token&connectionId=uuid-1`
+        ...webSocketArgs(`${WS_URL}?connectionId=uuid-1`, 'old-token')
       );
 
       sockets[0].onclose?.({ code: 1006 } as CloseEvent);
@@ -1878,7 +1889,7 @@ describe('createUserWebConnection', () => {
 
       expect(getAuthToken).toHaveBeenCalledTimes(2);
       expect(webSocketConstructor).toHaveBeenLastCalledWith(
-        `${WS_URL}?ticket=new-token&connectionId=uuid-1`
+        ...webSocketArgs(`${WS_URL}?connectionId=uuid-1`, 'new-token')
       );
       client.destroy();
     } finally {

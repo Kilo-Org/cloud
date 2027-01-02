@@ -1,4 +1,9 @@
-import { VIEWER_KEEPALIVE_NONCE, VIEWER_PING_FRAME } from '@kilocode/session-ingest-contracts';
+import {
+  liveTicketSubprotocol,
+  USER_WEB_WEBSOCKET_PROTOCOL,
+  VIEWER_KEEPALIVE_NONCE,
+  VIEWER_PING_FRAME,
+} from '@kilocode/session-ingest-contracts';
 import {
   createBaseConnection,
   MAX_RECONNECT_ATTEMPTS,
@@ -502,9 +507,13 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
 
   function buildUrl(): string {
     const url = new URL(config.websocketUrl);
-    url.searchParams.set('ticket', token);
+    url.searchParams.delete('ticket');
     url.searchParams.set('connectionId', connectionId);
     return url.toString();
+  }
+
+  function buildProtocols(): string[] {
+    return [USER_WEB_WEBSOCKET_PROTOCOL, liveTicketSubprotocol(token)];
   }
 
   function ensureBaseConnection(): void {
@@ -517,6 +526,7 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
       maxInitialAuthAttempts: config.maxReconnectAttempts ?? MAX_RECONNECT_ATTEMPTS,
       onReconnectExhaustionChange: exhaustionSignal.set,
       buildUrl,
+      buildProtocols,
       parseMessage: (data: unknown) => {
         if (typeof data !== 'string') return null;
         try {

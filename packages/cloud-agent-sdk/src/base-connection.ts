@@ -26,6 +26,9 @@ export type ConnectionLifecycleHooks = {
 
 export type BaseConnectionConfig<T = unknown> = {
   buildUrl: () => string;
+  /** WebSocket subprotocols offered on the handshake. Omit to leave the
+   *  constructor call unchanged. */
+  buildProtocols?: (() => string | string[] | undefined) | undefined;
   parseMessage: (
     data: unknown
   ) => { type: 'event'; payload: T } | { type: 'error'; message: string } | null;
@@ -497,12 +500,15 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
     if (ws !== null && !closeCurrentSocket(expectedGeneration)) return;
 
     const url = config.buildUrl();
+    const protocols = config.buildProtocols?.();
 
     const newWs = config.websocketHeaders
-      ? new (WebSocket as WebSocketConstructorWithHeaders)(url, undefined, {
+      ? new (WebSocket as WebSocketConstructorWithHeaders)(url, protocols, {
           headers: config.websocketHeaders,
         })
-      : new WebSocket(url);
+      : protocols !== undefined
+        ? new WebSocket(url, protocols)
+        : new WebSocket(url);
     ws = newWs;
     hasCreatedSocket = true;
     let establishedAt: number | null = null;

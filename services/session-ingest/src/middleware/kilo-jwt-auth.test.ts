@@ -1694,6 +1694,82 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(await res.json()).toEqual({ user_id: 'usr_123' });
   });
 
+  it('accepts a fresh ticket from Sec-WebSocket-Protocol on /api/user/web', async () => {
+    const ticketStore = makeTicketStore();
+    const ticket = await ticketStore.mint('usr_123', Date.now() + 60_000);
+
+    const res = await makeApp().fetch(
+      new Request('http://local/api/user/web', {
+        headers: {
+          Upgrade: 'websocket',
+          'Sec-WebSocket-Protocol': `kilo.user-web.v1, kilo-session-ticket.${ticket}`,
+        },
+      }),
+      makeEnv(TEST_JWT_SECRET, ticketStore)
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ user_id: 'usr_123' });
+  });
+
+  it('refuses a dual ticket subprotocol and query presentation before STS or ticket access', async () => {
+    const tickets = makeTicketStore();
+    const ticket = await tickets.mint('usr_123', Date.now() + 60_000);
+    const idFromString = vi.fn(tickets.namespace.idFromString);
+    const get = vi.fn(tickets.namespace.get);
+    const env = makeEnv(null, tickets);
+    env.CONNECTION_TICKET_DO = { idFromString, get };
+
+    const res = await makeApp().fetch(
+      new Request(`http://local/api/user/web?ticket=${ticket}`, {
+        headers: {
+          Upgrade: 'websocket',
+          'Sec-WebSocket-Protocol': `kilo.user-web.v1, kilo-session-ticket.${ticket}`,
+        },
+      }),
+      env
+    );
+
+    expect(res.status).toBe(401);
+    expect(idFromString).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, (ticket: string) => string]>([
+    [
+      'duplicate ticket subprotocols',
+      ticket => `kilo-session-ticket.${ticket},kilo-session-ticket.${ticket}`,
+    ],
+    ['an empty ticket subprotocol', () => 'kilo-session-ticket.'],
+    [
+      'disallowed characters in a ticket subprotocol',
+      ticket => `kilo-session-ticket.${ticket}/extra`,
+    ],
+    ['an oversized protocol header', ticket => `kilo-session-ticket.${ticket},${'a'.repeat(8192)}`],
+    ['an invalid ticket subprotocol', () => 'kilo-session-ticket.not-a-valid-ticket'],
+  ])('refuses %s on /api/user/web before STS or ticket access', async (_name, makeProtocol) => {
+    const tickets = makeTicketStore();
+    const ticket = await tickets.mint('usr_123', Date.now() + 60_000);
+    const idFromString = vi.fn(tickets.namespace.idFromString);
+    const get = vi.fn(tickets.namespace.get);
+    const env = makeEnv(null, tickets);
+    env.CONNECTION_TICKET_DO = { idFromString, get };
+
+    const res = await makeApp().fetch(
+      new Request('http://local/api/user/web', {
+        headers: {
+          Upgrade: 'websocket',
+          'Sec-WebSocket-Protocol': makeProtocol(ticket),
+        },
+      }),
+      env
+    );
+
+    expect(res.status).toBe(401);
+    expect(idFromString).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+  });
+
   it('rechecks a UTS-bound ticket grant against the live feed at redemption', async () => {
     const fixture = await (developmentFixture ??= createUtsFixture());
     const ticketStore = makeTicketStore();

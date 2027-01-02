@@ -41,6 +41,7 @@ import {
 import { PAT_PREFIX } from '@kilocode/verify';
 
 import type { Env } from '../env';
+import { LIVE_TICKET_SUBPROTOCOL_PREFIX } from '@kilocode/session-ingest-contracts';
 import { readSessionIngestSecret } from '../secrets';
 import { requestContext } from '../request-context';
 import {
@@ -260,6 +261,8 @@ function unverifiedScope(token: string | undefined): string | null {
 }
 
 const SESSION_LEAF_DELETE_PATH = /^\/api\/session\/[^/]+$/;
+const MAX_WEBSOCKET_PROTOCOL_HEADER_CHARS = 8192;
+const TICKET_SUBPROTOCOL_PATTERN = /^[A-Za-z0-9_.-]+$/;
 
 function isSessionLeafDelete(method: string, path: string): boolean {
   return method === 'DELETE' && SESSION_LEAF_DELETE_PATH.test(path);
@@ -353,7 +356,31 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     return observed;
   };
   if (websocketUpgrade && c.req.method === 'GET' && c.req.path === WEB_WEBSOCKET_PATH) {
-    const ticket = c.req.query('ticket');
+    const protocolHeader = c.req.header('Sec-WebSocket-Protocol');
+    let ticket: string | null = null;
+    if (protocolHeader !== undefined) {
+      if (protocolHeader.length > MAX_WEBSOCKET_PROTOCOL_HEADER_CHARS) {
+        return c.json({ success: false, error: 'Invalid or expired ticket' }, 401);
+      }
+      const ticketSubprotocols = protocolHeader
+        .split(',')
+        .map(value => value.trim())
+        .filter(value => value.startsWith(LIVE_TICKET_SUBPROTOCOL_PREFIX));
+      if (ticketSubprotocols.length > 1) {
+        return c.json({ success: false, error: 'Invalid or expired ticket' }, 401);
+      }
+      if (ticketSubprotocols.length === 1) {
+        const candidate = ticketSubprotocols[0].slice(LIVE_TICKET_SUBPROTOCOL_PREFIX.length);
+        if (!TICKET_SUBPROTOCOL_PATTERN.test(candidate)) {
+          return c.json({ success: false, error: 'Invalid or expired ticket' }, 401);
+        }
+        if (c.req.query('ticket') !== undefined) {
+          return c.json({ success: false, error: 'Invalid or expired ticket' }, 401);
+        }
+        ticket = candidate;
+      }
+    }
+    if (ticket === null) ticket = c.req.query('ticket') ?? null;
     if (!ticket) {
       return c.json({ success: false, error: 'Missing or invalid ticket' }, 401);
     }

@@ -7335,6 +7335,56 @@ describe('api routes', () => {
     });
   });
 
+  it('GET /user/web strips the ticket subprotocol before forwarding and echoes only the constant protocol', async () => {
+    // Node's Response rejects status 101 while the Workers runtime accepts it,
+    // so emulate the runtime status for this handshake test.
+    const RealResponse = globalThis.Response;
+    class WebSocketResponse extends RealResponse {
+      constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: WebSocket }) {
+        if (init?.status === 101) {
+          super(body, { ...init, status: 200 });
+          Object.defineProperty(this, 'status', { value: 101 });
+        } else {
+          super(body, init);
+        }
+      }
+    }
+    vi.stubGlobal('Response', WebSocketResponse);
+    try {
+      const stubFetch = vi.fn(
+        async (_req: Request) =>
+          new Response(null, {
+            status: 101,
+            headers: { 'Sec-WebSocket-Protocol': 'kilo-session-ticket.test-ticket' },
+          })
+      );
+      const connectionStub = { fetch: stubFetch };
+      vi.mocked(getUserConnectionDO).mockReturnValue(
+        connectionStub as unknown as ReturnType<typeof getUserConnectionDO>
+      );
+
+      const app = makeApiApp();
+      const res = await app.fetch(
+        new Request('http://local/user/web', {
+          method: 'GET',
+          headers: {
+            Upgrade: 'websocket',
+            'Sec-WebSocket-Protocol': 'kilo.user-web.v1, kilo-session-ticket.test-ticket',
+          },
+        }),
+        { HYPERDRIVE: { connectionString: 'postgres://test' } }
+      );
+
+      expect(stubFetch).toHaveBeenCalledTimes(1);
+      const forwardedReq = stubFetch.mock.calls[0][0];
+      expect(forwardedReq.headers.get('Sec-WebSocket-Protocol')).toBe('kilo.user-web.v1');
+      expect(res.status).toBe(101);
+      expect(res.headers.get('Sec-WebSocket-Protocol')).toBe('kilo.user-web.v1');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('GET /user/web forwards UTS grant SSO proof from consumed ticket state only', async () => {
     const stubFetch = vi.fn(async (_req: Request) => new Response(null, { status: 101 }));
     vi.mocked(getUserConnectionDO).mockReturnValue({ fetch: stubFetch } as unknown as ReturnType<

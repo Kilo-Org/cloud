@@ -61,6 +61,9 @@ export function encodeLiveEnvelope(header: LiveEnvelopeHeader, body: unknown): s
 
 export const LIVE_TICKET_SUBPROTOCOL_PREFIX = 'kilo-session-ticket.';
 
+/** Non-secret constant subprotocol for the user-web socket. */
+export const USER_WEB_WEBSOCKET_PROTOCOL = 'kilo.user-web.v1';
+
 /** Browser/RN authentication uses a subprotocol, never a Logpush-visible URL. */
 export function liveTicketSubprotocol(ticket: string): string {
   return `${LIVE_TICKET_SUBPROTOCOL_PREFIX}${ticket}`;

@@ -173,6 +173,8 @@ describe('artifacts File Provider extension contract', () => {
     expect(lockStateBody).toContain('if ArtifactLockTerms.hasBackgroundedWindow(in: defaults) {');
     expect(lockStateBody).toContain('ArtifactLockTerms.isGracePeriodExpired(');
     expect(lockStateBody).toContain('backgroundedAtMonotonicMs:');
+    expect(lockStateBody).toContain('backgroundedBootId:');
+    expect(lockStateBody).toContain('backgroundedBootIdKey');
 
     // The shared Swift file is the single owner of the persisted keys, lock
     // filename and grace-period expiry predicate; neither consumer duplicates
@@ -183,6 +185,7 @@ describe('artifacts File Provider extension contract', () => {
       ['lockIntervalMsKey', 'artifactsLockIntervalMs'],
       ['backgroundedAtMsKey', 'artifactsBackgroundedAtMs'],
       ['backgroundedAtMonotonicMsKey', 'artifactsBackgroundedAtMonotonicMs'],
+      ['backgroundedBootIdKey', 'artifactsBackgroundedBootId'],
       ['visibleKey', 'artifactsVisible'],
     ];
     for (const [name, value] of sharedKeys) {
@@ -200,9 +203,18 @@ describe('artifacts File Provider extension contract', () => {
     expect(lockTermsSource).toContain('static func monotonicNowMs() -> Double? {');
     expect(lockTermsSource).toContain('clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)');
     expect(lockTermsSource).toContain('guard nanoseconds != 0 else {');
-    expect(lockTermsSource).toContain(
+    // The monotonic clock restarts on reboot, so a background window is bound
+    // to the boot that recorded it and fails closed when the boot identity is
+    // missing or has changed.
+    expect(lockTermsSource).toContain('static func bootId() -> String? {');
+    expect(lockTermsSource).toContain('sysctlbyname("kern.bootsessionuuid"');
+    expect(lockTermsSource).toContain('sysctlbyname("kern.boottime"');
+    const hasWindowBody = swiftFunctionBodyIn(
+      lockTermsSource,
+      'ArtifactLockTerms.swift',
       'static func hasBackgroundedWindow(in defaults: UserDefaults) -> Bool {'
     );
+    expect(hasWindowBody).toContain('backgroundedBootIdKey');
     expect(lockTermsSource).toContain('static func recordBackgroundedWindow(');
     expect(lockTermsSource).toContain(
       'static func clearBackgroundedWindow(in defaults: UserDefaults) {'
@@ -214,7 +226,9 @@ describe('artifacts File Provider extension contract', () => {
     );
     expect(recordBody).toContain('defaults.set(nowMs(now), forKey: backgroundedAtMsKey)');
     expect(recordBody).toContain('backgroundedAtMonotonicMsKey');
+    expect(recordBody).toContain('backgroundedBootIdKey');
     expect(recordBody).toContain('defaults.removeObject(forKey: backgroundedAtMonotonicMsKey)');
+    expect(recordBody).toContain('defaults.removeObject(forKey: backgroundedBootIdKey)');
     const clearBody = swiftFunctionBodyIn(
       lockTermsSource,
       'ArtifactLockTerms.swift',
@@ -222,6 +236,7 @@ describe('artifacts File Provider extension contract', () => {
     );
     expect(clearBody).toContain('defaults.removeObject(forKey: backgroundedAtMsKey)');
     expect(clearBody).toContain('defaults.removeObject(forKey: backgroundedAtMonotonicMsKey)');
+    expect(clearBody).toContain('defaults.removeObject(forKey: backgroundedBootIdKey)');
     const expiryBody = swiftFunctionBodyIn(
       lockTermsSource,
       'ArtifactLockTerms.swift',
@@ -234,6 +249,10 @@ describe('artifacts File Provider extension contract', () => {
     expect(expiryBody).toContain(
       'let monotonicElapsed = monotonicNowMs - backgroundedAtMonotonicMs'
     );
+    expect(expiryBody).toContain('backgroundedBootId: String?');
+    expect(expiryBody).toContain('let backgroundedBootId,');
+    expect(expiryBody).toContain('let bootId,');
+    expect(expiryBody).toContain('backgroundedBootId == bootId');
     expect(expiryBody).toContain('wallElapsed < 0 || wallElapsed >= interval');
     expect(expiryBody).toContain('monotonicElapsed < 0 || monotonicElapsed >= interval');
     const normalizeBody = swiftFunctionBodyIn(
@@ -1117,6 +1136,8 @@ describe('artifacts provider iOS module contract', () => {
     expect(foregroundBody).toContain('foreground = true');
     expect(foregroundBody).toContain('if !enabled');
     expect(foregroundBody).toContain('backgroundedAtMonotonicMs:');
+    expect(foregroundBody).toContain('backgroundedBootId:');
+    expect(foregroundBody).toContain('backgroundedBootIdKey');
     expect(foregroundBody).toContain('!ArtifactLockTerms.isGracePeriodExpired(');
     expect(foregroundBody).toContain('ArtifactLockTerms.clearBackgroundedWindow(in: defaults)');
     expect(foregroundBody).toMatch(

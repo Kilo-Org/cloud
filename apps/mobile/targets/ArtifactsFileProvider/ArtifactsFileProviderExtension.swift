@@ -446,11 +446,13 @@ enum ArtifactLockState {
       let backgroundedAtMonotonicMs = (
         defaults.object(forKey: ArtifactLockTerms.backgroundedAtMonotonicMsKey) as? NSNumber
       )?.doubleValue
+      let backgroundedBootId = defaults.string(forKey: ArtifactLockTerms.backgroundedBootIdKey)
       return ArtifactLockTerms.isGracePeriodExpired(
         now: now,
         backgroundedAtMs: backgroundedAtMs,
         backgroundedAtMonotonicMs: backgroundedAtMonotonicMs,
-        intervalMs: defaults.double(forKey: ArtifactLockTerms.lockIntervalMsKey)
+        intervalMs: defaults.double(forKey: ArtifactLockTerms.lockIntervalMsKey),
+        backgroundedBootId: backgroundedBootId
       )
     }
     // Without a background window, visibility only holds while the app process

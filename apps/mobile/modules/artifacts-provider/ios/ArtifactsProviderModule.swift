@@ -249,12 +249,14 @@ public final class ArtifactsProviderModule: Module {
       let backgroundedAtMonotonicMs = (
         defaults.object(forKey: ArtifactLockTerms.backgroundedAtMonotonicMsKey) as? NSNumber
       )?.doubleValue
+      let backgroundedBootId = defaults.string(forKey: ArtifactLockTerms.backgroundedBootIdKey)
       if !enabled
         || !ArtifactLockTerms.isGracePeriodExpired(
           now: Date(),
           backgroundedAtMs: backgroundedAtMs,
           backgroundedAtMonotonicMs: backgroundedAtMonotonicMs,
-          intervalMs: intervalMs
+          intervalMs: intervalMs,
+          backgroundedBootId: backgroundedBootId
         )
       {
         // The foreground lock was released when the app backgrounded; take it

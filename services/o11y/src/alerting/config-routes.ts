@@ -1,4 +1,5 @@
 import type { Hono } from 'hono';
+import type { z } from 'zod';
 import {
   ALERTING_BASELINE_PATH,
   ALERTING_CONFIG_PATH,
@@ -7,11 +8,6 @@ import {
   USAGE_QUEUE_DEPTH_PATH,
   USAGE_WRITER_COUNTS_PATH,
   type AlertingBaselineResponse,
-  type AlertingConfigDeleteResponse,
-  type AlertingConfigResponse,
-  type AlertingConfigsResponse,
-  type TtfbAlertingConfigResponse,
-  type TtfbAlertingConfigsResponse,
   type TtfbBaselineResponse,
 } from '@kilocode/app-shared/observability';
 import { readO11ySecret } from '../secrets';
@@ -45,6 +41,47 @@ function queryModelParam(c: { req: { query(name: string): string | undefined } }
   return parsed.success ? parsed.data : null;
 }
 
+type ConfigCrudRouteOptions<TInput extends { model: string }> = {
+  path: string;
+  inputSchema: z.ZodType<TInput>;
+  list: (env: Env) => Promise<Array<TInput & { updatedAt: string }>>;
+  upsert: (env: Env, config: TInput & { updatedAt: string }) => Promise<void>;
+  remove: (env: Env, model: string) => Promise<void>;
+};
+
+function registerConfigCrudRoutes<TInput extends { model: string }>(
+  app: Hono<{ Bindings: Env }>,
+  { path, inputSchema, list, upsert, remove }: ConfigCrudRouteOptions<TInput>
+): void {
+  app.get(path, requireAdmin('alertingRead'), async c => {
+    const configs = await list(c.env);
+    return c.json({ success: true, configs });
+  });
+
+  app.put(path, requireAdmin('alertingWrite'), zodJsonValidator(inputSchema), async c => {
+    const input = c.req.valid('json') as TInput;
+    const updatedAt = new Date().toISOString();
+    const config: TInput & { updatedAt: string } = {
+      ...input,
+      model: input.model.trim(),
+      updatedAt,
+    };
+    await upsert(c.env, config);
+
+    return c.json({ success: true, config });
+  });
+
+  app.delete(path, requireAdmin('alertingWrite'), async c => {
+    const model = c.req.query('model')?.trim();
+    if (!model || model.length === 0) {
+      return c.json({ success: false, error: 'model is required' }, 400);
+    }
+
+    await remove(c.env, model);
+    return c.json({ success: true });
+  });
+}
+
 export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void {
   app.get(USAGE_QUEUE_DEPTH_PATH, requireAdmin('alertingRead'), async c => {
     c.header('Cache-Control', 'no-store');
@@ -63,33 +100,12 @@ export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void
       : c.json({ error: 'Writer counts unavailable' }, 503);
   });
 
-  app.get(ALERTING_CONFIG_PATH, requireAdmin('alertingRead'), async c => {
-    const configs = await listAlertingConfigs(c.env);
-    return c.json({ success: true, configs } satisfies AlertingConfigsResponse);
-  });
-
-  app.put(
-    ALERTING_CONFIG_PATH,
-    requireAdmin('alertingWrite'),
-    zodJsonValidator(AlertingConfigInputSchema),
-    async c => {
-      const input = c.req.valid('json');
-      const updatedAt = new Date().toISOString();
-      const config = { ...input, model: input.model.trim(), updatedAt };
-      await upsertAlertingConfig(c.env, config);
-
-      return c.json({ success: true, config } satisfies AlertingConfigResponse);
-    }
-  );
-
-  app.delete(ALERTING_CONFIG_PATH, requireAdmin('alertingWrite'), async c => {
-    const model = c.req.query('model')?.trim();
-    if (!model || model.length === 0) {
-      return c.json({ success: false, error: 'model is required' }, 400);
-    }
-
-    await deleteAlertingConfig(c.env, model);
-    return c.json({ success: true } satisfies AlertingConfigDeleteResponse);
+  registerConfigCrudRoutes(app, {
+    path: ALERTING_CONFIG_PATH,
+    inputSchema: AlertingConfigInputSchema,
+    list: listAlertingConfigs,
+    upsert: upsertAlertingConfig,
+    remove: deleteAlertingConfig,
   });
 
   app.get(ALERTING_BASELINE_PATH, requireAdmin('alertingRead'), async c => {
@@ -125,33 +141,12 @@ export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void
 
   // --- TTFB alerting config routes ---
 
-  app.get(TTFB_ALERTING_CONFIG_PATH, requireAdmin('alertingRead'), async c => {
-    const configs = await listTtfbAlertingConfigs(c.env);
-    return c.json({ success: true, configs } satisfies TtfbAlertingConfigsResponse);
-  });
-
-  app.put(
-    TTFB_ALERTING_CONFIG_PATH,
-    requireAdmin('alertingWrite'),
-    zodJsonValidator(TtfbAlertingConfigInputSchema),
-    async c => {
-      const input = c.req.valid('json');
-      const updatedAt = new Date().toISOString();
-      const config = { ...input, model: input.model.trim(), updatedAt };
-      await upsertTtfbAlertingConfig(c.env, config);
-
-      return c.json({ success: true, config } satisfies TtfbAlertingConfigResponse);
-    }
-  );
-
-  app.delete(TTFB_ALERTING_CONFIG_PATH, requireAdmin('alertingWrite'), async c => {
-    const model = c.req.query('model')?.trim();
-    if (!model || model.length === 0) {
-      return c.json({ success: false, error: 'model is required' }, 400);
-    }
-
-    await deleteTtfbAlertingConfig(c.env, model);
-    return c.json({ success: true } satisfies AlertingConfigDeleteResponse);
+  registerConfigCrudRoutes(app, {
+    path: TTFB_ALERTING_CONFIG_PATH,
+    inputSchema: TtfbAlertingConfigInputSchema,
+    list: listTtfbAlertingConfigs,
+    upsert: upsertTtfbAlertingConfig,
+    remove: deleteTtfbAlertingConfig,
   });
 
   app.get(TTFB_ALERTING_BASELINE_PATH, requireAdmin('alertingRead'), async c => {

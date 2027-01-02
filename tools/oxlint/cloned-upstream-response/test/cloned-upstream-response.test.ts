@@ -67,7 +67,7 @@ test('reports every unbounded body read chained on a cloned response', async () 
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 12);
+  assert.equal(expected.length, 13);
   assert.equal(exitCode, 1);
 });
 

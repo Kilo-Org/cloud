@@ -12,5 +12,9 @@ async function inspect(response: Response): Promise<unknown> {
   await response // reported
     .clone()
     .json();
+  await response // reported
+    .clone()
+    .json()
+    .catch(() => null);
   return response?.clone()?.text(); // reported
 }

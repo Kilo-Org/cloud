@@ -557,7 +557,11 @@
       // Cloned upstream responses are inspected without consuming the streamed
       // response, so whole-body reads on the clone must go through the bounded
       // error-body reader instead of buffering arbitrary bytes.
-      "files": ["packages/web-shared/src/lib/ai-gateway/**/*.ts", "apps/ai-gateway/src/**/*.ts"],
+      "files": [
+        "packages/web-shared/src/lib/ai-gateway/**/*.ts",
+        "apps/ai-gateway/src/**/*.ts",
+        "apps/web/src/lib/**/*.ts"
+      ],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",

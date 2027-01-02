@@ -3,6 +3,7 @@ import {
   USER_DELETION_SUBSTACK_TIMEOUT_MS,
   USER_DELETION_SUBSTACK_USER_AGENT,
 } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+import { readBoundedErrorBody } from '@kilocode/web-shared/lib/ai-gateway/bounded-error-body';
 import { generateTotpCode, normalizeTotpSecret } from '@/lib/user/deletion-queue/substack-totp';
 
 const REAUTH_START_PATH = '/api/v1/reauthenticate/start';
@@ -88,7 +89,7 @@ export function applyResponseCookies(cookie: string, response: Response): string
 export async function isSubstackReauthRequired(response: Response): Promise<boolean> {
   if (response.ok) return false;
   try {
-    const payload: unknown = await response.clone().json();
+    const payload: unknown = await readBoundedErrorBody(response.clone());
     return isRecord(payload) && payload.type === 'reauthentication_required';
   } catch {
     return false;

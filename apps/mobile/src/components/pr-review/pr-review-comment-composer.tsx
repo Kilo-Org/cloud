@@ -109,10 +109,15 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
   // Durable comment draft (create mode only). Edit mode edits an already-queued
   // item, durable through the pending-review provider, so no draft there.
   const { userId, isLoading: isIdentityLoading } = useCurrentUserId();
+  const providerScope = useProviderPrScopeOrNull();
   const positionDraftKey = prCommentDraftKey(owner, repo, number, path, side, line, startLine);
-  // Provider arms fold the collision-free ref identity into the key (identity
-  // rule 17); the GitHub bytes stay exactly as stored before this slice.
-  const commentDraftKey = providerPrScopedKey(prRef, positionDraftKey);
+  // Provider arms fold the collision-free ref identity and live organization
+  // scope into the key (identity rule 17); the GitHub bytes stay exactly as
+  // stored before this slice.
+  let commentDraftKey = providerPrScopedKey(prRef, positionDraftKey);
+  if (prRef && prRef.platform !== 'github') {
+    commentDraftKey = `${commentDraftKey}@org:${JSON.stringify(providerScope?.organizationId ?? null)}`;
+  }
   const draftUserId = isEdit ? undefined : userId;
   const draft = useFencedDraftLoad({
     userId: draftUserId,
@@ -144,7 +149,7 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
   const { feedback, failure, begin, clearWhere } = useSurfaceFeedback<PrInlineFailure>();
   // The route publishes the provider scope for every pr-review screen; a
   // GitLab/Bitbucket composer names its own provider in the reconnect copy.
-  const platform = useProviderPrScopeOrNull()?.ref.platform;
+  const platform = providerScope?.ref.platform;
 
   const isSubmitting = feedback.status === 'pending';
   // The Terms gate runs before the write is dispatched, so it must not lock

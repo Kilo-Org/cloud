@@ -1838,6 +1838,10 @@ const CASES = [
           'workspace-tests/cloudflare-uts#repo-script-2',
           'workspace-tests/cloudflare-uts#repo-script-3',
           'workspace-tests/cloudflare-uts#repo-script-4',
+          'workspace-tests/cloudflare-uts#repo-script-5',
+          'workspace-tests/cloudflare-uts#repo-script-6',
+          'workspace-tests/cloudflare-uts#repo-script-7',
+          'workspace-tests/cloudflare-uts#repo-script-8',
         ]
       );
     },

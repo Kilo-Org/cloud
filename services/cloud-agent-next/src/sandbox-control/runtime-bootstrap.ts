@@ -3,6 +3,7 @@ import { CONTROL_PLANE_NATIVE_LOGS_ENV } from '../shared/control-diagnostics.js'
 import {
   CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
   CONTROL_WORKLOAD_ENV_VARS,
+  NETWORK_ENV_VARS,
 } from '../shared/runtime-environment.js';
 import { CONTROL_SANDBOX_PROVIDER_ENV } from '../shared/sandbox-provider.js';
 import {
@@ -17,7 +18,7 @@ import {
   WRAPPER_BUNDLES,
   runtimeInstallPath,
 } from '../shared/runtime-distribution.js';
-import { CONTROL_SUPERVISOR_PATH, ENVIRONMENT_BUILDER_PATH } from './container-paths.js';
+import { NATIVE_MAIN_PROCESS_ARGV } from '../sandbox-containers/main-process.js';
 import type { ProviderStartupCommand } from './provider.js';
 import { RUNTIME_ARCHIVE_SCANNER_SOURCE } from './runtime-archive.js';
 import {
@@ -72,21 +73,7 @@ const inheritedEnv = [
 ];
 
 // Optional trust settings must stay absent when the launch did not supply them.
-const optionalInheritedEnv = [
-  'NODE_EXTRA_CA_CERTS',
-  'HTTPS_PROXY',
-  'HTTP_PROXY',
-  'NO_PROXY',
-  'https_proxy',
-  'http_proxy',
-  'no_proxy',
-  'NODE_USE_ENV_PROXY',
-  'SSL_CERT_FILE',
-  'SSL_CERT_DIR',
-  'GIT_SSL_CAINFO',
-  'CURL_CA_BUNDLE',
-  'REQUESTS_CA_BUNDLE',
-];
+const optionalInheritedEnv = NETWORK_ENV_VARS;
 
 const INSTALLER = String.raw`
 import { createHash, randomUUID } from 'node:crypto';
@@ -485,14 +472,9 @@ export function renderRuntimeBootstrap(input: {
   )
     throw new Error('Invalid runtime startup URLs');
   if (!Number.isSafeInteger(input.deadlineAt)) throw new Error('Invalid runtime deadline');
-  const mainPath =
-    input.mainProcess === 'environment-builder'
-      ? ENVIRONMENT_BUILDER_PATH
-      : CONTROL_SUPERVISOR_PATH;
-  const mainArgv =
-    input.mainProcess === 'environment-builder'
-      ? `${RUNTIME_BUN_PATH} ${shellQuote(mainPath)}`
-      : `/bin/sh ${shellQuote(mainPath)}`;
+  const mainArgv = NATIVE_MAIN_PROCESS_ARGV[input.mainProcess ?? 'supervisor'];
+  const mainPath = mainArgv[1];
+  const mainCommand = mainArgv.map((arg, index) => (index === 0 ? arg : shellQuote(arg))).join(' ');
   const config = JSON.stringify({
     ...input,
     descriptor,
@@ -580,7 +562,7 @@ export function renderRuntimeBootstrap(input: {
     'stage=probe',
     `${node} ${shellQuote(PROBE)} "$cli_path" ${shellQuote(descriptor.cliVersion)} ${shellQuote(String(input.deadlineAt))}`,
     'trap - 0',
-    `exec ${environment} KILO_RUNTIME_CLI_PATH="$cli_path" KILO_RUNTIME_HARNESS=${shellQuote(runtimeReleaseHarness(descriptor))} ${mainArgv}`,
+    `exec ${environment} KILO_RUNTIME_CLI_PATH="$cli_path" KILO_RUNTIME_HARNESS=${shellQuote(runtimeReleaseHarness(descriptor))} ${mainCommand}`,
   ].join('\n');
   return { argv: ['/bin/sh', '-c', script], deadlineAt: input.deadlineAt };
 }

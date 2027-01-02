@@ -92,6 +92,7 @@ function predictedMaxLoad(shards: TestSpecification[][]): number {
 
 describe('workers timing sequencer', () => {
   it('partitions every integration file plus unlisted new files across 96 shards exactly once', async () => {
+    expect(integrationFiles().length).toBeGreaterThanOrEqual(WORKERS_SHARD_COUNT);
     const specs = [...integrationFiles(), ...UNLISTED_NEW_FILES].map(fakeSpec);
     const shards = await collectShardPartition(specs);
     expect(shards).toHaveLength(WORKERS_SHARD_COUNT);
@@ -215,7 +216,7 @@ describe('workers timing sequencer', () => {
   it('rejects invalid shard options', () => {
     expect(() => assignLptBins([], { shardCount: 0 })).toThrow(/invalid shard count/);
     expect(() => assignLptBins([], { shardCount: 4.5 })).toThrow(/invalid shard count/);
-    expect(() => selectLptShard([], { shardCount: 96, shardIndex: 0 })).toThrow(/invalid shard/);
-    expect(() => selectLptShard([], { shardCount: 96, shardIndex: 97 })).toThrow(/invalid shard/);
+    expect(() => selectLptShard([], { shardCount: 64, shardIndex: 0 })).toThrow(/invalid shard/);
+    expect(() => selectLptShard([], { shardCount: 64, shardIndex: 65 })).toThrow(/invalid shard/);
   });
 });

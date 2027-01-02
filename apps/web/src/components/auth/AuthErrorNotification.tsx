@@ -1,13 +1,11 @@
 'use client';
 
 import React, { useState } from 'react';
-import type { AuthErrorType } from '@kilocode/app-shared/auth';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { BlockedNotification } from '@/components/auth/BlockedNotification';
 import { INLINE_LINK_TOUCH_TARGET } from '@/components/auth/touch-targets';
 import {
-  SHARED_AUTH_ERRORS,
-  STANDARD_OAUTH_ERRORS,
+  getAuthErrorDescriptor,
   type AuthErrorBody,
 } from '@/components/auth/auth-error-classification';
 import { getProviderById } from '@/lib/auth/provider-metadata';
@@ -150,11 +148,7 @@ function renderSharedAuthErrorBody(
 }
 
 function authErrorCopy(error: string): ErrorCopy {
-  const shared = Object.hasOwn(SHARED_AUTH_ERRORS, error)
-    ? SHARED_AUTH_ERRORS[error as Exclude<AuthErrorType, 'BLOCKED'>]
-    : Object.hasOwn(STANDARD_OAUTH_ERRORS, error)
-      ? STANDARD_OAUTH_ERRORS[error]
-      : undefined;
+  const shared = getAuthErrorDescriptor(error);
   if (shared) {
     return {
       title: shared.title,

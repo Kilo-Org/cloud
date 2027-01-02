@@ -1,19 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { getWorkspaceStubMock, assertCloudAgentChildTargetMock, authorizeSidebarMock, statusMock } =
-  vi.hoisted(() => ({
-    getWorkspaceStubMock: vi.fn(),
-    assertCloudAgentChildTargetMock: vi.fn(),
-    authorizeSidebarMock: vi.fn(),
-    statusMock: vi.fn(),
-  }));
+const { getWorkspaceStubMock, authorizeSidebarMock, statusMock } = vi.hoisted(() => ({
+  getWorkspaceStubMock: vi.fn(),
+  authorizeSidebarMock: vi.fn(),
+  statusMock: vi.fn(),
+}));
 
 vi.mock('../../control-plane/workspace/workspace-stub.js', () => ({
   getWorkspaceStub: getWorkspaceStubMock,
-}));
-
-vi.mock('../../cloud-agent-child-management.js', () => ({
-  assertCloudAgentChildTarget: assertCloudAgentChildTargetMock,
 }));
 
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from '../../cloud-agent-authority.js';
@@ -52,14 +46,12 @@ function context(overrides: Partial<TRPCContext> = {}, withAuthority = true): TR
 
 beforeEach(() => {
   getWorkspaceStubMock.mockReset();
-  assertCloudAgentChildTargetMock.mockReset();
   authorizeSidebarMock.mockReset();
   statusMock.mockReset();
   getWorkspaceStubMock.mockReturnValue({
     authorizeSidebar: authorizeSidebarMock,
     sidebarGrantStatus: statusMock,
   });
-  assertCloudAgentChildTargetMock.mockResolvedValue(undefined);
 });
 
 describe('authorizeWorkspaceSidebar', () => {
@@ -104,17 +96,15 @@ describe('authorizeWorkspaceSidebar', () => {
     await expect(caller.authorizeWorkspaceSidebar(listInput)).resolves.toEqual({
       token: 'proof-token',
     });
-    expect(assertCloudAgentChildTargetMock).not.toHaveBeenCalled();
     expect(authorizeSidebarMock).toHaveBeenCalledWith({ authority, ...listInput });
   });
 
-  it('delegates a move operation directly to the workspace stub without a duplicate child-target assertion', async () => {
+  it('delegates a move operation directly to the workspace stub', async () => {
     authorizeSidebarMock.mockResolvedValue({ token: 'proof-token' });
     const caller = router({ authorizeWorkspaceSidebar }).createCaller(context());
     await expect(caller.authorizeWorkspaceSidebar(moveInput)).resolves.toEqual({
       token: 'proof-token',
     });
-    expect(assertCloudAgentChildTargetMock).not.toHaveBeenCalled();
     expect(getWorkspaceStubMock).toHaveBeenCalledWith(
       expect.anything(),
       authority.ownerId,

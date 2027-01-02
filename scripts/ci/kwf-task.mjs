@@ -33,7 +33,7 @@ import {
   isValidCloudAgentRows,
 } from './cloud-agent-plan.mjs';
 import { DB_SUITES } from './full-inventory.mjs';
-import { FULL_WEB_SHARDS } from './match-path-filters.mjs';
+import { FULL_WEB_SHARDS, MAX_RELATED_WEB_FILES } from './match-path-filters.mjs';
 import {
   MAX_BINS,
   MAX_MEMBERS_PER_BIN,
@@ -1211,8 +1211,12 @@ function buildCommands(kind, input, options = {}) {
         };
       }
       if (mode === 'related') {
-        if (!Array.isArray(input.files) || input.files.length === 0 || input.files.length > 128) {
-          fail('related web-test-shard needs 1..128 files');
+        if (
+          !Array.isArray(input.files) ||
+          input.files.length === 0 ||
+          input.files.length > MAX_RELATED_WEB_FILES
+        ) {
+          fail(`related web-test-shard needs 1..${MAX_RELATED_WEB_FILES} files`);
         }
         const files = input.files.map((file, index) => requireSafePath(file, `files[${index}]`));
         const shard = requirePositiveInt(input.shard ?? 1, 'shard');

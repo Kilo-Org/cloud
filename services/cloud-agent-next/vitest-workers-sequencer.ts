@@ -73,11 +73,12 @@ export function parseWorkersTimingManifest(
 }
 
 // Per-file test durations in milliseconds measured standalone on the CI VM
-// (2026-12-31). The conservative default keeps an unlisted new file from
-// slipping into a light shard until the manifest is regenerated.
+// (2027-01-02; the four heaviest files were split into balanced halves). The
+// conservative default keeps an unlisted new file from slipping into a light
+// shard until the manifest is regenerated.
 const RAW_WORKERS_TIMING_MANIFEST = {
   version: 1 as const,
-  defaultWeightMs: 39790,
+  defaultWeightMs: 28814,
   durationsMs: {
     'test/integration/aws-egress.test.ts': 1347,
     'test/integration/aws-stack-proxy.test.ts': 14943,
@@ -86,7 +87,8 @@ const RAW_WORKERS_TIMING_MANIFEST = {
     'test/integration/cloud-agent-transport-settlement.test.ts': 6642,
     'test/integration/cloud-wakeups.test.ts': 521,
     'test/integration/control-plane-route-attempt.test.ts': 181,
-    'test/integration/control-plane-scope-handle.test.ts': 38402,
+    'test/integration/control-plane-scope-handle-part2.test.ts': 4540,
+    'test/integration/control-plane-scope-handle.test.ts': 15039,
     'test/integration/control-plane-session-cost-total.test.ts': 4454,
     'test/integration/control-plane-session-live-state.test.ts': 1508,
     'test/integration/control-plane-session-v2-assistant-unknown.test.ts': 3566,
@@ -112,8 +114,10 @@ const RAW_WORKERS_TIMING_MANIFEST = {
     'test/integration/control-plane-terminal-v2.test.ts': 9937,
     'test/integration/control-plane-workspace-authority.test.ts': 3401,
     'test/integration/control-plane-workspace-snapshots-part2.test.ts': 16638,
-    'test/integration/control-plane-workspace-snapshots-tail-part2.test.ts': 36086,
-    'test/integration/control-plane-workspace-snapshots-tail.test.ts': 39790,
+    'test/integration/control-plane-workspace-snapshots-tail-part2.test.ts': 11057,
+    'test/integration/control-plane-workspace-snapshots-tail-part3.test.ts': 7559,
+    'test/integration/control-plane-workspace-snapshots-tail-part4.test.ts': 4090,
+    'test/integration/control-plane-workspace-snapshots-tail.test.ts': 4996,
     'test/integration/control-plane-workspace-snapshots.test.ts': 23170,
     'test/integration/control-plane-worktree-changes-v2.test.ts': 26640,
     'test/integration/control-plane-worktree-deletion-v2.test.ts': 11439,
@@ -149,7 +153,8 @@ const RAW_WORKERS_TIMING_MANIFEST = {
     'test/integration/sandbox-control-v2-environment-snapshots.test.ts': 14907,
     'test/integration/sandbox-control-v2-lifecycle.test.ts': 28814,
     'test/integration/sandbox-control-v2-migrations.test.ts': 681,
-    'test/integration/sandbox-control-v2-policy.test.ts': 38157,
+    'test/integration/sandbox-control-v2-policy-part2.test.ts': 5308,
+    'test/integration/sandbox-control-v2-policy.test.ts': 6412,
     'test/integration/sandbox-control-v2-routes-core.test.ts': 17767,
     'test/integration/sandbox-control-v2-routes-deadlines.test.ts': 15047,
     'test/integration/sandbox-control-v2-routes-idle.test.ts': 16631,

@@ -1319,22 +1319,13 @@ function manifestPrOf(pr: WorkspacePullRequest | null) {
   };
 }
 
-function registryGitUrlMatches(
+export function registryGitUrlMatches(
   row: Pick<WorkspaceRegistryRow, 'gitUrl'>,
-  options: WorkspaceDirectoryFilters
+  gitUrl: string | string[] | undefined
 ): boolean {
-  if (options.gitUrl === undefined) return true;
-  const urls = (Array.isArray(options.gitUrl) ? options.gitUrl : [options.gitUrl]).map(
-    normalizeGitUrl
-  );
+  if (gitUrl === undefined) return true;
+  const urls = (Array.isArray(gitUrl) ? gitUrl : [gitUrl]).map(normalizeGitUrl);
   return row.gitUrl !== null && urls.includes(normalizeGitUrl(row.gitUrl));
-}
-
-function manifestGitUrlMatches(
-  workspace: ManifestWorkspace,
-  options: WorkspaceDirectoryFilters
-): boolean {
-  return registryGitUrlMatches(workspace.row, options);
 }
 
 function manifestRegistryFamily(
@@ -1450,14 +1441,13 @@ async function manifestDirectory(
       row.manifest.length > 0 &&
       (selected === null || selected.has(row.worktreeId)) &&
       (windowed === null || windowed.has(row.worktreeId)) &&
-      registryGitUrlMatches(row, options)
+      registryGitUrlMatches(row, options.gitUrl)
   );
   if (manifestRows.length === 0) return [];
   const visibleWorktreeIds = new Set(registry.map(row => row.worktreeId));
   const loaded = await resolveManifestWorkspaces(scope, context, manifestRows);
   const needle = options.search ?? '';
   return loaded.flatMap(item => {
-    if (!manifestGitUrlMatches(item, options)) return [];
     const row = manifestDirectoryRow(item, needle, options, visibleWorktreeIds);
     return row === null ? [] : [row];
   });
@@ -1485,20 +1475,13 @@ async function manifestStackDirectory(
   const included = new Set(
     manifestStackDirectoryRows(registry, family, repositoryUrls, prs).map(row => row.worktreeId)
   );
-  const urls =
-    options.gitUrl === undefined
-      ? null
-      : (Array.isArray(options.gitUrl) ? options.gitUrl : [options.gitUrl]).map(normalizeGitUrl);
   const candidates = manifestRows.filter(
-    row =>
-      included.has(row.worktreeId) &&
-      (urls === null || (row.gitUrl !== null && urls.includes(normalizeGitUrl(row.gitUrl))))
+    row => included.has(row.worktreeId) && registryGitUrlMatches(row, options.gitUrl)
   );
   if (candidates.length === 0) return [];
   const loaded = await resolveManifestWorkspaces(scope, context, candidates, prs);
   return loaded.flatMap(item => {
     if (!included.has(item.row.worktreeId)) return [];
-    if (!manifestGitUrlMatches(item, options)) return [];
     const chats = filterManifestChats(item.chats, options.createdOnPlatform, item.summariesOk);
     if (chats.length === 0) return [];
     return [

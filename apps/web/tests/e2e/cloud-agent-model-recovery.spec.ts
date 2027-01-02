@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { signedInUser } from '../uts/session';
+import { mockTrpcRoute, rpcFailure, rpcSuccess as success } from './trpc-route-fixture';
 
 const sessionId = 'ses_model_recovery';
 const workspaceId = 'workspace_00000000-0000-4000-8000-000000000001';
@@ -7,14 +8,12 @@ const saved = { id: 'test/saved', name: 'Saved test model' };
 const replacement = { id: 'test/replacement', name: 'Replacement test model' };
 const draft = 'Review the changes';
 
-const success = (data: unknown) => ({ result: { data } });
-const failure = (message: string, code: 'BAD_REQUEST' | 'INTERNAL_SERVER_ERROR') => ({
-  error: {
-    message,
-    code: code === 'BAD_REQUEST' ? -32600 : -32603,
-    data: { code, httpStatus: code === 'BAD_REQUEST' ? 400 : 500 },
-  },
-});
+const failure = (message: string, code: 'BAD_REQUEST' | 'INTERNAL_SERVER_ERROR') =>
+  rpcFailure(message, {
+    code,
+    jsonRpcCode: code === 'BAD_REQUEST' ? -32600 : -32603,
+    httpStatus: code === 'BAD_REQUEST' ? 400 : 500,
+  });
 
 async function mountChat(page: Page, { removeAtSend }: { removeAtSend: boolean }) {
   const user = await signedInUser(page.request);
@@ -74,96 +73,73 @@ async function mountChat(page: Page, { removeAtSend }: { removeAtSend: boolean }
   await page.route('**/api/cloud-agent-next/sessions/stream-ticket', route =>
     route.fulfill({ json: { ticket: 'controlled-browser-ticket', expiresAt: now / 1000 + 3600 } })
   );
-  await page.route('**/api/trpc/**', async route => {
-    const request = route.request();
-    const url = new URL(request.url());
-    const paths = url.pathname.split('/api/trpc/')[1].split(',');
-    const batch = url.searchParams.get('batch') === '1';
-    const input =
-      request.method() === 'GET'
-        ? JSON.parse(url.searchParams.get('input') ?? '{}')
-        : request.postDataJSON();
-    const results = await Promise.all(
-      paths.map(async (path, index) => {
-        const args = (batch ? input?.[index] : input) ?? {};
-        switch (path) {
-          case 'cliSessionsV2.list':
-          case 'cliSessionsV2.search':
-            return success({ cliSessions: [row], total: 1 });
-          case 'cliSessionsV2.get':
-          case 'cliSessionsV2.getWithRuntimeState':
-            return success(row);
-          case 'cliSessionsV2.recentRepositories':
-            return success({ repositories: [] });
-          case 'activeSessions.list':
-            return success({ sessions: [] });
-          case 'activeSessions.createWebTicket':
-            return success({ token: 'controlled-web-ticket' });
-          case 'cloudAgentNext.getSession':
-            return success({
-              ...runtimeState,
-              kiloSessionId: sessionId,
-              title: row.title,
-              gitUrl: row.git_url,
-              upstreamBranch: row.git_branch,
-              createdOnPlatform: row.created_on_platform,
-            });
-          case 'cloudAgentNext.getSessionMessagesPage':
-            return success({
-              kind: 'success',
-              info: { id: sessionId, title: row.title },
-              messages: [],
-              nextCursor: null,
-              omittedItemCount: 0,
-              updateCursor: 0,
-            });
-          case 'cloudAgentNext.listWorkspaceArtifacts':
-            return success({ revision: 0, entries: [] });
-          case 'cloudAgentNext.getPreviewOptions':
-            return success({ enabled: false });
-          case 'models.selectorList': {
-            const model = args.cloudAgentSelectedModel;
-            if (model) checks.push(model);
-            if (rejected && model === saved.id) {
-              await refreshGate;
-              return failure('Test catalog fetch failed', 'INTERNAL_SERVER_ERROR');
-            }
-            const data = removeAtSend && !rejected ? [saved, replacement] : [replacement];
-            return success({
-              data,
-              cloudAgentModelAvailable: data.some(option => option.id === model),
-            });
+  await mockTrpcRoute<{
+    cloudAgentSelectedModel?: string;
+    payload: { model: string; prompt: string };
+  }>(page, {
+    defaults: [
+      'cliSessionsV2.recentRepositories',
+      'activeSessions.list',
+      'activeSessions.createWebTicket',
+      'cloudAgentNext.listWorkspaceArtifacts',
+      'cloudAgentNext.getPreviewOptions',
+    ],
+    async handler({ procedure, args }) {
+      switch (procedure) {
+        case 'cliSessionsV2.list':
+        case 'cliSessionsV2.search':
+          return success({ cliSessions: [row], total: 1 });
+        case 'cliSessionsV2.get':
+        case 'cliSessionsV2.getWithRuntimeState':
+          return success(row);
+        case 'cloudAgentNext.getSession':
+          return success({
+            ...runtimeState,
+            kiloSessionId: sessionId,
+            title: row.title,
+            gitUrl: row.git_url,
+            upstreamBranch: row.git_branch,
+            createdOnPlatform: row.created_on_platform,
+          });
+        case 'cloudAgentNext.getSessionMessagesPage':
+          return success({
+            kind: 'success',
+            info: { id: sessionId, title: row.title },
+            messages: [],
+            nextCursor: null,
+            omittedItemCount: 0,
+            updateCursor: 0,
+          });
+        case 'models.selectorList': {
+          const model = args.cloudAgentSelectedModel;
+          if (model) checks.push(model);
+          if (rejected && model === saved.id) {
+            await refreshGate;
+            return failure('Test catalog fetch failed', 'INTERNAL_SERVER_ERROR');
           }
-          case 'cloudAgentNext.sendMessage': {
-            const { model, prompt } = args.payload;
-            sends.push({ model, prompt });
-            if (removeAtSend && model === saved.id) {
-              rejected = true;
-              return failure(
-                'Selected model is not available for this cloud agent session',
-                'BAD_REQUEST'
-              );
-            }
-            return success({ messageId: 'msg_model_recovery', delivery: 'sent' });
-          }
-          default: {
-            const upstream = new URL(`/api/trpc/${path}`, url.origin);
-            if (request.method() === 'GET')
-              upstream.searchParams.set('input', JSON.stringify(args));
-            try {
-              const response = await route.fetch({
-                url: upstream.toString(),
-                ...(request.method() === 'POST' ? { postData: JSON.stringify(args) } : {}),
-              });
-              return response.json();
-            } catch {
-              return failure('Test fixture prerequisite failed', 'INTERNAL_SERVER_ERROR');
-            }
-          }
+          const data = removeAtSend && !rejected ? [saved, replacement] : [replacement];
+          return success({
+            data,
+            cloudAgentModelAvailable: data.some(option => option.id === model),
+          });
         }
-      })
-    );
-    await route.fulfill({ json: batch ? results : results[0] });
+        case 'cloudAgentNext.sendMessage': {
+          const { model, prompt } = args.payload;
+          sends.push({ model, prompt });
+          if (removeAtSend && model === saved.id) {
+            rejected = true;
+            return failure(
+              'Selected model is not available for this cloud agent session',
+              'BAD_REQUEST'
+            );
+          }
+          return success({ messageId: 'msg_model_recovery', delivery: 'sent' });
+        }
+        default:
+          return undefined;
+      }
+    },
+    onUpstreamError: () => failure('Test fixture prerequisite failed', 'INTERNAL_SERVER_ERROR'),
   });
   await page.goto(`/cloud/chat?sessionId=${sessionId}`, { waitUntil: 'domcontentloaded' });
   return { checks, sends, failRefresh };

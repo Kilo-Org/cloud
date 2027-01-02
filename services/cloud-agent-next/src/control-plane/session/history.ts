@@ -8,6 +8,7 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
+import { decodeBase64Url, encodeBase64Url } from '../../utils/base64url.js';
 import type { SessionEventQueries } from './event-queries.js';
 import { events } from './sqlite-schema.js';
 import {
@@ -67,20 +68,14 @@ const cursorSchema = z
 export type HistoryCursor = z.infer<typeof cursorSchema>;
 
 export function encodeCursor(cursor: HistoryCursor): string {
-  let binary = '';
-  for (const byte of encoder.encode(JSON.stringify(cursor))) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+  return encodeBase64Url(JSON.stringify(cursor));
 }
 
 export function decodeSessionHistoryCursor(cursor: string): HistoryCursor {
   try {
-    if (cursor.length > MAX_CURSOR_LENGTH || !/^[A-Za-z0-9_-]+$/.test(cursor)) throw new Error();
-    const binary = atob(
-      cursor.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - (cursor.length % 4)) % 4)
-    );
-    return cursorSchema.parse(
-      JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, c => c.charCodeAt(0))))
-    );
+    const decoded = decodeBase64Url(cursor, MAX_CURSOR_LENGTH);
+    if (decoded === null) throw new Error();
+    return cursorSchema.parse(JSON.parse(decoded));
   } catch {
     throw new Error('Invalid session history cursor');
   }

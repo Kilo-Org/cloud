@@ -1,12 +1,10 @@
 import { eq } from 'drizzle-orm';
-import { device_sessions, kilocode_users } from '@kilocode/db/schema';
+import { kilocode_users } from '@kilocode/db/schema';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
 import { kfactoryBlobStore } from '@/lib/kfactory/blob';
-import type { KFactoryBlobStore } from '@/lib/kfactory/blob-store';
 import { createKFactoryConfiguration } from '@/lib/kfactory/configurations';
 import { openKFactoryDatabase } from '@/lib/kfactory/database';
 import {
@@ -16,6 +14,7 @@ import {
 } from '@/lib/kfactory/documents';
 import { readKFactoryJournalPage } from '@/lib/kfactory/journal';
 import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
+import { createDeviceToken, memoryStore } from '@/tests/helpers/kfactory.helper';
 import { createKFactoryTask, getKFactoryTaskSummary } from '@/lib/kfactory/tasks';
 import {
   createKFactoryMessageInputSchema,
@@ -34,32 +33,6 @@ jest.mock('@/lib/kfactory/database', () => ({
   ...jest.requireActual('@/lib/kfactory/database'),
   openKFactoryDatabase: jest.fn(),
 }));
-
-function memoryStore() {
-  const objects = new Map<string, string>();
-  const store: KFactoryBlobStore = {
-    put: async (key, text) => {
-      objects.set(key, text);
-    },
-    get: async key => {
-      const text = objects.get(key);
-      return text === undefined ? null : new Response(text).body;
-    },
-    delete: async key => {
-      objects.delete(key);
-    },
-  };
-  return { objects, store };
-}
-
-async function createDeviceToken(user: Parameters<typeof generateApiToken>[0]) {
-  const [session] = await cloudDb
-    .insert(device_sessions)
-    .values({ kilo_user_id: user.id })
-    .returning({ id: device_sessions.id });
-  if (!session) throw new Error('Expected a device session');
-  return generateApiToken(user, { deviceSessionId: session.id }, { expiresIn: 3600 });
-}
 
 describe('KFactory task message routes contract', () => {
   let testDatabase: KFactoryTestDatabase | undefined;

@@ -1,4 +1,5 @@
 import type { Kilo2Message } from '@kilocode/session-ingest-contracts';
+import { decodeBase64Url, encodeBase64Url } from '../../utils/base64url.js';
 
 /**
  * A compact text digest of one turn: the user message, then each answer's text and tool calls in
@@ -30,24 +31,12 @@ const MAX_ID_LENGTH = 256;
  * base64url. It is opaque and URL-safe, so a call id with `/` or `:` stays one path segment.
  */
 export function encodeToolRef(assistantMessageId: string, callId: string): string {
-  const bytes = new TextEncoder().encode(`${REF_PREFIX}${assistantMessageId}/${callId}`);
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+  return encodeBase64Url(`${REF_PREFIX}${assistantMessageId}/${callId}`);
 }
 
 export function decodeToolRef(ref: string): { assistantMessageId: string; callId: string } | null {
-  if (ref.length === 0 || ref.length > 1024 || !/^[A-Za-z0-9_-]+$/.test(ref)) return null;
-  let text: string;
-  try {
-    const binary = atob(ref.replaceAll('-', '+').replaceAll('_', '/'));
-    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(
-      Uint8Array.from(binary, char => char.charCodeAt(0))
-    );
-  } catch {
-    return null;
-  }
-  if (!text.startsWith(REF_PREFIX)) return null;
+  const text = decodeBase64Url(ref, 1024);
+  if (text === null || !text.startsWith(REF_PREFIX)) return null;
   const rest = text.slice(REF_PREFIX.length);
   const slash = rest.indexOf('/');
   if (slash <= 0) return null;

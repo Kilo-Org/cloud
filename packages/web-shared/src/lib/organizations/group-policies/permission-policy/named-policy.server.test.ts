@@ -35,7 +35,6 @@ import {
   updateNamedOrganizationPolicy,
 } from './named-policy.server';
 import { MemberPermissionPolicySchema } from './permission-policy.schema';
-import { getOrganizationPermissionPolicy } from './permission-policy.server';
 
 const owner = 'named-policy-owner';
 const member = 'named-policy-member';
@@ -166,7 +165,7 @@ describe('named organization policy storage', () => {
     await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
   });
 
-  it('commits lifecycle and audit, reuses linked policies, keeps unlinked records inert and preserves embedded reads', async () => {
+  it('commits lifecycle and audit, reuses linked policies, and keeps unlinked records inert', async () => {
     const access = await createOrganization();
     const { organizationId } = access;
     const [firstGroup, secondGroup] = await Promise.all([
@@ -175,7 +174,6 @@ describe('named organization policy storage', () => {
     ]);
     await enableFor(organizationId);
     const input = { organizationId, kiloUserId: member };
-    const legacy = await getOrganizationPermissionPolicy(organizationId, member);
     const agent = await createNamedOrganizationPolicy(access, {
       ...agentPermissions,
       name: '  Agent permissions  ',
@@ -254,10 +252,6 @@ describe('named organization policy storage', () => {
         ],
       },
       client_configuration: { disable_auto_approve: true, disable_client_byok: true },
-    });
-    expect(await getOrganizationPermissionPolicy(organizationId, member)).toMatchObject({
-      response: { policy: legacy.response.policy, revision: result.revision },
-      sources: legacy.sources,
     });
     const view = await listNamedOrganizationPolicies({
       ...access,

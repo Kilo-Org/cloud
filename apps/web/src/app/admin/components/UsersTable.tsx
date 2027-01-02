@@ -2,7 +2,7 @@
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
 
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { Table } from '@/components/ui/table';
@@ -35,6 +35,7 @@ import {
   parsePageSize,
   type PageSize,
 } from '@kilocode/web-shared/types/pagination';
+import { useUrlTableState } from './useUrlTableState';
 
 function toSortedSearchParams(obj: Record<string, unknown>): URLSearchParams {
   const params = new URLSearchParams();
@@ -106,23 +107,13 @@ function parseTableState(searchParams: { get(name: string): string | null }): Us
 export function UsersTable() {
   const searchParams = useSearchParams();
   const searchParamsString = searchParams.toString();
-  const [tableStateOverride, setTableStateOverride] = useState<{
-    searchParamsString: string;
-    state: UsersTableState;
-  } | null>(null);
-
   const parsedTableState = useMemo(() => parseTableState(searchParams), [searchParams]);
 
-  let activeTableStateOverride = tableStateOverride;
-  if (tableStateOverride && tableStateOverride.searchParamsString !== searchParamsString) {
-    // External URL navigation supersedes local interaction state.
-    activeTableStateOverride = null;
-    setTableStateOverride(null);
-  }
-
-  const queryStringState = activeTableStateOverride?.state ?? parsedTableState;
-  const tableStateRef = useRef(queryStringState);
-  tableStateRef.current = queryStringState;
+  const {
+    tableState: queryStringState,
+    tableStateRef,
+    commitState,
+  } = useUrlTableState(parsedTableState, searchParamsString);
 
   const sortConfig: SortConfig = useMemo(
     () => ({
@@ -150,7 +141,7 @@ export function UsersTable() {
     },
   });
 
-  const updateUrl = useCallback((state: UsersTableState, omitPage: boolean) => {
+  const buildNextUrl = useCallback((state: UsersTableState, omitPage: boolean) => {
     const params = new URLSearchParams(window.location.search);
     for (const key of USER_TABLE_PARAM_KEYS) {
       params.delete(key);
@@ -173,13 +164,7 @@ export function UsersTable() {
 
     const queryString = sortedParams.toString();
     const pathAndQuery = `${window.location.pathname}${queryString ? `?${queryString}` : ''}`;
-    const nextUrl = `${pathAndQuery}${window.location.hash}`;
-
-    try {
-      window.history.replaceState(window.history.state, '', nextUrl);
-    } catch {
-      // Restricted environments can reject history updates; table state still updates.
-    }
+    return `${pathAndQuery}${window.location.hash}`;
   }, []);
 
   const pushWith = useCallback(
@@ -190,14 +175,10 @@ export function UsersTable() {
         ...merged,
         page: parsePageNumber(merged.page).toString(),
       };
-      tableStateRef.current = nextState;
-      updateUrl(nextState, overrides.page === '');
-      setTableStateOverride({
-        searchParamsString,
-        state: nextState,
-      });
+      const nextUrl = buildNextUrl(nextState, overrides.page === '');
+      commitState(nextState, nextUrl);
     },
-    [searchParamsString, updateUrl]
+    [buildNextUrl, commitState, tableStateRef]
   );
 
   const handleSearchChange = useCallback(

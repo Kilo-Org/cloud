@@ -545,3 +545,159 @@ describe('runtimeDelegationCall', () => {
     }
   );
 });
+
+describe('delegation cleanup with stalled body cancellation', () => {
+  it('does not block exchange on a discarded oversized declared body whose cancellation stays pending', async () => {
+    const cancellation = Promise.withResolvers<void>();
+    const cancel = vi.fn(() => cancellation.promise);
+    const controller = new AbortController();
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      controller.abort();
+      return new Response(new ReadableStream<Uint8Array>({ cancel }), {
+        status: 200,
+        headers: { 'content-length': String(16_384 + 1) },
+      });
+    });
+
+    try {
+      const result = await settleBefore(
+        createRuntimeDelegation(call(fetchImpl), {
+          subjectToken: 'grant',
+          deadlineSeconds: 1_800_000_000,
+          signal: controller.signal,
+        }),
+        250
+      );
+
+      expect(result).toEqual({ status: 'refused', reason: 'invalid_response' });
+      expect(cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      cancellation.resolve();
+    }
+
+    await expect(
+      createRuntimeDelegation(call(vi.fn<typeof fetch>(async () => jsonResponse(issued))), {
+        subjectToken: 'grant',
+        deadlineSeconds: 1_800_000_000,
+        signal: new AbortController().signal,
+      })
+    ).resolves.toMatchObject({ status: 'issued' });
+  });
+
+  it('releases the reader lock and returns promptly when an over-limit renewal stream cancellation stays pending', async () => {
+    const cancellation = Promise.withResolvers<void>();
+    const cancel = vi.fn(() => cancellation.promise);
+    const stream = new ReadableStream<Uint8Array>({
+      start(streamController) {
+        streamController.enqueue(new Uint8Array(16_384 + 1));
+      },
+      cancel,
+    });
+    const controller = new AbortController();
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      controller.abort();
+      return new Response(stream, { status: 200 });
+    });
+
+    try {
+      const result = await settleBefore(
+        renewRuntimeDelegation(call(fetchImpl), {
+          delegationId: '00000000-0000-0000-0000-000000000000',
+          signal: controller.signal,
+        }),
+        250
+      );
+
+      expect(result).toEqual({ status: 'refused', reason: 'invalid_response' });
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(stream.locked).toBe(false);
+    } finally {
+      cancellation.resolve();
+    }
+
+    await expect(
+      renewRuntimeDelegation(
+        call(
+          vi.fn<typeof fetch>(async () => jsonResponse({ ...issued, delegation_id: undefined }))
+        ),
+        {
+          delegationId: '00000000-0000-0000-0000-000000000000',
+          signal: new AbortController().signal,
+        }
+      )
+    ).resolves.toMatchObject({ status: 'issued' });
+  });
+
+  it.each([429, 502])(
+    'returns the %i revocation refusal while cancellation of its discarded body stays pending',
+    async status => {
+      const cancellation = Promise.withResolvers<void>();
+      const cancel = vi.fn(() => cancellation.promise);
+      const controller = new AbortController();
+      const fetchImpl = vi.fn<typeof fetch>(async () => {
+        controller.abort();
+        return new Response(new ReadableStream<Uint8Array>({ cancel }), {
+          status,
+          headers: status === 429 ? { 'retry-after': '2' } : undefined,
+        });
+      });
+
+      try {
+        const result = await settleBefore(
+          revokeRuntimeDelegation(call(fetchImpl), {
+            delegationId: '00000000-0000-0000-0000-000000000000',
+            signal: controller.signal,
+          }),
+          250
+        );
+
+        expect(result).toEqual(
+          status === 429 ? { status: 'refused', retryAfterSeconds: 2 } : { status: 'refused' }
+        );
+        expect(cancel).toHaveBeenCalledTimes(1);
+      } finally {
+        cancellation.resolve();
+      }
+
+      await expect(
+        revokeRuntimeDelegation(
+          call(vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }))),
+          {
+            delegationId: '00000000-0000-0000-0000-000000000000',
+            signal: new AbortController().signal,
+          }
+        )
+      ).resolves.toEqual({ status: 'revoked' });
+    }
+  );
+
+  it('handles a cancellation promise that rejects after the refusal has already returned', async () => {
+    const cancellation = Promise.withResolvers<void>();
+    const cancel = vi.fn(() => cancellation.promise);
+    const controller = new AbortController();
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      controller.abort();
+      return new Response(new ReadableStream<Uint8Array>({ cancel }), { status: 502 });
+    });
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const result = await settleBefore(
+        revokeRuntimeDelegation(call(fetchImpl), {
+          delegationId: '00000000-0000-0000-0000-000000000000',
+          signal: controller.signal,
+        }),
+        250
+      );
+      expect(result).toEqual({ status: 'refused' });
+
+      cancellation.reject(new Error('late cancellation rejection'));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      cancellation.resolve();
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+});

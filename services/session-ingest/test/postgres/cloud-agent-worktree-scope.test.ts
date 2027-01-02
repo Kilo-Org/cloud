@@ -9,8 +9,6 @@ import {
   resolveScopedCreateParent,
 } from '../../src/services/cloud-agent-worktree-scope';
 
-vi.mock('@kilocode/worker-utils', () => ({ hasOrganizationAccess: async () => true }));
-
 const userId = 'oauth/scope-test';
 const organizationId = '33333333-3333-4333-8333-333333333333';
 const assertedOrganizationId = cloudAgentOrganizationIdSchema.parse(organizationId);
@@ -28,7 +26,7 @@ beforeAll(async () => {
     throw new Error('The scope tests require a local PostgreSQL database');
   }
   client = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
-  // A session-local table tests the real queries without changing shared data.
+  // Session-local tables test the real queries without changing shared data.
   await client.db.execute(sql`
     CREATE TEMP TABLE cli_sessions_v2 (
       session_id text NOT NULL,
@@ -39,6 +37,22 @@ beforeAll(async () => {
       cloud_agent_session_scope_id text,
       cloud_agent_worktree_id text,
       PRIMARY KEY (session_id, kilo_user_id)
+    );
+    CREATE TEMP TABLE organizations (
+      id uuid PRIMARY KEY,
+      parent_organization_id uuid,
+      deleted_at timestamptz
+    );
+    CREATE TEMP TABLE organization_memberships (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      organization_id uuid NOT NULL,
+      kilo_user_id text NOT NULL,
+      role text NOT NULL
+    );
+    CREATE TEMP TABLE organization_service_accounts (
+      kilo_user_id text NOT NULL,
+      status text NOT NULL,
+      deleted_at timestamptz
     )
   `);
 });
@@ -49,7 +63,18 @@ afterAll(async () => {
 
 beforeEach(async () => {
   vi.restoreAllMocks();
-  await client.db.execute(sql`TRUNCATE pg_temp.cli_sessions_v2`);
+  await client.db.execute(sql`
+    TRUNCATE pg_temp.cli_sessions_v2, pg_temp.organizations,
+      pg_temp.organization_memberships, pg_temp.organization_service_accounts
+  `);
+  await client.db.execute(sql`
+    INSERT INTO pg_temp.organizations (id, parent_organization_id, deleted_at)
+    VALUES (${organizationId}::uuid, NULL, NULL)
+  `);
+  await client.db.execute(sql`
+    INSERT INTO pg_temp.organization_memberships (organization_id, kilo_user_id, role)
+    VALUES (${organizationId}::uuid, ${userId}, 'member')
+  `);
 });
 
 async function insertSession(
@@ -76,12 +101,28 @@ async function insertSession(
   `);
 }
 
-function resolveChild(assertedScope = scope) {
+function resolveChild(assertedScope = scope, sessionId = 'child') {
   return resolveScopedChildSession(client.db, {
     kiloUserId: userId,
-    sessionId: 'child',
+    sessionId,
     scope: assertedScope,
   });
+}
+
+function resolveParent(parentSessionId = 'parent', assertedScope = scope) {
+  return resolveScopedCreateParent(client.db, {
+    kiloUserId: userId,
+    parentSessionId,
+    scope: assertedScope,
+  });
+}
+
+function expectedChildResolution() {
+  return {
+    kind: 'ok',
+    rootScopeId: 'workspace_root',
+    memberRootSessionId: 'root',
+  } as const;
 }
 
 describe('scoped ancestry PostgreSQL queries', () => {
@@ -89,18 +130,8 @@ describe('scoped ancestry PostgreSQL queries', () => {
     await insertSession('root', null, { rootScopeId: null });
     await insertSession('parent', 'root');
     await insertSession('child', 'parent');
-    expect(await resolveChild()).toEqual({
-      kind: 'ok',
-      rootScopeId: 'workspace_root',
-      memberRootSessionId: 'root',
-    });
-    expect(
-      await resolveScopedCreateParent(client.db, {
-        kiloUserId: userId,
-        parentSessionId: 'parent',
-        scope,
-      })
-    ).toMatchObject({
+    expect(await resolveChild()).toEqual(expectedChildResolution());
+    expect(await resolveParent()).toMatchObject({
       kind: 'ok',
       memberRootScopeId: 'workspace_root',
       memberRoot: { sessionId: 'root' },
@@ -121,18 +152,18 @@ describe('scoped ancestry PostgreSQL queries', () => {
       const select = vi.spyOn(client.db, 'select');
       const execute = vi.spyOn(client.db, 'execute');
       const result = await resolveChild();
-      expect(select).toHaveBeenCalledTimes(1);
+      expect(select).not.toHaveBeenCalled();
       expect(execute).toHaveBeenCalledTimes(1);
       expect(result).toEqual(
         depth === CLOUD_AGENT_SCOPE_MAX_ANCESTRY_DEPTH
-          ? { kind: 'ok', rootScopeId: 'workspace_root', memberRootSessionId: 'root' }
+          ? expectedChildResolution()
           : { kind: 'denied' }
       );
     }
   );
 
   it.each(['self', 'cycle', 'missing', 'unlisted-root', 'scope-mismatch'])(
-    'denies %s ancestry',
+    'denies %s ancestry with one statement',
     async problem => {
       await insertSession('root', null);
       await insertSession(
@@ -150,11 +181,15 @@ describe('scoped ancestry PostgreSQL queries', () => {
         'parent',
         problem === 'scope-mismatch' ? { rootScopeId: 'workspace_other' } : {}
       );
+      const select = vi.spyOn(client.db, 'select');
+      const execute = vi.spyOn(client.db, 'execute');
       expect(
         await resolveChild(
           problem === 'unlisted-root' ? { ...scope, memberRootKiloSessionIds: ['other'] } : scope
         )
       ).toEqual({ kind: 'denied' });
+      expect(select).not.toHaveBeenCalled();
+      expect(execute).toHaveBeenCalledTimes(1);
     }
   );
 
@@ -165,13 +200,7 @@ describe('scoped ancestry PostgreSQL queries', () => {
       await insertSession('parent', 'root', overrides);
       await insertSession('child', 'parent');
       expect(await resolveChild()).toEqual({ kind: 'denied' });
-      expect(
-        await resolveScopedCreateParent(client.db, {
-          kiloUserId: userId,
-          parentSessionId: 'child',
-          scope,
-        })
-      ).toEqual({ kind: 'denied' });
+      expect(await resolveParent('child')).toEqual({ kind: 'denied' });
     }
   );
 
@@ -184,11 +213,7 @@ describe('scoped ancestry PostgreSQL queries', () => {
     await client.db.execute(
       sql`UPDATE pg_temp.cli_sessions_v2 SET organization_id = ${organizationId} WHERE session_id = 'parent'`
     );
-    expect(await resolveChild(orgScope)).toEqual({
-      kind: 'ok',
-      rootScopeId: 'workspace_root',
-      memberRootSessionId: 'root',
-    });
+    expect(await resolveChild(orgScope)).toEqual(expectedChildResolution());
   });
 
   it('denies a root on the child path but permits it as a create parent', async () => {
@@ -203,5 +228,109 @@ describe('scoped ancestry PostgreSQL queries', () => {
         scope,
       })
     ).toMatchObject({ kind: 'ok', memberRootScopeId: 'workspace_root' });
+  });
+
+  it('executes one statement for personal and organization resolutions including denials', async () => {
+    await insertSession('root', null);
+    await insertSession('parent', 'root');
+    await insertSession('child', 'parent');
+    await insertSession('org_root', null, { organizationId });
+    await insertSession('org_parent', 'org_root', { organizationId });
+    await insertSession('org_child', 'org_parent', { organizationId });
+    const orgScope = {
+      ...scope,
+      organizationId: assertedOrganizationId,
+      memberRootKiloSessionIds: ['org_root'],
+    };
+    const fixtures = [
+      { assertedScope: scope, childSessionId: 'child' },
+      { assertedScope: orgScope, childSessionId: 'org_child' },
+    ] as const;
+
+    for (const { assertedScope, childSessionId } of fixtures) {
+      for (const resolve of [
+        () => resolveChild(assertedScope, childSessionId),
+        () => resolveParent(childSessionId, assertedScope),
+      ]) {
+        const select = vi.spyOn(client.db, 'select');
+        const execute = vi.spyOn(client.db, 'execute');
+        await expect(resolve()).resolves.toMatchObject({ kind: 'ok' });
+        expect(select).not.toHaveBeenCalled();
+        expect(execute).toHaveBeenCalledTimes(1);
+        select.mockRestore();
+        execute.mockRestore();
+      }
+    }
+
+    await client.db.execute(
+      sql`DELETE FROM pg_temp.organization_memberships WHERE kilo_user_id = ${userId}`
+    );
+    for (const resolve of [
+      () => resolveChild(orgScope, 'org_child'),
+      () => resolveParent('org_child', orgScope),
+    ]) {
+      const select = vi.spyOn(client.db, 'select');
+      const execute = vi.spyOn(client.db, 'execute');
+      await expect(resolve()).resolves.toEqual({ kind: 'denied' });
+      expect(select).not.toHaveBeenCalled();
+      expect(execute).toHaveBeenCalledTimes(1);
+      select.mockRestore();
+      execute.mockRestore();
+    }
+  });
+
+  it('requires a direct membership in a live organization and rejects inactive service accounts', async () => {
+    await insertSession('root', null, { organizationId });
+    await insertSession('child', 'root', { organizationId });
+    const orgScope = { ...scope, organizationId: assertedOrganizationId };
+    expect(await resolveChild(orgScope)).toEqual(expectedChildResolution());
+
+    await client.db.execute(
+      sql`UPDATE pg_temp.organizations SET deleted_at = now() WHERE id = ${organizationId}::uuid`
+    );
+    expect(await resolveChild(orgScope)).toEqual({ kind: 'denied' });
+    expect(await resolveParent('root', orgScope)).toEqual({ kind: 'denied' });
+    await client.db.execute(
+      sql`UPDATE pg_temp.organizations SET deleted_at = NULL WHERE id = ${organizationId}::uuid`
+    );
+
+    await client.db.execute(sql`
+        INSERT INTO pg_temp.organization_service_accounts (kilo_user_id, status, deleted_at)
+        VALUES (${userId}, 'suspended', NULL)
+      `);
+    expect(await resolveChild(orgScope)).toEqual({ kind: 'denied' });
+    await client.db.execute(sql`
+        UPDATE pg_temp.organization_service_accounts
+        SET status = 'active', deleted_at = now()
+        WHERE kilo_user_id = ${userId}
+      `);
+    expect(await resolveChild(orgScope)).toEqual({ kind: 'denied' });
+    await client.db.execute(sql`
+        UPDATE pg_temp.organization_service_accounts
+        SET status = 'active', deleted_at = NULL
+        WHERE kilo_user_id = ${userId}
+      `);
+    expect(await resolveChild(orgScope)).toEqual(expectedChildResolution());
+  });
+
+  it('does not grant access through a parent organization membership', async () => {
+    const parentOrganizationId = '44444444-4444-4444-8444-444444444444';
+    await client.db.execute(sql`
+      UPDATE pg_temp.organizations
+      SET parent_organization_id = ${parentOrganizationId}::uuid
+      WHERE id = ${organizationId}::uuid
+    `);
+    await client.db.execute(sql`
+      DELETE FROM pg_temp.organization_memberships WHERE kilo_user_id = ${userId}
+    `);
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.organization_memberships (organization_id, kilo_user_id, role)
+      VALUES (${parentOrganizationId}::uuid, ${userId}, 'owner')
+    `);
+    await insertSession('root', null, { organizationId });
+    await insertSession('child', 'root', { organizationId });
+    const orgScope = { ...scope, organizationId: assertedOrganizationId };
+    expect(await resolveChild(orgScope)).toEqual({ kind: 'denied' });
+    expect(await resolveParent('root', orgScope)).toEqual({ kind: 'denied' });
   });
 });

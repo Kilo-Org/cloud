@@ -1,15 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { device_sessions } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
-import { generateApiToken } from '../auth/kilo-token-signing';
 import { kfactoryBlobStore } from './blob';
 import type { KFactoryBlobStore } from './blob-store';
 import { createKFactoryConfiguration } from './configurations';
 import { openKFactoryDatabase, type KFactoryDatabase } from './database';
 import { createKFactoryDocument, reviseKFactoryDocument } from './documents';
 import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
+import { createDeviceToken, memoryStore } from '@/tests/helpers/kfactory.helper';
 import { taskRevisionUnitConditions } from './schema';
 import { createKFactoryTask } from './tasks';
 import { prdDrivenWorkflow } from './workflows.fixture';
@@ -21,32 +19,6 @@ jest.mock('./database', () => ({
 }));
 
 jest.setTimeout(120_000);
-
-function memoryStore() {
-  const objects = new Map<string, string>();
-  const store: KFactoryBlobStore = {
-    put: async (key, text) => {
-      objects.set(key, text);
-    },
-    get: async key => {
-      const text = objects.get(key);
-      return text === undefined ? null : new Response(text).body;
-    },
-    delete: async key => {
-      objects.delete(key);
-    },
-  };
-  return { store, objects };
-}
-
-async function createDeviceToken(user: Parameters<typeof generateApiToken>[0]) {
-  const [session] = await cloudDb
-    .insert(device_sessions)
-    .values({ kilo_user_id: user.id })
-    .returning({ id: device_sessions.id });
-  if (!session) throw new Error('Expected device session');
-  return generateApiToken(user, { deviceSessionId: session.id }, { expiresIn: 3600 });
-}
 
 function apiRequest(
   token: string | null,

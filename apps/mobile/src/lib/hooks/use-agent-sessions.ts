@@ -5,7 +5,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 
 import { getLanguageSnapshot } from '@/i18n';
 import { useActiveSessions } from '@/lib/active-sessions-query';
-import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import {
+  currentAuthEpoch,
+  isCurrentAuthEpoch,
+  subscribeAuthEpochChange,
+} from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   getActiveSessionsQueryMetadata,
@@ -492,6 +496,11 @@ export function useAgentSessionsSelector(options?: UseAgentSessionsOptions) {
  */
 export function useLiveAgentSessions(options?: UseAgentSessionsOptions) {
   const active = useActiveSessions(options);
+  const authEpoch = useSyncExternalStore(
+    subscribeAuthEpochChange,
+    currentAuthEpoch,
+    currentAuthEpoch
+  );
   const queryClient = useQueryClient();
   const query = active.canRead
     ? queryClient.getQueryCache().find({ queryKey: active.queryKey, exact: true })
@@ -525,13 +534,13 @@ export function useLiveAgentSessions(options?: UseAgentSessionsOptions) {
     scopeKey: '',
     rows: NO_CONFIRMED_ROWS,
   });
-  const scopeKey = JSON.stringify(active.queryKey);
+  const scopeKey = `${authEpoch}:${JSON.stringify(active.queryKey)}`;
   useEffect(() => {
     if (cacheSessions.length > 0) {
       confirmedRowsRef.current = { scopeKey, rows: cacheSessions };
     } else if (confirmedRowsRef.current.scopeKey !== scopeKey) {
-      // A context change must never show the previous context's rows (the same
-      // rule the render hold's scope key keeps).
+      // A context or account change must never show the previous scope's rows
+      // (the same rule the render hold's scope key keeps).
       confirmedRowsRef.current = { scopeKey, rows: NO_CONFIRMED_ROWS };
     }
   }, [cacheSessions, scopeKey]);
@@ -565,7 +574,8 @@ export function useLiveAgentSessions(options?: UseAgentSessionsOptions) {
   // `cli.disconnected`) empty the live set the moment a CLI socket blips, and
   // the reconnect restores the rows a moment later. Hold the last rows through
   // that window so the surface does not flash the empty state on a reconnect;
-  // the hold is scoped to the query key so a context change still loads.
+  // the hold is scoped to the query key and auth epoch so a context or
+  // account change still loads.
   const renderedActiveSessions = useLiveSessionsHold({
     current: activeSessions,
     scopeKey,

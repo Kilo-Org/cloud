@@ -3,13 +3,8 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { TriggerFormData, TriggerFormProps } from '@/components/webhook-triggers/TriggerForm';
-import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
+import { MODEL_CATALOG_CACHE_OPTIONS } from '@/lib/cloud-agent/constants';
 import type { EditWebhookTriggerContent as EditWebhookTriggerContentComponent } from './EditWebhookTriggerContent';
-
-const MODEL_CATALOG_CACHE_OPTIONS = {
-  staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
-  gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
-};
 
 let formProps: TriggerFormProps | undefined;
 let targetType = 'cloud_agent';

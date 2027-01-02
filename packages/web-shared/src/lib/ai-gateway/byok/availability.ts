@@ -134,8 +134,10 @@ async function canRoutePreloadedModelToVercel(
     context.resolveVercelModelId(modelId),
   ]);
   if (!vercelLanguageModelIds.has(vercelModelId)) return false;
-  const vercelModelsMetadata = await context.getVercelModelsMetadata();
-  const vercelModel = vercelModelsMetadata[vercelModelId];
+  const vercelModelsMetadata: GatewayModelMap = await context.getVercelModelsMetadata();
+  const vercelModel = Object.hasOwn(vercelModelsMetadata, vercelModelId)
+    ? vercelModelsMetadata[vercelModelId]
+    : undefined;
   if (!vercelModel) return true;
   return canRouteVercelModelWithAllowedProviders(
     extractVercelInferenceProviderIdsFromModel(vercelModel),

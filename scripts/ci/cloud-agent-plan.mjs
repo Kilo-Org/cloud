@@ -37,9 +37,14 @@ export const CLOUD_AGENT_TARGETED_PARTS = Object.freeze([
 
 // Weight in seconds per logical part for row packing. Unit, wrapper, and
 // other-* entries come from median row-runner timings across six successful
-// full-plan merge-group runs (2026-12-28); workers-1..96 entries are
-// calibrated from measured standalone suite durations under the weighted
-// LPT workers sequencer (2027-01-01). A part with no entry packs at default.
+// full-plan merge-group runs (2026-12-28); wrapper-other-7 is recalibrated to
+// its solo shard cost (turn.test.ts dominates it), so it never packs beside
+// wrapper-other-8; `other` was remeasured at 21s after its six checks run in
+// parallel (2027-01-01); workers-1..96 entries come from the measured standalone
+// suite durations under the 96-shard weighted LPT workers sequencer plus the
+// ~18s per-invocation Vitest/workerd startup, floored at the 22s pack target so
+// no two worker shards stack onto one sequential row (2027-01-02). A part with
+// no entry packs at default.
 export const CLOUD_AGENT_PART_SECONDS = Object.freeze({
   'unit-1': 26,
   'unit-2': 23,
@@ -49,54 +54,54 @@ export const CLOUD_AGENT_PART_SECONDS = Object.freeze({
   'unit-6': 29,
   'unit-7': 27,
   'unit-8': 26,
-  'workers-1': 40,
-  'workers-2': 39,
-  'workers-3': 39,
-  'workers-4': 37,
-  'workers-5': 29,
-  'workers-6': 29,
-  'workers-7': 29,
-  'workers-8': 27,
-  'workers-9': 27,
-  'workers-10': 27,
-  'workers-11': 27,
-  'workers-12': 27,
-  'workers-13': 27,
-  'workers-14': 27,
-  'workers-15': 27,
-  'workers-16': 27,
-  'workers-17': 27,
-  'workers-18': 27,
-  'workers-19': 27,
-  'workers-20': 27,
-  'workers-21': 27,
-  'workers-22': 27,
-  'workers-23': 27,
-  'workers-24': 27,
-  'workers-25': 28,
-  'workers-26': 27,
-  'workers-27': 28,
-  'workers-28': 27,
-  'workers-29': 27,
-  'workers-30': 27,
-  'workers-31': 27,
-  'workers-32': 27,
-  'workers-33': 27,
-  'workers-34': 27,
-  'workers-35': 27,
-  'workers-36': 27,
-  'workers-37': 27,
-  'workers-38': 27,
-  'workers-39': 28,
-  'workers-40': 28,
-  'workers-41': 29,
-  'workers-42': 29,
-  'workers-43': 30,
-  'workers-44': 30,
-  'workers-45': 31,
-  'workers-46': 31,
-  'workers-47': 31,
-  'workers-48': 30,
+  'workers-1': 47,
+  'workers-2': 47,
+  'workers-3': 47,
+  'workers-4': 45,
+  'workers-5': 45,
+  'workers-6': 45,
+  'workers-7': 45,
+  'workers-8': 45,
+  'workers-9': 45,
+  'workers-10': 44,
+  'workers-11': 44,
+  'workers-12': 42,
+  'workers-13': 42,
+  'workers-14': 41,
+  'workers-15': 41,
+  'workers-16': 40,
+  'workers-17': 40,
+  'workers-18': 40,
+  'workers-19': 39,
+  'workers-20': 39,
+  'workers-21': 38,
+  'workers-22': 38,
+  'workers-23': 38,
+  'workers-24': 38,
+  'workers-25': 37,
+  'workers-26': 37,
+  'workers-27': 37,
+  'workers-28': 37,
+  'workers-29': 37,
+  'workers-30': 37,
+  'workers-31': 36,
+  'workers-32': 36,
+  'workers-33': 36,
+  'workers-34': 36,
+  'workers-35': 36,
+  'workers-36': 36,
+  'workers-37': 35,
+  'workers-38': 35,
+  'workers-39': 35,
+  'workers-40': 35,
+  'workers-41': 35,
+  'workers-42': 34,
+  'workers-43': 34,
+  'workers-44': 34,
+  'workers-45': 34,
+  'workers-46': 33,
+  'workers-47': 33,
+  'workers-48': 33,
   'workers-49': 33,
   'workers-50': 32,
   'workers-51': 31,
@@ -152,9 +157,9 @@ export const CLOUD_AGENT_PART_SECONDS = Object.freeze({
   'wrapper-other-4': 31,
   'wrapper-other-5': 31,
   'wrapper-other-6': 7,
-  'wrapper-other-7': 9,
+  'wrapper-other-7': 30,
   'wrapper-other-8': 23,
-  other: 50,
+  other: 21,
   'other-pg-1': 31,
   'other-pg-2': 40,
   'other-pg-3': 34,
@@ -162,16 +167,16 @@ export const CLOUD_AGENT_PART_SECONDS = Object.freeze({
 export const CLOUD_AGENT_DEFAULT_PART_SECONDS = 45;
 export const CLOUD_AGENT_ROW_CAP_SECONDS = 75;
 // Wrapper-other parts are light enough to pack under a higher target
-// without approaching the 66s workers-47 critical path. At 35s the 42s
+// without approaching the 47s heaviest worker shard. At 35s the 42s
 // wrapper-other-2 runs solo while the lighter shards still pack cleanly.
 export const CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS = 35;
 
 // Planner pairing target in measured seconds. At the 75s row cap a paired
-// row (e.g. workers-2 32s + workers-44 43s) ran a 68-75s step plus ~20s of
-// setup, so one physical job took 86-89s. At 22s no two measured worker or
-// unit shards pair (the lightest sums exceed it), so each part runs in its
-// own parallel job bounded by its own seconds; a single part over the
-// target still runs alone, and wrapper-other uses its own higher target.
+// row ran a 68-75s step plus ~20s of setup, so one physical job took 86-89s.
+// At 22s no two measured worker or unit shards pair (the lightest sums
+// exceed it), so each part runs in its own parallel job bounded by its own
+// seconds; a single part over the target still runs alone, and
+// wrapper-other uses its own higher target.
 // Native planning can pass CLOUD_AGENT_LANES=true to pair worker shards into
 // two concurrent lanes; the GHA workflow leaves it unset, so its rows run
 // sequentially.

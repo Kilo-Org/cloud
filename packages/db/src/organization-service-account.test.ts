@@ -4,9 +4,14 @@ import {
   OPENROUTER_PROVIDER_HASH_PEPPER,
   VERCEL_PROVIDER_HASH_PEPPER,
   buildOrganizationServiceAccountUserValues,
+  computeOpenRouterUpstreamSafetyIdentifier,
   computeVercelDownstreamSafetyIdentifier,
   organizationServiceAccountsLockKey,
 } from './organization-service-account';
+import {
+  openRouterUpstreamSafetyIdentifierInput,
+  providerSpecificHashInput,
+} from './provider-safety-identifier';
 
 describe('organization-service-account', () => {
   it('lowercases mixed-case organization IDs in the advisory lock key', () => {
@@ -34,6 +39,24 @@ describe('organization-service-account', () => {
     expect(computeVercelDownstreamSafetyIdentifier(userId)).toBe(
       'bQGR0YcDz+30SvRmr1VwMIb6Ks05BNU7hbHobcdjQ0s='
     );
+  });
+
+  it('computes the canonical OpenRouter upstream safety identifier', () => {
+    const userId = 'synthetic-upstream-user';
+    const organizationId = 'synthetic-upstream-org';
+    const userHash = createHash('sha256')
+      .update('d20250815' + OPENROUTER_PROVIDER_HASH_PEPPER + userId)
+      .digest('base64');
+    const expected = createHash('sha256')
+      .update(`${organizationId}-${userHash}-${userHash}`)
+      .digest('hex');
+
+    expect(computeOpenRouterUpstreamSafetyIdentifier(userId, organizationId)).toBe(expected);
+  });
+
+  it('composes provider safety-identifier hash inputs from the shared contract', () => {
+    expect(providerSpecificHashInput('payload', 'vercel')).toBe('d20250815vercelpayload');
+    expect(openRouterUpstreamSafetyIdentifierInput('org', 'hash')).toBe('org-hash-hash');
   });
 
   it('sets vercel_downstream_safety_identifier when building service-account user values', () => {

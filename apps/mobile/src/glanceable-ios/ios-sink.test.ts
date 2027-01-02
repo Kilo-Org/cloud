@@ -8,8 +8,9 @@ import {
   type GlanceableAgentsSnapshot,
   type GlanceableSnapshotStatusOverride,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { type GlanceableLiveActivityContentState } from '@kilocode/notifications/schemas';
+import { CLOUD_AGENT_CONNECTION_ID } from '@kilocode/app-shared/cloud-agent';
 import { emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
+import { type GlanceableLiveActivityContentState } from '@kilocode/notifications/schemas';
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import {
   _resetHomeWidgetDataForTests,
@@ -43,6 +44,7 @@ import {
 } from '@/lib/glanceable/sink-registry';
 import {
   _resetWaitingAskForTests,
+  getWaitingAsk,
   recordWaitingAsk,
   type WaitingAsk,
 } from '@/lib/glanceable/waiting-ask';
@@ -2116,6 +2118,231 @@ describe('iosSink followed sessions', () => {
     });
   });
 
+  it('replaces the recorded waiting ask with an unfollowed session after following the active ask', () => {
+    const rows = [
+      {
+        id: 'followed',
+        status: 'permission',
+        connectionId: CLOUD_AGENT_CONNECTION_ID,
+        cloudAgentSessionId: 'agent_followed',
+        statusUpdatedAt: new Date(NOW - 120_000).toISOString(),
+      },
+      {
+        id: 'remaining',
+        status: 'question',
+        statusUpdatedAt: new Date(NOW - 60_000).toISOString(),
+      },
+    ];
+    const snapshot = buildGlanceableSnapshot({
+      sessions: rows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(snapshot.scopeKey, rows);
+    iosSink.publish(snapshot, CTX);
+    recordWaitingAsk({
+      kiloSessionId: 'followed',
+      status: 'permission',
+      isCloudAgent: true,
+      scopeKey: snapshot.scopeKey,
+      organizationId: null,
+      userId: 'u1',
+      recordedAt: NOW,
+      statusUpdatedAt: rows[0]?.statusUpdatedAt ?? null,
+      boundPermissionId: 'perm_followed',
+      cloudAgentSessionId: 'agent_followed',
+    });
+    setFollowedSessionsSource({
+      ids: () => ['followed'],
+      counts: () => ({ running: 0, needsInput: 1, needsApproval: 1, idle: 0, scheduled: 0 }),
+    });
+    _setLastGlanceableSnapshotForTests(snapshot);
+
+    republishAggregateCard();
+
+    expect(getWaitingAsk()).toMatchObject({
+      kiloSessionId: 'remaining',
+      status: 'question',
+      isCloudAgent: false,
+      boundPermissionId: null,
+    });
+    expect(mockState.updated.at(-1)).toMatchObject({ needsInput: 1, canApprove: false });
+  });
+
+  it('clears the recorded waiting ask when following the only waiting session', () => {
+    const rows = [
+      { id: 'followed', status: 'permission', connectionId: CLOUD_AGENT_CONNECTION_ID },
+    ];
+    const snapshot = buildGlanceableSnapshot({
+      sessions: rows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(snapshot.scopeKey, rows);
+    iosSink.publish(snapshot, CTX);
+    recordWaitingAsk({
+      kiloSessionId: 'followed',
+      status: 'permission',
+      isCloudAgent: true,
+      scopeKey: snapshot.scopeKey,
+      organizationId: null,
+      userId: 'u1',
+      recordedAt: NOW,
+      statusUpdatedAt: null,
+      boundPermissionId: 'perm_followed',
+    });
+    setFollowedSessionsSource({
+      ids: () => ['followed'],
+      counts: () => ({ running: 0, needsInput: 1, needsApproval: 1, idle: 0, scheduled: 0 }),
+    });
+    _setLastGlanceableSnapshotForTests(snapshot);
+
+    republishAggregateCard();
+
+    expect(getWaitingAsk()).toBeNull();
+  });
+
+  it('preserves the recorded waiting ask and binding when following another session', () => {
+    const rows = [
+      { id: 'waiting', status: 'permission', connectionId: CLOUD_AGENT_CONNECTION_ID },
+      { id: 'busy', status: 'busy' },
+    ];
+    const snapshot = buildGlanceableSnapshot({
+      sessions: rows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(snapshot.scopeKey, rows);
+    iosSink.publish(snapshot, CTX);
+    recordWaitingAsk({
+      kiloSessionId: 'waiting',
+      status: 'permission',
+      isCloudAgent: true,
+      scopeKey: snapshot.scopeKey,
+      organizationId: null,
+      userId: 'u1',
+      recordedAt: NOW,
+      statusUpdatedAt: null,
+      boundPermissionId: 'perm_waiting',
+    });
+    setFollowedSessionsSource({
+      ids: () => ['busy'],
+      counts: () => ({ running: 1, needsInput: 0, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+    _setLastGlanceableSnapshotForTests(snapshot);
+
+    republishAggregateCard();
+
+    expect(getWaitingAsk()).toMatchObject({
+      kiloSessionId: 'waiting',
+      boundPermissionId: 'perm_waiting',
+    });
+  });
+
+  it('reselects an unfollowed waiting session when it returns to the candidate pool', () => {
+    const rows = [
+      {
+        id: 'older',
+        status: 'permission',
+        statusUpdatedAt: new Date(NOW - 120_000).toISOString(),
+      },
+      {
+        id: 'newer',
+        status: 'question',
+        statusUpdatedAt: new Date(NOW - 60_000).toISOString(),
+      },
+    ];
+    const snapshot = buildGlanceableSnapshot({
+      sessions: rows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(snapshot.scopeKey, rows);
+    setFollowedSessionsSource({
+      ids: () => ['older'],
+      counts: () => ({ running: 0, needsInput: 1, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+    iosSink.publish(snapshot, CTX);
+    recordWaitingAsk({
+      kiloSessionId: 'newer',
+      status: 'question',
+      isCloudAgent: false,
+      scopeKey: snapshot.scopeKey,
+      organizationId: null,
+      userId: 'u1',
+      recordedAt: NOW,
+      statusUpdatedAt: rows[1]?.statusUpdatedAt ?? null,
+      boundPermissionId: null,
+    });
+    setFollowedSessionsSource({
+      ids: () => [],
+      counts: () => ({ running: 0, needsInput: 0, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+    _setLastGlanceableSnapshotForTests(snapshot);
+
+    republishAggregateCard();
+
+    expect(getWaitingAsk()).toMatchObject({
+      kiloSessionId: 'older',
+      status: 'permission',
+      boundPermissionId: null,
+    });
+  });
+
+  it('only clears a followed ask from a stale snapshot without selecting a new one', () => {
+    const rows = [
+      { id: 'followed', status: 'permission', connectionId: CLOUD_AGENT_CONNECTION_ID },
+      { id: 'other', status: 'question' },
+    ];
+    const snapshot = buildGlanceableSnapshot({
+      sessions: rows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+      status: 'stale',
+    });
+    rememberSnapshotRows(snapshot.scopeKey, rows);
+    setFollowedSessionsSource({
+      ids: () => ['followed'],
+      counts: () => ({ running: 0, needsInput: 1, needsApproval: 1, idle: 0, scheduled: 0 }),
+    });
+    recordWaitingAsk({
+      kiloSessionId: 'other',
+      status: 'question',
+      isCloudAgent: false,
+      scopeKey: snapshot.scopeKey,
+      organizationId: null,
+      userId: 'u1',
+      recordedAt: NOW,
+      statusUpdatedAt: null,
+      boundPermissionId: null,
+    });
+    _setLastGlanceableSnapshotForTests(snapshot);
+
+    republishAggregateCard();
+
+    expect(getWaitingAsk()).toMatchObject({ kiloSessionId: 'other' });
+
+    recordWaitingAsk({
+      kiloSessionId: 'followed',
+      status: 'permission',
+      isCloudAgent: true,
+      scopeKey: snapshot.scopeKey,
+      organizationId: null,
+      userId: 'u1',
+      recordedAt: NOW,
+      statusUpdatedAt: null,
+      boundPermissionId: 'perm_followed',
+    });
+    republishAggregateCard();
+
+    expect(getWaitingAsk()).toBeNull();
+  });
+
   it('keeps Home widget action feedback when the followed aggregate card has no needs-input work', () => {
     const rows = [{ id: 'followed', status: 'permission' }];
     setFollowedSessionsSource({
@@ -2235,7 +2462,11 @@ describe('iosSink Approve gate', () => {
   it('carries canApprove only while a cloud-agent permission ask waits', () => {
     recordWaitingAsk(recordedAsk());
     iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 0), CTX);
-    expect(mockState.started.at(-1)?.props).toMatchObject({ canApprove: true });
+    expect(mockState.started.at(-1)?.props).toMatchObject({
+      canApprove: true,
+      approveSessionId: 'session-1',
+      approvePermissionId: 'perm_1',
+    });
 
     // A question ask resolves to `none`, so the layout must not offer Approve.
     recordWaitingAsk(recordedAsk({ status: 'question' }));
@@ -2255,6 +2486,35 @@ describe('iosSink Approve gate', () => {
     recordWaitingAsk(null);
     iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 4), CTX);
     expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approveSessionId');
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approvePermissionId');
+  });
+
+  it('binds the non-empty recorded ask ids onto the content state', () => {
+    recordWaitingAsk(
+      recordedAsk({
+        kiloSessionId: 'ses:bound',
+        boundPermissionId: 'perm:bound',
+      })
+    );
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 0), CTX);
+    expect(mockState.started.at(-1)?.props).toMatchObject({
+      canApprove: true,
+      approveSessionId: 'ses:bound',
+      approvePermissionId: 'perm:bound',
+    });
+
+    recordWaitingAsk(recordedAsk({ kiloSessionId: '' }));
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 1), CTX);
+    expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approveSessionId');
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approvePermissionId');
+
+    recordWaitingAsk(recordedAsk({ boundPermissionId: '' }));
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 2), CTX);
+    expect(mockState.updated.at(-1)).toMatchObject({ canApprove: false });
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approveSessionId');
+    expect(mockState.updated.at(-1)).not.toHaveProperty('approvePermissionId');
   });
 
   it('carries the flag through a publish update', () => {

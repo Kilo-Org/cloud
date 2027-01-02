@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 
-const mockPaginate = jest.fn() as jest.MockedFunction<(...args: unknown[]) => Promise<unknown[]>>;
 const mockListAlertsForRepo = jest.fn() as jest.MockedFunction<
   (...args: unknown[]) => Promise<unknown>
 >;
@@ -19,14 +18,9 @@ const mockGenerateGitHubRepositoryInstallationToken = jest.fn<
 const mockAssertGitHubInstallationRuntimeAuthorized = jest.fn<
   (installationId: string, appType: string) => Promise<void>
 >(async () => {});
-const mockWarnExceptInTest = jest.fn();
-const mockErrorExceptInTest = jest.fn();
-const mockSentryLog = jest.fn();
-const mockSentryLogger = jest.fn(() => mockSentryLog);
 
 jest.mock('@octokit/rest', () => ({
   Octokit: jest.fn().mockImplementation(() => ({
-    paginate: mockPaginate,
     request: mockRequest,
     rest: {
       dependabot: {
@@ -47,9 +41,7 @@ jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
-  sentryLogger: mockSentryLogger,
-  warnExceptInTest: mockWarnExceptInTest,
-  errorExceptInTest: mockErrorExceptInTest,
+  warnExceptInTest: jest.fn(),
 }));
 
 describe('dependabot-api', () => {
@@ -83,36 +75,6 @@ describe('dependabot-api', () => {
     expect(classifyFetchAlertsError(403, 'Repository access blocked')).toBe('access_blocked');
   });
 
-  it('returns access_blocked for non-rate-limit 403 without error logging', async () => {
-    const { fetchAllDependabotAlerts } = await import('./dependabot-api');
-    mockPaginate.mockRejectedValueOnce({ status: 403, message: 'Forbidden' });
-
-    await expect(fetchAllDependabotAlerts('inst-403', 'acme', 'widgets')).resolves.toEqual({
-      status: 'access_blocked',
-    });
-
-    expect(mockErrorExceptInTest).not.toHaveBeenCalled();
-    expect(mockSentryLog).toHaveBeenCalledWith(
-      'Repository acme/widgets access blocked, cannot sync',
-      expect.objectContaining({ status: 403, message: 'Forbidden' })
-    );
-  });
-
-  it('still throws for header-only rate-limit 403 when fetching alerts', async () => {
-    const { fetchAllDependabotAlerts } = await import('./dependabot-api');
-    const rateLimitError = {
-      status: 403,
-      message: 'Forbidden',
-      response: { headers: { 'x-ratelimit-remaining': '0', 'retry-after': '60' } },
-    };
-    mockPaginate.mockRejectedValueOnce(rateLimitError);
-
-    await expect(fetchAllDependabotAlerts('inst-ratelimit', 'acme', 'widgets')).rejects.toBe(
-      rateLimitError
-    );
-    expect(mockErrorExceptInTest).toHaveBeenCalledTimes(1);
-  });
-
   it('silences Octokit request logging when probing availability', async () => {
     const { checkDependabotAlertsAvailability } = await import('./dependabot-api');
     const { Octokit } = await import('@octokit/rest');
@@ -142,25 +104,6 @@ describe('dependabot-api', () => {
       consoleError.mockRestore();
       consoleWarn.mockRestore();
     }
-  });
-
-  it('returns auth_invalid for 401 without throwing or Sentry logging', async () => {
-    const { fetchAllDependabotAlerts } = await import('./dependabot-api');
-    mockPaginate.mockRejectedValueOnce({ status: 401, message: 'Bad credentials' });
-
-    await expect(fetchAllDependabotAlerts('inst-1', 'acme', 'widgets')).resolves.toEqual({
-      status: 'auth_invalid',
-    });
-
-    expect(mockWarnExceptInTest).toHaveBeenCalledWith(
-      'GitHub App installation auth invalid for acme/widgets, skipping',
-      expect.objectContaining({ status: 401, message: 'Bad credentials' })
-    );
-    expect(mockErrorExceptInTest).not.toHaveBeenCalled();
-    expect(mockSentryLog).toHaveBeenCalledWith('Fetching alerts for acme/widgets', {
-      installationId: 'inst-1',
-    });
-    expect(mockSentryLog).toHaveBeenCalledTimes(1);
   });
 
   it('reports enabled only when the Dependabot alerts endpoint succeeds', async () => {

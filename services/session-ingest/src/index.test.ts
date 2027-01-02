@@ -1521,20 +1521,32 @@ describe('scheduled session erase sweep', () => {
       }),
     };
 
+    const updates: {
+      set: Record<string, unknown>;
+      sql: string;
+      params: unknown[];
+    }[] = [];
+    let pendingSet: Record<string, unknown> = {};
     const update = {
-      set: vi.fn(() => update),
+      set: vi.fn((values: Record<string, unknown>) => {
+        pendingSet = values;
+        return update;
+      }),
       where: vi.fn(async (condition: SQL) => {
-        const { params } = dialect.sqlToQuery(condition);
+        const { sql, params } = dialect.sqlToQuery(condition);
+        updates.push({ set: pendingSet, sql, params });
         const kiloUserId = params.find(
           (p): p is string => typeof p === 'string' && p.startsWith('usr_')
         );
-        const erasedSessionId = params.find(
-          (p): p is string => typeof p === 'string' && p.startsWith('ses_')
+        const erasedSessionIds = new Set(
+          params.filter((p): p is string => typeof p === 'string' && p.startsWith('ses_'))
         );
-        const index = remaining.findIndex(
-          row => row.kiloUserId === kiloUserId && row.sessionId === erasedSessionId
-        );
-        if (index >= 0) remaining.splice(index, 1);
+        for (let index = remaining.length - 1; index >= 0; index--) {
+          const row = remaining[index]!;
+          if (row.kiloUserId === kiloUserId && erasedSessionIds.has(row.sessionId)) {
+            remaining.splice(index, 1);
+          }
+        }
       }),
     };
 
@@ -1545,6 +1557,7 @@ describe('scheduled session erase sweep', () => {
         update: vi.fn(() => update),
       } as unknown as ReturnType<typeof getWorkerDb>,
       update,
+      updates,
       scannedRows: () => scannedRows,
     };
   }
@@ -1709,8 +1722,53 @@ describe('scheduled session erase sweep', () => {
     ).resolves.toBeUndefined();
 
     expect(cleared.sort()).toEqual(dueRows.map(row => row.sessionId).sort());
-    expect(update.set).toHaveBeenCalledTimes(dueRows.length);
+    expect(update.set).toHaveBeenCalledTimes(2);
     expect(update.set).toHaveBeenCalledWith({ erase_after: null });
+  });
+
+  it('batches a mixed success and failure outcome into at most two grouped updates', async () => {
+    const succeededEarly = 'ses_sweep_00';
+    const failed = 'ses_sweep_01';
+    const succeededLate = 'ses_sweep_02';
+    const dueRows = [succeededEarly, failed, succeededLate].map(sessionId => ({
+      kiloUserId: ownerId,
+      sessionId,
+    }));
+    const { db, update, updates } = makeSweepDb(dueRows);
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      remove: vi.fn(async (erasedSessionId: string) => {
+        if (erasedSessionId === failed) throw eraseError();
+      }),
+    } as unknown as ReturnType<typeof getSessionAccessCacheDO>);
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      clear: vi.fn(async () => undefined),
+    } as unknown as ReturnType<typeof getSessionIngestDO>);
+    vi.mocked(getUserConnectionDO).mockReturnValue({
+      clearSession: vi.fn(async () => undefined),
+    } as unknown as ReturnType<typeof getUserConnectionDO>);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await expect(
+      worker.scheduled({} as ScheduledController, defaultEnv as unknown as Env)
+    ).resolves.toBeUndefined();
+
+    expect(update.set).toHaveBeenCalledTimes(2);
+    expect(updates).toHaveLength(2);
+    expect(updates[0]!.set).toEqual({ erase_after: null });
+    expect(updates[1]!.set).toEqual({ erase_after: expect.any(String) });
+    expect(updates[0]!.sql).toContain('"kilo_user_id" =');
+    expect(updates[0]!.sql).toContain('"erase_after" is not null');
+    expect(updates[1]!.sql).toContain('"kilo_user_id" =');
+    expect(updates[1]!.sql).toContain('"erase_after" is not null');
+    expect(
+      updates[0]!.params
+        .filter((p): p is string => typeof p === 'string' && p.startsWith('ses_'))
+        .sort()
+    ).toEqual([succeededEarly, succeededLate]);
+    expect(
+      updates[1]!.params.filter((p): p is string => typeof p === 'string' && p.startsWith('ses_'))
+    ).toEqual([failed]);
   });
 
   it('erases other tenants before a backlogged user gets another round', async () => {

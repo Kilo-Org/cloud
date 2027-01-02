@@ -86,6 +86,50 @@ const widgetApprovalKeysResponseSchema = z.object({
   approvals: z.array(widgetApprovalKeyResponseSchema),
 });
 
+async function createWidgetApprovalReadContext(signal?: AbortSignal) {
+  const budget = AbortSignal.timeout(WIDGET_APPROVAL_KEY_BUDGET_MS);
+  const readDeadlineAt = Date.now() + WIDGET_APPROVAL_KEY_BUDGET_MS;
+  const deadline = signal ? AbortSignal.any([budget, signal]) : budget;
+  // Acquiring the service credential spends the same budget as the request.
+  deadline.throwIfAborted();
+  const apiUrl = cloudAgentNextApiUrl();
+  const auth = await untilAborted(
+    cloudAgentInternalAuth(apiUrl, STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ, true),
+    deadline
+  );
+  throwIfWidgetBudgetExhausted(deadline, readDeadlineAt);
+  return { apiUrl, auth, deadline, readDeadlineAt };
+}
+type WidgetApprovalReadContext = Awaited<ReturnType<typeof createWidgetApprovalReadContext>>;
+async function postWidgetApprovalJson<TSchema extends z.ZodType>(
+  context: WidgetApprovalReadContext,
+  path: string,
+  body: unknown,
+  schema: TSchema,
+  failureLabel: string,
+  signal?: AbortSignal
+): Promise<z.infer<TSchema>> {
+  const response = await fetchWithinBudget(`${context.apiUrl}${path}`, {
+    method: 'POST',
+    ...context.auth,
+    body: JSON.stringify(body),
+    cache: 'no-store',
+    signal: context.deadline,
+  });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(`${failureLabel}: ${response.status}`);
+  }
+  return schema.parse(
+    await readJsonWithinBudget(
+      response,
+      await remainingWidgetBodyBudget(response, context.deadline, context.readDeadlineAt),
+      WIDGET_APPROVAL_KEY_BUDGET_MS,
+      signal
+    )
+  );
+}
+
 /** The approval binding and the pending request's command, both null when none waits. */
 export type CloudAgentWidgetApproval = { approvalKey: string | null; command: string | null };
 
@@ -110,35 +154,14 @@ export async function readCloudAgentWidgetApprovalKey(
   },
   signal?: AbortSignal
 ): Promise<CloudAgentWidgetApproval> {
-  const budget = AbortSignal.timeout(WIDGET_APPROVAL_KEY_BUDGET_MS);
-  const readDeadlineAt = Date.now() + WIDGET_APPROVAL_KEY_BUDGET_MS;
-  const deadline = signal ? AbortSignal.any([budget, signal]) : budget;
-  // Acquiring the service credential spends the same budget as the request.
-  deadline.throwIfAborted();
-  const apiUrl = cloudAgentNextApiUrl();
-  const auth = await untilAborted(
-    cloudAgentInternalAuth(apiUrl, STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ, true),
-    deadline
-  );
-  throwIfWidgetBudgetExhausted(deadline, readDeadlineAt);
-  const response = await fetchWithinBudget(`${apiUrl}/internal/widgets/approval-key`, {
-    method: 'POST',
-    ...auth,
-    body: JSON.stringify(input),
-    cache: 'no-store',
-    signal: deadline,
-  });
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new Error(`Cloud Agent widget approval key failed: ${response.status}`);
-  }
-  const parsed = widgetApprovalKeyResponseSchema.parse(
-    await readJsonWithinBudget(
-      response,
-      await remainingWidgetBodyBudget(response, deadline, readDeadlineAt),
-      WIDGET_APPROVAL_KEY_BUDGET_MS,
-      signal
-    )
+  const context = await createWidgetApprovalReadContext(signal);
+  const parsed = await postWidgetApprovalJson(
+    context,
+    '/internal/widgets/approval-key',
+    input,
+    widgetApprovalKeyResponseSchema,
+    'Cloud Agent widget approval key failed',
+    signal
   );
   return { approvalKey: parsed.approvalKey, command: parsed.command ?? null };
 }
@@ -161,43 +184,18 @@ export async function readCloudAgentWidgetApprovalKeys(
   signal?: AbortSignal
 ): Promise<CloudAgentWidgetApproval[]> {
   if (input.sessions.length === 0) return [];
-  const budget = AbortSignal.timeout(WIDGET_APPROVAL_KEY_BUDGET_MS);
-  const readDeadlineAt = Date.now() + WIDGET_APPROVAL_KEY_BUDGET_MS;
-  const deadline = signal ? AbortSignal.any([budget, signal]) : budget;
-  deadline.throwIfAborted();
-  const apiUrl = cloudAgentNextApiUrl();
-  const auth = await untilAborted(
-    cloudAgentInternalAuth(apiUrl, STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ, true),
-    deadline
-  );
-  throwIfWidgetBudgetExhausted(deadline, readDeadlineAt);
-
+  const context = await createWidgetApprovalReadContext(signal);
   const approvals: CloudAgentWidgetApproval[] = [];
   for (let offset = 0; offset < input.sessions.length; offset += WIDGET_APPROVAL_KEY_BATCH_LIMIT) {
-    throwIfWidgetBudgetExhausted(deadline, readDeadlineAt);
+    throwIfWidgetBudgetExhausted(context.deadline, context.readDeadlineAt);
     const sessions = input.sessions.slice(offset, offset + WIDGET_APPROVAL_KEY_BATCH_LIMIT);
-    const response = await fetchWithinBudget(`${apiUrl}/internal/widgets/approval-keys`, {
-      method: 'POST',
-      ...auth,
-      body: JSON.stringify({
-        userId: input.userId,
-        organizationId: input.organizationId,
-        sessions,
-      }),
-      cache: 'no-store',
-      signal: deadline,
-    });
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new Error(`Cloud Agent widget approval keys failed: ${response.status}`);
-    }
-    const parsed = widgetApprovalKeysResponseSchema.parse(
-      await readJsonWithinBudget(
-        response,
-        await remainingWidgetBodyBudget(response, deadline, readDeadlineAt),
-        WIDGET_APPROVAL_KEY_BUDGET_MS,
-        signal
-      )
+    const parsed = await postWidgetApprovalJson(
+      context,
+      '/internal/widgets/approval-keys',
+      { userId: input.userId, organizationId: input.organizationId, sessions },
+      widgetApprovalKeysResponseSchema,
+      'Cloud Agent widget approval keys failed',
+      signal
     );
     if (parsed.approvals.length !== sessions.length) {
       throw new Error('Cloud Agent widget approval keys response mismatch');

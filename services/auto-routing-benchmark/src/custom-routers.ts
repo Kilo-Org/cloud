@@ -7,7 +7,6 @@ import {
   linkedAvgCostUsd,
   toCustomRouterEntryRef,
   type AutoRouter,
-  type BenchmarkConfig,
   type BenchmarkPair,
   type BenchmarkProfileFailure,
   type CandidatePricing,
@@ -53,10 +52,10 @@ import {
 } from './db';
 import { formatError } from './error-log';
 import {
-  catalogCandidatePrices,
-  catalogModelVariants,
+  createBenchmarkModelCatalogIndex,
   fetchBenchmarkModelCatalog,
   invalidateBenchmarkModelCatalogCache,
+  type BenchmarkModelCatalogIndex,
   type BenchmarkModelCatalogSchema,
 } from './platform-models';
 import {
@@ -64,15 +63,13 @@ import {
   currentProfileContextFromConfig,
   isCurrentBenchmarkProfile,
   loadProfileRowsForPairs,
+  loadProfileRowsWithPaidAdmissionForPairs,
+  paidAdmissionSql,
   type CurrentProfileContext,
   type ProfileRow,
+  type ProfileRowWithPaidAdmission,
 } from './profiles';
-import {
-  parseProfileState,
-  wireProfileFailure,
-  type ProfileState,
-  type ProfileStateRow,
-} from './profile-failure';
+import { parseProfileState, wireProfileFailure, type ProfileState } from './profile-failure';
 import { loadSubscriptionSnapshot } from './subscriptions';
 import { hasMeasuringRun, measuringRunSql, READY_PROFILE_STATUS } from './profile-readiness';
 import { variantFromStorage } from './reasoning-effort';
@@ -140,7 +137,7 @@ type ProfileReadinessRow = Pick<
   | 'run_id'
   | 'completed_at'
   | 'updated_at'
->;
+> & { paid_admitted: number };
 
 /** Selects only the columns readiness resolution reads, for ready rows of the wanted pairs. */
 async function loadReadyProfileRowsForPairs(
@@ -165,6 +162,7 @@ async function loadReadyProfileRowsForPairs(
         run_id: benchmarkProfiles.run_id,
         completed_at: benchmarkProfiles.completed_at,
         updated_at: benchmarkProfiles.updated_at,
+        paid_admitted: paidAdmissionSql(),
       })
       .from(benchmarkProfiles)
       .where(
@@ -219,16 +217,23 @@ export async function resolveCustomRouterEntries(
   options: {
     /** A catalog already loaded for a status batch; `null` means no catalog is needed. */
     catalog?: ModelCatalog | null;
+    /** Catalog index already built for a status batch, sharing one lookup across items. */
+    catalogIndex?: BenchmarkModelCatalogIndex | null;
     /** Linked ready pairs already loaded for a status batch. */
     readyLinkedPairs?: ReadonlySet<string>;
   } = {}
-): Promise<{ resolved: ResolvedCustomRouterEntry[]; catalog: ModelCatalog | null }> {
-  const catalog =
+): Promise<{
+  resolved: ResolvedCustomRouterEntry[];
+  catalog: ModelCatalog | null;
+  catalogIndex: BenchmarkModelCatalogIndex | null;
+}> {
+  const needsCatalog = entries.some(entry => entry.kind === 'gateway');
+  const catalogPromise =
     options.catalog !== undefined
-      ? options.catalog
-      : entries.some(entry => entry.kind === 'gateway')
-        ? await fetchBenchmarkModelCatalog(source.catalogEnv, source.fetchImpl)
-        : null;
+      ? Promise.resolve(options.catalog)
+      : needsCatalog
+        ? fetchBenchmarkModelCatalog(source.catalogEnv, source.fetchImpl)
+        : Promise.resolve(null);
   const clientEval = new Set(clientEvalEntryKeys);
   const isClientEntry = (entry: CustomRouterEntry) =>
     entry.kind === 'client' || clientEval.has(customRouterEntryKey(entry));
@@ -240,53 +245,57 @@ export async function resolveCustomRouterEntries(
       })
     ),
   ];
-  const readyLinkedPairs =
-    options.readyLinkedPairs ??
-    (measuredAsModels.length > 0
-      ? await loadReadyLinkedPairs(profiles.db, profiles.router, measuredAsModels)
-      : new Set<string>());
-  const resolved = await Promise.all(
-    entries.map(async (entry): Promise<ResolvedCustomRouterEntry> => {
-      const servingPin = entry.kind === 'gateway' ? (entry.servingPin ?? null) : null;
-      // A pin is a measurement of one concrete target. When that target is still listed it is what
-      // the entry measures and serves; when it is gone the current alias target serves instead and
-      // the status reports a fallback warning.
-      const pinned = servingPin && catalog ? catalogModelVariants(catalog, servingPin.model) : null;
-      const concrete =
-        entry.kind === 'gateway' && catalog ? catalogModelVariants(catalog, entry.model) : null;
-      const served = pinned ?? concrete;
-      if (entry.kind === 'client' || clientEval.has(customRouterEntryKey(entry))) {
-        const variants =
-          entry.kind === 'client'
-            ? entry.variants.length > 0
-              ? entry.variants
-              : [null]
-            : (concrete?.variants ?? [null]);
-        const measuredAs = entry.measuredAs;
-        if (!measuredAs) return { measuredBy: 'client', entry, variants };
-        // Same-name variants link only when the platform has measured them: the catalog lists
-        // variants it has not benchmarked yet, and those stay on the owner's client eval.
-        const linkedVariants = new Map(
-          variants
-            .filter(variant =>
-              readyLinkedPairs.has(benchmarkPairKey({ model: measuredAs, variant }))
-            )
-            .map(variant => [variant, { model: measuredAs, variant }] as const)
-        );
-        return { measuredBy: 'client', entry, variants, linkedVariants };
-      }
-      return {
-        measuredBy: 'platform',
-        entry,
-        pairs: served?.variants.map(variant => ({ model: served.model, variant })) ?? null,
-        servingPin,
-        servingFallback: Boolean(servingPin && !pinned),
-        pinnedTarget: pinned?.model ?? null,
-        currentTarget: concrete?.model ?? null,
-      };
-    })
-  );
-  return { resolved, catalog };
+  const readyLinkedPairsPromise: Promise<ReadonlySet<string>> =
+    options.readyLinkedPairs !== undefined
+      ? Promise.resolve(options.readyLinkedPairs)
+      : measuredAsModels.length > 0
+        ? loadReadyLinkedPairs(profiles.db, profiles.router, measuredAsModels)
+        : Promise.resolve(new Set<string>());
+  const [catalog, readyLinkedPairs] = await Promise.all([catalogPromise, readyLinkedPairsPromise]);
+  const catalogIndex =
+    options.catalogIndex !== undefined
+      ? options.catalogIndex
+      : catalog
+        ? createBenchmarkModelCatalogIndex(catalog)
+        : null;
+  const resolved = entries.map((entry): ResolvedCustomRouterEntry => {
+    const servingPin = entry.kind === 'gateway' ? (entry.servingPin ?? null) : null;
+    // A pin is a measurement of one concrete target. When that target is still listed it is what
+    // the entry measures and serves; when it is gone the current alias target serves instead and
+    // the status reports a fallback warning.
+    const pinned = servingPin && catalogIndex ? catalogIndex.modelVariants(servingPin.model) : null;
+    const concrete =
+      entry.kind === 'gateway' && catalogIndex ? catalogIndex.modelVariants(entry.model) : null;
+    const served = pinned ?? concrete;
+    if (entry.kind === 'client' || clientEval.has(customRouterEntryKey(entry))) {
+      const variants =
+        entry.kind === 'client'
+          ? entry.variants.length > 0
+            ? entry.variants
+            : [null]
+          : (concrete?.variants ?? [null]);
+      const measuredAs = entry.measuredAs;
+      if (!measuredAs) return { measuredBy: 'client', entry, variants };
+      // Same-name variants link only when the platform has measured them: the catalog lists
+      // variants it has not benchmarked yet, and those stay on the owner's client eval.
+      const linkedVariants = new Map(
+        variants
+          .filter(variant => readyLinkedPairs.has(benchmarkPairKey({ model: measuredAs, variant })))
+          .map(variant => [variant, { model: measuredAs, variant }] as const)
+      );
+      return { measuredBy: 'client', entry, variants, linkedVariants };
+    }
+    return {
+      measuredBy: 'platform',
+      entry,
+      pairs: served?.variants.map(variant => ({ model: served.model, variant })) ?? null,
+      servingPin,
+      servingFallback: Boolean(servingPin && !pinned),
+      pinnedTarget: pinned?.model ?? null,
+      currentTarget: concrete?.model ?? null,
+    };
+  });
+  return { resolved, catalog, catalogIndex };
 }
 
 /**
@@ -366,33 +375,6 @@ type ReadyPlatformRow = {
 };
 
 /**
- * Run ids whose provenance row proves paid-flow admission. Migration 0038 writes
- * `benchmark_runs.admission_marker` only from the Worker that owns the paid flow; every row an
- * older image wrote, including every pre-cutover measurement, has NULL. A missing run row is
- * therefore not evidence of paid admission either. This is read only for an un-pinned alias
- * whose ready measurement it must classify — never to write or derive a serving pin.
- */
-async function paidAdmissionRunIds(
-  db: D1Database,
-  runIds: readonly string[]
-): Promise<Set<string>> {
-  const unique = [...new Set(runIds)];
-  const admitted = new Set<string>();
-  for (let offset = 0; offset < unique.length; offset += 50) {
-    const chunk = unique.slice(offset, offset + 50);
-    const rows = await db
-      .prepare(
-        `SELECT id FROM benchmark_runs
-        WHERE id IN (${chunk.map(() => '?').join(', ')}) AND admission_marker IS NOT NULL`
-      )
-      .bind(...chunk)
-      .all<{ id: string }>();
-    for (const row of rows.results) admitted.add(row.id);
-  }
-  return admitted;
-}
-
-/**
  * Ready platform rows for one pool, in pool order and with source multiplicity preserved (an
  * alias and its own concrete entry stay two rows, as the deployed table recorded them).
  *
@@ -401,15 +383,15 @@ async function paidAdmissionRunIds(
  * keeps the concrete target id the deployed table published, so an existing pool's artifact and
  * decision do not change on deploy. Only a measurement the paid flow admitted ranks under the
  * alias, which lets every pool's own entry find the shared result. A direct concrete entry has
- * `entry.model === pair.model`, so it never needs the admission read.
+ * `entry.model === pair.model`, so it never needs the admission read. The admission proof is
+ * loaded inline with the profile rows, so there is no dependent query here.
  */
-async function resolveReadyPlatformRows(
-  db: D1Database,
+function resolveReadyPlatformRows(
   current: CurrentProfileContext,
   resolved: readonly ResolvedCustomRouterEntry[],
   platformRows: ReadonlyMap<string, readonly ProfileReadinessRow[]>
-): Promise<ReadyPlatformRow[]> {
-  const sources: (Omit<ReadyPlatformRow, 'candidate'> & { pinned: boolean })[] = [];
+): ReadyPlatformRow[] {
+  const ready: ReadyPlatformRow[] = [];
   for (const item of resolved) {
     if (item.measuredBy !== 'platform') continue;
     const pinned = item.servingPin !== null;
@@ -422,54 +404,40 @@ async function resolveReadyPlatformRows(
       if (!served) continue;
       const runId = served.row.run_id;
       if (!hasMeasuringRun(runId)) continue;
-      sources.push({
+      ready.push({
         entry: item.entry,
         pair,
         runId,
         stale: served.stale,
-        pinned,
+        candidate:
+          !pinned && item.entry.model !== pair.model
+            ? served.row.paid_admitted
+              ? item.entry.model
+              : pair.model
+            : item.entry.model,
       });
     }
   }
-  const unPinnedAliases = sources.filter(
-    source => !source.pinned && source.entry.model !== source.pair.model
-  );
-  const paidRunIds =
-    unPinnedAliases.length > 0
-      ? await paidAdmissionRunIds(
-          db,
-          unPinnedAliases.map(source => source.runId)
-        )
-      : null;
-  return sources.map(({ pinned, ...source }) => ({
-    ...source,
-    candidate:
-      !pinned && source.entry.model !== source.pair.model
-        ? paidRunIds?.has(source.runId)
-          ? source.entry.model
-          : source.pair.model
-        : source.entry.model,
-  }));
+  return ready;
 }
 
 function isCurrentLinkedProfile(
   row: ProfileRow,
   current: CurrentProfileContext,
   pair: BenchmarkPair,
-  catalog: ModelCatalog | null
+  catalogIndex: BenchmarkModelCatalogIndex | null
 ): boolean {
   return (
-    Boolean(
-      catalog && catalogModelVariants(catalog, pair.model)?.variants.includes(pair.variant)
-    ) && isCurrentBenchmarkProfile(row, current, pair)
+    Boolean(catalogIndex?.modelVariants(pair.model)?.variants.includes(pair.variant)) &&
+    isCurrentBenchmarkProfile(row, current, pair)
   );
 }
 
 type CustomRouterMeasurements = {
   current: CurrentProfileContext;
   resolved: ResolvedCustomRouterEntry[];
-  catalog: ModelCatalog | null;
-  platformRows: Map<string, ProfileRow[]>;
+  catalogIndex: BenchmarkModelCatalogIndex | null;
+  platformRows: Map<string, ProfileRowWithPaidAdmission[]>;
   clientRows: Map<string, ClientProfileRow[]>;
 };
 
@@ -478,7 +446,7 @@ async function resolveCustomRouterMeasurementContext(
   config: PolicySettingSource,
   context: CustomRouterBenchmarkContext,
   source: CatalogSource
-): Promise<Pick<CustomRouterMeasurements, 'current' | 'resolved' | 'catalog'>> {
+): Promise<Pick<CustomRouterMeasurements, 'current' | 'resolved' | 'catalogIndex'>> {
   const resolution = await resolveCustomRouterEntries(
     context.entries,
     context.clientEvalEntryKeys,
@@ -492,21 +460,23 @@ async function resolveCustomRouterMeasurementContext(
     (context.entries.some(entry => entry.measuredAs)
       ? await fetchBenchmarkModelCatalog(source.catalogEnv, source.fetchImpl)
       : null);
+  const catalogIndex =
+    resolution.catalogIndex ?? (catalog ? createBenchmarkModelCatalogIndex(catalog) : null);
   return {
     current: currentProfileContextFromConfig(config),
     resolved: resolution.resolved,
-    catalog,
+    catalogIndex,
   };
 }
 
 /** Table assembly materializes client rollups; status reads keep their own overlay reads. */
 async function loadCustomRouterMeasurements(
   db: D1Database,
-  config: BenchmarkConfig,
+  config: PolicySettingSource,
   context: CustomRouterBenchmarkContext,
   source: CatalogSource
 ): Promise<CustomRouterMeasurements> {
-  const { current, resolved, catalog } = await resolveCustomRouterMeasurementContext(
+  const { current, resolved, catalogIndex } = await resolveCustomRouterMeasurementContext(
     db,
     config,
     context,
@@ -516,13 +486,13 @@ async function loadCustomRouterMeasurements(
     ? Promise.resolve<ClientProfileRow[]>([])
     : materializeOwnerClientProfiles(db, context, context.baseRouter);
   const [platformRows, clientRows] = await Promise.all([
-    loadProfileRowsForPairs(db, context.baseRouter, platformPairs(resolved)),
+    loadProfileRowsWithPaidAdmissionForPairs(db, context.baseRouter, platformPairs(resolved)),
     loadClientRows,
   ]);
   return {
     current,
     resolved,
-    catalog,
+    catalogIndex,
     platformRows: groupPlatformRows(platformRows),
     clientRows: groupClientProfilesByPair(clientRows),
   };
@@ -535,11 +505,11 @@ async function loadCustomRouterMeasurements(
  */
 export async function assembleCustomRouterTable(
   db: D1Database,
-  config: BenchmarkConfig,
+  config: PolicySettingSource,
   context: CustomRouterBenchmarkContext,
   source: CatalogSource & { now?: Date }
 ): Promise<CustomRoutingTableResponse> {
-  const { current, resolved, catalog, platformRows, clientRows } =
+  const { current, resolved, catalogIndex, platformRows, clientRows } =
     await loadCustomRouterMeasurements(db, config, context, source);
   const servingFallback = resolved.flatMap(item =>
     item.measuredBy === 'platform' &&
@@ -567,10 +537,10 @@ export async function assembleCustomRouterTable(
     platformPricing: CandidatePricing | null;
   }[] = [];
   const clientReady: { profile: ClientProfileRow; stale: boolean }[] = [];
-  const prices = new Map(catalog ? catalogCandidatePrices(catalog) : []);
+  const prices = new Map(catalogIndex ? catalogIndex.candidatePrices() : []);
   // Ready platform rows are resolved once, before the entry loop, so the fingerprint and the
   // table share one derivation of the candidate id.
-  const platformReadyRows = await resolveReadyPlatformRows(db, current, resolved, platformRows);
+  const platformReadyRows = resolveReadyPlatformRows(current, resolved, platformRows);
   for (const ready of platformReadyRows) {
     if (ready.candidate === ready.pair.model) continue;
     // Price the candidate from the measured target, not the alias's current catalog price.
@@ -596,7 +566,7 @@ export async function assembleCustomRouterTable(
         if (item.entry.kind === 'gateway' && ownerPricing === null) continue;
         const served = newestReadyMeasurement(
           platformRows.get(benchmarkPairKey(linked)) ?? [],
-          row => isCurrentLinkedProfile(row, current, linked, catalog),
+          row => isCurrentLinkedProfile(row, current, linked, catalogIndex),
           platformMeasuredAt
         );
         if (served && hasMeasuringRun(served.row.run_id)) {
@@ -801,7 +771,7 @@ export async function assembleCustomRouterTable(
 async function readLegacyServingTargets(
   db: D1Database,
   context: CustomRouterBenchmarkContext,
-  baseRouter: BenchmarkConfig['router'],
+  baseRouter: AutoRouter,
   aliases: readonly string[]
 ): Promise<Map<string, { target: string | null; ambiguous: boolean }>> {
   const models = new Set(aliases);
@@ -887,24 +857,19 @@ function measurementStatus<T extends MeasurementRow>(
   rows: readonly T[],
   isCurrent: (row: T) => boolean,
   measuredAt: (row: T) => string,
-  isComplete?: (row: T) => boolean,
   /**
    * How to read this row's failure state. Platform rows share the full registry shape; client
    * rows have only status/reason/updated_at, so each call site passes its own reader rather
    * than forcing one schema onto both.
    */
-  failureState: (row: T) => ProfileState = row =>
-    parseProfileState(row as unknown as ProfileStateRow)
+  failureState: (row: T) => ProfileState,
+  isComplete?: (row: T) => boolean
 ): MeasurementStatus {
   const served = newestReadyMeasurement(rows, isCurrent, measuredAt, isComplete);
   if (served) return { status: served.stale ? 'stale' : 'ready', failureReason: null };
   const currentRow = rows.find(isCurrent);
   if (!currentRow) return { status: 'missing', failureReason: null };
   if (currentRow.status === 'failed' || currentRow.status === 'unavailable') {
-    // Client rows carry only `status`, `failure_reason`, `updated_at`: they have no attempt
-    // counters, class or timestamps. Parsing them through the platform state reader yields
-    // undefined attempts (NaN on the wire), so the failure is built from what a client row
-    // actually has — a single failed attempt at its own last update.
     const failure = wireProfileFailure(failureState(currentRow));
     return {
       status: 'failed',
@@ -945,56 +910,69 @@ export async function lookupCustomRouterStatuses(
   context: CustomRouterStatusRequest,
   source: CatalogSource & { now?: Date }
 ): Promise<CustomRouterStatusResponse> {
-  const { current, resolved, catalog } = await resolveCustomRouterMeasurementContext(
+  // Read-only: the cutover and router summaries depend only on the request, so start them
+  // alongside resolution. Rejection handlers attach immediately so a resolution failure cannot
+  // leave a rejected speculative read unhandled.
+  const routerId = context.routerId;
+  const cutoverOutcome = readBenchmarkCutover(db).then(
+    cutoverAt => ({ ok: true as const, cutoverAt }),
+    (error: unknown) => ({ ok: false as const, error })
+  );
+  const benchmarkSummariesOutcome = routerId
+    ? listLatestBenchmarkSummariesForRouters(db, {
+        ownerType: context.ownerType,
+        ownerId: context.ownerId,
+        routerIds: [routerId],
+      }).then(
+        benchmarkSummaries => ({ ok: true as const, benchmarkSummaries }),
+        (error: unknown) => ({ ok: false as const, error })
+      )
+    : Promise.resolve({ ok: true as const, benchmarkSummaries: undefined });
+  const { current, resolved, catalogIndex } = await resolveCustomRouterMeasurementContext(
     db,
     config,
     context,
     source
   );
-  // Read-only: the cutover and this owner's live paid requests fence inert pending rows out of
-  // the platform status predicates below. Neither read writes. After resolution every read
-  // below is independent, so they overlap in one phase like the batch path; linked and dirty
-  // client profiles stay on the overlay loader's own dependent reads.
-  const routerId = context.routerId;
-  const benchmarkSummariesRead = routerId
-    ? listLatestBenchmarkSummariesForRouters(db, {
-        ownerType: context.ownerType,
-        ownerId: context.ownerId,
-        routerIds: [routerId],
-      })
-    : Promise.resolve(undefined);
-  const [platformRows, clientRows, cutoverAt, paidRequestedPairs, legacy, benchmarkSummaries] =
-    await Promise.all([
-      loadProfileRowsForPairs(db, context.baseRouter, platformPairs(resolved)).then(
-        groupPlatformRows
-      ),
-      resolved.some(entry => entry.measuredBy === 'client')
-        ? listOwnerClientProfilesWithRollups(db, context, context.baseRouter).then(
-            groupClientProfilesByPair
-          )
-        : Promise.resolve(new Map<string, ClientProfileRow[]>()),
-      readBenchmarkCutover(db),
-      listPaidRequestedPairs(db, {
-        ownerType: context.ownerType,
-        ownerId: context.ownerId,
-        router: context.baseRouter,
-        engineIdentity: current.engineIdentity,
-        models: [...new Set(platformPairs(resolved).map(pair => pair.model))],
-      }),
-      readLegacyServingTargets(
-        db,
-        context,
-        context.baseRouter,
-        resolved
-          .filter(item => item.measuredBy === 'platform' && item.servingPin === null)
-          .map(item => item.entry.model)
-      ),
-      benchmarkSummariesRead,
-    ]);
+  const cutoverResult = await cutoverOutcome;
+  if (!cutoverResult.ok) throw cutoverResult.error;
+  const benchmarkSummariesResult = await benchmarkSummariesOutcome;
+  if (!benchmarkSummariesResult.ok) throw benchmarkSummariesResult.error;
+  const cutoverAt = cutoverResult.cutoverAt;
+  const benchmarkSummaries = benchmarkSummariesResult.benchmarkSummaries;
+  // Read-only: this owner's live paid requests fence inert pending rows out of the platform
+  // status predicates below. After resolution the profile and owner reads are independent, so
+  // they overlap in one phase like the batch path; linked and dirty client profiles stay on the
+  // overlay loader's own dependent reads.
+  const [platformRows, clientRows, paidRequestedPairs, legacy] = await Promise.all([
+    loadProfileRowsForPairs(db, context.baseRouter, platformPairs(resolved)).then(
+      groupPlatformRows
+    ),
+    resolved.some(entry => entry.measuredBy === 'client')
+      ? listOwnerClientProfilesWithRollups(db, context, context.baseRouter).then(
+          groupClientProfilesByPair
+        )
+      : Promise.resolve(new Map<string, ClientProfileRow[]>()),
+    listPaidRequestedPairs(db, {
+      ownerType: context.ownerType,
+      ownerId: context.ownerId,
+      router: context.baseRouter,
+      engineIdentity: current.engineIdentity,
+      models: [...new Set(platformPairs(resolved).map(pair => pair.model))],
+    }),
+    readLegacyServingTargets(
+      db,
+      context,
+      context.baseRouter,
+      resolved
+        .filter(item => item.measuredBy === 'platform' && item.servingPin === null)
+        .map(item => item.entry.model)
+    ),
+  ]);
   return statusResponseFromMeasurements(context, {
     current,
     resolved,
-    catalog,
+    catalogIndex,
     platformRows,
     clientRows,
     cutoverAt,
@@ -1010,7 +988,7 @@ export async function lookupCustomRouterStatuses(
 type CustomRouterStatusMeasurements = {
   current: CurrentProfileContext;
   resolved: readonly ResolvedCustomRouterEntry[];
-  catalog: ModelCatalog | null;
+  catalogIndex: BenchmarkModelCatalogIndex | null;
   platformRows: ReadonlyMap<string, ProfileRow[]>;
   clientRows: ReadonlyMap<string, ClientProfileRow[]>;
   cutoverAt: string | null;
@@ -1027,7 +1005,7 @@ function statusResponseFromMeasurements(
   const {
     current,
     resolved,
-    catalog,
+    catalogIndex,
     platformRows,
     clientRows,
     cutoverAt,
@@ -1069,16 +1047,17 @@ function statusResponseFromMeasurements(
               ? measurementStatus(
                   platformRows.get(benchmarkPairKey(linked)) ?? [],
                   row =>
-                    isCurrentLinkedProfile(row, current, linked, catalog) &&
+                    isCurrentLinkedProfile(row, current, linked, catalogIndex) &&
                     platformRowIsQueueWork(row, cutoverAt, paidRequestedPairs),
-                  platformMeasuredAt
+                  platformMeasuredAt,
+                  parseProfileState
                 )
               : measurementStatus(
                   clientRows.get(clientPairKey(ref, variant)) ?? [],
                   row => isCurrentClientProfile(row, current),
                   clientMeasuredAt,
-                  clientProfileComplete(context.baseRouter, current.repetitions),
-                  clientRowProfileState
+                  clientRowProfileState,
+                  clientProfileComplete(context.baseRouter, current.repetitions)
                 );
             return {
               variant,
@@ -1130,7 +1109,8 @@ function statusResponseFromMeasurements(
             row =>
               isCurrentBenchmarkProfile(row, current, pair) &&
               platformRowIsQueueWork(row, cutoverAt, paidRequestedPairs),
-            platformMeasuredAt
+            platformMeasuredAt,
+            parseProfileState
           );
           return {
             variant: pair.variant,
@@ -1193,6 +1173,24 @@ export async function lookupCustomRouterStatusesBatch(
   });
   if (active.length === 0) return results as CustomRouterStatusBatchItem[];
 
+  const measuredAsModelsForItems = (
+    items: readonly { context: CustomRouterStatusRequest }[]
+  ): Set<string> => {
+    const measuredAsModels = new Set<string>();
+    for (const { context } of items) {
+      const clientEval = new Set(context.clientEvalEntryKeys);
+      for (const entry of context.entries) {
+        if (
+          (entry.kind === 'client' || clientEval.has(customRouterEntryKey(entry))) &&
+          entry.measuredAs
+        ) {
+          measuredAsModels.add(entry.measuredAs);
+        }
+      }
+    }
+    return measuredAsModels;
+  };
+
   const contextNeedsCatalog = (context: CustomRouterStatusRequest) =>
     context.entries.some(entry => entry.kind === 'gateway' || entry.measuredAs);
   const needsCatalog = active.some(({ context }) => contextNeedsCatalog(context));
@@ -1206,9 +1204,33 @@ export async function lookupCustomRouterStatusesBatch(
     cutoverAt => ({ ok: true as const, cutoverAt }),
     (error: unknown) => ({ ok: false as const, error: batchErrorMessage(error) })
   );
+  const activeByBaseRouter = new Map<AutoRouter, typeof active>();
+  for (const item of active) {
+    const list = activeByBaseRouter.get(item.context.baseRouter);
+    if (list) list.push(item);
+    else activeByBaseRouter.set(item.context.baseRouter, [item]);
+  }
+  // Start one deduplicated linked-pair read per base router alongside catalog and cutover. The
+  // rejection handler attaches immediately so a later catalog failure cannot orphan it.
+  const linkedSpeculations = new Map<
+    AutoRouter,
+    {
+      models: Set<string>;
+      outcome: Promise<{ ok: true; readyLinkedPairs: Set<string> } | { ok: false; error: unknown }>;
+    }
+  >();
+  for (const [baseRouter, items] of activeByBaseRouter) {
+    const models = measuredAsModelsForItems(items);
+    const outcome = loadReadyLinkedPairs(db, baseRouter, [...models]).then(
+      readyLinkedPairs => ({ ok: true as const, readyLinkedPairs }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
+    linkedSpeculations.set(baseRouter, { models, outcome });
+  }
   const [catalogResult, cutoverResult] = await Promise.all([catalogOutcome, cutoverOutcome]);
   const catalog = catalogResult.ok ? catalogResult.catalog : null;
   const cutoverAt = cutoverResult.ok ? cutoverResult.cutoverAt : null;
+  const catalogIndex = catalog ? createBenchmarkModelCatalogIndex(catalog) : null;
 
   const pending = active.filter(item => {
     if (!catalogResult.ok && contextNeedsCatalog(item.context)) {
@@ -1237,20 +1259,22 @@ export async function lookupCustomRouterStatusesBatch(
     let readyLinkedPairs: Set<string>;
     try {
       current = currentProfileContextFromConfig(first.config);
-      // One linked-pair read per unique base router across every measuredAs model in the batch.
-      const measuredAsModels = new Set<string>();
-      for (const { context } of items) {
-        const clientEval = new Set(context.clientEvalEntryKeys);
-        for (const entry of context.entries) {
-          if (
-            (entry.kind === 'client' || clientEval.has(customRouterEntryKey(entry))) &&
-            entry.measuredAs
-          ) {
-            measuredAsModels.add(entry.measuredAs);
-          }
+      const speculation = linkedSpeculations.get(baseRouter);
+      if (!speculation) throw new Error('missing linked-pair speculation');
+      const speculated = await speculation.outcome;
+      if (speculated.ok) {
+        readyLinkedPairs = speculated.readyLinkedPairs;
+      } else {
+        const survivingModels = measuredAsModelsForItems(items);
+        const excludedModels = [...speculation.models].some(model => !survivingModels.has(model));
+        if (!catalogResult.ok && excludedModels) {
+          // A failed catalog removed items whose models the speculative read covered; retry
+          // only for the models the surviving catalog-independent items still need.
+          readyLinkedPairs = await loadReadyLinkedPairs(db, baseRouter, [...survivingModels]);
+        } else {
+          throw speculated.error;
         }
       }
-      readyLinkedPairs = await loadReadyLinkedPairs(db, baseRouter, [...measuredAsModels]);
     } catch (error) {
       const message = batchErrorMessage(error);
       for (const item of items) results[item.index] = { ok: false, error: message };
@@ -1270,7 +1294,7 @@ export async function lookupCustomRouterStatusesBatch(
           item.context.clientEvalEntryKeys,
           source,
           { db, router: baseRouter },
-          { catalog, readyLinkedPairs }
+          { catalog, catalogIndex, readyLinkedPairs }
         );
         resolvedItems.push({ index: item.index, context: item.context, resolved });
       } catch (error) {
@@ -1394,7 +1418,7 @@ export async function lookupCustomRouterStatusesBatch(
           ...statusResponseFromMeasurements(item.context, {
             current,
             resolved: item.resolved,
-            catalog,
+            catalogIndex,
             platformRows,
             clientRows,
             cutoverAt,
@@ -1433,7 +1457,7 @@ export async function lookupCustomRouterStatusesBatch(
  */
 export async function computeCustomRouterReadinessVersion(
   db: D1Database,
-  config: BenchmarkConfig,
+  config: PolicySettingSource,
   context: CustomRouterBenchmarkContext,
   source: CatalogSource
 ): Promise<string> {
@@ -1457,9 +1481,9 @@ export async function computeCustomRouterReadinessVersion(
     );
     // Same candidate ids and source multiplicity the table's own version hash counts, so a
     // fingerprint match means the ranked set is unchanged.
-    contributors = (
-      await resolveReadyPlatformRows(db, current, resolved, groupPlatformRows(rows))
-    ).map(ready => ({ runId: ready.runId, model: ready.candidate, variant: ready.pair.variant }));
+    contributors = resolveReadyPlatformRows(current, resolved, groupPlatformRows(rows)).map(
+      ready => ({ runId: ready.runId, model: ready.candidate, variant: ready.pair.variant })
+    );
   }
   return computeRegistryRoutingTableVersion(contributors, {
     engineIdentity: current.engineIdentity,
@@ -1485,11 +1509,12 @@ export async function computeCustomRouterReadinessVersion(
  */
 export async function lookupCustomRouterBlockers(
   db: D1Database,
-  config: BenchmarkConfig,
+  config: PolicySettingSource,
   request: CustomRouterBlockedModelsRequest,
   source: CatalogSource
 ): Promise<CustomRouterBlockedModelsResponse> {
   const catalog = await fetchBenchmarkModelCatalog(source.catalogEnv, source.fetchImpl);
+  const catalogIndex = createBenchmarkModelCatalogIndex(catalog);
   const current = currentProfileContextFromConfig(config);
   const rows = await drizzle(db)
     .select()
@@ -1516,7 +1541,7 @@ export async function lookupCustomRouterBlockers(
   }
   const failedPairs = [...permanent.values()];
   const blocked = request.models.flatMap(model => {
-    const concrete = catalogModelVariants(catalog, model);
+    const concrete = catalogIndex.modelVariants(model);
     if (!concrete) return [];
     return concrete.variants.flatMap(variant => {
       const match = failedPairs.find(

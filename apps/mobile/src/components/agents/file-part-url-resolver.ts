@@ -3,6 +3,7 @@ import { type FilePart } from '@kilocode/cloud-agent-sdk';
 import { useEffect } from 'react';
 
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { estimateDataUrlByteLength, MAX_INLINE_DATA_URL_BYTES } from '@/lib/base64-data-url';
 import { trpcClient } from '@/lib/trpc';
 import { isAllowedArtifactUrl } from '@/lib/url-authority';
 import { parseTimestamp } from '@/lib/utils';
@@ -392,11 +393,17 @@ export function useResolvedFilePartUrl(part: FilePart): ResolvedFilePartUrl {
   const cached = useFilePartCache(part.id, !untrusted);
 
   // A `data:` body still being written has no URL yet: report `resolving` and
-  // never fall back to the part's own inline base64 payload, which the media
-  // surface would decode a second time while the file write is in flight.
+  // never fall back to the part's own inline base64 body, which the media
+  // surface would decode a second time while the file write is in flight. A
+  // `data:` value over the inline budget is likewise never surfaced directly.
   const writePending = !untrusted && cached?.writePending === true;
+  const inlinePartUrlAllowed =
+    !part.url.startsWith('data:') ||
+    (part.url.length <= MAX_INLINE_DATA_URL_BYTES &&
+      estimateDataUrlByteLength(part.url, part.mime) <= MAX_INLINE_DATA_URL_BYTES);
   const url =
-    cached?.url ?? (!writePending && isUsableFilePartUrl(part.url) ? part.url : undefined);
+    cached?.url ??
+    (!writePending && inlinePartUrlAllowed && isUsableFilePartUrl(part.url) ? part.url : undefined);
   const ref = untrusted
     ? undefined
     : (cached?.attachmentRef ?? parseCloudAgentAttachmentUrl(part.url));

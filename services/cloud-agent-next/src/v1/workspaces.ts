@@ -25,10 +25,11 @@ import {
   type IsolatedRepositoryAuthority,
   type WorkspaceSpecPayload,
 } from '../control-plane/sandbox/workspace-spec.js';
-import type {
-  ControlPlaneRequestError,
-  SandboxPrepareCredentials,
-  SandboxPrepareSpec,
+import {
+  WORKSPACE_ROOT_ALIAS,
+  type ControlPlaneRequestError,
+  type SandboxPrepareCredentials,
+  type SandboxPrepareSpec,
 } from '../shared/control-plane-protocol.js';
 import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
 import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
@@ -408,7 +409,7 @@ function preparePlanFor(input: {
     workspaceId: input.worktreeId as SandboxPrepareSpec['workspaceId'],
     sessionId,
     directory: layers.directory,
-    rootAlias: '/workspace',
+    rootAlias: WORKSPACE_ROOT_ALIAS,
     mode: layers.mode,
     specRevision: input.specRevision,
     attemptId: crypto.randomUUID(),

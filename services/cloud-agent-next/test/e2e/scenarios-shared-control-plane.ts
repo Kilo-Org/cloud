@@ -932,6 +932,8 @@ async function runPreviewHttp(
   const observations: string[] = [];
   let boot: BootedControlPlane | undefined;
   let fixture: PreviewFixtureHandle | undefined;
+  const streamingResponses: IncomingMessage[] = [];
+  const sockets: Array<{ destroy(): void }> = [];
   let result: LifecycleResult;
 
   const fail = (message: string): LifecycleResult => ({
@@ -1240,6 +1242,7 @@ async function runPreviewHttp(
     // Chunked response: the first chunk must reach the client while the origin
     // withholds the rest until a later request to /release.
     const streamed = await previewStreamResponse(target, '/stream', { jar, timeoutMs: 20_000 });
+    streamingResponses.push(streamed.res);
     checkPreview(streamed.status === 200, `GET /stream status=${streamed.status}`);
     const stream = collectStream(streamed.res);
     const firstChunk = await withTimeout(stream.first, 10_000, 'streamed first chunk');
@@ -1257,6 +1260,7 @@ async function runPreviewHttp(
     observations.push('stream=first-chunk-before-release+second-chunk');
 
     const big = await previewStreamResponse(target, '/big', { jar, timeoutMs: 60_000 });
+    streamingResponses.push(big.res);
     checkPreview(big.status === 200, `GET /big status=${big.status}`);
     const bigBody = await withTimeout(readResponseBody(big.res), 60_000, 'big response body');
     checkPreview(
@@ -1300,6 +1304,7 @@ async function runPreviewHttp(
       subprotocol: 'kilo-test',
       timeoutMs: 15_000,
     });
+    sockets.push(ws);
     checkPreview(ws.status === 101, `websocket status=${ws.status}`);
     checkPreview(
       ws.headers['sec-websocket-protocol'] === 'kilo-test',
@@ -1342,6 +1347,7 @@ async function runPreviewHttp(
         subprotocol: 'kilo-test',
         timeoutMs: 10_000,
       });
+      sockets.push(rejected);
       checkPreview(
         rejected.status === 403,
         `websocket ${name} Origin status=${rejected.status} was not 403`
@@ -1405,6 +1411,12 @@ async function runPreviewHttp(
   } catch (error) {
     result = fail(errorMessage(error));
   } finally {
+    for (const response of streamingResponses) {
+      response.destroy();
+    }
+    for (const socket of sockets) {
+      socket.destroy();
+    }
     if (fixture) {
       await fixture.stop().catch(() => undefined);
     }

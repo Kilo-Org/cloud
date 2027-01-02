@@ -257,10 +257,6 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
       commands: [],
       canExitSession: undefined,
     };
-    // Last successfully parsed remote command catalog, deep-copied on
-    // every publish so later mutation of consumer-held arrays, command
-    // objects, or nested hints cannot corrupt prior state history.
-    let lastValidCommands: SlashCommandInfo[] = [];
     function publishRemoteModelState(next: RemoteModelState): void {
       remoteModelState = next;
       config.onRemoteModelStateChange?.(next);
@@ -297,12 +293,20 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
       }, delay);
     }
 
-    function publishRemoteCommandState(next: RemoteCommandState): void {
-      remoteCommandState = {
-        ...next,
-        commands: deepCopyCommands(next.commands),
-      };
-      config.onRemoteCommandStateChange?.(next);
+    function publishRemoteCommandState(
+      next: Omit<RemoteCommandState, 'commands'> & { commands?: SlashCommandInfo[] },
+      replaceCatalog = false
+    ): void {
+      const commands = deepCopyCommands(
+        replaceCatalog ? (next.commands ?? []) : remoteCommandState.commands
+      );
+      remoteCommandState = { ...next, commands };
+      if (replaceCatalog) {
+        const eventCommands = deepCopyCommands(commands);
+        sink.onServiceEvent({ type: 'commands.available', commands: eventCommands });
+      }
+      const state = { ...remoteCommandState, commands: deepCopyCommands(commands) };
+      config.onRemoteCommandStateChange?.(state);
     }
 
     /**
@@ -327,19 +331,6 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
       );
     }
 
-    function publishCommands(commands: SlashCommandInfo[]): void {
-      const snapshotted = deepCopyCommands(commands);
-      lastValidCommands = snapshotted;
-      sink.onServiceEvent({
-        type: 'commands.available',
-        commands: deepCopyCommands(snapshotted),
-      });
-    }
-
-    function snapshotCommands(): SlashCommandInfo[] {
-      return deepCopyCommands(lastValidCommands);
-    }
-
     // One definition of what "the owner changed" means for model state, command
     // state, capabilities and the command cache. Callers own only the state that
     // is specific to their path, and must assign `ownerConnectionId` first.
@@ -356,13 +347,10 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
       // Owner replacement clears the command cache; emit an empty catalog
       // event and the matching idle state so consumers can re-render. A
       // transition from no owner preserves whatever cache exists.
-      if (previousOwnerConnectionId) publishCommands([]);
-      publishRemoteCommandState({
-        ownerConnectionId,
-        refresh: 'idle',
-        commands: snapshotCommands(),
-        canExitSession: undefined,
-      });
+      publishRemoteCommandState(
+        { ownerConnectionId, refresh: 'idle', canExitSession: undefined },
+        Boolean(previousOwnerConnectionId)
+      );
       // A CLI handoff or a permanent drop invalidates whatever the prior
       // owner reported. The session manager's gate is optimistic, so it keeps
       // the feature available until the new owner's next heartbeat /
@@ -478,14 +466,15 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
       refresh: RemoteCommandState['refresh'],
       options?: { message?: string | undefined; clearCatalog?: boolean | undefined }
     ): void {
-      if (options?.clearCatalog) publishCommands([]);
-      publishRemoteCommandState({
-        ownerConnectionId: expectedOwnerConnectionId,
-        refresh,
-        commands: snapshotCommands(),
-        canExitSession: undefined,
-        ...(options?.message !== undefined ? { message: options.message } : {}),
-      });
+      publishRemoteCommandState(
+        {
+          ownerConnectionId: expectedOwnerConnectionId,
+          refresh,
+          canExitSession: undefined,
+          ...(options?.message !== undefined ? { message: options.message } : {}),
+        },
+        options?.clearCatalog
+      );
     }
 
     function handleCommandCatalogFailure(
@@ -537,7 +526,6 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
       publishRemoteCommandState({
         ownerConnectionId: expectedOwnerConnectionId,
         refresh: 'loading',
-        commands: snapshotCommands(),
         canExitSession: undefined,
       });
 
@@ -562,13 +550,15 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
               return;
             }
 
-            publishCommands(parsed.commands);
-            publishRemoteCommandState({
-              ownerConnectionId: expectedOwnerConnectionId,
-              refresh: 'idle',
-              commands: snapshotCommands(),
-              canExitSession: parsed.canExitSession,
-            });
+            publishRemoteCommandState(
+              {
+                ownerConnectionId: expectedOwnerConnectionId,
+                refresh: 'idle',
+                commands: parsed.commands,
+                canExitSession: parsed.canExitSession,
+              },
+              true
+            );
           },
           error =>
             handleCommandCatalogFailure(

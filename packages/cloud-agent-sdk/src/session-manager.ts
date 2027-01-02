@@ -3868,6 +3868,10 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
       onRemoteModelStateChange: handleRemoteModelStateChange,
       onRemoteCommandStateChange: state => {
         store.set(remoteCommandStateAtom, state);
+        if (activeSessionType === 'remote') {
+          store.set(availableCommandsAtom, state.commands);
+          store.set(availableCommandsCatalogStatusAtom, null);
+        }
       },
       onComposerCapabilityChange: () => {
         const activeSession = getSession();
@@ -4051,6 +4055,8 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
           return;
         }
         if (event.type === 'commands.available') {
+          // Remote sessions project their catalog from the remote command state.
+          if (activeSessionType === 'remote') return;
           // Replace the catalog wholesale. The DO sends the full list on
           // every connect, so we never need to merge incrementally. The bound
           // status is replaced with it: a catalog the wrapper bounded keeps its

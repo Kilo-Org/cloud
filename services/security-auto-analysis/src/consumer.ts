@@ -5,7 +5,6 @@ import {
   resolveFindingRepository,
   type FindingRepositoryResolution,
 } from './repository-identity.js';
-import { GitHubEgressRouteError } from './github-egress.js';
 import { classifyAnalysisFailureMessage } from './failure-classification.js';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import type { SecurityAnalysisQueueStatus } from '@kilocode/db/schema-types';
@@ -241,6 +240,16 @@ function nextRetryAt(attemptCount: number): Date {
   return new Date(Date.now() + cappedDelayMs + jitterMs);
 }
 
+function computeRetrySettlement(attemptCount: number, retryable = true) {
+  const nextAttemptCount = attemptCount + 1;
+  const terminal = !retryable || nextAttemptCount >= AUTO_ANALYSIS_MAX_ATTEMPTS;
+  return {
+    nextAttemptCount,
+    status: terminal ? ('failed' as const) : ('queued' as const),
+    nextRetryAt: terminal ? null : nextRetryAt(nextAttemptCount),
+  };
+}
+
 async function markQueuePendingState(params: TransitionParams): Promise<QueueTransitionOutcome> {
   const result = await updateQueueFromPending(params.db, {
     rowId: params.rowId,
@@ -452,69 +461,30 @@ async function processOwnerMessage(params: {
   }
 
   const [nextAuthSecret, callbackTokenSecret] = servingSecrets;
-  const clearFailurePromises = new Map<string, Promise<void>>();
-  const actorFailurePromises = new Map<string, Promise<void>>();
-  const creditFailurePromises = new Map<string, Promise<void>>();
-  const tokenFailurePromises = new Map<string, Promise<void>>();
-  const actorResolutionPromises = new Map<
-    string,
-    Promise<Awaited<ReturnType<typeof resolveAutoAnalysisActor>>>
-  >();
+  const memoizeByOwner = <T>(fn: (owner: QueueOwner) => Promise<T>) => {
+    const promises = new Map<string, Promise<T>>();
+    return (owner: QueueOwner): Promise<T> => {
+      const key = queueOwnerKey(owner);
+      let pending = promises.get(key);
+      if (!pending) {
+        pending = fn(owner);
+        promises.set(key, pending);
+      }
+      return pending;
+    };
+  };
+  const ensureOwnerActorResolution = memoizeByOwner(owner => resolveAutoAnalysisActor(db, owner));
+  const ensureClearOwnerActorResolutionFailure = memoizeByOwner(owner =>
+    clearOwnerActorResolutionFailure(db, owner)
+  );
+  const ensureMarkOwnerActorResolutionFailure = memoizeByOwner(owner =>
+    markOwnerActorResolutionFailure(db, owner)
+  );
+  const ensureMarkOwnerCreditFailure = memoizeByOwner(owner => markOwnerCreditFailure(db, owner));
+  const ensureMarkOwnerTokenFailure = memoizeByOwner(owner => markOwnerTokenFailure(db, owner));
   const creditBlockedOwners = new Set<string>();
   const tokenBlockedOwners = new Set<string>();
   const tokenResolvedOwners = new Map<string, QueueOwner>();
-
-  const ensureOwnerActorResolution = (
-    owner: QueueOwner
-  ): Promise<Awaited<ReturnType<typeof resolveAutoAnalysisActor>>> => {
-    const key = queueOwnerKey(owner);
-    let pending = actorResolutionPromises.get(key);
-    if (!pending) {
-      pending = resolveAutoAnalysisActor(db, owner);
-      actorResolutionPromises.set(key, pending);
-    }
-    return pending;
-  };
-
-  const ensureClearOwnerActorResolutionFailure = (owner: QueueOwner): Promise<void> => {
-    const key = queueOwnerKey(owner);
-    let pending = clearFailurePromises.get(key);
-    if (!pending) {
-      pending = clearOwnerActorResolutionFailure(db, owner);
-      clearFailurePromises.set(key, pending);
-    }
-    return pending;
-  };
-
-  const ensureMarkOwnerActorResolutionFailure = (owner: QueueOwner): Promise<void> => {
-    const key = queueOwnerKey(owner);
-    let pending = actorFailurePromises.get(key);
-    if (!pending) {
-      pending = markOwnerActorResolutionFailure(db, owner);
-      actorFailurePromises.set(key, pending);
-    }
-    return pending;
-  };
-
-  const ensureMarkOwnerCreditFailure = (owner: QueueOwner): Promise<void> => {
-    const key = queueOwnerKey(owner);
-    let pending = creditFailurePromises.get(key);
-    if (!pending) {
-      pending = markOwnerCreditFailure(db, owner);
-      creditFailurePromises.set(key, pending);
-    }
-    return pending;
-  };
-
-  const ensureMarkOwnerTokenFailure = (owner: QueueOwner): Promise<void> => {
-    const key = queueOwnerKey(owner);
-    let pending = tokenFailurePromises.get(key);
-    if (!pending) {
-      pending = markOwnerTokenFailure(db, owner);
-      tokenFailurePromises.set(key, pending);
-    }
-    return pending;
-  };
 
   const settleClaim = async (
     row: ClaimedQueueRow,
@@ -524,7 +494,7 @@ async function processOwnerMessage(params: {
       failureCode: AutoAnalysisFailureCode;
       errorMessage?: string;
       incrementAttempt?: boolean;
-      nextRetryAt?: Date;
+      nextRetryAt?: Date | null;
       attemptCount?: number;
       actor?: { userId: string; mode: ActorResolutionMode };
     }
@@ -680,29 +650,14 @@ async function processOwnerMessage(params: {
           ctx: params.ctx,
         });
       } catch (error) {
-        if (error instanceof GitHubEgressRouteError) {
-          const nextAttemptCount = row.attempt_count + 1;
-          const terminal = nextAttemptCount >= AUTO_ANALYSIS_MAX_ATTEMPTS;
-          await settleClaim(row, launchOwner, {
-            status: terminal ? 'failed' : 'queued',
-            failureCode: 'TEMP_TOKEN_FAILURE',
-            errorMessage: error.message,
-            incrementAttempt: true,
-            nextRetryAt: terminal ? undefined : nextRetryAt(nextAttemptCount),
-            attemptCount: nextAttemptCount,
-            actor: actorLog,
-          });
-          return;
-        }
-        const nextAttemptCount = row.attempt_count + 1;
-        const terminal = nextAttemptCount >= AUTO_ANALYSIS_MAX_ATTEMPTS;
+        const retry = computeRetrySettlement(row.attempt_count);
         await settleClaim(row, launchOwner, {
-          status: terminal ? 'failed' : 'queued',
+          status: retry.status,
           failureCode: 'TEMP_TOKEN_FAILURE',
           errorMessage: error instanceof Error ? error.message : String(error),
           incrementAttempt: true,
-          nextRetryAt: terminal ? undefined : nextRetryAt(nextAttemptCount),
-          attemptCount: nextAttemptCount,
+          nextRetryAt: retry.nextRetryAt,
+          attemptCount: retry.nextAttemptCount,
           actor: actorLog,
         });
         return;
@@ -732,15 +687,14 @@ async function processOwnerMessage(params: {
           await blockOwnerForTokenFailure(repository.reason);
           return;
         }
-        const nextAttemptCount = row.attempt_count + 1;
-        const terminal = nextAttemptCount >= AUTO_ANALYSIS_MAX_ATTEMPTS;
+        const retry = computeRetrySettlement(row.attempt_count);
         await settleClaim(row, launchOwner, {
-          status: terminal ? 'failed' : 'queued',
+          status: retry.status,
           failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
           errorMessage: `GitHub token unavailable: ${repository.reason}`,
           incrementAttempt: true,
-          nextRetryAt: terminal ? undefined : nextRetryAt(nextAttemptCount),
-          attemptCount: nextAttemptCount,
+          nextRetryAt: retry.nextRetryAt,
+          attemptCount: retry.nextAttemptCount,
           actor: actorLog,
         });
         return;
@@ -853,10 +807,7 @@ async function processOwnerMessage(params: {
         return;
       }
 
-      const nextAttemptCount = row.attempt_count + 1;
-      const isRetryable = classification.class === 'retryable';
-      const terminal = !isRetryable || nextAttemptCount >= AUTO_ANALYSIS_MAX_ATTEMPTS;
-      const retryAt = terminal ? null : nextRetryAt(nextAttemptCount);
+      const retry = computeRetrySettlement(row.attempt_count, classification.class === 'retryable');
 
       if (startResult.failureNeedsLifecycleTransition) {
         await settleScheduledLifecycleClaim({
@@ -867,24 +818,24 @@ async function processOwnerMessage(params: {
           owner: launchOwner,
           outcome: {
             errorMessage: startResult.error ?? 'Security analysis start failed',
-            queueStatus: terminal ? 'failed' : 'queued',
+            queueStatus: retry.status,
             failureCode: classification.code,
             incrementAttempt: true,
-            nextRetryAt: retryAt?.toISOString() ?? null,
+            nextRetryAt: retry.nextRetryAt?.toISOString() ?? null,
           },
-          attemptCount: nextAttemptCount,
+          attemptCount: retry.nextAttemptCount,
           actor: actorLog,
         });
         return;
       }
 
       await settleClaim(row, launchOwner, {
-        status: terminal ? 'failed' : 'queued',
+        status: retry.status,
         failureCode: classification.code,
         errorMessage: startResult.error,
         incrementAttempt: true,
-        nextRetryAt: retryAt ?? undefined,
-        attemptCount: nextAttemptCount,
+        nextRetryAt: retry.nextRetryAt,
+        attemptCount: retry.nextAttemptCount,
         actor: actorLog,
       });
     } catch (error) {
@@ -912,17 +863,15 @@ async function processOwnerMessage(params: {
         return;
       }
 
-      const nextAttemptCount = row.attempt_count + 1;
-      const terminal =
-        classification.class !== 'retryable' || nextAttemptCount >= AUTO_ANALYSIS_MAX_ATTEMPTS;
+      const retry = computeRetrySettlement(row.attempt_count, classification.class === 'retryable');
 
       await settleClaim(row, launchOwner, {
-        status: terminal ? 'failed' : 'queued',
+        status: retry.status,
         failureCode: classification.code,
         errorMessage: error instanceof Error ? error.message : String(error),
         incrementAttempt: true,
-        nextRetryAt: terminal ? undefined : nextRetryAt(nextAttemptCount),
-        attemptCount: nextAttemptCount,
+        nextRetryAt: retry.nextRetryAt,
+        attemptCount: retry.nextAttemptCount,
       });
     }
   };

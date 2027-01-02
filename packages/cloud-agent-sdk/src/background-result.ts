@@ -11,6 +11,7 @@ const common = {
   description: z.string(),
   output: z.string(),
 };
+export const childIdSchema = z.string().regex(RegExp(`^${KILO_SESSION_ID_PREFIX_PATTERN}[\\w-]+$`));
 export const backgroundResultSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('shell'),
@@ -23,7 +24,7 @@ export const backgroundResultSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('subagent'),
     ...common,
-    childID: z.string().regex(new RegExp(`^${KILO_SESSION_ID_PREFIX_PATTERN}[\\w-]+$`)),
+    childID: childIdSchema,
     agent: z.string(),
   }),
   z.object({ kind: z.literal('notice'), ...common }),

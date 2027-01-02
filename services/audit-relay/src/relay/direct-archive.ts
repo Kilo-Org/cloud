@@ -3,7 +3,12 @@ import type { AuditBatch } from '@kilocode/sts-contracts';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { Env } from '../env';
 import { AUDIT_RELAY_SECRET_NAMES, secretsFor } from '../secrets';
-import { archiveStreamPrefix, gzipText, putImmutable, type ArchiveBucket } from './archive';
+import {
+  archiveStreamPrefix,
+  encodeCanonicalGzip,
+  putImmutable,
+  type ArchiveBucket,
+} from './archive';
 import { ingestAuditEvents, type AxiomIngestResult } from './axiom';
 import { canonicalJson } from './canonical';
 import { errorName } from './error-name';
@@ -67,15 +72,23 @@ export async function directBatchKey(stream: string, batch: AuditBatch): Promise
   return (await keyForCanonicalBatch(stream, batch, canonicalJson(batch))).key;
 }
 
+function keyForDigest(
+  stream: string,
+  fromSeq: number,
+  toSeq: number,
+  digest: string
+): { key: string; digest: string } {
+  const key = `${directBatchPrefix(stream)}${padded(fromSeq)}-${padded(toSeq)}-${digest}.gz`;
+  return { key, digest };
+}
+
 async function keyForCanonicalBatch(
   stream: string,
   batch: AuditBatch,
   canonical: string
 ): Promise<{ key: string; digest: string }> {
   const { fromSeq, toSeq } = rangeOf(batch);
-  const digest = await sha256Hex(canonical);
-  const key = `${directBatchPrefix(stream)}${padded(fromSeq)}-${padded(toSeq)}-${digest}.gz`;
-  return { key, digest };
+  return keyForDigest(stream, fromSeq, toSeq, await sha256Hex(canonical));
 }
 
 /**
@@ -113,8 +126,10 @@ export async function writeDirectBatch(
   batch: AuditBatch
 ): Promise<{ archive: 'written' | 'existing'; key: string; digest: string }> {
   const canonical = canonicalJson(batch);
-  const { key, digest } = await keyForCanonicalBatch(batch.stream, batch, canonical);
-  const archive = await putImmutable(bucket, key, await gzipText(canonical), 'application/gzip');
+  const { fromSeq, toSeq } = rangeOf(batch);
+  const { digest, gzip } = await encodeCanonicalGzip(canonical);
+  const { key } = keyForDigest(batch.stream, fromSeq, toSeq, digest);
+  const archive = await putImmutable(bucket, key, gzip, 'application/gzip');
   return { archive, key, digest };
 }
 

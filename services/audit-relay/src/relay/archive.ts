@@ -58,6 +58,11 @@ async function pipeThrough(
   return new Uint8Array(await new Response(source.pipeThrough(transform)).arrayBuffer());
 }
 
+async function sha256BytesHex(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 export function gzipBytes(bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
   return pipeThrough(bytes, new CompressionStream('gzip'));
 }
@@ -68,6 +73,18 @@ export function gzipText(text: string): Promise<Uint8Array<ArrayBuffer>> {
 
 export function gzipJson(value: unknown): Promise<Uint8Array<ArrayBuffer>> {
   return gzipText(JSON.stringify(value));
+}
+
+/**
+ * Encodes canonical JSON to UTF-8 once and starts its SHA-256 digest and gzip compression
+ * concurrently over those same bytes.
+ */
+export async function encodeCanonicalGzip(
+  canonical: string
+): Promise<{ digest: string; gzip: Uint8Array<ArrayBuffer> }> {
+  const bytes = new TextEncoder().encode(canonical);
+  const [digest, gzip] = await Promise.all([sha256BytesHex(bytes), gzipBytes(bytes)]);
+  return { digest, gzip };
 }
 
 /**

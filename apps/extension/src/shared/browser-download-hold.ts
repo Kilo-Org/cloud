@@ -449,17 +449,17 @@ const targetMatches = (
   item: DownloadHoldItem,
   announcement: DownloadHoldAnnouncement | undefined
 ): boolean => {
+  const urls = urlsOf(item);
+
   if (target.kind === 'exact') {
-    return item.url === target.url;
+    return urls.includes(target.url);
   }
 
   if (target.kind === 'url') {
-    const url = item.url === undefined || item.url === '' ? undefined : item.url;
-
-    return url !== undefined && (url === target.url || pageOf(url) === target.page);
+    return urls.some(url => url === target.url || pageOf(url) === target.page);
   }
 
-  if (schemeOf(item.url) !== target.scheme) {
+  if (!urls.some(url => schemeOf(url) === target.scheme)) {
     return false;
   }
 
@@ -736,7 +736,7 @@ export const createDownloadHold = ({
    * as an announcement waits for its item. No tripwire follows it: with no item in that time it was the settled
    * file's own event, and that file is reported already.
    */
-  const claimable = (entry: OpenAnnouncement, url: string | undefined): boolean => {
+  const claimable = (entry: OpenAnnouncement, url?: string): boolean => {
     if (entry.claimed) {
       return false;
     }
@@ -766,7 +766,7 @@ export const createDownloadHold = ({
   const claim = (item: DownloadHoldItem, tabId: number): OpenAnnouncement | undefined => {
     const urls = urlsOf(item);
     const open = (announcements.get(tabId) ?? []).filter(entry =>
-      urls.length === 0 ? claimable(entry, undefined) : urls.some(url => claimable(entry, url))
+      urls.length === 0 ? claimable(entry) : urls.some(url => claimable(entry, url))
     );
     // The tripwire watches an announcement of its own, so that one goes before a swallowed one.
     const found = open.findLast(entry => !entry.swallowed) ?? open.at(-1);
@@ -827,16 +827,18 @@ export const createDownloadHold = ({
    * download — no expectation on its tab — still passes as foreign.
    */
   const tabByNavigation = (item: DownloadHoldItem, at: number): number | undefined => {
-    const pages = urlsOf(item)
-      .map(url => pageOf(url))
-      .filter((page): page is string => page !== undefined);
+    const pages = new Set(
+      urlsOf(item)
+        .map(url => pageOf(url))
+        .filter((page): page is string => page !== undefined)
+    );
     const live = [...navigations.entries()].filter(
       ([tabId, navigation]) => navigation.until >= at && tabs.has(tabId)
     );
     const matched = live.find(([, navigation]) => {
       const page = pageOf(navigation.url);
 
-      return page !== undefined && pages.includes(page);
+      return page !== undefined && pages.has(page);
     });
 
     if (matched !== undefined) {
@@ -1075,7 +1077,7 @@ export const createDownloadHold = ({
 
   /** What carries a file no approval asked for: the step whose download it is. */
   const ownerOf = (tab: DownloadHoldTab, item: DownloadHoldItem): ApprovalNeed | undefined => {
-    const url = urlsOf(item)[0];
+    const [url] = urlsOf(item);
 
     return url === undefined
       ? undefined
@@ -1096,7 +1098,7 @@ export const createDownloadHold = ({
 
     for (;;) {
       const tabId = tabAnnouncing(entry =>
-        urls.length === 0 ? claimable(entry, undefined) : urls.some(url => claimable(entry, url))
+        urls.length === 0 ? claimable(entry) : urls.some(url => claimable(entry, url))
       );
 
       if (tabId !== undefined) {
@@ -1126,7 +1128,7 @@ export const createDownloadHold = ({
   ): boolean => {
     const announcement = claim(item, tab.tabId);
     const filename = nameOfItem(item, announcement);
-    const url = urlsOf(item)[0];
+    const [url] = urlsOf(item);
     const armed = armedFor(tab, item, announcement);
     const need = armed ?? ownerOf(tab, item);
 

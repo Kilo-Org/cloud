@@ -1331,6 +1331,22 @@ describe('a redirected download', () => {
     expect(reports).toStrictEqual(['stopped:q4.pdf']);
   });
 
+  it('allows the approved retry of a final-url-only item', () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: attachment }));
+
+    expect(
+      hold.handle({ finalUrl: attachment, id: 1, referrer: page }, () => {
+        downloads.order.push('suggest');
+      })
+    ).toBe(false);
+    expect(hold.tracked(1)?.kind).toBe('allowed');
+    expect(hold.needOf('session-1')?.kind).toBe('spent');
+  });
+
   it('swallows a late announcement matching the final url of its settled file', async () => {
     const downloads = makeDownloads();
     const { hold, reports } = makeHold(downloads);

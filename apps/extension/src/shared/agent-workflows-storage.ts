@@ -1375,7 +1375,11 @@ export const addAgentWorkflow = (
   input: AgentWorkflowInput,
   scope: WorkflowWriteScope = captureWorkflowWriteScope()
 ): Promise<AgentWorkflow> => {
-  const parsedInput = agentWorkflowInputSchema.parse(input);
+  const parsedInput = agentWorkflowInputSchema.safeParse(input);
+  if (!parsedInput.success) {
+    return Promise.reject(parsedInput.error);
+  }
+  const inputValue = parsedInput.data;
   return mutateWorkflowStore(storageArea, scope, async () => {
     const metadata = await loadAgentWorkflowMetadata(storageArea);
 
@@ -1385,19 +1389,19 @@ export const addAgentWorkflow = (
 
     const now = Date.now();
     const candidate: AgentWorkflow = {
-      approvedScriptHash: parsedInput.approvedScriptHash,
+      approvedScriptHash: inputValue.approvedScriptHash,
       createdAt: now,
-      description: parsedInput.description,
+      description: inputValue.description,
       id: crypto.randomUUID(),
-      name: parsedInput.name,
-      scopeOrigin: parsedInput.scopeOrigin,
-      script: parsedInput.script,
+      name: inputValue.name,
+      scopeOrigin: inputValue.scopeOrigin,
+      script: inputValue.script,
       updatedAt: now,
-      ...(parsedInput.params === undefined || parsedInput.params.length === 0
+      ...(inputValue.params === undefined || inputValue.params.length === 0
         ? {}
-        : { params: parsedInput.params }),
-      ...(parsedInput.pathPrefix === undefined ? {} : { pathPrefix: parsedInput.pathPrefix }),
-      ...(parsedInput.startUrl === undefined ? {} : { startUrl: parsedInput.startUrl }),
+        : { params: inputValue.params }),
+      ...(inputValue.pathPrefix === undefined ? {} : { pathPrefix: inputValue.pathPrefix }),
+      ...(inputValue.startUrl === undefined ? {} : { startUrl: inputValue.startUrl }),
     };
 
     const workflow = toAgentWorkflow(agentWorkflowSchema.parse(candidate));

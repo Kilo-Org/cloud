@@ -159,6 +159,16 @@ describe('agent workflows storage', () => {
     expect(typeof saved.updatedAt).toBe('number');
   });
 
+  it('rejects invalid addAgentWorkflow input as a promise instead of throwing synchronously', async () => {
+    const storage = createStorage();
+    const pending = addAgentWorkflow(storage, {
+      ...baseInput,
+      script: 's'.repeat(MAX_WORKFLOW_SCRIPT_LENGTH + 1),
+    });
+
+    await expect(pending).rejects.toMatchObject({ name: 'ZodError' });
+  });
+
   it('addAgentWorkflow preserves input fields', async () => {
     const storage = createStorage();
     const saved = await baseCreate(storage, {

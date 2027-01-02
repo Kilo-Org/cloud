@@ -4,6 +4,7 @@ declare function cancelUnreadResponseBody(response: Response): void;
 declare function readBoundedBody(body: ReadableStream, limit: number): Promise<Uint8Array>;
 declare function readBoundedJsonBody(body: ReadableStream, limit: number): Promise<unknown>;
 declare function readResponse(response: Response): Promise<string>;
+declare function wrapInSafeNextResponse(response: Response): Response;
 declare function risky(): Promise<void>;
 const fetchWithTimeout = async (url: string, init: RequestInit) => {
   void url;
@@ -311,4 +312,22 @@ export async function injectedFetchImplEarlyThrowAfterCancel(fetchImpl: typeof f
     throw new Error('request failed');
   }
   return response;
+}
+
+export async function routeHandlerNonOkEarlyReturnAfterCancel() {
+  const response = await fetch(url);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return new Response('unavailable', { status: 503 });
+  }
+  return new Response(response.body);
+}
+
+export async function routeHandlerReturnsThroughSafeWrapper() {
+  const response = await fetch(url);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return new Response('unavailable', { status: 503 });
+  }
+  return wrapInSafeNextResponse(response);
 }

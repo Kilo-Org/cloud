@@ -63,7 +63,7 @@ test('reports every early return or throw that discards an unread fetch response
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 25);
+  assert.equal(expected.length, 28);
   assert.equal(exitCode, 1);
 });
 
@@ -90,6 +90,47 @@ test('enforces the rule on ai-gateway sources through the repository config', as
     '  const response = await fetch("https://example.test/resource");',
     '  if (!response.ok) return null;',
     '  return response;',
+    '}',
+    '',
+  ].join('\n');
+  const sourceProbe = path.join(sourceDirectory, `__fetch_response_body_probe_${randomUUID()}.ts`);
+  const testProbe = path.join(
+    sourceDirectory,
+    `__fetch_response_body_probe_${randomUUID()}.test.ts`
+  );
+  const config = path.join(repositoryRoot, '.oxlintrc.json');
+  try {
+    writeFileSync(sourceProbe, probe);
+    writeFileSync(testProbe, probe);
+    const sourceReport = JSON.parse(
+      (await runOxlint(sourceProbe, { config, cwd: repositoryRoot })).stdout
+    ) as OxlintOutput;
+    assert.ok(
+      sourceReport.diagnostics.some(
+        diagnostic => diagnostic.code === 'fetch-response-body(require-cancel-on-early-exit)'
+      )
+    );
+    const testReport = JSON.parse(
+      (await runOxlint(testProbe, { config, cwd: repositoryRoot })).stdout
+    ) as OxlintOutput;
+    assert.ok(
+      testReport.diagnostics.every(
+        diagnostic => diagnostic.code !== 'fetch-response-body(require-cancel-on-early-exit)'
+      )
+    );
+  } finally {
+    rmSync(sourceProbe, { force: true });
+    rmSync(testProbe, { force: true });
+  }
+});
+
+test('enforces the rule on web API routes through the repository config', async () => {
+  const sourceDirectory = path.join(repositoryRoot, 'apps/web/src/app/api/auth/verify-turnstile');
+  const probe = [
+    'export async function POST() {',
+    '  const response = await fetch("https://example.test/resource");',
+    '  if (!response.ok) return new Response("unavailable", { status: 503 });',
+    '  return new Response(response.body);',
     '}',
     '',
   ].join('\n');

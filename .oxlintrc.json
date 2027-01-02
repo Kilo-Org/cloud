@@ -1037,9 +1037,10 @@
     },
     {
       // Fetch response bodies in cloud-agent-next, encryption, git-token-service,
-      // UTS, and the AI gateway must be canceled, consumed, or returned before an
-      // early exit so unread response streams do not leak.
+      // UTS, the AI gateway, and web API routes must be canceled, consumed, or
+      // returned before an early exit so unread response streams do not leak.
       "files": [
+        "apps/web/src/app/api/**/*.ts",
         "packages/encryption/src/**/*.ts",
         "packages/web-shared/src/lib/ai-gateway/**/*.ts",
         "services/cloud-agent-next/src/**/*.ts",

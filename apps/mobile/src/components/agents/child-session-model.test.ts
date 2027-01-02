@@ -394,13 +394,14 @@ describe('createChildSessionModelResolver', () => {
     expect(reads.count).toBe(3);
   });
 
-  it('evicts expired message summaries on an unrelated call without a transcript', () => {
+  it('evicts expired message summaries eagerly on an unrelated call', () => {
     let now = 0;
     const reads = { count: 0 };
     const resolver = createChildSessionModelResolver({ ttlMs: 100, now: () => now });
     const finish = readCountingStepFinish({ providerID: 'kilo', modelID: 'model' }, reads, {
       id: 'sf-1',
     });
+    const options = [modelOption('Catalog Model')];
     const message = storedMessage(
       assistantInfo({ id: 'm1', providerID: 'kilo', modelID: 'unused' }),
       [finish]
@@ -409,17 +410,17 @@ describe('createChildSessionModelResolver', () => {
       textPart('t2', 'other', { messageID: 'm2' }),
     ]);
 
-    expect(resolver.resolveMessageModel(message)).toEqual({ providerID: 'kilo', modelID: 'model' });
+    expect(resolver.resolveLabel([message], options)).toBe('Catalog Model');
     expect(reads.count).toBe(1);
 
     // Another call at an expired time must clear the entry cache eagerly.
     now = 150;
-    expect(resolver.resolveMessageModel(other)).toEqual({ providerID: 'kilo', modelID: 'model' });
+    expect(resolver.resolveLabel([other], options)).toBe('Catalog Model');
 
     // Rewinding to a time before the original entry expired proves the entry
     // was evicted rather than lazily rejected on read.
     now = 50;
-    expect(resolver.resolveMessageModel(message)).toEqual({ providerID: 'kilo', modelID: 'model' });
+    expect(resolver.resolveLabel([message], options)).toBe('Catalog Model');
     expect(reads.count).toBe(2);
   });
 

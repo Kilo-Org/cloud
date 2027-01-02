@@ -48,10 +48,6 @@ export type ChildSessionModelResolver = {
     messages: readonly StoredMessage[],
     modelOptions: readonly SessionModelOption[]
   ): ChildSessionTranscriptResolution;
-  /** Resolve the concrete model for one message, reusing cached summaries. */
-  resolveMessageModel(message: StoredMessage): ResolvedModel | null;
-  /** Resolve the display name for an already-resolved model. */
-  resolveModelLabel(model: ResolvedModel, modelOptions: readonly SessionModelOption[]): string;
   /** Drop all cached transcript, message, part, and catalog state. */
   invalidate(): void;
   /** Release cached state when the owning component unmounts. */
@@ -603,27 +599,9 @@ export function createChildSessionModelResolver(
     return resolveTranscript(messages, modelOptions).label;
   }
 
-  function resolveMessageModel(message: StoredMessage): ResolvedModel | null {
-    const now = clock();
-    expireIfNeeded(now);
-    return summarizeMessage(message, undefined, now).resolved;
-  }
-
-  function resolveModelLabel(
-    model: ResolvedModel,
-    modelOptions: readonly SessionModelOption[]
-  ): string {
-    const now = clock();
-    expireIfNeeded(now);
-    const nextCatalog = ensureCatalog(modelOptions, now);
-    return labelFor(model, nextCatalog);
-  }
-
   return {
     resolveLabel,
     resolveTranscript,
-    resolveMessageModel,
-    resolveModelLabel,
     invalidate: clearCaches,
     dispose: clearCaches,
   };

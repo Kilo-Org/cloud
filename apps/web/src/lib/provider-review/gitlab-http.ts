@@ -3,7 +3,9 @@ import 'server-only';
 import {
   fetchGitLabBoundToAddress,
   GITLAB_REQUEST_TIMEOUT_MS,
+  GITLAB_RESPONSE_TOO_LARGE_MESSAGE,
   MAX_GITLAB_RESPONSE_BYTES,
+  readBoundedGitLabResponse,
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import {
   buildGitLabUrl,
@@ -14,8 +16,6 @@ import {
   GitLabApiStatusError,
   GitLabReviewError,
 } from './gitlab-authorization';
-
-const GITLAB_RESPONSE_TOO_LARGE_MESSAGE = 'GitLab response exceeded size limit';
 
 /**
  * One JSON request against the authorized instance. The instance URL is the
@@ -122,66 +122,14 @@ async function fetchGitLabValidated(
 ): Promise<Response> {
   const resolvedUrl = await resolveGitLabUrlSafely(url);
   if (!resolvedUrl.address) {
-    return readBoundedGitLabResponse(
-      await fetch(url, { ...init, redirect: 'manual' }),
-      maxResponseBytes
-    );
+    return readBoundedGitLabResponse(await fetch(url, { ...init, redirect: 'manual' }), {
+      maxResponseBytes,
+      signal: init.signal ?? undefined,
+    });
   }
   return fetchGitLabBoundToAddress(
     { ...resolvedUrl, address: resolvedUrl.address },
     init,
     maxResponseBytes
   );
-}
-
-/**
- * Read the plain transport's reply within MAX_GITLAB_RESPONSE_BYTES, mirroring
- * fetchGitLabBoundToAddress: a declared length above the limit is answered
- * without reading the body, and the reply is otherwise returned buffered
- * within the limit.
- */
-async function readBoundedGitLabResponse(
-  response: Response,
-  maxResponseBytes = MAX_GITLAB_RESPONSE_BYTES
-): Promise<Response> {
-  // Response rejects a body for these statuses, so they keep their own object.
-  if (response.body === null || [204, 205, 304].includes(response.status)) {
-    return response;
-  }
-
-  const declaredLength = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declaredLength) && declaredLength > maxResponseBytes) {
-    await response.body.cancel().catch(() => undefined);
-    throw new Error(GITLAB_RESPONSE_TOO_LARGE_MESSAGE);
-  }
-
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let responseBytes = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      responseBytes += value.byteLength;
-      if (responseBytes > maxResponseBytes) {
-        await reader.cancel().catch(() => undefined);
-        throw new Error(GITLAB_RESPONSE_TOO_LARGE_MESSAGE);
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  const body = new Uint8Array(responseBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new Response(body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
 }

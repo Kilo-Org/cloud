@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import type { LocalSession } from './local-session';
 import {
+  clearStoredLocalSessions,
   localSessionsStorageKey,
   readStoredLocalSessions,
   writeStoredLocalSessions,
@@ -94,6 +95,10 @@ describe('local session storage', () => {
       configurable: true,
       value: {
         sessionStorage: {
+          get length() {
+            return values.size;
+          },
+          key: (index: number) => Array.from(values.keys())[index] ?? null,
           getItem: (key: string) => values.get(key) ?? null,
           setItem: (key: string, value: string) => values.set(key, value),
           removeItem: (key: string) => values.delete(key),
@@ -105,6 +110,16 @@ describe('local session storage', () => {
   afterEach(() => {
     if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
     else delete (globalThis as { window?: unknown }).window;
+  });
+
+  it('clears every stored local session without touching unrelated keys', () => {
+    values.set('cloud-agent:local-sessions:user_1:personal', '[]');
+    values.set('cloud-agent:local-sessions:user_2:org_1', '[]');
+    values.set('unrelated-key', 'keep');
+
+    clearStoredLocalSessions();
+
+    expect(Array.from(values.entries())).toEqual([['unrelated-key', 'keep']]);
   });
 
   it('scopes the storage key to the user and organization', () => {

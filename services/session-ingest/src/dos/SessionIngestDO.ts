@@ -47,6 +47,11 @@ import { RETHROW_UNTOUCHED, reportDbFailureOnce, retryDbOperation } from '../uti
 import { persistWorkspaceActivityForWorktree } from '../services/workspace-activity';
 import { ingestItems, ingestMeta, agentNotificationDispatch } from '../db/sqlite-schema';
 import {
+  expiredTerminalUploadMarkerWhere,
+  QUEUE_TERMINAL_PREFIX,
+  r2KeyReferenceWhere,
+} from '../db/ingest-query-predicates';
+import {
   afterIngestOrderCursor,
   exportMessagePageWhere,
   ingestOrderCursor,
@@ -254,7 +259,6 @@ function readIngestMetaValue(db: DrizzleSqliteDODatabase, key: IngestMetaKey): s
 
 const REPLAY_PREFIX = 'replayableDiff/';
 const RETIRED_PREFIX = 'retired:';
-const QUEUE_TERMINAL_PREFIX = 'terminalIngestUpload/';
 const QUEUE_TERMINAL_TTL_MS = 14 * 24 * 60 * 60_000;
 const REPLAY_CLEANUP_DELAY_MS = 60_000;
 const REPLAY_STAGED_PREFIX = 'replayStagedAt/';
@@ -935,7 +939,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       const referenced = this.db
         .select({ key: ingestItems.item_data_r2_key })
         .from(ingestItems)
-        .where(inArray(ingestItems.item_data_r2_key, chunk))
+        .where(r2KeyReferenceWhere(chunk))
         .all();
       for (const row of referenced) if (row.key !== null) live.add(row.key);
     }
@@ -3288,15 +3292,7 @@ export class SessionIngestDO extends DurableObject<Env> {
   async markStagedUploadProcessed(uploadKey: string): Promise<void> {
     if (!this.schemaReady) await this.ensureMigrated();
     const now = Date.now();
-    this.db
-      .delete(ingestMeta)
-      .where(
-        and(
-          like(ingestMeta.key, `${QUEUE_TERMINAL_PREFIX}%`),
-          sql`CAST(${ingestMeta.value} AS INTEGER) <= ${now}`
-        )
-      )
-      .run();
+    this.db.delete(ingestMeta).where(expiredTerminalUploadMarkerWhere(now)).run();
     this.db
       .insert(ingestMeta)
       .values({

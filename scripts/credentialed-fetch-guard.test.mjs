@@ -523,6 +523,70 @@ test('treats spreads before option slots as unknown options', () => {
   );
 });
 
+test('includes mutations evaluated while evaluating fetch arguments', () => {
+  const source = [
+    'const opts = { headers: { Authorization: token }, redirect: "error" };',
+    'function mutate() { opts.redirect = "follow"; return url; }',
+    'fetch(mutate(), opts);',
+    'const direct = { headers: { Authorization: token }, redirect: "error" };',
+    'fetch((direct.redirect = "follow", url), direct);',
+    'const wrapped = { headers: { Authorization: token }, redirect: "error" };',
+    'function later() { wrapped.redirect = "follow"; }',
+    'later(fetch(url, wrapped));',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/fetch-arguments.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/fetch-arguments.mjs:3`,
+    `Unwaived ${RULE} scripts/fetch-arguments.mjs:5`,
+  ]);
+});
+
+test('keeps direct and alias-propagated mutations in callee source order', () => {
+  const source = [
+    'const opts = { headers: { Authorization: token } };',
+    'function mutate(o) {',
+    '  opts.redirect = "manual";',
+    '  o.redirect = "follow";',
+    '}',
+    'mutate(opts);',
+    'fetch(url, opts);',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/alias-order.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/alias-order.mjs:7`,
+  ]);
+});
+
+test('resolves reassigned function bindings to their effective values', () => {
+  const source = [
+    'const opts = { headers: { Authorization: token } };',
+    'let fn = () => { opts.redirect = "manual"; };',
+    'fn = () => {};',
+    'fn();',
+    'fetch(url, opts);',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/reassigned-function.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/reassigned-function.mjs:5`,
+  ]);
+});
+
+test('marks alias mutations after conditional parameter reassignments as conditional', () => {
+  const source = [
+    'const opts = { headers: { Authorization: token } };',
+    'function setManual(o) { o.redirect = "manual"; }',
+    'function wrapper(o) {',
+    '  if (flag) o = {};',
+    '  setManual(o);',
+    '}',
+    'wrapper(opts);',
+    'fetch(url, opts);',
+    'const guarded = { headers: { Authorization: token }, redirect: "error" };',
+    'wrapper(guarded);',
+    'fetch(url, guarded);',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/conditional-param.mjs', source]], []), [
+    `Unwaived ${RULE} scripts/conditional-param.mjs:8`,
+  ]);
+});
+
 test('a waiver covers one occurrence and stale waivers are reported', () => {
   const duplicate = [
     "fetch(url, { headers: { Authorization: 'Bearer token' } });",

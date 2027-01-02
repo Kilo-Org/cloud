@@ -231,7 +231,8 @@ class SourceAnalyzer {
             const argBinding = this.resolveCallArgumentBinding(paramBinding, entry);
             if (!argBinding) continue;
             for (const assignment of paramBinding.memberAssignments) {
-              if (!this.assignmentTargetsOriginalParameter(paramBinding, assignment)) continue;
+              const target = this.parameterMutationTarget(paramBinding, assignment);
+              if (!target.targets) continue;
               const source = assignment.aliasSource ?? assignment;
               const already = argBinding.memberAssignments.some(
                 existing => existing.aliasSource === source && existing.aliasCall === entry.node
@@ -243,10 +244,12 @@ class SourceAnalyzer {
                 aliasCall: entry.node,
                 appliedAt: entry.node.end,
                 appliedEnd: entry.node.end,
+                aliasOrder: this.eventOrderWithinOwner(assignment, fn),
                 sequence: assignment.sequence ?? assignment.aliasSource?.start ?? assignment.start,
                 ownerFunction: entry.ownerFunction ?? null,
                 conditional:
                   (assignment.conditional ?? false) ||
+                  target.conditional ||
                   entry.conditional ||
                   argBinding.declarationFunction !== (entry.ownerFunction ?? null),
               });
@@ -848,16 +851,43 @@ class SourceAnalyzer {
     return paths.length > 0 ? paths : [local];
   }
 
-  localEventSequence(binding, owner, cutoff, inheritedConditional, visiting) {
+  compareEventOrders(left, right) {
+    const length = Math.max(left.length, right.length);
+    for (let index = 0; index < length; index++) {
+      const leftValue = left[index] ?? -Infinity;
+      const rightValue = right[index] ?? -Infinity;
+      if (leftValue !== rightValue) return leftValue - rightValue;
+    }
+    return 0;
+  }
+
+  eventOrderWithinOwner(event, owner) {
+    if (event.aliasCall && (event.ownerFunction ?? null) === owner) {
+      return [event.aliasCall.end, ...(event.aliasOrder ?? [event.sequence ?? event.start])];
+    }
+    return [event.start];
+  }
+
+  localEventSequence(binding, owner, cutoff, inheritedConditional, visiting, prefix = []) {
+    return this.collectLocalEventSequence(
+      binding,
+      owner,
+      cutoff,
+      inheritedConditional,
+      visiting,
+      prefix
+    ).map(item => item.event);
+  }
+
+  collectLocalEventSequence(binding, owner, cutoff, inheritedConditional, visiting, prefix = []) {
     const items = [];
     for (const event of [...binding.reassignments, ...binding.memberAssignments]) {
       if ((event.ownerFunction ?? null) !== owner) continue;
-      const start = event.appliedAt ?? event.start;
+      const start = event.aliasCall ? event.aliasCall.end : event.start;
       if (start >= cutoff) continue;
       items.push({
         kind: 'event',
-        start,
-        sequence: event.sequence ?? event.start,
+        order: [...prefix, ...this.eventOrderWithinOwner(event, owner)],
         event,
       });
     }
@@ -871,23 +901,23 @@ class SourceAnalyzer {
       }
       items.push({
         kind: 'call',
-        start: call.node.end,
-        sequence: call.node.start,
+        order: [...prefix, call.node.end],
         call,
       });
     }
     items.sort(
       (left, right) =>
-        left.start - right.start ||
-        left.sequence - right.sequence ||
-        (left.kind === 'event' ? -1 : 1)
+        this.compareEventOrders(left.order, right.order) || (left.kind === 'event' ? -1 : 1)
     );
     const sequence = [];
     for (const item of items) {
       if (item.kind === 'event') {
         sequence.push({
-          ...item.event,
-          conditional: Boolean(item.event.conditional || inheritedConditional),
+          order: item.order,
+          event: {
+            ...item.event,
+            conditional: Boolean(item.event.conditional || inheritedConditional),
+          },
         });
         continue;
       }
@@ -902,9 +932,17 @@ class SourceAnalyzer {
         call.conditional ||
         binding.declarationFunction !== (call.ownerFunction ?? null);
       sequence.push(
-        ...this.localEventSequence(binding, callee, Infinity, callConditional, nextVisiting)
+        ...this.collectLocalEventSequence(
+          binding,
+          callee,
+          Infinity,
+          callConditional,
+          nextVisiting,
+          item.order
+        )
       );
     }
+    sequence.sort((left, right) => this.compareEventOrders(left.order, right.order));
     return sequence;
   }
 
@@ -1011,6 +1049,12 @@ class SourceAnalyzer {
     return literalString(this.resolveValue(node, scope, position, new Set()));
   }
 
+  bindingFunctionNodeActive(binding, effective) {
+    if (!binding.functionNode) return false;
+    if (!effective.candidates.some(candidate => candidate.init)) return true;
+    return binding.kind === 'function' && effective.candidates.some(candidate => !candidate.init);
+  }
+
   resolveFunctionValues(node, scope, position, seen = new Set()) {
     const value = unwrap(node);
     if (!value) return [];
@@ -1054,7 +1098,10 @@ class SourceAnalyzer {
             }
           }
         }
-        if (binding.functionNode && !functions.includes(binding.functionNode)) {
+        if (
+          this.bindingFunctionNodeActive(binding, effective) &&
+          !functions.includes(binding.functionNode)
+        ) {
           functions.push(binding.functionNode);
         }
         return functions;
@@ -1130,7 +1177,10 @@ class SourceAnalyzer {
           )
         );
       }
-      if (binding.functionNode && !values.includes(binding.functionNode)) {
+      if (
+        this.bindingFunctionNodeActive(binding, effective) &&
+        !values.includes(binding.functionNode)
+      ) {
         values.push(binding.functionNode);
       }
       if (parameterInitial) {
@@ -1295,17 +1345,22 @@ class SourceAnalyzer {
     return null;
   }
 
-  assignmentTargetsOriginalParameter(paramBinding, assignment) {
+  parameterMutationTarget(paramBinding, assignment) {
     const executionStart = assignment.aliasCall
       ? (assignment.appliedAt ?? assignment.start)
       : assignment.start;
+    let conditional = false;
     for (const reassignment of paramBinding.reassignments) {
       if (reassignment.start >= executionStart) continue;
       if ((reassignment.ownerFunction ?? null) !== (paramBinding.ownerFunction ?? null)) continue;
-      if (reassignment.conditional || reassignment.operator !== '=') continue;
-      return false;
+      if (reassignment.operator !== '=') continue;
+      if (reassignment.conditional) {
+        conditional = true;
+        continue;
+      }
+      return { targets: false, conditional: false };
     }
-    return true;
+    return { targets: true, conditional };
   }
 
   extractValuePath(node, scope, position, path, seen = new Set()) {
@@ -1699,9 +1754,10 @@ class SourceAnalyzer {
         return true;
       }
     }
-    if (hadInit) return false;
-    if (binding.functionNode)
+    if (this.bindingFunctionNodeActive(binding, effective)) {
       return this.functionReturnCredentialHeaders(binding.functionNode, seen);
+    }
+    if (hadInit) return false;
     if (binding.kind === 'parameter') return CREDENTIAL_IDENTIFIER_PATTERN.test(name);
     return CREDENTIAL_IDENTIFIER_PATTERN.test(name);
   }
@@ -2452,7 +2508,7 @@ class SourceAnalyzer {
     for (const option of optionNodes) {
       if (!option) continue;
       if (option.type === 'SpreadElement') return true;
-      if (this.analyzeOptions(option, scope, node.start, new Set()) === 'missing') return true;
+      if (this.analyzeOptions(option, scope, node.end, new Set()) === 'missing') return true;
     }
     return false;
   }

@@ -97,6 +97,27 @@ export function isPrunableEntityId(entityId?: string | null): boolean {
   );
 }
 
+/**
+ * Materialized entity upserts whose stable row id can stay below a client's
+ * cursor while their content changes. The native snapshot replays them whole.
+ */
+export const MATERIALIZED_UPDATE_EVENT_TYPES = [
+  'session.created',
+  'session.updated',
+  'session.status',
+  'conversation.source',
+  'conversation.message.updated',
+  'message.updated',
+  'message.part.updated',
+  'autocommit_completed',
+] as const;
+
+/** Materialized entity removals that can disappear from under a cursor. */
+export const MATERIALIZED_REMOVAL_EVENT_TYPES = [
+  'message.removed',
+  'message.part.removed',
+] as const;
+
 /** The /stream parser bounds these lists; SQLite has a bound-parameter limit too. */
 function assertFilterBounds(label: string, values: readonly string[]): void {
   if (values.length > MAX_STREAM_FILTER_VALUES)
@@ -127,13 +148,8 @@ function conditions(filters: EventQueryFilters): SQL[] {
       inArray(
         sql<string>`json_extract(${events.payload}, '$.event')`,
         filters.materialized === 'updates'
-          ? [
-              'message.updated',
-              'message.part.updated',
-              'conversation.message.updated',
-              'autocommit_completed',
-            ]
-          : ['message.removed', 'message.part.removed']
+          ? MATERIALIZED_UPDATE_EVENT_TYPES
+          : MATERIALIZED_REMOVAL_EVENT_TYPES
       )
     );
   }

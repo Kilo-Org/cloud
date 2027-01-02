@@ -183,6 +183,27 @@ function summarizeTrpcError(text: string): string {
   return message;
 }
 
+/**
+ * Whether a rejection is the expected tRPC failure for `procedure` with one of
+ * the explicit uppercase `codes`. Deadline expirations, aborts, transport
+ * errors, 5xx responses, and malformed error payloads do not match.
+ */
+export function isExpectedTrpcRejection(
+  error: unknown,
+  procedure: string,
+  codes: readonly string[]
+): boolean {
+  if (!(error instanceof Error)) return false;
+  const escapedProcedure = procedure.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const allowedCodes = codes
+    .filter(code => /^[A-Z][A-Z0-9_]*$/.test(code))
+    .map(code => code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (allowedCodes.length === 0) return false;
+  return new RegExp(
+    `^tRPC ${escapedProcedure} failed: 4\\d\\d(?: [^\\n—]*)? — (?:${allowedCodes.join('|')}): `
+  ).test(error.message);
+}
+
 export async function trpcCall<T>(
   config: DriverConfig,
   procedure: string,

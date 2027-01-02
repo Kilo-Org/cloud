@@ -49,6 +49,7 @@ import {
   fetchFakeWaiters,
   getHostedWorkspace,
   getMessageResult,
+  isExpectedTrpcRejection,
   isMessageCompleted,
   listHostedWorkspaces,
   openConnectedStream,
@@ -485,6 +486,84 @@ describe('startSession allocation selection', () => {
       )
     ).rejects.toThrow(/unified API/);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('isExpectedTrpcRejection', () => {
+  const rejection = (procedure: string, status: number, code: string, message = 'denied') =>
+    new Error(
+      `tRPC ${procedure} failed: ${status} ${status === 403 ? 'Forbidden' : 'Not Found'} — ${code}: ${message}`
+    );
+
+  it('matches the expected procedure and session-access codes', () => {
+    expect(
+      isExpectedTrpcRejection(rejection('answerQuestion', 403, 'FORBIDDEN'), 'answerQuestion', [
+        'FORBIDDEN',
+        'NOT_FOUND',
+      ])
+    ).toBe(true);
+    expect(
+      isExpectedTrpcRejection(rejection('getSession', 404, 'NOT_FOUND'), 'getSession', [
+        'FORBIDDEN',
+        'NOT_FOUND',
+      ])
+    ).toBe(true);
+  });
+
+  it('rejects mismatched procedures, codes, and non-uppercase codes', () => {
+    expect(
+      isExpectedTrpcRejection(rejection('answerQuestion', 403, 'FORBIDDEN'), 'getSession', [
+        'FORBIDDEN',
+        'NOT_FOUND',
+      ])
+    ).toBe(false);
+    expect(
+      isExpectedTrpcRejection(rejection('getSession', 500, 'INTERNAL_SERVER_ERROR'), 'getSession', [
+        'FORBIDDEN',
+        'NOT_FOUND',
+      ])
+    ).toBe(false);
+    expect(
+      isExpectedTrpcRejection(rejection('getSession', 500, 'FORBIDDEN'), 'getSession', [
+        'FORBIDDEN',
+        'NOT_FOUND',
+      ])
+    ).toBe(false);
+    expect(
+      isExpectedTrpcRejection(rejection('getSession', 403, 'Forbidden'), 'getSession', [
+        'Forbidden',
+      ])
+    ).toBe(false);
+  });
+
+  it('does not match deadlines, aborts, transport failures, or malformed payloads', () => {
+    const codes = ['FORBIDDEN', 'NOT_FOUND'];
+    expect(
+      isExpectedTrpcRejection(
+        new Error('scenario deadline exceeded during deleted sibling read'),
+        'getSession',
+        codes
+      )
+    ).toBe(false);
+    const abort = new Error('The operation was aborted');
+    abort.name = 'AbortError';
+    expect(isExpectedTrpcRejection(abort, 'getSession', codes)).toBe(false);
+    expect(isExpectedTrpcRejection(new TypeError('fetch failed'), 'getSession', codes)).toBe(false);
+    expect(
+      isExpectedTrpcRejection(
+        new Error('tRPC getSession failed: 200 OK — unparseable error response'),
+        'getSession',
+        codes
+      )
+    ).toBe(false);
+    expect(
+      isExpectedTrpcRejection(
+        new Error('tRPC getSession failed: 404 Not Found — forbidden: denied'),
+        'getSession',
+        codes
+      )
+    ).toBe(false);
+    expect(isExpectedTrpcRejection('FORBIDDEN', 'getSession', codes)).toBe(false);
   });
 });
 

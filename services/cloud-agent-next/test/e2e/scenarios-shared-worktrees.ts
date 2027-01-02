@@ -22,6 +22,7 @@ import {
   getSessionSnapshot,
   hasPreparationForMessage,
   interruptSession,
+  isExpectedTrpcRejection,
   isMessageCompleted,
   listHostedWorkspaces,
   messageIdFromEvent,
@@ -1235,7 +1236,10 @@ async function runWorktreeMultiChat(
         answerQuestion(scenarioConfig, siblingId, asked.id, [['Continue']], signal)
       );
       wrongSiblingRejected = wrong.success !== true;
-    } catch {
+    } catch (error) {
+      if (!isExpectedTrpcRejection(error, 'answerQuestion', ['FORBIDDEN', 'NOT_FOUND'])) {
+        throw error;
+      }
       wrongSiblingRejected = true;
     }
     if (!wrongSiblingRejected)
@@ -1435,7 +1439,10 @@ async function runWorktreeMultiChat(
       await deadline.within('deleted sibling read', signal =>
         getSessionSnapshot(scenarioConfig, siblingId, signal)
       );
-    } catch {
+    } catch (error) {
+      if (!isExpectedTrpcRejection(error, 'getSession', ['FORBIDDEN', 'NOT_FOUND'])) {
+        throw error;
+      }
       deletedRejected = true;
     }
     if (!deletedRejected) throw new Error('the deleted sibling still returned a session snapshot');

@@ -4,7 +4,7 @@ import {
   kiloSdkUserMessageSchema,
   kiloSdkPartSchema,
   sessionIdSchema,
-  cloudAgentSessionIdSchema as canonicalCloudAgentSessionIdSchema,
+  cloudAgentSessionIdSchema,
   kilo2ConversationSourceSchema,
   kilo2MessageSchema,
   customerBillingFailureSchema,
@@ -20,17 +20,7 @@ import { preparationAttemptBaseSchema, preparationAttemptPageSchema } from './pr
 
 export { preparationAttemptBaseSchema, preparationAttemptPageSchema };
 import { projectKilo2Message } from './kilo2-source-messages';
-import type {
-  CloudAgentSessionId,
-  CloudSessionSnapshotPage,
-  MessageInfo,
-  Part,
-  SessionGoal,
-} from './types';
-
-export const cloudAgentSessionIdSchema = z.custom<CloudAgentSessionId>(
-  value => typeof value === 'string' && value.length > 0
-);
+import type { CloudSessionSnapshotPage, MessageInfo, Part, SessionGoal } from './types';
 
 export const mutationCursorSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 
@@ -211,7 +201,7 @@ export const cloudMessagePartSchema = z.preprocess(
 );
 
 export const cloudSessionMessagesPageInputSchema = z.object({
-  sessionId: z.string().pipe(canonicalCloudAgentSessionIdSchema),
+  sessionId: z.string().pipe(cloudAgentSessionIdSchema),
   kiloSessionId: sessionIdSchema.optional(),
   cursor: z.string().min(1).optional(),
   limit: z.number().int().min(1).max(100).optional(),

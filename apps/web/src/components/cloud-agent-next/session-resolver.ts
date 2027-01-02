@@ -1,5 +1,5 @@
 import type { KiloSessionId, ResolvedSession } from '@kilocode/cloud-agent-sdk';
-import { cloudAgentSessionIdSchema } from '@kilocode/cloud-agent-sdk/schemas';
+import { storedCloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 
 type SessionIdentity = { cloud_agent_session_id: string | null };
 
@@ -17,9 +17,13 @@ export function createWebSessionResolver({
 }): (id: KiloSessionId) => Promise<ResolvedSession> {
   return async kiloSessionId => {
     const cloudSession = (id: string | null | undefined): ResolvedSession | null => {
-      const parsed = cloudAgentSessionIdSchema.safeParse(id);
+      const parsed = storedCloudAgentSessionIdSchema.safeParse(id);
       return parsed.success
-        ? { type: 'cloud-agent', kiloSessionId, cloudAgentSessionId: parsed.data }
+        ? ({
+            type: 'cloud-agent',
+            kiloSessionId,
+            cloudAgentSessionId: parsed.data,
+          } as ResolvedSession)
         : null;
     };
     const cached = cloudSession(readCachedCloudSessionId(kiloSessionId));

@@ -446,19 +446,25 @@ function projectCachedMessage(
 /** Shared native display boundary. It never opens a socket or owns replay/recovery. */
 export function readNativeConversation(state: NativeSessionState): NativeConversation {
   const session = state.session && withDisplayLocation(state.session);
-  const unavailable = new Set(state.unavailableAssetKeys ?? []);
+  const unavailable = state.unavailableAssetKeys?.length
+    ? new Set(state.unavailableAssetKeys)
+    : undefined;
   const now = Date.now();
   const projectionCache = messageProjectionCacheForSession(session?.id, now);
-  const incompleteIDs: string[] = [];
-  const blockedMessageIDs: string[] = [];
-  const blockedIDSet = new Set<string>();
-  const incompleteReferencedIDs: string[] = [];
+  let incompleteIDs: string[] | undefined;
+  let transcriptIncompleteIDSet: Set<string> | undefined;
+  let blockedMessageIDs: string[] | undefined;
+  let blockedIDSet: Set<string> | undefined;
+  let incompleteReferencedIDs: string[] | undefined;
   let messages: SessionSnapshot['messages'] = [];
   let projectionError: string | undefined;
   let parentID = '';
   for (const item of state.messages) {
     if (item.incomplete) {
+      if (!incompleteIDs) incompleteIDs = [];
       incompleteIDs.push(item.message.id);
+      if (!transcriptIncompleteIDSet) transcriptIncompleteIDSet = new Set();
+      transcriptIncompleteIDSet.add(item.message.id);
       continue;
     }
     // A reference a later snapshot can still authorize withholds the message and is a
@@ -475,12 +481,20 @@ export function readNativeConversation(state: NativeSessionState): NativeConvers
       now
     );
     if (entry.unresolved) {
+      if (!blockedMessageIDs) blockedMessageIDs = [];
       blockedMessageIDs.push(item.message.id);
+      if (!blockedIDSet) blockedIDSet = new Set();
       blockedIDSet.add(item.message.id);
-      if (entry.incomplete) incompleteReferencedIDs.push(item.message.id);
+      if (entry.incomplete) {
+        if (!incompleteReferencedIDs) incompleteReferencedIDs = [];
+        incompleteReferencedIDs.push(item.message.id);
+      }
       continue;
     }
-    if (entry.incomplete) incompleteReferencedIDs.push(item.message.id);
+    if (entry.incomplete) {
+      if (!incompleteReferencedIDs) incompleteReferencedIDs = [];
+      incompleteReferencedIDs.push(item.message.id);
+    }
     if (!session || projectionError !== undefined) continue;
     try {
       const projected = projectCachedMessage(
@@ -500,16 +514,36 @@ export function readNativeConversation(state: NativeSessionState): NativeConvers
       messages = [];
     }
   }
-  const incompleteMessageIDs = [
-    ...new Set([
-      ...incompleteIDs,
-      ...(state.pendingSnapshotMessageIDs ?? []),
-      ...blockedMessageIDs,
-      ...incompleteReferencedIDs,
-    ]),
-  ];
+  const pendingSnapshotMessageIDs = state.pendingSnapshotMessageIDs;
+  let incompleteMessageIDs: string[];
+  let incompleteMessageIDSet: Set<string> | undefined;
+  if (
+    !incompleteIDs &&
+    !blockedMessageIDs &&
+    !incompleteReferencedIDs &&
+    !pendingSnapshotMessageIDs?.length
+  ) {
+    incompleteMessageIDs = [];
+  } else {
+    const seen = new Set<string>();
+    incompleteMessageIDSet = seen;
+    incompleteMessageIDs = [];
+    const appendUnique = (ids: readonly string[] | undefined): void => {
+      if (!ids) return;
+      for (const id of ids) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        incompleteMessageIDs.push(id);
+      }
+    };
+    appendUnique(incompleteIDs);
+    appendUnique(pendingSnapshotMessageIDs);
+    appendUnique(blockedMessageIDs);
+    appendUnique(incompleteReferencedIDs);
+  }
   if (projectionError !== undefined) {
-    const seen = new Set(incompleteMessageIDs);
+    if (!incompleteMessageIDSet) incompleteMessageIDSet = new Set(incompleteMessageIDs);
+    const seen = incompleteMessageIDSet;
     for (const item of state.messages) {
       if (item.incomplete) continue;
       const id = item.message.id;
@@ -518,12 +552,21 @@ export function readNativeConversation(state: NativeSessionState): NativeConvers
       incompleteMessageIDs.push(id);
     }
   }
-  const recoveryGaps = retryableGapCount(
-    state.messages,
-    state.pendingSnapshotMessageIDs,
-    blockedIDSet,
-    projectionError !== undefined
-  );
+  let recoveryGaps = 0;
+  if (projectionError !== undefined) {
+    if (transcriptIncompleteIDSet || pendingSnapshotMessageIDs?.length) {
+      const gapIDs = new Set<string>();
+      if (transcriptIncompleteIDSet) for (const id of transcriptIncompleteIDSet) gapIDs.add(id);
+      if (pendingSnapshotMessageIDs) for (const id of pendingSnapshotMessageIDs) gapIDs.add(id);
+      recoveryGaps = gapIDs.size;
+    }
+  } else if (transcriptIncompleteIDSet || blockedIDSet || pendingSnapshotMessageIDs?.length) {
+    const gapIDs = new Set<string>();
+    if (transcriptIncompleteIDSet) for (const id of transcriptIncompleteIDSet) gapIDs.add(id);
+    if (blockedIDSet) for (const id of blockedIDSet) gapIDs.add(id);
+    if (pendingSnapshotMessageIDs) for (const id of pendingSnapshotMessageIDs) gapIDs.add(id);
+    recoveryGaps = gapIDs.size;
+  }
   const last = state.messages.at(-1)?.message;
   return {
     source: { version: 'v2' as const, runtime: 'native' as const },

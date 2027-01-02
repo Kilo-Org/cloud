@@ -1556,6 +1556,94 @@ test('projection cache bounds sessions, evicts least recently used and handles u
   }
 });
 
+test('reads each transcript entry once per frame and keeps incomplete ordering and gap counts', () => {
+  clearNativeConversationProjectionCache();
+  const reads = new Map<string, number>();
+  const counted = (seq: number, id: string, incomplete: boolean): NativeSnapshotMessage => {
+    const item: NativeSnapshotMessage = {
+      seq,
+      message: {
+        id,
+        type: incomplete ? 'assistant' : 'user',
+        time: { created: seq },
+        ...(incomplete ? {} : { text: id }),
+      },
+      incomplete,
+    };
+    return Object.defineProperty({ ...item }, 'incomplete', {
+      enumerable: true,
+      get() {
+        reads.set(id, (reads.get(id) ?? 0) + 1);
+        return incomplete;
+      },
+    }) as NativeSnapshotMessage;
+  };
+  const messages = [
+    counted(1, 'msg_scan_complete_a', false),
+    counted(2, 'msg_scan_gap_b', true),
+    counted(3, 'msg_scan_complete_b', false),
+    counted(4, 'msg_scan_gap_a', true),
+  ];
+  const conversation = readNativeConversation({
+    ...state,
+    messages,
+    pendingSnapshotMessageIDs: ['msg_scan_pending'],
+  });
+  expect(conversation.incompleteMessageIDs).toEqual([
+    'msg_scan_gap_b',
+    'msg_scan_gap_a',
+    'msg_scan_pending',
+  ]);
+  expect(conversation.recoveryGaps).toBe(3);
+  for (const item of messages) {
+    expect(reads.get(item.message.id)).toBe(1);
+  }
+  clearNativeConversationProjectionCache();
+});
+
+test('a warm complete frame allocates no bookkeeping Set', () => {
+  clearNativeConversationProjectionCache();
+  const messages: NativeSnapshotMessage[] = [
+    {
+      seq: 1,
+      message: { id: 'msg_warm_user', type: 'user', time: { created: 1 }, text: 'Warm' },
+    },
+    {
+      seq: 2,
+      message: {
+        id: 'msg_warm_answer',
+        type: 'assistant',
+        time: { created: 2, completed: 3 },
+        content: [{ type: 'text', text: 'Done' }],
+      },
+    },
+  ];
+  const warm = readNativeConversation({ ...state, messages });
+  expect(warm.incompleteMessageIDs).toEqual([]);
+  expect(warm.recoveryGaps).toBe(0);
+
+  const OriginalSet = globalThis.Set;
+  let allocations = 0;
+  const CountingSet = new Proxy(OriginalSet, {
+    construct(target, args) {
+      allocations += 1;
+      return Reflect.construct(target, args, target);
+    },
+  });
+  try {
+    (globalThis as { Set: typeof Set }).Set = CountingSet as typeof Set;
+    const repeated = readNativeConversation({ ...state, messages });
+    expect(repeated.messages[0]).toBe(warm.messages[0]);
+    expect(repeated.messages[1]).toBe(warm.messages[1]);
+    expect(repeated.incompleteMessageIDs).toEqual([]);
+    expect(repeated.recoveryGaps).toBe(0);
+    expect(allocations).toBe(0);
+  } finally {
+    globalThis.Set = OriginalSet;
+    clearNativeConversationProjectionCache();
+  }
+});
+
 test('projection cache sweeps idle expired sessions on TTL', () => {
   clearNativeConversationProjectionCache();
   const baseline = 2_000_000;

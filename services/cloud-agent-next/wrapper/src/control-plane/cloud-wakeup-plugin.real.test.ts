@@ -79,6 +79,10 @@ async function fixture(
               state: 'pending',
               failure: null,
             },
+            instruction: {
+              key: 'cloud-wakeup',
+              value: 'Synthetic pending wakeup instruction',
+            },
           });
         },
       })

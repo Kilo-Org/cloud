@@ -66,7 +66,7 @@ export async function admitPendingUpload(params: AdmitPendingUploadParams): Prom
 }
 
 export type AdmitPendingUploadsResultItem =
-  | { admitted: true; objectKey: string }
+  | { admitted: true; objectKey: string; inserted: boolean }
   | { admitted: false; error: TRPCError };
 
 type WorkingRow = {
@@ -239,7 +239,7 @@ export async function admitPendingUploads(
         .returning({ object_key: cloud_agent_pending_uploads.object_key });
       const refreshedKey = refreshed[0]?.object_key;
       if (refreshedKey !== undefined) {
-        results[slot.index] = { admitted: true, objectKey: refreshedKey };
+        results[slot.index] = { admitted: true, objectKey: refreshedKey, inserted: false };
       } else {
         // A concurrent release took it after the count; admit it as new.
         insertSlots.push({ index: slot.index, params: slot.params });
@@ -275,7 +275,11 @@ export async function admitPendingUploads(
       for (const row of rows) {
         const insertedRow = insertedById.get(row.values.id);
         if (insertedRow) {
-          results[row.slot.index] = { admitted: true, objectKey: insertedRow.object_key };
+          results[row.slot.index] = {
+            admitted: true,
+            objectKey: insertedRow.object_key,
+            inserted: true,
+          };
         } else {
           conflicted.push(row);
         }
@@ -307,7 +311,11 @@ export async function admitPendingUploads(
         for (const row of freshRows) {
           const insertedRow = freshInsertedById.get(row.values.id);
           if (insertedRow) {
-            results[row.slot.index] = { admitted: true, objectKey: insertedRow.object_key };
+            results[row.slot.index] = {
+              admitted: true,
+              objectKey: insertedRow.object_key,
+              inserted: true,
+            };
           } else {
             results[row.slot.index] = {
               admitted: false,

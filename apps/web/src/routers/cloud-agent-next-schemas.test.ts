@@ -22,6 +22,7 @@ import {
   baseWorktreeFileNextSchema,
   cloudAgentGetAttachmentDownloadUrlSchema,
   cloudAgentGetAttachmentUploadUrlSchema,
+  cloudAgentGetAttachmentUploadUrlsSchema,
   cloudAgentRelaxedAttachmentFilenameSchema,
   baseSendMessageNextSchema,
   baseGetStackedWorkspaceSourceNextSchema,
@@ -684,6 +685,53 @@ describe('cloudAgentGetAttachmentUploadUrlSchema', () => {
       extension: 'kilo',
     });
     expect(result.success).toBe(false);
+  });
+});
+
+describe('cloudAgentGetAttachmentUploadUrlsSchema', () => {
+  const item = {
+    messageUuid: MESSAGE_UUID,
+    attachmentId: ATTACHMENT_ID,
+    contentType: 'application/pdf',
+    contentLength: 4096,
+    extension: 'pdf',
+  };
+
+  it('accepts a non-empty batch of valid items', () => {
+    const result = cloudAgentGetAttachmentUploadUrlsSchema.safeParse({
+      items: [item, { ...item, attachmentId: '00000000-0000-4000-8000-000000000002' }],
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it('rejects an empty batch', () => {
+    expect(cloudAgentGetAttachmentUploadUrlsSchema.safeParse({ items: [] }).success).toBe(false);
+  });
+
+  it('caps a batch at the per-message attachment limit', () => {
+    const items = Array.from({ length: 5 }, (_, index) => ({
+      ...item,
+      attachmentId: `00000000-0000-4000-8000-00000000000${index + 1}`,
+    }));
+    expect(cloudAgentGetAttachmentUploadUrlsSchema.safeParse({ items }).success).toBe(true);
+    expect(
+      cloudAgentGetAttachmentUploadUrlsSchema.safeParse({
+        items: [...items, { ...item, attachmentId: '00000000-0000-4000-8000-000000000006' }],
+      }).success
+    ).toBe(false);
+  });
+
+  it('keeps item validation structural so the helper returns per-item refusals', () => {
+    const result = cloudAgentGetAttachmentUploadUrlsSchema.safeParse({
+      items: [
+        item,
+        { ...item, extension: 'exe' },
+        { ...item, contentType: 'text/html' },
+        { ...item, contentLength: 20 * 1024 * 1024 + 1 },
+        { ...item, attachmentId: 'not-a-uuid' },
+      ],
+    });
+    expect(result.success).toBe(true);
   });
 });
 

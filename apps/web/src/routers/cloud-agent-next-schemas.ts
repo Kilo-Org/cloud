@@ -195,6 +195,30 @@ export const cloudAgentGetAttachmentUploadUrlSchema = z
   });
 
 /**
+ * Batch upload-presign input. The batch schema keeps each item structural only
+ * (field presence and primitive types) so one malformed, oversized, denied-
+ * extension, or active-content-type item is returned as an inline refusal by
+ * the presign helper instead of rejecting the entire request before any
+ * sibling is admitted. The helper re-validates every item with
+ * `cloudAgentGetAttachmentUploadUrlSchema`; only the batch cardinality is
+ * bounded here.
+ */
+export const cloudAgentGetAttachmentUploadUrlsSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        messageUuid: z.string(),
+        attachmentId: z.string(),
+        contentType: z.string(),
+        contentLength: z.number(),
+        extension: z.string().optional(),
+      })
+    )
+    .min(1)
+    .max(CLOUD_AGENT_ATTACHMENT_MAX_COUNT),
+});
+
+/**
  * Download-presign input. The presign helper re-validates the filename with
  * the same relaxed regex + deny-list combination so the key prefix can never
  * accept an unsafe basename. There is intentionally no org mirror — remote

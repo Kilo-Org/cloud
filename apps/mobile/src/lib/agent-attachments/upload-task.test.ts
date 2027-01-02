@@ -5,18 +5,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { trpcClient } from '@/lib/trpc';
 import { classifyUploadFailure } from './agent-attachment-types';
 import { setUploadForegroundSource } from './upload-foreground';
-import { AGENT_ATTACHMENT_UPLOAD_STALL_MS, uploadOne } from './upload-task';
+import { AGENT_ATTACHMENT_UPLOAD_STALL_MS, presignAttachments, uploadOne } from './upload-task';
 import { classifyAttachment } from './validate';
 
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
     cloudAgentNext: {
       getAttachmentUploadUrl: { mutate: vi.fn() },
+      getAttachmentUploadUrls: { mutate: vi.fn() },
       releasePendingUploads: { mutate: vi.fn() },
     },
     organizations: {
       cloudAgentNext: {
         getAttachmentUploadUrl: { mutate: vi.fn() },
+        getAttachmentUploadUrls: { mutate: vi.fn() },
         releasePendingUploads: { mutate: vi.fn() },
       },
     },
@@ -446,6 +448,47 @@ describe('uploadOne', () => {
     setUploadForegroundSource({ addEventListener: () => ({ remove: () => undefined }) });
   });
 
+  it('uses a pre-signed URL without issuing another single-file presign', async () => {
+    await uploadOne({
+      attachmentId: 'att-presigned',
+      path: 'path-presigned',
+      extension: 'pdf',
+      contentType: 'application/pdf',
+      contentLength: 100,
+      localUri: 'file:///cache/presigned.pdf',
+      presigned: { signedUrl: 'https://r2.example.com/batch-signed', key: 'batch-key.pdf' },
+      onProgress: () => undefined,
+    });
+
+    expect(trpcClient.cloudAgentNext.getAttachmentUploadUrl.mutate).not.toHaveBeenCalled();
+    expect(createUploadTaskMock).toHaveBeenCalledWith(
+      'https://r2.example.com/batch-signed',
+      expect.any(Object)
+    );
+  });
+
+  it('releases a pre-signed admitted key when cancelled before the PUT starts', async () => {
+    await expect(
+      uploadOne({
+        attachmentId: 'att-presigned-cancel',
+        path: 'path-presigned-cancel',
+        extension: 'pdf',
+        contentType: 'application/pdf',
+        contentLength: 100,
+        localUri: 'file:///cache/presigned-cancel.pdf',
+        presigned: { signedUrl: 'https://r2.example.com/batch-cancel', key: 'batch-cancel.pdf' },
+        onProgress: () => undefined,
+        isCancelled: () => true,
+      })
+    ).rejects.toThrow('Upload cancelled');
+
+    expect(trpcClient.cloudAgentNext.getAttachmentUploadUrl.mutate).not.toHaveBeenCalled();
+    expect(trpcClient.cloudAgentNext.releasePendingUploads.mutate).toHaveBeenCalledWith({
+      objectKeys: ['batch-cancel.pdf'],
+    });
+    expect(createUploadTaskMock).not.toHaveBeenCalled();
+  });
+
   it('registers no foreground listener when building the native task throws', async () => {
     // A cache-owned file can disappear between the cancel check and the task
     // construction, so `createUploadTask` may throw. This pins the registration
@@ -482,5 +525,109 @@ describe('uploadOne', () => {
 
     expect(listeners.size).toBe(0);
     setUploadForegroundSource({ addEventListener: () => ({ remove: () => undefined }) });
+  });
+});
+
+describe('presignAttachments', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('presigns multiple files with one batch mutation and no per-file mutations', async () => {
+    vi.mocked(trpcClient.cloudAgentNext.getAttachmentUploadUrls.mutate).mockResolvedValue([
+      {
+        ok: true,
+        attachmentId: 'att-1',
+        signedUrl: 'https://r2.example.com/one',
+        key: 'key-1.pdf',
+        expiresAt: '2027-01-01T00:00:00.000Z',
+      },
+      {
+        ok: false,
+        attachmentId: 'att-2',
+        error: { code: 'BAD_REQUEST', message: 'Attachment exceeds the maximum size' },
+      },
+    ]);
+
+    const results = await presignAttachments({
+      attachments: [
+        {
+          attachmentId: 'att-1',
+          path: 'path-1',
+          extension: 'pdf',
+          contentType: 'application/pdf',
+          contentLength: 100,
+        },
+        {
+          attachmentId: 'att-2',
+          path: 'path-1',
+          extension: 'pdf',
+          contentType: 'application/pdf',
+          contentLength: 200,
+        },
+      ],
+    });
+
+    const batch = vi.mocked(trpcClient.cloudAgentNext.getAttachmentUploadUrls.mutate);
+    expect(batch).toHaveBeenCalledTimes(1);
+    expect(batch).toHaveBeenCalledWith({
+      items: [
+        {
+          messageUuid: 'path-1',
+          attachmentId: 'att-1',
+          contentType: 'application/pdf',
+          contentLength: 100,
+          extension: 'pdf',
+        },
+        {
+          messageUuid: 'path-1',
+          attachmentId: 'att-2',
+          contentType: 'application/pdf',
+          contentLength: 200,
+          extension: 'pdf',
+        },
+      ],
+    });
+    expect(trpcClient.cloudAgentNext.getAttachmentUploadUrl.mutate).not.toHaveBeenCalled();
+    expect(results.map(result => result.attachmentId)).toEqual(['att-1', 'att-2']);
+    expect(results[1]).toMatchObject({
+      ok: false,
+      error: { code: 'BAD_REQUEST', message: 'Attachment exceeds the maximum size' },
+    });
+  });
+
+  it('routes an organization batch through the organization batch mutation', async () => {
+    vi.mocked(
+      trpcClient.organizations.cloudAgentNext.getAttachmentUploadUrls.mutate
+    ).mockResolvedValue([]);
+
+    await presignAttachments({
+      organizationId: 'org-1',
+      attachments: [
+        {
+          attachmentId: 'att-1',
+          path: 'path-1',
+          extension: 'pdf',
+          contentType: 'application/pdf',
+          contentLength: 100,
+        },
+      ],
+    });
+
+    expect(
+      trpcClient.organizations.cloudAgentNext.getAttachmentUploadUrls.mutate
+    ).toHaveBeenCalledWith({
+      organizationId: 'org-1',
+      items: [
+        {
+          messageUuid: 'path-1',
+          attachmentId: 'att-1',
+          contentType: 'application/pdf',
+          contentLength: 100,
+          extension: 'pdf',
+        },
+      ],
+    });
+    expect(trpcClient.cloudAgentNext.getAttachmentUploadUrls.mutate).not.toHaveBeenCalled();
   });
 });

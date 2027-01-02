@@ -37,6 +37,59 @@ export async function measureLocalSize(uri: string): Promise<number | null> {
 
 type UploadOutcome = { key: string };
 
+export type AttachmentPresignItem = {
+  attachmentId: string;
+  path: string;
+  extension: AgentAttachmentExtension;
+  contentType: AgentAttachmentMime;
+  contentLength: number;
+};
+
+export type AttachmentPresignResult =
+  | {
+      ok: true;
+      attachmentId: string;
+      signedUrl: string;
+      key: string;
+      expiresAt: string;
+    }
+  | {
+      ok: false;
+      attachmentId: string;
+      error: { code: string; message: string };
+    };
+
+/**
+ * Presign a batch of attachments in one mutation so the server admits the
+ * whole batch under a single per-user advisory-lock transaction. Each result
+ * carries its own admission outcome; a refused item never rejects its siblings.
+ */
+export function presignAttachments(args: {
+  organizationId?: string;
+  attachments: AttachmentPresignItem[];
+}): Promise<AttachmentPresignResult[]> {
+  const { organizationId, attachments } = args;
+  if (attachments.length === 0) {
+    return Promise.resolve([]);
+  }
+  const items = attachments.map(attachment => ({
+    messageUuid: attachment.path,
+    attachmentId: attachment.attachmentId,
+    contentType: attachment.contentType,
+    contentLength: attachment.contentLength,
+    extension: attachment.extension,
+  }));
+  if (organizationId) {
+    return trpcClient.organizations.cloudAgentNext.getAttachmentUploadUrls.mutate({
+      items,
+      organizationId,
+    }) as Promise<AttachmentPresignResult[]>;
+  }
+  return trpcClient.cloudAgentNext.getAttachmentUploadUrls.mutate({
+    items,
+  }) as Promise<AttachmentPresignResult[]>;
+}
+
 /**
  * How long a native upload may go without a progress event before it settles as
  * stalled. It bounds inactivity, not total time: a slow but progressing upload
@@ -151,6 +204,8 @@ export async function uploadOne(args: {
   contentType: AgentAttachmentMime;
   contentLength: number;
   localUri: string;
+  /** A pre-signed result from a batch admission, skipping the single-file presign. */
+  presigned?: { signedUrl: string; key: string };
   onProgress: (progress: number | null) => void;
   onTask?: (task: { cancel: () => void }) => void;
   onAdmitted?: (key: string) => void;
@@ -163,6 +218,7 @@ export async function uploadOne(args: {
     contentType,
     contentLength,
     localUri,
+    presigned,
     onProgress,
     onTask,
     onAdmitted,
@@ -175,12 +231,14 @@ export async function uploadOne(args: {
     contentLength,
     extension: args.extension,
   };
-  const result = organizationId
-    ? await trpcClient.organizations.cloudAgentNext.getAttachmentUploadUrl.mutate({
-        ...baseInput,
-        organizationId,
-      })
-    : await trpcClient.cloudAgentNext.getAttachmentUploadUrl.mutate(baseInput);
+  const result =
+    presigned ??
+    (organizationId
+      ? await trpcClient.organizations.cloudAgentNext.getAttachmentUploadUrl.mutate({
+          ...baseInput,
+          organizationId,
+        })
+      : await trpcClient.cloudAgentNext.getAttachmentUploadUrl.mutate(baseInput));
 
   if (isCancelled?.()) {
     // The presign already admitted a pending-ledger row for this key. Nothing

@@ -224,6 +224,9 @@ export async function startSecurityAnalysis(
   params: StartSecurityAnalysisParams
 ): Promise<StartSecurityAnalysisResult> {
   const correlationId = randomUUID();
+  // Attach the rejection handler before any early return can skip awaiting it,
+  // so a rejecting prefetch never becomes an unhandled rejection.
+  const prefetchedCreditAdmission = params.prefetchedCreditAdmission?.catch(() => undefined);
 
   const preloadedFinding = params.finding?.id === params.findingId ? params.finding : undefined;
   const finding = preloadedFinding ?? (await getSecurityFindingById(params.db, params.findingId));
@@ -301,9 +304,7 @@ export async function startSecurityAnalysis(
       );
       return triageTokenPromise;
     };
-    const prefetched = params.prefetchedCreditAdmission
-      ? await params.prefetchedCreditAdmission.catch(() => undefined)
-      : undefined;
+    const prefetched = prefetchedCreditAdmission ? await prefetchedCreditAdmission : undefined;
     // The control token is minted first because the credit admission read and
     // any cleanup interrupt authenticate with it. A prefetched pair already
     // carries both, so the fallback mints and reads only when it is absent.

@@ -1197,6 +1197,24 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     expect(readAnalysisCreditAdmission).not.toHaveBeenCalled();
   });
 
+  it('handles a rejecting prefetched admission when an early return skips credit gating', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue(undefined as never);
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      await expect(
+        startSecurityAnalysis({
+          ...createParams(false, vi.fn() as never),
+          prefetchedCreditAdmission: Promise.reject(new Error('prefetch failed')),
+        })
+      ).resolves.toEqual({ started: false, error: `Finding not found: ${finding.id}` });
+      await new Promise(resolve => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
   it('applies the credit admission before triage and session preparation', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
     vi.mocked(readAnalysisCreditAdmission).mockResolvedValue({

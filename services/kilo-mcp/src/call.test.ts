@@ -1081,6 +1081,46 @@ describe('callCatalogEndpoint', () => {
     }
   });
 
+  it('classifies non-Error DOMException abort and timeout failures', async () => {
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    });
+    class NonErrorDOMException {
+      constructor(readonly name: string) {}
+    }
+    vi.stubGlobal('DOMException', NonErrorDOMException);
+    try {
+      for (const name of ['AbortError', 'TimeoutError']) {
+        logged.length = 0;
+        const fetchImpl = vi.fn(async () => {
+          throw new NonErrorDOMException(name);
+        });
+        const error = await callCatalogEndpoint({
+          catalog: testCatalog,
+          path: 'organizations.list',
+          input: undefined,
+          auth,
+          webBaseUrl: WEB_BASE_URL,
+          fetchImpl,
+        }).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(JsonRpcFailure);
+        expect(JSON.parse(logged[0]!)).toEqual({
+          event: 'kilo_mcp.upstream_fetch.failed',
+          path: 'organizations.list',
+          kind: 'query',
+          method: 'GET',
+          aborted: true,
+          errorName: name,
+        });
+      }
+    } finally {
+      spy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('rejects a 200 response without a tRPC result body', async () => {
     const fetchImpl = vi.fn(async () => upstreamResponse({ nonsense: true }));
     await expect(

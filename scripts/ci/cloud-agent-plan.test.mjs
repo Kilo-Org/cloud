@@ -109,6 +109,38 @@ const fullRows = [
   'workers-62',
   'workers-63',
   'workers-64',
+  'workers-65',
+  'workers-66',
+  'workers-67',
+  'workers-68',
+  'workers-69',
+  'workers-70',
+  'workers-71',
+  'workers-72',
+  'workers-73',
+  'workers-74',
+  'workers-75',
+  'workers-76',
+  'workers-77',
+  'workers-78',
+  'workers-79',
+  'workers-80',
+  'workers-81',
+  'workers-82',
+  'workers-83',
+  'workers-84',
+  'workers-85',
+  'workers-86',
+  'workers-87',
+  'workers-88',
+  'workers-89',
+  'workers-90',
+  'workers-91',
+  'workers-92',
+  'workers-93',
+  'workers-94',
+  'workers-95',
+  'workers-96',
   'wrapper-process',
   'wrapper-other-1+wrapper-other-6',
   'wrapper-other-2',
@@ -494,7 +526,7 @@ test('main push selection is unchanged', () => {
 
 const plannerScript = fileURLToPath(new URL('./cloud-agent-plan.mjs', import.meta.url));
 
-test('a change only to the Cloud Agent runner script selects all 83 rows for every event', () => {
+test('a change only to the Cloud Agent runner script selects all 115 rows for every event', () => {
   const root = mkdtempSync(join(tmpdir(), 'cloud-agent-runner-filter-'));
   const scriptFile = 'scripts/ci/run-cloud-agent-parts.sh';
   try {
@@ -1123,6 +1155,38 @@ test('full expansion is unchanged', () => {
     'workers-62',
     'workers-63',
     'workers-64',
+    'workers-65',
+    'workers-66',
+    'workers-67',
+    'workers-68',
+    'workers-69',
+    'workers-70',
+    'workers-71',
+    'workers-72',
+    'workers-73',
+    'workers-74',
+    'workers-75',
+    'workers-76',
+    'workers-77',
+    'workers-78',
+    'workers-79',
+    'workers-80',
+    'workers-81',
+    'workers-82',
+    'workers-83',
+    'workers-84',
+    'workers-85',
+    'workers-86',
+    'workers-87',
+    'workers-88',
+    'workers-89',
+    'workers-90',
+    'workers-91',
+    'workers-92',
+    'workers-93',
+    'workers-94',
+    'workers-95',
+    'workers-96',
     'wrapper-process',
     'wrapper-other-1',
     'wrapper-other-2',
@@ -1138,7 +1202,7 @@ test('full expansion is unchanged', () => {
     'other-pg-3',
   ];
   assert.deepEqual([...CLOUD_AGENT_FULL_PARTS], expectedFullParts);
-  assert.equal(CLOUD_AGENT_FULL_PARTS.length, 85);
+  assert.equal(CLOUD_AGENT_FULL_PARTS.length, 117);
   assert.equal(isValidCloudAgentParts(CLOUD_AGENT_FULL_PARTS), true);
   assert.equal(isValidCloudAgentParts(['unit-1', 'unit-1']), false);
   assert.equal(isValidCloudAgentParts(['unit-1', 'not-a-part']), false);
@@ -1156,8 +1220,8 @@ test('full expansion is unchanged', () => {
     '${{ fromJSON(needs.changes.outputs.cloud_agent_next_rows) }}'
   );
   assert.equal(job.name, 'cloud-agent-next (${{ matrix.part }})');
-  assert.equal(fullRows.length, 83);
-  assert.equal(new Set(logicalPartsFromRows(fullRows)).size, 85);
+  assert.equal(fullRows.length, 115);
+  assert.equal(new Set(logicalPartsFromRows(fullRows)).size, 117);
   assert.deepEqual(
     [...new Set(logicalPartsFromRows(fullRows))].sort(),
     [...CLOUD_AGENT_FULL_PARTS].sort()
@@ -1193,7 +1257,7 @@ test('full expansion is unchanged', () => {
   for (const command of [
     'pnpm --filter cloud-agent-next typecheck:fake-llm',
     'pnpm --filter cloud-agent-next test --shard="$SHARD/8"',
-    'pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/64"',
+    'pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/${CLOUD_AGENT_WORKERS_SHARD_COUNT:-96}"',
     'pnpm --filter cloud-agent-next test:aws-runtime-bundle',
     'pnpm --filter cloud-agent-next test:aws-templates',
     'pnpm --filter cloud-agent-next test:checkers',
@@ -1237,7 +1301,7 @@ test('planner row validator rejects non-arrays, malformed rows, and duplicate lo
     ['workers-44+workers-2'],
     ['unit-1+workers-2'],
     ['workers-1+workers-2+workers-3'],
-    ['workers-65'],
+    ['workers-97'],
     ['other+unit-1'],
     ['workers-1', 'workers-1'],
     ['workers-2+workers-44', 'workers-2'],
@@ -1274,7 +1338,7 @@ test('planner row validator rejects non-arrays, malformed rows, and duplicate lo
   }
 });
 
-test('cloud-agent-next full plan exposes 83 physical rows for 85 logical obligations', () => {
+test('cloud-agent-next full plan exposes 115 physical rows for 117 logical obligations', () => {
   const plan = planCloudAgentParts({
     eventName: 'merge_group',
     baseValid: true,
@@ -1283,10 +1347,10 @@ test('cloud-agent-next full plan exposes 83 physical rows for 85 logical obligat
     affected: {},
   });
   assert.deepEqual(plan.rows, fullRows);
-  assert.equal(plan.rows.length, 83);
-  assert.deepEqual(new Set(plan.rows).size, 83);
+  assert.equal(plan.rows.length, 115);
+  assert.deepEqual(new Set(plan.rows).size, 115);
   assert.deepEqual(logicalPartsFromRows(plan.rows).sort(), [...CLOUD_AGENT_FULL_PARTS].sort());
-  assert.equal(new Set(logicalPartsFromRows(plan.rows)).size, 85);
+  assert.equal(new Set(logicalPartsFromRows(plan.rows)).size, 117);
 });
 
 test('partial cloud-agent-next selections never widen a pair partner', () => {
@@ -1456,7 +1520,7 @@ test('Cloud Agent planner command line validates CLOUD_AGENT_LANES and selects l
   }
 });
 
-test('full planner CLI emits 83 physical rows covering 85 logical obligations', () => {
+test('full planner CLI emits 115 physical rows covering 117 logical obligations', () => {
   const result = spawnSync(process.execPath, [plannerScript], {
     input: '{}',
     encoding: 'utf8',
@@ -1477,13 +1541,13 @@ test('full planner CLI emits 83 physical rows covering 85 logical obligations', 
   );
   const parts = JSON.parse(outputs.parts);
   const rows = JSON.parse(outputs.rows);
-  assert.equal(parts.length, 85);
-  assert.equal(rows.length, 83);
+  assert.equal(parts.length, 117);
+  assert.equal(rows.length, 115);
   assert.deepEqual(rows, fullRows);
-  assert.equal(new Set(rows).size, 83);
+  assert.equal(new Set(rows).size, 115);
   const logical = logicalPartsFromRows(rows);
-  assert.equal(logical.length, 85);
-  assert.equal(new Set(logical).size, 85);
+  assert.equal(logical.length, 117);
+  assert.equal(new Set(logical).size, 117);
   assert.deepEqual([...logical].sort(), [...CLOUD_AGENT_FULL_PARTS].sort());
 });
 
@@ -1645,7 +1709,7 @@ function lanedRunnerFixture(t) {
     join(bin, 'pnpm'),
     [
       '#!/bin/sh',
-      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/64.*/\\1/p\')',
+      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/96.*/\\1/p\')',
       'if [ "${STUB_IGNORE_TERM:-}" = "1" ]; then trap \'echo tick >> "$STUB_DIR/term-seen-$shard"\' TERM; fi',
       'echo $$ > "$STUB_DIR/pid-$shard"',
       'echo "start $(date +%s%N) suffix=$CLOUD_AGENT_VITE_CACHE_SUFFIX tmpdir=$TMPDIR" >> "$STUB_DIR/log-$shard"',
@@ -1871,7 +1935,7 @@ function multiPartLanedRunnerFixture(t) {
     join(bin, 'pnpm'),
     [
       '#!/bin/sh',
-      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/64.*/\\1/p\')',
+      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/96.*/\\1/p\')',
       'echo $$ > "$STUB_DIR/pid-$shard"',
       'echo "start $(date +%s%N) suffix=$CLOUD_AGENT_VITE_CACHE_SUFFIX tmpdir=$TMPDIR" >> "$STUB_DIR/log-$shard"',
       'case "$shard" in 2) other=12 ;; 12) other=2 ;; *) other="" ;; esac',
@@ -1974,7 +2038,7 @@ function sequentialRunnerFixture(t) {
     join(bin, 'pnpm'),
     [
       '#!/bin/sh',
-      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/64.*/\\1/p\')',
+      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/96.*/\\1/p\')',
       'echo "start $(date +%s%N) suffix=${CLOUD_AGENT_VITE_CACHE_SUFFIX}" >> "$STUB_DIR/log-$shard"',
       'sleep "${STUB_SLEEP:-0.1}"',
       'echo "end $(date +%s%N)" >> "$STUB_DIR/log-$shard"',
@@ -2190,7 +2254,7 @@ test('partial lane completion keeps one result row per logical part on cancellat
     join(bin, 'pnpm'),
     [
       '#!/bin/sh',
-      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/64.*/\\1/p\')',
+      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/96.*/\\1/p\')',
       'echo $$ > "$STUB_DIR/pid-$shard"',
       'echo "start $(date +%s%N)" >> "$STUB_DIR/log-$shard"',
       'if [ "$shard" = "1" ]; then echo "end $(date +%s%N)" >> "$STUB_DIR/log-$shard"; exit 0; fi',

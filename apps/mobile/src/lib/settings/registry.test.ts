@@ -24,7 +24,11 @@ import { i18n } from '@/i18n';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { AccountChangedError } from '@/lib/hooks/account-save-chain';
-import { nextMutationGeneration } from '@/lib/hooks/mutation-generations';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
+import { runNotificationPreferencesWrite } from '@/lib/hooks/notification-preferences-write';
 
 import { NOTIFICATION_PREFERENCES_QUERY_KEY, updateNotificationPreferences } from './bindings';
 import { GUARDED_CHANGES, guardedChangeFor } from './confirm';
@@ -434,6 +438,46 @@ describe('notification preference cache writes', () => {
     expect(queryClientMock.getQueryData(NOTIFICATION_PREFERENCES_QUERY_KEY)).toMatchObject({
       notificationPreviews: 'generic',
     });
+  });
+
+  it('serializes a screen-style write behind a settings write on the shared queue', async () => {
+    await Effect.runPromise(settingsService().read('notifications.agentAttention'));
+    const deferred = Promise.withResolvers<Record<string, unknown>>();
+    notificationMutation.mutate.mockImplementationOnce(() => deferred.promise);
+
+    const settingsWrite = updateNotificationPreferences({ notificationPreviews: 'full' });
+    await vi.waitFor(() => {
+      expect(notificationMutation.mutate).toHaveBeenCalledTimes(1);
+    });
+    let screenGeneration = 0;
+    const screenWrite = runNotificationPreferencesWrite(
+      NOTIFICATION_PREFERENCES_QUERY_KEY,
+      stamp => {
+        screenGeneration = stamp.generation;
+        return notificationMutation.mutate({ notificationPreviews: 'generic' });
+      }
+    );
+    await Promise.resolve();
+    expect(notificationMutation.mutate).toHaveBeenCalledTimes(1);
+
+    deferred.resolve({
+      agentAttention: false,
+      agentUpdates: true,
+      sessionStatus: true,
+      balanceAlerts: true,
+      securityFindings: true,
+      spendAlerts: true,
+      agentPushEnabled: true,
+      notificationPreviews: 'full',
+    });
+    await Promise.all([settingsWrite, screenWrite]);
+
+    expect(notificationMutation.mutate).toHaveBeenNthCalledWith(2, {
+      notificationPreviews: 'generic',
+    });
+    expect(
+      isLatestMutationGeneration(hashKey(NOTIFICATION_PREFERENCES_QUERY_KEY), screenGeneration)
+    ).toBe(true);
   });
 
   it('invalidates when another writer advances the generation while a write is in flight', async () => {

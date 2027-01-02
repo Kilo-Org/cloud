@@ -268,6 +268,12 @@ type FakeCloudflare = {
   deleteStatusFor: Map<string, number>;
   /** Deletes wait until the returned function is called. */
   holdDeletes: () => () => void;
+  /**
+   * Token list calls wait until their returned function is called. Each call to `holdLists`
+   * queues one gate for the next list call, so several pages can be held in order; releasing a
+   * queued gate resolves it in place without shifting later gates.
+   */
+  holdLists: () => () => void;
   setListStatus: (status: number) => void;
   setScriptsStatus: (status: number) => void;
   /** Answers every route list with this status. */
@@ -311,6 +317,8 @@ function installFakes(github: TestProvider): FakeCloudflare {
   let credentialPresent = true;
   const deleteStatusFor = new Map<string, number>();
   let deleteGate: Promise<void> | null = null;
+  type ListGate = { promise: Promise<void>; resolve: () => void; released: boolean };
+  const listGates: ListGate[] = [];
   let serial = 0;
   const issuer = providerFetch([github]).fetch;
   const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -416,6 +424,8 @@ function installFakes(github: TestProvider): FakeCloudflare {
       return Response.json({ success: true, result: { id } });
     }
     if (method === 'GET' && path === tokensPath) {
+      const gate = listGates.shift();
+      if (gate !== undefined) await gate.promise;
       if (listStatus !== 200) return new Response('refused', { status: listStatus });
       const page = Number(url.searchParams.get('page'));
       const perPage = Number(url.searchParams.get('per_page'));
@@ -487,6 +497,16 @@ function installFakes(github: TestProvider): FakeCloudflare {
       deleteGate = promise;
       return () => {
         deleteGate = null;
+        resolve();
+      };
+    },
+    holdLists: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const gate: ListGate = { promise, resolve, released: false };
+      listGates.push(gate);
+      return () => {
+        if (gate.released) return;
+        gate.released = true;
         resolve();
       };
     },
@@ -784,11 +804,15 @@ async function sweepRetries(): Promise<SweepRetryRow[]> {
   );
 }
 
-async function sweepState(): Promise<{ next_sweep_at: number; page: number | null }> {
+async function sweepState(): Promise<{
+  next_sweep_at: number;
+  page: number | null;
+  pending_sweep_at: number | null;
+}> {
   return await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
     state.storage.sql
-      .exec<{ next_sweep_at: number; page: number | null }>(
-        'SELECT next_sweep_at, page FROM deploy_token_sweep'
+      .exec<{ next_sweep_at: number; page: number | null; pending_sweep_at: number | null }>(
+        'SELECT next_sweep_at, page, pending_sweep_at FROM deploy_token_sweep'
       )
       .one()
   );

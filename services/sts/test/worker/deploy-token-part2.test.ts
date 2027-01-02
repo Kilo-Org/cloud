@@ -3616,12 +3616,13 @@ describe('deploy token lifecycle indexes', () => {
     }
 
     // Downgrade the stored migration bookkeeping to the pre-index version: the next cold start
-    // runs migration 0002 once and recreates the indexes.
+    // runs migrations 0002 and 0003 once, recreating the indexes and the sweep column.
     await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
       state.storage.sql.exec(
-        'DELETE FROM __drizzle_migrations WHERE created_at = (SELECT max(created_at) FROM __drizzle_migrations)'
+        'DELETE FROM __drizzle_migrations WHERE created_at IN (SELECT created_at FROM __drizzle_migrations ORDER BY created_at DESC LIMIT 2)'
       );
-      state.storage.kv.put('schema-version', (schemaVersion as number) - 1);
+      state.storage.sql.exec('ALTER TABLE deploy_token_sweep DROP COLUMN pending_sweep_at');
+      state.storage.kv.put('schema-version', (schemaVersion as number) - 2);
     });
     await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
       state.abort('test migrate restart')

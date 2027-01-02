@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   CATALOG_FETCH_TIMEOUT_MS,
+  cappedSearchResults,
   callCatalogEndpoint,
   executeProtectedCall,
   fetchCatalogCall,
@@ -10,6 +11,7 @@ import {
   requestProtectedCall,
   serializeWithCap,
   TRUNCATION_MARKER,
+  utf8ByteLength,
 } from './call';
 import {
   JsonRpcFailure,
@@ -17,6 +19,7 @@ import {
   type ForwardedAuth,
   type OtpSubmitOutcome,
   type ProtectedRequestsApi,
+  type SearchResult,
 } from './types';
 
 /** Inline test catalog (no committed fixture; tests never depend on catalog drift). */
@@ -1815,6 +1818,242 @@ describe('serializeWithCap', () => {
     expect(parsed._truncation.returnedCount).toBe(parsed.data.length);
     expect(parsed._truncation.returnedCount).toBeGreaterThan(0);
     expect(parsed._truncation.returnedCount).toBeLessThan(300);
+  });
+
+  it('matches TextEncoder byte lengths at the cap boundary', () => {
+    const samples = [
+      'ascii-'.repeat(100),
+      'é'.repeat(500),
+      '漢字'.repeat(200),
+      '😀'.repeat(200),
+      'lone-high-\uD800-end',
+      'lone-low-\uDC00-end',
+      'reversed-\uDC00\uD800-end',
+    ];
+    for (const sample of samples) {
+      expect(utf8ByteLength(sample)).toBe(new TextEncoder().encode(sample).byteLength);
+      const payload = { sample };
+      const full = JSON.stringify(payload);
+      const cap = new TextEncoder().encode(full).byteLength;
+      expect(serializeWithCap(payload, cap)).toEqual({ text: full, truncated: false });
+      const over = serializeWithCap(payload, cap - 1);
+      expect(over.truncated).toBe(true);
+      expect(new TextEncoder().encode(over.text).byteLength).toBeLessThanOrEqual(cap - 1);
+    }
+  });
+
+  it('never splits multi-byte code points at the cut', () => {
+    const payload = { blob: 'a😀é漢'.repeat(3000) };
+    for (const cap of [64, 65, 66, 79, 80, 81, MAX_RESULT_BYTES]) {
+      const { text } = serializeWithCap(payload, cap);
+      expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(cap);
+      expect(text).not.toContain('\uFFFD');
+      expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(text)).toBe(false);
+    }
+  });
+
+  it('serializes each array item once and bounds encoding work', () => {
+    const serializedCounts: number[] = [];
+    const items = Array.from({ length: 200 }, (_, index) => {
+      const item: Record<string, unknown> = {
+        id: index,
+        description: 'x'.repeat(80),
+      };
+      Object.defineProperty(item, 'toJSON', {
+        enumerable: false,
+        value() {
+          serializedCounts[index] = (serializedCounts[index] ?? 0) + 1;
+          return this;
+        },
+      });
+      return item;
+    });
+    const encodeSpy = vi.spyOn(TextEncoder.prototype, 'encode');
+    let outcome: ReturnType<typeof serializeWithCap> | null = null;
+    let encodedBytes = 0;
+    try {
+      outcome = serializeWithCap({
+        data: items,
+        cloudAgentModelAvailable: true,
+        totalCount: 9999,
+        nextCursor: 'cursor-after-200',
+        hasMore: true,
+      });
+      encodedBytes = encodeSpy.mock.results.reduce((sum, result) => {
+        if (result.type !== 'return') return sum;
+        return sum + (result.value as Uint8Array).byteLength;
+      }, 0);
+    } finally {
+      encodeSpy.mockRestore();
+    }
+    if (outcome === null) throw new Error('array capping did not return a result');
+
+    expect(serializedCounts.every(count => count <= 1)).toBe(true);
+    expect(serializedCounts.some(count => count === 1)).toBe(true);
+    expect(encodedBytes).toBeLessThanOrEqual(MAX_RESULT_BYTES);
+    const parsed = JSON.parse(outcome.text) as {
+      data: Array<{ id: number }>;
+      cloudAgentModelAvailable: boolean;
+      totalCount: number;
+      nextCursor?: string;
+      hasMore?: boolean;
+      _truncation: {
+        truncated: boolean;
+        field: string;
+        totalCount: number;
+        returnedCount: number;
+        message: string;
+      };
+    };
+    expect(parsed.cloudAgentModelAvailable).toBe(true);
+    expect(parsed.totalCount).toBe(9999);
+    expect(parsed.nextCursor).toBeUndefined();
+    expect(parsed.hasMore).toBeUndefined();
+    expect(parsed.data.length).toBe(parsed._truncation.returnedCount);
+    expect(parsed._truncation.totalCount).toBe(200);
+    expect(parsed._truncation.returnedCount).toBeGreaterThan(0);
+    const nextKept = parsed.data.length + 1;
+    const nextPayload = {
+      cloudAgentModelAvailable: true,
+      totalCount: 9999,
+      data: items.slice(0, nextKept),
+      _truncation: {
+        truncated: true,
+        field: 'data',
+        totalCount: 200,
+        returnedCount: nextKept,
+        message: `Truncated "data" from 200 items to ${nextKept} to stay within the ${MAX_RESULT_BYTES}-byte tool-result cap. Pass a smaller limit or filter parameters if the endpoint supports them.`,
+      },
+    };
+    expect(new TextEncoder().encode(JSON.stringify(nextPayload)).byteLength).toBeGreaterThan(
+      MAX_RESULT_BYTES
+    );
+  });
+
+  it('serializes top-level array items once when truncating', () => {
+    const serializedCounts: number[] = [];
+    const items = Array.from({ length: 200 }, (_, index) => {
+      const item: Record<string, unknown> = { id: index, description: 'y'.repeat(100) };
+      Object.defineProperty(item, 'toJSON', {
+        enumerable: false,
+        value() {
+          serializedCounts[index] = (serializedCounts[index] ?? 0) + 1;
+          return this;
+        },
+      });
+      return item;
+    });
+    const encodeSpy = vi.spyOn(TextEncoder.prototype, 'encode');
+    let outcome: ReturnType<typeof serializeWithCap> | null = null;
+    let encodedBytes = 0;
+    try {
+      outcome = serializeWithCap(items);
+      encodedBytes = encodeSpy.mock.results.reduce((sum, result) => {
+        if (result.type !== 'return') return sum;
+        return sum + (result.value as Uint8Array).byteLength;
+      }, 0);
+    } finally {
+      encodeSpy.mockRestore();
+    }
+    if (outcome === null) throw new Error('array capping did not return a result');
+
+    expect(serializedCounts.every(count => count <= 1)).toBe(true);
+    expect(serializedCounts.some(count => count === 1)).toBe(true);
+    expect(encodedBytes).toBeLessThanOrEqual(MAX_RESULT_BYTES);
+    const parsed = JSON.parse(outcome.text) as {
+      items: Array<{ id: number }>;
+      truncated: boolean;
+      totalCount: number;
+      returnedCount: number;
+      message: string;
+    };
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.totalCount).toBe(200);
+    expect(parsed.returnedCount).toBe(parsed.items.length);
+    expect(parsed.returnedCount).toBeGreaterThan(0);
+    expect(parsed.returnedCount).toBeLessThan(200);
+  });
+
+  it('handles empty arrays, caps below the envelope, and an oversized first item', () => {
+    expect(serializeWithCap([])).toEqual({ text: '[]', truncated: false });
+
+    const tinyCap = serializeWithCap([{ id: 1, blob: 'x'.repeat(120) }], 100);
+    expect(tinyCap.truncated).toBe(true);
+    expect(tinyCap.text.endsWith(TRUNCATION_MARKER)).toBe(true);
+    expect(new TextEncoder().encode(tinyCap.text).byteLength).toBeLessThanOrEqual(100);
+
+    const hugeFirst = serializeWithCap([{ blob: 'x'.repeat(2000) }], 512);
+    expect(hugeFirst.truncated).toBe(true);
+    expect(new TextEncoder().encode(hugeFirst.text).byteLength).toBeLessThanOrEqual(512);
+    const parsed = JSON.parse(hugeFirst.text) as {
+      items: unknown[];
+      truncated: boolean;
+      totalCount: number;
+      returnedCount: number;
+    };
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.items).toEqual([]);
+    expect(parsed.returnedCount).toBe(0);
+    expect(parsed.totalCount).toBe(1);
+  });
+});
+
+describe('cappedSearchResults', () => {
+  const makeResults = (count: number, filler: number): SearchResult[] =>
+    Array.from({ length: count }, (_, index) => ({
+      path: `blob.${String(index).padStart(2, '0')}`,
+      kind: 'query' as const,
+      summary: 'Get the stored blob.',
+      tags: ['blob'],
+      score: 1,
+      inputSchema: {
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
+        type: 'object',
+        properties: { blob: { type: 'string', examples: ['z'.repeat(filler)] } },
+      },
+    }));
+
+  it('keeps empty results under the cap unchanged', () => {
+    expect(cappedSearchResults([])).toEqual({
+      text: '{"results":[]}',
+      truncated: false,
+      payload: { results: [] },
+    });
+  });
+
+  it('keeps a single oversized result bounded as valid JSON with no items', () => {
+    const results = makeResults(1, MAX_RESULT_BYTES);
+    const serializedCounts = [0];
+    Object.defineProperty(results[0], 'toJSON', {
+      enumerable: false,
+      value() {
+        serializedCounts[0] = (serializedCounts[0] ?? 0) + 1;
+        return this;
+      },
+    });
+    const encodeSpy = vi.spyOn(TextEncoder.prototype, 'encode');
+    let outcome: ReturnType<typeof cappedSearchResults> | null = null;
+    let encodedBytes = 0;
+    try {
+      outcome = cappedSearchResults(results);
+      encodedBytes = encodeSpy.mock.results.reduce((sum, result) => {
+        if (result.type !== 'return') return sum;
+        return sum + (result.value as Uint8Array).byteLength;
+      }, 0);
+    } finally {
+      encodeSpy.mockRestore();
+    }
+    if (outcome === null) throw new Error('search capping did not return a result');
+
+    expect(serializedCounts[0]).toBe(1);
+    expect(encodedBytes).toBeLessThanOrEqual(MAX_RESULT_BYTES);
+    expect(outcome.truncated).toBe(true);
+    expect(new TextEncoder().encode(outcome.text).byteLength).toBeLessThanOrEqual(MAX_RESULT_BYTES);
+    const parsed = JSON.parse(outcome.text) as { results: SearchResult[]; truncated: boolean };
+    expect(parsed.results).toEqual([]);
+    expect(parsed.truncated).toBe(true);
+    expect(outcome.payload).toEqual(parsed);
+    expect(outcome.text).toBe(JSON.stringify(outcome.payload));
   });
 });
 

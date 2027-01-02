@@ -1597,7 +1597,7 @@ describe('tools/call search', () => {
     expect(payload.results.length).toBeGreaterThan(0);
   });
 
-  it('caps an over-cap search with bounded serialization probes and no per-call encoder', () => {
+  it('caps an over-cap search while serializing each hit once and bounding encoding work', () => {
     const filler = 'z'.repeat(800);
     const results: SearchResult[] = Array.from({ length: 50 }, (_, index) => ({
       path: `blob.${String(index).padStart(2, '0')}`,
@@ -1611,6 +1611,16 @@ describe('tools/call search', () => {
         properties: { blob: { type: 'string', examples: [filler] } },
       },
     }));
+    const serializedCounts = new Array<number>(results.length).fill(0);
+    results.forEach((hit, index) => {
+      Object.defineProperty(hit, 'toJSON', {
+        enumerable: false,
+        value() {
+          serializedCounts[index] = (serializedCounts[index] ?? 0) + 1;
+          return this;
+        },
+      });
+    });
 
     const globalScope = globalThis as unknown as { TextEncoder: typeof TextEncoder };
     const OriginalTextEncoder = globalScope.TextEncoder;
@@ -1622,18 +1632,26 @@ describe('tools/call search', () => {
       }
     }
     globalScope.TextEncoder = CountingTextEncoder;
-    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const encodeSpy = vi.spyOn(OriginalTextEncoder.prototype, 'encode');
     let capped: ReturnType<typeof cappedSearchResults> | null = null;
-    let stringifyCalls = 0;
+    let serializedDuringCall: number[] = [];
+    let encodedBytes = 0;
     try {
       capped = cappedSearchResults(results);
-      stringifyCalls = stringifySpy.mock.calls.length;
+      serializedDuringCall = [...serializedCounts];
+      encodedBytes = encodeSpy.mock.results.reduce((sum, result) => {
+        if (result.type !== 'return') return sum;
+        return sum + (result.value as Uint8Array).byteLength;
+      }, 0);
     } finally {
-      stringifySpy.mockRestore();
+      encodeSpy.mockRestore();
       globalScope.TextEncoder = OriginalTextEncoder;
     }
     if (capped === null) throw new Error('search capping did not return a result');
 
+    expect(serializedDuringCall.every(count => count <= 1)).toBe(true);
+    expect(serializedDuringCall.some(count => count === 1)).toBe(true);
+    expect(encodedBytes).toBeLessThanOrEqual(MAX_RESULT_BYTES);
     expect(capped.truncated).toBe(true);
     const payload = capped.payload as {
       results: SearchResult[];
@@ -1660,9 +1678,6 @@ describe('tools/call search', () => {
     expect(encoder.encode(JSON.stringify(nextPayload)).byteLength).toBeGreaterThan(
       MAX_RESULT_BYTES
     );
-
-    // One full-payload probe plus a binary search over the remaining prefixes.
-    expect(stringifyCalls).toBeLessThanOrEqual(1 + Math.ceil(Math.log2(results.length)));
     expect(encoderConstructions).toBe(0);
   });
 });

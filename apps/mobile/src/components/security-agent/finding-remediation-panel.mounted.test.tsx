@@ -15,7 +15,7 @@ import { AnalysisRerunAction } from '@/components/security-agent/analysis-rerun-
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as SecurityAgentModule from '@kilocode/app-shared/security-agent';
 
@@ -149,6 +149,8 @@ function analysisFixture(overrides: Record<string, unknown> = {}): SecurityAnaly
   } as unknown as SecurityAnalysis;
 }
 
+const mountedRenderers: R[] = [];
+
 function renderPanel(
   analysis: SecurityAnalysis | undefined,
   props: Partial<ComponentProps<typeof FindingRemediationPanel>> = {}
@@ -174,8 +176,17 @@ function renderPanel(
   if (!r) {
     throw new Error('renderer was not created');
   }
+  mountedRenderers.push(r);
   return r;
 }
+
+afterEach(() => {
+  for (const renderer of mountedRenderers.splice(0)) {
+    act(() => {
+      renderer.unmount();
+    });
+  }
+});
 
 function pressButtons(r: R): void {
   act(() => {

@@ -193,15 +193,22 @@ export function BlockedPeopleScreen() {
     return { authEpoch, stale: stillStale };
   };
 
-  const unblockOptions = trpc.moderation.unblockUser.mutationOptions({
-    onMutate: input => {
+  const revealMutationCallbacks = <TInput extends { githubLogin: string }>(
+    field: 'blockedLogins' | 'mutedLogins',
+    successKey: 'profile.blockedPeople.unblocked' | 'profile.blockedPeople.unmuted'
+  ) => ({
+    onMutate: (input: TInput) => {
       const authEpoch = ensureMutationEpoch(input);
       if (!isCurrentMutationEpoch(authEpoch)) {
         return undefined;
       }
       return prepareReveal(authEpoch);
     },
-    onSuccess: async (_result, input, context) => {
+    onSuccess: async (
+      _result: unknown,
+      input: TInput,
+      context: { authEpoch: number; stale: boolean } | undefined
+    ) => {
       if (context && isCurrentMutationEpoch(context.authEpoch)) {
         const needsReconcile =
           context.stale || isHiddenListStale() || isListReconciling(queryClient, listHash);
@@ -214,21 +221,26 @@ export function BlockedPeopleScreen() {
               reconcileHiddenList();
             } else {
               const login = input.githubLogin.toLowerCase();
-              applyHiddenListUpdate(data => ({
-                ...data,
-                blockedLogins: data.blockedLogins.filter(
-                  blocked => blocked.toLowerCase() !== login
-                ),
-              }));
+              applyHiddenListUpdate(data => {
+                const logins = data[field];
+                const remaining = logins.filter(entry => entry.toLowerCase() !== login);
+                return field === 'blockedLogins'
+                  ? { ...data, blockedLogins: remaining }
+                  : { ...data, mutedLogins: remaining };
+              });
             }
           }
         }
       }
       if (context && isCurrentMutationEpoch(context.authEpoch)) {
-        announcingToast.success(t('profile.blockedPeople.unblocked', { login: input.githubLogin }));
+        announcingToast.success(t(successKey, { login: input.githubLogin }));
       }
     },
-    onError: (error, _input, context) => {
+    onError: (
+      error: { message: string },
+      _input: TInput,
+      context: { authEpoch: number; stale: boolean } | undefined
+    ) => {
       if (context && isCurrentMutationEpoch(context.authEpoch)) {
         if (context.stale || isListReconciling(queryClient, listHash)) {
           reconcileHiddenList();
@@ -237,6 +249,10 @@ export function BlockedPeopleScreen() {
       }
     },
   });
+
+  const unblockOptions = trpc.moderation.unblockUser.mutationOptions(
+    revealMutationCallbacks('blockedLogins', 'profile.blockedPeople.unblocked')
+  );
 
   const unblock = useMutation({
     ...unblockOptions,
@@ -244,48 +260,9 @@ export function BlockedPeopleScreen() {
       withMutationAuthFence(input, context, { mutationFn: unblockOptions.mutationFn }),
   });
 
-  const unmuteOptions = trpc.moderation.unmuteUser.mutationOptions({
-    onMutate: input => {
-      const authEpoch = ensureMutationEpoch(input);
-      if (!isCurrentMutationEpoch(authEpoch)) {
-        return undefined;
-      }
-      return prepareReveal(authEpoch);
-    },
-    onSuccess: async (_result, input, context) => {
-      if (context && isCurrentMutationEpoch(context.authEpoch)) {
-        const needsReconcile =
-          context.stale || isHiddenListStale() || isListReconciling(queryClient, listHash);
-        if (needsReconcile) {
-          reconcileHiddenList();
-        } else {
-          await queryClient.cancelQueries({ queryKey: listKey });
-          if (isCurrentMutationEpoch(context.authEpoch)) {
-            if (isHiddenListStale() || isListReconciling(queryClient, listHash)) {
-              reconcileHiddenList();
-            } else {
-              const login = input.githubLogin.toLowerCase();
-              applyHiddenListUpdate(data => ({
-                ...data,
-                mutedLogins: data.mutedLogins.filter(muted => muted.toLowerCase() !== login),
-              }));
-            }
-          }
-        }
-      }
-      if (context && isCurrentMutationEpoch(context.authEpoch)) {
-        announcingToast.success(t('profile.blockedPeople.unmuted', { login: input.githubLogin }));
-      }
-    },
-    onError: (error, _input, context) => {
-      if (context && isCurrentMutationEpoch(context.authEpoch)) {
-        if (context.stale || isListReconciling(queryClient, listHash)) {
-          reconcileHiddenList();
-        }
-        toast.error(error.message);
-      }
-    },
-  });
+  const unmuteOptions = trpc.moderation.unmuteUser.mutationOptions(
+    revealMutationCallbacks('mutedLogins', 'profile.blockedPeople.unmuted')
+  );
 
   const unmute = useMutation({
     ...unmuteOptions,

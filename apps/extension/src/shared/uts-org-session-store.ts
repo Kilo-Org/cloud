@@ -5,8 +5,9 @@ import { z } from 'zod';
 import { createIdbConnectionPool } from './uts-idb-pool';
 import {
   cachedChangeChannel,
-  readAllStoreRecords,
+  prefixedKeyRange,
   readStoreRecord,
+  readStoreRecordsInRange,
   utsKeysSchema,
   withReadWriteStore,
   writeStoreRecord,
@@ -208,7 +209,12 @@ export function listRetiringOrgSessions(
   identity: OrgRecordIdentity
 ): Promise<readonly { key: string; record: Extract<OrgSessionRecord, { kind: 'revoking' }> }[]> {
   return storePool.withStore(environment, async database => {
-    const { keys, values } = await readAllStoreRecords(database, objectStore);
+    // A revoking record can live at either the live grant key or a `:revoking:` key.
+    const { keys, values } = await readStoreRecordsInRange(
+      database,
+      objectStore,
+      prefixedKeyRange(orgRecordKey(identity.accountId, identity.organizationId))
+    );
     const found: { key: string; record: Extract<OrgSessionRecord, { kind: 'revoking' }> }[] = [];
     for (const [index, key] of keys.entries()) {
       const record = recordSchema.safeParse(values[index]);
@@ -241,7 +247,11 @@ export function listOrgSessions(
   accountId: string
 ): Promise<readonly KeyedOrgSession[]> {
   return storePool.withStore(environment, async database => {
-    const { keys, values } = await readAllStoreRecords(database, objectStore);
+    const { keys, values } = await readStoreRecordsInRange(
+      database,
+      objectStore,
+      prefixedKeyRange(`${accountId}:`)
+    );
     const entryAt = (key: IDBValidKey, index: number): KeyedOrgSession | undefined => {
       const parsed = recordSchema.safeParse(values[index]);
       if (!parsed.success) {

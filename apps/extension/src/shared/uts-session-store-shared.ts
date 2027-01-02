@@ -50,9 +50,10 @@ export function readStoreRecord(
   );
 }
 
-export function readAllStoreRecords(
+export function readStoreRecordsInRange(
   database: IDBDatabase,
-  objectStore: string
+  objectStore: string,
+  query: IDBKeyRange
 ): Promise<{ keys: IDBValidKey[]; values: unknown[] }> {
   const { promise, resolve, reject } = Promise.withResolvers<{
     keys: IDBValidKey[];
@@ -60,8 +61,8 @@ export function readAllStoreRecords(
   }>();
   const transaction = database.transaction(objectStore);
   const store = transaction.objectStore(objectStore);
-  const keysRequest = store.getAllKeys();
-  const valuesRequest = store.getAll();
+  const keysRequest = store.getAllKeys(query);
+  const valuesRequest = store.getAll(query);
   transaction.addEventListener(
     'complete',
     () => {
@@ -77,6 +78,20 @@ export function readAllStoreRecords(
     { once: true }
   );
   return promise;
+}
+
+/** Bounds every string key that starts with `prefix`. */
+export function prefixedKeyRange(prefix: string): IDBKeyRange {
+  let end = prefix.length;
+  while (end > 0 && prefix.charCodeAt(end - 1) === 0xffff) {
+    end--;
+  }
+  if (end === 0) {
+    return IDBKeyRange.lowerBound(prefix);
+  }
+  const last = prefix.charCodeAt(end - 1);
+  const upper = `${prefix.slice(0, end - 1)}${String.fromCharCode(last + 1)}`;
+  return IDBKeyRange.bound(prefix, upper, false, true);
 }
 
 // eslint-disable-next-line max-params -- database, store, operation and abort signal are separate boundary inputs

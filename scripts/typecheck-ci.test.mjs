@@ -7009,7 +7009,7 @@ test('matrix limits apply in the full mode only', () => {
     'typecheck-groups': 4,
     'lint-groups': 4,
     'test-scripts': 4,
-    'test-scripts-db': 4,
+    'test-scripts-db': 5,
     'uts-postgres': 6,
   };
   const matrices = Object.keys(ciJobs).filter(name => ciJobs[name].strategy);

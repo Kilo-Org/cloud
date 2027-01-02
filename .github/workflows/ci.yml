@@ -1491,7 +1491,7 @@ jobs:
     name: test-scripts-db (${{ matrix.suite }})
     strategy:
       fail-fast: false
-      max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 4 || 256 }}
+      max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 5 || 256 }}
       matrix:
         suite: ${{ fromJSON(needs.changes.outputs.test_scripts_db_suites) }}
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404-arm' }}

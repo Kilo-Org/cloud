@@ -5,7 +5,7 @@ import {
   OpenRouterClientCatalogModelSchema,
 } from '@kilocode/app-shared/model-variants';
 import { z } from 'zod';
-import type { FetchLike } from './kilo-api-url';
+import { withOrganizationHeader, type FetchLike } from './kilo-api-url';
 export {
   fetchKiloGatewayChatCompletionStream,
   KiloGatewayHttpError,
@@ -84,16 +84,6 @@ const organizationSchema = z.object({
 const organizationsResponseSchema = z.object({
   organizations: z.array(z.unknown()),
 });
-
-const organizationHeaderName = 'x-kilocode-organizationid';
-
-const withOrganizationHeader = (
-  headers: Record<string, string>,
-  organizationId: string | undefined
-): Record<string, string> =>
-  organizationId === undefined || organizationId === ''
-    ? headers
-    : { ...headers, [organizationHeaderName]: organizationId };
 
 const compareModelOptions = (
   left: ParsedGatewayModelOption,

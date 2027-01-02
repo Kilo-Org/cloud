@@ -5,7 +5,7 @@
  * Worker, and web app all consume the same ordered status lists without pulling
  * in app logic.
  */
-import { timestampMs } from './utils';
+import { timestampMs } from './timestamps';
 
 export const USER_DATA_EXPORT_STATUSES = [
   'queued',

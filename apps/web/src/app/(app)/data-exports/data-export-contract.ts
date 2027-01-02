@@ -3,6 +3,7 @@
  * router. The explicit status union keeps UI behavior easy to review.
  */
 
+import { timestampMs } from '@kilocode/app-shared/utils';
 import {
   getUserDataExportDisplayStatus,
   isActiveUserDataExportStatus,
@@ -168,8 +169,8 @@ export function getNextExportExpiryDelayMs(
   let nextExpiry: number | null = null;
   for (const record of records) {
     if (record.status !== 'ready' || record.expiresAt === null) continue;
-    const expiresAt = Date.parse(record.expiresAt);
-    if (!Number.isFinite(expiresAt) || expiresAt <= now) continue;
+    const expiresAt = timestampMs(record.expiresAt);
+    if (expiresAt === null || expiresAt <= now) continue;
     if (nextExpiry === null || expiresAt < nextExpiry) nextExpiry = expiresAt;
   }
   if (nextExpiry === null) return null;

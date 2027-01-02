@@ -300,4 +300,20 @@ describe('targeted status polling helpers', () => {
       )
     ).toBe(2_147_483_647);
   });
+
+  it('reads PostgreSQL expiry timestamps through the shared parser', () => {
+    const now = Date.parse('2026-08-05T12:00:00.000Z');
+    expect(
+      getNextExportExpiryDelayMs(
+        [makeUserExport({ status: 'ready', expiresAt: '2026-08-05 12:00:04+00' })],
+        now
+      )
+    ).toBe(4_000);
+    expect(
+      getNextExportExpiryDelayMs(
+        [makeUserExport({ status: 'ready', expiresAt: 'not-a-date' })],
+        now
+      )
+    ).toBeNull();
+  });
 });

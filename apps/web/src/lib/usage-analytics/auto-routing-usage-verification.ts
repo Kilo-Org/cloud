@@ -12,11 +12,12 @@ import {
   AUTO_ROUTING_SAVINGS_START,
   AUTO_ROUTING_USAGE_CAPTURE_START,
   IS_AUTO_ANSWER,
+  isRoutingTimedOut,
   MAX_BACKFILL_DAYS,
   parseRoutingHour,
+  setRoutingStatementBudget,
   settledRoutingEnd,
 } from '@/lib/auto-routing-usage-hourly-rollup';
-import { getPostgresErrorCode } from '@/lib/db-errors';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { isAutoRoutingUsageCohort } from '@/lib/usage-analytics/auto-routing-usage-cohort';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
@@ -28,13 +29,10 @@ import {
 } from '@/lib/usage-hourly-rollup';
 
 const HOUR_MS = 60 * 60 * 1000;
-// The routing writer's per-statement limit.
-const STATEMENT_TIMEOUT_MS = 60_000;
 const SAVINGS_MEASURES = AUTO_ROUTING_SAVINGS_MEASURES;
 const MEASURES = ['request_count', 'cost_microdollars', ...SAVINGS_MEASURES] as const;
 
 type Totals = Record<(typeof MEASURES)[number], bigint>;
-type Transaction = Parameters<Parameters<DrizzleDatabase['transaction']>[0]>[0];
 
 export type HourStatus = 'match' | 'mismatch' | 'missing' | 'stale' | 'empty_verified';
 
@@ -69,23 +67,6 @@ export type HourVerification = {
  * next hour, `hour_timeout` when an hour ran out of its time budget or hit the statement timeout.
  */
 export type VerificationStopReason = 'run_budget' | 'hour_timeout';
-
-class VerificationDeadline extends Error {}
-
-function isTimedOut(error: unknown): boolean {
-  if (error instanceof VerificationDeadline) return true;
-  // Drizzle wraps SQL errors with the statement and its parameters. Inspect only the code.
-  return getPostgresErrorCode(error) === '57014';
-}
-
-async function setStatementBudget(tx: Transaction, deadline: number) {
-  const remaining = Math.floor(deadline - Date.now());
-  if (remaining <= 0)
-    throw new VerificationDeadline('Routing usage verification exceeded its budget');
-  await tx.execute(
-    sql`SELECT set_config('statement_timeout', ${String(Math.min(remaining, STATEMENT_TIMEOUT_MS))}, true)`
-  );
-}
 
 // The routing writer's population, written separately so the check stays independent of it.
 function sourceSliceTotals(
@@ -128,7 +109,7 @@ async function verifyHour(db: DrizzleDatabase, hour: string, deadline: number) {
     // One snapshot for the marker, the summary rows and the source; a write fails.
     await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY`);
     await tx.execute(sql`SELECT set_config('work_mem', ${SLICE_WORK_MEM}, true)`);
-    await setStatementBudget(tx, deadline);
+    await setRoutingStatementBudget(tx, deadline, 'Routing usage verification exceeded its budget');
     const {
       rows: [summary],
     } = await tx.execute<{
@@ -163,7 +144,11 @@ async function verifyHour(db: DrizzleDatabase, hour: string, deadline: number) {
       auto_answer_cost_microdollars: BigInt(0),
     };
     for (let sliceMs = hourMs; sliceMs < hourMs + HOUR_MS; sliceMs += SLICE_MS) {
-      await setStatementBudget(tx, deadline);
+      await setRoutingStatementBudget(
+        tx,
+        deadline,
+        'Routing usage verification exceeded its budget'
+      );
       const {
         rows: [slice],
       } = await tx.execute<Record<keyof Totals, string>>(
@@ -259,7 +244,7 @@ export async function verifyAutoRoutingUsageHours({
       hours.push(await verifyHour(db, hour, Math.min(deadline, Date.now() + HOUR_BUDGET_MS)));
     } catch (error) {
       // An hour that runs out of time counts as unattempted, so the run resumes from it.
-      if (!isTimedOut(error)) throw error;
+      if (!isRoutingTimedOut(error)) throw error;
       stopReason = 'hour_timeout';
       break;
     }

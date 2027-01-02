@@ -216,9 +216,21 @@ function translate(key: string): string {
  * the publisher records the ask before it emits, and redraws once the binding
  * lands, so the flag matches the counts in the same state.
  */
-function isApprovableAskRecorded(): boolean {
+function approvableAskBinding(): { approveSessionId: string; approvePermissionId: string } | null {
   const ask = getWaitingAsk();
-  return ask?.status === 'permission' && ask.isCloudAgent && ask.boundPermissionId !== null;
+  if (
+    ask?.status !== 'permission' ||
+    !ask.isCloudAgent ||
+    ask.boundPermissionId === null ||
+    ask.kiloSessionId.length === 0 ||
+    ask.boundPermissionId.length === 0
+  ) {
+    return null;
+  }
+  return {
+    approveSessionId: ask.kiloSessionId,
+    approvePermissionId: ask.boundPermissionId,
+  };
 }
 
 // Re-exported because the interaction and widget suites import them from the
@@ -238,15 +250,17 @@ function liveActivityContentState(
 ): GlanceableLiveActivityProps {
   pruneActionNotice(fullSnapshot);
   const hasNeedsInput = snapshot.needsInput > 0;
+  const binding = approvableAskBinding();
   const contentState = buildGlanceableLiveActivityContentState(
     snapshot,
-    isApprovableAskRecorded(),
+    binding !== null,
     hasNeedsInput ? (getActionNotice() ?? undefined) : undefined
   );
+  const boundState = binding === null ? contentState : { ...contentState, ...binding };
   if (!hasNeedsInput || !isActionApproving()) {
-    return contentState;
+    return boundState;
   }
-  return { ...contentState, approving: true };
+  return { ...boundState, approving: true };
 }
 
 /**
@@ -366,6 +380,37 @@ function cancelPendingStart(): void {
   pendingStart = null;
   pendingStartInput = null;
   pendingStartAt = 0;
+}
+
+/** Queue a start behind a card dismissal, dropping it if cancellation wins. */
+function deferStartAfterDismissal(
+  dismissal: Promise<void>,
+  contentState: GlanceableLiveActivityProps,
+  options: { snapshot: GlanceableAgentsSnapshot; revision: number; ctx: GlanceableSinkContext }
+): void {
+  pendingStartInput = { contentState, snapshot: options.snapshot, ctx: options.ctx };
+  pendingStartAt = options.revision;
+  const generation = pendingStartGeneration;
+  pendingStart = (async () => {
+    await dismissal;
+    try {
+      if (
+        generation !== pendingStartGeneration ||
+        !getLiveActivityEnabled() ||
+        isActivityKitDenied()
+      ) {
+        return;
+      }
+      const input = pendingStartInput;
+      startCard(input.contentState, input.snapshot, { ctx: input.ctx });
+    } finally {
+      if (generation === pendingStartGeneration) {
+        pendingStart = null;
+        pendingStartInput = null;
+        pendingStartAt = 0;
+      }
+    }
+  })();
 }
 
 /** Raise the card. Shared by the immediate start and the one deferred behind a dismissal. */
@@ -1008,29 +1053,11 @@ function startOrUpdateCard(
     if (dismissal !== null) {
       // ActivityKit keeps the ended card on screen until the dismissal lands.
       // Starting before then puts two cards up, so the replacement waits.
-      pendingStartInput = { contentState, snapshot, ctx };
-      pendingStartAt = snapshot.revision;
-      const generation = pendingStartGeneration;
-      pendingStart = (async () => {
-        await dismissal;
-        try {
-          if (
-            generation !== pendingStartGeneration ||
-            !getLiveActivityEnabled() ||
-            isActivityKitDenied()
-          ) {
-            return;
-          }
-          const input = pendingStartInput;
-          startCard(input.contentState, input.snapshot, { ctx: input.ctx });
-        } finally {
-          if (generation === pendingStartGeneration) {
-            pendingStart = null;
-            pendingStartInput = null;
-            pendingStartAt = 0;
-          }
-        }
-      })();
+      deferStartAfterDismissal(dismissal, contentState, {
+        snapshot,
+        revision: snapshot.revision,
+        ctx,
+      });
       return;
     }
     startCard(contentState, snapshot, { ctx, prefetched: refreshed });
@@ -1125,29 +1152,11 @@ function reconcileLiveActivityFrame(
   }
   const dismissal = endNow(null, null, { reachEnded: true, prefetched: instances });
   if (dismissal !== null) {
-    pendingStartInput = { contentState, snapshot: card, ctx };
-    pendingStartAt = rawSnapshot.revision;
-    const generation = pendingStartGeneration;
-    pendingStart = (async () => {
-      await dismissal;
-      try {
-        if (
-          generation !== pendingStartGeneration ||
-          !getLiveActivityEnabled() ||
-          isActivityKitDenied()
-        ) {
-          return;
-        }
-        const input = pendingStartInput;
-        startCard(input.contentState, input.snapshot, { ctx: input.ctx });
-      } finally {
-        if (generation === pendingStartGeneration) {
-          pendingStart = null;
-          pendingStartInput = null;
-          pendingStartAt = 0;
-        }
-      }
-    })();
+    deferStartAfterDismissal(dismissal, contentState, {
+      snapshot: card,
+      revision: rawSnapshot.revision,
+      ctx,
+    });
     return true;
   }
   return startCard(contentState, card, { ctx, prefetched: instances });

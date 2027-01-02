@@ -124,7 +124,7 @@ export const awsNetworkSecretRefSchema = z
   .refine(ref => ref.parameter.startsWith(`/kilo/${ref.installation}/secrets/`));
 export type AwsNetworkSecretRef = z.infer<typeof awsNetworkSecretRefSchema>;
 
-const storedNetworkSecretSchema = z.union([
+export const storedNetworkSecretSchema = z.union([
   networkSecretStoredPolicySchema.extend({ envelope: boundNetworkSecretEnvelopeSchema }),
   networkSecretStoredPolicySchema.extend({ aws: awsNetworkSecretRefSchema }),
 ]);

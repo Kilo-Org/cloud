@@ -50,19 +50,20 @@ import {
   listPaidRequestCasePlan,
   recordPublishedDesiredPairs,
   listPendingPaidCancellations,
-  markPaidCancellationDelivered,
+  markPaidCancellationDeliveredStatement,
+  deferPaidCancellationStatement,
   quarantineProfileClaimsForRuns,
   queuePaidCancellationIntentStatements,
   readBenchmarkCutover,
   readOwnedCaseGeneration,
   readRunLaneAccounting,
-  deferPaidCancellation,
   restartPaidCaseRunStatement,
   reuseDeciderCaseResults,
   getPendingDeciderOutput,
   savePendingDeciderOutput,
   deletePendingDeciderOutput,
   needsPendingOutputRecovery,
+  listNeededPendingOutputRecoveryKeys,
   listPendingOutputRecoveries,
   listCurrentPlatformProfileStatuses,
   claimDeciderGrading,
@@ -75,6 +76,7 @@ import {
   getLatestRoutingTable,
   getSummaries,
   getSummariesForRuns,
+  hasRunStartedAfter,
   getRoutingCaseResultsForEntries,
   insertRun,
   MAX_RUNNING_RUNS_PER_USER_QUEUE,
@@ -101,6 +103,7 @@ import {
   failOrphanedRunningProfiles,
   failPaidCasesForUnavailablePairStatements,
   recordLaneFailure,
+  recordLaneFailures,
   replaceModelSummaries,
   saveRoutingTable,
   syncPlatformRegistryRows,
@@ -108,6 +111,8 @@ import {
   type BenchmarkRunPurpose,
   type CaseResultRow,
   type LaneCaseCount,
+  type PaidCancellationIntent,
+  type PendingDeciderOutputKey,
   type RunLaneFailureRow,
   type StoredDeciderOutput,
   type PriorModelResult,
@@ -242,7 +247,7 @@ import {
   getChunk,
   getPaidCaseStartedAt,
   getPaidCaseStartedAtStatement,
-  getSchedulerOverrides,
+  getCachedSchedulerOverrides,
   hasScheduledChunks,
   hasUnsettledChunks,
   listSettledSchedulerRuns,
@@ -771,13 +776,12 @@ export async function publishPlatformRoutingTable(
   }
 
   const current = currentProfileContextFromConfig(config);
-  const catalog = await fetchBenchmarkModelCatalog(env, fetchImpl);
-  const { snapshot, readyRows: candidateReadyRows } =
-    await servingSubscriptionSnapshotWithReadyProfiles(
-      env.BENCH_DB,
-      config,
-      PLATFORM_SUBSCRIPTION_OWNER
-    );
+  // The catalog HTTP read and the serving subscription D1 read are independent once the
+  // configuration exists; run them together so publish latency is the slower one, not their sum.
+  const [catalog, { snapshot, readyRows: candidateReadyRows }] = await Promise.all([
+    fetchBenchmarkModelCatalog(env, fetchImpl),
+    servingSubscriptionSnapshotWithReadyProfiles(env.BENCH_DB, config, PLATFORM_SUBSCRIPTION_OWNER),
+  ]);
   // A serving pair the current target set no longer contains means the alias moved and
   // its replacement is not ready yet (or resolution failed). The table keeps the pair
   // that is still serving, so the rebuild would drop a live model: hold, and say why.
@@ -849,7 +853,13 @@ export async function publishPlatformRoutingTable(
   // hand, so the pair leaves the table (the rest still publishes) and is named instead.
   // A D1 read fault must not look like "no previous table": that would license a rebuild
   // of the live artifact. Only a genuinely absent row publishes unconditionally.
-  const previous = await getLatestRoutingTable(env.BENCH_DB, router);
+  const [previous, cutoverAt, statusRows] = await Promise.all([
+    getLatestRoutingTable(env.BENCH_DB, router),
+    // Fail closed when the cutover marker is unreadable: a worker that cannot tell whether
+    // this pool predates the paid cutover must not rebuild the live artifact.
+    readCachedBenchmarkCutover(env.BENCH_DB).catch(() => null),
+    listCurrentPlatformProfileStatuses(env.BENCH_DB, current),
+  ]);
   const publishedPairs = new Map<string, { model: string; variant: string | null }>();
   for (const candidates of Object.values(previous?.table.routes ?? {})) {
     for (const candidate of candidates) {
@@ -860,9 +870,6 @@ export async function publishPlatformRoutingTable(
       });
     }
   }
-  // Fail closed when the cutover marker is unreadable: a worker that cannot tell whether
-  // this pool predates the paid cutover must not rebuild the live artifact.
-  const cutoverAt = await readCachedBenchmarkCutover(env.BENCH_DB).catch(() => null);
   if (cutoverAt === null) {
     console.log(JSON.stringify({ event: 'routing_table_publish_skipped_no_cutover', router }));
     return null;
@@ -911,15 +918,11 @@ export async function publishPlatformRoutingTable(
   const freshlyMeasured =
     publishedAt !== null &&
     readyEntries.length > 0 &&
-    (await (async () => {
-      const rows = await env.BENCH_DB.prepare(
-        `SELECT 1 FROM benchmark_runs
-        WHERE id IN (${readyEntries.map(() => '?').join(', ')}) AND started_at > ? LIMIT 1`
-      )
-        .bind(...readyEntries.map(entry => entry.runId), publishedAt)
-        .first();
-      return rows !== null;
-    })());
+    (await hasRunStartedAfter(
+      env.BENCH_DB,
+      readyEntries.map(entry => entry.runId),
+      publishedAt
+    ));
   // A pair the live table actually serves, that is still a target, and that has no ready row
   // under this engine would drop out of a rebuild. A measurement in flight is still coming;
   // a settled failure is not, and holding on it would freeze every other table change for the
@@ -931,10 +934,7 @@ export async function publishPlatformRoutingTable(
   // One read carries both the status and the failure instant, so the two facts can never disagree
   // (a separate query could observe a row mid-transition).
   const statusesByPair = new Map(
-    (await listCurrentPlatformProfileStatuses(env.BENCH_DB, current)).map(row => [
-      exactPairKey(row.model, row.variant),
-      row,
-    ])
+    statusRows.map(row => [exactPairKey(row.model, row.variant), row])
   );
   const readyPairKeys = new Set(
     readyEntries.map(({ entry }) => exactPairKey(entry.model, entry.variant))
@@ -1728,20 +1728,51 @@ export async function drainQueue(
     options.skipped?.push('nothing_pending');
     return null;
   }
-  const catalog = await fetchExecutableBenchmarkModelCatalog(
+  const identity = resolveRunIdentity(config);
+  let catalogFromCache = false;
+  let catalog = await fetchExecutableBenchmarkModelCatalog(
     env,
-    resolveRunIdentity(config),
+    identity,
     fetch,
     undefined,
-    options.ctx
+    options.ctx,
+    {
+      cache: true,
+      requiredModelPairs: [...pending, ...remeasures].map(row => ({
+        model: row.model,
+        variant: variantFromStorage(row.variant),
+      })),
+      onSource: source => {
+        catalogFromCache = source === 'cache';
+      },
+    }
   );
-  const checked = pending.map(row => ({
+  let checked = pending.map(row => ({
     row,
     failure: benchmarkPairUnavailability(catalog, {
       model: row.model,
       variant: variantFromStorage(row.variant),
     }),
   }));
+  if (catalogFromCache && checked.some(({ failure }) => failure !== null)) {
+    // Never turn a cached catalog into a permanent unavailable decision: refresh first and
+    // decide from the fresh result. A refresh failure propagates so the drain stays retryable.
+    catalog = await fetchExecutableBenchmarkModelCatalog(
+      env,
+      identity,
+      fetch,
+      undefined,
+      options.ctx,
+      { cache: true, refresh: true }
+    );
+    checked = pending.map(row => ({
+      row,
+      failure: benchmarkPairUnavailability(catalog, {
+        model: row.model,
+        variant: variantFromStorage(row.variant),
+      }),
+    }));
+  }
   await failPendingProfiles(
     env.BENCH_DB,
     current,
@@ -2128,48 +2159,87 @@ export async function dispatchScheduler(env: Env, ctx?: SecretsExecutionContext)
     if (!(await keepLease())) return;
     const { config } = resolveSchedulerConfig(
       env.BENCHMARK_SCHEDULER_CONFIG,
-      (await getSchedulerOverrides(env.BENCH_DB)).overrides
+      (await getCachedSchedulerOverrides(env.BENCH_DB)).overrides
     );
     if (!(await keepLease())) return;
     // Deliver cancellation intents whose payer set is already gone, then re-read the chunk
     // fence that recovery may have changed. A failure here must not stop dispatch: the
     // intents are durable and the next pass retries them.
-    await deliverPaidCaseCancellations(env).catch(error => {
+    await deliverPaidCaseCancellations(env, {}, { ensureLease: keepLease }).catch(error => {
       console.warn(
         JSON.stringify({ event: 'benchmark_paid_cancellation_pass_failed', ...formatError(error) })
       );
     });
     if (!(await keepLease())) return;
     const failed = await recoverChunks(env.BENCH_DB, Date.now());
-    for (const claim of failed) {
+    if (failed.length > 0) {
       if (!(await keepLease())) return;
-      await recordLaneFailure(env.BENCH_DB, {
-        runId: claim.run_id,
-        model: claim.model,
-        variant: claim.variant,
-        rep: claim.rep,
-        chunk: claim.chunk,
-        shard: 0,
-        failureClass: 'unknown',
-      });
-      for (const caseId of z.array(z.string()).parse(JSON.parse(claim.case_ids))) {
-        await queueOutputRecovery(env, {
+      await recordLaneFailures(
+        env.BENCH_DB,
+        failed.map(claim => ({
           runId: claim.run_id,
           model: claim.model,
           variant: claim.variant,
           rep: claim.rep,
-          caseId,
-        });
-      }
-      await settleScheduledRun(env, claim.run_id, ctx);
-    }
-    if (!(await keepLease())) return;
-    for (const runId of await listSettledSchedulerRuns(
-      env.BENCH_DB,
-      REGISTRY_QUEUES * MAX_RUNNING_RUNS_PER_USER_QUEUE
-    )) {
+          chunk: claim.chunk,
+          shard: 0,
+          failureClass: 'unknown' as const,
+        }))
+      );
       if (!(await keepLease())) return;
-      await settleScheduledRun(env, runId, ctx);
+      const recoveryKeys: PendingDeciderOutputKey[] = [];
+      for (const claim of failed) {
+        for (const caseId of z.array(z.string()).parse(JSON.parse(claim.case_ids))) {
+          recoveryKeys.push({
+            run_id: claim.run_id,
+            model: claim.model,
+            variant: claim.variant,
+            rep: claim.rep,
+            case_id: caseId,
+          });
+        }
+      }
+      const eligible = await listNeededPendingOutputRecoveryKeys(env.BENCH_DB, recoveryKeys);
+      if (eligible.length > 0) {
+        if (!(await keepLease())) return;
+        await sendRecoveryMessages(
+          env,
+          eligible.map(key => ({
+            runId: key.run_id,
+            kind: 'decider' as const,
+            model: key.model,
+            variant: variantFromStorage(key.variant),
+            rep: key.rep,
+            caseIds: [key.case_id],
+            recoverOutput: true,
+          }))
+        );
+      }
+      const settledRunIds = new Set<string>();
+      for (const runId of new Set(failed.map(claim => claim.run_id))) {
+        if (!(await keepLease())) return;
+        await settleScheduledRun(env, runId, ctx);
+        settledRunIds.add(runId);
+      }
+      if (!(await keepLease())) return;
+      for (const runId of await listSettledSchedulerRuns(
+        env.BENCH_DB,
+        REGISTRY_QUEUES * MAX_RUNNING_RUNS_PER_USER_QUEUE
+      )) {
+        if (settledRunIds.has(runId)) continue;
+        if (!(await keepLease())) return;
+        await settleScheduledRun(env, runId, ctx);
+        settledRunIds.add(runId);
+      }
+    } else {
+      if (!(await keepLease())) return;
+      for (const runId of await listSettledSchedulerRuns(
+        env.BENCH_DB,
+        REGISTRY_QUEUES * MAX_RUNNING_RUNS_PER_USER_QUEUE
+      )) {
+        if (!(await keepLease())) return;
+        await settleScheduledRun(env, runId, ctx);
+      }
     }
     if (!(await keepLease())) return;
     const first = await dispatchClaims(env, config, { token: dispatchToken, leaseHeld: true });
@@ -2223,7 +2293,7 @@ export async function refillScheduledClaims(env: Env): Promise<void> {
     if (cutoverAt === null) return;
     const { config } = resolveSchedulerConfig(
       env.BENCHMARK_SCHEDULER_CONFIG,
-      (await getSchedulerOverrides(env.BENCH_DB)).overrides
+      (await getCachedSchedulerOverrides(env.BENCH_DB)).overrides
     );
     const { count, activeSlots } = await dispatchClaims(env, config, {
       token: dispatchToken,
@@ -2280,6 +2350,10 @@ async function retireLegacyRuns(env: Env, cutoverAt: string): Promise<number> {
 
 export type PaidCancellationDeliveryEnv = Pick<Env, 'BENCH_DB' | 'BENCH_RUNNER'>;
 
+// Bounded container fan-out per delivery wave and bounded D1 outcome transaction size.
+export const PAID_CANCELLATION_CONCURRENCY = 4;
+const PAID_CANCELLATION_OUTCOME_BATCH_SIZE = 25;
+
 /**
  * Deliver durable cancellation intents to the container that runs them. The payer set and
  * the case run were already fenced in the transaction that wrote the intent, so this pass
@@ -2291,52 +2365,89 @@ export type PaidCancellationDeliveryEnv = Pick<Env, 'BENCH_DB' | 'BENCH_RUNNER'>
  * It is a small, bounded function: no dispatch, no run start, no claim. A delivery failure
  * only leaves the intent pending — nothing here can create new work.
  */
+type PaidCancellationOutcome =
+  | { intent: PaidCancellationIntent; kind: 'delivered'; error: string | null }
+  | { intent: PaidCancellationIntent; kind: 'deferred'; error: string };
+
 export async function deliverPaidCaseCancellations(
   env: PaidCancellationDeliveryEnv,
   scope: {
     requestId?: string;
     executorRunId?: string;
     createdAfter?: number;
+  } = {},
+  options: {
+    /** Check/renew the caller's dispatch lease between bounded waves. */
+    ensureLease?: () => Promise<boolean>;
+    concurrency?: number;
+    requestTimeoutMs?: number;
   } = {}
 ): Promise<{ delivered: number; pending: number }> {
   const intents = await listPendingPaidCancellations(env.BENCH_DB, Date.now(), 32, scope);
+  const concurrency = Math.max(1, options.concurrency ?? PAID_CANCELLATION_CONCURRENCY);
   let delivered = 0;
   let pending = 0;
-  for (const intent of intents) {
-    const variant = intent.variant;
-    if (intent.slot === null || intent.attempt_started_at === null) {
-      // No active chunk or no ledgered paid call of this generation: there is nothing of
-      // ours left running to stop.
-      await markPaidCancellationDelivered(env.BENCH_DB, intent, 'nothing_live');
-      delivered += 1;
-      continue;
+  for (let offset = 0; offset < intents.length; offset += concurrency) {
+    if (options.ensureLease && !(await options.ensureLease())) break;
+    const wave = intents.slice(offset, offset + concurrency);
+    const outcomes = await Promise.all(
+      wave.map(async (intent): Promise<PaidCancellationOutcome> => {
+        if (intent.slot === null || intent.attempt_started_at === null) {
+          // No active chunk or no ledgered paid call of this generation: there is nothing of
+          // ours left running to stop.
+          return { intent, kind: 'delivered', error: 'nothing_live' };
+        }
+        try {
+          await cancelDeciderCase(env, {
+            instanceName: `benchmark-slot:${intent.slot}`,
+            execution: {
+              runId: intent.executor_run_id,
+              model: intent.model,
+              variant: intent.variant,
+              rep: intent.rep,
+              caseId: intent.case_id,
+              token: intent.executor_token,
+              attemptStartedAt: intent.attempt_started_at,
+            },
+            ...(options.requestTimeoutMs === undefined
+              ? {}
+              : { timeoutMs: options.requestTimeoutMs }),
+          });
+          return { intent, kind: 'delivered', error: null };
+        } catch (error) {
+          const message = formatError(error).error;
+          if (intent.attempts >= 7) {
+            // The container never answered. The generation is already fenced (no payer, no
+            // charge) and any late output is recovered separately, so stop retrying.
+            return { intent, kind: 'delivered', error: `abandoned: ${message}` };
+          }
+          return { intent, kind: 'deferred', error: message };
+        }
+      })
+    );
+    const now = Date.now();
+    for (
+      let batchOffset = 0;
+      batchOffset < outcomes.length;
+      batchOffset += PAID_CANCELLATION_OUTCOME_BATCH_SIZE
+    ) {
+      const batch = outcomes.slice(batchOffset, batchOffset + PAID_CANCELLATION_OUTCOME_BATCH_SIZE);
+      await env.BENCH_DB.batch(
+        batch.map(outcome =>
+          outcome.kind === 'delivered'
+            ? markPaidCancellationDeliveredStatement(
+                env.BENCH_DB,
+                outcome.intent,
+                outcome.error,
+                now
+              )
+            : deferPaidCancellationStatement(env.BENCH_DB, outcome.intent, outcome.error, now)
+        )
+      );
     }
-    try {
-      await cancelDeciderCase(env, {
-        instanceName: `benchmark-slot:${intent.slot}`,
-        execution: {
-          runId: intent.executor_run_id,
-          model: intent.model,
-          variant,
-          rep: intent.rep,
-          caseId: intent.case_id,
-          token: intent.executor_token,
-          attemptStartedAt: intent.attempt_started_at,
-        },
-      });
-      await markPaidCancellationDelivered(env.BENCH_DB, intent);
-      delivered += 1;
-    } catch (error) {
-      const message = formatError(error).error;
-      if (intent.attempts >= 7) {
-        // The container never answered. The generation is already fenced (no payer, no
-        // charge) and any late output is recovered separately, so stop retrying.
-        await markPaidCancellationDelivered(env.BENCH_DB, intent, `abandoned: ${message}`);
-        delivered += 1;
-      } else {
-        await deferPaidCancellation(env.BENCH_DB, intent, message);
-        pending += 1;
-      }
+    for (const outcome of outcomes) {
+      if (outcome.kind === 'delivered') delivered += 1;
+      else pending += 1;
     }
   }
   return { delivered, pending };
@@ -2551,6 +2662,30 @@ async function queueOutputRecovery(env: Env, execution: OutputRecoveryKey): Prom
     caseIds: [execution.caseId],
     recoverOutput: true,
   } satisfies BenchmarkJobMessage);
+}
+
+/**
+ * Deliver recovery jobs in Queue-sized batches. A rejected batch leaves every pending output
+ * row durable; the settlement caller runs only after this completes so a partial or ambiguous
+ * send cannot settle a run ahead of its recoverable output.
+ */
+async function sendRecoveryMessages(
+  env: Env,
+  messages: readonly BenchmarkJobMessage[]
+): Promise<void> {
+  if (messages.length === 0) return;
+  const sendBatch = (env.BENCH_QUEUE as Partial<Pick<Queue<BenchmarkJobMessage>, 'sendBatch'>>)
+    .sendBatch;
+  if (typeof sendBatch === 'function') {
+    for (let i = 0; i < messages.length; i += QUEUE_SEND_BATCH_LIMIT) {
+      await sendBatch.call(
+        env.BENCH_QUEUE,
+        messages.slice(i, i + QUEUE_SEND_BATCH_LIMIT).map(body => ({ body }))
+      );
+    }
+    return;
+  }
+  for (const body of messages) await env.BENCH_QUEUE.send(body);
 }
 
 /** How long a failed recovery grading waits before the sweep may retry the slot. */
@@ -3075,7 +3210,7 @@ async function processScheduledChunk(
   let state: RunState | undefined;
   try {
     try {
-      state = await getRunState(env, claim.run_id);
+      state = await getScheduledRunState(env, claim.run_id);
     } catch {
       // The reserved claim has not opened a paid case or called the model: a transient
       // snapshot read is a no-model-call wait, not an automatic attempt.
@@ -3610,6 +3745,84 @@ type RunState = {
   measurementRevision: number;
 };
 
+type RunSnapshot = Omit<RunState, 'status'>;
+type ScheduledRunSnapshotCacheEntry = {
+  snapshot: RunSnapshot;
+  expiresAt: number;
+};
+
+export const SCHEDULED_RUN_SNAPSHOT_CACHE_TTL_MS = 30_000;
+export const SCHEDULED_RUN_SNAPSHOT_CACHE_MAX_ENTRIES = 64;
+const scheduledRunSnapshotCache = new Map<
+  D1Database,
+  Map<string, ScheduledRunSnapshotCacheEntry>
+>();
+let scheduledRunSnapshotCacheGeneration = 0;
+
+/** Drops cached scheduled-chunk run snapshots for one binding/run, or everything when omitted. */
+export function invalidateScheduledRunSnapshotCache(db?: D1Database, runId?: string): void {
+  scheduledRunSnapshotCacheGeneration += 1;
+  if (!db) {
+    scheduledRunSnapshotCache.clear();
+    return;
+  }
+  if (runId === undefined) {
+    scheduledRunSnapshotCache.delete(db);
+    return;
+  }
+  const bucket = scheduledRunSnapshotCache.get(db);
+  if (!bucket) return;
+  bucket.delete(runId);
+  if (bucket.size === 0) scheduledRunSnapshotCache.delete(db);
+}
+
+function trimScheduledRunSnapshotCache(): void {
+  let total = 0;
+  for (const bucket of scheduledRunSnapshotCache.values()) total += bucket.size;
+  while (total > SCHEDULED_RUN_SNAPSHOT_CACHE_MAX_ENTRIES) {
+    const oldestDb = scheduledRunSnapshotCache.keys().next().value;
+    if (oldestDb === undefined) break;
+    const bucket = scheduledRunSnapshotCache.get(oldestDb);
+    if (!bucket) break;
+    const oldestRunId = bucket.keys().next().value;
+    if (oldestRunId === undefined) {
+      scheduledRunSnapshotCache.delete(oldestDb);
+      continue;
+    }
+    bucket.delete(oldestRunId);
+    total -= 1;
+    if (bucket.size === 0) scheduledRunSnapshotCache.delete(oldestDb);
+  }
+}
+
+function readScheduledRunSnapshot(db: D1Database, runId: string): RunSnapshot | null {
+  const bucket = scheduledRunSnapshotCache.get(db);
+  const cached = bucket?.get(runId);
+  if (!bucket || !cached) return null;
+  if (cached.expiresAt > Date.now()) {
+    bucket.delete(runId);
+    bucket.set(runId, cached);
+    return cached.snapshot;
+  }
+  bucket.delete(runId);
+  if (bucket.size === 0) scheduledRunSnapshotCache.delete(db);
+  return null;
+}
+
+function cacheScheduledRunSnapshot(db: D1Database, runId: string, snapshot: RunSnapshot): void {
+  let bucket = scheduledRunSnapshotCache.get(db);
+  if (!bucket) {
+    bucket = new Map();
+    scheduledRunSnapshotCache.set(db, bucket);
+  }
+  bucket.delete(runId);
+  bucket.set(runId, {
+    snapshot,
+    expiresAt: Date.now() + SCHEDULED_RUN_SNAPSHOT_CACHE_TTL_MS,
+  });
+  trimScheduledRunSnapshotCache();
+}
+
 async function loadRunState(env: Env, runId: string): Promise<RunState | null> {
   // Snapshots taken at startRun time so a mid-run admin edit can't skew them.
   const result = await getRunWithModels(env.BENCH_DB, runId);
@@ -3637,6 +3850,25 @@ async function loadRunState(env: Env, runId: string): Promise<RunState | null> {
 export async function getRunState(env: Env, runId: string): Promise<RunState> {
   const state = await loadRunState(env, runId);
   if (!state) throw new Error(`unknown run ${runId}`);
+  return state;
+}
+
+/**
+ * Scheduled chunks read the admission snapshot after `startChunk` has fenced a live
+ * `running` claim. Only the immutable admission fields and model rows are cached; the
+ * fenced status is derived from that check, while every other caller keeps reading live.
+ */
+async function getScheduledRunState(env: Env, runId: string): Promise<RunState> {
+  const db = env.BENCH_DB;
+  const cached = readScheduledRunSnapshot(db, runId);
+  if (cached !== null) return { ...cached, status: 'running' };
+  const generation = scheduledRunSnapshotCacheGeneration;
+  const state = await loadRunState(env, runId);
+  if (!state) throw new Error(`unknown run ${runId}`);
+  if (generation === scheduledRunSnapshotCacheGeneration) {
+    const { status: _status, ...snapshot } = state;
+    cacheScheduledRunSnapshot(db, runId, snapshot);
+  }
   return state;
 }
 
@@ -4130,27 +4362,56 @@ async function processDeciderJob(
       }
       return token;
     };
-    let catalogForProbes: Promise<z.infer<typeof BenchmarkModelCatalogSchema>> | undefined;
-    const probeCatalogEntry = async (model: string): Promise<CatalogModel> => {
-      catalogForProbes ??= mintedToken(KILO_API_AUDIENCE).then(token => {
+    type ProbeCatalogLoad = {
+      catalog: z.infer<typeof BenchmarkModelCatalogSchema>;
+      fromCache: boolean;
+    };
+    let catalogForProbes: Promise<ProbeCatalogLoad> | undefined;
+    const loadProbeCatalog = (refresh = false): Promise<ProbeCatalogLoad> =>
+      mintedToken(KILO_API_AUDIENCE).then(async token => {
         if (!benchmarkOrgId) throw new Error(`run ${message.runId} has no benchmarkOrgId`);
-        return fetchExecutableBenchmarkModelCatalog(
+        let fromCache = false;
+        const catalog = await fetchExecutableBenchmarkModelCatalog(
           env,
           { benchmarkUserId, benchmarkOrgId },
           fetch,
           token,
-          ctx
+          ctx,
+          {
+            cache: true,
+            refresh,
+            onSource: source => {
+              fromCache = source === 'cache';
+            },
+          }
         );
+        return { catalog, fromCache };
       });
+    const loadCatalogOrDefer = async (
+      promise: Promise<ProbeCatalogLoad>
+    ): Promise<ProbeCatalogLoad> => {
       // A catalog read that fails after the paid case started is a transient lookup failure,
       // not a missing template: the case is cleared and the chunk retried, never failed.
-      const catalog = await catalogForProbes.catch(error => {
+      try {
+        return await promise;
+      } catch (error) {
         throw new BenchmarkCatalogLoadError(
           `Benchmark model catalog could not be loaded: ${formatError(error).error}`,
           'catalog_load'
         );
-      });
-      const entry = catalog.data.find(candidate => candidate.id === model);
+      }
+    };
+    const probeCatalogEntry = async (model: string): Promise<CatalogModel> => {
+      catalogForProbes ??= loadProbeCatalog();
+      const loaded = await loadCatalogOrDefer(catalogForProbes);
+      let entry = loaded.catalog.data.find(candidate => candidate.id === model);
+      if (!entry && loaded.fromCache) {
+        // A cached catalog must not permanently reject a probe lane: refresh before making
+        // the unsupported decision, and let a refresh failure stay retryable.
+        const fresh = await loadCatalogOrDefer(loadProbeCatalog(true));
+        catalogForProbes = Promise.resolve(fresh);
+        entry = fresh.catalog.data.find(candidate => candidate.id === model);
+      }
       if (!entry) {
         throw new BenchmarkProbeFamilyError(
           `Probe lane cannot run: ${model} is not in the executable model catalog.`,

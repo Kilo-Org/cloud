@@ -190,6 +190,109 @@ function processMessage(acc: Accumulator, raw: unknown): MetricsSkipCategory | n
   return null;
 }
 
+const SIGNATURE_TYPE_NULL = 0;
+const SIGNATURE_TYPE_UNDEFINED = 1;
+const SIGNATURE_TYPE_FALSE = 2;
+const SIGNATURE_TYPE_TRUE = 3;
+const SIGNATURE_TYPE_NUMBER = 4;
+const SIGNATURE_TYPE_STRING = 5;
+const SIGNATURE_TYPE_ARRAY = 6;
+const SIGNATURE_TYPE_OBJECT = 7;
+
+type SignatureHasher = { h1: number; h2: number };
+
+function mixSignature(hasher: SignatureHasher, value: number): void {
+  hasher.h1 = Math.imul(hasher.h1 ^ value, 0x01000193);
+  hasher.h2 = Math.imul(hasher.h2 ^ value, 0x85ebca6b);
+}
+
+// Tag and length markers use values above the UTF-16 code-unit range so they
+// can never collide with string content.
+function mixSignatureTag(hasher: SignatureHasher, tag: number): void {
+  mixSignature(hasher, 0x10000 + tag);
+}
+
+function mixSignatureLength(hasher: SignatureHasher, length: number): void {
+  mixSignature(hasher, 0x20000 + (length & 0xffff));
+  mixSignature(hasher, 0x30000 + ((length >>> 16) & 0xffff));
+}
+
+function mixSignatureText(hasher: SignatureHasher, text: string): void {
+  mixSignatureLength(hasher, text.length);
+  let h1 = hasher.h1;
+  let h2 = hasher.h2;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193);
+    h2 = Math.imul(h2 ^ code, 0x85ebca6b);
+  }
+  hasher.h1 = h1;
+  hasher.h2 = h2;
+}
+
+function mixSignatureValue(hasher: SignatureHasher, value: unknown): void {
+  if (value === null) {
+    mixSignatureTag(hasher, SIGNATURE_TYPE_NULL);
+    return;
+  }
+  if (value === undefined) {
+    mixSignatureTag(hasher, SIGNATURE_TYPE_UNDEFINED);
+    return;
+  }
+  switch (typeof value) {
+    case 'boolean':
+      mixSignatureTag(hasher, value ? SIGNATURE_TYPE_TRUE : SIGNATURE_TYPE_FALSE);
+      return;
+    case 'number':
+      // Match JSON's number representation: non-finite values serialize as null.
+      if (!Number.isFinite(value)) {
+        mixSignatureTag(hasher, SIGNATURE_TYPE_NULL);
+        return;
+      }
+      mixSignatureTag(hasher, SIGNATURE_TYPE_NUMBER);
+      mixSignatureText(hasher, String(value));
+      return;
+    case 'string':
+      mixSignatureTag(hasher, SIGNATURE_TYPE_STRING);
+      mixSignatureText(hasher, value);
+      return;
+    case 'object': {
+      if (Array.isArray(value)) {
+        mixSignatureTag(hasher, SIGNATURE_TYPE_ARRAY);
+        mixSignatureLength(hasher, value.length);
+        for (const item of value) mixSignatureValue(hasher, item);
+        return;
+      }
+      const record = value as Record<string, unknown>;
+      const keys = Object.keys(record);
+      mixSignatureTag(hasher, SIGNATURE_TYPE_OBJECT);
+      mixSignatureLength(hasher, keys.length);
+      for (const key of keys) {
+        mixSignatureText(hasher, key);
+        mixSignatureValue(hasher, record[key]);
+      }
+      return;
+    }
+    default:
+      mixSignatureTag(hasher, SIGNATURE_TYPE_UNDEFINED);
+  }
+}
+
+/**
+ * Fixed-size deterministic digest of a tool name and its input, used to
+ * aggregate identical stuck-tool calls without serializing or retaining the
+ * full input payload.
+ */
+export function toolCallSignature(tool: string, input: unknown): string {
+  const hasher: SignatureHasher = { h1: 0x811c9dc5, h2: 0x9e3779b9 };
+  mixSignatureTag(hasher, SIGNATURE_TYPE_STRING);
+  mixSignatureText(hasher, tool);
+  mixSignatureValue(hasher, input ?? {});
+  const h1 = (hasher.h1 >>> 0).toString(16).padStart(8, '0');
+  const h2 = (hasher.h2 >>> 0).toString(16).padStart(8, '0');
+  return `${h1}${h2}`;
+}
+
 function processPart(acc: Accumulator, raw: unknown): MetricsSkipCategory | null {
   if (!isRecord(raw)) return 'invalid_part';
 
@@ -211,7 +314,7 @@ function processPart(acc: Accumulator, raw: unknown): MetricsSkipCategory | null
       }
 
       if (state.status === 'completed' || state.status === 'error') {
-        const sig = `${tool}:${JSON.stringify(state.input ?? {})}`;
+        const sig = toolCallSignature(tool, state.input);
         acc.toolCallSignatures.set(sig, (acc.toolCallSignatures.get(sig) ?? 0) + 1);
       }
       break;

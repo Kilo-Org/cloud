@@ -35,6 +35,30 @@ describe('DOReplayBudget', () => {
     expect(laterOperation).toHaveBeenCalledOnce();
   });
 
+  it('exposes caller cancellation metadata and clears jitter timers on abort', async () => {
+    const controller = new AbortController();
+    const callerDeadlineAt = Date.now() + 10_000;
+    const budget = createDOReplayBudget(controller.signal, callerDeadlineAt);
+    expect(budget.signal).toBe(controller.signal);
+    expect(budget.callerDeadlineAt).toBe(callerDeadlineAt);
+
+    const addListener = vi.spyOn(controller.signal, 'addEventListener');
+    const removeListener = vi.spyOn(controller.signal, 'removeEventListener');
+    const operation = vi.fn(async () => 'never');
+    const pending = budget.replay(operation, Date.now());
+    // The call scope deadline timer and the jitter timer are both pending.
+    expect(vi.getTimerCount()).toBe(2);
+
+    controller.abort();
+    // The jitter timer clears synchronously; only the call scope deadline
+    // timer remains until its finally block runs.
+    expect(vi.getTimerCount()).toBe(1);
+    await expect(pending).resolves.toMatchObject({ outcome: 'cancelled', addedWaitMs: 0 });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(operation).not.toHaveBeenCalled();
+    expect(removeListener.mock.calls.length).toBe(addListener.mock.calls.length);
+  });
+
   it('bounds a replay that begins during another replay to the shared deadline', async () => {
     const budget = createDOReplayBudget();
     const startedAt = Date.now();

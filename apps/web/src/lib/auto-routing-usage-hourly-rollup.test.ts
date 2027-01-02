@@ -30,8 +30,6 @@ import {
   auto_model,
   kilocode_users,
   microdollar_usage,
-  microdollar_usage_metadata,
-  mode,
   organizations,
   auto_routing_usage_hourly,
   auto_routing_usage_hourly_hours,
@@ -74,99 +72,18 @@ import { getAutoRoutingUsageCoverage } from '@/lib/usage-analytics/coverage';
 import { isAutoRoutingUsageRollupRow } from '@/lib/usage-analytics/auto-routing-usage-cohort';
 import { rebuildUsageHourlyHour } from '@/lib/usage-hourly-rollup';
 import { anonymizeCloudUserData } from '@/lib/user';
+import { insertSourceUsage, type SourceUsageInput } from '@/tests/helpers/usage-hourly.helper';
 
-type UsageInput = {
-  created_at: string;
-  metadataCreatedAt?: string;
-  kilo_user_id?: string;
-  organization_id?: string | null;
-  provider?: string | null;
-  requested_model?: string | null;
-  model?: string | null;
-  inference_provider?: string | null;
-  project_id?: string | null;
-  mode?: string | null;
-  is_user_byok?: boolean | null;
-  is_free?: boolean | null;
-  cancelled?: boolean | null;
-  latency?: number | null;
-  generation_time?: number | null;
-  market_cost?: number | null;
-  has_error?: boolean;
-  withMetadata?: boolean;
-  input_tokens?: number;
-  output_tokens?: number;
-  cache_write_tokens?: number;
-  cache_hit_tokens?: number;
-  cost?: number;
-  routingMetadata?: Partial<
-    Pick<
-      typeof microdollar_usage_metadata.$inferInsert,
-      | 'auto_model_id'
-      | 'feature_id'
-      | 'api_kind_id'
-      | 'session_id'
-      | 'parent_session_id'
-      | 'task_type'
-      | 'subtask_type'
-      | 'routing_outcome'
-      | 'picked_model_id'
-      | 'picked_variant_id'
-      | 'routing_table_version_id'
-    >
-  >;
-};
+type UsageInput = Omit<SourceUsageInput, 'kilo_user_id'> & { kilo_user_id?: string };
 
 let userId: string;
 
-const modeIds = new Map<string, number>();
-
-async function modeId(name: string): Promise<number> {
-  const cached = modeIds.get(name);
-  if (cached !== undefined) return cached;
-  const [row] = await db.insert(mode).values({ mode: name }).returning({ id: mode.mode_id });
-  modeIds.set(name, row.id);
-  return row.id;
-}
-
-async function insertUsage(input: UsageInput): Promise<void> {
-  const id = randomUUID();
-  await db.insert(microdollar_usage).values({
-    id,
-    kilo_user_id: input.kilo_user_id ?? userId,
-    organization_id: input.organization_id ?? null,
-    cost: input.cost ?? 100,
-    input_tokens: input.input_tokens ?? 1_000,
-    output_tokens: input.output_tokens ?? 500,
-    cache_write_tokens: input.cache_write_tokens ?? 50,
-    cache_hit_tokens: input.cache_hit_tokens ?? 200,
-    created_at: input.created_at,
-    provider: input.provider === undefined ? 'openrouter' : input.provider,
-    requested_model: input.requested_model === undefined ? 'acme/model' : input.requested_model,
-    model: input.model === undefined ? 'acme/model' : input.model,
-    inference_provider:
-      input.inference_provider === undefined ? 'acme-cloud' : input.inference_provider,
-    project_id: input.project_id === undefined ? null : input.project_id,
-    has_error: input.has_error ?? false,
-  });
-  if (input.withMetadata === false) return;
-  await db.insert(microdollar_usage_metadata).values({
-    id,
-    created_at: input.metadataCreatedAt ?? input.created_at,
-    mode_id: input.mode ? await modeId(input.mode) : null,
-    is_user_byok: input.is_user_byok === undefined ? false : input.is_user_byok,
-    is_free: input.is_free === undefined ? false : input.is_free,
-    cancelled: input.cancelled === undefined ? false : input.cancelled,
-    latency: input.latency ?? null,
-    generation_time: input.generation_time ?? null,
-    market_cost: input.market_cost ?? null,
-    ...input.routingMetadata,
-  });
+function insertUsage(input: UsageInput): Promise<void> {
+  return insertSourceUsage({ ...input, kilo_user_id: input.kilo_user_id ?? userId });
 }
 
 beforeEach(async () => {
   await cleanupDbForTest();
-  modeIds.clear();
   userId = (await insertTestUser()).id;
 });
 

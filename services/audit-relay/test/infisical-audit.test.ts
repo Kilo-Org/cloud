@@ -506,6 +506,69 @@ describe('runInfisicalAuditExport', () => {
     expect(await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly)).toHaveLength(1);
   });
 
+  it('encodes each archived JSONL body and manifest once per write', async () => {
+    const original = TextEncoder.prototype.encode;
+    const encoded: string[] = [];
+    const spy = vi.spyOn(TextEncoder.prototype, 'encode').mockImplementation(function (
+      this: TextEncoder,
+      input = ''
+    ) {
+      encoded.push(input);
+      return original.call(this, input);
+    });
+    try {
+      await resetCursor();
+      const result = await runInfisicalAuditExport(
+        testEnv(TOKEN),
+        new Date('2026-12-08T10:10:00.000Z'),
+        rangeStub([
+          rawLog(LOG_A, '2026-12-08T09:10:00.000Z'),
+          rawLog(LOG_A, '2026-12-07T09:10:00.000Z'),
+        ])
+      );
+      expect(result).toMatchObject({ status: 'ok', hours: 1, days: 2 });
+      // The hourly archive and the daily part with the same event each encode their JSONL once.
+      expect(encoded.filter(text => text.includes(LOG_A))).toHaveLength(2);
+      const dayManifests = encoded.filter(text => text.startsWith('{"day":'));
+      expect(dayManifests).toHaveLength(2);
+      expect(new Set(dayManifests).size).toBe(2);
+
+      await resetCursor();
+      const registry = getRegistryDOStub(env);
+      const cursor = await registry.readInfisicalAuditCursor();
+      const hour = '2026-12-08T09:00:00.000Z';
+      cursor.hourlyAnchor = hour;
+      cursor.hourlyProgress = {
+        hourStart: hour,
+        slices: Object.fromEntries(
+          Array.from({ length: 12 }, (_, index) => {
+            const label = String(index * 5).padStart(2, '0');
+            return [
+              label,
+              { key: `fixture-slice-${label}`, digest: 'a'.repeat(64), events: 0, posted: true },
+            ];
+          })
+        ),
+        gaps: [],
+      };
+      await registry.writeInfisicalAuditCursor(cursor);
+      encoded.length = 0;
+      const sliced = await runInfisicalAuditExport(
+        testEnv(TOKEN),
+        new Date('2026-12-08T10:10:00.000Z'),
+        rangeStub([])
+      );
+      expect(sliced).toMatchObject({ status: 'ok', hours: 1 });
+      const hourManifests = encoded.filter(
+        text => text.startsWith('{"hour":') && text.includes('"slices"')
+      );
+      expect(hourManifests).toHaveLength(1);
+      expect(new Set(hourManifests).size).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('replays an hourly archive after repeated partial Axiom receipts without writing new R2 objects', async () => {
     await resetCursor();
     const logs = [rawLog(LOG_B, '2026-12-08T11:10:00.000Z')];
@@ -1195,11 +1258,13 @@ describe('runInfisicalAuditExport', () => {
       await registry.writeInfisicalAuditCursor(cursor);
 
       const http = vi.fn(rangeStub(scenario === 'new gap' ? [rawLog(LOG_A, hour)] : []));
-      const gzip = archive.gzipText;
+      const gzip = archive.gzipBytes;
       const compress = vi
-        .spyOn(archive, 'gzipText')
-        .mockImplementation(async text =>
-          text.includes(LOG_A) ? new Uint8Array(8 * 1024 * 1024 + 1) : gzip(text)
+        .spyOn(archive, 'gzipBytes')
+        .mockImplementation(async bytes =>
+          new TextDecoder().decode(bytes).includes(LOG_A)
+            ? new Uint8Array(8 * 1024 * 1024 + 1)
+            : gzip(bytes)
         );
       try {
         const result = await runInfisicalAuditExport(
@@ -1280,11 +1345,13 @@ describe('runInfisicalAuditExport', () => {
           new Date(at).toISOString()
         )
       );
-      const gzip = archive.gzipText;
+      const gzip = archive.gzipBytes;
       const compress = vi
-        .spyOn(archive, 'gzipText')
-        .mockImplementation(async text =>
-          text.includes(LOG_A) ? new Uint8Array(8 * 1024 * 1024 + 1) : gzip(text)
+        .spyOn(archive, 'gzipBytes')
+        .mockImplementation(async bytes =>
+          new TextDecoder().decode(bytes).includes(LOG_A)
+            ? new Uint8Array(8 * 1024 * 1024 + 1)
+            : gzip(bytes)
         );
       let beforeLaterSlice: InfisicalAuditCursor | undefined;
       try {
@@ -1403,11 +1470,13 @@ describe('runInfisicalAuditExport', () => {
         rawLog(LOG_B, `${day}T00:06:00.000Z`),
       ]);
       const forwarded: string[] = [];
-      const compress = archive.gzipText;
+      const compress = archive.gzipBytes;
       const fake = vi
-        .spyOn(archive, 'gzipText')
-        .mockImplementation(async text =>
-          text.includes(LOG_A) ? new Uint8Array(8 * 1024 * 1024 + 1) : compress(text)
+        .spyOn(archive, 'gzipBytes')
+        .mockImplementation(async bytes =>
+          new TextDecoder().decode(bytes).includes(LOG_A)
+            ? new Uint8Array(8 * 1024 * 1024 + 1)
+            : compress(bytes)
         );
       try {
         const result = await runInfisicalAuditExport(

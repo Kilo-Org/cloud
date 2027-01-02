@@ -562,7 +562,7 @@ test('partial selections distinguish direct roots, include dev for web, and hash
     'true',
     'cloudflare-uts Worker shard stays cacheable'
   );
-  for (let shard = 1; shard <= 4; shard++) {
+  for (let shard = 1; shard <= 8; shard++) {
     const suite = `repo-script-${shard}`;
     assert.equal(
       run(repo.root, argsFor('cloudflare-uts', 'test', ['--shard', suite])).cacheable,

@@ -162,6 +162,9 @@ export type {
 export {
   BITBUCKET_LEGACY_SUMMARY_MARKER,
   BITBUCKET_SUMMARY_HEADING,
+  BITBUCKET_SUMMARY_AUTHOR_KIND,
+  BITBUCKET_MAX_COMMENT_PAGES,
+  BITBUCKET_MAX_COMMENTS,
   isBitbucketCodeReviewSummaryBody,
 } from './bitbucket-review-summary';
 export {

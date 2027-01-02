@@ -77,7 +77,7 @@ function createFakeStripe() {
     paymentIntents: new Map(),
   };
 
-  const stripe = {
+  const mocks = {
     invoices: {
       retrieve: jest.fn(async (id: string) => {
         const invoice = state.invoices.get(id);
@@ -170,12 +170,12 @@ function createFakeStripe() {
           const note = notes.find(candidate => candidate.id === id);
           if (note) return listResponse(note.lines?.data ?? []);
         }
-        return listResponse([]);
+        return listResponse<Stripe.CreditNoteLineItem>([]);
       }),
     },
-  } as unknown as Stripe;
+  };
 
-  return { stripe, state };
+  return { stripe: mocks as unknown as Stripe, mocks, state };
 }
 
 function invoiceLine(params: {
@@ -1474,16 +1474,14 @@ describe('paid seat coverage projection', () => {
     );
     const creditFetched = deferred();
     const releaseCredit = deferred();
-    (
-      creditSetup.stripe.creditNotes.list as unknown as {
-        mockImplementationOnce(fn: (params: { invoice?: string }) => Promise<unknown>): void;
+    creditSetup.mocks.creditNotes.list.mockImplementationOnce(
+      async (params: { invoice?: string } = {}) => {
+        const snapshot = [...(creditSetup.state.creditNotes.get(params.invoice ?? '') ?? [])];
+        creditFetched.resolve();
+        await releaseCredit.promise;
+        return listResponse(snapshot);
       }
-    ).mockImplementationOnce(async (params: { invoice?: string }) => {
-      const snapshot = [...(creditSetup.state.creditNotes.get(params.invoice ?? '') ?? [])];
-      creditFetched.resolve();
-      await releaseCredit.promise;
-      return listResponse(snapshot);
-    });
+    );
 
     const paymentWrite = syncPaidSeatCoverageForInvoice({
       invoiceId: creditInvoiceId,
@@ -1542,11 +1540,7 @@ describe('paid seat coverage projection', () => {
     ];
     const disputeFetched = deferred();
     const releaseDispute = deferred();
-    (
-      disputeSetup.stripe.disputes.list as unknown as {
-        mockImplementationOnce(fn: (params: { charge?: string }) => Promise<unknown>): void;
-      }
-    ).mockImplementationOnce(async () => {
+    disputeSetup.mocks.disputes.list.mockImplementationOnce(async () => {
       disputeFetched.resolve();
       await releaseDispute.promise;
       return listResponse([]);
@@ -1698,10 +1692,8 @@ describe('paid seat coverage projection', () => {
   });
 
   test('logs a structured reconciliation failure and rethrows for retry', async () => {
-    const { stripe } = createFakeStripe();
-    (
-      stripe.invoices.retrieve as unknown as { mockRejectedValueOnce(err: unknown): void }
-    ).mockRejectedValueOnce(new Error('stripe unavailable'));
+    const { stripe, mocks } = createFakeStripe();
+    mocks.invoices.retrieve.mockRejectedValueOnce(new Error('stripe unavailable'));
 
     await expect(
       syncPaidSeatCoverageForInvoice({
@@ -2016,13 +2008,7 @@ describe('paid seat coverage projection', () => {
     });
     const backfillFetched = deferred();
     const releaseBackfill = deferred();
-    (
-      raceStripe.stripe.invoices.list as unknown as {
-        mockImplementationOnce(
-          fn: (params: { subscription?: string; status?: string }) => Promise<unknown>
-        ): void;
-      }
-    ).mockImplementationOnce(async () => {
+    raceStripe.mocks.invoices.list.mockImplementationOnce(async () => {
       backfillFetched.resolve();
       await releaseBackfill.promise;
       return listResponse([]);
@@ -2084,20 +2070,14 @@ describe('paid seat coverage projection', () => {
       stripe_event_version: 1,
     });
 
-    const { stripe, state } = createFakeStripe();
+    const { stripe, mocks, state } = createFakeStripe();
     state.subscriptions.set(
       pauseSubscriptionId,
       buildSubscription({ id: pauseSubscriptionId, organizationId: pauseOrganizationId })
     );
     const pauseFetched = deferred();
     const releasePause = deferred();
-    (
-      stripe.invoices.list as unknown as {
-        mockImplementationOnce(
-          fn: (params: { subscription?: string; status?: string }) => Promise<unknown>
-        ): void;
-      }
-    ).mockImplementationOnce(async () => {
+    mocks.invoices.list.mockImplementationOnce(async () => {
       pauseFetched.resolve();
       await releasePause.promise;
       return listResponse([]);
@@ -2269,7 +2249,7 @@ describe('paid seat coverage projection', () => {
     const subscriptionId = 'sub_backfill_reuse';
     const invoiceId = 'in_backfill_reuse';
     await insertActivePurchase({ organizationId, subscriptionStripeId: subscriptionId });
-    const { stripe, state } = createFakeStripe();
+    const { stripe, mocks, state } = createFakeStripe();
     state.subscriptions.set(
       subscriptionId,
       buildSubscription({ id: subscriptionId, organizationId, latestInvoice: invoiceId })
@@ -2287,11 +2267,7 @@ describe('paid seat coverage projection', () => {
       url: '/v1/test',
     } as unknown as Stripe.ApiList<Stripe.InvoiceLineItem>;
     state.invoices.set(invoiceId, invoice);
-    (
-      stripe.invoices.listLineItems as unknown as {
-        mockImplementation(fn: () => Promise<unknown>): void;
-      }
-    ).mockImplementation(async () =>
+    mocks.invoices.listLineItems.mockImplementation(async () =>
       listResponse([
         invoiceLine({
           id: 'il_backfill_noop',
@@ -2324,7 +2300,7 @@ describe('paid seat coverage projection', () => {
     const organizationId = await createTestOrganization('Embedded credit note lines organization');
     const subscriptionId = 'sub_embedded_credit_note_lines';
     const invoiceId = 'in_embedded_credit_note_lines';
-    const { stripe, state } = createFakeStripe();
+    const { stripe, mocks, state } = createFakeStripe();
     state.subscriptions.set(
       subscriptionId,
       buildSubscription({ id: subscriptionId, organizationId, latestInvoice: invoiceId })
@@ -2355,18 +2331,14 @@ describe('paid seat coverage projection', () => {
               amount: 1_000,
               discount_amount: 0,
               invoice_line_item: 'il_seat',
-            },
+            } as unknown as Stripe.CreditNoteLineItem,
           ],
           has_more: true,
           url: '/v1/test',
         },
       } as unknown as Stripe.CreditNote,
     ]);
-    (
-      stripe.creditNotes.listLineItems as unknown as {
-        mockImplementation(fn: (id: string) => Promise<unknown>): void;
-      }
-    ).mockImplementation(async () =>
+    mocks.creditNotes.listLineItems.mockImplementation(async () =>
       listResponse([
         {
           id: 'cnl_next_noop',
@@ -2374,7 +2346,7 @@ describe('paid seat coverage projection', () => {
           amount: 0,
           discount_amount: 0,
           invoice_line_item: 'il_other',
-        },
+        } as unknown as Stripe.CreditNoteLineItem,
       ])
     );
 
@@ -2398,7 +2370,7 @@ describe('paid seat coverage projection', () => {
     const organizationId = await createTestOrganization('Concurrent retrieve organization');
     const subscriptionId = 'sub_concurrent_retrieve';
     const invoiceId = 'in_concurrent_retrieve';
-    const { stripe, state } = createFakeStripe();
+    const { stripe, mocks, state } = createFakeStripe();
     state.subscriptions.set(
       subscriptionId,
       buildSubscription({ id: subscriptionId, organizationId })
@@ -2413,22 +2385,14 @@ describe('paid seat coverage projection', () => {
       })
     );
     const tracker = createConcurrencyTracker();
-    (
-      stripe.invoices.retrieve as unknown as {
-        mockImplementation(fn: (id: string) => Promise<unknown>): void;
-      }
-    ).mockImplementation((id: string) =>
+    mocks.invoices.retrieve.mockImplementation((id: string) =>
       tracker.track(async () => {
         const invoice = state.invoices.get(id);
         if (!invoice) throw new Error(`Invoice not found: ${id}`);
         return invoice;
       })
     );
-    (
-      stripe.subscriptions.retrieve as unknown as {
-        mockImplementation(fn: (id: string) => Promise<unknown>): void;
-      }
-    ).mockImplementation((id: string) =>
+    mocks.subscriptions.retrieve.mockImplementation((id: string) =>
       tracker.track(async () => {
         const subscription = state.subscriptions.get(id);
         if (!subscription) throw new Error(`Subscription not found: ${id}`);
@@ -2452,7 +2416,7 @@ describe('paid seat coverage projection', () => {
     const organizationId = await createTestOrganization('Concurrent evidence organization');
     const subscriptionId = 'sub_concurrent_evidence';
     const invoiceId = 'in_concurrent_evidence';
-    const { stripe, state } = createFakeStripe();
+    const { stripe, mocks, state } = createFakeStripe();
     state.subscriptions.set(
       subscriptionId,
       buildSubscription({ id: subscriptionId, organizationId })
@@ -2485,11 +2449,7 @@ describe('paid seat coverage projection', () => {
       latest_charge: 'ch_concurrent_evidence',
     } as unknown as Stripe.PaymentIntent);
     const tracker = createConcurrencyTracker();
-    (
-      stripe.invoices.listLineItems as unknown as {
-        mockImplementation(fn: (id: string) => Promise<unknown>): void;
-      }
-    ).mockImplementation((id: string) =>
+    mocks.invoices.listLineItems.mockImplementation((id: string) =>
       tracker.track(async () =>
         listResponse([
           invoiceLine({
@@ -2501,16 +2461,14 @@ describe('paid seat coverage projection', () => {
         ])
       )
     );
-    (
-      stripe.paymentIntents.retrieve as unknown as {
-        mockImplementation(fn: (id: string) => Promise<unknown>): void;
-      }
-    ).mockImplementation((id: string) => tracker.track(async () => state.paymentIntents.get(id)));
-    (
-      stripe.creditNotes.list as unknown as {
-        mockImplementation(fn: (params: { invoice?: string }) => Promise<unknown>): void;
-      }
-    ).mockImplementation((params: { invoice?: string }) =>
+    mocks.paymentIntents.retrieve.mockImplementation((id: string) =>
+      tracker.track(async () => {
+        const intent = state.paymentIntents.get(id);
+        if (!intent) throw new Error(`PaymentIntent not found: ${id}`);
+        return intent;
+      })
+    );
+    mocks.creditNotes.list.mockImplementation((params: { invoice?: string } = {}) =>
       tracker.track(async () => listResponse(state.creditNotes.get(params.invoice ?? '') ?? []))
     );
 
@@ -2531,7 +2489,7 @@ describe('paid seat coverage projection', () => {
     const organizationId = await createTestOrganization('Bounded charge reads organization');
     const subscriptionId = 'sub_bounded_charge_reads';
     const invoiceId = 'in_bounded_charge_reads';
-    const { stripe, state } = createFakeStripe();
+    const { stripe, mocks, state } = createFakeStripe();
     state.subscriptions.set(
       subscriptionId,
       buildSubscription({ id: subscriptionId, organizationId })
@@ -2552,18 +2510,10 @@ describe('paid seat coverage projection', () => {
       state.disputes.set(chargeId, []);
     }
     const tracker = createConcurrencyTracker();
-    (
-      stripe.refunds.list as unknown as {
-        mockImplementation(fn: (params: { charge?: string }) => Promise<unknown>): void;
-      }
-    ).mockImplementation((params: { charge?: string }) =>
+    mocks.refunds.list.mockImplementation((params: { charge?: string } = {}) =>
       tracker.track(async () => listResponse(state.refunds.get(params.charge ?? '') ?? []))
     );
-    (
-      stripe.disputes.list as unknown as {
-        mockImplementation(fn: (params: { charge?: string }) => Promise<unknown>): void;
-      }
-    ).mockImplementation((params: { charge?: string }) =>
+    mocks.disputes.list.mockImplementation((params: { charge?: string } = {}) =>
       tracker.track(async () => listResponse(state.disputes.get(params.charge ?? '') ?? []))
     );
 
@@ -2586,7 +2536,7 @@ describe('paid seat coverage projection', () => {
     const organizationId = await createTestOrganization('Concurrent payment intent organization');
     const subscriptionId = 'sub_concurrent_payment_intents';
     const invoiceId = 'in_concurrent_payment_intents';
-    const { stripe, state } = createFakeStripe();
+    const { stripe, mocks, state } = createFakeStripe();
     state.subscriptions.set(
       subscriptionId,
       buildSubscription({ id: subscriptionId, organizationId })
@@ -2616,11 +2566,7 @@ describe('paid seat coverage projection', () => {
       } as unknown as Stripe.PaymentIntent);
     }
     const tracker = createConcurrencyTracker();
-    (
-      stripe.paymentIntents.retrieve as unknown as {
-        mockImplementation(fn: (id: string) => Promise<unknown>): void;
-      }
-    ).mockImplementation((id: string) =>
+    mocks.paymentIntents.retrieve.mockImplementation((id: string) =>
       tracker.track(async () => {
         const intent = state.paymentIntents.get(id);
         if (!intent) throw new Error(`PaymentIntent not found: ${id}`);
@@ -2648,7 +2594,7 @@ describe('paid seat coverage projection', () => {
     );
     const subscriptionId = 'sub_paged_credit_notes';
     const invoiceId = 'in_paged_credit_notes';
-    const { stripe, state } = createFakeStripe();
+    const { stripe, mocks, state } = createFakeStripe();
     state.subscriptions.set(
       subscriptionId,
       buildSubscription({ id: subscriptionId, organizationId })
@@ -2682,11 +2628,9 @@ describe('paid seat coverage projection', () => {
       })) as unknown as Stripe.CreditNote[]
     );
     const tracker = createConcurrencyTracker();
-    (
-      stripe.creditNotes.listLineItems as unknown as {
-        mockImplementation(fn: (id: string) => Promise<unknown>): void;
-      }
-    ).mockImplementation(() => tracker.track(async () => listResponse([])));
+    mocks.creditNotes.listLineItems.mockImplementation(() =>
+      tracker.track(async () => listResponse([]))
+    );
 
     const row = await syncPaidSeatCoverageForInvoice({
       invoiceId,
@@ -2736,7 +2680,7 @@ describe('paid seat coverage projection', () => {
     const organizationId = await createTestOrganization('Outside transaction organization');
     const subscriptionId = 'sub_outside_transaction';
     const invoiceId = 'in_outside_transaction';
-    const { stripe, state } = createFakeStripe();
+    const { stripe, mocks, state } = createFakeStripe();
     state.subscriptions.set(
       subscriptionId,
       buildSubscription({ id: subscriptionId, organizationId, latestInvoice: invoiceId })
@@ -2756,11 +2700,7 @@ describe('paid seat coverage projection', () => {
     const invoiceFetched = deferred();
     const releaseInvoice = deferred();
     let pauseFirstInvoice = true;
-    (
-      stripe.invoices.retrieve as unknown as {
-        mockImplementation(fn: (id: string) => Promise<unknown>): void;
-      }
-    ).mockImplementation(async (id: string) => {
+    mocks.invoices.retrieve.mockImplementation(async (id: string) => {
       observedDepths.push(transactionTracker.active());
       const invoice = state.invoices.get(id);
       if (!invoice) throw new Error(`Invoice not found: ${id}`);
@@ -2771,11 +2711,7 @@ describe('paid seat coverage projection', () => {
       }
       return invoice;
     });
-    (
-      stripe.subscriptions.retrieve as unknown as {
-        mockImplementation(fn: (id: string) => Promise<unknown>): void;
-      }
-    ).mockImplementation(async (id: string) => {
+    mocks.subscriptions.retrieve.mockImplementation(async (id: string) => {
       observedDepths.push(transactionTracker.active());
       const subscription = state.subscriptions.get(id);
       if (!subscription) throw new Error(`Subscription not found: ${id}`);

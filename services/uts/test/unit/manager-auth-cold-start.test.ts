@@ -34,8 +34,12 @@ vi.mock('../../src/dos/rpc-auth', async importOriginal => {
   };
 });
 
-const { UtsManagerAuthDO, MANAGER_AUTH_LOAD_DEADLINE_MS, MANAGER_AUTH_MAX_LOAD_WAITERS } =
-  await import('../../src/dos/UtsManagerAuthDO');
+const {
+  UtsManagerAuthDO,
+  MANAGER_AUTH_LOAD_DEADLINE_MS,
+  MANAGER_AUTH_MAX_LOAD_WAITERS,
+  MANAGER_AUTH_JWKS_LOCK_WAIT_MS,
+} = await import('../../src/dos/UtsManagerAuthDO');
 
 const LOGIN_KEY_NAME = 'manager-login-key';
 const MANAGER_AUTH_ID = 'production:manager-auth';
@@ -501,6 +505,44 @@ describe('UtsManagerAuthDO cold-start resilience', () => {
     await expectRecovered(instance, stored);
     expect(storage.getCalls).toHaveLength(3);
     expect(loadTimeoutLogs()).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds the jwks wait behind a first-login key creation below the caller deadline', async () => {
+    const stored = await createStoredKey();
+    vi.useFakeTimers();
+    const storage = new FakeStorage();
+    const instance = await start(storage);
+
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    storage.beforeGet = async () => {
+      storage.beforeGet = null;
+      entered.resolve();
+      await gate.promise;
+    };
+    const sign = instance.signLoginJwt();
+    await entered.promise;
+
+    let jwksSettled = false;
+    const jwks = instance.jwks().then(result => {
+      jwksSettled = true;
+      return result;
+    });
+    await vi.advanceTimersByTimeAsync(MANAGER_AUTH_JWKS_LOCK_WAIT_MS - 1);
+    expect(jwksSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(jwks).resolves.toEqual({ status: 'unavailable' });
+    expect(MANAGER_AUTH_JWKS_LOCK_WAIT_MS).toBeLessThan(1_500);
+
+    storage.data.set(LOGIN_KEY_NAME, stored);
+    gate.resolve();
+    const signed = await sign;
+    expect(signed.status).toBe('signed');
+    await expect(instance.jwks()).resolves.toEqual({
+      status: 'ok',
+      jwks: { keys: [toManagerJwk(stored.publicJwk, stored.kid)] },
+    });
     expect(vi.getTimerCount()).toBe(0);
   });
 

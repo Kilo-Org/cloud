@@ -240,6 +240,56 @@ describe('deleteHostedWorkspaceSessionRows', () => {
     expect(outcome.rows.every(row => row.cloud_agent_worktree_id === workspaceId)).toBe(true);
   });
 
+  it('preserves the order of surviving workspace tabs when deleting a subtree', async () => {
+    const survivorA = 'ses_44444444444444444444444444';
+    const survivorB = 'ses_55555555555555555555555555';
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.cli_sessions_v2 (
+        session_id, kilo_user_id, parent_session_id, cloud_agent_worktree_id
+      ) VALUES
+        (${survivorA}, ${userId}, NULL, ${workspaceId}),
+        (${survivorB}, ${userId}, NULL, ${workspaceId})
+    `);
+    await client.db.execute(sql`
+      UPDATE pg_temp.cloud_agent_worktrees
+      SET closed_session_ids = ARRAY[
+          ${survivorB},
+          ${siblingKiloSessionId},
+          ${survivorA},
+          ${childKiloSessionId},
+          ${rootKiloSessionId}
+        ],
+        tab_order = ARRAY[
+          ${rootKiloSessionId},
+          ${survivorA},
+          ${childKiloSessionId},
+          ${siblingKiloSessionId},
+          ${survivorB}
+        ]
+    `);
+
+    await deleteHostedWorkspaceSessionRows(client.db as unknown as WorkerDb, {
+      kiloUserId: userId,
+      workspaceId,
+      sessionId: siblingKiloSessionId,
+      cloudAgentSessionId: siblingCloudSessionId,
+    });
+
+    const tabs = await client.db.execute<{
+      closed_session_ids: string[];
+      tab_order: string[];
+    }>(sql`
+      SELECT closed_session_ids, tab_order FROM pg_temp.cloud_agent_worktrees
+      WHERE worktree_id = ${workspaceId}
+    `);
+    expect(tabs.rows).toEqual([
+      {
+        closed_session_ids: [survivorB, survivorA, rootKiloSessionId],
+        tab_order: [rootKiloSessionId, survivorA, survivorB],
+      },
+    ]);
+  });
+
   it('removes only the deleted chats from the workspace membership manifest', async () => {
     await client.db.execute(sql`
       UPDATE pg_temp.cloud_agent_worktrees

@@ -20,6 +20,10 @@ import {
   type SystemSearchCollection,
 } from '@/lib/system-search-collect';
 import {
+  loadKnownSystemSearchOrganizations,
+  saveKnownSystemSearchOrganizations,
+} from '@/lib/system-search-known-organizations';
+import {
   isSystemSearchSyncEnabled,
   type SessionCatalogPublishResult,
   SystemSearchIndexSync,
@@ -151,6 +155,8 @@ export function SystemSearchIndexMount(): null {
       fingerprints: readIndexedFingerprints,
       apply: applyIndexUpdate,
       applySessions: applySessionCatalog,
+      loadKnownCatalogOrganizations: loadKnownSystemSearchOrganizations,
+      saveKnownCatalogOrganizations: saveKnownSystemSearchOrganizations,
       waitForDeviceClears: whenDeviceClearsSettled,
       report: error => {
         reportSystemSearchFailure('sync', error);

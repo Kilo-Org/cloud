@@ -269,6 +269,25 @@ describe('projectToolPartForDisplay', () => {
     expect(readApplyPatchPaths(patchText)).toEqual(['src/a.ts', 'src/b.ts']);
   });
 
+  it('only splits apply_patch headers on newline characters', () => {
+    const patchText = [
+      '*** Begin Patch',
+      '*** Add File: src/a.ts',
+      '+content\u2028*** Add File: src/separator.ts',
+      '+content\r*** Add File: src/carriage.ts',
+      '*** End Patch',
+    ].join('\n');
+    expect(readApplyPatchPaths(patchText, { requireEnvelope: true })).toEqual(['src/a.ts']);
+    expect(
+      readApplyPatchPaths(
+        '\u2028*** Begin Patch\u2028\n*** Add File: src/b.ts\n\u2029*** End Patch\u2029',
+        {
+          requireEnvelope: true,
+        }
+      )
+    ).toEqual(['src/b.ts']);
+  });
+
   it('accepts padded envelope markers and move-to lines while rejecting indented headers', () => {
     const patchText = [
       '  *** Begin Patch  ',

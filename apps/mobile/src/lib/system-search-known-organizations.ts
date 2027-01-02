@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { deleteAccountMetadata, writeAccountMetadata } from '@/lib/auth/account-metadata-write';
-import { readStoredValueForUpdate, writeStoredValueSafe } from '@/lib/auth/secure-store-value';
+import { readStoredValueForUpdate, writeStoredValue } from '@/lib/auth/secure-store-value';
 import { SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY } from '@/lib/storage-keys';
 
 /**
@@ -42,7 +42,7 @@ export async function saveKnownSystemSearchOrganizations(
     organizations: [...new Set(organizations)],
   });
   await writeAccountMetadata(SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY, async () => {
-    await writeStoredValueSafe(SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY, serialized);
+    await writeStoredValue(SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY, serialized);
   });
 }
 

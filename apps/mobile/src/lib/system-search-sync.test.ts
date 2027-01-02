@@ -16,7 +16,7 @@ import {
 // backs the durable organization evidence used by the relaunch cases.
 const secureStoreMock = vi.hoisted(() => {
   const items = new Map<string, string>();
-  const state = { failNextGets: 0 };
+  const state = { failNextGets: 0, failNextSets: 0 };
   return {
     items,
     state,
@@ -28,6 +28,10 @@ const secureStoreMock = vi.hoisted(() => {
       return items.get(key) ?? null;
     },
     setItemAsync: async (key: string, value: string) => {
+      if (state.failNextSets > 0) {
+        state.failNextSets -= 1;
+        throw new Error('the keychain is unavailable');
+      }
       items.set(key, value);
     },
     deleteItemAsync: async (key: string) => {
@@ -223,6 +227,7 @@ afterEach(() => {
   vi.useRealTimers();
   secureStoreMock.items.clear();
   secureStoreMock.state.failNextGets = 0;
+  secureStoreMock.state.failNextSets = 0;
 });
 
 describe('SystemSearchIndexSync', () => {
@@ -1117,6 +1122,27 @@ describe('the App Intents session catalog a run publishes', () => {
     expect(load).toHaveBeenCalledOnce();
     expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([]);
     expect(bridge.catalog).toEqual([]);
+  });
+
+  it('retries storing organization evidence after a failed write', async () => {
+    const bridge = createBridge();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Org session'));
+    queryClient.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-1' }]);
+    const { sync } = await syncWithCatalog(bridge, queryClient, {
+      persistKnownOrganizations: true,
+    });
+    const { SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY: key } = await import('@/lib/storage-keys');
+
+    secureStoreMock.state.failNextSets = 1;
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(secureStoreMock.items.has(key)).toBe(false);
+
+    await expect(sync.syncNow()).resolves.toBe('skipped');
+    expect(secureStoreMock.items.has(key)).toBe(true);
+
+    const store = await import('@/lib/system-search-known-organizations');
+    await expect(store.loadKnownSystemSearchOrganizations()).resolves.toEqual(['org-1']);
   });
 
   it('skips rewriting unchanged organization evidence', async () => {

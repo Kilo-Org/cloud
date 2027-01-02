@@ -11,6 +11,7 @@
  * listener is therefore installed synchronously when the worker starts, and
  * again when the permission is granted; one install, in one place.
  */
+import { DOWNLOAD_PERMISSION } from './local-agents/permissions';
 import type { DownloadHoldItem } from './browser-download-hold';
 
 /** The event as Chrome declares it, narrowed to what this extension uses. */
@@ -105,7 +106,7 @@ export const installDownloadHoldOnGrant = ({
   try {
     permissions?.onAdded?.addListener(added => {
       // One event, one install: a grant of anything else leaves the listener exactly where it is.
-      if (added.permissions?.includes('downloads') === true) {
+      if (added.permissions?.includes(DOWNLOAD_PERMISSION) === true) {
         retry();
       }
     });

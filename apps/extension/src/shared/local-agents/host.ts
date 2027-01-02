@@ -254,7 +254,7 @@ export const readLocalAgentsHostApis = (): LocalAgentsHostApis => {
   const commands = resolveExtensionApi(scope, 'commands');
   const permissions = resolveExtensionApi(scope, 'permissions');
   const resolveWebNavigation = (): LocalAgentWebNavigationApi | undefined =>
-    resolveExtensionApi(scope, 'webNavigation');
+    resolveExtensionApi(scope, WEB_NAVIGATION_PERMISSION);
   const runtime = resolveExtensionApi(scope, 'runtime');
   const tabs = resolveExtensionApi(scope, 'tabs');
   const webNavigation = resolveWebNavigation();

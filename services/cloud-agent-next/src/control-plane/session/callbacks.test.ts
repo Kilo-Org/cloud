@@ -1082,6 +1082,7 @@ describe('control-plane callback outbox timeouts', () => {
     const successKey = `${CALLBACK_OUTBOX_PREFIX}msg_late_success`;
     first.stored.set(successKey, pendingJob(start, 'msg_late_success'));
     const firstRepair = first.callbacks.repair(start);
+    const firstSend = first.send.mock.results[0]?.value as Promise<unknown>;
     await vi.advanceTimersByTimeAsync(CALLBACK_QUEUE_SEND_TIMEOUT_MS);
     await firstRepair;
 
@@ -1093,7 +1094,7 @@ describe('control-plane callback outbox timeouts', () => {
     first.callbacks.invalidate();
     lateSuccess.resolve({ metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } });
     await lateSuccess.promise;
-    await Promise.resolve();
+    await firstSend;
     expect(first.stored.get(successKey)).toEqual(newerSuccess);
 
     const lateRejection = Promise.withResolvers<unknown>();
@@ -1101,6 +1102,7 @@ describe('control-plane callback outbox timeouts', () => {
     const rejectionKey = `${CALLBACK_OUTBOX_PREFIX}msg_late_rejection`;
     second.stored.set(rejectionKey, pendingJob(start, 'msg_late_rejection'));
     const secondRepair = second.callbacks.repair(start);
+    const secondSend = second.send.mock.results[0]?.value as Promise<unknown>;
     await vi.advanceTimersByTimeAsync(CALLBACK_QUEUE_SEND_TIMEOUT_MS);
     await secondRepair;
 
@@ -1111,8 +1113,9 @@ describe('control-plane callback outbox timeouts', () => {
     second.stored.set(rejectionKey, newerRejection);
     second.callbacks.invalidate();
     lateRejection.reject(new Error('late queue failure'));
+    const secondSendAssertion = expect(secondSend).rejects.toThrow('late queue failure');
     await expect(lateRejection.promise).rejects.toThrow('late queue failure');
-    await Promise.resolve();
+    await secondSendAssertion;
     expect(second.stored.get(rejectionKey)).toEqual(newerRejection);
   });
 

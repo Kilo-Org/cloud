@@ -10,6 +10,7 @@ import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import type { Env } from './types.js';
 import {
   STREAM_TICKET_NONCE_ALARM_GRACE_MS,
+  STREAM_TICKET_NONCE_LEGACY_MIRROR_TIMEOUT_MS,
   STREAM_TICKET_NONCE_LEGACY_ROLLOUT_WINDOW_MS,
   STREAM_TICKET_NONCE_SHARD_COUNT,
   STREAM_TICKET_NONCE_SWEEP_BATCH_SIZE,
@@ -620,6 +621,40 @@ describe('/stream WebSocket handshake', () => {
     expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
   });
 
+  it('maps a hung legacy mirror deadline on /stream to a retryable 503 after rolling back', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const { instance: shard, sqlite } = createNonceDO();
+      const legacyConsume = vi.fn().mockImplementation(() => new Promise<boolean>(() => {}));
+      const env = createEnv();
+      env.STREAM_TICKET_NONCE_DO.idFromName.mockImplementation((name: string) => name);
+      env.STREAM_TICKET_NONCE_DO.get.mockImplementation((name: string) =>
+        name.startsWith('shard:') ? shard : { consume: legacyConsume }
+      );
+      const doFetch = vi.fn();
+      env.SANDBOX_SESSION.idFromName.mockReturnValue('session-do-id');
+      env.SANDBOX_SESSION.get.mockReturnValue({ fetch: doFetch });
+
+      const pending = fetchWorker(streamRequest(signStreamTicket()), env);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(STREAM_TICKET_NONCE_LEGACY_MIRROR_TIMEOUT_MS);
+      const response = await pending;
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('1');
+      await expect(response.text()).resolves.toBe(
+        'WebSocket ticket verification temporarily unavailable'
+      );
+      expect(legacyConsume).toHaveBeenCalledOnce();
+      expect(doFetch).not.toHaveBeenCalled();
+      expect(sqlite.prepare('SELECT nonce FROM stream_ticket_nonces').all()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('returns 503 when forwarding is interrupted and leaves the ticket spent', async () => {
     const env = createEnv();
     installNonceStore(env);
@@ -819,6 +854,185 @@ describe('StreamTicketNonceDO shard routing', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('stream ticket nonce legacy mirror fault handling', () => {
+  function nonceRows(sqlite: DatabaseSync): string[] {
+    return (sqlite.prepare('SELECT nonce FROM stream_ticket_nonces').all() as { nonce: string }[])
+      .map(row => row.nonce)
+      .sort();
+  }
+
+  function createRolloutEnv(shard: unknown, legacyConsume: ReturnType<typeof vi.fn>): MockEnv {
+    const env = createEnv();
+    env.STREAM_TICKET_NONCE_DO.idFromName.mockImplementation((name: string) => name);
+    env.STREAM_TICKET_NONCE_DO.get.mockImplementation((name: string) =>
+      name.startsWith('shard:') ? shard : { consume: legacyConsume }
+    );
+    return env;
+  }
+
+  it('rolls back the shard claim when the legacy mirror rejects so a retry succeeds', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const { instance: shard, sqlite } = createNonceDO();
+      const legacyConsume = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('legacy mirror unavailable'))
+        .mockResolvedValueOnce(true);
+      const env = createRolloutEnv(shard, legacyConsume);
+      const expiresAt = now + 60_000;
+
+      await expect(
+        consumeStreamTicketNonce(env as unknown as Env, 'nonce-1', expiresAt)
+      ).rejects.toThrow('legacy mirror unavailable');
+      expect(nonceRows(sqlite)).toEqual([]);
+
+      expect(await consumeStreamTicketNonce(env as unknown as Env, 'nonce-1', expiresAt)).toBe(
+        true
+      );
+      expect(nonceRows(sqlite)).toEqual(['nonce-1']);
+      expect(legacyConsume).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('times out a hung legacy mirror, releases the shard claim, and allows a retry', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const { instance: shard, sqlite } = createNonceDO();
+      const legacyConsume = vi
+        .fn()
+        .mockImplementationOnce(() => new Promise<boolean>(() => {}))
+        .mockResolvedValueOnce(true);
+      const env = createRolloutEnv(shard, legacyConsume);
+      const expiresAt = now + 60_000;
+
+      const pending = consumeStreamTicketNonce(env as unknown as Env, 'nonce-1', expiresAt).then(
+        () => null,
+        error => error
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(STREAM_TICKET_NONCE_LEGACY_MIRROR_TIMEOUT_MS);
+      const error = await pending;
+
+      expect(error).toBeInstanceOf(DOMException);
+      expect((error as DOMException).name).toBe('TimeoutError');
+      expect(nonceRows(sqlite)).toEqual([]);
+
+      expect(await consumeStreamTicketNonce(env as unknown as Env, 'nonce-1', expiresAt)).toBe(
+        true
+      );
+      expect(nonceRows(sqlite)).toEqual(['nonce-1']);
+      expect(legacyConsume).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stays fail-closed when the legacy object committed used before rejecting', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const { instance: shard, sqlite } = createNonceDO();
+      const legacyConsume = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('legacy response lost after commit'))
+        .mockResolvedValueOnce(false);
+      const env = createRolloutEnv(shard, legacyConsume);
+      const expiresAt = now + 60_000;
+
+      await expect(
+        consumeStreamTicketNonce(env as unknown as Env, 'nonce-1', expiresAt)
+      ).rejects.toThrow('legacy response lost after commit');
+      expect(nonceRows(sqlite)).toEqual([]);
+
+      expect(await consumeStreamTicketNonce(env as unknown as Env, 'nonce-1', expiresAt)).toBe(
+        false
+      );
+      expect(nonceRows(sqlite)).toEqual(['nonce-1']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves the original legacy mirror error when rollback also fails', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const { instance: shard } = createNonceDO();
+      const release = vi.fn().mockRejectedValue(new Error('rollback failed'));
+      const shardStub = {
+        consume: (nonce: string, expiresAtMs: number) => shard.consume(nonce, expiresAtMs),
+        release,
+      };
+      const legacyConsume = vi.fn().mockRejectedValue(new Error('legacy mirror unavailable'));
+      const env = createRolloutEnv(shardStub, legacyConsume);
+
+      await expect(
+        consumeStreamTicketNonce(env as unknown as Env, 'nonce-1', now + 60_000)
+      ).rejects.toThrow('legacy mirror unavailable');
+      expect(release).toHaveBeenCalledWith('nonce-1');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the shard row committed and skips release on a legitimate legacy replay', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const { instance: shard, sqlite } = createNonceDO();
+      const release = vi.fn().mockResolvedValue(undefined);
+      const shardStub = {
+        consume: (nonce: string, expiresAtMs: number) => shard.consume(nonce, expiresAtMs),
+        release,
+      };
+      const legacyConsume = vi.fn().mockResolvedValue(false);
+      const env = createRolloutEnv(shardStub, legacyConsume);
+
+      expect(await consumeStreamTicketNonce(env as unknown as Env, 'nonce-1', now + 60_000)).toBe(
+        false
+      );
+      expect(release).not.toHaveBeenCalled();
+      expect(nonceRows(sqlite)).toEqual(['nonce-1']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releases a committed nonce once and no-ops for empty or missing rows', async () => {
+    const { instance, sqlite } = createNonceDO();
+    const expiresAt = Date.now() + 60_000;
+
+    await instance.consume('nonce-1', expiresAt);
+    await instance.release('');
+    await instance.release('missing');
+    expect(nonceRows(sqlite)).toEqual(['nonce-1']);
+
+    await instance.release('nonce-1');
+    expect(nonceRows(sqlite)).toEqual([]);
+    await instance.release('nonce-1');
+    expect(nonceRows(sqlite)).toEqual([]);
+  });
+
+  it('initializes an evicted shard before releasing its committed nonce', async () => {
+    const first = createNonceDO();
+    const expiresAt = Date.now() + 60_000;
+    await first.instance.consume('nonce-1', expiresAt);
+
+    const second = createNonceDO({ sqlite: first.sqlite });
+    await second.instance.release('nonce-1');
+    expect(nonceRows(first.sqlite)).toEqual([]);
   });
 });
 

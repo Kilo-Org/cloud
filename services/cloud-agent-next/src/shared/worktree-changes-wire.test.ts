@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { z } from 'zod';
+import { WORKTREE_CHANGES_READY_EVENT as CANONICAL_WORKTREE_CHANGES_READY_EVENT } from '@kilocode/app-shared/cloud-agent';
 import {
   MAX_WORKTREE_CHANGES_BYTES as PUBLIC_MAX_BYTES,
   MAX_WORKTREE_CHANGES_FILES as PUBLIC_MAX_FILES,
@@ -25,6 +26,7 @@ import {
   MAX_WORKTREE_FILE_BYTES,
   MAX_WORKTREE_PATCH_LINES,
   MAX_WORKTREE_SNAPSHOT_BYTES,
+  WORKTREE_CHANGES_READY_EVENT,
   WORKTREE_FILE_SCHEMA_VERSION,
   jsonStringUtf8ByteLength,
   jsonUtf8ByteLength,
@@ -706,5 +708,10 @@ describe('standalone worktree wire/public schema parity', () => {
       stringify.mockRestore();
       encode.mockRestore();
     }
+  });
+
+  it('mirrors the canonical worktree changes ready event name', () => {
+    expect(WORKTREE_CHANGES_READY_EVENT).toBe(CANONICAL_WORKTREE_CHANGES_READY_EVENT);
+    expect(WORKTREE_CHANGES_READY_EVENT).toBe('cloud.worktree.changes.ready');
   });
 });

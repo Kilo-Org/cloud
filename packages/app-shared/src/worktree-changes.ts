@@ -6,6 +6,8 @@
 import { fullCommitShaSchema } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 
+/** Stream event emitted when a worktree-change snapshot is ready to read. */
+export const WORKTREE_CHANGES_READY_EVENT = 'cloud.worktree.changes.ready';
 export const WORKTREE_CHANGES_SCHEMA_VERSION = 2;
 export const MAX_WORKTREE_CHANGES_FILES = 1_000;
 export const MAX_WORKTREE_CHANGES_BYTES = 256 * 1024;

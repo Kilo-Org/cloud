@@ -105,7 +105,7 @@ export function ModelEvalIngestContent() {
                         <a
                           href={row.benchEvalUrl}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="inline-flex max-w-80 items-center gap-1 text-sm text-blue-400 hover:text-blue-300"
                         >
                           <span className="truncate">{row.benchEvalName}</span>

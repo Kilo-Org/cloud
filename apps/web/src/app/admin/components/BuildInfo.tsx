@@ -18,6 +18,7 @@ export function BuildInfo() {
           <a
             href={`https://${vercelUrl}`}
             target="_blank"
+            rel="noopener noreferrer"
             className="hover:text-foreground flex items-center gap-1 transition-colors"
             title="View Vercel deployment"
           >
@@ -29,6 +30,7 @@ export function BuildInfo() {
       <a
         href={githubUrl}
         target="_blank"
+        rel="noopener noreferrer"
         className="hover:text-foreground bg-muted flex items-center gap-1 rounded px-2 transition-colors"
         title={`Git commit: ${commitHash}`}
       >

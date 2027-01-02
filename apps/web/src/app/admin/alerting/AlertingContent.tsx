@@ -104,7 +104,7 @@ export function AlertingContent() {
         <a
           href="https://kilo.ai/docs/contributing/architecture/agent-observability"
           target="_blank"
-          rel="noreferrer"
+          rel="noopener noreferrer"
           className="underline"
         >
           documentation

@@ -217,7 +217,7 @@ export function UserAdminNotes(user: UserDetailProps) {
                           type: 'text/plain;charset=utf-8',
                         });
                         const url = URL.createObjectURL(blob);
-                        window.open(url, '_blank', 'noopener');
+                        window.open(url, '_blank', 'noopener,noreferrer');
                         setTimeout(() => URL.revokeObjectURL(url), 0);
                       }}
                       aria-label="Open note in new tab"

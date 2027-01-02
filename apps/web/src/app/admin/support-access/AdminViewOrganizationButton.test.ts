@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
-import React, { act, createElement } from 'react';
+import React, { act, createElement, type ReactNode } from 'react';
 import type { Root } from 'react-dom/client';
 import type { AdminViewOrganizationButton as ButtonComponentType } from './AdminViewOrganizationButton';
 
@@ -23,6 +23,19 @@ jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 jest.mock('@/components/organizations/SupportAccessRequestDialog', () => ({
   SupportAccessRequestDialog: () => null,
 }));
+jest.mock('@/components/ui/button', () => ({
+  Button: ({ children }: { children?: ReactNode }) => createElement('span', null, children),
+}));
+jest.mock('@/components/ui/dialog', () => ({
+  Dialog: ({ children, open }: { children?: ReactNode; open?: boolean }) =>
+    open ? createElement('div', null, children) : null,
+  DialogContent: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+  DialogDescription: ({ children }: { children?: ReactNode }) =>
+    createElement('div', null, children),
+  DialogFooter: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+  DialogHeader: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+  DialogTitle: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+}));
 
 describe('AdminViewOrganizationButton', () => {
   let container: HTMLElement;
@@ -38,7 +51,7 @@ describe('AdminViewOrganizationButton', () => {
     };
     const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
     document.oninput = null;
-    mockWindowOpen = jest.fn(() => ({ opener: null }));
+    mockWindowOpen = jest.fn(() => ({ opener: {} }));
     Reflect.set(window, 'open', mockWindowOpen);
     const globals = {
       React,
@@ -93,5 +106,29 @@ describe('AdminViewOrganizationButton', () => {
     });
 
     expect(mockWindowOpen).toHaveBeenCalledWith('/organizations/org-1', '_blank');
+    expect(mockWindowOpen.mock.results[0]?.value).toMatchObject({ opener: null });
+  });
+
+  it('shows the fallback dialog when the new tab is blocked', async () => {
+    mockFetchQuery.mockResolvedValue({ grantRequired: false, expiresAt: null });
+    mockWindowOpen.mockReturnValue(null);
+    act(() =>
+      root.render(
+        createElement(ButtonComponent, {
+          organizationId: 'org-1',
+          organizationName: 'Customer Org',
+          children: 'View organization',
+        })
+      )
+    );
+
+    const link = container.querySelector('a');
+    if (!link) throw new Error('View link missing');
+    await act(async () => {
+      link.click();
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain('Your browser blocked the new tab');
   });
 });

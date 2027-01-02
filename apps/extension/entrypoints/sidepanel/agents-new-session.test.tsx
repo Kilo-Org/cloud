@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   activeSessionsQueryKey,
+  getModelPreferencesQueryKey,
   sessionHistoryQueryKey,
 } from '../../src/shared/side-panel-query-options';
 import { AgentsNewSession } from './agents-new-session';
@@ -30,6 +31,18 @@ vi.mock('@tanstack/react-virtual', () => ({
 
 let repositories: Repository[] = [];
 const prepareSessionMutate = vi.fn<(input: unknown) => Promise<{ kiloSessionId: string }>>();
+const defaultGatewayModelOptions = [
+  {
+    id: 'anthropic/claude-sonnet-4.5',
+    isPreferred: true,
+    name: 'Claude Sonnet 4.5',
+    variants: [] as string[],
+  },
+];
+let gatewayModelOptions = defaultGatewayModelOptions;
+let organizationId: string | null = null;
+const setLastSelectedMutate =
+  vi.fn<(input: { model: string; variant?: string }) => Promise<void>>();
 
 function resolved<Value>(value: Value): Promise<Value> {
   return Promise.resolve(value);
@@ -54,14 +67,7 @@ vi.mock('./use-gateway-models', () => ({
   useGatewayModels: () => ({
     isLoading: false,
     modelLoadError: undefined,
-    modelOptions: [
-      {
-        id: 'anthropic/claude-sonnet-4.5',
-        isPreferred: true,
-        name: 'Claude Sonnet 4.5',
-        variants: [],
-      },
-    ],
+    modelOptions: gatewayModelOptions,
     refetchModels: resolvedVoid,
   }),
 }));
@@ -89,7 +95,7 @@ vi.mock('./agents-provider', () => ({
   useExtensionAgents: () => ({
     isActive: true,
     manager: { noteSpawnedSession: noop },
-    organizationId: null,
+    organizationId,
     store: {},
     token: 'token-a',
     trpcClient: {
@@ -109,7 +115,9 @@ vi.mock('./agents-provider', () => ({
         },
       },
       modelPreferences: {
-        setLastSelected: { mutate: () => resolvedVoid() },
+        setLastSelected: {
+          mutate: (input: { model: string; variant?: string }) => setLastSelectedMutate(input),
+        },
       },
       organizations: {
         cloudAgentNext: {
@@ -149,6 +157,10 @@ let virtualWindowStart = 0;
 
 const setupVirtualizerMock = (): void => {
   virtualWindowStart = 0;
+  gatewayModelOptions = defaultGatewayModelOptions;
+  organizationId = null;
+  setLastSelectedMutate.mockReset();
+  setLastSelectedMutate.mockReturnValue(resolvedVoid());
   useVirtualizerMock.mockReset();
   scrollToIndexMock.mockReset();
   useVirtualizerMock.mockImplementation((options: { readonly count: number }) => ({
@@ -212,6 +224,90 @@ describe('new session form', () => {
       refetchType: 'none',
     });
     expect(queryClient.getQueryState(historyKey)?.isInvalidated).toBe(true);
+  });
+
+  it('updates populated lastSelected cache in place and marks sibling organization entries stale', async () => {
+    setupVirtualizerMock();
+    organizationId = 'org-a';
+    repositories = [{ fullName: 'org/repo', id: 1, name: 'repo', private: false }];
+    const queryClient = makeQueryClient();
+    const orgKey = getModelPreferencesQueryKey({ organizationId: 'org-a', token: 'test-account' });
+    const siblingKey = getModelPreferencesQueryKey({
+      organizationId: 'org-b',
+      token: 'test-account',
+    });
+    queryClient.setQueryData(orgKey, {
+      favorites: ['favorite-model'],
+      lastSelected: { model: 'old-model', variant: 'low' },
+    });
+    queryClient.setQueryData(siblingKey, {
+      favorites: ['sibling-model'],
+      lastSelected: { model: 'sibling-model' },
+    });
+    renderNewSession(queryClient);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Model' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Claude Sonnet 4.5' }));
+
+    await waitFor(() => {
+      expect(setLastSelectedMutate).toHaveBeenCalledWith({ model: 'anthropic/claude-sonnet-4.5' });
+    });
+    await waitFor(() => {
+      expect(queryClient.getQueryData(orgKey)).toStrictEqual({
+        favorites: ['favorite-model'],
+        lastSelected: { model: 'anthropic/claude-sonnet-4.5' },
+      });
+    });
+    expect(queryClient.getQueryState(orgKey)?.isInvalidated).toBe(false);
+    await waitFor(() => {
+      expect(queryClient.getQueryState(siblingKey)?.isInvalidated).toBe(true);
+    });
+    expect(queryClient.getQueryData(siblingKey)).toStrictEqual({
+      favorites: ['sibling-model'],
+      lastSelected: { model: 'sibling-model' },
+    });
+  });
+
+  it('does not materialize an unfetched cache entry when saving a variant last selection', async () => {
+    setupVirtualizerMock();
+    gatewayModelOptions = [
+      {
+        id: 'anthropic/claude-sonnet-4.5',
+        isPreferred: true,
+        name: 'Claude Sonnet 4.5',
+        variants: ['high'],
+      },
+    ];
+    repositories = [];
+    const queryClient = makeQueryClient();
+    const personalKey = getModelPreferencesQueryKey({
+      organizationId: undefined,
+      token: 'test-account',
+    });
+    const siblingKey = getModelPreferencesQueryKey({
+      organizationId: 'org-b',
+      token: 'test-account',
+    });
+    queryClient.setQueryData(siblingKey, {
+      favorites: ['sibling-model'],
+      lastSelected: { model: 'sibling-model' },
+    });
+    renderNewSession(queryClient);
+
+    const variantSelect = await screen.findByLabelText('Thinking effort');
+    fireEvent.change(variantSelect, { target: { value: 'high' } });
+
+    await waitFor(() => {
+      expect(setLastSelectedMutate).toHaveBeenCalledWith({
+        model: 'anthropic/claude-sonnet-4.5',
+        variant: 'high',
+      });
+    });
+    await waitFor(() => {
+      expect(queryClient.getQueryState(siblingKey)?.isInvalidated).toBe(true);
+    });
+    expect(queryClient.getQueryState(personalKey)).toBeUndefined();
+    expect(queryClient.getQueryData(personalKey)).toBeUndefined();
   });
 
   it('renders a bounded window of repository options and keeps filtering and selection working', async () => {

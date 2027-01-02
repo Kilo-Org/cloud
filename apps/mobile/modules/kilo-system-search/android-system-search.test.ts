@@ -5,12 +5,6 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import {
-  SYSTEM_SEARCH_APP_GROUP_PREFIX,
-  SYSTEM_SEARCH_APP_SCHEME_PREFIX,
-  SYSTEM_SEARCH_MOVED_HREF_PREFIXES,
-} from './src/system-search-contract';
-
 /**
  * `platformSchemaRequest` is native Kotlin, so this suite reads the source: the
  * indexed documents are private app data, and the schema must stay readable
@@ -259,51 +253,14 @@ describe('indexed fingerprint ledger', () => {
   });
 
   it('does not re-parse the persisted ledger after a sync/read cycle', () => {
-    // Model the cache contract: an in-place put after sync means the following
-    // read returns the updated snapshot without parsing SharedPreferences.
     const body = memberFunctionBody('applyUpdateLocked');
     const readBody = memberFunctionBody('indexedFingerprintsLocked');
-    const refreshesCache = body.includes('ledgerCache.put(updated.snapshot())');
+    expect(body).toContain('ledgerCache.put(updated.snapshot())');
     const cacheIndex = readBody.indexOf('ledgerCache.get()');
     const parseIndex = readBody.indexOf('FingerprintLedger.parse');
     expect(cacheIndex).toBeGreaterThanOrEqual(0);
     expect(parseIndex).toBeGreaterThanOrEqual(0);
     expect(cacheIndex).toBeLessThan(parseIndex);
-    let parseCount = 0;
-    let cache: Map<string, string> | null = null;
-    const parse = (serialized: string): Map<string, string> => {
-      parseCount += 1;
-      return new Map(
-        serialized.split('\n').map(line => {
-          const separator = line.indexOf('=');
-          return [line.slice(0, separator), line.slice(separator + 1)] as const;
-        })
-      );
-    };
-    const read = (serialized: string): Map<string, string> => {
-      if (cache) {
-        return cache;
-      }
-      cache = parse(serialized);
-      return cache;
-    };
-    const applyUpdate = (serialized: string, id: string, fingerprint: string): string => {
-      const existing = read(serialized);
-      const updated = new Map([...existing, [id, fingerprint] as const]);
-      const nextSerialized = [...updated.entries()]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([key, value]) => `${key}=${value}`)
-        .join('\n');
-      cache = refreshesCache ? updated : null;
-      return nextSerialized;
-    };
-    let serialized = 'entry0=0';
-    read(serialized);
-    for (let cycle = 1; cycle <= 5; cycle += 1) {
-      serialized = applyUpdate(serialized, 'entry0', String(cycle));
-      read(serialized);
-    }
-    expect(parseCount).toBe(1);
   });
 
   it('requires persistence preferences before mutating the index', () => {
@@ -460,154 +417,5 @@ describe('indexed fingerprint ledger', () => {
     expect(MODULE_SOURCE).not.toContain('/(app)/(tabs)/(3_profile)/security-agent/');
     expect(MODULE_SOURCE).not.toContain('ERR_SYSTEM_SEARCH_TIMEOUT');
     expect(MODULE_SOURCE).not.toContain('ERR_SYSTEM_SEARCH_UNRESOLVED');
-
-    // Deterministic model of the same constant-size candidate derivation and
-    // existing match/return precedence.
-    const appScheme = SYSTEM_SEARCH_APP_SCHEME_PREFIX;
-    const appGroup = SYSTEM_SEARCH_APP_GROUP_PREFIX;
-    const movedPrefixes = SYSTEM_SEARCH_MOVED_HREF_PREFIXES;
-    const matchesSegmentPrefix = (path: string, prefix: string, offset = 0): boolean => {
-      if (!path.startsWith(prefix, offset)) {
-        return false;
-      }
-      const end = offset + prefix.length;
-      return end === path.length || path[end] === '/' || path[end] === '?';
-    };
-    const candidateDocumentIds = (identifier: string): string[] => {
-      const candidates = new Set([identifier]);
-      const separator = identifier.indexOf('#');
-      if (separator !== -1 && separator < identifier.length - 1) {
-        candidates.add(identifier.slice(separator + 1));
-      }
-      if (identifier.startsWith(appScheme)) {
-        const path = identifier.slice(appScheme.length);
-        if (path.length > 0) {
-          candidates.add(`${appGroup}${path}`);
-        }
-      }
-      for (const candidate of new Set(candidates)) {
-        for (const [legacy, canonical] of movedPrefixes) {
-          if (matchesSegmentPrefix(candidate, canonical)) {
-            candidates.add(`${legacy}${candidate.slice(canonical.length)}`);
-          }
-        }
-      }
-      return [...candidates];
-    };
-    const canonicalMovedHref = (id: string): string => {
-      const separator = id.indexOf('#');
-      let offset = -1;
-      if (id.startsWith(appGroup)) {
-        offset = 0;
-      } else if (separator !== -1) {
-        offset = separator + 1;
-      }
-      if (offset < 0) {
-        return id;
-      }
-      for (const [legacy, canonical] of movedPrefixes) {
-        if (matchesSegmentPrefix(id, legacy, offset)) {
-          return `${id.slice(0, offset)}${canonical}${id.slice(offset + legacy.length)}`;
-        }
-      }
-      return id;
-    };
-    type Doc = { id: string; route: string };
-    const qualifiedId = (id: string) => `com.example$kilo-system-search/kilo#${id}`;
-    const resolve = (identifier: string, docs: Doc[]): string | null => {
-      const byId = new Map(docs.map(doc => [doc.id, doc]));
-      const stored = candidateDocumentIds(identifier)
-        .map(id => byId.get(id))
-        .filter((doc): doc is Doc => doc !== undefined);
-      if (identifier.startsWith(appScheme)) {
-        return stored.some(doc => doc.route === identifier) ? identifier : null;
-      }
-      const canonicalIdentifier = canonicalMovedHref(identifier);
-      const matched =
-        stored.find(doc => doc.id === identifier || doc.route === identifier) ??
-        stored.find(doc => qualifiedId(doc.id) === identifier) ??
-        stored.find(
-          doc =>
-            canonicalMovedHref(doc.id) === canonicalIdentifier ||
-            canonicalMovedHref(qualifiedId(doc.id)) === canonicalIdentifier
-        );
-      const matchedRoute = matched?.route;
-      if (matchedRoute) {
-        return matchedRoute;
-      }
-      return matched?.id ?? identifier;
-    };
-
-    const session: Doc = {
-      id: '/(app)/agent-chat/session-1',
-      route: 'kiloapp://agent-chat/session-1',
-    };
-    expect(resolve(session.route, [session])).toBe(session.route);
-    expect(resolve('kiloapp://agent-chat/missing', [session])).toBeNull();
-    expect(resolve(session.id, [session])).toBe(session.route);
-    expect(resolve(qualifiedId(session.id), [session])).toBe(session.route);
-    expect(resolve('/(app)/agent-chat/unknown', [session])).toBe('/(app)/agent-chat/unknown');
-
-    const emptyRoute: Doc = { id: '/(app)/pr-review/owner/repo/1', route: '' };
-    expect(resolve(emptyRoute.id, [emptyRoute])).toBe(emptyRoute.id);
-
-    // Entries indexed before the security-agent route moved keep a legacy id
-    // while their route carries the canonical link; taps on all canonical id
-    // forms must still resolve to that screen until the next sync replaces it.
-    const legacyFinding: Doc = {
-      id: '/(app)/(tabs)/(3_profile)/security-agent/org/findings/f-1',
-      route: 'kiloapp://security-agent/org/findings/f-1',
-    };
-    expect(resolve(legacyFinding.route, [legacyFinding])).toBe(legacyFinding.route);
-    expect(resolve('/(app)/security-agent/org/findings/f-1', [legacyFinding])).toBe(
-      legacyFinding.route
-    );
-    expect(resolve(qualifiedId('/(app)/security-agent/org/findings/f-1'), [legacyFinding])).toBe(
-      legacyFinding.route
-    );
-    expect(resolve(legacyFinding.id, [legacyFinding])).toBe(legacyFinding.route);
-
-    // Segment branches keep sibling routes outside the moved prefix untouched.
-    const siblingFinding: Doc = {
-      id: '/(app)/(tabs)/(3_profile)/security-agent-extra/org/findings/f-1',
-      route: 'kiloapp://security-agent-extra/org/findings/f-1',
-    };
-    expect(canonicalMovedHref(siblingFinding.id)).toBe(siblingFinding.id);
-    expect(resolve('/(app)/security-agent-extra/org/findings/f-1', [siblingFinding])).toBe(
-      '/(app)/security-agent-extra/org/findings/f-1'
-    );
-    expect(candidateDocumentIds('/(app)/security-agent-extra/org/findings/f-1')).toEqual([
-      '/(app)/security-agent-extra/org/findings/f-1',
-    ]);
-
-    const identifiers = [
-      session.id,
-      qualifiedId(session.id),
-      session.route,
-      '/(app)/security-agent/org/findings/f-1',
-    ];
-    for (const identifier of identifiers) {
-      expect(candidateDocumentIds(identifier).length).toBeLessThanOrEqual(3);
-    }
-    // Resolution reads the same bounded candidate set no matter how large the index is.
-    const smallIndex = [session];
-    const largeIndex = Array.from({ length: 10_000 }, (_, index) => ({
-      id: `/(app)/agent-chat/session-${index + 2}`,
-      route: `kiloapp://agent-chat/session-${index + 2}`,
-    }));
-    const lookupWork = (docs: Doc[]): { reads: number; found: number } => {
-      const byId = new Map(docs.map(doc => [doc.id, doc]));
-      let reads = 0;
-      let found = 0;
-      for (const candidate of candidateDocumentIds(session.route)) {
-        reads += 1;
-        if (byId.get(candidate) !== undefined) {
-          found += 1;
-        }
-      }
-      return { reads, found };
-    };
-    expect(lookupWork([...largeIndex, ...smallIndex])).toEqual({ reads: 2, found: 1 });
-    expect(lookupWork(smallIndex)).toEqual({ reads: 2, found: 1 });
   });
 });

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   assertMessageLifecycle,
   assertReaderCannotDeriveNonce,
+  isExpectedTrpcRejection,
   parseFileReadEcho,
 } from '../../e2e/scenario-assertions.js';
 import type { StreamConnection } from '../../e2e/client.js';
@@ -19,6 +20,75 @@ function streamWith(events: TestEvent[]): StreamConnection {
 }
 
 const MESSAGE = 'msg_lifecycle';
+
+describe('isExpectedTrpcRejection', () => {
+  const wrongOwner = { procedure: 'answerQuestion', statuses: [403, 404] };
+
+  it('accepts an allowed status for the named procedure', () => {
+    expect(
+      isExpectedTrpcRejection(
+        new Error('tRPC answerQuestion failed: 403 Forbidden — FORBIDDEN: not the owner'),
+        wrongOwner
+      )
+    ).toBe(true);
+    expect(
+      isExpectedTrpcRejection(
+        new Error('tRPC answerQuestion failed: 404 Not Found — NOT_FOUND: question not found'),
+        wrongOwner
+      )
+    ).toBe(true);
+  });
+
+  it('rejects a disallowed status for the named procedure', () => {
+    expect(
+      isExpectedTrpcRejection(
+        new Error('tRPC answerQuestion failed: 500 Internal Server Error — INTERNAL_SERVER_ERROR'),
+        wrongOwner
+      )
+    ).toBe(false);
+    expect(
+      isExpectedTrpcRejection(new Error('tRPC getSession failed: 403 Forbidden — FORBIDDEN'), {
+        procedure: 'getSession',
+        statuses: [404],
+      })
+    ).toBe(false);
+  });
+
+  it('rejects a rejection for a different procedure', () => {
+    expect(
+      isExpectedTrpcRejection(
+        new Error('tRPC getSession failed: 404 Not Found — NOT_FOUND: session not found'),
+        wrongOwner
+      )
+    ).toBe(false);
+  });
+
+  it('rejects deadline, abort and network errors', () => {
+    expect(
+      isExpectedTrpcRejection(
+        new Error('scenario deadline exceeded during wrong owner answer'),
+        wrongOwner
+      )
+    ).toBe(false);
+    const abort = new Error('The operation was aborted');
+    abort.name = 'AbortError';
+    expect(isExpectedTrpcRejection(abort, wrongOwner)).toBe(false);
+    expect(isExpectedTrpcRejection(new Error('fetch failed'), wrongOwner)).toBe(false);
+    expect(isExpectedTrpcRejection(new Error('socket hang up'), wrongOwner)).toBe(false);
+    expect(isExpectedTrpcRejection('tRPC answerQuestion failed: 403 Forbidden', wrongOwner)).toBe(
+      false
+    );
+  });
+
+  it('requires the expected prefix rather than a message fragment', () => {
+    expect(
+      isExpectedTrpcRejection(
+        new Error('upstream said tRPC answerQuestion failed: 403 Forbidden — wrapped'),
+        wrongOwner
+      )
+    ).toBe(false);
+  });
+});
 
 describe('assertMessageLifecycle', () => {
   it('returns the ordered queued>sent>completed phases', () => {

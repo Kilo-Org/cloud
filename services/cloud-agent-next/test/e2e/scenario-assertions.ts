@@ -8,6 +8,24 @@
 import { failureReasonFromEvent, messageIdFromEvent, type StreamConnection } from './client.js';
 
 /**
+ * Classify a thrown error as an expected tRPC rejection. Only the client's
+ * exact `tRPC <procedure> failed: <status> ...` error for the named procedure
+ * and an allowed HTTP status counts; deadline, abort, network, 5xx and
+ * unrelated-procedure errors must propagate and fail the scenario.
+ */
+export function isExpectedTrpcRejection(
+  error: unknown,
+  expected: { procedure: string; statuses: readonly number[] }
+): boolean {
+  if (!(error instanceof Error)) return false;
+  const match = /^tRPC ([^\s]+) failed: (\d{3}) /.exec(error.message);
+  if (match === null) return false;
+  if (match[1] !== expected.procedure) return false;
+  const status = Number(match[2]);
+  return expected.statuses.includes(status);
+}
+
+/**
  * One shared lifecycle assertion for a matching message: the stream must show
  * the ordered `cloud.message.queued` -> `cloud.message.sent` ->
  * `cloud.message.completed` sequence (with no `cloud.message.failed`), and the

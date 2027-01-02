@@ -1,11 +1,13 @@
 import { InfiniteQueryObserver, QueryClient } from '@tanstack/react-query';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SESSION_HISTORY_MAX_PAGES } from '@/lib/agent-session-pages';
 import {
   buildAgentSessionSearchQueryOptions,
   buildStoredSessionsQueryOptions,
 } from '@/lib/agent-session-queries';
+import { setActiveAccountUserId } from '@/lib/auth/active-account-state';
+import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { INFINITE_QUERY_MAX_PAGES } from '@/lib/query/infinite-retention';
 
 function createTrpcStub(infiniteQueryOptions: unknown) {
@@ -69,7 +71,32 @@ describe('buildStoredSessionsQueryOptions', () => {
   });
 });
 
+type SearchOptionsShape = {
+  meta: Record<string, unknown> | undefined;
+  placeholderData: (
+    previousData: unknown,
+    previousQuery: { meta?: unknown } | undefined
+  ) => unknown;
+};
+
+function readSearchOptions(options: object): SearchOptionsShape {
+  return options as unknown as SearchOptionsShape;
+}
+
+const previousSearchData = {
+  pages: [{ results: [{ session_id: 'ses-previous' }], nextCursor: 30 }],
+  pageParams: [undefined],
+};
+
 describe('buildAgentSessionSearchQueryOptions', () => {
+  beforeEach(() => {
+    setActiveAccountUserId('user-a');
+  });
+
+  afterEach(() => {
+    setActiveAccountUserId(null);
+  });
+
   it('keeps the search-text gating (enabled passthrough)', () => {
     const infiniteQueryOptions = vi.fn((_input: unknown, options: object) => options);
     const result = buildAgentSessionSearchQueryOptions(createSearchTrpcStub(infiniteQueryOptions), {
@@ -77,6 +104,116 @@ describe('buildAgentSessionSearchQueryOptions', () => {
     });
 
     expect(result.enabled).toBe(true);
+  });
+
+  it('keeps previous data for same-scope search-text refinements', () => {
+    const options = { organizationId: 'org-a', sortBy: 'created_at' as const };
+    const previousOptions = readSearchOptions(
+      buildAgentSessionSearchQueryOptions(createSearchTrpcStub(echoInfiniteQueryOptions), {
+        ...options,
+        searchQuery: 'hel',
+      })
+    );
+    const currentOptions = readSearchOptions(
+      buildAgentSessionSearchQueryOptions(createSearchTrpcStub(echoInfiniteQueryOptions), {
+        ...options,
+        searchQuery: 'hello',
+      })
+    );
+
+    expect(currentOptions.meta).toMatchObject({
+      authEpoch: currentAuthEpoch(),
+      accountUserId: 'user-a',
+      organizationId: 'org-a',
+      createdOnPlatform: null,
+      gitUrl: null,
+      orderBy: 'created_at',
+    });
+    expect(currentOptions.placeholderData(previousSearchData, { meta: previousOptions.meta })).toBe(
+      previousSearchData
+    );
+  });
+
+  it('drops previous data after an auth-epoch change', () => {
+    const previousOptions = readSearchOptions(
+      buildAgentSessionSearchQueryOptions(createSearchTrpcStub(echoInfiniteQueryOptions), {
+        searchQuery: 'hello',
+        organizationId: 'org-a',
+      })
+    );
+    bumpAuthEpoch();
+    const currentOptions = readSearchOptions(
+      buildAgentSessionSearchQueryOptions(createSearchTrpcStub(echoInfiniteQueryOptions), {
+        searchQuery: 'hello',
+        organizationId: 'org-a',
+      })
+    );
+
+    expect(
+      previousOptions.placeholderData(previousSearchData, { meta: previousOptions.meta })
+    ).toBeUndefined();
+    expect(
+      currentOptions.placeholderData(previousSearchData, { meta: previousOptions.meta })
+    ).toBeUndefined();
+  });
+
+  it('drops previous data after the active account changes', () => {
+    const previousOptions = readSearchOptions(
+      buildAgentSessionSearchQueryOptions(createSearchTrpcStub(echoInfiniteQueryOptions), {
+        searchQuery: 'hello',
+        organizationId: 'org-a',
+      })
+    );
+    setActiveAccountUserId('user-b');
+    const currentOptions = readSearchOptions(
+      buildAgentSessionSearchQueryOptions(createSearchTrpcStub(echoInfiniteQueryOptions), {
+        searchQuery: 'hello',
+        organizationId: 'org-a',
+      })
+    );
+
+    expect(
+      previousOptions.placeholderData(previousSearchData, { meta: previousOptions.meta })
+    ).toBeUndefined();
+    expect(
+      currentOptions.placeholderData(previousSearchData, { meta: previousOptions.meta })
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ['organizationId', { organizationId: 'org-a' }, { organizationId: 'org-b' }],
+    ['createdOnPlatform', { createdOnPlatform: 'cli' }, { createdOnPlatform: 'vscode' }],
+    ['gitUrl', { gitUrl: 'https://example.com/repo-a' }, { gitUrl: 'https://example.com/repo-b' }],
+    ['sortBy', { sortBy: 'created_at' as const }, { sortBy: 'updated_at' as const }],
+  ])('drops previous data when %s changes', (_field, previousScope, currentScope) => {
+    const previousOptions = readSearchOptions(
+      buildAgentSessionSearchQueryOptions(createSearchTrpcStub(echoInfiniteQueryOptions), {
+        ...previousScope,
+        searchQuery: 'hello',
+      })
+    );
+    const currentOptions = readSearchOptions(
+      buildAgentSessionSearchQueryOptions(createSearchTrpcStub(echoInfiniteQueryOptions), {
+        ...currentScope,
+        searchQuery: 'hello',
+      })
+    );
+
+    expect(
+      currentOptions.placeholderData(previousSearchData, { meta: previousOptions.meta })
+    ).toBeUndefined();
+  });
+
+  it('drops previous data when previous query metadata is missing', () => {
+    const options = readSearchOptions(
+      buildAgentSessionSearchQueryOptions(createSearchTrpcStub(echoInfiniteQueryOptions), {
+        searchQuery: 'hello',
+      })
+    );
+
+    expect(options.placeholderData(previousSearchData, undefined)).toBeUndefined();
+    expect(options.placeholderData(previousSearchData, {})).toBeUndefined();
+    expect(options.placeholderData(previousSearchData, { meta: {} })).toBeUndefined();
   });
 });
 

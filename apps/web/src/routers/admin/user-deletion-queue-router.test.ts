@@ -35,7 +35,7 @@ import {
   type SessionCallerForRouterOptions,
 } from '@/routers/router-test-caller';
 import type { adminRouter } from '@/routers/admin-router';
-import { adminUserDeletionQueueRouter } from './user-deletion-queue-router';
+import { adminUserDeletionQueueRouter, COMPLETED_WINDOW_DAYS } from './user-deletion-queue-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 const testRouter = createTRPCRouter({
@@ -397,7 +397,16 @@ describe('adminUserDeletionQueueRouter', () => {
     expect(afterComplete.queued).toBe(before.queued);
     expect(afterComplete.needsAttention).toBe(before.needsAttention);
     expect(afterComplete.completedLast7Days).toBe(before.completedLast7Days + 1);
-    expect(afterComplete.completedWindowDays).toBe(7);
+    expect(COMPLETED_WINDOW_DAYS).toBe(7);
+    expect(afterComplete.completedWindowDays).toBe(COMPLETED_WINDOW_DAYS);
+
+    await db
+      .update(user_deletion_requests)
+      .set({ completed_at: sql`now() - make_interval(days => ${COMPLETED_WINDOW_DAYS + 1})` })
+      .where(eq(user_deletion_requests.id, enqueued.requestId));
+
+    const afterWindow = await caller.admin.userDeletionQueue.summary();
+    expect(afterWindow.completedLast7Days).toBe(before.completedLast7Days);
   });
 
   it.each([

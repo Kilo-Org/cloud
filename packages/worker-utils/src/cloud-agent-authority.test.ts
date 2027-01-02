@@ -569,6 +569,15 @@ describe('Cloud Agent authority contract', () => {
       callId: 'call-1',
     };
     expect(validateCloudAgentAuthorityRequest(scope, procedure, request)).toEqual(request);
+    const storedRequest = { ...request, kiloSessionId: 'legacy-session-id' };
+    expect(validateCloudAgentAuthorityRequest(scope, procedure, storedRequest)).toEqual(
+      storedRequest
+    );
+    for (const kiloSessionId of ['', 'x'.repeat(256), 'legacy/session', 'legacy session', '..']) {
+      expect(() =>
+        validateCloudAgentAuthorityRequest(scope, procedure, { ...request, kiloSessionId })
+      ).toThrow();
+    }
     expect(
       validateCloudAgentAuthorityRequest(scope, procedure, {
         sessionId: childSessionId,
@@ -613,6 +622,37 @@ describe('Cloud Agent authority contract', () => {
     const schema = cloudAgentAuthorityInputSchema(scope, procedure);
     expect(schema).toHaveProperty('additionalProperties', false);
     expect(schema.required).toEqual(expect.arrayContaining(['sessionId', 'messageId', 'partId']));
+  });
+
+  it('accepts stored Kilo session ids only on history reads', () => {
+    const procedure = 'cloudAgentNext.getSessionMessagesPage';
+    const request = { sessionId: childSessionId, kiloSessionId: 'legacy-session-id' };
+    expect(validateCloudAgentAuthorityRequest(scope, procedure, request)).toEqual(request);
+    for (const kiloSessionId of ['', 'x'.repeat(256), 'legacy/session', 'legacy session', '..']) {
+      expect(() =>
+        validateCloudAgentAuthorityRequest(scope, procedure, {
+          sessionId: childSessionId,
+          kiloSessionId,
+        })
+      ).toThrow();
+    }
+
+    const createProcedure = 'cloudAgentNext.createWorktreeChat';
+    const createRequest = {
+      cloudAgentSessionId: childSessionId,
+      operationKey: '33333333-3333-4333-8333-333333333333',
+      kiloSessionId: 'legacy-session-id',
+    };
+    expect(() =>
+      validateCloudAgentAuthorityRequest(scope, createProcedure, createRequest)
+    ).toThrow();
+    const canonicalCreateRequest = {
+      ...createRequest,
+      kiloSessionId: 'ses_12345678901234567890123456',
+    };
+    expect(
+      validateCloudAgentAuthorityRequest(scope, createProcedure, canonicalCreateRequest)
+    ).toEqual(canonicalCreateRequest);
   });
 
   it('rejects follow-up configuration, commands, whitespace prompts, and malformed identities', () => {

@@ -1,8 +1,12 @@
 import { kilo2MessageSchema } from '@kilocode/session-ingest-contracts';
 import type { Part } from './types';
 import { upsertPartDroppingStaleSyntheticParts } from './storage/helpers';
-import { cloudSessionMessagesPageSchema } from './cloud-conversation-schemas';
 import {
+  cloudSessionMessagesPageInputSchema,
+  cloudSessionMessagesPageSchema,
+} from './cloud-conversation-schemas';
+import {
+  cloudToolPartDetailInputSchema,
   isPreviewOfStoredTool,
   readToolDetailMarker,
   readToolPartDetail,
@@ -39,6 +43,38 @@ function tool(overrides: { output?: string; cloudDetail?: unknown; end?: number 
 }
 
 const preview = tool({ output: 'comp', cloudDetail: marker });
+
+describe('stored Kilo session id read contracts', () => {
+  test('accepts pre-canonical stored Kilo session ids and rejects unsafe ids', () => {
+    const sessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+    const page = { sessionId, kiloSessionId: 'legacy-session-id' };
+    expect(cloudSessionMessagesPageInputSchema.parse(page)).toEqual(page);
+
+    const detail = {
+      sessionId,
+      kiloSessionId: 'legacy-session-id',
+      messageId: 'msg_1',
+      partId: 'prt_1',
+    };
+    expect(cloudToolPartDetailInputSchema.parse(detail)).toEqual(detail);
+
+    for (const kiloSessionId of ['', 'x'.repeat(256), 'legacy/session', 'legacy session', '..']) {
+      expect(
+        cloudSessionMessagesPageInputSchema.safeParse({ ...page, kiloSessionId }).success
+      ).toBe(false);
+      expect(cloudToolPartDetailInputSchema.safeParse({ ...detail, kiloSessionId }).success).toBe(
+        false
+      );
+    }
+    expect(
+      cloudSessionMessagesPageInputSchema.safeParse({ ...page, sessionId: 'legacy-session' })
+        .success
+    ).toBe(false);
+    expect(
+      cloudToolPartDetailInputSchema.safeParse({ ...detail, sessionId: 'legacy-session' }).success
+    ).toBe(false);
+  });
+});
 
 describe('tool detail markers', () => {
   test('reads only valid markers', () => {

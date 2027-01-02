@@ -9,6 +9,7 @@ import {
   MAX_GIT_BRANCH_LENGTH,
   MESSAGE_ID_PATTERN,
   sessionIdSchema,
+  storedSessionIdSchema,
   toolDisplayModeSchema,
   toolPartDetailRequestSchema,
   workspaceAnchorSessionId,
@@ -318,7 +319,7 @@ const scopedChildOperations = {
     schema: childSessionTarget.extend({
       cursor: z.string().min(1).max(2048).optional(),
       limit: z.number().int().min(1).max(100).optional(),
-      kiloSessionId: sessionIdSchema.optional(),
+      kiloSessionId: storedSessionIdSchema.optional(),
       toolDisplay: toolDisplayModeSchema.optional(),
     }),
   },

@@ -1,7 +1,7 @@
 import {
   getMessageItemIdentity,
   kilo2ConversationMessageSchema,
-  sessionIdSchema,
+  storedSessionIdSchema,
   toolPartDetailRequestSchema,
   type CloudToolPartDetailWire,
 } from '@kilocode/session-ingest-contracts';
@@ -17,7 +17,7 @@ import { storedMessageInfoSchema, storedPartSchema } from './stored-event-payloa
 export const MAX_TOOL_DETAIL_BYTES = MAX_SESSION_PAGE_BYTES;
 
 export const toolPartDetailInputSchema = toolPartDetailRequestSchema
-  .extend({ expectedRootKiloSessionId: sessionIdSchema.optional() })
+  .extend({ expectedRootKiloSessionId: storedSessionIdSchema.optional() })
   .strict();
 export type ToolPartDetailInput = z.input<typeof toolPartDetailInputSchema>;
 

@@ -38,6 +38,23 @@ it('shares the tool-part detail request and response contracts with clients', ()
     }).success
   ).toBe(true);
   expect(toolPartDetailInputSchema.safeParse({ ...request, unexpected: true }).success).toBe(false);
+
+  const storedRequest = { ...request, kiloSessionId: 'legacy-session-id' };
+  expect(toolPartDetailRequestSchema.parse(storedRequest)).toEqual(storedRequest);
+  expect(
+    toolPartDetailInputSchema.safeParse({
+      ...storedRequest,
+      expectedRootKiloSessionId: 'legacy-root-id',
+    }).success
+  ).toBe(true);
+  for (const unsafe of ['', 'x'.repeat(256), 'legacy/session', 'legacy session', '..']) {
+    expect(
+      toolPartDetailRequestSchema.safeParse({ ...request, kiloSessionId: unsafe }).success
+    ).toBe(false);
+    expect(
+      toolPartDetailInputSchema.safeParse({ ...request, expectedRootKiloSessionId: unsafe }).success
+    ).toBe(false);
+  }
   for (const detail of [
     {
       kind: 'found',

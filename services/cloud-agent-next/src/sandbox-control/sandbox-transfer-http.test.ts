@@ -385,9 +385,20 @@ describe('sandbox transfer HTTP helpers', () => {
       await vi.advanceTimersByTimeAsync(25);
       await flushMicrotasks();
       expect(outcome.result).toEqual({ status: 'timeout' });
-      rejectPut(new Error('late storage failure'));
-      await flushMicrotasks();
-      expect(outcome.result).toEqual({ status: 'timeout' });
+
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        rejectPut(new Error('late storage failure'));
+        await new Promise<void>(resolve => setImmediate(resolve));
+        await flushMicrotasks();
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();

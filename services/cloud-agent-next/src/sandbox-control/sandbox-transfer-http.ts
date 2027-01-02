@@ -8,7 +8,7 @@ import {
   type ControlLogIdentity,
   type SandboxTransferScope,
 } from '../shared/control-diagnostics.js';
-import { WORKSPACE_ARTIFACT_TRANSFER_TIMEOUT_MS } from '../shared/workspace-artifacts.js';
+import { WORKSPACE_ARTIFACT_UPLOAD_DEADLINE_MS } from '../shared/workspace-artifacts.js';
 import { validateSandboxTransferAuthorization } from './sandbox-transfer-grant.js';
 
 export type SandboxTransferAuthorization = {
@@ -290,7 +290,7 @@ export async function streamToBucket(
   signal?.addEventListener('abort', abortHandler, { once: true });
   const deadlineTimer = setTimeout(
     () => cancelFor('timeout'),
-    options.deadlineMs ?? WORKSPACE_ARTIFACT_TRANSFER_TIMEOUT_MS
+    options.deadlineMs ?? WORKSPACE_ARTIFACT_UPLOAD_DEADLINE_MS
   );
 
   // Preserve streaming and backpressure: each chunk is read before it is written, and the

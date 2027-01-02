@@ -21,7 +21,7 @@ import {
 } from './sandbox-control/storage-failure.js';
 import {
   WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
-  WORKSPACE_ARTIFACT_TRANSFER_TIMEOUT_MS,
+  WORKSPACE_ARTIFACT_UPLOAD_DEADLINE_MS,
 } from './shared/workspace-artifacts.js';
 import { previewLabel } from './preview/host.js';
 import { PREVIEW_SESSION_MISSING_TEXT } from './preview/container-port-fetch.js';
@@ -5821,7 +5821,7 @@ describe('server workspace artifact transfer routes', () => {
         }
       );
       await pullSeen;
-      await vi.advanceTimersByTimeAsync(WORKSPACE_ARTIFACT_TRANSFER_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(WORKSPACE_ARTIFACT_UPLOAD_DEADLINE_MS);
       await flushArtifactMicrotasks();
 
       expect(routeError).toBeUndefined();

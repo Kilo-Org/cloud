@@ -38,6 +38,10 @@ const READ_CHUNK_BYTES = 64 * 1024;
 const OPEN_ARTIFACT_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const DEFAULT_STOP_BUDGET_MS = 10_000;
 
+function isBackoffStatus(statusCode: number): boolean {
+  return statusCode === 408 || statusCode === 429 || statusCode === 499 || statusCode >= 500;
+}
+
 export type WorkspaceArtifactDiagnosticSink = (message: string) => void;
 
 export type WorkspaceArtifactSyncTimers = {
@@ -831,7 +835,7 @@ export function createWorkspaceArtifactSync(
         return 'retry';
       }
       log(`workspace artifact upload rejected: ${relativePath} status=${outcome.statusCode}`);
-      return outcome.statusCode === 429 || outcome.statusCode >= 500 ? 'backoff' : 'retry';
+      return isBackoffStatus(outcome.statusCode) ? 'backoff' : 'retry';
     }
 
     throwIfAborted(signal);
@@ -884,7 +888,7 @@ export function createWorkspaceArtifactSync(
         return 'pause';
       }
       log(`workspace artifact delete rejected: ${relativePath} status=${outcome.statusCode}`);
-      return outcome.statusCode === 429 || outcome.statusCode >= 500 ? 'backoff' : 'retry';
+      return isBackoffStatus(outcome.statusCode) ? 'backoff' : 'retry';
     }
     delete state.files[relativePath];
     missingScans.delete(relativePath);

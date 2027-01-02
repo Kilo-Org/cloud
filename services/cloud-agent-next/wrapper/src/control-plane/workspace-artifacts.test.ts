@@ -1339,6 +1339,45 @@ describe('workspace artifact synchronizer concurrency', () => {
     }
   });
 
+  it.each([408, 499])(
+    'stops the transfer batch on rejected HTTP %i and persists partial progress',
+    async statusCode => {
+      let puts = 0;
+      const client = fakeClient({
+        put: async () => {
+          puts += 1;
+          return puts === 1
+            ? { status: 'ok', statusCode: 200 }
+            : { status: 'rejected', statusCode };
+        },
+      });
+      const fixture = await createFixture({}, client);
+      const writes = countStateWrites(fixture.statePath);
+      try {
+        const sync = await fixture.startBaseline();
+        await sync.flush(5_000);
+        const baselineWrites = writes.writes();
+        const names = Array.from(
+          { length: WORKSPACE_ARTIFACT_TRANSFER_CONCURRENCY + 4 },
+          (_, index) => `artifact-${index}.txt`
+        );
+        await Promise.all(
+          names.map(name => fsp.writeFile(path.join(fixture.artifacts, name), name))
+        );
+
+        await sync.flush(5_000);
+        const state = await fixture.state();
+        expect(Object.keys(state.files)).toHaveLength(1);
+        expect(writes.writes() - baselineWrites).toBe(1);
+        expect(client.puts.length).toBeGreaterThanOrEqual(2);
+        expect(client.puts.length).toBeLessThan(names.length);
+      } finally {
+        writes.restore();
+        await fixture.cleanup();
+      }
+    }
+  );
+
   it('clamps transfer concurrency below the reservation cap', async () => {
     let inFlight = 0;
     let peak = 0;

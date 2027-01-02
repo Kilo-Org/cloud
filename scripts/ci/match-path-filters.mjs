@@ -66,9 +66,9 @@ const HIGH_FANOUT_RELATED_WEB_PATTERNS = [
   'apps/web/src/routers/**',
   'packages/web-shared/src/**',
 ];
-// Stays <= WEB_SOURCE_GUARD_TESTS.length (21) so every related shard runs at
-// least one test file even if --findRelatedTests adds zero extra files.
-export const MAX_RELATED_WEB_SHARDS = 20;
+// Both the GitHub workflow and the native runner pass --passWithNoTests, so
+// shards beyond the source-guard test count still exit cleanly when empty.
+export const MAX_RELATED_WEB_SHARDS = 36;
 // Native web-test shards run Jest with 6 workers in the 8-vCPU container. Shard
 // wall fits 11 + 1.06 * (summed file seconds) / 6 workers, with the longest
 // shard about 1.5x the balanced mean. Estimator inputs, in summed related-file
@@ -352,13 +352,12 @@ const RELATED_WEB_REQUIRED_TSCONFIG_PATHS = new Map([
 ]);
 // Reachable related-test count (including the source-guard tests) to shard count.
 // Shards only parallelize the same `--findRelatedTests` selection; a small
-// reachable set runs on fewer runners, and anything larger or unquantified
-// keeps the 20-shard ceiling.
+// reachable set runs on fewer runners, and anything larger keeps the 36-shard ceiling.
 const relatedWebShardsForTestCount = testCount => {
-  if (testCount <= 30) return 2;
-  if (testCount <= 60) return 4;
-  if (testCount <= 120) return 8;
-  if (testCount <= 200) return 14;
+  if (testCount <= 30) return 4;
+  if (testCount <= 60) return 6;
+  if (testCount <= 120) return 12;
+  if (testCount <= 200) return 20;
   return MAX_RELATED_WEB_SHARDS;
 };
 
@@ -695,15 +694,13 @@ const relatedWebHeuristicShardCount = webSourceFiles => {
   return Math.max(1, Math.min(MAX_RELATED_WEB_SHARDS, relatedWebCalculatedShards(summedSeconds)));
 };
 
-const relatedWebShardCount = (webSourceFiles, repoDir) => {
+const relatedWebShardCount = (webSourceFiles, reachableTestCount) => {
   const heuristicShards = relatedWebHeuristicShardCount(webSourceFiles);
-  if (repoDir === undefined || repoDir === null) return heuristicShards;
+  if (reachableTestCount === null) return heuristicShards;
   // Pure test-only batches keep the tuned heavy-integration heuristics;
   // source selections size shards from the exact reachable related-test count.
   const hasSourceChange = webSourceFiles.some(file => !RELATED_WEB_TEST_FILE_RE.test(file));
   if (!hasSourceChange) return heuristicShards;
-  const reachableTestCount = relatedWebReachableEffectiveTestCount(repoDir, webSourceFiles);
-  if (reachableTestCount === null) return heuristicShards;
   return relatedWebShardsForTestCount(reachableTestCount);
 };
 
@@ -735,7 +732,17 @@ export const WEB_SOURCE_GUARD_TESTS = [
   'packages/web-shared/src/lib/ai-gateway/providers/provider-api-key-header.test.ts',
   'packages/web-shared/src/lib/auth/openai/config.test.ts',
 ];
+// Fallback changed-web-file ceiling when the static reverse-import graph is
+// unavailable (sparse checkout, deleted file, unmodelled tsconfig).
 const MAX_RELATED_FILES = 30;
+// Bounded related mode when the graph has exact reachable-test counts: the
+// changed-file ceiling keeps argv and task payloads bounded, and the weighted
+// reachable-test ceiling keeps every related batch cheaper than 96 full shards.
+const MAX_GRAPH_RELATED_FILES = 120;
+const MAX_RELATED_WEIGHTED_TESTS = 240;
+// Upper bound on files emitted to --findRelatedTests: changed web files plus
+// the appended source-guard tests.
+export const MAX_RELATED_WEB_FILES = MAX_GRAPH_RELATED_FILES + WEB_SOURCE_GUARD_TESTS.length;
 export const FULL_WEB_SHARDS = Array.from({ length: 96 }, (_, index) => index + 1);
 
 // Workspaces proven disjoint from Jest `web-test` (apps/web/src, packages/web-shared/src,
@@ -859,7 +866,7 @@ export function loadFilters() {
 // apps/web, minus the ignored `src/scripts/**` tree. These script-test exceptions
 // mirror apps/web/jest.config.ts testPathIgnorePatterns one-for-one. Playwright
 // specs under apps/web/tests never run in Jest.
-const WEB_JEST_TEST_RE =
+export const WEB_JEST_TEST_RE =
   /^apps\/web\/src\/(?!scripts\/(?!mcp-catalog\/|openrouter\/test-inference\.test\.ts$|ai-attribution\/test-admin-attributions\.test\.ts$|lib\/dry-run\.test\.ts$|lib\/script-outcome\.test\.ts$|lib\/script-entry-guard\.test\.ts$|lib\/expire-credits-script-utils\.test\.ts$|d2026-03-18_expire-free-credits-revert\.test\.ts$|managed-indexing\/(?:smoke|garbage-collect)\.test\.ts$|d2025-07-15_fix-failed-top-ups\.test\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\.test\.ts$|d2026-11-21_remove-unreadable-slack-integration\.test\.ts$|orgs\/link-workos\.test\.ts$|email\/test-transactional\.test\.ts$)).+\.test\.tsx?$/;
 
 // Whether a Jest `web-test` file is among the test-only files the affected
@@ -960,10 +967,9 @@ export function evaluateFilters({
   const webSourceFiles = changedFiles.filter(file =>
     RELATED_WEB_ROOTS.some(pattern => pattern.test(file))
   );
-  const forceFullWeb =
+  const forceFullWebTrigger =
     !canRunRelated ||
     changedFiles.length === 0 ||
-    webSourceFiles.length > MAX_RELATED_FILES ||
     changedFiles.some(file =>
       FULL_WEB_TEST_PATTERNS.some(pattern => matchesFilterPattern(file, pattern))
     );
@@ -979,9 +985,29 @@ export function evaluateFilters({
         (isNeutral(file) && !selectsWebTestsAlone(file, filters)) ||
         isDisjointFor(file, WEB_DISJOINT_PREFIXES)
     );
+  const hasWebSourceChange = webSourceFiles.some(file => !RELATED_WEB_TEST_FILE_RE.test(file));
+  // Skip the graph for small test-only batches (their tuned heuristic cannot
+  // exceed the weighted ceiling); otherwise the exact reachable weighted test
+  // count bounds related mode and its shard count.
+  const graphReachableTestCount =
+    !forceFullWebTrigger &&
+    onlyWebSourcesChanged &&
+    repoDir !== undefined &&
+    repoDir !== null &&
+    webSourceFiles.length <= MAX_GRAPH_RELATED_FILES &&
+    (hasWebSourceChange || webSourceFiles.length > MAX_RELATED_FILES)
+      ? relatedWebReachableEffectiveTestCount(repoDir, webSourceFiles)
+      : null;
+  const forceFullWeb =
+    forceFullWebTrigger ||
+    webSourceFiles.length >
+      (graphReachableTestCount === null ? MAX_RELATED_FILES : MAX_GRAPH_RELATED_FILES) ||
+    (webSourceFiles.length > MAX_RELATED_FILES &&
+      graphReachableTestCount !== null &&
+      graphReachableTestCount > MAX_RELATED_WEIGHTED_TESTS);
 
   if (!forceFullWeb && onlyWebSourcesChanged) {
-    const shardCount = relatedWebShardCount(webSourceFiles, repoDir);
+    const shardCount = relatedWebShardCount(webSourceFiles, graphReachableTestCount);
     outputs.web_test_mode = shardCount > 1 ? 'related-sharded' : 'related';
     outputs.web_test_shards = JSON.stringify(shardList(shardCount));
     outputs.web_test_shard_count = String(shardCount);

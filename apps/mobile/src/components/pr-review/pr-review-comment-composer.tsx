@@ -20,7 +20,6 @@ import { ComposerInlineError } from '@/components/pr-review/composer-inline-erro
 import {
   CommentBodyField,
   ComposerFooter,
-  composerRangeLabel,
   ContextPreview,
 } from '@/components/pr-review/pr-review-comment-composer-parts';
 import { Button } from '@/components/ui/button';
@@ -38,6 +37,7 @@ import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
 import { buildSuggestionFence } from '@/lib/pr-review/build-suggestion-fence';
 import { getDiffSelection } from '@/lib/pr-review/diff-selection-bridge';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
+import { formatLineRangeLabel } from '@/lib/pr-review/line-range-label';
 import { prMutationRetryableCopyKey } from '@/lib/pr-review/merge/pr-operation-ledger';
 import { usePendingReview } from '@/lib/pr-review/pending-review-provider';
 import { type ReviewSide } from '@kilocode/app-shared/pr-review';
@@ -157,7 +157,7 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
   // a spinner. Cancel stays live while the gate is the only work in flight.
   const { awaitingGate, cancelGate, runGate } = useTermsGate(userId);
   const dismissalLocked = isSubmitting && !awaitingGate;
-  const lineRangeLabel = composerRangeLabel(line, startLine);
+  const lineRangeLabel = formatLineRangeLabel(line, startLine);
 
   // automaticallyAdjustKeyboardInsets can scroll the focused field under the
   // pinned header. Compact kb layout fits at offset 0 — snap back so body +

@@ -455,10 +455,10 @@ test('a workspace row proves by its suite-specific command step', () => {
   assert.equal(mcp.verdict, 'complete-green');
 });
 
-test('all four UTS repo-script shards prove by the repo, script, and unit step', () => {
+test('all eight UTS repo-script shards prove by the repo, script, and unit step', () => {
   nextJobId = 850;
   const workspaces = Array.from(
-    { length: 4 },
+    { length: 8 },
     (_, index) => `cloudflare-uts#repo-script-${index + 1}`
   );
   const verdict = observe({
@@ -470,7 +470,16 @@ test('all four UTS repo-script shards prove by the repo, script, and unit step',
     ),
   });
   assert.equal(verdict.verdict, 'complete-green');
-  assert.equal(verdict.totals.proven, 4);
+  assert.equal(verdict.totals.proven, 8);
+  const db = observe({
+    inventory: miniInventory({ workspaces: ['@kilocode/db#shard-1', '@kilocode/db#shard-2'] }),
+    jobs: [
+      job('test (@kilocode/db shard-1)', 'success', [['Run @kilocode/db test shards']]),
+      job('test (@kilocode/db shard-2)', 'success', [['Run @kilocode/db test shards']]),
+    ],
+  });
+  assert.equal(db.verdict, 'complete-green');
+  assert.equal(db.totals.proven, 2);
 });
 
 test('workspace cache-skip of the command step is reported distinctly', () => {

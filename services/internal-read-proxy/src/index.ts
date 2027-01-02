@@ -460,6 +460,9 @@ async function handleRequestWithTrace(
       if (!isInternalReadProxyServiceEnabled(parsed.data.service)) {
         return manageResponse({ status: 'forbidden', reason: 'service_not_enabled' });
       }
+      if (parsed.data.allowedGrants !== undefined && !config.r2GrantsV2Enabled) {
+        return manageResponse({ status: 'forbidden', reason: 'r2_grants_v2_disabled' });
+      }
       prefetchWebEligibilityToken(env, waitUntil);
       const eligibility = await authDeps.checkWebEligibility(subject, waitUntil);
       if (!eligibility.ok) {

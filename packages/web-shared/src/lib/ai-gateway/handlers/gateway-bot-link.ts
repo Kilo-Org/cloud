@@ -61,7 +61,10 @@ export async function validateGatewayBotLink({
       redirect: 'error',
       cache: 'no-store',
     });
-    if (response.status !== 200) return null;
+    if (response.status !== 200) {
+      await response.body?.cancel().catch(() => undefined);
+      return null;
+    }
     return answer.safeParse(await response.json()).data?.valid ?? null;
   } catch {
     return null;

@@ -447,6 +447,18 @@ describe('ToolMarkdown', () => {
     expect(html).not.toContain('<img');
   });
 
+  it('renders a styled image inside a link as a single anchor', () => {
+    const html = markdown(
+      '[![Diagram](https://example.com/diagram.png)](https://example.com/docs)'
+    );
+
+    expect(html.match(/<a /g) ?? []).toHaveLength(1);
+    expect(html).toContain('href="https://example.com/docs"');
+    expect(html).toContain('class="text-link');
+    expect(html).toContain('>Diagram</a>');
+    expect(html).not.toContain('<img');
+  });
+
   it('defers markdown parsing while streaming and parses once on completion', () => {
     const globals = globalThis as { __toolMarkdownRenderCount?: number };
     globals.__toolMarkdownRenderCount = 0;

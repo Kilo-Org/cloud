@@ -17,6 +17,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getDeferredRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { RELEASE_REDIS_LEASE_SCRIPT } from '@/lib/redis-lease';
 import {
   GITLAB_FORGE_GRANT_METADATA_KEY,
   readGitLabForgeGrantBinding,
@@ -55,14 +56,6 @@ export const GITLAB_FORGE_GRANT_BACKFILL_PENDING_REVOKES_KEY =
 const PENDING_REVOKES_TTL_SECONDS = 7 * 24 * 60 * 60;
 const MAX_PENDING_REVOKES = 500;
 const MAX_PENDING_REVOKES_DRAIN_PER_TICK = 25;
-
-// Deletes the single-flight lock only while this tick's token still owns it.
-const RELEASE_LOCK_SCRIPT = `
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-  return redis.call('DEL', KEYS[1])
-end
-return 0
-`;
 
 // Per-process guard so concurrent ticks do not overlap even when Redis is unavailable.
 let localRunInFlight = false;
@@ -946,7 +939,7 @@ export async function backfillGitLabForgeGrants(
   } finally {
     if (lockRedis !== null) {
       await lockRedis
-        .eval(RELEASE_LOCK_SCRIPT, [GITLAB_FORGE_GRANT_BACKFILL_LOCK_KEY], [lockToken])
+        .eval(RELEASE_REDIS_LEASE_SCRIPT, [GITLAB_FORGE_GRANT_BACKFILL_LOCK_KEY], [lockToken])
         .catch(() => undefined);
     }
     localRunInFlight = false;

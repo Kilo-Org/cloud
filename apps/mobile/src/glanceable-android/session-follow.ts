@@ -4,7 +4,6 @@ import {
   buildSessionLiveActivityContentState,
   canFollowSession,
   isFinishedSessionCardStatus,
-  SESSION_LIVE_ACTIVITY_CONTENT_STATE_FIELDS,
   type SessionLiveActivityContentState,
   type SessionLiveActivityRow,
 } from '@kilocode/notifications/schemas';
@@ -26,8 +25,7 @@ import {
   retryAndroidSessionTokens,
   setAndroidSessionScope,
 } from '@/lib/glanceable/session-activity-tokens-android';
-import { areStructuredValuesEqual } from '@/lib/structural-equality';
-
+import { drawsSameSessionCardContent } from '@/lib/glanceable/session-card-content';
 import { buildSessionNotificationCard } from './session-notification-card';
 import {
   clearSessionApproval,
@@ -131,23 +129,6 @@ export function followedSessionCounts(): FollowedSessionCounts {
     }
   }
   return counts;
-}
-
-const DRAWN_CONTENT_FIELDS = SESSION_LIVE_ACTIVITY_CONTENT_STATE_FIELDS.filter(
-  field => field !== 'updatedAt'
-);
-
-/** True when the content the card draws is unchanged; only the update stamp moved. */
-function drawsSameContent(
-  stored: SessionLiveActivityContentState | null,
-  next: SessionLiveActivityContentState
-): boolean {
-  if (stored === null) {
-    return false;
-  }
-  return DRAWN_CONTENT_FIELDS.every(field =>
-    areStructuredValuesEqual(stored[field] ?? null, next[field] ?? null)
-  );
 }
 
 /** Post or update one followed session's notification from its content. */
@@ -394,7 +375,7 @@ export function syncFollowedSessionCards(
       });
       if (isLiveKind(content.statusKind)) {
         const current = stored.content;
-        if (current !== null && drawsSameContent(current, content)) {
+        if (current !== null && drawsSameSessionCardContent(current, content)) {
           // Advance the freshness stamp without reposting or emitting, but never
           // move it backwards: server-stamped content may be newer than the
           // device clock this tray sync was stamped with.

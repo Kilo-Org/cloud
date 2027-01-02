@@ -37,78 +37,8 @@ import {
 import { evaluateFilters } from './match-path-filters.mjs';
 
 const fullRows = [
-  'unit-1',
-  'unit-2',
-  'unit-3',
-  'unit-4',
-  'unit-5',
-  'unit-6',
-  'unit-7',
-  'unit-8',
-  'workers-1',
-  'workers-2',
-  'workers-3',
-  'workers-4',
-  'workers-5',
-  'workers-6',
-  'workers-7',
-  'workers-8',
-  'workers-9',
-  'workers-10',
-  'workers-11',
-  'workers-12',
-  'workers-13',
-  'workers-14',
-  'workers-15',
-  'workers-16',
-  'workers-17',
-  'workers-18',
-  'workers-19',
-  'workers-20',
-  'workers-21',
-  'workers-22',
-  'workers-23',
-  'workers-24',
-  'workers-25',
-  'workers-26',
-  'workers-27',
-  'workers-28',
-  'workers-29',
-  'workers-30',
-  'workers-31',
-  'workers-32',
-  'workers-33',
-  'workers-34',
-  'workers-35',
-  'workers-36',
-  'workers-37',
-  'workers-38',
-  'workers-39',
-  'workers-40',
-  'workers-41',
-  'workers-42',
-  'workers-43',
-  'workers-44',
-  'workers-45',
-  'workers-46',
-  'workers-47',
-  'workers-48',
-  'workers-49',
-  'workers-50',
-  'workers-51',
-  'workers-52',
-  'workers-53',
-  'workers-54',
-  'workers-55',
-  'workers-56',
-  'workers-57',
-  'workers-58',
-  'workers-59',
-  'workers-60',
-  'workers-61',
-  'workers-62',
-  'workers-63',
-  'workers-64',
+  ...Array.from({ length: 8 }, (_, index) => `unit-${index + 1}`),
+  ...Array.from({ length: 96 }, (_, index) => `workers-${index + 1}`),
   'wrapper-process',
   'wrapper-other-1+wrapper-other-6',
   'wrapper-other-2',
@@ -495,7 +425,7 @@ test('main push selection is unchanged', () => {
 
 const plannerScript = fileURLToPath(new URL('./cloud-agent-plan.mjs', import.meta.url));
 
-test('a change only to the Cloud Agent runner script selects all 84 rows for every event', () => {
+test('a change only to the Cloud Agent runner script selects all 116 rows for every event', () => {
   const root = mkdtempSync(join(tmpdir(), 'cloud-agent-runner-filter-'));
   const scriptFile = 'scripts/ci/run-cloud-agent-parts.sh';
   try {
@@ -1052,94 +982,15 @@ exit "\${FAKE_CURL_EXIT:-0}"
 
 test('full expansion is unchanged', () => {
   const expectedFullParts = [
-    'unit-1',
-    'unit-2',
-    'unit-3',
-    'unit-4',
-    'unit-5',
-    'unit-6',
-    'unit-7',
-    'unit-8',
-    'workers-1',
-    'workers-2',
-    'workers-3',
-    'workers-4',
-    'workers-5',
-    'workers-6',
-    'workers-7',
-    'workers-8',
-    'workers-9',
-    'workers-10',
-    'workers-11',
-    'workers-12',
-    'workers-13',
-    'workers-14',
-    'workers-15',
-    'workers-16',
-    'workers-17',
-    'workers-18',
-    'workers-19',
-    'workers-20',
-    'workers-21',
-    'workers-22',
-    'workers-23',
-    'workers-24',
-    'workers-25',
-    'workers-26',
-    'workers-27',
-    'workers-28',
-    'workers-29',
-    'workers-30',
-    'workers-31',
-    'workers-32',
-    'workers-33',
-    'workers-34',
-    'workers-35',
-    'workers-36',
-    'workers-37',
-    'workers-38',
-    'workers-39',
-    'workers-40',
-    'workers-41',
-    'workers-42',
-    'workers-43',
-    'workers-44',
-    'workers-45',
-    'workers-46',
-    'workers-47',
-    'workers-48',
-    'workers-49',
-    'workers-50',
-    'workers-51',
-    'workers-52',
-    'workers-53',
-    'workers-54',
-    'workers-55',
-    'workers-56',
-    'workers-57',
-    'workers-58',
-    'workers-59',
-    'workers-60',
-    'workers-61',
-    'workers-62',
-    'workers-63',
-    'workers-64',
+    ...Array.from({ length: 8 }, (_, index) => `unit-${index + 1}`),
+    ...Array.from({ length: 96 }, (_, index) => `workers-${index + 1}`),
     'wrapper-process',
-    'wrapper-other-1',
-    'wrapper-other-2',
-    'wrapper-other-3',
-    'wrapper-other-4',
-    'wrapper-other-5',
-    'wrapper-other-6',
-    'wrapper-other-7',
-    'wrapper-other-8',
+    ...Array.from({ length: 8 }, (_, index) => `wrapper-other-${index + 1}`),
     'other',
-    'other-pg-1',
-    'other-pg-2',
-    'other-pg-3',
+    ...Array.from({ length: 3 }, (_, index) => `other-pg-${index + 1}`),
   ];
   assert.deepEqual([...CLOUD_AGENT_FULL_PARTS], expectedFullParts);
-  assert.equal(CLOUD_AGENT_FULL_PARTS.length, 85);
+  assert.equal(CLOUD_AGENT_FULL_PARTS.length, 117);
   assert.equal(isValidCloudAgentParts(CLOUD_AGENT_FULL_PARTS), true);
   assert.equal(isValidCloudAgentParts(['unit-1', 'unit-1']), false);
   assert.equal(isValidCloudAgentParts(['unit-1', 'not-a-part']), false);
@@ -1157,8 +1008,8 @@ test('full expansion is unchanged', () => {
     '${{ fromJSON(needs.changes.outputs.cloud_agent_next_rows) }}'
   );
   assert.equal(job.name, 'cloud-agent-next (${{ matrix.part }})');
-  assert.equal(fullRows.length, 84);
-  assert.equal(new Set(logicalPartsFromRows(fullRows)).size, 85);
+  assert.equal(fullRows.length, 116);
+  assert.equal(new Set(logicalPartsFromRows(fullRows)).size, 117);
   assert.deepEqual(
     [...new Set(logicalPartsFromRows(fullRows))].sort(),
     [...CLOUD_AGENT_FULL_PARTS].sort()
@@ -1194,7 +1045,7 @@ test('full expansion is unchanged', () => {
   for (const command of [
     'pnpm --filter cloud-agent-next typecheck:fake-llm',
     'pnpm --filter cloud-agent-next test --shard="$SHARD/8"',
-    'pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/64"',
+    'pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/${CLOUD_AGENT_WORKERS_SHARD_COUNT:-64}"',
     'pnpm --filter cloud-agent-next test:aws-runtime-bundle',
     'pnpm --filter cloud-agent-next test:aws-templates',
     'pnpm --filter cloud-agent-next test:checkers',
@@ -1215,9 +1066,9 @@ test('full expansion is unchanged', () => {
 
 test('planner row validator rejects non-arrays, malformed rows, and duplicate logical parts', () => {
   assert.equal(isValidCloudAgentRows([]), true);
-  assert.equal(isValidCloudAgentRows(['workers-2+workers-44', 'unit-1']), true);
+  assert.equal(isValidCloudAgentRows(['workers-81+workers-82', 'unit-1']), true);
   assert.equal(
-    isValidCloudAgentRows(['workers-47|workers-42', 'workers-2+workers-44|workers-21']),
+    isValidCloudAgentRows(['workers-47|workers-42', 'workers-81+workers-82|workers-21']),
     true
   );
   assert.equal(isValidCloudAgentRows(['unit-2+unit-3+unit-8', 'other-pg-3', 'other']), true);
@@ -1238,17 +1089,17 @@ test('planner row validator rejects non-arrays, malformed rows, and duplicate lo
     ['workers-44+workers-2'],
     ['unit-1+workers-2'],
     ['workers-1+workers-2+workers-3'],
-    ['workers-65'],
+    ['workers-97'],
     ['other+unit-1'],
     ['workers-1', 'workers-1'],
-    ['workers-2+workers-44', 'workers-2'],
-    ['workers-2+workers-44', 'workers-44'],
-    ['workers-2+workers-44', 'workers-44+workers-48'],
+    ['workers-81+workers-82', 'workers-81'],
+    ['workers-81+workers-82', 'workers-82'],
+    ['workers-81+workers-82', 'workers-82+workers-84'],
     ['workers-47|workers-42', 'workers-47'],
     ['workers-47|workers-42', 'workers-42'],
     ['workers-47|workers-42', 'workers-42|workers-21'],
-    ['workers-2+workers-44|workers-47', 'workers-44'],
-    ['workers-2+workers-44|workers-47', 'workers-47'],
+    ['workers-81+workers-82|workers-83', 'workers-82'],
+    ['workers-81+workers-82|workers-83', 'workers-83'],
   ]) {
     assert.equal(
       isValidCloudAgentRows(input),
@@ -1257,14 +1108,14 @@ test('planner row validator rejects non-arrays, malformed rows, and duplicate lo
     );
   }
   for (const [row, valid] of [
-    ['workers-2+workers-44', true],
+    ['workers-81+workers-82', true],
     ['unit-2+unit-3+unit-8', true],
     ['unit-targeted', true],
     ['other', true],
-    ['workers-1+workers-2', true],
+    ['workers-81+workers-83', true],
     ['unit-targeted+unit-1', false],
     ['unit-1+unit-targeted', false],
-    ['workers-1+workers-3', true],
+    ['workers-82+workers-84', true],
     ['unit-1+workers-2', false],
     ['', false],
   ]) {
@@ -1275,7 +1126,7 @@ test('planner row validator rejects non-arrays, malformed rows, and duplicate lo
   }
 });
 
-test('cloud-agent-next full plan exposes 84 physical rows for 85 logical obligations', () => {
+test('cloud-agent-next full plan exposes 116 physical rows for 117 logical obligations', () => {
   const plan = planCloudAgentParts({
     eventName: 'merge_group',
     baseValid: true,
@@ -1284,10 +1135,10 @@ test('cloud-agent-next full plan exposes 84 physical rows for 85 logical obligat
     affected: {},
   });
   assert.deepEqual(plan.rows, fullRows);
-  assert.equal(plan.rows.length, 84);
-  assert.deepEqual(new Set(plan.rows).size, 84);
+  assert.equal(plan.rows.length, 116);
+  assert.deepEqual(new Set(plan.rows).size, 116);
   assert.deepEqual(logicalPartsFromRows(plan.rows).sort(), [...CLOUD_AGENT_FULL_PARTS].sort());
-  assert.equal(new Set(logicalPartsFromRows(plan.rows)).size, 85);
+  assert.equal(new Set(logicalPartsFromRows(plan.rows)).size, 117);
 });
 
 test('partial cloud-agent-next selections never widen a pair partner', () => {
@@ -1460,7 +1311,7 @@ test('Cloud Agent planner command line validates CLOUD_AGENT_LANES and selects l
   }
 });
 
-test('full planner CLI emits 84 physical rows covering 85 logical obligations', () => {
+test('full planner CLI emits 116 physical rows covering 117 logical obligations', () => {
   const result = spawnSync(process.execPath, [plannerScript], {
     input: '{}',
     encoding: 'utf8',
@@ -1481,13 +1332,13 @@ test('full planner CLI emits 84 physical rows covering 85 logical obligations', 
   );
   const parts = JSON.parse(outputs.parts);
   const rows = JSON.parse(outputs.rows);
-  assert.equal(parts.length, 85);
-  assert.equal(rows.length, 84);
+  assert.equal(parts.length, 117);
+  assert.equal(rows.length, 116);
   assert.deepEqual(rows, fullRows);
-  assert.equal(new Set(rows).size, 84);
+  assert.equal(new Set(rows).size, 116);
   const logical = logicalPartsFromRows(rows);
-  assert.equal(logical.length, 85);
-  assert.equal(new Set(logical).size, 85);
+  assert.equal(logical.length, 117);
+  assert.equal(new Set(logical).size, 117);
   assert.deepEqual([...logical].sort(), [...CLOUD_AGENT_FULL_PARTS].sort());
 });
 
@@ -1541,9 +1392,9 @@ test('duration packing covers each part once within the cap and its family', () 
   }
 
   assert.deepEqual([...CLOUD_AGENT_FULL_ROWS], fullRows);
-  // The pairing target bounds multi-part rows; the longest single part
-  // (wrapper-other-2, 42s) runs alone and sets the full-plan ceiling.
-  assert.equal(Math.max(...fullRows.map(row => cloudAgentRowSeconds(row))), 42);
+  // Every worker shard includes Vitest startup and runs solo; the heaviest
+  // worker shard (47s) sets the full-plan ceiling above wrapper-other-2 (42s).
+  assert.equal(Math.max(...fullRows.map(row => cloudAgentRowSeconds(row))), 47);
   assert.ok(
     fullRows.every(row => {
       const members = row.split('+');
@@ -2061,7 +1912,7 @@ function lanedRunnerFixture(t) {
     join(bin, 'pnpm'),
     [
       '#!/bin/sh',
-      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/64.*/\\1/p\')',
+      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/[0-9]*.*/\\1/p\')',
       'if [ "${STUB_IGNORE_TERM:-}" = "1" ]; then trap \'echo tick >> "$STUB_DIR/term-seen-$shard"\' TERM; fi',
       'echo $$ > "$STUB_DIR/pid-$shard"',
       'echo "start $(date +%s%N) suffix=$CLOUD_AGENT_VITE_CACHE_SUFFIX tmpdir=$TMPDIR" >> "$STUB_DIR/log-$shard"',
@@ -2287,7 +2138,7 @@ function multiPartLanedRunnerFixture(t) {
     join(bin, 'pnpm'),
     [
       '#!/bin/sh',
-      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/64.*/\\1/p\')',
+      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/[0-9]*.*/\\1/p\')',
       'echo $$ > "$STUB_DIR/pid-$shard"',
       'echo "start $(date +%s%N) suffix=$CLOUD_AGENT_VITE_CACHE_SUFFIX tmpdir=$TMPDIR" >> "$STUB_DIR/log-$shard"',
       'case "$shard" in 2) other=12 ;; 12) other=2 ;; *) other="" ;; esac',
@@ -2301,7 +2152,7 @@ function multiPartLanedRunnerFixture(t) {
   );
   chmodSync(join(bin, 'pnpm'), 0o755);
   const summary = join(dir, 'summary.md');
-  const row = 'workers-2+workers-44|workers-12+workers-42';
+  const row = 'workers-2+workers-81|workers-12+workers-82';
   const env = extra => ({
     ...process.env,
     PATH: `${bin}:${process.env.PATH}`,
@@ -2341,8 +2192,8 @@ test('laned runner runs multi-part lanes concurrently and sequentially', async t
   assert.equal(
     cloudAgentRowSeconds(f.row),
     Math.max(
-      CLOUD_AGENT_PART_SECONDS['workers-2'] + CLOUD_AGENT_PART_SECONDS['workers-44'],
-      CLOUD_AGENT_PART_SECONDS['workers-12'] + CLOUD_AGENT_PART_SECONDS['workers-42']
+      CLOUD_AGENT_PART_SECONDS['workers-2'] + CLOUD_AGENT_PART_SECONDS['workers-81'],
+      CLOUD_AGENT_PART_SECONDS['workers-12'] + CLOUD_AGENT_PART_SECONDS['workers-82']
     )
   );
   assert.ok(cloudAgentRowSeconds(f.row) <= CLOUD_AGENT_ROW_CAP_SECONDS);
@@ -2354,25 +2205,25 @@ test('laned runner runs multi-part lanes concurrently and sequentially', async t
   });
   assert.equal(result.status, 0, result.stderr);
   const shard2 = f.log(2);
-  const shard44 = f.log(44);
+  const shard81 = f.log(81);
   const shard12 = f.log(12);
-  const shard42 = f.log(42);
+  const shard82 = f.log(82);
   assert.ok(
     shard2.start < shard12.end && shard12.start < shard2.end,
     'the two lanes overlapped in time'
   );
-  assert.ok(shard2.end <= shard44.start, 'lane 0 parts ran sequentially');
-  assert.ok(shard12.end <= shard42.start, 'lane 1 parts ran sequentially');
-  assert.equal(shard2.suffix, shard44.suffix, 'lane 0 shares one vite cache suffix');
-  assert.equal(shard12.suffix, shard42.suffix, 'lane 1 shares one vite cache suffix');
+  assert.ok(shard2.end <= shard81.start, 'lane 0 parts ran sequentially');
+  assert.ok(shard12.end <= shard82.start, 'lane 1 parts ran sequentially');
+  assert.equal(shard2.suffix, shard81.suffix, 'lane 0 shares one vite cache suffix');
+  assert.equal(shard12.suffix, shard82.suffix, 'lane 1 shares one vite cache suffix');
   assert.notEqual(shard2.suffix, shard12.suffix, 'the two lanes have distinct vite cache suffixes');
-  assert.equal(shard2.tmpdir, shard44.tmpdir, 'lane 0 shares one scratch dir');
-  assert.equal(shard12.tmpdir, shard42.tmpdir, 'lane 1 shares one scratch dir');
+  assert.equal(shard2.tmpdir, shard81.tmpdir, 'lane 0 shares one scratch dir');
+  assert.equal(shard12.tmpdir, shard82.tmpdir, 'lane 1 shares one scratch dir');
   assert.notEqual(shard2.tmpdir, shard12.tmpdir, 'the two lanes have distinct scratch dirs');
   const resultLines = f.summaryResultLines();
   assert.equal(resultLines.length, 4);
   const escapedRow = f.row.replace('|', '\\|');
-  for (const part of ['workers-2', 'workers-44', 'workers-12', 'workers-42']) {
+  for (const part of ['workers-2', 'workers-81', 'workers-12', 'workers-82']) {
     const matches = resultLines.filter(line => line.includes(`| \`${part}\` |`));
     assert.equal(matches.length, 1, part);
     assert.ok(matches[0].startsWith(`| cloud-agent-next (${escapedRow}) |`), part);
@@ -2390,7 +2241,7 @@ function sequentialRunnerFixture(t) {
     join(bin, 'pnpm'),
     [
       '#!/bin/sh',
-      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/64.*/\\1/p\')',
+      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/[0-9]*.*/\\1/p\')',
       'echo "start $(date +%s%N) suffix=${CLOUD_AGENT_VITE_CACHE_SUFFIX}" >> "$STUB_DIR/log-$shard"',
       'sleep "${STUB_SLEEP:-0.1}"',
       'echo "end $(date +%s%N)" >> "$STUB_DIR/log-$shard"',
@@ -2437,9 +2288,9 @@ test('laned rows run sequentially when lanes are inactive', async t => {
       shards: ['1', '2'],
     },
     {
-      row: 'workers-2+workers-44|workers-12+workers-42',
+      row: 'workers-2+workers-81|workers-12+workers-82',
       lanes: 'false',
-      shards: ['2', '44', '12', '42'],
+      shards: ['2', '81', '12', '82'],
     },
   ];
   for (const [index, testCase] of cases.entries()) {
@@ -2505,18 +2356,18 @@ test('a failing first part in a multi-part lane still runs the remaining parts',
   });
   assert.notEqual(result.status, 0);
   const shard2 = f.log(2);
-  const shard44 = f.log(44);
+  const shard81 = f.log(81);
   const shard12 = f.log(12);
-  const shard42 = f.log(42);
-  assert.ok(shard2.end <= shard44.start, 'lane 0 continued to its second part sequentially');
-  assert.ok(shard12.end <= shard42.start, 'lane 1 ran its parts sequentially');
+  const shard82 = f.log(82);
+  assert.ok(shard2.end <= shard81.start, 'lane 0 continued to its second part sequentially');
+  assert.ok(shard12.end <= shard82.start, 'lane 1 ran its parts sequentially');
   const resultLines = f.summaryResultLines();
   assert.equal(resultLines.length, 4);
   const expected = {
     'workers-2': 'failed (exit 3)',
-    'workers-44': 'passed',
+    'workers-81': 'passed',
     'workers-12': 'passed',
-    'workers-42': 'passed',
+    'workers-82': 'passed',
   };
   for (const [part, status] of Object.entries(expected)) {
     const matches = resultLines.filter(line => line.includes(`| \`${part}\` |`));
@@ -2606,7 +2457,7 @@ test('partial lane completion keeps one result row per logical part on cancellat
     join(bin, 'pnpm'),
     [
       '#!/bin/sh',
-      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/64.*/\\1/p\')',
+      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/[0-9]*.*/\\1/p\')',
       'echo $$ > "$STUB_DIR/pid-$shard"',
       'echo "start $(date +%s%N)" >> "$STUB_DIR/log-$shard"',
       'if [ "$shard" = "1" ]; then echo "end $(date +%s%N)" >> "$STUB_DIR/log-$shard"; exit 0; fi',

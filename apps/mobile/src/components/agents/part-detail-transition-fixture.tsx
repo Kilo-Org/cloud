@@ -359,6 +359,23 @@ const unavailableCommand = () => Promise.resolve(false);
 const ignoreAction = () => undefined;
 const ignoreExit = () => Promise.resolve();
 
+let mediaBlockerCleanupTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+
+function cancelMediaBlockerCleanup(): void {
+  if (mediaBlockerCleanupTimer !== undefined) {
+    clearTimeout(mediaBlockerCleanupTimer);
+    mediaBlockerCleanupTimer = undefined;
+  }
+}
+
+function deleteMediaBlockerBestEffort(blocker: File): void {
+  try {
+    blocker.delete();
+  } catch {
+    // Best-effort cleanup: the blocker may already be gone.
+  }
+}
+
 /**
  * Put the tool card image cache behind `MEDIA_PART` into one settled state.
  *
@@ -378,19 +395,20 @@ const ignoreExit = () => Promise.resolve();
 function seedMediaState(media: 'loaded' | 'failed' | 'superseded'): void {
   // A fresh generation: one target can run twice in one app process.
   clearToolCardImageCache();
+  cancelMediaBlockerCleanup();
+  const cacheDirectory = new Directory(Paths.cache, 'tool-card-images');
+  const staleBlocker = new File(Paths.cache, 'tool-card-images');
+  // An earlier pass in this process may have left the cache directory here (a
+  // finished write) or a leftover blocker file; both must go before the file
+  // that breaks the directory create can exist.
+  if (media === 'failed' && cacheDirectory.exists) {
+    cacheDirectory.delete();
+  }
+  if (staleBlocker.exists) {
+    deleteMediaBlockerBestEffort(staleBlocker);
+  }
   let blocker: File | undefined = undefined;
   if (media === 'failed') {
-    // An earlier pass in this process may have left the cache directory here (a
-    // finished write) or a leftover blocker file; both must go before the file
-    // that breaks the directory create can exist.
-    const cacheDirectory = new Directory(Paths.cache, 'tool-card-images');
-    const staleBlocker = new File(Paths.cache, 'tool-card-images');
-    if (cacheDirectory.exists) {
-      cacheDirectory.delete();
-    }
-    if (staleBlocker.exists) {
-      staleBlocker.delete();
-    }
     blocker = new File(Paths.cache, 'tool-card-images');
     blocker.create({ intermediates: true });
   }
@@ -405,7 +423,14 @@ function seedMediaState(media: 'loaded' | 'failed' | 'superseded'): void {
     clearToolCardImageCache();
   }
   if (blocker) {
-    blocker.delete();
+    // The cache probe runs on a later event-loop turn; keep the blocker in
+    // place until it has attempted directory creation, then remove it
+    // best-effort so later fixture generations are not left blocked.
+    const doomed = blocker;
+    mediaBlockerCleanupTimer = setTimeout(() => {
+      mediaBlockerCleanupTimer = undefined;
+      deleteMediaBlockerBestEffort(doomed);
+    }, 0);
   }
 }
 

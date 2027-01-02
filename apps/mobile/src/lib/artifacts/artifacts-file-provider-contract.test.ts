@@ -12,6 +12,8 @@ import { runInNewContext } from 'node:vm';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { swiftBlockBodyIn } from '@/test/swift-block-body';
+
 // Contract guard for the iOS File Provider extension.
 //
 // Prebuild, the extension target and the Files-app walkthrough all need Xcode,
@@ -158,6 +160,21 @@ describe('artifacts File Provider extension contract', () => {
     expect(lockStateBody).toMatch(
       /guard[\s\S]*?let appGroupIdentifier = ArtifactMirror\.appGroupIdentifier[\s\S]*?UserDefaults\(suiteName: appGroupIdentifier\)[\s\S]*?return true/
     );
+    // A clear fence withholds before the lock switch or visibility is read.
+    expect(lockStateBody).toContain(
+      'guard !defaults.bool(forKey: ArtifactLockTerms.clearFencedKey) else {'
+    );
+    const clearFenceGuard = lockStateBody.indexOf(
+      'guard !defaults.bool(forKey: ArtifactLockTerms.clearFencedKey) else {'
+    );
+    expect(clearFenceGuard).toBeLessThan(
+      lockStateBody.indexOf(
+        'guard defaults.object(forKey: ArtifactLockTerms.lockEnabledKey) != nil else {'
+      )
+    );
+    expect(clearFenceGuard).toBeLessThan(
+      lockStateBody.indexOf('guard defaults.bool(forKey: ArtifactLockTerms.lockEnabledKey) else {')
+    );
     expect(lockStateBody).toContain(
       'guard defaults.object(forKey: ArtifactLockTerms.lockEnabledKey) != nil else {'
     );
@@ -187,6 +204,7 @@ describe('artifacts File Provider extension contract', () => {
       ['backgroundedAtMonotonicMsKey', 'artifactsBackgroundedAtMonotonicMs'],
       ['backgroundedBootIdKey', 'artifactsBackgroundedBootId'],
       ['visibleKey', 'artifactsVisible'],
+      ['clearFencedKey', 'artifactsClearFenced'],
     ];
     for (const [name, value] of sharedKeys) {
       expect(lockTermsSource).toContain(`static let ${name} = "${value}"`);
@@ -1075,10 +1093,14 @@ describe('artifacts provider iOS module contract', () => {
     expect(providerBridgeSource).toContain('notifyArtifactsChanged');
     expect(providerBridgeSource).toContain('setArtifactsProviderLock');
     expect(providerBridgeSource).toContain('setArtifactsProviderVisible');
+    expect(providerBridgeSource).toContain('setArtifactsProviderFenced');
+    expect(providerBridgeSource).toContain('isArtifactsProviderFenced');
     expect(providerModuleSource).toContain('Function("registerArtifactsProviderDomain")');
     expect(providerModuleSource).toContain('Function("notifyArtifactsChanged")');
     expect(providerModuleSource).toContain('Function("setArtifactsProviderLock")');
     expect(providerModuleSource).toContain('Function("setArtifactsProviderVisible")');
+    expect(providerModuleSource).toContain('Function("setArtifactsProviderFenced")');
+    expect(providerModuleSource).toContain('Function("isArtifactsProviderFenced")');
   });
 
   it('persists shared app lock terms and follows the iOS lifecycle', () => {
@@ -1093,6 +1115,15 @@ describe('artifacts provider iOS module contract', () => {
 
     const terminateBody = providerModuleBody('private func resetVisible() {');
     expect(terminateBody).toContain('writeVisibleLocked(false)');
+
+    const setFencedBody = providerModuleBody('private func setFenced(_ fenced: Bool) {');
+    expect(setFencedBody).toContain('ArtifactLockTerms.clearFencedKey');
+    expect(setFencedBody).toContain('if previous != fenced {');
+    expect(setFencedBody).toContain('notifyArtifactsChanged()');
+    const isFencedBody = providerModuleBody('private func isFenced() -> Bool {');
+    expect(isFencedBody).toContain('ArtifactLockTerms.clearFencedKey');
+    expect(isFencedBody).toContain('stateLock.lock()');
+    expect(isFencedBody).toContain('defer { stateLock.unlock() }');
 
     const lockBody = providerModuleBody(
       'private func setLock(enabled: Bool, intervalMs: Double) {'
@@ -1146,6 +1177,15 @@ describe('artifacts provider iOS module contract', () => {
     expect(foregroundBody).not.toContain(
       'defaults.set(true, forKey: ArtifactLockTerms.visibleKey)'
     );
+    for (const body of [
+      lockBody,
+      visibleBody,
+      backgroundBody,
+      foregroundBody,
+      providerModuleBody('private func resetVisible() {'),
+    ]) {
+      expect(body).not.toContain('clearFencedKey');
+    }
   });
 
   it('registers the domain idempotently and signals the root after a sync', () => {
@@ -1180,23 +1220,7 @@ describe('artifacts provider iOS module contract', () => {
 
 /** One `... {` header's body, matched by brace depth so a clause is read from the function it belongs to. */
 function swiftFunctionBodyIn(source: string, sourceName: string, signature: string): string {
-  const start = source.indexOf(signature);
-  if (start === -1) {
-    throw new Error(`${sourceName} declares no "${signature}"`);
-  }
-  let depth = 0;
-  for (let index = start + signature.length - 1; index < source.length; index += 1) {
-    const character = source[index];
-    if (character === '{') {
-      depth += 1;
-    } else if (character === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        return source.slice(start + signature.length, index);
-      }
-    }
-  }
-  throw new Error(`unterminated ${signature}`);
+  return swiftBlockBodyIn(source, sourceName, signature);
 }
 
 function swiftFunctionBody(signature: string): string {

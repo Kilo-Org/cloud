@@ -378,6 +378,35 @@ public class TerminalEmulatorSecurityTest {
     }
 
     @Test
+    public void wideCharacterAtLastColumnOutsideHorizontalMarginsWrapsWhenAutowrapEnabled() {
+        StubOutput output = new StubOutput();
+        TerminalEmulator emulator = new TerminalEmulator(output, 10, 4, 100, new StubClient());
+
+        feed(emulator, "\u001b[?69h");
+        feed(emulator, "\u001b[1;5s");
+        feed(emulator, "\u001b[10G");
+        feed(emulator, "\u4e00");
+
+        assertTrue(emulator.getScreen().getTranscriptText().contains("\u4e00"));
+    }
+
+    @Test
+    public void wideCharacterAtLastColumnOutsideHorizontalMarginsIsIgnoredWhenAutowrapDisabled() {
+        StubOutput output = new StubOutput();
+        TerminalEmulator emulator = new TerminalEmulator(output, 10, 4, 100, new StubClient());
+
+        feed(emulator, "\u001b[?7l");
+        feed(emulator, "\u001b[?69h");
+        feed(emulator, "\u001b[1;5s");
+        feed(emulator, "\u001b[10G");
+        feed(emulator, "\u4e00X");
+
+        String screenText = emulator.getScreen().getTranscriptText();
+        assertTrue(screenText.endsWith("X"));
+        assertTrue(!screenText.contains("\u4e00"));
+    }
+
+    @Test
     public void terminalRowCapsCombiningMarksAndPreventsShortOverflow() {
         TerminalRow row = new TerminalRow(80, TextStyle.NORMAL);
         row.setChar(0, 'a', TextStyle.NORMAL);

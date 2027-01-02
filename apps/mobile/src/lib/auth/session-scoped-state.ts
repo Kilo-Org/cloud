@@ -53,6 +53,7 @@ import { clearAccountStagedSharePayloads } from '@/lib/share-payload';
 import { waitForSshClear } from '@/lib/ssh/session/native-teardown';
 import { clearSshSessionsBestEffort } from '@/lib/ssh/session/teardown';
 import { clearRecentPrsCollectionCache } from '@/lib/system-search-collect';
+import { clearKnownSystemSearchOrganizations } from '@/lib/system-search-known-organizations';
 import { reportSystemSearchFailure } from '@/lib/system-search-telemetry';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { reapTempFiles } from '@/lib/temp-file-registry';
@@ -169,6 +170,7 @@ function createDurableSessionClears(clearSearchIndexStep: ClearStep): readonly C
     // security titles stay searchable in Spotlight and Android app search after a
     // sign-out or an account switch.
     clearSearchIndexStep,
+    clearKnownSystemSearchOrganizations,
     // The App Intents session catalog is device-wide for the same reason, and it
     // is the same titles in another place: without this, Shortcuts and Siri would
     // keep offering the previous account's sessions after a sign-out or an

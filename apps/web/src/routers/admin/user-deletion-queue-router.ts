@@ -181,7 +181,7 @@ const ReplaceCredentialInputSchema = z.object({
   totpSecret: z.string().max(512).optional(),
 });
 
-const COMPLETED_WINDOW_DAYS = 7;
+export const COMPLETED_WINDOW_DAYS = 7;
 
 type ListTab = DeletionQueueTab;
 type HistoricalUserResult = { userId: string } & (BackfillResult | { status: 'failed' });
@@ -630,7 +630,7 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
   summary: adminProcedure.query(async () => {
     const completedCondition = and(
       eq(user_deletion_requests.status, UserDeletionRequestStatus.Completed),
-      sql`${user_deletion_requests.completed_at} >= now() - interval '7 days'`
+      sql`${user_deletion_requests.completed_at} >= now() - make_interval(days => ${COMPLETED_WINDOW_DAYS})`
     );
     const summaryFlags = readDb
       .select({

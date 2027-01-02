@@ -58,6 +58,7 @@ import {
 import {
   deciderRunScopeSql,
   minimumPromptRevisionFloorSql,
+  minimumPromptRevisionsCteSql,
   pendingOutputUngradedSql,
   profileInvalidationFenceSql,
   reusablePendingOutputPayloadSql,
@@ -886,7 +887,6 @@ export function enqueuePaidCaseBatchStatements(
         AND ${minimumPromptRevisionFloorSql({
           sourceCaseIdSql: 'stored.case_id',
           sourcePromptRevisionSql: 'stored.prompt_revision',
-          minimumRevisionsSql: '?',
         })}
         AND ${deciderRunScopeSql({
           runAlias: 'source',
@@ -977,7 +977,8 @@ export function enqueuePaidCaseBatchStatements(
       : []),
     db
       .prepare(
-        `WITH staged_slots AS MATERIALIZED (
+        `WITH ${minimumPromptRevisionsCteSql()},
+        staged_slots AS MATERIALIZED (
           SELECT
             selected.value AS value,
             run.engine_identity AS engine_identity,
@@ -1045,8 +1046,8 @@ export function enqueuePaidCaseBatchStatements(
           AND excluded.status IN ('queued', 'running', 'reused')`
       )
       .bind(
-        // The MATERIALIZED CTE appears before the outer SELECT, so the evidence predicate
-        // and selected-slot placeholders bind first, once per statement.
+        // The leading revision-map CTE binds the map first, then the evidence predicate
+        // and selected-slot placeholders bind once per statement.
         ...reuseBinds,
         plan,
         input.requestId,
@@ -1130,8 +1131,9 @@ export function markPaidCasesReusedBatchStatements(
   return [
     db
       .prepare(
-        `WITH evidence_scope(router, engine_identity, repetitions, minimum_revisions) AS (
-          SELECT ?, ?, ?, ?
+        `WITH ${minimumPromptRevisionsCteSql()},
+        evidence_scope(router, engine_identity, repetitions) AS (
+          SELECT ?, ?, ?
         ),
         selected_cases AS (
           SELECT
@@ -1175,7 +1177,6 @@ export function markPaidCasesReusedBatchStatements(
                 AND ${minimumPromptRevisionFloorSql({
                   sourceCaseIdSql: 'source.case_id',
                   sourcePromptRevisionSql: 'source.prompt_revision',
-                  minimumRevisionsSql: '(SELECT minimum_revisions FROM evidence_scope)',
                 })}
             )
             OR EXISTS (
@@ -1197,7 +1198,6 @@ export function markPaidCasesReusedBatchStatements(
                 AND ${minimumPromptRevisionFloorSql({
                   sourceCaseIdSql: 'source.case_id',
                   sourcePromptRevisionSql: 'source.prompt_revision',
-                  minimumRevisionsSql: '(SELECT minimum_revisions FROM evidence_scope)',
                 })}
                 AND ${reusablePendingOutputPayloadSql('source')}
                 AND ${pendingOutputUngradedSql('source')}
@@ -1206,10 +1206,10 @@ export function markPaidCasesReusedBatchStatements(
         ON CONFLICT DO NOTHING`
       )
       .bind(
+        JSON.stringify(evidence.minimumRevisions),
         evidence.router,
         evidence.engineIdentity,
         evidence.repetitions,
-        JSON.stringify(evidence.minimumRevisions),
         plan,
         input.requestId,
         at,

@@ -14,6 +14,7 @@ import {
 } from './documents';
 import { readKFactoryJournalPage } from './journal';
 import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
+import { memoryStore } from '@/tests/helpers/kfactory.helper';
 import { contentVersions, taskRevisionUnitConditions, taskRevisionUnits, tasks } from './schema';
 import { createKFactoryTask } from './tasks';
 import type { KFactoryWorkflowDefinition } from './workflows';
@@ -104,24 +105,6 @@ function trackPoolQueries(pool: pg.Pool) {
       return { count, maxInFlight, acceptanceOverlappedPublication };
     },
   };
-}
-
-function memoryStore(options: { failPutText?: string } = {}) {
-  const objects = new Map<string, string>();
-  const store: KFactoryBlobStore = {
-    put: async (key, text) => {
-      objects.set(key, text);
-      if (options.failPutText === text) throw new Error('Blob write confirmation failed');
-    },
-    get: async key => {
-      const text = objects.get(key);
-      return text === undefined ? null : new Response(text).body;
-    },
-    delete: async key => {
-      objects.delete(key);
-    },
-  };
-  return { objects, store };
 }
 
 function createWorkTracker(pool: pg.Pool, store: KFactoryBlobStore) {

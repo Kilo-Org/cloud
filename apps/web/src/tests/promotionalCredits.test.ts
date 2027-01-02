@@ -1127,4 +1127,44 @@ describe('grantCreditForCategory', () => {
       .where(eq(credit_transactions.credit_category, 'COUNT_QUERY_TEST'));
     expect(rows).toHaveLength(0);
   });
+
+  it('loads the full user for per-user bulk grants and rejects missing users', async () => {
+    const recipient = await insertTestUser();
+    const category = `BULK_PER_USER_${crypto.randomUUID()}`;
+    const seenStripeCustomerIds: (string | null)[] = [];
+    const promotion: PromoCreditCategoryConfig = {
+      credit_category: category,
+      amount_usd: 5,
+      is_idempotent: true,
+      customer_requirement: customerInfo => {
+        seenStripeCustomerIds.push(customerInfo.user.stripe_customer_id);
+        return { success: true };
+      },
+    };
+    const missingId = crypto.randomUUID();
+
+    const previousSkipStripeApi = process.env.SKIP_STRIPE_API;
+    process.env.SKIP_STRIPE_API = 'true';
+    let results: Awaited<ReturnType<typeof grantBulkPersonalCreditsForCategoryConfig>>;
+    try {
+      results = await grantBulkPersonalCreditsForCategoryConfig(
+        [
+          { id: recipient.id, google_user_email: recipient.google_user_email },
+          { id: missingId, google_user_email: `missing-${crypto.randomUUID()}@example.com` },
+        ],
+        { credit_category: category, counts_as_selfservice: false },
+        promotion
+      );
+    } finally {
+      if (previousSkipStripeApi === undefined) delete process.env.SKIP_STRIPE_API;
+      else process.env.SKIP_STRIPE_API = previousSkipStripeApi;
+    }
+
+    expect(results[0]?.success).toBe(true);
+    expect(results[1]).toMatchObject({
+      success: false,
+      errorCode: 'user_not_found',
+    });
+    expect(seenStripeCustomerIds).toEqual([recipient.stripe_customer_id]);
+  });
 });

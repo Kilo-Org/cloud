@@ -41,7 +41,6 @@ export function IdleAuth({
   onBusyChange,
   onSignInStart,
   pendingLink = null,
-  pendingLinkRefused = false,
   onPendingLink,
   onClearPendingLink,
   onBelowFieldHeightChange,
@@ -57,8 +56,6 @@ export function IdleAuth({
   onSignInStart?: () => void;
   /** The pending link being resolved. The shell owns it so a browser attempt cannot lose it. */
   pendingLink?: PendingLinkOffer | null;
-  /** The browser sign-in route refused `pendingLink` as no longer live. */
-  pendingLinkRefused?: boolean;
   /** Without it a `DIFFERENT-OAUTH` refusal stays a toast, as before pending links existed. */
   onPendingLink?: (offer: PendingLinkOffer) => void;
   onClearPendingLink?: () => void;
@@ -426,7 +423,6 @@ export function IdleAuth({
           })}
           busy={busy}
           browserStarting={browserAuthStarting}
-          refused={pendingLinkRefused}
           // An address the code route rejects has no field here, so it reads beside the options.
           failure={
             pendingLinkFailure ??

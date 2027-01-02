@@ -25,7 +25,6 @@ import { getPaidCreditTerms } from './paidCreditPolicy.server';
 import { recordRefundDebtRepayment } from '@kilocode/db/credit-refund-repayments';
 import { adminAuditErrorCode } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
-  isPromoRedemptionErrorCode,
   PROMO_REDEMPTION_ERROR_CODES,
   type PromoRedemptionErrorCode,
 } from '@kilocode/web-shared/lib/promo-redemption-error-codes';
@@ -175,52 +174,20 @@ type SelfServiceRedemptionResult = CustomResult<
   { message: string; errorCode?: PromoRedemptionErrorCode }
 >;
 
-/**
- * Kill switch for every user-typed promo code. While false, a redeem attempt
- * fails before any credit is granted or counted. Set to true to restore
- * redemption.
- */
-const selfServicePromoRedemptionEnabled: boolean = false;
-
 export const SELF_SERVICE_PROMO_REDEMPTION_DISABLED_MESSAGE =
   'Promotional code redemption is temporarily unavailable. Please try again later.';
 
+/**
+ * Self-service promo code redemption is currently disabled.
+ */
 export async function redeemSelfServicePromoCode(
-  user: User,
-  credit_category: string
+  _user: User,
+  _credit_category: string
 ): Promise<SelfServiceRedemptionResult> {
-  if (!selfServicePromoRedemptionEnabled) {
-    return {
-      success: false,
-      message: SELF_SERVICE_PROMO_REDEMPTION_DISABLED_MESSAGE,
-      errorCode: PROMO_REDEMPTION_ERROR_CODES.disabled,
-    };
-  }
-  const promotion = await getPromoCreditCategory(credit_category);
-  if (!promotion) {
-    return {
-      success: false,
-      message: `Category ${credit_category} not found`,
-      errorCode: PROMO_REDEMPTION_ERROR_CODES.not_found,
-    };
-  }
-  const result = await grantCreditForCategoryConfig(
-    { user, organization: null },
-    { credit_category, counts_as_selfservice: true },
-    promotion
-  );
-  if (!result.success) {
-    return {
-      success: false,
-      message: result.message,
-      errorCode: isPromoRedemptionErrorCode(result.errorCode) ? result.errorCode : undefined,
-    };
-  }
   return {
-    success: true,
-    message: result.message,
-    creditAmount: result.amount_usd,
-    expiryDate: promotion.credit_expiry_date?.toISOString(),
+    success: false,
+    message: SELF_SERVICE_PROMO_REDEMPTION_DISABLED_MESSAGE,
+    errorCode: PROMO_REDEMPTION_ERROR_CODES.disabled,
   };
 }
 
@@ -463,8 +430,20 @@ export async function grantBulkPersonalCreditsForCategoryConfig(
 
   const grantOne = async (user: BulkPromoGrantUser): Promise<GrantCreditResult> => {
     try {
+      const [fullUser] = await db
+        .select()
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, user.id))
+        .limit(1);
+      if (!fullUser) {
+        return {
+          success: false,
+          message: `User ${user.id} not found`,
+          errorCode: 'user_not_found',
+        };
+      }
       return await grantCreditForCategoryConfig(
-        { user: user as User, organization: null },
+        { user: fullUser, organization: null },
         options,
         promotion
       );

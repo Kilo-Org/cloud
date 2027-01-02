@@ -425,6 +425,29 @@ it('does not let a stale success overwrite a newer optimistic value', async () =
   });
 });
 
+it('does not roll back cached preferences when a newer save superseded the failure', async () => {
+  queryClient.cancelQueries.mockResolvedValue(undefined);
+  queryClient.getQueriesData.mockReturnValue([[PREFERENCES_KEY, preferencesState.base]]);
+  queryClient.setQueriesData.mockReturnValue([]);
+  const mounted = mount(BriefingNotificationToggle, {});
+  const options = mountedMutationOptions();
+  const firstInput = { ...preferencesState.base, notificationsEnabled: true };
+  const secondInput = { ...preferencesState.base, notificationsEnabled: false };
+
+  const firstContext = await options.onMutate(firstInput);
+  await options.onMutate(secondInput);
+  options.onError(new Error('save failed'), firstInput, firstContext);
+  options.onSettled?.(undefined, new Error('save failed'), firstContext);
+
+  expect(queryClient.setQueryData).not.toHaveBeenCalled();
+  expect(toastError).toHaveBeenCalledWith('common.couldNotSaveSetting');
+  expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: PREFERENCES_KEY });
+
+  act(() => {
+    mounted.unmount();
+  });
+});
+
 it('rolls back and invalidates cached preferences when saving fails', async () => {
   queryClient.cancelQueries.mockResolvedValue(undefined);
   queryClient.getQueriesData.mockReturnValue([[PREFERENCES_KEY, preferencesState.base]]);

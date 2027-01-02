@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   AutoRouterSchema,
@@ -7,14 +7,17 @@ import {
   type BenchmarkConfig,
   type CustomRouterBenchmarkContext,
 } from '@kilocode/auto-routing-contracts';
-import { openPaidDatabase } from '../test/paid-benchmark-d1';
+import { openPaidDatabase, seedBenchmarkConfig } from '../test/paid-benchmark-d1';
 import { sqliteD1 } from '../test/sqlite-d1';
 import { exactPairKey } from './db';
+import { minimumPromptRevisionsCteSql } from './case-reuse-predicates';
 import { PARKED_REQUESTED_AT, type PaidCaseRunRowStatus } from './db-schema';
 import type { MeasuredCase } from './measurement-revision';
 import {
   PaidBenchmarkPlanSchema,
   buildPaidBenchmarkPlan,
+  createTranscriptLengthMemo,
+  fallbackCaseCostMicrodollars,
   paidPendingOutputsSql,
   paidReuseDrawsSql,
   paidSlotEligibilitySql,
@@ -86,6 +89,16 @@ function fixtureCase(id: string, extra: Record<string, unknown> = {}): MeasuredC
     userPrompt: 'const n = 1; console.log(n);',
     check: { kind: 'exact', value: '1' },
     ...extra,
+  } as unknown as MeasuredCase;
+}
+
+function probeCase(id: string, transcript: object): MeasuredCase {
+  return {
+    id,
+    taskType: 'implementation',
+    subtaskType: 'feature_development',
+    check: { kind: 'exact', value: '1' },
+    probe: { transcriptId: 'synthetic', cutAfterStep: 1, transcript },
   } as unknown as MeasuredCase;
 }
 
@@ -315,6 +328,77 @@ describe('measured costs', () => {
     ]);
     expect(history.byCase).toEqual(new Map([['case-a', 10_000]]));
     expect(history.mean).toBe(10_000);
+  });
+
+  it('bounds and expires the transcript length memo and clears it explicitly', () => {
+    let now = 0;
+    const memo = createTranscriptLengthMemo(() => now);
+    const first = { id: 'first' };
+    memo.set(first, 12);
+    expect(memo.get(first)).toBe(12);
+    now = 59_999;
+    expect(memo.get(first)).toBe(12);
+    now = 60_000;
+    expect(memo.get(first)).toBeUndefined();
+    memo.set(first, 12);
+    for (let index = 0; index < 1024; index += 1) memo.set({ id: `entry-${index}` }, index);
+    expect(memo.get(first)).toBeUndefined();
+    memo.set(first, 7);
+    memo.clear();
+    expect(memo.get(first)).toBeUndefined();
+  });
+
+  it('does not reuse serialized transcript lengths across direct mutable calls', () => {
+    const transcript = { id: 'mutable', session: { message: 'short', files: {}, steps: [] } };
+    const benchCase = probeCase('probe-mutable', transcript);
+    const pricing = {
+      promptUsdPerToken: 1e-6,
+      completionUsdPerToken: 2e-6,
+      cacheReadUsdPerToken: null,
+    };
+    const before = fallbackCaseCostMicrodollars(benchCase, pricing);
+    transcript.session.message = 'x'.repeat(100_000);
+    const after = fallbackCaseCostMicrodollars(benchCase, pricing);
+    expect(after).toBeGreaterThan(before);
+  });
+
+  it('reuses serialized probe transcript lengths across pairs within one pricing pass', async () => {
+    const { db } = openPaidDatabase();
+    const sharedTranscript = { id: 'shared', text: 'shared-probe-transcript '.repeat(800) };
+    const otherTranscript = { id: 'other', text: 'other-probe-transcript '.repeat(800) };
+    const cases = [
+      probeCase('probe-shared-a', sharedTranscript),
+      probeCase('probe-shared-b', sharedTranscript),
+      probeCase('probe-other', otherTranscript),
+    ];
+    const originalStringify = JSON.stringify;
+    let sharedSerializations = 0;
+    let otherSerializations = 0;
+    const spy = vi.spyOn(JSON, 'stringify').mockImplementation(((...args: unknown[]) => {
+      if (args[0] === sharedTranscript) sharedSerializations += 1;
+      if (args[0] === otherTranscript) otherSerializations += 1;
+      return (originalStringify as (...values: unknown[]) => string)(...args);
+    }) as typeof JSON.stringify);
+    try {
+      const outcome = await buildPaidBenchmarkPlan(
+        { db, env: { KILO_WEB_API_BASE_URL: 'https://web.test' }, fetchImpl: fetchCatalog() },
+        {
+          context: context([
+            { kind: 'gateway', model: 'vendor/alpha' },
+            { kind: 'gateway', model: 'vendor/cheap' },
+          ]),
+          engineIdentity: ENGINE,
+          projectId: PROJECT_ID,
+          config: CONFIG,
+          cases,
+        }
+      );
+      expect(outcome.status).toBe('ready');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(sharedSerializations).toBe(1);
+    expect(otherSerializations).toBe(1);
   });
 });
 
@@ -627,24 +711,25 @@ describe('paid benchmark plan', () => {
       )
       .run(ENGINE);
     const predicate = paidSlotEligibilitySql({ caseIds: true, reps: true });
-    expect(predicate.match(/\?/g) ?? []).toHaveLength(8);
+    expect(predicate.match(/\?/g) ?? []).toHaveLength(7);
     const rows = sqlite
       .prepare(
-        `SELECT source.case_id, source.rep
+        `WITH ${minimumPromptRevisionsCteSql()}
+        SELECT source.case_id, source.rep
         FROM case_results AS source
         CROSS JOIN benchmark_runs AS run
         WHERE run.id = source.run_id${predicate}
         ORDER BY source.run_id`
       )
       .all(
+        JSON.stringify({ 'supp-agent-term-pwd-base': 3 }),
         'efficient',
         ENGINE,
         3,
         'vendor/alpha',
         'high',
         JSON.stringify(['supp-agent-term-pwd-base', 'case-b', 'case-a', 'unmapped-low-revision']),
-        JSON.stringify([0, 1]),
-        JSON.stringify({ 'supp-agent-term-pwd-base': 3 })
+        JSON.stringify([0, 1])
       );
     expect(rows).toEqual([
       { case_id: 'case-a', rep: 1 },
@@ -652,27 +737,33 @@ describe('paid benchmark plan', () => {
       { case_id: 'unmapped-low-revision', rep: 0 },
     ]);
     const repBoundaryPredicate = paidSlotEligibilitySql({ caseIds: true });
-    expect(repBoundaryPredicate.match(/\?/g) ?? []).toHaveLength(7);
+    expect(repBoundaryPredicate.match(/\?/g) ?? []).toHaveLength(6);
     const boundaryRows = sqlite
       .prepare(
-        `SELECT source.case_id, source.rep
+        `WITH ${minimumPromptRevisionsCteSql()}
+        SELECT source.case_id, source.rep
         FROM case_results AS source
         CROSS JOIN benchmark_runs AS run
         WHERE run.id = source.run_id${repBoundaryPredicate}
         ORDER BY source.case_id, source.rep`
       )
       .all(
+        JSON.stringify({}),
         'efficient',
         ENGINE,
         3,
         'vendor/alpha',
         'high',
-        JSON.stringify(['boundary-case']),
-        JSON.stringify({})
+        JSON.stringify(['boundary-case'])
       );
     expect(boundaryRows).toEqual([{ case_id: 'boundary-case', rep: 2 }]);
-    expect(paidReuseDrawsSql({ caseIds: true, reps: true })).toContain(predicate);
-    expect(paidPendingOutputsSql({ caseIds: true, reps: true })).toContain(predicate);
+    const reuseSql = paidReuseDrawsSql({ caseIds: true, reps: true });
+    const pendingSql = paidPendingOutputsSql({ caseIds: true, reps: true });
+    expect(reuseSql).toContain(predicate);
+    expect(pendingSql).toContain(predicate);
+    for (const sql of [reuseSql, pendingSql]) {
+      expect(sql.match(/minimum_prompt_revisions AS MATERIALIZED/g)).toHaveLength(1);
+    }
   });
 
   it('invalidates evidence only when an invalidated profile matches every run scope key', () => {
@@ -760,12 +851,13 @@ describe('paid benchmark plan', () => {
         );
       const rows = sqlite
         .prepare(
-          `SELECT source.case_id, source.rep
+          `WITH ${minimumPromptRevisionsCteSql()}
+          SELECT source.case_id, source.rep
           FROM case_results AS source
           CROSS JOIN benchmark_runs AS run
           WHERE run.id = source.run_id${predicate}`
         )
-        .all(scope.router, ENGINE, 3, 'vendor/alpha', 'high', JSON.stringify({}));
+        .all(JSON.stringify({}), scope.router, ENGINE, 3, 'vendor/alpha', 'high');
       expect(rows, fixture.name).toEqual(fixture.expected);
     }
   });
@@ -2951,6 +3043,293 @@ describe('batched pair evidence slot filters', () => {
       expect(query.params.some(param => param === JSON.stringify(['case-a']))).toBe(true);
       expect(query.params.some(param => param === JSON.stringify([0]))).toBe(true);
     }
+  });
+});
+
+describe('quote planning config and catalog reads', () => {
+  it('starts the config read and catalog fetch independently when config is not supplied', async () => {
+    const { db: baseDb, sqlite } = openPaidDatabase();
+    seedBenchmarkConfig(sqlite);
+    let configStarted = 0;
+    let catalogStarted = 0;
+    let releaseConfig!: () => void;
+    const configGate = new Promise<void>(resolve => {
+      releaseConfig = resolve;
+    });
+    let releaseCatalog!: () => void;
+    const catalogGate = new Promise<void>(resolve => {
+      releaseCatalog = resolve;
+    });
+    const db = {
+      prepare: baseDb.prepare.bind(baseDb),
+      exec: baseDb.exec.bind(baseDb),
+      batch: async (statements: D1PreparedStatement[]) => {
+        configStarted += 1;
+        await configGate;
+        return baseDb.batch(statements);
+      },
+    } as D1Database;
+    const deliver = fetchCatalogData(CATALOG);
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      catalogStarted += 1;
+      await catalogGate;
+      return deliver(input, init);
+    }) as typeof fetch;
+    const pending = buildPaidBenchmarkPlan(
+      { db, env: { KILO_WEB_API_BASE_URL: 'https://web.test' }, fetchImpl },
+      {
+        context: context([{ kind: 'gateway', model: 'vendor/alpha' }]),
+        engineIdentity: ENGINE,
+        projectId: PROJECT_ID,
+        cases: CASES,
+      }
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(configStarted).toBe(1);
+    expect(catalogStarted).toBe(1);
+    releaseConfig();
+    releaseCatalog();
+    expect((await pending).status).toBe('ready');
+  });
+
+  it('returns a missing config refusal even when the overlapping catalog fetch fails', async () => {
+    const { db: baseDb } = openPaidDatabase();
+    let releaseConfig!: () => void;
+    const configGate = new Promise<void>(resolve => {
+      releaseConfig = resolve;
+    });
+    let configStarted = 0;
+    const db = {
+      prepare: baseDb.prepare.bind(baseDb),
+      exec: baseDb.exec.bind(baseDb),
+      batch: async (statements: D1PreparedStatement[]) => {
+        configStarted += 1;
+        await configGate;
+        return baseDb.batch(statements);
+      },
+    } as D1Database;
+    const pending = buildPaidBenchmarkPlan(
+      {
+        db,
+        env: { KILO_WEB_API_BASE_URL: 'https://web.test' },
+        fetchImpl: (() => Promise.reject(new Error('catalog failed'))) as typeof fetch,
+      },
+      {
+        context: context([{ kind: 'gateway', model: 'vendor/alpha' }]),
+        engineIdentity: ENGINE,
+        projectId: PROJECT_ID,
+        cases: CASES,
+      }
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(configStarted).toBe(1);
+    releaseConfig();
+    expect(await pending).toEqual({
+      status: 'blocked',
+      reason: 'Benchmark configuration is missing.',
+      retryable: false,
+    });
+  });
+
+  it('propagates a config read error even when the catalog fetch also fails', async () => {
+    const { db: baseDb } = openPaidDatabase();
+    const db = {
+      prepare: baseDb.prepare.bind(baseDb),
+      exec: baseDb.exec.bind(baseDb),
+      batch: async () => {
+        throw new Error('config read failed');
+      },
+    } as unknown as D1Database;
+    await expect(
+      buildPaidBenchmarkPlan(
+        {
+          db,
+          env: { KILO_WEB_API_BASE_URL: 'https://web.test' },
+          fetchImpl: (() => Promise.reject(new Error('catalog failed'))) as typeof fetch,
+        },
+        {
+          context: context([{ kind: 'gateway', model: 'vendor/alpha' }]),
+          engineIdentity: ENGINE,
+          projectId: PROJECT_ID,
+          cases: CASES,
+        }
+      )
+    ).rejects.toThrow('config read failed');
+  });
+
+  it('keeps a catalog failure retryable once a config is available', async () => {
+    const { db } = openPaidDatabase();
+    const outcome = await buildPaidBenchmarkPlan(
+      {
+        db,
+        env: { KILO_WEB_API_BASE_URL: 'https://web.test' },
+        fetchImpl: (() => Promise.reject(new Error('catalog failed'))) as typeof fetch,
+      },
+      {
+        context: context([{ kind: 'gateway', model: 'vendor/alpha' }]),
+        engineIdentity: ENGINE,
+        projectId: PROJECT_ID,
+        config: CONFIG,
+        cases: CASES,
+      }
+    );
+    expect(outcome).toEqual({
+      status: 'blocked',
+      reason: 'Benchmark model catalog is unavailable.',
+      retryable: true,
+    });
+  });
+
+  it('avoids the D1 config read when a config override is supplied', async () => {
+    const { db: baseDb } = openPaidDatabase();
+    let configReads = 0;
+    const db = {
+      prepare: (sql: string) => {
+        if (/benchmark_config|config_classifier_models|config_decider_models/.test(sql))
+          configReads += 1;
+        return baseDb.prepare(sql);
+      },
+      exec: baseDb.exec.bind(baseDb),
+      batch: baseDb.batch.bind(baseDb),
+    } as D1Database;
+    const outcome = await buildPaidBenchmarkPlan(
+      { db, env: { KILO_WEB_API_BASE_URL: 'https://web.test' }, fetchImpl: fetchCatalog() },
+      {
+        context: context([{ kind: 'gateway', model: 'vendor/alpha' }]),
+        engineIdentity: ENGINE,
+        projectId: PROJECT_ID,
+        config: CONFIG,
+        cases: CASES,
+      }
+    );
+    expect(outcome.status).toBe('ready');
+    expect(configReads).toBe(0);
+  });
+});
+
+describe('batched evidence invalidation and revisions', () => {
+  it('hoists invalidation per pair and run and preserves minimums across many slots', async () => {
+    const { db, sqlite } = openPaidDatabase();
+    const cases = Array.from({ length: 20 }, (_, index) => `slot-${index}`);
+    const reps = [0, 1, 2];
+    const validPayload = JSON.stringify({
+      result: { exitCode: 0, timedOut: false, unavailableModelId: null },
+    });
+    const insertProfile = sqlite.prepare(
+      `INSERT INTO benchmark_profiles
+        (router, model, variant, engine_identity, repetitions, status, invalidated_at,
+          requested_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'running', ?, '2026-01-01T00:00:00.000Z',
+        '2026-01-01T00:00:00.000Z')`
+    );
+    // vendor/a is invalidated after its run started; vendor/b's cutoff equals its run start;
+    // vendor/c has only mismatched scope invalidation; vendor/d has no profile row.
+    insertProfile.run('efficient', 'vendor/a', '', ENGINE, 3, '2026-01-02T00:00:00.000Z');
+    insertProfile.run('efficient', 'vendor/b', '', ENGINE, 3, '2026-01-01T00:00:00.000Z');
+    for (const scope of [
+      ['frontier', 'vendor/c', '', ENGINE, 3],
+      ['efficient', 'vendor/c', 'high', ENGINE, 3],
+      ['efficient', 'vendor/c', '', 'engine-other', 3],
+      ['efficient', 'vendor/c', '', ENGINE, 4],
+      ['efficient', 'vendor/other', '', ENGINE, 3],
+    ] as const)
+      insertProfile.run(...scope, '2026-01-02T00:00:00.000Z');
+
+    for (const model of ['vendor/a', 'vendor/b', 'vendor/c', 'vendor/d'])
+      for (const caseId of cases)
+        for (const rep of reps) {
+          storeDraw(sqlite, {
+            runId: `draw-${model}`,
+            startedAt: '2026-01-01T00:00:00.000Z',
+            model,
+            variant: '',
+            caseId,
+            rep,
+            costUsd: 0.01,
+            promptRevision: 2,
+          });
+          storePending(sqlite, {
+            runId: `pending-${model}`,
+            startedAt: '2026-01-01T00:00:00.000Z',
+            model,
+            variant: '',
+            caseId,
+            rep,
+            payload: validPayload,
+            promptRevision: 2,
+          });
+        }
+    // A newer run for vendor/b must win ranking; its duplicate pending run must deduplicate.
+    for (const caseId of cases)
+      for (const rep of reps) {
+        storeDraw(sqlite, {
+          runId: 'draw-vendor/b-newer',
+          startedAt: '2026-01-03T00:00:00.000Z',
+          model: 'vendor/b',
+          variant: '',
+          caseId,
+          rep,
+          costUsd: 0.02,
+          promptRevision: 2,
+        });
+        storePending(sqlite, {
+          runId: 'pending-vendor/b-newer',
+          startedAt: '2026-01-03T00:00:00.000Z',
+          model: 'vendor/b',
+          variant: '',
+          caseId,
+          rep,
+          payload: validPayload,
+          promptRevision: 2,
+        });
+      }
+    const pairs = ['vendor/a', 'vendor/b', 'vendor/c', 'vendor/d'].map(model => ({
+      model,
+      variant: null,
+    }));
+    const minimums = { 'slot-0': 3, 'slot-1': 2, 'slot-2': null } as unknown as Record<
+      string,
+      number
+    >;
+    const input = {
+      router: 'efficient' as const,
+      engineIdentity: ENGINE,
+      repetitions: 3,
+      pairs,
+      minimumRevisions: minimums,
+    };
+    const draws = await readPairsStoredDraws(db, input);
+    const pendings = await readPairsPendingOutputs(db, input);
+    expect(draws.get(exactPairKey('vendor/a', null))).toEqual([]);
+    expect(pendings.get(exactPairKey('vendor/a', null))).toEqual([]);
+    for (const model of ['vendor/b', 'vendor/c', 'vendor/d']) {
+      const key = exactPairKey(model, null);
+      const modelDraws = draws.get(key) ?? [];
+      const modelPendings = pendings.get(key) ?? [];
+      expect(modelDraws).toHaveLength(57);
+      expect(modelPendings).toHaveLength(57);
+      expect(modelDraws.some(draw => draw.case_id === 'slot-0')).toBe(false);
+      expect(modelPendings.some(pending => pending.case_id === 'slot-0')).toBe(false);
+      expect(new Set(modelDraws.map(draw => `${draw.case_id}:${draw.rep}`)).size).toBe(57);
+      expect(new Set(modelPendings.map(pending => `${pending.case_id}:${pending.rep}`)).size).toBe(
+        57
+      );
+      if (model === 'vendor/b') expect(modelDraws.every(draw => draw.cost_usd === 0.02)).toBe(true);
+      else expect(modelDraws.every(draw => draw.cost_usd === 0.01)).toBe(true);
+    }
+    const filtered = {
+      ...input,
+      caseIds: ['slot-0', 'slot-1', 'slot-2'],
+      reps: [0, 2],
+    };
+    const filteredDraws = await readPairsStoredDraws(db, filtered);
+    const filteredPendings = await readPairsPendingOutputs(db, filtered);
+    const bKey = exactPairKey('vendor/b', null);
+    expect(filteredDraws.get(bKey)).toHaveLength(4);
+    expect(filteredPendings.get(bKey)).toHaveLength(4);
+    expect(filteredDraws.get(exactPairKey('vendor/a', null))).toEqual([]);
   });
 });
 

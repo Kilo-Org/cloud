@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- the suite renders every selector state, each with its own assertion set */
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { RepositoryBranchSelector } from './repository-branch-selector';
@@ -69,6 +69,7 @@ const bitbucketRow: NewSessionRepository = {
 };
 
 const retry = vi.fn(() => undefined);
+const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 
 function branchesState(overrides: Partial<RepositoryBranchesState> = {}): RepositoryBranchesState {
   return {
@@ -107,6 +108,7 @@ function mountSelector(
   if (created === null) {
     throw new Error('the branch selector did not render');
   }
+  mountedRenderers.push(created);
   return created;
 }
 
@@ -170,12 +172,22 @@ function openPicker(renderer: TestRenderer.ReactTestRenderer, selected: string) 
 }
 
 beforeEach(() => {
+  expect(mountedRenderers).toHaveLength(0);
   // Silences React's "environment is not configured to support act(...)"
   // warning, the same way the other mounted suites do.
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.clearAllMocks();
   resetSelectedBranchOverrides();
   branchPickerSlot.clear(UNFENCED_ROUTE_KEY);
+});
+
+afterEach(() => {
+  for (const renderer of mountedRenderers) {
+    act(() => {
+      renderer.unmount();
+    });
+  }
+  mountedRenderers.length = 0;
 });
 
 describe('RepositoryBranchSelector', () => {

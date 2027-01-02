@@ -687,6 +687,7 @@ async function fetchOpenRouterModels(
   }
 
   if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
     throw reportOpenRouterCatalogueResponseFailure(
       subject,
       endpoint,

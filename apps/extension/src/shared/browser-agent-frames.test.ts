@@ -14,6 +14,7 @@ import {
   readAgentScreenshotGeometry,
   readSensitiveFieldBoxes,
   readWithheldFrameBoxes,
+  renderAgentSnapshotLine,
   screenshotScale,
   withheldFramesOf,
   withheldFrameLine,
@@ -695,6 +696,37 @@ describe('scoped snapshot', () => {
     ]);
     // The owner's ref is registered, so a targeted snapshot can resolve it.
     expect(snapshot.refs).toContainEqual({ backendNodeId: 10, ref: 'e10' });
+  });
+
+  it('formats canonical accessibility attributes on scoped snapshot lines', () => {
+    const snapshot = buildScopedSnapshot({
+      ownerFrameByBackendNodeId: new Map(),
+      readableTrees: new Map(),
+      topNodes: [
+        {
+          name: { value: 'Overview' },
+          nodeId: '1',
+          properties: [{ name: 'level', value: { value: 2 } }],
+          role: { value: 'heading' },
+        },
+        {
+          backendDOMNodeId: 2,
+          name: { value: 'Accept' },
+          nodeId: '2',
+          properties: [
+            { name: 'disabled', value: { value: true } },
+            { name: 'checked', value: { value: true } },
+          ],
+          role: { value: 'checkbox' },
+        },
+      ],
+      withheld: new Map(),
+    });
+
+    expect(snapshot.lines.map(line => renderAgentSnapshotLine(line))).toStrictEqual([
+      '- heading "Overview"[level=2]',
+      '- checkbox "Accept" [ref=e2][disabled][checked]',
+    ]);
   });
 
   it('nests lines, spliced frames and withheld frames only under printed lines', () => {

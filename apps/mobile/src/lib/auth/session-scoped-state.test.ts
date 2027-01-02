@@ -315,6 +315,7 @@ const mocks = vi.hoisted(() => ({
   clearLastRoute: vi.fn(),
   waitForLastRouteClear: vi.fn<() => Promise<void>>(),
   notifyArtifactsChanged: vi.fn(),
+  setArtifactsProviderFenced: vi.fn(),
   reapTempFiles: vi.fn(),
   resetArtifactMirrorSyncState: vi.fn(),
 }));
@@ -405,6 +406,7 @@ vi.mock('@/lib/last-route', () => ({
 }));
 vi.mock('@/lib/artifacts/artifact-provider-native', () => ({
   notifyArtifactsChanged: mocks.notifyArtifactsChanged,
+  setArtifactsProviderFenced: mocks.setArtifactsProviderFenced,
 }));
 // The engine's memo reset is observed through this spy; its own suite covers
 // what the reset does to a later run.

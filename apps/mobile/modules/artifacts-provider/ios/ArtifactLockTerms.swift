@@ -14,6 +14,7 @@ enum ArtifactLockTerms {
   static let lockIntervalMsKey = "artifactsLockIntervalMs"
   static let backgroundedAtMsKey = "artifactsBackgroundedAtMs"
   static let visibleKey = "artifactsVisible"
+  static let mirrorFencedKey = "artifactsMirrorFenced"
   static let visibleLockFileName = "artifacts-provider-visible.lock"
 
   static func nowMs(_ now: Date = Date()) -> Double {

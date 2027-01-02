@@ -248,7 +248,7 @@ describe('artifacts DocumentsProvider contract', () => {
     expect(lockStoreSource).toContain('writes.execute');
     expect(lockStoreSource).toContain('val persisted = writeSnapshot(appContext, snapshot)');
     expect(lockStoreSource).toContain(
-      'persistenceFailed = !persisted && snapshot.enabled != false'
+      'persistenceFailed = !persisted && (snapshot.enabled != false || snapshot.mirrorFenced)'
     );
     expect(lockStoreSource).toContain('if (persistenceFailed) {');
     const writeBody = functionBody(lockStoreSource, 'writeSnapshot');

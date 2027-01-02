@@ -26,6 +26,12 @@ type ArtifactsProviderModule = {
    * provider serve the mirror.
    */
   setArtifactsProviderVisible?: (visible: boolean) => void;
+  /**
+   * Withholds the platform provider from serving the mirror, independent of
+   * the App Lock terms. Set when the mirror could not be deleted; cleared when
+   * the mirror is cleared or a new snapshot is written.
+   */
+  setArtifactsProviderFenced?: (fenced: boolean) => void;
 };
 
 const nativeModule = requireOptionalNativeModule<ArtifactsProviderModule>('ArtifactsProvider');
@@ -60,4 +66,12 @@ export function setArtifactsProviderLock(enabled: boolean, intervalMs: number): 
  */
 export function setArtifactsProviderVisible(visible: boolean): void {
   nativeModule?.setArtifactsProviderVisible?.(visible);
+}
+
+/**
+ * Tell the platform provider whether serving the mirror is fenced. No-op when
+ * the module or the entry point is absent, such as an older module.
+ */
+export function setArtifactsProviderFenced(fenced: boolean): void {
+  nativeModule?.setArtifactsProviderFenced?.(fenced);
 }

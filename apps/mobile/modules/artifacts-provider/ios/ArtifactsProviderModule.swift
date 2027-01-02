@@ -113,6 +113,10 @@ public final class ArtifactsProviderModule: Module {
       self.setVisible(visible)
     }
 
+    Function("setArtifactsProviderFenced") { (fenced: Bool) in
+      self.setFenced(fenced)
+    }
+
     OnCreate {
       self.stateLock.lock()
       self.foreground = true
@@ -197,6 +201,24 @@ public final class ArtifactsProviderModule: Module {
     if !visible {
       releaseVisibleLockLocked()
     }
+    stateLock.unlock()
+    notifyArtifactsChanged()
+  }
+
+  /**
+   Persists whether the provider must stay fenced from serving the mirror.
+   Writing the same value is a no-op with no disk write or provider signal; a
+   transition signals the provider root so the Files app re-queries it.
+   */
+  private func setFenced(_ fenced: Bool) {
+    stateLock.lock()
+    let defaults = Self.sharedDefaults
+    let currentlyFenced = defaults?.bool(forKey: ArtifactLockTerms.mirrorFencedKey) ?? false
+    if currentlyFenced == fenced {
+      stateLock.unlock()
+      return
+    }
+    defaults?.set(fenced, forKey: ArtifactLockTerms.mirrorFencedKey)
     stateLock.unlock()
     notifyArtifactsChanged()
   }

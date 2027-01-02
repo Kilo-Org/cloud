@@ -1,12 +1,16 @@
+/* eslint-disable max-lines -- the mirror's apply, clear, and fence fallback share one filesystem contract */
 import { Directory, File } from 'expo-file-system';
 import { z } from 'zod';
 
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 
+import { setArtifactsProviderFenced } from './artifact-provider-native';
+
 import ARTIFACT_MIRROR_CONTRACT from '../../../plugins/artifact-mirror-contract.json';
 import { artifactMirrorRoot } from './artifact-mirror-paths';
 import { clearMirrorVerifications } from './artifact-mirror-verification';
 import {
+  ARTIFACT_MIRROR_MANIFEST_VERSION,
   type ArtifactMirrorManifest,
   type ArtifactMirrorSession,
   parseArtifactMirrorManifest,
@@ -278,6 +282,7 @@ export function applyArtifactSnapshot(
       }
 
       writeManifest(root, bytes, options.currentBytes);
+      setProviderFencedBestEffort(false);
       if (complete) {
         mirrorVerifications.set(rootUri, {
           bytes,
@@ -319,6 +324,7 @@ export function applyArtifactSnapshot(
     repaired = prunedSessions.pruned || repaired;
     complete = complete && prunedSessions.complete;
     writeManifest(root, bytes, options.currentBytes);
+    setProviderFencedBestEffort(false);
     if (complete) {
       rememberVerification(rootUri, { bytes, verifiedAt: now, sessionFiles });
     } else {
@@ -346,17 +352,73 @@ export function applyArtifactSnapshot(
 export function clearArtifactMirror(): void {
   mirrorVerifications.clear();
   clearMirrorVerifications();
+  let root: Directory | null = null;
   try {
-    const root = artifactMirrorRoot();
+    root = artifactMirrorRoot();
     if (root?.exists) {
       root.delete();
     }
   } catch (error) {
+    setProviderFencedBestEffort(true);
+    if (root !== null) {
+      invalidateMirrorManifest(root);
+    }
     captureTelemetry({
       error,
       level: 'warning',
       tags: { 'error.subsystem': 'artifact-mirror', 'error.operation': 'clear' },
     });
+    return;
+  }
+  setProviderFencedBestEffort(false);
+}
+
+/**
+ * A native bridge failure during teardown (for example a lost React context)
+ * must never escape the mirror clear or mask a successful deletion, so every
+ * fence update is best effort.
+ */
+function setProviderFencedBestEffort(fenced: boolean): void {
+  try {
+    setArtifactsProviderFenced(fenced);
+  } catch {
+    // The next mirror write refreshes the provider, and the manifest fallback
+    // still empties the location for native builds without the fence.
+  }
+}
+
+/**
+ * Best effort invalidation when the mirror root could not be deleted: remove
+ * the staging index and the live index, falling back to overwriting the live
+ * index with an empty manifest so even older native builds serve no stale
+ * entries.
+ */
+function invalidateMirrorManifest(root: Directory): void {
+  try {
+    const part = new File(root, MANIFEST_PART_FILE_NAME);
+    if (part.exists) {
+      part.delete();
+    }
+  } catch {
+    // A leftover staging index does not point at any live entry.
+  }
+  const manifest = new File(root, ARTIFACT_MIRROR_MANIFEST_FILE_NAME);
+  try {
+    if (manifest.exists) {
+      manifest.delete();
+    }
+  } catch {
+    try {
+      manifest.writeSync(
+        serializeArtifactMirrorManifest({
+          version: ARTIFACT_MIRROR_MANIFEST_VERSION,
+          updatedAt: new Date().toISOString(),
+          sessions: [],
+        })
+      );
+    } catch {
+      // The native fence remains the last line of defense.
+    }
   }
 }
 

@@ -423,6 +423,10 @@ enum ArtifactLockState {
     else {
       return true
     }
+    // A failed mirror clear fences the provider regardless of App Lock.
+    if defaults.bool(forKey: ArtifactLockTerms.mirrorFencedKey) {
+      return true
+    }
     // An absent switch is unsettled, not disabled: withhold until the app has
     // pushed its settled terms.
     guard defaults.object(forKey: ArtifactLockTerms.lockEnabledKey) != nil else {

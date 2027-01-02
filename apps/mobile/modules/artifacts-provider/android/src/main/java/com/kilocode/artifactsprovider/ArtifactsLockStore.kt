@@ -23,6 +23,7 @@ object ArtifactsLockStore {
   private const val KEY_LOCK_ENABLED = "lock_enabled"
   private const val KEY_LOCK_INTERVAL_MS = "lock_interval_ms"
   private const val KEY_BACKGROUNDED_AT_MS = "backgrounded_at_ms"
+  private const val KEY_MIRROR_FENCED = "mirror_fenced"
   private const val WRITE_ATTEMPTS = 2
 
   private val stateLock = Any()
@@ -37,12 +38,14 @@ object ArtifactsLockStore {
   private var lockEnabled: Boolean? = null
   private var lockIntervalMs = 0L
   private var backgroundedAtMs: Long? = null
+  private var mirrorFenced = false
   private var persistenceFailed = false
 
   private data class LockSnapshot(
     val enabled: Boolean?,
     val intervalMs: Long,
     val backgroundedAtMs: Long?,
+    val mirrorFenced: Boolean,
   )
 
   fun setLock(context: Context, enabled: Boolean, intervalMs: Long) {
@@ -116,9 +119,30 @@ object ArtifactsLockStore {
     }
   }
 
+  /**
+   * Persists whether the provider must stay fenced from serving the mirror.
+   * Returns whether the fence changed, so the caller only signals the provider
+   * root on a transition. A no-op while the fence already holds the requested
+   * value does not touch disk.
+   */
+  fun setFenced(context: Context, fenced: Boolean): Boolean {
+    synchronized(stateLock) {
+      ensureLoadedLocked(context)
+      if (mirrorFenced == fenced) {
+        return false
+      }
+      mirrorFenced = fenced
+      persistLocked(context)
+      return true
+    }
+  }
+
   fun isWithheld(context: Context, now: Long = System.currentTimeMillis()): Boolean {
     synchronized(stateLock) {
       ensureLoadedLocked(context)
+      if (mirrorFenced) {
+        return true
+      }
       if (persistenceFailed) {
         return true
       }
@@ -152,6 +176,7 @@ object ArtifactsLockStore {
     } else {
       null
     }
+    mirrorFenced = prefs.getBoolean(KEY_MIRROR_FENCED, false)
     loaded = true
   }
 
@@ -161,14 +186,15 @@ object ArtifactsLockStore {
    * is never held across one.
    */
   private fun persistLocked(context: Context) {
-    val snapshot = LockSnapshot(lockEnabled, lockIntervalMs, backgroundedAtMs)
+    val snapshot = LockSnapshot(lockEnabled, lockIntervalMs, backgroundedAtMs, mirrorFenced)
     val appContext = context.applicationContext ?: context
     writes.execute {
       val persisted = writeSnapshot(appContext, snapshot)
       synchronized(stateLock) {
-        // A failed write while the lock is on (or still unsettled) must not
-        // leave the provider open until some later write happens to succeed.
-        persistenceFailed = !persisted && snapshot.enabled != false
+        // A failed write while the lock is on (or still unsettled) or while the
+        // mirror is fenced must not leave the provider open until some later
+        // write happens to succeed.
+        persistenceFailed = !persisted && (snapshot.enabled != false || snapshot.mirrorFenced)
       }
     }
   }
@@ -187,6 +213,11 @@ object ArtifactsLockStore {
         editor.remove(KEY_BACKGROUNDED_AT_MS)
       } else {
         editor.putLong(KEY_BACKGROUNDED_AT_MS, snapshot.backgroundedAtMs)
+      }
+      if (snapshot.mirrorFenced) {
+        editor.putBoolean(KEY_MIRROR_FENCED, true)
+      } else {
+        editor.remove(KEY_MIRROR_FENCED)
       }
       if (editor.commit()) {
         return true

@@ -34,6 +34,13 @@ class ArtifactsProviderModule : Module() {
       notifyRoots(current)
     }
 
+    Function("setArtifactsProviderFenced") { fenced: Boolean ->
+      val current = context
+      if (ArtifactsLockStore.setFenced(current, fenced)) {
+        notifyRoots(current)
+      }
+    }
+
     OnActivityEntersBackground {
       appContext.reactContext?.let { current ->
         ArtifactsLockStore.recordBackgrounded(current)

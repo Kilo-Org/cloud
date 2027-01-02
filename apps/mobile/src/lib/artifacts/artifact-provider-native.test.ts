@@ -26,6 +26,7 @@ describe('artifact provider native bridge', () => {
     expect(() => {
       bridge.setArtifactsProviderLock(true, 300_000);
       bridge.setArtifactsProviderVisible(false);
+      bridge.setArtifactsProviderFenced(true);
     }).not.toThrow();
   });
 
@@ -71,7 +72,21 @@ describe('artifact provider native bridge', () => {
     expect(() => {
       bridge.setArtifactsProviderLock(false, 300_000);
       bridge.setArtifactsProviderVisible(false);
+      bridge.setArtifactsProviderFenced(true);
     }).not.toThrow();
+  });
+
+  it('forwards the mirror fence flag to the module', async () => {
+    const setArtifactsProviderFenced = vi.fn<(fenced: boolean) => void>();
+    native.requireOptionalNativeModule.mockReturnValue({
+      notifyArtifactsChanged: vi.fn<() => void>(),
+      setArtifactsProviderFenced,
+    });
+    const bridge = await import('@/lib/artifacts/artifact-provider-native');
+
+    bridge.setArtifactsProviderFenced(true);
+
+    expect(setArtifactsProviderFenced).toHaveBeenCalledExactlyOnceWith(true);
   });
 
   it('registers the iOS File Provider domain when the module provides it', async () => {

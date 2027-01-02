@@ -117,7 +117,9 @@ import {
   SESSION_METRICS_WINDOW_MAX_ROWS,
 } from './session-metrics-window';
 import {
-  readStoredRunningAssistantCostUsd,
+  advanceRunningCostSeed,
+  RUNNING_COST_SEED_CURSOR_META_KEY,
+  RUNNING_COST_SEED_TOTAL_META_KEY,
   seedStoredRunningAssistantCostUsd,
 } from './running-cost-seed';
 import migrations from '../../drizzle/migrations';
@@ -176,7 +178,12 @@ type LiveThrottleMetaKey =
 
 type AlarmMetaKey = 'metricsAlarmAt' | 'replayCleanupAt';
 
-type NumericMetaKey = LiveThrottleMetaKey | AlarmMetaKey | typeof RUNNING_ASSISTANT_COST_META_KEY;
+type NumericMetaKey =
+  | LiveThrottleMetaKey
+  | AlarmMetaKey
+  | typeof RUNNING_ASSISTANT_COST_META_KEY
+  | typeof RUNNING_COST_SEED_CURSOR_META_KEY
+  | typeof RUNNING_COST_SEED_TOTAL_META_KEY;
 
 type IngestMetaKey =
   | ExtractableMetaKey
@@ -383,6 +390,15 @@ function writeIngestMetaNumber(
     .values({ key, value: serialized })
     .onConflictDoUpdate({ target: ingestMeta.key, set: { value: serialized } })
     .run();
+}
+
+/**
+ * Drops the incomplete-seed cursor and partial total in individual keyed deletes, so every
+ * caller that writes the complete running total leaves no seed progress behind.
+ */
+function clearRunningCostSeedMeta(db: DrizzleSqliteDODatabase): void {
+  db.delete(ingestMeta).where(eq(ingestMeta.key, RUNNING_COST_SEED_CURSOR_META_KEY)).run();
+  db.delete(ingestMeta).where(eq(ingestMeta.key, RUNNING_COST_SEED_TOTAL_META_KEY)).run();
 }
 
 type CloneMetaKey =
@@ -1181,6 +1197,9 @@ export class SessionIngestDO extends DurableObject<Env> {
     // session cost moves by (added - replaced) instead of re-reading the whole history.
     let replacedMessageCostUsd = 0;
     let addedMessageCostUsd = 0;
+    // The same delta restricted to seeded rows already covered by an incomplete seed cursor.
+    let seededReplacedMessageCostUsd = 0;
+    let seededAddedMessageCostUsd = 0;
     // §4.10: in-batch {notificationId -> message} so the post-loop signal builder can
     // re-emit on replay without re-reading item_data from SQLite.
     const pendingAgentNotifications = new Map<string, string>();
@@ -1213,6 +1232,11 @@ export class SessionIngestDO extends DurableObject<Env> {
         key: 'ingestVersion',
         incomingValue: String(ingestVersion),
       });
+      const priorRunningCostUsd = readIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY);
+      const seedCursor =
+        priorRunningCostUsd === null
+          ? readIngestMetaNumber(this.db, RUNNING_COST_SEED_CURSOR_META_KEY)
+          : null;
       let sawOrgHint = false;
       for (const item of payload) {
         const { item_id, item_type } = getItemIdentity(item);
@@ -1224,6 +1248,7 @@ export class SessionIngestDO extends DurableObject<Env> {
           item.type === 'message'
             ? this.db
                 .select({
+                  id: ingestItems.id,
                   ingested_at: ingestItems.ingested_at,
                   item_data_r2_key: ingestItems.item_data_r2_key,
                   cost_usd: ingestItems.cost_usd,
@@ -1372,8 +1397,20 @@ export class SessionIngestDO extends DurableObject<Env> {
         // An offloaded body is not scanned, so it contributes nothing — the same rule the
         // full recomputation applies to a stored row.
         if (item.type === 'message') {
-          replacedMessageCostUsd += storedMessageCostUsd(replacedMessageRow);
-          addedMessageCostUsd += itemCostUsd ?? 0;
+          const replacedCostUsd = storedMessageCostUsd(replacedMessageRow);
+          const addedCostUsd = itemCostUsd ?? 0;
+          replacedMessageCostUsd += replacedCostUsd;
+          addedMessageCostUsd += addedCostUsd;
+          // A row the incomplete seed already summed keeps its id when replaced, so move the
+          // partial seed total by the same (new - old) delta the complete total uses.
+          if (
+            seedCursor !== null &&
+            replacedMessageRow !== undefined &&
+            replacedMessageRow.id <= seedCursor
+          ) {
+            seededReplacedMessageCostUsd += replacedCostUsd;
+            seededAddedMessageCostUsd += addedCostUsd;
+          }
         }
 
         // §4.10: agent_notification items carry no state transition, so the DO durably tracks
@@ -1517,7 +1554,6 @@ export class SessionIngestDO extends DurableObject<Env> {
       }
 
       // Same transaction as the rows, so the total cannot miss a stored contribution.
-      const priorRunningCostUsd = readIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY);
       if (priorRunningCostUsd !== null && replacedMessageCostUsd !== addedMessageCostUsd) {
         writeIngestMetaNumber(
           this.db,
@@ -1526,6 +1562,21 @@ export class SessionIngestDO extends DurableObject<Env> {
             priorRunningCostUsd,
             replacedMessageCostUsd,
             addedMessageCostUsd
+          )
+        );
+      } else if (
+        priorRunningCostUsd === null &&
+        seedCursor !== null &&
+        seededReplacedMessageCostUsd !== seededAddedMessageCostUsd
+      ) {
+        const seedTotal = readIngestMetaNumber(this.db, RUNNING_COST_SEED_TOTAL_META_KEY) ?? 0;
+        writeIngestMetaNumber(
+          this.db,
+          RUNNING_COST_SEED_TOTAL_META_KEY,
+          adjustRunningAssistantCostUsd(
+            seedTotal,
+            seededReplacedMessageCostUsd,
+            seededAddedMessageCostUsd
           )
         );
       }
@@ -1716,14 +1767,36 @@ export class SessionIngestDO extends DurableObject<Env> {
 
       // The running cost is committed with the rows, so a persist reads a stored total instead
       // of the session's message history. A session without one — created before the total
-      // existed, or a clone destination — seeds it from its stored rows once: bounded batches
-      // that sum the stored contribution of every message row, reading a body only for a row
-      // that predates the column. The write lands after the last batch, so the key marks a
-      // complete seed and a later batch never repeats it.
+      // existed, or a clone destination — seeds it from its stored rows in bounded steps that
+      // sum the stored contribution of every message row, reading a body only for a row that
+      // predates the column. An incomplete step persists only its cursor and partial total so
+      // the next request resumes; the running total lands after the step that completes the
+      // scan, so the key marks a complete seed and a later batch never repeats it.
       let runningCostUsd = readIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY);
       if (runningCostUsd === null && costWindowOpen) {
-        runningCostUsd = readStoredRunningAssistantCostUsd(this.db);
-        writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, runningCostUsd);
+        const storedSeedCursor = readIngestMetaNumber(this.db, RUNNING_COST_SEED_CURSOR_META_KEY);
+        const storedSeedTotal = readIngestMetaNumber(this.db, RUNNING_COST_SEED_TOTAL_META_KEY);
+        const seed = advanceRunningCostSeed(this.db, {
+          cursor: storedSeedCursor,
+          initialTotalCostUsd: storedSeedTotal ?? 0,
+          budget: {
+            maxRows: SESSION_METRICS_WINDOW_MAX_ROWS,
+            maxBodyBytes: SESSION_METRICS_WINDOW_MAX_BYTES,
+          },
+        });
+        if (seed.complete) {
+          runningCostUsd = seed.totalCostUsd;
+          writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, runningCostUsd);
+          // Small sessions that finish on their first step never wrote seed progress.
+          if (storedSeedCursor !== null || storedSeedTotal !== null) {
+            clearRunningCostSeedMeta(this.db);
+          }
+        } else {
+          if (seed.nextCursor !== null) {
+            writeIngestMetaNumber(this.db, RUNNING_COST_SEED_CURSOR_META_KEY, seed.nextCursor);
+          }
+          writeIngestMetaNumber(this.db, RUNNING_COST_SEED_TOTAL_META_KEY, seed.totalCostUsd);
+        }
       }
 
       const currentCostMicrodollars =
@@ -2997,6 +3070,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       if (storedRunningCostUsd === null) {
         if (Number.isFinite(computed.totalCost)) {
           writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, computed.totalCost);
+          clearRunningCostSeedMeta(this.db);
         }
       } else if (
         Number.isFinite(computed.totalCost) &&
@@ -3007,6 +3081,7 @@ export class SessionIngestDO extends DurableObject<Env> {
           recomputedUsd: computed.totalCost,
         });
         writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, computed.totalCost);
+        clearRunningCostSeedMeta(this.db);
       }
     } else if (storedRunningCostUsd === null) {
       const seed = seedStoredRunningAssistantCostUsd(this.db, {
@@ -3016,6 +3091,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       if (seed.complete) {
         storedRunningCostUsd = seed.totalCostUsd;
         writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, storedRunningCostUsd);
+        clearRunningCostSeedMeta(this.db);
       }
     }
     const metrics =
@@ -4070,6 +4146,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     // Staged rows are written here, outside the ingest loop, so the running cost no longer
     // describes them: drop it and let the destination seed from its copied rows once.
     this.db.delete(ingestMeta).where(eq(ingestMeta.key, RUNNING_ASSISTANT_COST_META_KEY)).run();
+    clearRunningCostSeedMeta(this.db);
     // Keep "no cut key <=> full clone" true on every write, without relying on
     // resets wiping the whole meta table.
     if (params.upToMessageId !== undefined) {

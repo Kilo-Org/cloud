@@ -1,9 +1,9 @@
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as ModelPreflightModule from '../../session/model-preflight.js';
 
 const {
   preflightAndQueuePromptMessageMock,
-  preflightRuntimeAuthorizationRecoveryMock,
   replayPreparedInitialMessageIfAlreadyAdmittedMock,
   admitPreparedInitialMessageMock,
   preflightPreparedInitialPromptModelMock,
@@ -13,9 +13,12 @@ const {
   getMetadataMock,
   getSandboxSessionStubMock,
   authorizeBotSessionMock,
+  assertPrefetchedMetadataIdentityMock,
+  inspectRuntimeAuthorizationStatusMock,
+  completeRuntimeAuthorizationRecoveryMock,
+  renewWorkspaceAuthorityForUserSendMock,
 } = vi.hoisted(() => ({
   preflightAndQueuePromptMessageMock: vi.fn(),
-  preflightRuntimeAuthorizationRecoveryMock: vi.fn(),
   replayPreparedInitialMessageIfAlreadyAdmittedMock: vi.fn(),
   admitPreparedInitialMessageMock: vi.fn(),
   preflightPreparedInitialPromptModelMock: vi.fn(),
@@ -25,17 +28,27 @@ const {
   getMetadataMock: vi.fn(),
   getSandboxSessionStubMock: vi.fn(),
   authorizeBotSessionMock: vi.fn(),
+  assertPrefetchedMetadataIdentityMock: vi.fn(),
+  inspectRuntimeAuthorizationStatusMock: vi.fn(),
+  completeRuntimeAuthorizationRecoveryMock: vi.fn(),
+  renewWorkspaceAuthorityForUserSendMock: vi.fn(),
 }));
 
 vi.mock('../../session/queue-message.js', () => ({
   preflightAndQueuePromptMessage: preflightAndQueuePromptMessageMock,
-  preflightRuntimeAuthorizationRecovery: preflightRuntimeAuthorizationRecoveryMock,
+  assertPrefetchedMetadataIdentity: assertPrefetchedMetadataIdentityMock,
+  inspectRuntimeAuthorizationStatus: inspectRuntimeAuthorizationStatusMock,
+  completeRuntimeAuthorizationRecovery: completeRuntimeAuthorizationRecoveryMock,
+}));
+vi.mock('../../session/workspace-authority-renewal.js', () => ({
+  renewWorkspaceAuthorityForUserSend: renewWorkspaceAuthorityForUserSendMock,
 }));
 vi.mock('../../session/prepared-session-admission.js', () => ({
   admitPreparedInitialMessage: admitPreparedInitialMessageMock,
   replayPreparedInitialMessageIfAlreadyAdmitted: replayPreparedInitialMessageIfAlreadyAdmittedMock,
 }));
-vi.mock('../../session/model-preflight.js', () => ({
+vi.mock('../../session/model-preflight.js', async importOriginal => ({
+  ...(await importOriginal<typeof ModelPreflightModule>()),
   preflightPreparedInitialPromptModel: preflightPreparedInitialPromptModelMock,
 }));
 vi.mock('../../session/metadata.js', async importOriginal => {
@@ -58,7 +71,11 @@ import type * as BotWorkGrantModule from '../../bot-work-grant.js';
 import { router } from '../auth.js';
 import type { TRPCContext } from '../../types.js';
 import { parseSessionMetadata, type SessionMetadata } from '../../persistence/session-metadata.js';
-import { authorizeBotExecution, createSessionExecutionV2Handlers } from './session-execution.js';
+import {
+  authorizeBotExecution,
+  createSessionExecutionV2Handlers,
+  prepareBotExecutionAuthorization,
+} from './session-execution.js';
 
 const cloudAgentSessionId = 'workspace_12345678-1234-4234-8234-123456789012';
 const messageId = 'msg_018f1e2d3c4bAbCdEfGhIjKlMn';
@@ -106,7 +123,13 @@ beforeEach(() => {
     messageId,
     delivery: 'queued',
   });
-  preflightRuntimeAuthorizationRecoveryMock.mockReset().mockResolvedValue(undefined);
+  assertPrefetchedMetadataIdentityMock.mockReset();
+  inspectRuntimeAuthorizationStatusMock.mockReset().mockResolvedValue({
+    workspaceSessionId: undefined,
+    decodedClaims: null,
+  });
+  completeRuntimeAuthorizationRecoveryMock.mockReset().mockResolvedValue(undefined);
+  renewWorkspaceAuthorityForUserSendMock.mockReset().mockResolvedValue(undefined);
   replayPreparedInitialMessageIfAlreadyAdmittedMock.mockReset().mockResolvedValue(undefined);
   admitPreparedInitialMessageMock.mockReset().mockResolvedValue({
     cloudAgentSessionId,
@@ -250,6 +273,32 @@ describe('authorizeBotExecution Session DO RPCs', () => {
       })
     );
   });
+
+  it('returns validated metadata before the authorization settles and awaits it for callers', async () => {
+    const gate = deferred<void>();
+    checkBotRuntimeMock.mockResolvedValue({ live: true, metadata: botMetadata });
+    authorizeBotSessionMock.mockReturnValue(gate.promise);
+    const botContext = { ...context, botWorkGrant } as TRPCContext;
+
+    const prepared = await prepareBotExecutionAuthorization(
+      botContext,
+      cloudAgentSessionId,
+      'health'
+    );
+    expect(prepared.metadata).toEqual(botMetadata);
+
+    let settled = false;
+    const wrapped = authorizeBotExecution(botContext, cloudAgentSessionId, 'health').then(value => {
+      settled = true;
+      return value;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    gate.resolve();
+    await expect(wrapped).resolves.toEqual(botMetadata);
+    expect(authorizeBotSessionMock).toHaveBeenCalledTimes(2);
+  });
 });
 
 function deferred<T>() {
@@ -285,10 +334,11 @@ describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
       { cloudAgentSessionId },
       sharedAdmissionContext
     );
-    expect(preflightRuntimeAuthorizationRecoveryMock).toHaveBeenCalledWith(
+    expect(inspectRuntimeAuthorizationStatusMock).toHaveBeenCalledWith(
       cloudAgentSessionId,
       sharedAdmissionContext
     );
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
     expect(admitPreparedInitialMessageMock).toHaveBeenCalledWith(
       { cloudAgentSessionId },
       sharedAdmissionContext
@@ -317,10 +367,11 @@ describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
       { cloudAgentSessionId },
       sharedAdmissionContext
     );
-    expect(preflightRuntimeAuthorizationRecoveryMock).toHaveBeenCalledWith(
+    expect(inspectRuntimeAuthorizationStatusMock).toHaveBeenCalledWith(
       cloudAgentSessionId,
       sharedAdmissionContext
     );
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
     expect(preflightPreparedInitialPromptModelMock).toHaveBeenCalledWith(
       expect.objectContaining({ metadata: storedMetadata })
     );
@@ -362,7 +413,8 @@ describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
 
     expect(fetchSessionMetadataMock).toHaveBeenCalledTimes(1);
     expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).not.toHaveBeenCalled();
-    expect(preflightRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(inspectRuntimeAuthorizationStatusMock).not.toHaveBeenCalled();
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
     expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
     expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
     metadataRead.resolve(null);
@@ -382,7 +434,8 @@ describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
     expect(checkBotRuntimeMock).toHaveBeenCalledTimes(1);
     expect(fetchSessionMetadataMock).not.toHaveBeenCalled();
     expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).not.toHaveBeenCalled();
-    expect(preflightRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(inspectRuntimeAuthorizationStatusMock).not.toHaveBeenCalled();
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
     expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
     expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
   });
@@ -401,7 +454,8 @@ describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
 
     await expect(initiation).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).not.toHaveBeenCalled();
-    expect(preflightRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(inspectRuntimeAuthorizationStatusMock).not.toHaveBeenCalled();
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
     expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
     expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
   });
@@ -417,7 +471,8 @@ describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
 
     await expect(initiation).rejects.toThrow('metadata read failed');
     expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).not.toHaveBeenCalled();
-    expect(preflightRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(inspectRuntimeAuthorizationStatusMock).not.toHaveBeenCalled();
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
     expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
     expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
   });
@@ -438,8 +493,115 @@ describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
 
     expect(fetchSessionMetadataMock).toHaveBeenCalledTimes(1);
     expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).toHaveBeenCalledTimes(1);
-    expect(preflightRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(inspectRuntimeAuthorizationStatusMock).toHaveBeenCalledTimes(1);
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(renewWorkspaceAuthorityForUserSendMock).not.toHaveBeenCalled();
     expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
+    expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
+  });
+
+  it('starts replay probing and runtime-authorization inspection before either settles', async () => {
+    const replayGate = deferred<unknown>();
+    const inspectGate = deferred<unknown>();
+    replayPreparedInitialMessageIfAlreadyAdmittedMock.mockReturnValue(replayGate.promise);
+    inspectRuntimeAuthorizationStatusMock.mockReturnValue(inspectGate.promise);
+    const caller = appRouter.createCaller(context);
+
+    const initiation = caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId });
+    await vi.waitFor(() => {
+      expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).toHaveBeenCalledOnce();
+      expect(inspectRuntimeAuthorizationStatusMock).toHaveBeenCalledOnce();
+    });
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(renewWorkspaceAuthorityForUserSendMock).not.toHaveBeenCalled();
+    expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
+
+    replayGate.resolve(undefined);
+    inspectGate.resolve({ workspaceSessionId: undefined, decodedClaims: null });
+    await expect(initiation).resolves.toMatchObject({ messageId, executionId: messageId });
+  });
+
+  it('returns a replay hit without recovery or later stages when inspection rejects', async () => {
+    replayPreparedInitialMessageIfAlreadyAdmittedMock.mockResolvedValue({
+      cloudAgentSessionId,
+      status: 'started',
+      streamUrl: `/stream?cloudAgentSessionId=${cloudAgentSessionId}`,
+      messageId,
+      delivery: 'queued',
+    });
+    inspectRuntimeAuthorizationStatusMock.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' })
+    );
+    const caller = appRouter.createCaller(context);
+
+    await expect(
+      caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId })
+    ).resolves.toMatchObject({ messageId, executionId: messageId });
+    expect(inspectRuntimeAuthorizationStatusMock).toHaveBeenCalledTimes(1);
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(renewWorkspaceAuthorityForUserSendMock).not.toHaveBeenCalled();
+    expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
+    expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps replay rejection ahead of inspection rejection', async () => {
+    replayPreparedInitialMessageIfAlreadyAdmittedMock.mockRejectedValue(
+      new Error('replay read failed')
+    );
+    inspectRuntimeAuthorizationStatusMock.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' })
+    );
+    const caller = appRouter.createCaller(context);
+
+    await expect(caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId })).rejects.toThrow(
+      'replay read failed'
+    );
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(renewWorkspaceAuthorityForUserSendMock).not.toHaveBeenCalled();
+    expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
+    expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
+  });
+
+  it('recovers an expired authorization with the prefetched metadata', async () => {
+    const inspection = {
+      workspaceSessionId: 'workspace_parent',
+      decodedClaims: null,
+      expectedOldId: 'authorization-1',
+    };
+    inspectRuntimeAuthorizationStatusMock.mockResolvedValue(inspection);
+    const caller = appRouter.createCaller(context);
+
+    await caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId });
+
+    expect(completeRuntimeAuthorizationRecoveryMock).toHaveBeenCalledWith(
+      cloudAgentSessionId,
+      expect.objectContaining({ userId: 'user-1', prefetchedMetadata: storedMetadata }),
+      inspection,
+      storedMetadata
+    );
+    expect(renewWorkspaceAuthorityForUserSendMock).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceSessionId: 'workspace_parent' })
+    );
+    expect(admitPreparedInitialMessageMock).toHaveBeenCalledOnce();
+  });
+
+  it('overlaps workspace renewal and model preflight and keeps renewal errors first', async () => {
+    const renewalGate = deferred<void>();
+    const modelGate = deferred<void>();
+    renewWorkspaceAuthorityForUserSendMock.mockReturnValue(renewalGate.promise);
+    preflightPreparedInitialPromptModelMock.mockReturnValue(modelGate.promise);
+    const caller = appRouter.createCaller(context);
+
+    const initiation = caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId });
+    await vi.waitFor(() => {
+      expect(renewWorkspaceAuthorityForUserSendMock).toHaveBeenCalledOnce();
+      expect(preflightPreparedInitialPromptModelMock).toHaveBeenCalledOnce();
+    });
+    expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
+
+    renewalGate.reject(new Error('renewal failed'));
+    modelGate.reject(new Error('model failed'));
+    await expect(initiation).rejects.toThrow('renewal failed');
     expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
   });
 });
@@ -530,5 +692,36 @@ describe('sendMessageV2 command overrides', () => {
       expect.anything(),
       'sendMessageV2'
     );
+  });
+
+  it('passes pending bot authorization into prompt admission', async () => {
+    const gate = deferred<void>();
+    checkBotRuntimeMock.mockResolvedValue({ live: true, metadata: botMetadata });
+    authorizeBotSessionMock.mockReturnValueOnce(gate.promise);
+    const caller = appRouter.createCaller({
+      ...context,
+      botWorkGrant,
+    } as TRPCContext);
+
+    await caller.sendMessageV2({
+      cloudAgentSessionId,
+      messageId,
+      payload: { type: 'command', command: 'compact', arguments: '' },
+    });
+
+    const admissionContext = preflightAndQueuePromptMessageMock.mock.calls[0]?.[1] as {
+      pendingAuthorization?: Promise<void>;
+    };
+    expect(admissionContext.pendingAuthorization).toBeInstanceOf(Promise);
+    let settled = false;
+    const observed = admissionContext.pendingAuthorization?.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    gate.resolve();
+    await observed;
+    expect(settled).toBe(true);
   });
 });

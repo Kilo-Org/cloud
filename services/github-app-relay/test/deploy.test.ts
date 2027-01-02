@@ -174,6 +174,12 @@ if [[ "$*" == "test /proc/123/exe -ef /usr/local/bin/caddy" ]]; then
   test -f "$VM_STATE_DIR/pinned-caddy"
 elif [[ -f "$VM_STATE_DIR/fail-rollback-restore" && "$1" == "install" && "$*" == *"server.mjs.rollback"* ]]; then
   exit 1
+elif [[ -f "$VM_STATE_DIR/drop-legacy-adoption" && "\${1:-}" == "touch" && "$*" == *"Caddyfile.was-absent"* ]]; then
+  "$@"
+  rm -f "$VM_STATE_DIR/drop-legacy-adoption"
+  touch "$VM_STATE_DIR/transport-dropped"
+  kill -TERM "$PPID"
+  exit 143
 elif [[ "$1" == "flock" ]]; then
   # Simulate sudo's default env_reset/always_set_home behavior on Debian/Ubuntu:
   # locked remote scripts must not depend on the invoking user's HOME.
@@ -1487,6 +1493,52 @@ exit 22
     assert.equal(existsSync(join(fixture.optDir, 'server.mjs.was-absent')), true);
     assert.equal(existsSync(join(fixture.optDir, 'github-app-relay.service.was-absent')), true);
     assert.equal(existsSync(join(fixture.optDir, 'Caddyfile.was-absent')), true);
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+    assert.deepEqual(stagedDirectories(fixture), []);
+  });
+
+  it('recovers when a legacy marker migration is interrupted after the first absence marker', () => {
+    const fixture = createFixture();
+    rmSync(join(fixture.optDir, 'server.mjs'));
+    rmSync(join(fixture.systemdDir, 'github-app-relay.service'));
+    rmSync(join(fixture.systemdDir, 'caddy.service'));
+    rmSync(join(fixture.caddyDir, 'Caddyfile'));
+    writeFileSync(join(fixture.optDir, 'caddy.service.was-absent'), '');
+    writeFileSync(join(fixture.optDir, '.deploy-snapshot-id'), 'crashed-deploy\n');
+    writeFileSync(join(fixture.optDir, 'server.mjs'), 'console.log("half-applied");\n');
+    writeFileSync(
+      join(fixture.systemdDir, 'github-app-relay.service'),
+      '[Unit]\nDescription=half-applied\n'
+    );
+    writeFileSync(join(fixture.caddyDir, 'Caddyfile'), 'half-applied-caddyfile\n');
+    writeFileSync(join(fixture.stateDir, 'drop-legacy-adoption'), '1');
+
+    const interrupted = runDeploy(fixture, { RELAY_SSH_ATTEMPTS: '1' });
+    assert.equal(interrupted.status, 1);
+    assert.equal(existsSync(join(fixture.optDir, 'Caddyfile.was-absent')), true);
+    assert.equal(existsSync(join(fixture.optDir, 'server.mjs.was-absent')), false);
+    assert.equal(existsSync(join(fixture.optDir, 'github-app-relay.service.was-absent')), false);
+    assert.equal(
+      readFileSync(join(fixture.optDir, '.deploy-snapshot-id'), 'utf8'),
+      'crashed-deploy\n'
+    );
+
+    const recovered = runDeploy(fixture);
+
+    assert.equal(recovered.status, 0, recovered.stderr);
+    assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_DEPLOY_SERVER);
+    assert.equal(
+      readFileSync(join(fixture.systemdDir, 'github-app-relay.service'), 'utf8'),
+      DEFAULT_DEPLOY_UNIT
+    );
+    assert.equal(
+      readFileSync(join(fixture.caddyDir, 'Caddyfile'), 'utf8'),
+      DEFAULT_DEPLOY_CADDYFILE
+    );
+    assert.equal(existsSync(join(fixture.optDir, 'server.mjs.was-absent')), true);
+    assert.equal(existsSync(join(fixture.optDir, 'github-app-relay.service.was-absent')), true);
+    assert.equal(existsSync(join(fixture.optDir, 'Caddyfile.was-absent')), true);
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-legacy-adoption')), false);
     assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
     assert.deepEqual(stagedDirectories(fixture), []);
   });

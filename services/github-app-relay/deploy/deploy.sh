@@ -722,9 +722,14 @@ server_backup="\${OPT_DIR}/server.mjs.previous"
 server_absent="\${OPT_DIR}/server.mjs.was-absent"
 relay_unit_backup="\${OPT_DIR}/github-app-relay.service.previous"
 relay_unit_absent="\${OPT_DIR}/github-app-relay.service.was-absent"
+snapshot_adoption="\${OPT_DIR}/.deploy-snapshot-legacy-adoption"
 write_snapshot_marker() {
   printf '%s\n' "\$DEPLOY_ID" | sudo tee "\${SNAPSHOT_MARKER}.tmp" >/dev/null
   sudo mv -f "\${SNAPSHOT_MARKER}.tmp" "\$SNAPSHOT_MARKER"
+}
+write_snapshot_adoption_intent() {
+  printf '%s\n%s\n%s\n' "\$snapshot_id" "\$1" "\$2" | sudo tee "\${snapshot_adoption}.tmp" >/dev/null
+  sudo mv -f "\${snapshot_adoption}.tmp" "\$snapshot_adoption"
 }
 snapshot_marker_present=false
 snapshot_id=""
@@ -766,6 +771,27 @@ elif [[ "\$snapshot_marker_present" == "true" ]]; then
   if [[ "\$caddyfile_prev" != "true" && "\$caddyfile_absent_marker" != "true" ]]; then
     caddyfile_legacy_absent=true
   fi
+  # A legacy adoption writes its intent marker before materializing absence
+  # markers, then removes it before updating the snapshot marker. If the
+  # session was interrupted mid-adoption, the marker lets the next deploy
+  # finish the same migration instead of rejecting the partial state.
+  snapshot_adoption_resume=false
+  adoption_caddyfile_absent=false
+  adoption_app_absent=false
+  if sudo test -f "\$snapshot_adoption"; then
+    adoption_id="\$(sudo sed -n '1p' "\$snapshot_adoption" 2>/dev/null || true)"
+    adoption_caddyfile_raw="\$(sudo sed -n '2p' "\$snapshot_adoption" 2>/dev/null || true)"
+    adoption_app_raw="\$(sudo sed -n '3p' "\$snapshot_adoption" 2>/dev/null || true)"
+    if [[ "\$adoption_id" == "\$snapshot_id" &&
+      ("\$adoption_caddyfile_raw" == "true" || "\$adoption_caddyfile_raw" == "false") &&
+      ("\$adoption_app_raw" == "true" || "\$adoption_app_raw" == "false") ]]; then
+      snapshot_adoption_resume=true
+      adoption_caddyfile_absent="\$adoption_caddyfile_raw"
+      adoption_app_absent="\$adoption_app_raw"
+      caddyfile_legacy_absent="\$adoption_caddyfile_absent"
+      app_legacy_absent="\$adoption_app_absent"
+    fi
+  fi
   app_state_valid=true
   if [[ "\$server_prev" == "true" && "\$server_absent_marker" == "true" ]]; then
     app_state_valid=false
@@ -775,6 +801,13 @@ elif [[ "\$snapshot_marker_present" == "true" ]]; then
   fi
   if [[ "\$server_prev" != "\$relay_unit_prev" || "\$server_absent_marker" != "\$relay_unit_absent_marker" ]]; then
     app_state_valid=false
+  fi
+  if [[ "\$snapshot_adoption_resume" == "true" && "\$adoption_app_absent" == "true" ]]; then
+    # Partial app absence markers are expected while resuming adoption.
+    app_state_valid=true
+    if [[ "\$server_prev" == "true" || "\$relay_unit_prev" == "true" ]]; then
+      app_state_valid=false
+    fi
   fi
   new_format_markers=false
   if [[ "\$caddyfile_absent_marker" == "true" || "\$server_absent_marker" == "true" || "\$relay_unit_absent_marker" == "true" ]]; then
@@ -787,6 +820,9 @@ elif [[ "\$snapshot_marker_present" == "true" ]]; then
   if [[ "\$caddyfile_prev" == "true" && "\$caddyfile_absent_marker" == "true" ]]; then
     foreign_snapshot_valid=false
   fi
+  if [[ "\$snapshot_adoption_resume" == "true" && "\$adoption_caddyfile_absent" == "true" && "\$caddyfile_prev" == "true" ]]; then
+    foreign_snapshot_valid=false
+  fi
   if [[ "\$app_state_valid" != "true" ]]; then
     foreign_snapshot_valid=false
   fi
@@ -794,7 +830,7 @@ elif [[ "\$snapshot_marker_present" == "true" ]]; then
   # new-only absence marker therefore requires the rest of the snapshot to be
   # explicit too; a missing app/Caddyfile state is an incomplete capture.
   if [[ "\$new_format_markers" == "true" ]]; then
-    if [[ "\$caddyfile_legacy_absent" == "true" || "\$app_legacy_absent" == "true" ]]; then
+    if [[ "\$snapshot_adoption_resume" != "true" && ("\$caddyfile_legacy_absent" == "true" || "\$app_legacy_absent" == "true") ]]; then
       foreign_snapshot_valid=false
     fi
   else
@@ -819,11 +855,19 @@ elif [[ "\$snapshot_marker_present" == "true" ]]; then
     cleanup_stage
     exit 1
   fi
-  if [[ "\$new_format_markers" != "true" && "\$caddyfile_legacy_absent" == "true" ]]; then
+  if [[ "\$caddyfile_legacy_absent" == "true" || "\$app_legacy_absent" == "true" ]]; then
+    if [[ "\$snapshot_adoption_resume" != "true" ]]; then
+      write_snapshot_adoption_intent "\$caddyfile_legacy_absent" "\$app_legacy_absent"
+    fi
+  fi
+  if [[ "\$caddyfile_legacy_absent" == "true" ]]; then
     sudo touch "\$caddyfile_absent"
   fi
-  if [[ "\$new_format_markers" != "true" && "\$app_legacy_absent" == "true" ]]; then
+  if [[ "\$app_legacy_absent" == "true" ]]; then
     sudo touch "\$server_absent" "\$relay_unit_absent"
+  fi
+  if sudo test -f "\$snapshot_adoption"; then
+    sudo rm -f "\$snapshot_adoption"
   fi
   write_snapshot_marker
   resumed_snapshot=true

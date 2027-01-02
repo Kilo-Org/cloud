@@ -191,7 +191,7 @@ describe('account scoped state cleanup', () => {
 
     expect(store.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
     expect(store.get(pendingApprovalAtom)).toBeUndefined();
-    expect(store.get(pendingLifecycleAtom).phase !== 'idle').toBe(false);
+    expect(store.get(pendingLifecycleAtom).phase).toBe('idle');
     await expect(approval).resolves.toStrictEqual({ status: 'aborted' });
     expect(store.get(workflowRunRequestAtom)).toBeUndefined();
     expect(getToolImage('part-1')).toBeUndefined();

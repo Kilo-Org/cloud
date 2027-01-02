@@ -678,7 +678,7 @@ describe(requestApproval, () => {
       });
       expect(unhandled).toStrictEqual([]);
       expect(getDefaultStore().get(pendingApprovalAtom)).toBeUndefined();
-      expect(getDefaultStore().get(pendingLifecycleAtom).phase !== 'idle').toBe(false);
+      expect(getDefaultStore().get(pendingLifecycleAtom).phase).toBe('idle');
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }
@@ -797,7 +797,7 @@ describe(requestApproval, () => {
     entry1?.settle({ status: 'rejected' });
     const outcome1 = await promise1;
     expect(outcome1.status).toBe('rejected');
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(false);
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('idle');
     expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
   });
 
@@ -954,7 +954,7 @@ describe(requestApproval, () => {
     expect(storage.values.has('local:kiloPendingWorkflowSave')).toBe(false);
     const atomStore = getDefaultStore();
     expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(false);
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('idle');
   });
 
   it('auto-approve returns failed with store-full reason and releases the lock', async () => {
@@ -988,7 +988,7 @@ describe(requestApproval, () => {
     // No card was set and the lock released for a retry.
     const atomStore = getDefaultStore();
     expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(false);
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('idle');
   });
 
   it('falls back to the approval card when the auto-approve settings cannot be read', async () => {
@@ -1151,7 +1151,7 @@ describe(requestApproval, () => {
     expect(workflows).toStrictEqual([]);
     const atomStore = getDefaultStore();
     expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(false);
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('idle');
   });
 
   it('auto-approve returns failed for a kind mismatch and releases the lock', async () => {
@@ -1177,7 +1177,7 @@ describe(requestApproval, () => {
     expect(workflows).toStrictEqual([]);
     const atomStore = getDefaultStore();
     expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(false);
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('idle');
   });
 
   it('auto-approve clears a stale pending draft after saving', async () => {
@@ -1233,7 +1233,7 @@ describe(requestApproval, () => {
       savedId: 'wf-card',
       status: 'approved',
     });
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(false);
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('idle');
   });
 
   it('memory save always shows the card even when workflow auto-approve is enabled', async () => {
@@ -1262,7 +1262,7 @@ describe(requestApproval, () => {
       savedId: 'mem-card',
       status: 'approved',
     });
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(false);
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('idle');
   });
 
   it('auto-approve memory save stores the memory without a card or draft', async () => {
@@ -1425,12 +1425,12 @@ describe('pending approval lifecycle', () => {
 
     atomStore.set(pendingApprovalAtom, entry);
     expect(atomStore.get(pendingApprovalAtom)).toBe(entry);
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(true);
+    expect(atomStore.get(pendingLifecycleAtom).phase).not.toBe('idle');
     expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ entry, phase: 'pending' });
 
     atomStore.set(pendingApprovalAtom, undefined);
     expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(false);
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('idle');
   });
 
   it('keeps lifecycle settling while decidePendingApproval awaits draft cleanup', async () => {
@@ -1453,7 +1453,7 @@ describe('pending approval lifecycle', () => {
 
     expect(atomStore.get(pendingLifecycleAtom).phase).toBe('settling');
     expect(atomStore.get(pendingApprovalAtom)).toBeDefined();
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(true);
+    expect(atomStore.get(pendingLifecycleAtom).phase).not.toBe('idle');
 
     let concurrentResolved = false;
     const concurrent = (async () => {
@@ -1477,7 +1477,7 @@ describe('pending approval lifecycle', () => {
     await expect(approval).resolves.toStrictEqual({ status: 'rejected' });
     expect(removeCalls).toBe(1);
     expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(false);
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('idle');
     expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
   });
 
@@ -1499,7 +1499,7 @@ describe('pending approval lifecycle', () => {
 
     expect(atomStore.get(pendingLifecycleAtom).phase).toBe('settling');
     expect(atomStore.get(pendingApprovalAtom)).toBeDefined();
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(true);
+    expect(atomStore.get(pendingLifecycleAtom).phase).not.toBe('idle');
 
     let concurrentResolved = false;
     const concurrent = (async () => {
@@ -1522,7 +1522,7 @@ describe('pending approval lifecycle', () => {
     await expect(concurrent).resolves.toStrictEqual({ status: 'aborted' });
     await expect(approval).resolves.toStrictEqual({ status: 'aborted' });
     expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(false);
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('idle');
     expect(storage.values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
   });
 
@@ -1578,7 +1578,7 @@ describe('pending approval lifecycle', () => {
     await expect(approval).resolves.toStrictEqual({ status: 'aborted' });
     expect(storage.values.has('local:kiloPendingWorkflowSave')).toBe(false);
     expect(getDefaultStore().get(pendingApprovalAtom)).toBeUndefined();
-    expect(getDefaultStore().get(pendingLifecycleAtom).phase !== 'idle').toBe(false);
+    expect(getDefaultStore().get(pendingLifecycleAtom).phase).toBe('idle');
   });
 
   it('applies a different-kind decision directly while another kind is settling', async () => {
@@ -1624,7 +1624,7 @@ describe('pending approval lifecycle', () => {
 
     expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
     expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(false);
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('idle');
     await expect(approval).resolves.toStrictEqual({ status: 'aborted' });
   });
 
@@ -1651,14 +1651,14 @@ describe('pending approval lifecycle', () => {
     expect(cleanupResolved).toBe(false);
     expect(atomStore.get(pendingLifecycleAtom).phase).toBe('settling');
     expect(atomStore.get(pendingApprovalAtom)).toBeDefined();
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(true);
+    expect(atomStore.get(pendingLifecycleAtom).phase).not.toBe('idle');
 
     gate.resolve();
     await cleanup;
     expect(cleanupResolved).toBe(true);
     expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
     expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(false);
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('idle');
     await expect(approval).resolves.toStrictEqual({ status: 'aborted' });
   });
 
@@ -1694,7 +1694,7 @@ describe('pending approval lifecycle', () => {
     expect(cleanupResolved).toBe(false);
     expect(atomStore.get(pendingLifecycleAtom).phase).toBe('settling');
     expect(atomStore.get(pendingApprovalAtom)).toBeDefined();
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(true);
+    expect(atomStore.get(pendingLifecycleAtom).phase).not.toBe('idle');
 
     gate.resolve();
     const outcome = await decision;
@@ -1704,7 +1704,7 @@ describe('pending approval lifecycle', () => {
     await expect(approval).resolves.toStrictEqual(outcome);
     expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
     expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(false);
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('idle');
     expect(storage.values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
   });
 
@@ -1744,7 +1744,7 @@ describe('pending approval lifecycle', () => {
     expect(cleanupResolved).toBe(true);
     expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
     expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(false);
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('idle');
     expect(storage.values.has('local:kiloAgentMemories')).toBe(false);
     expect(storage.values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
 
@@ -1933,6 +1933,6 @@ describe('pending approval lifecycle', () => {
     expect(cleanupResolved).toBe(true);
     expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
     expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
-    expect(atomStore.get(pendingLifecycleAtom).phase !== 'idle').toBe(false);
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('idle');
   });
 });

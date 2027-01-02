@@ -1,10 +1,8 @@
 /* eslint-disable max-lines -- The aria snapshot substrate: CDP Accessibility decoding, ref allocation, box lookup and the injected DOM fallback are one cohesive unit. */
 import { z } from 'zod';
-import { ambiguousSelectorError, ARIA_REF_PATTERN, ARIA_REF_PREFIX } from './browser-agent-checks';
+import { ambiguousSelectorError, ARIA_REF_PREFIX } from './browser-agent-checks';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import type { BrowserToolRefEntry, BrowserToolSession } from './browser-tool-session';
-
-export { ARIA_REF_PATTERN, ARIA_REF_PREFIX };
 
 /**
  * The subset of `BrowserToolSession` the read-only tools drive. Narrowing the

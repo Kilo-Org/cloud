@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import {
   applyAgentSnapshotLine,
+  ARIA_REF_PATTERN,
   createSensitiveValueMasker,
   maskSnapshotLineName,
   originPatternMatches,
@@ -21,7 +22,6 @@ import type {
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 import type { ScreenshotBox } from './browser-screenshot-masking';
 import {
-  ARIA_REF_PATTERN,
   INTERACTIVE_ROLES,
   MAX_BROWSER_TOOL_NAME_LENGTH,
   MAX_BROWSER_TOOL_SNAPSHOT_LINES,

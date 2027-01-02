@@ -18,6 +18,11 @@ export const BITBUCKET_REVIEW_ENV_KEYS = [
   KILO_BITBUCKET_REPOSITORY_UUID_ENV,
 ] as const;
 
+// Locally resolvable mirror of the canonical `@kilocode/app-shared/code-review`
+// scratch path contract. The isolated wrapper build copies only `src/shared`
+// and `wrapper` and does not depend on `@kilocode/app-shared`, so these runtime
+// values cannot be imported from a workspace package. A parity test keeps them
+// equal to the canonical contract.
 /** Per-review scratch directory the review cue writes its input JSON into. */
 export const BITBUCKET_REVIEW_SCRATCH_ROOT = '/tmp/bb-';
 export const BITBUCKET_REVIEW_INPUT_FILE_NAME = 'input.json';

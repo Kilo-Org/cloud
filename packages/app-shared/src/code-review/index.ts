@@ -6,6 +6,7 @@ export * from './links';
 export * from './config';
 export * from './council';
 export * from './summary-markers';
+export * from './bitbucket-review-scratch';
 export * from './action-required';
 export * from './cancellation';
 export * from './dispatch-failure-messages';

@@ -1,3 +1,5 @@
+import { bitbucketReviewInputPath } from '@kilocode/app-shared/code-review';
+
 export const BITBUCKET_CLOUD_REVIEW_SKILL_NAME = 'bitbucket-cloud-review';
 export const BITBUCKET_CLOUD_REVIEW_SKILL_VERSION = '11';
 
@@ -86,7 +88,7 @@ export function buildBitbucketCloudReviewSkillCue(
   pullRequestId: number,
   expectedHeadSha: string
 ): string {
-  const scratchPath = `/tmp/bb-${reviewId}/input.json`;
+  const scratchPath = bitbucketReviewInputPath(reviewId);
   return [
     `Load the ${BITBUCKET_CLOUD_REVIEW_SKILL_NAME} skill before the first repository or provider command.`,
     `Review ID: ${reviewId}`,

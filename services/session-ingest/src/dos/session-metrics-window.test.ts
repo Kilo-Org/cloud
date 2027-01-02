@@ -115,7 +115,7 @@ function insertRow(
 }
 
 describe('readSessionMetricsWindow', () => {
-  it('pages through older rows with bounded metadata scans', () => {
+  it('reads more than one old page with a single scan statement', () => {
     const sqlite = createSqliteDatabase();
     try {
       for (let index = 0; index < 20; index += 1) {
@@ -130,11 +130,10 @@ describe('readSessionMetricsWindow', () => {
         entry => entry.sql.includes('session_diff') || entry.params.includes('session_diff')
       );
 
-      expect(scanStatements).toHaveLength(2);
-      for (const statement of scanStatements) {
-        // Each row's BLOB byte length is measured once, not once per projection branch.
-        expect(statement.sql.match(/length\(CAST/g)).toHaveLength(1);
-      }
+      expect(scanStatements).toHaveLength(1);
+      // Each bounded scan measures the body once for the inline projection and once for the
+      // byte budget, never once per projection branch.
+      expect(scanStatements[0].sql.match(/length\(CAST/g)).toHaveLength(2);
       expect(window.rowCount).toBe(20);
       expect(window.bounded).toBe(false);
       expect(window.rows.map(row => row.item_data)).toEqual(
@@ -166,15 +165,17 @@ describe('readSessionMetricsWindow', () => {
         const scanStatements = statements.filter(
           entry => entry.sql.includes('session_diff') || entry.params.includes('session_diff')
         );
-        // The byte ceiling crosses inside the first page, so no later page is queried.
         expect(scanStatements).toHaveLength(1);
-        // Bodies are fetched only for the accepted rows, not the row that crossed the budget.
-        const bodyFetch = statements.find(entry => entry.sql.includes(' AS id'));
-        const fetchedIds = bodyFetch?.sql
-          .match(/IN \(([^)]*)\)/)?.[1]
-          .split(',')
-          .map(Number);
-        expect(new Set(fetchedIds)).toEqual(new Set([2, 3, 4, 5, 6, 7, 8, 9, 10]));
+        // Small bodies travel with the single scan; only the accepted large bodies are fetched.
+        const bodyFetch = statements.find(
+          entry => entry.sql.includes(' AS id') && /IN\s*\(/.test(entry.sql)
+        );
+        const fetchedIds =
+          bodyFetch?.sql
+            .match(/IN\s*\(\s*([^)]*)\)/)?.[1]
+            ?.split(/[,\s]+/)
+            .map(Number) ?? [];
+        expect(new Set(fetchedIds)).toEqual(new Set([2, 3, 4, 5, 6, 7, 8, 9]));
         expect(window.rowCount).toBe(10);
         expect(window.bounded).toBe(true);
         expect(window.rows).toHaveLength(9);

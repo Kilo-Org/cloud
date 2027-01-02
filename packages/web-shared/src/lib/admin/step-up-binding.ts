@@ -48,10 +48,9 @@ export const stepUpOperationSchema = z
   .strict();
 
 /**
- * The one canonical form of an operation method: lower case. Hashing, both
- * conversions, and equality all use it, so a proof is bound to the same method
- * an echo of its binding compares and sends back, whatever casing the accepted
- * client value carried.
+ * The one canonical form of an operation method: lower case. Hashing and both
+ * conversions use it, so a proof is bound to the same method an echo of its
+ * binding sends back, whatever casing the accepted client value carried.
  */
 export function normalizeStepUpMethod(method: string): string {
   return method.toLowerCase();
@@ -103,19 +102,4 @@ export function stepUpBindingFromOperation(
     targetKind: operation.target.kind,
     targetId: operation.target.id,
   };
-}
-
-export function stepUpBindingsEqual(
-  left: StepUpOperationBinding | null | undefined,
-  right: StepUpOperationBinding | null | undefined
-): boolean {
-  if (!left || !right) return false;
-  return (
-    left.actionClass === right.actionClass &&
-    left.surface === right.surface &&
-    left.route === right.route &&
-    normalizeStepUpMethod(left.method) === normalizeStepUpMethod(right.method) &&
-    left.targetKind === right.targetKind &&
-    left.targetId === right.targetId
-  );
 }

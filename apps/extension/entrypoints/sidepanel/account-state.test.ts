@@ -40,12 +40,25 @@ const harness = vi.hoisted(() => ({
   localStore: new Map<string, unknown>(),
 }));
 
+interface LocalStorageMock {
+  readonly getKeys: (() => Promise<string[]>) | undefined;
+}
+
+interface StorageMock {
+  getItem(key: string): unknown;
+  removeItem(key: string): void;
+  removeItems(this: unknown, keys: readonly `local:${string}`[]): Promise<void>;
+  setItem(this: unknown, key: string, value: unknown): void;
+  snapshot(this: unknown): Record<string, unknown>;
+}
+
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
 vi.mock('#imports', () => {
-  const local = {
+  const local: LocalStorageMock = {
     get getKeys() {
       if (!harness.control.hasGetKeys) {
-        return;
+        // oxlint-disable-next-line unicorn/no-useless-undefined -- models an older storage area without getKeys.
+        return undefined;
       }
       return function getKeys(this: unknown) {
         if (this !== local) {
@@ -58,7 +71,7 @@ vi.mock('#imports', () => {
       };
     },
   };
-  const storageApi = {
+  const storageApi: StorageMock = {
     getItem: (key: string) => harness.localStore.get(key) ?? null,
     removeItem: (key: string) => {
       harness.localStore.delete(key);

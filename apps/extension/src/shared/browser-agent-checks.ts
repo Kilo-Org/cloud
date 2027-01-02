@@ -326,6 +326,10 @@ export const toBrowserOrigin = (url: string | undefined): string | undefined => 
  * localhost family and for a future `*` grant.
  */
 export const originPatternMatches = (pattern: string, value: string): boolean => {
+  if (value === 'opaque:null') {
+    return false;
+  }
+
   if (!pattern.includes('*')) {
     return pattern === value;
   }

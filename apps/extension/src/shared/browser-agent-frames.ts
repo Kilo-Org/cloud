@@ -1060,11 +1060,6 @@ export const captureAgentAriaSnapshot = async (
   const inventory =
     options.readFrames === undefined ? await readAgentFrames(session) : await options.readFrames();
   const { frames } = inventory;
-  const tabChannel: FrameChannel = {
-    child: false,
-    childRoot: false,
-    send: (method, params) => session.send(method, params),
-  };
 
   const root =
     options.rootFrameId === undefined
@@ -1072,36 +1067,14 @@ export const captureAgentAriaSnapshot = async (
       : frames.find(frame => frame.id === options.rootFrameId);
 
   if (root === undefined) {
-    // Fail closed on a targeted frame the tab does not know. Without any frame list the tab's own document is still readable: its tree is the one `Accessibility.getFullAXTree` returns for the target, and it never carries a child frame's content, so rendering it leaks nothing.
-    const topNodes = frames.length === 0 ? ((await readFrameAxTree(tabChannel)) ?? []) : [];
-
-    if (topNodes.length === 0) {
-      return {
-        childSessions: inventory.childSessions,
-        lines: [],
-        readableFrameIds: [],
-        refs: [],
-        text: '(no accessibility nodes)',
-        truncated: false,
-        withheldFrames: [],
-      };
-    }
-
-    const unframed = buildScopedSnapshot({
-      maxLines: options.maxLines,
-      ownerFrameByBackendNodeId: new Map(),
-      readableTrees: new Map(),
-      topNodes,
-      withheld: new Map(),
-    });
-
+    // Fail closed when there is no frame to anchor and probe the snapshot: emitting an unframed tree would return nodes whose hidden text and sensitive values cannot be checked.
     return {
       childSessions: inventory.childSessions,
-      lines: unframed.lines,
+      lines: [],
       readableFrameIds: [],
-      refs: unframed.refs,
-      text: unframed.lines.map(renderLine).join('\n'),
-      truncated: unframed.truncated,
+      refs: [],
+      text: '(no accessibility nodes)',
+      truncated: false,
       withheldFrames: [],
     };
   }

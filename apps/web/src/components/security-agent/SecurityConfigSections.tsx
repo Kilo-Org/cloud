@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   ANALYSIS_MODES,
+  AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
   MAX_SLA_DAYS,
   MIN_SLA_DAYS,
   SECURITY_AUTOMATION_MIN_SEVERITIES,
@@ -342,23 +343,29 @@ const NOTIFICATION_SEVERITY_OPTIONS: RadioOption<NotificationMinSeverity>[] =
     ...NOTIFICATION_SEVERITY_OPTION_COPY[value],
   }));
 
-const DISMISS_OPTIONS: RadioOption<AutoDismissConfidenceThreshold>[] = [
-  {
-    value: 'high',
+const DISMISS_OPTION_COPY: Record<
+  AutoDismissConfidenceThreshold,
+  Omit<RadioOption<AutoDismissConfidenceThreshold>, 'value'>
+> = {
+  high: {
     label: 'High confidence only',
     description: 'Dismiss only when AI confidence is high.',
   },
-  {
-    value: 'medium',
+  medium: {
     label: 'Medium or higher',
     description: 'Dismiss when AI confidence is medium or high.',
   },
-  {
-    value: 'low',
+  low: {
     label: 'Any confidence',
     description: 'Dismiss every finding AI recommends dismissing. Use with caution.',
   },
-];
+};
+
+const DISMISS_OPTIONS: RadioOption<AutoDismissConfidenceThreshold>[] =
+  AUTO_DISMISS_CONFIDENCE_THRESHOLDS.map(value => ({
+    value,
+    ...DISMISS_OPTION_COPY[value],
+  }));
 
 export function RepositorySection({
   state,

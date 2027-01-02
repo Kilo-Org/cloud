@@ -106,7 +106,7 @@ export function reviewFailureCopy(
 // labels need a key of their own; the other three English words already exist
 // elsewhere in the catalog, and `pnpm check:i18n` allows one key per piece of
 // copy.
-export const SEVERITY_META = {
+const SEVERITY_META = {
   critical: { labelKey: 'common.critical', className: 'text-destructive' },
   warning: { labelKey: 'codeReviewer.gateThreshold.warning', className: 'text-warn' },
   suggestion: { labelKey: 'agentChat.suggestion.title', className: 'text-info' },

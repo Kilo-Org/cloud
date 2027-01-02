@@ -38,7 +38,12 @@ export const BYOC = {
   credentialId: '22222222-2222-4222-8222-222222222222',
 };
 export const WORKER_URL = 'https://control.test';
-export const SECRET = env.NEXTAUTH_SECRET;
+export const SECRET = (() => {
+  if (typeof env.NEXTAUTH_SECRET !== 'string') {
+    throw new Error('Expected string NEXTAUTH_SECRET test binding');
+  }
+  return env.NEXTAUTH_SECRET;
+})();
 export const FACADE_BASE = runtimeCredentialProxyFacadeBaseUrl(WORKER_URL);
 
 export type FakeProvider = {

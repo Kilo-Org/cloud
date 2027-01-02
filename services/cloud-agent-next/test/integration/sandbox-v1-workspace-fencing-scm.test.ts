@@ -6,17 +6,37 @@ import { chatMetadata } from '../../src/v1/chats.js';
 import { buildControlPlaneSandboxSelection } from '../../src/session/control-plane-session-input.js';
 import { readWorkspaceSnapshotAllocation } from '../../src/control-plane/sandbox/workspace-snapshot.js';
 import { awsEc2Ref } from '../../src/sandbox-control/aws-ec2-lifecycle.js';
-import { readWorkspaceScmGrant, revokeWorkspaceScmGrant, writeWorkspaceScmGrant, type WorkspaceScmGrant } from '../../src/control-plane/sandbox/workspace-scm-grant.js';
+import {
+  readWorkspaceScmGrant,
+  revokeWorkspaceScmGrant,
+  writeWorkspaceScmGrant,
+  type WorkspaceScmGrant,
+} from '../../src/control-plane/sandbox/workspace-scm-grant.js';
 import { listScopeGrants, writeScopeGrant } from '../../src/control-plane/sandbox/scope-grants.js';
 import { awsEc2WorkspaceStorage } from '../../src/control-plane/sandbox/aws-ec2-storage.js';
 import type { AwsEc2Workspace } from '../../src/sandbox-control/aws-ec2-lifecycle.js';
 import { createControlPlaneCredential } from '../../src/sandbox-control/managed-credential.js';
 import { EC2_TEST_CONFIG } from '../fixtures/aws-ec2.js';
-import { createFakeCredentialBroker, fakeOutboundContainerId, FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
+import {
+  createFakeCredentialBroker,
+  fakeOutboundContainerId,
+  FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
+} from './helpers/fake-credentials.js';
 import { createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { waitFor } from './wait-for.js';
 import { setTimers } from './helpers/sandbox-seams.js';
-import { SANDBOX_ID, USER_ID, WORKSPACE_ID, adoptedStub, connect, ec2Placement, type fakeProvider, prepareSpec, retainDisk, spec } from './sandbox-v1-workspace.helpers.js';
+import {
+  SANDBOX_ID,
+  USER_ID,
+  WORKSPACE_ID,
+  adoptedStub,
+  connect,
+  ec2Placement,
+  type fakeProvider,
+  prepareSpec,
+  retainDisk,
+  spec,
+} from './sandbox-v1-workspace.helpers.js';
 
 describe('sandbox v1 workspace SCM admission', () => {
   const TARGET = 'https://github.com/o/r.git/info/refs?service=git-upload-pack';

@@ -1,16 +1,9 @@
 import { useEffect } from 'react';
 import { LinearGradient } from 'expo-linear-gradient';
 import { type LayoutChangeEvent, useColorScheme, View } from 'react-native';
-import Animated, {
-  cancelAnimation,
-  Easing,
-  makeMutable,
-  useAnimatedStyle,
-  useSharedValue,
-  withRepeat,
-  withTiming,
-} from 'react-native-reanimated';
+import Animated, { Easing, useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 
+import { createAnimationClock } from '@/lib/animation-clock';
 import { cn } from '@/lib/utils';
 import { useMotionPolicy } from '@/lib/a11y/motion';
 
@@ -37,76 +30,31 @@ const PULSE_HALF_CYCLE_MS = 850;
 /** LinearGradient is not NativeWind-mapped; fill the absolute overlay. */
 const GRADIENT_FILL = { flex: 1 } as const;
 
-/**
- * One module-level Reanimated clock shared by every animating Skeleton.
- * Refcounted: 0→1 starts withRepeat; 1→0 cancels. Reduced-motion instances
- * never touch this clock.
- */
-const shimmerProgress = makeMutable(0);
-let shimmerRefCount = 0;
+const shimmerClock = createAnimationClock({
+  duration: SHIMMER_DURATION_MS,
+  easing: Easing.inOut(Easing.ease),
+  initialValue: 0,
+  reverse: false,
+  toValue: 1,
+});
 
-function retainShimmerClock(): void {
-  shimmerRefCount += 1;
-  if (shimmerRefCount === 1) {
-    shimmerProgress.value = 0;
-    shimmerProgress.value = withRepeat(
-      withTiming(1, {
-        duration: SHIMMER_DURATION_MS,
-        easing: Easing.inOut(Easing.ease),
-      }),
-      -1,
-      false
-    );
-  }
-}
-
-function releaseShimmerClock(): void {
-  if (shimmerRefCount <= 0) {
-    return;
-  }
-  shimmerRefCount -= 1;
-  if (shimmerRefCount === 0) {
-    cancelAnimation(shimmerProgress);
-    shimmerProgress.value = 0;
-  }
-}
-
-/**
- * One module-level pulse clock shared by every animating Skeleton.
- * Refcounted: 0→1 starts withRepeat; 1→0 cancels and resets.
- */
-const pulseProgress = makeMutable(0.4);
-let pulseRefCount = 0;
-
-function retainPulseClock(): void {
-  pulseRefCount += 1;
-  if (pulseRefCount === 1) {
-    pulseProgress.value = 0.4;
-    pulseProgress.value = withRepeat(withTiming(1, { duration: PULSE_HALF_CYCLE_MS }), -1, true);
-  }
-}
-
-function releasePulseClock(): void {
-  if (pulseRefCount <= 0) {
-    return;
-  }
-  pulseRefCount -= 1;
-  if (pulseRefCount === 0) {
-    cancelAnimation(pulseProgress);
-    pulseProgress.value = 0.4;
-  }
-}
+const pulseClock = createAnimationClock({
+  duration: PULSE_HALF_CYCLE_MS,
+  initialValue: 0.4,
+  reverse: true,
+  toValue: 1,
+});
 
 function AnimatedSkeleton({ className }: Readonly<SkeletonProps>) {
   const colorScheme = useColorScheme();
   const layoutWidth = useSharedValue(0);
 
   useEffect(() => {
-    retainShimmerClock();
-    retainPulseClock();
+    shimmerClock.retain();
+    pulseClock.retain();
     return () => {
-      releasePulseClock();
-      releaseShimmerClock();
+      pulseClock.release();
+      shimmerClock.release();
     };
   }, []);
 
@@ -120,14 +68,14 @@ function AnimatedSkeleton({ className }: Readonly<SkeletonProps>) {
       };
     }
     // progress 0→1 maps translateX from -width (fully left) to +width (fully right).
-    const translateX = -width + shimmerProgress.value * width * 2;
+    const translateX = -width + shimmerClock.progress.value * width * 2;
     return {
       opacity: 1,
       transform: [{ translateX }],
     };
   });
 
-  const pulseStyle = useAnimatedStyle(() => ({ opacity: pulseProgress.value }));
+  const pulseStyle = useAnimatedStyle(() => ({ opacity: pulseClock.progress.value }));
 
   const onLayout = (event: LayoutChangeEvent) => {
     layoutWidth.value = event.nativeEvent.layout.width;

@@ -43,6 +43,7 @@ const paid = vi.hoisted(() => ({
   read: { offline: false, isError: false, isFetching: false },
   catalog: { isError: false, refetch: vi.fn() },
   appState: { currentState: 'active' },
+  announceError: vi.fn(),
   // The locale every formatter was handed, in call order. The card's copy is
   // written in the tag whose catalog loaded, so the numbers beside it must be
   // formatted in that tag and not in the requested regional one.
@@ -104,6 +105,9 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({
+  announcingToast: { success: vi.fn(), error: paid.announceError, warning: vi.fn() },
+}));
 vi.mock('@tanstack/react-query', () => ({
   // The component only hands this to the real hook, which the mock replaces. The
   // mock marks a placeholder as present so the query stub below can tell a call
@@ -592,7 +596,7 @@ it('settles the confirm flow when the dialog is dismissed', async () => {
   });
 });
 
-it('announces a failed save to screen readers while keeping the error toast', () => {
+it('reports a failed save through the announcing toast', () => {
   const mounted = mount(true);
   const onError = paid.mutationOptions?.onError;
   if (!onError) {
@@ -601,8 +605,8 @@ it('announces a failed save to screen readers while keeping the error toast', ()
   act(() => {
     onError(new Error('save failed'), {}, undefined);
   });
-  expect(toast.error).toHaveBeenCalledWith('Could not save setting.', undefined);
-  expect(paid.announceForAccessibility).toHaveBeenCalledWith('Could not save setting.');
+  expect(paid.announceError).toHaveBeenCalledWith('Could not save setting.');
+  expect(toast.error).not.toHaveBeenCalled();
   act(() => {
     mounted.unmount();
   });

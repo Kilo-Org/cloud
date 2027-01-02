@@ -396,6 +396,35 @@ describe('createRepositoryPreparation setup command output logging', () => {
     }
   });
 
+  it('labels a failed build command with the canonical build label', async () => {
+    const events: ControlPlaneSetupEvent[] = [];
+    const repository = createRepositoryPreparation({
+      runGit: async () => result(0),
+      runSetup: async () => result(1),
+      sleep: async () => undefined,
+      mkdir: async () => undefined,
+      hasGit: async () => true,
+      log: () => undefined,
+    });
+
+    await repository.runSetupCommands({
+      commands: ['exit 1'],
+      kind: 'build',
+      directory: '/workspace/repo',
+      env: {},
+      redact: text => text,
+      signal: new AbortController().signal,
+      continueOnFailure: true,
+      onEvent: event => events.push(event),
+      logContext: 'buildId=build',
+    });
+
+    expect(events.at(-1)).toMatchObject({
+      type: CONTROL_PLANE_SETUP_EVENTS.finished,
+      properties: { command: 1, kind: 'build', safeError: 'Build command 1 failed' },
+    });
+  });
+
   it('waits for the flush interval before emitting pending output', async () => {
     const events: ControlPlaneSetupEvent[] = [];
     let eventsRightAfterOutput = -1;

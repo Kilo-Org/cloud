@@ -1,5 +1,10 @@
 import { type TFunction } from 'i18next';
-import { isPreparationCancellation, type PreparationStepSnapshot } from '@kilocode/cloud-agent-sdk';
+import {
+  isPreparationCancellation,
+  type PreparationStepSnapshot,
+  SETUP_COMMAND_FALLBACK_LABEL,
+  SETUP_COMMAND_LABELS,
+} from '@kilocode/cloud-agent-sdk';
 
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
@@ -122,9 +127,18 @@ const RESTORE_REPORT_PATTERN =
 const RESTORE_MORE_PATTERN = /^(.*) and (\d+) more$/u;
 const CLONE_RETRY_PATTERN = /^Retrying clone \(attempt (\d+) of (\d+)\)$/u;
 /** Every command kind reuses the setup-command copy until the catalogs gain kind-specific sentences. */
-const SETUP_COMMAND_FAILED_PATTERN = /^(?:Setup|Build|Session setup|Start) command (\d+) failed$/u;
-const SETUP_COMMAND_TIMED_OUT_PATTERN =
-  /^(?:Setup|Build|Session setup|Start) command (\d+) timed out$/u;
+const SETUP_COMMAND_LABEL_PATTERN = [
+  ...Object.values(SETUP_COMMAND_LABELS),
+  SETUP_COMMAND_FALLBACK_LABEL,
+].join('|');
+const SETUP_COMMAND_FAILED_PATTERN = new RegExp(
+  `^(?:${SETUP_COMMAND_LABEL_PATTERN}) (\\d+) failed$`,
+  'u'
+);
+const SETUP_COMMAND_TIMED_OUT_PATTERN = new RegExp(
+  `^(?:${SETUP_COMMAND_LABEL_PATTERN}) (\\d+) timed out$`,
+  'u'
+);
 const COLD_RESTORE_PATTERN = /^Cold restore, snapshot applied, (\d+)\/(\d+) files restored$/u;
 const GIT_PROGRESS_PATTERN = /(\d{1,3})%$/u;
 

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { PREPARING_STEPS as SDK_PREPARING_STEPS } from '@kilocode/cloud-agent-sdk/preparation-steps';
+import {
+  PREPARING_STEPS as SDK_PREPARING_STEPS,
+  SETUP_COMMAND_FALLBACK_LABEL as SDK_SETUP_COMMAND_FALLBACK_LABEL,
+  SETUP_COMMAND_LABELS as SDK_SETUP_COMMAND_LABELS,
+} from '@kilocode/cloud-agent-sdk/preparation-steps';
 import type {
   PreparationAttempt as SdkPreparationAttempt,
   PreparationAttemptStatus as SdkPreparationAttemptStatus,
@@ -8,6 +12,10 @@ import type {
   PreparationStepStatus as SdkPreparationStepStatus,
 } from '@kilocode/cloud-agent-sdk/preparation-step';
 
+import {
+  CONTROL_PLANE_SETUP_COMMAND_FALLBACK_LABEL,
+  CONTROL_PLANE_SETUP_COMMAND_LABELS,
+} from './control-plane-protocol.js';
 import {
   PREPARING_STEPS,
   type PreparationAttempt,
@@ -50,6 +58,11 @@ type _AssertAttemptAssignableToSdk = Assert<
 describe('preparation steps parity', () => {
   it('keeps the wrapper-shared step list equal to the SDK contract', () => {
     expect(PREPARING_STEPS).toEqual(SDK_PREPARING_STEPS);
+  });
+
+  it('keeps the wrapper-shared setup command labels equal to the SDK contract', () => {
+    expect(CONTROL_PLANE_SETUP_COMMAND_LABELS).toEqual(SDK_SETUP_COMMAND_LABELS);
+    expect(CONTROL_PLANE_SETUP_COMMAND_FALLBACK_LABEL).toBe(SDK_SETUP_COMMAND_FALLBACK_LABEL);
   });
 
   it('keeps the local preparation wire types compatible with the SDK contract', () => {

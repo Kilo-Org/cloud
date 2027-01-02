@@ -925,7 +925,7 @@ describe('environment build run', () => {
       step: 'setup',
       reason: 'setup_failed',
     });
-    expect(h.lines.some(line => line.includes('Setup command 1 failed (exit 3)'))).toBe(true);
+    expect(h.lines.some(line => line.includes('Build command 1 failed (exit 3)'))).toBe(true);
   });
 
   it('rejects an unsupported token-bearing URL before installing credentials', async () => {

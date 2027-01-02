@@ -1,5 +1,6 @@
 import {
   nonFatalCommandPhaseKind,
+  setupCommandLabel,
   type NonFatalCommandPhaseKind,
   type PreparationAttempt,
 } from '@kilocode/cloud-agent-sdk';
@@ -54,7 +55,7 @@ export function failedCommandRows(attempt: PreparationAttempt): FailedCommandRow
 }
 
 export function describeFailedCommand(row: FailedCommandRow): string {
-  const label = row.kind === 'start' ? 'Start command' : 'Session setup command';
+  const label = setupCommandLabel(row.kind);
   const position =
     row.commandCount === undefined
       ? `${row.commandIndex + 1}`

@@ -1,3 +1,4 @@
+import { setupCommandLabel } from '@kilocode/cloud-agent-sdk/preparation-steps';
 import type {
   ControlPlaneCommandFailure,
   ControlPlanePromptPayload,
@@ -59,17 +60,6 @@ function boundedFramedNote(note: string, maxLength: number): string | null {
   return frameBoundedBody(body, maxLength);
 }
 
-function commandFailureKindLabel(kind: ControlPlaneCommandFailure['kind']): string {
-  switch (kind) {
-    case 'build':
-      return 'Environment build command';
-    case 'session_setup':
-      return 'Session setup command';
-    case 'start':
-      return 'Start command';
-  }
-}
-
 export function commandFailureNote(failures: readonly ControlPlaneCommandFailure[]): string {
   const lines = [COMMAND_FAILURE_NOTE_HEADER];
   for (const failure of failures) {
@@ -83,7 +73,7 @@ export function commandFailureNote(failures: readonly ControlPlaneCommandFailure
         ? undefined
         : escapeUntrustedText(rawOutput);
     lines.push(
-      `${commandFailureKindLabel(failure.kind)} ${failure.index} (\`${escapeUntrustedText(
+      `${setupCommandLabel(failure.kind)} ${failure.index} (\`${escapeUntrustedText(
         failure.commandText
       )}\`) ${status}.${output === undefined ? '' : ` Last output: ${output}`}`
     );

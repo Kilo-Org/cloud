@@ -334,6 +334,18 @@ export const CONTROL_PLANE_SETUP_COMMAND_KINDS = ['build', 'session_setup', 'sta
 export type ControlPlaneSetupCommandKind = (typeof CONTROL_PLANE_SETUP_COMMAND_KINDS)[number];
 const controlPlaneSetupCommandKindSchema = z.enum(CONTROL_PLANE_SETUP_COMMAND_KINDS);
 
+/**
+ * Wrapper-shared mirror of the SDK's canonical setup command labels. The
+ * isolated wrapper bundle cannot resolve a workspace package, so the
+ * preparation parity test holds this copy equal to the SDK contract.
+ */
+export const CONTROL_PLANE_SETUP_COMMAND_LABELS = {
+  build: 'Build command',
+  session_setup: 'Session setup command',
+  start: 'Start command',
+} as const satisfies Record<ControlPlaneSetupCommandKind, string>;
+export const CONTROL_PLANE_SETUP_COMMAND_FALLBACK_LABEL = 'Setup command';
+
 /** Termination reasons a failed setup command reports to the Sandbox DO. */
 export const CONTROL_PLANE_COMMAND_TERMINATION_REASONS = [
   'timeout',

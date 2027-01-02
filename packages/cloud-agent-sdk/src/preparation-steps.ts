@@ -85,3 +85,23 @@ export function nonFatalCommandPhaseKind(key: string): NonFatalCommandPhaseKind 
 export function isNonFatalCommandPhaseKey(key: string): boolean {
   return Object.hasOwn(NON_FATAL_COMMAND_PHASE_KINDS, key);
 }
+
+/**
+ * Canonical display labels for preparation command kinds. Surfaces that render
+ * or parse command failure sentences share this contract so their copy cannot
+ * drift; the isolated wrapper keeps a mirror guarded by the preparation parity
+ * test.
+ */
+export const SETUP_COMMAND_LABELS = {
+  build: 'Build command',
+  session_setup: 'Session setup command',
+  start: 'Start command',
+} as const;
+
+export type SetupCommandKind = keyof typeof SETUP_COMMAND_LABELS;
+
+export const SETUP_COMMAND_FALLBACK_LABEL = 'Setup command';
+
+export function setupCommandLabel(kind: SetupCommandKind | undefined): string {
+  return kind === undefined ? SETUP_COMMAND_FALLBACK_LABEL : SETUP_COMMAND_LABELS[kind];
+}

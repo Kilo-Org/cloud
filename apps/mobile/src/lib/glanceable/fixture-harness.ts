@@ -18,6 +18,7 @@ import {
   followSession,
 } from '@/lib/glanceable/session-follow';
 import { CLOUD_AGENT_CONNECTION_ID } from '@/lib/active-sessions-live';
+import { approvalKeyOf } from '@/lib/glanceable/approval-key';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 
 import {
@@ -60,8 +61,6 @@ import { recordWaitingAsk, selectWaitingAsk } from './waiting-ask';
 
 const FIXTURE_PATH = /(?:^|\/)dev\/glanceable-fixture\/([\w-]+)\/?(?:[?#].*)?$/;
 const RELEASE = 'release';
-/** Shape-valid hex approval key (`homeWidgetDetailsSchema`); it matches no live permission. */
-const FIXTURE_APPROVAL_KEY = 'a'.repeat(64);
 /**
  * The request the fixture's permission row is bound to. A fixture session has
  * no control-plane row, so its ask is recorded already bound instead of reading
@@ -131,6 +130,8 @@ async function applySessionCardFixture(input: {
   if (row === undefined) {
     return;
   }
+  const approvalKey =
+    follow.approvalKey === true ? await approvalKeyOf(row.id, FIXTURE_PERMISSION_ID) : null;
   const at = new Date(now).toISOString();
   const working = {
     ...row,
@@ -171,7 +172,7 @@ async function applySessionCardFixture(input: {
                 : new Date(now - facts.startedAgo * 60_000).toISOString(),
           },
           {
-            approvalKey: follow.approvalKey === true ? FIXTURE_APPROVAL_KEY : null,
+            approvalKey,
             updatedAt: at,
             statusSinceFallback: row.statusUpdatedAt ?? at,
           }
@@ -221,16 +222,21 @@ async function apply(name: GlanceableFixtureName, ctx: GlanceablePublisherContex
   // widget draw Approve; the key grants nothing and the press still has to
   // match a live permission.
   const fixtureRows = fixture.rows?.(now) ?? [];
-  const approvableIndex = fixtureRows.findIndex(row => row.status === 'permission');
-  const rows = fixtureRows.map((row, index) => ({
-    id: fixture.sessionIds?.[index] ?? `glanceable-fixture-${index}`,
-    connectionId: CLOUD_AGENT_CONNECTION_ID,
-    status: row.status,
-    statusUpdatedAt: new Date(now - row.ago * 60_000).toISOString(),
-    scheduledAt: row.scheduledAt,
-    title: row.title,
-    approvalKey: index === approvableIndex ? FIXTURE_APPROVAL_KEY : undefined,
-  }));
+  const rows = await Promise.all(
+    fixtureRows.map(async (row, index) => {
+      const id = fixture.sessionIds?.[index] ?? `glanceable-fixture-${index}`;
+      return {
+        id,
+        connectionId: CLOUD_AGENT_CONNECTION_ID,
+        status: row.status,
+        statusUpdatedAt: new Date(now - row.ago * 60_000).toISOString(),
+        scheduledAt: row.scheduledAt,
+        title: row.title,
+        approvalKey:
+          row.status === 'permission' ? await approvalKeyOf(id, FIXTURE_PERMISSION_ID) : undefined,
+      };
+    })
+  );
   // Seeded from the persisted revision, which is never below what any sink
   // accepted, so the native surfaces take the frame instead of discarding it.
   const homeSnapshot = buildGlanceableSnapshot({
@@ -265,15 +271,21 @@ async function apply(name: GlanceableFixtureName, ctx: GlanceablePublisherContex
   rememberHomeWidgetData({ snapshot: retained, details });
   const eligible = isEligibleGlanceableWork(snapshot);
   const selectedAsk = eligible ? selectWaitingAsk(rows, ctx, now) : null;
+  const selectedApprovalKey =
+    selectedAsk?.status === 'permission'
+      ? rows.find(row => row.id === selectedAsk.kiloSessionId)?.approvalKey
+      : undefined;
   // Record the ask before the surface extras: action feedback is keyed to the
   // waiting ask identity, so it must bind to this fixture's ask, not the
   // previous one.
   recordWaitingAsk(
-    selectedAsk?.status === 'permission' && selectedAsk.isCloudAgent
+    selectedAsk?.status === 'permission' &&
+      selectedAsk.isCloudAgent &&
+      selectedApprovalKey !== undefined
       ? {
           ...selectedAsk,
           boundPermissionId: FIXTURE_PERMISSION_ID,
-          boundApprovalKey: FIXTURE_APPROVAL_KEY,
+          boundApprovalKey: selectedApprovalKey,
         }
       : selectedAsk
   );

@@ -1,3 +1,6 @@
+// eslint-disable-next-line import/no-nodejs-modules -- test-only SHA-256 reference for the native digest
+import { createHash } from 'node:crypto';
+
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import * as androidFollow from '@/glanceable-android/session-follow';
@@ -145,9 +148,12 @@ describe('session card fixtures on Android', () => {
   it('draw Approve for the permission fixture from the content a push would carry', async () => {
     await applyFixture('session-card-android-permission');
 
+    const approvalKey = createHash('sha256')
+      .update(JSON.stringify(['glanceable-fixture-0', 'perm_fixture']))
+      .digest('hex');
     expect(fixtureCards().at(-1)).toMatchObject({
       approveLabel: 'Approve',
-      approvalKey: 'a'.repeat(64),
+      approvalKey,
     });
   });
 

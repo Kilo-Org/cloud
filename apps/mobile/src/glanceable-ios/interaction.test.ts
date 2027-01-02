@@ -481,6 +481,22 @@ describe('handleGlanceableInteraction', () => {
     expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
+  it('preserves a newer ask when a non-replaced gone lands after a mid-flight replacement', async () => {
+    const newer = { ...ASK, kiloSessionId: 'session-8', boundPermissionId: 'perm_2' };
+    mocks.readWaitingAsk.mockResolvedValueOnce(ASK).mockResolvedValueOnce(newer);
+    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'gone' });
+
+    await expect(approveFromCard()).resolves.toEqual({ kind: 'gone' });
+
+    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
+      userId: 'user-1',
+      organizationId: 'org-1',
+      answeredKiloSessionId: 'session-8',
+      askEnded: false,
+    });
+  });
+
   it('refreshes without touching the record when nothing is approvable', async () => {
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'none' });
 
@@ -507,6 +523,9 @@ describe('handleGlanceableInteraction', () => {
     expect(mocks.readWaitingAsk).toHaveBeenCalledTimes(1);
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
     expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
+    // Redraw the stored snapshot so the stale Approve control disappears.
+    expect(mocks.renderStoredSnapshotWithNotice).toHaveBeenCalledTimes(1);
+    expect(mocks.renderStoredSnapshotWithNotice).toHaveBeenCalledWith({ skipRestore: true });
   });
 
   it('refuses a stale tap when the recorded ask now names a different request', async () => {
@@ -518,12 +537,9 @@ describe('handleGlanceableInteraction', () => {
     expect(mocks.setGlanceableActionApproving).not.toHaveBeenCalled();
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
     expect(mocks.toastError).not.toHaveBeenCalled();
-    expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
-      userId: 'user-1',
-      organizationId: 'org-1',
-      answeredKiloSessionId: 'session-7',
-      askEnded: false,
-    });
+    expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
+    expect(mocks.renderStoredSnapshotWithNotice).toHaveBeenCalledTimes(1);
+    expect(mocks.renderStoredSnapshotWithNotice).toHaveBeenCalledWith({ skipRestore: true });
   });
 
   it('refuses a stale tap when the recorded ask carries no bound request', async () => {
@@ -535,12 +551,9 @@ describe('handleGlanceableInteraction', () => {
     expect(mocks.setGlanceableActionApproving).not.toHaveBeenCalled();
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
     expect(mocks.toastError).not.toHaveBeenCalled();
-    expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
-      userId: 'user-1',
-      organizationId: 'org-1',
-      answeredKiloSessionId: 'session-7',
-      askEnded: false,
-    });
+    expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
+    expect(mocks.renderStoredSnapshotWithNotice).toHaveBeenCalledTimes(1);
+    expect(mocks.renderStoredSnapshotWithNotice).toHaveBeenCalledWith({ skipRestore: true });
   });
 
   it('preserves a newer ask when the answer path reports a mid-flight mismatch', async () => {

@@ -4359,7 +4359,11 @@ describe('cold iOS background delivery', () => {
       })
     ).toBe(0);
 
-    expect(JSON.parse(native.props ?? '{}')).toMatchObject({ needsInput: 1, canApprove: true });
+    expect(JSON.parse(native.props ?? '{}')).toMatchObject({
+      needsInput: 1,
+      canApprove: true,
+      approvalKey: '9492552514cc032be71a3ef07d7b5fb1eae97804fb146ea2e505328f7a9cf3f1',
+    });
   });
 
   it('parses a mirrored ask that names no request and keeps Approve off the card', async () => {

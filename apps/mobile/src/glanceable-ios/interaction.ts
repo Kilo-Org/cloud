@@ -167,11 +167,11 @@ function askMatchesAggregateTarget(
 }
 
 /**
- * Settle the record after a replaced request. A mismatch seen inside the
- * answer path, or a record that now names a different request, keeps the newer
- * ask; only a record still naming the tapped request is cleared.
+ * Settle the record after a gone outcome. A mismatch seen inside the answer
+ * path, or a record that now names a different request, keeps the newer ask;
+ * only a record still naming the tapped request is cleared.
  */
-async function settleReplacedAsk(
+async function settleGoneAsk(
   target: { kiloSessionId: string; permissionId: string },
   sawMismatch: () => boolean
 ): Promise<WaitingAsk | null> {
@@ -217,9 +217,12 @@ async function approveFromCard(approvalKey: string): Promise<GlanceableInteracti
   if (ask === null || boundPermissionId === null || currentApprovalKey !== approvalKey) {
     // The card offers a request that is no longer the recorded ask. Refuse
     // without showing Approving…, answering, clearing the record, or acking;
-    // redraw so the current ask can publish its own bound action.
-    if (ask !== null) {
-      await republishAnsweredAsk(ask, false);
+    // redraw the stored snapshot so the control reflects the current record
+    // (the current ask's own bound action, or none) without polling anything.
+    try {
+      await renderStoredSnapshotWithNotice({ skipRestore: true });
+    } catch {
+      // The next publish corrects the surface.
     }
     return { kind: 'gone', replaced: true };
   }
@@ -261,18 +264,12 @@ async function approveFromCard(approvalKey: string): Promise<GlanceableInteracti
       return result;
     }
     if (result.kind === 'gone') {
-      if (result.replaced === true) {
-        // A mid-flight replacement may have moved the record to a newer
-        // request: keep that newer ask instead of wiping it, and redraw its
-        // card. Only a record still naming the tapped request is cleared.
-        const newer = await settleReplacedAsk(aggregateTarget, () => aggregateMismatch);
-        if (newer !== null) {
-          republishAsk = newer;
-        }
-      } else {
-        // Answered elsewhere or no longer pending: dropping the record drops
-        // the tap, the same way the Android headless task drops it.
-        recordWaitingAsk(null);
+      // A mid-flight replacement may have moved the record to a newer request:
+      // keep that newer ask instead of wiping it, and redraw its card. Only a
+      // record still naming the tapped request is cleared.
+      const newer = await settleGoneAsk(aggregateTarget, () => aggregateMismatch);
+      if (newer !== null) {
+        republishAsk = newer;
       }
     }
     // Clear the pill on the card now rather than after the tray-refresh poll
@@ -289,7 +286,8 @@ async function approveFromCard(approvalKey: string): Promise<GlanceableInteracti
     // session waiting for the live one.
     await republishAnsweredAsk(
       republishAsk,
-      result.kind === 'approved' || (result.kind === 'gone' && result.replaced !== true)
+      republishAsk === ask &&
+        (result.kind === 'approved' || (result.kind === 'gone' && result.replaced !== true))
     );
     return result;
   } finally {

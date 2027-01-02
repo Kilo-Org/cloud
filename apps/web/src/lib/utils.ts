@@ -1,7 +1,6 @@
 import type { PaymentMethodInfo } from './stripePaymentMethodInfo';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
-import type { ZodType } from 'zod';
 
 export { formatCents, formatDollars } from '@kilocode/app-shared/utils';
 
@@ -165,37 +164,6 @@ export function formatBytes(value: number | null): string {
 export function isValidUUID(str: string): boolean {
   const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   return uuidRegex.test(str);
-}
-
-export async function parseResultJsonWithZodSchema<T>(
-  response: Response,
-  schema: ZodType<T>
-): Promise<T> {
-  if (!response.ok) {
-    let errorMessage = `Failed to fetch data: ${response.statusText}`;
-
-    try {
-      const errorData = await response.json();
-
-      // Check for API error message
-      if (
-        errorData &&
-        typeof errorData === 'object' &&
-        'error' in errorData &&
-        typeof errorData.error === 'string'
-      ) {
-        errorMessage = errorData.error;
-      }
-    } catch (_jsonError) {
-      // Keep the default error message if JSON parsing fails
-    }
-
-    throw new Error(errorMessage);
-  }
-
-  const jsonData = await response.json();
-
-  return schema.parse(jsonData);
 }
 
 /**

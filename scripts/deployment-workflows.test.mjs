@@ -6219,7 +6219,7 @@ test('one direct database gate: production holds the credential only', () => {
   assert.deepEqual(productionDbJobs, ['db-gate'], 'production must gate the database with one job');
   const productionGate = production.jobs['db-gate'];
   assert.equal(productionGate.environment, 'production');
-  assert.equal(productionGate['timeout-minutes'], 45);
+  assert.equal(productionGate['timeout-minutes'], 30);
   assert.deepEqual(productionGate.permissions, {
     actions: 'read',
     contents: 'read',
@@ -11999,6 +11999,21 @@ test('the UTS deploy policies keep token lifetimes within each workflow budget',
       );
     }
   }
+});
+
+test('the production db-gate lease lifetime covers the job timeout', () => {
+  const compiledPolicies = JSON.parse(
+    readFileSync(
+      new URL('../services/sts/src/policy/compiled.generated.json', import.meta.url),
+      'utf8'
+    )
+  );
+  const [grant] = compiledPolicies['ci-db-migrate-app.yaml'].dynamic;
+  const gate = workflow('deploy-production').jobs['db-gate'];
+  assert.ok(
+    grant.ttlSeconds / 60 >= gate['timeout-minutes'],
+    `db-gate timeout (${gate['timeout-minutes']}m) must fit within the ${grant.ttlSeconds}s migration lease`
+  );
 });
 
 test('the dedicated workflows gate the upload on the built bundle unless a pin is selected', () => {

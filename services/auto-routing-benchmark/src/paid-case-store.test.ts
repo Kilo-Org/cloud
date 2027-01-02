@@ -41,6 +41,7 @@ import {
   failUnreconciledServingPairStatements,
   markPaidBillingOutboxDelivered,
   markPaidCasesReusedBatchStatements,
+  paidCaseBudgetStatement,
   paidCaseClaimOutcome,
   paidCaseEnqueueOutcome,
   paidModelRequestAdmission,
@@ -54,6 +55,7 @@ import {
   readActiveRequestLivenessBatch,
   readPaidBenchmarkProgress,
   readPaidBenchmarkRequest,
+  readPaidCaseBudget,
   readPaidCasePayers,
   readPaidCaseRun,
   readPoolRequestActorUserId,
@@ -361,6 +363,43 @@ async function progressSpend(db: D1Database, requestId: string): Promise<number>
   const progress = await readPaidBenchmarkProgress(db, { requestId });
   if (progress.status === 'empty') throw new Error('expected progress');
   return progress.chargedMicrodollars;
+}
+
+function capturingPrepareD1(db: D1Database) {
+  const prepared: { sql: string; params: unknown[] }[] = [];
+  const wrapped = new Proxy(db, {
+    get(target, property, receiver) {
+      if (property !== 'prepare') {
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      }
+      return (sql: string) => {
+        const record = { sql, params: [] as unknown[] };
+        prepared.push(record);
+        const statement = target.prepare(sql);
+        return new Proxy(statement, {
+          get(inner, key) {
+            if (key === 'bind') {
+              return (...values: unknown[]) => {
+                record.params = values;
+                return inner.bind(...(values as never[]));
+              };
+            }
+            const value = Reflect.get(inner, key);
+            return typeof value === 'function' ? value.bind(inner) : value;
+          },
+        });
+      };
+    },
+  });
+  return { db: wrapped as D1Database, prepared };
+}
+
+function explainQueryPlan(sqlite: DatabaseSync, sql: string, bindCount: number): string[] {
+  const rows = sqlite
+    .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+    .all(...Array.from({ length: bindCount }, () => null)) as { detail: string }[];
+  return rows.map(row => row.detail);
 }
 
 /** Select and admit one model request; returns its stored assignment identity. */
@@ -1039,6 +1078,130 @@ describe('per-model request payer selection', () => {
       state: 'admitted',
       project_id: secondProject,
     });
+  });
+
+  it('reads generation budget metrics while excluding only the given request id', async () => {
+    const run = await caseRun(db);
+    const bookedCompleted = seedExecutedModelRequest(sqlite, {
+      id: UUID_1,
+      generation: run.generation,
+      state: 'completed',
+    });
+    seedModelRequestUsage(sqlite, bookedCompleted, 4_000_000, { generation: run.generation });
+    const bookedAdmitted = seedExecutedModelRequest(sqlite, {
+      id: UUID_2,
+      generation: run.generation,
+      state: 'admitted',
+    });
+    seedModelRequestUsage(sqlite, bookedAdmitted, 1_000_000, { generation: run.generation });
+    const unbooked = seedExecutedModelRequest(sqlite, {
+      id: UUID_3,
+      generation: run.generation,
+      state: 'admitted',
+    });
+    seedExecutedModelRequest(sqlite, { generation: run.generation, state: 'refused' });
+    const otherGeneration = seedExecutedModelRequest(sqlite, {
+      generation: run.generation + 1,
+      state: 'completed',
+    });
+    seedModelRequestUsage(sqlite, otherGeneration, 9_000_000, {
+      generation: run.generation + 1,
+    });
+
+    expect(
+      await readPaidCaseBudget(db, {
+        key: key(),
+        generation: run.generation,
+        excludeModelRequestId: unbooked,
+      })
+    ).toEqual({
+      executedRequests: 2,
+      spendMicrodollars: 5_000_000,
+      reservedMicrodollars: 0,
+    });
+    expect(
+      await readPaidCaseBudget(db, {
+        key: key(),
+        generation: run.generation,
+        excludeModelRequestId: UUID_1,
+      })
+    ).toEqual({
+      executedRequests: 2,
+      spendMicrodollars: 5_000_000,
+      reservedMicrodollars: 2_000_000,
+    });
+    expect(
+      await readPaidCaseBudget(db, {
+        key: key(),
+        generation: run.generation + 1,
+        excludeModelRequestId: otherGeneration,
+      })
+    ).toEqual({
+      executedRequests: 0,
+      spendMicrodollars: 9_000_000,
+      reservedMicrodollars: 0,
+    });
+    expect(
+      await readPaidCaseBudget(db, {
+        key: key(),
+        generation: run.generation + 2,
+        excludeModelRequestId: UUID_1,
+      })
+    ).toEqual({
+      executedRequests: 0,
+      spendMicrodollars: 0,
+      reservedMicrodollars: 0,
+    });
+  });
+
+  it('evaluates case budgets with one paid_model_requests case-index scan', async () => {
+    const run = await caseRun(db);
+    const budget = capturingPrepareD1(db);
+    await paidCaseBudgetStatement(budget.db, {
+      key: key(),
+      generation: run.generation,
+      excludeModelRequestId: UUID_1,
+    }).first();
+    expect(budget.prepared).toHaveLength(1);
+    const budgetPlan = explainQueryPlan(
+      sqlite,
+      budget.prepared[0].sql,
+      budget.prepared[0].params.length
+    );
+    expect(
+      budgetPlan.filter(detail => detail.includes('IX_paid_model_requests_case'))
+    ).toHaveLength(1);
+    expect(budgetPlan.some(detail => detail.includes('UQ_paid_attempt_usage_model_request'))).toBe(
+      true
+    );
+
+    const selection = capturingPrepareD1(db);
+    await selection.db.batch(
+      selectPaidModelRequestPayerStatements(selection.db, {
+        key: key(),
+        generation: run.generation,
+        modelRequestId: UUID_1,
+        assignmentId: ASSIGNMENT_1,
+        api: 'chat/completions',
+        executorUserId: 'actor-1',
+        usageId: USAGE_1,
+      })
+    );
+    const budgetStatements = selection.prepared.filter(
+      entry =>
+        entry.sql.includes('paid_model_requests AS prior') &&
+        entry.sql.includes('paid_attempt_usage AS usage') &&
+        !entry.sql.includes("'case_request_limit_exceeded'")
+    );
+    expect(budgetStatements.length).toBeGreaterThan(0);
+    for (const entry of budgetStatements) {
+      const plan = explainQueryPlan(sqlite, entry.sql, entry.params.length);
+      expect(
+        plan.filter(
+          detail => detail.includes('IX_paid_model_requests_case') && detail.includes('prior')
+        )
+      ).toHaveLength(1);
+    }
   });
 
   it('refuses pool selection once the generation exhausted its request cap', async () => {

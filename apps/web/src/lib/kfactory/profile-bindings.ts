@@ -3,7 +3,11 @@ import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { profileNameSchema } from '@kilocode/cloud-agent-profile';
 import type { KFactoryDatabase, KFactoryTransaction } from './database';
-import { checkKFactoryIdempotentWrite, runKFactoryIdempotentWrite } from './idempotency';
+import {
+  checkKFactoryIdempotentWrite,
+  runKFactoryIdempotentWrite,
+  type KFactoryIdempotentWriteResult,
+} from './idempotency';
 import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
 import type { KFactoryProfileStore } from './profile-store';
@@ -69,6 +73,28 @@ type ConfigurationForBinding = {
   currentRevisionId: string;
 };
 
+type BindingIdempotencyInput = {
+  db: KFactoryDatabase;
+  ownerId: string;
+  actorId: string;
+  scope: 'configurations.bind_profile';
+  key: string;
+  request: unknown;
+  storedResponseSchema: typeof kfactoryProfileBindingResponseSchema;
+};
+
+type BindingFlowContext = {
+  db: KFactoryDatabase;
+  store: KFactoryProfileStore;
+  ownerId: string;
+  actorUserId: string;
+  configuration: ConfigurationForBinding;
+  idempotencyKey: string;
+  request: unknown;
+  idempotency: BindingIdempotencyInput;
+  staleProfileId: string | null;
+};
+
 function toBindingResponse(input: {
   configurationId: string;
   profileId: string;
@@ -89,21 +115,55 @@ function toBindingResponse(input: {
 class StaleBindingConflictError extends Error {}
 class BindingAlreadyFinalizedError extends Error {}
 
+async function appendProfileBindingJournal(
+  tx: KFactoryTransaction,
+  input: BindingFlowContext,
+  action: 'create_configuration_profile' | 'connect_configuration_profile'
+): Promise<void> {
+  await appendKFactoryJournalEntry(tx, {
+    ownerId: input.ownerId,
+    actor: { kind: 'user', userId: input.actorUserId },
+    action,
+    target: `configuration:${input.configuration.id}`,
+    outcome: 'accepted',
+    configurationId: input.configuration.id,
+    revisionId: input.configuration.currentRevisionId,
+    version: input.configuration.version,
+  });
+}
+
+async function findConfigurationBinding(
+  db: KFactoryDatabase,
+  configurationId: string,
+  ownerId: string
+) {
+  const [binding] = await db
+    .select()
+    .from(configurationProfileBindings)
+    .where(
+      and(
+        eq(configurationProfileBindings.configurationId, configurationId),
+        eq(configurationProfileBindings.ownerId, ownerId)
+      )
+    )
+    .limit(1);
+  return binding;
+}
+
 async function replaceObservedStaleBindingState(
   tx: KFactoryTransaction,
   input: { configurationId: string; ownerId: string; profileId: string }
 ): Promise<void> {
+  const bindingWhere = and(
+    eq(configurationProfileBindings.configurationId, input.configurationId),
+    eq(configurationProfileBindings.ownerId, input.ownerId),
+    eq(configurationProfileBindings.profileId, input.profileId),
+    eq(configurationProfileBindings.status, 'connected')
+  );
   const [locked] = await tx
     .select({ configurationId: configurationProfileBindings.configurationId })
     .from(configurationProfileBindings)
-    .where(
-      and(
-        eq(configurationProfileBindings.configurationId, input.configurationId),
-        eq(configurationProfileBindings.ownerId, input.ownerId),
-        eq(configurationProfileBindings.profileId, input.profileId),
-        eq(configurationProfileBindings.status, 'connected')
-      )
-    )
+    .where(bindingWhere)
     .limit(1)
     .for('update');
   if (!locked) throw new StaleBindingConflictError();
@@ -119,16 +179,7 @@ async function replaceObservedStaleBindingState(
   await tx
     .delete(configurationProfileManagedItems)
     .where(eq(configurationProfileManagedItems.configurationId, input.configurationId));
-  await tx
-    .delete(configurationProfileBindings)
-    .where(
-      and(
-        eq(configurationProfileBindings.configurationId, input.configurationId),
-        eq(configurationProfileBindings.ownerId, input.ownerId),
-        eq(configurationProfileBindings.profileId, input.profileId),
-        eq(configurationProfileBindings.status, 'connected')
-      )
-    );
+  await tx.delete(configurationProfileBindings).where(bindingWhere);
 }
 
 async function deletePendingBinding(
@@ -156,26 +207,13 @@ function bindingInsertError(error: unknown): KFactoryProfileBindingError | null 
   return 'configuration_already_bound';
 }
 
-async function finalizePendingCreate(input: {
-  db: KFactoryDatabase;
-  ownerId: string;
-  actorUserId: string;
-  configuration: ConfigurationForBinding;
-  idempotencyKey: string;
-  request: unknown;
-  profileId: string;
-  profileName: string;
-}): Promise<BindKFactoryConfigurationProfileResult> {
+async function finalizePendingCreate(
+  input: BindingFlowContext & { profileId: string; profileName: string }
+): Promise<BindKFactoryConfigurationProfileResult> {
   try {
     const result = await runKFactoryIdempotentWrite({
-      db: input.db,
-      ownerId: input.ownerId,
-      actorId: input.actorUserId,
-      scope: 'configurations.bind_profile',
-      key: input.idempotencyKey,
-      request: input.request,
+      ...input.idempotency,
       responseSchema: kfactoryProfileBindingResponseSchema,
-      storedResponseSchema: kfactoryProfileBindingResponseSchema,
       write: async tx => {
         const [updated] = await tx
           .update(configurationProfileBindings)
@@ -208,16 +246,7 @@ async function finalizePendingCreate(input: {
           throw new Error('KFactory profile binding is unavailable');
         }
 
-        await appendKFactoryJournalEntry(tx, {
-          ownerId: input.ownerId,
-          actor: { kind: 'user', userId: input.actorUserId },
-          action: 'create_configuration_profile',
-          target: `configuration:${input.configuration.id}`,
-          outcome: 'accepted',
-          configurationId: input.configuration.id,
-          revisionId: input.configuration.currentRevisionId,
-          version: input.configuration.version,
-        });
+        await appendProfileBindingJournal(tx, input, 'create_configuration_profile');
         return toBindingResponse({
           configurationId: input.configuration.id,
           profileId: input.profileId,
@@ -228,9 +257,7 @@ async function finalizePendingCreate(input: {
         });
       },
     });
-    return result.status === 'conflict'
-      ? { status: 'error', error: 'idempotency_conflict' }
-      : result;
+    return resolveIdempotentWriteResult(result);
   } catch (error) {
     if (error instanceof BindingAlreadyFinalizedError) {
       return { status: 'error', error: 'configuration_already_bound' };
@@ -241,64 +268,27 @@ async function finalizePendingCreate(input: {
   }
 }
 
-async function recoverPendingCreate(input: {
-  db: KFactoryDatabase;
-  store: KFactoryProfileStore;
-  ownerId: string;
-  actorUserId: string;
-  configuration: ConfigurationForBinding;
-  idempotencyKey: string;
-  request: unknown;
-  profileId: string;
-  profileName: string;
-}): Promise<BindKFactoryConfigurationProfileResult> {
+async function recoverPendingCreate(
+  input: BindingFlowContext & { profileId: string; profileName: string }
+): Promise<BindKFactoryConfigurationProfileResult> {
+  const finalize = (profileId: string, profileName: string) =>
+    finalizePendingCreate({ ...input, profileId, profileName });
+
   const lookup = await input.store.lookupPersonalProfile(input.profileId);
-  if (lookup.status === 'found') {
-    return await finalizePendingCreate({
-      db: input.db,
-      ownerId: input.ownerId,
-      actorUserId: input.actorUserId,
-      configuration: input.configuration,
-      idempotencyKey: input.idempotencyKey,
-      request: input.request,
-      profileId: input.profileId,
-      profileName: lookup.profile.name,
-    });
-  }
-  if (lookup.status === 'organization') {
-    return { status: 'error', error: 'unavailable' };
-  }
+  if (lookup.status === 'found') return await finalize(input.profileId, lookup.profile.name);
+  if (lookup.status === 'organization') return { status: 'error', error: 'unavailable' };
 
   const created = await input.store.createPersonalProfile({
     id: input.profileId,
     name: input.profileName,
   });
   if (created.status === 'created') {
-    return await finalizePendingCreate({
-      db: input.db,
-      ownerId: input.ownerId,
-      actorUserId: input.actorUserId,
-      configuration: input.configuration,
-      idempotencyKey: input.idempotencyKey,
-      request: input.request,
-      profileId: created.profile.id,
-      profileName: created.profile.name,
-    });
+    return await finalize(created.profile.id, created.profile.name);
   }
 
   const relookup = await input.store.lookupPersonalProfile(input.profileId);
-  if (relookup.status === 'found') {
-    return await finalizePendingCreate({
-      db: input.db,
-      ownerId: input.ownerId,
-      actorUserId: input.actorUserId,
-      configuration: input.configuration,
-      idempotencyKey: input.idempotencyKey,
-      request: input.request,
-      profileId: input.profileId,
-      profileName: relookup.profile.name,
-    });
-  }
+  if (relookup.status === 'found') return await finalize(input.profileId, relookup.profile.name);
+
   await deletePendingBinding(input.db, {
     configurationId: input.configuration.id,
     ownerId: input.ownerId,
@@ -308,6 +298,146 @@ async function recoverPendingCreate(input: {
     status: 'error',
     error: created.status === 'name_conflict' ? 'profile_name_conflict' : 'profile_limit_reached',
   };
+}
+
+async function replayIdempotentWrite(
+  idempotency: BindingIdempotencyInput
+): Promise<BindKFactoryConfigurationProfileResult | null> {
+  const replay = await checkKFactoryIdempotentWrite(idempotency);
+  if (replay.status === 'replayed') return replay;
+  if (replay.status === 'conflict') return { status: 'error', error: 'idempotency_conflict' };
+  return null;
+}
+
+function resolveIdempotentWriteResult(
+  result: KFactoryIdempotentWriteResult<KFactoryProfileBindingResponse>
+): BindKFactoryConfigurationProfileResult {
+  return result.status === 'conflict' ? { status: 'error', error: 'idempotency_conflict' } : result;
+}
+
+async function connectConfigurationProfile(
+  input: BindingFlowContext & { targetProfileId: string }
+): Promise<BindKFactoryConfigurationProfileResult> {
+  const lookup = await input.store.lookupPersonalProfile(input.targetProfileId);
+  if (lookup.status === 'missing') return { status: 'error', error: 'not_found' };
+  if (lookup.status === 'organization') {
+    return { status: 'error', error: 'profile_not_personal' };
+  }
+
+  const [otherBinding] = await input.db
+    .select({ configurationId: configurationProfileBindings.configurationId })
+    .from(configurationProfileBindings)
+    .where(eq(configurationProfileBindings.profileId, input.targetProfileId))
+    .limit(1);
+  if (otherBinding && otherBinding.configurationId !== input.configuration.id) {
+    return { status: 'error', error: 'profile_already_bound' };
+  }
+
+  try {
+    const result = await runKFactoryIdempotentWrite({
+      ...input.idempotency,
+      responseSchema: kfactoryProfileBindingResponseSchema,
+      write: async tx => {
+        if (input.staleProfileId) {
+          await replaceObservedStaleBindingState(tx, {
+            configurationId: input.configuration.id,
+            ownerId: input.ownerId,
+            profileId: input.staleProfileId,
+          });
+        }
+        const [binding] = await tx
+          .insert(configurationProfileBindings)
+          .values({
+            configurationId: input.configuration.id,
+            ownerId: input.ownerId,
+            profileId: input.targetProfileId,
+            status: 'connected',
+            pendingProfileName: null,
+          })
+          .returning({
+            createdAt: configurationProfileBindings.createdAt,
+            updatedAt: configurationProfileBindings.updatedAt,
+          });
+        if (!binding) throw new Error('KFactory profile binding was not created');
+
+        await appendProfileBindingJournal(tx, input, 'connect_configuration_profile');
+        return toBindingResponse({
+          configurationId: input.configuration.id,
+          profileId: lookup.profile.id,
+          profileName: lookup.profile.name,
+          created: false,
+          createdAt: binding.createdAt,
+          updatedAt: binding.updatedAt,
+        });
+      },
+    });
+    return resolveIdempotentWriteResult(result);
+  } catch (error) {
+    if (error instanceof StaleBindingConflictError) {
+      const replay = await replayIdempotentWrite(input.idempotency);
+      return replay ?? { status: 'error', error: 'configuration_already_bound' };
+    }
+    const bindingError = bindingInsertError(error);
+    if (bindingError) return { status: 'error', error: bindingError };
+    throw error;
+  }
+}
+
+async function createConfigurationProfile(
+  input: BindingFlowContext & { name: string }
+): Promise<BindKFactoryConfigurationProfileResult> {
+  const existingByName = await input.store.findPersonalProfileByName(input.name);
+  if (existingByName) return { status: 'error', error: 'profile_name_conflict' };
+
+  const profileId = randomUUID();
+  try {
+    await input.db.transaction(async tx => {
+      if (input.staleProfileId) {
+        await replaceObservedStaleBindingState(tx, {
+          configurationId: input.configuration.id,
+          ownerId: input.ownerId,
+          profileId: input.staleProfileId,
+        });
+      }
+      await tx.insert(configurationProfileBindings).values({
+        configurationId: input.configuration.id,
+        ownerId: input.ownerId,
+        profileId,
+        status: 'pending_create',
+        pendingProfileName: input.name,
+      });
+    });
+  } catch (error) {
+    const bindingError =
+      error instanceof StaleBindingConflictError
+        ? 'configuration_already_bound'
+        : bindingInsertError(error);
+    if (bindingError === 'configuration_already_bound') {
+      const replay = await replayIdempotentWrite(input.idempotency);
+      if (replay) return replay;
+      const existing = await findConfigurationBinding(
+        input.db,
+        input.configuration.id,
+        input.ownerId
+      );
+      if (
+        existing &&
+        existing.status === 'pending_create' &&
+        existing.pendingProfileName === input.name
+      ) {
+        return await recoverPendingCreate({
+          ...input,
+          profileId: existing.profileId,
+          profileName: input.name,
+        });
+      }
+      return { status: 'error', error: 'configuration_already_bound' };
+    }
+    if (bindingError) return { status: 'error', error: bindingError };
+    throw error;
+  }
+
+  return await recoverPendingCreate({ ...input, profileId, profileName: input.name });
 }
 
 export async function bindKFactoryConfigurationProfile(input: {
@@ -335,7 +465,7 @@ export async function bindKFactoryConfigurationProfile(input: {
           mode: 'connect' as const,
           profileId: input.choice.connect.profileId,
         };
-  const idempotency = {
+  const idempotency: BindingIdempotencyInput = {
     db: input.db,
     ownerId: input.ownerId,
     actorId: actorUserId,
@@ -344,9 +474,8 @@ export async function bindKFactoryConfigurationProfile(input: {
     request,
     storedResponseSchema: kfactoryProfileBindingResponseSchema,
   };
-  const preflight = await checkKFactoryIdempotentWrite(idempotency);
-  if (preflight.status === 'replayed') return preflight;
-  if (preflight.status === 'conflict') return { status: 'error', error: 'idempotency_conflict' };
+  const preflight = await replayIdempotentWrite(idempotency);
+  if (preflight) return preflight;
 
   const [configuration] = await input.db
     .select({
@@ -361,18 +490,22 @@ export async function bindKFactoryConfigurationProfile(input: {
     .limit(1);
   if (!configuration) return { status: 'error', error: 'not_found' };
 
-  const [existingBinding] = await input.db
-    .select()
-    .from(configurationProfileBindings)
-    .where(
-      and(
-        eq(configurationProfileBindings.configurationId, input.configurationId),
-        eq(configurationProfileBindings.ownerId, input.ownerId)
-      )
-    )
-    .limit(1);
-
-  let staleProfileId: string | null = null;
+  const flow: BindingFlowContext = {
+    db: input.db,
+    store: input.store,
+    ownerId: input.ownerId,
+    actorUserId,
+    configuration,
+    idempotencyKey: input.idempotencyKey,
+    request,
+    idempotency,
+    staleProfileId: null,
+  };
+  const existingBinding = await findConfigurationBinding(
+    input.db,
+    input.configurationId,
+    input.ownerId
+  );
   if (existingBinding) {
     if (existingBinding.status === 'pending_create') {
       if (
@@ -380,13 +513,7 @@ export async function bindKFactoryConfigurationProfile(input: {
         input.choice.create.name === existingBinding.pendingProfileName
       ) {
         return await recoverPendingCreate({
-          db: input.db,
-          store: input.store,
-          ownerId: input.ownerId,
-          actorUserId,
-          configuration,
-          idempotencyKey: input.idempotencyKey,
-          request,
+          ...flow,
           profileId: existingBinding.profileId,
           profileName: input.choice.create.name,
         });
@@ -398,166 +525,13 @@ export async function bindKFactoryConfigurationProfile(input: {
     if (boundLookup.status !== 'missing') {
       return { status: 'error', error: 'configuration_already_bound' };
     }
-    staleProfileId = existingBinding.profileId;
+    flow.staleProfileId = existingBinding.profileId;
   }
-
   if ('connect' in input.choice) {
-    const targetProfileId = input.choice.connect.profileId;
-    const lookup = await input.store.lookupPersonalProfile(targetProfileId);
-    if (lookup.status === 'missing') return { status: 'error', error: 'not_found' };
-    if (lookup.status === 'organization') {
-      return { status: 'error', error: 'profile_not_personal' };
-    }
-
-    const [otherBinding] = await input.db
-      .select({ configurationId: configurationProfileBindings.configurationId })
-      .from(configurationProfileBindings)
-      .where(eq(configurationProfileBindings.profileId, targetProfileId))
-      .limit(1);
-    if (otherBinding && otherBinding.configurationId !== input.configurationId) {
-      return { status: 'error', error: 'profile_already_bound' };
-    }
-
-    try {
-      const result = await runKFactoryIdempotentWrite({
-        ...idempotency,
-        responseSchema: kfactoryProfileBindingResponseSchema,
-        write: async tx => {
-          if (staleProfileId) {
-            await replaceObservedStaleBindingState(tx, {
-              configurationId: input.configurationId,
-              ownerId: input.ownerId,
-              profileId: staleProfileId,
-            });
-          }
-          const [binding] = await tx
-            .insert(configurationProfileBindings)
-            .values({
-              configurationId: input.configurationId,
-              ownerId: input.ownerId,
-              profileId: targetProfileId,
-              status: 'connected',
-              pendingProfileName: null,
-            })
-            .returning({
-              createdAt: configurationProfileBindings.createdAt,
-              updatedAt: configurationProfileBindings.updatedAt,
-            });
-          if (!binding) throw new Error('KFactory profile binding was not created');
-
-          await appendKFactoryJournalEntry(tx, {
-            ownerId: input.ownerId,
-            actor: { kind: 'user', userId: actorUserId },
-            action: 'connect_configuration_profile',
-            target: `configuration:${input.configurationId}`,
-            outcome: 'accepted',
-            configurationId: input.configurationId,
-            revisionId: configuration.currentRevisionId,
-            version: configuration.version,
-          });
-          return toBindingResponse({
-            configurationId: input.configurationId,
-            profileId: lookup.profile.id,
-            profileName: lookup.profile.name,
-            created: false,
-            createdAt: binding.createdAt,
-            updatedAt: binding.updatedAt,
-          });
-        },
-      });
-      return result.status === 'conflict'
-        ? { status: 'error', error: 'idempotency_conflict' }
-        : result;
-    } catch (error) {
-      if (error instanceof StaleBindingConflictError) {
-        const replay = await checkKFactoryIdempotentWrite(idempotency);
-        if (replay.status === 'replayed') return replay;
-        if (replay.status === 'conflict') {
-          return { status: 'error', error: 'idempotency_conflict' };
-        }
-        return { status: 'error', error: 'configuration_already_bound' };
-      }
-      const bindingError = bindingInsertError(error);
-      if (bindingError) return { status: 'error', error: bindingError };
-      throw error;
-    }
-  }
-
-  const createChoice = input.choice.create;
-  const existingByName = await input.store.findPersonalProfileByName(createChoice.name);
-  if (existingByName) return { status: 'error', error: 'profile_name_conflict' };
-
-  const profileId = randomUUID();
-  try {
-    await input.db.transaction(async tx => {
-      if (staleProfileId) {
-        await replaceObservedStaleBindingState(tx, {
-          configurationId: input.configurationId,
-          ownerId: input.ownerId,
-          profileId: staleProfileId,
-        });
-      }
-      await tx.insert(configurationProfileBindings).values({
-        configurationId: input.configurationId,
-        ownerId: input.ownerId,
-        profileId,
-        status: 'pending_create',
-        pendingProfileName: createChoice.name,
-      });
+    return await connectConfigurationProfile({
+      ...flow,
+      targetProfileId: input.choice.connect.profileId,
     });
-  } catch (error) {
-    const bindingError =
-      error instanceof StaleBindingConflictError
-        ? 'configuration_already_bound'
-        : bindingInsertError(error);
-    if (bindingError === 'configuration_already_bound') {
-      const replay = await checkKFactoryIdempotentWrite(idempotency);
-      if (replay.status === 'replayed') return replay;
-      if (replay.status === 'conflict') {
-        return { status: 'error', error: 'idempotency_conflict' };
-      }
-      const [existing] = await input.db
-        .select()
-        .from(configurationProfileBindings)
-        .where(
-          and(
-            eq(configurationProfileBindings.configurationId, input.configurationId),
-            eq(configurationProfileBindings.ownerId, input.ownerId)
-          )
-        )
-        .limit(1);
-      if (
-        existing &&
-        existing.status === 'pending_create' &&
-        existing.pendingProfileName === createChoice.name
-      ) {
-        return await recoverPendingCreate({
-          db: input.db,
-          store: input.store,
-          ownerId: input.ownerId,
-          actorUserId,
-          configuration,
-          idempotencyKey: input.idempotencyKey,
-          request,
-          profileId: existing.profileId,
-          profileName: createChoice.name,
-        });
-      }
-      return { status: 'error', error: 'configuration_already_bound' };
-    }
-    if (bindingError) return { status: 'error', error: bindingError };
-    throw error;
   }
-
-  return await recoverPendingCreate({
-    db: input.db,
-    store: input.store,
-    ownerId: input.ownerId,
-    actorUserId,
-    configuration,
-    idempotencyKey: input.idempotencyKey,
-    request,
-    profileId,
-    profileName: createChoice.name,
-  });
+  return await createConfigurationProfile({ ...flow, name: input.choice.create.name });
 }

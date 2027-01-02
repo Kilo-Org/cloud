@@ -152,7 +152,6 @@ import {
 import {
   classifyCodeReviewActionRequiredFailure,
   disableCodeReviewForActionRequiredFailure,
-  disableCodeReviewForRepeatedCloneTimeoutsToday,
   getCodeReviewActionRequiredCopy,
   isCodeReviewActionRequiredReason,
   type CodeReviewActionRequiredReason,
@@ -2610,7 +2609,7 @@ export async function POST(
       }
     }
 
-    let providerTerminalReason = terminalReason;
+    const providerTerminalReason = terminalReason;
     const actionRequiredReason =
       status === 'failed' ? getActionRequiredTerminalReason(terminalReason, errorMessage) : null;
     const failureOwnerResolutionNeeded = status === 'failed' && !isManualReview;
@@ -2662,30 +2661,6 @@ export async function POST(
           captureException(disableError, {
             tags: { source: 'code-review-status-action-required-disable' },
             extra: { reviewId, reason: actionRequiredReason },
-          });
-        }
-      }
-    } else if (status === 'failed' && !isManualReview) {
-      const ownerResolution = ownerResolutionForFailure;
-      if (ownerResolution) {
-        try {
-          const repeatedCloneTimeoutReason = await disableCodeReviewForRepeatedCloneTimeoutsToday({
-            owner: ownerResolution.owner,
-            platform: parseCodeReviewPlatform(review.platform),
-            reviewId,
-            errorMessage,
-          });
-          if (repeatedCloneTimeoutReason) {
-            providerTerminalReason = repeatedCloneTimeoutReason;
-          }
-        } catch (disableError) {
-          logExceptInTest(
-            '[code-review-status] Failed to disable Code Reviewer for repeated repository clone timeouts:',
-            disableError
-          );
-          captureException(disableError, {
-            tags: { source: 'code-review-status-repeated-clone-timeout-disable' },
-            extra: { reviewId },
           });
         }
       }

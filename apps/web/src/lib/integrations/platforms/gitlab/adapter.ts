@@ -36,6 +36,17 @@ export const GITLAB_REQUEST_TIMEOUT_MS = 30_000;
 export const GITLAB_RESPONSE_TOO_LARGE_MESSAGE = 'GitLab response exceeded size limit';
 const GITLAB_RESPONSE_READ_FAILED_MESSAGE = 'GitLab response read failed';
 
+/**
+ * A response body exceeded the byte ceiling enforced before buffering. It is a
+ * distinct class so callers can classify overflow without matching message text.
+ */
+export class GitLabResponseTooLargeError extends Error {
+  constructor() {
+    super(GITLAB_RESPONSE_TOO_LARGE_MESSAGE);
+    this.name = 'GitLabResponseTooLargeError';
+  }
+}
+
 async function readGitLabJson(response: Response, operation: string): Promise<unknown> {
   try {
     return await response.json();
@@ -235,7 +246,7 @@ async function fetchGitLab(
   redirectCount = 0,
   sameOriginRedirectsOnly = false
 ): Promise<Response> {
-  const response = await fetchGitLabOnce(url, init, budget);
+  const response = await fetchGitLabValidated(url, init, { budget });
   if (!isGitLabRedirect(response.status)) {
     if (response.status === 401 || response.status === 403) {
       evictGitLabUserCacheForResponse(url, init);
@@ -302,10 +313,23 @@ async function withDeadline<T>(work: Promise<T>, signal: AbortSignal): Promise<T
   }
 }
 
-async function fetchGitLabOnce(
+/**
+ * Resolve the URL once (refusing unsafe hosts), then send the request bound
+ * to the resolved address. Both transports enforce the supplied response-byte
+ * ceiling before buffering the body.
+ */
+export async function fetchGitLabValidated(
   url: string,
   init?: RequestInit,
-  budget?: GitLabListingBudget
+  {
+    maxResponseBytes = MAX_GITLAB_RESPONSE_BYTES,
+    budget,
+    preserveReadError = false,
+  }: {
+    maxResponseBytes?: number;
+    budget?: GitLabListingBudget;
+    preserveReadError?: boolean;
+  } = {}
 ): Promise<Response> {
   const signal = budget
     ? init?.signal
@@ -320,32 +344,31 @@ async function fetchGitLabOnce(
     ? await withDeadline(resolveGitLabUrlSafely(url), signal)
     : await resolveGitLabUrlSafely(url);
   if (!resolvedUrl.address) {
-    return fetchBounded(url, requestInit, budget);
+    const requestTimeout = AbortSignal.timeout(GITLAB_REQUEST_TIMEOUT_MS);
+    // A caller signal (a listing's total deadline) bounds the whole read; the per-request
+    // inactivity bound still applies to the single request.
+    const requestSignal = requestInit?.signal
+      ? AbortSignal.any([requestInit.signal, requestTimeout])
+      : requestTimeout;
+    const response = await fetch(url, {
+      ...requestInit,
+      signal: requestSignal,
+      redirect: 'manual',
+    });
+    return readBoundedGitLabResponse(response, {
+      maxResponseBytes,
+      budget,
+      signal: requestSignal,
+      preserveReadError,
+    });
   }
 
   return fetchGitLabBoundToAddress(
     { ...resolvedUrl, address: resolvedUrl.address },
     requestInit,
-    MAX_GITLAB_RESPONSE_BYTES,
+    maxResponseBytes,
     budget
   );
-}
-
-async function fetchBounded(
-  url: string,
-  init?: RequestInit,
-  budget?: GitLabListingBudget
-): Promise<Response> {
-  const requestTimeout = AbortSignal.timeout(GITLAB_REQUEST_TIMEOUT_MS);
-  // A caller signal (a listing's total deadline) bounds the whole read; the per-request
-  // inactivity bound still applies to the single request.
-  const signal = init?.signal ? AbortSignal.any([init.signal, requestTimeout]) : requestTimeout;
-  const response = await fetch(url, {
-    ...init,
-    signal,
-    redirect: 'manual',
-  });
-  return readBoundedGitLabResponse(response, { budget, signal });
 }
 
 /**
@@ -375,7 +398,7 @@ export async function readBoundedGitLabResponse(
   const declaredLength = contentLength === null ? Number.NaN : Number(contentLength);
   if (Number.isFinite(declaredLength) && declaredLength > maxResponseBytes) {
     await response.body.cancel().catch(() => undefined);
-    throw new Error(GITLAB_RESPONSE_TOO_LARGE_MESSAGE);
+    throw new GitLabResponseTooLargeError();
   }
 
   const reader = response.body.getReader();
@@ -400,7 +423,7 @@ export async function readBoundedGitLabResponse(
       const buffer = Buffer.isBuffer(value) ? value : Buffer.from(value);
       responseBytes += buffer.byteLength;
       if (responseBytes > maxResponseBytes) {
-        const error = new Error(GITLAB_RESPONSE_TOO_LARGE_MESSAGE);
+        const error = new GitLabResponseTooLargeError();
         await reader.cancel(error).catch(() => undefined);
         throw error;
       }
@@ -540,7 +563,7 @@ export function fetchGitLabBoundToAddress(
       response.on('data', chunk => {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         if (!accumulated.append(buffer)) {
-          const error = new Error(GITLAB_RESPONSE_TOO_LARGE_MESSAGE);
+          const error = new GitLabResponseTooLargeError();
           response.destroy(error);
           req.destroy(error);
           fail(error);

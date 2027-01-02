@@ -793,10 +793,6 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     await text(['update-ref', lastKnownRemoteRef(branch), sha]);
   }
 
-  async function deleteLastKnownRemote(branch: string): Promise<void> {
-    await exec(['update-ref', '-d', lastKnownRemoteRef(branch)]);
-  }
-
   async function fetchBranch(branch: string): Promise<RemoteFetch> {
     assertBranch(branch);
     const result = await exec(['fetch', '--no-tags', 'origin', branch], NETWORK_GIT_TIMEOUT_MS);
@@ -853,17 +849,6 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     return null;
   }
 
-  async function seedLastKnownRemoteFromOrigin(branch: string): Promise<string | null> {
-    const existing = await resolveLastKnownRemote(branch);
-    if (existing !== null) return existing;
-    const remote = await tryResolve(`refs/remotes/origin/${branch}`);
-    if (remote === null) return null;
-    const local = await head();
-    if (!(await isAncestor(remote, local))) return null;
-    await writeLastKnownRemote(branch, remote);
-    return remote;
-  }
-
   /**
    * Record the remote commit a successful push published. Auto-commit uses this
    * so the next Sync knows which local commits were already published.
@@ -905,12 +890,10 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     conflictedFiles,
     resolveLastKnownRemote,
     writeLastKnownRemote,
-    deleteLastKnownRemote,
     fetchBranch,
     fetchBranches,
     fetchAll,
     defaultRemoteBranch,
-    seedLastKnownRemoteFromOrigin,
     rememberPushedRemote,
     directory,
     signal: options.signal,

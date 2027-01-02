@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type { SecurityReviewOwner } from '../core/types';
 import type { Owner } from '@/lib/owner';
-import { toOwner } from './owner';
+import { ownerFindingPredicate, toOwner } from './owner';
 import {
   SecurityFindingStatus,
   SecuritySeverity,
@@ -84,10 +84,7 @@ export type DashboardStats = {
 };
 
 function buildWhereClause(owner: Owner, repoFullName?: string) {
-  const ownerCondition =
-    owner.type === 'org'
-      ? sql`${security_findings.owned_by_organization_id} = ${owner.id}`
-      : sql`${security_findings.owned_by_user_id} = ${owner.id}`;
+  const ownerCondition = ownerFindingPredicate(owner);
 
   if (repoFullName) {
     return sql`${ownerCondition} AND ${security_findings.repo_full_name} = ${repoFullName}`;

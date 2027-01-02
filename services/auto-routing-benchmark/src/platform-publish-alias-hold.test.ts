@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TAXONOMY_ROUTE_KEYS, type AutoRouter } from '@kilocode/auto-routing-contracts';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
-import { getLatestRoutingTable, replaceConfig } from './db';
+import { getLatestRoutingTable, hasRunStartedAfter, replaceConfig } from './db';
 import { computeEngineIdentity, publishPlatformRoutingTable } from './run';
 import { invalidateBenchmarkModelCatalogCache } from './platform-models';
 
@@ -602,6 +602,83 @@ describe('publishPlatformRoutingTable — an alias move holds the live table, th
       JSON.stringify({ event: 'routing_table_publish_skipped_unconfigured', router })
     );
     warn.mockRestore();
+  });
+
+  it('publish-parallel overlaps the catalog fetch with the serving subscription read', async () => {
+    await configure();
+    seedSubscription(LIVE, LIVE);
+    seedReady(LIVE, 'run-astra-old', 0.9);
+    const events: string[] = [];
+    catalogFetch.mockImplementation(async () => {
+      events.push('catalog:start');
+      await Promise.resolve();
+      events.push('catalog:end');
+      return defaultCatalogResponse();
+    });
+    const base = env.BENCH_DB;
+    const wrapped = {
+      prepare(sql: string) {
+        if (sql.includes('benchmark_subscriptions')) events.push('snapshot:start');
+        return base.prepare(sql);
+      },
+      batch: (statements: D1PreparedStatement[]) => base.batch(statements),
+      exec: (sql: string) => base.exec(sql),
+    } as D1Database;
+    env.BENCH_DB = wrapped;
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(publishPlatformRoutingTable(env, catalogFetch, router)).resolves.not.toBeNull();
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
+    }
+    expect(events).toContain('snapshot:start');
+    expect(events.indexOf('catalog:start')).toBeLessThan(events.indexOf('snapshot:start'));
+    expect(events.indexOf('snapshot:start')).toBeLessThan(events.indexOf('catalog:end'));
+  });
+
+  it('publish-parallel deduplicates run ids and chunks freshness reads within D1 binding limits', async () => {
+    const base = sqliteD1(sqlite);
+    const bindCounts: number[] = [];
+    let batches = 0;
+    const tracked = {
+      prepare(sql: string) {
+        const statement = base.prepare(sql);
+        return new Proxy(statement, {
+          get(target, property) {
+            if (property === 'bind') {
+              return (...values: unknown[]) => {
+                bindCounts.push(values.length);
+                return target.bind(...values);
+              };
+            }
+            const value = Reflect.get(target, property);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      },
+      batch(statements: D1PreparedStatement[]) {
+        batches += 1;
+        return base.batch(statements);
+      },
+      exec(sql: string) {
+        return base.exec(sql);
+      },
+    } as D1Database;
+
+    const repeated = Array.from({ length: 20 }, () => ['run-a', 'run-b', 'run-c']).flat();
+    expect(await hasRunStartedAfter(tracked, repeated, '2026-11-20T00:00:00.000Z')).toBe(false);
+    expect(batches).toBe(1);
+    expect(bindCounts).toEqual([4]);
+
+    bindCounts.length = 0;
+    batches = 0;
+    const many = Array.from({ length: 120 }, (_, index) => `run-${index}`);
+    expect(await hasRunStartedAfter(tracked, many, '2026-11-20T00:00:00.000Z')).toBe(false);
+    expect(batches).toBe(1);
+    expect(bindCounts).toEqual([91, 31]);
+    expect(Math.max(...bindCounts)).toBeLessThanOrEqual(100);
   });
 
   it('names the reason when the serving set has no ready entry', async () => {

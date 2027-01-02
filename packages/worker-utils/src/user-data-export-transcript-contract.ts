@@ -7,7 +7,7 @@ export const USER_DATA_EXPORT_SESSION_TRANSCRIPT_NOT_FOUND_ERROR = 'session_tran
 const requestSchema = z.strictObject({
   sessionId: storedSessionIdSchema,
   kiloUserId: z.string().min(1).max(256),
-  organizationId: z.uuid().optional(),
+  organizationId: z.uuid().toLowerCase().optional(),
 });
 export { requestSchema as userDataExportSessionTranscriptRequestSchema };
 export type UserDataExportSessionTranscriptRequest = z.infer<typeof requestSchema>;

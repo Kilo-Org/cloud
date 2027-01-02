@@ -6,7 +6,7 @@ import {
   type CustomRouterEntryRef,
   type OwnerType,
 } from '@kilocode/auto-routing-contracts';
-import { and, eq, getTableColumns, inArray, lt, lte, not, or, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, lt, lte, not, or, sql, type SQL } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import {
   clientCaseGradingClaims,
@@ -282,7 +282,18 @@ type ClientCaseSuccessInput = {
 // One success rule for client cases: zero exit code, no timeout, and non-empty output.
 // Each field declares its value and SQL column once; both predicates are derived from the
 // same list so grading, upload guards, and read queries cannot drift apart.
-const CLIENT_CASE_SUCCESS_FIELDS = [
+type ClientCaseSuccessField = {
+  column:
+    | typeof clientCaseResults.exit_code
+    | typeof clientCaseResults.timed_out
+    | typeof clientCaseResults.output;
+  value: (row: ClientCaseSuccessInput) => number | string | null;
+  expected: number | string;
+  equals: boolean;
+  sqlPredicate?: () => SQL;
+};
+
+const CLIENT_CASE_SUCCESS_FIELDS: readonly ClientCaseSuccessField[] = [
   {
     column: clientCaseResults.exit_code,
     value: (row: ClientCaseSuccessInput) => row.exit_code,
@@ -300,6 +311,11 @@ const CLIENT_CASE_SUCCESS_FIELDS = [
     value: (row: ClientCaseSuccessInput) => row.output,
     expected: '',
     equals: false,
+    // octet_length() on a bare column reads the byte length from the record header,
+    // avoiding the overflow pages that comparing or scanning the full output text would
+    // require. length() cannot do this because it counts UTF-8 characters.
+    sqlPredicate: () =>
+      sql`(${clientCaseResults.output} IS NOT NULL AND octet_length(${clientCaseResults.output}) > 0)`,
   },
 ] as const;
 
@@ -310,9 +326,10 @@ export function clientCaseRan(row: ClientCaseSuccessInput): boolean {
 }
 
 export const clientCaseRanSql = sql`(${sql.join(
-  CLIENT_CASE_SUCCESS_FIELDS.map(
-    field =>
-      sql`(${field.column} IS NOT NULL AND ${field.column} ${field.equals ? sql`= ${field.expected}` : sql`<> ${field.expected}`})`
+  CLIENT_CASE_SUCCESS_FIELDS.map(field =>
+    field.sqlPredicate
+      ? field.sqlPredicate()
+      : sql`(${field.column} IS NOT NULL AND ${field.column} ${field.equals ? sql`= ${field.expected}` : sql`<> ${field.expected}`})`
   ),
   sql` AND `
 )})`;

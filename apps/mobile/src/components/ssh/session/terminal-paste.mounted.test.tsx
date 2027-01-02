@@ -90,20 +90,32 @@ afterEach(() => {
 });
 
 describe('useTerminalPaste', () => {
-  it('pastes a single-line clipboard text immediately without opening the confirmation sheet', async () => {
-    const renderer = await mount();
+  it.each([
+    ['plain', 'echo hello'],
+    ['tab', 'printf "a\tb"'],
+  ])(
+    'pastes a single-line clipboard text with %s immediately without opening the confirmation sheet',
+    async (_label, text) => {
+      const renderer = await mount();
 
-    await paste(renderer, 'echo hello');
+      await paste(renderer, text);
 
-    expect(state.pasteToShell).toHaveBeenCalledOnce();
-    expect(state.pasteToShell).toHaveBeenCalledWith(terminal, 'echo hello');
-    expect(sheet(renderer)).toBeUndefined();
-  });
+      expect(state.pasteToShell).toHaveBeenCalledOnce();
+      expect(state.pasteToShell).toHaveBeenCalledWith(terminal, text);
+      expect(sheet(renderer)).toBeUndefined();
+    }
+  );
 
   it.each([
     ['line feed', 'echo one\necho two'],
     ['carriage return', 'echo hello\r'],
     ['carriage return and line feed', 'echo one\r\necho two'],
+    ['control', '\u0003'],
+    ['delete', '\u007F'],
+    ['C1 control', '\u0085'],
+    ['line separator', '\u2028'],
+    ['paragraph separator', '\u2029'],
+    ['format character', '\u202E'],
   ])('holds clipboard text with a %s behind the confirmation sheet', async (_label, text) => {
     const renderer = await mount();
 

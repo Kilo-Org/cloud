@@ -323,6 +323,86 @@ export type GitLabForgeGrantCreate = (request: {
 /** The exact active primary credential an enrolment may bind under. */
 type GitLabPrimaryCredential = { id: string; version: number };
 
+/** The active OAuth credential row a GitLab connection may bind under. */
+export function activeGitLabOAuthCredentialWhere(integrationId: string) {
+  return and(
+    eq(platform_oauth_credentials.platform_integration_id, integrationId),
+    isNull(platform_oauth_credentials.revoked_at)
+  );
+}
+
+/** The active integration-level personal access token row a GitLab connection may bind under. */
+export function activeGitLabPatCredentialWhere(integrationId: string) {
+  return and(
+    eq(platform_access_token_credentials.platform_integration_id, integrationId),
+    isNull(platform_access_token_credentials.provider_resource_id),
+    eq(platform_access_token_credentials.provider_credential_type, 'personal_access_token')
+  );
+}
+
+/** The exact active primary credential of a GitLab connection, or null when there is none. */
+export type GitLabPrimaryCredentialSnapshot = {
+  credentialTable: 'pat' | 'oauth';
+  credentialId: string;
+  credentialVersion: number;
+  authorizedByUserId: string | null;
+  authorizedAt: string | null;
+};
+
+/**
+ * Reads the active primary credential of a GitLab connection: the active OAuth row for a
+ * non-PAT connection first, falling back to the integration-level personal access token row.
+ */
+export async function readActiveGitLabPrimaryCredential(
+  integrationId: string,
+  integrationType: string | null,
+  executor: typeof db | DrizzleTransaction = db
+): Promise<GitLabPrimaryCredentialSnapshot | null> {
+  if (integrationType !== 'pat') {
+    const [oauth] = await executor
+      .select({
+        id: platform_oauth_credentials.id,
+        version: platform_oauth_credentials.credential_version,
+        authorizedByUserId: platform_oauth_credentials.authorized_by_user_id,
+        createdAt: platform_oauth_credentials.created_at,
+      })
+      .from(platform_oauth_credentials)
+      .where(activeGitLabOAuthCredentialWhere(integrationId))
+      .limit(1);
+    if (oauth) {
+      return {
+        credentialTable: 'oauth',
+        credentialId: oauth.id,
+        credentialVersion: oauth.version,
+        authorizedByUserId: oauth.authorizedByUserId,
+        authorizedAt: oauth.createdAt,
+      };
+    }
+  }
+
+  const [pat] = await executor
+    .select({
+      id: platform_access_token_credentials.id,
+      version: platform_access_token_credentials.credential_version,
+      authorizedByUserId: platform_access_token_credentials.authorized_by_user_id,
+      providerVerifiedAt: platform_access_token_credentials.provider_verified_at,
+      createdAt: platform_access_token_credentials.created_at,
+    })
+    .from(platform_access_token_credentials)
+    .where(activeGitLabPatCredentialWhere(integrationId))
+    .limit(1);
+
+  return pat
+    ? {
+        credentialTable: 'pat',
+        credentialId: pat.id,
+        credentialVersion: pat.version,
+        authorizedByUserId: pat.authorizedByUserId,
+        authorizedAt: pat.providerVerifiedAt ?? pat.createdAt,
+      }
+    : null;
+}
+
 /** The active primary credential of a GitLab connection, or null when there is none. */
 async function readGitLabPrimaryCredential(
   executor: typeof db | DrizzleTransaction,
@@ -336,12 +416,7 @@ async function readGitLabPrimaryCredential(
         version: platform_oauth_credentials.credential_version,
       })
       .from(platform_oauth_credentials)
-      .where(
-        and(
-          eq(platform_oauth_credentials.platform_integration_id, integrationId),
-          isNull(platform_oauth_credentials.revoked_at)
-        )
-      )
+      .where(activeGitLabOAuthCredentialWhere(integrationId))
       .limit(1);
     return row ?? null;
   }
@@ -351,13 +426,7 @@ async function readGitLabPrimaryCredential(
       version: platform_access_token_credentials.credential_version,
     })
     .from(platform_access_token_credentials)
-    .where(
-      and(
-        eq(platform_access_token_credentials.platform_integration_id, integrationId),
-        isNull(platform_access_token_credentials.provider_resource_id),
-        eq(platform_access_token_credentials.provider_credential_type, 'personal_access_token')
-      )
-    )
+    .where(activeGitLabPatCredentialWhere(integrationId))
     .limit(1);
   return row ?? null;
 }

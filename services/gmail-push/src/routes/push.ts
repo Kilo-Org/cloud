@@ -1,5 +1,8 @@
 import { Hono } from 'hono';
-import { STS_KILOCLAW_PLATFORM_GMAIL_OIDC_READ } from '@kilocode/sts-contracts';
+import {
+  STS_KILOCLAW_PLATFORM_GMAIL_OIDC_READ,
+  requireWorkerEnvironment,
+} from '@kilocode/sts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import { z } from 'zod';
@@ -11,6 +14,7 @@ import {
   kiloclawPlatformCredential,
   type PlatformCredential,
 } from '../platform-auth';
+import { gmailOidcEmailCache, gmailOidcEmailCacheKey } from './gmail-oidc-email-cache';
 
 const PubSubMessageIdSchema = z.looseObject({
   message: z.looseObject({
@@ -59,51 +63,77 @@ pushRoute.post('/user/:userId', async c => {
     return c.json({ ok: true }, 200);
   }
 
+  // Validate the worker environment before consulting the cache so a hit never bypasses the
+  // environment check the credential path performs.
+  const workerEnvironment = requireWorkerEnvironment(c.env.WORKER_ENV);
+  const cacheKey = gmailOidcEmailCacheKey(userId, c.env.OIDC_AUDIENCE_BASE, workerEnvironment);
+
   // Look up the expected OIDC service account email for this user.
   // This prevents cross-project forgery: an attacker with their own GCP project
   // can get Google-signed tokens with a matching audience, but not with the
   // victim's service account email.
-  let credential: PlatformCredential;
-  try {
-    credential = await kiloclawPlatformCredential(
-      c.env,
-      STS_KILOCLAW_PLATFORM_GMAIL_OIDC_READ,
-      honoExecutionCtx(c)
-    );
-  } catch (error) {
-    if (error instanceof PlatformCredentialError) {
-      console.error(
-        `[gmail-push] Platform credential unavailable for user ${userId}: ${error.reason}`,
-        traceLogFields(trace)
-      );
-      return c.json({ ok: false }, 503);
-    }
-    throw error;
-  }
-  const emailRes = await c.env.KILOCLAW.fetch(
-    new Request(
-      `https://kiloclaw/api/platform/gmail-oidc-email?userId=${encodeURIComponent(userId)}`,
-      { headers: { [credential.header]: credential.value, ...traceHeaders(trace) } }
-    )
-  );
   let gmailPushOidcEmail: string | null;
-  if (!emailRes.ok) {
-    console.error(
-      `[gmail-push] OIDC email lookup failed for user ${userId}: ${emailRes.status}`,
-      traceLogFields(trace)
-    );
-    gmailPushOidcEmail = null;
+  const cachedEmail = gmailOidcEmailCache.get(cacheKey);
+  if (cachedEmail !== undefined && cachedEmail === oidcResult.email) {
+    gmailPushOidcEmail = cachedEmail;
   } else {
-    ({ gmailPushOidcEmail } = await emailRes.json<{
-      gmailPushOidcEmail: string | null;
-    }>());
-    if (!gmailPushOidcEmail) {
-      // User has disconnected Gmail — acknowledge so Pub/Sub stops retrying.
-      // The watch will expire on its own; no point building a retry backlog.
-      console.warn(
-        `[gmail-push] No OIDC email configured for user ${userId}, acking stale delivery`,
-        traceLogFields(trace)
+    if (cachedEmail !== undefined) {
+      // The verified token is for a different email, so the cached authorization is stale.
+      gmailOidcEmailCache.invalidate(cacheKey);
+    }
+    const lookup = gmailOidcEmailCache.beginLookup(cacheKey);
+    try {
+      let credential: PlatformCredential;
+      try {
+        credential = await kiloclawPlatformCredential(
+          c.env,
+          STS_KILOCLAW_PLATFORM_GMAIL_OIDC_READ,
+          honoExecutionCtx(c)
+        );
+      } catch (error) {
+        gmailOidcEmailCache.abandonLookup(cacheKey, lookup);
+        if (error instanceof PlatformCredentialError) {
+          console.error(
+            `[gmail-push] Platform credential unavailable for user ${userId}: ${error.reason}`,
+            traceLogFields(trace)
+          );
+          return c.json({ ok: false }, 503);
+        }
+        throw error;
+      }
+      const emailRes = await c.env.KILOCLAW.fetch(
+        new Request(
+          `https://kiloclaw/api/platform/gmail-oidc-email?userId=${encodeURIComponent(userId)}`,
+          { headers: { [credential.header]: credential.value, ...traceHeaders(trace) } }
+        )
       );
+      if (!emailRes.ok) {
+        console.error(
+          `[gmail-push] OIDC email lookup failed for user ${userId}: ${emailRes.status}`,
+          traceLogFields(trace)
+        );
+        gmailPushOidcEmail = null;
+      } else {
+        ({ gmailPushOidcEmail } = await emailRes.json<{
+          gmailPushOidcEmail: string | null;
+        }>());
+        if (!gmailPushOidcEmail) {
+          // User has disconnected Gmail — acknowledge so Pub/Sub stops retrying.
+          // The watch will expire on its own; no point building a retry backlog.
+          console.warn(
+            `[gmail-push] No OIDC email configured for user ${userId}, acking stale delivery`,
+            traceLogFields(trace)
+          );
+        }
+      }
+      if (gmailPushOidcEmail && oidcResult.email === gmailPushOidcEmail) {
+        gmailOidcEmailCache.commitLookup(cacheKey, lookup, gmailPushOidcEmail);
+      } else {
+        gmailOidcEmailCache.abandonLookup(cacheKey, lookup);
+      }
+    } catch (error) {
+      gmailOidcEmailCache.abandonLookup(cacheKey, lookup);
+      throw error;
     }
   }
 

@@ -735,6 +735,68 @@ describe('attribution write batching and indexes', () => {
     expect(debugPlan).toContain('idx_target_created_id');
     expect(debugPlan.toUpperCase()).not.toContain('TEMP B-TREE');
   });
+
+  it('adds the lines_added attribution line-number index and avoids sorting joined lines', async () => {
+    const { ready, database } = openTracker();
+    await ready;
+
+    const lineIndexNames = (
+      database
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'lines_added'")
+        .all() as { name: string }[]
+    ).map(row => row.name);
+
+    expect(lineIndexNames).toEqual(
+      expect.arrayContaining(['idx_hash_added', 'idx_attribution_added_line_number'])
+    );
+    expect(lineIndexNames).not.toContain('idx_attribution_added');
+
+    const eventsPlan = (
+      database
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT attributions_metadata.id, attributions_metadata.task_id, lines_added.line_hash
+           FROM attributions_metadata
+           LEFT JOIN lines_added
+             ON lines_added.attributions_metadata_id = attributions_metadata.id
+           WHERE attributions_metadata.status = 'accepted'
+             AND attributions_metadata.organization_id = ?
+             AND attributions_metadata.project_id = ?
+             AND attributions_metadata.file_path = ?
+             AND attributions_metadata.branch GLOB ?
+           ORDER BY attributions_metadata.created_at DESC,
+                    attributions_metadata.id DESC,
+                    lines_added.line_number
+           LIMIT ?`
+        )
+        .all(ORG, TARGET_A.project_id, TARGET_A.file_path, '*', MAX_ATTRIBUTION_EVENT_ROWS + 1) as {
+        detail: string;
+      }[]
+    )
+      .map(row => row.detail)
+      .join('\n');
+
+    expect(eventsPlan).toContain('idx_target_status_created_id');
+    expect(eventsPlan).toContain('idx_attribution_added_line_number');
+    expect(eventsPlan.toUpperCase()).not.toContain('TEMP B-TREE');
+
+    const debugLinesPlan = (
+      database
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT id, attributions_metadata_id, line_number, line_hash
+           FROM lines_added
+           WHERE attributions_metadata_id IN (?, ?)
+           ORDER BY attributions_metadata_id, line_number`
+        )
+        .all(1, 2) as { detail: string }[]
+    )
+      .map(row => row.detail)
+      .join('\n');
+
+    expect(debugLinesPlan).toContain('idx_attribution_added_line_number');
+    expect(debugLinesPlan.toUpperCase()).not.toContain('TEMP B-TREE');
+  });
 });
 
 describe('attribution event read bound', () => {

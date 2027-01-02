@@ -59,7 +59,7 @@ export async function pageSlack(
       timeoutMs,
       'Slack page',
       async response => {
-        await response.body?.cancel();
+        await response.body?.cancel().catch(() => undefined);
         if (!response.ok) {
           logPageFailure({ reason: 'http_status', status: response.status });
         }

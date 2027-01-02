@@ -3823,22 +3823,11 @@ export async function runApiSmoke(options: ApiSmokeOptions): Promise<void> {
     aUserId: string;
     bUserId: string;
     xFeatureTaskId: string;
-    xFeatureTaskVersion: number;
-    xFeaturePrdId: string;
-    xFeaturePrdCurrentRevisionId: string;
     xFeatureContractId: string;
     xFeatureContractCurrentRevisionId: string;
-    xFeaturePublicationId: string;
-    xFeatureHandoffId: string;
-    xFeatureQuestionId: string;
-    xFeatureContextLinkId: string;
-    xFeatureMessageIds: string[];
     xQuickTaskId: string;
     xQuickTaskVersion: number;
-    xQuickTaskV1RevisionId: string;
     xQuickTaskPromptV2: string;
-    xQuickTaskMessageAId: string;
-    xQuickTaskMessageBId: string;
     yConfigId: string;
     yTaskId: string;
     bPersonalConfigId: string;
@@ -4218,22 +4207,11 @@ export async function runApiSmoke(options: ApiSmokeOptions): Promise<void> {
         aUserId,
         bUserId,
         xFeatureTaskId: taskSummary.id,
-        xFeatureTaskVersion: taskVersion,
-        xFeaturePrdId: prd.id,
-        xFeaturePrdCurrentRevisionId: prdV2.currentRevision.id,
         xFeatureContractId: contract.id,
         xFeatureContractCurrentRevisionId: contractV2.currentRevision.id,
-        xFeaturePublicationId: publication.id,
-        xFeatureHandoffId: handoff.id,
-        xFeatureQuestionId: question.id,
-        xFeatureContextLinkId: contextLink.id,
-        xFeatureMessageIds: [question.id, reply.id, update.id],
         xQuickTaskId: '',
         xQuickTaskVersion: 0,
-        xQuickTaskV1RevisionId: '',
         xQuickTaskPromptV2: '',
-        xQuickTaskMessageAId: '',
-        xQuickTaskMessageBId: '',
         yConfigId: '',
         yTaskId: '',
         bPersonalConfigId: '',
@@ -4320,7 +4298,6 @@ export async function runApiSmoke(options: ApiSmokeOptions): Promise<void> {
       );
       org.xQuickTaskId = created.id;
       org.xQuickTaskVersion = revised.version;
-      org.xQuickTaskV1RevisionId = created.currentRevisionId;
       org.xQuickTaskPromptV2 = promptV2;
       return {
         value: undefined,
@@ -4600,8 +4577,6 @@ export async function runApiSmoke(options: ApiSmokeOptions): Promise<void> {
       );
       runner.addCleanup('a-x', 'message', messageA.id, 'x shared-key message A');
       runner.addCleanup('a-x', 'message', messageB.id, 'x shared-key message B');
-      org.xQuickTaskMessageAId = messageA.id;
-      org.xQuickTaskMessageBId = messageB.id;
 
       const sharedScopeKey = newKey('scope-shared-message');
       const personalScopeMessage = await postIdempotent<MessageSummary>(

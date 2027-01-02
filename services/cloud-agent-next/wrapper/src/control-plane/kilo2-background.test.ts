@@ -122,7 +122,7 @@ test('resolves multi-page listings and a 32-hop chain without per-session reads'
       const url = new URL(path, 'https://example.test');
       expect(url.pathname).toBe('/api/session');
       expect(url.searchParams.get('limit')).toBe('100');
-      expect(url.searchParams.get('directory')).toBe('/workspace/app');
+      expect(url.searchParams.get('location[directory]')).toBe('/workspace/app');
       const cursor = url.searchParams.get('cursor');
       const start = cursor ? Number(cursor.slice(4)) : 0;
       listRequests.push(cursor ?? 'first');
@@ -169,7 +169,7 @@ test('resolves multi-page listings and a 32-hop chain without per-session reads'
   ]);
   expect(result.waits).toEqual([{ sessionID: chain.at(-1)!, kind: 'question' }]);
   expect(listRequests).toEqual(['first', 'cur:100', 'cur:200']);
-  expect(sessionReads).toEqual(['ses_root']);
+  expect(sessionReads).toEqual(['ses_root', 'ses_sibling']);
 });
 
 test('bounds prefetched listing pages and falls back for sessions beyond the listing', async () => {
@@ -339,7 +339,9 @@ test('stops on a repeated cursor and enforces directory isolation for prefetched
   const listRequests: string[] = [];
   const api: Kilo2Api = {
     request: async path => {
-      const cursor = new URL(path, 'https://example.test').searchParams.get('cursor');
+      const params = new URL(path, 'https://example.test').searchParams;
+      expect(params.get('location[directory]')).toBe('/workspace/app');
+      const cursor = params.get('cursor');
       listRequests.push(cursor ?? 'first');
       if (!cursor) return { data: [sessionRecord('ses_a', 'ses_root')], cursor: { next: 'same' } };
       return {
@@ -358,6 +360,7 @@ test('stops on a repeated cursor and enforces directory isolation for prefetched
       const id = path.split('/').at(-1) ?? '';
       sessionReads.push(id);
       if (id === 'ses_root') return sessionRecord(id);
+      if (id === 'ses_other') return sessionRecord(id, 'ses_root', '/workspace/other');
       throw new Error(`Unexpected session ${id}`);
     },
   };
@@ -370,7 +373,7 @@ test('stops on a repeated cursor and enforces directory isolation for prefetched
   expect(result.jobs.map(job => job.id)).toEqual(['job_a', 'job_b']);
   expect(result.sessions.map(session => session.id)).toEqual(['ses_root', 'ses_a', 'ses_b']);
   expect(listRequests).toEqual(['first', 'same']);
-  expect(sessionReads).toEqual(['ses_root']);
+  expect(sessionReads).toEqual(['ses_root', 'ses_other']);
 });
 
 test('falls back to deduplicated session reads on listing failure and preserves wait order', async () => {

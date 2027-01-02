@@ -4,8 +4,8 @@ import {
   backgroundJobSchema,
   backgroundActivityInventorySchema,
 } from '../../../src/shared/background-activity.js';
-import { kilo2SessionSchema, type Kilo2Api } from './kilo2-api.js';
-import { createKilo2Reads, kilo2LocationQuery } from './kilo2-reads.js';
+import type { Kilo2Api } from './kilo2-api.js';
+import { createKilo2Reads, kilo2LocationQuery, kilo2SessionPageSchema } from './kilo2-reads.js';
 
 const LIMIT = BACKGROUND_ACTIVITY_INVENTORY_LIMIT;
 const MAX_OWNERSHIP_DEPTH = 32;
@@ -14,10 +14,6 @@ const SESSION_LIST_PAGE_SIZE = 100;
 const MAX_SESSION_LIST_PAGES = 3;
 const SESSION_LIST_TTL_MS = 5_000;
 const shellListSchema = z.array(z.object({ id: z.string(), status: z.string() }));
-const sessionListPageSchema = z.object({
-  data: z.array(kilo2SessionSchema),
-  cursor: z.object({ next: z.string().nullish() }),
-});
 
 export async function readKilo2BackgroundActivity(
   api: Kilo2Api,
@@ -94,14 +90,14 @@ export async function readKilo2BackgroundActivity(
       for (let pageIndex = 0; pageIndex < MAX_SESSION_LIST_PAGES; pageIndex++) {
         const query = new URLSearchParams({
           limit: String(SESSION_LIST_PAGE_SIZE),
-          directory,
           ...(cursor ? { cursor } : {}),
         });
-        const page = sessionListPageSchema.parse(
-          await api.request(`/api/session?${query}`, { signal })
+        const page = kilo2SessionPageSchema.parse(
+          await api.request(`/api/session?${query}&${kilo2LocationQuery(directory)}`, { signal })
         );
         signal.throwIfAborted();
-        for (const info of page.data.slice(0, SESSION_LIST_PAGE_SIZE)) {
+        const rows = page.data.filter(info => info.location.directory === directory);
+        for (const info of rows.slice(0, SESSION_LIST_PAGE_SIZE)) {
           if (!prefetchedSessions.has(info.id)) prefetchedSessions.set(info.id, info);
         }
         cursor = page.cursor.next ?? undefined;

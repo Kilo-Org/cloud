@@ -865,16 +865,32 @@ test('light rows reserve descending first-fit-decreasing lanes for unsorted weig
         );
       }
     }
-    return packed.length;
+    const lanes = packed
+      .flatMap(bin => {
+        const byLane = [0, 1].map(lane =>
+          bin.members
+            .filter(m => m.lane === lane)
+            .map(m => m.name)
+            .sort()
+        );
+        return byLane.filter(lane => lane.length > 0);
+      })
+      .sort((a, b) => a.join(',').localeCompare(b.join(',')));
+    return { bins: packed.length, lanes };
   };
 
-  assert.equal(build([6, 6, 6, 6, 6, 16, 16, 16, 16, 16]), 3);
+  assert.equal(build([6, 6, 6, 6, 6, 16, 16, 16, 16, 16]).bins, 3);
   // Ascending first-fit would allocate 5 lanes (3 light bins) here, while
   // descending first-fit-decreasing needs 4 lanes (2 light bins).
-  assert.equal(build([1, 1, 5, 6, 8, 9, 10, 10, 14, 14]), 2);
+  assert.equal(build([1, 1, 5, 6, 8, 9, 10, 10, 14, 14]).bins, 2);
   // A lightest-lane-first pick loads 18+3 and 19+2, then overflows the last
   // 2s row onto a 21s lane; first-fit-decreasing pairs 19+3 and 18+2+2.
-  assert.equal(build([2, 2, 3, 18, 19]), 1);
+  const fragmented = build([2, 2, 3, 18, 19]);
+  assert.equal(fragmented.bins, 1);
+  assert.deepEqual(fragmented.lanes, [
+    ['ws-unsorted-1', 'ws-unsorted-2', 'ws-unsorted-4'],
+    ['ws-unsorted-3', 'ws-unsorted-5'],
+  ]);
 });
 
 test('missing duplicate and malformed members fail planning', () => {

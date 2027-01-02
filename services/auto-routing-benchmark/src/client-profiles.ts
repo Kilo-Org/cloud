@@ -21,6 +21,20 @@ import { SummaryGroup } from './summary-stats';
 
 export type ClientProfileRow = typeof clientProfiles.$inferSelect;
 export type ClientCaseResultRow = typeof clientCaseResults.$inferSelect;
+export type ClientProfileStatusRow = Pick<
+  ClientProfileRow,
+  | 'id'
+  | 'entry_kind'
+  | 'provider'
+  | 'model'
+  | 'variant'
+  | 'engine_identity'
+  | 'repetitions'
+  | 'status'
+  | 'failure_reason'
+  | 'results'
+  | 'updated_at'
+>;
 
 export type ClientProfileOwner = { ownerType: OwnerType; ownerId: string };
 
@@ -50,7 +64,9 @@ export function clientProfileEntry(
     : { kind: 'gateway', model: row.model };
 }
 
-export function clientProfilePairKey(row: ClientProfileRow): string {
+export function clientProfilePairKey(
+  row: Pick<ClientProfileRow, 'entry_kind' | 'provider' | 'model' | 'variant'>
+): string {
   return clientPairKey(clientProfileEntry(row), variantFromStorage(row.variant));
 }
 
@@ -218,10 +234,10 @@ export async function materializeOwnerClientProfiles(
   return materializeClientProfiles(db, rows, dirty);
 }
 
-export function groupClientProfilesByPair(
-  rows: readonly ClientProfileRow[]
-): Map<string, ClientProfileRow[]> {
-  const byPair = new Map<string, ClientProfileRow[]>();
+export function groupClientProfilesByPair<
+  T extends Pick<ClientProfileRow, 'entry_kind' | 'provider' | 'model' | 'variant'>,
+>(rows: readonly T[]): Map<string, T[]> {
+  const byPair = new Map<string, T[]>();
   for (const row of rows) {
     const key = clientProfilePairKey(row);
     const list = byPair.get(key);
@@ -345,6 +361,88 @@ export const clientCaseRanSql = sql`(${sql.join(
   ),
   sql` AND `
 )})`;
+
+const clientProfileStatusColumns = {
+  id: clientProfiles.id,
+  entry_kind: clientProfiles.entry_kind,
+  provider: clientProfiles.provider,
+  model: clientProfiles.model,
+  variant: clientProfiles.variant,
+  engine_identity: clientProfiles.engine_identity,
+  repetitions: clientProfiles.repetitions,
+  status: clientProfiles.status,
+  failure_reason: clientProfiles.failure_reason,
+  results: clientProfiles.results,
+  updated_at: clientProfiles.updated_at,
+};
+
+type DirtyClientProfileAggregate = { results: number; hasSuccess: boolean };
+
+async function readDirtyClientProfileAggregates(
+  db: D1Database,
+  profileIds: readonly string[]
+): Promise<Map<string, DirtyClientProfileAggregate>> {
+  const aggregates = new Map<string, DirtyClientProfileAggregate>();
+  if (profileIds.length === 0) return aggregates;
+  const orm = drizzle(db);
+  for (let offset = 0; offset < profileIds.length; offset += ID_BATCH_SIZE) {
+    const rows = await orm
+      .select({
+        profileId: clientCaseResults.profile_id,
+        results: sql<number>`count(*)`.mapWith(Number),
+        hasSuccess: sql<boolean>`max(case when ${clientCaseRanSql} then 1 else 0 end)`.mapWith(
+          Boolean
+        ),
+      })
+      .from(clientCaseResults)
+      .where(
+        inArray(clientCaseResults.profile_id, profileIds.slice(offset, offset + ID_BATCH_SIZE))
+      )
+      .groupBy(clientCaseResults.profile_id);
+    for (const row of rows) {
+      aggregates.set(row.profileId, {
+        results: row.results,
+        hasSuccess: row.hasSuccess,
+      });
+    }
+  }
+  return aggregates;
+}
+
+/**
+ * Read-only status listing: narrow profile projection with dirty-profile rollup state derived
+ * from one bounded grouped aggregate over the profile's stored cases. Clean rows keep their
+ * stored status fields and skip the child-case aggregate entirely.
+ */
+export async function listOwnerClientProfileStatuses(
+  db: D1Database,
+  owner: ClientProfileOwner,
+  router: AutoRouter
+): Promise<ClientProfileStatusRow[]> {
+  const selected = await drizzle(db)
+    .select({ ...clientProfileStatusColumns, dirty: clientProfileIsDirty })
+    .from(clientProfiles)
+    .where(ownerClientProfileWhere(owner, router));
+  const dirtyIds = selected.filter(row => row.dirty).map(row => row.id);
+  const aggregates = await readDirtyClientProfileAggregates(db, dirtyIds);
+  const plannedPerRepetition = clientEvalCaseCountForRouter(router, CLIENT_EVAL_REVISION);
+  return selected.map(({ dirty: isDirty, ...row }) => {
+    if (!isDirty) return row;
+    const aggregate = aggregates.get(row.id);
+    const results = aggregate?.results ?? 0;
+    const status: ClientProfileStatus = aggregate?.hasSuccess
+      ? 'ready'
+      : results >= plannedPerRepetition * row.repetitions
+        ? 'failed'
+        : 'pending';
+    return {
+      ...row,
+      status,
+      failure_reason: status === 'failed' ? CLIENT_PROFILE_ALL_FAILED_REASON : null,
+      results,
+    };
+  });
+}
 
 export type StoredClientCase = {
   score: number;

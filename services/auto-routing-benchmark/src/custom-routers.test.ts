@@ -27,6 +27,8 @@ import {
   resolveCustomRouterEntries,
 } from './custom-routers';
 import { DECIDER_CASES } from './datasets/decider-cases';
+import { CLIENT_PROFILE_ALL_FAILED_REASON } from './client-profiles';
+import { CLIENT_EVAL_REVISION, clientEvalCaseCountForRouter } from './measurement-revision';
 import { BenchmarkModelCatalogSchema } from './platform-models';
 import { computeEngineIdentity } from './run';
 import { countCurrentProfilesByStatus, listCurrentPlatformProfileStatuses } from './db';
@@ -355,6 +357,85 @@ describe('custom router tables and statuses (real SQLite)', () => {
       results: 1,
       p50_latency_ms: 900,
     });
+  });
+
+  it('reports dirty client profile statuses from the grouped case aggregate in single and batch lookups', async () => {
+    const planned = clientEvalCaseCountForRouter('efficient', CLIENT_EVAL_REVISION) * 3;
+    const insertDirtyProfile = (id: string, ownerId: string, total: number, succeeded: boolean) => {
+      sqlite
+        .prepare(
+          `INSERT INTO client_profiles (id, owner_type, owner_id, router, entry_kind, provider,
+            model, variant, engine_identity, repetitions, status, upload_seq, created_at, updated_at)
+           VALUES (?, 'user', ?, 'efficient', 'client', 'ollama', 'qwen3:32b', 'low', ?,
+             3, 'pending', 1, '2026-10-10', '2026-10-10')`
+        )
+        .run(id, ownerId, ENGINE);
+      for (let index = 0; index < total; index += 1) {
+        const ran = succeeded && index === 0;
+        sqlite
+          .prepare(
+            `INSERT INTO client_case_results (profile_id, case_id, rep, route_key, output,
+              cost_usd, duration_ms, exit_code, timed_out, score, grader_cost_usd, uploaded_at,
+              revision)
+             VALUES (?, ?, 0, ?, ?, 0, 900, ?, 0, 1, 0, '2026-10-10', 1)`
+          )
+          .run(id, `case-${index}`, ROUTE, ran ? 'answer' : '', ran ? 0 : 1);
+      }
+    };
+    insertDirtyProfile('dirty-ready', 'user-ready', 1, true);
+    insertDirtyProfile('dirty-failed', 'user-failed', planned, false);
+    insertDirtyProfile('dirty-pending', 'user-pending', 1, false);
+    const contexts: CustomRouterStatusRequest[] = [
+      { ...clientOnly, ownerId: 'user-ready' },
+      { ...clientOnly, ownerId: 'user-failed' },
+      { ...clientOnly, ownerId: 'user-pending' },
+    ];
+    const singles = [];
+    for (const context of contexts) {
+      singles.push(await lookupCustomRouterStatuses(db, CONFIG, context, source));
+    }
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+    const batch = await lookupCustomRouterStatusesBatch(db, contexts, configs, source);
+
+    expect(singles.map(status => status.entries[0]?.variants[0])).toMatchObject([
+      { status: 'ready', failureReason: null, availability: 'ready' },
+      {
+        status: 'failed',
+        failureReason: CLIENT_PROFILE_ALL_FAILED_REASON,
+        availability: 'unbenchmarked',
+      },
+      { status: 'pending', failureReason: null, availability: 'benchmarking' },
+    ]);
+    expect(batch).toEqual(singles.map(status => ({ ok: true, ...status })));
+    expect(
+      sqlite.prepare('SELECT status, results FROM client_profiles WHERE id = ?').get('dirty-ready')
+    ).toEqual({ status: 'pending', results: 0 });
+  });
+
+  it('skips the child-case aggregate query for clean client profiles', async () => {
+    clientProfile({ id: 'clean', accuracy: 0.9, updatedAt: '2026-10-10' });
+    const queries: string[] = [];
+    const capture = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            queries.push(sql);
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const status = await lookupCustomRouterStatuses(capture, CONFIG, clientOnly, source);
+
+    expect(status.entries[0]?.variants[0]).toMatchObject({
+      status: 'ready',
+      availability: 'ready',
+    });
+    expect(
+      queries.some(query => /client_case_results/i.test(query) && /group\s+by/i.test(query))
+    ).toBe(false);
   });
 
   it('uses the newest ready measurement among older engines', async () => {

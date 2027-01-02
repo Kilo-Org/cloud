@@ -37,9 +37,10 @@ import {
   getClientRoutingCaseResults,
   groupClientProfilesByPair,
   isCurrentClientProfile,
-  listOwnerClientProfilesWithRollups,
+  listOwnerClientProfileStatuses,
   materializeOwnerClientProfiles,
   type ClientProfileRow,
+  type ClientProfileStatusRow,
 } from './client-profiles';
 import caseComplexity from './datasets/case-complexity.json';
 import {
@@ -326,11 +327,11 @@ export function newestReadyMeasurement<T extends { status: string }>(
 
 const platformMeasuredAt = (row: Pick<ProfileRow, 'completed_at' | 'updated_at'>) =>
   row.completed_at ?? row.updated_at;
-const clientMeasuredAt = (row: ClientProfileRow) => row.updated_at;
+const clientMeasuredAt = (row: Pick<ClientProfileStatusRow, 'updated_at'>) => row.updated_at;
 
 function clientProfileComplete(router: AutoRouter, repetitions: number) {
   const planned = clientEvalCaseCountForRouter(router, CLIENT_EVAL_REVISION) * repetitions;
-  return (row: ClientProfileRow) => row.results >= planned;
+  return (row: Pick<ClientProfileStatusRow, 'results'>) => row.results >= planned;
 }
 
 // Client pricing is per million tokens; absent pricing means $0 (ADR 0005).
@@ -818,7 +819,9 @@ type MeasurementRow = { status: MeasuredStatus | 'unavailable'; failure_reason: 
  * row's own columns: one recorded attempt at its last update, always retryable on a fresh
  * confirmation.
  */
-function clientRowProfileState(row: ClientProfileRow): ProfileState {
+function clientRowProfileState(
+  row: Pick<ClientProfileStatusRow, 'updated_at' | 'failure_reason'>
+): ProfileState {
   const lastFailedAt = row.updated_at;
   return {
     kind: 'retryable_failure',
@@ -949,10 +952,10 @@ export async function lookupCustomRouterStatuses(
       groupPlatformRows
     ),
     resolved.some(entry => entry.measuredBy === 'client')
-      ? listOwnerClientProfilesWithRollups(db, context, context.baseRouter).then(
+      ? listOwnerClientProfileStatuses(db, context, context.baseRouter).then(
           groupClientProfilesByPair
         )
-      : Promise.resolve(new Map<string, ClientProfileRow[]>()),
+      : Promise.resolve(new Map<string, ClientProfileStatusRow[]>()),
     listPaidRequestedPairs(db, {
       ownerType: context.ownerType,
       ownerId: context.ownerId,
@@ -990,7 +993,7 @@ type CustomRouterStatusMeasurements = {
   resolved: readonly ResolvedCustomRouterEntry[];
   catalogIndex: BenchmarkModelCatalogIndex | null;
   platformRows: ReadonlyMap<string, ProfileRow[]>;
-  clientRows: ReadonlyMap<string, ClientProfileRow[]>;
+  clientRows: ReadonlyMap<string, ClientProfileStatusRow[]>;
   cutoverAt: string | null;
   paidRequestedPairs: ReadonlySet<string>;
   legacy: ReadonlyMap<string, { target: string | null; ambiguous: boolean }>;
@@ -1346,10 +1349,10 @@ export async function lookupCustomRouterStatusesBatch(
         try {
           const [clientRows, paidRequestedPairs, legacy, benchmarkSummaries] = await Promise.all([
             needClientRows
-              ? listOwnerClientProfilesWithRollups(db, group.representative, baseRouter).then(
+              ? listOwnerClientProfileStatuses(db, group.representative, baseRouter).then(
                   groupClientProfilesByPair
                 )
-              : Promise.resolve(new Map<string, ClientProfileRow[]>()),
+              : Promise.resolve(new Map<string, ClientProfileStatusRow[]>()),
             listPaidRequestedPairs(db, {
               ownerType: group.ownerType,
               ownerId: group.ownerId,

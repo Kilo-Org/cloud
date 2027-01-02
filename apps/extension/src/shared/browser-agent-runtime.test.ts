@@ -948,7 +948,12 @@ describe('agent browser calls', () => {
       toolName: 'browser_console_messages',
     });
 
-    expect(consoleOutcome.kind).toBe('result');
+    const { result: consoleResult } = expectResult(
+      consoleOutcome,
+      `expected console output: ${JSON.stringify(consoleOutcome)}`
+    );
+
+    expect(String(consoleResult.value)).not.toContain('secret from frame');
   });
 
   it('reports origin_changed when a navigation redirects to another origin', async () => {

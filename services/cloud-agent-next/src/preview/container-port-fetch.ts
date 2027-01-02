@@ -1,6 +1,6 @@
 import { stripPreviewMarkerHeaders } from '../shared/preview-headers.js';
 import { isValidPreviewPort } from './host.js';
-import { previewUpstreamHost, previewUpstreamUrl } from './upstream.js';
+import { previewUpstreamHost, previewUpstreamUrl } from '../shared/preview-upstream.js';
 import {
   bridgeSockets,
   gateResponseBody,

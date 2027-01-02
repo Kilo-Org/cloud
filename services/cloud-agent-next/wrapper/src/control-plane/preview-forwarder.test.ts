@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import net from 'node:net';
-import { createPreviewForwarder, type PreviewHttpRequest } from './preview-forwarder.js';
+import {
+  createPreviewForwarder,
+  upstreamHeaders,
+  type PreviewHttpRequest,
+} from './preview-forwarder.js';
 
 const originalFetch = globalThis.fetch;
+const LOOPBACK_HOSTNAME = 'localhost';
 const PORT = 43123;
 
 function asFetch(
@@ -64,6 +69,23 @@ describe('preview forwarder listener probe', () => {
       }
     }
   );
+});
+
+describe('preview forwarder upstream headers', () => {
+  it('sets the loopback host and rewrites an existing origin', () => {
+    const headers = upstreamHeaders(
+      new Headers({ host: 'preview.example', origin: 'https://preview.example' }),
+      PORT
+    );
+    expect(headers.get('host')).toBe(`${LOOPBACK_HOSTNAME}:${PORT}`);
+    expect(headers.get('origin')).toBe(`http://${LOOPBACK_HOSTNAME}:${PORT}`);
+  });
+
+  it('preserves an absent origin', () => {
+    const headers = upstreamHeaders(new Headers({ host: 'preview.example' }), PORT);
+    expect(headers.get('host')).toBe(`${LOOPBACK_HOSTNAME}:${PORT}`);
+    expect(headers.get('origin')).toBeNull();
+  });
 });
 
 it('treats a loopback connect that closes without an error as not listening', async () => {

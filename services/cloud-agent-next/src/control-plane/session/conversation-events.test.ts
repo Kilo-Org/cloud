@@ -197,6 +197,7 @@ it('snapshot materialized filters include every current session and message upda
       'autocommit_completed',
     ])
   );
+  expect(removalTypes).toEqual(expect.arrayContaining(['message.removed', 'message.part.removed']));
   expect(storedTypes('updates')).toEqual([...updateTypes].sort());
   expect(storedTypes('removals')).toEqual([...removalTypes].sort());
 });

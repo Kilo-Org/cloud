@@ -157,6 +157,7 @@ export const stopped = Effect.gen(function* () {
 
 /* The README's tools: the registry, the names a session may use, the rounds it
    runs on its own, and the question tool with an asker of the caller's own. */
+type City = { city: string };
 const weather: Tool = {
   definition: {
     name: 'weather',
@@ -167,7 +168,7 @@ const weather: Tool = {
       required: ['city'],
     },
   },
-  run: call => Effect.succeed(`It is raining in ${String(JSON.parse(call.arguments).city)}.`),
+  run: c => Effect.succeed(`It is raining in ${(JSON.parse(c.arguments) as City).city}.`),
 };
 
 export const withTools = Layer.merge(layers, Layer.succeed(ToolRegistry, { tools: [weather] }));

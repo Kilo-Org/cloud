@@ -1,4 +1,4 @@
-import { Duration, Effect, Fiber, type Scope, Stream } from 'effect';
+import { Effect, Fiber, type Duration, type Scope, Stream } from 'effect';
 import type { SessionHandle } from '../src/core/handle.js';
 import type { Continued } from '../src/core/queue.js';
 

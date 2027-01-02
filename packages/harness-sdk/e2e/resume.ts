@@ -15,6 +15,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Effect, Layer, Option, Stream } from 'effect';
 import { continueSession, type ResumeContext } from '../src/core/resume.js';
 import { openSession } from '../src/core/run.js';
+import { promptedOf } from '../src/core/compact.js';
 import { SessionStore } from '../src/core/storage.js';
 import type { Turn } from '../src/core/turn.js';
 import type { SessionHandle } from '../src/core/handle.js';
@@ -56,9 +57,7 @@ const say = (session: SessionHandle, text: string) =>
       if (event.kind === 'delta') {
         return { ...held, said: held.said + event.text };
       }
-      return event.kind === 'done'
-        ? { ...held, prompted: event.usage.inputTokens + event.usage.cacheReadTokens }
-        : held;
+      return event.kind === 'done' ? { ...held, prompted: promptedOf(event.usage) } : held;
     }
   );
 
@@ -100,16 +99,15 @@ for (const model of models) {
 
   /* The window this session is now measured against. Its own count fills it, so
      a reopened session that reads the count compacts before it asks anything. */
-  const tight = first.prompted;
   const roomy = first.prompted * 10;
 
-  const narrow = await windowed(tight, reopened(first.id));
+  const narrow = await windowed(first.prompted, reopened(first.id));
   const wide = await windowed(roomy, reopened(first.id));
 
   console.log('counted by the provider', first.prompted);
   console.log('read back from SQLite  ', first.stored);
   console.log('summaries after planting', first.summaries);
-  console.log(`\nreopened under a window of ${String(tight)}`);
+  console.log(`\nreopened under a window of ${String(first.prompted)}`);
   console.log('  summaries before the question', narrow.before, 'after', narrow.after);
   console.log('  recalled', JSON.stringify(narrow.said));
   console.log(`\nreopened under a window of ${String(roomy)}`);

@@ -4173,7 +4173,6 @@
       "lowBalanceBelow": "Менш за {{amount}}"
     },
     "kiloPass": {
-      "activating": "Актывацыя",
       "canceling": "Адмена",
       "couldNotLoadStatus": "Не ўдалося загрузіць статус",
       "creditProcessingDelayed": "Залічэнне крэдытаў затрымліваецца · аўтаматычная паўторная спроба",

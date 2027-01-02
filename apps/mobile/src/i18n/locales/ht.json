@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "Anba {{amount}}"
     },
     "kiloPass": {
-      "activating": "Ap aktive",
       "canceling": "Ap anile",
       "couldNotLoadStatus": "Nou pa t ka chaje estati a",
       "creditProcessingDelayed": "Tretman kredi yo anreta · ap eseye ankò otomatikman",

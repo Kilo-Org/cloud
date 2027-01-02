@@ -3965,7 +3965,6 @@
       "lowBalanceBelow": "{{amount}} အောက်"
     },
     "kiloPass": {
-      "activating": "အသက်ဝင်အောင် လုပ်ဆောင်နေသည်",
       "canceling": "ဖျက်သိမ်းနေသည်",
       "couldNotLoadStatus": "အခြေအနေကို ရယူ၍မရပါ",
       "creditProcessingDelayed": "ခရက်ဒစ်လုပ်ဆောင်မှု နှောင့်နှေးနေသည် · အလိုအလျောက် ထပ်ကြိုးစားနေသည်",

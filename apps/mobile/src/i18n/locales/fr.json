@@ -4092,7 +4092,6 @@
       "selectAllVisible": "Sélectionner tous les membres affichés"
     },
     "kiloPass": {
-      "activating": "Activation en cours",
       "canceling": "Résiliation en cours",
       "couldNotLoadStatus": "Impossible de charger le statut",
       "creditProcessingDelayed": "Traitement des crédits retardé · nouvelle tentative automatique",

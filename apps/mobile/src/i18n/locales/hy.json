@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "{{amount}}-ից ցածր"
     },
     "kiloPass": {
-      "activating": "Ակտիվացվում է",
       "canceling": "Չեղարկվում է",
       "couldNotLoadStatus": "Չհաջողվեց բեռնել կարգավիճակը",
       "creditProcessingDelayed": "Կրեդիտների մշակումը ուշանում է · ինքնաշխատ կրկնափորձ",

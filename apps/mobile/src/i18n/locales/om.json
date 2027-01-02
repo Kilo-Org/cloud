@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "{{amount}} gadi"
     },
     "kiloPass": {
-      "activating": "Hojii jalqabsiisaa jira",
       "canceling": "Dhaabaa jira",
       "couldNotLoadStatus": "Haala fe'uu hin danda'amne",
       "creditProcessingDelayed": "Adeemsi kiriiditii harkifateera · ofumaan deebi'ee yaalaa jira",

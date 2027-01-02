@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "Chini ya {{amount}}"
     },
     "kiloPass": {
-      "activating": "Inaamilisha",
       "canceling": "Inaghairi",
       "couldNotLoadStatus": "Imeshindikana kupakia hali",
       "creditProcessingDelayed": "Uchakataji wa salio umechelewa · inajaribu tena kiotomatiki",

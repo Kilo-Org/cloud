@@ -4100,7 +4100,6 @@
       "lowBalanceBelow": "Ispod {{amount}}"
     },
     "kiloPass": {
-      "activating": "Aktiviranje",
       "canceling": "Otkazivanje",
       "couldNotLoadStatus": "Učitavanje statusa nije uspelo",
       "creditProcessingDelayed": "Obrada kredita kasni · automatsko ponavljanje pokušaja",

@@ -3961,7 +3961,6 @@
       "lowBalanceBelow": "Di bawah {{amount}}"
     },
     "kiloPass": {
-      "activating": "Mengaktifkan",
       "canceling": "Membatalkan",
       "couldNotLoadStatus": "Tidak dapat memuatkan status",
       "creditProcessingDelayed": "Pemprosesan kredit tertunda · mencuba semula secara automatik",

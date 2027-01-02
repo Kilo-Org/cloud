@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "{{amount}}-এর নিচে"
     },
     "kiloPass": {
-      "activating": "সক্রিয় হচ্ছে",
       "canceling": "বাতিল হচ্ছে",
       "couldNotLoadStatus": "অবস্থা লোড করা যায়নি",
       "creditProcessingDelayed": "ক্রেডিট প্রক্রিয়াকরণে দেরি হচ্ছে · স্বয়ংক্রিয়ভাবে আবার চেষ্টা করা হচ্ছে",

@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "کەمتر لە {{amount}}"
     },
     "kiloPass": {
-      "activating": "چالاککردن",
       "canceling": "هەڵوەشاندنەوە",
       "couldNotLoadStatus": "نەتوانرا دۆخەکە بار بکرێت",
       "creditProcessingDelayed": "پرۆسەکردنی کرێدیت دواکەوتووە · هەوڵدانەوەی خۆکار",

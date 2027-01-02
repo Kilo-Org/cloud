@@ -3961,7 +3961,6 @@
       "lowBalanceBelow": "ក្រោម {{amount}}"
     },
     "kiloPass": {
-      "activating": "កំពុងធ្វើឱ្យសកម្ម",
       "canceling": "កំពុងលុបចោល",
       "couldNotLoadStatus": "មិនអាចផ្ទុកស្ថានភាពបានទេ",
       "creditProcessingDelayed": "ការដំណើរការឥណទានយឺតយ៉ាវ · កំពុងព្យាយាមម្តងទៀតដោយស្វ័យប្រវត្តិ",

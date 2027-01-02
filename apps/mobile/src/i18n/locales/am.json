@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "ከ{{amount}} በታች"
     },
     "kiloPass": {
-      "activating": "በማንቃት ላይ",
       "canceling": "በመሰረዝ ላይ",
       "couldNotLoadStatus": "ሁኔታውን መጫን አልተቻለም",
       "creditProcessingDelayed": "የክሬዲት ሂደቱ ዘግይቷል · በራስ ሰር እንደገና በመሞከር ላይ",

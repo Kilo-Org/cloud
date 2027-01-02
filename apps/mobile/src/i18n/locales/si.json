@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "{{amount}} ට පහළින්"
     },
     "kiloPass": {
-      "activating": "සක්‍රීය කරමින්",
       "canceling": "අවලංගු කරමින්",
       "couldNotLoadStatus": "තත්ත්වය පූරණය කළ නොහැකි විය",
       "creditProcessingDelayed": "ක්‍රෙඩිට් සැකසීම ප්‍රමාදයි · ස්වයංක්‍රීයව නැවත උත්සාහ කරමින්",

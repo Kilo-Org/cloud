@@ -4246,7 +4246,6 @@
       "lowBalanceBelow": "Taħt {{amount}}"
     },
     "kiloPass": {
-      "activating": "Qed jiġi attivat",
       "canceling": "Qed jiġi kkanċellat",
       "couldNotLoadStatus": "Ma setax jitgħabba l-istatus",
       "creditProcessingDelayed": "L-ipproċessar tal-krediti ttardja · qed jerġa' jipprova awtomatikament",

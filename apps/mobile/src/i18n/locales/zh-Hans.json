@@ -3951,7 +3951,6 @@
       "selectAllVisible": "选择所有已显示的成员"
     },
     "kiloPass": {
-      "activating": "正在激活",
       "canceling": "正在取消",
       "couldNotLoadStatus": "无法加载状态",
       "creditProcessingDelayed": "额度处理延迟 · 正在自动重试",

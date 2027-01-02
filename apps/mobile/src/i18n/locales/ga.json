@@ -4246,7 +4246,6 @@
       "lowBalanceBelow": "Faoi {{amount}}"
     },
     "kiloPass": {
-      "activating": "Ag gníomhachtú",
       "canceling": "Ag cealú",
       "couldNotLoadStatus": "Níorbh fhéidir stádas a lódáil",
       "creditProcessingDelayed": "Moill ar phróiseáil creidmheasa · ag triail arís go huathoibríoch",

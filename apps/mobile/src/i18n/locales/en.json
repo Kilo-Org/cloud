@@ -4150,7 +4150,6 @@
       "lowBalanceBelow": "Below {{amount}}"
     },
     "kiloPass": {
-      "activating": "Activating",
       "canceling": "Canceling",
       "couldNotLoadStatus": "Could not load status",
       "creditProcessingDelayed": "Credit processing delayed · retrying automatically",

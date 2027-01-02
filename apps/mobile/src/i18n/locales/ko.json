@@ -3950,7 +3950,6 @@
       "selectAllVisible": "표시된 모든 멤버 선택"
     },
     "kiloPass": {
-      "activating": "활성화 중",
       "canceling": "취소 중",
       "couldNotLoadStatus": "상태를 불러올 수 없습니다",
       "creditProcessingDelayed": "크레딧 처리 지연됨 · 자동으로 다시 시도 중",

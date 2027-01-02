@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "Mas mababa sa {{amount}}"
     },
     "kiloPass": {
-      "activating": "Ina-activate",
       "canceling": "Kinakansela",
       "couldNotLoadStatus": "Hindi ma-load ang status",
       "creditProcessingDelayed": "Naantala ang pagproseso ng kredito · awtomatikong sinusubukang muli",

@@ -4173,7 +4173,6 @@
       "lowBalanceBelow": "Mažiau nei {{amount}}"
     },
     "kiloPass": {
-      "activating": "Aktyvuojama",
       "canceling": "Atšaukiama",
       "couldNotLoadStatus": "Nepavyko įkelti būsenos",
       "creditProcessingDelayed": "Kreditų apdorojimas vėluoja · automatiškai bandoma dar kartą",

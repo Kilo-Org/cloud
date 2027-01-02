@@ -3953,7 +3953,6 @@
       "selectAllVisible": "選取所有顯示的成員"
     },
     "kiloPass": {
-      "activating": "啟用中",
       "canceling": "取消中",
       "couldNotLoadStatus": "無法載入狀態",
       "creditProcessingDelayed": "點數處理延遲 · 自動重試中",

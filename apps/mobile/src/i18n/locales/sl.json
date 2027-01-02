@@ -4173,7 +4173,6 @@
       "lowBalanceBelow": "Pod {{amount}}"
     },
     "kiloPass": {
-      "activating": "Aktiviranje",
       "canceling": "Preklic v teku",
       "couldNotLoadStatus": "Stanja ni bilo mogoče naložiti",
       "creditProcessingDelayed": "Obdelava kreditov zamuja · samodejni ponovni poskus",

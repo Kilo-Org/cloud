@@ -4100,7 +4100,6 @@
       "lowBalanceBelow": "Sub {{amount}}"
     },
     "kiloPass": {
-      "activating": "Se activează",
       "canceling": "Se anulează",
       "couldNotLoadStatus": "Starea nu a putut fi încărcată",
       "creditProcessingDelayed": "Procesarea creditelor întârzie · se reîncearcă automat",

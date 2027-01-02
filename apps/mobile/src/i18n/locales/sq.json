@@ -4027,7 +4027,6 @@
       "lowBalanceBelow": "Nën {{amount}}"
     },
     "kiloPass": {
-      "activating": "Duke u aktivizuar",
       "canceling": "Duke u anuluar",
       "couldNotLoadStatus": "Nuk u ngarkua statusi",
       "creditProcessingDelayed": "Përpunimi i krediteve është vonuar · po provohet përsëri automatikisht",

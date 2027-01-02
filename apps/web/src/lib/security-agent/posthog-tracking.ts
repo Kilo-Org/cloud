@@ -75,27 +75,6 @@ type SecurityAgentSyncEvent = BaseSecurityAgentEvent & {
   errors: number;
 };
 
-type SecurityAgentAnalysisStartedEvent = BaseSecurityAgentEvent & {
-  findingId: string;
-  model: string;
-  triageModel?: string;
-  analysisModel?: string;
-  analysisMode?: string;
-};
-
-type SecurityAgentAnalysisCompletedEvent = BaseSecurityAgentEvent & {
-  findingId: string;
-  model: string;
-  triageModel?: string;
-  analysisModel?: string;
-  triageOnly: boolean;
-  needsSandboxAnalysis?: boolean;
-  triageSuggestedAction?: string;
-  triageConfidence?: string;
-  isExploitable?: boolean | 'unknown';
-  durationMs: number;
-};
-
 type SecurityAgentFindingDismissedEvent = BaseSecurityAgentEvent & {
   findingId: string;
   reason: string;
@@ -110,14 +89,6 @@ type SecurityAgentAutoDismissEvent = BaseSecurityAgentEvent & {
   dismissed?: number;
   skipped?: number;
   errors?: number;
-};
-
-type SecurityAgentFullSyncEvent = {
-  distinctId: string;
-  configsProcessed: number;
-  totalSynced: number;
-  totalErrors: number;
-  durationMs: number;
 };
 
 type SecurityAgentUiInteractionEvent = BaseSecurityAgentEvent & {
@@ -218,42 +189,6 @@ export function trackSecurityAgentSync(properties: SecurityAgentSyncEvent): void
 }
 
 /**
- * Track security agent analysis started
- */
-export function trackSecurityAgentAnalysisStarted(
-  properties: SecurityAgentAnalysisStartedEvent
-): void {
-  captureSecurityAgentEvent(
-    'security_agent_analysis_started',
-    properties.distinctId,
-    {
-      ...properties,
-      feature: 'security-agent',
-      operation: 'start_analysis',
-    },
-    'posthog_security_agent_analysis_started'
-  );
-}
-
-/**
- * Track security agent analysis completed
- */
-export function trackSecurityAgentAnalysisCompleted(
-  properties: SecurityAgentAnalysisCompletedEvent
-): void {
-  captureSecurityAgentEvent(
-    'security_agent_analysis_completed',
-    properties.distinctId,
-    {
-      ...properties,
-      feature: 'security-agent',
-      operation: 'analysis_completed',
-    },
-    'posthog_security_agent_analysis_completed'
-  );
-}
-
-/**
  * Track security finding manually dismissed
  */
 export function trackSecurityAgentFindingDismissed(
@@ -284,21 +219,5 @@ export function trackSecurityAgentAutoDismiss(properties: SecurityAgentAutoDismi
       operation: 'auto_dismiss',
     },
     'posthog_security_agent_auto_dismiss'
-  );
-}
-
-/**
- * Track security agent full sync (cron job)
- */
-export function trackSecurityAgentFullSync(properties: SecurityAgentFullSyncEvent): void {
-  captureSecurityAgentEvent(
-    'security_agent_full_sync',
-    properties.distinctId,
-    {
-      ...properties,
-      feature: 'security-agent',
-      operation: 'full_sync',
-    },
-    'posthog_security_agent_full_sync'
   );
 }

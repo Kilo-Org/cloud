@@ -91,7 +91,7 @@ export type CloudSubjectClassification = {
 
 const INSERT_CHUNK_SIZE = 500;
 
-function chunks<T>(items: readonly T[], size = INSERT_CHUNK_SIZE): T[][] {
+export function chunks<T>(items: readonly T[], size = INSERT_CHUNK_SIZE): T[][] {
   const result: T[][] = [];
   for (let index = 0; index < items.length; index += size) {
     result.push(items.slice(index, index + size));
@@ -99,11 +99,11 @@ function chunks<T>(items: readonly T[], size = INSERT_CHUNK_SIZE): T[][] {
   return result;
 }
 
-function sortedAdvisoryLockKeys(keys: Iterable<bigint>): bigint[] {
+export function sortedAdvisoryLockKeys(keys: Iterable<bigint>): bigint[] {
   return [...new Set(keys)].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
 }
 
-async function acquireAdvisoryLocks(tx: DrizzleTransaction, keys: bigint[]): Promise<void> {
+export async function acquireAdvisoryLocks(tx: DrizzleTransaction, keys: bigint[]): Promise<void> {
   if (keys.length === 0) return;
   const keyList = sql.join(
     keys.map(key => sql`${key.toString()}::bigint`),

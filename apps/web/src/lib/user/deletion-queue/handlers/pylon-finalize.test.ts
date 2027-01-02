@@ -1,12 +1,8 @@
-import { and, eq } from 'drizzle-orm';
-import { user_deletion_requests, user_deletion_steps } from '@kilocode/db/schema';
-import { UserDeletionStepKey, UserDeletionStepStatus } from '@kilocode/db/schema-types';
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { UserDeletionStepKey } from '@kilocode/db/schema-types';
+import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import { USER_DELETION_PYLON_DELETE_COMPLETE_TAG } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
-import { enqueueUserDeletionTargets } from '@/lib/user/deletion-queue/deletion-enqueue';
-import type { DeletionHandlerContext } from '@/lib/user/deletion-queue/deletion-types';
 import { handlePylonFinalize } from '@/lib/user/deletion-queue/handlers/pylon-finalize';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { setupEnqueuedDeletionHandlerStep } from '@/lib/user/deletion-queue/handlers/handler-test-helpers';
 
 const ISSUE_ID = 'iss-finalize';
 const TARGET_EMAIL = 'user@example.com';
@@ -96,70 +92,11 @@ describe('handlePylonFinalize', () => {
 });
 
 async function setupFinalizeRequest() {
-  const admin = await insertTestUser({ is_admin: true });
-  const user = await insertTestUser({ google_user_email: TARGET_EMAIL });
-  const [result] = await enqueueUserDeletionTargets({
-    actor: { kiloUserId: admin.id },
-    targets: [
-      {
-        email: TARGET_EMAIL,
-        pylonTicket: `#${ISSUE_ID}`,
-        ...(user ? { trustedUserId: user.id } : {}),
-      },
-    ],
-  });
-  expect(result.status).toBe('enqueued');
-  if (result.status !== 'enqueued') throw new Error('expected enqueued');
-
-  const [request] = await db
-    .select()
-    .from(user_deletion_requests)
-    .where(eq(user_deletion_requests.id, result.requestId));
-  if (!request) throw new Error('missing request');
-
-  const claimToken = crypto.randomUUID();
-  let [step] = await db
-    .select()
-    .from(user_deletion_steps)
-    .where(
-      and(
-        eq(user_deletion_steps.request_id, request.id),
-        eq(user_deletion_steps.step_key, UserDeletionStepKey.PylonFinalize)
-      )
-    );
-  if (!step) {
-    const [inserted] = await db
-      .insert(user_deletion_steps)
-      .values({
-        request_id: request.id,
-        step_key: UserDeletionStepKey.PylonFinalize,
-      })
-      .returning();
-    step = inserted;
-  }
-  if (!step) throw new Error('missing step');
-
-  const [claimed] = await db
-    .update(user_deletion_steps)
-    .set({
-      status: UserDeletionStepStatus.Running,
-      claim_token: claimToken,
-      claimed_until: new Date(Date.now() + 60_000).toISOString(),
-      progress_json: {},
-    })
-    .where(eq(user_deletion_steps.id, step.id))
-    .returning();
-  if (!claimed) throw new Error('missing claimed step');
-
-  const context: DeletionHandlerContext = {
-    requestId: request.id,
+  return setupEnqueuedDeletionHandlerStep({
+    targetEmail: TARGET_EMAIL,
+    pylonTicket: `#${ISSUE_ID}`,
     stepKey: UserDeletionStepKey.PylonFinalize,
-    claimToken,
-    deadlineAt: Date.now() + 60_000,
-    remainingMs: () => 60_000,
-    signal: new AbortController().signal,
-  };
-  return { request, step: claimed, context };
+  });
 }
 
 function mockPylon(params: { tags: string[]; tagStatus?: number; closeStatus?: number }) {

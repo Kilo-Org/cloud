@@ -26,6 +26,7 @@ import {
   type DeletionHandler,
 } from '@/lib/user/deletion-queue/handlers/common';
 import {
+  comparePylonMessageTimestamps,
   normalizePylonTicket,
   parsePylonIssue,
   parsePylonMessagesPage,
@@ -73,14 +74,7 @@ function latestPublicCustomerMessage(messages: PylonMessage[]): PylonMessage | u
 }
 
 function sortMessagesByTimestamp(messages: PylonMessage[]): PylonMessage[] {
-  return [...messages].sort((a, b) => {
-    const aTime = a.timestamp ? Date.parse(a.timestamp) : Number.NaN;
-    const bTime = b.timestamp ? Date.parse(b.timestamp) : Number.NaN;
-    if (Number.isNaN(aTime) && Number.isNaN(bTime)) return 0;
-    if (Number.isNaN(aTime)) return 1;
-    if (Number.isNaN(bTime)) return -1;
-    return aTime - bTime;
-  });
+  return [...messages].sort(comparePylonMessageTimestamps);
 }
 
 function messageThreadKey(message: PylonMessage): string | undefined {

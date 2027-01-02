@@ -1,6 +1,5 @@
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
-import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import {
   USER_DELETION_PROVIDER_TIMEOUT_MS,
   USER_DELETION_RESOURCE_BATCH_SIZE,
@@ -21,16 +20,11 @@ import { userIdKeyedAbsenceOutcome } from '@/lib/user/deletion-queue/deletion-su
 import {
   continueIfLowTime,
   incrementProcessed,
+  secretReadRetryOutcome,
   type DeletionHandler,
 } from '@/lib/user/deletion-queue/handlers/common';
 import type { UserDeletionTaskProgress } from '@kilocode/db/schema-types';
 import type { DeletionHandlerOutcome } from '@/lib/user/deletion-queue/deletion-types';
-
-const TRANSIENT_SECRET_READ_REASONS: ReadonlySet<string> = new Set([
-  'unavailable',
-  'transport',
-  'load',
-]);
 
 function kfactoryErasureConfigRequired(): boolean {
   const production =
@@ -57,15 +51,7 @@ async function readFactoryConnectionString(
     const raw = (await readServerSecret('FACTORY_DATABASE_URL')).trim();
     return raw || missingConfigOutcome(progress);
   } catch (error) {
-    if (TRANSIENT_SECRET_READ_REASONS.has(stsSecretReadFailureReason(error))) {
-      return {
-        kind: 'retry',
-        errorCode: 'secret_read_failed',
-        httpStatusClass: 'error',
-        progress,
-      };
-    }
-    return missingConfigOutcome(progress);
+    return secretReadRetryOutcome(error, progress) ?? missingConfigOutcome(progress);
   }
 }
 

@@ -4147,10 +4147,11 @@ describe('SessionIngestDO clone primitives', () => {
     return row.id > cursor.id;
   }
 
-  function makeCloneHarness(seedItems: ItemRow[] = [], doName?: string) {
+  function makeCloneHarness(seedItems: ItemRow[] = [], doName?: string, failOnMetaInsert?: number) {
     const items: ItemRow[] = seedItems.map(row => ({ ...row }));
     const meta = new Map<string, string | null>();
     let nextId = items.reduce((max, row) => Math.max(max, row.id), 0) + 1;
+    let metaInsertCount = 0;
 
     type SelectKind = 'items_export' | 'items_r2' | 'meta_get' | 'other';
     let selectKind: SelectKind = 'other';
@@ -4232,6 +4233,8 @@ describe('SessionIngestDO clone primitives', () => {
             onConflictDoUpdate: vi.fn(() => ({
               run: vi.fn(() => {
                 if (values.key !== undefined) {
+                  metaInsertCount += 1;
+                  if (metaInsertCount === failOnMetaInsert) throw new Error('insert failed');
                   meta.set(values.key, values.value ?? null);
                 } else if (values.item_id !== undefined) {
                   const existing = items.find(row => row.item_id === values.item_id);
@@ -4515,17 +4518,10 @@ describe('SessionIngestDO clone primitives', () => {
     expect(harness.items).toHaveLength(2);
   });
 
-  it('rolls back staged rows and metadata when a batch insert fails partway', async () => {
-    const harness = makeCloneHarness();
-    const failingRow = {
-      itemId: 'message/b',
-      itemType: 'message' as const,
-      get itemData(): string {
-        throw new Error('insert failed');
-      },
-      itemDataR2Key: null,
-      ingestedAt: 2,
-    };
+  it('rolls back staged rows and metadata when a metadata insert fails partway', async () => {
+    // Fail on the third clone metadata insert, after rows and the first two metadata keys
+    // have been written inside the transaction.
+    const harness = makeCloneHarness([], undefined, 3);
 
     await expect(
       harness.durableObject.stageCloneBatch('usr_test', {
@@ -4539,7 +4535,13 @@ describe('SessionIngestDO clone primitives', () => {
             itemDataR2Key: null,
             ingestedAt: 1,
           },
-          failingRow,
+          {
+            itemId: 'message/b',
+            itemType: 'message' as const,
+            itemData: '{}',
+            itemDataR2Key: null,
+            ingestedAt: 2,
+          },
         ],
         nextCursor: { ingestedAt: 2, id: 2 },
         rollingDigest: 'digest-failed',

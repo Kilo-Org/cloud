@@ -108,6 +108,9 @@ export function extractJavaMethod(
   );
   let match: RegExpExecArray | null = null;
   while ((match = pattern.exec(source))) {
+    if (/^(?:return|new|throw|else|case|yield|await)\b/.test(match[0])) {
+      continue;
+    }
     const openParen = source.indexOf('(', match.index);
     const closeParen = source.indexOf(')', openParen);
     if (openParen === -1 || closeParen === -1) {
@@ -117,23 +120,60 @@ export function extractJavaMethod(
     if (signatureHint && !header.includes(signatureHint)) {
       continue;
     }
-    const open = source.indexOf('{', closeParen);
+    const declarationTail = /^\s*(?:throws\s+[\w.$,\s<>?]+)?\{/.exec(source.slice(closeParen + 1));
+    if (!declarationTail) {
+      continue;
+    }
+    const open = closeParen + 1 + declarationTail[0].lastIndexOf('{');
+    const params = parseJavaParams(source.slice(openParen + 1, closeParen));
+    if (!params) {
+      continue;
+    }
     const close = findClosingBrace(source, open);
     const method = source.slice(match.index, close + 1);
-    const rawParams = source.slice(openParen + 1, closeParen).trim();
-    const params =
-      rawParams.length === 0
-        ? []
-        : rawParams.split(',').map(param => {
-            const paramName = param.trim().split(/\s+/).at(-1);
-            if (!paramName || !/^\w+$/.test(paramName)) {
-              throw new Error(`Malformed Java parameter in ${name}`);
-            }
-            return paramName;
-          });
     return { method, params, body: source.slice(open + 1, close) };
   }
   throw new Error(`Missing Java method: ${name}`);
+}
+
+function parseJavaParams(rawParams: string): string[] | null {
+  const trimmed = rawParams.trim();
+  if (trimmed.length === 0) {
+    return [];
+  }
+  const params: string[] = [];
+  let angleDepth = 0;
+  let parenDepth = 0;
+  let start = 0;
+  const push = (segment: string): boolean => {
+    const paramName = segment.trim().split(/\s+/).at(-1);
+    if (!paramName || !/^\w+$/.test(paramName)) {
+      return false;
+    }
+    params.push(paramName);
+    return true;
+  };
+  for (let i = 0; i < rawParams.length; i++) {
+    const ch = rawParams[i];
+    if (ch === '<') {
+      angleDepth++;
+    } else if (ch === '>') {
+      angleDepth = Math.max(0, angleDepth - 1);
+    } else if (ch === '(') {
+      parenDepth++;
+    } else if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+    } else if (ch === ',' && angleDepth === 0 && parenDepth === 0) {
+      if (!push(rawParams.slice(start, i))) {
+        return null;
+      }
+      start = i + 1;
+    }
+  }
+  if (!push(rawParams.slice(start))) {
+    return null;
+  }
+  return params;
 }
 
 export function extractMethod(source: string, name: string, signatureHint?: string): string {

@@ -1,6 +1,7 @@
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import {
+  WORKER_OUT_DIR,
   runSentryCli,
   sentryUploadConfigured,
   validateSentryArtifacts,
@@ -13,7 +14,7 @@ const uploads: string[][] = [];
 if (stage || sentryUploadConfigured({ SENTRY_AUTH_TOKEN: process.env.SENTRY_AUTH_TOKEN })) {
   const directories = [
     ['wrapper/dist/sentry', 'wrapper/dist/runtime'],
-    ['dist/worker', 'dist/worker'],
+    [WORKER_OUT_DIR, WORKER_OUT_DIR],
   ];
   for (const [index, [source, shipped]] of directories.entries()) {
     const directory = resolve(source);

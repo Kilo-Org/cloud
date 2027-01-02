@@ -11,6 +11,7 @@ import type { ErrorEvent } from '@sentry/core';
 import { RUNTIME_DISTRIBUTION, WRAPPER_BUNDLES } from '../src/shared/runtime-distribution.js';
 import { controlBundleEntries } from './publish-runtime.js';
 import {
+  WORKER_OUT_DIR,
   prepareBunSentryArtifact,
   readSentryArtifact,
   runSentryCli,
@@ -96,7 +97,7 @@ describe('Cloud Agent Sentry build artifacts', () => {
     await import('./upload-sentry-source-maps.js');
 
     expect(cli).toHaveBeenCalledTimes(2);
-    for (const [index, directory] of ['wrapper/dist/sentry', 'dist/worker'].entries()) {
+    for (const [index, directory] of ['wrapper/dist/sentry', WORKER_OUT_DIR].entries()) {
       expect(cli).toHaveBeenNthCalledWith(index + 1, [
         'sourcemaps',
         'upload',
@@ -116,11 +117,12 @@ describe('Cloud Agent Sentry build artifacts', () => {
   });
 
   it('uses a dry run with external maps and the actual target environment for the Worker build', () => {
+    expect(WORKER_OUT_DIR).toBe('dist/worker');
     expect(workerBuildArgs('production')).toEqual([
       'deploy',
       '--dry-run',
       '--outdir',
-      'dist/worker',
+      WORKER_OUT_DIR,
       '--upload-source-maps',
       '--containers-rollout',
       'none',

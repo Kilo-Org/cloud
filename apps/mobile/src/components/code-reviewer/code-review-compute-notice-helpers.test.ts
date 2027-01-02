@@ -104,6 +104,13 @@ describe('reviewComputeNoticeKind', () => {
     });
   });
 
+  it('reports Kilo-hosted offers as Kilo-hosted even with a server unavailable reason', () => {
+    expect(reviewComputeNoticeKind('cloudflare-containers-standard-3', CAPABILITIES)).toEqual({
+      kind: 'fallback',
+      reason: { kind: 'kilo-hosted' },
+    });
+  });
+
   it('describes an offered provider-billed allocation with its provider and capacity', () => {
     expect(reviewComputeNoticeKind('aws-ec2-8g', CAPABILITIES)).toEqual({
       kind: 'byoc',

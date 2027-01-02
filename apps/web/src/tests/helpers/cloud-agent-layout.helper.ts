@@ -1,5 +1,6 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { childNodes, collectElements } from './react-tree.helper';
 
 export type ElementProps = {
   children?: React.ReactNode;
@@ -24,16 +25,6 @@ type CloudAgentLayoutMocks = {
 type CloudAgentLayoutComponent<P extends { children: React.ReactNode }> = (
   props: P
 ) => Promise<React.ReactNode>;
-
-export function childNodes(node: React.ReactNode): React.ReactNode[] {
-  if (Array.isArray(node)) return node.flatMap(childNodes);
-  return node == null ? [] : [node];
-}
-
-export function collectElements(node: React.ReactNode): Element[] {
-  if (!React.isValidElement<ElementProps>(node)) return [];
-  return [node, ...childNodes(node.props.children).flatMap(collectElements)];
-}
 
 export function suspenseContaining(elements: Element[], target: Element): Element | undefined {
   return elements.find(

@@ -34,3 +34,9 @@ export const directLiteralRead = { value: 1 }[key]; // reported
 export function exportedRead(dict: Readonly<Record<string, string>>) {
   return dict[key]; // reported
 }
+
+export function byDestructuredProperty(params: { models: GatewayModelMap; previous: Lookup }) {
+  const { previous, models } = params;
+  const model = models[key]; // reported
+  return [model, previous[key]]; // reported
+}

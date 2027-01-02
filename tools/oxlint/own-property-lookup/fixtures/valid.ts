@@ -74,3 +74,37 @@ export function nonDictionaryRead(value: unknown, name: string) {
 }
 
 export const externalRead = external[key];
+
+type UserMap = { readonly id: string };
+declare const userMap: UserMap;
+
+export function nonDictionaryMapAlias(name: string) {
+  return userMap[name];
+}
+
+type RecursiveMap = RecursiveMap;
+declare const recursiveMap: RecursiveMap;
+
+export function cyclicMapAlias(name: string) {
+  return recursiveMap[name];
+}
+
+export function destructuredArrayFromObjectLiteral(position: number) {
+  const { items } = { items: [1, 2] };
+  return items[position];
+}
+
+export function wrappedWriteAndDeleteTargets(
+  dict: Lookup,
+  name: string,
+  values: string[],
+  object: Record<string, unknown>
+) {
+  delete dict?.[name];
+  for (dict[name] of values) {
+    void values;
+  }
+  for (dict[name] in object) {
+    void object;
+  }
+}

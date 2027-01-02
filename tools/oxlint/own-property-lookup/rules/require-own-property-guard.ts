@@ -110,31 +110,152 @@ function isDictionaryType(
   }
   if (NON_DICTIONARY_TYPES.has(name)) return false;
   const alias = aliases.get(name);
-  if (alias !== undefined && !seenAliases.has(name)) {
+  if (alias !== undefined) {
+    if (seenAliases.has(name)) return false;
     const nextSeen = new Set(seenAliases);
     nextSeen.add(name);
-    if (isDictionaryType(alias, aliases, nextSeen)) return true;
+    return isDictionaryType(alias, aliases, nextSeen);
   }
   return name.endsWith('Map') || name.endsWith('Dictionary');
 }
 
-function annotationIsDictionary(identifier: ESTree.Identifier, aliases: TypeAliases): boolean {
-  const annotation = identifier.typeAnnotation?.typeAnnotation;
-  return annotation !== undefined && isDictionaryType(annotation, aliases);
+function staticKeyName(key: ESTree.Node, computed: boolean): string | null {
+  if (computed) {
+    if (
+      key.type === 'Literal' &&
+      (typeof key.value === 'string' || typeof key.value === 'number')
+    ) {
+      return String(key.value);
+    }
+    return null;
+  }
+  if (key.type === 'Identifier') return key.name;
+  if (key.type === 'Literal' && (typeof key.value === 'string' || typeof key.value === 'number')) {
+    return String(key.value);
+  }
+  return null;
 }
 
-function isDictionaryInitializer(
+function bindingPath(pattern: ESTree.Node, target: ESTree.Identifier): readonly string[] | null {
+  if (pattern === target) return [];
+  if (pattern.type === 'Identifier') return pattern.name === target.name ? [] : null;
+  if (pattern.type === 'AssignmentPattern') return bindingPath(pattern.left, target);
+  if (pattern.type !== 'ObjectPattern') return null;
+  for (const property of pattern.properties) {
+    if (property.type !== 'Property') continue;
+    const nested = bindingPath(property.value as ESTree.Node, target);
+    if (nested === null) continue;
+    const name = staticKeyName(property.key, property.computed === true);
+    return name === null ? null : [name, ...nested];
+  }
+  return null;
+}
+
+function isDictionaryTypeProperty(
+  type: ESTree.TSType,
+  propertyName: string,
+  rest: readonly string[],
+  aliases: TypeAliases,
+  seenAliases: ReadonlySet<string>
+): boolean {
+  const unwrapped = unwrapTransparentType(type);
+  if (unwrapped.type === 'TSUnionType' || unwrapped.type === 'TSIntersectionType') {
+    return unwrapped.types.some(member =>
+      isDictionaryTypeProperty(member, propertyName, rest, aliases, seenAliases)
+    );
+  }
+  if (unwrapped.type === 'TSTypeLiteral') {
+    for (const member of unwrapped.members) {
+      if (member.type !== 'TSPropertySignature') continue;
+      if (staticKeyName(member.key, member.computed === true) !== propertyName) continue;
+      const annotation = member.typeAnnotation?.typeAnnotation;
+      return (
+        annotation !== undefined && isDictionaryTypePath(annotation, rest, aliases, seenAliases)
+      );
+    }
+    for (const member of unwrapped.members) {
+      if (member.type !== 'TSIndexSignature') continue;
+      const annotation = member.typeAnnotation?.typeAnnotation;
+      return (
+        annotation !== undefined && isDictionaryTypePath(annotation, rest, aliases, seenAliases)
+      );
+    }
+    return false;
+  }
+  if (unwrapped.type === 'TSMappedType') {
+    const annotation = unwrapped.typeAnnotation;
+    return annotation !== undefined && isDictionaryTypePath(annotation, rest, aliases, seenAliases);
+  }
+  if (unwrapped.type !== 'TSTypeReference') return false;
+  if (unwrapped.typeName.type !== 'Identifier') return false;
+  const name = unwrapped.typeName.name;
+  if (name === 'Record') {
+    const value = unwrapped.typeArguments?.params[1];
+    return value !== undefined && isDictionaryTypePath(value, rest, aliases, seenAliases);
+  }
+  if (TRANSPARENT_TYPES.has(name)) {
+    const wrapped = unwrapped.typeArguments?.params[0];
+    return (
+      wrapped !== undefined &&
+      isDictionaryTypeProperty(wrapped, propertyName, rest, aliases, seenAliases)
+    );
+  }
+  if (NON_DICTIONARY_TYPES.has(name)) return false;
+  const alias = aliases.get(name);
+  if (alias === undefined || seenAliases.has(name)) return false;
+  const nextSeen = new Set(seenAliases);
+  nextSeen.add(name);
+  return isDictionaryTypeProperty(alias, propertyName, rest, aliases, nextSeen);
+}
+
+function isDictionaryTypePath(
+  type: ESTree.TSType,
+  path: readonly string[],
+  aliases: TypeAliases,
+  seenAliases: ReadonlySet<string> = new Set()
+): boolean {
+  const [propertyName, ...rest] = path;
+  if (propertyName === undefined) return isDictionaryType(type, aliases, seenAliases);
+  return isDictionaryTypeProperty(type, propertyName, rest, aliases, seenAliases);
+}
+
+function isDictionaryExpressionPath(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
+  path: readonly string[],
   aliases: TypeAliases,
   seenVariables: ReadonlySet<Variable>
 ): boolean {
+  if (path.length === 0) {
+    const target = unwrap(expression);
+    if (target.type === 'ObjectExpression') return true;
+    if (target.type !== 'Identifier') return false;
+    const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+    if (variable === null || seenVariables.has(variable)) return false;
+    return isDictionaryVariablePath(sourceCode, variable, [], aliases, seenVariables);
+  }
+  const [propertyName, ...rest] = path;
+  if (propertyName === undefined) return false;
   const target = unwrap(expression);
-  if (target.type === 'ObjectExpression') return true;
+  if (target.type === 'ObjectExpression') {
+    for (let index = target.properties.length - 1; index >= 0; index -= 1) {
+      const property = target.properties[index];
+      if (property?.type !== 'Property') continue;
+      if (staticKeyName(property.key, property.computed === true) !== propertyName) continue;
+      return isDictionaryExpressionPath(
+        sourceCode,
+        property.value as ESTree.Expression,
+        rest,
+        aliases,
+        seenVariables
+      );
+    }
+    return false;
+  }
   if (target.type !== 'Identifier') return false;
   const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
   if (variable === null || seenVariables.has(variable)) return false;
-  return isDictionaryVariable(sourceCode, variable, aliases, seenVariables);
+  return isDictionaryVariablePath(sourceCode, variable, path, aliases, seenVariables);
 }
 
 function variableDeclarator(variable: Variable): ESTree.VariableDeclarator | null {
@@ -146,9 +267,10 @@ function variableDeclarator(variable: Variable): ESTree.VariableDeclarator | nul
   return null;
 }
 
-function isDictionaryVariable(
+function isDictionaryVariablePath(
   sourceCode: SourceCode,
   variable: Variable,
+  path: readonly string[],
   aliases: TypeAliases,
   seenVariables: ReadonlySet<Variable>
 ): boolean {
@@ -158,12 +280,37 @@ function isDictionaryVariable(
   for (const identifier of variable.identifiers) {
     if (identifier.typeAnnotation === null || identifier.typeAnnotation === undefined) continue;
     hasAnnotation = true;
-    if (annotationIsDictionary(identifier, aliases)) return true;
+    if (isDictionaryTypePath(identifier.typeAnnotation.typeAnnotation, path, aliases)) {
+      return true;
+    }
   }
   if (hasAnnotation) return false;
   const declarator = variableDeclarator(variable);
-  if (declarator === null || declarator.init === null) return false;
-  return isDictionaryInitializer(sourceCode, declarator.init, aliases, nextSeen);
+  if (declarator === null) return false;
+  const patternAnnotation = declarator.id.typeAnnotation?.typeAnnotation;
+  for (const identifier of variable.identifiers) {
+    const ownPath = bindingPath(declarator.id, identifier);
+    if (ownPath === null) continue;
+    const combinedPath = [...ownPath, ...path];
+    if (patternAnnotation !== undefined) {
+      if (isDictionaryTypePath(patternAnnotation, combinedPath, aliases)) return true;
+      continue;
+    }
+    if (declarator.init === null) continue;
+    if (isDictionaryExpressionPath(sourceCode, declarator.init, combinedPath, aliases, nextSeen)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isDictionaryVariable(
+  sourceCode: SourceCode,
+  variable: Variable,
+  aliases: TypeAliases,
+  seenVariables: ReadonlySet<Variable>
+): boolean {
+  return isDictionaryVariablePath(sourceCode, variable, [], aliases, seenVariables);
 }
 
 function isDictionaryObject(
@@ -171,12 +318,7 @@ function isDictionaryObject(
   expression: ESTree.Expression,
   aliases: TypeAliases
 ): boolean {
-  const target = unwrap(expression);
-  if (target.type === 'ObjectExpression') return true;
-  if (target.type !== 'Identifier') return false;
-  const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
-  if (variable === null) return false;
-  return isDictionaryVariable(sourceCode, variable, aliases, new Set());
+  return isDictionaryExpressionPath(sourceCode, expression, [], aliases, new Set());
 }
 
 function isStaticProperty(expression: ESTree.Expression): boolean {
@@ -193,14 +335,28 @@ function isStaticProperty(expression: ESTree.Expression): boolean {
 }
 
 function isWriteOrDeleteTarget(node: ESTree.MemberExpression): boolean {
-  const parent = node.parent;
+  let child: ESTree.Node = node;
+  let parent = node.parent;
+  while (
+    parent !== null &&
+    (parent.type === 'ChainExpression' || parent.type === 'ParenthesizedExpression')
+  ) {
+    child = parent;
+    parent = parent.parent;
+  }
   if (parent === null) return false;
-  if (parent.type === 'AssignmentExpression' && parent.left === node) return true;
-  if (parent.type === 'UpdateExpression' && parent.argument === node) return true;
+  if (parent.type === 'AssignmentExpression' && parent.left === child) return true;
+  if (parent.type === 'UpdateExpression' && parent.argument === child) return true;
   if (
     parent.type === 'UnaryExpression' &&
     parent.operator === 'delete' &&
-    parent.argument === node
+    parent.argument === child
+  ) {
+    return true;
+  }
+  if (
+    (parent.type === 'ForOfStatement' || parent.type === 'ForInStatement') &&
+    parent.left === child
   ) {
     return true;
   }

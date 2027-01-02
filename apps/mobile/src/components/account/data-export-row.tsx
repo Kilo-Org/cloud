@@ -42,7 +42,7 @@ export function ExportRow({
       title={t('profile.dataExport.requestedOn', {
         date: formatDate(parseTimestamp(dataExport.requestedAt), i18n.language),
       })}
-      subtitle={dataExport.failureMessage ?? i18n.t(statusKey)}
+      subtitle={dataExport.failureMessage ?? t(statusKey)}
       subtitleNumberOfLines={2}
       trailing={
         ready ? (

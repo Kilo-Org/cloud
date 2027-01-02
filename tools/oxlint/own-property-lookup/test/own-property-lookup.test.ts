@@ -67,8 +67,8 @@ test('reports unguarded dynamic reads on plain-object dictionaries', async () =>
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 8);
-  assert.equal(report.diagnostics.length, 8);
+  assert.equal(expected.length, 10);
+  assert.equal(report.diagnostics.length, 10);
   assert.equal(exitCode, 1);
 });
 

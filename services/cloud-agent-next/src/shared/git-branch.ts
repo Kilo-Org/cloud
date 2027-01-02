@@ -17,25 +17,37 @@ export function matchesProviderReviewRef(platform: string | undefined, branch: s
   );
 }
 
-const forbiddenGitBranchCharacters = new Set(['~', '^', ':', '?', '*', '[', '\\', "'"]);
+const forbiddenGitBranchCharacters = new Set(['~', '^', ':', '?', '*', '[', '\\']);
 
-function containsForbiddenGitBranchCharacter(value: string): boolean {
+export type GitBranchNameValidationOptions = {
+  maxLength?: number;
+  rejectHead?: boolean;
+  rejectRefsPrefix?: boolean;
+  rejectLeadingPlus?: boolean;
+  rejectApostrophe?: boolean;
+};
+
+export function isValidGitBranchName(
+  value: string,
+  options: GitBranchNameValidationOptions = {}
+): boolean {
+  if (value.length === 0 || value === '@' || (options.rejectHead && value === 'HEAD')) return false;
+  if (options.maxLength !== undefined && value.length > options.maxLength) return false;
+  if (value.startsWith('-') || (options.rejectLeadingPlus && value.startsWith('+'))) return false;
+  if (options.rejectRefsPrefix && value.startsWith('refs/')) return false;
+  if (value.startsWith('/') || value.endsWith('/') || value.endsWith('.')) return false;
+  if (value.includes('..') || value.includes('@{') || value.includes('//')) return false;
   for (const character of value) {
-    const charCode = character.charCodeAt(0);
-    if (charCode <= 32 || charCode === 127 || forbiddenGitBranchCharacters.has(character)) {
-      return true;
+    const code = character.charCodeAt(0);
+    if (
+      code <= 32 ||
+      code === 127 ||
+      forbiddenGitBranchCharacters.has(character) ||
+      (options.rejectApostrophe && character === "'")
+    ) {
+      return false;
     }
   }
-
-  return false;
-}
-
-function isShellSafeGitBranchName(value: string): boolean {
-  if (value === '@') return false;
-  if (value.startsWith('-') || value.startsWith('/') || value.endsWith('/')) return false;
-  if (value.endsWith('.') || value.includes('..') || value.includes('//')) return false;
-  if (value.includes('@{') || containsForbiddenGitBranchCharacter(value)) return false;
-
   return value
     .split('/')
     .every(segment => segment.length > 0 && !segment.startsWith('.') && !segment.endsWith('.lock'));
@@ -46,7 +58,7 @@ export const branchNameSchema = z
   .min(1, 'Branch name cannot be empty')
   .max(255, 'Branch name too long')
   .refine(
-    isShellSafeGitBranchName,
+    value => isValidGitBranchName(value, { rejectApostrophe: true }),
     'Branch name must be a valid shell-safe Git branch or review ref'
   );
 

@@ -1011,7 +1011,8 @@ function GitHubIntegrationDetailsContent({
                   onClick={() => {
                     window.open(
                       `https://github.com/apps/${githubAppName}/installations/${installation.installationId}`,
-                      '_blank'
+                      '_blank',
+                      'noopener,noreferrer'
                     );
                   }}
                 >

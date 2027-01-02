@@ -3,6 +3,7 @@ import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import {
   AWS_STACK_PROXY_MIN_PROTOCOL_VERSION,
   AWS_STACK_PROXY_PROTOCOL_VERSION,
+  AWS_STACK_PROXY_RELEASE_HEALTH_OIDC_AUDIENCE,
   awsStackProxyReleaseHealthRequestSchema,
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import type { Context } from 'hono';
@@ -32,7 +33,7 @@ export async function releaseHealth(c: Context<HonoContext>) {
   if (!token || c.env.ENVIRONMENT !== 'production') return c.notFound();
   const verified = await jwtVerify(token, keys, {
     issuer,
-    audience: 'byoc-proxy-health',
+    audience: AWS_STACK_PROXY_RELEASE_HEALTH_OIDC_AUDIENCE,
     algorithms: ['RS256'],
     requiredClaims: ['exp'],
   }).catch(error => {

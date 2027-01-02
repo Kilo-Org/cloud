@@ -418,6 +418,37 @@ describe('production-cost table version', () => {
       })
     ).not.toBe(base);
   });
+  it('serializes each first-token summary once and preserves the version identity', () => {
+    const contributors = [{ runId: 'synthetic-run', model: 'model/cheap', variant: null }];
+    const knobs = { minAccuracy: 0.9, switchCostFactor: 3, bestAccuracySwitchThreshold: 0.05 };
+    const models = ['model/cheap', 'model/value'];
+    const summaries = Array.from({ length: 32 }, (_, i) => ({
+      ...summary(
+        models[i % models.length]!,
+        TAXONOMY_ROUTE_KEYS[i % TAXONOMY_ROUTE_KEYS.length]!,
+        0.9
+      ),
+      variant: i % 3 === 0 ? 'high' : null,
+      p50TtftMs: i % 4 === 0 ? null : 100 + i,
+    }));
+    const stringify = vi.spyOn(JSON, 'stringify');
+    let version = '';
+    let stringifyCalls = 0;
+    try {
+      version = computeRegistryRoutingTableVersion(contributors, { ...knobs, summaries });
+      stringifyCalls = stringify.mock.calls.length;
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(version).toBe('registry-f04a8a43');
+    expect(stringifyCalls).toBe(summaries.length + 1);
+    expect(
+      computeRegistryRoutingTableVersion(contributors, {
+        ...knobs,
+        summaries: [...summaries].reverse(),
+      })
+    ).toBe(version);
+  });
   it('republishes when the profile, horizon or model prices change', () => {
     const contributors = [{ runId: 'synthetic-run', model: 'synthetic/model', variant: null }];
     const knobs = { minAccuracy: 0.9, switchCostFactor: 3, bestAccuracySwitchThreshold: 0.05 };

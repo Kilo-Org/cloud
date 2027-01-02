@@ -2519,6 +2519,9 @@ describe('createUserWebConnection sendCommandToConnection', () => {
 
       jest.advanceTimersByTime(30_000);
       await expect(promise).rejects.toThrow('Command timed out');
+      await expect(promise).rejects.toBeInstanceOf(Error);
+      await expect(promise).rejects.not.toBeInstanceOf(CommandDeliveredError);
+      await expect(promise).rejects.not.toBeInstanceOf(UserWebCommandError);
       client.destroy();
     } finally {
       jest.useRealTimers();
@@ -2652,29 +2655,6 @@ describe('createUserWebConnection sendCommandToConnection', () => {
     await expect(promise).rejects.toBeInstanceOf(UserWebCommandError);
     await expect(promise).rejects.not.toBeInstanceOf(CommandDeliveredError);
     client.destroy();
-  });
-
-  it('leaves a transport-level timeout as a plain (non-CommandDeliveredError) Error', async () => {
-    const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
-    client.retain();
-    open();
-
-    const promise = client.sendCommandToConnection({
-      command: 'create_session',
-      data: { protocolVersion: 1 },
-      expectedConnectionId: 'cli-owner-1',
-    });
-    await Promise.resolve();
-    // No inbound response: the SDK's 30s client-side timer will reject the
-    // command. To avoid making the suite 30s, advance fake timers if jest's
-    // fake timers are installed; otherwise rely on the real timer being
-    // overridden via the COMMAND_TIMEOUT_MS export — for this test we
-    // simulate a transport-level rejection by destroying the client.
-    client.destroy();
-
-    await expect(promise).rejects.toBeInstanceOf(Error);
-    await expect(promise).rejects.not.toBeInstanceOf(CommandDeliveredError);
-    await expect(promise).rejects.not.toBeInstanceOf(UserWebCommandError);
   });
 });
 

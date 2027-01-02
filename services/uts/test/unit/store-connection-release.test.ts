@@ -1683,6 +1683,46 @@ describe('preview-session store connection release', () => {
     expect(activeClients.size).toBe(0);
   });
 
+  it('releases the lookup connection before org authority verify without a parent session', async () => {
+    const { context } = collector();
+    responder = previewResponder({
+      preview: previewTargetRow({
+        orgId: ORG,
+        sessionId: null,
+        connection: null,
+        primaryEmail: null,
+      }),
+    });
+    const orgSeen = deferred<void>();
+    const gate = deferred<UtsOrgsListResponse>();
+    const connectedBefore = connectedIds.length;
+    const orgs: AuthorityPorts['orgs'] = async () => {
+      orgSeen.resolve();
+      expect(activeClients.size).toBe(0);
+      expect(endedClients.has(connectedIds[connectedBefore]!)).toBe(true);
+      return gate.promise;
+    };
+    const sso = vi.fn<AuthorityPorts['sso']>(async () => {
+      throw new Error('unexpected SSO read');
+    });
+    const pending = handlePreviewSessionRequest(
+      previewRequest('verify'),
+      previewDeps(orgs, sso, context)
+    );
+    await orgSeen.promise;
+    await flush();
+    expect(activeClients.size).toBe(0);
+    expect(endedClients.has(connectedIds[connectedBefore]!)).toBe(true);
+    gate.resolve(ORG_LIST_OK);
+    const response = await pending;
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({});
+    expect(sso).not.toHaveBeenCalled();
+    expect(connectedIds.length).toBeGreaterThan(connectedBefore);
+    expect(connectedIds.slice(connectedBefore).every(id => endedClients.has(id))).toBe(true);
+    expect(activeClients.size).toBe(0);
+  });
+
   it('reuses one connection when no outbound authority call is needed', async () => {
     const { context } = collector();
     for (const mode of ['inspect', 'issue', 'verify'] as const) {

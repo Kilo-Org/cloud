@@ -37,8 +37,8 @@ const paid = vi.hoisted(() => ({
   refetch: vi.fn(),
   fetchQuery: vi.fn(),
   alert: vi.fn(),
-  announceError: vi.fn(),
   announceForAccessibility: vi.fn(),
+  announceError: vi.fn(),
   estimate: { value: undefined as unknown },
   estimateCalls: [] as { key: string; enabled: boolean; staleTime: number | undefined }[],
   read: { offline: false, isError: false, isFetching: false },
@@ -666,7 +666,7 @@ it('declines a confirm press after the account changed', async () => {
   });
 });
 
-it('routes the invalid-safeguards refusal through the announcing error toast', () => {
+it('routes the invalid-safeguards refusal through the announcing toast', () => {
   const mounted = mount(true);
   const [durationField] = mounted.root.findAll(node => (node.type as string) === 'FormField');
   if (!durationField) {

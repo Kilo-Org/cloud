@@ -11,7 +11,7 @@ import {
 } from '@kilocode/db/schema';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { CredentialKmsError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
-import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { codingPlanCredentialFingerprint } from '@/lib/coding-plans/credential-fingerprint';
 import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import {
@@ -40,11 +40,14 @@ import {
   requeueManualCredentialRevocation,
 } from '@/lib/coding-plans/revocation';
 import {
+  captureQueries,
+  explainQueryNodes,
   gateConcurrentKms,
   gateDecryptForDataKeyRefusal,
   insertInventoryRow,
   sealedInventoryColumns,
 } from '@/tests/helpers/coding-plan-inventory.helper';
+import type { CapturedQuery } from '@/tests/helpers/pg-explain.helper';
 
 const ADMIN_USER_ID = 'admin-user-id';
 const BYTEPLUS_PLAN_ID = 'byteplus-coding-plan-team-lite';
@@ -148,66 +151,12 @@ async function installedByokPlaintext(userId: string) {
   return decryptApiKey(byok.encrypted_api_key_envelope!.encrypted_data, TEST_BYOK_DATA_KEY);
 }
 
-type CapturedQuery = { text: string; values: unknown[] };
-
-type PlanNode = {
-  'Node Type': string;
-  'Relation Name'?: string;
-  'Index Name'?: string;
-  Plans?: PlanNode[];
-};
-
-/** Records every SQL statement sent to a PostgreSQL client, including transaction queries. */
-function captureQueries() {
-  const queries: CapturedQuery[] = [];
-  const original = Client.prototype.query as unknown as (
-    this: InstanceType<typeof Client>,
-    ...args: unknown[]
-  ) => unknown;
-  const recordingQuery = function (this: InstanceType<typeof Client>, ...args: unknown[]): unknown {
-    const [config, values] = args;
-    if (typeof config === 'string') {
-      queries.push({ text: config, values: Array.isArray(values) ? values : [] });
-    } else if (config && typeof config === 'object') {
-      const queryConfig = config as { text?: string; values?: unknown[] };
-      if (typeof queryConfig.text === 'string') {
-        queries.push({
-          text: queryConfig.text,
-          values: Array.isArray(values) ? values : (queryConfig.values ?? []),
-        });
-      }
-    }
-    return original.apply(this, args);
-  };
-  const spy = jest
-    .spyOn(Client.prototype, 'query')
-    .mockImplementation(recordingQuery as unknown as typeof Client.prototype.query);
-  return { queries, restore: () => spy.mockRestore() };
-}
-
 function inventoryClaimUpdates(queries: CapturedQuery[]) {
   return queries.filter(
     query =>
       /\bupdate\s+coding_plan_key_inventory\b/i.test(query.text) &&
       /\breturning\b/i.test(query.text)
   );
-}
-
-async function explainQueryNodes(query: CapturedQuery) {
-  const result = await pool.query({
-    text: `EXPLAIN (FORMAT JSON) ${query.text}`,
-    values: query.values,
-  });
-  const raw = (result.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
-  const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-  const root = (parsed as [{ Plan: PlanNode }])[0].Plan;
-  const nodes: PlanNode[] = [];
-  const visit = (node: PlanNode) => {
-    nodes.push(node);
-    node.Plans?.forEach(visit);
-  };
-  visit(root);
-  return nodes;
 }
 
 async function insertSealedInventoryRows(

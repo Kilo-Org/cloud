@@ -17,6 +17,7 @@ import {
   createAwsEc2Lifecycle,
   type AwsEc2WorkspaceStorage,
 } from '../sandbox-control/aws-ec2-lifecycle.js';
+import { hasFullCredentialContainment } from '../sandbox-control/credential-containment.js';
 import {
   ProviderCreationError,
   ProviderSnapshotCreationError,
@@ -122,7 +123,7 @@ export function createByocAwsEc2ProviderAdapter(input: {
 
   return {
     async create(intent) {
-      if (!intent.containment?.kilocode || !intent.containment.github)
+      if (!hasFullCredentialContainment(intent.containment))
         throw new ProviderCreationError('invalid_configuration');
       const stored = await configuration();
       const rt = await runtime(stored);

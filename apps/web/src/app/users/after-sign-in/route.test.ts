@@ -44,10 +44,6 @@ jest.mock('@kilocode/web-shared/lib/posthog', () =>
   jest.fn(() => ({ capture: mockPostHogCapture }))
 );
 
-jest.mock('@/lib/survey-redirect', () => ({
-  maybeInterceptWithSurvey: jest.fn((_, responsePath: string) => responsePath),
-}));
-
 jest.mock('@/lib/credit-campaigns', () => ({
   isCreditCampaignCallback: jest.fn(() => null),
   lookupCampaignBySlug: jest.fn(),

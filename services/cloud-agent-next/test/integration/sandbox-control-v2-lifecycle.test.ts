@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import {
   CONTROL_PLANE_PROTOCOL_VERSION,
   CUSTOM_ALLOCATION_NAME,
@@ -1257,6 +1258,65 @@ describe('SandboxControlV2 pending alarm', () => {
     expect(outcome.next).not.toBeNull();
     expect(outcome.next!).toBeGreaterThan(Date.now());
   }, 20_000);
+
+  it('skips wakeup reconciliation on the first alarm after a cold-start reconcile', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider);
+    await awaitStarting(provider, stub);
+    type WakeupInternals = {
+      reconcileWakeups(): Promise<void>;
+      bumpWakeupRevision(): void;
+    };
+    const internals = SandboxControlV2.prototype as unknown as WakeupInternals;
+    const originalReconcile = internals.reconcileWakeups;
+    const originalBump = internals.bumpWakeupRevision;
+    let reconciles = 0;
+    vi.spyOn(internals, 'reconcileWakeups').mockImplementation(async function (
+      this: SandboxControlV2
+    ) {
+      reconciles += 1;
+      await originalReconcile.call(this);
+      // A wakeup applied or ended by the reconcile advances the revision it used to compare.
+      originalBump.call(this);
+    });
+    await runInDurableObject(stub, async (instance, state) => {
+      const fresh = await restart(instance, state, next =>
+        installFakeProvider(next, provider.adapter)
+      );
+      expect(reconciles).toBe(1);
+      await fresh.alarm();
+      expect(reconciles).toBe(1);
+      await fresh.alarm();
+      expect(reconciles).toBe(2);
+    });
+  });
+
+  it('reconciles on the first alarm after a wakeup mutation following cold start', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider);
+    await awaitStarting(provider, stub);
+    type WakeupInternals = {
+      reconcileWakeups(): Promise<void>;
+    };
+    const internals = SandboxControlV2.prototype as unknown as WakeupInternals;
+    const originalReconcile = internals.reconcileWakeups;
+    let reconciles = 0;
+    vi.spyOn(internals, 'reconcileWakeups').mockImplementation(async function (
+      this: SandboxControlV2
+    ) {
+      reconciles += 1;
+      await originalReconcile.call(this);
+    });
+    await runInDurableObject(stub, async (instance, state) => {
+      const fresh = await restart(instance, state, next =>
+        installFakeProvider(next, provider.adapter)
+      );
+      expect(reconciles).toBe(1);
+      await fresh.endWakeup('sess-none', 'wakeup-none');
+      await fresh.alarm();
+      expect(reconciles).toBe(2);
+    });
+  });
 
   it('advances a later alarm to an earlier stop on a non-handler re-arm', async () => {
     const provider = createFakeProvider();

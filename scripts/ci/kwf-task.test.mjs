@@ -397,8 +397,8 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
       member => member.name === 'cloudflare-uts' && member.suite?.startsWith('repo-script-')
     )
   );
-  assert.equal(utsRepoTasks.length, 4, 'full plan includes all cloudflare-uts repo-script shards');
-  for (let shard = 1; shard <= 4; shard++) {
+  assert.equal(utsRepoTasks.length, 8, 'full plan includes all cloudflare-uts repo-script shards');
+  for (let shard = 1; shard <= 8; shard++) {
     const suite = `repo-script-${shard}`;
     const task = utsRepoTasks.find(entry =>
       entry.input.members.some(member => member.name === 'cloudflare-uts' && member.suite === suite)
@@ -632,7 +632,7 @@ test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard 
   rejects({ kind: 'mobile-test-shard', shard: 25, total: 24 }, /out of range/);
   rejects({ kind: 'mobile-test-shard', shard: 1, total: 23 }, /total must be 24/);
   rejects({ kind: 'extension-e2e-shard', shard: 5, total: 4 }, /out of range/);
-  rejects({ kind: 'web-test-shard', mode: 'full', shard: 73, shardTotal: 72 }, /1\.\.72/);
+  rejects({ kind: 'web-test-shard', mode: 'full', shard: 97, shardTotal: 96 }, /1\.\.96/);
   rejects(
     { kind: 'web-test-shard', mode: 'related', files: ['../etc/passwd'] },
     /safe relative path/
@@ -1250,7 +1250,7 @@ process.exit(0);
       taskKey: 'ci/web-test-shard',
       suite: 'ci',
       profile: 'postgres',
-      input: { kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 72 },
+      input: { kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 96 },
     },
     { cwd: workDir, stream: false }
   );
@@ -2050,6 +2050,13 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
   assert.equal(agentEnv.GITHUB_WORKSPACE, '/workspace/repo');
   assert.equal(agentEnv.RUNNER_TEMP, '/tmp');
   assert.equal(agentEnv.POSTGRES_URL, baseUrl);
+  const workerAgent = resolveTaskCommand(
+    task({
+      input: { kind: 'cloud-agent-row', row: 'workers-1', targetedFiles: [] },
+    }),
+    options
+  );
+  assert.equal(workerAgent.steps.at(-1).env.CLOUD_AGENT_WORKERS_SHARD_COUNT, '96');
   assert.ok(cloudAgentRunner.includes('$RUNNER_TEMP/wrapper-build'));
   assert.ok(cloudAgentRunner.includes('$GITHUB_WORKSPACE/services/cloud-agent-next'));
 
@@ -2195,7 +2202,13 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     'postgresql://postgres:postgres@localhost:5432/postgres'
   );
   assert.equal(workerUtils.steps.at(-1).env.NODE_ENV, 'test');
-  for (const suite of ['container-usage', 'session-ingest-pg', 'session-ingest-do']) {
+  for (const suite of [
+    'container-usage',
+    'session-ingest-pg',
+    'session-ingest-do',
+    'session-ingest-do-1',
+    'session-ingest-do-2',
+  ]) {
     const resolvedDb = resolveTaskCommand(task({ input: { kind: 'test-scripts-db', suite } }));
     assert.equal(
       resolvedDb.steps.at(-1).env.POSTGRES_URL,
@@ -2203,6 +2216,26 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
       `test-scripts-db/${suite} must pass POSTGRES_URL`
     );
   }
+  for (const [suite, shard] of [
+    ['session-ingest-do-1', '1/2'],
+    ['session-ingest-do-2', '2/2'],
+  ]) {
+    const resolvedShard = resolveTaskCommand(task({ input: { kind: 'test-scripts-db', suite } }));
+    assert.deepEqual(resolvedShard.steps.at(-1).args, [
+      '--filter',
+      'cloudflare-session-ingest',
+      'run',
+      'test:integration',
+      `--shard=${shard}`,
+    ]);
+  }
+  assert.deepEqual(
+    resolveTaskCommand(
+      task({ input: { kind: 'test-scripts-db', suite: 'session-ingest-do' } })
+    ).steps.at(-1).args,
+    ['--filter', 'cloudflare-session-ingest', 'run', 'test:integration'],
+    'the legacy unsharded suite still resolves for base-pinned in-flight plans'
+  );
   const mobileTest = resolveTaskCommand(
     task({ input: { kind: 'mobile-test-shard', shard: 1, total: 24 } })
   );
@@ -2216,7 +2249,7 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     'related web-test-shard pins selective test execution off'
   );
   const webFull = resolveTaskCommand(
-    task({ input: { kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 72 } })
+    task({ input: { kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 96 } })
   );
   assert.equal(
     webFull.steps.at(-1).env.BLACKSMITH_TEST_SELECTION,
@@ -2428,7 +2461,7 @@ test('repo-guards stays zero-install while node task kinds install first', () =>
     ['format-check', {}],
     ['lint-group', { group: 'web-1', affected: affectedFixture }],
     ['typecheck-group', { group: 'web', affected: affectedFixture }],
-    ['web-test-shard', { mode: 'full', shard: 1, shardTotal: 72 }],
+    ['web-test-shard', { mode: 'full', shard: 1, shardTotal: 96 }],
     ['mobile-typecheck', { trpcOnly: false }],
     ['mobile-lint', {}],
     ['mobile-test-shard', { shard: 1, total: 24 }],
@@ -3354,7 +3387,7 @@ test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX
     '4',
     'normal parallel member uses packedWorkerCap'
   );
-  for (let shard = 1; shard <= 4; shard++) {
+  for (let shard = 1; shard <= 8; shard++) {
     const suite = `repo-script-${shard}`;
     const repoScript = resolveTaskCommand(
       {
@@ -3372,7 +3405,7 @@ test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX
     );
     const repoScriptStep = repoScript.steps
       .slice(1)
-      .find(entry => entry.args.includes(`--shard=${shard}/4`));
+      .find(entry => entry.args.includes(`--shard=${shard}/8`));
     assert.ok(repoScriptStep, `cloudflare-uts ${suite} step is emitted`);
     assert.ok(repoScriptStep.args.includes('vitest.node.config.ts'));
     assert.equal(
@@ -3386,6 +3419,25 @@ test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX
       `cloudflare-uts ${suite} is not capped to 2`
     );
   }
+  const notificationsNode = resolveTaskCommand(
+    {
+      version: 1,
+      taskKey: 'ci/workspace-tests/notifications-node',
+      suite: 'ci',
+      profile: 'normal',
+      input: {
+        kind: 'workspace-packed-bin',
+        bin: 1,
+        members: [{ name: 'notifications', dir: 'services/notifications', suite: 'node', lane: 0 }],
+      },
+    },
+    { cwd: repoRoot, runnerTemp: '/tmp' }
+  )
+    .steps.slice(1)
+    .find(entry => entry.args.includes('notifications'));
+  assert.ok(notificationsNode, 'notifications node step is emitted');
+  assert.ok(notificationsNode.args.includes('vitest.node.config.ts'));
+  assert.equal(notificationsNode.env.VITEST_MAX_WORKERS, '1');
 });
 
 test('workspace-packed-bin honors stricter caller worker overrides', () => {
@@ -3589,7 +3641,7 @@ test('web-test shard tasks default JEST_MAX_WORKERS to 6 and honor caller overri
   try {
     delete process.env.JEST_MAX_WORKERS;
     assert.equal(
-      resolvedWorkers({ kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 72 }),
+      resolvedWorkers({ kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 96 }),
       '6',
       'full web shard caps Jest workers to the 8-vCPU container cgroup'
     );
@@ -3606,7 +3658,7 @@ test('web-test shard tasks default JEST_MAX_WORKERS to 6 and honor caller overri
     );
     process.env.JEST_MAX_WORKERS = '3';
     assert.equal(
-      resolvedWorkers({ kind: 'web-test-shard', mode: 'full', shard: 2, shardTotal: 72 }),
+      resolvedWorkers({ kind: 'web-test-shard', mode: 'full', shard: 2, shardTotal: 96 }),
       '3',
       'caller-provided worker count is honored'
     );

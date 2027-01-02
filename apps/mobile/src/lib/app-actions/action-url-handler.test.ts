@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setActiveAccountUserId } from '@/lib/auth/active-account-state';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   _resetDeepLinkLaunchForTests,
   _setGetLinkingURLForTests,
   _setSecureStoreForTests,
   captureLaunchDeepLink,
   getPendingDeepLink,
+  getPendingDeepLinkSnapshot,
+  setCurrentDeepLinkUserId,
 } from '@/lib/deep-link-launch';
 
 import { handleAppActionPath } from './action-url-handler';
@@ -18,6 +22,8 @@ vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
 
 beforeEach(() => {
   _resetDeepLinkLaunchForTests();
+  setSignOutActive(false);
+  setActiveAccountUserId(null);
   _setSecureStoreForTests({
     setItemAsync: async () => {
       await Promise.resolve();
@@ -35,6 +41,8 @@ beforeEach(() => {
 
 afterEach(() => {
   _resetDeepLinkLaunchForTests();
+  setSignOutActive(false);
+  setActiveAccountUserId(null);
   takePendingAppAction();
 });
 
@@ -147,6 +155,40 @@ describe('handleAppActionPath', () => {
       })
     ).toBe(true);
     expect(getPendingDeepLink()).toBe(`/(app)/agent-chat/${OTHER_SESSION_ID}`);
+  });
+
+  it('refuses session action URLs once auth has settled signed out', () => {
+    setCurrentDeepLinkUserId(null);
+    expect(
+      handleAppActionPath({
+        path: `kiloapp:///actions/open-session?sessionId=${SESSION_ID}`,
+        initial: false,
+      })
+    ).toBe(true);
+    expect(getPendingDeepLink()).toBeNull();
+  });
+
+  it('drops a cold-launch session action URL when auth settles signed out', () => {
+    expect(
+      handleAppActionPath({
+        path: `kiloapp:///actions/open-session?sessionId=${SESSION_ID}`,
+        initial: true,
+      })
+    ).toBe(true);
+    expect(getPendingDeepLinkSnapshot()).toBe(`/(app)/agent-chat/${SESSION_ID}`);
+    setCurrentDeepLinkUserId(null);
+    expect(getPendingDeepLinkSnapshot()).toBeNull();
+  });
+
+  it('stashes session action URLs after a signed-in account is active', () => {
+    setCurrentDeepLinkUserId('user_1');
+    expect(
+      handleAppActionPath({
+        path: `kiloapp:///actions/open-session?sessionId=${SESSION_ID}`,
+        initial: false,
+      })
+    ).toBe(true);
+    expect(getPendingDeepLink()).toBe(`/(app)/agent-chat/${SESSION_ID}`);
   });
 
   it('does not re-stash a cold action when the launch capture already stashed', () => {

@@ -18,6 +18,11 @@ const read = (event: unknown, frame: WireFrame = emptyFrame()): WireFrame => {
 
 const asUnknown = (value: unknown): unknown => value;
 
+const expectBothParts = (event: unknown, expected: WireFrame['part']): void => {
+  expect(read(event).part).toEqual(expected);
+  expect(completionsWire.toDelta(event)).toEqual(expected);
+};
+
 const countChoicesReads = (
   raw: unknown
 ): { value: unknown; reads: () => number; probes: () => number } => {
@@ -115,6 +120,24 @@ it('reads reasoning, tool calls, and empty content from the validated frame', ()
       choices: [{ delta: { tool_calls: [{ function: { arguments: '{"city":"Oslo"}' } }] } }],
     }).part
   ).toEqual({ kind: 'callArguments', text: '{"city":"Oslo"}' });
+});
+
+it('reads empty reasoning and nameless call starts on both chat paths', () => {
+  const emptyReasoning = { choices: [{ delta: { content: '', reasoning: '' } }] };
+  expect(isChatFrame(emptyReasoning)).toBe(true);
+  expectBothParts(emptyReasoning, { kind: 'reasoning', text: '' });
+  const nullReasoning: unknown = JSON.parse(
+    '{"choices":[{"delta":{"reasoning":null,"reasoning_content":"second"}}]}'
+  );
+  expectBothParts(nullReasoning, { kind: 'reasoning', text: 'second' });
+  const namelessCall: unknown = JSON.parse(
+    '{"choices":[{"delta":{"tool_calls":[{"id":"call_1","function":{"arguments":"{}"}}]}}]}'
+  );
+  expectBothParts(namelessCall, { kind: 'callStart', id: 'call_1', name: '', text: '{}' });
+  const noArgs: unknown = JSON.parse(
+    '{"choices":[{"delta":{"tool_calls":[{"id":"call_1","function":{"name":"weather","arguments":""}}]}}]}'
+  );
+  expectBothParts(noArgs, { kind: 'callStart', id: 'call_1', name: 'weather' });
 });
 
 it('falls back to the individual validators for malformed or unusual fields', () => {

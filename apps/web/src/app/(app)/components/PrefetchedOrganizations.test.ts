@@ -1,11 +1,6 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import {
-  HydrationBoundary,
-  QueryClient,
-  QueryClientProvider,
-  hydrate,
-} from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -14,6 +9,7 @@ import {
   ORGANIZATIONS_PREFETCH_TIMEOUT_MS,
   PrefetchedOrganizations,
 } from './PrefetchedOrganizations';
+import { hydratedQueryData } from '@/tests/helpers/react-tree.helper';
 
 // The component relies on the automatic JSX runtime; jest's classic transform
 // emits `React.createElement`, so expose React globally as the sibling
@@ -33,24 +29,6 @@ jest.mock('@trpc/tanstack-react-query', () => ({
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
-
-type TestElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
-type TestElement = React.ReactElement<TestElementProps>;
-
-function collectElements(node: React.ReactNode): TestElement[] {
-  if (!React.isValidElement<TestElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
-}
-
-function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unknown {
-  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
-  if (!boundary) throw new Error('missing HydrationBoundary');
-  const client = new QueryClient();
-  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
-  const data = client.getQueryData(key);
-  client.clear();
-  return data;
-}
 
 describe('PrefetchedOrganizations user seed', () => {
   beforeEach(() => {

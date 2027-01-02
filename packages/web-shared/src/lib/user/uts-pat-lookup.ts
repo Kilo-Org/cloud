@@ -8,6 +8,8 @@ import {
   type PatLookupBinding,
 } from '@kilocode/uts-contracts';
 
+import { untilAborted } from '../until-aborted';
+
 /**
  * The HTTPS side of the hash-only lookups: the mint Worker's `/internal/pats/lookup` and
  * `/internal/bot-keys/lookup`, each of which answers only a deployment whose STS workload token
@@ -24,21 +26,6 @@ import {
 
 /** Longest answer this transport reads: a found record is a few hundred bytes. */
 const MAX_BODY_BYTES = 4_096;
-
-/** `work` bounded by the verifier's deadline: an answer that arrives after `signal` aborts is none. */
-async function boundedBy<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  signal.throwIfAborted();
-  const aborted = Promise.withResolvers<never>();
-  const onAbort = () => aborted.reject(signal.reason);
-  signal.addEventListener('abort', onAbort, { once: true });
-  // An abort leaves `work` unfinished, so its rejection must stay handled.
-  void work.catch(() => undefined);
-  try {
-    return await Promise.race([work, aborted.promise]);
-  } finally {
-    signal.removeEventListener('abort', onAbort);
-  }
-}
 
 /** The answer statuses the route may send at `status`, or null when it sends no lookup answer. */
 function answerStatuses(status: number): readonly string[] | null {
@@ -66,7 +53,7 @@ async function boundedBody(response: Response, signal: AbortSignal): Promise<str
   let length = 0;
   try {
     for (;;) {
-      const { done, value } = await boundedBy(reader.read(), signal);
+      const { done, value } = await untilAborted(reader.read(), signal);
       if (done) break;
       length += value.byteLength;
       if (length > MAX_BODY_BYTES) throw new Error('the PAT lookup answer is too large');
@@ -104,7 +91,7 @@ function httpsHashedLookup(
     async lookup(hash: string, signal?: AbortSignal): Promise<unknown> {
       const deadline = signal ?? new AbortController().signal;
       // The credential wait and the fetch both run under the verifier's deadline.
-      const token = await boundedBy(readToken(), deadline);
+      const token = await untilAborted(readToken(), deadline);
       deadline.throwIfAborted();
       const response = await fetch(url, {
         method: 'POST',

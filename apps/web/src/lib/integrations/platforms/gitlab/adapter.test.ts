@@ -1898,22 +1898,89 @@ describe('revokeProjectAccessToken', () => {
     mockFetch.mockReset();
   });
 
-  it('treats a 404 response as already revoked', async () => {
+  it('treats a 404 response as already revoked when the caller retains Maintainer access', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: false,
       status: 404,
       text: async () => 'Not found',
     });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ permissions: { project_access: { access_level: 40 } } }),
+    });
 
     await expect(revokeProjectAccessToken('user-token', 42, 601)).resolves.toBeUndefined();
 
-    expect(mockFetch).toHaveBeenCalledWith(
+    expect(mockFetch).toHaveBeenNthCalledWith(
+      1,
       'https://gitlab.com/api/v4/projects/42/access_tokens/601',
       expect.objectContaining({
         method: 'DELETE',
         headers: { Authorization: 'Bearer user-token' },
       })
     );
+    expect(mockFetch).toHaveBeenNthCalledWith(
+      2,
+      `https://gitlab.com/api/v4/projects/42?min_access_level=${GITLAB_ACCESS_LEVELS.GUEST}`,
+      expect.objectContaining({
+        headers: { Authorization: 'Bearer user-token' },
+      })
+    );
+  });
+
+  it('does not confirm revocation on 404 when the project is inaccessible', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      text: async () => 'Not found',
+    });
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      text: async () => 'Not found',
+    });
+
+    await expect(revokeProjectAccessToken('user-token', 42, 601)).rejects.toMatchObject({
+      name: 'GitLabProjectAccessTokenRevocationError',
+      projectId: 42,
+      status: 404,
+    });
+  });
+
+  it('does not confirm revocation on 404 when the caller lacks Maintainer access', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      text: async () => 'Not found',
+    });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ permissions: { project_access: { access_level: 30 } } }),
+    });
+
+    await expect(revokeProjectAccessToken('user-token', 42, 601)).rejects.toMatchObject({
+      name: 'GitLabProjectAccessTokenRevocationError',
+      projectId: 42,
+      status: 404,
+    });
+  });
+
+  it('does not confirm revocation on 404 when the access probe fails', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      text: async () => 'Not found',
+    });
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      text: async () => 'Server error',
+    });
+
+    await expect(revokeProjectAccessToken('user-token', 42, 601)).rejects.toMatchObject({
+      name: 'GitLabProjectAccessTokenRequestError',
+      statusCode: 500,
+    });
   });
 
   it('reports the response status when the revocation is not settled', async () => {

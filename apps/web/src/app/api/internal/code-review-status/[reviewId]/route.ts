@@ -152,7 +152,6 @@ import {
 import {
   classifyCodeReviewActionRequiredFailure,
   disableCodeReviewForActionRequiredFailure,
-  disableCodeReviewForRepeatedCloneTimeoutsToday,
   getCodeReviewActionRequiredCopy,
   isCodeReviewActionRequiredReason,
   type CodeReviewActionRequiredReason,
@@ -2610,7 +2609,7 @@ export async function POST(
       }
     }
 
-    let providerTerminalReason = terminalReason;
+    const providerTerminalReason = terminalReason;
     const actionRequiredReason =
       status === 'failed' ? getActionRequiredTerminalReason(terminalReason, errorMessage) : null;
     const failureOwnerResolutionNeeded = status === 'failed' && !isManualReview;
@@ -2662,30 +2661,6 @@ export async function POST(
           captureException(disableError, {
             tags: { source: 'code-review-status-action-required-disable' },
             extra: { reviewId, reason: actionRequiredReason },
-          });
-        }
-      }
-    } else if (status === 'failed' && !isManualReview) {
-      const ownerResolution = ownerResolutionForFailure;
-      if (ownerResolution) {
-        try {
-          const repeatedCloneTimeoutReason = await disableCodeReviewForRepeatedCloneTimeoutsToday({
-            owner: ownerResolution.owner,
-            platform: parseCodeReviewPlatform(review.platform),
-            reviewId,
-            errorMessage,
-          });
-          if (repeatedCloneTimeoutReason) {
-            providerTerminalReason = repeatedCloneTimeoutReason;
-          }
-        } catch (disableError) {
-          logExceptInTest(
-            '[code-review-status] Failed to disable Code Reviewer for repeated repository clone timeouts:',
-            disableError
-          );
-          captureException(disableError, {
-            tags: { source: 'code-review-status-repeated-clone-timeout-disable' },
-            extra: { reviewId },
           });
         }
       }
@@ -2785,10 +2760,13 @@ export async function POST(
     // (GitHub has no check run; GitLab must not post a blocking commit status either). It drives
     // BOTH the gate result and the injected section's wording, so they can never disagree.
     // Advisory (decision `null`) never gates; a code-`block` under Unanimous/Majority fails the check.
+    // Fail closed: a completed automated council review whose result could not be computed
+    // (e.g. council config was removed while the review was in flight) gates as `fail` rather
+    // than passing with unverifiable coverage and governance.
     const isCompletedCouncil = status === 'completed' && review.review_type === 'council';
     const councilGates = isCompletedCouncil && !isManualReview;
     const effectiveGateResult = isCompletedCouncil
-      ? councilGates && councilResult && councilDecisionBlocksMerge(councilResult.decision)
+      ? councilGates && (!councilResult || councilDecisionBlocksMerge(councilResult.decision))
         ? 'fail'
         : 'pass'
       : storedFindingsBlockMerge

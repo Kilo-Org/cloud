@@ -37,6 +37,7 @@ import {
   INTERNAL_READ_PROXY_SECRET_NAMES,
   STS_POLICY_ENV_GRANT_SECRET_FIELDS,
   STS_POLICY_SECRET_FIELDS,
+  WEB_PRODUCTION_SECRET_NAMES,
 } from '@kilocode/sts-contracts';
 import {
   RETIRED_GATEWAY_CI_BOT_WORKLOADS,
@@ -63,7 +64,6 @@ import {
   bundleFolder,
 } from '../../src/policy/schema';
 import ciKiloMcpReleasePolicy from '../../policy/ci-kilo-mcp-release.yaml';
-import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
 import {
   GATEWAY_OPTIONAL_SECRET_NAMES,
   GATEWAY_PRODUCTION_SECRET_NAMES,

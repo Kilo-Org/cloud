@@ -1148,6 +1148,87 @@ test('related web shards keep every requested shard when requested exceeds relat
   }
 });
 
+test('kwf-plan sizes related web shards from the static reverse-import graph when the checkout is complete', () => {
+  const root = mkdtempSync(join(tmpdir(), 'kwf-plan-related-graph-'));
+  try {
+    const { dir, git } = makeFixture(root);
+    const write = (rel, body) => {
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, body);
+    };
+    write(
+      'apps/web/tsconfig.json',
+      JSON.stringify({
+        compilerOptions: {
+          paths: {
+            '@/*': ['./src/*'],
+            '@kilocode/web-shared/*': ['../../packages/web-shared/src/*'],
+          },
+        },
+      })
+    );
+    write(
+      'packages/web-shared/tsconfig.json',
+      JSON.stringify({
+        compilerOptions: { paths: { '@kilocode/web-shared/*': ['./src/*'] } },
+      })
+    );
+    write(
+      'apps/ai-gateway/tsconfig.json',
+      JSON.stringify({
+        compilerOptions: {
+          paths: {
+            '@/*': ['./src/*'],
+            '@kilocode/web-shared/*': ['../../packages/web-shared/src/*'],
+          },
+        },
+      })
+    );
+    write('apps/ai-gateway/src/index.ts', 'export const gateway = 1;\n');
+    write('apps/web/src/lib/leaf.ts', 'export const leaf = 1;\n');
+    write(
+      'apps/web/src/lib/leaf.test.ts',
+      "import { leaf } from './leaf';\nexport const test = leaf;\n"
+    );
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'related graph base']);
+    const base = git(['rev-parse', 'HEAD']).trim();
+    write('apps/web/src/lib/leaf.ts', 'export const leaf = 2;\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'leaf source change']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        prNumber: 38,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const relatedTasks = plan.tasks.filter(task =>
+      task.key.startsWith('ci/web-test/related-shard-')
+    );
+    assert.equal(relatedTasks.length, 2, 'one related test plus 21 guards sizes to two shards');
+    for (const task of relatedTasks) {
+      assert.equal(task.input.kind, 'web-test-shard');
+      assert.equal(task.input.mode, 'related');
+      assert.equal(task.input.shardTotal, 2);
+      assert.deepEqual(
+        task.input.files,
+        [...new Set(['apps/web/src/lib/leaf.ts', ...WEB_SOURCE_GUARD_TESTS])].sort()
+      );
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('related web test-only batches honor the filter shard count', () => {
   const { dir, base, git } = fixture;
   const rels = [
@@ -1711,8 +1792,8 @@ test('standalone workspaces stay native and never poison suite ci', () => {
         member => member.name === 'cloudflare-uts' && member.suite?.startsWith('repo-script-')
       )
     );
-    assert.equal(utsTasks.length, 4, 'all cloudflare-uts repo-script shards exist');
-    for (let shard = 1; shard <= 4; shard++) {
+    assert.equal(utsTasks.length, 8, 'all cloudflare-uts repo-script shards exist');
+    for (let shard = 1; shard <= 8; shard++) {
       const suite = `repo-script-${shard}`;
       const task = utsTasks.find(entry =>
         entry.input.members.some(
@@ -1723,8 +1804,8 @@ test('standalone workspaces stay native and never poison suite ci', () => {
       assert.equal(task.profile, 'normal');
       const resolved = resolveTaskCommand(task, { cwd: repoRoot, runnerTemp: '/tmp' });
       assert.equal(resolved.supported, true);
-      const step = resolved.steps.slice(1).find(entry => entry.args.includes(`--shard=${shard}/4`));
-      assert.ok(step, `${suite} runs --shard=${shard}/4`);
+      const step = resolved.steps.slice(1).find(entry => entry.args.includes(`--shard=${shard}/8`));
+      assert.ok(step, `${suite} runs --shard=${shard}/8`);
       assert.ok(step.args.includes('vitest.node.config.ts'), `${suite} uses the Node config`);
       assert.equal(step.env.VITEST_MAX_WORKERS, '4', `${suite} keeps the Node worker cap`);
     }
@@ -2202,7 +2283,7 @@ test('web-test full shards partition every Jest file once and keep Postgres test
   assert.equal(
     coveredWebFiles.size,
     webFiles.length,
-    '100% of apps/web test files are covered across the 72 shards'
+    '100% of apps/web test files are covered across the 96 shards'
   );
   for (const file of webFiles) {
     if (!webTestShards.requiresPostgres(file)) continue;
@@ -2353,7 +2434,7 @@ test('kwf-plan runs from a sparse policy checkout without apps/ and keeps pure w
   }
 });
 
-test('partition drift and protected changed files fail closed to postgres for all 72 shards', () => {
+test('partition drift and protected changed files fail closed to postgres for all 96 shards', () => {
   const { dir, base, git } = fixture;
   try {
     git(['reset', '--quiet', '--hard', base]);
@@ -2393,12 +2474,12 @@ test('partition drift and protected changed files fail closed to postgres for al
     };
     const timingShardsPath = join(dir, 'scripts/ci/web-test-timing-shards.cjs');
     const timingShardsSource = readFileSync(timingShardsPath, 'utf8');
-    assert.match(timingShardsSource, /const DB_SHARD_COST_MULTIPLIER = 2;/);
+    assert.match(timingShardsSource, /const DB_SHARD_COST_MULTIPLIER = 2\.4;/);
     writeFileSync(
       timingShardsPath,
       timingShardsSource.replace(
-        'const DB_SHARD_COST_MULTIPLIER = 2;',
-        'const DB_SHARD_COST_MULTIPLIER = 3;'
+        'const DB_SHARD_COST_MULTIPLIER = 2.4;',
+        'const DB_SHARD_COST_MULTIPLIER = 2;'
       )
     );
     assert.equal(

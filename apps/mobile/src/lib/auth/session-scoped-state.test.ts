@@ -194,7 +194,7 @@ import {
   writeSession,
 } from '@/lib/ssh/session/session-store';
 import { trackInFlightConnect, waitForSshClear } from '@/lib/ssh/session/native-teardown';
-import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
+import { SSH_SESSION_OWNER_KEY, SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY } from '@/lib/storage-keys';
 import {
   clearSessionScopedState,
   clearSystemSearchIndexOnSignedOutLaunch,
@@ -782,6 +782,17 @@ describe('clearSessionScopedState', () => {
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
   });
 
+  it('drops the stored system search organization evidence', async () => {
+    secureStoreMock.items.set(
+      SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY,
+      JSON.stringify({ version: 1, organizations: ['org-1'] })
+    );
+
+    await clearSessionScopedState();
+
+    expect(secureStoreMock.items.has(SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY)).toBe(false);
+  });
+
   it('drops the OS launcher surfaces and the durable last-session records', () => {
     // The shortcuts/tile labels and the two records belong to the account that
     // wrote them, and both boundaries drop them with the other account-scoped
@@ -865,25 +876,54 @@ describe('clearSessionScopedState', () => {
     });
   });
 
-  it('stays synchronous and reports a rejected native clear instead of swallowing it', async () => {
+  it('starts the native clear synchronously, reports its rejection, clears everything else, and rejects', async () => {
     const failure = new Error('The system search index failed with code 2.');
     nativeSearchMock.clearSystemSearchIndex.mockRejectedValue(failure);
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
+    const clearing = clearSessionScopedState();
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
 
-    // The fire-and-forget clear owns its own rejection handler: the failure is
-    // reported, never left unhandled (an unhandled rejection fails this file).
-    await vi.waitFor(() => {
-      expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
-        error: failure,
-        level: 'warning',
-        tags: { 'error.subsystem': 'system-search', 'error.operation': 'clear' },
-        fingerprint: ['system-search', 'clear'],
-      });
+    await expect(clearing).rejects.toBe(failure);
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'system-search', 'error.operation': 'clear' },
+      fingerprint: ['system-search', 'clear'],
     });
+    expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+    expect(mocks.resetArtifactMirrorSyncState).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects when the native clear throws synchronously and still clears the rest', async () => {
+    const failure = new Error('The system search index refused the clear.');
+    nativeSearchMock.clearSystemSearchIndex.mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    const clearing = clearSessionScopedState();
+    expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+
+    await expect(clearing).rejects.toBe(failure);
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'system-search', 'error.operation': 'clear' },
+      fingerprint: ['system-search', 'clear'],
+    });
+    expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+    expect(mocks.resetArtifactMirrorSyncState).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an unanswered native clear without reporting it and keeps clearing', async () => {
+    const timeout = Object.assign(new Error('The system search index did not respond.'), {
+      code: 'ERR_SYSTEM_SEARCH_TIMEOUT',
+    });
+    nativeSearchMock.clearSystemSearchIndex.mockRejectedValue(timeout);
+
+    await expect(clearSessionScopedState()).rejects.toBe(timeout);
+    expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+    expect(mocks.resetArtifactMirrorSyncState).toHaveBeenCalledTimes(1);
+    expect(telemetryMock.captureTelemetry).not.toHaveBeenCalled();
   });
 });
 
@@ -924,6 +964,19 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     // Siri for the whole signed-out window.
     clearSystemSearchIndexOnSignedOutLaunch();
     expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-runs the stored system search organization evidence delete for the signed-out launch', async () => {
+    secureStoreMock.items.set(
+      SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY,
+      JSON.stringify({ version: 1, organizations: ['org-1'] })
+    );
+
+    clearSystemSearchIndexOnSignedOutLaunch();
+
+    await vi.waitFor(() => {
+      expect(secureStoreMock.items.has(SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY)).toBe(false);
+    });
   });
 
   it('re-runs the OS launcher-surface clear for the signed-out launch', () => {

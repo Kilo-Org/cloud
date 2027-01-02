@@ -11,6 +11,7 @@ import { readConversationSource } from './conversation-history.js';
 import type { SessionEventQueries } from './event-queries.js';
 import { MAX_SESSION_PAGE_BYTES } from './history.js';
 import { readNativeEventPayload } from './native-events.js';
+import { storedMessageInfoSchema, storedPartSchema } from './stored-event-payload.js';
 
 /** Complete tool details never exceed the history page's hard cap. */
 export const MAX_TOOL_DETAIL_BYTES = MAX_SESSION_PAGE_BYTES;
@@ -22,15 +23,10 @@ export type ToolPartDetailInput = z.input<typeof toolPartDetailInputSchema>;
 
 export type ToolPartDetail = CloudToolPartDetailWire;
 
-const v1PartSchema = z
-  .object({
-    id: z.string(),
-    sessionID: z.string(),
-    messageID: z.string(),
-    type: z.literal('tool'),
-  })
+const v1PartSchema = storedPartSchema.extend({ type: z.literal('tool') });
+const v1MessageInfoSchema = storedMessageInfoSchema
+  .pick({ id: true, sessionID: true })
   .passthrough();
-const v1MessageInfoSchema = z.object({ id: z.string(), sessionID: z.string() }).passthrough();
 const encoder = new TextEncoder();
 
 function bounded(detail: Extract<ToolPartDetail, { kind: 'found' }>): ToolPartDetail {

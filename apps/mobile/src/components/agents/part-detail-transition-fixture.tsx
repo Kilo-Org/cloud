@@ -16,6 +16,7 @@ import { useOpenPartDetail } from './open-part-detail-context';
 import { PartDetailSheetHost } from './part-detail-sheet-host';
 import { SessionMessageList } from './session-message-list';
 import { cacheToolAttachment, clearToolCardImageCache } from './tool-card-image-cache';
+import { ToolAttachmentSessionContext } from './tool-attachment-session-context';
 import { ToolDetailScopeContext } from './tool-detail-scope-context';
 import { toolDetailQueryKey, type ToolDetailScope } from './tool-part-detail-state';
 
@@ -393,7 +394,7 @@ function seedMediaState(media: 'loaded' | 'failed' | 'superseded'): void {
     blocker = new File(Paths.cache, 'tool-card-images');
     blocker.create({ intermediates: true });
   }
-  cacheToolAttachment(MEDIA_PART, {
+  cacheToolAttachment(SESSION, MEDIA_PART, {
     mime: 'image/png',
     filename: 'screenshot.png',
     dataUrl: `data:image/png;base64,${IMAGE_PNG_BASE64}`,
@@ -461,11 +462,13 @@ function ToolDetailFixture({
   });
   return (
     <QueryClientProvider client={queryClient}>
-      <ToolDetailScopeContext.Provider value={TOOL_DETAIL_SCOPE}>
-        <PartDetailSheetHost messages={toolDetailMessages}>
-          <OpenInitialPart partId={TOOL_DETAIL_PART} />
-        </PartDetailSheetHost>
-      </ToolDetailScopeContext.Provider>
+      <ToolAttachmentSessionContext.Provider value={SESSION}>
+        <ToolDetailScopeContext.Provider value={TOOL_DETAIL_SCOPE}>
+          <PartDetailSheetHost messages={toolDetailMessages}>
+            <OpenInitialPart partId={TOOL_DETAIL_PART} />
+          </PartDetailSheetHost>
+        </ToolDetailScopeContext.Provider>
+      </ToolAttachmentSessionContext.Provider>
     </QueryClientProvider>
   );
 }
@@ -516,7 +519,7 @@ export function PartDetailTransitionFixture({
     if (running || toolDetail !== undefined) {
       return;
     }
-    cacheToolAttachment(PART, {
+    cacheToolAttachment(SESSION, PART, {
       mime: 'text/plain',
       filename: 'random.txt',
       dataUrl: 'data:text/plain;base64,SGVsbG8K',
@@ -601,9 +604,11 @@ export function PartDetailTransitionFixture({
     ) : null;
 
   return (
-    <PartDetailSheetHost messages={shownMessages}>
-      <OpenInitialPart partId={openedPartId} />
-      {behindSheet}
-    </PartDetailSheetHost>
+    <ToolAttachmentSessionContext.Provider value={SESSION}>
+      <PartDetailSheetHost messages={shownMessages}>
+        <OpenInitialPart partId={openedPartId} />
+        {behindSheet}
+      </PartDetailSheetHost>
+    </ToolAttachmentSessionContext.Provider>
   );
 }

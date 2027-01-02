@@ -636,6 +636,78 @@ describe('idle workspace disk checkpoint (part 2)', () => {
     }
   });
 
+  it('drops a stale stay-awake projection after a direct canonical cancellation', async () => {
+    const test = await setup({ cloudWakeups: true });
+    const wrapper = await test.start();
+    try {
+      const sibling = await test.attachSibling(wrapper);
+      await authorizeWakeups(test);
+      await authorizeWakeups(sibling);
+      await runInDurableObject(test.sandbox, instance => {
+        setTimers(instance, {
+          workspaceSnapshotIdleMs: 2 * CONTROL_PLANE_TIMERS.sandbox.unattendedIdleMs,
+        });
+      });
+      const long = await scheduleWakeup(wrapper, sibling, 'long', '20m');
+      const short = await scheduleWakeup(wrapper, test, 'short', '2m');
+      expect(long.mode).toBe('sleep');
+      expect(short.mode).toBe('stay-awake');
+      await test.idle(wrapper, CONTROL_PLANE_TIMERS.sandbox.unattendedIdleMs + 1_000);
+      await test.alarm();
+      expect(test.captures).toHaveLength(0);
+      expect((await test.sandbox.getAllocationState()).kind).toBe('connected');
+
+      await runInDurableObject(test.session, instance => {
+        expect(instance['wakeups'].cancel(short.id)).toMatchObject({
+          ok: true,
+          wakeup: { state: 'cancelled' },
+        });
+      });
+      expect(await test.session.getWakeup()).toMatchObject({
+        id: short.id,
+        state: 'cancelled',
+      });
+      expect(await sibling.session.getWakeup()).toMatchObject({ id: long.id, state: 'pending' });
+
+      await test.alarm();
+      await waitFor(async () =>
+        expect((await test.sandbox.getAllocationState()).kind).toBe('stopped')
+      );
+      expect(test.captures).toHaveLength(1);
+    } finally {
+      test.wrappers.forEach(candidate => candidate.close());
+    }
+  });
+
+  it('drops a stale early-capture projection after a direct canonical cancellation', async () => {
+    const test = await setup({ cloudWakeups: true });
+    const wrapper = await test.start();
+    try {
+      await authorizeWakeups(test);
+      await runInDurableObject(test.sandbox, instance => {
+        setTimers(instance, {
+          workspaceSnapshotIdleMs: 2 * CONTROL_PLANE_TIMERS.sandbox.unattendedIdleMs,
+        });
+      });
+      const sleep = await scheduleWakeup(wrapper, test, 'sleep', '20m');
+      expect(sleep.mode).toBe('sleep');
+      await test.idle(wrapper, CONTROL_PLANE_TIMERS.sandbox.unattendedIdleMs + 1_000);
+
+      await runInDurableObject(test.session, instance => {
+        expect(instance['wakeups'].cancel(sleep.id)).toMatchObject({
+          ok: true,
+          wakeup: { state: 'cancelled' },
+        });
+      });
+
+      await test.alarm();
+      expect(test.captures).toHaveLength(0);
+      expect((await test.sandbox.getAllocationState()).kind).toBe('connected');
+    } finally {
+      test.wrappers.forEach(candidate => candidate.close());
+    }
+  });
+
   it('does not capture while a sibling remains active', async () => {
     const test = await setup();
     const wrapper = await test.start();

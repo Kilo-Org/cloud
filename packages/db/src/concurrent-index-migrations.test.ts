@@ -500,6 +500,25 @@ describe('concurrent index migrations', () => {
     expect(expression.sql).not.toMatch(/\$[0-9]+/);
   });
 
+  it('keeps the legacy mailbox fallback index partial, concurrent, and on the normalized expression', () => {
+    const dialect = new PgDialect();
+    const index = getTableConfig(schema.kilocode_users).indexes.find(
+      candidate => candidate.config.name === 'IDX_kilocode_users_legacy_normalized_email'
+    );
+    if (!index) throw new Error('missing legacy mailbox fallback index');
+
+    expect(index.config.concurrently).toBe(true);
+    expect(index.config.unique).toBe(false);
+    expect(dialect.sqlToQuery(index.config.where as SQL)).toEqual({
+      sql: '"kilocode_users"."normalized_email" IS NULL',
+      params: [],
+    });
+    const [expression] = index.config.columns as SQL[];
+    expect(dialect.sqlToQuery(expression as SQL)).toEqual(
+      dialect.sqlToQuery(schema.normalizedEmailSql(schema.kilocode_users.google_user_email))
+    );
+  });
+
   it('keeps the organization cli_sessions_v2 updated_at index partial and concurrent', () => {
     const latest = readMigrationJournal().entries.at(-1);
     if (!latest) throw new Error('migration journal is empty');

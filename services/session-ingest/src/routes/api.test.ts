@@ -56,6 +56,7 @@ vi.mock('../ingest/metadata', () => ({
 
 vi.mock('../services/session-access', () => ({
   resolveAccessibleKiloSession: vi.fn(),
+  verifyVerifiedKiloSessionAccess: vi.fn(),
   provePersonalDiffUpload: vi.fn(async () => undefined),
 }));
 
@@ -741,10 +742,8 @@ describe('api routes', () => {
     vi.mocked(getWorkerDb).mockReturnValue(db);
     const parentSessionId = 'ses_11111111111111111111111111';
     const childSessionId = 'ses_22222222222222222222222222';
-    // First lookup checks the child ID (not retired); second checks the parent ID (retired).
-    fns.retirementResult
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ sessionId: parentSessionId }]);
+    // One lookup checks the child and parent IDs together and finds the retired parent.
+    fns.retirementResult.mockResolvedValueOnce([{ sessionId: parentSessionId }]);
     const probe = vi.fn(async () => false);
     vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted: probe } as never);
 
@@ -760,7 +759,14 @@ describe('api routes', () => {
 
     expect(res.status).toBe(409);
     await expect(res.json()).resolves.toEqual({ success: false, error: 'session_retired' });
-    expect(fns.retirementResult).toHaveBeenCalledTimes(2);
+    expect(fns.retirementResult).toHaveBeenCalledTimes(1);
+    const condition = fns.selectWhere.mock.calls[0]?.[0];
+    expect(condition).toBeInstanceOf(SQL);
+    const queriedIds = new PgDialect()
+      .sqlToQuery(condition as SQL)
+      .params.flatMap(param => (Array.isArray(param) ? param : [param]))
+      .filter((param): param is string => typeof param === 'string' && param.startsWith('ses_'));
+    expect(queriedIds.sort()).toEqual([childSessionId, parentSessionId].sort());
     expect(fns.insert).not.toHaveBeenCalled();
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
@@ -7372,7 +7378,7 @@ describe('api routes', () => {
             'Sec-WebSocket-Protocol': 'kilo.user-web.v1, kilo-session-ticket.test-ticket',
           },
         }),
-        { HYPERDRIVE: { connectionString: 'postgres://test' } }
+        makeTestEnv()
       );
 
       expect(stubFetch).toHaveBeenCalledTimes(1);

@@ -2,7 +2,7 @@ import {
   bitbucketCloneUrl,
   type EnvironmentRepositoryIdentity,
 } from '@kilocode/cloud-agent-profile';
-import { canonicalGitLabCloneUrl } from '@kilocode/worker-utils/git-url';
+import { canonicalGitLabCloneUrl, repoFullNameFromGitUrl } from '@kilocode/worker-utils/git-url';
 import type { SessionRepositoryRequest } from './session-requests.js';
 
 /** The GitHub access purpose a launch repository request carries, in either request shape. */
@@ -52,6 +52,13 @@ export function launchRepositoryIdentity(
     case 'git':
       return undefined;
   }
+}
+
+export function hostedRepositoryFullName(repository: SessionRepositoryRequest): string | undefined {
+  if (repository.type === 'github') return repository.repo;
+  return repository.type === 'gitlab'
+    ? repoFullNameFromGitUrl(repository.url, repository.url) || undefined
+    : undefined;
 }
 
 /**

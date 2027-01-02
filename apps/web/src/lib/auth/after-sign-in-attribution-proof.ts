@@ -1,5 +1,4 @@
 import 'server-only';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 
@@ -14,27 +13,6 @@ type ProofPayload = {
   t: string;
   e: number;
 };
-
-type ProofScope = {
-  userId: string | null;
-};
-
-const proofScope = new AsyncLocalStorage<ProofScope>();
-
-export function runWithAfterSignInAttributionProofScope<T>(handler: () => Promise<T>): Promise<T> {
-  return proofScope.run({ userId: null }, handler);
-}
-
-export function claimAfterSignInAttributionProofUser(userId: string): void {
-  const scope = proofScope.getStore();
-  if (scope !== undefined && scope.userId === null) {
-    scope.userId = userId;
-  }
-}
-
-export function claimedAfterSignInAttributionProofUser(): string | null {
-  return proofScope.getStore()?.userId ?? null;
-}
 
 /**
  * Canonicalizes the only destination an attribution proof may authorize: the

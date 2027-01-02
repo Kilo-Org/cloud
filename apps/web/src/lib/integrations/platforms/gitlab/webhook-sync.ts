@@ -14,7 +14,7 @@ import {
   deriveGitLabProjectWebhookToken,
   readGitLabProjectWebhookSigningKey,
 } from './project-webhook-auth';
-import { DEFAULT_GITLAB_INSTANCE_URL } from './instance-url';
+import { DEFAULT_GITLAB_INSTANCE_URL, readGitLabInstanceUrlFromMetadata } from './instance-url';
 
 /** Upper bound on concurrent GitLab webhook requests during one sync. */
 export const GITLAB_WEBHOOK_SYNC_CONCURRENCY = 5;
@@ -107,10 +107,7 @@ export function parseGitLabWebhookMetadata(metadata: unknown): ParsedGitLabWebho
     typeof record.webhook_secret === 'string' && record.webhook_secret.length > 0
       ? record.webhook_secret
       : undefined;
-  const instanceUrl =
-    typeof record.gitlab_instance_url === 'string' && record.gitlab_instance_url.length > 0
-      ? record.gitlab_instance_url
-      : DEFAULT_GITLAB_INSTANCE_URL;
+  const instanceUrl = readGitLabInstanceUrlFromMetadata(metadata);
   return {
     webhookSecret,
     instanceUrl,

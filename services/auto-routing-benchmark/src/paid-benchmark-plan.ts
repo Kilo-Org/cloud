@@ -63,7 +63,7 @@ import {
   MIN_BENCHMARK_INPUT_TOKENS,
   benchmarkPairUnavailability,
   catalogCandidatePrices,
-  catalogModelVariants,
+  createBenchmarkModelCatalogIndex,
   fetchBenchmarkModelCatalog,
 } from './platform-models';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
@@ -284,15 +284,60 @@ export function sharedShareMicrodollars(cost: number, otherPayers: number): numb
   return Math.ceil(cost / (Math.max(0, otherPayers) + 1));
 }
 
+const TRANSCRIPT_LENGTH_MEMO_MAX_ENTRIES = 1024;
+const TRANSCRIPT_LENGTH_MEMO_TTL_MS = 60_000;
+
+export type TranscriptLengthMemo = {
+  get(transcript: object): number | undefined;
+  set(transcript: object, length: number): void;
+  clear(): void;
+};
+
+/** Per-pricing-pass memo of probe transcript JSON lengths, keyed by transcript reference. */
+export function createTranscriptLengthMemo(now: () => number = Date.now): TranscriptLengthMemo {
+  const entries = new Map<object, { length: number; expiresAt: number }>();
+  return {
+    get(transcript) {
+      const entry = entries.get(transcript);
+      if (!entry) return undefined;
+      if (now() >= entry.expiresAt) {
+        entries.delete(transcript);
+        return undefined;
+      }
+      return entry.length;
+    },
+    set(transcript, length) {
+      if (entries.has(transcript)) entries.delete(transcript);
+      else if (entries.size >= TRANSCRIPT_LENGTH_MEMO_MAX_ENTRIES) {
+        const oldest = entries.keys().next().value;
+        if (oldest !== undefined) entries.delete(oldest);
+      }
+      entries.set(transcript, { length, expiresAt: now() + TRANSCRIPT_LENGTH_MEMO_TTL_MS });
+    },
+    clear() {
+      entries.clear();
+    },
+  };
+}
+
+function probeTranscriptLength(transcript: object, memo?: TranscriptLengthMemo): number {
+  const cached = memo?.get(transcript);
+  if (cached !== undefined) return cached;
+  const length = JSON.stringify(transcript).length;
+  memo?.set(transcript, length);
+  return length;
+}
+
 export function fallbackCaseCostMicrodollars(
   benchCase: MeasuredCase,
-  pricing: CandidatePricing
+  pricing: CandidatePricing,
+  transcriptLengthMemo?: TranscriptLengthMemo
 ): number {
   const declared = isProbeCase(benchCase) ? benchCase.probe.transcript : null;
   const longContext = 'longContext' in benchCase ? benchCase.longContext : undefined;
   const promptChars =
     declared !== null
-      ? JSON.stringify(declared).length
+      ? probeTranscriptLength(declared, transcriptLengthMemo)
       : 'systemPrompt' in benchCase
         ? benchCase.systemPrompt.length + benchCase.userPrompt.length
         : 0;
@@ -363,25 +408,28 @@ export function summariseCostHistory(
  * for its own context. Null when the catalog cannot price the model, which fails the quote
  * closed instead of inventing a limit.
  */
-export function caseCostMicrodollars(input: {
-  pair: BenchmarkPair;
-  benchCase: MeasuredCase;
-  history: PairCostHistory;
-  pricing: CandidatePricing | null;
-  longContext: boolean;
-}): number | null {
+export function caseCostMicrodollars(
+  input: {
+    pair: BenchmarkPair;
+    benchCase: MeasuredCase;
+    history: PairCostHistory;
+    pricing: CandidatePricing | null;
+    longContext: boolean;
+  },
+  transcriptLengthMemo?: TranscriptLengthMemo
+): number | null {
   const exact = input.history.byCase.get(input.benchCase.id);
   if (exact !== undefined) return exact;
   if (input.longContext)
     return input.pricing === null
       ? null
-      : fallbackCaseCostMicrodollars(input.benchCase, input.pricing);
+      : fallbackCaseCostMicrodollars(input.benchCase, input.pricing, transcriptLengthMemo);
   const bucket = CASE_COMPLEXITY_BUCKETS[input.benchCase.id] ?? 'medium';
   const bucketMean = input.history.byBucket.get(bucket);
   if (bucketMean !== undefined) return bucketMean;
   if (input.history.mean !== null) return input.history.mean;
   if (input.pricing === null) return null;
-  return fallbackCaseCostMicrodollars(input.benchCase, input.pricing);
+  return fallbackCaseCostMicrodollars(input.benchCase, input.pricing, transcriptLengthMemo);
 }
 
 // --- reuse and admission reads -------------------------------------------------------
@@ -420,8 +468,44 @@ export function paidSlotEligibilitySql(filters: PaidSlotFilters = {}): string {
   return paidSlotEligibilityWithPairSql('source.model = ? AND source.variant = ?', filters);
 }
 
-const BATCHED_PAIR_ELIGIBILITY =
-  'source.model = wanted.value ->> 0 AND source.variant = wanted.value ->> 1';
+function paidBatchedMinimumRevisionsCte(): string {
+  return `minimum_revisions AS MATERIALIZED (
+    SELECT key AS case_id, value AS minimum_revision FROM json_each(?)
+  )`;
+}
+
+/**
+ * Pair/run compatibility for batched evidence, evaluated before joining source slots. The
+ * profile invalidation fence depends only on the requested pair and run, so evaluating it
+ * here avoids repeating it for every slot of the run.
+ */
+function paidBatchedCompatibleRunsCte(): string {
+  return `compatible_runs AS MATERIALIZED (
+    SELECT wanted.value ->> 0 AS model, wanted.value ->> 1 AS variant,
+      run.id AS run_id, run.started_at AS started_at
+    FROM json_each(?) AS wanted
+    CROSS JOIN benchmark_runs AS run INDEXED BY IX_benchmark_runs_decider_settled_engine_started
+    WHERE 1
+      AND ${deciderRunScopeSql({ routerSql: '?', engineIdentitySql: '?' })}
+      AND ${profileInvalidationFenceSql({
+        routerSql: 'run.router',
+        engineIdentitySql: 'run.engine_identity',
+        sourceModelSql: 'wanted.value ->> 0',
+        sourceVariantSql: 'wanted.value ->> 1',
+      })}
+  )`;
+}
+
+function paidBatchedSlotConditionsSql(filters: PaidSlotFilters = {}): string {
+  const caseFilter = filters.caseIds
+    ? ` AND source.case_id IN (SELECT value FROM json_each(?))`
+    : '';
+  const repFilter = filters.reps ? ` AND source.rep IN (SELECT value FROM json_each(?))` : '';
+  return ` AND source.rep < ?${caseFilter}${repFilter}`;
+}
+
+const BATCHED_MINIMUM_REVISION_CONDITION =
+  'COALESCE(source.prompt_revision < minimum.minimum_revision, 0) = 0';
 
 /**
  * Valid stored draws for one concrete pair at this engine identity, restricted to the
@@ -582,33 +666,33 @@ export async function readPairsStoredDraws(
     byPair.set(exactPairKey(model, variantFromStorage(variant)), []);
   const rows = await db
     .prepare(
-      `WITH ranked AS (
+      `WITH ${paidBatchedMinimumRevisionsCte()},
+      ${paidBatchedCompatibleRunsCte()},
+      ranked AS (
         SELECT source.model, source.variant, source.case_id, source.rep, source.cost_usd,
           ROW_NUMBER() OVER (
             PARTITION BY source.model, source.variant, source.case_id, source.rep
-            ORDER BY run.started_at DESC, run.id DESC
+            ORDER BY compatible.started_at DESC, compatible.run_id DESC
           ) AS reuse_rank
-        FROM json_each(?) AS wanted
-        CROSS JOIN benchmark_runs AS run INDEXED BY IX_benchmark_runs_decider_settled_engine_started
+        FROM compatible_runs AS compatible
         CROSS JOIN case_results AS source INDEXED BY sqlite_autoindex_case_results_1
-          ON source.run_id = run.id
-          AND source.model = wanted.value ->> 0
-          AND source.variant = wanted.value ->> 1
-        WHERE 1${paidSlotEligibilityWithPairSql(
-          BATCHED_PAIR_ELIGIBILITY,
-          paidPairsSlotFilters(input)
-        )}
+          ON source.run_id = compatible.run_id
+          AND source.model = compatible.model
+          AND source.variant = compatible.variant
+        LEFT JOIN minimum_revisions AS minimum ON minimum.case_id = source.case_id
+        WHERE 1${paidBatchedSlotConditionsSql(paidPairsSlotFilters(input))}
+          AND ${BATCHED_MINIMUM_REVISION_CONDITION}
           AND ${usableGradedResultSql('source')}
       )
       SELECT model, variant, case_id, rep, cost_usd FROM ranked WHERE reuse_rank = 1`
     )
     .bind(
+      JSON.stringify(input.minimumRevisions),
       JSON.stringify(tuples),
       input.router,
       input.engineIdentity,
       input.repetitions,
-      ...paidPairsSlotFilterBindings(input),
-      JSON.stringify(input.minimumRevisions)
+      ...paidPairsSlotFilterBindings(input)
     )
     .all<StoredDraw & { model: string; variant: string }>();
   for (const row of rows.results) {
@@ -630,27 +714,27 @@ export async function readPairsPendingOutputs(
     byPair.set(exactPairKey(model, variantFromStorage(variant)), []);
   const rows = await db
     .prepare(
-      `SELECT DISTINCT source.model, source.variant, source.case_id, source.rep
-      FROM json_each(?) AS wanted
-      CROSS JOIN benchmark_runs AS run INDEXED BY IX_benchmark_runs_decider_settled_engine_started
+      `WITH ${paidBatchedMinimumRevisionsCte()},
+      ${paidBatchedCompatibleRunsCte()}
+      SELECT DISTINCT source.model, source.variant, source.case_id, source.rep
+      FROM compatible_runs AS compatible
       CROSS JOIN pending_decider_outputs AS source INDEXED BY sqlite_autoindex_pending_decider_outputs_1
-        ON source.run_id = run.id
-        AND source.model = wanted.value ->> 0
-        AND source.variant = wanted.value ->> 1
-      WHERE 1${paidSlotEligibilityWithPairSql(
-        BATCHED_PAIR_ELIGIBILITY,
-        paidPairsSlotFilters(input)
-      )}
+        ON source.run_id = compatible.run_id
+        AND source.model = compatible.model
+        AND source.variant = compatible.variant
+      LEFT JOIN minimum_revisions AS minimum ON minimum.case_id = source.case_id
+      WHERE 1${paidBatchedSlotConditionsSql(paidPairsSlotFilters(input))}
+        AND ${BATCHED_MINIMUM_REVISION_CONDITION}
         AND ${reusablePendingOutputPayloadSql('source')}
         AND ${pendingOutputUngradedSql('source')}`
     )
     .bind(
+      JSON.stringify(input.minimumRevisions),
       JSON.stringify(tuples),
       input.router,
       input.engineIdentity,
       input.repetitions,
-      ...paidPairsSlotFilterBindings(input),
-      JSON.stringify(input.minimumRevisions)
+      ...paidPairsSlotFilterBindings(input)
     )
     .all<{ model: string; variant: string; case_id: string; rep: number }>();
   for (const row of rows.results) {
@@ -867,15 +951,15 @@ function planPairs(
   const clientEval = new Set(context.clientEvalEntryKeys);
   const pairs = new Map<string, BenchmarkPair>();
   const aliases = new Map<string, string>();
+  const catalogIndex = createBenchmarkModelCatalogIndex(catalog);
   for (const entry of context.entries) {
     if (entry.kind !== 'gateway' || clientEval.has(customRouterEntryKey(entry))) continue;
-    const resolved = catalogModelVariants(catalog, entry.model);
+    const resolved = catalogIndex.modelVariants(entry.model);
     if (!resolved)
       return { blocked: `Model ${entry.model} is not available in the benchmark catalog.` };
-    const catalogEntry = catalog.data.find(model => model.id === entry.model);
-    // `catalogModelVariants` already resolved an alias to its concrete target; recording the
-    // alias and that target lets a later move invalidate the quote before any spend.
-    if (catalogEntry?.alias_target) aliases.set(entry.model, resolved.model);
+    // A resolved alias differs from the requested id; recording the alias and its concrete
+    // target lets a later move invalidate the quote before any spend.
+    if (entry.model !== resolved.model) aliases.set(entry.model, resolved.model);
     for (const variant of resolved.variants) {
       const unavailable = benchmarkPairUnavailability(catalog, {
         model: resolved.model,
@@ -904,23 +988,33 @@ export async function buildPaidBenchmarkPlan(
 ): Promise<PaidPlanOutcome> {
   const db = deps.db;
   const router = input.context.baseRouter;
-  const config = input.config ?? (await getBenchmarkConfig(db, router));
+  const suppliedConfig = input.config;
+  const configPromise =
+    suppliedConfig !== undefined && suppliedConfig !== null
+      ? Promise.resolve(suppliedConfig)
+      : getBenchmarkConfig(db, router);
+  // Start the independent catalog fetch alongside the config read, and attach rejection
+  // handling before awaiting config so a missing config does not leave a rejected fetch
+  // unobserved. Catalog failure is still classified only after a config is available.
+  const catalogPromise = fetchBenchmarkModelCatalog(
+    { KILO_WEB_API_BASE_URL: deps.env.KILO_WEB_API_BASE_URL },
+    deps.fetchImpl ?? fetch
+  ).then(
+    catalog => ({ ok: true as const, catalog }),
+    () => ({ ok: false as const })
+  );
+  const config = await configPromise;
   if (!config)
     return { status: 'blocked', reason: 'Benchmark configuration is missing.', retryable: false };
 
-  let catalog: z.infer<typeof BenchmarkModelCatalogSchema>;
-  try {
-    catalog = await fetchBenchmarkModelCatalog(
-      { KILO_WEB_API_BASE_URL: deps.env.KILO_WEB_API_BASE_URL },
-      deps.fetchImpl ?? fetch
-    );
-  } catch {
+  const catalogResult = await catalogPromise;
+  if (!catalogResult.ok)
     return {
       status: 'blocked',
       reason: 'Benchmark model catalog is unavailable.',
       retryable: true,
     };
-  }
+  const catalog = catalogResult.catalog;
 
   const resolved = planPairs(input.context, catalog);
   if ('blocked' in resolved)
@@ -1034,132 +1128,141 @@ export async function buildPaidBenchmarkPlan(
   let servingPairs = 0;
   const planPairsOut: PaidPlanPair[] = [];
   const caseIndexById = new Map(caseIds.map((caseId, index) => [caseId, index]));
+  const transcriptLengthMemo = createTranscriptLengthMemo();
 
-  for (const pair of resolved.pairs) {
-    const pairKey = exactPairKey(pair.model, pair.variant);
-    if (readyPairs.has(pairKey)) {
-      // Already serving: every slot counts as reused, nothing is priced, nothing is staged.
-      servingPairs += 1;
-      counts.reused += caseIds.length * repetitions;
+  try {
+    for (const pair of resolved.pairs) {
+      const pairKey = exactPairKey(pair.model, pair.variant);
+      if (readyPairs.has(pairKey)) {
+        // Already serving: every slot counts as reused, nothing is priced, nothing is staged.
+        servingPairs += 1;
+        counts.reused += caseIds.length * repetitions;
+        planPairsOut.push({
+          model: pair.model,
+          variant: variantToStorage(pair.variant),
+          serving: true,
+          missing: encodeBitset(bitsetBytes(caseIds.length * repetitions)),
+          covered: encodeBitset(bitsetBytes(caseIds.length * repetitions)),
+          cost: caseIds.map(() => 0),
+        });
+        continue;
+      }
+      const pairEvidence = evidenceByPair.get(pairKey);
+      if (!pairEvidence) throw new Error('paid benchmark plan lost pair evidence');
+      const [draws, runs, pendings] = pairEvidence;
+      const reused = new Set<number>();
+      for (const draw of draws) {
+        const caseIndex = caseIndexById.get(draw.case_id);
+        if (caseIndex !== undefined && draw.rep >= 0 && draw.rep < repetitions)
+          reused.add(planSlotBit(caseIndex, repetitions, draw.rep));
+      }
+      // A slot whose only live evidence is a recoverable pending output is reused too: the run
+      // adopts and grades it without a provider call, so quoting it as paid would be false.
+      for (const pending of pendings) {
+        const caseIndex = caseIndexById.get(pending.case_id);
+        if (caseIndex !== undefined && pending.rep >= 0 && pending.rep < repetitions)
+          reused.add(planSlotBit(caseIndex, repetitions, pending.rep));
+      }
+      const openBySlot = new Map(
+        runs
+          .filter(run => run.status === 'queued' || run.status === 'running')
+          .flatMap(run => {
+            const caseIndex = caseIndexById.get(run.case_id);
+            return caseIndex === undefined || run.rep < 0 || run.rep >= repetitions
+              ? []
+              : [[planSlotBit(caseIndex, repetitions, run.rep), run] as const];
+          })
+      );
+      const history = summariseCostHistory(draws);
+      const pricing = prices.get(pair.model) ?? null;
+      // Kilo owns this pair through the platform queue even before it materializes each case
+      // run: those slots are covered, not charged, exactly as the runtime latch will make them.
+      const platformOwned = platformPairs.has(pairKey);
+
+      // Classify every slot of this pair first, so a case that is entirely reused or covered
+      // never needs a price: a fully reused quote must stay $0 even for an unpriced model.
+      const classes = new Map<number, { kind: PaidPlanCaseClass; payers: number }>();
+      for (let caseIndex = 0; caseIndex < caseIds.length; caseIndex += 1) {
+        for (let rep = 0; rep < repetitions; rep += 1) {
+          const bit = planSlotBit(caseIndex, repetitions, rep);
+          if (reused.has(bit)) {
+            classes.set(bit, { kind: 'reused', payers: 0 });
+            continue;
+          }
+          // Covered when Kilo already latched the case run, or when the raw pair itself is owned
+          // by the live platform queue (the latch has simply not materialized it yet).
+          const open = openBySlot.get(bit);
+          if ((open && open.platform_covered === 1) || platformOwned)
+            classes.set(bit, { kind: 'covered', payers: 0 });
+          else if (open && open.payers > 0)
+            classes.set(bit, { kind: 'shared', payers: open.payers });
+          else classes.set(bit, { kind: 'exclusive', payers: 0 });
+        }
+      }
+
+      const missingBits = bitsetBytes(caseIds.length * repetitions);
+      const coveredBits = bitsetBytes(caseIds.length * repetitions);
+      const cost: number[] = [];
+      for (let caseIndex = 0; caseIndex < caseIds.length; caseIndex += 1) {
+        const benchCase = cases[caseIndex];
+        if (!benchCase) throw new Error('paid benchmark plan lost a case');
+        let priced = false;
+        for (let rep = 0; rep < repetitions; rep += 1) {
+          const kind = classes.get(planSlotBit(caseIndex, repetitions, rep))?.kind;
+          if (kind === 'shared' || kind === 'exclusive') priced = true;
+        }
+        if (!priced) {
+          cost[caseIndex] = 0;
+          continue;
+        }
+        const unit = caseCostMicrodollars(
+          {
+            pair,
+            benchCase,
+            history,
+            pricing,
+            longContext: 'longContext' in benchCase && benchCase.longContext !== undefined,
+          },
+          transcriptLengthMemo
+        );
+        if (unit === null)
+          return {
+            status: 'blocked',
+            reason: `The catalog cannot price ${pair.model}${pair.variant ? ` (${pair.variant})` : ''}.`,
+            retryable: true,
+          };
+        cost[caseIndex] = unit;
+      }
+
+      for (let caseIndex = 0; caseIndex < caseIds.length; caseIndex += 1) {
+        const unit = cost[caseIndex] ?? 0;
+        for (let rep = 0; rep < repetitions; rep += 1) {
+          const bit = planSlotBit(caseIndex, repetitions, rep);
+          const slot = classes.get(bit);
+          if (!slot) continue;
+          counts[slot.kind] += 1;
+          if (slot.kind === 'reused') continue;
+          setBit(missingBits, bit);
+          if (slot.kind === 'covered') {
+            setBit(coveredBits, bit);
+            continue;
+          }
+          estimateMicrodollars +=
+            slot.kind === 'shared' ? sharedShareMicrodollars(unit, slot.payers) : unit;
+          maximumMicrodollars += unit;
+        }
+      }
       planPairsOut.push({
         model: pair.model,
         variant: variantToStorage(pair.variant),
-        serving: true,
-        missing: encodeBitset(bitsetBytes(caseIds.length * repetitions)),
-        covered: encodeBitset(bitsetBytes(caseIds.length * repetitions)),
-        cost: caseIds.map(() => 0),
+        serving: false,
+        missing: encodeBitset(missingBits),
+        covered: encodeBitset(coveredBits),
+        cost,
       });
-      continue;
     }
-    const pairEvidence = evidenceByPair.get(pairKey);
-    if (!pairEvidence) throw new Error('paid benchmark plan lost pair evidence');
-    const [draws, runs, pendings] = pairEvidence;
-    const reused = new Set<number>();
-    for (const draw of draws) {
-      const caseIndex = caseIndexById.get(draw.case_id);
-      if (caseIndex !== undefined && draw.rep >= 0 && draw.rep < repetitions)
-        reused.add(planSlotBit(caseIndex, repetitions, draw.rep));
-    }
-    // A slot whose only live evidence is a recoverable pending output is reused too: the run
-    // adopts and grades it without a provider call, so quoting it as paid would be false.
-    for (const pending of pendings) {
-      const caseIndex = caseIndexById.get(pending.case_id);
-      if (caseIndex !== undefined && pending.rep >= 0 && pending.rep < repetitions)
-        reused.add(planSlotBit(caseIndex, repetitions, pending.rep));
-    }
-    const openBySlot = new Map(
-      runs
-        .filter(run => run.status === 'queued' || run.status === 'running')
-        .flatMap(run => {
-          const caseIndex = caseIndexById.get(run.case_id);
-          return caseIndex === undefined || run.rep < 0 || run.rep >= repetitions
-            ? []
-            : [[planSlotBit(caseIndex, repetitions, run.rep), run] as const];
-        })
-    );
-    const history = summariseCostHistory(draws);
-    const pricing = prices.get(pair.model) ?? null;
-    // Kilo owns this pair through the platform queue even before it materializes each case
-    // run: those slots are covered, not charged, exactly as the runtime latch will make them.
-    const platformOwned = platformPairs.has(pairKey);
-
-    // Classify every slot of this pair first, so a case that is entirely reused or covered
-    // never needs a price: a fully reused quote must stay $0 even for an unpriced model.
-    const classes = new Map<number, { kind: PaidPlanCaseClass; payers: number }>();
-    for (let caseIndex = 0; caseIndex < caseIds.length; caseIndex += 1) {
-      for (let rep = 0; rep < repetitions; rep += 1) {
-        const bit = planSlotBit(caseIndex, repetitions, rep);
-        if (reused.has(bit)) {
-          classes.set(bit, { kind: 'reused', payers: 0 });
-          continue;
-        }
-        // Covered when Kilo already latched the case run, or when the raw pair itself is owned
-        // by the live platform queue (the latch has simply not materialized it yet).
-        const open = openBySlot.get(bit);
-        if ((open && open.platform_covered === 1) || platformOwned)
-          classes.set(bit, { kind: 'covered', payers: 0 });
-        else if (open && open.payers > 0) classes.set(bit, { kind: 'shared', payers: open.payers });
-        else classes.set(bit, { kind: 'exclusive', payers: 0 });
-      }
-    }
-
-    const missingBits = bitsetBytes(caseIds.length * repetitions);
-    const coveredBits = bitsetBytes(caseIds.length * repetitions);
-    const cost: number[] = [];
-    for (let caseIndex = 0; caseIndex < caseIds.length; caseIndex += 1) {
-      const benchCase = cases[caseIndex];
-      if (!benchCase) throw new Error('paid benchmark plan lost a case');
-      let priced = false;
-      for (let rep = 0; rep < repetitions; rep += 1) {
-        const kind = classes.get(planSlotBit(caseIndex, repetitions, rep))?.kind;
-        if (kind === 'shared' || kind === 'exclusive') priced = true;
-      }
-      if (!priced) {
-        cost[caseIndex] = 0;
-        continue;
-      }
-      const unit = caseCostMicrodollars({
-        pair,
-        benchCase,
-        history,
-        pricing,
-        longContext: 'longContext' in benchCase && benchCase.longContext !== undefined,
-      });
-      if (unit === null)
-        return {
-          status: 'blocked',
-          reason: `The catalog cannot price ${pair.model}${pair.variant ? ` (${pair.variant})` : ''}.`,
-          retryable: true,
-        };
-      cost[caseIndex] = unit;
-    }
-
-    for (let caseIndex = 0; caseIndex < caseIds.length; caseIndex += 1) {
-      const unit = cost[caseIndex] ?? 0;
-      for (let rep = 0; rep < repetitions; rep += 1) {
-        const bit = planSlotBit(caseIndex, repetitions, rep);
-        const slot = classes.get(bit);
-        if (!slot) continue;
-        counts[slot.kind] += 1;
-        if (slot.kind === 'reused') continue;
-        setBit(missingBits, bit);
-        if (slot.kind === 'covered') {
-          setBit(coveredBits, bit);
-          continue;
-        }
-        estimateMicrodollars +=
-          slot.kind === 'shared' ? sharedShareMicrodollars(unit, slot.payers) : unit;
-        maximumMicrodollars += unit;
-      }
-    }
-    planPairsOut.push({
-      model: pair.model,
-      variant: variantToStorage(pair.variant),
-      serving: false,
-      missing: encodeBitset(missingBits),
-      covered: encodeBitset(coveredBits),
-      cost,
-    });
+  } finally {
+    transcriptLengthMemo.clear();
   }
 
   // A saved pool can keep serving an older concrete target than the alias now resolves to.

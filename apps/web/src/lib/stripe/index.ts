@@ -188,17 +188,21 @@ import {
   resolveFixedUsdPriceDetails,
   settleTrustedAutoTopUpInvoice,
   settleTrustedTopUpCharge,
-  type ServiceFeeCheckoutDependencies,
 } from '@kilocode/web-shared/lib/service-fees/checkout';
 import type { ServiceFeeAssessmentStore } from '@kilocode/web-shared/lib/service-fees/assessments';
 import type { ServiceFeeTaxPrincipal } from '@kilocode/web-shared/lib/service-fees/tax';
-import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
+import {
+  createServiceFeeStores,
+  createTopUpServiceFeeDependencies,
+} from '@kilocode/web-shared/lib/service-fees/drizzle-store';
+import { createAutoTopUpSetupSession } from '@/lib/stripe/auto-top-up-setup-checkout';
 import { handleKiloPassInvoiceCreated } from '@/lib/service-fees/invoice-created';
 import { getEffectiveOrganizationServiceFeeExemption } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
 import {
   isServiceFeeOnlyRefundedCharge,
   observeServiceFeeChargeRefunded,
   observeServiceFeeCreditNote,
+  ServiceFeeObservationNotReadyError,
 } from '@/lib/service-fees/refunds';
 import {
   observeServiceFeeDisputeClosed,
@@ -826,35 +830,6 @@ export type StripeTopupMetadata = {
   serviceFeeOrganizationId?: string;
 };
 
-function createStripeTopUpFeeDeps(client: Stripe): ServiceFeeCheckoutDependencies {
-  const stores = createServiceFeeStores();
-  return {
-    store: stores.assessments,
-    findEffectiveExemption: async (organizationId, at) =>
-      getEffectiveOrganizationServiceFeeExemption({
-        store: stores.exemptions,
-        organizationId,
-        at,
-      }),
-    stripe: client,
-    listCheckoutLineItems: (sessionId, params) =>
-      client.checkout.sessions.listLineItems(sessionId, params),
-    expireCheckoutSession: sessionId => client.checkout.sessions.expire(sessionId),
-    createInvoiceItem: itemParams => client.invoiceItems.create(itemParams),
-    retrieveCheckoutSessionCreated: async paymentIntentId => {
-      try {
-        const listed = await client.checkout.sessions.list({
-          payment_intent: paymentIntentId,
-          limit: 1,
-        });
-        return listed.data[0]?.created ?? null;
-      } catch {
-        return null;
-      }
-    },
-  };
-}
-
 async function lookupOrganizationKiloPassPurchaseChannel(
   organizationId: string
 ): Promise<'self_serve' | 'manual' | null> {
@@ -1249,7 +1224,7 @@ export async function handleSuccessfulChargeWithPayment(
   // the user topup flow and credit application stuff should only apply the charge is not from an organization
   const config: StripeConfig = { type: 'stripe', stripe_payment_id: charge.id };
   const client = await getStripeClient();
-  const feeDeps = createStripeTopUpFeeDeps(client);
+  const feeDeps = createTopUpServiceFeeDependencies(client);
 
   const organizationId = paymentIntent.metadata.organizationId;
   const kiloUserId = paymentIntent.metadata.kiloUserId;
@@ -1833,7 +1808,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
               chargeId,
               kiloUserId: user.id,
               flow: 'personal_auto_top_up',
-              deps: createStripeTopUpFeeDeps(client),
+              deps: createTopUpServiceFeeDependencies(client),
             });
             if (!settlement.shouldCredit) {
               break;
@@ -1912,7 +1887,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
                 initiatingUserId === SYSTEM_AUTO_TOP_UP_USER_ID ? undefined : initiatingUserId,
               organizationId,
               flow: 'organization_auto_top_up',
-              deps: createStripeTopUpFeeDeps(client),
+              deps: createTopUpServiceFeeDependencies(client),
             });
             if (!settlement.shouldCredit) {
               break;
@@ -2163,6 +2138,17 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
 
     case 'credit_note.voided': {
       const stripe = await getStripeClient();
+      try {
+        await observeServiceFeeCreditNote({
+          store: createServiceFeeStores().assessments,
+          creditNote: event.data.object,
+          stripe,
+        });
+      } catch (error) {
+        if (!(error instanceof ServiceFeeObservationNotReadyError)) {
+          throw error;
+        }
+      }
       await handlePaidSeatCoverageCreditNoteEvent({
         creditNote: event.data.object,
         eventCreated: event.created,
@@ -2572,83 +2558,23 @@ export async function createAutoTopUpSetupCheckoutSession(
   amountCents: number = 5000
 ): Promise<string | null> {
   const amountDollars = amountCents / 100;
-  const paidCreditTerms = getPaidCreditTerms('stripe');
   const client = await getStripeClient();
-  const feeDeps = createStripeTopUpFeeDeps(client);
-  const prepared = await prepareTopUpCheckoutFee({
+
+  return createAutoTopUpSetupSession({
+    client,
     flow: 'personal_auto_top_up_setup',
-    principalMinor: amountCents,
     kiloUserId,
     stripeCustomerId,
-    taxPrincipal: { kind: 'inline' },
-    deps: feeDeps,
+    amountCents,
+    metadata: { type: AUTO_TOP_UP_SETUP_METADATA_TYPE },
+    paymentIntentMetadata: { type: AUTO_TOP_UP_SETUP_METADATA_TYPE },
+    productData: {
+      name: 'Credit Top-Up with Auto-Refill Setup',
+      description: `Initial $${amountDollars} top-up. Your card will be saved for automatic $${amountDollars} top ups when balance drops below $${AUTO_TOP_UP_THRESHOLD_DOLLARS}.`,
+    },
+    successUrl: `${APP_URL}/payments/auto-topup/success?session_id={CHECKOUT_SESSION_ID}`,
+    cancelUrl: `${APP_URL}/profile?auto_topup_setup=cancelled`,
   });
-
-  const checkoutSession = await createTopUpCheckoutSession({
-    prepared,
-    buildSessionParams: feeLine => ({
-      mode: 'payment',
-      ...(paidCreditTerms === 'one_year' && {
-        custom_text: {
-          submit: {
-            message:
-              'Purchased credits expire one year after purchase. Existing credits keep their current terms. Promotional and bonus credits may expire sooner.',
-          },
-        },
-      }),
-      customer: stripeCustomerId,
-      billing_address_collection: 'required',
-      line_items: [
-        {
-          price_data: {
-            currency: 'usd',
-            product_data: {
-              name: 'Credit Top-Up with Auto-Refill Setup',
-              description: `Initial $${amountDollars} top-up. Your card will be saved for automatic $${amountDollars} top ups when balance drops below $${AUTO_TOP_UP_THRESHOLD_DOLLARS}.`,
-            },
-            unit_amount: amountCents,
-          },
-          quantity: 1,
-        },
-        ...(feeLine ? [feeLine] : []),
-      ],
-      invoice_creation: {
-        enabled: true,
-      },
-      customer_update: {
-        name: 'auto',
-        address: 'auto',
-      },
-      tax_id_collection: {
-        enabled: true,
-        required: 'never',
-      },
-      success_url: `${APP_URL}/payments/auto-topup/success?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${APP_URL}/profile?auto_topup_setup=cancelled`,
-      metadata: mergeServiceFeeCommercialMetadata(
-        { type: AUTO_TOP_UP_SETUP_METADATA_TYPE, kiloUserId, paid_credit_policy: paidCreditTerms },
-        prepared.commercialMetadata
-      ),
-      payment_intent_data: {
-        metadata: mergeServiceFeeCommercialMetadata(
-          {
-            type: AUTO_TOP_UP_SETUP_METADATA_TYPE,
-            kiloUserId,
-            amountCents: String(amountCents),
-            paid_credit_policy: paidCreditTerms,
-          },
-          prepared.commercialMetadata
-        ),
-        // KEY CONFIGURATION: This saves the payment method for future off-session charges
-        setup_future_usage: 'off_session',
-      },
-      expand: ['line_items.data.price.product'],
-    }),
-    createSession: params => client.checkout.sessions.create(params),
-    deps: feeDeps,
-  });
-
-  return typeof checkoutSession.url === 'string' ? checkoutSession.url : null;
 }
 
 export async function getStripeTopUpCheckoutUrl(
@@ -2670,7 +2596,7 @@ export async function getStripeTopUpCheckoutUrl(
   const trustMetadata = organizationId
     ? await getOrganizationPaymentTrustMetadata(organizationId, resolvedPayerFamily)
     : {};
-  const feeDeps = createStripeTopUpFeeDeps(client);
+  const feeDeps = createTopUpServiceFeeDependencies(client);
   const paidCreditTerms = getPaidCreditTerms('stripe');
   const defaultPriceId = amount ? null : getEnvVariable('STRIPE_TOP_UP_PRICE_ID');
   let principalMinor: number;

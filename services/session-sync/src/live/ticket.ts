@@ -205,12 +205,13 @@ async function signTicket(
   env: Env,
   claims: LiveTicket,
   typ: string,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  key?: Uint8Array
 ): Promise<string> {
   try {
     return await new SignJWT(claims)
       .setProtectedHeader({ alg: 'HS256', typ })
-      .sign(await syncSigningKey(env, ctx));
+      .sign(key ?? (await syncSigningKey(env, ctx)));
   } catch (error) {
     logLiveTicketDependencyFailure('sign_ticket', error);
     throw new LiveTicketError(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
@@ -299,6 +300,25 @@ export async function mintTicket(
   );
 }
 
+/** Mints a ticket from a credential and signing key the route already verified. */
+export async function mintTicketFromCredential(
+  env: Env,
+  credential: SyncCredential,
+  audience: LiveAudience,
+  role: LiveRole,
+  sessionID?: string,
+  ctx?: SecretsExecutionContext,
+  signingKey?: Uint8Array
+): Promise<{ ticket: string; expiresAt: string }> {
+  return mintSignedLiveTicket(
+    env,
+    credential,
+    { audience, role, ...(sessionID === undefined ? {} : { sessionID }) },
+    ctx,
+    signingKey
+  );
+}
+
 export async function mintCloudAgentRunnerTicket(
   env: Env,
   credential: SyncCredential & { instanceID: NonNullable<LiveTicket['runnerInstanceID']> },
@@ -324,7 +344,8 @@ async function mintSignedLiveTicket(
   env: Env,
   { principal, expiresAt }: SyncCredential,
   scope: Omit<TicketSubject, 'tenant' | 'userID' | 'sid'>,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  key?: Uint8Array
 ): Promise<{ ticket: string; expiresAt: string }> {
   const claims = ticketClaims(
     env,
@@ -336,7 +357,7 @@ async function mintSignedLiveTicket(
     expiresAt
   );
   return {
-    ticket: await signTicket(env, claims, LEGACY_TICKET_TYPE, ctx),
+    ticket: await signTicket(env, claims, LEGACY_TICKET_TYPE, ctx, key),
     expiresAt: new Date(claims.exp * 1000).toISOString(),
   };
 }

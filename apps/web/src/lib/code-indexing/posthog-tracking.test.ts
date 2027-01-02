@@ -90,7 +90,7 @@ const invocations: TrackingInvocation[] = [
         excludeFilesCount: 2,
         resultsCount: 3,
         hasResults: true,
-      } as never),
+      }),
     expectedProperties: {
       projectId: 'synthetic-project-search',
       hasQuery: true,
@@ -115,7 +115,7 @@ const invocations: TrackingInvocation[] = [
         filePathsCount: 2,
         deletedFiles: 2,
         success: true,
-      } as never),
+      }),
     expectedProperties: {
       projectId: 'synthetic-project-delete',
       hasGitBranch: true,
@@ -137,7 +137,7 @@ const invocations: TrackingInvocation[] = [
         hasGitBranch: true,
         deletedFiles: 0,
         success: true,
-      } as never),
+      }),
     expectedProperties: {
       hasGitBranch: true,
       deletedFiles: 0,
@@ -157,7 +157,7 @@ const invocations: TrackingInvocation[] = [
         hasGitBranch: false,
         deletedFiles: 4,
         success: true,
-      } as never),
+      }),
     expectedProperties: {
       hasGitBranch: false,
       deletedFiles: 4,
@@ -176,7 +176,7 @@ const invocations: TrackingInvocation[] = [
         projectId: 'synthetic-project-manifest',
         hasGitBranch: true,
         totalFiles: 12,
-      } as never),
+      }),
     expectedProperties: {
       projectId: 'synthetic-project-manifest',
       hasGitBranch: true,
@@ -196,7 +196,7 @@ const invocations: TrackingInvocation[] = [
         totalFiles: 5,
         totalSizeKb: 100,
         isAdminOverride: false,
-      } as never),
+      }),
     expectedProperties: {
       projectsCount: 1,
       totalChunks: 20,
@@ -219,7 +219,7 @@ const invocations: TrackingInvocation[] = [
         totalFiles: 5,
         totalPages: 3,
         isAdminOverride: true,
-      } as never),
+      }),
     expectedProperties: {
       projectId: 'synthetic-project-files',
       page: 2,
@@ -239,7 +239,7 @@ const invocations: TrackingInvocation[] = [
         ...rawCanaryFields,
         beforeDate: '2026-01-01T00:00:00.000Z',
         success: true,
-      } as never),
+      }),
     expectedProperties: {
       beforeDate: '2026-01-01T00:00:00.000Z',
       success: true,
@@ -259,7 +259,7 @@ const invocations: TrackingInvocation[] = [
         chunksProcessed: 4,
         fileSizeBytes: 1234,
         success: false,
-      } as never),
+      }),
     expectedProperties: {
       projectId: 'synthetic-project-upsert',
       hasGitBranch: true,

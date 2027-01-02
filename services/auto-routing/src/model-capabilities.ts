@@ -302,7 +302,8 @@ const KV_MINIMUM_TTL_SECONDS = 60;
 async function writeBack(
   env: ModelCapabilitiesEnv,
   merged: ModelCapabilitiesCacheValue,
-  writtenAt: number
+  writtenAt: number,
+  onSuccess: () => void
 ): Promise<void> {
   if (Object.keys(merged).length > MODEL_CAPABILITIES_MAX_ENTRIES) {
     console.warn(JSON.stringify({ event: 'auto_routing_capabilities_union_too_large' }));
@@ -319,9 +320,11 @@ async function writeBack(
       expirationTtl: remainingSeconds,
       metadata: { writtenAt } satisfies KvReadThroughMetadata,
     });
-    // Drop the in-memory union so this isolate reloads the filled one from KV
-    // rather than re-querying the DB for the same ids until its TTL expires.
-    cache.clear();
+    // Fold the just-published rows and tombstones into the live cache entry so
+    // subsequent lookups are served from memory without reloading and
+    // re-validating the whole union from KV. Skipped or failed writes leave
+    // the cached entry untouched.
+    onSuccess();
   } catch (error) {
     console.warn(
       JSON.stringify({
@@ -437,15 +440,20 @@ export async function getModelCapabilities(
     // set is not the real one, and caching that union would hide the
     // table's own ids for a full KV TTL.
     if (routingTable) {
-      const merged: ModelCapabilitiesCacheValue = {
-        ...cached.raw,
-        ...withTombstones(missingIds, fromDb),
-      };
+      const merged = emptyUnion();
+      Object.assign(merged, cached.raw, withTombstones(missingIds, fromDb));
       // Hand the put to waitUntil so it survives the 500ms budget firing
       // and stays off the request's critical path. Without a context
       // (tests) it is awaited, because an unawaited put can be cancelled
       // at request end.
-      const written = writeBack(env, merged, cached.writtenAt);
+      const written = writeBack(env, merged, cached.writtenAt, () => {
+        cached.raw = merged;
+        cached.map = result;
+        const tableIds = getRoutingTableModelIds(routingTable);
+        if (tableIds.every(id => Object.hasOwn(merged, id))) {
+          markTableVerified(cached, routingTable);
+        }
+      });
       if (options.waitUntil) {
         options.waitUntil(written);
       } else {

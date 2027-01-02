@@ -108,16 +108,19 @@ export async function fetchMetadata<T>(
     const responseValidators = readResponseValidators(response);
     if (responseValidators.etag) validators.etag = responseValidators.etag;
     if (responseValidators.lastModified) validators.lastModified = responseValidators.lastModified;
+    await response.body?.cancel().catch(() => undefined);
     return { notModified: true, validators };
   }
   if (response.status === 404 && source.rawWhenNotFound !== undefined) {
     const validators = readResponseValidators(response);
     const result = { raw: source.rawWhenNotFound, data: source.parse(source.rawWhenNotFound) };
+    await response.body?.cancel().catch(() => undefined);
     return hasValidators(validators) || options.validators !== undefined
       ? { ...result, validators }
       : result;
   }
   if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
     throw new Error(`Fetching ${source.url} failed: ${response.status} ${response.statusText}`);
   }
   if (!response.body) throw new Error(`Fetching ${source.url} failed: empty response`);

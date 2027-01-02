@@ -7,13 +7,6 @@ import type { Harness } from './harness.js';
 import { createKiloHarness } from './kilo-harness.js';
 import type { KiloRuntime, KiloRuntimes } from './kilo-runtime.js';
 import { createControlPlaneTerminals } from './terminals.js';
-import {
-  directoryForSession,
-  forgetAttachedRoot,
-  rememberAttachedRoot,
-  resetSessionDirectoryState,
-  rootForSession,
-} from '../control/session-directories.js';
 
 const session = {
   sessionId: 'workspace_terminal',
@@ -277,7 +270,7 @@ describe('control-plane terminal adapter (B10)', () => {
     }
   });
 
-  it('rolls back the global root when attachment reads a restarting runtime client', () => {
+  it('rolls back the attached root when attachment reads a restarting runtime client', () => {
     const runtime = fakeRuntime(fakeClient(serverUrl));
     Object.defineProperty(runtime, 'client', {
       get() {
@@ -292,41 +285,8 @@ describe('control-plane terminal adapter (B10)', () => {
     expect(() => terminals.rememberAttachedSession(session, session.sessionId)).toThrow(
       'not started'
     );
-    expect(rootForSession(session.kiloSessionId)).toBeUndefined();
+    expect(terminals.directoryForSession(session.kiloSessionId)).toBeUndefined();
     terminals.shutdown();
-  });
-
-  it('forgets an attached root only for the matching directory', () => {
-    try {
-      rememberAttachedRoot('ses_root', '/workspace/a');
-      expect(rootForSession('ses_root', '/workspace/b')).toBeUndefined();
-      expect(rootForSession(undefined, '/workspace/a')).toBe('ses_root');
-      expect(directoryForSession('ses_root')).toBe('/workspace/a');
-      forgetAttachedRoot('ses_root', '/workspace/b');
-      expect(rootForSession('ses_root', '/workspace/a')).toBe('ses_root');
-      forgetAttachedRoot('ses_root', '/workspace/a');
-      expect(rootForSession('ses_root')).toBeUndefined();
-      expect(directoryForSession('ses_root')).toBeUndefined();
-      expect(rootForSession(undefined, '/workspace/a')).toBeUndefined();
-
-      rememberAttachedRoot('ses_root', '/workspace/a');
-      forgetAttachedRoot('ses_root');
-      expect(rootForSession('ses_root')).toBeUndefined();
-    } finally {
-      resetSessionDirectoryState();
-    }
-  });
-
-  it('rejects an ambiguous directory-only lookup', () => {
-    try {
-      rememberAttachedRoot('ses_one', '/workspace/shared');
-      rememberAttachedRoot('ses_two', '/workspace/shared');
-      expect(rootForSession(undefined, '/workspace/shared')).toBeUndefined();
-      forgetAttachedRoot('ses_two', '/workspace/shared');
-      expect(rootForSession(undefined, '/workspace/shared')).toBe('ses_one');
-    } finally {
-      resetSessionDirectoryState();
-    }
   });
 
   it('preserves an existing root when re-attachment fails', () => {
@@ -345,8 +305,7 @@ describe('control-plane terminal adapter (B10)', () => {
     expect(() => terminals.rememberAttachedSession(session, session.sessionId)).toThrow(
       'not started'
     );
-    expect(rootForSession(session.kiloSessionId)).toBe(session.kiloSessionId);
-    forgetAttachedRoot(session.kiloSessionId, session.directory);
+    expect(terminals.directoryForSession(session.kiloSessionId)).toBe(session.directory);
     terminals.shutdown();
   });
 
@@ -373,8 +332,7 @@ describe('control-plane terminal adapter (B10)', () => {
       });
       if (detachDirectory) await terminals.detachDirectory(session.directory);
       else await terminals.forgetSession(session.sessionId);
-      if (!detachDirectory) expect(rootForSession(session.kiloSessionId)).toBeUndefined();
-      forgetAttachedRoot(session.kiloSessionId, session.directory);
+      expect(terminals.directoryForSession(session.kiloSessionId)).toBeUndefined();
       terminals.shutdown();
     }
   });

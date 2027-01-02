@@ -26,11 +26,17 @@ import { resetDenialObject } from './reset';
 import { config, env } from './test-env';
 
 beforeEach(async () => {
+  // Freeze only Date at a mid-minute value ahead of the native clock so a slow
+  // test cannot straddle a UTC minute boundary or let its alarm auto-fire
+  // while assertions run.
+  const frozen = Math.floor(Date.now() / 60_000) * 60_000 + 30_000 + 60 * 60 * 1000;
+  vi.useFakeTimers({ now: frozen, toFake: ['Date'] });
   stubOfflineNetwork();
   await resetDenialObject(getDenialStub(env, config));
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 

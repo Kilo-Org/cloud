@@ -482,22 +482,30 @@ describe('concurrent index migrations', () => {
     for (const token of [
       'lower(',
       'btrim(',
-      'chr(9)',
-      'chr(10)',
-      'chr(11)',
-      'chr(12)',
-      'chr(13)',
-      'chr(32)',
+      "E'\\t\\n\\x0b\\f\\r '",
       "'googlemail.com'",
       "'gmail.com'",
       'strpos(',
       'split_part(',
       'regexp_replace(',
-      "'+'",
+      "'^([^+]+)\\+.*(@[^@]*)$'",
     ]) {
       expect(expression.sql).toContain(token);
     }
     expect(expression.sql).not.toMatch(/\$[0-9]+/);
+    expect(expression.sql.match(/lower\(btrim\(/g)?.length ?? 0).toBeLessThanOrEqual(5);
+    expect(expression.sql).not.toContain('chr(');
+
+    const migrationSql = readMigrationSql('0671_kilocode_users_legacy_normalized_email_index');
+    expect(migrationSql).not.toContain('chr(');
+    const createStatements = migrationSql
+      .split('--> statement-breakpoint')
+      .map(statement => statement.trim())
+      .filter(statement => statement.startsWith('CREATE INDEX CONCURRENTLY'));
+    expect(createStatements).toHaveLength(2);
+    for (const statement of createStatements) {
+      expect(statement.match(/lower\(btrim\(/g)?.length ?? 0).toBeLessThanOrEqual(5);
+    }
   });
 
   it('keeps the legacy mailbox fallback index partial, concurrent, and on the normalized expression', () => {
@@ -516,6 +524,15 @@ describe('concurrent index migrations', () => {
     const [expression] = index.config.columns as SQL[];
     expect(dialect.sqlToQuery(expression as SQL)).toEqual(
       dialect.sqlToQuery(schema.normalizedEmailSql(schema.kilocode_users.google_user_email))
+    );
+
+    const magicLinkIndex = getTableConfig(schema.magic_link_tokens).indexes.find(
+      candidate => candidate.config.name === 'IDX_magic_link_tokens_unconsumed_normalized_email'
+    );
+    if (!magicLinkIndex) throw new Error('missing magic link normalized email index');
+    const [magicLinkExpression] = magicLinkIndex.config.columns as SQL[];
+    expect(dialect.sqlToQuery(magicLinkExpression as SQL)).toEqual(
+      dialect.sqlToQuery(schema.normalizedEmailSql(schema.magic_link_tokens.email))
     );
   });
 

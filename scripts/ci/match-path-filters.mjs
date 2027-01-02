@@ -63,9 +63,10 @@ const HIGH_FANOUT_RELATED_WEB_PATTERNS = [
   'apps/web/src/routers/**',
   'packages/web-shared/src/**',
 ];
-// Stays <= WEB_SOURCE_GUARD_TESTS.length (21) so every related shard runs at
-// least one test file even if --findRelatedTests adds zero extra files.
-export const MAX_RELATED_WEB_SHARDS = 20;
+// High-fanout related PRs scale up to 36 shards (still well below the 96 full
+// shards) so 50 s worst-case shards stay under the 30 s target and the whole
+// related job stays inside the CI budget.
+export const MAX_RELATED_WEB_SHARDS = 36;
 // Native web-test shards run Jest with 6 workers in the 8-vCPU container. Shard
 // wall fits 11 + 1.06 * (summed file seconds) / 6 workers, with the longest
 // shard about 1.5x the balanced mean. Estimator inputs, in summed related-file

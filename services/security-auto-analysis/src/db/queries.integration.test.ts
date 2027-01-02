@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { randomUUID } from 'crypto';
 import { createDrizzleClient } from '@kilocode/db/client';
 import {
+  agent_configs,
   kilocode_users,
   security_analysis_owner_state,
   security_analysis_queue,
@@ -10,6 +11,7 @@ import {
 import { eq, inArray } from 'drizzle-orm';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
+  claimRowsForOwner,
   discoverDueOwners,
   ensureManualAnalysisQueueRow,
   getSecurityFindingById,
@@ -41,6 +43,7 @@ describe('security analysis durable database invariants', () => {
   });
 
   afterEach(async () => {
+    await client.db.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, testUserId));
     if (testFindingIds.length === 0) return;
     const ids = testFindingIds.splice(0, testFindingIds.length);
     await client.db
@@ -55,6 +58,69 @@ describe('security analysis durable database invariants', () => {
   afterAll(async () => {
     await client.db.delete(kilocode_users).where(eq(kilocode_users.id, testUserId));
     await client.pool.end();
+  });
+
+  it('claims queued rows when the stored config is a JSON-encoded string', async () => {
+    await client.db.insert(agent_configs).values({
+      owned_by_user_id: testUserId,
+      agent_type: 'security_scan',
+      platform: 'github',
+      config: JSON.stringify({ auto_analysis_enabled: true }) as never,
+      is_enabled: true,
+      created_by: testUserId,
+    });
+    const findingId = await insertFinding('legacy-string-config', 'pending');
+    await client.db.insert(security_analysis_queue).values({
+      finding_id: findingId,
+      owned_by_user_id: testUserId,
+      queue_status: 'queued',
+      severity_rank: 1,
+      queued_at: '2026-05-18T08:00:00.000Z',
+    });
+
+    const result = await claimRowsForOwner(client.db as never, {
+      owner: { type: 'user', id: testUserId },
+      jobId: 'legacy-string-config-job',
+      maxPerOwner: 5,
+    });
+
+    expect(result.isAgentEnabled).toBe(true);
+    expect(result.config.auto_analysis_enabled).toBe(true);
+    expect(result.rows.map(row => row.finding_id)).toEqual([findingId]);
+  });
+
+  it('treats malformed JSON-encoded config strings as disabled without failing the claim', async () => {
+    await client.db.insert(agent_configs).values({
+      owned_by_user_id: testUserId,
+      agent_type: 'security_scan',
+      platform: 'github',
+      config: '{not-json' as never,
+      is_enabled: true,
+      created_by: testUserId,
+    });
+    const findingId = await insertFinding('malformed-string-config', 'pending');
+    await client.db.insert(security_analysis_queue).values({
+      finding_id: findingId,
+      owned_by_user_id: testUserId,
+      queue_status: 'queued',
+      severity_rank: 1,
+      queued_at: '2026-05-18T08:00:00.000Z',
+    });
+
+    const result = await claimRowsForOwner(client.db as never, {
+      owner: { type: 'user', id: testUserId },
+      jobId: 'malformed-string-config-job',
+      maxPerOwner: 5,
+    });
+
+    expect(result.isAgentEnabled).toBe(true);
+    expect(result.config.auto_analysis_enabled).toBe(false);
+    expect(result.rows).toEqual([]);
+    const [queueRow] = await client.db
+      .select({ status: security_analysis_queue.queue_status })
+      .from(security_analysis_queue)
+      .where(eq(security_analysis_queue.finding_id, findingId));
+    expect(queueRow).toEqual({ status: 'queued' });
   });
 
   it('loads complete finding evidence for audit snapshots', async () => {

@@ -41,6 +41,7 @@ export const LINEAR_REDIRECT_URI = getPlatformOAuthCallbackUrl(PLATFORM.LINEAR);
 
 const LINEAR_REVOKE_URL = 'https://api.linear.app/oauth/revoke';
 const LINEAR_TOKEN_URL = 'https://api.linear.app/oauth/token';
+const LINEAR_OAUTH_REQUEST_TIMEOUT_MS = 10_000;
 
 /**
  * How long the retirement's token revocation may take before it fails.
@@ -83,9 +84,7 @@ export async function revokeLinearToken(
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
-      ...(options.timeoutMs === undefined
-        ? {}
-        : { signal: AbortSignal.timeout(options.timeoutMs) }),
+      signal: AbortSignal.timeout(options.timeoutMs ?? LINEAR_OAUTH_REQUEST_TIMEOUT_MS),
     });
 
     // 200 = revoked. 400/401 typically mean the token was already revoked or
@@ -210,6 +209,7 @@ export async function exchangeLinearOAuthCode(code: string): Promise<LinearOAuth
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: body.toString(),
+    signal: AbortSignal.timeout(LINEAR_OAUTH_REQUEST_TIMEOUT_MS),
   }).catch(() => {
     throw new Error('Linear token exchange request failed');
   });

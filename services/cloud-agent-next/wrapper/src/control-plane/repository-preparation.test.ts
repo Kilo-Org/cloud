@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import {
   CONTROL_PLANE_COMMAND_FAILURE_OUTPUT_MAX_LENGTH,
   CONTROL_PLANE_SETUP_EVENTS,
+  CONTROL_PLANE_SETUP_OUTPUT_MAX_LENGTH,
   controlPlaneSetupEventSchema,
   type ControlPlaneSetupEvent,
 } from '../../../src/shared/control-plane-protocol.js';
@@ -300,6 +301,57 @@ describe('createRepositoryPreparation headCommit timeout subtype', () => {
 });
 
 describe('createRepositoryPreparation setup command output logging', () => {
+  it('shares the protocol setup-output limit and preserves the boundary', () => {
+    expect(SETUP_OUTPUT_EVENT_LIMIT).toBe(CONTROL_PLANE_SETUP_OUTPUT_MAX_LENGTH);
+    const event = (output: string): ControlPlaneSetupEvent => ({
+      type: CONTROL_PLANE_SETUP_EVENTS.output,
+      properties: { command: 1, output },
+    });
+    expect(() =>
+      controlPlaneSetupEventSchema.parse(event('a'.repeat(CONTROL_PLANE_SETUP_OUTPUT_MAX_LENGTH)))
+    ).not.toThrow();
+    expect(() =>
+      controlPlaneSetupEventSchema.parse(
+        event('a'.repeat(CONTROL_PLANE_SETUP_OUTPUT_MAX_LENGTH + 1))
+      )
+    ).toThrow();
+  });
+
+  it('truncates wrapper output within the shared protocol bound with notice and newline', async () => {
+    const events: ControlPlaneSetupEvent[] = [];
+    const repository = createRepositoryPreparation({
+      runGit: async () => result(0),
+      runSetup: async () => result(0),
+      sleep: async () => undefined,
+      mkdir: async () => undefined,
+      hasGit: async () => true,
+      log: () => undefined,
+    });
+
+    await repository.runSetupCommands(
+      {
+        commands: ['noisy'],
+        kind: 'build',
+        directory: '/workspace/repo',
+        env: {},
+        redact: text => text,
+        signal: new AbortController().signal,
+        onEvent: event => events.push(event),
+        logContext: 'buildId=build',
+      },
+      async (_command, _directory, _env, onOutput) => {
+        onOutput?.('stdout', `${'b'.repeat(CONTROL_PLANE_SETUP_OUTPUT_MAX_LENGTH + 100)}\n`);
+        return result(0);
+      }
+    );
+
+    const output = events.find(isSetupOutputEvent)?.properties.output ?? '';
+    expect(output.length).toBeLessThanOrEqual(SETUP_OUTPUT_EVENT_LIMIT);
+    expect(output.startsWith('[setup output truncated]\n')).toBe(true);
+    expect(output.endsWith('\n')).toBe(true);
+    expect(() => controlPlaneSetupEventSchema.parse(events.find(isSetupOutputEvent))).not.toThrow();
+  });
+
   it('logs output once per command and coalesces burst output into one event per command', async () => {
     const logs: string[] = [];
     const events: ControlPlaneSetupEvent[] = [];

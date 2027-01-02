@@ -303,9 +303,13 @@ function recordRoutingHour(tx: Transaction, hour: string, rows: number) {
   `);
 }
 
-async function setRoutingStatementBudget(tx: Transaction, deadline: number) {
+export async function setRoutingStatementBudget(
+  tx: Transaction,
+  deadline: number,
+  message = 'Routing usage hour exceeded its budget'
+) {
   const remaining = Math.floor(deadline - Date.now());
-  if (remaining <= 0) throw new RoutingHourDeadline('Routing usage hour exceeded its budget');
+  if (remaining <= 0) throw new RoutingHourDeadline(message);
   await tx.execute(
     sql`SELECT set_config('statement_timeout', ${String(Math.min(remaining, STATEMENT_TIMEOUT_MS))}, true)`
   );
@@ -417,7 +421,7 @@ async function writeAutoRoutingUsageHour(
   });
 }
 
-function isTimedOut(error: unknown): boolean {
+export function isRoutingTimedOut(error: unknown): boolean {
   if (error instanceof RoutingHourDeadline) return true;
   // Drizzle wraps SQL errors with the statement and its parameters. Inspect only the code.
   return getPostgresErrorCode(error) === '57014';
@@ -582,7 +586,7 @@ async function buildRoutingHours(
         deadline: Math.min(deadline, startedAt + HOUR_BUDGET_MS),
       });
     } catch (error) {
-      const timedOut = isTimedOut(error);
+      const timedOut = isRoutingTimedOut(error);
       (timedOut ? overBudget : failed).push(hour);
       failedAt.set(hour, Date.now());
       errorExceptInTest(

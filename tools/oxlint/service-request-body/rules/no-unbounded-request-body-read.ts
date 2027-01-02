@@ -11,7 +11,7 @@ const UNBOUNDED_BODY_READ_METHODS = new Set([
   'parseBody',
 ]);
 
-const REQUEST_TYPE_NAMES = new Set(['Request', 'HonoRequest']);
+const REQUEST_TYPE_NAMES = new Set(['Request', 'HonoRequest', 'NextRequest']);
 const CONTEXT_TYPE_NAMES = new Set(['Context', 'HonoContext']);
 const REQUEST_IDENTIFIER_NAMES = new Set(['request', 'req']);
 const CONTEXT_IDENTIFIER_NAMES = new Set(['c', 'ctx', 'context']);
@@ -167,6 +167,7 @@ function resolveVariable(
   sourceCode: SourceCode,
   identifier: ESTree.IdentifierReference
 ): Variable | null {
+  if (!isNode((identifier as unknown as ESTree.Node).parent)) return null;
   let scope: Scope | null = sourceCode.getScope(identifier);
   while (scope !== null) {
     const variable = scope.set.get(identifier.name);
@@ -321,7 +322,37 @@ function findTypeParameterConstraint(
   return { found: false, constraint: null };
 }
 
+function importedFrameworkTypeName(sourceCode: SourceCode, type: ESTree.TSType): string | null {
+  if (type.type !== 'TSTypeReference') return null;
+  const typeName = (type as { typeName?: unknown }).typeName;
+  if (!isNode(typeName) || typeName.type !== 'Identifier') return null;
+  const variable = resolveVariable(sourceCode, typeName as unknown as ESTree.IdentifierReference);
+  if (variable === null) return null;
+  for (const definition of variable.defs) {
+    if (definition.type !== 'ImportBinding' || definition.parent?.type !== 'ImportDeclaration') {
+      continue;
+    }
+    const source = definition.parent.source.value;
+    if (typeof source !== 'string') continue;
+    const node = definition.node;
+    if (node.type !== 'ImportSpecifier') continue;
+    const imported = node.imported;
+    const importedName = imported.type === 'Identifier' ? imported.name : imported.value;
+    if (source === 'next/server' && importedName === 'NextRequest') return 'NextRequest';
+    if (
+      source === 'hono' &&
+      (importedName === 'HonoRequest' ||
+        importedName === 'Context' ||
+        importedName === 'HonoContext')
+    ) {
+      return importedName;
+    }
+  }
+  return null;
+}
+
 function classifyType(
+  sourceCode: SourceCode,
   type: ESTree.TSType,
   names: Set<string>,
   seen: Set<ESTree.Node> = new Set()
@@ -341,7 +372,7 @@ function classifyType(
       let sawBroad = false;
       for (const member of members) {
         if (!isNode(member)) continue;
-        const classification = classifyType(member as ESTree.TSType, names, seen);
+        const classification = classifyType(sourceCode, member as ESTree.TSType, names, seen);
         if (classification === 'allows') return 'allows';
         if (classification === 'broad') sawBroad = true;
       }
@@ -353,7 +384,7 @@ function classifyType(
       let sawDisallowing = false;
       for (const member of members) {
         if (!isNode(member)) continue;
-        const classification = classifyType(member as ESTree.TSType, names, seen);
+        const classification = classifyType(sourceCode, member as ESTree.TSType, names, seen);
         if (classification === 'allows') return 'allows';
         if (classification === 'disallows') sawDisallowing = true;
       }
@@ -366,13 +397,15 @@ function classifyType(
     case 'TSTypeReference': {
       const name = typeReferenceName(current);
       if (name === null) return 'disallows';
-      if (names.has(name)) return 'allows';
       const typeParameter = findTypeParameterConstraint(current, name);
       if (typeParameter.found) {
         return typeParameter.constraint === null
           ? 'broad'
-          : classifyType(typeParameter.constraint, names, seen);
+          : classifyType(sourceCode, typeParameter.constraint, names, seen);
       }
+      if (names.has(name)) return 'allows';
+      const importedName = importedFrameworkTypeName(sourceCode, current);
+      if (importedName !== null && names.has(importedName)) return 'allows';
       const args = typeReferenceArguments(current);
       if (name === 'ReturnType') {
         const argument = args[0];
@@ -386,7 +419,7 @@ function classifyType(
                 isNode((returnType as { typeAnnotation?: unknown }).typeAnnotation)
                   ? (returnType as { typeAnnotation: ESTree.TSType }).typeAnnotation
                   : (returnType as ESTree.TSType);
-              return classifyType(typeNode, names, seen);
+              return classifyType(sourceCode, typeNode, names, seen);
             }
           }
         }
@@ -398,13 +431,13 @@ function classifyType(
         if (name === 'Awaited') {
           let sawBroad = false;
           for (const result of awaitedResultTypes(argument)) {
-            const classification = classifyType(result, names, new Set(seen));
+            const classification = classifyType(sourceCode, result, names, new Set(seen));
             if (classification === 'allows') return 'allows';
             if (classification === 'broad') sawBroad = true;
           }
           return sawBroad ? 'broad' : 'disallows';
         }
-        return classifyType(argument, names, seen);
+        return classifyType(sourceCode, argument, names, seen);
       }
       return 'disallows';
     }
@@ -414,6 +447,7 @@ function classifyType(
 }
 
 function annotationDisposition(
+  sourceCode: SourceCode,
   annotations: ESTree.TSType[],
   names: Set<string>
 ): TypeClassification | 'none' {
@@ -421,7 +455,7 @@ function annotationDisposition(
   let sawBroad = false;
   let sawDisallowing = false;
   for (const annotation of annotations) {
-    const classification = classifyType(annotation, names);
+    const classification = classifyType(sourceCode, annotation, names);
     if (classification === 'allows') return 'allows';
     if (classification === 'broad') {
       sawBroad = true;
@@ -433,7 +467,11 @@ function annotationDisposition(
   return sawBroad ? 'broad' : 'none';
 }
 
-function objectPropertyType(type: ESTree.TSType, key: string): ESTree.TSType | undefined {
+function objectPropertyType(
+  sourceCode: SourceCode,
+  type: ESTree.TSType,
+  key: string
+): ESTree.TSType | undefined {
   const target = unwrapType(type);
   switch (target.type) {
     case 'TSTypeLiteral': {
@@ -463,7 +501,7 @@ function objectPropertyType(type: ESTree.TSType, key: string): ESTree.TSType | u
       if (!Array.isArray(members)) return undefined;
       for (const member of members) {
         if (!isNode(member)) continue;
-        const memberType = objectPropertyType(member as ESTree.TSType, key);
+        const memberType = objectPropertyType(sourceCode, member as ESTree.TSType, key);
         if (memberType !== undefined) return memberType;
       }
       return undefined;
@@ -471,10 +509,12 @@ function objectPropertyType(type: ESTree.TSType, key: string): ESTree.TSType | u
     case 'TSTypeReference': {
       const name = typeReferenceName(target);
       if (name === null) return undefined;
-      if (CONTEXT_TYPE_NAMES.has(name) && key === 'req') {
+      if (findTypeParameterConstraint(target, name).found) return undefined;
+      const resolvedName = importedFrameworkTypeName(sourceCode, target) ?? name;
+      if (CONTEXT_TYPE_NAMES.has(resolvedName) && key === 'req') {
         return syntheticTypeReference('HonoRequest');
       }
-      if (name === 'HonoRequest' && key === 'raw') {
+      if (resolvedName === 'HonoRequest' && key === 'raw') {
         return syntheticTypeReference('Request');
       }
       if (!TRANSPARENT_TYPE_WRAPPERS.has(name)) return undefined;
@@ -482,12 +522,12 @@ function objectPropertyType(type: ESTree.TSType, key: string): ESTree.TSType | u
       if (argument === undefined) return undefined;
       if (name === 'Awaited') {
         for (const result of awaitedResultTypes(argument)) {
-          const property = objectPropertyType(result, key);
+          const property = objectPropertyType(sourceCode, result, key);
           if (property !== undefined) return property;
         }
         return undefined;
       }
-      return objectPropertyType(argument, key);
+      return objectPropertyType(sourceCode, argument, key);
     }
     default:
       return undefined;
@@ -583,6 +623,7 @@ function patternRootForTarget(target: ESTree.Node): ESTree.Node | null {
 }
 
 function collectPatternTypeAnnotations(
+  sourceCode: SourceCode,
   pattern: ESTree.Node,
   inheritedType: ESTree.TSType | undefined,
   target: ESTree.Node,
@@ -598,21 +639,21 @@ function collectPatternTypeAnnotations(
     case 'AssignmentPattern': {
       const left = (pattern as { left?: unknown }).left;
       if (isNode(left)) {
-        collectPatternTypeAnnotations(left, currentType, target, annotations);
+        collectPatternTypeAnnotations(sourceCode, left, currentType, target, annotations);
       }
       return;
     }
     case 'TSParameterProperty': {
       const parameter = (pattern as { parameter?: unknown }).parameter;
       if (isNode(parameter)) {
-        collectPatternTypeAnnotations(parameter, currentType, target, annotations);
+        collectPatternTypeAnnotations(sourceCode, parameter, currentType, target, annotations);
       }
       return;
     }
     case 'RestElement': {
       const argument = (pattern as { argument?: unknown }).argument;
       if (isNode(argument)) {
-        collectPatternTypeAnnotations(argument, undefined, target, annotations);
+        collectPatternTypeAnnotations(sourceCode, argument, undefined, target, annotations);
       }
       return;
     }
@@ -622,7 +663,7 @@ function collectPatternTypeAnnotations(
       for (const property of properties) {
         if (!isNode(property)) continue;
         if (property.type === 'RestElement') {
-          collectPatternTypeAnnotations(property, undefined, target, annotations);
+          collectPatternTypeAnnotations(sourceCode, property, undefined, target, annotations);
           continue;
         }
         if (property.type !== 'Property') continue;
@@ -631,9 +672,9 @@ function collectPatternTypeAnnotations(
         if (!isNode(value)) continue;
         const childType =
           currentType !== undefined && key !== null
-            ? objectPropertyType(currentType, key)
+            ? objectPropertyType(sourceCode, currentType, key)
             : undefined;
-        collectPatternTypeAnnotations(value, childType, target, annotations);
+        collectPatternTypeAnnotations(sourceCode, value, childType, target, annotations);
       }
       return;
     }
@@ -643,12 +684,12 @@ function collectPatternTypeAnnotations(
       elements.forEach((element, index) => {
         if (!isNode(element)) return;
         if (element.type === 'RestElement') {
-          collectPatternTypeAnnotations(element, undefined, target, annotations);
+          collectPatternTypeAnnotations(sourceCode, element, undefined, target, annotations);
           return;
         }
         const childType =
           currentType !== undefined ? tupleElementType(currentType, index) : undefined;
-        collectPatternTypeAnnotations(element, childType, target, annotations);
+        collectPatternTypeAnnotations(sourceCode, element, childType, target, annotations);
       });
       return;
     }
@@ -657,7 +698,7 @@ function collectPatternTypeAnnotations(
   }
 }
 
-function variableTypeAnnotations(variable: Variable): ESTree.TSType[] {
+function variableTypeAnnotations(sourceCode: SourceCode, variable: Variable): ESTree.TSType[] {
   const annotations: ESTree.TSType[] = [];
   const seenTargets = new Set<ESTree.Node>();
   const seenAnnotations = new Set<ESTree.TSType>();
@@ -677,7 +718,7 @@ function variableTypeAnnotations(variable: Variable): ESTree.TSType[] {
       const direct = ownTypeAnnotation(target);
       if (direct !== undefined) found.push(direct);
     } else {
-      collectPatternTypeAnnotations(root, undefined, target, found);
+      collectPatternTypeAnnotations(sourceCode, root, undefined, target, found);
     }
     addAnnotations(found);
   };
@@ -867,8 +908,8 @@ function isContextExpression(
       if (variable === null || !hasUserDefinition(variable) || seen.has(variable)) return false;
       const nextSeen = new Set(seen);
       nextSeen.add(variable);
-      const annotations = variableTypeAnnotations(variable);
-      const disposition = annotationDisposition(annotations, CONTEXT_TYPE_NAMES);
+      const annotations = variableTypeAnnotations(sourceCode, variable);
+      const disposition = annotationDisposition(sourceCode, annotations, CONTEXT_TYPE_NAMES);
       if (disposition === 'disallows') return false;
       const writes = variableWriteExpressions(variable);
       const seedName = CONTEXT_IDENTIFIER_NAMES.has(target.name);
@@ -909,13 +950,38 @@ function isContextExpression(
   }
 }
 
+function isNamedImportFrom(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  moduleName: string,
+  importedName: string
+): boolean {
+  const target = unwrap(expression);
+  if (target.type !== 'Identifier') return false;
+  const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+  if (variable === null) return false;
+  return variable.defs.some(definition => {
+    if (definition.type !== 'ImportBinding' || definition.parent?.type !== 'ImportDeclaration') {
+      return false;
+    }
+    const source = definition.parent.source.value;
+    if (typeof source !== 'string' || source !== moduleName) return false;
+    const node = definition.node;
+    if (node.type !== 'ImportSpecifier') return false;
+    const imported = node.imported;
+    const name = imported.type === 'Identifier' ? imported.name : imported.value;
+    return name === importedName;
+  });
+}
+
 function isRequestConstructorExpression(
   sourceCode: SourceCode,
   expression: ESTree.Expression
 ): boolean {
   const target = unwrap(expression);
   if (target.type === 'Identifier') {
-    return isGlobalIdentifier(sourceCode, target, 'Request');
+    if (isGlobalIdentifier(sourceCode, target, 'Request')) return true;
+    return isNamedImportFrom(sourceCode, target, 'next/server', 'NextRequest');
   }
   if (target.type === 'MemberExpression' && memberPropertyName(target) === 'Request') {
     return isGlobalIdentifier(sourceCode, target.object as ESTree.Expression, 'globalThis');
@@ -935,8 +1001,8 @@ function isRequestExpression(
       if (variable === null || !hasUserDefinition(variable) || seen.has(variable)) return false;
       const nextSeen = new Set(seen);
       nextSeen.add(variable);
-      const annotations = variableTypeAnnotations(variable);
-      const disposition = annotationDisposition(annotations, REQUEST_TYPE_NAMES);
+      const annotations = variableTypeAnnotations(sourceCode, variable);
+      const disposition = annotationDisposition(sourceCode, annotations, REQUEST_TYPE_NAMES);
       if (disposition === 'disallows') return false;
       const writes = variableWriteExpressions(variable);
       const seedName = REQUEST_IDENTIFIER_NAMES.has(target.name);
@@ -1026,7 +1092,7 @@ export const noUnboundedRequestBodyReadRule = defineRule({
     },
     messages: {
       noUnboundedRequestBodyRead:
-        'Reading an incoming request with .{{method}}() buffers an unbounded body; read request.body with readBoundedRequestBodyBytes, consumeBoundedRequestBodyBytes, readBoundedBody, readBoundedBytes, or readBoundedStream instead.',
+        'Reading an incoming request with .{{method}}() buffers an unbounded body; read request.body with readBoundedRequestBodyBytes, consumeBoundedRequestBodyBytes, readBoundedBody, readBoundedBytes, or readBoundedStream instead, or use readBoundedJson, readBoundedFormData, or readBoundedRequestBytes for web routes.',
     },
   },
   createOnce(context) {

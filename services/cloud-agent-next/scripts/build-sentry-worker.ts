@@ -2,9 +2,14 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { readSentryArtifact, runSentryCli, workerBuildArgs } from './sentry-source-maps.js';
+import {
+  WORKER_OUT_DIR,
+  readSentryArtifact,
+  runSentryCli,
+  workerBuildArgs,
+} from './sentry-source-maps.js';
 
-const directory = resolve('dist/worker');
+const directory = resolve(WORKER_OUT_DIR);
 await rm(directory, { force: true, recursive: true });
 await mkdir(directory, { recursive: true });
 const deploymentConfig = existsSync('wrangler.runtime-generated.json')

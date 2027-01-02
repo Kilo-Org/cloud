@@ -9,7 +9,12 @@ import { relayCommands, relayRates, relayState, relayWatches } from '../db/relay
 import type { Env } from '../env';
 import { encodeLiveEnvelope } from '@kilocode/session-ingest-contracts';
 import { withTimeout } from '@kilocode/worker-utils';
-import { commandFrame } from '../live/command-frame';
+import {
+  CommandFrameCache,
+  commandFrameBody,
+  commandFrameFromBody,
+  type CommandFrameRow,
+} from '../live/command-frame';
 import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
   LIVE_LIMITS,
@@ -31,13 +36,20 @@ import {
   liveCommandBodySchema,
   liveCommandSchema,
   liveCommandTypeSchema,
+  sessionIDSchema,
   tenantSchema,
+  userIDSchema,
   type Tenant,
 } from '../protocol';
 import { getPresenceStub } from './SessionPresenceDO';
 import { migrationsCurrent } from '@kilocode/worker-utils';
 import { diagnostic, metricsEnabled, phase, syncPhase } from '../metrics';
 import { tracedRpc, type RpcTraceMetadata } from '../trace';
+import {
+  LIVE_AUTH_LEASE_CLOCK_SKEW_MS,
+  LIVE_AUTH_LEASE_TTL_MS,
+  type LiveAuthLease,
+} from '../live/auth-lease';
 
 const LATEST_MIGRATION_MILLIS = migrations.journal.entries.at(-1)?.when ?? 0;
 
@@ -60,6 +72,14 @@ const eventSchema = z.strictObject({
   body: liveCommandBodySchema,
 });
 const relayTicketSchema = ticketSchema.refine(ticket => ticket.aud === 'session-relay');
+const relayLeaseSchema = z.strictObject({
+  version: z.literal(1),
+  userID: userIDSchema,
+  tenant: tenantSchema,
+  sessionID: sessionIDSchema,
+  role: z.literal('controller'),
+  expiresAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+});
 const attachmentSchema = z.strictObject({
   ticket: relayTicketSchema,
   subscribed: z.boolean(),
@@ -71,6 +91,10 @@ type CommandRow = typeof relayCommands.$inferSelect;
 type CommandOutcome =
   | { ok: true; body: { commandID: string; status: CommandRow['status'] } }
   | { ok: false; error: { status: number; code: string; message: string } };
+type RelayCommandInput = ({ ticket: string } | { lease: LiveAuthLease }) & { command: unknown };
+type RelayCommandStatusInput = ({ ticket: string } | { lease: LiveAuthLease }) & {
+  commandID: string;
+};
 type EventEntry = { seq: number; at: number; encoded: string; bytes: number };
 type WatchSubject = { userID: string; tenant: Tenant; sessionID: string };
 /** One in-flight pass plus at most one coalesced follow-up pass per user. */
@@ -126,6 +150,7 @@ export class SessionRelayDO extends DurableObject<Env> {
   private watchQueues = new Map<string, WatchQueue>();
   private watchPasses = new Set<Promise<void>>();
   private runnerRates = new Map<string, { window: number; count: number }>();
+  private commandFrames = new CommandFrameCache();
   private attachments = new Map<WebSocket, Attachment>();
   private socketsHydrated = false;
   // Bounded scalar deadline components mirror the SQLite rows and socket state. Undefined marks a
@@ -239,6 +264,7 @@ export class SessionRelayDO extends DurableObject<Env> {
     this.ring = [];
     this.ringBytes = 0;
     this.runnerRates.clear();
+    this.commandFrames.clear();
     this.nextCommandExpiryAt = null;
     this.nextReceiptExpiryAt = null;
     this.nextRateExpiryAt = null;
@@ -292,21 +318,14 @@ export class SessionRelayDO extends DurableObject<Env> {
     }
   }
 
-  async command(
-    input: { ticket: string; command: unknown },
-    rpcMetadata?: RpcTraceMetadata
-  ): Promise<Response> {
+  async command(input: RelayCommandInput, rpcMetadata?: RpcTraceMetadata): Promise<Response> {
     return tracedRpc('command', rpcMetadata, () => this.commandImpl(input));
   }
 
-  private async commandImpl(input: { ticket: string; command: unknown }): Promise<Response> {
-    let ticket: Attachment['ticket'] | undefined;
-    try {
-      ticket = await this.authorize(input.ticket, 'command');
-    } catch (cause) {
-      if (!(cause instanceof LiveTicketError)) throw cause;
-      return error(cause.status, cause.code, cause.message);
-    }
+  private async commandImpl(input: RelayCommandInput): Promise<Response> {
+    const authorized = await this.resolveCommandAuthorization(input);
+    if (authorized instanceof Response) return authorized;
+    const ticket = authorized;
     if (this.purged || !ticket || ticket.role !== 'controller')
       return error(403, 'forbidden', 'A controller ticket is required');
     this.sweep();
@@ -319,20 +338,16 @@ export class SessionRelayDO extends DurableObject<Env> {
   }
 
   async commandStatus(
-    input: { ticket: string; commandID: string },
+    input: RelayCommandStatusInput,
     rpcMetadata?: RpcTraceMetadata
   ): Promise<Response> {
     return tracedRpc('commandStatus', rpcMetadata, () => this.commandStatusImpl(input));
   }
 
-  private async commandStatusImpl(input: { ticket: string; commandID: string }): Promise<Response> {
-    let ticket: Attachment['ticket'] | undefined;
-    try {
-      ticket = await this.authorize(input.ticket, 'command');
-    } catch (cause) {
-      if (!(cause instanceof LiveTicketError)) throw cause;
-      return error(cause.status, cause.code, cause.message);
-    }
+  private async commandStatusImpl(input: RelayCommandStatusInput): Promise<Response> {
+    const authorized = await this.resolveCommandAuthorization(input);
+    if (authorized instanceof Response) return authorized;
+    const ticket = authorized;
     if (this.purged || !ticket || ticket.role === 'runner')
       return error(403, 'forbidden', 'A viewer or controller ticket is required');
     this.sweep();
@@ -348,6 +363,23 @@ export class SessionRelayDO extends DurableObject<Env> {
       .get();
     if (!row) return error(404, 'not_found', 'Unknown or no longer retained command');
     return Response.json({ commandID: row.command_id, status: row.status });
+  }
+
+  private async resolveCommandAuthorization(
+    input: RelayCommandInput | RelayCommandStatusInput
+  ): Promise<Attachment['ticket'] | undefined | Response> {
+    const lease = 'lease' in input ? input.lease : undefined;
+    const ticket = 'ticket' in input ? input.ticket : undefined;
+    if ((lease !== undefined) === (ticket !== undefined))
+      return error(403, 'forbidden', 'A ticket is required');
+    if (lease !== undefined) return this.authorizeLease(lease);
+    if (ticket === undefined) return error(403, 'forbidden', 'A ticket is required');
+    try {
+      return await this.authorize(ticket, 'command');
+    } catch (cause) {
+      if (!(cause instanceof LiveTicketError)) throw cause;
+      return error(cause.status, cause.code, cause.message);
+    }
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -522,7 +554,38 @@ export class SessionRelayDO extends DurableObject<Env> {
     const name = relayName(ticket.tenant, ticket.sessionID);
     if (!this.env.SESSION_RELAY_DO.idFromName(name).equals(this.ctx.id)) return undefined;
     const parsed = attachmentSchema.shape.ticket.safeParse(ticket);
-    return parsed.success ? parsed.data : undefined;
+    if (!parsed.success || !parsed.data.sessionID) return undefined;
+    return parsed.data;
+  }
+
+  private authorizeLease(input: unknown): Attachment['ticket'] | undefined {
+    if (this.purged) return undefined;
+    const parsed = relayLeaseSchema.safeParse(input);
+    if (!parsed.success) return undefined;
+    const lease = parsed.data;
+    const now = Date.now();
+    if (
+      lease.expiresAt <= now ||
+      lease.expiresAt > now + LIVE_AUTH_LEASE_TTL_MS + LIVE_AUTH_LEASE_CLOCK_SKEW_MS
+    )
+      return undefined;
+    if (!this.env.ENVIRONMENT) return undefined;
+    const name = relayName(lease.tenant, lease.sessionID);
+    if (!this.env.SESSION_RELAY_DO.idFromName(name).equals(this.ctx.id)) return undefined;
+    const exp = Math.ceil(lease.expiresAt / 1000);
+    const ticket = attachmentSchema.shape.ticket.safeParse({
+      version: 1,
+      aud: 'session-relay',
+      env: this.env.ENVIRONMENT,
+      tenant: lease.tenant,
+      sessionID: lease.sessionID,
+      userID: lease.userID,
+      role: 'controller',
+      exp,
+      iat: exp - 1,
+    });
+    if (!ticket.success) return undefined;
+    return ticket.data;
   }
 
   private attachment(ws: WebSocket): Attachment | undefined {
@@ -1141,22 +1204,20 @@ export class SessionRelayDO extends DurableObject<Env> {
     const bytes = encoder.encode(JSON.stringify(command)).byteLength;
     const now = Date.now();
     const ttl = command.ttlMs ?? LIVE_LIMITS.mailboxDefaultMs;
+    const expiresAt = now + ttl;
+    const liveOnly = command.liveOnly ?? false;
+    const frameRow: CommandFrameRow = {
+      commandID: command.commandID,
+      from: ticket.userID,
+      type: command.type,
+      payload,
+      expiresAt,
+      liveOnly,
+      createdAt: now,
+    };
     // Reserve envelope overhead too, so accepted payloads always fit the runner's wire bound.
-    const worstCase = encoder.encode(
-      commandFrame(
-        {
-          commandID: command.commandID,
-          from: ticket.userID,
-          type: command.type,
-          payload,
-          expiresAt: now + ttl,
-          liveOnly: command.liveOnly ?? false,
-          createdAt: now,
-        },
-        Number.MAX_SAFE_INTEGER
-      )
-    ).byteLength;
-    if (bytes > LIVE_LIMITS.messageBytes || worstCase > LIVE_LIMITS.messageBytes)
+    const frame = commandFrameBody(frameRow);
+    if (bytes > LIVE_LIMITS.messageBytes || frame.bytes > LIVE_LIMITS.messageBytes)
       return failure(413, 'message_too_large', 'Command exceeds the relay limit');
     const prior = this.db
       .select()
@@ -1178,8 +1239,6 @@ export class SessionRelayDO extends DurableObject<Env> {
     )
       return failure(503, 'service_overloaded', 'The command mailbox is full');
     this.makeReceiptRoom();
-    const expiresAt = now + ttl;
-    const liveOnly = command.liveOnly ?? false;
     const row = this.db
       .insert(relayCommands)
       .values({
@@ -1197,6 +1256,7 @@ export class SessionRelayDO extends DurableObject<Env> {
       })
       .returning()
       .get();
+    this.commandFrames.set(frameRow, frame);
     this.noteCommandInserted(expiresAt, liveOnly);
     const status =
       runner && row && row.payload !== null
@@ -1215,16 +1275,18 @@ export class SessionRelayDO extends DurableObject<Env> {
   }
 
   private commandText(row: CommandRow, payload: string): string {
-    return commandFrame(
-      {
-        commandID: row.command_id,
-        from: row.from,
-        type: row.type,
-        payload,
-        expiresAt: row.expires_at,
-        liveOnly: row.live_only,
-        createdAt: row.created_at,
-      },
+    const frame = this.commandFrames.get({
+      commandID: row.command_id,
+      from: row.from,
+      type: row.type,
+      payload,
+      expiresAt: row.expires_at,
+      liveOnly: row.live_only,
+      createdAt: row.created_at,
+    });
+    return commandFrameFromBody(
+      { from: row.from, type: row.type, createdAt: row.created_at },
+      frame.body,
       this.seq
     );
   }
@@ -1318,6 +1380,7 @@ export class SessionRelayDO extends DurableObject<Env> {
       .returning()
       .get();
     if (!row) return;
+    this.commandFrames.delete(commandID);
     this.nextCommandExpiryAt = undefined;
     this.noteReceiptFinished(now);
     if (row.live_only) this.hasLiveOnlyPayload = undefined;
@@ -1347,7 +1410,7 @@ export class SessionRelayDO extends DurableObject<Env> {
       .where(and(eq(relayCommands.status, 'queued'), eq(relayCommands.live_only, true)))
       .returning({ commandID: relayCommands.command_id })
       .all();
-    this.db
+    const cleared = this.db
       .update(relayCommands)
       .set({ payload: null, bytes: 0, finished_at: now })
       .where(
@@ -1357,7 +1420,10 @@ export class SessionRelayDO extends DurableObject<Env> {
           isNotNull(relayCommands.payload)
         )
       )
-      .run();
+      .returning({ commandID: relayCommands.command_id })
+      .all();
+    for (const row of expired) this.commandFrames.delete(row.commandID);
+    for (const row of cleared) this.commandFrames.delete(row.commandID);
     this.hasLiveOnlyPayload = false;
     this.nextCommandExpiryAt = undefined;
     this.noteReceiptFinished(now);
@@ -1438,7 +1504,8 @@ export class SessionRelayDO extends DurableObject<Env> {
             .returning({ commandID: relayCommands.command_id })
             .all();
           expired.push(...rows.map(row => row.commandID));
-          this.db
+          for (const row of rows) this.commandFrames.delete(row.commandID);
+          const cleared = this.db
             .update(relayCommands)
             .set({ payload: null, bytes: 0, finished_at: now })
             .where(
@@ -1448,7 +1515,9 @@ export class SessionRelayDO extends DurableObject<Env> {
                 lte(relayCommands.expires_at, now)
               )
             )
-            .run();
+            .returning({ commandID: relayCommands.command_id })
+            .all();
+          for (const row of cleared) this.commandFrames.delete(row.commandID);
         }
         if (receiptDue)
           this.db

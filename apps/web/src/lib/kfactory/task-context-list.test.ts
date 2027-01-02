@@ -27,24 +27,9 @@ import {
   publishKFactoryHandoff,
 } from './handoffs';
 import { applyKFactoryMigrations } from './migrate';
+import { memoryStore } from '@/tests/helpers/kfactory.helper';
 
 jest.setTimeout(60_000);
-
-function memoryStore(): KFactoryBlobStore {
-  const objects = new Map<string, string>();
-  return {
-    put: async (key, text) => {
-      objects.set(key, text);
-    },
-    get: async key => {
-      const text = objects.get(key);
-      return text === undefined ? null : new Response(text).body;
-    },
-    delete: async key => {
-      objects.delete(key);
-    },
-  };
-}
 
 async function createConfigurationPin(
   db: KFactoryDatabase,
@@ -150,7 +135,7 @@ describe('KFactory list task context with real PostgreSQL', () => {
   });
 
   it('scopes list responses to the owner and validates requested unit filters', async () => {
-    const store = memoryStore();
+    const store = memoryStore().store;
     const ownerId = `list-owner-${randomUUID()}`;
     const otherOwnerId = `list-other-${randomUUID()}`;
     const task = await createTask(db, store, ownerId);
@@ -317,7 +302,7 @@ describe('KFactory list task context with real PostgreSQL', () => {
   });
 
   it('avoids workflow and full unit-set queries for list requests', async () => {
-    const store = memoryStore();
+    const store = memoryStore().store;
     const ownerId = `work-owner-${randomUUID()}`;
     const otherOwnerId = `work-other-${randomUUID()}`;
     const task = await createTask(db, store, ownerId, { units: ['A', 'B', 'C'] });

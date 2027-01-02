@@ -91,6 +91,9 @@ export const MAX_MCP_SERIALIZED_SIZE_MESSAGE = `Serialized MCP configuration exc
 /** AES-256-GCM frames `encryptedData` with a 16-byte IV and a 16-byte tag. */
 const ENVELOPE_FRAMING_BYTES = 32;
 
+/** Reused for every UTF-8 byte measurement in this module. */
+const textEncoder = new TextEncoder();
+
 /** Narrows a parsed schema value to a plain object without asserting its shape. */
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -107,7 +110,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const secretPlaintextBytes = (value: unknown): number => {
   if (typeof value === 'string') {
     // Two quotes are already in the frame, so charge the escaped content only.
-    return new TextEncoder().encode(JSON.stringify(value)).byteLength - 2;
+    return textEncoder.encode(JSON.stringify(value)).byteLength - 2;
   }
   if (!isRecord(value)) return 0;
   const data = value.encryptedData;
@@ -121,47 +124,35 @@ const secretPlaintextBytes = (value: unknown): number => {
 };
 
 /**
- * The configuration as the sandbox attach schema measures it: the record with
- * every secret value replaced by an empty string, so its serialized size holds
- * everything except the secret payload itself.
- */
-const frameOf = (servers: Record<string, unknown>): unknown => {
-  const frame: Record<string, unknown> = {};
-  for (const [name, server] of Object.entries(servers)) {
-    if (!isRecord(server)) {
-      frame[name] = server;
-      continue;
-    }
-    const copy: Record<string, unknown> = { ...server };
-    for (const field of ['environment', 'headers']) {
-      const values = copy[field];
-      if (!isRecord(values)) continue;
-      copy[field] = Object.fromEntries(Object.keys(values).map(key => [key, '']));
-    }
-    frame[name] = copy;
-  }
-  return frame;
-};
-
-/**
  * Bytes the materialized MCP configuration would occupy: the JSON frame around
  * the secrets plus each secret's plaintext size. Envelope framing (the wrapped
  * key and the algorithm fields) is excluded because the attach schema measures
  * the plaintext, not the envelopes that carry it.
+ *
+ * The frame is serialized in one pass: the replacer blanks each server's
+ * environment and headers values and accumulates their plaintext sizes as it
+ * visits them, without cloning the server records or secret maps first.
  */
 const materializedBytes = (servers: Record<string, unknown>): number => {
-  let total = new TextEncoder().encode(JSON.stringify(frameOf(servers))).byteLength;
-  for (const server of Object.values(servers)) {
-    if (!isRecord(server)) continue;
-    for (const field of ['environment', 'headers']) {
-      const values = server[field];
-      if (!isRecord(values)) continue;
-      for (const value of Object.values(values)) {
-        total += secretPlaintextBytes(value);
-      }
+  let secretBytes = 0;
+  const serverRecords = new WeakSet<object>();
+  const serialized = JSON.stringify(servers, function (this: unknown, key: string, value: unknown) {
+    if (this === servers) {
+      if (isRecord(value)) serverRecords.add(value);
+      return value;
     }
-  }
-  return total;
+    if ((key === 'environment' || key === 'headers') && isRecord(value)) {
+      if (!isRecord(this) || !serverRecords.has(this)) return value;
+      const blank = Object.create(null) as Record<string, string>;
+      for (const [entryKey, entryValue] of Object.entries(value)) {
+        secretBytes += secretPlaintextBytes(entryValue);
+        blank[entryKey] = '';
+      }
+      return blank;
+    }
+    return value;
+  });
+  return textEncoder.encode(serialized).byteLength + secretBytes;
 };
 
 /**

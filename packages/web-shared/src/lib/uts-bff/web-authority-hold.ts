@@ -34,7 +34,11 @@ import {
 } from './web-authority-events';
 export { WebAuthorityHoldUnavailable };
 import { createUtsImportReadiness } from './account-import-readiness';
-import { createWebAuthoritySender, type WebAuthorityScope } from './web-authority-drain';
+import {
+  createWebAuthoritySender,
+  retiredWebAuthorityRow,
+  type WebAuthorityScope,
+} from './web-authority-drain';
 import {
   revokeInternalReadProxyOnAuthorityEvents,
   withWebAuthorityWriter,
@@ -76,11 +80,6 @@ type SourceMutation<Result> = {
 const foregroundLease = sql<string>`clock_timestamp() + interval '75 seconds'`;
 const nextAttempt = sql<string>`clock_timestamp() + interval '30 seconds'`;
 const leaseIsCurrent = gt(uts_web_authority_intents.due_at, sql<string>`clock_timestamp()`);
-/**
- * A row the previous release wrote for a retired stream or kind is never a predecessor. The cron
- * drain discards such stragglers, so one must not hold the foreground writer back either.
- */
-const activeOutboxRow = sql`(${uts_web_authority_outbox.stream} <> 'organization' AND ${uts_web_authority_outbox.kind} NOT IN ('membership', 'sso-organization'))`;
 
 function subjectVersion(subject: string) {
   return and(
@@ -263,17 +262,16 @@ export async function runHeldWebAuthorityMutation<Result>(
       .for('update');
     if (!version?.hold_required || version.deleted)
       throw new Error('Web authority subject is not enrolled');
-    const [older] = await tx
-      .select({ id: uts_web_authority_outbox.operation_id })
-      .from(uts_web_authority_outbox)
-      .where(
-        and(
-          eq(uts_web_authority_outbox.stream, 'user'),
-          eq(uts_web_authority_outbox.subject, mutation.subject),
-          activeOutboxRow
-        )
-      )
-      .limit(1);
+    const {
+      rows: [older],
+    } = await tx.execute<{ operation_id: string }>(sql`
+      SELECT q.operation_id
+      FROM ${uts_web_authority_outbox} q
+      WHERE q.stream = 'user'
+        AND q.subject = ${mutation.subject}
+        AND NOT ${retiredWebAuthorityRow('q')}
+      LIMIT 1
+    `);
     if (older) throw new WebAuthorityHoldUnavailable();
     const [existing] = await tx
       .select()

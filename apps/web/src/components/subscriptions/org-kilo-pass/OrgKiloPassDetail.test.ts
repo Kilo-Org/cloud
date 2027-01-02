@@ -135,7 +135,6 @@ jest.mock('../useOpenBillingPortal', () => ({
 jest.mock('./mappers', () => ({
   toCondition: () => null,
   toCurrentAllocations: () => [],
-  toDetailPresentation: () => ({ terms: [], cadence: 'monthly' }),
 }));
 
 let OrgKiloPassDetail: typeof OrgKiloPassDetailComponent;

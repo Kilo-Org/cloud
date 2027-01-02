@@ -42,9 +42,6 @@ const DAYS_PER_WEEK = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const MAX_CACHED_WEEKS = 260;
-// Retained for callers that referenced the old expiry constant; completed weeks
-// are now keyed solely by their build watermark.
-export const WEEK_CACHE_TTL_MS = DAY_MS;
 
 const weekCache = new Map<string, CachedWeek>();
 let cachedAggregate: CachedAggregate | null = null;

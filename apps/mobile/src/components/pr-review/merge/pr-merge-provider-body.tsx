@@ -115,13 +115,23 @@ function MergeRestrictionsList({
 function ProviderAutoMergeBody({
   mergeState,
   term,
-}: Readonly<{ mergeState: ProviderPrMergeState; term: string }>) {
+  headChangedNotice,
+}: Readonly<{
+  mergeState: ProviderPrMergeState;
+  term: string;
+  headChangedNotice: string | null;
+}>) {
   const { t } = useTranslation();
   const sideInsetStyle = useSideInsetStyle();
   return (
     <View style={sideInsetStyle}>
       <View className={SCREEN_BODY_CLASS}>
         <MergeRestrictionsList mergeState={mergeState} term={term} />
+        {headChangedNotice ? (
+          <View className="rounded-md border border-destructive bg-red-50 dark:bg-red-950 px-2.5 py-1.5">
+            <Text className="text-xs text-destructive">{headChangedNotice}</Text>
+          </View>
+        ) : null}
         <Text className="text-sm text-muted-foreground">
           {t('prReview.merge.enableAutoMergeDescriptionTerm', { term })}
         </Text>
@@ -147,6 +157,7 @@ export function PrMergeProviderBody({
   gate,
   term,
   isMutating,
+  headChangedNotice,
   onConfirm,
   onCancel,
   mergeStateRetry,
@@ -155,6 +166,7 @@ export function PrMergeProviderBody({
   gate: PrMergeGate;
   term: string;
   isMutating: boolean;
+  headChangedNotice?: string | null;
   onConfirm: () => void;
   onCancel: () => void;
   /**
@@ -213,13 +225,17 @@ export function PrMergeProviderBody({
   if (gate.kind === 'auto-merge') {
     return (
       <>
-        <ProviderAutoMergeBody mergeState={gate.mergeState} term={term} />
+        <ProviderAutoMergeBody
+          mergeState={gate.mergeState}
+          term={term}
+          headChangedNotice={headChangedNotice ?? null}
+        />
         <View className="flex-1" />
         <PrFormSheetFooter>
           <Button
             onPress={onConfirm}
             loading={isMutating}
-            disabled={isMutating}
+            disabled={isMutating || Boolean(headChangedNotice)}
             accessibilityLabel={t('prReview.merge.enableAutoMerge')}
           >
             <Text>{t('prReview.merge.enableAutoMerge')}</Text>

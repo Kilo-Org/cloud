@@ -33,7 +33,6 @@ import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { registerOpenAiConnectIntent } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   createAccountLinkingSession,
-  getAccountLinkingSession,
   isLinkingWebSession,
   peekAccountLinkingSession,
 } from './account-linking-session';
@@ -98,15 +97,17 @@ describe('account linking session', () => {
       chatGptScope: 'shared_services',
     });
 
-    await expect(getAccountLinkingSession()).resolves.toMatchObject({
-      existingUserId: 'user-1',
-      targetProvider: 'openai',
-      organizationId: ORGANIZATION_ID,
-      chatGptScope: 'shared_services',
+    await expect(peekAccountLinkingSession()).resolves.toMatchObject({
+      session: {
+        existingUserId: 'user-1',
+        targetProvider: 'openai',
+        organizationId: ORGANIZATION_ID,
+        chatGptScope: 'shared_services',
+      },
     });
   });
 
-  it('peeks a signed connect intent without consuming it and refuses a different linking cookie', async () => {
+  it('peeks a signed connect intent without consuming it and returns the current fingerprint', async () => {
     const register = jest.mocked(registerOpenAiConnectIntent);
     register.mockClear();
     await createAccountLinkingSession({
@@ -139,15 +140,13 @@ describe('account linking session', () => {
       targetProvider: 'openai',
       openAiIntent: 'link',
     });
-    await expect(getAccountLinkingSession(original.fingerprint)).resolves.toBeNull();
     expect(mockCookieStore.has(COOKIE_NAME)).toBe(true);
     const current = await peekAccountLinkingSession();
     if (current === null) throw new Error('Expected the newer signed link intent');
-    await expect(getAccountLinkingSession(current.fingerprint)).resolves.toMatchObject({
-      openAiIntent: 'link',
-    });
+    expect(current.session.openAiIntent).toBe('link');
+    expect(current.fingerprint).not.toBe(original.fingerprint);
     expect(register).toHaveBeenCalledTimes(1);
-    expect(mockCookieStore.has(COOKIE_NAME)).toBe(false);
+    expect(mockCookieStore.has(COOKIE_NAME)).toBe(true);
   });
 
   it('carries an organization member link without the shared-services scope', async () => {
@@ -158,10 +157,10 @@ describe('account linking session', () => {
       organizationId: ORGANIZATION_ID,
     });
 
-    const session = await getAccountLinkingSession();
+    const result = await peekAccountLinkingSession();
 
-    expect(session?.organizationId).toBe(ORGANIZATION_ID);
-    expect(session?.chatGptScope).toBeUndefined();
+    expect(result?.session.organizationId).toBe(ORGANIZATION_ID);
+    expect(result?.session.chatGptScope).toBeUndefined();
   });
 
   it('binds the session to the browser session that started it', async () => {
@@ -171,7 +170,7 @@ describe('account linking session', () => {
       targetProvider: 'openai',
     });
 
-    const session = await getAccountLinkingSession();
+    const session = (await peekAccountLinkingSession())?.session;
     if (!session) throw new Error('expected a linking session');
 
     expect(isLinkingWebSession(session, WEB_SESSION_ID)).toBe(true);
@@ -202,9 +201,11 @@ describe('account linking session', () => {
       });
       nowSpy.mockReturnValue(startedAt + 9 * 60 * 1000);
 
-      await expect(getAccountLinkingSession()).resolves.toMatchObject({
-        existingUserId: 'user-1',
-        targetProvider: 'openai',
+      await expect(peekAccountLinkingSession()).resolves.toMatchObject({
+        session: {
+          existingUserId: 'user-1',
+          targetProvider: 'openai',
+        },
       });
     } finally {
       nowSpy.mockRestore();
@@ -234,7 +235,7 @@ describe('account linking session', () => {
   it('refuses a shared-secret session without a key id', async () => {
     storeLegacyToken(validClaims(), Math.floor(Date.now() / 1000));
 
-    await expect(getAccountLinkingSession()).resolves.toBeNull();
+    await expect(peekAccountLinkingSession()).resolves.toBeNull();
   });
 
   it.each([
@@ -257,19 +258,21 @@ describe('account linking session', () => {
   ] as const)('refuses a session signed with %s', async (_label, key, keyid) => {
     storeCustomToken(validClaims(), key, keyid);
 
-    await expect(getAccountLinkingSession()).resolves.toBeNull();
+    await expect(peekAccountLinkingSession()).resolves.toBeNull();
   });
 
   it('accepts the well-formed claims the cases below change', async () => {
     storeCustomToken(validClaims());
 
-    await expect(getAccountLinkingSession()).resolves.toMatchObject({ existingUserId: 'user-1' });
+    await expect(peekAccountLinkingSession()).resolves.toMatchObject({
+      session: { existingUserId: 'user-1' },
+    });
   });
 
   it('refuses a token minted for another purpose', async () => {
     storeCustomToken(claimsWithout('tokenPurpose'));
 
-    await expect(getAccountLinkingSession()).resolves.toBeNull();
+    await expect(peekAccountLinkingSession()).resolves.toBeNull();
   });
 
   it.each([
@@ -293,12 +296,12 @@ describe('account linking session', () => {
   ])('refuses a session with %s', async (_label, claims) => {
     storeCustomToken(claims);
 
-    await expect(getAccountLinkingSession()).resolves.toBeNull();
+    await expect(peekAccountLinkingSession()).resolves.toBeNull();
   });
 
   it('refuses a session older than the linking window', async () => {
     storeCustomToken({ ...validClaims(), createdAt: Date.now() - 16 * 60 * 1000 });
 
-    await expect(getAccountLinkingSession()).resolves.toBeNull();
+    await expect(peekAccountLinkingSession()).resolves.toBeNull();
   });
 });

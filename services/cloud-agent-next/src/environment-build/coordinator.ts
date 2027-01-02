@@ -1,4 +1,5 @@
 import type { BuilderRefusal } from './builder-errors.js';
+import { IDEMPOTENCY_WINDOW_MS } from '../constants.js';
 import type { BuilderPreparation } from './builder-preparation.js';
 import type { StartupFailureCode } from '../sandbox-control/startup-failure.js';
 import { buildStartupFailureDetail } from './build-startup-failure.js';
@@ -234,9 +235,6 @@ const CAPTURE_POLL_MS = 15_000;
 const LEASE_RENEW_INTERVAL_MS = 60_000;
 /** Retry a `/v1` entitlement lookup that was unavailable; the build deadline bounds the wait. */
 const V1_ADMISSION_RETRY_MS = 30_000;
-/** A `/v1` build request id resolves to its build for the same window as the idempotency ledger. */
-const BUILD_REQUEST_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
-
 /**
  * The next wakeup time for an active build, or null when it needs none. Shared
  * with cold-start recovery so a queued build whose alarm was lost is re-armed
@@ -298,7 +296,7 @@ export class EnvironmentBuildCoordinator {
   }): Promise<EnvironmentBuildRequestResult> {
     const { store } = this.deps;
     store.bindEnvironment(this.environmentId);
-    store.pruneRequestReceipts(this.deps.now() - BUILD_REQUEST_RECEIPT_TTL_MS);
+    store.pruneRequestReceipts(this.deps.now() - IDEMPOTENCY_WINDOW_MS);
     if (this.deps.unsupportedReason(request.owner) !== null) {
       return { status: 'rejected', reason: 'unsupported_provider' };
     }
@@ -397,8 +395,8 @@ export class EnvironmentBuildCoordinator {
     if (receipt === null) return { kind: 'none' };
     // The idempotency window is enforced on lookup too: an idle coordinator never expires
     // receipts, so a very old retry must not resolve one.
-    if (receipt.created_at < this.deps.now() - BUILD_REQUEST_RECEIPT_TTL_MS) {
-      this.deps.store.pruneRequestReceipts(this.deps.now() - BUILD_REQUEST_RECEIPT_TTL_MS);
+    if (receipt.created_at < this.deps.now() - IDEMPOTENCY_WINDOW_MS) {
+      this.deps.store.pruneRequestReceipts(this.deps.now() - IDEMPOTENCY_WINDOW_MS);
       return { kind: 'none' };
     }
     const build = this.deps.store.build(receipt.build_id);

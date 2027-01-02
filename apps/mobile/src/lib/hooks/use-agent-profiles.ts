@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { hashKey, useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
 import { splitProfilesByOwner } from '@/components/profiles/profile-owner-model';
@@ -30,9 +30,9 @@ export function keepPreviousDataForQueryKey<TQueryData>(
   previousData: TQueryData | undefined,
   previousQuery: { queryKey: readonly unknown[] } | undefined
 ) => TQueryData | undefined {
-  const currentKey = JSON.stringify(queryKey);
+  const currentKey = hashKey(queryKey);
   return (previousData, previousQuery) =>
-    previousQuery !== undefined && JSON.stringify(previousQuery.queryKey) === currentKey
+    previousQuery !== undefined && hashKey(previousQuery.queryKey) === currentKey
       ? previousData
       : undefined;
 }

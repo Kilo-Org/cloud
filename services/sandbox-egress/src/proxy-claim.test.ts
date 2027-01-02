@@ -1,17 +1,27 @@
+import { existsSync } from 'node:fs';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import type { AwsStackProxyMessage } from '@kilocode/worker-utils/aws-stack-proxy';
 import type { InstanceNetworkState, ProxyControlAws } from './proxy-aws.js';
 import { createProxyControlAws } from './proxy-aws.js';
 import {
+  CommandTimeoutError,
   configureKernelAddress,
+  DEFAULT_COMMAND_TIMEOUT_MS,
   DEFAULT_RECONCILE_INTERVAL_MS,
+  DEFAULT_RESTART_TIMEOUT_MS,
   hasKernelAddress,
   isProxyServiceRunning,
   proxyClaimBoot,
   proxyClaimReconcile,
   proxyClaimReconcileLoop,
   proxyClaimSignal,
+  removeKernelAddress,
+  restartProxyService,
   type ProxyClaimDeps,
 } from './proxy-claim.js';
 import { createStackLink, type LinkSocket } from './stack-link.js';
@@ -2327,5 +2337,270 @@ describe('proxy reconcile loop and steady-state work guards', () => {
         systemdActive,
       })
     ).resolves.toBe(false);
+  });
+});
+
+async function withFaultStubs<T>(
+  scripts: { ip: string; systemctl: string },
+  fn: (dir: string) => Promise<T>
+): Promise<T> {
+  const dir = await mkdtemp(join(tmpdir(), 'proxy-claim-stubs-'));
+  const originalPath = process.env.PATH;
+  try {
+    for (const [name, content] of Object.entries(scripts)) {
+      const path = join(dir, name);
+      await writeFile(path, content, 'utf8');
+      await chmod(path, 0o755);
+    }
+    process.env.PATH = `${dir}:${originalPath ?? ''}`;
+    return await fn(dir);
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+const BLOCKING_SCRIPT = '#!/bin/sh\nsleep 60\n';
+const NOOP_SCRIPT = '#!/bin/sh\nexit 0\n';
+const IP_ROUTE_THEN_FAIL_SCRIPT = `#!/bin/sh
+if [ "$1" = "-o" ]; then
+  echo "default via 10.0.0.1 dev eth0"
+  exit 0
+fi
+exit 2
+`;
+const IP_ROUTE_THEN_BLOCK_SCRIPT = `#!/bin/sh
+if [ "$1" = "-o" ]; then
+  echo "default via 10.0.0.1 dev eth0"
+  exit 0
+fi
+sleep 60
+`;
+
+describe('proxy claim subprocess timeout and abort resilience', () => {
+  const healthyState: InstanceNetworkState = {
+    interfaceId: 'eni-0123456789abcdef0',
+    primaryPrivateIp: '10.84.0.25',
+    localIpv4s: ['10.84.0.25', '10.84.0.10'],
+    publicIp: '203.0.113.7',
+  };
+
+  it('uses finite default timeouts and bounds blocking ip shell wrappers', async () => {
+    expect(DEFAULT_COMMAND_TIMEOUT_MS).toBe(10_000);
+    expect(DEFAULT_RESTART_TIMEOUT_MS).toBe(30_000);
+    await withFaultStubs({ ip: BLOCKING_SCRIPT, systemctl: NOOP_SCRIPT }, async () => {
+      const started = Date.now();
+      await expect(
+        configureKernelAddress('10.84.0.10', { interfaces: {}, timeoutMs: 100 })
+      ).rejects.toBeInstanceOf(CommandTimeoutError);
+      expect(Date.now() - started).toBeLessThan(3_000);
+    });
+  });
+
+  it('swallows ordinary non-zero ip addr del exits but rethrows timeouts', async () => {
+    await withFaultStubs({ ip: IP_ROUTE_THEN_FAIL_SCRIPT, systemctl: NOOP_SCRIPT }, async () => {
+      await expect(removeKernelAddress('10.84.0.10')).resolves.toBeUndefined();
+    });
+    await withFaultStubs({ ip: IP_ROUTE_THEN_BLOCK_SCRIPT, systemctl: NOOP_SCRIPT }, async () => {
+      await expect(removeKernelAddress('10.84.0.10', { timeoutMs: 100 })).rejects.toBeInstanceOf(
+        CommandTimeoutError
+      );
+    });
+  });
+
+  it('propagates a timed-out is-active probe instead of reporting the proxy stopped', async () => {
+    await withFaultStubs({ ip: NOOP_SCRIPT, systemctl: '#!/bin/sh\nexit 3\n' }, async () => {
+      await expect(
+        isProxyServiceRunning('/run/kilo-proxy/missing-ready', { fileExists: () => false })
+      ).resolves.toBe(false);
+    });
+    await withFaultStubs({ ip: NOOP_SCRIPT, systemctl: BLOCKING_SCRIPT }, async () => {
+      await expect(
+        isProxyServiceRunning('/run/kilo-proxy/missing-ready', {
+          fileExists: () => false,
+          timeoutMs: 100,
+        })
+      ).rejects.toBeInstanceOf(CommandTimeoutError);
+    });
+  });
+
+  it('times out a wedged systemctl restart service call', async () => {
+    await withFaultStubs({ ip: NOOP_SCRIPT, systemctl: BLOCKING_SCRIPT }, async () => {
+      await expect(restartProxyService({ timeoutMs: 100 })).rejects.toBeInstanceOf(
+        CommandTimeoutError
+      );
+    });
+  });
+
+  it('does not write claim-confirmed or restart the proxy when systemd is wedged', async () => {
+    const f = createFixture({
+      initialState: healthyState,
+      expectedIpFile: '203.0.113.7',
+    });
+    f.deps.proxyRunning = signal =>
+      isProxyServiceRunning('/run/kilo-proxy/missing-ready', {
+        fileExists: () => false,
+        timeoutMs: 100,
+        ...(signal ? { signal } : {}),
+      });
+
+    await withFaultStubs({ ip: NOOP_SCRIPT, systemctl: BLOCKING_SCRIPT }, async () => {
+      await expect(proxyClaimReconcile(f.deps)).rejects.toBeInstanceOf(CommandTimeoutError);
+    });
+    expect(f.writeClaimConfirmed).not.toHaveBeenCalled();
+    expect(f.restartProxy).not.toHaveBeenCalled();
+  });
+
+  it('shuts down a reconcile loop promptly when aborted during a blocking command', async () => {
+    const f = createFixture({
+      initialState: healthyState,
+      expectedIpFile: '203.0.113.7',
+    });
+    f.deps.proxyRunning = signal =>
+      isProxyServiceRunning('/run/kilo-proxy/missing-ready', {
+        fileExists: () => false,
+        ...(signal ? { signal } : {}),
+      });
+
+    await withFaultStubs(
+      {
+        ip: NOOP_SCRIPT,
+        systemctl: '#!/bin/sh\ntouch "$0.started"\nsleep 60\n',
+      },
+      async dir => {
+        const marker = `${join(dir, 'systemctl')}.started`;
+        const controller = new AbortController();
+        const onError = vi.fn();
+        const loop = proxyClaimReconcileLoop(f.deps, {
+          signal: controller.signal,
+          onError,
+        });
+        const deadline = Date.now() + 2_000;
+        while (!existsSync(marker)) {
+          if (Date.now() >= deadline) throw new Error('systemctl stub did not start');
+          await delay(10);
+        }
+        const started = Date.now();
+        controller.abort();
+        await loop;
+        expect(Date.now() - started).toBeLessThan(3_000);
+        expect(onError).not.toHaveBeenCalled();
+        expect(f.writeClaimConfirmed).not.toHaveBeenCalled();
+        expect(f.restartProxy).not.toHaveBeenCalled();
+      }
+    );
+  });
+
+  it('rejects pre-aborted signals and invalid timeouts before spawning subprocesses', async () => {
+    await withFaultStubs(
+      {
+        ip: '#!/bin/sh\ntouch "$0.spawned"\nexit 0\n',
+        systemctl: '#!/bin/sh\ntouch "$0.spawned"\nexit 0\n',
+      },
+      async dir => {
+        const controller = new AbortController();
+        controller.abort(new Error('stop now'));
+        await expect(
+          configureKernelAddress('10.84.0.10', {
+            interfaces: {},
+            signal: controller.signal,
+          })
+        ).rejects.toThrow('stop now');
+        await expect(
+          removeKernelAddress('10.84.0.10', { signal: controller.signal })
+        ).rejects.toThrow('stop now');
+        await expect(
+          isProxyServiceRunning('/run/kilo-proxy/missing-ready', {
+            fileExists: () => false,
+            signal: controller.signal,
+          })
+        ).rejects.toThrow('stop now');
+        await expect(restartProxyService({ signal: controller.signal })).rejects.toThrow(
+          'stop now'
+        );
+
+        for (const timeoutMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+          await expect(
+            configureKernelAddress('10.84.0.10', { interfaces: {}, timeoutMs })
+          ).rejects.toThrow('positive finite number');
+          await expect(removeKernelAddress('10.84.0.10', { timeoutMs })).rejects.toThrow(
+            'positive finite number'
+          );
+          await expect(
+            isProxyServiceRunning('/run/kilo-proxy/missing-ready', {
+              fileExists: () => false,
+              timeoutMs,
+            })
+          ).rejects.toThrow('positive finite number');
+          await expect(restartProxyService({ timeoutMs })).rejects.toThrow(
+            'positive finite number'
+          );
+        }
+
+        expect(existsSync(join(dir, 'ip.spawned'))).toBe(false);
+        expect(existsSync(join(dir, 'systemctl.spawned'))).toBe(false);
+      }
+    );
+  });
+
+  it('handles seeded command fault orderings deterministically', async () => {
+    type FaultKind =
+      | 'ip-timeout'
+      | 'ip-nonzero'
+      | 'systemd-inactive'
+      | 'restart-timeout'
+      | 'pre-aborted';
+    const faults = seededOrder<FaultKind>(
+      ['ip-timeout', 'ip-nonzero', 'systemd-inactive', 'restart-timeout', 'pre-aborted'],
+      0x5eed
+    );
+
+    for (const fault of faults) {
+      if (fault === 'ip-timeout') {
+        await withFaultStubs({ ip: BLOCKING_SCRIPT, systemctl: NOOP_SCRIPT }, async () => {
+          await expect(
+            configureKernelAddress('10.84.0.10', { interfaces: {}, timeoutMs: 100 })
+          ).rejects.toBeInstanceOf(CommandTimeoutError);
+        });
+      } else if (fault === 'ip-nonzero') {
+        await withFaultStubs(
+          { ip: IP_ROUTE_THEN_FAIL_SCRIPT, systemctl: NOOP_SCRIPT },
+          async () => {
+            await expect(removeKernelAddress('10.84.0.10')).resolves.toBeUndefined();
+          }
+        );
+      } else if (fault === 'systemd-inactive') {
+        await withFaultStubs({ ip: NOOP_SCRIPT, systemctl: '#!/bin/sh\nexit 3\n' }, async () => {
+          await expect(
+            isProxyServiceRunning('/run/kilo-proxy/missing-ready', { fileExists: () => false })
+          ).resolves.toBe(false);
+        });
+      } else if (fault === 'restart-timeout') {
+        await withFaultStubs({ ip: NOOP_SCRIPT, systemctl: BLOCKING_SCRIPT }, async () => {
+          await expect(restartProxyService({ timeoutMs: 100 })).rejects.toBeInstanceOf(
+            CommandTimeoutError
+          );
+        });
+      } else {
+        await withFaultStubs(
+          {
+            ip: '#!/bin/sh\ntouch "$0.spawned"\nexit 0\n',
+            systemctl: '#!/bin/sh\ntouch "$0.spawned"\nexit 0\n',
+          },
+          async dir => {
+            const controller = new AbortController();
+            controller.abort(new Error('stop now'));
+            await expect(
+              configureKernelAddress('10.84.0.10', {
+                interfaces: {},
+                signal: controller.signal,
+              })
+            ).rejects.toThrow('stop now');
+            expect(existsSync(join(dir, 'ip.spawned'))).toBe(false);
+          }
+        );
+      }
+    }
   });
 });

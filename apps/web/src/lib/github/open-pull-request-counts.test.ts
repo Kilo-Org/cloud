@@ -1784,7 +1784,7 @@ describe('getKilocodeRepoOpenPullRequestsSummary batched interactions', () => {
     }
   });
 
-  it('reuses cached interactions and supports explicit invalidation', async () => {
+  it('reuses cached interactions', async () => {
     const prListJson = parseGithubListPullRequestsSummaryResponse([externalOpenPr(18)]);
     let graphqlCalls = 0;
     const fetchMock = jest
@@ -1806,15 +1806,10 @@ describe('getKilocodeRepoOpenPullRequestsSummary batched interactions', () => {
       });
 
     try {
-      const { getKilocodeRepoOpenPullRequestsSummary, invalidatePullRequestInteractionCache } =
-        await importModule();
+      const { getKilocodeRepoOpenPullRequestsSummary } = await importModule();
       await getKilocodeRepoOpenPullRequestsSummary({ ttlMs: 0, repos: ['kilocode'] });
       await getKilocodeRepoOpenPullRequestsSummary({ ttlMs: 0, repos: ['kilocode'] });
       expect(graphqlCalls).toBe(1);
-
-      invalidatePullRequestInteractionCache();
-      await getKilocodeRepoOpenPullRequestsSummary({ ttlMs: 0, repos: ['kilocode'] });
-      expect(graphqlCalls).toBe(2);
     } finally {
       fetchMock.mockRestore();
     }

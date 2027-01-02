@@ -19,3 +19,21 @@ export const WORKTREE_CREDENTIAL_CONTAINMENT = {
 export function getWorktreeCredentialContainment(): CredentialContainmentRequirements {
   return WORKTREE_CREDENTIAL_CONTAINMENT;
 }
+
+export function hasAnyCredentialContainment(
+  containment: CredentialContainmentRequirements | null | undefined
+): boolean {
+  return Boolean(containment?.kilocode || containment?.github);
+}
+
+export function hasFullCredentialContainment(
+  containment: CredentialContainmentRequirements | null | undefined
+): boolean {
+  return containment?.kilocode === true && containment?.github === true;
+}
+
+export function hasIncompleteCredentialContainment(
+  containment: CredentialContainmentRequirements | null | undefined
+): boolean {
+  return containment != null && !hasFullCredentialContainment(containment);
+}

@@ -33,6 +33,24 @@ const mockInputs: Array<Record<string, unknown>> = [];
 const mockCheckboxes: Array<Record<string, unknown>> = [];
 const mockSelects: SelectRecord[] = [];
 const mockMutationCalls: MutationCall[] = [];
+const mockInvalidateQueries = jest.fn();
+const mockToastError = jest.fn();
+const mockToastSuccess = jest.fn();
+let mockGroupQueryResult: {
+  isLoading: boolean;
+  isError: boolean;
+  data?: {
+    group: {
+      id: string;
+      name: string;
+      description: string | null;
+      memberIds: string[];
+      policies: unknown[];
+    };
+    policyRevision?: number;
+  };
+};
+let mockMutationError: unknown;
 let mockNamedPoliciesResult: { data: Record<string, unknown> };
 let mounted: { root?: Root; cleanup: () => void } | undefined;
 const mockUseOrganizationWithMembers = jest.fn();
@@ -60,19 +78,7 @@ jest.mock('@tanstack/react-query', () => ({
     mockQueries.push(options);
     if (options.__name === 'groups.searchMembers') return mockSearchMembersResult;
     if (options.__name === 'groups.get') {
-      return {
-        isLoading: false,
-        isError: false,
-        data: {
-          group: {
-            id: 'group-1',
-            name: 'Engineering',
-            description: null,
-            memberIds: ['visible-1', 'outside-2'],
-            policies: [],
-          },
-        },
-      };
+      return mockGroupQueryResult;
     }
     if (options.__name === 'groups.getPolicySettings') {
       return { isLoading: false, data: { defaultPolicies: [] } };
@@ -85,10 +91,11 @@ jest.mock('@tanstack/react-query', () => ({
   useMutation: (options?: { __name?: string }) => ({
     mutateAsync: async (input: unknown) => {
       mockMutationCalls.push({ mutation: options?.__name ?? 'unknown', input });
+      if (mockMutationError !== undefined) throw mockMutationError;
     },
     isPending: false,
   }),
-  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
   keepPreviousData: mockKeepPreviousData,
 }));
 
@@ -149,7 +156,7 @@ jest.mock(
 );
 
 jest.mock('sonner', () => ({
-  toast: { success: jest.fn(), error: jest.fn() },
+  toast: { success: mockToastSuccess, error: mockToastError },
 }));
 
 jest.mock('@/components/ui/button', () => ({
@@ -296,6 +303,21 @@ beforeEach(() => {
   mockCheckboxes.length = 0;
   mockSelects.length = 0;
   mockMutationCalls.length = 0;
+  mockMutationError = undefined;
+  mockGroupQueryResult = {
+    isLoading: false,
+    isError: false,
+    data: {
+      group: {
+        id: 'group-1',
+        name: 'Engineering',
+        description: null,
+        memberIds: ['visible-1', 'outside-2'],
+        policies: [],
+      },
+      policyRevision: 0,
+    },
+  };
   mockNamedPoliciesResult = {
     data: { managed: false, writesEnabled: false, organizationLocksEnabled: false, policies: [] },
   };
@@ -536,6 +558,10 @@ type NamedPolicyEditorEntry = {
 };
 
 function mountPanel(entry: Entry) {
+  return mountPanelWithRerender(entry).container;
+}
+
+function mountPanelWithRerender(entry: Entry) {
   const dom = installDom();
   const holder: { root?: Root; cleanup: () => void } = {
     cleanup: () => {
@@ -544,17 +570,20 @@ function mountPanel(entry: Entry) {
     },
   };
   mounted = holder;
-  act(() => {
-    holder.root = createRoot(dom.container);
-    holder.root.render(
-      createElement(GroupDetailsPanel, {
-        organizationId: 'org-123',
-        entry,
-        helpers,
-      })
-    );
-  });
-  return dom.container;
+  const render = () => {
+    act(() => {
+      holder.root ??= createRoot(dom.container);
+      holder.root.render(
+        createElement(GroupDetailsPanel, {
+          organizationId: 'org-123',
+          entry,
+          helpers,
+        })
+      );
+    });
+  };
+  render();
+  return { container: dom.container, rerender: render };
 }
 
 function configureButton(container: HTMLElement, label: string) {
@@ -674,6 +703,77 @@ describe('GroupDetailsPanel named policy drafts', () => {
     );
     const createDraft = input.namedPolicyDrafts.find(draft => draft.type === 'create');
     expect(createDraft).not.toHaveProperty('expectedPolicyRevision');
+  });
+});
+
+describe('GroupDetailsPanel edit conflict handling', () => {
+  const editEntry: Entry = {
+    type: 'group-details',
+    mode: 'edit',
+    groupId: 'group-1',
+    showNamedPolicies: false,
+  };
+
+  it('submits the captured revision and snapshot after a background refetch', async () => {
+    mockGroupQueryResult = {
+      isLoading: false,
+      isError: false,
+      data: {
+        group: {
+          id: 'group-1',
+          name: 'Engineering',
+          description: null,
+          memberIds: ['member-1'],
+          policies: [],
+        },
+        policyRevision: 0,
+      },
+    };
+    const { container, rerender } = mountPanelWithRerender(editEntry);
+
+    mockGroupQueryResult = {
+      isLoading: false,
+      isError: false,
+      data: {
+        group: {
+          id: 'group-1',
+          name: 'Engineering',
+          description: null,
+          memberIds: ['member-2'],
+          policies: [],
+        },
+        policyRevision: 1,
+      },
+    };
+    rerender();
+
+    await clickAndFlush(saveButton(container));
+
+    expect(mockMutationCalls).toHaveLength(1);
+    expect(mockMutationCalls[0].mutation).toBe('groups.updateDetails');
+    expect(mockMutationCalls[0].input).toMatchObject({
+      expectedPolicyRevision: 0,
+      userIds: ['member-1'],
+    });
+  });
+
+  it('keeps the drawer open and invalidates group queries when a stale save conflicts', async () => {
+    const { container } = mountPanelWithRerender(editEntry);
+    mockMutationError = Object.assign(
+      new Error('This group was updated since you opened it. Reload and try again.'),
+      { data: { code: 'CONFLICT' } }
+    );
+
+    await clickAndFlush(saveButton(container));
+
+    expect(mockMutationCalls).toHaveLength(1);
+    expect(helpers.pop).not.toHaveBeenCalled();
+    expect(mockToastError).toHaveBeenCalledWith(
+      'This group was updated since you opened it. Reload and try again.'
+    );
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['organizations', 'groups'],
+    });
   });
 });
 

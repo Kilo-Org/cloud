@@ -120,6 +120,13 @@
       "when": 1797634803000,
       "tag": "0016_events_v1_messages_parent_id_index",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1797634804000,
+      "tag": "0017_events_preparation_attempt_mutation_cursor_index",
+      "breakpoints": true
     }
   ]
 }

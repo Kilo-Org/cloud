@@ -36,6 +36,7 @@ import type { Message, Thread } from 'chat';
 import webPackageJson from '../../../../package.json';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { createLinearBotPlatform } from './linear';
+import { formatPromptContextComment } from './shared';
 
 const linearPlatform = createLinearBotPlatform({
   name: 'linear',
@@ -470,6 +471,9 @@ describe('createLinearBotPlatform.getConversationContext', () => {
     expect(context).toContain('Issue comments (oldest first):');
     expect(context).toContain('Any update on this one?');
     expect(context).toContain('I reproduced it too.');
+    expect(context).toContain(
+      '<linear_comment id="cmt-earlier" author="Remon" time="2026-05-05T06:00:00.000Z">Any update on this one?</linear_comment>'
+    );
 
     // Comments are sorted oldest-first.
     const olderIdx = context.indexOf('I reproduced it too.');
@@ -681,6 +685,38 @@ describe('createLinearBotPlatform.getConversationContext', () => {
     });
 
     expect(context).toBe('');
+  });
+});
+
+describe('formatPromptContextComment', () => {
+  it('renders sanitized attributes and body with the time attribute', () => {
+    expect(
+      formatPromptContextComment({
+        tag: 'linear_comment',
+        id: 'cmt-1',
+        author: 'Alice <Admin>',
+        time: '2026-05-05T06:00:00.000Z',
+        body: '  <b>Hello</b>  ',
+        maxBodyLength: 400,
+      })
+    ).toBe(
+      '<linear_comment id="cmt-1" author="Alice Admin" time="2026-05-05T06:00:00.000Z">bHello/b</linear_comment>'
+    );
+  });
+
+  it('falls back to empty comment body with truncation applied', () => {
+    expect(
+      formatPromptContextComment({
+        tag: 'github_comment',
+        id: 100,
+        author: 'alice',
+        time: '2026-05-05T07:20:00Z',
+        body: '   ',
+        maxBodyLength: 10,
+      })
+    ).toBe(
+      '<github_comment id="100" author="alice" time="2026-05-05T07:20:00Z">(empty co…</github_comment>'
+    );
   });
 });
 

@@ -14,7 +14,7 @@ export const APPLY_AUTO_REMEDIATION_SCHEMA_VERSION = 1;
 
 export const SecurityReviewOwnerSchema = z
   .object({
-    organizationId: z.string().uuid().optional(),
+    organizationId: z.string().uuid().toLowerCase().optional(),
     userId: z.string().min(1).optional(),
   })
   .refine(owner => Boolean(owner.organizationId) !== Boolean(owner.userId), {

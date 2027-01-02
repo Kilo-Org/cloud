@@ -1,14 +1,17 @@
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 
+import {
+  activeMembershipAccountCondition,
+  liveOrganizationCondition,
+} from '@kilocode/db/organization-export-access';
 import type { WorkerDb } from '@kilocode/db/client';
-import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { cli_sessions_v2, organization_memberships, organizations } from '@kilocode/db/schema';
 import type { CloudAgentSessionScopeV2 } from '@kilocode/session-ingest-contracts';
-import { hasOrganizationAccess } from '@kilocode/worker-utils';
 
 export const CLOUD_AGENT_SCOPE_MAX_ANCESTRY_DEPTH = 32;
 
-type WorktreeScopeDb = Pick<WorkerDb, 'select' | 'execute'>;
+type WorktreeScopeDb = Pick<WorkerDb, 'execute'>;
 
 export type AncestryNode = {
   sessionId: string;
@@ -21,15 +24,6 @@ export type ScopedSessionRow = AncestryNode & {
   organizationId: string | null;
   cloudAgentWorktreeId: string | null;
 };
-
-const SCOPED_SESSION_COLUMNS = {
-  sessionId: cli_sessions_v2.session_id,
-  parentSessionId: cli_sessions_v2.parent_session_id,
-  organizationId: cli_sessions_v2.organization_id,
-  cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
-  cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
-  cloudAgentWorktreeId: cli_sessions_v2.cloud_agent_worktree_id,
-} as const;
 
 export function worktreeScopeCondition(
   kiloUserId: string,
@@ -55,50 +49,124 @@ export function scopedSessionCondition(
   );
 }
 
-const ancestryRootSchema = z.object({
-  sessionId: z.string(),
-  parentSessionId: z.null(),
-  cloudAgentSessionId: z.string().nullable(),
-  cloudAgentSessionScopeId: z.string().nullable(),
+const combinedResolutionRowSchema = z.object({
+  targetSessionId: z.string(),
+  targetParentSessionId: z.string().nullable(),
+  targetOrganizationId: z.string().nullable(),
+  targetCloudAgentSessionId: z.string().nullable(),
+  targetCloudAgentSessionScopeId: z.string().nullable(),
+  targetCloudAgentWorktreeId: z.string().nullable(),
+  rootSessionId: z.string().nullable(),
+  rootParentSessionId: z.string().nullable(),
+  rootCloudAgentSessionId: z.string().nullable(),
+  rootCloudAgentSessionScopeId: z.string().nullable(),
 });
 
-async function resolveScopedAncestryRoot(
-  db: WorktreeScopeDb,
+type ScopedResolution = { target: ScopedSessionRow; root: AncestryNode | null };
+
+function organizationAccessCondition(
   kiloUserId: string,
-  scope: CloudAgentSessionScopeV2,
-  firstParentSessionId: string
-): Promise<AncestryNode | null> {
-  // Keep every hop inside the asserted scope, including intermediate children.
+  scope: CloudAgentSessionScopeV2
+): SQL | undefined {
+  if (scope.organizationId === null) return undefined;
+  return sql`EXISTS (
+    SELECT 1
+    FROM ${organization_memberships}
+    INNER JOIN ${organizations}
+      ON ${and(
+        eq(organizations.id, organization_memberships.organization_id),
+        liveOrganizationCondition(organizations)
+      )}
+    WHERE ${and(
+      eq(organization_memberships.organization_id, scope.organizationId),
+      eq(organization_memberships.kilo_user_id, kiloUserId),
+      activeMembershipAccountCondition(organization_memberships)
+    )}
+  )`;
+}
+
+function parentWorktreeScopeCondition(kiloUserId: string, scope: CloudAgentSessionScopeV2): SQL {
+  return sql`parent.kilo_user_id = ${kiloUserId}
+    AND ${
+      scope.organizationId === null
+        ? sql`parent.organization_id IS NULL`
+        : sql`parent.organization_id = ${scope.organizationId}`
+    }
+    AND parent.cloud_agent_worktree_id = ${scope.worktreeId}`;
+}
+
+async function resolveScopedTargetAndRoot(
+  db: WorktreeScopeDb,
+  params: { kiloUserId: string; sessionId: string; scope: CloudAgentSessionScopeV2 }
+): Promise<ScopedResolution | null> {
+  const { kiloUserId, sessionId, scope } = params;
   const result = await db.execute(sql`
-    WITH RECURSIVE ancestry AS (
-      SELECT session_id, parent_session_id, cloud_agent_session_id, cloud_agent_session_scope_id,
-        1 AS depth, ARRAY[session_id] AS path
+    WITH RECURSIVE
+    scoped_target AS (
+      SELECT session_id, parent_session_id, organization_id, cloud_agent_session_id,
+        cloud_agent_session_scope_id, cloud_agent_worktree_id
       FROM ${cli_sessions_v2}
       WHERE ${and(
-        eq(cli_sessions_v2.session_id, firstParentSessionId),
-        worktreeScopeCondition(kiloUserId, scope)
+        eq(cli_sessions_v2.session_id, sessionId),
+        worktreeScopeCondition(kiloUserId, scope),
+        organizationAccessCondition(kiloUserId, scope)
       )}
+      LIMIT 1
+    ),
+    ancestry AS (
+      SELECT parent.session_id, parent.parent_session_id,
+        parent.cloud_agent_session_id, parent.cloud_agent_session_scope_id,
+        1 AS depth, ARRAY[parent.session_id] AS path
+      FROM ${cli_sessions_v2} parent
+      INNER JOIN scoped_target ON parent.session_id = scoped_target.parent_session_id
+      WHERE scoped_target.parent_session_id IS NOT NULL
+        AND ${parentWorktreeScopeCondition(kiloUserId, scope)}
       UNION ALL
       SELECT parent.session_id, parent.parent_session_id,
         parent.cloud_agent_session_id, parent.cloud_agent_session_scope_id,
         ancestry.depth + 1, ancestry.path || parent.session_id
       FROM ${cli_sessions_v2} parent
       INNER JOIN ancestry ON parent.session_id = ancestry.parent_session_id
-      WHERE parent.kilo_user_id = ${kiloUserId}
-        AND ${scope.organizationId === null ? sql`parent.organization_id IS NULL` : sql`parent.organization_id = ${scope.organizationId}`}
-        AND parent.cloud_agent_worktree_id = ${scope.worktreeId}
+      WHERE ${parentWorktreeScopeCondition(kiloUserId, scope)}
         AND ancestry.depth < ${CLOUD_AGENT_SCOPE_MAX_ANCESTRY_DEPTH}
         AND NOT (parent.session_id = ANY(ancestry.path))
     )
-    SELECT session_id AS "sessionId", parent_session_id AS "parentSessionId",
-      cloud_agent_session_id AS "cloudAgentSessionId",
-      cloud_agent_session_scope_id AS "cloudAgentSessionScopeId"
-    FROM ancestry WHERE parent_session_id IS NULL
+    SELECT target.session_id AS "targetSessionId",
+      target.parent_session_id AS "targetParentSessionId",
+      target.organization_id AS "targetOrganizationId",
+      target.cloud_agent_session_id AS "targetCloudAgentSessionId",
+      target.cloud_agent_session_scope_id AS "targetCloudAgentSessionScopeId",
+      target.cloud_agent_worktree_id AS "targetCloudAgentWorktreeId",
+      root.session_id AS "rootSessionId",
+      root.parent_session_id AS "rootParentSessionId",
+      root.cloud_agent_session_id AS "rootCloudAgentSessionId",
+      root.cloud_agent_session_scope_id AS "rootCloudAgentSessionScopeId"
+    FROM scoped_target target
+    LEFT JOIN ancestry root ON root.parent_session_id IS NULL
   `);
   const row = result.rows[0];
   if (row === undefined) return null;
-  const root = ancestryRootSchema.parse(row);
-  return scope.memberRootKiloSessionIds.includes(root.sessionId) ? root : null;
+  const parsed = combinedResolutionRowSchema.parse(row);
+  const target: ScopedSessionRow = {
+    sessionId: parsed.targetSessionId,
+    parentSessionId: parsed.targetParentSessionId,
+    organizationId: parsed.targetOrganizationId,
+    cloudAgentSessionId: parsed.targetCloudAgentSessionId,
+    cloudAgentSessionScopeId: parsed.targetCloudAgentSessionScopeId,
+    cloudAgentWorktreeId: parsed.targetCloudAgentWorktreeId,
+  };
+  if (parsed.rootSessionId === null || parsed.rootParentSessionId !== null) {
+    return { target, root: null };
+  }
+  return {
+    target,
+    root: {
+      sessionId: parsed.rootSessionId,
+      parentSessionId: null,
+      cloudAgentSessionId: parsed.rootCloudAgentSessionId,
+      cloudAgentSessionScopeId: parsed.rootCloudAgentSessionScopeId,
+    },
+  };
 }
 
 export type ScopedChildSessionResolution =
@@ -132,30 +200,21 @@ export async function resolveScopedChildSession(
   db: WorktreeScopeDb,
   params: { kiloUserId: string; sessionId: string; scope: CloudAgentSessionScopeV2 }
 ): Promise<ScopedChildSessionResolution> {
-  const { kiloUserId, sessionId, scope } = params;
+  const { scope } = params;
+  const resolution = await resolveScopedTargetAndRoot(db, params);
+  if (!resolution) return { kind: 'denied' };
+  const { target, root: memberRoot } = resolution;
   if (
-    scope.organizationId !== null &&
-    !(await hasOrganizationAccess(db, { kiloUserId, organizationId: scope.organizationId }))
+    !memberRoot ||
+    target.parentSessionId === null ||
+    target.cloudAgentSessionScopeId === null ||
+    !scope.memberRootKiloSessionIds.includes(memberRoot.sessionId)
   ) {
     return { kind: 'denied' };
   }
 
-  const [row] = await db
-    .select(SCOPED_SESSION_COLUMNS)
-    .from(cli_sessions_v2)
-    .where(
-      and(eq(cli_sessions_v2.session_id, sessionId), worktreeScopeCondition(kiloUserId, scope))
-    )
-    .limit(1);
-  if (!row || row.parentSessionId === null || row.cloudAgentSessionScopeId === null) {
-    return { kind: 'denied' };
-  }
-
-  const memberRoot = await resolveScopedAncestryRoot(db, kiloUserId, scope, row.parentSessionId);
-  if (!memberRoot) return { kind: 'denied' };
-
   const rootScopeId = memberRoot.cloudAgentSessionScopeId ?? memberRoot.cloudAgentSessionId;
-  if (rootScopeId === null || row.cloudAgentSessionScopeId !== rootScopeId) {
+  if (rootScopeId === null || target.cloudAgentSessionScopeId !== rootScopeId) {
     return { kind: 'denied' };
   }
   return { kind: 'ok', rootScopeId, memberRootSessionId: memberRoot.sessionId };
@@ -169,34 +228,21 @@ export async function resolveScopedCreateParent(
   db: WorktreeScopeDb,
   params: { kiloUserId: string; parentSessionId: string; scope: CloudAgentSessionScopeV2 }
 ): Promise<ScopedCreateParentResolution> {
-  const { kiloUserId, parentSessionId, scope } = params;
-  if (
-    scope.organizationId !== null &&
-    !(await hasOrganizationAccess(db, { kiloUserId, organizationId: scope.organizationId }))
-  ) {
-    return { kind: 'denied' };
-  }
-
-  const [parent] = await db
-    .select(SCOPED_SESSION_COLUMNS)
-    .from(cli_sessions_v2)
-    .where(
-      and(
-        eq(cli_sessions_v2.session_id, parentSessionId),
-        worktreeScopeCondition(kiloUserId, scope)
-      )
-    )
-    .limit(1);
-  if (!parent) return { kind: 'denied' };
-
+  const { scope } = params;
+  const resolution = await resolveScopedTargetAndRoot(db, {
+    kiloUserId: params.kiloUserId,
+    sessionId: params.parentSessionId,
+    scope,
+  });
+  if (!resolution) return { kind: 'denied' };
+  const { target: parent, root } = resolution;
   const memberRoots = new Set(scope.memberRootKiloSessionIds);
   let memberRoot: AncestryNode;
   if (parent.parentSessionId === null) {
     if (!memberRoots.has(parent.sessionId)) return { kind: 'denied' };
     memberRoot = parent;
   } else {
-    const root = await resolveScopedAncestryRoot(db, kiloUserId, scope, parent.parentSessionId);
-    if (!root) return { kind: 'denied' };
+    if (!root || !memberRoots.has(root.sessionId)) return { kind: 'denied' };
     memberRoot = root;
   }
 

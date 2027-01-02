@@ -22,7 +22,6 @@ import { and, eq } from 'drizzle-orm';
 import {
   bindProfileToRepo,
   createProfileWithContent,
-  getCommandsForSession,
   MASKED_SECRET_VALUE,
   MAX_OWNER_PROFILES,
   MAX_PROFILE_COMMANDS,
@@ -1772,10 +1771,6 @@ describe('Agent Profiles Router', () => {
         // The list read keeps every line break the editor sent.
         const result = await caller.agentProfiles.get({ profileId });
         expect(result.commands.map(row => row.command)).toEqual([script]);
-
-        // The session preparation read is what a starting session runs, so it
-        // has to hand over the same script the profile holds.
-        await expect(getCommandsForSession(db, profileId)).resolves.toEqual([script]);
       });
 
       test('should replace existing commands', async () => {

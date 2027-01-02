@@ -9,6 +9,8 @@ import {
   type AwsEc2SetupIntent,
 } from '@kilocode/worker-utils/aws-onboarding';
 import {
+  AWS_STACK_PROXY_RELEASE_HEALTH_OIDC_AUDIENCE,
+  AWS_STACK_PROXY_RELEASE_HEALTH_PATH,
   awsStackProxyWorkerMessageSchema,
   type AwsStackProxyGrant,
   type AwsStackProxyMessage,
@@ -184,7 +186,7 @@ describe('AWS stack proxy DO', () => {
     ) => {
       const token = await new SignJWT({
         iss: issuer,
-        aud: 'byoc-proxy-health',
+        aud: AWS_STACK_PROXY_RELEASE_HEALTH_OIDC_AUDIENCE,
         repository,
         ref,
         environment: 'byoc-proxy-production',
@@ -195,7 +197,7 @@ describe('AWS stack proxy DO', () => {
         .setExpirationTime('2m')
         .sign(privateKey);
       return worker.fetch(
-        new Request('https://example.com/internal/aws-stack-proxy/health', {
+        new Request(`https://example.com${AWS_STACK_PROXY_RELEASE_HEALTH_PATH}`, {
           method: 'POST',
           headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
           body: JSON.stringify(body),

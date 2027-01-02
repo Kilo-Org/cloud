@@ -31,6 +31,11 @@ export interface Env {
   STS_ISSUER: string;
   WEB_ORIGIN: string;
   /**
+   * Rollout gate for prefix-scoped R2 v2 grants. Absent or `'false'` keeps v2 mint writes
+   * and `list` summary fields off until older readers and audit validators have drained.
+   */
+  R2_GRANTS_V2_ENABLED?: string;
+  /**
    * Direct Cloudflare Worker secrets for the DO RPC HMAC key (production source synced via
    * Infisical Secret Sync, and local/test override). When `IRP_DO_RPC_HMAC_KEY` is valid,
    * `readDoRpcHmacSecrets` short-circuits the STS bundle completely, so key rotation must
@@ -51,6 +56,10 @@ export interface Env {
 
 const EnvironmentSchema = z.enum(['production', 'development']);
 const JurisdictionSchema = z.enum(['eu', 'none']).default('eu');
+const R2GrantsV2EnabledSchema = z
+  .enum(['true', 'false'])
+  .default('false')
+  .transform(value => value === 'true');
 
 const OriginSchema = z
   .url()
@@ -71,6 +80,7 @@ export type ProxyConfig = {
   doJurisdiction: 'eu' | 'none';
   stsIssuer: string;
   webOrigin: string;
+  r2GrantsV2Enabled: boolean;
 };
 
 type CachedConfig = {
@@ -78,6 +88,7 @@ type CachedConfig = {
   doJurisdiction: string | undefined;
   stsIssuer: string;
   webOrigin: string;
+  r2GrantsV2Enabled: string | undefined;
   config: ProxyConfig;
 };
 let cachedConfig: CachedConfig | null = null;
@@ -88,7 +99,8 @@ export function readConfig(env: Env): ProxyConfig {
     cachedConfig.environment === env.ENVIRONMENT &&
     cachedConfig.doJurisdiction === env.DO_JURISDICTION &&
     cachedConfig.stsIssuer === env.STS_ISSUER &&
-    cachedConfig.webOrigin === env.WEB_ORIGIN
+    cachedConfig.webOrigin === env.WEB_ORIGIN &&
+    cachedConfig.r2GrantsV2Enabled === env.R2_GRANTS_V2_ENABLED
   ) {
     return cachedConfig.config;
   }
@@ -99,6 +111,7 @@ export function readConfig(env: Env): ProxyConfig {
   }
   const stsIssuer = OriginSchema.parse(env.STS_ISSUER);
   const webOrigin = OriginSchema.parse(env.WEB_ORIGIN);
+  const r2GrantsV2Enabled = R2GrantsV2EnabledSchema.parse(env.R2_GRANTS_V2_ENABLED);
   if (
     environment === 'production' &&
     (!stsIssuer.startsWith('https://') || !webOrigin.startsWith('https://'))
@@ -110,12 +123,14 @@ export function readConfig(env: Env): ProxyConfig {
     doJurisdiction,
     stsIssuer,
     webOrigin,
+    r2GrantsV2Enabled,
   };
   cachedConfig = {
     environment: env.ENVIRONMENT,
     doJurisdiction: env.DO_JURISDICTION,
     stsIssuer: env.STS_ISSUER,
     webOrigin: env.WEB_ORIGIN,
+    r2GrantsV2Enabled: env.R2_GRANTS_V2_ENABLED,
     config,
   };
   return config;

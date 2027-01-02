@@ -12,7 +12,7 @@ vi.mock('../db/queries.js', () => ({
     blocked_at: null,
     blocked_reason: null,
   })),
-  organizationExists: vi.fn(),
+  findOrgBotTokenLookup: vi.fn(),
   ensureBotUserForOrg: vi.fn(),
   isDirectOrgMember: vi.fn(),
 }));

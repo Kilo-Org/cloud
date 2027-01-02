@@ -10,72 +10,38 @@ import {
 } from '@kilocode/app-shared/commerce';
 import { formatKiloPassCadenceLabel } from '@/components/subscriptions/helpers';
 
-type BadgeVariant = 'default' | 'secondary' | 'destructive';
-
 export type KiloPassSubscriptionStatusView =
   | {
       kind: 'pending_cancellation';
-      label: 'Cancellation scheduled';
-      badgeVariant: BadgeVariant;
-      needsPaymentFix: false;
       isEnded: false;
-      isPendingCancellation: true;
     }
   | {
       kind: 'ended';
-      label: 'Ended';
-      badgeVariant: BadgeVariant;
-      needsPaymentFix: false;
       isEnded: true;
-      isPendingCancellation: false;
     }
   | {
       kind: 'active';
-      label: 'Active';
-      badgeVariant: BadgeVariant;
-      needsPaymentFix: false;
       isEnded: false;
-      isPendingCancellation: false;
     }
   | {
       kind: 'trialing';
-      label: 'Trialing';
-      badgeVariant: BadgeVariant;
-      needsPaymentFix: false;
       isEnded: false;
-      isPendingCancellation: false;
     }
   | {
       kind: 'past_due';
-      label: 'Payment past due';
-      badgeVariant: BadgeVariant;
-      needsPaymentFix: true;
       isEnded: false;
-      isPendingCancellation: false;
     }
   | {
       kind: 'incomplete';
-      label: 'Payment incomplete';
-      badgeVariant: BadgeVariant;
-      needsPaymentFix: true;
       isEnded: false;
-      isPendingCancellation: false;
     }
   | {
       kind: 'paused';
-      label: 'Paused';
-      badgeVariant: BadgeVariant;
-      needsPaymentFix: false;
       isEnded: false;
-      isPendingCancellation: false;
     }
   | {
       kind: 'unknown';
-      label: 'Active';
-      badgeVariant: BadgeVariant;
-      needsPaymentFix: false;
       isEnded: false;
-      isPendingCancellation: false;
     };
 
 export type KiloPassSubscriptionAlertView =
@@ -130,87 +96,55 @@ export function getKiloPassSubscriptionStatusView(subscription: {
   if (subscription.cancelAtPeriodEnd) {
     return {
       kind: 'pending_cancellation',
-      label: 'Cancellation scheduled',
-      badgeVariant: 'secondary',
-      needsPaymentFix: false,
       isEnded: false,
-      isPendingCancellation: true,
     };
   }
 
   if (isEnded) {
     return {
       kind: 'ended',
-      label: 'Ended',
-      badgeVariant: 'secondary',
-      needsPaymentFix: false,
       isEnded: true,
-      isPendingCancellation: false,
     };
   }
 
   if (subscription.status === 'active') {
     return {
       kind: 'active',
-      label: 'Active',
-      badgeVariant: 'default',
-      needsPaymentFix: false,
       isEnded: false,
-      isPendingCancellation: false,
     };
   }
 
   if (subscription.status === 'trialing') {
     return {
       kind: 'trialing',
-      label: 'Trialing',
-      badgeVariant: 'default',
-      needsPaymentFix: false,
       isEnded: false,
-      isPendingCancellation: false,
     };
   }
 
   if (subscription.status === 'past_due') {
     return {
       kind: 'past_due',
-      label: 'Payment past due',
-      badgeVariant: 'destructive',
-      needsPaymentFix: true,
       isEnded: false,
-      isPendingCancellation: false,
     };
   }
 
   if (subscription.status === 'incomplete') {
     return {
       kind: 'incomplete',
-      label: 'Payment incomplete',
-      badgeVariant: 'destructive',
-      needsPaymentFix: true,
       isEnded: false,
-      isPendingCancellation: false,
     };
   }
 
   if (subscription.status === 'paused') {
     return {
       kind: 'paused',
-      label: 'Paused',
-      badgeVariant: 'secondary',
-      needsPaymentFix: false,
       isEnded: false,
-      isPendingCancellation: false,
     };
   }
 
   return {
     kind: 'unknown',
-    label: 'Active',
-    badgeVariant: 'secondary',
-    needsPaymentFix: false,
     isEnded: false,
-    isPendingCancellation: false,
   };
 }
 

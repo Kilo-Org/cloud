@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import { useTRPC } from '@/lib/trpc/utils';
 import { formatDateLabel } from '../helpers';
-import { toCondition, toCurrentAllocations, toDetailPresentation } from './mappers';
+import { toCondition, toCurrentAllocations } from './mappers';
 import { OrgKiloPassDetailView } from './OrgKiloPassDetailView';
 import { childAllocationInput } from './selection';
 import type { OrgKiloPassCondition } from './types';
@@ -126,7 +126,6 @@ export function OrgKiloPassDetail({
   }
 
   const detail = detailQuery.data;
-  const presentation = toDetailPresentation(detail);
   const nextAllocations = getAllocations(detail.nextAllocations);
   const editingAllocations = draft?.allocations ?? nextAllocations;
   const latestRun = detail.latestRun;
@@ -209,10 +208,10 @@ export function OrgKiloPassDetail({
       organizationName={organizationName}
       commercialState={detail.commercialState}
       condition={condition}
-      terms={presentation.terms}
+      terms={detail.terms}
       totalPasses={detail.paidSeatCount}
       upcomingTotalPasses={detail.nextPaidSeatCount}
-      cadence={presentation.cadence}
+      cadence={detail.cadence}
       paidThrough={formatDateLabel(detail.paidThrough, '—')}
       currentWindow={
         detail.currentWindow

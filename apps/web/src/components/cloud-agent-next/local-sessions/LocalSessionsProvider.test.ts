@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
 import { TRPCClientError } from '@trpc/client';
 import { NETWORK_SECRET_STORE_REJECTION_MESSAGES } from '@kilocode/worker-utils/network-secrets';
@@ -6,13 +6,36 @@ import { generateKiloSessionId } from '@kilocode/session-ingest-contracts';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { LocalChatFailure } from './LocalChatFailure';
-import {
-  LocalSessionsProvider,
-  useLocalSessions,
-  type LocalSessionDraft,
-  type SendLocalSession,
+import type {
+  LocalSessionDraft,
+  LocalSessionsProvider as LocalSessionsProviderComponent,
+  SendLocalSession,
+  useLocalSessions as UseLocalSessions,
 } from './LocalSessionsProvider';
-import { writeStoredLocalSessions } from './local-session-storage';
+import { readStoredLocalSessions, writeStoredLocalSessions } from './local-session-storage';
+
+let mockBrowserViewer: {
+  status: string;
+  kiloUserId?: string;
+  identityUnavailable?: boolean;
+} = {
+  status: 'authenticated',
+  kiloUserId: 'user-a',
+};
+let mockUtsStatus: { viewerSession: string | null } | null = { viewerSession: 'session-a' };
+
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => mockBrowserViewer,
+  useUtsBrowserStatus: () => mockUtsStatus,
+}));
+
+let LocalSessionsProvider: typeof LocalSessionsProviderComponent;
+let useLocalSessions: typeof UseLocalSessions;
+
+beforeAll(async () => {
+  // Load the provider after the viewer mock is registered so it resolves the mock.
+  ({ LocalSessionsProvider, useLocalSessions } = await import('./LocalSessionsProvider'));
+});
 
 const draft: LocalSessionDraft = {
   organizationId: null,
@@ -35,7 +58,7 @@ const draft: LocalSessionDraft = {
 };
 
 const definitiveError = { message: 'Not allowed', data: { code: 'FORBIDDEN' } };
-let sessions: ReturnType<typeof useLocalSessions>;
+let sessions: ReturnType<typeof UseLocalSessions>;
 
 function Probe() {
   sessions = useLocalSessions();
@@ -74,6 +97,8 @@ describe('LocalSessionsProvider discard ownership', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: 'user-a' };
+    mockUtsStatus = { viewerSession: 'session-a' };
     const requireFromHere = createRequire(__filename);
     let linkedom: string;
     try {
@@ -114,11 +139,12 @@ describe('LocalSessionsProvider discard ownership', () => {
     Object.assign(globalThis, previous);
   });
 
-  function mount(send: SendLocalSession) {
+  function render(send: SendLocalSession, currentUserId = 'user-a') {
     act(() => {
       root.render(
         createElement(LocalSessionsProvider, {
           storageKey: 'test',
+          currentUserId,
           send,
           onAdopted,
           onDiscard,
@@ -133,13 +159,331 @@ describe('LocalSessionsProvider discard ownership', () => {
     });
   }
 
+  function mount(send: SendLocalSession, currentUserId = 'user-a') {
+    render(send, currentUserId);
+  }
+
   async function create() {
-    let id = '';
+    let id: string | null = null;
     await act(async () => {
       id = sessions.createLocalSession(draft);
     });
+    if (!id) throw new Error('Local session creation did not start');
     return id;
   }
+
+  function dispatchStorage(
+    key: string | null,
+    newValue: string | null,
+    storageArea: unknown = null
+  ) {
+    act(() => {
+      const event = new window.Event('storage');
+      Object.assign(event, { key, newValue, storageArea });
+      window.dispatchEvent(event);
+    });
+  }
+
+  it('drops a discarded prompt when another tab announces sign-out', async () => {
+    mount(async () => {
+      throw definitiveError;
+    });
+    const id = await create();
+    act(() => sessions.discardLocalSession(id));
+    expect(sessions.discardedPrompt).toBe('Fix this');
+
+    dispatchStorage('unrelated-key', 'changed');
+    dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signin' } })
+    );
+    dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+      {}
+    );
+    expect(sessions.discardedPrompt).toBe('Fix this');
+
+    dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' } })
+    );
+    expect(sessions.discardedPrompt).toBeNull();
+  });
+
+  it('retires stored local sessions on peer sign-out and blocks later discard or retry', async () => {
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'] });
+    const send = jest
+      .fn<SendLocalSession>()
+      .mockRejectedValueOnce(definitiveError)
+      .mockRejectedValue({ message: 'creation_in_progress', data: { code: 'CONFLICT' } });
+    mount(send);
+    const failedId = await create();
+    act(() => sessions.discardLocalSession(failedId));
+    expect(sessions.discardedPrompt).toBe('Fix this');
+    const id = await create();
+    expect(sessions.localSessions).toHaveLength(1);
+    expect(window.sessionStorage.getItem('test')).not.toBeNull();
+    expect(jest.getTimerCount()).toBe(1);
+
+    dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' } })
+    );
+
+    expect(sessions.localSessions).toEqual([]);
+    expect(sessions.discardedPrompt).toBeNull();
+    expect(window.sessionStorage.getItem('test')).toBeNull();
+    expect(jest.getTimerCount()).toBe(0);
+    act(() => sessions.discardLocalSession(id));
+    expect(sessions.discardedPrompt).toBeNull();
+    expect(sessions.retryLocalSession(id)).toBeNull();
+    let createdAfterRetirement: string | null = 'not-null';
+    act(() => {
+      createdAfterRetirement = sessions.createLocalSession(draft);
+    });
+    expect(createdAfterRetirement).toBeNull();
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(10000);
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([{ status: 'authenticated', kiloUserId: 'user-b' }, { status: 'unauthenticated' }])(
+    'retires stored sessions without restoring when the initial viewer does not match: %j',
+    async viewer => {
+      const id = generateKiloSessionId();
+      writeStoredLocalSessions('test', [
+        {
+          ...draft,
+          kiloSessionId: id,
+          operationKey: '00000000-0000-4000-8000-000000000003',
+          createdAt: '2026-10-21T12:00:00.000Z',
+          sync: { state: 'syncing' },
+        },
+      ]);
+      mockBrowserViewer = viewer;
+      const send = jest.fn<SendLocalSession>();
+      mount(send);
+      await act(async () => {});
+
+      expect(sessions.localSessions).toEqual([]);
+      expect(sessions.restored).toBe(true);
+      expect(send).not.toHaveBeenCalled();
+      expect(window.sessionStorage.getItem('test')).toBeNull();
+      let created: string | null = 'not-null';
+      act(() => {
+        created = sessions.createLocalSession(draft);
+      });
+      expect(created).toBeNull();
+    }
+  );
+
+  it('refuses new sessions until the initial viewer check resolves', async () => {
+    mockBrowserViewer = { status: 'loading' };
+    const send = jest.fn<SendLocalSession>(async (_session, attempt) => attempt.kiloSessionId);
+    mount(send);
+
+    expect(sessions.restored).toBe(false);
+    let created: string | null = 'not-null';
+    act(() => {
+      created = sessions.createLocalSession(draft);
+    });
+    expect(created).toBeNull();
+    expect(sessions.localSessions).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: 'user-a' };
+    render(send);
+    await act(async () => {});
+
+    expect(sessions.restored).toBe(true);
+    const createdId = await create();
+    expect(sessions.localSessions.map(session => session.kiloSessionId)).toEqual([createdId]);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps stored sessions on an unavailable viewer read without replaying them', async () => {
+    const storedId = generateKiloSessionId();
+    writeStoredLocalSessions('test', [
+      {
+        ...draft,
+        kiloSessionId: storedId,
+        operationKey: '00000000-0000-4000-8000-000000000004',
+        createdAt: '2026-10-21T12:00:00.000Z',
+        sync: { state: 'syncing' },
+      },
+    ]);
+    mockBrowserViewer = {
+      status: 'authenticated',
+      kiloUserId: undefined,
+      identityUnavailable: true,
+    };
+    const send = jest.fn<SendLocalSession>(() => new Promise(() => {}));
+    mount(send);
+    await act(async () => {});
+
+    expect(sessions.restored).toBe(true);
+    expect(sessions.localSessions).toEqual([]);
+    expect(readStoredLocalSessions('test').map(session => session.kiloSessionId)).toEqual([
+      storedId,
+    ]);
+    expect(send).not.toHaveBeenCalled();
+
+    const createdId = await create();
+    expect(sessions.localSessions.map(session => session.kiloSessionId)).toEqual([createdId]);
+    expect(readStoredLocalSessions('test').map(session => session.kiloSessionId)).toEqual([
+      storedId,
+      createdId,
+    ]);
+  });
+
+  it('removes a session created and discarded during an unavailable viewer read', async () => {
+    const storedId = generateKiloSessionId();
+    writeStoredLocalSessions('test', [
+      {
+        ...draft,
+        kiloSessionId: storedId,
+        operationKey: '00000000-0000-4000-8000-000000000006',
+        createdAt: '2026-10-21T12:00:00.000Z',
+        sync: { state: 'syncing' },
+      },
+    ]);
+    mockBrowserViewer = {
+      status: 'authenticated',
+      kiloUserId: undefined,
+      identityUnavailable: true,
+    };
+    const send = jest.fn<SendLocalSession>(() => new Promise(() => {}));
+    mount(send);
+    await act(async () => {});
+    const createdId = await create();
+
+    await act(async () => {
+      sessions.discardLocalSession(createdId);
+    });
+
+    expect(sessions.localSessions).toEqual([]);
+    expect(readStoredLocalSessions('test').map(session => session.kiloSessionId)).toEqual([
+      storedId,
+    ]);
+
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: 'user-a' };
+    render(send);
+    await act(async () => {});
+
+    expect(sessions.localSessions.map(session => session.kiloSessionId)).toEqual([storedId]);
+    expect(readStoredLocalSessions('test').map(session => session.kiloSessionId)).toEqual([
+      storedId,
+    ]);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('restores stored sessions and keeps ones created during an unavailable read when the viewer later matches', async () => {
+    const storedId = generateKiloSessionId();
+    writeStoredLocalSessions('test', [
+      {
+        ...draft,
+        kiloSessionId: storedId,
+        operationKey: '00000000-0000-4000-8000-000000000005',
+        createdAt: '2026-10-21T12:00:00.000Z',
+        sync: { state: 'syncing' },
+      },
+    ]);
+    mockBrowserViewer = {
+      status: 'authenticated',
+      kiloUserId: undefined,
+      identityUnavailable: true,
+    };
+    const send = jest.fn<SendLocalSession>(() => new Promise(() => {}));
+    mount(send);
+    await act(async () => {});
+    const createdId = await create();
+
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: 'user-a' };
+    render(send);
+    await act(async () => {});
+
+    expect(sessions.localSessions.map(session => session.kiloSessionId)).toEqual([
+      storedId,
+      createdId,
+    ]);
+    expect(readStoredLocalSessions('test').map(session => session.kiloSessionId)).toEqual([
+      storedId,
+      createdId,
+    ]);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('retires a session created during an unavailable read when the viewer later differs', async () => {
+    mockBrowserViewer = {
+      status: 'authenticated',
+      kiloUserId: undefined,
+      identityUnavailable: true,
+    };
+    const send = jest.fn<SendLocalSession>(() => new Promise(() => {}));
+    mount(send);
+    await act(async () => {});
+    await create();
+
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: 'user-b' };
+    render(send);
+    await act(async () => {});
+
+    expect(sessions.localSessions).toEqual([]);
+    expect(window.sessionStorage.getItem('test')).toBeNull();
+    let created: string | null = 'not-null';
+    act(() => {
+      created = sessions.createLocalSession(draft);
+    });
+    expect(created).toBeNull();
+  });
+
+  it('ignores a late in-flight send resolution after retirement', async () => {
+    let resolveSend: ((id: string) => void) | undefined;
+    mount(
+      () =>
+        new Promise(resolve => {
+          resolveSend = resolve;
+        })
+    );
+    await create();
+
+    dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' } })
+    );
+    await act(async () => resolveSend?.('ses_server'));
+
+    expect(sessions.localSessions).toEqual([]);
+    expect(onAdopted).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late in-flight send rejection after retirement', async () => {
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'] });
+    let rejectSend: ((error: unknown) => void) | undefined;
+    const send = jest.fn<SendLocalSession>(
+      () =>
+        new Promise((_, reject) => {
+          rejectSend = reject;
+        })
+    );
+    mount(send);
+    await create();
+
+    dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' } })
+    );
+    await act(async () =>
+      rejectSend?.({ message: 'creation_in_progress', data: { code: 'CONFLICT' } })
+    );
+
+    expect(sessions.localSessions).toEqual([]);
+    expect(jest.getTimerCount()).toBe(0);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
 
   it('cleans up a definitively failed session once and restores its prompt', async () => {
     mount(async () => {

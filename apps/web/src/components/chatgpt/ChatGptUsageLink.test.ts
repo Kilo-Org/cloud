@@ -55,10 +55,6 @@ describe('ChatGptUsageLink', () => {
     expect(await renderChatGptUsageLink(false)).toBe('');
   });
 
-  it('renders nothing when the connection is turned off', async () => {
-    expect(await renderChatGptUsageLink(false)).toBe('');
-  });
-
   it('renders nothing instead of failing the page when the KMS service cannot open the payload', async () => {
     expect(await renderChatGptUsageLink(true, 'kms')).toBe('');
   });

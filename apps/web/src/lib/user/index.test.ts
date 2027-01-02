@@ -761,6 +761,29 @@ describe('User', () => {
       ).resolves.toEqual(new Map([['normalized-conflict@example.com', true]]));
     });
 
+    it('reports legacy alias conflicts for rows without a normalized email', async () => {
+      const gmailDomain = ['gmail', 'com'].join('.');
+      const googlemailDomain = ['googlemail', 'com'].join('.');
+      const currentUser = await insertTestUser({
+        google_user_email: 'current-legacy-alias@example.com',
+        google_user_name: 'Current User',
+      });
+      await insertTestUser({
+        google_user_email: `Legacy.Alias+promo@${googlemailDomain}`,
+        google_user_name: 'Legacy Alias Owner',
+        normalized_email: null,
+      });
+
+      const canonical = `legacyalias@${gmailDomain}`;
+      const alias = `legacy.alias+other@${googlemailDomain}`;
+      await expect(getCrossAccountEmailConflicts([canonical], currentUser.id)).resolves.toEqual(
+        new Map([[canonical, true]])
+      );
+      await expect(getCrossAccountEmailConflicts([alias], currentUser.id)).resolves.toEqual(
+        new Map([[alias, true]])
+      );
+    });
+
     it('returns null for an email that is not linked to an account', async () => {
       await expect(getAllUserProviders('no-match@example.com')).resolves.toEqual({
         kind: 'not_found',
@@ -4362,6 +4385,21 @@ describe('User', () => {
 
       await expect(
         findUserIdentityByNormalizedEmail('legacy-existence@example.com')
+      ).resolves.toEqual({ id: existing.id, google_user_email: email });
+    });
+
+    it('projects identity for a legacy null-normalized-email alias', async () => {
+      const gmailDomain = ['gmail', 'com'].join('.');
+      const googlemailDomain = ['googlemail', 'com'].join('.');
+      const email = `Legacy.Alias+promo@${googlemailDomain}`;
+      const existing = await insertUserWithProviders(email, []);
+      await db
+        .update(kilocode_users)
+        .set({ normalized_email: null })
+        .where(eq(kilocode_users.id, existing.id));
+
+      await expect(
+        findUserIdentityByNormalizedEmail(`  legacyalias@${gmailDomain}  `)
       ).resolves.toEqual({ id: existing.id, google_user_email: email });
     });
 

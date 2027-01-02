@@ -1600,7 +1600,7 @@ export async function createOrUpdateUser(
   // A new account reserves its primary email here, so verified mailbox control
   // is required first. Providers whose identity is a pinned-issuer verified ID
   // token carrying the account email (OpenAI, Claude), provider-authenticated
-  // SSO (WorkOS, authority-gated in `sso.ts`), the dev-only fake login, and
+  // SSO (WorkOS, authority-gated in the internal UTS sign-in resolver), the dev-only fake login, and
   // consumed-mailbox email sign-in are exempt; every other provider reaches
   // this point only with an attested `email_verified`. An existing account or
   // stable provider link returned above and never consults this gate.
@@ -4067,7 +4067,7 @@ export async function getCrossAccountEmailConflicts(
         primaryEmailMatches.some(match =>
           match.normalizedEmail
             ? match.normalizedEmail === normalizedEmail
-            : match.primaryEmail.toLowerCase() === lowerEmail
+            : normalizeEmail(match.primaryEmail) === normalizedEmail
         );
       return [email, hasConflict];
     })

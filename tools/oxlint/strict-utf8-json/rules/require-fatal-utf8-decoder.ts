@@ -230,6 +230,9 @@ function decoderStatus(
   if (target.type === 'NewExpression') {
     return newTextDecoderStatus(sourceCode, target, seen);
   }
+  if (target.type === 'AssignmentExpression') {
+    return decoderStatus(sourceCode, target.right, seen);
+  }
   if (target.type === 'Identifier') {
     const variable = resolveVariable(sourceCode, target);
     if (variable === null || !hasAnalyzableLocalDefinition(variable)) return 'other';

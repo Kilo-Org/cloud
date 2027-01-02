@@ -68,3 +68,14 @@ export const conditionalFatalParse = conditionallyParsedFatal;
 export const unknownAssertionFatal = JSON.parse(
   new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
 ) as unknown;
+
+let cachedFatalTextDecoder: TextDecoder | null = null;
+export function parseCachedFatalWrapper(message: ArrayBuffer): unknown {
+  const text = (cachedFatalTextDecoder ??= new TextDecoder('utf-8', {
+    fatal: true,
+  })).decode(message);
+  return JSON.parse(text);
+}
+
+const moduleFatalDecoder = new TextDecoder('utf-8', { fatal: true });
+export const moduleFatalJson = JSON.parse(moduleFatalDecoder.decode(bytes));

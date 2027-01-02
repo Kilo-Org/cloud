@@ -192,6 +192,17 @@ describe('computeSessionMetrics', () => {
     expect(leftArray).not.toBe(rightArray);
   });
 
+  it('mixes every code unit into both signature lanes regardless of position', () => {
+    const base = toolCallSignature('write_file', { content: 'abcdefghij' });
+    const evenChanged = toolCallSignature('write_file', { content: 'Xbcdefghij' });
+    const oddChanged = toolCallSignature('write_file', { content: 'aXcdefghij' });
+
+    expect(evenChanged.slice(0, 8)).not.toBe(base.slice(0, 8));
+    expect(evenChanged.slice(8)).not.toBe(base.slice(8));
+    expect(oddChanged.slice(0, 8)).not.toBe(base.slice(0, 8));
+    expect(oddChanged.slice(8)).not.toBe(base.slice(8));
+  });
+
   it('distinguishes scalar types, key boundaries, and array boundaries', () => {
     expect(toolCallSignature('tool', { value: '1' })).not.toBe(
       toolCallSignature('tool', { value: 1 })

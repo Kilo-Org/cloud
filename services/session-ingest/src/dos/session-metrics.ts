@@ -221,16 +221,8 @@ function mixSignatureText(hasher: SignatureHasher, text: string): void {
   mixSignatureLength(hasher, text.length);
   let h1 = hasher.h1;
   let h2 = hasher.h2;
-  const length = text.length;
-  const pairedEnd = length & ~1;
-  for (let i = 0; i < pairedEnd; i += 2) {
+  for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
-    const next = text.charCodeAt(i + 1);
-    h1 = Math.imul(h1 ^ code, 0x01000193);
-    h2 = Math.imul(h2 ^ next, 0x85ebca6b);
-  }
-  if (pairedEnd < length) {
-    const code = text.charCodeAt(pairedEnd);
     h1 = Math.imul(h1 ^ code, 0x01000193);
     h2 = Math.imul(h2 ^ code, 0x85ebca6b);
   }

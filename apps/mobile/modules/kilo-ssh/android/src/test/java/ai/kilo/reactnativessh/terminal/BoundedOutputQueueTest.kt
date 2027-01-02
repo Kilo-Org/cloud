@@ -256,4 +256,186 @@ class BoundedOutputQueueTest {
     assertEquals("new-bytes", String(delivered.toByteArray()))
     assertEquals(listOf(0 to null), closeEvents)
   }
+
+  @Test
+  fun containsDeliveryExceptionsAndReleasesDrainSchedule() {
+    val scheduled = ArrayDeque<() -> Unit>()
+    val errors = mutableListOf<Exception>()
+    val delivered = ByteArrayOutputStream()
+    val closeEvents = mutableListOf<Pair<Int?, String?>>()
+    var failData = true
+
+    val queue = BoundedOutputQueue(
+      maxPendingBytes = 128,
+      maxDrainBytes = 64,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { bytes, offset, count ->
+        if (failData) throw IllegalStateException("emulator failure")
+        delivered.write(bytes, offset, count)
+      },
+      deliverClosed = { exitStatus, error -> closeEvents.add(exitStatus to error) },
+      onDeliveryError = { errors.add(it) },
+    )
+
+    queue.enqueue("hello".toByteArray())
+    queue.enqueueClose(0, null)
+    scheduled.removeFirst().invoke()
+
+    assertEquals(1, errors.size)
+    assertEquals(listOf(0 to null), closeEvents)
+    assertTrue(scheduled.isEmpty())
+    assertEquals(0, queue.currentPendingBytes())
+
+    failData = false
+    queue.enqueue("after".toByteArray())
+    assertEquals(1, scheduled.size)
+    scheduled.removeFirst().invoke()
+    assertEquals("after", String(delivered.toByteArray()))
+  }
+
+  @Test
+  fun containsFirstDeliveryExceptionsAndNotifiesCompletionWithQueuedBytesRemaining() {
+    val scheduled = ArrayDeque<() -> Unit>()
+    val errors = mutableListOf<Exception>()
+    var completions = 0
+    var failData = true
+
+    val queue = BoundedOutputQueue(
+      maxPendingBytes = 128,
+      maxDrainBytes = 64,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { _, _, _ ->
+        if (failData) throw IllegalStateException("data failure")
+      },
+      deliverClosed = { _, _ -> },
+      deliverDrainComplete = { completions++ },
+      onDeliveryError = { errors.add(it) },
+    )
+
+    queue.enqueue(ByteArray(64) { 1 })
+    queue.enqueue(ByteArray(64) { 1 })
+    queue.enqueue(byteArrayOf(2))
+    scheduled.removeFirst().invoke()
+
+    assertEquals(1, errors.size)
+    assertEquals(65, queue.currentPendingBytes())
+    assertEquals(1, scheduled.size)
+    assertEquals(1, completions)
+
+    failData = false
+    while (scheduled.isNotEmpty()) {
+      scheduled.removeFirst().invoke()
+    }
+    assertEquals(0, queue.currentPendingBytes())
+  }
+
+  @Test
+  fun containsContinuationExceptionsAndReschedulesRemainingBytes() {
+    val scheduled = ArrayDeque<() -> Unit>()
+    val errors = mutableListOf<Exception>()
+    val delivered = ByteArrayOutputStream()
+    var failContinuation = true
+
+    val queue = BoundedOutputQueue(
+      maxPendingBytes = 128,
+      maxDrainBytes = 64,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { bytes, offset, count -> delivered.write(bytes, offset, count) },
+      deliverClosed = { _, _ -> },
+      deliverContinuation = { bytes, offset, count ->
+        if (failContinuation) throw IllegalStateException("continuation failure")
+        delivered.write(bytes, offset, count)
+      },
+      onDeliveryError = { errors.add(it) },
+    )
+
+    queue.enqueue(ByteArray(64) { 1 })
+    queue.enqueue(ByteArray(64) { 1 })
+    queue.enqueue(byteArrayOf(2))
+    scheduled.removeFirst().invoke()
+
+    assertEquals(1, errors.size)
+    assertEquals(64, queue.currentPendingBytes())
+    assertEquals(1, scheduled.size)
+
+    failContinuation = false
+    while (scheduled.isNotEmpty()) {
+      scheduled.removeFirst().invoke()
+    }
+    assertEquals(127, delivered.size())
+    assertEquals(0, queue.currentPendingBytes())
+  }
+
+  @Test
+  fun containsCloseAndCompletionExceptionsAndGuardsErrorReporter() {
+    val scheduled = ArrayDeque<() -> Unit>()
+    val errors = mutableListOf<String>()
+    var closes = 0
+    var completions = 0
+
+    val queue = BoundedOutputQueue(
+      maxPendingBytes = 64,
+      maxDrainBytes = 64,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { _, _, _ -> },
+      deliverClosed = { _, _ ->
+        closes++
+        throw IllegalStateException("close failure")
+      },
+      deliverDrainComplete = {
+        completions++
+        throw IllegalStateException("complete failure")
+      },
+      onDeliveryError = { error ->
+        errors.add(error.message ?: "")
+        throw IllegalStateException("reporter failure")
+      },
+    )
+
+    queue.enqueue("abcd".toByteArray())
+    queue.enqueueClose(0, null)
+    scheduled.removeFirst().invoke()
+
+    assertEquals(listOf("close failure", "complete failure"), errors)
+    assertEquals(1, closes)
+    assertEquals(1, completions)
+    assertTrue(scheduled.isEmpty())
+  }
+
+  @Test
+  fun resetThenThrowingDeliveryLeavesReplacementGenerationScheduled() {
+    val scheduled = ArrayDeque<() -> Unit>()
+    val delivered = ByteArrayOutputStream()
+    val errors = mutableListOf<String>()
+    var acted = false
+
+    lateinit var queue: BoundedOutputQueue
+    queue = BoundedOutputQueue(
+      maxPendingBytes = 64,
+      maxDrainBytes = 64,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { bytes, offset, count ->
+        if (!acted) {
+          acted = true
+          queue.reset()
+          queue.enqueue("new".toByteArray())
+          throw IllegalStateException("late data failure")
+        }
+        delivered.write(bytes, offset, count)
+      },
+      deliverClosed = { _, _ -> },
+      onDeliveryError = { error -> errors.add(error.message ?: "") },
+    )
+
+    queue.enqueue("old".toByteArray())
+    assertEquals(1, scheduled.size)
+    scheduled.removeFirst().invoke()
+
+    assertEquals(listOf("late data failure"), errors)
+    assertEquals(1, scheduled.size)
+    while (scheduled.isNotEmpty()) {
+      scheduled.removeFirst().invoke()
+    }
+    assertEquals("new", String(delivered.toByteArray()))
+  }
 }

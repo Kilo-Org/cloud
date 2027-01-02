@@ -19,6 +19,7 @@ internal class BoundedOutputQueue(
   private val deliverClosed: (Int?, String?) -> Unit,
   private val deliverContinuation: ((ByteArray, Int, Int) -> Unit)? = null,
   private val deliverDrainComplete: (() -> Unit)? = null,
+  private val onDeliveryError: ((Exception) -> Unit)? = null,
 ) {
   init {
     require(maxPendingBytes > 0) { "maxPendingBytes must be positive" }
@@ -126,6 +127,7 @@ internal class BoundedOutputQueue(
   private fun drain(token: Long) {
     var budget = maxDrainBytes
     var deliveredAny = false
+    var failed = false
     while (true) {
       var segment: Segment? = null
       var offset = 0
@@ -164,24 +166,35 @@ internal class BoundedOutputQueue(
       }
       val toDeliver = segment
       if (toDeliver != null) {
-        if (deliveredAny) {
-          val continuation = deliverContinuation
-          if (continuation != null) {
-            // Additional owned segments in the same logical drain keep
-            // per-drain state (such as the REP emission budget) shared.
-            continuation(toDeliver.data, offset, count)
+        try {
+          if (deliveredAny) {
+            val continuation = deliverContinuation
+            if (continuation != null) {
+              // Additional owned segments in the same logical drain keep
+              // per-drain state (such as the REP emission budget) shared.
+              continuation(toDeliver.data, offset, count)
+            } else {
+              deliverData(toDeliver.data, offset, count)
+            }
           } else {
+            // Mark the attempt before delivery so a partial first-delivery
+            // failure still notifies completion for bytes already applied.
+            deliveredAny = true
             deliverData(toDeliver.data, offset, count)
           }
-        } else {
-          deliverData(toDeliver.data, offset, count)
-          deliveredAny = true
+        } catch (error: Exception) {
+          failed = true
+          reportDeliveryError(error)
         }
       }
-      if (drained || budget <= 0) {
+      if (failed || drained || budget <= 0) {
         val close = finishDrain(token)
         if (close != null) {
-          deliverClosed(close.exitStatus, close.error)
+          try {
+            deliverClosed(close.exitStatus, close.error)
+          } catch (error: Exception) {
+            reportDeliveryError(error)
+          }
         }
         if (deliveredAny) {
           notifyDrainComplete()
@@ -193,7 +206,22 @@ internal class BoundedOutputQueue(
 
   private fun notifyDrainComplete() {
     val complete = deliverDrainComplete
-    if (complete != null) complete()
+    if (complete != null) {
+      try {
+        complete()
+      } catch (error: Exception) {
+        reportDeliveryError(error)
+      }
+    }
+  }
+
+  private fun reportDeliveryError(error: Exception) {
+    val handler = onDeliveryError ?: return
+    try {
+      handler(error)
+    } catch (_: Exception) {
+      // Error reporting must not escape the drain loop either.
+    }
   }
 
   private fun finishDrain(token: Long): CloseSignal? {

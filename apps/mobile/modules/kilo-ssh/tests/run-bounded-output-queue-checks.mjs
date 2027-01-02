@@ -423,6 +423,23 @@ class Parser {
     }
     if (this.accept('break')) return { kind: 'break' };
     if (this.accept('continue')) return { kind: 'continue' };
+    if (this.accept('try')) {
+      const body = this.parseBody();
+      const catches = [];
+      this.skipNewlines();
+      while (this.accept('catch')) {
+        if (catches.length > 0) throw new Error('multiple catch clauses are not supported');
+        this.expect('(');
+        const name = this.next().value;
+        if (this.accept(':')) this.skipType(true);
+        this.expect(')');
+        catches.push({ name, body: this.parseBody() });
+        this.skipNewlines();
+      }
+      let finalizer = null;
+      if (this.accept('finally')) finalizer = this.parseBody();
+      return { kind: 'try', body, catches, finalizer };
+    }
     if (this.accept('if')) return this.parseIfStatement();
     if (this.accept('while')) {
       this.expect('(');
@@ -809,13 +826,16 @@ class Emitter {
           statement.init !== null &&
           statement.init.kind === 'elvis' &&
           statement.init.right.kind === 'ident' &&
-          ['break', 'continue'].includes(statement.init.right.name)
+          ['break', 'continue', 'return'].includes(statement.init.right.name)
         ) {
           this.declare(statement.name);
           const left = this.emitExpr(statement.init.left);
+          const flow = statement.init.right.name;
           return [
             `let ${statement.name} = ${left};`,
-            `if (${statement.name} == null) ${statement.init.right.name};`,
+            flow === 'return'
+              ? `if (${statement.name} == null) return;`
+              : `if (${statement.name} == null) ${flow};`,
           ];
         }
         if (statement.init === null) {
@@ -883,6 +903,27 @@ class Emitter {
         this.pushScope();
         for (const line of this.emitStatements(statement.body, indent + 2)) lines.push(line);
         this.popScope();
+        lines.push(`${pad}}`);
+        return lines;
+      }
+      case 'try': {
+        const lines = ['try {'];
+        this.pushScope();
+        for (const line of this.emitStatements(statement.body, indent + 2)) lines.push(line);
+        this.popScope();
+        for (const clause of statement.catches) {
+          lines.push(`${pad}} catch (${clause.name}) {`);
+          this.pushScope();
+          this.declare(clause.name);
+          for (const line of this.emitStatements(clause.body, indent + 2)) lines.push(line);
+          this.popScope();
+        }
+        if (statement.finalizer !== null) {
+          lines.push(`${pad}} finally {`);
+          this.pushScope();
+          for (const line of this.emitStatements(statement.finalizer, indent + 2)) lines.push(line);
+          this.popScope();
+        }
         lines.push(`${pad}}`);
         return lines;
       }
@@ -1178,9 +1219,14 @@ function createQueue(overrides = {}) {
     },
     deliverContinuation: (bytes, offset, count) => {
       record(bytes, offset, count, true);
+      if (overrides.onContinuation) overrides.onContinuation(queue, bytes, offset, count);
     },
     deliverDrainComplete: () => {
       completed.push(true);
+      if (overrides.onComplete) overrides.onComplete(queue);
+    },
+    onDeliveryError: error => {
+      if (overrides.onError) overrides.onError(queue, error);
     },
   });
   return { queue, scheduled, delivered, closes, completed };
@@ -1499,6 +1545,149 @@ function deliveredBytes(delivered) {
   queue.enqueue(bytesOf('ijkl'));
   drainAll(scheduled);
   assert.equal(String.fromCharCode(...deliveredBytes(delivered)), 'abcdijkl');
+}
+
+// Delivery exceptions are contained, reported, and still release the drain schedule.
+{
+  const errors = [];
+  let failData = true;
+  const { queue, scheduled, delivered, closes } = createQueue({
+    maxPendingBytes: 128,
+    maxDrainBytes: 64,
+    onData: () => {
+      if (failData) throw new Error('emulator failure');
+    },
+    onError: (_q, error) => {
+      errors.push(error);
+    },
+  });
+  queue.enqueue(bytesOf('hello'));
+  queue.enqueueClose(0, null);
+  assert.doesNotThrow(() => scheduled.shift()());
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].message, 'emulator failure');
+  assert.equal(scheduled.length, 0);
+  assert.equal(queue.currentPendingBytes(), 0);
+  assert.deepEqual(closes, [[0, null]]);
+
+  failData = false;
+  queue.enqueue(bytesOf('after'));
+  assert.equal(scheduled.length, 1);
+  drainAll(scheduled);
+  assert.equal(String.fromCharCode(...deliveredBytes(delivered)), 'helloafter');
+}
+
+// A first-delivery exception aborts the slice even when budget and queued bytes remain.
+{
+  const errors = [];
+  let failData = true;
+  const { queue, scheduled, completed } = createQueue({
+    maxPendingBytes: 128,
+    maxDrainBytes: 64,
+    onData: () => {
+      if (failData) throw new Error('data failure');
+    },
+    onError: (_q, error) => {
+      errors.push(error.message);
+    },
+  });
+  queue.enqueue(Uint8Array.from({ length: 64 }, () => 1));
+  queue.enqueue(Uint8Array.from({ length: 64 }, () => 1));
+  queue.enqueue(Uint8Array.from([2]));
+  assert.doesNotThrow(() => scheduled.shift()());
+  assert.deepEqual(errors, ['data failure']);
+  assert.equal(queue.currentPendingBytes(), 65);
+  assert.equal(scheduled.length, 1);
+  assert.equal(completed.length, 1);
+
+  failData = false;
+  drainAll(scheduled);
+  assert.equal(queue.currentPendingBytes(), 0);
+}
+
+// Continuation exceptions stop the slice and reschedule the remaining bytes.
+{
+  const errors = [];
+  let failContinuation = true;
+  const { queue, scheduled, delivered, completed } = createQueue({
+    maxPendingBytes: 128,
+    maxDrainBytes: 64,
+    onContinuation: () => {
+      if (failContinuation) throw new Error('continuation failure');
+    },
+    onError: (_q, error) => {
+      errors.push(error);
+    },
+  });
+  queue.enqueue(Uint8Array.from({ length: 64 }, () => 1));
+  queue.enqueue(Uint8Array.from({ length: 64 }, () => 1));
+  queue.enqueue(Uint8Array.from([2]));
+  assert.doesNotThrow(() => scheduled.shift()());
+  assert.equal(errors.length, 1);
+  assert.equal(queue.currentPendingBytes(), 64);
+  assert.equal(scheduled.length, 1);
+  assert.equal(completed.length, 1);
+
+  failContinuation = false;
+  drainAll(scheduled);
+  assert.equal(
+    delivered.reduce((sum, entry) => sum + entry.count, 0),
+    128
+  );
+  assert.equal(queue.currentPendingBytes(), 0);
+}
+
+// Close and drain-complete exceptions are contained, and a throwing error reporter is guarded.
+{
+  const errors = [];
+  const { queue, scheduled, completed, closes } = createQueue({
+    maxPendingBytes: 64,
+    maxDrainBytes: 64,
+    onClose: () => {
+      throw new Error('close failure');
+    },
+    onComplete: () => {
+      throw new Error('complete failure');
+    },
+    onError: (_q, error) => {
+      errors.push(error.message);
+      throw new Error('reporter failure');
+    },
+  });
+  queue.enqueue(bytesOf('abcd'));
+  queue.enqueueClose(0, null);
+  assert.doesNotThrow(() => scheduled.shift()());
+  assert.deepEqual(errors, ['close failure', 'complete failure']);
+  assert.equal(closes.length, 1);
+  assert.equal(completed.length, 1);
+  assert.equal(scheduled.length, 0);
+}
+
+// A reset followed by a delivery exception leaves the replacement generation scheduled.
+{
+  const errors = [];
+  let acted = false;
+  const { queue, scheduled, delivered } = createQueue({
+    maxPendingBytes: 64,
+    maxDrainBytes: 64,
+    onData: q => {
+      if (acted) return;
+      acted = true;
+      q.reset();
+      q.enqueue(bytesOf('new'));
+      throw new Error('late data failure');
+    },
+    onError: (_q, error) => {
+      errors.push(error.message);
+    },
+  });
+  queue.enqueue(bytesOf('old'));
+  assert.equal(scheduled.length, 1);
+  assert.doesNotThrow(() => scheduled.shift()());
+  assert.deepEqual(errors, ['late data failure']);
+  assert.equal(scheduled.length, 1);
+  drainAll(scheduled);
+  assert.equal(String.fromCharCode(...deliveredBytes(delivered)), 'oldnew');
 }
 
 // Structural allocation and work-count checks: drains deliver the exact

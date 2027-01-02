@@ -319,6 +319,80 @@ describe('handleQueue', () => {
     expect(tokenCancelSpy).toHaveBeenCalledOnce();
   });
 
+  it('re-enqueues with backoff when the status response exceeds the bounded read limit', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const oversizedStatus = JSON.stringify({
+      flyAppName: 'test-app',
+      flyMachineId: 'machine-abc',
+      status: 'running',
+      gmailNotificationsEnabled: true,
+      padding: 'x'.repeat(64 * 1024),
+    });
+    const kiloclawFetch = vi.fn((req: Request) => {
+      if (new URL(req.url).pathname.includes('status')) {
+        return Promise.resolve(new Response(oversizedStatus));
+      }
+      return Promise.resolve(new Response(JSON.stringify({ gatewayToken: 'gw-token-xyz' })));
+    });
+    const { env, queueSend } = createMockEnv(kiloclawFetch);
+    globalThis.fetch = vi.fn();
+    const msg = createMockMessage({
+      userId: TEST_USER,
+      pubSubBody: TEST_PUBSUB_BODY,
+      messageId: TEST_MESSAGE_ID,
+    });
+
+    await handleQueue(createBatch([msg]), env);
+
+    expect(queueSend).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ attempt: 1, messageId: TEST_MESSAGE_ID }),
+      { delaySeconds: 60 }
+    );
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(msg.retry).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it('re-enqueues with backoff when the gateway token response exceeds the bounded read limit', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const oversizedToken = JSON.stringify({
+      gatewayToken: 'gw-token-xyz',
+      padding: 'x'.repeat(64 * 1024),
+    });
+    const kiloclawFetch = vi.fn((req: Request) => {
+      if (new URL(req.url).pathname.includes('status')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              flyAppName: 'test-app',
+              flyMachineId: 'machine-abc',
+              status: 'running',
+              gmailNotificationsEnabled: true,
+            })
+          )
+        );
+      }
+      return Promise.resolve(new Response(oversizedToken));
+    });
+    const { env, queueSend } = createMockEnv(kiloclawFetch);
+    globalThis.fetch = vi.fn();
+    const msg = createMockMessage({
+      userId: TEST_USER,
+      pubSubBody: TEST_PUBSUB_BODY,
+      messageId: TEST_MESSAGE_ID,
+    });
+
+    await handleQueue(createBatch([msg]), env);
+
+    expect(queueSend).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ attempt: 1, messageId: TEST_MESSAGE_ID }),
+      { delaySeconds: 60 }
+    );
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(msg.retry).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
   it.each([
     [
       'non-string flyAppName',

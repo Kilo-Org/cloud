@@ -35,10 +35,38 @@ const SELECTABLE_SANDBOX_ALLOCATIONS = [
 ] as const;
 
 const egressModeSchema = z.enum(['unrestricted', 'allowlist']);
+
+/** Mirrors isCanonicalEgressHostname in @kilocode/worker-utils/egress-allowlist. */
+function isCanonicalEgressHostname(value: string): boolean {
+  if (value.length > 253) return false;
+  const labels = value.split('.');
+  if (
+    labels.length < 2 ||
+    labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+  ) {
+    return false;
+  }
+  try {
+    const hostname = new URL(`https://${value}`).hostname;
+    return hostname === value && !/^\d+\.\d+\.\d+\.\d+$/.test(hostname);
+  } catch {
+    return false;
+  }
+}
+
 const egressDomainSchema = z
   .string()
   .max(254)
-  .regex(/^[A-Za-z0-9.-]+$/);
+  .regex(/^[A-Za-z0-9.-]+$/)
+  .transform(value => value.toLowerCase().replace(/\.$/, ''))
+  .refine(
+    isCanonicalEgressHostname,
+    'Expected an exact ASCII DNS hostname, not a URL, wildcard, or IP address'
+  );
+const egressAllowlistSchema = z
+  .array(egressDomainSchema)
+  .max(100)
+  .transform(domains => [...new Set(domains)].sort());
 const networkSecretStoredPolicySchema = z.object({
   allowedHosts: z.array(z.string().min(1).max(253)).min(1).max(NETWORK_SECRET_LIMITS.MAX_HOSTS),
   locations: z.array(z.literal('header')).length(1).default(['header']),
@@ -69,7 +97,7 @@ const environmentRepositoryEntrySchema = z.discriminatedUnion('platform', [
 
 const environmentEgressPolicy = {
   egressMode: egressModeSchema.optional(),
-  egressAllowlist: z.array(egressDomainSchema).max(100).optional(),
+  egressAllowlist: egressAllowlistSchema.optional(),
 };
 
 const environmentNameSchema = z.string().trim().min(1).max(ENVIRONMENT_LIMITS.MAX_NAME_LENGTH);
@@ -129,40 +157,50 @@ const environmentRepositorySelectionListSchema = z
   .min(1)
   .max(100);
 
-const createEnvironmentBodySchema = z.strictObject({
-  ...environmentEgressPolicy,
-  name: environmentNameSchema,
-  /** One repository: a V1 environment. */
-  repository: environmentRepositorySelectionSchema.optional(),
-  /** One or more repositories: a V2 environment. */
-  repositories: environmentRepositorySelectionListSchema.optional(),
-  plainVars: environmentPlainVarsSchema.optional(),
-  secrets: environmentSecretsSchema.optional(),
-  networkSecrets: z
-    .array(networkSecretInputSchema)
-    .max(NETWORK_SECRET_LIMITS.MAX_SECRETS)
-    .optional(),
-  commands: environmentCommandsSchema.optional(),
-  startCommands: environmentCommandsSchema.optional(),
-  sandboxAllocation: environmentSandboxAllocationSchema.optional(),
-});
+const createEnvironmentBodySchema = z
+  .strictObject({
+    ...environmentEgressPolicy,
+    name: environmentNameSchema,
+    /** One repository: a V1 environment. */
+    repository: environmentRepositorySelectionSchema.optional(),
+    /** One or more repositories: a V2 environment. */
+    repositories: environmentRepositorySelectionListSchema.optional(),
+    plainVars: environmentPlainVarsSchema.optional(),
+    secrets: environmentSecretsSchema.optional(),
+    networkSecrets: z
+      .array(networkSecretInputSchema)
+      .max(NETWORK_SECRET_LIMITS.MAX_SECRETS)
+      .optional(),
+    commands: environmentCommandsSchema.optional(),
+    startCommands: environmentCommandsSchema.optional(),
+    sandboxAllocation: environmentSandboxAllocationSchema.optional(),
+  })
+  .refine(data => data.egressAllowlist === undefined || data.egressMode === 'allowlist', {
+    message: 'egressAllowlist requires egressMode to be allowlist',
+    path: ['egressAllowlist'],
+  });
 
-const updateEnvironmentBodySchema = z.strictObject({
-  ...environmentEgressPolicy,
-  name: environmentNameSchema.optional(),
-  /** Replaces repositories, converting older environments when needed. */
-  repositories: environmentRepositorySelectionListSchema.optional(),
-  plainVars: environmentPlainVarsSchema.optional(),
-  secrets: environmentSecretChangesSchema.optional(),
-  networkSecrets: z
-    .array(networkSecretChangeSchema)
-    .max(2 * NETWORK_SECRET_LIMITS.MAX_SECRETS)
-    .optional(),
-  commands: environmentCommandsSchema.optional(),
-  startCommands: environmentCommandsSchema.optional(),
-  sandboxAllocation: environmentSandboxAllocationSchema.optional(),
-  requiredHosts: environmentRequiredHostsSchema.optional(),
-});
+const updateEnvironmentBodySchema = z
+  .strictObject({
+    ...environmentEgressPolicy,
+    name: environmentNameSchema.optional(),
+    /** Replaces repositories, converting older environments when needed. */
+    repositories: environmentRepositorySelectionListSchema.optional(),
+    plainVars: environmentPlainVarsSchema.optional(),
+    secrets: environmentSecretChangesSchema.optional(),
+    networkSecrets: z
+      .array(networkSecretChangeSchema)
+      .max(2 * NETWORK_SECRET_LIMITS.MAX_SECRETS)
+      .optional(),
+    commands: environmentCommandsSchema.optional(),
+    startCommands: environmentCommandsSchema.optional(),
+    sandboxAllocation: environmentSandboxAllocationSchema.optional(),
+    requiredHosts: environmentRequiredHostsSchema.optional(),
+  })
+  .refine(data => data.egressAllowlist === undefined || data.egressMode === 'allowlist', {
+    message: 'egressAllowlist requires egressMode to be allowlist',
+    path: ['egressAllowlist'],
+  });
 
 const environmentPlatformSchema = z.enum(['github', 'gitlab', 'bitbucket']);
 

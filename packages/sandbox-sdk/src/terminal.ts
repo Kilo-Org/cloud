@@ -9,10 +9,30 @@ import {
 } from './transport.js';
 import type { RequestOptions, WebSocketLike, WriteOptions } from './types.js';
 
-const size = { cols: z.number().int().min(1).max(1000), rows: z.number().int().min(1).max(500) };
+/** Mirrors SANDBOX_TERMINAL_LIMITS in services/cloud-agent-next/src/shared/sandbox-terminal-protocol.ts. */
+export const TERMINAL_LIMITS = {
+  /** Largest single frame the relay forwards. */
+  frameBytes: 256 * 1024,
+  maxCols: 1000,
+  maxRows: 500,
+} as const;
+
+/** Mirrors SANDBOX_TERMINAL_CLOSE in services/cloud-agent-next/src/shared/sandbox-terminal-protocol.ts. */
+export const TERMINAL_CLOSE_CODES = {
+  exited: 1000,
+  replaced: 4000,
+  reauthenticate: 4001,
+  notFound: 4004,
+} as const;
+
+const size = {
+  cols: z.number().int().min(1).max(TERMINAL_LIMITS.maxCols),
+  rows: z.number().int().min(1).max(TERMINAL_LIMITS.maxRows),
+};
 const terminalInput = z.object({ ...size, cwd: z.string().min(1).max(1024).optional() });
 const terminalInfo = z.object({ terminalId: z.uuid(), connectPath: z.string() });
-const exitFrame = z.object({
+/** Mirrors sandboxTerminalExitMessageSchema in the Worker terminal protocol. */
+export const terminalExitFrameSchema = z.strictObject({
   type: z.literal('exit'),
   exitCode: z.number().int().nullable(),
   signal: z.string().nullable(),
@@ -47,8 +67,6 @@ export type ConnectOptions = RequestOptions & {
 };
 
 const encoder = new TextEncoder();
-/** The server relay closes a socket with 1009 when one frame exceeds this size. */
-const MAX_FRAME_BYTES = 256 * 1024;
 
 function bytesOf(data: unknown): Uint8Array | null {
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
@@ -59,9 +77,9 @@ function bytesOf(data: unknown): Uint8Array | null {
 
 function closedAs(code: number, reason: string, exit: TerminalExit | null): TerminalClosed {
   if (exit !== null) return { kind: 'exited', exit };
-  if (code === 4000) return { kind: 'replaced' };
-  if (code === 4001) return { kind: 'reauthenticate' };
-  if (code === 4004) return { kind: 'not_found' };
+  if (code === TERMINAL_CLOSE_CODES.replaced) return { kind: 'replaced' };
+  if (code === TERMINAL_CLOSE_CODES.reauthenticate) return { kind: 'reauthenticate' };
+  if (code === TERMINAL_CLOSE_CODES.notFound) return { kind: 'not_found' };
   return { kind: 'disconnected', code, reason };
 }
 
@@ -101,7 +119,7 @@ function attach(socket: WebSocketLike, op: Operation, onData: ConnectOptions['on
     }
     if (typeof event.data !== 'string') return;
     try {
-      const frame = exitFrame.safeParse(JSON.parse(event.data));
+      const frame = terminalExitFrameSchema.safeParse(JSON.parse(event.data));
       if (frame.success) exit = { exitCode: frame.data.exitCode, signal: frame.data.signal };
     } catch {
       // Not a control frame.
@@ -114,8 +132,10 @@ function attach(socket: WebSocketLike, op: Operation, onData: ConnectOptions['on
     write(data) {
       if (socket.readyState !== 1) return;
       const bytes = typeof data === 'string' ? encoder.encode(data) : data;
-      for (let offset = 0; offset < bytes.byteLength; offset += MAX_FRAME_BYTES) {
-        socket.send(bytes.subarray(offset, Math.min(offset + MAX_FRAME_BYTES, bytes.byteLength)));
+      for (let offset = 0; offset < bytes.byteLength; offset += TERMINAL_LIMITS.frameBytes) {
+        socket.send(
+          bytes.subarray(offset, Math.min(offset + TERMINAL_LIMITS.frameBytes, bytes.byteLength))
+        );
       }
     },
     resize(cols, rows) {
@@ -170,7 +190,9 @@ export function terminalCollection(
     /** Opens one interactive login shell on a pseudo-terminal; it wakes a stopped sandbox. */
     async create(body: TerminalInput, options: WriteOptions = {}): Promise<Terminal> {
       const json = validateInput(terminalInput, body);
-      const idempotencyKey = options.idempotencyKey ?? globalThis.crypto.randomUUID();
+      const idempotencyKey =
+        options.idempotencyKey ??
+        (globalThis as unknown as { crypto: { randomUUID(): string } }).crypto.randomUUID();
       const created = await within(options, op =>
         ready(op, () =>
           transport.json(op, routes.terminalCreate, terminalInfo, {

@@ -166,7 +166,8 @@ function dedicatedSteps(identity, rules) {
 
 const DB_STEPS = {
   'container-usage': 'Run container usage Postgres tests',
-  'session-ingest-do': 'Run Session Ingest Durable Object regressions',
+  'session-ingest-do-1': 'Run Session Ingest Durable Object regressions (1/2)',
+  'session-ingest-do-2': 'Run Session Ingest Durable Object regressions (2/2)',
   'session-ingest-pg': 'Run Session Ingest Postgres tests',
   'worker-utils': 'Run worker-utils membership Postgres tests',
 };

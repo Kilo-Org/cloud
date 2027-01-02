@@ -2195,7 +2195,13 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     'postgresql://postgres:postgres@localhost:5432/postgres'
   );
   assert.equal(workerUtils.steps.at(-1).env.NODE_ENV, 'test');
-  for (const suite of ['container-usage', 'session-ingest-pg', 'session-ingest-do']) {
+  for (const suite of [
+    'container-usage',
+    'session-ingest-pg',
+    'session-ingest-do',
+    'session-ingest-do-1',
+    'session-ingest-do-2',
+  ]) {
     const resolvedDb = resolveTaskCommand(task({ input: { kind: 'test-scripts-db', suite } }));
     assert.equal(
       resolvedDb.steps.at(-1).env.POSTGRES_URL,
@@ -2203,6 +2209,26 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
       `test-scripts-db/${suite} must pass POSTGRES_URL`
     );
   }
+  for (const [suite, shard] of [
+    ['session-ingest-do-1', '1/2'],
+    ['session-ingest-do-2', '2/2'],
+  ]) {
+    const resolvedShard = resolveTaskCommand(task({ input: { kind: 'test-scripts-db', suite } }));
+    assert.deepEqual(resolvedShard.steps.at(-1).args, [
+      '--filter',
+      'cloudflare-session-ingest',
+      'run',
+      'test:integration',
+      `--shard=${shard}`,
+    ]);
+  }
+  assert.deepEqual(
+    resolveTaskCommand(
+      task({ input: { kind: 'test-scripts-db', suite: 'session-ingest-do' } })
+    ).steps.at(-1).args,
+    ['--filter', 'cloudflare-session-ingest', 'run', 'test:integration'],
+    'the legacy unsharded suite still resolves for base-pinned in-flight plans'
+  );
   const mobileTest = resolveTaskCommand(
     task({ input: { kind: 'mobile-test-shard', shard: 1, total: 24 } })
   );

@@ -16,7 +16,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EXECUTION_RESERVED_ENV_VAR_PREFIXES } from '../../src/shared/runtime-environment.js';
+import { isStrippedExecutionEnvVar } from './execution-env.js';
 
 /**
  * One reachable `kilo serve` and the credential it requires. The URL and its
@@ -83,30 +83,6 @@ export type PrepareKiloServerSpawnEnvDeps = {
 };
 
 const BUN_OPTIONS_PATH_WHITESPACE = /\s/;
-
-/**
- * Loader and shell-hook variables stripped before launching the privileged
- * `kilo serve` process. `BUN_OPTIONS` is replaced wholesale with the wrapper's
- * own credential-scrubbing preload.
- */
-const KILO_SERVER_STRIPPED_ENV_VARS: Readonly<Record<string, true>> = {
-  BUN_OPTIONS: true,
-  NODE_OPTIONS: true,
-  PROMPT_COMMAND: true,
-  IFS: true,
-  CDPATH: true,
-  SHELLOPTS: true,
-  BASHOPTS: true,
-  ZDOTDIR: true,
-  PYTHONSTARTUP: true,
-  PERL5OPT: true,
-  RUBYOPT: true,
-  GCONV_PATH: true,
-  SHINIT: true,
-  PS4: true,
-  FPATH: true,
-  GLOBIGNORE: true,
-};
 
 function shellSingleQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -521,10 +497,7 @@ export function prepareKiloServerSpawnEnv(
   let cleaned = false;
   const sanitizedEnv: Record<string, string> = {};
   for (const [name, value] of Object.entries(env)) {
-    if (
-      !Object.hasOwn(KILO_SERVER_STRIPPED_ENV_VARS, name) &&
-      !EXECUTION_RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix))
-    ) {
+    if (!isStrippedExecutionEnvVar(name)) {
       sanitizedEnv[name] = value;
     }
   }

@@ -555,6 +555,106 @@ function collectMissingJsonReads(
   }
 }
 
+function hasTypeParameterShadow(identifier: ESTree.Identifier): boolean {
+  const name = identifier.name;
+  let current: ESTree.Node | null = identifier;
+  while (current !== null) {
+    const owner = current as unknown as {
+      readonly typeParameters?: { readonly params?: readonly unknown[] };
+    };
+    const typeParameters = owner.typeParameters;
+    for (const parameter of typeParameters?.params ?? []) {
+      if (!isNode(parameter)) continue;
+      const parameterName = (parameter as unknown as { readonly name?: unknown }).name;
+      if (
+        isNode(parameterName) &&
+        parameterName.type === 'Identifier' &&
+        (parameterName as unknown as { readonly name?: unknown }).name === name
+      ) {
+        return true;
+      }
+    }
+    current = current.parent ?? null;
+  }
+  return false;
+}
+
+function isHonoTypeIdentifier(sourceCode: SourceCode, identifier: ESTree.Identifier): boolean {
+  if (hasTypeParameterShadow(identifier)) return false;
+  const variable = resolveVariable(sourceCode, identifier as unknown as ESTree.IdentifierReference);
+  if (variable === null) return false;
+  return importBindingInfos(variable).some(
+    info =>
+      info.source === HONO_MODULE &&
+      !info.namespace &&
+      (info.imported === 'Hono' || info.imported === 'default')
+  );
+}
+
+function isHonoTypeName(sourceCode: SourceCode, typeName: unknown): boolean {
+  if (!isNode(typeName)) return false;
+  if (typeName.type === 'Identifier') {
+    return isHonoTypeIdentifier(sourceCode, typeName as ESTree.Identifier);
+  }
+  if (typeName.type === 'TSQualifiedName') {
+    const qualified = typeName as unknown as { readonly left?: unknown; readonly right?: unknown };
+    if (!isNode(qualified.left) || qualified.left.type !== 'Identifier') return false;
+    if (!isNode(qualified.right) || qualified.right.type !== 'Identifier') return false;
+    if ((qualified.right as { readonly name?: unknown }).name !== 'Hono') return false;
+    if (hasTypeParameterShadow(qualified.left as ESTree.Identifier)) return false;
+    const variable = resolveVariable(
+      sourceCode,
+      qualified.left as unknown as ESTree.IdentifierReference
+    );
+    return variable !== null && isHonoNamespaceImport(variable);
+  }
+  return false;
+}
+
+function isHonoTypeAnnotation(sourceCode: SourceCode, annotation: unknown): boolean {
+  if (!isNode(annotation) || annotation.type !== 'TSTypeAnnotation') return false;
+  const typeNode = (annotation as unknown as { readonly typeAnnotation?: unknown }).typeAnnotation;
+  if (!isNode(typeNode) || typeNode.type !== 'TSTypeReference') return false;
+  const typeName = (typeNode as unknown as { readonly typeName?: unknown }).typeName;
+  return isHonoTypeName(sourceCode, typeName);
+}
+
+function isTypedHonoParameter(sourceCode: SourceCode, variable: Variable): boolean {
+  if (variable.defs.length !== 1) return false;
+  const [definition] = variable.defs;
+  if (
+    definition === undefined ||
+    (definition as { readonly type?: unknown }).type !== 'Parameter'
+  ) {
+    return false;
+  }
+  for (const identifier of variable.identifiers) {
+    if (identifier.type !== 'Identifier') continue;
+    const node = identifier as unknown as { readonly typeAnnotation?: unknown };
+    if (isHonoTypeAnnotation(sourceCode, node.typeAnnotation)) return true;
+  }
+  return false;
+}
+
+function typedHonoParameterIsHonoAtUse(
+  sourceCode: SourceCode,
+  variable: Variable,
+  usageNode: ESTree.Node,
+  seen: Set<Variable>
+): boolean {
+  if (!isTypedHonoParameter(sourceCode, variable)) return false;
+  const usageStart = nodeStart(usageNode);
+  for (const reference of variable.references) {
+    if (!reference.isWrite() || reference.init) continue;
+    const identifier = reference.identifier as ESTree.Node;
+    if (nodeStart(identifier) >= usageStart) continue;
+    const expression = assignedExpressionForWrite(reference);
+    if (expression === null) return false;
+    if (!isHonoExpression(sourceCode, expression, seen)) return false;
+  }
+  return true;
+}
+
 function isHonoConstructor(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
   const target = unwrap(expression);
   if (target.type === 'Identifier') {
@@ -658,6 +758,9 @@ function isHonoExpression(
     if (variable === null || seen.has(variable)) return false;
     const nextSeen = new Set(seen);
     nextSeen.add(variable);
+    if (isTypedHonoParameter(sourceCode, variable)) {
+      return typedHonoParameterIsHonoAtUse(sourceCode, variable, target, nextSeen);
+    }
     const values = variableValuesAtUse(variable, target);
     if (values === null || values.length === 0) return false;
     for (const value of values) {

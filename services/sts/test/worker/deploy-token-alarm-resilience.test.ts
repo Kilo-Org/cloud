@@ -566,3 +566,123 @@ it('recovers a missing alarm on the next revoke after revoke scheduling fails', 
   expect(observed.recovered).not.toBeNull();
   expect(cloudflare.deletes()).toHaveLength(1);
 });
+
+it('keeps a 429 Retry-After hold from mint across a restart', async () => {
+  const start = 1_800_230_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const cloudflare = installFakes(github);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  cloudflare.setCreateStatus(429);
+
+  const throttled = await stub().mint(mintRequest());
+  expect(throttled).toMatchObject({ status: 'unavailable', retryAfterSeconds: 90 });
+  expect(cloudflare.creates()).toHaveLength(1);
+
+  // Drop the stored alarm too, so cold-start recovery must schedule from the persisted hold.
+  await runInDurableObject(stub(), (_instance, state) => state.storage.deleteAlarm());
+  expect(await coldStartAlarm()).toBe(start + 90_000);
+
+  cloudflare.setCreateStatus(200);
+  const held = await stub().mint(mintRequest());
+  expect(held).toEqual({ status: 'unavailable', retryAfterSeconds: 90 });
+  expect(cloudflare.creates()).toHaveLength(1);
+
+  vi.setSystemTime(start + 90_000);
+  expect((await stub().mint(mintRequest())).status).toBe('minted');
+  expect(cloudflare.creates()).toHaveLength(2);
+});
+
+it('keeps a 429 Retry-After hold from deletion across a restart', async () => {
+  const start = 1_800_231_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const cloudflare = installFakes(github);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  cloudflare.setDeleteStatus(429);
+  await seedExpiredActiveTokens(cloudflare, 1, start);
+
+  await alarmNow();
+  expect(cloudflare.deletes()).toHaveLength(1);
+  expect(await currentAlarm()).toBe(start + 120_000);
+
+  await runInDurableObject(stub(), async (_instance, state) => {
+    await state.storage.deleteAlarm();
+    state.storage.sql.exec('UPDATE deploy_token SET delete_retry_at = 0');
+  });
+  expect(await coldStartAlarm()).toBe(start + 120_000);
+
+  cloudflare.setDeleteStatus(200);
+  vi.setSystemTime(start + 60_000);
+  await alarmNow();
+  expect(cloudflare.deletes()).toHaveLength(1);
+  expect(cloudflare.tokens.size).toBe(1);
+  expect(await currentAlarm()).toBe(start + 120_000);
+});
+
+it('keeps a create-only 503 Retry-After hold across a restart', async () => {
+  const start = 1_800_232_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const cloudflare = installFakes(github);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const existing = await stub().mint(mintRequest());
+  if (existing.status !== 'minted') throw new Error(`expected a token, got ${existing.status}`);
+  cloudflare.queueCreateResponse(
+    () => new Response('overloaded', { status: 503, headers: { 'retry-after': '45' } })
+  );
+
+  const overloaded = await stub().mint(mintRequest());
+  expect(overloaded).toEqual({ status: 'unavailable', retryAfterSeconds: 45 });
+  expect(cloudflare.creates()).toHaveLength(2);
+
+  await coldStartAlarm();
+  const held = await stub().mint(mintRequest());
+  expect(held).toEqual({ status: 'unavailable', retryAfterSeconds: 45 });
+  expect(cloudflare.creates()).toHaveLength(2);
+
+  const revoked = await runInDurableObject(stub(), (instance, _state) =>
+    instance.revoke({
+      environment: config.environment,
+      caller: CALLER,
+      tokenId: existing.tokenId,
+    })
+  );
+  expect(revoked).toEqual({ status: 'revoked' });
+  expect(cloudflare.deletes()).toHaveLength(1);
+
+  vi.setSystemTime(start + 45_000);
+  expect((await stub().mint(mintRequest())).status).toBe('minted');
+  expect(cloudflare.creates()).toHaveLength(3);
+});
+
+it('clears expired or malformed persisted holds on cold start', async () => {
+  const start = 1_800_233_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  installFakes(github);
+
+  await runInDurableObject(stub(), (_instance, state) => {
+    state.storage.kv.put('cloudflare_hold_until', start - 1_000);
+    state.storage.kv.put('cloudflare_create_hold_until', 'malformed');
+  });
+  await coldStartAlarm();
+  const afterFirstRestart = await runInDurableObject(stub(), (_instance, state) => ({
+    globalHold: state.storage.kv.get('cloudflare_hold_until'),
+    createHold: state.storage.kv.get('cloudflare_create_hold_until'),
+  }));
+  expect(afterFirstRestart).toEqual({ globalHold: undefined, createHold: undefined });
+
+  await runInDurableObject(stub(), (_instance, state) => {
+    state.storage.kv.put('cloudflare_hold_until', Number.NaN);
+  });
+  await coldStartAlarm();
+  const afterSecondRestart = await runInDurableObject(stub(), (_instance, state) =>
+    state.storage.kv.get('cloudflare_hold_until')
+  );
+  expect(afterSecondRestart).toBeUndefined();
+  expect((await stub().mint(mintRequest())).status).toBe('minted');
+});

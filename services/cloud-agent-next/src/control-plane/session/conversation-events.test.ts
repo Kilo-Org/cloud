@@ -12,7 +12,11 @@ import {
 } from '../../session/preparation-history.js';
 import type { PreparingEventDataV2 } from '../../shared/protocol.js';
 import migrations from './drizzle/migrations.js';
-import { createSessionEventQueries } from './event-queries.js';
+import {
+  MATERIALIZED_REMOVAL_EVENT_TYPES,
+  MATERIALIZED_UPDATE_EVENT_TYPES,
+  createSessionEventQueries,
+} from './event-queries.js';
 import { persistSessionEvent } from './native-events.js';
 import { createPartTextBuffer } from './part-text-buffer.js';
 
@@ -160,6 +164,43 @@ function assistantUpdate(id: string, text: string, parentID?: string, sessionID 
     },
   };
 }
+
+it('snapshot materialized filters include every current session and message update type', async () => {
+  const { queries } = await fixture();
+  const updateTypes = [...MATERIALIZED_UPDATE_EVENT_TYPES];
+  const removalTypes = [...MATERIALIZED_REMOVAL_EVENT_TYPES];
+  for (const type of [...updateTypes, ...removalTypes, 'session.error']) {
+    queries.insert({
+      executionId: 'exec_materialized',
+      sessionId,
+      streamEventType: 'kilocode',
+      payload: JSON.stringify({ event: type, properties: {} }),
+      timestamp: 1,
+    });
+  }
+
+  const storedTypes = (materialized: 'updates' | 'removals') =>
+    queries
+      .findByFilters({ materialized })
+      .map(row => JSON.parse(row.payload).event as string)
+      .sort();
+
+  expect(updateTypes).toEqual(
+    expect.arrayContaining([
+      'session.created',
+      'session.updated',
+      'session.status',
+      'conversation.source',
+      'conversation.message.updated',
+      'message.updated',
+      'message.part.updated',
+      'autocommit_completed',
+    ])
+  );
+  expect(removalTypes).toEqual(expect.arrayContaining(['message.removed', 'message.part.removed']));
+  expect(storedTypes('updates')).toEqual([...updateTypes].sort());
+  expect(storedTypes('removals')).toEqual([...removalTypes].sort());
+});
 
 it('rejects a buffered text update whose row is missing and rolls back its batch', async () => {
   const { queries } = await fixture();

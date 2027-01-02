@@ -417,6 +417,68 @@ test('a bake refuses a run tag that EC2 tags or client tokens cannot carry', () 
   }
 });
 
+test('bake.sh verifies installed release files and checks built modules from the manifest', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bake-test-'));
+  try {
+    fakeAws(root);
+    const bundle = join(root, 'bundle.tar.gz');
+    writeFileSync(bundle, 'bundle');
+    const result = run(root, ['release', 'ami-0base', bundle], {
+      KILO_BAKE_BUCKET: 'release-bucket',
+      KILO_BAKE_INSTANCE_PROFILE: 'builder-profile',
+      KILO_BAKE_RUN_TAG: '1234-4',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const script = readFileSync(join(root, 'user-data'), 'utf8')
+      .split('\n')
+      .filter(line => line.startsWith('      '))
+      .map(line => line.slice(6))
+      .join('\n');
+    assert.match(
+      script,
+      /tar -xzf "\$bundle" -C "\$unpack" \.\/install \.\/release-files\.manifest/
+    );
+    const lines = script.split('\n');
+    const start = lines.indexOf('while read -r file source mode dest; do');
+    const end = lines.findIndex(
+      line => start >= 0 && line === 'done < "$unpack/release-files.manifest"'
+    );
+    assert.ok(start >= 0 && end > start, 'bake emits manifest-driven release file verification');
+    const verification = lines.slice(start, end + 1).join('\n');
+    const bakeSource = readFileSync(bake, 'utf8');
+    assert.doesNotMatch(bakeSource, /node --check \/opt\/kilo\/proxy\//);
+    const install = readFileSync(new URL('./install', import.meta.url), 'utf8');
+    assert.doesNotMatch(install, /install -m 0[0-7]{3} stack-proxy\.mjs/);
+
+    const unpack = join(root, 'unpack');
+    const out = join(root, 'out');
+    mkdirSync(unpack);
+    mkdirSync(out);
+    const built = join(out, 'stack-proxy.mjs');
+    const plain = join(out, 'release-keys.json');
+    writeFileSync(built, 'export const ok = true;\n');
+    writeFileSync(plain, '{}');
+    writeFileSync(
+      join(unpack, 'release-files.manifest'),
+      [
+        'stack-proxy.mjs built 0644 ' + built,
+        'release-keys.json bundle 0644 ' + plain,
+        'install bundle - -',
+        '',
+      ].join('\n')
+    );
+    const check = [`unpack='${unpack}'`, verification].join('\n');
+    execFileSync('sh', ['-eu', '-c', check]);
+    rmSync(plain);
+    assert.throws(() => execFileSync('sh', ['-eu', '-c', check]));
+    writeFileSync(plain, '{}');
+    writeFileSync(built, 'export const = (;\n');
+    assert.throws(() => execFileSync('sh', ['-eu', '-c', check]));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('the EC2 image sysctl config and release bake explicitly pin ip_unprivileged_port_start = 1024', () => {
   const sysctl = readFileSync(new URL('./sysctl-kilo-proxy.conf', import.meta.url), 'utf8');
   assert.match(sysctl, /^net\.ipv4\.ip_unprivileged_port_start = 1024$/m);
@@ -426,4 +488,27 @@ test('the EC2 image sysctl config and release bake explicitly pin ip_unprivilege
     bakeCode,
     /grep -qxF 'net\.ipv4\.ip_unprivileged_port_start = 1024' \/etc\/sysctl\.d\/90-kilo-proxy\.conf/
   );
+});
+
+test('release-account IAM and SSM ARNs reference AWS::Region instead of hardcoding us-east-1', () => {
+  const template = JSON.parse(
+    readFileSync(new URL('../template.release-account.json', import.meta.url), 'utf8')
+  );
+  const arns = [];
+  const visit = value => {
+    if (Array.isArray(value)) {
+      value.forEach(visit);
+    } else if (value && typeof value === 'object') {
+      if (typeof value['Fn::Sub'] === 'string' && value['Fn::Sub'].startsWith('arn:')) {
+        arns.push(value['Fn::Sub']);
+      }
+      Object.values(value).forEach(visit);
+    }
+  };
+  visit(template.Resources);
+  assert.ok(arns.length >= 15, 'template declares the expected IAM and SSM resource ARNs');
+  for (const arn of arns) {
+    assert.doesNotMatch(arn, /:us-east-1:/, `ARN must not hardcode us-east-1: ${arn}`);
+    assert.match(arn, /\$\{AWS::Region\}/, `ARN must use the region pseudo-parameter: ${arn}`);
+  }
 });

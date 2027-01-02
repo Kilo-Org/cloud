@@ -537,7 +537,7 @@ function dbSuitesFor(affected, filters, testScriptsDb) {
   const session = packages.includes('cloudflare-session-ingest');
   return [
     ...(meter ? ['container-usage'] : []),
-    ...(session ? ['session-ingest-do', 'session-ingest-pg'] : []),
+    ...(session ? ['session-ingest-do-1', 'session-ingest-do-2', 'session-ingest-pg'] : []),
     ...(meter || session ? ['worker-utils'] : []),
   ];
 }

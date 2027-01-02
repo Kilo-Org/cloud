@@ -1,6 +1,6 @@
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
@@ -49,6 +49,8 @@ export function ActionRequiredBanner({
   // moment a fixed key can clear it. The callback goes through a ref so the
   // focus effect does not resubscribe on every render of the parent's arrow.
   const awaitingFixRef = useRef(false);
+  const browserAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => browserAbortRef.current?.abort(), []);
   const refreshConfigRef = useRef(onRefreshConfig);
   refreshConfigRef.current = onRefreshConfig;
   useFocusEffect(
@@ -76,23 +78,39 @@ export function ActionRequiredBanner({
   };
 
   const openBrowser = async () => {
+    browserAbortRef.current?.abort();
+    const controller = new AbortController();
+    browserAbortRef.current = controller;
+    const isAborted = () => controller.signal.aborted;
     setOpening(true);
     try {
       const url = await recoveryUrl();
+      if (isAborted()) {
+        return;
+      }
       await launchConnectGateBrowser(url, {
+        signal: controller.signal,
         onOpenFailure: () => {
-          toast.error(t('authErrors.couldNotOpenBrowser'));
+          if (!isAborted()) {
+            toast.error(t('authErrors.couldNotOpenBrowser'));
+          }
         },
         // Back from the browser: the fix may be in place, so re-read the config.
         onReturn: () => {
-          onRefreshConfig();
+          if (!isAborted()) {
+            onRefreshConfig();
+          }
           return Promise.resolve();
         },
       });
     } catch {
-      toast.error(t('authErrors.couldNotOpenBrowser'));
+      if (!isAborted()) {
+        toast.error(t('authErrors.couldNotOpenBrowser'));
+      }
     } finally {
-      setOpening(false);
+      if (!isAborted()) {
+        setOpening(false);
+      }
     }
   };
 

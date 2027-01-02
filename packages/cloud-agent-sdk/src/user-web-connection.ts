@@ -6,6 +6,7 @@ import {
   type ConnectionLifecycleHooks,
   type SocketPhase,
 } from './base-connection';
+import { AUTH_FAILURE_CLOSE_CODES } from './cloud-agent-connection';
 import { cloudAgentSdkRuntime } from './runtime';
 import {
   sessionEventPayloadSchema,
@@ -560,7 +561,7 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
       },
       onError: config.onError,
       onAuthRefreshError: reportInitialAuthFailure,
-      isAuthFailure: event => event.code === 4001 || event.code === 1008,
+      isAuthFailure: event => AUTH_FAILURE_CLOSE_CODES.some(code => code === event.code),
       // The ingest ticket is one-use (consumed at the `/api/user/web` upgrade).
       // Always refresh before connecting so both the first connect and every
       // reconnect mint a fresh ticket through the base connection's one auth

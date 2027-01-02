@@ -175,6 +175,13 @@ export function shouldPublishForSession({
   return !(segments.length === 2 && segments[0] === 'agent-chat' && segments[1] === sessionId);
 }
 
+function normalizedRaiseId(raiseId: string | null | undefined): string | null {
+  if (raiseId === null || raiseId === undefined || raiseId.trim() === '') {
+    return null;
+  }
+  return raiseId;
+}
+
 function toNotificationRow(
   row: CachedActiveSession,
   kind: NeedsInputAttentionKind,
@@ -187,7 +194,7 @@ function toNotificationRow(
     // instead of the raw identifier (SPOT-DEFECT e7.png).
     title: sessionDisplayTitle(row.title) ?? i18n.t('agents.sessionRow.untitled'),
     kind,
-    raiseId: row.statusUpdatedAt ?? null,
+    raiseId: normalizedRaiseId(row.statusUpdatedAt),
     prUrl: row.associatedPr?.url ?? null,
     organizationId: row.organizationId ?? null,
     previews,
@@ -308,12 +315,13 @@ function needsRepublish(
 function pushDataForRow(
   row: NeedsInputNotificationRow
 ): Extract<PushData, { type: 'cloud_agent_session' }> {
+  const raiseId = normalizedRaiseId(row.raiseId);
   return {
     type: 'cloud_agent_session',
     cliSessionId: row.sessionId,
     category: 'attention',
     attentionKind: row.kind,
-    ...(row.raiseId === null ? {} : { raiseId: row.raiseId }),
+    ...(raiseId === null ? {} : { raiseId }),
     ...(row.prUrl === null ? {} : { prUrl: row.prUrl }),
     ...(row.organizationId === null ? {} : { organizationId: row.organizationId }),
   };
@@ -412,7 +420,14 @@ async function publishRow({
         title: content.title,
         body: content.body,
         data,
-        categoryIdentifier: needsInputCategoryId({ kind: row.kind, hasPr: row.prUrl !== null }),
+        ...(normalizedRaiseId(row.raiseId) === null
+          ? {}
+          : {
+              categoryIdentifier: needsInputCategoryId({
+                kind: row.kind,
+                hasPr: row.prUrl !== null,
+              }),
+            }),
         ...(replacesPosted ? { sound: false } : { interruptionLevel: 'timeSensitive' as const }),
       },
       // A channel-aware trigger delivers immediately on both platforms: Android

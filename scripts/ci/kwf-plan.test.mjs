@@ -1148,6 +1148,87 @@ test('related web shards keep every requested shard when requested exceeds relat
   }
 });
 
+test('kwf-plan sizes related web shards from the static reverse-import graph when the checkout is complete', () => {
+  const root = mkdtempSync(join(tmpdir(), 'kwf-plan-related-graph-'));
+  try {
+    const { dir, git } = makeFixture(root);
+    const write = (rel, body) => {
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, body);
+    };
+    write(
+      'apps/web/tsconfig.json',
+      JSON.stringify({
+        compilerOptions: {
+          paths: {
+            '@/*': ['./src/*'],
+            '@kilocode/web-shared/*': ['../../packages/web-shared/src/*'],
+          },
+        },
+      })
+    );
+    write(
+      'packages/web-shared/tsconfig.json',
+      JSON.stringify({
+        compilerOptions: { paths: { '@kilocode/web-shared/*': ['./src/*'] } },
+      })
+    );
+    write(
+      'apps/ai-gateway/tsconfig.json',
+      JSON.stringify({
+        compilerOptions: {
+          paths: {
+            '@/*': ['./src/*'],
+            '@kilocode/web-shared/*': ['../../packages/web-shared/src/*'],
+          },
+        },
+      })
+    );
+    write('apps/ai-gateway/src/index.ts', 'export const gateway = 1;\n');
+    write('apps/web/src/lib/leaf.ts', 'export const leaf = 1;\n');
+    write(
+      'apps/web/src/lib/leaf.test.ts',
+      "import { leaf } from './leaf';\nexport const test = leaf;\n"
+    );
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'related graph base']);
+    const base = git(['rev-parse', 'HEAD']).trim();
+    write('apps/web/src/lib/leaf.ts', 'export const leaf = 2;\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'leaf source change']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        prNumber: 38,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const relatedTasks = plan.tasks.filter(task =>
+      task.key.startsWith('ci/web-test/related-shard-')
+    );
+    assert.equal(relatedTasks.length, 2, 'one related test plus 21 guards sizes to two shards');
+    for (const task of relatedTasks) {
+      assert.equal(task.input.kind, 'web-test-shard');
+      assert.equal(task.input.mode, 'related');
+      assert.equal(task.input.shardTotal, 2);
+      assert.deepEqual(
+        task.input.files,
+        [...new Set(['apps/web/src/lib/leaf.ts', ...WEB_SOURCE_GUARD_TESTS])].sort()
+      );
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('related web test-only batches honor the filter shard count', () => {
   const { dir, base, git } = fixture;
   const rels = [

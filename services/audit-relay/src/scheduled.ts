@@ -21,6 +21,7 @@ import { errorName } from './relay/error-name';
 const STREAMS_PER_PAGE = 128;
 const MAX_PAGES = 8;
 const CONCURRENT_STREAMS = 8;
+const CUSTODY_ACTIVATION_CONCURRENCY = 16;
 
 /** Hourly scan of registered streams for custody holes. */
 export const HOLE_SWEEP_CRON = '0 * * * *';
@@ -126,25 +127,33 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
     pending.add(UNKNOWN_STREAM_OBJECT);
     for (const stream of checkedStreams) pending.delete(stream);
     const ordered = [...pending];
-    for (let at = 0; at < ordered.length; at += CONCURRENT_STREAMS) {
-      await Promise.all(
-        ordered.slice(at, at + CONCURRENT_STREAMS).map(async stream => {
-          try {
-            const resumeCap = await mintDoCapability(env, 'StreamDO', 'resumeLegacyDrain', stream);
-            await getStreamDOStub(env, stream).resumeLegacyDrain(stream, resumeCap);
-          } catch (error) {
-            if (error instanceof Error && error.message === 'custody_registration_failed') return;
-            console.error(
-              JSON.stringify({
-                event: 'audit_relay.custody_activation_failed',
-                stream,
-                error: errorName(error),
-              })
-            );
-          }
-        })
-      );
-    }
+    let next = 0;
+    const activate = async (stream: string) => {
+      try {
+        const resumeCap = await mintDoCapability(env, 'StreamDO', 'resumeLegacyDrain', stream);
+        await getStreamDOStub(env, stream).resumeLegacyDrain(stream, resumeCap);
+      } catch (error) {
+        if (error instanceof Error && error.message === 'custody_registration_failed') return;
+        console.error(
+          JSON.stringify({
+            event: 'audit_relay.custody_activation_failed',
+            stream,
+            error: errorName(error),
+          })
+        );
+      }
+    };
+    const worker = async () => {
+      for (;;) {
+        const stream = ordered[next];
+        if (stream === undefined) return;
+        next += 1;
+        await activate(stream);
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(CUSTODY_ACTIVATION_CONCURRENCY, ordered.length) }, worker)
+    );
   } catch (error) {
     console.error(
       JSON.stringify({ event: 'audit_relay.custody_activation_failed', error: errorName(error) })

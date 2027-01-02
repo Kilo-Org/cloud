@@ -4,6 +4,7 @@ import {
   DEFAULT_BENCHMARK_USER_ID,
   TAXONOMY_ROUTE_KEYS,
   benchmarkPairKey,
+  type BenchmarkConfig,
 } from '@kilocode/auto-routing-contracts';
 import { classifyWithSystemOne } from '@kilocode/auto-routing-contracts/classifier';
 import {
@@ -32,29 +33,51 @@ import type * as ConfigModule from './config';
 
 import type * as SchedulerModule from './scheduler';
 import type * as SubscriptionsModule from './subscriptions';
+import { currentProfileContextFromConfig } from './profiles';
 import type * as EligibilityModule from './probe/eligibility';
 
-vi.mock('./subscriptions', () => ({
-  PLATFORM_SUBSCRIPTION_OWNER: { ownerType: 'platform', ownerId: '' },
-  classifyPlatformPublishHold: (entry: SubscriptionsModule.SubscriptionSnapshot[number]) => {
-    if (!entry.model.startsWith('~') || entry.servingPairs.length === 0) return null;
-    if (entry.resolutionError !== null)
-      return { model: entry.model, reason: 'resolution_error', error: entry.resolutionError };
-    const targetKeys = new Set(entry.pairs.map(benchmarkPairKey));
-    const held = entry.servingPairs.filter(pair => !targetKeys.has(benchmarkPairKey(pair)));
-    return held.length > 0 ? { model: entry.model, reason: 'replacement_pending', held } : null;
-  },
-  snapshotPairs: (snapshot: SubscriptionsModule.SubscriptionSnapshot, serving = false) => [
+vi.mock('./subscriptions', () => {
+  const snapshotPairs = (snapshot: SubscriptionsModule.SubscriptionSnapshot, serving = false) => [
     ...new Map(
       snapshot
         .flatMap(entry => (serving ? entry.servingPairs : entry.pairs))
         .map(pair => [benchmarkPairKey(pair), pair])
     ).values(),
-  ],
-  syncSubscriptionSnapshot: vi.fn(),
-  servingSubscriptionSnapshot: vi.fn(),
-  readPlatformSubscriptionPublishHold: vi.fn().mockResolvedValue(null),
-}));
+  ];
+  const servingSubscriptionSnapshot = vi.fn();
+  return {
+    PLATFORM_SUBSCRIPTION_OWNER: { ownerType: 'platform', ownerId: '' },
+    classifyPlatformPublishHold: (entry: SubscriptionsModule.SubscriptionSnapshot[number]) => {
+      if (!entry.model.startsWith('~') || entry.servingPairs.length === 0) return null;
+      if (entry.resolutionError !== null)
+        return { model: entry.model, reason: 'resolution_error', error: entry.resolutionError };
+      const targetKeys = new Set(entry.pairs.map(benchmarkPairKey));
+      const held = entry.servingPairs.filter(pair => !targetKeys.has(benchmarkPairKey(pair)));
+      return held.length > 0 ? { model: entry.model, reason: 'replacement_pending', held } : null;
+    },
+    snapshotPairs,
+    syncSubscriptionSnapshot: vi.fn(),
+    servingSubscriptionSnapshot,
+    servingSubscriptionSnapshotWithReadyProfiles: vi.fn(
+      async (
+        db: D1Database,
+        config: BenchmarkConfig,
+        owner: SubscriptionsModule.SubscriptionOwner
+      ) => {
+        const snapshot = await servingSubscriptionSnapshot(db, config, owner);
+        return {
+          snapshot,
+          readyRows: await listReadyCurrentProfilesForEntries(
+            db,
+            currentProfileContextFromConfig(config),
+            snapshotPairs(snapshot, false)
+          ),
+        };
+      }
+    ),
+    readPlatformSubscriptionPublishHold: vi.fn().mockResolvedValue(null),
+  };
+});
 
 vi.mock('./scheduler', async importOriginal => {
   const actual = await importOriginal<typeof SchedulerModule>();

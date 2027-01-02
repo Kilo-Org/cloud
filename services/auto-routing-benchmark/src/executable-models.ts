@@ -1,4 +1,8 @@
-import type { BenchmarkIdentity } from '@kilocode/auto-routing-contracts';
+import {
+  ALIAS_MODEL_PREFIX,
+  resolveConcreteCatalogModel,
+  type BenchmarkIdentity,
+} from '@kilocode/auto-routing-contracts';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type * as z from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -7,11 +11,15 @@ import {
   invalidateBenchmarkBotTokenCache,
   type BenchmarkBotTokenEnv,
 } from './benchmark-token';
-import { BenchmarkModelCatalogSchema, catalogModelIsBenchmarkEligible } from './platform-models';
+import {
+  BenchmarkModelCatalogSchema,
+  catalogModelIsBenchmarkEligible,
+  catalogSupportsBenchmarkPair,
+} from './platform-models';
 import { currentTraceContext, withTraceRequestInit } from './trace';
 
 export const EXECUTABLE_CATALOG_CACHE_TTL_MS = 30_000;
-export const EXECUTABLE_CATALOG_CACHE_MAX_ENTRIES = 32;
+export const EXECUTABLE_CATALOG_CACHE_MAX_ENTRIES = 16;
 
 type ExecutableCatalogCacheEntry = {
   catalog: z.infer<typeof BenchmarkModelCatalogSchema>;
@@ -119,11 +127,47 @@ function executableCatalogCacheKey(
   ]);
 }
 
+type RequiredModelPair = { model: string; variant: string | null };
+
+function catalogCoversModels(
+  catalog: z.infer<typeof BenchmarkModelCatalogSchema>,
+  requiredModelIds: readonly string[] | undefined,
+  requiredModelPairs: readonly RequiredModelPair[] | undefined
+): boolean {
+  if (requiredModelIds === undefined && requiredModelPairs === undefined) return true;
+  const modelsById = new Map(catalog.data.map(model => [model.id, model]));
+  if (requiredModelIds !== undefined) {
+    for (const modelId of requiredModelIds) {
+      if (!modelsById.has(modelId)) return false;
+      // Aliases resolve only through a concrete target entry in the same catalog.
+      if (
+        modelId.startsWith(ALIAS_MODEL_PREFIX) &&
+        resolveConcreteCatalogModel(modelId, modelsById) === undefined
+      ) {
+        return false;
+      }
+    }
+  }
+  if (
+    requiredModelPairs !== undefined &&
+    !requiredModelPairs.every(pair => catalogSupportsBenchmarkPair(catalog, pair))
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export type FetchExecutableBenchmarkCatalogOptions = {
   /** Reuse a bounded, short-lived parsed catalog for the scheduler drain and probe paths. */
   cache?: boolean;
   /** Bypass a cached catalog before a decision and replace it with the fresh result. */
   refresh?: boolean;
+  /** Skip both cache reads and writes, leaving existing entries untouched. */
+  bypassCache?: boolean;
+  /** Models the caller is about to resolve; a cached catalog missing one is refreshed. */
+  requiredModelIds?: readonly string[];
+  /** Exact model/variant pairs the caller is about to resolve; a cached catalog missing one is refreshed. */
+  requiredModelPairs?: readonly RequiredModelPair[];
   /** Reports whether the returned catalog came from the cache or a fresh fetch. */
   onSource?: (source: 'cache' | 'fresh') => void;
 };
@@ -139,17 +183,25 @@ export async function fetchExecutableBenchmarkModelCatalog(
   ctx?: SecretsExecutionContext,
   options: FetchExecutableBenchmarkCatalogOptions = {}
 ): Promise<z.infer<typeof BenchmarkModelCatalogSchema>> {
-  const bucket = options.cache === true ? executableCatalogCacheBucket(fetchImpl) : null;
+  const useCache =
+    options.bypassCache !== true &&
+    (options.cache === true || (options.cache === undefined && mintedApiToken === undefined));
+  const bucket = useCache ? executableCatalogCacheBucket(fetchImpl) : null;
   const cacheKey = bucket ? executableCatalogCacheKey(env, identity, mintedApiToken, ctx) : '';
   if (bucket && !options.refresh) {
     const cached = bucket.get(cacheKey);
     if (cached) {
       if (cached.expiresAt > Date.now()) {
-        touchExecutableCatalogCacheEntry(bucket, cacheKey, cached);
-        options.onSource?.('cache');
-        return cached.catalog;
+        if (
+          catalogCoversModels(cached.catalog, options.requiredModelIds, options.requiredModelPairs)
+        ) {
+          touchExecutableCatalogCacheEntry(bucket, cacheKey, cached);
+          options.onSource?.('cache');
+          return cached.catalog;
+        }
+      } else {
+        bucket.delete(cacheKey);
       }
-      bucket.delete(cacheKey);
     }
   }
   const generation = executableCatalogCacheGeneration;
@@ -181,7 +233,10 @@ export async function fetchExecutableBenchmarkModelCatalog(
     )
   );
   if (!response.ok) {
-    if (response.status === 401) invalidateBenchmarkBotTokenCache();
+    if (response.status === 401) {
+      invalidateBenchmarkBotTokenCache();
+      invalidateExecutableBenchmarkModelCatalogCache();
+    }
     throw new Error(`benchmark executable model catalog failed: HTTP ${response.status}`);
   }
   const parsed = BenchmarkModelCatalogSchema.parse(await response.json());

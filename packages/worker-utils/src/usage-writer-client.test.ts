@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { UsageRecordRequest } from '@kilocode/usage-contracts';
+import { buildDefaultedLlmUsageRecord } from './llm-usage-record';
 import { recordLlmUsage } from './usage-writer-client';
 
 const usageId = '00000000-0000-4000-8000-000000000001';
-const usage = {
-  core: { id: usageId, created_at: '2026-08-05T10:11:12.945Z' },
-} as unknown as UsageRecordRequest;
+const usage = buildDefaultedLlmUsageRecord({
+  id: usageId,
+  createdAt: '2026-08-05T10:11:12.945Z',
+  costUsd: 0,
+  kiloUserId: 'synthetic-user',
+  organizationId: null,
+  model: 'test-model',
+  requestedModel: 'test-model',
+});
 const config = {
   url: 'https://writer.example.test/api/internal/usage/record',
   secret: 'synthetic-writer-secret',

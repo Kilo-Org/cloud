@@ -33,6 +33,7 @@ import {
   type ReservedOAuthProvider,
 } from '@/lib/integrations/provider-oauth-attempts';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
+import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
 import type { Owner } from '@/lib/integrations/core/types';
 import type { OAuthConnectPlatform, StandardOAuthPlatform } from '@/lib/integrations/oauth/paths';
 
@@ -241,6 +242,39 @@ export async function buildIntegrationOAuthRedirectPathFromState(
     queryParam,
     verified?.returnTo
   );
+}
+
+/**
+ * Classifies, reports, and redirects an unexpected OAuth callback failure.
+ * Expected organization access denials skip telemetry and surface their denial
+ * code; everything else is reported and lands on the shared failure redirect.
+ */
+export async function handleOAuthCallbackFailure(
+  request: NextRequest,
+  platform: StandardOAuthPlatform,
+  error: unknown,
+  source: string
+): Promise<Response> {
+  const searchParams = request.nextUrl.searchParams;
+  const state = searchParams.get('state');
+  const denialCode = organizationAccessDenialErrorCode(error);
+
+  if (!denialCode) {
+    captureException(error, {
+      tags: {
+        endpoint: `${platform}/callback`,
+        source,
+      },
+      extra: safeCallbackContext(searchParams),
+    });
+  }
+
+  const redirectPath = await buildIntegrationOAuthRedirectPathFromState(
+    platform,
+    state,
+    denialCode ? `error=${denialCode}` : 'error=installation_failed'
+  );
+  return NextResponse.redirect(new URL(redirectPath, APP_URL));
 }
 
 export const OrganizationIdSchema = z.uuid();

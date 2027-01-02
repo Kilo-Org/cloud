@@ -6,6 +6,7 @@ import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organizat
 import { resolveWebKmsEncrypter, type WebKmsEncrypter } from '@/lib/gcp/kms-envelope';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import type { Owner } from '@/lib/integrations/core/types';
+import { ownerCondition } from '@/lib/integrations/db/predicates';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import {
@@ -46,12 +47,6 @@ export type StoreBitbucketIntegrationInput = {
 function normalizeBitbucketUuid(value: string): string {
   const unbraced = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
   return unbraced.toLowerCase();
-}
-
-function ownerCondition(owner: Owner) {
-  return owner.type === 'user'
-    ? eq(platform_integrations.owned_by_user_id, owner.id)
-    : eq(platform_integrations.owned_by_organization_id, owner.id);
 }
 
 function organizationConnectAuditMessage(input: {
